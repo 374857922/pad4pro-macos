@@ -101,7 +101,7 @@ def artifacts(output, inputs, build):
     shutil.rmtree(root, ignore_errors=True)
     subprocess.run([sys.executable, SENSORS / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
                     work / 'ErhaiSensorsBoard.h'], check=True)
-    build['graphics_compile'](output, inputs, 'rotate.py')
+    build['graphics_compile'](output, inputs, 'rotate.py', build['container_image'](inputs, output))
     temp = work / 'install.tar.tmp'
     with tarfile.open(temp, 'w') as tar:
         for (path, mode), src in zip(install_entries(root), (work / NAME, AUTO / 'daemon' / JOB)):
