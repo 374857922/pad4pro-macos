@@ -1277,31 +1277,39 @@ static void testVariants()
 
 static void testSafety()
 {
-  {   // a flip that never latches: reverted (the revert does not latch either: windows and translation stay), off for the boot
+  {   // a flip that never latches: that frame refused, nothing reverted; the boot framebuffer and the next flip work
     Rig r;
     CHECK(r.ready());
     FakeSurface a(0x8d0000000ull, 2400ull * 13568);
     PianoDpuFlipRequest q = req(&a);
     r.dpu.latchNever = true;
-    CHECK(r.f.request(q) == kPianoDpuFlipLatch && r.f.state == State::failed);
-    CHECK(r.hw.said("did NOT latch") && r.f.smmuOn && a.refs == 1);   // the pipe may fetch window 0: nothing let go
-    CHECK(r.hw.said("revert: the boot framebuffer did NOT latch"));
-    q = req(&a);
-    CHECK(r.f.request(q) == kPianoDpuFlipOff);
+    CHECK(r.f.request(q) == kPianoDpuFlipLatch && q.latched == 0 && r.f.state == State::ready);
+    CHECK(r.f.st.latchTimeouts == 1 && r.f.smmuOn && a.refs == 1 && r.f.slots.pending == 0 && r.f.slots.shown < 0);
+    CHECK(!r.hw.said("revert"));
+    q = req(nullptr);   // the caller's copy: not latched either, not reported as shown
+    CHECK(r.f.request(q) == kPianoDpuFlipLatch && q.latched == 0 && r.f.st.latchTimeouts == 2);
+    r.dpu.latchNever = false;
     q = req(nullptr);
-    // Neither flush latched: a copy into the boot buffer cannot be reported as presented.
-    CHECK(r.f.request(q) == kPianoDpuFlipOff && q.latched == 0);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1 && r.f.slots.pending < 0);
+    q = req(&a);   // the next frame flips zero-copy again
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1 && r.dpu.act(0, kSrc0Addr) == sm::slotIova(0));
   }
-  {   // a missed latch whose revert latches: translation as found, the surfaces let go
+  {   // a flip that latches after its timeout: the next request reads it back before it picks a window
     Rig r;
     CHECK(r.ready());
-    FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
+    FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568), c(0x8f0000000ull, 2400ull * 13568);
     PianoDpuFlipRequest q = req(&a);
     CHECK(r.f.request(q) == kPianoDpuFlipShown);
-    r.f.cfg.latchMs = 5;   // shorter than a frame: this flip "misses", the revert gets 5 ms too...
+    const int shownA = r.f.slots.shown;
+    r.f.cfg.latchMs = 5;   // shorter than a frame: this flip "misses"
     q = req(&b);
-    const uint32_t res = r.f.request(q);
-    CHECK(res == kPianoDpuFlipLatch && r.f.state == State::failed);
+    CHECK(r.f.request(q) == kPianoDpuFlipLatch && r.f.state == State::ready && r.f.slots.shown == shownA);
+    const int pendingB = r.f.slots.pending;
+    r.hw.advance(9000);   // the frame start comes: b latches
+    r.f.cfg.latchMs = kLatchTimeoutMs;
+    q = req(&c);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.st.lateLatches == 1 && r.f.slots.shown != pendingB);
+    CHECK(r.f.state == State::ready && r.f.st.latchTimeouts == 1);
   }
   {   // an SMMU fault at a flip: reverted, translation back as found, every window let go
     Rig r;
@@ -1317,13 +1325,16 @@ static void testSafety()
     r.hw.advance(9000);
     CHECK(r.dpu.lastFetch[0] == kSplash && r.smmu.onlyBankWrites());
   }
-  {   // an underrun at a flip
+  {   // an underrun at a flip: counted, the frame stays on the panel, the next one flips
     Rig r;
     CHECK(r.ready());
-    FakeSurface a(0x8d0000000ull, 2400ull * 13568);
+    FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
     r.dpu.underrunNext = true;
     PianoDpuFlipRequest q = req(&a);
-    CHECK(r.f.request(q) == kPianoDpuFlipUnderrun && r.f.state == State::failed && a.refs == 0 && !r.f.smmuOn);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1 && r.f.state == State::ready && r.f.st.underruns == 1);
+    CHECK(a.refs == 1 && r.f.smmuOn && r.hw.said("underrun"));
+    q = req(&b);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1 && r.f.st.underruns == 1);
   }
   {   // the watch: a fault while a surface is shown
     Rig r;
@@ -1339,7 +1350,7 @@ static void testSafety()
     r.f.watch();
     CHECK(r.f.state == State::failed && a.refs == 0 && r.hw.said("watch: SMMU fault") && !r.f.watching());
   }
-  {   // the watch: an underrun the handler cleared (sticky bits)
+  {   // the watch: an underrun the handler cleared (sticky bits): counted, the surface stays
     Rig r;
     CHECK(r.ready());
     r.f.cfg.cleanSkip = true;
@@ -1348,7 +1359,7 @@ static void testSafety()
     CHECK(r.f.request(q) == kPianoDpuFlipShown);
     r.hw.sticky |= 1u << 28;
     r.f.watch();
-    CHECK(r.f.state == State::failed && r.hw.said("underrun") && r.f.st.cleanUnderruns == 1);
+    CHECK(r.f.state == State::ready && r.f.watching() && r.f.st.underruns == 1 && r.f.st.cleanUnderruns == 1);
   }
 }
 
@@ -1378,6 +1389,12 @@ static void testIrq()
   CHECK(!r.hw.irqLive());
   q = req(&a);
   CHECK(r.f.request(q) == kPianoDpuFlipShown);
+  // No frame start for 60 ms (a stalled timing engine, or a slower mode): no vsync is pending, so no interrupt was lost.
+  Rig t;
+  CHECK(t.ready());
+  t.hw.nextFrame = t.hw.now + 60000;
+  q = req(&a);
+  CHECK(t.f.request(q) == kPianoDpuFlipShown && q.latchUs > 50000 && t.hw.misses == 0 && t.hw.irqLive());
 }
 
 // 2026-11-15 (zcflip1, zcflip-nc1): WindowServer's three frames got windows 0/1/2 at the first flips and kept them (a window is kept

@@ -5,14 +5,14 @@
 // with a PianoDpuFlipRequest. It returns kIOReturnSuccess when the request was understood; the outcome is request->result:
 //   surface != nullptr   scan that IOSurface out directly: its pages are mapped into an IOVA window of the DPU's SMMU bank (once per
 //                        surface), the CPU caches over the rows the DPU fetches are cleaned, the pipes that scan the boot framebuffer
-//                        are pointed at it with one CTL flush, and the call returns once the hardware latched it (at the next frame,
-//                        < 8.4 ms at 120 Hz; at most piano-dpu-latch ms). kPianoDpuFlipShown: on the panel now, the previous surface
+//                        are pointed at it with one CTL flush, and the call returns once the hardware latched it (at the next frame
+//                        start; at most 84 ms, Linux's kickoff timeout). kPianoDpuFlipShown: on the panel now, the previous surface
 //                        free. kPianoDpuFlipPaused asks the caller to keep the frame queued for wake. Other refusals use the boot
 //                        framebuffer fallback (the caller copies the frame there and asks for it back with surface = nullptr).
 //   surface == nullptr   back to the boot framebuffer (the caller has just copied a frame there): returns once latched, at once when it
 //                        is on the panel already. kPianoDpuFlipShown.
-// A failure on the hardware side (an SMMU fault, a missed latch, an underrun) puts the boot framebuffer back on the panel and the
-// translation back as found, and every later request is refused (kPianoDpuFlipOff): the copy for the rest of the boot.
+// A missed latch refuses that frame only (kPianoDpuFlipLatch: the caller copies it); an underrun is counted and the frame stays. An
+// SMMU fault puts the boot framebuffer back and refuses every later request (kPianoDpuFlipOff).
 // Blocking (a latch wait): call it from a thread, never with a command gate or a spinlock held, never from an interrupt.
 // NativeGopDisplay calls it from its copy thread, after the GPU's fence wait (native-gop-display-flip=1).
 #ifndef PIANO_DPU_FLIP_CLIENT_H
@@ -28,7 +28,8 @@
 // work loop or swap path while a flip waits. Callback runs in primary interrupt context with PianoDpu's IRQ lock held.
 #define kPianoDpuVsyncFunction "PianoDpuVsync"
 #define kPianoDpuVsyncVersion 1u
-constexpr uint32_t kPianoDpuVsyncDefaultIdleFrames = 60;  // ~500 ms at 120 Hz (DRM vblank off delay)
+// Linux drm_vblank.c drm_vblank_offdelay: the vsync interrupt stays on this long after the last activity.
+constexpr uint32_t kPianoDpuVsyncOffDelayMs = 5000;
 
 enum PianoDpuVsyncOp : uint32_t {
   kPianoDpuVsyncRegister = 0,   // set/clear primary-IRQ callback and query state
@@ -43,7 +44,7 @@ struct PianoDpuVsyncRequest {
   uint32_t size;                // sizeof(PianoDpuVsyncRequest)
   uint32_t version;             // kPianoDpuVsyncVersion
   uint32_t op;                  // PianoDpuVsyncOp
-  uint32_t idleFrames;          // for Activity (0 -> kPianoDpuVsyncDefaultIdleFrames)
+  uint32_t idleFrames;          // for Activity (0 -> kPianoDpuVsyncOffDelayMs of frames)
   PianoDpuVsyncCallback callback;
   void *context;
   // out

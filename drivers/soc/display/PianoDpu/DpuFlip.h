@@ -26,11 +26,11 @@
 //   void note(const char *fmt, ...)                 one "PianoDpu: ..." line
 // Every entry point is called with the caller's lock held (one flip at a time).
 //
-// Safety (any one of them puts the boot framebuffer back and turns flips off for the boot; the caller copies from then on): a latch
-// that does not come within piano-dpu-latch ms, an SMMU fault (FSR) seen at a latch or by the watch, an underrun (TOP INTR 26/28)
-// seen at a latch or by the watch. The revert points the pipes at the boot framebuffer and waits for that latch; only once it
-// latched is the translation put back as found and the surfaces let go (with a pipe that may still fetch a window, the window and its
-// memory stay: translation off would turn its IOVA into a physical address).
+// A missed latch (kLatchTimeoutMs) or an underrun is that frame's alone, as Linux dpu_encoder_phys_vid.c reports and goes on: the
+// frame is refused (the caller copies it) or stays, both counted, and the next frame flips. A flush that timed out stays programmed
+// and may still latch: settle() reads that back before a window is reused. An SMMU fault stops flips for the boot (the translation
+// is not trusted): revert() points the pipes at the boot framebuffer and, once that latched, puts the translation back as found and
+// lets the surfaces go (a pipe that may still fetch a window keeps it mapped: translation off would make its IOVA a PA).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -60,6 +60,8 @@ constexpr uint32_t kFormatAlphaEnable = 1u << 8;   // SRC_FORMAT SRCC3_EN: per-p
 constexpr uint32_t kFourccBgra = 0x42475241u;      // 'BGRA'
 constexpr uint32_t kShiftRows = 64;                // level 2: the boot framebuffer shown 64 rows lower
 constexpr uint32_t kRowAlign = 64;                 // rows and offsets: multiples of 64 bytes (the policy: see checkSurface)
+// Linux drm/msm dpu_encoder_phys.h KICKOFF_TIMEOUT_MS (dpu_encoder_phys_vid_wait_for_tx_complete).
+constexpr uint32_t kLatchTimeoutMs = 84;
 
 // The SPI handler: what the MDSS line carries now. Clears the DPU's enabled status bits (the line drops) and returns them; 0 is a
 // stray (the caller's storm guard counts it).
@@ -216,13 +218,13 @@ bool splashIdentity(const SmmuBank &b, Load64 load64, unsigned *walks, uint64_t 
 // --------------------------------------------------------------------------------------------------------------- the engine
 struct Config {
   uint32_t level = 1;         // piano-dpu-flip: 1 reflush, 2 + shifted flip, 3 + SMMU in place and a test pattern, 4 serve flips
-  bool irq = true;            // piano-dpu-irq: the vsync interrupt (else CTL_FLUSH polled every ~1 ms)
+  bool irq = true;            // the vsync interrupt (else CTL_FLUSH polled every ~1 ms: the MDSS line held by another block)
   uint32_t clean = 1;         // piano-dpu-clean: 0 never, 1 through a cacheable alias when one can be made, 2 required
   bool cleanSkip = false;     // piano-dpu-clean-skip=1: strict cleans, WC-preserving aperture
   bool forceFullClean = false;  // same-boot control for the conditional policy
   uint32_t flush = 0;         // piano-dpu-flush: a CTL_FLUSH mask instead of the pipes' bits (0)
-  bool underrun = true;       // piano-dpu-underrun: an underrun reverts
-  uint32_t latchMs = 50;      // piano-dpu-latch: the latch timeout
+  bool underrun = true;       // the bring-up levels 1..3 fail a step on an underrun; serving (level 4) counts them per frame
+  uint32_t latchMs = kLatchTimeoutMs;
   uint32_t watchS = 10;       // piano-dpu-watch: the fault/underrun check while a surface is shown (0 off)
   uint32_t reflushes = 3;     // level 1
   uint32_t holdMs = 2000;     // levels 2 and 3: how long the shifted picture / the pattern stays
@@ -311,6 +313,9 @@ struct Cadence {
 struct Stats {
   uint64_t flips = 0, reshows = 0, toBoot = 0, maps = 0, evictions = 0, cleans = 0, uncleaned = 0;
   uint64_t latchUs = 0, latchMaxUs = 0, mapUs = 0, cleanUs = 0, workUs = 0, copyUs = 0;
+  uint64_t latchTimeouts = 0;   // flushes that did not latch within the timeout (that frame refused, the next one flips)
+  uint64_t lateLatches = 0;     // ... of which the hardware latched later, found by settle()
+  uint64_t underruns = 0;       // underrun events seen at a latch or by the watch (the frame stayed)
   uint64_t refused[kPianoDpuFlipResults] = {};
   uint64_t windowStartUs = 0, windowFlips = 0, windowRefused = 0;
   uint64_t cleanSkips = 0, cleanInits = 0, cleanFailures = 0, aliasFailures = 0, cleanCheckUs = 0;
@@ -364,6 +369,7 @@ class Flipper {
   Target current;             // what the pipes fetch (latched)
   Target programmed;          // shadow register state, including a flush that has not latched
   bool programmedValid = false;
+  bool unlatched = false;     // programmed was flushed but has not been seen to latch (a latch timeout)
   uint32_t intrEn = 0;        // TOP INTR_EN as this driver keeps it
   uint32_t baseEn = 0;        // bits enabled whenever we run (the underruns, when their status does not latch by itself)
   VblankGate vblank;
@@ -487,8 +493,8 @@ class Flipper {
       if (woke) {
         ++l.irqs;
         hw.irqDelivered();
-      } else if (live && hw.nowUs() - before >= 10000) {
-        hw.irqMiss();   // a 10 ms slice with the vsync enabled and no interrupt: a frame is 8.3 ms
+      } else if (live && hw.nowUs() - before >= 10000 && (hw.rd(kMdp + kTopIntrStatus) & intrEn & kVsyncIntf1)) {
+        hw.irqMiss();   // the vsync is pending with its enable on and the handler never cleared it: the interrupt was lost
       }
     }
   }
@@ -501,7 +507,30 @@ class Flipper {
     const Latch l = waitLatch(beforeSeq);
     vsyncOff();
     if (l.ok) current = t;
+    unlatched = !l.ok;
     return l;
+  }
+  // A flush that timed out may have latched since: what the pipes fetch is read back before a window is picked.
+  void settle()
+  {
+    if (!unlatched || !programmedValid || (hw.rd(path.flushPa()) & path.flushMask)) return;
+    unlatched = false;
+    current = programmed;
+    slots.shown = programmed.surface ? slots.pending : -1;
+    slots.pending = -1;
+    ++st.lateLatches;
+  }
+  // Linux dpu_encoder_underrun_callback: counted and told, the frame stays.
+  void noteUnderrun(uint32_t bits, const char *where)
+  {
+    if (++st.underruns <= 8 || st.underruns % 1000 == 0)
+      hw.note("underrun %08x %s (%llu so far): reported, the frame stays", bits, where, (unsigned long long)st.underruns);
+  }
+  void noteLatchTimeout(const Latch &l, const char *what)
+  {
+    if (++st.latchTimeouts <= 8 || st.latchTimeouts % 1000 == 0)
+      hw.note("%s did not latch in %u ms (ctl%d flush %08x, %u vsync interrupts): that frame refused, left programmed (%llu so far)", what,
+              cfg.latchMs, path.ctl, l.flush, l.irqs, (unsigned long long)st.latchTimeouts);
   }
 
   // ------------------------------------------------------------------------------------------------------------ setup
@@ -552,7 +581,7 @@ class Flipper {
             (status & kUnderrunBits) ? "SET" : "clear", mdssBefore, mdssBefore ? " (another block holds the line: no interrupt)" : "",
             f0, f1, path.counter ? "" : " (counter off)");
     if (cfg.underrun && (status & kUnderrunBits)) {
-      hw.note("B1b: an underrun before any flip: the check would mean nothing (piano-dpu-underrun=0 ignores underruns); stopped");
+      hw.note("B1b: an underrun before any flip: the ladder's underrun check would mean nothing; stopped");
       return false;
     }
     return true;
@@ -886,22 +915,18 @@ class Flipper {
     const uint64_t p0 = hw.nowUs();
     const Latch l = flushTo(t);
     r.latchUs = l.us;
-    if (!l.ok) {
-      revert("a flip did not latch");
-      return refuse(r, kPianoDpuFlipLatch);
-    }
-    const uint32_t f = fsr(), u = underruns();
+    const uint32_t f = fsr();
     if (f & smmu::kFsrFaults) {
       hw.note("flip: SMMU fault: fsr %08x far %08x%08x fsynr0 %08x", f, hw.smmuRd(plan.cb + smmu::kFarHi), hw.smmuRd(plan.cb + smmu::kFarLo),
               hw.smmuRd(plan.cb + smmu::kFsynr0));
       revert("an SMMU fault at a flip");
       return refuse(r, kPianoDpuFlipFault);
     }
-    if (cfg.underrun && u) {
-      hw.note("flip: underrun %08x at a flip", u);
-      revert("an underrun at a flip");
-      return refuse(r, kPianoDpuFlipUnderrun);
+    if (!l.ok) {   // slots.pending keeps the window: the hardware may still latch it
+      noteLatchTimeout(l, "a flip");
+      return refuse(r, kPianoDpuFlipLatch);
     }
+    if (const uint32_t u = underruns()) noteUnderrun(u, "at a flip");
     slots.shown = s;
     slots.pending = -1;
     r.latched = 1;
@@ -935,12 +960,12 @@ class Flipper {
     if (state != State::ready) return r.result = kPianoDpuFlipOff;
     const Latch l = flushTo(Target{});
     r.latchUs = l.us;
-    if (!l.ok) {
-      revert("the flip back to the boot framebuffer did not latch");
+    if (!l.ok) {   // the copied frame is not on the panel: not reported as latched; the next request settles what the pipes fetch
+      noteLatchTimeout(l, "the flip back to the boot framebuffer");
       r.result = kPianoDpuFlipLatch;
       return r.result;
     }
-    slots.shown = -1;
+    slots.shown = slots.pending = -1;
     r.latched = 1;
     r.latchTimeAbs = l.latchTimeAbs;
     r.latchSeq = l.latchSeq;
@@ -956,21 +981,22 @@ class Flipper {
     r.latched = 0;
     r.latchTimeAbs = 0;
     r.latchSeq = 0;
+    if (state == State::ready) settle();
     return r.surface ? flipSurface(r, producerComplete) : toBoot(r);
   }
 
-  // The watch while a surface is shown (the caller's thread, every cfg.watchS): a fault or an underrun reverts. Also the summary.
+  // The watch while a surface is shown (the caller's thread, every cfg.watchS): a fault reverts, an underrun is counted. Also the
+  // summary.
   void watch()
   {
     if (state == State::ready && slots.shown >= 0) {
-      const uint32_t f = fsr(), u = underruns();
+      const uint32_t f = fsr();
       if (f & smmu::kFsrFaults) {
         hw.note("watch: SMMU fault: fsr %08x far %08x%08x fsynr0 %08x", f, hw.smmuRd(plan.cb + smmu::kFarHi), hw.smmuRd(plan.cb + smmu::kFarLo),
                 hw.smmuRd(plan.cb + smmu::kFsynr0));
         revert("an SMMU fault while a surface was shown");
-      } else if (cfg.underrun && u) {
-        hw.note("watch: underrun %08x while a surface was shown", u);
-        revert("an underrun while a surface was shown");
+      } else if (const uint32_t u = underruns()) {
+        noteUnderrun(u, "while a surface was shown");
       }
     }
     summary(false);
@@ -1042,7 +1068,7 @@ class Flipper {
     hw.note("flips: %llu in the last %llu s (%llu in all: latch mean %llu us max %llu us; %llu shown again; %llu maps mean %llu us; "
             "%llu cleans mean %llu us, %llu without; %llu back to the boot framebuffer); refused: format %llu planes %llu size %llu stride %llu "
             "align %llu memory %llu slots %llu clean %llu off %llu; copies avoided %llu, CPU time saved ~%llu ms (copies at %llu us mean "
-            "minus %llu ms of flip work); vsync interrupts %llu (%s); state %s",
+            "minus %llu ms of flip work); latch timeouts %llu (%llu latched later), underruns %llu; vsync interrupts %llu (%s); state %s",
             (unsigned long long)st.windowFlips, (unsigned long long)((now - st.windowStartUs) / 1000000), (unsigned long long)st.flips,
             (unsigned long long)(st.flips ? st.latchUs / st.flips : 0), (unsigned long long)st.latchMaxUs, (unsigned long long)st.reshows,
             (unsigned long long)st.maps, (unsigned long long)(st.maps ? st.mapUs / st.maps : 0), (unsigned long long)st.cleans,
@@ -1053,6 +1079,7 @@ class Flipper {
             (unsigned long long)st.refused[kPianoDpuFlipSlots], (unsigned long long)st.refused[kPianoDpuFlipClean],
             (unsigned long long)st.refused[kPianoDpuFlipOff], (unsigned long long)(st.flips + st.reshows), (unsigned long long)(saved / 1000),
             (unsigned long long)(st.flips + st.reshows ? st.copyUs / (st.flips + st.reshows) : 0), (unsigned long long)(st.workUs / 1000),
+            (unsigned long long)st.latchTimeouts, (unsigned long long)st.lateLatches, (unsigned long long)st.underruns,
             (unsigned long long)hw.irqCount(), hw.irqLive() ? "live" : "polled",
             state == State::ready ? "serving" : state == State::failed ? "off for the boot (copies)" : "not serving");
     st.formatClean([&](auto... args) { hw.note(args...); });
@@ -1061,14 +1088,15 @@ class Flipper {
   }
 
   // ------------------------------------------------------------------------------------------------------- the safety
-  // No flip from now on (nothing on the panel to undo).
+  // No flip from now on (nothing on the panel to undo): the bring-up ladder's failures and an SMMU fault.
   void fail(const char *why)
   {
     if (state != State::failed) hw.note("B1b off for the boot: %s", why);
     state = State::failed;
     failure = why;
   }
-  // The boot framebuffer back, then (once latched) the translation as found and the surfaces let go; flips off for the boot.
+  // An SMMU fault: the boot framebuffer back, then (once latched) the translation as found and the surfaces let go; flips off for
+  // the boot. Also the ladder's own failed steps.
   void revert(const char *why)
   {
     hw.note("revert: %s: the pipes back to the boot framebuffer", why);

@@ -7,13 +7,10 @@
 //                         lower for 2 s and back; 3: + the DPU's SMMU bank in place (identity + windows), a test pattern through
 //                         window 0 for 2 s, the fault status after a minute, the bank back as found; 4: the bank in place and the
 //                         flips served to NativeGopDisplay (native-gop-display-flip=1)
-//   piano-dpu-irq=0       CTL_FLUSH polled every ~1 ms instead of the vsync interrupt (default 1)
 //   piano-dpu-clean=N     0 never clean a surface's rows from the CPU caches, 1 (default) through a cacheable alias when one can be
 //                         made, 2 refuse a surface without one
 //   piano-dpu-clean-skip=1  use the strict WC-only policy. A verified backing gets one whole-backing clean through the DRAM aperture.
 //   piano-dpu-flush=MASK  the CTL_FLUSH bits of a flip (default 0: the pipes' own bits)
-//   piano-dpu-underrun=0  an underrun does not revert (default 1)
-//   piano-dpu-latch=MS    the latch timeout (default 50, 10..500)
 //   piano-dpu-clean-threads=N  the clean of a flip (the same DC CVAC over the same lines, then DSB) split over N threads, 1..8
 //                         (default 1: the flip's thread alone, as before); a band whose thread does not start is cleaned by the flip's;
 //                         at piano-dpu-flip=4 also machdep.piano_dpu_clean_threads (root writes 1..8 at run time: one boot compares)
@@ -364,13 +361,24 @@ class KernelHw {
          (unsigned long long)line.router, attached ? "INTF1's vsync wakes a latch wait, enabled only while a flush is pending"
                                                    : "CTL_FLUSH polled instead");
   }
-  bool irqLive() const { return attached && line.live() && !miss.dead; }
+  uint64_t deadCount = 0;   // the SPI's entries when it was declared lost: any entry since is a delivered interrupt again
+  bool irqLive()
+  {
+    if (miss.dead && attached && line.live() && line.count() != deadCount) {
+      miss.dead = false;
+      miss.run = 0;
+      note("vsync: SPI 83 delivers again (count %llu): interrupt-driven waits again", (unsigned long long)deadCount);
+    }
+    return attached && line.live() && !miss.dead;
+  }
   void irqMiss()
   {
     if (miss.dead) return;
-    if (miss.miss())
-      note("vsync: %u waits of 10 ms in a row with no interrupt (SPI 83 count %llu, %llu strays): polled from now on", miss.run,
-           (unsigned long long)line.count(), (unsigned long long)line.strays);
+    if (miss.miss()) {
+      deadCount = line.count();
+      note("vsync: %u pending vsyncs in a row not delivered (SPI 83 count %llu, %llu strays): polled until it delivers again", miss.run,
+           (unsigned long long)deadCount, (unsigned long long)line.strays);
+    }
   }
   void irqDelivered() { miss.delivered(); }
   uint64_t irqCount() const { return attached ? line.count() : 0; }
@@ -835,7 +843,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
         }
         break;
       case kPianoDpuVsyncActivity: {
-        const uint32_t frames = r->idleFrames ? r->idleFrames : kPianoDpuVsyncDefaultIdleFrames;
+        const uint32_t frames = r->idleFrames ? r->idleFrames : kPianoDpuVsyncOffDelayMs * kModes[0].hz / 1000;   // the panel runs its first mode
         gFlipper.vblankKeepFrames = frames;
         if (live && gFlipper.vblank.activity(frames)) {
           wr32(gHw.mdss + uintptr_t(kMdp + flip::kTopIntrClear - kMdss), flip::kVsyncIntf1);
@@ -929,15 +937,11 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   cfg.level = bootArg("piano-dpu-flip", 1);
   if (cfg.level < 1) cfg.level = 1;
   if (cfg.level > 4) cfg.level = 4;
-  cfg.irq = bootArg("piano-dpu-irq", 1) != 0;
   cfg.clean = bootArg("piano-dpu-clean", 1);
   if (cfg.clean > 2) cfg.clean = 2;
   cfg.cleanSkip = flip::readCleanSkip(cfg.level, bootArg);
   cfg.flush = bootArg("piano-dpu-flush", 0);
-  cfg.underrun = bootArg("piano-dpu-underrun", 1) != 0;
-  cfg.latchMs = bootArg("piano-dpu-latch", 50);
-  if (cfg.latchMs < 10) cfg.latchMs = 10;
-  if (cfg.latchMs > 500) cfg.latchMs = 500;
+  cfg.underrun = cfg.level < 4;   // serving counts underruns per frame (DpuFlip.h)
   cfg.summaryS = bootArg("piano-dpu-status", 0) ? 60 : 0;
   cfg.watchS = bootArg("piano-dpu-watch", 10);
   if (cfg.watchS > 3600) cfg.watchS = 3600;
@@ -953,7 +957,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   gHw.cleanThreads = cfg.cleanThreads;
   if (cfg.level == 4) registerCleanThreadsSysctl(&gHw.cleanThreads, &cfg.cleanThreads);
   stage(6, "B1b: zero-copy flips (docs/drivers/dpu.md section 8)");
-  note("B1b: piano-dpu-flip=%u irq=%u clean=%u flush=%#x underrun=%u latch=%u ms watch=%u s smmu=%u clean-threads=%u cadence=%u s", cfg.level,
+  note("B1b: piano-dpu-flip=%u irq=%u clean=%u flush=%#x underrun-stops-ladder=%u latch=%u ms watch=%u s smmu=%u clean-threads=%u cadence=%u s", cfg.level,
        cfg.irq, cfg.clean, cfg.flush, cfg.underrun, cfg.latchMs, cfg.watchS, smmuLevel, cfg.cleanThreads, cfg.cadenceS);
   IOMemoryMap *mdss = mapIo(kMdss, kMdp + kMdpBytes - kMdss);
   if (!mdss) {
@@ -1036,7 +1040,13 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     const bool watching = !paused && gFlipper.watching();
     const bool failed = gFlipper.state == flip::State::failed;
     if (failed) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
+    const uint64_t timeouts = gFlipper.st.latchTimeouts, late = gFlipper.st.lateLatches, underruns = gFlipper.st.underruns;
     IOLockUnlock(lock);
+    if (gOwner) {
+      gOwner->setProperty("piano-dpu-latch-timeouts", timeouts, 64);
+      gOwner->setProperty("piano-dpu-late-latches", late, 64);
+      gOwner->setProperty("piano-dpu-underruns", underruns, 64);
+    }
     if (failed) {
       IOLockLock(lock);
       gFlipper.summary(true);

@@ -69,6 +69,8 @@ static void rates120()
 
 static void allModes()
 {
+  // The driver scans out and publishes kModes[0] (Linux's preferred mode): it is the panel's highest rate.
+  for (const Mode &m : kModes) CHECK(m.hz <= kModes[0].hz);
   for (const Mode &m : kModes) {
     Image im{};
     const bool built = image(m, &im);

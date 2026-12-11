@@ -1695,8 +1695,9 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
     else ++gS.matrixRefused;
     gS.matrixLog = gS.wake = true;
     IOLockWakeup(gLock, &gS, false);
+    const bool taken = gS.lastMatrixOk;
     IOLockUnlock(gLock);
-    *result = d.ok ? kIOReturnSuccess : kIOReturnBadArgument;
+    *result = taken ? kIOReturnSuccess : d.ok ? kIOReturnUnsupported : kIOReturnBadArgument;
     return true;
   }
   if (name->isEqualTo("PianoDpuGammaTable")) {

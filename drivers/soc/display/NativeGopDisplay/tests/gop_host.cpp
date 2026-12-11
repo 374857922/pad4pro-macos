@@ -1961,49 +1961,59 @@ static void testRefreshContract()
 static void testFencePoll()
 {
     using namespace gopfence;
-    CHECK(deadlineControlAvailable(120, 120, true, true));
-    CHECK(!deadlineControlAvailable(120, 60, true, true));   // mode switch rolled back
-    CHECK(!deadlineControlAvailable(60, 120, true, true));
-    CHECK(!deadlineControlAvailable(0, 120, true, true));    // standalone refresh advertisement
-    CHECK(!deadlineControlAvailable(120, 120, false, true));
-    CHECK(!deadlineControlAvailable(120, 120, true, false));
+    uint64_t now = 0;
+    std::vector<uint32_t> sleeps;
+    auto elapsed = [&] { return now; };
+    auto sleep = [&](uint32_t ns) {
+        sleeps.push_back(ns);
+        now += ns;
+    };
+    auto read = [&](uint32_t *retired) {
+        *retired = now >= 2 * kPollNs ? 0 : UINT32_MAX;
+        return true;
+    };
+    auto r = wait(0, 3 * kPollNs, read, elapsed, sleep);
+    CHECK(r.answered && r.retired && !r.timedOut);
+    CHECK(sleeps == (std::vector<uint32_t>{kPollNs, kPollNs})); // UINT32_MAX precedes 0
+    sleeps.clear();
+    r = wait(UINT32_MAX, 3 * kPollNs, read, elapsed, sleep);
+    CHECK(r.answered && r.retired && !r.timedOut && sleeps.empty()); // 0 follows UINT32_MAX
 
-    for (bool deadline : {false, true}) {
-        uint64_t now = 0;
-        std::vector<uint32_t> sleeps;
-        auto elapsed = [&] { return now; };
-        auto sleep = [&](uint32_t ns) {
-            sleeps.push_back(ns);
-            now += ns;
-        };
-        auto read = [&](uint32_t *retired) {
-            *retired = now >= 2 * kPollNs ? 0 : UINT32_MAX;
-            return true;
-        };
-        auto r = wait(0, 3 * kPollNs, deadline, read, elapsed, sleep);
-        CHECK(r.answered && r.retired && !r.timedOut);
-        CHECK(sleeps == (std::vector<uint32_t>{kPollNs, kPollNs})); // UINT32_MAX precedes 0
-        sleeps.clear();
-        r = wait(UINT32_MAX, 3 * kPollNs, deadline, read, elapsed, sleep);
-        CHECK(r.answered && r.retired && !r.timedOut && sleeps.empty()); // 0 follows UINT32_MAX
+    now = 0;
+    sleeps.clear();
+    r = wait(1, kPollNs + kPollNs / 2, read, elapsed, sleep);
+    CHECK(r.answered && !r.retired && r.timedOut);
+    CHECK(sleeps == (std::vector<uint32_t>{kPollNs, kPollNs}));   // whole polls only: no shortened last sleep
+    CHECK(now == 2 * kPollNs);
 
-        now = 0;
-        r = wait(1, kPollNs + kPollNs / 2, deadline, read, elapsed, sleep);
-        CHECK(r.answered && !r.retired && r.timedOut);
-        CHECK(sleeps == (std::vector<uint32_t>{kPollNs, deadline ? kPollNs / 2 : kPollNs}));
+    now = 0;
+    sleeps.clear();
+    r = wait(1, 0, read, elapsed, sleep);   // no budget: one look, no sleep
+    CHECK(r.answered && !r.retired && r.timedOut && sleeps.empty());
 
-        now = 0;
-        sleeps.clear();
-        auto lost = [](uint32_t *) { return false; };
-        r = wait(1, 3 * kPollNs, deadline, lost, elapsed, sleep);
-        CHECK(!r.answered && !r.retired && !r.timedOut && sleeps.empty());
-        auto stopsAnswering = [&](uint32_t *retired) {
-            *retired = 0;
-            return now == 0;
-        };
-        r = wait(1, 3 * kPollNs, deadline, stopsAnswering, elapsed, sleep);
-        CHECK(r.answered && !r.retired && !r.timedOut && sleeps.size() == 1);
-    }
+    auto retiredAt = [](uint32_t value) { return [value](uint32_t *retired) { *retired = value; return true; }; };
+    r = wait(7, 3 * kPollNs, retiredAt(7), elapsed, sleep);
+    CHECK(r.answered && r.retired && !r.timedOut);                  // the fence itself retired
+    r = wait(UINT32_MAX, 3 * kPollNs, retiredAt(1), elapsed, sleep);
+    CHECK(r.answered && r.retired && !r.timedOut && sleeps.empty()); // across the wrap
+    r = wait(2, 0, retiredAt(1), elapsed, sleep);
+    CHECK(r.answered && !r.retired && r.timedOut);                  // one short
+    now = 0;
+    sleeps.clear();
+    r = wait(5, 3 * kPollNs, retiredAt(4), elapsed, sleep);
+    CHECK(r.answered && !r.retired && r.timedOut && sleeps.size() == 3);   // never retires: polled to the budget, then given up
+
+    now = 0;
+    sleeps.clear();
+    auto lost = [](uint32_t *) { return false; };
+    r = wait(1, 3 * kPollNs, lost, elapsed, sleep);
+    CHECK(!r.answered && !r.retired && !r.timedOut && sleeps.empty());
+    auto stopsAnswering = [&](uint32_t *retired) {
+        *retired = 0;
+        return now == 0;
+    };
+    r = wait(1, 3 * kPollNs, stopsAnswering, elapsed, sleep);
+    CHECK(r.answered && !r.retired && !r.timedOut && sleeps.size() == 1);
 }
 
 // The Night Shift observer's helpers (GopColorLog.h): two's-complement S31.32 as QuartzCore sends set_matrix's words, 16.16 corrections.

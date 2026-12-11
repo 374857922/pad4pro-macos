@@ -59,8 +59,8 @@
 #include "GopPanelPower.h"
 #include "../PianoBacklight/PianoBacklightClient.h"
 #include "../PianoTouch/PianoTouchClient.h"
-#include "GopRefresh.h"                        // the fixed refresh contract (native-gop-display-120=1; tests/gop_host.cpp)
-#include "SwapChainTimeline.h"                 // 120 Hz triple-buffered swap_wait retirement & VBlank timeline
+#include "GopRefresh.h"                        // the fixed refresh contract (tests/gop_host.cpp)
+#include "SwapChainTimeline.h"                 // swap_wait retirement & VBlank timeline
 #include "GopColorLog.h"                       // the Night Shift observer (native-gop-display-color-log=1; tests/gop_host.cpp)
 #include "GopShot.h"
 #include "GopShotDiagnostics.h"
@@ -357,15 +357,9 @@ public:
     IOReturn get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *, bool) const override;
 
 private:
-    // The timing published (ADT refresh-hz, boot-arg native-gop-display-hz, 30 to 240; default 60), or the active M3 mode.
+    // The rate the panel scans out at (the board's first mode; D6: its own), told through every interface WindowServer reads
+    // (GopRefresh.h): the timing element, get_timing_attributes_gated, IOMFBDisplayRefresh and the VBL tick's grid.
     uint32_t fRefreshHz;
-    // native-gop-display-120=1 (default 0; GopRefresh.h, docs/drivers/native-gop-display.md "120 Hz"): the panel's own 120 Hz told
-    // through every interface WindowServer reads: the timing element at fRefreshHz (120 unless native-gop-display-hz says otherwise),
-    // get_timing_attributes_gated at one fRefreshHz period (the family's answers 1/60 s whatever the mode), IOMFBDisplayRefresh published
-    // from it before the service registers, and the VBL tick on absolute deadlines. Off: the family's slot and the relative tick, as before.
-    bool fRefreshContract = false;
-    unsigned fDpuModeHz = 0;
-    IOReturn setPianoDpuMode(unsigned hz, unsigned &verifiedHz);
     mutable uint32_t fTimingAttributeCalls = 0;
     // The panel's physical size (ADT panel-width-mm / panel-height-mm, boot-arg native-gop-display-mm=WIDTHxHEIGHT; default piano's
     // 239x163 mm, about 340 dpi at 3200x2136). macOS offers its HiDPI ("looks like" half the pixels) modes by the density these give.
@@ -474,7 +468,7 @@ private:
     volatile bool fThumbRequested;    // a refresh copy was asked for to take it (a static screen has no new frames)
     uint32_t *fThumbLuma, *fThumbCount;
     uint64_t fTicks, fDropped, fReported;
-    uint64_t fWaitFailures, fWaitReleased;
+    uint64_t fWaitFailures, fWaitReleased, fWaitTimeouts;
     uint64_t fCopies, fCopyNs, fCopyMaxNs, fReadNs, fConvertNs, fWriteNs, fPrepareNs;
     // The family's queue after each swap_begin_gated (a VBL tick, a submission, a deferred completion; GopCompose.h queueTick):
     // fStalled ("ticks stalled"), a swap queued while none is current, which nothing in progress will program (0 expected, as in every
@@ -546,11 +540,6 @@ private:
     uint64_t fGpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fGpuWaits, fGpuWaitNs, fGpuWaitMaxNs, fGpuTimeouts;
     uint64_t fUnfinishedTotal = 0;
-    uint32_t fGpuFencePollMode = gopfence::Unavailable;  // atomic, sampled once per wait
-    struct sysctl_oid fGpuFencePollOid = {};
-    struct FencePollTiming {
-        uint64_t waits = 0, sleeps = 0, sleepNs = 0, lateSleeps = 0;
-    } fFencePollTiming[2];  // legacy and deadline statistics, under fCopyLock
     // The display power for other drivers (docs/policy.md 5.6): every power change call publishes "piano-display-power" (boolean),
     // and a change of it is messaged to the interested clients (kIOMessageServicePropertyChange, the property's name), always.
     // The backlight callout (boot-arg piano-backlight=2 only; without it nothing more runs): each call is then also handed to
@@ -639,6 +628,7 @@ private:
     uint32_t fColorCalls, fColorChanges, fColorSeen, fGammaCalls, fGammaChanges, fGammaHash;
     uint32_t fColorFunction[kColorFunctions];
     uint64_t fColorLast[kColorFunctions][9];
+    IOReturn fColorResult[kColorFunctions], fGammaResult;   // what the DPU answered for the last table / matrix of each function
     // native-gop-display-color-log=1 (default 0; GopColorLog.h): set_matrix / setBrightnessCorrection logged, then answered as the
     // family answers them (kIOReturnUnsupported): B1 milestone 1 records what Night Shift really sends before anything is applied.
     bool fColorLog, fDpuNightShift;
@@ -774,19 +764,6 @@ static void registerFlipLosslessSysctl()
     sysctl_register_oid(&o);
 }
 
-static int gpuFenceDeadlineSysctl(struct sysctl_oid *oid, void *arg, int, struct sysctl_req *req)
-{
-    auto *mode = static_cast<uint32_t *>(arg);
-    int value = __atomic_load_n(mode, __ATOMIC_ACQUIRE) == gopfence::Deadline;
-    const int err = sysctl_handle_int(oid, &value, 0, req);
-    if (err || !req->newptr)
-        return err;
-    if (value != 0 && value != 1)
-        return EINVAL;
-    __atomic_store_n(mode, value == 1 ? gopfence::Deadline : gopfence::Legacy, __ATOMIC_RELEASE);
-    return 0;
-}
-
 static IOPMPowerState gPowerStates[2] = {   // AppleParavirtDisplay's gPowerState
     {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
     {1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -919,18 +896,8 @@ bool NativeGopDisplay::start(IOService *provider)
     IORegistryEntry *node = adtNode(provider);
     GOPLOG("start on %s (ADT %s)\n", provider->getName(), node ? node->getName() : "?");
     uint64_t number = 0;
-    fRefreshHz = adtNumber(node, "refresh-hz", &number) ? static_cast<uint32_t>(number) : 60;
-    uint32_t contract = 0;
-    PE_parse_boot_argn("native-gop-display-120", &contract, sizeof(contract));
-    fRefreshContract = contract == 1 && !fExternal;   // D6's second display keeps its own timing (fFake.hz)
-    if (fRefreshContract)
-        fRefreshHz = 120;
-    PE_parse_boot_argn("native-gop-display-hz", &fRefreshHz, sizeof(fRefreshHz));
-    if (fRefreshHz < 30 || fRefreshHz > 240)
-        fRefreshHz = 60;
-    uint32_t modes = 0;
-    PE_parse_boot_argn("piano-dpu-modes", &modes, sizeof(modes));
-    fDpuModeHz = fExternal ? 0 : pianodpu::modes::bootModeHz(modes);
+    // Linux lists the panel's modes preferred first (panel-novatek-nt36536.c novatek_get_modes); the boot chain scans that one out.
+    fRefreshHz = pianodpu::kModes[0].hz;
     uint32_t builtin = 0;
     PE_parse_boot_argn("native-gop-display-builtin", &builtin, sizeof(builtin));
     fBuiltin = builtin == 1 && !fExternal;   // D6's second display stays external
@@ -1233,21 +1200,6 @@ bool NativeGopDisplay::start(IOService *provider)
     }
     if (fShotEnabled)
         registerShot();
-    if (gopfence::deadlineControlAvailable(fDpuModeHz, fRefreshHz, fFlipMode, fGpuFences && fGpuFenceSymbol)) {
-        auto &oid = fGpuFencePollOid;
-        oid.oid_parent = &sysctl__machdep_children;
-        oid.oid_number = OID_AUTO;
-        oid.oid_kind = static_cast<int>(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-        oid.oid_arg1 = &fGpuFencePollMode;
-        oid.oid_name = "native_gop_fence_deadline";
-        oid.oid_handler = gpuFenceDeadlineSysctl;
-        oid.oid_fmt = "I";
-        oid.oid_descr = "NativeGopDisplay 120 Hz fence poll sleep (0 legacy, 1 system-critical)";
-        oid.oid_version = SYSCTL_OID_VERSION;
-        __atomic_store_n(&fGpuFencePollMode, gopfence::Legacy, __ATOMIC_RELEASE);
-        sysctl_register_oid(&oid);
-        GOPLOG("120 Hz GPU fence poll: machdep.native_gop_fence_deadline=0 (root writes 0/1)\n");
-    }
     GOPLOG("started, display %ux%u at %u Hz, %ux%u mm, %s copies, thumbnail %s%u s (at most %u, 0: no limit)\n",
           display_width(), display_height(), fRefreshHz, fWidthMM, fHeightMM, fRefreshPolicy ? "with refresh" : "no refresh",
           fThumbPeriod ? "every " : "off: ", fThumbPeriod, fThumbLimit);
@@ -1257,10 +1209,6 @@ bool NativeGopDisplay::start(IOService *provider)
 void NativeGopDisplay::stop(IOService *provider)
 {
     GOPLOG("stop\n");
-    if (__atomic_load_n(&fGpuFencePollMode, __ATOMIC_ACQUIRE) != gopfence::Unavailable) {
-        sysctl_unregister_oid(&fGpuFencePollOid);
-        __atomic_store_n(&fGpuFencePollMode, gopfence::Unavailable, __ATOMIC_RELEASE);
-    }
     if (fShotRegistered) {
         sysctl_unregister_oid(&fShotOid);   // drains active handlers before the boot mapping is released
         fShotRegistered = false;
@@ -1270,7 +1218,7 @@ void NativeGopDisplay::stop(IOService *provider)
         fCopyThreadsSysctl = false;
     }
     if (fTrace == &gDisplayTrace && gDisplayTraceRegistered) {
-        __atomic_store_n(&gDisplayTrace.on, 0u, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&gDisplayTrace.on, ~1u, __ATOMIC_RELEASE);   // writers in flight keep their count
         sysctl_unregister_oid(&gDisplayTraceOids[1]);
         sysctl_unregister_oid(&gDisplayTraceOids[0]);
         gDisplayTraceRegistered = false;
@@ -1324,11 +1272,7 @@ bool NativeGopDisplay::start_hardware()
 {
     if (!createDisplayAttributes())
         return false;
-    if (fDpuModeHz)
-        GOPLOG("M3: display attributes published (one %lux%lu@%u timing, 8-bit SDR sRGB)\n",
-               fVideo.v_width, fVideo.v_height, fRefreshHz);
-    else
-        GOPLOG("display attributes published (one %lux%lu@%u timing, 8-bit SDR sRGB)\n", fVideo.v_width, fVideo.v_height, fRefreshHz);
+    GOPLOG("display attributes published (one %lux%lu@%u timing, 8-bit SDR sRGB)\n", fVideo.v_width, fVideo.v_height, fRefreshHz);
     fVBL = IOTimerEventSource::timerEventSource(this, vblFired);
     if (!fVBL || getWorkLoop()->addEventSource(fVBL) != kIOReturnSuccess) {   // the work loop of the family's command gate
         GOPLOG("Failed to create VBL timer\n");
@@ -1621,12 +1565,12 @@ IOReturn NativeGopDisplay::swap_begin_gated()
         }
         GOPSTATUS("%llu swaps submitted, %llu shown, %llu dropped, %llu ticks stalled (current %p), last frame %llu.%llu%% "
               "non-black mean #%06llx centre #%06llx; %llu copies mean %llu us (prepare %llu read %llu convert %llu write %llu) max %llu us, "
-              "%llu waits released\n",
+              "%llu waits released, %llu timed out\n",
               fSubmitted, fFrames, fDropped, fStalled, at<IOMFBSwapIORequest *>(this, kCurrentSwap), fLastLitPerMille / 10,
               fLastLitPerMille % 10, fLastMean, fLastCenter,
               fCopies, fCopies ? fCopyNs / fCopies / 1000 : 0, fCopies ? fPrepareNs / fCopies / 1000 : 0,
               fCopies ? fReadNs / fCopies / 1000 : 0, fCopies ? fConvertNs / fCopies / 1000 : 0, fCopies ? fWriteNs / fCopies / 1000 : 0,
-              fCopyMaxNs / 1000, fWaitReleased);
+              fCopyMaxNs / 1000, fWaitReleased, fWaitTimeouts);
         uint64_t reportNs=0;
         absolutetime_to_nanoseconds(reportNow, &reportNs);
         const PianoGpuQualificationDisplay evidence={reportNs/1000,periodNs/1000,fSubmitted,fFrames,fDropped,fCopies,
@@ -1662,21 +1606,6 @@ IOReturn NativeGopDisplay::swap_begin_gated()
         if (fGpuWaits)
             GOPSTATUS("%llu copies waited for the GPU's fence, mean %llu us max %llu us, %llu gave up after %u ms\n", fGpuWaits,
                   fGpuWaitNs / fGpuWaits / 1000, fGpuWaitMaxNs / 1000, fGpuTimeouts, fGpuFenceWaitMs);
-        if (__atomic_load_n(&fGpuFencePollMode, __ATOMIC_ACQUIRE) != gopfence::Unavailable) {
-            FencePollTiming samples[2];
-            IOLockLock(fCopyLock);
-            for (unsigned arm = 0; arm < 2; ++arm) {
-                samples[arm] = fFencePollTiming[arm];
-                fFencePollTiming[arm] = {};
-            }
-            IOLockUnlock(fCopyLock);
-            for (unsigned arm = 0; arm < 2; ++arm) {
-                const auto &s = samples[arm];
-                if (s.waits)
-                    GOPSTATUS("GPU fence poll %s: %llu waits, %llu sleeps, %llu us total sleep, %llu sleeps over 2 ms\n",
-                           arm ? "deadline" : "legacy", s.waits, s.sleeps, s.sleepNs / 1000, s.lateSleeps);
-            }
-        }
         if (fCopyMode) {   // what the copy mode saved: refresh copies not made (at this period's mean copy time), the reads' cost
             const uint64_t mean = fCopies ? fCopyNs / fCopies : 0;
             GOPSTATUS("copy mode %#x: %llu refresh copies skipped (about %llu ms of copying saved, mean copy %llu us); "
@@ -1741,12 +1670,8 @@ IOReturn NativeGopDisplay::swap_begin_gated()
     }
     uint64_t period;
     nanoseconds_to_absolutetime(1000000000ULL / fRefreshHz, &period);
-    if (fRefreshContract) {   // GopRefresh.h nextDeadline: on a grid one period apart; a submission mid-period keeps the phase
-        fVBLDue = goprefresh::nextDeadline(fVBLDue, mach_absolute_time(), period);
-        return fVBL->wakeAtTime(fVBLDue);
-    }
-    fVBLDue = mach_absolute_time() + period;
-    return fVBL->setTimeoutUS(1000000 / fRefreshHz);
+    fVBLDue = goprefresh::nextDeadline(fVBLDue, mach_absolute_time(), period);   // a submission mid-period keeps the phase
+    return fVBL->wakeAtTime(fVBLDue);
 }
 
 bool NativeGopDisplay::vsyncClientsWanted() const
@@ -1869,7 +1794,7 @@ void NativeGopDisplay::dpuVsyncActivity()
     req.size = sizeof(req);
     req.version = kPianoDpuVsyncVersion;
     req.op = kPianoDpuVsyncActivity;
-    req.idleFrames = kPianoDpuVsyncDefaultIdleFrames;
+    req.idleFrames = 0;   // PianoDpu's off delay
     if (dpu->callPlatformFunction(fDpuVsyncSymbol, false, &req, nullptr, nullptr, nullptr) == kIOReturnSuccess)
         fHwVsyncLive = req.irqLive != 0;
 }
@@ -2008,9 +1933,8 @@ IOReturn NativeGopDisplay::abort_swap_gated(IOMFBSwapIORequest *swap, IOMFBSwapI
     return ret;
 }
 
-// SwapChainTimeline.h implements the 120 Hz triple-buffered swap_wait contract across all SkyLight / CoreAnimation option modes:
-// wrap-safe retirement for any swapID <= completedSwapID, power-state delegation (modes 3/4), non-blocking poll (bit 31), and
-// bounded assert_wait_deadline waiting (<= 25 ms = 3 VBlanks at 120 Hz) woken on DPU flip latch or hardware VBlank IRQ.
+// The swap_wait contract is SwapChainTimeline.h's; the wait ends at a latch, a VBlank or a completion, or with kIOReturnTimeout at
+// the caller's deadline.
 IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsigned int swapID, unsigned int options, unsigned int timeout)
 {
     IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);
@@ -2036,7 +1960,9 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
     }
     ++fSwapWaitActive;
     const uint64_t entryVblanks = fSwapTimeline.vblankCount;
-    uint64_t deadlineAbs = 0;
+    uint64_t deadlineAbs = 0;   // timeout 0: none, as the family
+    if (timeout)
+        clock_interval_to_deadline(timeout, kMillisecondScale, &deadlineAbs);
     for (;;) {
         if (fSwapWaitStopping) {
             result = kIOReturnOffline;
@@ -2051,7 +1977,9 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
         const bool queueActive = anySwapQueueActive() || fSubmittingSwaps != 0;
         if (!queueActive)
             fSwapTimeline.reconcileIdleQueue();
-        const gopswap::WaitDecision decision = fSwapTimeline.evaluate(swapID, options, timeout, entryVblanks, queueActive);
+        const bool deadlinePassed = deadlineAbs && mach_absolute_time() >= deadlineAbs;
+        const gopswap::WaitDecision decision =
+            fSwapTimeline.evaluate(swapID, options, timeout, entryVblanks, queueActive, deadlinePassed);
         if (decision.verdict == gopswap::WaitVerdict::CompleteNow) {
             fWaitReleased++;
             result = kIOReturnSuccess;
@@ -2061,19 +1989,17 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
             result = kIOReturnBusy;
             break;
         }
-        const uint64_t nowAbs = mach_absolute_time();
-        if (!deadlineAbs) {
-            uint64_t budgetAbs = 0;
-            nanoseconds_to_absolutetime(decision.waitBudgetNs, &budgetAbs);
-            deadlineAbs = nowAbs + budgetAbs;
-        }
-        if (nowAbs >= deadlineAbs) {
-            fWaitReleased++;
-            result = kIOReturnSuccess;
+        if (decision.verdict == gopswap::WaitVerdict::TimedOut) {
+            fWaitTimeouts++;
+            result = kIOReturnTimeout;
             break;
         }
-        // XNU osfmk/kern/sched_prim.c & Linux panel-novatek-nt36536.c (3 VBlanks = 25 ms bound): arm wait under fSwapWaitLock.
-        const wait_result_t wr = assert_wait_deadline(reinterpret_cast<event_t>(&fSwapTimeline), THREAD_ABORTSAFE, deadlineAbs);
+        // Armed under fSwapWaitLock, woken by a flip latch, a hardware VBlank or a completion. Without a deadline the state is looked
+        // at again every 5 s, the family's own sleep slice (swap_wait_gated: clock_interval_to_deadline(5000, kMillisecondScale)).
+        uint64_t sliceAbs = 0;
+        clock_interval_to_deadline(5000, kMillisecondScale, &sliceAbs);
+        const wait_result_t wr = assert_wait_deadline(reinterpret_cast<event_t>(&fSwapTimeline), THREAD_ABORTSAFE,
+                                                      deadlineAbs && deadlineAbs < sliceAbs ? deadlineAbs : sliceAbs);
         IOLockUnlock(waitLock);
         wait_result_t blockRes = wr;
         if (wr == THREAD_WAITING)
@@ -3033,9 +2959,6 @@ bool NativeGopDisplay::waitGpuFence(uint32_t fence, bool *answered)
     if (!gpu)
         return false;
     const uint64_t start = mach_absolute_time();
-    const uint32_t mode = __atomic_load_n(&fGpuFencePollMode, __ATOMIC_ACQUIRE);
-    const bool deadline = mode == gopfence::Deadline;
-    FencePollTiming sample;
     const auto elapsed = [start] {
         uint64_t ns = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
@@ -3045,34 +2968,9 @@ bool NativeGopDisplay::waitGpuFence(uint32_t fence, bool *answered)
         uint32_t submitted = 0;
         return gpu->callPlatformFunction(fGpuFenceSymbol, false, &submitted, retired, nullptr, nullptr) == kIOReturnSuccess;
     };
-    const auto sleepPoll = [&](uint32_t delayNs) {
-        const uint64_t before = mode == gopfence::Unavailable ? 0 : elapsed();
-        if (deadline) {
-            // The interval uses a 1 ns scale. Only the display worker waits on this channel.
-            if (assert_wait_timeout_with_leeway(reinterpret_cast<event_t>(&fGpuFencePollMode), THREAD_UNINT,
-                    TIMEOUT_URGENCY_SYS_CRITICAL | TIMEOUT_URGENCY_LEEWAY, delayNs, 0, 1) == THREAD_WAITING)
-                thread_block(THREAD_CONTINUE_NULL);
-        } else {
-            IOSleep(1);
-        }
-        if (mode != gopfence::Unavailable) {
-            const uint64_t slept = elapsed() - before;
-            sample.sleeps++;
-            sample.sleepNs += slept;
-            sample.lateSleeps += slept > 2 * gopfence::kPollNs;
-        }
-    };
-    const auto result = gopfence::wait(fence, fGpuFenceWaitMs * 1000000ull, deadline, readFence, elapsed, sleepPoll);
+    const auto result = gopfence::wait(fence, fGpuFenceWaitMs * 1000000ull, readFence, elapsed,
+                                       [](uint32_t ns) { IOSleep(ns / 1000000); });
     const uint64_t waited = elapsed();
-    if (mode != gopfence::Unavailable) {
-        IOLockLock(fCopyLock);
-        auto &sum = fFencePollTiming[deadline ? 1 : 0];
-        sum.waits++;
-        sum.sleeps += sample.sleeps;
-        sum.sleepNs += sample.sleepNs;
-        sum.lateSleeps += sample.lateSleeps;
-        IOLockUnlock(fCopyLock);
-    }
     *answered = result.answered;
     if (result.timedOut)
         fGpuTimeouts++;
@@ -4059,63 +3957,15 @@ static bool appendTiming(OSArray *timings, OSArray *colors, uint32_t id, uint32_
     return ok;
 }
 
-IOReturn NativeGopDisplay::setPianoDpuMode(unsigned hz, unsigned &verifiedHz)
-{
-    IOService *dpu = dpuService(true);
-    return dpu ? dpu->callPlatformFunction("PianoDpuMode", false, reinterpret_cast<void *>(uintptr_t(hz)), &verifiedHz, nullptr, nullptr)
-               : kIOReturnNotReady;
-}
-
 // All timings share one 8-bit SDR sRGB color element.
 bool NativeGopDisplay::createDisplayAttributes()
 {
-    if (fDpuModeHz) {
-        using namespace pianodpu::modes;
-        IOReturn status = kIOReturnUnsupported;
-        unsigned verifiedHz = 0;
-        if (fVideo.v_width == pianodpu::kPanelWidth && fVideo.v_height == pianodpu::kPanelHeight) {
-            // The survey and flip ladder run on separate threads. Verify scanout before the family registers us.
-            for (unsigned attempt = 0; attempt < 80; ++attempt) {
-                status = setPianoDpuMode(fDpuModeHz, verifiedHz);
-                if (status != kIOReturnNotReady)
-                    break;
-                IOSleep(50);
-            }
-        }
-        if (status == kIOReturnOffline) {
-            GOPLOG("M3: scanout recovery could not be verified\n");
-            return false;
-        }
-        if (status == kIOReturnSuccess || status == kIOReturnAborted) {
-            if (!verifiedHz) return false;
-            fRefreshHz = verifiedHz;
-            fRefreshContract = true;
-        } else {
-            if (fDpuModeHz != kBootModeHz) {
-                GOPLOG("M3 initial %u Hz mode could not be verified (%#x)\n", fDpuModeHz, status);
-                return false;
-            }
-            fDpuModeHz = 0;
-            GOPLOG("M3 initial 60 Hz mode refused (%#x), publishing the boot profile's single timing\n", status);
-        }
-    }
-    // native-gop-display-120: IOMFBDisplayRefresh first (start_hardware runs before the family registers us; WindowServer reads it once,
-    // in AppleDisplay::update_display_limits), so a refusal can still fall back to the old 60 Hz contract before any timing is published.
-    if (fRefreshContract) {
-        uint64_t words[goprefresh::kWords] = {};
-        get_timing_attributes_gated(reinterpret_cast<IOMFB::RefreshTimingAttributes *>(words), false);
-        const bool published = iomfbSetDisplayRefreshProperties(this);
-        GOPLOG("refresh contract: %u Hz: timing element %u<<16, IOMFBDisplayRefresh %s (min = max interval %#llx 32.32 s = %llu ns, %llu "
-               "mach ticks; step 0), VBL tick on absolute deadlines\n", fRefreshHz, fRefreshHz, published ? "published" : "NOT published",
-               static_cast<unsigned long long>(words[goprefresh::kMinFixed]),
-               static_cast<unsigned long long>(goprefresh::periodNs(fRefreshHz)), static_cast<unsigned long long>(words[goprefresh::kMinAbs]));
-        if (!published) {   // never a half-told rate: the old contract whole (60 Hz timing, the family's slot, the relative tick)
-            if (fDpuModeHz)
-                return false;
-            fRefreshContract = false;
-            fRefreshHz = 60;
-            GOPLOG("refresh contract refused: back to 60 Hz\n");
-        }
+    // IOMFBDisplayRefresh first: WindowServer reads it once (AppleDisplay::update_display_limits), before any timing.
+    uint64_t words[goprefresh::kWords] = {};
+    get_timing_attributes_gated(reinterpret_cast<IOMFB::RefreshTimingAttributes *>(words), false);
+    if (!iomfbSetDisplayRefreshProperties(this)) {
+        GOPLOG("IOMFBDisplayRefresh (%u Hz) not published\n", fRefreshHz);
+        return false;
     }
     uint32_t width = static_cast<uint32_t>(fVideo.v_width), height = static_cast<uint32_t>(fVideo.v_height);
     bool done = false;
@@ -4133,7 +3983,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         at<uint32_t>(color, kElementScore) = kColorID;
         if (!colors->setObject(color) || !timingColors->setObject(color))
             break;
-        const auto *mode = fDpuModeHz ? pianodpu::modes::modeByHz(fRefreshHz) : nullptr;
+        const auto *mode = fExternal ? nullptr : pianodpu::modes::modeByHz(fRefreshHz);
         if (!appendTiming(timings, timingColors, kTimingID, width, height, fRefreshHz, mode))
             break;
         // The serial number is the size: WindowServer keeps the chosen mode per display identity. LegacyManufacturerID is the EDID
@@ -4234,13 +4084,10 @@ bool NativeGopDisplay::createDisplayAttributes()
     return true;
 }
 
-// IOMobileFramebufferLegacy::get_timing_attributes_gated (27.3 slot 423): the refresh interval range. The family's own (kept with the
-// contract off) fills 1/60 s whatever the mode and returns 1, which its callers (setDisplayRefreshProperties, dropDummySwaps_gated)
-// test as true; this one fills fRefreshHz's period as both minimum and maximum (the panel's rate is fixed) and returns the same 1.
+// IOMobileFramebufferLegacy::get_timing_attributes_gated (27.3 slot 423): the family's own fills 1/60 s whatever the mode; this one
+// fills fRefreshHz's period as both minimum and maximum (the rate is fixed) and returns 1, which its callers test as true.
 IOReturn NativeGopDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *attributes, bool fixed) const
 {
-    if (!fRefreshContract)
-        return IOMobileFramebufferLegacy::get_timing_attributes_gated(attributes, fixed);
     uint64_t *words = reinterpret_cast<uint64_t *>(attributes);
     if (!words || !goprefresh::fixedAttributes(fRefreshHz, [](uint64_t ns) {uint64_t abs = 0; nanoseconds_to_absolutetime(ns, &abs); return abs;},
                                                words))
@@ -4257,12 +4104,12 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
     if (colorID != kColorID)
         return kIOReturnBadArgument;
     if (timingID != kTimingID)
-        return fDpuModeHz ? kIOReturnUnsupported : kIOReturnBadArgument;
+        return kIOReturnBadArgument;
     at<uint32_t>(this, kDisplayWidth) = static_cast<uint32_t>(fVideo.v_width);
     at<uint32_t>(this, kDisplayHeight) = static_cast<uint32_t>(fVideo.v_height);
     setProperty("DisplayWidth", fVideo.v_width, 32);
     setProperty("DisplayHeight", fVideo.v_height, 32);
-    if (!setProperty("DPTimingModeId", timingID, 32) && fDpuModeHz)
+    if (!setProperty("DPTimingModeId", timingID, 32))
         return kIOReturnNoResources;
     if (fDpuNightShift)
         nightShiftCall("PianoDpuNightShiftModeSet");
@@ -4291,13 +4138,14 @@ IOReturn NativeGopDisplay::surface_layer_unmap(IOMFB::AP::DisplayedData *, unsig
 IOReturn NativeGopDisplay::set_display_device(unsigned int) {return kIOReturnSuccess;}
 IOReturn NativeGopDisplay::get_gamma_table(IOMFBGammaTable *) {return kIOReturnUnsupported;}
 
-// piano-dpu-pcc: the gamma table's first 16 words logged when it changes (its layout is what B1d-0 is for) and the table handed to
-// PianoDpu; with piano-dpu-pcc=2 PianoDpu reads 771 words (3 x 257, the 0xc0c-byte layout DpuPcc.h assumes) and fits a diagonal.
-// Without the argument this is the stub it was (success, nothing done).
+// Success only when the DPU applied the table (piano-dpu-pcc=2 fits ramps that are scaled copies of each other to a PCC diagonal);
+// otherwise kIOReturnUnsupported, the family's own answer: there is no gamma LUT programmed.
 IOReturn NativeGopDisplay::set_gamma_table(IOMFBGammaTable *table)
 {
-    if (!fDpuPcc || !table)
-        return kIOReturnSuccess;
+    if (!table)
+        return kIOReturnBadArgument;
+    if (!fDpuPcc)
+        return kIOReturnUnsupported;
     const uint32_t *w = reinterpret_cast<const uint32_t *>(table);
     const unsigned words = fDpuPcc >= 2 ? kGammaWords : 16;
     uint32_t hash = 2166136261u;
@@ -4305,17 +4153,17 @@ IOReturn NativeGopDisplay::set_gamma_table(IOMFBGammaTable *table)
         hash = (hash ^ w[i]) * 16777619u;
     fGammaCalls++;
     if (fGammaChanges && hash == fGammaHash)
-        return kIOReturnSuccess;
+        return fGammaResult;
     fGammaHash = hash;
     if (++fGammaChanges <= 8 || fGammaChanges % 100 == 0)
         GOPLOG("set_gamma_table #%u (call %u): %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x%s\n",
               fGammaChanges, fGammaCalls, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14],
               w[15], fDpuPcc >= 2 ? " (771 words handed over)" : "");
     IOService *dpu = dpuService(true);
-    if (dpu)
-        dpu->callPlatformFunction("PianoDpuGammaTable", false, const_cast<uint32_t *>(w), reinterpret_cast<void *>(uintptr_t(fDpuPcc >= 2 ? kGammaWords : 0)),
-                                  nullptr, nullptr);
-    return kIOReturnSuccess;
+    fGammaResult = dpu ? dpu->callPlatformFunction("PianoDpuGammaTable", false, const_cast<uint32_t *>(w),
+                                                   reinterpret_cast<void *>(uintptr_t(fDpuPcc >= 2 ? kGammaWords : 0)), nullptr, nullptr)
+                       : kIOReturnNotReady;
+    return fGammaResult;
 }
 IOReturn NativeGopDisplay::set_color_remap_mode(DisplayColorRemapMode mode)
 {
@@ -4327,13 +4175,12 @@ IOReturn NativeGopDisplay::get_color_remap_mode(DisplayColorRemapMode *mode) con
     *mode = fColorRemapMode;
     return kIOReturnSuccess;
 }
-// piano-dpu-pcc: each new matrix of a function logged as its nine 64-bit words (taken to be S31.32, DpuPcc.h; B1d-0 checks that) and
-// handed to PianoDpu's PCC; the same matrix again (it may come with every swap) is only counted. Without the argument this is the
-// stub it was.
+// Each new matrix of a function handed to PianoDpu's PCC (a 3x3 matrix, no constant term); the same matrix again is only counted.
+// Success only when the PCC took it: a matrix with offsets, or with no PCC owner, is kIOReturnUnsupported, as the family answers.
 IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, IOMFBColorMatrixFunction function, unsigned int arg)
 {
     if (!fDpuPcc)
-        return kIOReturnSuccess;
+        return kIOReturnUnsupported;
     uint64_t raw[9] = {
         1ULL << 32, 0, 0,
         0, 1ULL << 32, 0,
@@ -4343,6 +4190,12 @@ IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, 
 #if NATIVE_GOP_IOMFB_ABI == 2
         // macOS 27.3 s_swap_set_color_matrix passes a 120-byte IOMFBColorFixedMatrix:
         // pre_offset[3], 3x3 S31.32 matrix at +24 bytes, post_offset[3].
+        uint64_t offsets[6];
+        memcpy(offsets, matrix, 24);
+        memcpy(offsets + 3, reinterpret_cast<const uint8_t *>(matrix) + 96, 24);
+        for (uint64_t o : offsets)
+            if (o)
+                return kIOReturnUnsupported;
         memcpy(raw, reinterpret_cast<const uint8_t *>(matrix) + 24, sizeof(raw));
 #else
         memcpy(raw, matrix, sizeof(raw));
@@ -4351,7 +4204,7 @@ IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, 
     const uint32_t f = static_cast<uint32_t>(function), slot = f % kColorFunctions;
     fColorCalls++;
     if ((fColorSeen >> slot & 1) && fColorFunction[slot] == f && !memcmp(fColorLast[slot], raw, sizeof(raw)))
-        return kIOReturnSuccess;
+        return fColorResult[slot];
     fColorSeen |= 1u << slot;
     fColorFunction[slot] = f;
     memcpy(fColorLast[slot], raw, sizeof(raw));
@@ -4360,10 +4213,10 @@ IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, 
               "%016llx %016llx %016llx\n", fColorChanges, fColorCalls, f, arg, raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
               raw[8]);
     IOService *dpu = dpuService(true);
-    if (dpu)
-        dpu->callPlatformFunction("PianoDpuColorMatrix", false, raw, reinterpret_cast<void *>(uintptr_t(f)), reinterpret_cast<void *>(uintptr_t(arg)),
-                                  nullptr);
-    return kIOReturnSuccess;
+    fColorResult[slot] = dpu ? dpu->callPlatformFunction("PianoDpuColorMatrix", false, raw, reinterpret_cast<void *>(uintptr_t(f)),
+                                                         reinterpret_cast<void *>(uintptr_t(arg)), nullptr)
+                             : kIOReturnNotReady;
+    return fColorResult[slot];
 }
 
 IOReturn NativeGopDisplay::nightShiftCall(const char *name, void *value)
