@@ -30,18 +30,17 @@ using namespace sm8750thermal;
 extern "C" {
 void adreno830_dcvs_park(void);
 void adreno830_dcvs_park_if_above(uint32_t requiredKhz);
-uint32_t erhai_gpu_max_mhz(void);
-int32_t adreno830_thermal_state(uint32_t *flags);
-volatile int32_t sm8750_thermal_state;
+// The fused bin's GPU levels in kHz, lowest first, up to the effective top; returns how many.
+uint32_t erhai_gpu_levels_khz(uint32_t *khz, uint32_t capacity);
+// The reported thermal state (envelope::Stage), -1 while unknown: before the first poll and after stop.
+volatile int32_t sm8750_thermal_state = -1;
 int reboot_kernel(int howto, char *message);
 }
 
 namespace {
-// Configuration is atomic; mode 2 switches on scheduler events via SCMI fast channels,
-// while the 100 ms poll loop computes per-domain thermal/cap ceilings and publishes stats.
-// 0 restores the boot level, 1 fixes the requested kHz, 2 follows schedutil event-driven demand (Governor.h).
+// Mode 2 switches on scheduler events (Governor.h); the poll reads TSENS, applies the cooling states and publishes.
 constexpr unsigned kThermalPeriodMs = 100;
-// Pre-existing 1 s XO/connector ADC poll and 60 s log cadence (5ebdf75, 01c9e00).
+// The XO and connector thermistors are read every second: the XO zone's trip-crossing latency.
 constexpr uint64_t kXoPollTicks = 1000 / kThermalPeriodMs, kLogPollTicks = 60000 / kThermalPeriodMs;
 constexpr bool shouldPollXo(uint64_t tickNum) { return (tickNum % kXoPollTicks) == 0; }
 constexpr bool shouldLog(uint64_t tickNum) { return (tickNum % kLogPollTicks) == 0; }
@@ -189,12 +188,9 @@ class Sm8750Thermal : public IOService {
     char fastSwitchReason[128]{};
     int appliedClassPolicy = -1;
     void applyClassPolicy();
-    envelope::DomainEnvelope cpuEnv[2]{};
-    uint32_t cpuPermille[2] = {1000u, 1000u};
-    int hottestCpuDeciC[2] = {-2049, -2049};
-    envelope::GpuEnvelope gpuEnv{};
+    envelope::Zones zones{};
+    int hottestDeciC[3] = {-2049, -2049, -2049};   // the passive zones of CPU cluster 0, CPU cluster 1 and the GPU
     envelope::GpuVote gpuVote{};
-    unsigned xoStage = 0, lastPressure[2]{};
     int publishedThermalState = -1;
     uint32_t publishedWarningLevel = UINT32_MAX;
     uint32_t publishedSpeedLimitPct = 0;
@@ -213,7 +209,7 @@ class Sm8750Thermal : public IOService {
     void initAdc();
     void readConnectors();
     void publishThermalPressure(envelope::Stage stage, uint32_t speedLimitPct, int peakCpuDeciC);
-    void scaleCpu(unsigned domain, unsigned thermalCeilingLevel, unsigned pressure, uint64_t now, bool critical);
+    void scaleCpu(unsigned domain, unsigned thermalCeilingLevel, unsigned coolingState, uint64_t now, bool critical);
     void poll();
     void cleanup();
     static void tick(OSObject *owner, IOTimerEventSource *) { static_cast<Sm8750Thermal *>(owner)->poll(); }
@@ -419,7 +415,7 @@ void Sm8750Thermal::publishThermalPressure(envelope::Stage stage, uint32_t speed
     }
 }
 
-void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned pressure, uint64_t now, bool critical) {
+void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned coolingState, uint64_t now, bool critical) {
     auto &dom = domains[d];
     if (!dom.count) return;
     const int rawMode = __atomic_load_n(&cpuMode, __ATOMIC_RELAXED);
@@ -510,11 +506,10 @@ void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned 
     char name[48];
     snprintf(name, sizeof(name), "cpu%u-target-khz", d); setProperty(name, dom.levels[publishedTarget].khz, 32);
     snprintf(name, sizeof(name), "cpu%u-ceiling-khz", d); setProperty(name, dom.levels[ceiling].khz, 32);
-    snprintf(name, sizeof(name), "cpu%u-thermal-pressure", d); setProperty(name, pressure, 32);
-    snprintf(name, sizeof(name), "cpu%u-thermal-permille", d); setProperty(name, cpuPermille[d], 32);
-    if (hottestCpuDeciC[d] > -2049) {
+    snprintf(name, sizeof(name), "cpu%u-cooling-state", d); setProperty(name, coolingState, 32);
+    if (hottestDeciC[d] > -2049) {
         snprintf(name, sizeof(name), "cpu%u-temp-deci-c", d);
-        setProperty(name, uint64_t(uint32_t(hottestCpuDeciC[d])), 32);
+        setProperty(name, uint64_t(uint32_t(hottestDeciC[d])), 32);
     }
     snprintf(name, sizeof(name), "cpu%u-boost-samples", d); setProperty(name, boostSamples[d], 64);
     snprintf(name, sizeof(name), "cpu%u-level-changes", d);
@@ -535,17 +530,20 @@ void Sm8750Thermal::poll() {
     const uint64_t tickNum = polls++;
     const bool doXo = adcReady && shouldPollXo(tickNum);
     const bool doLog = shouldLog(tickNum);
+    const uint64_t nowMs = nowUs(nullptr) / 1000;
     applyClassPolicy();
+    uint32_t gpuLevels[scmi::kMaxLevels];
+    uint32_t gpuLevelCount = erhai_gpu_levels_khz(gpuLevels, scmi::kMaxLevels);
+    if (gpuLevelCount > scmi::kMaxLevels) gpuLevelCount = scmi::kMaxLevels;
+    zones.setMaxState(envelope::kGpu, gpuLevelCount ? gpuLevelCount - 1 : 0);
     bool critical = false;
-    envelope::GpuScan gpuScan;
     for (unsigned c = 0; c < 4; ++c) {
         if (!tm[c].base) continue;
         int peak = -2049, passivePeak = -2049;
         unsigned hottest = 0, valid = 0;
-        for (unsigned s = 0; s < erhai::tsens[c].count; ++s) {
+        for (unsigned s = 0; s < erhai::tsens[c].count && s < envelope::Zones::kTsensSensors; ++s) {
             // Linux tsens_read_temp (drivers/thermal/qcom/tsens.c, MAX_READ_RETRY): up to three reads for a sample with the
             // VALID bit; without one, the second read when it equals the first, else the third when it equals the second.
-            // A sensor read once and skipped on a clear VALID bit dropped out of 5-9 % of the samples on this tablet.
             uint32_t reads[3] = {}, raw = 0;
             bool got = false;
             for (unsigned r = 0; r < 3 && !got; ++r) {
@@ -561,18 +559,11 @@ void Sm8750Thermal::poll() {
             if (temp & 0x800) temp -= 4096;
             if (temp > peak) { peak = temp; hottest = s; }
             ++valid;
-            if (temp >= erhai::critical) critical = true;
-            if (s == 0 || s > erhai::tsens[c].passiveLast) continue;
-            if (c < 2) {
-                if (temp > passivePeak) passivePeak = temp;
-            } else if (c == 2) {
-                gpuScan.sample(temp, got);
-            }
+            if (temp * 100 >= erhai::criticalMilliC) critical = true;
+            zones.sample(zones.tsens[c][s], temp * 100, nowMs);
+            if (c < 3 && s >= 1 && s <= erhai::tsens[c].passiveLast && temp > passivePeak) passivePeak = temp;
         }
-        if (c < 2 && passivePeak > -2049) {
-            hottestCpuDeciC[c] = passivePeak;
-            cpuEnv[c].update(passivePeak);
-        }
+        if (c < 3 && passivePeak > -2049) hottestDeciC[c] = passivePeak;
         if (doLog || critical) {
             if (valid) IOLog("Sm8750Thermal: TSENS%u peak s%u = %d deci-C (%u valid)\n", c, hottest, peak, valid);
             else IOLog("Sm8750Thermal: TSENS%u no valid sensors\n", c);
@@ -580,8 +571,16 @@ void Sm8750Thermal::poll() {
     }
     if (critical) {
         const uint64_t critNow = mach_absolute_time();
-        for (unsigned d = 0; d < 2; ++d) scaleCpu(d, 0u, 3u, critNow, true);
-        publishThermalPressure(envelope::Stage::Critical, 15u, erhai::critical);
+        uint32_t speedPct = 100u;
+        for (unsigned d = 0; d < 2; ++d) {
+            scaleCpu(d, 0u, 0u, critNow, true);
+            if (domains[d].count) {
+                const uint32_t pct = envelope::cpuSpeedLimitPercent(domains[d].levels[0].khz,
+                                                                    domains[d].levels[domains[d].count - 1].khz);
+                if (pct < speedPct) speedPct = pct;
+            }
+        }
+        publishThermalPressure(envelope::Stage::Critical, speedPct, erhai::criticalMilliC / 100);
         adreno830_dcvs_park();
         if (!halting) {
             halting = true;
@@ -595,48 +594,41 @@ void Sm8750Thermal::poll() {
         adc::Reading reading;
         auto err = adc.convert(adc::xo, reading);
         if (err == adc::Err::none) {
-            int t = reading.milliC;
-            if (t >= erhai::xoUpper) xoStage = 2;
-            else if (!xoStage && t >= erhai::xoPassive) xoStage = 1;
-            else if (t < erhai::xoClear) xoStage = 0;
-            if (doLog || t >= erhai::xoHot) IOLog("Sm8750Thermal: XO %d mC stage %u\n", t, xoStage);
-        } else if (doLog || adc.stopped != adc::Err::none) {
-            IOLog("Sm8750Thermal: XO unavailable (%s)\n", adc::errName(err));
-            if (adc.stopped != adc::Err::none) adcReady = false;
+            zones.sample(zones.xo, reading.milliC, nowMs);
+            setProperty("xo-mC", uint64_t(uint32_t(reading.milliC)), 32);
+            if (doLog || zones.xo.hotState.reached) IOLog("Sm8750Thermal: XO %d mC\n", reading.milliC);
+        } else {
+            removeProperty("xo-mC");
+            if (doLog || adc.stopped != adc::Err::none) {
+                IOLog("Sm8750Thermal: XO unavailable (%s)\n", adc::errName(err));
+                if (adc.stopped != adc::Err::none) adcReady = false;
+            }
         }
         readConnectors();
     }
-    gpuEnv.update(gpuScan);
     const uint64_t now = mach_absolute_time();
+    uint32_t speedPct = 100u;
     for (unsigned d = 0; d < 2; ++d) {
-        cpuPermille[d] = gpuEnv.cpuCeiling(envelope::packageCoupledPermille(cpuEnv[d], cpuEnv[1u - d]));
-        const envelope::Stage peerCrit =
-            cpuEnv[1u - d].stage == envelope::Stage::Critical ? envelope::Stage::Critical : envelope::Stage::Nominal;
-        lastPressure[d] = unsigned(envelope::combineSystemStage(cpuEnv[d].stage, peerCrit, gpuEnv.pressure(), xoStage));
         if (!domains[d].count) continue;
-        const unsigned envCeiling = envelope::ceilingLevelForPermille(domains[d], cpuPermille[d], xoStage);
-        scaleCpu(d, envCeiling, lastPressure[d], now, false);
+        const unsigned state = zones.cdev[d].state;
+        const unsigned level = envelope::cpuCeilingLevel(domains[d], state);
+        scaleCpu(d, level, state, now, false);
+        const uint32_t pct = envelope::cpuSpeedLimitPercent(domains[d].levels[level].khz,
+                                                            domains[d].levels[domains[d].count - 1].khz);
+        if (pct < speedPct) speedPct = pct;
     }
-    const unsigned required = gpuEnv.passiveTrip ? erhai::lowestGpuKhz : (xoStage ? erhai::xoGpuKhz : 0u);
-    gpuVote.update(gpuEnv.ceilingKhz(erhai_gpu_max_mhz(), xoStage), required, gpuCeiling, adreno830_dcvs_park_if_above);
-    const envelope::Stage sysStage =
-        envelope::combineSystemStage(cpuEnv[0].stage, cpuEnv[1].stage, gpuEnv.pressure(), xoStage);
-    uint32_t effPermille = cpuPermille[0] < cpuPermille[1] ? cpuPermille[0] : cpuPermille[1];
-    if (xoStage >= 2u) effPermille = 0u;
-    else if (xoStage == 1u && effPermille > 880u) effPermille = 880u;
-    const uint32_t minDomKhz = domains[1].count ? domains[1].levels[0].khz : (domains[0].count ? domains[0].levels[0].khz : 0u);
-    const uint32_t maxDomKhz = domains[1].count ? domains[1].levels[domains[1].count - 1].khz
-                                                : (domains[0].count ? domains[0].levels[domains[0].count - 1].khz : 0u);
-    const uint32_t speedPct = envelope::cpuSpeedLimitPercent(effPermille, minDomKhz, maxDomKhz);
-    const int peakCpu = hottestCpuDeciC[0] > hottestCpuDeciC[1] ? hottestCpuDeciC[0] : hottestCpuDeciC[1];
-    publishThermalPressure(sysStage, speedPct, peakCpu);
-    if (doLog) {
-        uint32_t flags = 0;
-        int temperature = adreno830_thermal_state(&flags);
-        IOLog("Sm8750Thermal: GPU %d deci-C flags %#x; thermal state %d (CPU peak %d/%d deci-C, permille %u/%u)\n",
-              temperature, flags, sm8750_thermal_state, hottestCpuDeciC[0], hottestCpuDeciC[1],
-              cpuPermille[0], cpuPermille[1]);
-    }
+    const unsigned gpuState = zones.cdev[envelope::kGpu].state;
+    const uint32_t gpuCap = envelope::gpuCeilingKhz(gpuLevels, gpuLevelCount, gpuState);
+    gpuVote.update(gpuCap, gpuCap, gpuCeiling, adreno830_dcvs_park_if_above);
+    setProperty("gpu-cooling-state", gpuState, 32);
+    setProperty("gpu-ceiling-khz", gpuCap, 32);
+    if (hottestDeciC[2] > -2049) setProperty("gpu-temp-deci-c", uint64_t(uint32_t(hottestDeciC[2])), 32);
+    const int peakCpu = hottestDeciC[0] > hottestDeciC[1] ? hottestDeciC[0] : hottestDeciC[1];
+    publishThermalPressure(zones.stage(), speedPct, peakCpu);
+    if (doLog)
+        IOLog("Sm8750Thermal: thermal state %d (CPU %d/%d deci-C, states %u/%u; GPU %d deci-C, state %u, %u kHz)\n",
+              sm8750_thermal_state, hottestDeciC[0], hottestDeciC[1], zones.cdev[0].state, zones.cdev[1].state,
+              hottestDeciC[2], gpuState, gpuCap);
     timer->setTimeoutMS(kThermalPeriodMs);
 }
 
@@ -698,6 +690,7 @@ bool Sm8750Thermal::prepareHardware() {
         schedState.domains[d] = domains[d];
         if (!domains[d].count) continue;
         schedState.maxKhz[d] = domains[d].levels[domains[d].count - 1].khz;
+        zones.setMaxState(d, domains[d].count - 1);
         const uint32_t initKhz = saved[d] >= 0 ? domains[d].levels[saved[d]].khz : schedState.maxKhz[d];
         __atomic_store_n(&schedState.curKhz[d], initKhz, __ATOMIC_RELEASE);
         __atomic_store_n(&schedState.sched[d].nextLevel, saved[d] >= 0 ? uint32_t(saved[d]) : 0u, __ATOMIC_RELEASE);
@@ -759,6 +752,7 @@ void Sm8750Thermal::stop(IOService *provider) {
         }
     }
     if (gpuVote.acceptedKhz) gpuCeiling(0);
+    __atomic_store_n(&sm8750_thermal_state, -1, __ATOMIC_RELEASE);
     cleanup();
     IOService::stop(provider);
 }
