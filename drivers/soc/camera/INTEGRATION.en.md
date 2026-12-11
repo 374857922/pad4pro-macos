@@ -37,13 +37,13 @@ DMA uses managed, physically contiguous memory, checking every page with `pmap_v
 
 The service needs no boot argument: once published it waits for client requests. Output is native BGGR with black level 64; the userspace ISP rotates it 180 degrees. Both sensors run 2x2 binning (rear 2104x1560, front 1632x1224, about 30 fps). Test patterns are unimplemented and explicit requests fail rather than returning scene frames as patterns.
 
-Live streaming (ABI 2) publishes every sensor frame (~30 fps in binning mode) using two alternating DMA targets inside the 16 MiB early reserve: once a `BUF_DONE` completes, the driver arms the other target immediately while the CPU consumes the completed one, and drains any in-flight target before disabling the write master. Bounded capture (ABI 1) always uses one target. The stop line `abi2 live stopped …` appends `sof`, `bufdone`, `missed` (frames the hardware did not write), `slotfull` (frames dropped with all three slots occupied), `drained` (the in-flight target waited for before stopping, not published), and `targets`.
+Live streaming (ABI 2) publishes every sensor frame (~30 fps in binning mode) using two alternating DMA targets inside the 16 MiB early reserve: once a `BUF_DONE` completes, the driver arms the other target immediately while the CPU consumes the completed one, and drains any in-flight target before disabling the write master. The stop line `abi2 live stopped …` appends `sof`, `bufdone`, `missed` (frames the hardware did not write), `slotfull` (frames dropped with all three slots occupied), `drained` (the in-flight target waited for before stopping, not published), and `targets`.
 
 ## Dedicated app and CLI
 
 The installation files are `output/utilities/install/Applications/ErhaiCamera.app` and `output/utilities/install/usr/local/bin/erhai-camera`. The full desktop recipe places them on the Data volume at `/Applications/ErhaiCamera.app` and `/usr/local/bin/erhai-camera`, without a camera LaunchDaemon. Compilation and linking target arm64e through the existing container compiler and Apple linker socket. Both clients carry the `org.erhai.camera.client` entitlement and access the driver through ABI 2.
 
-The app provides front/rear selection, continuous frame preview and PNG saving. The CLI supports `--status`, `--rear PNG`, `--front PNG` and `--frames N`; the last option captures N frames and saves only the final frame, without producing a video.
+The app provides front/rear selection, continuous frame preview and PNG saving. The CLI supports `--probe`, `--rear PNG`, `--front PNG` and `--frames N`; the last option captures N frames and saves only the final frame, without producing a video.
 
 CLI `--probe` starts both sensors and takes frames; it is not the L1 survey. Closing the window cancels reception and waits for worker cleanup. Kernel clientClose also waits for power-down and returns an error on timeout instead of claiming completion. Actual DMA faults retain quarantined resources so memory cannot be freed while hardware may still access it.
 

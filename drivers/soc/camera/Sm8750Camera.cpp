@@ -48,20 +48,10 @@ namespace {
 constexpr uint32_t kTag = 0x43414d31u;   // camera lock owner tag
 
 
-// Level 5 (the user client, first version: one capture per call; Sm8750CameraABI.h): the request words under gServeLock, the last
-// capture's description, and memory type 0 (the last capture's RAW10 frame, kRawCap bytes: the rear's 16 MiB frame buffer's worth).
-constexpr uint64_t kRawCap = 16ull << 20;
-static_assert(kLiveArenaCap == kRawCap, "two live targets must fit the early DMA reserve");
+// The early DMA reserve: the live stream's two targets (CameraStream.h pairLayout) in binning mode.
+constexpr uint64_t kDmaReserveBytes = kLiveArenaCap;
 IOLock *gServeLock;
-bool gRequestPending, gRequestDone, gRequestAbandoned, gServing;
-IOReturn gRequestResult;
-Sm8750CameraCaptureArgs gRequest;
-Sm8750CameraFrameInfo gInfo;
-IOBufferMemoryDescriptor *gRawMem;
-uint8_t *gRawBytes;
-bool gKeepFrame;      // the next level-3 frameReady copies the frame into gRawMem
-uint64_t gKept;       // the bytes it copied
-uint32_t gCaptures;
+bool gServing;
 
 // gServeLock protects leases, the worker's reference, and PM/start arbitration.
 // The DMA target is never mapped to userspace. Each connection gets different
@@ -83,16 +73,6 @@ void cancelLiveLocked()
   gLiveStop = true;
   IOLockWakeup(gServeLock, &gLiveStatus, false);
 }
-
-bool suspended()
-{
-  IOLockLock(gServeLock);
-  const bool off = gSuspended;
-  IOLockUnlock(gServeLock);
-  return off;
-}
-
-uint32_t clampArg(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 // ------------------------------------------------------------------------------------------------ the camera thread's stack
 // XNU's kernel threads have 16 KiB of stack (KERNEL_STACK_SIZE; the exception vector's check is SP within kstackptr - 0x4000).
@@ -672,7 +652,7 @@ class Ops {
   bool reserveDma()
   {
     Dma d;
-    if (!dmaAlloc(kRawCap, true, d)) return false;
+    if (!dmaAlloc(kDmaReserveBytes, true, d)) return false;
     dmaReserve.install(d);
     ::note("dma reserve ready bytes=%llu pa=%#llx tables=%#llx alignment=2097152 policy=early-dma-v1",
            (unsigned long long)d.bytes, (unsigned long long)d.pa, (unsigned long long)d.tablePa);
@@ -780,15 +760,7 @@ class Ops {
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000;
   }
-  // Level 5: the stream's last frame (the write master stopped, the buffer invalidated by the statistics) into memory type 0.
-  void frameReady(const uint8_t *buf, const StreamResult &r)
-  {
-    const uint64_t n = uint64_t(r.stats.stride) * r.height;
-    gKept = 0;
-    if (!gKeepFrame || !gRawBytes || !n || n > r.frameBytes || n > kRawCap) return;
-    memcpy(gRawBytes, buf, n);
-    gKept = n;
-  }
+  void frameReady(const uint8_t *, const StreamResult &) {}   // live frames go through liveFrame
   uint64_t hostTicks() { return mach_absolute_time(); }
   bool liveCancelled()
   {
@@ -852,91 +824,8 @@ class Ops {
 
 IOLock *gSequenceLock;   // held while a sequence runs: a power transition waits for its power-down
 
-void reportResult(const SensorResult &r)
-{
-  const SensorFacts &f = kSensors[r.which == Sensor::rear ? 0 : 1];
-  if (r.failure == Failure::refused) {
-    note("%s %s: REFUSED: %s; nothing written for it", f.name, f.part, r.why ? r.why : "?");
-  } else if (r.idOk) {
-    note("%s %s: chip ID %#06x (expected %#06x): OK over %s after %u tr%s; MCLK %u Hz", f.name, f.part, r.id, f.idValue, r.bus,
-         r.tries, r.tries == 1 ? "y" : "ies", r.mclkHz);
-  } else {
-    note("%s %s: FAILED at step %d: %s%s%s (chip ID read %#06x, %u tr%s, bus %s, cci %s, i2c %s, last value %08x)", f.name, f.part,
-         -r.failedStep, failureName(r.failure), r.why ? ": " : "", r.why ? r.why : "", r.id, r.tries, r.tries == 1 ? "y" : "ies", r.bus,
-         cciName(r.cci), i2cName(r.i2c), r.lastValue);
-  }
-  if (r.cciVersion) note("%s: CCI0 HW_VERSION %08x", f.name, r.cciVersion);
-  const unsigned first = r.which == Sensor::rear ? kRailRearVddd : kRailFrontVddio, count = 3;
-  for (unsigned i = 0; i < count; ++i) {
-    const RailRecord &x = r.rails[first + i];
-    note("%s rail %s (%s): found %u mV en %02x; on %u mV en %02x status %02x; off en %02x%s", f.name, kRails[first + i].supply,
-         kRails[first + i].cmdDb, x.found.mv, x.found.en, x.on.mv, x.on.en, x.on.status, x.off.en,
-         x.voted ? (x.ours ? "" : " (vote failed)") : x.found.found ? " (not voted: found on)" : " (not reached)");
-  }
-  note("%s: %u writes logged, %u software I2C line changes, %u refused, %u off-side warnings; power down %s", f.name, r.writes,
-       r.quietWrites, r.refusedStores, r.offWarnings, r.cleanOff ? "complete (everything as found)" : "INCOMPLETE");
-}
-
-// ---------------------------------------------------------------------------------------------------------------- level 3
-char gL3[240];
-// After the power-down: the verdict and the power-down's line (everything the stream found was logged before the power-down by
-// Stream::run, CameraStream.h reportStream).
-void reportStream(const StreamResult &r)
-{
-  const SensorFacts &f = kSensors[r.which == Sensor::rear ? 0 : 1];
-  const FrameStats &s = r.stats;
-  if (r.failedStep)
-    note("level 3: %s %s %ux%u RAW10: FAILED at step %d: %s%s%s", f.name, f.part, r.width, r.height, -r.failedStep,
-         streamFailureName(r.failure), r.why ? ": " : "", r.why ? r.why : "");
-  else
-    note("level 3: %s %s %ux%u RAW10: %s (%u frames, %u stale BUF_DONE; guard %s; window fault %s)", f.name, f.part, r.width, r.height,
-         r.ok ? "OK" : "streamed, but see the checks", r.bufDone, r.staleBufDone, s.done ? (s.guardIntact ? "intact" : "DAMAGED") : "not read",
-         (r.fault.fsr & iova::kFsrFaults) ? "YES" : "none");
-  note("level 3: %u writes logged, %u quiet (the lane table, the stream's status clears), %u refused, %u off-side warnings; power down %s; "
-       "buffer %s",
-       r.writes, r.quietWrites, r.refusedStores, r.offWarnings, r.cleanOff ? "complete (everything as found)" : "INCOMPLETE",
-       r.bufferFreed ? "freed" : r.pa ? "KEPT (not confirmed idle)" : "never allocated");
-  if (r.failedStep)
-    snprintf(gL3, sizeof gL3, "%s: failed at step %d: %s", f.name, -r.failedStep, streamFailureName(r.failure));
-  else
-    snprintf(gL3, sizeof gL3, "%s: %u frames, %s, guard %s, means %u/%u/%u/%u, ae %s (exposure %u gain %u), power down %s", f.name,
-             r.bufDone, routeName(r.route), s.guardIntact ? "intact" : "damaged", s.ch[0].mean(), s.ch[1].mean(), s.ch[2].mean(),
-             s.ch[3].mean(), aeVerdictShort(r.aeVerdict), r.exposure, r.gain, r.cleanOff ? "complete" : "incomplete");
-}
-
-// Level 5: the last capture's description from its stream's result.
-void fillInfo(const StreamResult &r)
-{
-  Sm8750CameraFrameInfo &i = gInfo;
-  const bool rear = r.which == Sensor::rear;
-  const ExposureFacts &f = rear ? kRearExposure : kFrontExposure;
-  memset(&i, 0, sizeof i);
-  i.version = kSm8750CameraABIVersion;
-  i.status = r.ok && gKept ? 0u : r.failedStep ? uint32_t(-r.failedStep) : 2u;
-  i.sensor = rear ? kSm8750CameraRear : kSm8750CameraFront;
-  i.width = r.width;
-  i.height = r.height;
-  i.stride = r.stats.stride;
-  i.bayer = kSensorBayer;
-  i.black = kRawBlack;
-  i.bytes = i.status ? 0 : gKept;
-  i.exposure = r.exposure;
-  i.gain = r.gain;
-  i.gainUnit = f.gUnit;
-  i.aeVerdict = uint32_t(r.aeVerdict);
-  i.aeSamples = r.aeCount;
-  for (unsigned p = 0; p < 4; ++p) i.means[p] = r.stats.ch[p].mean();
-  i.sequence = ++gCaptures;
-  i.level = 5;
-  uint64_t ns = 0;
-  absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-  i.timeNs = ns;
-  snprintf(i.verdict, sizeof i.verdict, "%s", gL3);
-}
-
 // ------------------------------------------------------------------------------------------- the sequence's objects, off the stack
-// One object in static storage, built in place for each use and destroyed after it (level 2's Session per cycle, level 3's Session
-// and Stream): a Session is 2.6 KiB with its survey copy, a Stream 1.9 KiB with its result, on a 16 KiB stack (see stackMark).
+// One object in static storage, built in place for each use and destroyed after it (a stream's Session and Stream): a Session is 2.6 KiB with its survey copy, a Stream 1.9 KiB with its result, on a 16 KiB stack (see stackMark).
 template <class T>
 class Slot {
  public:
@@ -975,7 +864,6 @@ Work gWork;
 class Sm8750Camera : public IOService {
   OSDeclareDefaultStructors(Sm8750Camera)
   void run();
-  void sequence(const Sm8750CameraCaptureArgs &q);
   void serveLive(uint32_t sensor);
   void serve();
   static void thread(void *self, wait_result_t);
@@ -997,7 +885,7 @@ IOService *Sm8750Camera::probe(IOService *provider, SInt32 *score)
 bool Sm8750Camera::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
-  note("start: Sm8750CameraUserClient diagnostic ABI 1 and entitled live ABI 2");
+  note("start: Sm8750CameraUserClient live ABI 2");
   setProperty("IOUserClientClass", "Sm8750CameraUserClient");
   gSequenceLock = IOLockAlloc();
   gServeLock = IOLockAlloc();
@@ -1034,49 +922,7 @@ void Sm8750Camera::run()
   serve();
 }
 
-// One capture (ABI 1): power the sensor, stream RAW10 frames through CSIPHY, CSID-lite0 and TFE-lite0's RDI0 into memory, keep
-// the last, power down.
-void Sm8750Camera::sequence(const Sm8750CameraCaptureArgs &q)
-{
-  Work &k = gWork;
-  renew(k.po);
-  Ops &ops = k.ops;
-  ops.survey = &k.survey;
-  const Sensor w = q.sensor == kSm8750CameraFront ? Sensor::front : Sensor::rear;
-  StreamOptions &o = k.o;
-  renew(o);
-  o.frames = 1;
-  o.pattern = q.pattern != 0;
-  o.ae = q.ae != 0;
-  if (q.aeTarget) o.aeTarget = clampArg(q.aeTarget, 16, 800);
-  stage(5, "capture: RAW10 frames through CSIPHY, CSID-lite0 and TFE-lite0's RDI0 into memory");
-  IOLockLock(gSequenceLock);
-  // PM may have acquired the sequence lock after the request was posted but before its worker got here.
-  if (suspended()) {
-    IOLockLock(gServeLock);
-    gRequestResult = kIOReturnOffline;
-    IOLockUnlock(gServeLock);
-    IOLockUnlock(gSequenceLock);
-    return;
-  }
-  Session<Ops> &session = k.session.make(ops, k.po);
-  Stream<Ops> &stream = k.stream.make(ops, session, o);
-  const StreamResult &r = stream.run(w, gLoader, gPmic, k.so, k.survey);
-  IOLockUnlock(gSequenceLock);
-  reportResult(r.sensor);
-  reportStream(r);
-  IOLockLock(gServeLock);
-  fillInfo(r);   // after reportStream: the description carries its result line
-  if (!r.cleanOff) gHardwareUnsafe = true;
-  IOLockUnlock(gServeLock);
-  stage(r.failedStep ? -6 : 6, r.ok ? "capture done" : "capture done (see the lines above)");
-  note("done: capture %s; %llu MMIO loads, %llu stores logged, %llu quiet stores, %u map failures", r.ok ? "ok" : "not ok",
-       (unsigned long long)gLoads, (unsigned long long)gStores, (unsigned long long)gQuietStores, gMapFailures);
-  k.stream.drop();
-  k.session.drop();
-}
-
-// Run the same hardware sequence as ABI 1 with its live consumer and cancellation.
+// One live stream (ABI 2): power the sensor, stream into the two targets, hand frames to the client ring, power down.
 void Sm8750Camera::serveLive(uint32_t sensor)
 {
   IOLockLock(gSequenceLock);
@@ -1126,55 +972,19 @@ void Sm8750Camera::serveLive(uint32_t sensor)
   mem->release();
 }
 
-// Level 5: the camera thread waits for a user client's capture (gRequest), runs it as a level-3 sequence with the request's sensor,
-// pattern and exposure loop (one frame after the loop), keeps the frame in memory type 0 and its description in gInfo, and is idle
-// (everything powered down) between captures.
+// The camera thread waits for a client's live stream and runs it; everything is powered down between streams.
 void Sm8750Camera::serve()
 {
-  gRawMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryKernelUserShared),
-                                                     kRawCap, 1);
-  gRawBytes = gRawMem ? static_cast<uint8_t *>(gRawMem->getBytesNoCopy()) : nullptr;
-  memset(&gInfo, 0, sizeof gInfo);
-  gInfo.version = kSm8750CameraABIVersion;
-  gInfo.status = 1;
-  gInfo.level = 5;
-  if (!gRawBytes) {
-    note("level 5: failed step=%s bytes=%llu result=%#x", gRawMem ? "raw-cpu-view" : "raw-alloc",
-         (unsigned long long)kRawCap, kIOReturnNoMemory);
-    if (gRawMem) gRawMem->release();
-    gRawMem = nullptr;
-    stage(-7, "level 5: no memory for the frame (16 MiB); no user client");
-    return;
-  }
   IOLockLock(gServeLock);
   gServing = true;
   IOLockUnlock(gServeLock);
-  stage(7, "level 5: ready for captures (Sm8750CameraUserClient)");
+  stage(7, "ready for live streams (Sm8750CameraUserClient)");
   for (;;) {
     IOLockLock(gServeLock);
-    while ((!gRequestPending || gRequestDone) && !gLiveActive) IOLockSleep(gServeLock, &gRequestPending, THREAD_UNINT);
-    if (gLiveActive) {
-      const uint32_t sensor = gLiveSensor;
-      IOLockUnlock(gServeLock);
-      serveLive(sensor);
-      continue;
-    }
-    const Sm8750CameraCaptureArgs q = gRequest;
+    while (!gLiveActive) IOLockSleep(gServeLock, &gLiveActive, THREAD_UNINT);
+    const uint32_t sensor = gLiveSensor;
     IOLockUnlock(gServeLock);
-    note("level 5: capture %u: the %s, %s, exposure loop %s (target %u)", gCaptures + 1, q.sensor == kSm8750CameraFront ? "front" : "rear",
-         q.pattern ? "colour bars" : "the scene", q.ae ? "on" : "off", q.aeTarget ? q.aeTarget : StreamOptions().aeTarget);
-    gKeepFrame = true;
-    gKept = 0;
-    sequence(q);
-    gKeepFrame = false;
-    reportStack();
-    note("level 5: capture %u: %s; %llu bytes kept (status %u)", gInfo.sequence, gInfo.verdict, (unsigned long long)gInfo.bytes,
-         gInfo.status);
-    IOLockLock(gServeLock);
-    gRequestDone = true;
-    if (gRequestAbandoned) gRequestPending = false;
-    IOLockWakeup(gServeLock, &gRequestDone, false);
-    IOLockUnlock(gServeLock);
+    serveLive(sensor);
   }
 }
 
@@ -1202,7 +1012,7 @@ class Sm8750CameraUserClient : public IOUserClient {
 
 OSDefineMetaClassAndStructors(Sm8750CameraUserClient, IOUserClient)
 
-// The signed provider can use ABI 2. ABI 1 remains an administrator diagnostic.
+// An administrator or a client with the camera entitlement opens it.
 bool Sm8750CameraUserClient::initWithTask(task_t owningTask, void *securityToken, UInt32 type, OSDictionary *properties)
 {
   admin_ = clientHasPrivilege(securityToken, kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
@@ -1259,9 +1069,9 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
     return kIOReturnBadArgument;
   }
   IOLockLock(gServeLock);
-  if (closed_ || token_ || gRequestPending || gLiveActive || !gServing || gSuspended || gHardwareUnsafe) {
-    note("abi2 start failed sensor=%u step=arbitration closed=%u token=%llu pending=%u active=%u serving=%u suspended=%u unsafe=%u result=%#x",
-         args.sensor, closed_, (unsigned long long)token_, gRequestPending, gLiveActive, gServing, gSuspended, gHardwareUnsafe,
+  if (closed_ || token_ || gLiveActive || !gServing || gSuspended || gHardwareUnsafe) {
+    note("abi2 start failed sensor=%u step=arbitration closed=%u token=%llu active=%u serving=%u suspended=%u unsafe=%u result=%#x",
+         args.sensor, closed_, (unsigned long long)token_, gLiveActive, gServing, gSuspended, gHardwareUnsafe,
          kIOReturnBusy);
     IOLockUnlock(gServeLock);
     return kIOReturnBusy;
@@ -1284,9 +1094,9 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   // A new mapping can be read even before the first lease.
   memset(ring->getBytesNoCopy(), 0, ringBytes);
   IOLockLock(gServeLock);
-  if (closed_ || token_ || gRequestPending || gLiveActive || gSuspended || gHardwareUnsafe) {
-    note("abi2 start failed sensor=%u step=publish-arbitration closed=%u token=%llu pending=%u active=%u suspended=%u unsafe=%u result=%#x",
-         args.sensor, closed_, (unsigned long long)token_, gRequestPending, gLiveActive, gSuspended, gHardwareUnsafe, kIOReturnBusy);
+  if (closed_ || token_ || gLiveActive || gSuspended || gHardwareUnsafe) {
+    note("abi2 start failed sensor=%u step=publish-arbitration closed=%u token=%llu active=%u suspended=%u unsafe=%u result=%#x",
+         args.sensor, closed_, (unsigned long long)token_, gLiveActive, gSuspended, gHardwareUnsafe, kIOReturnBusy);
     IOLockUnlock(gServeLock);
     ring->release();
     return kIOReturnBusy;
@@ -1306,7 +1116,7 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   gLiveActive = true;
   note("abi2 ring ready sensor=%u bytes=%llu alignment=runtime-page token=%llu", args.sensor, (unsigned long long)ringBytes,
        (unsigned long long)token_);
-  IOLockWakeup(gServeLock, &gRequestPending, false);
+  IOLockWakeup(gServeLock, &gLiveActive, false);
   IOLockUnlock(gServeLock);
   return kIOReturnSuccess;
 }
@@ -1385,40 +1195,6 @@ IOReturn Sm8750CameraUserClient::liveMethod(uint32_t selector, IOExternalMethodA
 }
 
 
-// One capture: posted to the camera thread, waited for (at most the request's timeout); one at a time.
-static IOReturn capture(const Sm8750CameraCaptureArgs &args, Sm8750CameraFrameInfo &out)
-{
-  IOLockLock(gServeLock);
-  if (!gServing) {
-    IOLockUnlock(gServeLock);
-    return kIOReturnNotReady;
-  }
-  if (gRequestPending || gLiveActive || gSuspended || gHardwareUnsafe) {
-    IOLockUnlock(gServeLock);
-    return kIOReturnBusy;
-  }
-  gRequest = args;
-  gRequestDone = false;
-  gRequestAbandoned = false;
-  gRequestResult = kIOReturnSuccess;
-  gRequestPending = true;
-  IOLockWakeup(gServeLock, &gRequestPending, false);
-  uint64_t deadline = 0;
-  clock_interval_to_deadline(args.timeoutMs ? args.timeoutMs : 20000, kMillisecondScale, &deadline);
-  while (!gRequestDone) {
-    if (IOLockSleepDeadline(gServeLock, &gRequestDone, deadline, THREAD_UNINT) == THREAD_TIMED_OUT && !gRequestDone) {
-      gRequestAbandoned = true;
-      IOLockUnlock(gServeLock);
-      return kIOReturnTimeout;   // the capture goes on; a later info call reads its result
-    }
-  }
-  const IOReturn result = gRequestResult;
-  if (!result) out = gInfo;
-  gRequestPending = false;
-  IOLockUnlock(gServeLock);
-  return result;
-}
-
 IOReturn Sm8750CameraUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *,
                                                 void *)
 {
@@ -1427,32 +1203,7 @@ IOReturn Sm8750CameraUserClient::externalMethod(uint32_t selector, IOExternalMet
     return kIOReturnBadArgument;
   }
   if (selector >= kSm8750CameraLiveStart && selector <= kSm8750CameraLiveRelease) return liveMethod(selector, a);
-  if (!admin_ && selector != kSm8750CameraInfo) return kIOReturnNotPrivileged;
-  if (!a->structureOutput || a->structureOutputSize < sizeof(Sm8750CameraFrameInfo)) return kIOReturnBadArgument;
-  Sm8750CameraFrameInfo info;
-  IOReturn rc = kIOReturnSuccess;
-  switch (selector) {
-  case kSm8750CameraInfo:
-    IOLockLock(gServeLock);
-    info = gInfo;
-    IOLockUnlock(gServeLock);
-    break;
-  case kSm8750CameraCapture: {
-    Sm8750CameraCaptureArgs args;
-    if (!a->structureInput || a->structureInputSize != sizeof args) return kIOReturnBadArgument;
-    memcpy(&args, a->structureInput, sizeof args);
-    if (args.version != kSm8750CameraABIVersion || (args.sensor != kSm8750CameraRear && args.sensor != kSm8750CameraFront))
-      return kIOReturnBadArgument;
-    rc = capture(args, info);
-    if (rc) return rc;
-    break;
-  }
-  default:
-    return kIOReturnUnsupported;
-  }
-  memcpy(a->structureOutput, &info, sizeof info);
-  a->structureOutputSize = sizeof info;
-  return rc;
+  return kIOReturnUnsupported;
 }
 
 IOReturn Sm8750CameraUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
@@ -1462,7 +1213,6 @@ IOReturn Sm8750CameraUserClient::clientMemoryForType(UInt32 type, IOOptionBits *
   IOBufferMemoryDescriptor *buffer = nullptr;
   if (!closed_) {
     if (type == kSm8750CameraMemoryRing) buffer = ring_;
-    if (type == kSm8750CameraMemoryRaw && admin_ && gServing) buffer = gRawMem;
   }
   if (buffer) buffer->retain();
   IOLockUnlock(gServeLock);

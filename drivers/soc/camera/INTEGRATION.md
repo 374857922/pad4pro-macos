@@ -37,13 +37,13 @@ DMA 使用受管、物理连续的内存，每页检查 `pmap_valid_address`；�
 
 服务不需要启动参数：发布后等待客户端请求。输出 native BGGR，黑电平 64，用户态 ISP 完成 180° 旋转。两颗传感器都用 2×2 binning（后摄 2104×1560、前摄 1632×1224，约 30 fps）。彩条模式未实现，显式请求会拒绝，不会把场景帧伪装成彩条。
 
-实时流（ABI 2）在 16 MiB 早期预留内使用两块交替 DMA 目标缓冲发布传感器送出的每一帧（binning 模式约 30 fps）：每次 `BUF_DONE` 到达后立即将另一块挂给硬件同时由 CPU 消费已完成的那块，并在停流关闭写主控前排空仍在途的目标缓冲。有界抓帧（ABI 1）始终使用单目标。停流日志 `abi2 live stopped …` 在原有字段之后追加 `sof`、`bufdone`、`missed`（硬件未写入的帧）、`slotfull`（三个槽均被占用而丢弃的帧）、`drained`（停流前等写完、不发布的那一块）和 `targets`。
+实时流（ABI 2）在 16 MiB 早期预留内使用两块交替 DMA 目标缓冲发布传感器送出的每一帧（binning 模式约 30 fps）：每次 `BUF_DONE` 到达后立即将另一块挂给硬件同时由 CPU 消费已完成的那块，并在停流关闭写主控前排空仍在途的目标缓冲。停流日志 `abi2 live stopped …` 在原有字段之后追加 `sof`、`bufdone`、`missed`（硬件未写入的帧）、`slotfull`（三个槽均被占用而丢弃的帧）、`drained`（停流前等写完、不发布的那一块）和 `targets`。
 
 ## 专用 App 与 CLI
 
 安装文件为 `output/utilities/install/Applications/ErhaiCamera.app` 和 `output/utilities/install/usr/local/bin/erhai-camera`。完整桌面配方将它们装入 Data 卷对应的 `/Applications/ErhaiCamera.app` 与 `/usr/local/bin/erhai-camera`，不安装相机 LaunchDaemon。目标与链接架构均为 arm64e，使用现有容器编译和 Apple linker socket；两个程序带 `org.erhai.camera.client` entitlement，通过 ABI 2 访问驱动。
 
-App 提供前后摄选择、连续取帧预览与 PNG 保存。CLI 支持 `--status`、`--rear PNG`、`--front PNG` 和 `--frames N`；后者取 N 帧后保存最后一帧，不生成视频。
+App 提供前后摄选择、连续取帧预览与 PNG 保存。CLI 支持 `--probe`、`--rear PNG`、`--front PNG` 和 `--frames N`；后者取 N 帧后保存最后一帧，不生成视频。
 
 CLI 的 `--probe` 会依次启动双摄取帧，不是 L1 survey。窗口关闭会取消接收并等待 worker 清理；内核 clientClose 也等待下电，超时返回错误，不谎报完成。真实 DMA 故障仍保留隔离资源，防止释放可能继续被硬件访问的内存。
 
