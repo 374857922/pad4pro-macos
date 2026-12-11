@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOMessage.h>
+#include <IOKit/hid/IOHIDKeys.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <os/log.h>
@@ -212,8 +213,9 @@ static void inspectHidDevice(io_service_t service, ExternalKeyboard *info, bool 
     readStringProperty(service, CFSTR("Transport"), true, info->transport, sizeof(info->transport));
     readStringProperty(service, CFSTR("Product"), false, info->product, sizeof(info->product));
     *hasUsage = hidHasKeyboardUsage(service);
-    *isExternal = erhai_osk_is_external_keyboard(info->ioClass, info->vendorId, info->productId,
-                                                 info->transport, *hasUsage);
+    bool builtIn = false;
+    readBoolProperty(service, CFSTR(kIOHIDBuiltInKey), &builtIn);
+    *isExternal = erhai_osk_is_external_keyboard(builtIn, info->vendorId, info->productId, info->transport, *hasUsage);
 }
 
 static bool addExternalKeyboard(const ExternalKeyboard *info) {

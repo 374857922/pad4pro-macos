@@ -37,32 +37,18 @@ static inline bool erhai_osk_streq(const char *a, const char *b) {
     return a && b && strcmp(a, b) == 0;
 }
 
-// Classify a keyboard-capable IOHIDDevice (usage page 0x01, usage 0x06).
-// Exclude the tablet's own pogo cover HID (tracked via ErhaiKeyboard's
-// piano-keyboard-attached property), built-in/debug HID services, and virtual
-// software keyboards so only real external USB/Bluetooth keyboards suppress OSK.
-static inline bool erhai_osk_is_external_keyboard(const char *ioClass,
+// Classify a keyboard-capable IOHIDDevice (usage page 0x01, usage 0x06). The tablet's own HID services publish Built-In
+// (the pogo cover's keyboard is tracked through ErhaiKeyboard's piano-keyboard-attached instead), and software keyboards must
+// not hide the on-screen keyboard: only real external USB and Bluetooth keyboards count.
+static inline bool erhai_osk_is_external_keyboard(bool builtIn,
                                                   uint32_t vendorId,
                                                   uint32_t productId,
                                                   const char *transport,
                                                   bool hasKeyboardUsage) {
-    if (!hasKeyboardUsage) return false;
-    if (erhai_osk_streq(ioClass, "ErhaiCoverHID") ||
-        erhai_osk_streq(ioClass, "PianoUsbHID") ||
-        erhai_osk_streq(ioClass, "PianoHIDDevice") ||
-        erhai_osk_streq(ioClass, "ErhaiStylusHID") ||
-        erhai_osk_streq(ioClass, "ErhaiTouchScreenHID")) {
-        return false;
-    }
-    // Project-internal virtual/board HID vendor ID.
-    if (vendorId == 0x1af4u) return false;
-    // Pogo cover over serial; the same cover paired over Bluetooth uses a non-Serial transport.
-    if (vendorId == 0x22d9u && productId == 0x3869u && erhai_osk_streq(transport, "Serial")) {
-        return false;
-    }
-    // Software/virtual HID keyboards must not hide the on-screen keyboard.
-    if (erhai_osk_streq(transport, "Virtual")) return false;
-    return true;
+    if (!hasKeyboardUsage || builtIn) return false;
+    // The same cover paired over Bluetooth uses a non-Serial transport and counts.
+    if (vendorId == 0x22d9u && productId == 0x3869u && erhai_osk_streq(transport, "Serial")) return false;
+    return !erhai_osk_streq(transport, "Virtual");
 }
 
 static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,

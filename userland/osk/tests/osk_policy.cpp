@@ -7,29 +7,29 @@
 
 static void testDeviceClassification() {
     // Non-keyboard HID devices are always ignored.
-    assert(!erhai_osk_is_external_keyboard("IOUSBHostHIDDevice", 0x046d, 0xc52b, "USB", false));
+    assert(!erhai_osk_is_external_keyboard(false, 0x046d, 0xc52b, "USB", false));
 
-    // Built-in / board / debug HID services are excluded.
-    assert(!erhai_osk_is_external_keyboard("ErhaiCoverHID", 0x22d9, 0x3869, "Serial", true));
-    assert(!erhai_osk_is_external_keyboard("PianoUsbHID", 0x1af4, 0x5055, "USB", true));
-    assert(!erhai_osk_is_external_keyboard("PianoHIDDevice", 0x1af4, 0x5042, "MMIO", true));
-    assert(!erhai_osk_is_external_keyboard("ErhaiStylusHID", 0x1af4, 0x5055, "SPI", true));
-    assert(!erhai_osk_is_external_keyboard("ErhaiTouchScreenHID", 0x1af4, 0x5453, "SPI", true));
-    // Any device using project virtual VID 0x1af4 is excluded.
-    assert(!erhai_osk_is_external_keyboard("IOHIDDevice", 0x1af4, 0x9999, "USB", true));
-    // Pogo cover over Serial is excluded even under a generic class name.
-    assert(!erhai_osk_is_external_keyboard("IOHIDDevice", 0x22d9, 0x3869, "Serial", true));
+    // The tablet's own HID services (cover, buttons, USB debug HID, touch screen, stylus) publish Built-In.
+    assert(!erhai_osk_is_external_keyboard(true, 0x22d9, 0x3869, "Serial", true));
+    assert(!erhai_osk_is_external_keyboard(true, 0x1af4, 0x5055, "USB", true));
+    assert(!erhai_osk_is_external_keyboard(true, 0x1234, 0x5678, "SPI", true));
+    // Pogo cover over Serial is excluded even without Built-In.
+    assert(!erhai_osk_is_external_keyboard(false, 0x22d9, 0x3869, "Serial", true));
+    // Built-In wins over transport and vendor; a device without keyboard usage never counts.
+    assert(!erhai_osk_is_external_keyboard(true, 0x05ac, 0x029c, "Bluetooth", true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x05ac, 0x024f, "USB", false));
     // Software/virtual keyboards never suppress OSK.
-    assert(!erhai_osk_is_external_keyboard("IOHIDUserDevice", 0x05ac, 0x024f, "Virtual", true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x05ac, 0x024f, "Virtual", true));
 
-    // Real external USB and Bluetooth keyboards ARE counted.
-    assert(erhai_osk_is_external_keyboard("IOUSBHostHIDDevice", 0x05ac, 0x024f, "USB", true));
-    assert(erhai_osk_is_external_keyboard("IOUSBHostHIDDevice", 0x3434, 0x0311, "USB", true));
-    assert(erhai_osk_is_external_keyboard("IOBluetoothHIDDriver", 0x05ac, 0x029c, "Bluetooth", true));
-    assert(erhai_osk_is_external_keyboard("IOHIDUserDevice", 0x046d, 0xb35b, "BluetoothLowEnergy", true));
+    // Real external USB and Bluetooth keyboards ARE counted, whatever their vendor.
+    assert(erhai_osk_is_external_keyboard(false, 0x05ac, 0x024f, "USB", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x3434, 0x0311, "USB", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x1af4, 0x0001, "USB", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x05ac, 0x029c, "Bluetooth", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x046d, 0xb35b, "BluetoothLowEnergy", true));
     // OnePlus cover paired over Bluetooth when detached from pogo pins counts as an external keyboard.
-    assert(erhai_osk_is_external_keyboard("IOBluetoothHIDDriver", 0x22d9, 0x3869, "Bluetooth", true));
-    assert(erhai_osk_is_external_keyboard("IOHIDUserDevice", 0x22d9, 0x3869, "BluetoothLowEnergy", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x22d9, 0x3869, "Bluetooth", true));
+    assert(erhai_osk_is_external_keyboard(false, 0x22d9, 0x3869, "BluetoothLowEnergy", true));
 }
 
 static void testStartupAndCoverTransitions() {
