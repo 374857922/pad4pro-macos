@@ -227,7 +227,7 @@ class ErhaiTouchHID : public IOService {
     // Native multi-touch screen (TouchScreenHid.h, TouchNative.h) and dev-only injection
     // (lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311, 8 ms frame step).
     bool injectEnabled = false;
-    uint32_t injectPeriodMs = 8;
+    static constexpr uint32_t injectPeriodMs = 8;
     ErhaiTouchScreenHID *screen = nullptr;
     IONotifier *eventPublished = nullptr;
     IOLock *screenLock = nullptr;
@@ -1094,10 +1094,6 @@ void ErhaiTouchHID::releaseBus() {
 
 bool ErhaiTouchHID::start(IOService *provider) {
     injectEnabled = bootArgU32("erhai-touch-inject", 0) != 0;
-    // Keyframe step bounds from lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311.
-    injectPeriodMs = bootArgU32("erhai-touch-inject-ms", 8);
-    if (injectPeriodMs < 4) injectPeriodMs = 4;
-    if (injectPeriodMs > 50) injectPeriodMs = 50;
 
     firmware = loadImage();
     if (!firmware) { IOLog("ErhaiTouch: missing or invalid %s\n",firmwarePath); return false; }
