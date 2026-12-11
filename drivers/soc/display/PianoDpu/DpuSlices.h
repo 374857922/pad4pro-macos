@@ -59,7 +59,7 @@ constexpr uint32_t kDsiCmdDmaCtrl = 0x03c, kDsiDmaLength = 0x04c, kDsiAckErr = 0
                    kDsiTpgCtrl = 0x15c, kDsiTpgFifo = 0x17c, kDsiDmaCtrl1 = 0x390, kDsiShadow[3] = {0x1e4, 0x1e8, 0x1ec};
 
 // ------------------------------------------------------------------------------------------------------------ the guard
-inline bool storeAllowed(uint64_t pa, uint32_t v, bool modeTiming = false, int panelCtl = -1)
+inline bool storeAllowed(uint64_t pa, uint32_t v, int panelCtl = -1)
 {
   if (pa & 3u) return false;
   if (pa == kMdp + kTopIntrClear) return v && !(v & ~kUnderrunBits);
@@ -76,11 +76,6 @@ inline bool storeAllowed(uint64_t pa, uint32_t v, bool modeTiming = false, int p
     if (pa == intfReg(i, kIntfEn)) return v <= 1;
     if (pa == intfReg(i, kIntfVsyncPeriod)) return true;
     if (pa == intfReg(i, kIntfConfig) || pa == intfReg(i, kIntfProgFetch)) return true;
-    if (modeTiming) {
-      const uint32_t timing[] = {kIntfHsyncCtl, kIntfVsyncWidth, kIntfDispVStart, kIntfDispVEnd};
-      for (uint32_t off : timing)
-        if (pa == intfReg(i, off)) return v != 0;
-    }
     if (pa == intfReg(i, kIntfCountEn)) return v == kCountersOn;
   }
   for (unsigned d = 0; d < kDsppCount; ++d)

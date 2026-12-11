@@ -50,7 +50,7 @@
 #include <sys/kauth.h>
 #include <sys/sysctl.h>
 #include "../PianoDpu/PianoDpuFlipClient.h"   // the zero-copy flip's request (native-gop-display-flip=1)
-#include "../PianoDpu/DpuModes.h"
+#include "../PianoDpu/DpuHw.h"
 #include "../PianoDp/DpFake.h"                 // D6: the second, RAM-backed test display (piano-dp-fake)
 #include "GopCompose.h"                        // the composition and the swap pipeline (portable, tests/gop_host.cpp)
 #include "GopScale.h"
@@ -3925,7 +3925,7 @@ static OSDictionary *point(uint32_t x, uint32_t y)
     return dictionary;
 }
 
-// IOAVTiming describes the full uncompressed raster. DpuModes.h describes each compressed DSI link.
+// IOAVTiming describes the full uncompressed raster.
 static bool appendTiming(OSArray *timings, OSArray *colors, uint32_t id, uint32_t width, uint32_t height, unsigned hz,
                          const pianodpu::Mode *mode)
 {
@@ -3983,7 +3983,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         at<uint32_t>(color, kElementScore) = kColorID;
         if (!colors->setObject(color) || !timingColors->setObject(color))
             break;
-        const auto *mode = fExternal ? nullptr : pianodpu::modes::modeByHz(fRefreshHz);
+        const pianodpu::Mode *mode = fExternal ? nullptr : &pianodpu::kModes[0];
         if (!appendTiming(timings, timingColors, kTimingID, width, height, fRefreshHz, mode))
             break;
         // The serial number is the size: WindowServer keeps the chosen mode per display identity. LegacyManufacturerID is the EDID

@@ -7,7 +7,6 @@
 //   piano-dpu-refresh=plan|60|120|auto   plan: the verdict and the stores a switch would make, nothing written; 60 / 120: switch
 //                                        once at the start and stay; auto: the idle policy (DpuRefresh.h) fed by NativeGopDisplay's
 //                                        swaps (it calls PianoDpuSwap when it has the same argument)
-//   piano-dpu-modes=1|120|144            M3 fixed 60/120 Hz or the 144 Hz bandwidth qualification profile
 //   piano-dpu-refresh-db=0|1|2           the DSI timing shadow: 1 SunUEFI's place (default), 2 downstream's, 0 none (TOTAL directly)
 //   piano-dpu-refresh-test=N             first N round trips 120 -> 60 -> 120, one second at each rate (stops at an anomaly)
 //   piano-dpu-refresh-idle=MS, -burst=N, -window=MS, -dwell=MS   the policy (1000, 2, 250, 200)
@@ -28,8 +27,6 @@
 //                                        stop and the panel keeps its power, MMCX is held)
 // Platform functions (IOService::callPlatformFunction on the PianoDpu service, registered when a slice is on; no link dependency):
 //   "PianoDpuSwap"          no parameters: a frame was shown
-//   "PianoDpuMode"          p1 = configured fixed rate, p2 = optional unsigned * for the verified rate
-//                           returns Aborted for a verified restore or Offline if recovery failed
 //   "PianoDpuColorMatrix"   p1 = the 72 bytes of an IOMFBColorFixedMatrix (9 uint64_t), p2 = its IOMFBColorMatrixFunction, p3 = the
 //                           call's third argument (logged)
 //   "PianoDpuGammaTable"    p1 = the table's 32-bit words, p2 = how many (fitted when piano-dpu-pcc=2 and 771 words)
@@ -38,7 +35,7 @@
 //   "PianoDpuNightShiftMatrix"     p1 = nine S31.32 matrix words copied synchronously
 //   "PianoDpuNightShiftCorrection" p1 = the unsigned Q16.16 gain
 //   "PianoDpuNightShiftModeSet"    replay the colour after a display mode change
-// Display stores go through DpuSlices.h's guard. The 144 Hz MM0 vote uses the shared RPMh transaction on its own mapping.
+// Display stores go through DpuSlices.h's guard.
 // Nothing is mapped while interrupts are off.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -61,7 +58,7 @@
 #include "DpuPcc.h"
 #include "DpuNightShift.h"
 #include "DpuPanel.h"
-#include "DpuModeSwitch.h"
+#include "DpuRefresh.h"
 #include "DpuFlipKernel.h"
 #include "PianoDisplayFollow.h"
 #include "SleepScanout.h"
@@ -103,7 +100,7 @@ void readSliceArgs()
   if (gArgsRead) return;
   gA = readStartupArgs(PE_parse_boot_argn, PE_parse_boot_arg_str);
   // XN242 inherits the firmware video timing; KTZ8868 owns panel blanking.
-  gA.refresh = gA.modeHz = 0;
+  gA.refresh = 0;
   gA.panel = false;
   if (gA.level >= 2) gA.ahbVote = 1;
   gA.panelTrace = false;
@@ -186,7 +183,7 @@ struct KernelIo {
   }
   bool wr(uint64_t pa, uint32_t v, int panelCtl = -1)
   {
-    if (!storeAllowed(pa, v, gA.modesEnabled(), gA.panel && gA.panelEngines ? panelCtl : -1)) {
+    if (!storeAllowed(pa, v, gA.panel && gA.panelEngines ? panelCtl : -1)) {
       if (++gRefused <= 8) note("REFUSED store %#llx = %08x (not a register of the slices)", (unsigned long long)pa, v);
       return false;
     }
@@ -268,16 +265,11 @@ struct Shared {
   panel::RequestGate panelGate;
   bool panelBusy = false, panelDone = false;
   IOReturn panelResult = kIOReturnNotReady;
-  unsigned modeWant = 0, modeResultHz = 0;    // modeWant stays occupied until its caller consumes the result
-  bool modeReady = false, modeDone = false;
-  IOReturn modeResult = kIOReturnNotReady;
 } gS;
 
 // The worker's own state (only it touches these).
 LivePath gPath;
 bool gAsleep, gEnginesStopped, gRefreshBroken, gPanelBroken, gPanelUnsafe, gPccBroken;
-IOReturn gModeFailure = kIOReturnSuccess;
-bool gBoe;
 panel::Fetch gPanelFetch;
 unsigned gHz = 120;
 uint32_t gSwitches, gSwitchFailures, gSleeps, gPccApplies, gPccFailures;
@@ -598,49 +590,6 @@ void nightShiftUpdate(bool replay, const char *why)
   IOLockUnlock(flipLock);
 }
 
-IOReturn doModeSwitch(unsigned hz)
-{
-  if (gModeFailure != kIOReturnSuccess) return gModeFailure;
-  const bool panelUnavailable = gAsleep || gEnginesStopped || gPanelUnsafe || gDisplayOff;
-  IOLock *flipLock = flipTransactionLock();
-  if (!flipLock) return kIOReturnNoResources;
-  IOLockLock(flipLock);
-  const modes::Options options{.db = refresh::Db(gA.refreshDb), .boe = gBoe, .hwGatedAhb = gA.ahbVote == 1,
-                               .panelUnavailable = panelUnavailable, .fixedHz = gA.modeHz};
-  const auto r = modes::switchTo(gIo, hz, options, flipInvalidateCleanEpochs, [] {
-    if (gA.nightShift) nightShiftUpdateLocked(true, "M3 mode switch");
-  });
-  IOLockUnlock(flipLock);
-  if (r.why) {
-    if (panelUnavailable) {
-      note("mode: %u Hz refused: %s", hz, r.why);
-      return kIOReturnNotReady;
-    }
-    ++gSwitchFailures;
-    modes::logFailure(r, hz, note);
-    if (hz == modes::kHighModeHz && r.underruns) note("mode: 144 Hz verification INTF underrun mask %#x", r.underruns);
-    if (r.restoreTransitionUnderruns)
-      note("mode: underrun status before restored-mode verification: %#x", r.restoreTransitionUnderruns);
-    if (r.reverted) {
-      gModeFailure = r.restoreWhy ? kIOReturnOffline : kIOReturnAborted;
-      if (!r.restoreWhy) gHz = r.from;
-      return gModeFailure;
-    }
-    return kIOReturnUnsupported;
-  }
-  gHz = hz;
-  if (r.timingTouched) {
-    reread("M3");
-    ++gSwitches;
-  }
-  unsigned whole, frac;
-  milliHz(r.rate.milliHz, &whole, &frac);
-  note("mode: %u -> %u Hz verified, both links, %u.%03u Hz (%u/%u frames); switch %u",
-       r.from, hz, whole, frac, r.rate.frames[0], r.rate.frames[1], gSwitches);
-  publish();
-  return kIOReturnSuccess;
-}
-
 // ------------------------------------------------------------------------------------------------------------- B1e
 void logPanel(const char *what, const panel::Result &r)
 {
@@ -852,7 +801,6 @@ void serve()
     gS.wake = false;
     const int want = gS.panelWant;
     gS.panelWant = -1;
-    const unsigned mode = gS.modeDone ? 0 : gS.modeWant;
     const bool nightShiftDirty = gS.nightShiftDirty, modeSet = gS.modeSet;
     const uint32_t nightMatrices = gS.nightMatrixCalls, nightCorrections = gS.nightCorrectionCalls;
     gS.nightShiftDirty = gS.modeSet = false;
@@ -918,15 +866,6 @@ void serve()
         publishPanelTrace();
       }
     }
-    if (mode) {
-      const IOReturn result = doModeSwitch(mode);
-      IOLockLock(gLock);
-      gS.modeResult = result;
-      gS.modeResultHz = result == kIOReturnSuccess || result == kIOReturnAborted ? gHz : 0;
-      gS.modeDone = true;
-      IOLockWakeup(gLock, &gS.modeDone, false);
-      IOLockUnlock(gLock);
-    }
     if (gA.refresh == kRefreshAuto && !gRefreshBroken && !gAsleep && !gPanelUnsafe && d.hz != gHz) {
       const bool ok = doSwitch(d.hz, d.hz == 60 ? "idle" : "swaps");
       IOLockLock(gLock);
@@ -938,7 +877,7 @@ void serve()
       IOLockLock(gLock);
       const uint64_t swaps = gS.policy.swaps();
       const uint32_t mc = gS.matrixCalls, gc = gS.gammaCalls, pc = gS.panelCalls;
-      const bool refreshOff = gA.modesEnabled() ? !gS.modeReady || gModeFailure != kIOReturnSuccess : gRefreshBroken;
+      const bool refreshOff = gRefreshBroken;
       IOLockUnlock(gLock);
       note("slices: alive: refresh %u Hz%s (%u switches, %u failed, %llu swaps); pcc %u applies (%u failed, %u matrix calls, %u gamma "
            "calls); panel %s (%u sleeps, %u calls); %llu loads %llu stores %u refused %u map failures",
@@ -953,7 +892,7 @@ void worker(void *, wait_result_t)
   thread_set_thread_name(current_thread(), "piano-dpu-slices");
   piano_dpu_slices_stage = 1;
   // The survey first (<= 120 s): its stages 1..5; B1b (piano-dpu=2) goes on with 6..8 (negative when a flip step failed: not ours).
-  const int readyStage = (gA.panel || gA.modesEnabled()) && gA.level >= 2 ? 8 : 5;
+  const int readyStage = gA.panel && gA.level >= 2 ? 8 : 5;
   for (unsigned i = 0; i < 1200 && piano_dpu_stage >= 0 && piano_dpu_stage < readyStage; ++i) IOSleep(100);
   if ((piano_dpu_stage >= 0 && piano_dpu_stage < readyStage) || (piano_dpu_stage < 0 && piano_dpu_stage > -6)) {
     piano_dpu_slices_stage = -1;
@@ -978,7 +917,6 @@ void worker(void *, wait_result_t)
   }
   gPath = p;
   gHz = 120;
-  bool modeReady = false;
   const bool refreshWrites = gA.refresh && gA.refresh != kRefreshPlan;
   bool countEn = true;
   if (gA.panel) {
@@ -1018,17 +956,11 @@ void worker(void *, wait_result_t)
   }
   piano_dpu_slices_stage = 6;
   const char *refreshState = gRefreshBroken ? "off" : gA.refresh == kRefreshAuto ? "auto" : "fixed";
-  char fixedRefresh[24];
-  if (modeReady) {
-    snprintf(fixedRefresh, sizeof fixedRefresh, "M3 fixed %u Hz", gA.modeHz);
-    refreshState = fixedRefresh;
-  }
   note("slices: serving (refresh %s, pcc %s, panel %s)", refreshState,
        gPccBroken ? "off" : gA.nightShift ? "Night Shift" : gA.pcc ? "on" : "off", gA.panel && !gPanelBroken ? "on" : "off");
   publish();
   IOLockLock(gLock);
   gS.panelGate.ready = gA.panel && !gPanelBroken;
-  gS.modeReady = modeReady;
   IOLockUnlock(gLock);
   serve();
 }
@@ -1599,28 +1531,6 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
 {
   if (name && name->isEqualTo("IOPlatformSleepAction")) { sleepScanoutPreSleep(); *result = kIOReturnSuccess; return true; }
   if (name && name->isEqualTo("IOPlatformWakeAction")) { sleepScanoutPostResume(); *result = kIOReturnSuccess; return true; }
-  if (name && name->isEqualTo("PianoDpuMode")) {
-    const uintptr_t hz = uintptr_t(p1);
-    if (!gA.modesEnabled() || hz != gA.modeHz) *result = kIOReturnUnsupported;
-    else if (!gLock) *result = kIOReturnNotReady;
-    else {
-      IOLockLock(gLock);
-      if (!gS.modeReady) *result = kIOReturnNotReady;
-      else if (gS.modeWant) *result = kIOReturnBusy;
-      else {
-        gS.modeWant = unsigned(hz);
-        gS.wake = true;
-        IOLockWakeup(gLock, &gS, false);
-        while (!gS.modeDone) IOLockSleep(gLock, &gS.modeDone, THREAD_UNINT);
-        *result = gS.modeResult;
-        if (p2) *static_cast<unsigned *>(p2) = gS.modeResultHz;
-        gS.modeWant = 0;
-        gS.modeDone = false;
-      }
-      IOLockUnlock(gLock);
-    }
-    return true;
-  }
   if (!name) return false;
   if (!gLock) {
     if (!gA.panel || !name->isEqualTo("PianoDpuPanel")) return false;
