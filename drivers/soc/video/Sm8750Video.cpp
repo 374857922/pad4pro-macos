@@ -64,6 +64,7 @@ extern volatile uint32_t piano_mm_votes[32];
 volatile int32_t sm8750_video_stage = 0;
 }
 #include "VideoBringup.h"
+#include "VideoIrq.h"
 #include "VideoEncSession.h"
 #include "VideoNativeState.h"
 #include "vt/Sm8750VideoNative.h"
@@ -798,7 +799,9 @@ struct IrisIrq {
   volatile uint32_t eventGen = 0;
   volatile uint64_t count = 0;
   volatile uint64_t spurious = 0;
-  uint32_t stalls = 0;
+  video_irq::Storm storm;      // primary handler only (one CPU at a time for a level SPI)
+  uint64_t ticks100ms = 0;
+  uint32_t stormStatus = 0;    // WRAPPER_INTR_STATUS the stuck line showed
 };
 IrisIrq gIrisIrq;
 
@@ -839,26 +842,23 @@ void irisPrimaryIrq(void *)
   }
   wr32(q.clearVa, kClearXtensa2HostIntr);
   dsb();
-  const uint32_t reread = rd32(q.statusVa);
-  if ((status & kWrapperIntrA2hCpu) && !(reread & kWrapperIntrA2hCpu)) {
-    q.stalls = 0;
+  // A message raised again right after the clear asserts the line anew: handled, not spurious.
+  const bool handled = status & kWrapperIntrA2hCpu;
+  if (handled) {
     __atomic_fetch_add(&q.count, 1u, __ATOMIC_RELAXED);
     irisWake();
   } else {
     __atomic_fetch_add(&q.spurious, 1u, __ATOMIC_RELAXED);
-    if (status & kWrapperIntrA2hCpu) {
-      __atomic_fetch_add(&q.count, 1u, __ATOMIC_RELAXED);
-      irisWake();
-    }
-    if (++q.stalls >= 64) {
-      __atomic_store_n(&q.stormed, 1u, __ATOMIC_RELEASE);
-      __atomic_store_n(&q.active, 0u, __ATOMIC_SEQ_CST);
-      wr32(q.maskVa, rd32(q.maskVa) | kWrapperIntrA2hCpu | kWrapperIntrA2hWd);
-      dsb();
-      armcpu_spi_set_enabled(kIrisIntid, false);
-      dsb();
-      irisWake();
-    }
+  }
+  if (q.storm.note(handled, mach_absolute_time(), q.ticks100ms)) {
+    q.stormStatus = status;
+    __atomic_store_n(&q.stormed, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&q.active, 0u, __ATOMIC_SEQ_CST);
+    wr32(q.maskVa, rd32(q.maskVa) | kWrapperIntrA2hCpu | kWrapperIntrA2hWd);
+    dsb();
+    armcpu_spi_set_enabled(kIrisIntid, false);
+    dsb();
+    irisWake();
   }
   __atomic_sub_fetch(&q.inFlight, 1u, __ATOMIC_SEQ_CST);
 }
@@ -872,7 +872,9 @@ void irisIrqEnable()
   if (q.tried) {
     if (q.attached && q.maskVa && q.clearVa && !__atomic_load_n(&q.active, __ATOMIC_ACQUIRE)) {
       wr32(q.clearVa, kClearXtensa2HostIntr);
-      q.stalls = 0;
+      q.storm = {};
+      __atomic_store_n(&q.stormed, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&q.stormLogged, 0u, __ATOMIC_RELEASE);
       __atomic_store_n(&q.active, 1u, __ATOMIC_SEQ_CST);
       wr32(q.maskVa, rd32(q.maskVa) & ~(kWrapperIntrA2hCpu | kWrapperIntrA2hWd));
       dsb();
@@ -905,7 +907,8 @@ void irisIrqEnable()
     return;
   }
   q.attached = true;
-  q.stalls = 0;
+  q.storm = {};
+  nanoseconds_to_absolutetime(100000000ull, &q.ticks100ms);
   __atomic_store_n(&q.active, 1u, __ATOMIC_SEQ_CST);
   wr32(q.maskVa, maskBefore & ~(kWrapperIntrA2hCpu | kWrapperIntrA2hWd));
   dsb();
@@ -926,7 +929,7 @@ void irisIrqDisable(const Bringup<KernelHw> &core)
     wr32(q.maskVa, rd32(q.maskVa) | kWrapperIntrA2hCpu | kWrapperIntrA2hWd);
     dsb();
   }
-  for (unsigned i = 0; i < 10 && __atomic_load_n(&q.inFlight, __ATOMIC_SEQ_CST); ++i) IOSleep(1);
+  video_irq::quiesce(q.inFlight, [] { __asm__ volatile("yield"); });
 }
 
 // Level 6 uses the boot-lifetime core and backing. The serialized worker
@@ -1146,8 +1149,8 @@ extern "C" int sm8750_video_native_poll(uint32_t sid,native::Frame *frame)
   if (wd) o.core.watchdogSeen |= wd;
   if (__atomic_load_n(&gIrisIrq.stormed, __ATOMIC_ACQUIRE) &&
       !__atomic_exchange_n(&gIrisIrq.stormLogged, 1u, __ATOMIC_ACQ_REL)) {
-    note("irq: SPI %u storm guard tripped (count %llu spurious %llu); line disabled, progress-timeout fallback only",
-         kIrisSpi, (unsigned long long)__atomic_load_n(&gIrisIrq.count, __ATOMIC_RELAXED),
+    note("irq: SPI %u stuck (status %08x, count %llu spurious %llu): line disabled until the next session or power-up",
+         kIrisSpi, gIrisIrq.stormStatus, (unsigned long long)__atomic_load_n(&gIrisIrq.count, __ATOMIC_RELAXED),
          (unsigned long long)__atomic_load_n(&gIrisIrq.spurious, __ATOMIC_RELAXED));
   }
   // Caller may already hold one output loan during a guest request. Pumping
