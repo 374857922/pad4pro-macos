@@ -88,16 +88,15 @@ struct Pin {
   bool output;        // a GPIO the PMU's driver drives (WLAN_EN)
 };
 // DT: qup-uart14-default gpio26/27 qup2_se6 2 mA pull-up (TX, RX); qup-uart14-cts-rts gpio24/25 qup2_se6 2 mA pull-down
-// (CTS, RTS); wlan-en-state gpio16 GPIO pull-down output low; SW_CTRL gpio18 (an input from the chip; PINS function 1 is
-// wcn_sw_ctrl, the DT uses it as a GPIO). Which pad carries which signal is the DT's comment (verified as a source fact; the pads'
-// levels at hand-over are needs-boot). The SE itself reports the RX line (SE_GENI_IOS bit 0) and CTS (bit 1, low = asserted).
+// (CTS, RTS); wlan-en-state gpio16 GPIO pull-down output low. The SE itself reports the RX line (SE_GENI_IOS bit 0) and CTS
+// (bit 1, low = asserted).
 constexpr Pin kPins[] = {{"CTS", 24, 1, -1, false}, {"RTS", 25, 1, -1, false}, {"TX", 26, 1, 1, false},
-                         {"RX", 27, 1, 1, false},   {"WLAN_EN", ERHAI_WIFI_WLAN_EN, 0, -1, true}, {"SW_CTRL", ERHAI_WIFI_SW_CTRL, 0, 0, false}};
+                         {"RX", 27, 1, 1, false},   {"WLAN_EN", ERHAI_WIFI_WLAN_EN, 0, -1, true}};
 constexpr unsigned kPinCount = sizeof kPins / sizeof kPins[0];
-enum : unsigned { kPinCts = 0, kPinRts, kPinTx, kPinRx, kPinWlanEn, kPinSwCtrl };
+enum : unsigned { kPinCts = 0, kPinRts, kPinTx, kPinRx, kPinWlanEn };
 constexpr uint64_t tlmmCfg(unsigned gpio) { return kTlmm + uint64_t(gpio) * kTlmmStride; }
 constexpr uint64_t tlmmIo(unsigned gpio) { return tlmmCfg(gpio) + 4; }
-// Level 3's window: gpio0 .. gpio28 (WLAN_EN 16, SW_CTRL 18, the UART 24..27), never written but for the four UART pins.
+// Level 3's window: gpio0 .. gpio28 (WLAN_EN 16, the UART 24..27), never written but for the four UART pins.
 constexpr uint64_t kTlmmBytes = 0x1d000;
 constexpr unsigned kUartDriveMa = 2;   // the DT's drive-strength for all four
 

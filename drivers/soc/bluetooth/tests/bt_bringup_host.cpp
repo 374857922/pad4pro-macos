@@ -2,7 +2,7 @@
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Host tests of Sm8750Bluetooth levels 2..4 (BtBringup.h) and the RSC transaction (BtRpmh.h), the whole ladder against models:
 //   - the board: GCC (the QUP2 vote word, five branches that run only when voted, the SE6 RCG with its update bit and DFS registers),
-//     TLMM (the four UART pins, SW_CTRL), the QUP2 wrapper and SE6 as a GENI UART (TX command and FIFO, RX sequencer and FIFO with its
+//     TLMM (the four UART pins), the QUP2 wrapper and SE6 as a GENI UART (TX command and FIFO, RX sequencer and FIFO with its
 //     status, cancel/abort, internal loopback, manual RFR, CTS masking, the serial clock from the source and the divider), BT_EN's
 //     PMIC GPIO over SPMI (owner, kind, five registers), the PMU's rails through the real shared helper (PianoWcnRails.h) on a PMIC
 //     model, and a clock;
@@ -281,7 +281,6 @@ struct Board {
       return g(off);
     }
     if (win == kWinTlmm) {
-      if (off == kPins[kPinSwCtrl].gpio * kTlmmStride + 4) return powered ? 1u : 0u;
       auto it = tlmm.find(off);
       return it == tlmm.end() ? 0 : it->second;
     }
@@ -491,10 +490,10 @@ static void testSuccess(bool dfs)
   // Level 2: the rails voted by the helper, BT_EN high (only its level written: the stock configuration was there).
   CHECK(b.rails.allOn() && b.railState == (PIANO_WCN_BT | PIANO_WCN_UP | (0x3fu << PIANO_WCN_ADDED_SHIFT)) && b.pmuOwner == 0);
   CHECK(b.pmicWrites.size() == 1 && b.pmicWrites[0].first == kPgOutSrc && b.pmicWrites[0].second == kPgOutLevel && !b.pmicBadRegs);
-  CHECK(gB.power.configured && !gB.power.wasHigh && gB.power.high && (gB.power.swCtrlIo & 1));
-  // Level 3: the five votes, the engine at 115200 first, the loopback, the pins after it.
+  CHECK(gB.power.configured && !gB.power.wasHigh && gB.power.high);
+  // Level 3: the five votes, the engine at 115200 first, the pins after it; never an internal loopback.
   CHECK(b.g(kGccQup2Vote) == kVoteBits && gB.uart.added == kVoteBits && b.unclocked == 0);
-  CHECK(gB.uart.loopEchoed == 48 && gB.uart.loopMismatch == 0 && b.loopBytes == 48);
+  CHECK(b.loopBytes == 0 && !b.loopback());
   CHECK(gB.uart.clock.sourceHz == 7372800 && gB.uart.clock.divider == 4 && gB.uart.dfs == dfs);
   CHECK(dfs ? b.rcgWrites == 0 : gB.uart.rcgProgrammed);
   CHECK(!b.chip.junk && b.garbage == 0 && b.lostBeforeReady == 0);   // nothing reached the controller unframed or too early
@@ -512,7 +511,7 @@ static void testSuccess(bool dfs)
   CHECK(b.chip.periFrames == 1 && b.chip.wakeInds == 1 && b.chip.junk == 0);
   CHECK(gB.port.txTimeouts == 0 && gB.port.rxBytes > 0);
   // The steps in order.
-  const std::vector<int> want = {201, 202, 203, 204, 205, 301, 302, 303, 304, 305, 306, 400, 401, 402, 403, 404, 405, 406,
+  const std::vector<int> want = {201, 202, 203, 204, 205, 301, 302, 303, 304, 306, 400, 401, 402, 403, 404, 405, 406,
                                  407, 408, 409, 410, 411, 412};
   CHECK(b.steps == want);
 
@@ -541,11 +540,9 @@ static void testLevels()
     CHECK(bringUp(gB, hw, options(3), fwFor(b), gNvm, sizeof gNvm) == kBtOk && gB.up && b.toChip == 0 && b.chip.log.empty());
     CHECK(gB.uart.step == kStepPins && b.sActive && !b.loopback());
   }
-  {   // level 3 without the self test
+  {   // level 3 echoes nothing to itself
     Board b;
-    Options o = options(3);
-    o.loopback = false;
-    CHECK(bringUp(gB, hwFor(b), o, fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.loopBytes == 0);
+    CHECK(bringUp(gB, hwFor(b), options(3), fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.loopBytes == 0);
   }
   {   // 115200 only: the RCG stays at 7.3728 MHz, no peripheral frame
     Board b;
@@ -554,18 +551,14 @@ static void testLevels()
     CHECK(bringUp(gB, hwFor(b), o, fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.hostBaud() == 115200 && b.chip.periFrames == 0);
     CHECK(b.sourceHz() == 7372800);
   }
-  {   // a stop request after the speed change: the state of that step stays
+  {   // the full set-up at 3.2 Mbit/s: the rampatch sent over it
     Board b;
-    Options o = options(4);
-    o.setup.stopAfter = kStepBaud;
-    CHECK(bringUp(gB, hwFor(b), o, fwFor(b), gNvm, sizeof gNvm) == kBtStopped && b.powered && b.hostBaud() == 3200000);
-    CHECK(b.chip.segments[Sim::kPatch] == 0);
+    CHECK(bringUp(gB, hwFor(b), options(4), fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.powered && b.hostBaud() == 3200000);
+    CHECK(b.chip.segments[Sim::kPatch] != 0);
   }
-  {   // a stop at 204: BT_EN high, the PMU lock given back
+  {   // power alone: BT_EN high, the PMU lock given back
     Board b;
-    Options o = options(4);
-    o.stopAfter = kStepBtEnHigh;
-    CHECK(bringUp(gB, hwFor(b), o, fwFor(b), gNvm, sizeof gNvm) == kBtStopped && b.powered && b.pmuOwner == 0);
+    CHECK(bringUp(gB, hwFor(b), options(2), fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.powered && b.pmuOwner == 0);
   }
   {   // BT_EN found high: low for 100 ms first
     Board b;
@@ -650,7 +643,6 @@ static void testFaults()
     {"a branch never runs", [](Board &b) { b.stuckBranch = true; }, kBtBranch, -kStepClocks, true},
     {"SE6 without UART firmware", [](Board &b) { b.fwRevision = 0xff00; }, kBtProtocol, -kStepSeCheck, true},
     {"the RCG never updates", [](Board &b) { b.rcgStuck = true; }, kBtRcg, -kStepSource, true},
-    {"the loopback corrupts", [](Board &b) { b.loopCorrupt = true; }, kBtLoopback, -kStepLoopback, true},
     {"FIFO interface off", [](Board &b) { b.se[kIfDisable] = kFifoIfDisable; }, kBtFifo, -kStepSeCheck, true},
   };
   for (const Case &c : cases) {

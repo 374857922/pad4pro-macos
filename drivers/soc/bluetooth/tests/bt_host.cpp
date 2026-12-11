@@ -554,14 +554,13 @@ static void testSetup()
     CHECK(qcaSetup(simIo(s), SetupOptions(), r, nvm, sizeof nvm) == kSetupBadReply && r.step == -kStepVersion);
   }
   {
-    Sim s;   // stay at 115200 and stop after the rampatch
+    Sim s;   // stay at 115200: no peripheral frame, the whole rampatch and NVM all the same
     stock(s);
     SetupOptions o;
     o.operBaud = 115200;
-    o.stopAfter = kStepRampatch;
     SetupResult r;
-    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupStopped && r.baud == 115200 && s.periFrames == 0);
-    CHECK(s.segments[Sim::kPatch] == 957 && s.segments[Sim::kNvm] == 0);
+    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupOk && r.baud == 115200 && s.periFrames == 0);
+    CHECK(s.segments[Sim::kPatch] == 957 && s.segments[Sim::kNvm] != 0);
   }
   {
     Sim s;   // an NVM larger than the buffer
@@ -602,16 +601,11 @@ static void testSetup()
     CHECK(s.address[0] == 0x56 && s.address[5] == 0x02);
   }
   {
-    Sim s;   // stop after the first reset, and after the address
+    Sim s;   // every step runs: the first reset, and the two after the patch
     stock(s);
-    SetupOptions o;
-    o.stopAfter = kStepReset0;
     SetupResult r;
-    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupStopped && s.log.size() == 1);
-    Sim t;
-    stock(t);
-    o.stopAfter = kStepAddress;
-    CHECK(qcaSetup(simIo(t), o, r, nvm, sizeof nvm) == kSetupStopped && t.resets == 2);
+    CHECK(qcaSetup(simIo(s), SetupOptions(), r, nvm, sizeof nvm) == kSetupOk && s.log[0] == "cmd 0c03");
+    CHECK(s.resets == 3 && r.step == kStepLocalVersion);
   }
 }
 
