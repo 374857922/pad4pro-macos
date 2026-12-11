@@ -1523,6 +1523,16 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -
 '''
 
 [[test]]
+name = "ufs-fault-test-gate"
+paths = ["drivers/soc/ufs/NativeUfs.cpp"]
+run = '''
+# machdep.native_ufs_fault_test is registered at one place only, behind native-ufs-fault-test=1.
+test "$(grep -c 'registerFaultTest ();' drivers/soc/ufs/NativeUfs.cpp)" = 1
+grep -q 'if (started && PE_parse_boot_argn ("native-ufs-fault-test", &faultTest, sizeof (faultTest)) && faultTest == 1) registerFaultTest ();' drivers/soc/ufs/NativeUfs.cpp
+test "$(grep -c 'sysctl_register_oid' drivers/soc/ufs/NativeUfs.cpp)" = 1
+'''
+
+[[test]]
 name = "ufs-reset"
 paths = ["drivers/soc/ufs/"]
 run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/ufs drivers/soc/ufs/tests/reset.cpp -o $OUT/t && $OUT/t"

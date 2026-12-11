@@ -17,6 +17,8 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSIterator.h>
 #include <IOKit/IOBSD.h>
+#include <sys/sysctl.h>
+#include <sys/errno.h>
 
 #include "../../common/block-io/DiskIdentity.h"
 #include <kern/thread.h>
@@ -1708,6 +1710,41 @@ extern "C" void native_ufs_power_veto (const char *who)
   __atomic_store_n (&gPowerVeto, who ? who : "a power child", __ATOMIC_RELEASE);
 }
 
+// Test only (native-ufs-fault-test=1, machdep.native_ufs_fault_test): writing 1 holds and drains the queue, then runs the error
+// handler's host reset as a fault would (hostRecoverFault), so the recovery path can be run on the device without a real fault.
+// Not registered without the boot argument.
+static int sysctlFaultTest (struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+  int value = 0;
+  const int err = sysctl_handle_int (oidp, &value, 0, req);
+  if (err || !req->newptr) return err;
+  if (value != 1) return EINVAL;
+  if (!gHost.ready || gHost.down || !gIrqMode || gPower.state != UfsPower::On) return EIO;
+  hostHoldSet (true);
+  uint32_t waited = 0;
+  if (!hostDrain (kDrainMs, &waited)) {
+    hostHoldSet (false);
+    return EBUSY;
+  }
+  hostPowerLog ("fault test: queue drained in %u ms; host reset (machdep.native_ufs_fault_test, native-ufs-fault-test=1)", waited);
+  const bool ok = hostRecoverFault ("test");
+  hostHoldSet (false);
+  return ok ? 0 : EIO;
+}
+static void registerFaultTest (void)
+{
+  static struct sysctl_oid oid;
+  oid.oid_parent = &sysctl__machdep_children;
+  oid.oid_number = OID_AUTO;
+  oid.oid_kind = int (CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_OID2);
+  oid.oid_name = "native_ufs_fault_test";
+  oid.oid_handler = sysctlFaultTest;
+  oid.oid_fmt = "I";
+  oid.oid_descr = "Test only (native-ufs-fault-test=1): 1 runs the UFS error handler's host reset with the queue drained";
+  oid.oid_version = SYSCTL_OID_VERSION;
+  sysctl_register_oid (&oid);
+}
+
 bool NativeUfs::start (IOService *provider)
 {
   unsigned rootMode = 0;
@@ -1749,6 +1786,8 @@ bool NativeUfs::start (IOService *provider)
   gRootDiagnosticEnabled = diagnostic == 1;
   const bool started = startRoot (provider);
   rootDecide (started ? 1 : -1);
+  uint32_t faultTest = 0;
+  if (started && PE_parse_boot_argn ("native-ufs-fault-test", &faultTest, sizeof (faultTest)) && faultTest == 1) registerFaultTest ();
   return started;
 }
 
