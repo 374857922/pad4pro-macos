@@ -39,7 +39,7 @@ int gpr_decode(const uint8_t *in, uint32_t length, GprPacket *p);
 int gpr_basic_result(const GprPacket *p, uint32_t *opcode, uint32_t *status);
 
 /* Asking the APM whether the framework is ready: one query in flight; a "not ready" answer or a timeout lets the owner ask again after
- * its retry pause, up to max_queries. */
+ * its retry pause, up to max_queries (0: until the framework is ready, as Linux defers the q6apm DAIs' probe until it answers ready). */
 enum {SpfIdle, SpfWaiting, SpfReady, SpfGaveUp};
 enum {SpfIgnored = 0, SpfNotReady = 1, SpfIsReady = 2, SpfError = 3, SpfDone = 4};
 typedef struct {

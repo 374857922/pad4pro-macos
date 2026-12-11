@@ -72,6 +72,10 @@ void ar_seq_timeout(ArSeq *s);
 void ar_seq_abort(ArSeq *s, int error, int dsp_down);
 /* The normal stop of a sequence that is up: everything undone in reverse order, then down. */
 void ar_seq_stop(ArSeq *s);
+/* Every undo of the plan, last first, before it runs again after an unconfirmed close; refusals (a graph not open) do not stop
+ * the pass, timeouts leave it unconfirmed. handle: the earlier MEM_MAP handle, 0 if none. */
+void ar_seq_init_cleanup(ArSeq *s, const ArStep *steps, unsigned count, uint32_t port, uint32_t prm_port, uint32_t token_base,
+                         void *context, uint32_t handle);
 const char *ar_seq_step_name(const ArSeq *s, int step);
 
 /* ---- piano's speaker plan: the TDM bit clock (PRM), the device graph (LOG, MFC, TDM sink) and the stream graph (WR_SH, DEC, CNV,
@@ -90,6 +94,7 @@ typedef struct {
 } ArSpeakerPlan;
 /* The speaker plan's steps (static, ArSpeakerPlan as the sequence's context) and their number. */
 const ArStep *ar_speaker_steps(unsigned *count);
+/* clock_already_on: held from an earlier session, released at this close unless keep_clock_on. */
 const ArStep *ar_speaker_steps_held(int clock_already_on, int keep_clock_on, unsigned *count);
 void ar_speaker_defaults(ArSpeakerPlan *p);
 

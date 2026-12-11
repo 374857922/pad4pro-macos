@@ -15,6 +15,7 @@ bool active();
 bool commandPending();
 bool usable();
 void disconnect(bool down);
+void reconnect();
 void packet(const uint8_t *bytes, unsigned size, const ArAnswer &answer, int kind);
 void advance(uint64_t now, bool allowCommand);
 }

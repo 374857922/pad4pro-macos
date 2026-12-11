@@ -169,6 +169,15 @@ void ar_seq_stop(ArSeq *s)
     unwind(s, ArSeqOk);
 }
 
+void ar_seq_init_cleanup(ArSeq *s, const ArStep *steps, unsigned count, uint32_t port, uint32_t prm_port, uint32_t token_base,
+                         void *context, uint32_t handle)
+{
+    ar_seq_init(s, steps, count, port, prm_port, token_base, context);
+    s->handle = handle;
+    s->done = s->undo_next = count;
+    s->state = ArSeqUnwinding;
+}
+
 /* ---------------------------------------------------------------------------------------------------- piano's speaker plan */
 static const ArSpeakerPlan *plan(const ArSeq *s) {return (const ArSpeakerPlan *)s->context;}
 static uint32_t clock_on(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_prm_clock(o, c, s->prm_port, t, AR_CLK_SEC_TDM_IBIT, AR_TDM_BIT_CLOCK);}
@@ -229,6 +238,12 @@ static const ArStep kSpeakerHoldClock[] = {
     SPEAKER_GRAPH_STEPS,
 };
 
+/* The bit clock an earlier session held, released at this close. */
+static const ArStep kSpeakerReleaseHeld[] = {
+    {"tdm bit clock 6.144 MHz (held)", 0, 0, 0, 0, UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
+    SPEAKER_GRAPH_STEPS,
+};
+
 const ArStep *ar_speaker_steps(unsigned *count)
 {
     *count = sizeof kSpeaker / sizeof kSpeaker[0];
@@ -237,9 +252,13 @@ const ArStep *ar_speaker_steps(unsigned *count)
 
 const ArStep *ar_speaker_steps_held(int clock_already_on, int keep_clock_on, unsigned *count)
 {
-    if (clock_already_on) {
+    if (clock_already_on && keep_clock_on) {
         *count = sizeof kSpeaker / sizeof kSpeaker[0] - 1u;
         return kSpeaker + 1;
+    }
+    if (clock_already_on) {
+        *count = sizeof kSpeakerReleaseHeld / sizeof kSpeakerReleaseHeld[0];
+        return kSpeakerReleaseHeld;
     }
     if (keep_clock_on) {
         *count = sizeof kSpeakerHoldClock / sizeof kSpeakerHoldClock[0];

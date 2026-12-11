@@ -126,12 +126,13 @@ bool boost(unsigned n) {
         update(n,AW88261_BSTCTRL8_REG,AW88261_BURST_SSMODE_MASK,AW88261_BURST_SSMODE_FAST_VALUE) &&
         update(n,AW88261_BSTCTRL9_REG,AW88261_BST_BURST_MASK,AW88261_BST_BURST_30MA_VALUE);
 }
-bool status(unsigned n,bool settling) {
+// Checked only while starting, as Linux does.
+bool status(unsigned n) {
     unsigned value=0;
-    for(unsigned i=0; i<(settling?10u:1u); ++i) {
+    for(unsigned i=0; i<10; ++i) {
         if(!read(n,AW88261_SYSST_REG,value)) return false;
         if(aw88261_sysst_ready(value)) return true;
-        if(settling) IOSleep(2);
+        IOSleep(2);   // aw88261_dev_check_sysst: 10 reads 2 ms apart
     }
     IOLog("ErhaiAudio: amp %u SYSST %#x\n",erhai_amp_channels[n],value);
     return false;
@@ -199,20 +200,14 @@ int ampsOn(void *) {
     for(unsigned n=0;n<identified;++n) {
         if(!update(n,AW88261_SYSCTRL_REG,~1u,0)) goto failure;
         IOSleep(2);
-        if(!configureTdm(n)||!status(n,true)||!update(n,AW88261_SYSCTRL_REG,~2u,0)) goto failure;
+        if(!configureTdm(n)||!status(n)||!update(n,AW88261_SYSCTRL_REG,~2u,0)) goto failure;
         IOSleep(1);
-        if(!status(n,true)||!boost(n)||!update(n,AW88261_I2SCTRL3_REG,AW88261_I2STXEN_MASK,AW88261_I2STXEN_ENABLE_VALUE)) goto failure;
+        if(!status(n)||!boost(n)||!update(n,AW88261_I2SCTRL3_REG,AW88261_I2STXEN_MASK,AW88261_I2STXEN_ENABLE_VALUE)) goto failure;
     }
     for(unsigned n=0;n<identified;++n) if(!update(n,AW88261_SYSCTRL_REG,~0x4100u,0)) goto failure;
     finishBurst();
     return 0;
 failure:
     ampsOff(nullptr); return -1;
-}
-bool ampsHealthy() {
-    bool ok = identified == 6;
-    for(unsigned n=0; ok && n<identified; ++n) if(!status(n,false)) ok = false;
-    finishBurst();
-    return ok;
 }
 }

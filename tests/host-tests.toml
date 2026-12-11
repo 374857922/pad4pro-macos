@@ -295,6 +295,17 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 '''
 
 [[test]]
+name = "audio-recovery"
+paths = ["drivers/soc/audio/", "boards/erhai/board.toml"]
+run = '''
+python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+F="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -Idrivers/soc/audio/PianoAudio -I$OUT"
+for f in AudioSequence PianoAudioReach PianoGpr; do cc -std=c11 $F -c "drivers/soc/audio/PianoAudio/$f.c" -o "$OUT/$f.o"; done
+c++ -std=c++17 $F drivers/soc/audio/tests/recovery.cpp "$OUT/AudioSequence.o" "$OUT/PianoAudioReach.o" "$OUT/PianoGpr.o" -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "dp-d0"
 paths = ["drivers/soc/dp/"]
 run = '''
