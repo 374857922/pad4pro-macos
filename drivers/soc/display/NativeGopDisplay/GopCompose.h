@@ -14,7 +14,7 @@
 //     into it at once; no read of it is left by then); with native-gop-display-defer=1 only a swap that takes a surface off the
 //     screen while the copy thread reads it waits. A refresh copy in the way stops at its next row.
 //   - The fence rule: a job is drawn only once the GPU retired the fence of its swap (never a frame still being drawn: the previous
-//     one stays on the panel); a frame whose wait hit the hang guard is retried on the next ticks.
+//     one stays on the panel); a frame whose fence did not retire (the GPU lost or not there) is retried on the next ticks.
 //   - The panel (copy thread): flipped or not, whether the boot framebuffer holds the composition, where the cursor was drawn; the
 //     plan of a job (flip it, compose the whole panel, or only the cursor's old and new rectangles).
 //   - Refresh copies: the ticks after a frame (1, 2, 4, 8, 16, 30) and which of them a fence-covered frame still needs.

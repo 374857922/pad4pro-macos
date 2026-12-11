@@ -1961,59 +1961,37 @@ static void testRefreshContract()
 static void testFencePoll()
 {
     using namespace gopfence;
-    uint64_t now = 0;
-    std::vector<uint32_t> sleeps;
-    auto elapsed = [&] { return now; };
-    auto sleep = [&](uint32_t ns) {
-        sleeps.push_back(ns);
-        now += ns;
+    // A fake piano-gpu-fence-wait: what it was asked, and the status it answers.
+    uint32_t askedFence = 0;
+    uint64_t askedDeadline = 1;
+    int32_t answer = kSuccess, callResult = kSuccess;
+    auto call = [&](uint32_t fence, uint64_t deadline, int32_t *status) {
+        askedFence = fence;
+        askedDeadline = deadline;
+        *status = answer;
+        return callResult;
     };
-    auto read = [&](uint32_t *retired) {
-        *retired = now >= 2 * kPollNs ? 0 : UINT32_MAX;
-        return true;
-    };
-    auto r = wait(0, 3 * kPollNs, read, elapsed, sleep);
-    CHECK(r.answered && r.retired && !r.timedOut);
-    CHECK(sleeps == (std::vector<uint32_t>{kPollNs, kPollNs})); // UINT32_MAX precedes 0
-    sleeps.clear();
-    r = wait(UINT32_MAX, 3 * kPollNs, read, elapsed, sleep);
-    CHECK(r.answered && r.retired && !r.timedOut && sleeps.empty()); // 0 follows UINT32_MAX
-
-    now = 0;
-    sleeps.clear();
-    r = wait(1, kPollNs + kPollNs / 2, read, elapsed, sleep);
-    CHECK(r.answered && !r.retired && r.timedOut);
-    CHECK(sleeps == (std::vector<uint32_t>{kPollNs, kPollNs}));   // whole polls only: no shortened last sleep
-    CHECK(now == 2 * kPollNs);
-
-    now = 0;
-    sleeps.clear();
-    r = wait(1, 0, read, elapsed, sleep);   // no budget: one look, no sleep
-    CHECK(r.answered && !r.retired && r.timedOut && sleeps.empty());
-
-    auto retiredAt = [](uint32_t value) { return [value](uint32_t *retired) { *retired = value; return true; }; };
-    r = wait(7, 3 * kPollNs, retiredAt(7), elapsed, sleep);
-    CHECK(r.answered && r.retired && !r.timedOut);                  // the fence itself retired
-    r = wait(UINT32_MAX, 3 * kPollNs, retiredAt(1), elapsed, sleep);
-    CHECK(r.answered && r.retired && !r.timedOut && sleeps.empty()); // across the wrap
-    r = wait(2, 0, retiredAt(1), elapsed, sleep);
-    CHECK(r.answered && !r.retired && r.timedOut);                  // one short
-    now = 0;
-    sleeps.clear();
-    r = wait(5, 3 * kPollNs, retiredAt(4), elapsed, sleep);
-    CHECK(r.answered && !r.retired && r.timedOut && sleeps.size() == 3);   // never retires: polled to the budget, then given up
-
-    now = 0;
-    sleeps.clear();
-    auto lost = [](uint32_t *) { return false; };
-    r = wait(1, 3 * kPollNs, lost, elapsed, sleep);
-    CHECK(!r.answered && !r.retired && !r.timedOut && sleeps.empty());
-    auto stopsAnswering = [&](uint32_t *retired) {
-        *retired = 0;
-        return now == 0;
-    };
-    r = wait(1, 3 * kPollNs, stopsAnswering, elapsed, sleep);
-    CHECK(r.answered && !r.retired && !r.timedOut && sleeps.size() == 1);
+    CHECK(wait(7, 0, call) == Outcome::Retired && askedFence == 7 && askedDeadline == 0);   // no deadline: the GPU decides
+    answer = kNotResponding;
+    CHECK(wait(8, 0, call) == Outcome::Lost && askedFence == 8);
+    answer = kTimeout;
+    CHECK(wait(9, 123, call) == Outcome::Timeout && askedDeadline == 123);
+    answer = kNotReady;
+    CHECK(wait(10, 0, call) == Outcome::NotReady);
+    answer = int32_t(0xe00002bc);   // any other status
+    CHECK(wait(10, 0, call) == Outcome::NotReady);
+    answer = kSuccess;
+    callResult = int32_t(0xe00002c7);   // a GPU driver without the function (kIOReturnUnsupported): no answer, never "retired"
+    CHECK(wait(11, 0, call) == Outcome::NotReady);
+    callResult = kSuccess;
+    CHECK(wait(UINT32_MAX, 0, call) == Outcome::Retired && askedFence == UINT32_MAX);
+    // Only a retired fence draws its frame: a lost GPU, a timeout or no GPU leave the previous frame.
+    CHECK(drawable(Outcome::Retired));
+    CHECK(!drawable(Outcome::Lost));
+    CHECK(!drawable(Outcome::Timeout));
+    CHECK(!drawable(Outcome::NotReady));
+    CHECK(!std::strcmp(name(Outcome::Lost), "the GPU is lost") && !std::strcmp(name(Outcome::Retired), "retired"));
+    CHECK(!std::strcmp(name(Outcome::Timeout), "timed out") && !std::strcmp(name(Outcome::NotReady), "no GPU"));
 }
 
 // The Night Shift observer's helpers (GopColorLog.h): two's-complement S31.32 as QuartzCore sends set_matrix's words, 16.16 corrections.

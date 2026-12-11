@@ -4,31 +4,30 @@
 
 namespace gopfence {
 
-constexpr uint32_t kPollNs = 1000000;
+// PianoA830's blocking fence wait, woken by the GPU's fence interrupt: callPlatformFunction(kWaitFunction, false, fence,
+// deadline (mach absolute time, 0 none), IOReturn *status). The status: Success (retired), NotResponding (the GPU is lost),
+// Timeout (the deadline passed), NotReady (no GPU). The GPU's own hang detection, not the display, decides when a fence fails.
+constexpr const char *kWaitFunction = "piano-gpu-fence-wait";
+constexpr int32_t kSuccess = 0, kTimeout = int32_t(0xe00002d6), kNotReady = int32_t(0xe00002d8),
+                  kNotResponding = int32_t(0xe00002ed);   // IOKit/IOReturn.h
 
-struct Result {
-    bool answered;
-    bool retired;
-    bool timedOut;
-};
+enum class Outcome : uint8_t { Retired, Lost, Timeout, NotReady };
 
-// Keep the original ring sequence in both arms. A missing provider before the
-// first read differs from a provider that stops answering with a fence pending.
-template <class Read, class Elapsed, class Sleep>
-Result wait(uint32_t fence, uint64_t budgetNs, Read read, Elapsed elapsed, Sleep sleep)
+// call(fence, deadlineAbs, int32_t *status) returns the platform call's own result; one the GPU driver does not take is NotReady.
+template <class Call> Outcome wait(uint32_t fence, uint64_t deadlineAbs, Call call)
 {
-    bool answered = false;
-    uint32_t retired = 0;
-    while (read(&retired)) {
-        answered = true;
-        if (static_cast<int32_t>(retired - fence) >= 0)
-            return {true, true, false};
-        const uint64_t waited = elapsed();
-        if (waited >= budgetNs)
-            return {true, false, true};
-        sleep(kPollNs);
-    }
-    return {answered, false, false};
+    int32_t status = kNotReady;
+    if (call(fence, deadlineAbs, &status) != kSuccess)
+        return Outcome::NotReady;
+    return status == kSuccess ? Outcome::Retired : status == kNotResponding ? Outcome::Lost
+         : status == kTimeout ? Outcome::Timeout : Outcome::NotReady;
+}
+
+// Only a retired fence lets its frame be drawn; every other answer leaves the frame undrawn (the previous one stays).
+constexpr bool drawable(Outcome o) { return o == Outcome::Retired; }
+constexpr const char *name(Outcome o)
+{
+    return o == Outcome::Retired ? "retired" : o == Outcome::Lost ? "the GPU is lost" : o == Outcome::Timeout ? "timed out" : "no GPU";
 }
 
 } // namespace gopfence
