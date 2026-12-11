@@ -129,8 +129,6 @@ struct A830CxWakeReading {
     bool coldFound;              /* the hardware showed the loss (A830PowerOps::cxLostFound's answer) */
     uint8_t powerStatus,powerStep,powerBlock;  /* a failed Sm8750GpuPowerOn: Sm8750GpuPowerStatus, step, block */
     uint32_t powerOffset,powerValue;           /* and its last register and value */
-    uint64_t ahbReg;             /* a failed AHB-timeout read-back: the register's physical address (0 none) */
-    uint32_t ahbRead;            /* and what it read */
     /* The CX GDSC's GDSCR, CFG_GDSCR and GDS_HW_CTRL (Sm8750GpuPowerReadGdsc) after the last power-up, after the last power-off,
      * at this wake before the power-up, and where a failed power-up stopped (0 0 0 when it did not fail); and the GPU RSC's
      * RSC_STATUS0_DRV0 at this wake. The previous wake's are those of the last wake that powered up, the comparison for a
@@ -159,7 +157,7 @@ static inline void A830CxWakeCarry(const A830CxWakeReading &last,A830CxWakeReadi
 {
     *next=A830CxWakeReading{};
     next->tcmRet=UINT32_MAX;
-    const bool good=last.compared && !last.powerStatus && !last.ahbReg;
+    const bool good=last.compared && !last.powerStatus;
     if(!good && !last.prevValid)return;
     for(unsigned i=0;i<3;++i) {
         next->gdscPrevOff[i]=good?last.gdscOff[i]:last.gdscPrevOff[i];

@@ -262,9 +262,6 @@ IOReturn A830Irq::attach(uint32_t intid)
     __atomic_store_n(&stats_.last_status,status,__ATOMIC_RELAXED);
     const IOReturn result=gpu_guard_.attach(config_.platform,intid,false,A830IrqOffGpu,A830_IRQ_STORM_GPU,primaryTrampoline,this,
                                             maskGpu,this,false);
-    /* annibale with pagani-gpu-irq=1: its hw_init left every RBBM interrupt masked; only the fence one is unmasked, once the
-     * line is attached (nothing is pending: cleared above). */
-    if(result==kIOReturnSuccess && config_.own_mask && !gpu_guard_.off())gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask);
     syncFenceFlags();
     return result;
 }
@@ -286,7 +283,7 @@ IOReturn A830Irq::setUserEnabled(bool enabled,uint32_t intid)
     const uint32_t status=gpuRead(A8XX_RBBM_INT_0_STATUS);
     gpuWrite(A8XX_RBBM_INT_CLEAR_CMD,status);
     const IOReturn result=gpu_guard_.resume();
-    if(result==kIOReturnSuccess)gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask?config_.own_mask:A8XX_INT_MASK);
+    if(result==kIOReturnSuccess)gpuWrite(A8XX_RBBM_INT_0_MASK,A8XX_INT_MASK);
     else __atomic_store_n(&user_polled_,true,__ATOMIC_RELEASE);
     syncFenceFlags();
     return result;
@@ -379,11 +376,9 @@ void A830Irq::primary()
         a830CallEnter(fault_call_);
     }
     if(!status)bump(stats_.spurious);
-    /* 5. storm guard: an entry with nothing set, or error bits that survive their clear, is no progress. With own_mask
-     *    (annibale, pagani-gpu-irq=1: a line the first round never had live) every bit that survives its clear is, as on
-     *    the other lines (A830IrqGuard::note): a fence bit the clear does not take ends in polling, not in a livelock. */
+    /* 5. storm guard: an entry with nothing set, or error bits that survive their clear, is no progress. */
     const uint32_t reread=gpuRead(A8XX_RBBM_INT_0_STATUS);
-    const bool stuck=config_.own_mask?(status && (reread&status)==status):(errors && (reread&errors)==errors);
+    const bool stuck=errors && (reread&errors)==errors;
     if(gpu_guard_.noteProgress(status!=0 && !stuck))syncFenceFlags();
     if(ifpc && !hard)keepAlive(false);
 }
@@ -444,7 +439,6 @@ void A830Irq::snapshot(A830FaultReport *out)
     A830FaultReport r{};
     r.when=a830Now();
     if(A830Fence *fence=config_.fence) {r.fence=fence->completed();r.submitted=fence->lastSubmitted();}
-    if(config_.softwareFaultSnapshot) {*out=r;return;}
     if(config_.hooks.smmuSnapshot)config_.hooks.smmuSnapshot(config_.hooks.cookie,&r.smmu_fsr,&r.smmu_far);
     if(config_.gmu.valid())
         r.unmasked=config_.gmu.read32(config_.gmu.cookie,A830_GMU_REG_BYTE(A8XX_GMUAO_RBBM_INT_UNMASKED_STATUS_SHADOW));
@@ -513,7 +507,7 @@ void A830Irq::faultWork()
     A830IrqErrorRecord record=a830_irq_error_last;
     record.bits=bits;record.when=a830Now();++record.batches;
     bool stalled=false;
-    if(!config_.softwareFaultSnapshot && gxAcquire()) {
+    if(gxAcquire()) {
         /* Linux a8xx_fault_detect_irq: a hang while the SMMU stalls on a fault is the fault's, not a hang (the SMMU handler
          * resumes the transaction): the full mask comes back. Terminate mode with HUPCF should never get here. */
         if((bits&A8XX_INT_FATAL)==A8XX_RBBM_INT_0_HANG_DETECT &&
@@ -534,7 +528,7 @@ void A830Irq::faultWork()
         if(bits&A8XX_RBBM_INT_0_TSB_WRITE_ERROR)
             record.tsb=gpuRead(A8XX_RBBM_SECVID_TSB_STATUS)|uint64_t(gpuRead(A8XX_RBBM_SECVID_TSB_STATUS_HI))<<32;
     }
-    if(!config_.softwareFaultSnapshot)gxRelease();
+    gxRelease();
     a830_irq_error_last=record;
     if(!(bits&A8XX_INT_FATAL) || stalled) {
         if(config_.hooks.errorNoted)config_.hooks.errorNoted(config_.hooks.cookie,bits);
@@ -561,10 +555,8 @@ void A830Irq::lose(A830FaultKind kind,uint16_t reason,uint32_t int_status,uint64
         a830_fault_last=r;
         return;
     }
-    if(!config_.softwareFaultSnapshot) {
-        if(gxAcquire())gpuWrite(A8XX_RBBM_INT_0_MASK,0);
-        gxRelease();
-    }
+    if(gxAcquire())gpuWrite(A8XX_RBBM_INT_0_MASK,0);
+    gxRelease();
     __atomic_store_n(&fatal_masked_,true,__ATOMIC_RELAXED);
     report(kind,reason,int_status,detail,&r);
     a830_fault_last=r;
@@ -611,12 +603,10 @@ IOReturn A830Irq::restore()
     __atomic_store_n(&error_pending_,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&gx_on_,true,__ATOMIC_RELEASE);
     const bool polled=this->polled();
-    /* Whatever the reset left pending is stale. The mask is A830Cp's (hw_init programmed it again), or own_mask's: annibale's
-     * hw_init masked everything again, so the fence interrupt goes back on while 332 is attached and not given up. */
+    /* Whatever the reset left pending is stale; the mask is A830Cp's (hw_init programmed it again). */
     if(gxAcquire()) {
         const uint32_t status=gpuRead(A8XX_RBBM_INT_0_STATUS);
         if(status)gpuWrite(A8XX_RBBM_INT_CLEAR_CMD,status);
-        if(config_.own_mask && gpu_guard_.attached() && !polled)gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask);
     }
     gxRelease();
     __atomic_store_n(&fatal_masked_,false,__ATOMIC_RELEASE);

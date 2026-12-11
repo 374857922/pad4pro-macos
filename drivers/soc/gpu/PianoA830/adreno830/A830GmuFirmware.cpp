@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830GmuFirmware.h"
-#include "A830Profile.h"
 #include "A830Regs.h"
 #include <IOKit/IOLib.h>
 #include <string.h>
@@ -105,19 +104,11 @@ IOReturn A830GmuFirmware::plan(const A830GmuBlocks &blocks,size_t table_bytes,Na
     return NativeAdrenoGmuPlanRequests(blocks.request,blocks.requests,table_bytes,out);
 }
 
-IOReturn A830GmuFirmware::load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeAdrenoGmuMemory &memory,unsigned what,
-                               A830GmuLoadCheck *check)
+IOReturn A830GmuFirmware::load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeAdrenoGmuMemory &memory,unsigned what)
 {
-    A830GmuLoadCheck local{};
-    A830GmuLoadCheck &verified=check?*check:local;
-    verified={};
     if(!blocks.image || !blocks.count || !(what&A830GmuLoadAll) || (what&~unsigned(A830GmuLoadAll)))return kIOReturnBadArgument;
     if((what&A830GmuLoadTcm) && !io.write32)return kIOReturnBadArgument;
     if((what&A830GmuLoadDdr) && !memory.ready())return kIOReturnNotReady;
-    /* annibale verifies every block right after writing it (K/adreno8_gmu.c:517-546): the TCM words read back through the
-     * window, the DDR copy compared with the image. The design profile writes only. */
-    const bool verify=adreno830_annibale();
-    if(verify && (what&A830GmuLoadTcm) && !io.read32)return kIOReturnBadArgument;
     /* Every DDR block must have its backing region before anything is written: a layout that does not match the image
      * loads nothing ("falls in no area", ARCHITECTURE 4.7.1). */
     if(what&A830GmuLoadDdr)
@@ -134,18 +125,6 @@ IOReturn A830GmuFirmware::load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeA
             if(!(what&A830GmuLoadDdr))continue;
             uint8_t *target=static_cast<uint8_t *>(memory.cpu(blk.addr,blk.size));
             memcpy(target,source,blk.size);
-            if(!verify)continue;
-            /* The region is write-combined: this CPU reads its own stores back in program order, no maintenance needed. */
-            if(memcmp(target,source,blk.size)) {
-                uint32_t at=0;
-                while(at<blk.size && target[at]==source[at])++at;
-                at&=~3u;
-                uint32_t read=0,expect=0;
-                for(uint32_t k=0;k<4 && at+k<blk.size;++k) {read|=uint32_t(target[at+k])<<(8*k);expect|=uint32_t(source[at+k])<<(8*k);}
-                verified.mismatch=true;verified.addr=blk.addr+at;verified.read=read;verified.expect=expect;
-                return kIOReturnIOError;
-            }
-            verified.ddr_bytes+=blk.size;
             continue;
         }
         if(!(what&A830GmuLoadTcm))continue;
@@ -154,21 +133,6 @@ IOReturn A830GmuFirmware::load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeA
         for(uint32_t word=0;word<blk.size/4;++word)
             if(io.write32(io.cookie,A830GmuWindowGmu,base+4*word,le32(source+4*word)))return kIOReturnIOError;
         tcm=true;
-        if(!verify)continue;
-        /* The block's stores complete before its words are read back (annibale adreno8_settle, dsb sy). */
-        completeStores();
-        if(io.barrier)io.barrier(io.cookie);
-        for(uint32_t word=0;word<blk.size/4;++word) {
-            const uint32_t expect=le32(source+4*word);
-            uint32_t read=0;
-            const bool failed=io.read32(io.cookie,A830GmuWindowGmu,base+4*word,&read)!=0;
-            if(failed || read!=expect) {
-                verified.mismatch=!failed;verified.read_failed=failed;
-                verified.addr=blk.addr+4*word;verified.read=failed?0xffffffffu:read;verified.expect=expect;
-                return kIOReturnIOError;
-            }
-            ++verified.tcm_words;
-        }
     }
     completeStores();
     if(tcm && io.barrier)io.barrier(io.cookie);

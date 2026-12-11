@@ -1922,10 +1922,6 @@ extern "C" unsigned native_adreno_fault_hold(int pid,char *name)
     return connections;
 }
 #endif
-extern "C" IOReturn native_adreno_recovery_discard(void)
-{
-    return g.published?g.submit->recover(nullptr):kIOReturnSuccess;
-}
 extern "C" void native_adreno_recovery_end(bool recovered,uint8_t cause)
 {
     __atomic_store_n(&g.replaying,0u,__ATOMIC_RELEASE);
@@ -1951,7 +1947,7 @@ extern "C" void native_adreno_recovery_end(bool recovered,uint8_t cause)
 #ifdef ADRENO830_MACOS
     {
         char line[160];
-        snprintf(line,sizeof line,"recovery done (%u of %u begun so far): the GPU restarted; at most two a minute, the third loses it",
+        snprintf(line,sizeof line,"recovery done (%u of %u begun so far): the GPU restarted",
             native_adreno_fault_stats[4],native_adreno_fault_stats[3]);
         boot_progress_gpu_event(line);
     }

@@ -9,10 +9,6 @@
 #include <string>
 #include <vector>
 
-extern "C" {
-void adreno830_qualification_trace(uint32_t, const char *, ...) {}
-}
-
 struct SyntheticCmdDb {
     uint8_t raw[Sm8750CmdDbBytes];
 };

@@ -68,11 +68,11 @@ static unsigned checks;
 #define WHY(got,want) ((void)(got),true)
 #endif
 
-static void smmuReset(bool sync_after_map)
+static void smmuReset()
 {
     model.boot(91);prog=Programmer{};
     tableIo=model.io;tableIo.read32=tableRead32;
-    programmer={&prog,&tableIo,0x4C017E18,0x40000015,0x5511,unused,unusedProgram,unused,verify,faultStreams,unusedDisable,sync_after_map};
+    programmer={&prog,&tableIo,0x4C017E18,0x40000015,0x5511,unused,unusedProgram,unused,verify,faultStreams,unusedDisable};
 }
 /* The board's bring-up order for paged mode: preparePaged (root), the context's image on it, then attachPaged. */
 struct Paged {
@@ -92,9 +92,9 @@ static NativeAdrenoVmPagedConfig config(uint64_t aperture=UINT64_C(64)<<30,uint6
     if(p) {c.alias_scratch=p->scratch.data();c.alias_scratch_entries=p->scratch.size();}
     return c;
 }
-static IOReturn up(Paged &p,const NativeAdrenoVmPagedConfig &c,bool sync_after_map=false)
+static IOReturn up(Paged &p,const NativeAdrenoVmPagedConfig &c)
 {
-    smmuReset(sync_after_map);
+    smmuReset();
     IOReturn status=p.vm.preparePaged(c,&p.root);
     if(status)return status;
     status=p.smmu.preparePaged(p.root,c.aperture,size_t(c.aperture/4096),0,1,4000,c.output_bits,c.input_bits);
@@ -180,7 +180,7 @@ static void transactions()
     iova=UINT64_C(0x100000000);
     const unsigned reads=model.reads,writes=model.writes;
     OK(clientMap(p.vm,&bo,iova,ArmSmmu4KRead|ArmSmmu4KWrite,&h,true)==kIOReturnSuccess && h);
-    OK(model.reads==reads && model.writes==writes);   /* no register touched by a map (no sync_after_map here) */
+    OK(model.reads==reads && model.writes==writes);   /* no register touched by a map */
     OK(p.vm.objectCount()==2 && p.vm.spanCount()==2 && bo.deviceReferences()==1);
     const ArmSmmu4KPagedAttrs attrs={ArmSmmu4KRead|ArmSmmu4KWrite,0,2};
     bool leaves=true;
@@ -242,20 +242,20 @@ static void transactions()
     down(p);
     fixture.mode=Contiguous;
 }
-/* The annibale programmer's sync_after_map: one TLBIASID + TLBSYNC after each map, none for a refused one. */
-static void syncAfterMap()
+/* A map writes new leaves only (an invalid entry is never in the TLB): no TLB maintenance for it, nor for a refused one. */
+static void mapWithoutTlbi()
 {
     Paged p;
-    CHECK(up(p,config(),true)==kIOReturnSuccess);
+    CHECK(up(p,config())==kIOReturnSuccess);
     NativeAdrenoMemory bo;
     CHECK(!bo.allocateUser(4*4096,40,4*4096,true));
     uint64_t h=0;
     const unsigned asids=model.tlbiasid,syncs=model.tlbsync;
-    OK(clientMap(p.vm,&bo,UINT64_C(0x100000000),3,&h,true)==kIOReturnSuccess && model.tlbiasid==asids+1 && model.tlbsync==syncs+1);
+    OK(clientMap(p.vm,&bo,UINT64_C(0x100000000),3,&h,true)==kIOReturnSuccess && model.tlbiasid==asids && model.tlbsync==syncs);
     NativeAdrenoMemory other;
     CHECK(!other.allocateUser(4096,40,4096,true));
     uint64_t ho=0;
-    OK(clientMap(p.vm,&other,UINT64_C(0x100000000),3,&ho,true)==kIOReturnBusy && model.tlbiasid==asids+1 && !ho);   /* an overlap */
+    OK(clientMap(p.vm,&other,UINT64_C(0x100000000),3,&ho,true)==kIOReturnBusy && model.tlbiasid==asids && !ho);   /* an overlap */
     CHECK(!p.vm.unmap(h) && !bo.release() && !other.release());
     down(p);
 }
@@ -459,7 +459,7 @@ static unsigned replay(bool full)
     }
     Paged p;
     fixture.mode=ScatterUnlessContiguous;
-    CHECK(up(p,config(UINT64_C(64)<<30,0,0,0,&p),true)==kIOReturnSuccess);   /* the annibale programmer: sync_after_map */
+    CHECK(up(p,config(UINT64_C(64)<<30,0,0,0,&p))==kIOReturnSuccess);
     /* the six kernel buffers (contiguous) */
     static const uint64_t kIova[6]={0x100000,0x180000,0x200000,0x300000,0x301000,0x302000};
     static const size_t kBytes[6]={0x1C000,0x7000,0x8000,0x1000,0x1000,0x1000};
@@ -571,7 +571,7 @@ int main(int argc,char **argv)
     if(full) {replay(true);return 0;}
     image();
     transactions();
-    syncAfterMap();
+    mapWithoutTlbi();
     reserveCommit();
     capReserve();
     trimBudget();

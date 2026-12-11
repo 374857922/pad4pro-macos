@@ -56,8 +56,8 @@ enum A830IrqLine : uint8_t {
 
 /* ---- Storm guard of one SPI (ARCHITECTURE 4.12.1) ----
  * Every level handler, after clearing its source, reads the status again and calls note(entry, reread): no progress is an
- * entry with status 0, or a re-read that still holds every bit just cleared (332: the error bits only, every bit while
- * A830IrqConfig::own_mask is set). threshold consecutive entries without progress
+ * entry with status 0, or a re-read that still holds every bit just cleared (332: the error bits only). threshold consecutive
+ * entries without progress
  * (A830_IRQ_STORM_GPU 1000 for 332, A830_IRQ_STORM_OTHER 64 for the others) trip the guard: the device-side mask callback,
  * then armcpu_spi_disable (when the export exists), then the irq_off bit (shown with reason 23); the owner polls from then
  * on (off() is true). rearm() after a recovery re-initialized the device side: armcpu_spi_enable and the irq_off bit clear.
@@ -178,12 +178,6 @@ struct A830IrqConfig {
     const A830IrqPlatform *platform;   /* null: a830IrqArmCpu() */
     A830Fence *fence;    /* signalled on CP_CACHE_FLUSH_TS (bit20); its retire state decides retire_call */
     A830IrqHooks hooks;
-    /* RBBM_INT_0_MASK this object writes itself while 332 is attached (after attach, and in restore() after the device side
-     * was re-initialized): 0 leaves the mask to A830Cp's hw_init (the design programs A8XX_INT_MASK there). The annibale
-     * profile's hw_init masks every GPU interrupt; with pagani-gpu-irq=1 the orchestrator sets A830_INT_MASK_FENCE_ONLY here,
-     * so only the ring fence interrupts and the error bits stay with annibale's polled checks and the watchdog. */
-    uint32_t own_mask;
-    bool softwareFaultSnapshot=false; // R3b records only software state before its checked force-off
 };
 
 /* Counters of the interrupt path (relaxed; status block counters are updated as well). */
@@ -248,12 +242,11 @@ public:
     /* Stores the configuration and allocates retire_call, fault_call and lost_call; touches no hardware. Once. */
     IOReturn start(const A830IrqConfig &config);
     /* S8 (ARCHITECTURE 3.4, 4.12.1): clears the RBBM interrupt status (the mask was programmed in S6), attaches 332 level
-     * with primary as handler, records the GIC readback and router (record only: the S8 self-test is the criterion), then
-     * writes config.own_mask when it is set (annibale, pagani-gpu-irq=1). An error (no export, attach refused) is reason 19
+     * with primary as handler, records the GIC readback and router (record only: the S8 self-test is the criterion). An error
+     * (no export, attach refused) is reason 19
      * for the caller; the irq_off bit is set. Once. */
     IOReturn attach(uint32_t intid);
-    /* The annibale profile's pagani-gpu-irq=1 when the S8 check finds the fence interrupt missing (no count, or the waiter
-     * not woken by it): 332 off for the rest of the boot (device-side mask 0, SPI disabled, irq_off bit 0), so waiters poll
+    /* When the S8 check finds the fence interrupt missing (no count, or the waiter not woken by it): 332 off for the rest of the boot (device-side mask 0, SPI disabled, irq_off bit 0), so waiters poll
      * their 16 ms slice and the DCVS thread retires, as in the first round. restore() leaves it off. Thread context. */
     void fallBack();
     bool polled() const {return __atomic_load_n(&polled_,__ATOMIC_ACQUIRE) || __atomic_load_n(&user_polled_,__ATOMIC_ACQUIRE);}
@@ -281,7 +274,7 @@ public:
     /* Recovery and slumber (ARCHITECTURE 4.13.4, 4.17): quiesce() reads RBBM_INT_0_STATUS and, when nothing pending is
      * unmasked, writes RBBM_INT_0_MASK = 0, suspends 332 at the GIC and marks GX off (the top half then never reads a GX
      * register); kIOReturnBusy when an interrupt is pending (slumber gives up). force skips that check (recovery).
-     * restore() after the device side was re-initialized (A830Cp programmed the mask again, or own_mask is written here):
+     * restore() after the device side was re-initialized (A830Cp programmed the mask again):
      * GX on, the fatal mask state cleared, 332 (and 112) enabled again at the GIC, guards re-armed and irq_off cleared;
      * after fallBack() 332 stays off. */
     IOReturn quiesce(bool force);

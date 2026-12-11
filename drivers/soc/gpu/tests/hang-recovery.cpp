@@ -459,6 +459,7 @@ void testRecoveringWaiterWakeup()
     __atomic_store_n(&recovering, 0u, __ATOMIC_RELEASE);
     memptrs[1] = 11;
     CHECK(fence.waitNs(11, 0, nullptr, &closing, &recovering) == kIOReturnSuccess);
+    fence.stopWatchdog();   /* its thread call reads this stack frame */
     std::puts("PASS: recovering wakes sleeping fence waiter with kIOReturnTimeout for retry");
 }
 
@@ -469,18 +470,17 @@ struct RecoveryHarness {
     uint64_t nowNs = 1000000;
     uint32_t planResult = 0;
     uint32_t failInflightResult = 3;
-    IOReturn discardResult = kIOReturnSuccess;
-    unsigned gateCalls = 0, failCalls = 0, discardCalls = 0, cpStarts = 0;
+    unsigned gateCalls = 0, failCalls = 0, cpStarts = 0;
     IOReturn cpResult = kIOReturnSuccess;
     uint8_t lastGate = 0xff, stateAtGate = 0xff;
     std::vector<uint8_t> gateStates;
 
-    void setup(bool replay)
+    void setup()
     {
         std::memset(regs, 0, sizeof(regs));
         nowNs = 1000000;
         adreno830_status = Adreno830Status{};
-        gateCalls = failCalls = discardCalls = cpStarts = 0;
+        gateCalls = failCalls = cpStarts = 0;
         cpResult = kIOReturnSuccess;
         lastGate = 0xff;
         gateStates.clear();
@@ -539,26 +539,20 @@ struct RecoveryHarness {
             return h->planResult;
         };
         rops.replay = [](void *, uint32_t *n) -> IOReturn { *n = 0; return kIOReturnSuccess; };
-        rops.discardInflight = [](void *c) -> IOReturn {
-            auto *h = static_cast<RecoveryHarness *>(c);
-            ++h->discardCalls;
-            return h->discardResult;
-        };
 
         A830RecoveryConfig rc{};
-        rc.replay = replay;
         CHECK(power.init(A830PowerConfig{}, io, env, pops) == kIOReturnSuccess);
         CHECK(rec.init(rc, io, env, pops, rops, &power) == kIOReturnSuccess);
         power.start(2, 2);
     }
 };
 
-void testPlanUnavailableAndLegacyDiscard()
+void testPlanUnavailable()
 {
     RecoveryHarness h;
 
     /* 1. Recoverable report stays faultPending until gate closes and never marks A830Lost on status block. */
-    h.setup(true);
+    h.setup();
     h.planResult = 0;
     h.rec.report(A830FaultHang, 42);
     CHECK(h.rec.faultPending() && adreno830_recovery_report_pending());
@@ -568,19 +562,19 @@ void testPlanUnavailableAndLegacyDiscard()
     CHECK(h.gateStates.back() != A830Lost);
 
     /* 2. A830RecoveryPlanUnavailable transitions cleanly to final loss without restarting CP. */
-    h.setup(true);
+    h.setup();
     h.planResult = A830RecoveryPlanUnavailable;
     CHECK(h.rec.recover(A830FaultHang, 99) == kIOReturnNotReady);
     CHECK(h.rec.lost() && h.failCalls == 1 && h.cpStarts == 0);
     CHECK(h.lastGate == A830GateLost && adreno830_status.state == A830Lost);
 
-    /* 3. Legacy non-replay mode calls discardInflight before opening gate. */
-    h.setup(false);
-    h.discardResult = kIOReturnSuccess;
+    /* 3. Every recovery replays: the plan and the replay run, never a discard of every job in flight. */
+    h.setup();
+    h.planResult = 0;
     CHECK(h.rec.recover(A830FaultHang, 1) == kIOReturnSuccess);
-    CHECK(h.discardCalls == 1 && !h.rec.lost() && h.lastGate == A830GateOpen);
+    CHECK(!h.rec.lost() && h.lastGate == A830GateOpen && h.rec.stats().replayRecoveries == 1);
 
-    std::puts("PASS: PlanUnavailable forces final loss; recoverable path never publishes A830Lost; legacy calls discardInflight");
+    std::puts("PASS: PlanUnavailable forces final loss; recoverable path never publishes A830Lost");
 }
 
 /* How often the GPU hangs is no reason to give it up: hangs 1 s apart all recover (Linux recover_worker has no global limit);
@@ -588,7 +582,7 @@ void testPlanUnavailableAndLegacyDiscard()
 void testRepeatedHangsRecoverAndOnlyStepFailureLoses()
 {
     RecoveryHarness h;
-    h.setup(true);
+    h.setup();
     for (unsigned i = 0; i < 6; ++i) {
         h.nowNs += 1000000000ull;
         h.rec.report(A830FaultHang, i);
@@ -652,7 +646,7 @@ int main()
 {
     testCulpritKeepsItsConnection();
     testRecoveringWaiterWakeup();
-    testPlanUnavailableAndLegacyDiscard();
+    testPlanUnavailable();
     testRepeatedHangsRecoverAndOnlyStepFailureLoses();
     testOrphanReclaimMountAndContextScopedClose();
     a830HostShutdown();

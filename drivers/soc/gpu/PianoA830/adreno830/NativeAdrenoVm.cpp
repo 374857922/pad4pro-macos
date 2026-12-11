@@ -196,7 +196,7 @@ IOReturn NativeAdrenoVm::attach(const NativeAdrenoSmmuBinding &smmu,const Native
     IOReturn status=attachCommon(p->io,smmu.context,lower,upper,capacity,budget);
     if(status!=kIOReturnSuccess)return status;
     VM_LOCKED;
-    programmer_=*p;has_programmer_=true;kit_streams_=nullptr;sync_after_map_=p->sync_after_map;
+    programmer_=*p;has_programmer_=true;kit_streams_=nullptr;
     for(size_t i=0;i<smmu.stream_count;++i)streams_[i]=smmu.streams[i];
     stream_count_=smmu.stream_count;bank_=smmu.bank;context_offset_=smmu.context_offset;
     return verifyAndSeed();
@@ -210,7 +210,7 @@ IOReturn NativeAdrenoVm::attach(const ArmSmmu4KIo *io,ArmSmmu4KContextConfig *co
     IOReturn status=attachCommon(io,context,lower,upper,capacity,budget);
     if(status!=kIOReturnSuccess)return status;
     VM_LOCKED;
-    has_programmer_=false;sync_after_map_=false;kit_streams_=streams;bank_=streams->bank;stream_count_=streams->count;
+    has_programmer_=false;kit_streams_=streams;bank_=streams->bank;stream_count_=streams->count;
     for(size_t i=0;i<stream_count_;++i)streams_[i]=streams->streams[i];
     return verifyAndSeed();
 }
@@ -223,7 +223,6 @@ IOReturn NativeAdrenoVm::detach()
         /* GPU-PAGED P1: the records go; the table pages stay owned until releasePaged (after the bank is disabled) */
         NativeAdrenoDeleteMeta(ranges_,ArmSmmu4KRange,capacity_);NativeAdrenoDeleteMeta(mappings_,Mapping,NativeAdrenoVmMaxObjects);index_.release();
         attached_=false;regions_[0]={};regions_[1]={};context_=nullptr;kit_streams_=nullptr;has_programmer_=false;
-        sync_after_map_=false;
         capacity_=0;ranges_=nullptr;mappings_=nullptr;stream_count_=0;window_count_=0;fence_=nullptr;
     }
     lockFree(lock_);lock_=nullptr;
@@ -534,15 +533,6 @@ IOReturn NativeAdrenoVm::mapLocked(NativeAdrenoMemory *memory,unsigned upper,uin
         ArmSmmu4KLiveUpdateContextBatch(&io_,bank_,context_,lower.arena?&lower:nullptr,
             high.arena?&high:nullptr,upper,&visibility_[upper],changes,spans,1,budget_,&update);
     if(status)return fail(status);
-    /* The programmer's sync_after_map (A830Smmu, annibale profile): once the leaves are published, one invalidation of the
-     * bank's ASID and its TLBSYNC, which A830Smmu's I/O sends as TLBIASID + TLBSYNC = 1. A sync that does not complete within
-     * the budget fails the transaction like any other: the VM is poisoned and keeps every reference. */
-    if(sync_after_map_) {
-        ArmSmmu4KProgramResult synced;
-        const ArmSmmu4KStatus sync=ArmSmmu4KSyncContextTlb(&io_,context_offset_,context_->asid,0,budget_,&synced);
-        if(sync)return fail(sync);
-        NativeAdrenoP0bAdd(&native_adreno_p0b_tlbi[0],1);
-    }
     clock.lap(0,3);
     insert(spans,upper);record->mapped_spans=spans;result_.completed_spans=spans;
     if(memory->imported() || memory->scanout())import_spans_[cls]+=spans;
@@ -1234,7 +1224,7 @@ IOReturn NativeAdrenoVm::attachPaged(const NativeAdrenoSmmuBinding &smmu,unsigne
         return kIOReturnBadArgument;
     VM_LOCKED;
     io_=*io;context_=smmu.context;budget_=budget;
-    programmer_=*p;has_programmer_=true;kit_streams_=nullptr;sync_after_map_=p->sync_after_map;
+    programmer_=*p;has_programmer_=true;kit_streams_=nullptr;
     for(size_t i=0;i<smmu.stream_count;++i)streams_[i]=smmu.streams[i];
     stream_count_=smmu.stream_count;bank_=smmu.bank;context_offset_=smmu.context_offset;coherent_walk_=false;
     if(programmer_.verify(programmer_.cookie,bank_,streams_,stream_count_)!=kIOReturnSuccess)return fail(ArmSmmu4KStateMismatch);
@@ -1569,12 +1559,6 @@ IOReturn NativeAdrenoVm::mapPagedLocked(NativeAdrenoMemory *memory,uint64_t iova
     status=ArmSmmu4KPagedMap(&pg_->space,&reservation,iova,bytes,&runs,&attrs,&plan);
     ArmSmmu4KPagedCancel(&pg_->space,&reservation);   /* what the map did not take (nothing, as Need counted it) */
     if(status)return fail(status);
-    if(sync_after_map_) {
-        ArmSmmu4KProgramResult synced;
-        const ArmSmmu4KStatus sync=ArmSmmu4KSyncContextTlb(&io_,context_offset_,context_->asid,0,budget_,&synced);
-        if(sync)return fail(sync);
-        NativeAdrenoP0bAdd(&native_adreno_p0b_tlbi[0],1);
-    }
     clock.lap(0,3);
     const size_t slot=size_t(record-mappings_);
     ranges_[spanCount()]={iova,uint64_t(slot),bytes,permissions,writeback,shareability};

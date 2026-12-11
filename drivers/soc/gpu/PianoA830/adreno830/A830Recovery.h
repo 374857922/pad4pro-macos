@@ -8,22 +8,19 @@
  * Global device loss (hang-class faults only; SMMU page faults never come here, they cost the one connection its FAR
  * belongs to): RBBM_INT_0_STATUS HANG_DETECT or CP_HW_ERROR, the software watchdog (2 s without progress while work is
  * in flight), a GMU fatal (CM3 fault bit 15, WDOG_BITE), a WPTR fenced write dropped 200 times, a failed slumber or
- * wake. Every such report goes to the minimal recovery first:
- *   gate (no submission, no new connection) -> RBBM_INT_0_MASK = 0 -> snapshot into the status block -> the in-flight
- *   jobs fail and their connections get faults++ -> GBIF halt (Linux a8xx_bus_clear_pending_transactions: GX side,
+ * wake. Every such report goes to the recovery:
+ *   gate (no submission, no new connection) -> RBBM_INT_0_MASK = 0 -> snapshot into the status block -> GBIF halt (Linux a8xx_bus_clear_pending_transactions: GX side,
  *   then client, then arbiter, then release) -> A830Gmu::forceOff -> [CX powered again only if it was off] -> S4/S5
  *   (GMU firmware reload; the CX timer is not re-seeded while CX stayed up; cold boot with OOB and the GX power check)
  *   -> S6 (hw_init + CP_ME_INIT, the ring empty and the memptrs fence at the last submitted seqno) -> S7 resume
- *   (CP_SET_SECURE_MODE 0 only: the ZAP stays resident; GMEM_PROTECT, HWCG, OOB clear; the annibale profile keeps
- *   OOB_GPU set, as its first bring-up did) -> fence waiters woken ->
+ *   (CP_SET_SECURE_MODE 0 only: the ZAP stays resident; GMEM_PROTECT, HWCG, OOB clear) -> fence waiters woken ->
  *   interrupt lines and the storm-guarded ones re-enabled (armcpu_spi_enable) -> gate open, "GPU RUN".
  * The SMMU contexts are not touched while CX stayed up. Only a recovery whose own step fails (the drain of a register holder,
  * the GMU force-off, the GMU or CP restart, the replay) makes the loss permanent: the gate stays closed (newUserClient refuses,
  * every connection is faulted), "GPU LOST" stays. How often the GPU hung is no reason by itself (Linux msm recover_worker has no
  * global limit; it counts faults per submitqueue and wedges the GPU only when the recovery fails, msm_gpu_recovery_failed).
- * In-flight jobs are failed, not replayed (design 4.13.4) -- unless the replay ops are there (UniXNU-piano 2026-11-22, private
- * 20261122-render/ANALYSIS.md; Linux msm recover_worker is the behaviour reference): then nobody is faulted at the gate; once the GMU
- * is forced off the plan op names the culprit (a client's cause only: the job the CP stood in), faults its connection alone and
+ * In-flight jobs are replayed (Linux msm recover_worker): nobody is faulted at the gate; once the GMU is forced off the plan op
+ * names the culprit (a client's cause only: the job the CP stood in), faults its connection alone and
  * gives the fence S6 restarts at (the culprit's job counts as completed); after S7 and the interrupt restore the replay op puts
  * every other job in flight into the ring again, with its own fence, before the gate opens. Innocent clients (WindowServer first)
  * keep their device and their frames.
@@ -85,26 +82,18 @@ struct A830RecoveryOps {
     IOReturn (*readPipe)(void *context,uint8_t pipe,uint32_t reg,uint32_t *value);
     /* A830Cp/A830Smmu: per-pipe CP fault registers, CB0/CB2 FSR/FAR into the snapshot (may be null). */
     void (*snapshot)(void *context,A830HangSnapshot *snapshot);
-    /* UniXNU-piano (2026-11-22): the replay (both or neither; neither = every job in flight fails, as before). plan, once the GPU
-     * stopped (after the GMU was forced off, before S4): the jobs the CP passed retire; for a cause a client's job can produce
-     * (A830FaultBlamesClient) the job right after the completed fence is the culprit: its connection alone gets faults++ (and a hang
-     * against its name); *restart gets the fence S6 restarts at (the culprit's, else the completed one; the last submitted one when
+    /* The replay (both required). plan, once the GPU stopped (after the GMU was forced off, before S4): the jobs the CP passed
+     * retire; for a cause a client's job can produce (A830FaultBlamesClient) the job right after the completed fence is the
+     * culprit and is skipped (a hang against its name; its connection keeps its context); *restart gets the fence S6 restarts at (the culprit's, else the completed one; the last submitted one when
      * the plan falls back to failing every job). Returns the jobs that will not run again. replay, after S7, the fence signal and the
      * interrupt restore: every other job in flight goes into the ring again in fence order with its own fence; *replayed the jobs
      * resubmitted. An error makes the loss final. */
     uint32_t (*plan)(void *context,uint8_t cause,uint32_t *restart);
     IOReturn (*replay)(void *context,uint32_t *replayed);
-    /* R3b runs these under the power mutex. The vote must prove a new 160 MHz / bus 2 ACK. */
-    IOReturn (*qualificationLowVote)(void *context,bool dropAck)=nullptr;
-    IOReturn (*qualificationQuiesce)(void *context)=nullptr;
-    bool (*qualificationGxOff)(void *context)=nullptr;
-    void (*qualificationStage)(void *context,const char *stage,IOReturn result)=nullptr;
-    IOReturn (*discardInflight)(void *context)=nullptr;   /* legacy mode, after reset and before reopen */
     bool (*cxAccessible)(void *context)=nullptr;         /* hardware preflight for CX-aperture access */
 };
 
 struct A830RecoveryConfig {
-    bool replay=true;               /* the replay ops are used (the strict qualification mode never replays) */
     /* Linux erhai-v1.0.2 msm_gpu.h:240-241, msm_gpu.c:1032-1040, msm_ringbuffer.h:89-94, a8xx_gpu.c:1336:
      * DRM_MSM_HANGCHECK_DEFAULT_PERIOD (500 ms) halved to 250 ms with CP progress probing, 500 ms no-progress limit. */
     uint32_t watchdogPeriodMs=250;  /* progress check period while work is in flight */
@@ -138,39 +127,23 @@ public:
         const auto cause=__atomic_load_n(&pendingCause_,__ATOMIC_ACQUIRE);
         return cause!=A830FaultNone && cause!=Publishing;
     }
-    bool pending() const {return faultPending() || __atomic_load_n(&lowRequest_,__ATOMIC_ACQUIRE);}
-    void requestQualificationLow(uint32_t reason,uint64_t now,bool dropAck=false);
-    uint64_t protectionAt() const {return __atomic_load_n(&protectionAt_,__ATOMIC_ACQUIRE);}
-    bool qualificationLowConfirmed() const {return qualificationSafeLow();}
+    bool pending() const {return faultPending();}
     /* Service thread: run the pending recovery, if any. */
     IOReturn runPending();
     /* Synchronous recovery of `cause` (takes the power mutex). */
     IOReturn recover(uint8_t cause,uint64_t detail);
-    /* Final loss without a recovery attempt (also the M7-M9 path). Takes the power mutex. */
+    /* Final loss without a recovery attempt. Takes the power mutex. */
     void declareLost(uint8_t cause,uint64_t detail,IOReturn result);
     /* Service thread, every watchdogPeriodMs while work is in flight (A830Dcvs calls it); returns true on a new hang. */
     bool watchdogTick(uint64_t now);
     static uint16_t reasonOf(uint8_t cause);
     bool lost() const {return __atomic_load_n(&lost_,__ATOMIC_ACQUIRE);}
     bool busy() const {return __atomic_load_n(&running_,__ATOMIC_ACQUIRE);}   /* a recovery is running */
-    /* The running (or last) recovery replays: decided once at its start (config, ops). The gate op
-     * reads it to halt the shell without faulting anybody. */
+    /* A recovery (not a final loss) is running: the gate op halts the shell without faulting anybody. */
     bool replaying() const {return __atomic_load_n(&replaying_,__ATOMIC_ACQUIRE);}
     const A830HangSnapshot &snapshot() const {return snapshot_;}
     const A830RecoveryStats &stats() const {return stats_;}
     const A830RecoveryConfig &config() const {return config_;}
-    void qualification(void (*unsafe)(void *,A830ExitOrigin),void *context) {qualification_=true;unsafe_=unsafe;unsafeContext_=context;}
-    // No power or HFI mutex: the independent heartbeat may close the actual submit ring.
-    void closeQualification(uint8_t cause=A830FaultHfi);
-    void qualificationR3b() {qualificationR3b_=true;}
-    /* Daily mode (pagani-gpu-daily=1, gpu-daily2 after gpu-daily1): recovery is the daily line's. A GPU hang/watchdog/CP error
-     * keeps the guard open (no close, no latch) and restarts the GPU; no recovery uses the strict force-off; a failed force-off or
-     * restart declares the GPU lost instead of the native unsafe exit (PianoThermal's independent shutdown stays). The guard's own
-     * exits still take the low transaction (an ordinary blocking 160 MHz vote); raw 105 C stays the only native unsafe exit. */
-    void qualificationDaily() {daily_=true;}
-    bool qualificationIsDaily() const {return daily_;}
-    bool safeOff() const {return __atomic_load_n(&safeOff_,__ATOMIC_ACQUIRE);}
-    bool qualificationSafeLow() const {return __atomic_load_n(&qualificationSafeLow_,__ATOMIC_ACQUIRE);}
 
     /* GBIF halt (4.13.4; KGSL gen8_halt_gbif / Linux a8xx_bus_clear_pending_transactions): returns the acknowledgements
      * that timed out (bit 0 GX, 1 client, 2 arbiter); halts are released in any case. */
@@ -183,17 +156,8 @@ public:
 
 private:
     static constexpr uint8_t Publishing=A830FaultCount;
-    void stage(const char *name,IOReturn result=kIOReturnSuccess) {
-        if(rops_.qualificationStage)rops_.qualificationStage(rops_.context,name,result);
-    }
     IOReturn recoverLocked(uint8_t cause,uint64_t detail);
-    bool qualificationAsleep() const {
-        return power_->phase()==A830PowerSlumber && power_->rsccSlept() &&
-            (!power_->cxOn() || (rops_.qualificationGxOff && rops_.qualificationGxOff(rops_.context)));
-    }
-    IOReturn strictOff(bool provenAsleep,bool *forceOffAttempted=nullptr);
     bool cxAccessible() const {return power_->cxOn() && (!rops_.cxAccessible || rops_.cxAccessible(rops_.context));}
-    void minimalSnapshot(uint8_t cause,uint64_t detail);
     void loseLocked(uint8_t cause,uint8_t stage,uint16_t step,IOReturn result);
     uint32_t rd(uint8_t window,uint32_t offset) const {return io_.read32(io_.context,window,offset);}
     void wr(uint8_t window,uint32_t offset,uint32_t value) const {io_.write32(io_.context,window,offset,value);}
@@ -210,15 +174,6 @@ private:
     uint8_t pendingCause_=A830FaultNone;
     uint64_t pendingDetail_=0;
     bool lost_=false,running_=false,initialized_=false,replaying_=false;
-    bool qualification_=false,qualificationClosed_=false,qualificationR3b_=false,daily_=false;
-    bool strictMode() const {return qualificationR3b_ && !daily_;}
-    bool closesQualification(uint8_t cause) const {return qualification_ && !(daily_ && A830FaultBlamesClient(cause));}
-    uint64_t protectionAt_=0;
-    uint32_t lowRequest_=0;
-    bool safeOff_=false;
-    bool qualificationSafeLow_=false;
-    void (*unsafe_)(void *,A830ExitOrigin)=nullptr;
-    void *unsafeContext_=nullptr;
     /* watchdog */
     uint64_t wdLastProgress_=0;
     uint32_t wdFence_=0,wdRptr_=0,wdIb1Rem_=0,wdProgressRetries_=0;

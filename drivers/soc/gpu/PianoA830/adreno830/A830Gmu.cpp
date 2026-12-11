@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Gmu.h"
-#include "A830ExitTrace.h"
-#include "A830Profile.h"
 #include "Adreno830Status.h"
 #include <IOKit/IOLib.h>
 #include <string.h>
@@ -42,9 +40,6 @@ uint64_t physOf(unsigned window,uint32_t offset)
     return window<A830GmuWindows?base[window]+offset:offset;
 }
 
-/* B8's HFI_CTRL_STATUS limit of a profile (A830Regs.h section 17): 100 ms designed, 500 ms annibale. */
-constexpr uint32_t hfiInitUs(bool annibale) {return annibale?A830_T_HFI_INIT_ANNIBALE_US:A830_T_HFI_INIT_US;}
-static_assert(hfiInitUs(true)==uint32_t(A830GmuHfiInitAnnibaleUs) && hfiInitUs(false)==100000u,"B8 limits");
 
 /* 32-bit store from a general register: never "str wzr" (ARCHITECTURE 4.5.2 keeps hypervisor-emulated blocks happy, and a
  * store of 0 stays a plain store everywhere else). */
@@ -133,8 +128,6 @@ IOReturn a830CxTimerSeed(A830CxMisc &cx)
     if(cx.seeded)return kIOReturnSuccess;
     if(!cx.io || !cx.io->write32 || !cx.os || !cx.os->counter || !cx.os->irq_disable || !cx.os->irq_restore)
         return kIOReturnBadArgument;
-    /* annibale leaves AO_COUNTER_LO/HI alone (kernel-sequences section 14 row 21): the first round runs without the seed. */
-    if(adreno830_annibale()) {++cx.skips;return kIOReturnSuccess;}
     const A830GmuIo &io=*cx.io;
     const A830GmuOs &os=*cx.os;
     const uint32_t low=cxReg(A8XX_CX_MISC_AO_COUNTER_LO),high=cxReg(A8XX_CX_MISC_AO_COUNTER_HI);
@@ -173,31 +166,6 @@ IOReturn a830CxAhbTimeout(A830CxMisc &cx,uint32_t value)
     if(!cx.io || !cx.io->write32 || (value&~0x1FFFu))return kIOReturnBadArgument;
     const uint32_t registers[]={A8XX_CX_MISC_CX_AHB_AON_CNTL,A8XX_CX_MISC_CX_AHB_GMU_CNTL,A8XX_CX_MISC_CX_AHB_CP_CNTL,
                                 A8XX_CX_MISC_CX_AHB_VBIF_SMMU_CNTL,A8XX_CX_MISC_CX_AHB_HOST_CNTL};
-    cx.ahb_reg=0;cx.ahb_read=0;
-    if(adreno830_annibale()) {
-        /* annibale (K/adreno8_cx.c:647-662, measured on K90: all five read 0 at boot and 0x1B12 after the write): the five
-         * values are read first (0xFFFFFFFF means no access), then each one not already holding the value is written,
-         * completed and must read back exactly. */
-        if(!cx.io->read32)return kIOReturnBadArgument;
-        const A830GmuIo &io=*cx.io;
-        auto refuse=[&cx](uint32_t dword,uint32_t read)->IOReturn {
-            cx.ahb_reg=A830_CX_MISC_PHYS+cxReg(dword);cx.ahb_read=read;
-            return kIOReturnIOError;
-        };
-        uint32_t inherited[sizeof registers/sizeof registers[0]]={};
-        for(unsigned i=0;i<sizeof registers/sizeof registers[0];++i)
-            if(io.read32(io.cookie,A830GmuWindowCxMisc,cxReg(registers[i]),&inherited[i]) || inherited[i]==0xffffffffu)
-                return refuse(registers[i],0xffffffffu);
-        for(unsigned i=0;i<sizeof registers/sizeof registers[0];++i) {
-            if(inherited[i]==value)continue;
-            if(io.write32(io.cookie,A830GmuWindowCxMisc,cxReg(registers[i]),value))return refuse(registers[i],0xffffffffu);
-            if(io.barrier)io.barrier(io.cookie);
-            uint32_t read=0;
-            if(io.read32(io.cookie,A830GmuWindowCxMisc,cxReg(registers[i]),&read))return refuse(registers[i],0xffffffffu);
-            if(read!=value)return refuse(registers[i],read);
-        }
-        return kIOReturnSuccess;
-    }
     for(uint32_t dword:registers)
         if(cx.io->write32(cx.io->cookie,A830GmuWindowCxMisc,cxReg(dword),value))return kIOReturnIOError;
     if(cx.io->barrier)cx.io->barrier(cx.io->cookie);
@@ -211,9 +179,8 @@ void A830GmuDefaultConfig(A830GmuConfig *config)
     if(!config)return;
     *config={};
     config->chip_id=A830_GMU_CHIPID;
-    /* annibale's direct-ring (RB) value 1 << 31 | 0x32 << 18 | 0x8C0 (K/adreno8_gmu.c:607, kernel-sequences 4.6 step 15);
-     * the design keeps KGSL's 0x8A0 lower bound. With IFPC off neither range is enforced. */
-    config->ahb_fence_range=adreno830_annibale()?A830_AHB_FENCE_RANGE_LINUX:A830_AHB_FENCE_RANGE_KGSL;
+    /* KGSL's 0x8A0 lower bound; with IFPC off the range is not enforced. */
+    config->ahb_fence_range=A830_AHB_FENCE_RANGE_KGSL;
     config->idle_level=A830_GMU_RPMH_POWER_STATE_ACTIVE;
     config->hfi_irq=336;
     config->gmu_irq=337;
@@ -229,7 +196,7 @@ bool A830GmuInitDone(uint32_t core,uint32_t value)
 
 uint32_t A830GmuHfiInitUs()
 {
-    return hfiInitUs(adreno830_annibale()!=0);
+    return A830_T_HFI_INIT_US;
 }
 
 int A830GmuGxVote(void *opaque,int on)
@@ -254,30 +221,6 @@ int A830GmuGxVote(void *opaque,int on)
     voter->status=status;
     if(!status) {voter->held=on;voter->gfx_hlvl=gfx_hlvl;voter->gmxc_hlvl=gmxc_hlvl;}
     return status;
-}
-
-int A830GmuGxVoteStrict(void *opaque,int on)
-{
-    auto *voter=static_cast<A830GmuGxVoter *>(opaque);
-    if(!voter || !voter->drv2 || !voter->res || !voter->res->gfx.present || !voter->res->gmxc.present)
-        return Sm8750RpmhArgument;
-    const auto &gfx=voter->res->gfx;
-    const auto &gmxc=voter->res->gmxc;
-    const Sm8750RpmhArc *order[]={on?&gmxc:&gfx,on?&gfx:&gmxc};
-    for(const auto *rail:order) {
-        uint32_t level=0;
-        int status=on?Sm8750RpmhArcLevel(rail,1,&level):0;
-        if(!status) {
-            const Sm8750RpmhCmd command={rail->addr,level};
-            status=Sm8750RpmhWriteActive(voter->drv2,&command,1,1,&voter->result);
-        }
-        voter->status=status;
-        if(status)return status;
-        if(rail==&gfx)voter->gfx_hlvl=level;
-        else voter->gmxc_hlvl=level;
-    }
-    voter->held=on;
-    return 0;
 }
 
 IOReturn A830Gmu::fail(uint16_t step,uint16_t reason,uint64_t reg,uint64_t value,uint64_t expect,IOReturn result)
@@ -377,8 +320,6 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
 {
     if(init_result)*init_result=0;
     if(!bound_)return kIOReturnNotReady;
-    /* Read once: the whole boot follows one profile (A830Profile.h). */
-    const bool annibale=adreno830_annibale();
     failure_={};
     ++report_.boot_attempts;
     booted_=false;
@@ -397,47 +338,28 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
     barrier();
 
     /* B2: what the interrupt registers held is recorded, then everything is cleared before the first fault check, and only
-     * bits 1, 2, 15, 23 (GMU2HOST) and 0, 3, 5 (AO) are unmasked. annibale opens none: both masks all ones first, then
-     * both clears (kernel-sequences 4.6 steps 3-6, K/adreno8_gmu.c:576-580), and the fatal bits are polled. */
+     * bits 1, 2, 15, 23 (GMU2HOST) and 0, 3, 5 (AO) are unmasked. */
     (void)rd(A830GmuWindowGmu,info_reg,&report_.info_before);
     (void)rd(A830GmuWindowGmu,ao_reg,&report_.ao_before);
     const struct {uint32_t offset,value;} design_clear[]={
         {gmuReg(A8XX_GMUCX_GMU2HOST_INTR_CLR),0xffffffff},{gmuReg(A8XX_GMUAO_AO_HOST_INTERRUPT_CLR),0xffffffff},
         {gmuReg(A8XX_GMUCX_GMU2HOST_INTR_MASK),A830_GMU2HOST_MASK_RUN},{gmuReg(A8XX_GMUAO_AO_HOST_INTERRUPT_MASK),A830_GMU_AO_MASK_RUN}};
-    const struct {uint32_t offset,value;} annibale_clear[]={
-        {gmuReg(A8XX_GMUAO_AO_HOST_INTERRUPT_MASK),0xffffffff},{gmuReg(A8XX_GMUCX_GMU2HOST_INTR_MASK),0xffffffff},
-        {gmuReg(A8XX_GMUAO_AO_HOST_INTERRUPT_CLR),0xffffffff},{gmuReg(A8XX_GMUCX_GMU2HOST_INTR_CLR),0xffffffff}};
-    static_assert(sizeof design_clear==sizeof annibale_clear,"four B2 writes in both profiles");
     for(unsigned i=0;i<sizeof design_clear/sizeof design_clear[0];++i) {
-        const uint32_t offset=annibale?annibale_clear[i].offset:design_clear[i].offset;
-        const uint32_t value=annibale?annibale_clear[i].value:design_clear[i].value;
+        const uint32_t offset=design_clear[i].offset,value=design_clear[i].value;
         if(!wr(A830GmuWindowGmu,offset,value))return access(A830GmuStepB2,A830GmuWindowGmu,offset,value);
     }
     hfi_idle_=ao_idle_=0;
 
-    /* B3: RSCC wake after this driver's RSCC sleep. annibale also wakes an RSC it finds asleep at the cold boot,
-     * RSC_STATUS0_DRV0 (0x3D50010) bit16 (kernel-sequences section 14 row 19; read in its stage 4, K/adreno8_cx.c:594,
-     * acted on in stage 11 before the GMU registers are configured). */
-    bool asleep=rscc_asleep_;
-    if(annibale && rd(A830GmuWindowRscc,rsccReg(A8XX_RSCC_RSC_STATUS0_DRV0),&report_.rsc_status) &&
-       (report_.rsc_status&A830_RSCC_SLEEP_DONE))asleep=true;
-    if(asleep) {
+    /* B3: RSCC wake after this driver's RSCC sleep. */
+    if(rscc_asleep_) {
         const IOReturn status=wakeRscc();
         if(status!=kIOReturnSuccess) {failure_.step=A830GmuStepB3;return status;}
     }
 
-    /* B4: firmware into the TCMs (registers) and the DDR regions, then the ITCM path check (record only). annibale reads
-     * every TCM word back and compares every DDR block (section 14 row 16): a difference fails B4. */
+    /* B4: firmware into the TCMs (registers) and the DDR regions, then the ITCM path check (record only). */
     if(!firmware_ || !memory_)return fail(A830GmuStepB4,A830ReasonFirmware,0,0,0,kIOReturnNotReady);
     {
-        A830GmuLoadCheck check{};
-        const IOReturn status=A830GmuFirmware::load(*firmware_,io_,*memory_,A830GmuLoadAll,&check);
-        report_.tcm_verified=check.tcm_words;report_.ddr_verified=check.ddr_bytes;
-        if(status!=kIOReturnSuccess && (check.mismatch || check.read_failed)) {
-            const uint32_t offset=A830GmuFirmware::tcmOffset(check.addr);
-            return fail(A830GmuStepB4,A830ReasonReadback,offset!=~0u?A830_GMU_PHYS+offset:uint64_t(check.addr),check.read,
-                        check.expect,status);
-        }
+        const IOReturn status=A830GmuFirmware::load(*firmware_,io_,*memory_,A830GmuLoadAll);
         if(status!=kIOReturnSuccess)
             return fail(A830GmuStepB4,status==kIOReturnIOError?A830ReasonReadback:A830ReasonFirmware,
                         A830_GMU_PHYS+gmuReg(A8XX_GMU_CM3_ITCM_START),firmware_->bytes,firmware_->end,status);
@@ -456,14 +378,6 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
     /* The HFI queues are reset while CM3 is still held in reset (ARCHITECTURE 4.7.5). */
     if(hooks_.reset_queues && hooks_.reset_queues(hooks_.cookie))
         return fail(A830GmuStepB6,A830ReasonArgument,A830_GMU_PHYS+gmuReg(A8XX_GMUCX_HFI_QTBL_ADDR),0,0,kIOReturnNotReady);
-
-    /* annibale, CM3 still in reset: GENERAL_11 (0x3D7E72C) holds the VRB address only in HWSCHED mode and must read 0 in
-     * ordinary (RB) mode; annibale keeps CM3 in reset otherwise (K/adreno8_gmu.c:569-572, kernel-sequences section 14 row
-     * 20, field-notes 5-5: 0 on K90). Recorded only here (a failed read records 0xFFFFFFFF). */
-    if(annibale) {
-        (void)rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GENERAL_11),&report_.general11);
-        if(report_.general11)warn(A830GmuWarnGeneral11);
-    }
 
     /* B6: KGSL gen8_gmu_register_config. Nothing is read back except in diag mode, and then only recorded. */
     const uint64_t hfi_iova=memory_->ready()?memory_->layout().hfi_iova:uint64_t(A830_GMU_VA_HFI);
@@ -537,15 +451,9 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
         os_.sleep_us(os_.cookie,A830_POLL_STEP_US);
     }
 
-    /* B8: HFI ready. annibale clears GMU2HOST and keeps it masked first (kernel-sequences 5.2 step 2, K/adreno8_hfi.c:342-343)
-     * and waits 500 ms instead of 100 ms (5.2 step 4, section 14 row 22). */
+    /* B8: HFI ready. */
     const uint32_t hfi_init=gmuReg(A8XX_GMUCX_HFI_CTRL_INIT),hfi_status=gmuReg(A8XX_GMUCX_HFI_CTRL_STATUS);
-    if(annibale) {
-        const uint32_t clear=gmuReg(A8XX_GMUCX_GMU2HOST_INTR_CLR),mask=gmuReg(A8XX_GMUCX_GMU2HOST_INTR_MASK);
-        if(!wr(A830GmuWindowGmu,clear,0xffffffff))return access(A830GmuStepB8,A830GmuWindowGmu,clear,0xffffffff);
-        if(!wr(A830GmuWindowGmu,mask,0xffffffff))return access(A830GmuStepB8,A830GmuWindowGmu,mask,0xffffffff);
-    }
-    const uint32_t hfi_limit=hfiInitUs(annibale);   /* the boot's profile, read once above */
+    const uint32_t hfi_limit=A830_T_HFI_INIT_US;
     if(!wr(A830GmuWindowGmu,hfi_init,A830_GMU_HFI_CTRL_INIT_VALUE))
         return access(A830GmuStepB8,A830GmuWindowGmu,hfi_init,A830_GMU_HFI_CTRL_INIT_VALUE);
     barrier();
@@ -675,29 +583,28 @@ IOReturn A830Gmu::readBusy(uint64_t *ticks)
 
 /* --- RSCC (ARCHITECTURE 4.7.4, B3) ----------------------------------------------------------------------------------- */
 
-IOReturn A830Gmu::rsccSleep(bool strict)
+IOReturn A830Gmu::rsccSleep()
 {
     if(!bound_)return kIOReturnNotReady;
     /* KGSL gen8_rscc_sleep_sequence: nothing to do before the first boot completed, or twice. */
-    if(!strict && (!first_boot_done_ || rscc_asleep_))return kIOReturnSuccess;
+    if(!first_boot_done_ || rscc_asleep_)return kIOReturnSuccess;
     const uint32_t request=gmuReg(A8XX_GMUAO_RSCC_CONTROL_REQ);
     if(!wr(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_CM3_SYSRESET),A830_GMU_CM3_SYSRESET_ASSERT))
         return fail(A830GmuStepRsccSleep,A830ReasonReadback,A830_GMU_PHYS+gmuReg(A8XX_GMUCX_CM3_SYSRESET),1,0,kIOReturnIOError);
     barrier();
     booted_=false;
     uint32_t wptr=0;
-    if(!strict && rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GENERAL_9),&wptr)) {log_wptr_=wptr;report_.log_wptr=wptr;}
+    if(rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GENERAL_9),&wptr)) {log_wptr_=wptr;report_.log_wptr=wptr;}
     if(!wr(A830GmuWindowGmu,request,A830_GMU_RSCC_CONTROL_SLEEP))
         return fail(A830GmuStepRsccSleep,A830ReasonReadback,A830_GMU_PHYS+request,A830_GMU_RSCC_CONTROL_SLEEP,0,kIOReturnIOError);
     barrier();
     uint32_t value=0;
     const uint32_t status=rsccReg(A8XX_RSCC_RSC_STATUS0_DRV0);
     const int poll=pollMask(A830GmuWindowRscc,status,A830_RSCC_SLEEP_DONE,A830_RSCC_SLEEP_DONE,A830_T_RSCC_US,A830_POLL_STEP_US,
-                            true,&value,nullptr,strict);
+                            true,&value,nullptr);
     if(poll)return fail(A830GmuStepRsccSleep,poll==2?A830ReasonReadback:A830ReasonTimeout,A830_RSCC_PHYS+status,value,
                         A830_RSCC_SLEEP_DONE,poll==2?kIOReturnIOError:kIOReturnTimeout);
-    if(!wr(A830GmuWindowGmu,request,0) && strict)
-        return fail(A830GmuStepRsccSleep,A830ReasonReadback,A830_GMU_PHYS+request,0,0,kIOReturnIOError);
+    (void)wr(A830GmuWindowGmu,request,0);
     barrier();
     rscc_asleep_=true;
     ++report_.rscc_sleeps;
@@ -711,16 +618,11 @@ IOReturn A830Gmu::rsccWake()
     return wakeRscc();
 }
 
-/* The wake handshake itself (KGSL gen8_rscc_wakeup_sequence). annibale ORs BIT1 into the request it finds and writes that
- * request back afterwards only when BIT1 was its own (K/adreno8_gmu.c:582-597); the design writes BIT1, then 0. */
+/* The wake handshake itself (KGSL gen8_rscc_wakeup_sequence, Linux a6xx_rpmh_start): BIT1, then 0. */
 IOReturn A830Gmu::wakeRscc()
 {
     const uint32_t request=gmuReg(A8XX_GMUAO_RSCC_CONTROL_REQ),ack=gmuReg(A8XX_GMUAO_RSCC_CONTROL_ACK);
-    const bool annibale=adreno830_annibale();
-    uint32_t before=0;
-    if(annibale && !rd(A830GmuWindowGmu,request,&before))
-        return fail(A830GmuStepRsccWake,A830ReasonReadback,A830_GMU_PHYS+request,before,0,kIOReturnIOError);
-    const uint32_t wake=annibale?before|A830_GMU_RSCC_CONTROL_WAKE:uint32_t(A830_GMU_RSCC_CONTROL_WAKE);
+    const uint32_t wake=A830_GMU_RSCC_CONTROL_WAKE;
     if(!wr(A830GmuWindowGmu,request,wake))
         return fail(A830GmuStepRsccWake,A830ReasonReadback,A830_GMU_PHYS+request,wake,0,kIOReturnIOError);
     barrier();
@@ -733,8 +635,7 @@ IOReturn A830Gmu::wakeRscc()
     poll=pollMask(A830GmuWindowRscc,busy,0xffffffff,0,A830_T_RSCC_US,A830_POLL_STEP_US,true,&value,nullptr);
     if(poll)return fail(A830GmuStepRsccWake,poll==2?A830ReasonReadback:A830ReasonTimeout,A830_RSCC_PHYS+busy,value,0,
                         poll==2?kIOReturnIOError:kIOReturnTimeout);
-    if(!annibale)(void)wr(A830GmuWindowGmu,request,0);
-    else if(!(before&A830_GMU_RSCC_CONTROL_WAKE))(void)wr(A830GmuWindowGmu,request,before);
+    (void)wr(A830GmuWindowGmu,request,0);
     barrier();
     rscc_asleep_=false;
     ++report_.rscc_wakes;
@@ -742,18 +643,17 @@ IOReturn A830Gmu::wakeRscc()
 }
 
 /* GPU RSCC TCS0..9 DRV0 status bit0 (idle): nothing of the GMU's RPMh voting is outstanding. */
-IOReturn A830Gmu::waitRsccTcs(uint32_t timeout_us,bool strict)
+IOReturn A830Gmu::waitRsccTcs(uint32_t timeout_us)
 {
     IOReturn result=kIOReturnSuccess;
     for(uint32_t tcs=0;tcs<A8XX_RSCC_TCS_COUNT;++tcs) {
         uint32_t value=0;
         const uint32_t offset=rsccReg(A8XX_RSCC_TCS_DRV0_STATUS(tcs));
         const int poll=pollMask(A830GmuWindowRscc,offset,A8XX_RSCC_TCS_IDLE,A8XX_RSCC_TCS_IDLE,timeout_us,A830_POLL_STEP_US,true,
-                                &value,nullptr,strict);
+                                &value,nullptr);
         if(poll && result==kIOReturnSuccess) {
             result=poll==2?kIOReturnIOError:kIOReturnTimeout;
             failure_={0,uint16_t(poll==2?A830ReasonReadback:A830ReasonTimeout),A830_RSCC_PHYS+offset,value,A8XX_RSCC_TCS_IDLE};
-            if(strict)break;
         }
     }
     if(result!=kIOReturnSuccess)warn(A830GmuWarnTcsBusy);
@@ -774,7 +674,7 @@ IOReturn A830Gmu::haltGbif(uint32_t mask,bool release)
 
 /* --- force-off (ARCHITECTURE 4.7.9) ---------------------------------------------------------------------------------- */
 
-IOReturn A830Gmu::forceOff(bool strict)
+IOReturn A830Gmu::forceOff()
 {
     if(!bound_)return kIOReturnNotReady;
     bool access_ok=true;
@@ -788,7 +688,7 @@ IOReturn A830Gmu::forceOff(bool strict)
     put(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_PWR_COL_KEEPALIVE),0);
     barrier();
     /* 2. GPU RSCC votes complete, 1 ms each, record only. */
-    if(waitRsccTcs(A830_T_RSCC_TCS_FORCE_OFF_US)!=kIOReturnSuccess && strict)access_ok=false;
+    (void)waitRsccTcs(A830_T_RSCC_TCS_FORCE_OFF_US);
     /* 3. AHB fence: dropped-write status cleared, allow mode. */
     put(A830GmuWindowGmu,gmuReg(A8XX_GMUAO_AHB_FENCE_STATUS_CLR),A830_AHB_FENCE_STATUS_CLR_VALUE);
     put(A830GmuWindowGmu,gmuReg(A8XX_GMUAO_AHB_FENCE_CTRL),A830_AHB_FENCE_CTRL_ALLOW);
@@ -797,53 +697,39 @@ IOReturn A830Gmu::forceOff(bool strict)
     put(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_CM3_SYSRESET),A830_GMU_CM3_SYSRESET_ASSERT);
     barrier();
     booted_=false;
-    uint32_t reset=0;
-    if(strict && (!rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_CM3_SYSRESET),&reset) ||
-                  reset!=A830_GMU_CM3_SYSRESET_ASSERT))access_ok=false;
     /* 5. CX traffic halted at the GBIF arbiter, 100 ms, record only (terminate-mode SMMU: nothing stalls the halt). */
-    if(haltGbif(A8XX_GBIF_HALT_ARB,false)!=kIOReturnSuccess) {warn(A830GmuWarnGbifHalt);if(strict)access_ok=false;}
+    if(haltGbif(A8XX_GBIF_HALT_ARB,false)!=kIOReturnSuccess) warn(A830GmuWarnGbifHalt);
     /* 6. GX still powered: collapse its GDSC under a temporary host GX vote, then drop the vote. */
     uint32_t gx=0;
     const bool gxRead=rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GFX_PWR_CLK_STATUS),&gx);
-    if(!gxRead && strict)access_ok=false;
     if(gxRead && (gx&A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF)!=A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF) {
         const bool voted=hooks_.gx_vote && !hooks_.gx_vote(hooks_.gx_cookie,1);
-        if(!voted) {warn(A830GmuWarnGxVote);if(strict)access_ok=false;}
+        if(!voted)warn(A830GmuWarnGxVote);
         uint32_t gdscr=0;
         if(rd(A830GmuWindowGmu,GxGdscr,&gdscr))put(A830GmuWindowGmu,GxGdscr,gdscr|SM8750_GDSC_SW_COLLAPSE);
         else access_ok=false;
         barrier();
         uint32_t cfg=0;
         if(pollMask(A830GmuWindowGmu,GxCfgGdscr,GxPowerDownComplete,GxPowerDownComplete,A830_T_GX_GDSC_OFF_US,
-                    A830_T_GX_ON_STEP_US,false,&cfg,nullptr)) {warn(A830GmuWarnGxStuck);if(strict)access_ok=false;}
-        if(voted && hooks_.gx_vote(hooks_.gx_cookie,0)) {warn(A830GmuWarnGxVote);if(strict)access_ok=false;}
+                    A830_T_GX_ON_STEP_US,false,&cfg,nullptr))warn(A830GmuWarnGxStuck);
+        if(voted && hooks_.gx_vote(hooks_.gx_cookie,0))warn(A830GmuWarnGxVote);
     }
     /* 7. RSCC sleep (its CM3 reset again is harmless), record only; the GBIF halt released. The power-off of 4.2.3 is the
      * caller's, P1 and later. */
     const A830GmuFailure kept=failure_;
-    if(rsccSleep()!=kIOReturnSuccess) {warn(A830GmuWarnRsccSleep);if(strict)access_ok=false;}
+    if(rsccSleep()!=kIOReturnSuccess)warn(A830GmuWarnRsccSleep);
     failure_=kept;
     put(A830GmuWindowGpu,gpuReg(A8XX_GBIF_HALT),0);
     barrier();
     const bool finalRead=rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GFX_PWR_CLK_STATUS),&gx);
     if(!finalRead || (gx&A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF)!=A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF) {
-        warn(A830GmuWarnGxStillOn);if(strict)access_ok=false;
+        warn(A830GmuWarnGxStillOn);
     }
-    uint32_t cfg=0;
-    if(strict && (!rd(A830GmuWindowGmu,GxCfgGdscr,&cfg) || (cfg&GxPowerDownComplete)!=GxPowerDownComplete))access_ok=false;
     oob_refs_[0]=oob_refs_[1]=0;
     __atomic_store_n(&info_pending_,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&ao_pending_,0u,__ATOMIC_RELEASE);
     ++report_.force_offs;
     return access_ok?kIOReturnSuccess:kIOReturnIOError;
-}
-
-bool A830Gmu::gxOffProven()
-{
-    uint32_t status=0,cfg=0;
-    const uint32_t off=A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF;
-    return bound_ && rd(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_GFX_PWR_CLK_STATUS),&status) && status!=UINT32_MAX &&
-        (status&off)==off && rd(A830GmuWindowGmu,GxCfgGdscr,&cfg) && cfg!=UINT32_MAX && (cfg&GxPowerDownComplete);
 }
 
 IOReturn A830Gmu::collapseGxForCxOff()
@@ -867,85 +753,6 @@ IOReturn A830Gmu::collapseGxForCxOff()
     }
     const int unvote=hooks_.gx_vote(hooks_.gx_cookie,0);
     return unvote?kIOReturnIOError:result;
-}
-
-IOReturn A830Gmu::forceOffStrict(int (*gxVote)(void *,int),void *cookie)
-{
-    if(!bound_)return kIOReturnNotReady;
-    enum : uint16_t {Mask=0x81,Client,Arbiter,Tcs,Fence,Reset,Gx,GxVote,GxCollapse,Rscc,Release};
-    const auto put=[&](unsigned window,uint32_t offset,uint32_t value,uint16_t step) {
-        if(wr(window,offset,value)) {barrier();return kIOReturnSuccess;}
-        return fail(step,A830ReasonReadback,offset,value,0,kIOReturnIOError);
-    };
-    const auto wait=[&](unsigned window,uint32_t offset,uint32_t mask,uint32_t want,uint32_t us,uint16_t step) {
-        uint32_t value=0;
-        const int result=pollMask(window,offset,mask,want,us,A830_POLL_STEP_US,true,&value,nullptr,true);
-        if(!result)return kIOReturnSuccess;
-        return fail(step,result==2?A830ReasonReadback:A830ReasonTimeout,offset,value,want,
-                    result==2?kIOReturnIOError:kIOReturnTimeout);
-    };
-    const auto gmuPut=[&](uint32_t reg,uint32_t value,uint16_t step) {return put(A830GmuWindowGmu,gmuReg(reg),value,step);};
-    const auto gmuWait=[&](uint32_t reg,uint32_t mask,uint32_t want,uint16_t step) {
-        return wait(A830GmuWindowGmu,gmuReg(reg),mask,want,0,step);
-    };
-    const uint32_t irqRegs[]={A8XX_GMUCX_GMU2HOST_INTR_MASK,A8XX_GMUAO_AO_HOST_INTERRUPT_MASK,
-        A8XX_GMUCX_GMU2HOST_INTR_CLR,A8XX_GMUAO_AO_HOST_INTERRUPT_CLR};
-    IOReturn result;
-    for(const auto reg:irqRegs)if((result=gmuPut(reg,UINT32_MAX,Mask))!=kIOReturnSuccess)return result;
-    if((result=gmuPut(A8XX_GMUCX_CX_FALNEXT_INTF,A830_GMU_CX_FAL_VETO,Mask))!=kIOReturnSuccess ||
-       (result=gmuPut(A8XX_GMUCX_PWR_COL_KEEPALIVE,0,Mask))!=kIOReturnSuccess)return result;
-
-    // GBIF is in the CX aperture. Skip RBBM and CP because no stable GX hold has been established.
-    const auto gbif=[&](uint32_t mask,uint16_t step) {
-        IOReturn r=put(A830GmuWindowGpu,gpuReg(A8XX_GBIF_HALT),mask,step);
-        if(r==kIOReturnSuccess)r=wait(A830GmuWindowGpu,gpuReg(A8XX_GBIF_HALT_ACK),mask,mask,A830_T_GBIF_HALT_US,step);
-        return r;
-    };
-    if((result=gbif(A8XX_GBIF_HALT_CLIENT,Client))!=kIOReturnSuccess ||
-       (result=gbif(A8XX_GBIF_HALT_ARB,Arbiter))!=kIOReturnSuccess ||
-       (result=put(A830GmuWindowGpu,gpuReg(A8XX_GBIF_HALT),0,Release))!=kIOReturnSuccess)return result;
-    if((result=waitRsccTcs(A830_T_RSCC_TCS_FORCE_OFF_US,true))!=kIOReturnSuccess) {failure_.step=Tcs;return result;}
-    if((result=gmuPut(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE,Fence))!=kIOReturnSuccess ||
-       (result=gmuPut(A8XX_GMUAO_AHB_FENCE_CTRL,A830_AHB_FENCE_CTRL_ALLOW,Fence))!=kIOReturnSuccess ||
-       (result=gmuWait(A8XX_GMUAO_AHB_FENCE_CTRL,UINT32_MAX,A830_AHB_FENCE_CTRL_ALLOW,Fence))!=kIOReturnSuccess)return result;
-    a830ExitTrace.stage(A830ExitStage::Cm3Begin);
-    if((result=gmuPut(A8XX_GMUCX_CM3_SYSRESET,A830_GMU_CM3_SYSRESET_ASSERT,Reset))!=kIOReturnSuccess ||
-       (result=gmuWait(A8XX_GMUCX_CM3_SYSRESET,UINT32_MAX,A830_GMU_CM3_SYSRESET_ASSERT,Reset))!=kIOReturnSuccess)return result;
-    a830ExitTrace.stage(A830ExitStage::Cm3End);
-    booted_=false;
-    if((result=gbif(A8XX_GBIF_HALT_ARB,Arbiter))!=kIOReturnSuccess)return result;
-    uint32_t gx=0;
-    constexpr uint32_t off=A8XX_GMUCX_GFX_PWR_CLK_STATUS_GX_OFF;
-    const uint32_t status=gmuReg(A8XX_GMUCX_GFX_PWR_CLK_STATUS);
-    a830ExitTrace.stage(A830ExitStage::GxBegin);
-    if(!rd(A830GmuWindowGmu,status,&gx) || gx==UINT32_MAX)
-        return fail(Gx,A830ReasonReadback,status,gx,off,kIOReturnIOError);
-    if((gx&off)!=off) {
-        const int vote=gxVote?gxVote(cookie,1):-1;
-        if(vote)return fail(GxVote,A830ReasonReadback,0,uint32_t(vote),1,kIOReturnIOError);
-        uint32_t gdscr=0;
-        if(!rd(A830GmuWindowGmu,GxGdscr,&gdscr) || gdscr==UINT32_MAX)
-            return fail(GxCollapse,A830ReasonReadback,GxGdscr,gdscr,0,kIOReturnIOError);
-        if((result=put(A830GmuWindowGmu,GxGdscr,gdscr|SM8750_GDSC_SW_COLLAPSE,GxCollapse))!=kIOReturnSuccess ||
-           (result=wait(A830GmuWindowGmu,GxCfgGdscr,GxPowerDownComplete,GxPowerDownComplete,A830_T_GX_GDSC_OFF_US,GxCollapse))!=kIOReturnSuccess)
-            return result;
-        if((result=wait(A830GmuWindowGmu,status,off,off,A830_T_GX_GDSC_OFF_US,Gx))!=kIOReturnSuccess)return result;
-        const int unvote=gxVote(cookie,0);
-        if(unvote)return fail(GxVote,A830ReasonReadback,0,uint32_t(unvote),0,kIOReturnIOError);
-    }
-    a830ExitTrace.stage(A830ExitStage::GxEnd,0,gx);
-    a830ExitTrace.stage(A830ExitStage::RsccBegin);
-    if((result=rsccSleep(true))!=kIOReturnSuccess) {failure_.step=Rscc;return result;}
-    a830ExitTrace.stage(A830ExitStage::RsccEnd);
-    if((result=gmuWait(A8XX_GMUCX_GFX_PWR_CLK_STATUS,off,off,Gx))!=kIOReturnSuccess ||
-       (result=wait(A830GmuWindowGmu,GxCfgGdscr,GxPowerDownComplete,GxPowerDownComplete,0,GxCollapse))!=kIOReturnSuccess)
-        return result;
-    if((result=put(A830GmuWindowGpu,gpuReg(A8XX_GBIF_HALT),0,Release))!=kIOReturnSuccess)return result;
-    oob_refs_[0]=oob_refs_[1]=0;
-    __atomic_store_n(&info_pending_,0u,__ATOMIC_RELEASE);
-    __atomic_store_n(&ao_pending_,0u,__ATOMIC_RELEASE);
-    ++report_.force_offs;
-    return kIOReturnSuccess;
 }
 
 /* --- slumber, GMU side (ARCHITECTURE 4.17 P1) ---------------------------------------------------------------------- */
@@ -1076,15 +883,7 @@ void A830Gmu::kick()
 IOReturn A830Gmu::attachInterrupts(const A830GmuIrqOps &ops)
 {
     if(!bound_)return kIOReturnNotReady;
-    if(irq_ || report_.polled)return kIOReturnBusy;
-    /* annibale installs no GMU interrupt handler: B2 left both sources masked and their fatal bits are polled
-     * (kernel-sequences section 14 row 18, K/adreno8_gmu.c:576-580). Off by choice, so adreno830_status.irq_off (whose
-     * GMU bits mean "attach failed or storm") stays clear. */
-    if(adreno830_annibale()) {
-        report_.polled=A830GmuIrqHfi|A830GmuIrqAo;
-        __atomic_fetch_or(&irq_off_,report_.polled,__ATOMIC_RELAXED);
-        return kIOReturnSuccess;
-    }
+    if(irq_)return kIOReturnBusy;
     irq_=&ops;
     work_=ops.work_allocate?ops.work_allocate(this):nullptr;
     const struct {uint32_t intid;void (*handler)(void *);uint32_t bit,status_bit;} lines[]={

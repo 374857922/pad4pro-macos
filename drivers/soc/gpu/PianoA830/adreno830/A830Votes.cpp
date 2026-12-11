@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Votes.h"
-#include "A830Profile.h"
 #include "Adreno830Status.h"
 #include <string.h>
 
@@ -94,7 +93,7 @@ IOReturn bwMessage(const Sm8750RpmhResources &res,const Adreno830Board &board,A8
         if((i==0)!=(kbps==0) || (i>1 && kbps<=board.ddr_kbps[i-1]))
             return refuse(out,A830VotesStepDdr,i,kbps,kIOReturnBadArgument);
         uint32_t row[3]={},wait=0;
-        if(A830Votes::bwRow(res,kbps,out->options,row,&wait)!=kIOReturnSuccess)
+        if(A830Votes::bwRow(res,kbps,row,&wait)!=kIOReturnSuccess)
             return refuse(out,A830VotesStepDdr,i,kbps,kIOReturnBadArgument);
         for(unsigned j=0;j<3;++j)b[A830BwDdrData+i*A830_HFI_BW_MAX_DDR_CMDS+j]=row[j];
         out->ddr_kbps[i]=kbps;
@@ -195,17 +194,12 @@ uint32_t A830Votes::dependencyVote(const Sm8750RpmhArc &mx,uint32_t vlvl,bool li
     return linuxForm?A830_DEP_VOTE_LINUX(A830_DEP_CX_NONE,j):A830_DEP_VOTE(A830_DEP_CX_NONE,j);
 }
 
-IOReturn A830Votes::bwRow(const Sm8750RpmhResources &res,uint32_t kbps,uint32_t options,uint32_t data[3],uint32_t *wait)
+IOReturn A830Votes::bwRow(const Sm8750RpmhResources &res,uint32_t kbps,uint32_t data[3],uint32_t *wait)
 {
     if(!data || !wait)return kIOReturnBadArgument;
     Sm8750RpmhRequest request;
     if(Sm8750RpmhGmuBwRequest(&res,kbps,&request)!=Sm8750RpmhOk || request.count!=3)return kIOReturnBadArgument;
-    for(unsigned j=0;j<3;++j) {
-        uint32_t word=request.cmd[j].data;
-        /* KGSL without the GMU AB vote leaves x = 0 on the non-fixed BCMs (tcs_cmd_data with ab 0). */
-        if((options&A830VotesBwNoAb) && j<2)word&=~(uint32_t(A830_BCM_VOTE_MAX)<<14);
-        data[j]=word;
-    }
+    for(unsigned j=0;j<3;++j)data[j]=request.cmd[j].data;
     *wait=request.wait_mask;
     return kIOReturnSuccess;
 }
@@ -221,8 +215,7 @@ uint32_t A830Votes::abQuantize(uint32_t abKbps,uint32_t topKbps)
 
 uint32_t A830Votes::bwWord(uint8_t bus,bool abSupported,uint32_t abKbps,uint32_t topKbps)
 {
-    /* No AB: KGSL's 0xFFFF0000 | bus, or annibale's bus alone (K/adreno8_hfi.c:553,658). */
-    if(!abSupported)return (adreno830_annibale()?0u:uint32_t(A830_HFI_BW_NO_AB))|bus;
+    if(!abSupported)return A830_HFI_BW_NO_AB|bus;   /* KGSL's 0xFFFF0000 | bus */
     return abQuantize(abKbps,topKbps)<<16|1u<<8|bus;
 }
 
@@ -315,9 +308,7 @@ IOReturn A830Votes::build(const Sm8750RpmhResources &res,const Adreno830Board &b
 {
     if(!out)return kIOReturnBadArgument;
     memset(out,0,sizeof *out);
-    const bool annibale=adreno830_annibale();
-    /* annibale's bandwidth rows have x (AB) = 0 on SH0/MC0 (kernel-sequences 5.4, section 14 row 25). */
-    out->options=options|(annibale?uint32_t(A830VotesBwNoAb):0u);
+    out->options=options;
     out->bin=-1;
     if(!arcValid(res.gfx) || !arcValid(res.mx) || !arcValid(res.cx) || !arcValid(res.gmxc) || !arcValid(res.gbx))
         return refuse(out,A830VotesStepCmdDb,Sm8750RpmhCorrupt,Sm8750RpmhResGfx,kIOReturnBadArgument);
@@ -335,9 +326,6 @@ IOReturn A830Votes::build(const Sm8750RpmhResources &res,const Adreno830Board &b
         if(!levels.levels[i].khz || !levels.levels[i].vlvl || (i && levels.levels[i].khz<=levels.levels[i-1].khz))
             return refuse(out,A830VotesStepLevels,i,levels.levels[i].khz,kIOReturnBadArgument);
     copyLevels(levels,out);
-    /* The board's selected table is the GMU's in both profiles: every level the fuse selected, with its DT bus mapping and ACD
-     * value (the ACD table goes out only when the AOSS handshake succeeded, S5). The first vote stays the slowest level. */
-    if(annibale)out->initial=1;
     IOReturn result=voteTables(res,board,out);
     if(result==kIOReturnSuccess)result=bwMessage(res,board,out);
     if(result==kIOReturnSuccess)result=acdMessage(out);

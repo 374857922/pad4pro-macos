@@ -51,7 +51,7 @@
 
 enum : unsigned {
     A830TraceLineBytes=128,     /* the longest line (an SMC with three 64-bit arguments and #<n>) is under 100 characters */
-    A830TraceRuns=8,            /* registers one polling round may touch and still be counted (A830Cp's annibale idle: 7) */
+    A830TraceRuns=8,            /* registers one polling round may touch and still be counted (A830Cp's idle poll fits) */
     A830TracePollHead=4,        /* accesses 1..4 of a poll always get their line */
     A830TraceNextHead=16,       /* words 1..16 of a sequential run always get their line */
     A830TraceEvery=1024,        /* after the powers of two below it, every 1024th access of a run gets its line */

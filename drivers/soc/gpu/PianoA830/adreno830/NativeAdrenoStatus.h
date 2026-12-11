@@ -100,7 +100,6 @@ void native_adreno_device_lost(uint32_t reason);
  *        connections are accepted again. end(false): a recovery step failed; the loss becomes permanent
  *        (native_adreno_device_lost semantics). */
 void native_adreno_recovery_begin(bool charge_culprit);
-IOReturn native_adreno_recovery_discard(void);
 void native_adreno_recovery_end(bool recovered,uint8_t cause);
 /* The replaying recovery (A830RecoveryOps::plan/replay; Linux msm recover_worker):
  * begin_replay: the halt and the gate only.

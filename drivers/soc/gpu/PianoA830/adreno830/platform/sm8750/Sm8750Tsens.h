@@ -18,10 +18,8 @@ extern "C" {
  *
  * The zones and their caps (ARCHITECTURE 4.16): Hot at 85 C or more (607 MHz), Critical at 105 C or more (389 MHz); a zone
  * is left only once the hottest sensor is 5 C under its threshold. When the sensors cannot be read at all (window not
- * mapped, or VALID never set) the zone is Unknown, cap 607 MHz for as long as that lasts. Since 2026-10-30 the design
- * profile's DCVS takes only Unknown (607 MHz) and Critical (its 389 MHz emergency) from here and runs a closed loop on the
- * readings around a target temperature instead of the Hot cap (A830Dcvs); the annibale profile uses the zone and the last
- * reading for its 70/60 C rule. No allocation, no logging; hardware only through `read`. */
+ * mapped, or VALID never set) the zone is Unknown, cap 607 MHz for as long as that lasts. No allocation, no logging; hardware
+ * only through `read`. */
 
 typedef struct Sm8750TsensIo {
     void *context;

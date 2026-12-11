@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Uses the pinned upstream A830PowerFakes.h register/scheduler model.
 #include "A830PowerFakes.h"
-#include "A830Profile.h"
 #include "erhai/ErhaiGpuInputs.h"
 #include "A830Idle.h"
 #include "A830Suspend.h"
@@ -18,7 +17,6 @@ static uint32_t tsens(void *, uint32_t) { return temperature | (1u << 21); }
 static void initBin2(A830PowerState &power, A830Recovery &recovery, A830Dcvs &dcvs, A830DcvsConfig c)
 {
     resetAll();
-    adreno830_profile_value=A830ProfileDesign;
     gQueuePower=&power;
     CHECK(power.init(A830PowerConfig{},gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
     CHECK(recovery.init(A830RecoveryConfig{},gIo,gPowerEnv,gPowerOps,gRecoveryOps,&power)==kIOReturnSuccess);
@@ -279,7 +277,6 @@ static void testFullTableAndAcd()
 {
     for (unsigned bin=0; bin<6; ++bin) {
         resetAll();
-        adreno830_profile_value=A830ProfileDesign;
         A830PowerState power;
         A830Recovery recovery;
         A830Dcvs dcvs;
@@ -326,7 +323,6 @@ static void testFullTableAndAcd()
 static void testVoteFailures()
 {
     resetAll();
-    adreno830_profile_value=A830ProfileDesign;
     A830PowerState power;A830Recovery recovery;A830Dcvs dcvs;
     A830DcvsConfig c;
     c.acd=true;c.sustainKhz=0;c.initialLevel=1;c.initialBus=2;

@@ -18,7 +18,6 @@
 #include <mach/vm_param.h>   // max_mem: the pool's default
 #include <string.h>
 #include "Adreno830Board.h"
-#include "A830QualificationTop.h"
 #include "Sm8750SocInfo.h"
 #include "erhai/ErhaiGpuInputs.h"
 #include "VendorFirmware.h"
@@ -142,8 +141,6 @@ bool bootArgument(void *, const char *name, uint32_t *value)
     *value = 0;
     return true;
   }
-  // erhai: no Android-curve preset (PianoGpuAndroidPreset.h). It carries piano's curve, and its guard needs skin temperatures
-  // this board's PianoThermal does not publish; erhai keeps the fuse-selected OPP table under its own thermal ceiling.
   if (!strcmp(name, "piano-gpu-speedbin") || !strcmp(name, "piano-gpu-acd") || !strcmp(name, "piano-gpu-irq")) {
     *value = 1;   // Fuse-selected OPPs, AOSS/GMU ACD handshake, interrupt-driven fences.
     return true;
@@ -197,8 +194,8 @@ extern "C" IOReturn piano_a830_board_start(unsigned level)
   Adreno830ParseKnobs(&board, bootArgument, nullptr);
   piano_a830_note("board: BO pool %u MiB (%s; RAM %llu MiB)", board.pool_mib,
                   (board.flags & Adreno830BoardFlagPool) ? "piano-gpu-pool" : "a quarter of the RAM, 512..2048", (unsigned long long)(max_mem >> 20));
-  piano_a830_note("board: knobs stop=%d status=%u profile=%u trace=%u irq=%u dcvs=%u va=%u kopt=%#x actlr=%#x pool=%u MiB", int(board.knobs.stop),
-                  board.knobs.status, board.knobs.profile, board.knobs.trace, board.knobs.irq, board.knobs.dcvs, board.knobs.va, board.knobs.kopt,
+  piano_a830_note("board: knobs stop=%d status=%u trace=%u irq=%u dcvs=%u va=%u kopt=%#x actlr=%#x pool=%u MiB", int(board.knobs.stop),
+                  board.knobs.status, board.knobs.trace, board.knobs.irq, board.knobs.dcvs, board.knobs.va, board.knobs.kopt,
                   board.knobs.actlr, board.pool_mib);
   piano_a830_note("board: adreno830_start (S0%s; the trace's lines follow as \"t ...\", printed by the logger thread)",
                   level < 2 ? " only" : board.knobs.stop == Adreno830StopNever ? "..S10" : "..S<piano-gpu-stop>");
@@ -208,7 +205,3 @@ extern "C" IOReturn piano_a830_board_start(unsigned level)
 }
 
 extern "C" const Adreno830Board *piano_a830_board(void) { return &board; }
-
-// gpu/fullopp1b: the qualification top S10 will take from these boot arguments (A830QualificationTop.h: the same rule over the same
-// getter the bring-up thread's board is parsed with), for PianoA830::start, which allocates the qualification log before that thread.
-extern "C" uint8_t piano_a830_qualification_top(void) { return adreno830_qualification_top_from(bootArgument, nullptr); }

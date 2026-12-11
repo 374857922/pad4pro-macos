@@ -65,25 +65,11 @@ struct A830GmuBlocks {
     uint32_t end;              /* offset after the last block (= bytes) */
 };
 
-/* What load() verified. Only the annibale profile (A830Profile.h) verifies: K/adreno8_gmu.c:470-554 (kernel-sequences 4.5
- * step 4, section 14 row 16) writes each TCM block, completes the stores (dsb sy) and reads every word of the block back,
- * and compares each DDR block with the image after the copy; any difference is fatal there and here. The design profile
- * only checks the first 4 ITCM words afterwards (checkItcm, record only) and leaves this structure zero. */
-struct A830GmuLoadCheck {
-    uint32_t tcm_words;        /* TCM words read back equal to the image */
-    uint32_t ddr_bytes;        /* DDR bytes compared equal to the image */
-    bool mismatch;             /* a word differed (load() returned kIOReturnIOError) */
-    bool read_failed;          /* a TCM read-back access failed (kIOReturnIOError; read is 0xFFFFFFFF) */
-    uint32_t addr;             /* GMU address of the word that differed or could not be read */
-    uint32_t read,expect;      /* the word read there and the image's word */
-};
-
 /* Parse failures are kIOReturnBadArgument (A830ReasonFirmware): a header or data past the end, metadata after data, a zero
  * byte PREALLOC request, more than A830GmuMaxBlocks blocks or A830GmuMaxRequests requests, a data block outside every GMU
  * range or crossing a range end, a TCM block not 4-byte aligned in address and size, an empty image. Load failures:
- * kIOReturnNotReady (memory not allocated), kIOReturnBadArgument (a DDR block in no region: "falls in no area"; the annibale
- * profile without io.read32 for its TCM read-back), kIOReturnIOError (a TCM register write failed; annibale profile: a TCM
- * read failed or a TCM or DDR word read back differently, see A830GmuLoadCheck). Nothing here sleeps, allocates or logs. */
+ * kIOReturnNotReady (memory not allocated), kIOReturnBadArgument (a DDR block in no region: "falls in no area"),
+ * kIOReturnIOError (a TCM register write failed). Nothing here sleeps, allocates or logs. */
 class A830GmuFirmware final {
 public:
     static IOReturn parse(const uint8_t *image,size_t bytes,A830GmuBlocks *out);
@@ -91,10 +77,8 @@ public:
     static IOReturn plan(const A830GmuBlocks &blocks,size_t table_bytes,NativeAdrenoGmuPlan *out);
     /* Every data block of the kinds asked for: TCM blocks dword by dword through the Gmu window at CM3_ITCM_START /
      * CM3_DTCM_START (0x3D6D000 / 0x3D71000), DDR blocks copied into their region; then one barrier. TCM contents are lost
-     * whenever CX loses power, so every GMU start loads again (B4). S4 may load the DDR blocks alone first. The annibale
-     * profile verifies every block as it goes (A830GmuLoadCheck); `check` (may be null) gets what was verified. */
-    static IOReturn load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeAdrenoGmuMemory &memory,unsigned what=A830GmuLoadAll,
-                         A830GmuLoadCheck *check=nullptr);
+     * whenever CX loses power, so every GMU start loads again (B4). S4 may load the DDR blocks alone first. */
+    static IOReturn load(const A830GmuBlocks &blocks,A830GmuIo &io,NativeAdrenoGmuMemory &memory,unsigned what=A830GmuLoadAll);
     /* B4 path check (record only): reads the first 4 ITCM words into `words`; returns kIOReturnSuccess when they equal the
      * image's, kIOReturnNotReady otherwise (or kIOReturnIOError when a read failed). */
     static IOReturn checkItcm(const A830GmuBlocks &blocks,A830GmuIo &io,uint32_t words[4]);

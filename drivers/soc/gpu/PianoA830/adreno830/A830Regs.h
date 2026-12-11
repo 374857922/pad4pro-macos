@@ -1133,7 +1133,6 @@
 #define A830_SMMU_TLBSYNC_SPINS         10u
 #define A830_T_FW_INIT_US               100000u         /* B7 */
 #define A830_T_HFI_INIT_US              100000u         /* B8，设计档 */
-#define A830_T_HFI_INIT_ANNIBALE_US     500000u         /* B8，annibale 档（kernel-sequences 5.2 第 4 步、第 14 节第 22 行，K/adreno8_hfi.c:345） */
 #define A830_T_HFI_ACK_US               1000000u        /* 每条 HFI（KGSL HFI_RSP_TIMEOUT） */
 #define A830_T_OOB_US                   100000u
 #define A830_T_GX_ON_US                 1000u           /* OOB 后 GX 上电确认，10 µs 步进 */

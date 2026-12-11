@@ -4,7 +4,6 @@
 #include <IOKit/IOTypes.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "A830Profile.h"
 #include "NativeAdrenoKopt.h"
 
 /* The only input of the A830 driver: the board fills this structure from its build-time device-tree constants and the
@@ -34,31 +33,22 @@ enum Adreno830Llcc : unsigned {Adreno830Llcc0,Adreno830Llcc1,Adreno830Llcc2,Adre
  * for every knob given on the command line, so a stage can tell a default from an explicit value (coherent, perf, ddr). */
 enum Adreno830Knob : uint32_t {
     Adreno830KnobStop,Adreno830KnobStatus,Adreno830KnobAsync,Adreno830KnobRails,Adreno830KnobDdrBoot,Adreno830KnobDdrFloor,
-    Adreno830KnobActlr,Adreno830KnobCoherent,Adreno830KnobDcvs,Adreno830KnobDcvsMin,Adreno830KnobDcvsMax,Adreno830KnobPerf,
+    Adreno830KnobActlr,Adreno830KnobCoherent,Adreno830KnobDcvs,Adreno830KnobDcvsMin,Adreno830KnobPerf,
     Adreno830KnobLlcc,Adreno830KnobSpeedbin,Adreno830KnobAcd,Adreno830KnobHfi,Adreno830KnobDiag,Adreno830KnobQmp,
     Adreno830KnobCohtest,Adreno830KnobVa,
     /* M13 single-variable switches the design leaves unnamed (IMPLEMENTATION_PLAN M13 c, e, f; ARCHITECTURE 4.4.2, 4.17):
      * all default to the design's P0 (no slumber, no IFPC, no CX_AHB timeout detection). */
     Adreno830KnobSlumber,Adreno830KnobIfpc,Adreno830KnobAhbTimeout,
-    /* The bring-up profile (A830Profile.h): 0 design (default), 1 annibale; S0 checks it and sets adreno830_profile_value
-     * before anything reads it. HWSCHED is reserved: 0 only, S0 refuses anything else (reason 24) until the GMU hardware
-     * scheduler is built (annibale kernel-sequences section 14 row 1: RB is the main line, HWSCHED the proven fallback). */
-    Adreno830KnobProfile,Adreno830KnobHwsched,
+    /* HWSCHED is reserved: 0 only, S0 refuses anything else (reason 24) until the GMU hardware scheduler is built. */
+    Adreno830KnobHwsched,
     /* The bring-up register trace (A830Trace.h, ARCHITECTURE 8.7): 1 (default while the bring-up runs) every register
      * access and SMC of the bring-up and of the power/recovery operations goes to the ramoops log before it is made, polls
      * and sequential blocks counted; 2 the same with a line for every access; 0 off. Nothing is written while BootProgress's
      * log is off (pagani-ramoops=0) or absent. */
     Adreno830KnobTrace,
-    /* Two switches (both 0 by default):
-     *  - pagani-gpu-maxlevel=n (0..Adreno830LevelMax): an explicit lower DCVS ceiling, GMU level n (n beyond the table: its
-     *    top); 0 = none. It never adds levels: the GMU always gets the whole selected table (A830Votes) in both profiles,
-     *    and the ceiling is the table top unless ACD did not come up (then the fastest level without an ACD value) or a
-     *    user, thermal or power-profile ceiling is lower (A830Dcvs).
-     *  - pagani-gpu-irq=1: S8 attaches GPU interrupt 332 as the design does and unmasks the ring fence interrupt only
-     *    (A830IrqConfig::own_mask), so fence waits wake on it; a refused attach or a fence interrupt that never arrives
-     *    leaves the polled fences of the first round (irq_off bit 0), never a failure. No effect in the design profile
-     *    (332 is its hard dependency there). */
-    Adreno830KnobMaxLevel,Adreno830KnobIrq,
+    /* pagani-gpu-irq=1: fence waits wake on GPU interrupt 332; a refused attach or a fence interrupt that never arrives leaves
+     * polled fences (irq_off bit 0), never a failure. */
+    Adreno830KnobIrq,
     /* pagani-screenoff=<bits> (default 0), shared with the board's other drivers (bit 0 the CPU governor, bit 2 the panel):
      * bit 1 lets the GPU slumber while the display is off (A830PowerConfig::screenSlumber, CX kept), bit 3 with the full
      * collapse instead. Other bits are not the GPU's: S0 checks no range. */
@@ -98,21 +88,14 @@ struct Adreno830Board {
     Adreno830Firmware gmu_fw,sqe_fw,aqe_fw,zap_fw;
     uint32_t flags;                                  /* Adreno830Knob bits and Adreno830BoardFlag*: boot arguments given */
     struct Adreno830Knobs {uint32_t stop,status,async,rails,ddr_boot,ddr_floor,actlr,coherent,
-                           dcvs,dcvs_min_mhz,dcvs_max_mhz,perf,llcc,speedbin,acd,hfi,diag,
+                           dcvs,dcvs_min_mhz,perf,llcc,speedbin,acd,hfi,diag,
                            qmp,cohtest,va,
                            slumber,ifpc,ahbto,          /* slumber 0 off, 1 P1 full, 2 P1 keeping CX; ifpc 0/1 (P2); ahbto 0/1 */
-                           profile,hwsched,             /* profile A830Profile* (0/1); hwsched 0 (reserved) */
+                           hwsched,                     /* 0 (reserved) */
                            trace,                       /* 0 off, 1 bring-up trace (default), 2 every access */
-                           maxlevel,irq,                /* maxlevel 0 or a GMU level (1..16); irq 0/1 (annibale profile) */
+                           irq,                         /* 0 polled fences, 1 interrupt 332 */
                            screenoff,                   /* pagani-screenoff bits (the GPU's: 1 slumber while dark, 3 full) */
                            kopt;} knobs;                /* pagani-gpu-kopt bits (NativeAdrenoKopt*) */
-    uint32_t qualification_r3b;                   /* explicit bounded R3b-607 mode; no daily default */
-    uint32_t qualification_exit_test;
-    uint32_t qualification_daily;                 /* pagani-gpu-daily=1: the R3b guard as the daily policy (auto-armed, no expiry) */
-    /* gpu/fullopp1 (private/host-checks/20261122-gpu-fullopp/ANALYSIS.md): pagani-gpu-fullopp=1 qualifies Android's whole bin-2 curve on the
-     * R3b line (speedbin 1, tops 7..14, ACD allowed, Android's thermal table); pagani-gpu-governor=2 the KGSL-style DCVS constants. */
-    uint32_t qualification_fullopp;
-    uint32_t dcvs_governor;
     uint32_t input_floor_mhz;                     /* pagani-gpu-input-floor=M: every submission holds >= M MHz for 64 ms (0 off) */
     uint32_t system_diag;                            /* pagani-diag: not a knob of this driver (no flag bit, no table row, 0 when absent) */
 };
@@ -131,7 +114,6 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
     {"pagani-gpu-coherent",&Adreno830Board::Adreno830Knobs::coherent},
     {"pagani-gpu-dcvs",&Adreno830Board::Adreno830Knobs::dcvs},
     {"pagani-gpu-dcvs-min",&Adreno830Board::Adreno830Knobs::dcvs_min_mhz},
-    {"pagani-gpu-dcvs-max",&Adreno830Board::Adreno830Knobs::dcvs_max_mhz},
     {"pagani-gpu-perf",&Adreno830Board::Adreno830Knobs::perf},
     {"pagani-gpu-llcc",&Adreno830Board::Adreno830Knobs::llcc},
     {"pagani-gpu-speedbin",&Adreno830Board::Adreno830Knobs::speedbin},
@@ -144,10 +126,8 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
     {"pagani-gpu-slumber",&Adreno830Board::Adreno830Knobs::slumber},
     {"pagani-gpu-ifpc",&Adreno830Board::Adreno830Knobs::ifpc},
     {"pagani-gpu-ahbto",&Adreno830Board::Adreno830Knobs::ahbto},
-    {"pagani-gpu-profile",&Adreno830Board::Adreno830Knobs::profile},
     {"pagani-gpu-hwsched",&Adreno830Board::Adreno830Knobs::hwsched},
     {"pagani-gpu-trace",&Adreno830Board::Adreno830Knobs::trace},
-    {"pagani-gpu-maxlevel",&Adreno830Board::Adreno830Knobs::maxlevel},
     {"pagani-gpu-irq",&Adreno830Board::Adreno830Knobs::irq},
     {"pagani-screenoff",&Adreno830Board::Adreno830Knobs::screenoff},
     {"pagani-gpu-kopt",&Adreno830Board::Adreno830Knobs::kopt}};
@@ -159,22 +139,20 @@ inline constexpr const char *Adreno830SystemDiagName="pagani-diag";
 /* Defaults of ARCHITECTURE 3.6: the host rail and DDR votes the author's build was measured with (rails 1, DDR level 11,
  * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0, the 16 GiB CB0 aperture (2026-10-31: 32 client windows;
  * the context falls back to 4 GiB by itself without a 34-bit input or its 32 MiB of tables, pagani-gpu-va=4 asks for it). coherent defaults
- * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to the design. The
- * DCVS maximum knob's value applies only when pagani-gpu-dcvs-max is given (the flag bit tells the two apart); otherwise
- * the ceiling is the selected table's top (A830Dcvs). The register trace is on while the bring-up runs on hardware (it
- * writes nothing unless BootProgress's ramoops log runs). pagani-gpu-maxlevel 0: no lower ceiling; pagani-gpu-irq 0: polled
- * fences (the erhai board passes 1). */
+ * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The register trace is on while the bring-up
+ * runs on hardware (it writes nothing unless BootProgress's ramoops log runs). pagani-gpu-irq 0: polled fences (the erhai board
+ * passes 1). */
 static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
 {
     *knobs={};
     knobs->stop=Adreno830StopNever;knobs->status=1;knobs->rails=1;knobs->ddr_boot=11;knobs->ddr_floor=11;knobs->actlr=0x303;
-    knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->dcvs_max_mhz=734;knobs->perf=2;knobs->va=16;
+    knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->perf=2;knobs->va=16;
 #ifdef ADRENO830_MACOS
     /* UniXNU-piano (2026-11-25, gpu/slots2): the 256 GiB aperture (38-bit input, paged mode only), ordinary client windows of 4 GiB; falls
      * back to 64, 16, then 4 GiB. pagani-gpu-va=64 is the 2026-11-22 table (1 GiB ordinary windows), the A/B switch. */
     knobs->va=256;
 #endif
-    knobs->profile=A830ProfileDesign;knobs->hwsched=0;knobs->trace=1;knobs->kopt=NativeAdrenoKoptAll;
+    knobs->hwsched=0;knobs->trace=1;knobs->kopt=NativeAdrenoKoptAll;
 }
 
 /* Fill board->knobs, board->flags and board->pool_mib from a boot-argument getter (PE_parse_boot_argn on the device, a table in
@@ -192,16 +170,6 @@ static inline void Adreno830ParseKnobs(Adreno830Board *board,bool (*get)(void *c
     }
     uint32_t pool=0;
     if(get(cookie,Adreno830PoolKnobName,&pool)) {board->pool_mib=pool;board->flags|=Adreno830BoardFlagPool;}
-    board->qualification_r3b=0;
-    (void)get(cookie,"pagani-gpu-r3b",&board->qualification_r3b);
-    board->qualification_exit_test=0;
-    (void)get(cookie,"pagani-gpu-r3b-exit-test",&board->qualification_exit_test);
-    board->qualification_daily=0;
-    (void)get(cookie,"pagani-gpu-daily",&board->qualification_daily);
-    board->qualification_fullopp=0;
-    (void)get(cookie,"pagani-gpu-fullopp",&board->qualification_fullopp);
-    board->dcvs_governor=0;
-    (void)get(cookie,"pagani-gpu-governor",&board->dcvs_governor);
     board->input_floor_mhz=0;
     (void)get(cookie,"pagani-gpu-input-floor",&board->input_floor_mhz);
     board->system_diag=0;

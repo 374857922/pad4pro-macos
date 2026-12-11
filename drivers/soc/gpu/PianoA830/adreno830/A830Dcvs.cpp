@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Dcvs.h"
-#include "A830Profile.h"
 #include "A830Regs.h"
 #include "Adreno830Status.h"
 #if defined(ADRENO830_MACOS) && !defined(ADRENO830_HOST_TEST)
@@ -56,18 +55,14 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     if(!config.windowMs || !config.targetBusyPermille || config.initialLevel<1 || config.initialLevel>table.count ||
        config.initialBus>=table.ddrLevels || config.underrunFloorLevel>=table.ddrLevels)
         return kIOReturnBadArgument;
-    if(config.qualification607 && (!recovery || !adreno830_annibale()))return kIOReturnBadArgument;
     config_=config;table_=table;io_=io;env_=env;ops_=ops;power_=power;recovery_=recovery;tsens_=tsens;
-    stats_={};forceVote_=false;highStreakNs_=l7StreakNs_=0;
-    annibale_=adreno830_annibale();refusedLevel_=refusedBus_=0;refusedWindow_=0;
-    stats_.annibale=annibale_;
+    stats_={};
+    refusedLevel_=refusedBus_=0;refusedWindow_=0;
     Sm8750ThermalInit(&thermal_);
     level_=config.initialLevel;bus_=config.initialBus;
     floor_=levelAtLeast(config.minMhz*1000u);
     sustainLevel_=config.sustainKhz?levelAtMost(config.sustainKhz):table.count;
     setAcd(config.acd);
-    /* No temperature decision here (the external ceiling is the thermal control's); the R3b qualification guard alone sets this. */
-    thermalCeiling_=table_.count;
     __atomic_store_n(&published_,0u,__ATOMIC_RELEASE);
     policy_=level_;
     haveSample_=false;down_=saturated_=0;raisedLast_=false;idle_=false;
@@ -87,7 +82,6 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     {
         const uint32_t khz=__atomic_load_n(&gExternalCeilingKhz,__ATOMIC_ACQUIRE);
         externalCeiling_=khz?levelAtMost(khz):0;
-        if(config.qualification607)power_->setQualificationExternal(externalCeiling_,busOf(externalCeiling_));
     }
 #endif
     power_->setTarget(level_,bus_);
@@ -170,16 +164,13 @@ uint8_t A830Dcvs::busOf(uint8_t level) const
 uint8_t A830Dcvs::ceiling() const
 {
 #ifdef ADRENO830_MACOS
-    /* UniXNU-piano: the external ceiling (adreno830_dcvs_set_ceiling) below the other two. */
-    uint8_t ceiling=min8(knobCeiling_,thermalCeiling_);
+    uint8_t ceiling=knobCeiling_;
     if(externalCeiling_)ceiling=min8(ceiling,externalCeiling_);
 #else
-    uint8_t ceiling=min8(knobCeiling_,thermalCeiling_);
+    uint8_t ceiling=knobCeiling_;
 #endif
-    if(const uint32_t cap=boostCap(env_.nowNs(env_.context)))ceiling=min8(ceiling,levelAtMost(cap));   /* gpu/fullopp1: a boost's cap */
-    uint8_t limited=ceiling,bus=busOf(ceiling);
-    power_->limitQualification(limited,bus,A830ExitContext::Dcvs);
-    return limited?limited:1;
+    if(const uint32_t cap=boostCap(env_.nowNs(env_.context)))ceiling=min8(ceiling,levelAtMost(cap));
+    return ceiling?ceiling:1;
 }
 
 uint8_t A830Dcvs::fixedLevel() const
@@ -289,7 +280,7 @@ void A830Dcvs::requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz)
     if(holdMs>5000)holdMs=5000;
     const uint64_t now=env_.nowNs(env_.context),until=now+ms(holdMs);
     if(capKhz) {
-        /* gpu/fullopp1: the lowest cap of the caps in force, until the latest of their ends */
+        /* the lowest cap of the caps in force, until the latest of their ends */
         const uint32_t held=boostCap(now);
         __atomic_store_n(&boostCapKhz_,held && held<capKhz?held:capKhz,__ATOMIC_RELEASE);
         if(until>__atomic_load_n(&boostCapUntilNs_,__ATOMIC_ACQUIRE))__atomic_store_n(&boostCapUntilNs_,until,__ATOMIC_RELEASE);
@@ -307,17 +298,11 @@ void A830Dcvs::noteUnderruns(uint32_t total) {__atomic_store_n(&underrunTotal_,t
 
 void A830Dcvs::park()
 {
-    if(config_.qualificationR3b)power_->parkQualification();
     if(!__atomic_exchange_n(&parked_,1u,__ATOMIC_ACQ_REL))env_.wake(env_.context);
 }
 
 #ifdef ADRENO830_MACOS
 void A830Dcvs::noteCeiling() {
-    if(config_.qualification607) {
-        const uint32_t khz=__atomic_load_n(&gExternalCeilingKhz,__ATOMIC_ACQUIRE);
-        const uint8_t level=khz?levelAtMost(khz):0;
-        power_->setQualificationExternal(level,busOf(level));
-    }
     env_.wake(env_.context);
 }
 #endif
@@ -327,8 +312,6 @@ void A830Dcvs::noteCeiling() {
 uint64_t A830Dcvs::serviceTick(uint64_t now)
 {
     if(!initialized_)return now+ms(1000);
-    if(ops_.qualificationService)ops_.qualificationService(ops_.context,now);
-    if(config_.qualificationR3b)sampleThermal(now);
     /* 1. A pending recovery first: nothing else may touch the GPU meanwhile. */
     if(recovery_ && recovery_->pending()) {
         recovery_->runPending();
@@ -381,7 +364,7 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
             level_=power_->votedLevel();bus_=power_->votedBus();
         }
         /* 4. Window: two TEs when the display reports them, else the timer. */
-        const bool teMode=!config_.kgsl && __atomic_load_n(&vsyncs_,__ATOMIC_ACQUIRE) &&
+        const bool teMode=__atomic_load_n(&vsyncs_,__ATOMIC_ACQUIRE) &&
                           now-__atomic_load_n(&lastVsyncNs_,__ATOMIC_ACQUIRE)<ms(config_.teTimeoutMs);
         const uint32_t vsyncs=__atomic_load_n(&vsyncs_,__ATOMIC_ACQUIRE);
 #if defined(ADRENO830_MACOS) || defined(ADRENO830_HOST_TEST)
@@ -514,10 +497,6 @@ void A830Dcvs::account(uint64_t now)
     const uint8_t at=power_->phase()==A830PowerActive?level_:0;
     residencyNs_[at<=Adreno830LevelMax?at:0]+=now-lastAccount_;
     stats_.residencyTotalNs[at<=Adreno830LevelMax?at:0]+=now-lastAccount_;
-    highStreakNs_=at>3?highStreakNs_+now-lastAccount_:0;
-    l7StreakNs_=at==7?l7StreakNs_+now-lastAccount_:0;
-    if(highStreakNs_>stats_.residencyHighLongestNs)stats_.residencyHighLongestNs=highStreakNs_;
-    if(l7StreakNs_>stats_.residency607LongestNs)stats_.residency607LongestNs=l7StreakNs_;
     lastAccount_=now;
 }
 
@@ -544,7 +523,7 @@ void A830Dcvs::window(uint64_t now)
     lastBusyPermille_=busy;
     ++stats_.windows;
     account(now);
-    sampleThermal(now);
+    sampleThermal();
     /* Late frame: the display missed a TE while this window was more than half busy. */
     const uint32_t late=__atomic_load_n(&late_,__ATOMIC_RELAXED);
     if(late!=seenLate_) {
@@ -594,7 +573,7 @@ uint8_t A830Dcvs::decide(uint64_t now,uint32_t busyPermille,bool active)
      * to 50 ms over windows at or above the target busy goes to the top level; the sustain limit below and every ceiling still win. */
     if(active && busyPermille>=config_.targetBusyPermille)burstBusyNs_+=windowBusyNs_;
     else burstBusyNs_=0;
-    if(config_.burstTopMs && (config_.kgsl || __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE)) && burstBusyNs_>=ms(config_.burstTopMs)) {
+    if(config_.burstTopMs && __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE) && burstBusyNs_>=ms(config_.burstTopMs)) {
         if(policy<table_.count) {policy=table_.count;raised=true;++stats_.burstTops;}
         burstBusyNs_=0;
     }
@@ -741,16 +720,13 @@ uint8_t A830Dcvs::wanted(uint64_t now) const
 
 void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille)
 {
-    power_->limitQualification(level,bus,A830ExitContext::Dcvs);
     if(!level || level>table_.count)return;
     power_->setTarget(level,bus);    /* sent as HFI M9 if the GMU starts before this vote goes out */
-    const bool force=config_.qualification607 && __atomic_exchange_n(&forceVote_,false,__ATOMIC_ACQ_REL);
-    if(level==level_ && bus==bus_ && !force)return;
+    if(level==level_ && bus==bus_)return;
     /* The GMU refused this very vote: it goes again with the next window's decision, not on every tick before it. */
-    if(level==refusedLevel_ && bus==refusedBus_ && stats_.windows==refusedWindow_ && !force)return;
-    /* bw: the bus level under KGSL's no-AB mark 0xFFFF0000 (design), or alone (annibale, section 14 row 24); the AB vote
-     * replaces the mark when the GMU takes one. */
-    uint32_t bw=annibale_?uint32_t(bus):bus|A830_HFI_BW_NO_AB;
+    if(level==refusedLevel_ && bus==refusedBus_ && stats_.windows==refusedWindow_)return;
+    /* bw: the bus level under KGSL's no-AB mark 0xFFFF0000; the AB vote replaces the mark when the GMU takes one. */
+    uint32_t bw=bus|A830_HFI_BW_NO_AB;
     if(config_.abVote) {
         const uint32_t ddr=bus<table_.ddrLevels?table_.ddrKbps[bus]:0;
         bw=abQuantize(uint32_t(uint64_t(ddr)*A830_DDR_CHANNELS*busyPermille/1000),table_.ddrKbps[table_.ddrLevels-1])|bus;
@@ -758,44 +734,14 @@ void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille
     power_->lock();
     IOReturn result=A830ReturnNotResponding;
     /* Under the mutex no power transition runs; only an Active GMU takes a vote (asleep: target recorded above). */
-    const bool active=power_->phase()==A830PowerActive && !power_->qualificationBlocked();
-    if(active) {
-        // Recheck the independent heartbeat's cap after acquiring the mutex.
-        uint8_t boundedBus=bus;
-        power_->limitQualification(level,boundedBus,A830ExitContext::Dcvs);
-        if(boundedBus!=bus) {bus=boundedBus;bw=annibale_?uint32_t(bus):bus|A830_HFI_BW_NO_AB;}
-        if(!power_->qualificationBlocked())result=ops_.perfVote(ops_.context,level,bw);
-        else {power_->unlock();return;}
-    }
-    if(active && result==kIOReturnSuccess) {
-        if(config_.qualificationR3b && ops_.qualificationAck)ops_.qualificationAck(ops_.context,level,bus);
-        power_->noteVoted(level,bus);
-    }
+    const bool active=power_->phase()==A830PowerActive;
+    if(active)result=ops_.perfVote(ops_.context,level,bw);
+    if(active && result==kIOReturnSuccess)power_->noteVoted(level,bus);
     power_->unlock();
     if(!active)return;
-    if(config_.qualification607 && result==kIOReturnSuccess && recovery_->pending()) {
-        account(env_.nowNs(env_.context));level_=0;bus_=0;
-        recovery_->runPending();haveSample_=false;
-        if(!recovery_->lost()) {level_=power_->votedLevel();bus_=power_->votedBus();policy_=level_;}
-        lastAccount_=env_.nowNs(env_.context);return;
-    }
     if(result!=kIOReturnSuccess) {
         ++stats_.voteFailures;
         adreno830_status_add32(&adreno830_status.vote_failures,1);
-        if(config_.qualification607) {
-            const uint64_t failed=env_.nowNs(env_.context);
-            account(failed);level_=0;bus_=0; // hardware frequency is UNKNOWN until strict off + a fresh M9 succeeds
-            power_->latchQualification();
-            updateWakeTargets();power_->setTarget(1,2);
-            if(ops_.qualificationFault)ops_.qualificationFault(ops_.context,level,bus,result);
-            else {recovery_->closeQualification();recovery_->report(A830FaultHfi,uint32_t(result));}
-            // HFI and power locks are both released. Do not wait for another service/status tick.
-            recovery_->runPending();
-            haveSample_=false;
-            if(!recovery_->lost()) {level_=power_->votedLevel();bus_=power_->votedBus();policy_=level_;}
-            lastAccount_=env_.nowNs(env_.context);
-            return;
-        }
         /* The GPU stays at the level the GMU acknowledged last (Linux a6xx_gmu_set_freq: dev_err, gmu->freq unchanged). No answer
          * at all (no ACK, a GMU fault: A830ReturnNotResponding from the perfVote op) is a GMU failure: the recovery's. An error
          * answer is logged by the op; the next window's decision votes again. */
@@ -817,21 +763,10 @@ void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille
     adreno830_status_add32(&adreno830_status.votes,1);
 }
 
-void A830Dcvs::sampleThermal(uint64_t now)
+void A830Dcvs::sampleThermal()
 {
-    if(config_.qualificationR3b) {
-        const uint64_t s=ops_.qualificationThermal?ops_.qualificationThermal(ops_.context):0;
-        thermalCeiling_=(s&(1ull<<40))?uint8_t(s):1;
-        stats_.tempDeci=int16_t(s>>8);
-        stats_.thermalCeiling=thermalCeiling_;stats_.limiting=thermalCeiling_<knobCeiling_;
-        thermal_.last_deci=stats_.tempDeci;thermal_.ever_valid=(s&(1ull<<40))!=0;
-        thermal_.zone=thermal_.ever_valid?Sm8750ThermalNormal:Sm8750ThermalUnknown;
-        if(stats_.tempDeci>thermal_.peak_deci)thermal_.peak_deci=stats_.tempDeci;
-        stats_.zone=uint8_t(thermal_.zone);updateWakeTargets();publishThermal(true);return;
-    }
     Sm8750TsensSample sample;
     const int read=Sm8750TsensReadGpu(tsens_,&sample);
-    if(ops_.qualificationSample)ops_.qualificationSample(ops_.context,now,&sample);
     Sm8750ThermalUpdate(&thermal_,read,&sample);   /* the zone (Unknown, Critical) and the last usable reading: reported only */
     if(thermal_.ever_valid)stats_.tempDeci=thermal_.last_deci;
     stats_.zone=uint8_t(thermal_.zone);
@@ -878,7 +813,7 @@ void A830Dcvs::periodic(uint64_t now)
     }
     stats_.busyPermille=uint16_t(statusNs_?statusBusyNs_*1000/statusNs_:0);
     statusBusyNs_=statusNs_=0;
-    stats_.level=level_;stats_.bus=bus_;stats_.floor=floor_;stats_.ceiling=ceiling();stats_.thermalCeiling=thermalCeiling_;
+    stats_.level=level_;stats_.bus=bus_;stats_.floor=floor_;stats_.ceiling=ceiling();
     /* Underruns (5.3.6): growth -> host DDR floor up to level 6 (when it is lower) and, when it keeps growing, bus-max. */
     const uint32_t total=__atomic_load_n(&underrunTotal_,__ATOMIC_RELAXED);
     if(total!=seenUnderruns_) {

@@ -254,8 +254,11 @@ static IOReturn opReadPipe(void *,uint8_t pipe,uint32_t reg,uint32_t *value)
     return kIOReturnSuccess;
 }
 static void opSnapshot(void *,A830HangSnapshot *s) {gOps.hit("snapshot");s->smmuFsr[0]=0x2;s->smmuFar[0]=0x20001000;}
+/* The replay: nothing in flight is kept, the CP restarts at the last submitted fence. */
+static uint32_t opPlan(void *,uint8_t,uint32_t *restart) {gOps.hit("plan");*restart=gOps.lastSubmitted;return 0;}
+static IOReturn opReplay(void *,uint32_t *replayed) {*replayed=0;return gOps.hit("replay");}
 static const A830RecoveryOps gRecoveryOps={nullptr,opFailInflight,opGate,opFenceSignal,opIrqRestore,opReadPipe,opSnapshot,
-                                           nullptr,nullptr};   /* no replay ops: every job in flight fails (test_replay has them) */
+                                           opPlan,opReplay};
 
 /* DCVS */
 static IOReturn opVote(void *,uint8_t level,uint32_t bw)

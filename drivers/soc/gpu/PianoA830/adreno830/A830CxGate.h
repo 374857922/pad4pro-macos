@@ -4,7 +4,7 @@
 #ifndef A830_CX_GATE_H
 #define A830_CX_GATE_H
 
-/* The register words of the R3b exit's CX gate (Adreno830Start.cpp qualificationCxAccessible), as pure tests.
+/* The register words of the recovery's CX gate (Adreno830Start.cpp cxAccessible), as pure tests.
  *
  * GPU_CC AHB_CBCR (0x90BC) counts as on when its clock runs, by our enable or by another voter's: ENABLE (bit0) set, or CLK_OFF
  * (bit31) clear. gpu-607d1 (2026-11-21) read 08000000 at the 607 MHz permit expiry (ENABLE clear, CLK_OFF clear) after 625 s of

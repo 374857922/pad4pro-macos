@@ -143,8 +143,8 @@ IOReturn A830Fence::start(const A830FenceConfig &config)
 }
 
 /* With 332 attached and on, the slice only covers a lost interrupt. While the waits poll (332 never attached, turned off by
- * the storm guard, or fallBack()) nothing else wakes a waiter, and a 16 ms slice rounded every wait up to whole slices (the
- * annibale M8 run: about 55 late wakeups a second while scrolling); the poll slice keeps a wait within a millisecond. */
+ * the storm guard, or fallBack()) nothing else wakes a waiter, and a 16 ms slice rounded every wait up to whole slices (about 55
+ * late wakeups a second while scrolling); the poll slice keeps a wait within a millisecond. */
 bool A830Fence::polling() const
 {
     const A830Irq *irq=config_.irq;

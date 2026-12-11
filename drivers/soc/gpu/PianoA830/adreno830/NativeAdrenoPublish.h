@@ -266,7 +266,7 @@ static inline unsigned NativeAdrenoClientSlotAt(const NativeAdrenoClientWindow *
  * one connection alone in flight is normally the one whose job made the access: alike, it is the connection whose window holds FAR
  * (far_slot); apart, it is another one, or FAR lies in no window (far_slot NativeAdrenoMaxClients: the kernel range, a free window);
  * undecided, nothing or several connections were in flight or the history cannot say; polled, the poll found the fault (no fences at
- * the fault: the annibale profile without 710). Apart is no proof against anybody: the faulting job may complete in the microseconds
+ * the fault). Apart is no proof against anybody: the faulting job may complete in the microseconds
  * before the top half reads the fences (terminate mode with HUPCF runs it to its end) and leave another connection's job alone in
  * flight, an SQE prefetch into the kernel range is nobody's (R2 cp-zap), and the kernel's own client shares range 0 with slot 0. */
 enum NativeAdrenoFaultVerdict : uint32_t {NativeAdrenoFaultAlike,NativeAdrenoFaultApart,NativeAdrenoFaultUndecided,NativeAdrenoFaultPolled,

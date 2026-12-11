@@ -18,11 +18,7 @@
  * ITCM/version read-back, B6 in diag mode, GMU2HOST bit23, AO bit3/bit5, RPMH_POWER_STATE, CX_MISC_GFX_PWR_CLK_STATUS) is
  * recorded in A830GmuReport and never decides a step. No register owned by firmware or the hypervisor is read back as a
  * condition of progress.
- *
- * Profiles (A830Profile.h, read at run time): the annibale profile follows the sequences the REDMI K90 port proved on the
- * same SoC and GMU firmware wherever kernel-sequences section 14 says so (the default config, coldBoot, rsccWake,
- * attachInterrupts, a830CxTimerSeed, a830CxAhbTimeout; each is described where it is declared); the design profile keeps
- * ARCHITECTURE 4.7 as written.
+
  *
  * Concurrency: one owner thread at a time calls the sequences (the start sequence, recovery, slumber, the DCVS thread), all
  * under the HFI mutex of ARCHITECTURE 2.3. hfiIrq/aoIrq run in primary interrupt context and only touch the interrupt
@@ -50,10 +46,7 @@ IOReturn A830GmuBindMmio(A830GmuMmio *mmio,A830GmuIo *io);
  * counter plus the measured cost of the write, interrupts off, so GPU timestamps and mach_absolute_time share one time
  * base. Once per boot, at S4 step 1, before the GMU firmware is loaded and CM3 released: a830CxTimerSeed is a no-op while
  * `seeded` holds, so recovery (CX stayed up) never reseeds a counter the GMU runs on. Only a wake after CX lost power (P1
- * full power-off) calls a830CxTimerLost first, and the next S4 seeds again before the firmware is reloaded.
- * annibale profile (A830Profile.h): annibale never seeds the counter (kernel-sequences section 14 row 21: the first round
- * goes without the seed, GetTimestamp alone needs it), so a830CxTimerSeed writes nothing, leaves `seeded` false and counts
- * the call in `skips`. */
+ * full power-off) calls a830CxTimerLost first, and the next S4 seeds again before the firmware is reloaded. */
 struct A830CxMisc {
     const A830GmuIo *io;       /* CxMisc window */
     const A830GmuOs *os;       /* counter, irq_disable, irq_restore */
@@ -61,23 +54,16 @@ struct A830CxMisc {
     uint64_t seed;             /* counter value written (counter + skew) */
     uint64_t skew;             /* averaged cost of the write, counter ticks */
     uint32_t seeds;            /* seeds done since boot */
-    uint32_t skips;            /* annibale profile: seeds left out */
-    uint64_t ahb_reg;          /* annibale a830CxAhbTimeout: physical address of the register that failed, 0 when none */
-    uint32_t ahb_read;         /*   and the value read there (0xFFFFFFFF: the access failed) */
 };
 enum : uint16_t {A830S4StepCxTimer=1};   /* S4 step of the seed (ARCHITECTURE 8.3) */
 enum : uint32_t {A830CxTimerSamples=16};
-/* kIOReturnSuccess (also when already seeded, and in the annibale profile), kIOReturnBadArgument (missing io/os callbacks),
+/* kIOReturnSuccess (also when already seeded), kIOReturnBadArgument (missing io/os callbacks),
  * kIOReturnIOError (a write failed; not seeded). */
 IOReturn a830CxTimerSeed(A830CxMisc &cx);
 void a830CxTimerLost(A830CxMisc &cx);
 /* M13 c (ARCHITECTURE 4.4.2, KGSL gen8_enable_ahb_timeout_detection): CX_AHB_{AON,GMU,CP,VBIF_SMMU,HOST}_CNTL
  * (0x3D9E040..0x3D9E050) = 0x1B12, so a stuck AHB access ends in an AHB error before the NOC timeout. KGSL writes it right
- * after the clocks, before the CX timer, on every GMU boot. Design profile: written, no read back.
- * annibale profile (kernel-sequences section 14 row 6, K/adreno8_cx.c:647-662, field-notes 1-8): each register is read
- * first (0xFFFFFFFF or a failed read is an access failure), left alone when it already holds the value, else written,
- * completed (dsb) and read back strictly; the first register that fails is in cx.ahb_reg/ahb_read and the result is
- * kIOReturnIOError. Calling it at the end of S1 (HUB at 200 MHz) is the caller's part of row 6. */
+ * after the clocks, before the CX timer, on every GMU boot. Written, no read back. */
 IOReturn a830CxAhbTimeout(A830CxMisc &cx,uint32_t value=A830_CX_AHB_CNTL_VALUE);
 
 /* What a failed sequence reports, in the orchestrator's terms (Adreno830Start Failure, ARCHITECTURE 8.3): step, A830Reason,
@@ -109,14 +95,9 @@ enum : uint32_t {
     A830GmuWarnStorm=1u<<13,         /* a GMU interrupt was turned off by the storm guard (reason 23) */
     A830GmuWarnOobResidue=1u<<14,    /* the OOB ack bit was already set before the request */
     A830GmuWarnRpmhState=1u<<15,     /* after the GX confirmation RPMH_POWER_STATE was not ACTIVE */
-    A830GmuWarnGeneral11=1u<<16,     /* annibale profile: GENERAL_11 read nonzero (or unreadable) before CM3 left reset */
 };
 struct A830GmuReport {
     uint32_t info_before,ao_before;      /* B2: GMU2HOST_INTR_INFO and AO_HOST_INTERRUPT_STATUS before the clear */
-    uint32_t rsc_status;                 /* annibale B3: RSC_STATUS0_DRV0 (0x3D50010) at the cold boot (bit16: asleep) */
-    uint32_t general11;                  /* annibale, before B6: GENERAL_11 (0x3D7E72C), expected 0 (record only) */
-    uint32_t tcm_verified,ddr_verified;  /* annibale B4: TCM words read back and DDR bytes compared (A830GmuLoadCheck) */
-    uint32_t polled;                     /* annibale: A830GmuIrq* lines left masked and polled instead of attached */
     uint32_t itcm[4];                    /* B4 read back */
     uint32_t core,pwr,hfi;               /* B5: DTCM version words read */
     uint32_t init_result,init_us;        /* B7: last CM3_FW_INIT_RESULT, time to it */
@@ -171,10 +152,8 @@ struct A830GmuSlumberOps {
 
 struct A830GmuConfig {
     uint32_t chip_id;            /* GENERAL_10: A830_GMU_CHIPID (0x08000100) */
-    uint32_t ahb_fence_range;    /* AHB_FENCE_RANGE_0. Design default A830_AHB_FENCE_RANGE_KGSL (lower bound 0x8A0, 1.3 #12;
-                                    the Linux 0x8C0 form is the P2 alternative). annibale default A830_AHB_FENCE_RANGE_LINUX
-                                    0x80C808C0, the value annibale's direct-ring (RB) mode proved on K90 (kernel-sequences 4.6
-                                    step 15, section 14 row 17, K/adreno8_gmu.c:607) */
+    uint32_t ahb_fence_range;    /* AHB_FENCE_RANGE_0: A830_AHB_FENCE_RANGE_KGSL (lower bound 0x8A0, 1.3 #12; the Linux 0x8C0
+                                    form is the P2 alternative) */
     uint32_t idle_level;         /* RPMH_POWER_STATE the GMU idles at: A830_GMU_RPMH_POWER_STATE_ACTIVE (IFPC off, P0/P1)
                                     or _IFPC (P2) */
     uint32_t diag;               /* pagani-gpu-diag: B6 read back and recorded */
@@ -183,15 +162,12 @@ struct A830GmuConfig {
     uint32_t cx_busy_mask;       /* slumber S6 busy bit of GPU_CX_BUSY_STATUS: A830_GMU_CX_BUSY_KGSL (bit30, default; 0 means
                                     it) or the Linux bit23 (ARCHITECTURE 9.2 #4, a single-variable experiment) */
 };
-/* The defaults of the running profile (A830Profile.h): only ahb_fence_range differs. */
+/* The design defaults. */
 void A830GmuDefaultConfig(A830GmuConfig *config);
 /* CM3_FW_INIT_RESULT criterion of B7 (Linux a6xx_gmu_start): core > 0x20010004 → (v & 0x1FF) == 0x100, else
  * v == 0xBABEFACE. */
 bool A830GmuInitDone(uint32_t core,uint32_t value);
-/* B8 limit for HFI_CTRL_STATUS bit0: the design waits A830_T_HFI_INIT_US (100 ms, ARCHITECTURE 4.7.3 B8); annibale waits
- * A830_T_HFI_INIT_ANNIBALE_US, 500 ms (kernel-sequences 5.2 step 4 and section 14 row 22, K/adreno8_hfi.c:345; field-notes
- * 5-7). A830GmuHfiInitUs() is the limit of the running profile; coldBoot uses the same pair. */
-enum : uint32_t {A830GmuHfiInitAnnibaleUs=A830_T_HFI_INIT_ANNIBALE_US};
+/* B8 limit for HFI_CTRL_STATUS bit0: A830_T_HFI_INIT_US (100 ms, ARCHITECTURE 4.7.3 B8). */
 uint32_t A830GmuHfiInitUs();
 
 /* Temporary GX vote through apps DRV-2 for force-off step 6 (A830GmuHooks::gx_vote, cookie = this object): on votes
@@ -205,7 +181,6 @@ struct A830GmuGxVoter {
     int status,held;
 };
 int A830GmuGxVote(void *voter,int on);
-int A830GmuGxVoteStrict(void *voter,int on);
 
 class A830Gmu final {
     A830GmuIo io_{};
@@ -235,7 +210,7 @@ class A830Gmu final {
     void recordInterrupts(uint32_t info,uint32_t ao);
     void stormOff(unsigned which);
     void kick();
-    IOReturn waitRsccTcs(uint32_t timeout_us,bool strict=false);
+    IOReturn waitRsccTcs(uint32_t timeout_us);
     IOReturn haltGbif(uint32_t mask,bool release);
     IOReturn wakeRscc();   /* the B3 handshake, whatever made the RSC sleep */
 public:
@@ -250,18 +225,7 @@ public:
      * failure() holds the step (1..8) and reason (5 timeout, 13 NMI, 14 CM3 fault or watchdog, 2 firmware or a layout that
      * does not hold it at B4, 1 the queue-reset hook at B6, 7 a register access); the caller then runs forceOff() and may
      * boot again, at most 3 attempts in S5. *init_result (may be null)
-     * gets the last CM3_FW_INIT_RESULT. B3 wakes the RSCC only after an RSCC sleep; B6 writes back the saved GENERAL_9.
-     * The annibale profile (A830Profile.h; kernel-sequences 4.6 and section 14 rows 16-22) differs in:
-     *  - B2: no GMU interrupt is opened: AO_HOST_INTERRUPT_MASK and GMU2HOST_INTR_MASK = 0xFFFFFFFF, then both CLR =
-     *    0xFFFFFFFF, in that order (4.6 steps 3-6); the fatal bits are polled (attachInterrupts, pollFatal);
-     *  - B3: also when RSC_STATUS0_DRV0 (0x3D50010) bit16 says the RSC is asleep at the cold boot (row 19), see rsccWake;
-     *  - B4: every TCM word read back and every DDR block compared (row 16); a difference fails B4 with reason 7, reg the
-     *    physical TCM address (or the GMU address of a DDR word), value read, expect the image's word;
-     *  - before B6: GENERAL_11 (0x3D7E72C) read and recorded, expected 0 (row 20; annibale refuses to release CM3 otherwise,
-     *    this driver only records it: report().general11, A830GmuWarnGeneral11);
-     *  - B6: AHB_FENCE_RANGE_0 from the annibale default config, 0x80C808C0 (row 17);
-     *  - B8: GMU2HOST_INTR_CLR and GMU2HOST_INTR_MASK = 0xFFFFFFFF before HFI_CTRL_INIT, and 500 ms for HFI_CTRL_STATUS
-     *    bit0 (5.2 steps 2-4, row 22; A830GmuHfiInitUs). */
+     * gets the last CM3_FW_INIT_RESULT. B3 wakes the RSCC only after an RSCC sleep; B6 writes back the saved GENERAL_9. */
     IOReturn coldBoot(uint32_t *init_result);
     /* OOB (ARCHITECTURE 4.7.8): set BIT(30 - 2 req) in HOST2GMU_INTR_SET, poll GMU2HOST_INTR_INFO BIT(31 - req) every 100 us
      * for 100 ms, clear it. Reference counted: only the first set and the last clear reach the GMU. req 0 = GPU, 1 =
@@ -280,19 +244,14 @@ public:
      * RSCC TCSes (1 ms each, record only); clear the AHB fence; CM3 reset; GBIF arbiter halt (100 ms, record only); GX GDSC
      * collapse with a temporary host GX vote when GX is still on; RSCC sleep (record only); GBIF halt released. Always
      * completes; warnings say what did not. The GMU is then off and the OOB references are dropped. */
-    IOReturn forceOff(bool strict=false);
+    IOReturn forceOff();
     /* Collapse GX via GPUCC GDSC/host DRV-2 GX vote while CM3 is held in reset. */
     IOReturn collapseGxForCxOff();
-    /* CX power and clocks, IRQ and HFI quiescence are proved by the caller. Uses CX registers only. */
-    bool gxOffProven();
-    IOReturn forceOffStrict(int (*gxVote)(void *,int),void *cookie);
     /* 4.7.4: CM3 reset, GENERAL_9 saved, RSCC_CONTROL_REQ BIT0, RSC_STATUS0_DRV0 bit16 within 100 ms, request cleared.
      * Skipped before the first successful boot and when already asleep. Step 0x30, reason 5. */
-    IOReturn rsccSleep(bool strict=false);
+    IOReturn rsccSleep();
     /* B3: RSCC_CONTROL_REQ BIT1, ACK bit1 and SEQ_BUSY_DRV0 == 0 within 100 ms each, request cleared. Only after a sleep.
-     * Step 0x31, reason 5. annibale profile (K/adreno8_gmu.c:582-597): the request is read first and BIT1 ORed into it,
-     * and afterwards the request is written back to what it was only when this driver set BIT1 (with nothing else
-     * pending that is the same 2-then-0 pair); a failed read of the request is step 0x31, reason 7. */
+     * Step 0x31, reason 5. */
     IOReturn rsccWake();
     /* GMU side of slumber (4.17 P1) S2-S9: OOB_GPU and the GPU interrupt check (kIOReturnBusy, nothing changed, when one is
      * pending), GPU interrupt off and OOB clear; RPMH_POWER_STATE at the idle level within 100 ms; GPU RSCC TCSes complete
@@ -311,10 +270,7 @@ public:
     IOReturn fencedWrite(unsigned window,uint32_t offset,uint32_t value,uint32_t *retries);
     /* Attach 336 (HFI) and 337 (AO), level triggered (4.12.2: optional, after B8). A missing attach, an error or an
      * unexpected read back is recorded in irq_off (bits 1 and 2 of adreno830_status.irq_off) and the GMU fatal bits are then
-     * polled (pollFatal). kIOReturnSuccess even then; kIOReturnBusy when already attached.
-     * annibale profile (section 14 row 18, K/adreno8_gmu.c:576-580, field-notes 10-1): nothing is attached and the work
-     * call is not allocated; both lines count as off (interruptsOff() == 3, so pollFatal reads them) and report().polled
-     * says so. That is the profile's choice, not a failure: adreno830_status.irq_off is left alone. */
+     * polled (pollFatal). kIOReturnSuccess even then; kIOReturnBusy when already attached. */
     IOReturn attachInterrupts(const A830GmuIrqOps &ops);
     /* After recovery re-initialized the device side (B2): re-enable what the storm guard turned off. */
     IOReturn reenableInterrupts();

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef A830_POWER_STATE_H
 #define A830_POWER_STATE_H
-#include "A830ExitTrace.h"
 #include "A830RsccSnap.h"
 #include <IOKit/IOTypes.h>
 #include <stddef.h>
@@ -14,9 +13,6 @@
  * while the display is off, under P0 too: entered once the display has been off and the GPU quiet for screenIdleMs, left at
  * the next submission or as soon as the display comes back. The same bring-up operations serve the wake path here and the
  * recovery of A830Recovery.
- * The annibale profile (A830Profile.h, read at run time) keeps OOB_GPU set from every bring-up until slumber (or for the
- * whole boot under P0): slumber entry releases that reference, and under P2 GX therefore never collapses between
- * submissions (IFPC is negotiated but idle).
  *
  * Other modules are reached through two injected tables, so this file depends on no other driver header:
  *  - A830PowerIo: 32-bit MMIO in the GPU, GMU, RSCC and CX_MISC windows (byte offsets of A830Regs.h, ARCHITECTURE 0.3);
@@ -63,7 +59,6 @@ struct A830GmuStartArgs {
     bool ifpc;              /* HFI M5: FEATURE_CTRL{9,1,0x1680} (P2) instead of {9,0,0} */
     bool rsccWake;          /* B3: the last power-down ran the RSCC sleep sequence (4.7.4) */
     bool cxLost;            /* CX collapsed since the last start: TCM and GMU-side registers are gone */
-    uint8_t *ackLevel=nullptr,*ackBus=nullptr; // optional actual M9 result after the last-moment R3b cap
 };
 
 /* Line bits of A830PowerOps::irqEnable: the A830IrqOff* bits of Adreno830Status.h. */
@@ -78,8 +73,7 @@ enum : uint32_t {
  * A member may be null only where noted. */
 struct A830PowerOps {
     void *context;
-    /* 4.2.1: Sm8750GpuPowerOn (the caller holds the host cx/mx votes; they are never revoked); in the annibale profile
-     * followed by the checked CX_MISC AHB timeouts of S1 (a830CxAhbTimeout). */
+    /* 4.2.1: Sm8750GpuPowerOn (the caller holds the host cx/mx votes; they are never revoked). */
     IOReturn (*cxPowerOn)(void *context);
     /* 4.2.3: Sm8750GpuPowerOff; *warnings = Sm8750GpuPowerTrace.warnings (Sm8750GpuOffCxStillOn: another voter kept CX). */
     IOReturn (*cxPowerOff)(void *context,uint32_t *warnings);
@@ -101,8 +95,7 @@ struct A830PowerOps {
      * fence word is `fence` once it returns (written after any memptrs clearing), so no waiter sees it go back. */
     IOReturn (*cpStart)(void *context,uint32_t fence,uint16_t *step);
     /* S7 without PAS (the ZAP stays resident): CP_SET_SECURE_MODE 0, RB_GC_GMEM_PROTECT, pwrup list, HWCG,
-     * OOB_GPU clear (A830Cp::exitSecure, resume form). The annibale profile leaves the OOB_GPU of gmuStart set (S7 does
-     * the same, kernel-sequences section 14 row 28); slumber entry then drops that reference with its own (S2). */
+     * OOB_GPU clear (A830Cp::exitSecure, resume form). */
     IOReturn (*secureResume)(void *context,uint16_t *step);
     /* GIC lines (A830PowerIrq* bits): armcpu_spi_disable/enable of the wired lines (A830Irq). enable=true turns back
      * on only what an enable=false of this table turned off, never a line the storm guard switched off. May be null. */
@@ -250,51 +243,8 @@ public:
     void setTarget(uint8_t level,uint8_t bus);
     void setWakeTargets(uint8_t submitLevel,uint8_t submitBus,uint8_t touchLevel,uint8_t touchBus);
     void noteVoted(uint8_t level,uint8_t bus);   /* a GX_BW_PERF_VOTE was acknowledged */
-    // Qualification ceiling is atomic so the independent thermal heartbeat never waits on HFI/power.
-    void setQualificationCeiling(uint8_t level,uint8_t bus) {
-        if(qualificationLatched() && level>3) {level=3;bus=3;}
-        __atomic_store_n(&qualificationCap_,uint32_t(level)|uint32_t(bus)<<8,__ATOMIC_RELEASE);
-    }
-    void latchQualification() {__atomic_store_n(&qualificationSticky_,true,__ATOMIC_RELEASE);}
-    void holdQualificationLow(bool hold) {__atomic_store_n(&qualificationLow_,hold,__ATOMIC_RELEASE);}
-    bool qualificationLatched() const {return __atomic_load_n(&qualificationSticky_,__ATOMIC_ACQUIRE);}
-    void setQualificationExternal(uint8_t level,uint8_t bus) {__atomic_store_n(&qualificationExternal_,uint32_t(level)|uint32_t(bus)<<8,__ATOMIC_RELEASE);}
-    void qualificationGuard(void (*check)(void *,uint64_t,A830ExitContext),void *context) {qualificationCheck_=check;qualificationContext_=context;}
-    void blockQualification(bool block) {if(qualificationCheck_)__atomic_store_n(&qualificationBlocked_,block,__ATOMIC_SEQ_CST);}
-    bool qualificationBlocked() const {return __atomic_load_n(&qualificationBlocked_,__ATOMIC_SEQ_CST);}
-    void parkQualification() {__atomic_store_n(&qualificationParked_,true,__ATOMIC_RELEASE);}
-    uint8_t qualificationCap() const {return uint8_t(__atomic_load_n(&qualificationCap_,__ATOMIC_ACQUIRE));}
-    /* gpu/throttle1: the probe starts at `from` (the qualified top; 7 before, so the LV line never showed a cap above 607 MHz). */
-    uint8_t qualificationEffectiveCap(A830ExitContext source=A830ExitContext::Power,uint8_t from=7) {
-        uint8_t level=from,bus=6;
-        limitQualification(level,bus,source);
-        return level;
-    }
-    void checkQualification(A830ExitContext source=A830ExitContext::Power) {
-        if(qualificationCheck_)qualificationCheck_(qualificationContext_,env_.nowNs(env_.context),source);
-    }
-    void setQualificationLease(uint64_t until) {__atomic_store_n(&qualificationLease_,until,__ATOMIC_RELEASE);}
-    void limitQualification(uint8_t &level,uint8_t &bus,A830ExitContext source=A830ExitContext::Power) {
-        checkQualification(source);
-        if(__atomic_load_n(&qualificationParked_,__ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&qualificationLow_,__ATOMIC_ACQUIRE)) {level=1;bus=2;return;}
-        const uint32_t cap=__atomic_load_n(&qualificationCap_,__ATOMIC_ACQUIRE);
-        if(qualificationLatched() && (level>3 || bus>3)) {if(level>3)level=3;if(bus>3)bus=3;}
-        if((cap&255u) && level>(cap&255u)) {level=uint8_t(cap);bus=uint8_t(cap>>8);}
-        if(uint8_t(cap)==1 && bus>2)bus=2;
-        const uint32_t ext=__atomic_load_n(&qualificationExternal_,__ATOMIC_ACQUIRE);
-        if(cap && (ext&255u) && level>(ext&255u)) {level=uint8_t(ext);bus=uint8_t(ext>>8);}
-        if(cap && level>3) {
-            const uint64_t until=__atomic_load_n(&qualificationLease_,__ATOMIC_ACQUIRE);
-            if(!until || (qualificationCheck_?env_.nowNs(env_.context)>until:env_.nowNs(env_.context)>=until)) {
-                __atomic_store_n(&qualificationSticky_,true,__ATOMIC_RELEASE);level=1;bus=2;
-            }
-        }
-    }
-
     /* Recovery (A830Recovery, mutex held by the caller): Recovering drains the holders (config.drainUs); endRecovery
      * returns to Active (ok) or Lost; markLost is final. */
-    void pinQualificationWake() {qualificationLowAtWake_=true;} // power mutex held
     IOReturn beginRecovery();
     IOReturn collapseCxForRecovery();
     void endRecovery(bool ok,uint8_t level,uint8_t bus);
@@ -330,7 +280,7 @@ public:
 
     /* M13 c (4.4.2): AHB accesses that hang get an AHB error before the NOC times out. CX_MISC loses it with CX, so
      * bringUp writes it again after a CX power-up when config.ahbTimeout is set (S1 writes it at power-on through
-     * a830CxAhbTimeout; the annibale profile does both always, checked, inside cxPowerOn). */
+     * a830CxAhbTimeout). */
     void armAhbTimeout();
 
     /* The GPU bring-up shared with the recovery (mutex held): optional CX power-on, SMMU/timer restore after a
@@ -367,13 +317,6 @@ private:
     uint64_t lastActivity_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
     uint32_t seenSubmitted_=0;
     uint8_t targetLevel_=2,targetBus_=2,submitLevel_=0,submitBus_=0,touchLevel_=0,touchBus_=0;
-    void (*qualificationCheck_)(void *,uint64_t,A830ExitContext)=nullptr;
-    void *qualificationContext_=nullptr;
-    uint32_t qualificationCap_=0;
-    uint32_t qualificationExternal_=0;
-    uint64_t qualificationLease_=0;
-    bool qualificationSticky_=false,qualificationParked_=false,qualificationBlocked_=false,qualificationLow_=false;
-    bool qualificationLowAtWake_=false;
     uint8_t votedLevel_=0,votedBus_=0,slumberMode_=A830SlumberOff;
     bool cxOn_=true,cxLost_=false,cxRestored_=false,rsccSlept_=false,ifpcActive_=false,ifpcWanted_=false,touchPending_=false;
     bool initialized_=false;

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830PowerState.h"
-#include "A830Profile.h"
 #include "A830Regs.h"
 #include "Adreno830Status.h"
 #include "Sm8750GpuPower.h"
@@ -60,11 +59,6 @@ IOReturn A830PowerState::init(const A830PowerConfig &config,const A830PowerIo &i
     suspended_=false;
 #endif
     targetLevel_=votedLevel_=config.defaultLevel;targetBus_=votedBus_=config.defaultBus;
-    qualificationCheck_=nullptr;qualificationContext_=nullptr;
-    qualificationCap_=0;
-    qualificationExternal_=0;
-    qualificationLease_=0;
-    qualificationSticky_=false;qualificationParked_=false;qualificationBlocked_=false;qualificationLow_=false;qualificationLowAtWake_=false;
     submitLevel_=submitBus_=touchLevel_=touchBus_=0;
     initialized_=true;
     return kIOReturnSuccess;
@@ -93,20 +87,18 @@ void A830PowerState::setFaultSink(void (*sink)(void *,uint8_t,uint64_t),void *co
 
 IOReturn A830PowerState::acquire()
 {
-    checkQualification();
-    if(qualificationBlocked())return A830ReturnNotResponding;
     /* Fast path: increment, then look at the phase (a transition stores its phase, then looks at the count). */
     __atomic_fetch_add(&refs_,1u,__ATOMIC_SEQ_CST);
 #ifdef ADRENO830_MACOS
     /* UniXNU-piano (A830Suspend.h): the suspend gate is a second word of the same protocol (suspend() stores it, then looks at the
      * count): a holder either counts before the gate shut or sees it and backs off. */
-    if(__atomic_load_n(&phase_,__ATOMIC_SEQ_CST)==A830PowerActive && !__atomic_load_n(&suspended_,__ATOMIC_SEQ_CST) && !qualificationBlocked())
+    if(__atomic_load_n(&phase_,__ATOMIC_SEQ_CST)==A830PowerActive && !__atomic_load_n(&suspended_,__ATOMIC_SEQ_CST))
         return kIOReturnSuccess;
     __atomic_fetch_sub(&refs_,1u,__ATOMIC_SEQ_CST);
     /* Shut: wait for the resume without the mutex (suspend() and resume() take it), polled every millisecond. */
     for(uint64_t waited=0;suspended() && waited<uint64_t(config_.suspendWaitMs)*1000u;waited+=1000)env_.sleepUs(env_.context,1000);
 #else
-    if(__atomic_load_n(&phase_,__ATOMIC_SEQ_CST)==A830PowerActive && !qualificationBlocked())return kIOReturnSuccess;
+    if(__atomic_load_n(&phase_,__ATOMIC_SEQ_CST)==A830PowerActive)return kIOReturnSuccess;
     __atomic_fetch_sub(&refs_,1u,__ATOMIC_SEQ_CST);
 #endif
     lock();
@@ -120,7 +112,6 @@ IOReturn A830PowerState::acquire()
     case A830PowerSlumber: result=wakeLocked(A830WakeSubmit);break;
     default: result=A830ReturnNotResponding;break;   /* down, recovering, lost (transitions hold the mutex) */
     }
-    if(qualificationBlocked())result=A830ReturnNotResponding;
     if(result==kIOReturnSuccess)__atomic_fetch_add(&refs_,1u,__ATOMIC_SEQ_CST);
     unlock();
     return result;
@@ -253,8 +244,6 @@ uint64_t A830PowerState::tick(uint64_t now)
 
 IOReturn A830PowerState::wake(A830WakeReason reason)
 {
-    checkQualification();
-    if(qualificationBlocked())return A830ReturnNotResponding;
     lock();
     const IOReturn result=wakeLocked(reason);
     unlock();
@@ -273,7 +262,6 @@ void A830PowerState::setIfpc(bool enable) {ifpcWanted_=enable;}
 
 void A830PowerState::setTarget(uint8_t level,uint8_t bus)
 {
-    limitQualification(level,bus);
     if(!level)return;   /* GMU level 0 is off (KGSL gen8_gmu_dcvs_set refuses it) */
     __atomic_store_n(&targetLevel_,level,__ATOMIC_RELAXED);
     __atomic_store_n(&targetBus_,bus,__ATOMIC_RELAXED);
@@ -281,7 +269,6 @@ void A830PowerState::setTarget(uint8_t level,uint8_t bus)
 
 void A830PowerState::setWakeTargets(uint8_t submitLevel,uint8_t submitBus,uint8_t touchLevel,uint8_t touchBus)
 {
-    limitQualification(submitLevel,submitBus);limitQualification(touchLevel,touchBus);
     submitLevel_=submitLevel;submitBus_=submitBus;touchLevel_=touchLevel;touchBus_=touchBus;
 }
 
@@ -337,10 +324,6 @@ IOReturn A830PowerState::enterLocked(uint8_t mode,uint64_t now)
     io_.barrier(io_.context);
     if(ops_.irqEnable)ops_.irqEnable(ops_.context,A830PowerIrqGpu,false);
     ops_.oobClear(ops_.context);
-    /* The annibale profile holds the OOB_GPU of the last bring-up while the GPU is up (secureResume leaves it set,
-     * kernel-sequences section 14 row 28); the GMU cannot idle under it, so slumber drops that reference too. The next
-     * gmuStart sets it again. */
-    if(adreno830_annibale())ops_.oobClear(ops_.context);
     /* S3: the GMU reached the requested idle level (ACTIVE with IFPC off, IFPC with GX clocks off in P2). */
     const bool ifpc=ifpcActive();
     const uint32_t idleLevel=ifpc?A830_GMU_RPMH_POWER_STATE_IFPC:A830_GMU_RPMH_POWER_STATE_ACTIVE;
@@ -434,7 +417,6 @@ IOReturn A830PowerState::enterLocked(uint8_t mode,uint64_t now)
 IOReturn A830PowerState::bringUp(uint8_t level,uint8_t bus,bool powerOn,uint16_t *step,uint16_t *subStep,
                                  void (*progress)(void *,uint16_t),void *progressContext,const uint32_t *restart)
 {
-    limitQualification(level,bus);
     uint16_t local=0,sub=0;
     if(!step)step=&local;
     if(!subStep)subStep=&sub;
@@ -469,16 +451,9 @@ IOReturn A830PowerState::bringUp(uint8_t level,uint8_t bus,bool powerOn,uint16_t
     at(A830WakeStepGmu);
     if(!ops_.gmuStart || !ops_.cpStart || !ops_.secureResume)return kIOReturnUnsupported;
     /* cxLost stays set until a GMU start succeeds: every attempt after a collapse reloads the whole firmware. */
-    limitQualification(level,bus);
-    const bool requireLow=__atomic_load_n(&qualificationLow_,__ATOMIC_ACQUIRE) && level==1 && bus==2;
-    const A830GmuStartArgs args={level,bus,ifpcWanted_,rsccSlept_,cxLost_,&level,&bus};
+    const A830GmuStartArgs args={level,bus,ifpcWanted_,rsccSlept_,cxLost_};
     result=ops_.gmuStart(ops_.context,&args,subStep);
     if(result!=kIOReturnSuccess)return result;
-    if(requireLow && (level!=1 || bus!=2))return kIOReturnIOError;
-    if(qualificationLowAtWake_ && level==1 && bus==2) {
-        qualificationLowAtWake_=false;
-        holdQualificationLow(false);
-    }
     rsccSlept_=false;cxLost_=false;cxRestored_=false;
     /* The GMU's RSC votes gfx and gmxc itself from here on (its wake TCS): APPS takes its own back, as Linux's hierarchy does once
      * the domains are idle. */
@@ -508,7 +483,7 @@ IOReturn A830PowerState::wakeLocked(A830WakeReason reason)
 {
     const A830PowerPhase current=phase();
     if(current==A830PowerActive)return kIOReturnSuccess;
-    if(current!=A830PowerSlumber || qualificationBlocked())return A830ReturnNotResponding;
+    if(current!=A830PowerSlumber)return A830ReturnNotResponding;
 #ifdef ADRENO830_MACOS
     if(suspended() && reason!=A830WakeSuspend)return A830ReturnNotResponding;   /* UniXNU-piano: the suspend gate */
 #endif
@@ -518,7 +493,6 @@ IOReturn A830PowerState::wakeLocked(A830WakeReason reason)
     if(reason==A830WakeSubmit && submitLevel_>level) {level=submitLevel_;bus=submitBus_;}
     /* A touch, or the display coming back (its first frames follow), starts the GMU at the touch boost level. */
     if((reason==A830WakeTouch || reason==A830WakeScreen) && touchLevel_>level) {level=touchLevel_;bus=touchBus_;}
-    limitQualification(level,bus);
     uint16_t step=0,sub=0;
     const IOReturn result=bringUp(level,bus,slumberMode_==A830SlumberFull,&step,&sub,nullptr,nullptr);
     if(result!=kIOReturnSuccess) {

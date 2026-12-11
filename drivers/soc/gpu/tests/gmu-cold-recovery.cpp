@@ -25,7 +25,7 @@
 
 int Sm8750RpmhWriteActive(const Sm8750RpmhIo *, const Sm8750RpmhCmd *, unsigned, uint32_t, Sm8750RpmhResult *) { return 0; }
 int Sm8750RpmhArcLevel(const Sm8750RpmhArc *, uint32_t, uint32_t *) { return 0; }
-IOReturn A830GmuFirmware::load(const A830GmuBlocks &, A830GmuIo &, NativeAdrenoGmuMemory &, unsigned, A830GmuLoadCheck *)
+IOReturn A830GmuFirmware::load(const A830GmuBlocks &, A830GmuIo &, NativeAdrenoGmuMemory &, unsigned)
 {
     return kIOReturnSuccess;
 }
@@ -312,7 +312,6 @@ struct ColdHarness {
         pcfg.drainUs = drainUs;
         pcfg.slumber = slumber;
         A830RecoveryConfig rcfg{};
-        rcfg.replay = true;
         CHECK(power.init(pcfg, io, env, pops) == kIOReturnSuccess);
         CHECK(rec.init(rcfg, io, env, pops, rops, &power) == kIOReturnSuccess);
         power.start(2, 2);
@@ -352,7 +351,7 @@ void testColdRestartFlow()
     h.forceOffResult = kIOReturnTimeout;
     h.cxPowerOffWarnings = Sm8750GpuOffCxStillOn;
     CHECK(h.rec.recover(A830FaultGmu, 0) == kIOReturnNotReady);
-    CHECK(h.rec.lost() && !h.rec.safeOff());
+    CHECK(h.rec.lost());
     CHECK(h.count("prepareCxCollapse") == 1 && h.count("cxPowerOff") == 1 && h.count("cxPowerOn") == 0);
 
     /* 4. Register/table access held across beginRecovery drain -> refuse reset and declare lost. */

@@ -19,14 +19,14 @@ generated device-tree constants and the embedded gen80000 firmware, parses the `
 | Stage | Overlay | Work |
 | --- | --- | --- |
 | S0 | `INPUTS` | board and firmware pins, cmd-db snapshot, SMEM socinfo (SoC 618), speed-bin fuse, level table, vote tables, GMU image |
-| S1 | `POWER` | optional AOSS QMP ACD message, host mx/cx votes, `Sm8750GpuPowerOn`, CX_AHB timeouts (annibale, or `pagani-gpu-ahbto=1`), `CM3_SYSRESET` recorded |
+| S1 | `POWER` | optional AOSS QMP ACD message, host mx/cx votes, `Sm8750GpuPowerOn`, CX_AHB timeouts (`pagani-gpu-ahbto=1`), `CM3_SYSRESET` recorded |
 | S2 | `SECCX` | SCM wait-queue interrupt, `GPU_INIT_REGS`, host CN0 and DDR votes, software fuses recorded |
 | S3 | `SMMU` | survey, sACR/sGFSR, CB2/CB0 reset, 710/712, BO pool, GMU context (CB2), GPU context (CB0, LPAC), aperture |
 | S4 | `FWMEM` | CX timer seed (once per boot), GMU DDR blocks, SQE/AQE, ring/memptrs/pwrup |
 | S5 | `GMU-HFI` | B1-B8 (at most 3 cold boots), HFI M1-M9, host DDR floor, OOB_GPU, GX confirmation, GMU counters |
 | S6 | `CP` | optional LLCC slices, Gen8 hw_init, microcode bases, ring, `CP_SQE_CNTL`, `CP_ME_INIT` |
-| S7 | `ZAP` | PAS 13, `CP_SET_SECURE_MODE 0`, GMEM_PROTECT, pwrup list, HWCG, OOB_GPU cleared (design profile only) |
-| S8 | `FENCE` | interrupt 332 (design profile), fences, GMU AO timer, self-test (CP_MEM_WRITE, IRQ or polled fence, V4, V9a; V9b/V9c with `pagani-gpu-cohtest=1`) |
+| S7 | `ZAP` | PAS 13, `CP_SET_SECURE_MODE 0`, GMEM_PROTECT, pwrup list, HWCG, OOB_GPU cleared |
+| S8 | `FENCE` | interrupt 332, fences, GMU AO timer, self-test (CP_MEM_WRITE, IRQ or polled fence, V4, V9a; V9b/V9c with `pagani-gpu-cohtest=1`) |
 | S9 | `METAL` | DeviceInfo, `native_adreno_publish`, staged `AGXAccelerator` (`IOGPUFamily` loaded first) |
 | S10 | `DCVS` | power state machine, recovery and the DCVS service thread (`pagani-gpu-dcvs=0`: one fixed vote) |
 
@@ -61,48 +61,13 @@ the CPU governor and the panel.
 Submissions hold the GPU awake through `A830PowerState::acquire/release`; the display's `pagani_display_vsync/late/underrun`
 hooks feed the DCVS.
 
-### Bring-up profile
+### Bring-up
 
-`pagani-gpu-profile` (`A830Profile.h`) selects how the stages bring the GPU up. S0 checks it (0 or 1) and sets
-`adreno830_profile_value` before the cmd-db and vote work, so every module reads the same value from S0 on; row 0 of the
-overlay then ends with `p1` or `p0` (left out only when a 64-66 character row has no room).
-
-- `pagani-gpu-profile=1` (default), annibale: the sequences and values the REDMI K90 port (same SM8750/A830, same GMU
-  firmware) proved on hardware under XNU, wherever the annibale comparison table (kernel-sequences section 14, first round of
-  section 15) says to follow them. The 13T measurements still win in both profiles: the `Sm8750GpuPower` power-up and PLL,
-  the host CX/MX top-level votes, the host DDR votes and SCM `GPU_INIT_REGS`. Each module switches its own part (SMMU
-  context values and TLB maintenance, with one `TLBIASID` + `TLBSYNC = 1` after every VM map through the programmer's
-  `sync_after_map`; GMU start registers and polled GMU interrupts, firmware read-back, HFI messages, CP hw_init and CP_INIT
-  criteria); ARCHITECTURE section 11 item 14 lists every difference. The orchestrator's part:
-  - S1 writes the five CX_MISC `CX_AHB_*_CNTL` = `0x1B12` once HUB runs at 200 MHz and reads each one back (S1 step `0x30`,
-    reason 7 on a mismatch); a wake after a CX collapse writes them again;
-  - the first `GX_BW_PERF_VOTE` (HFI M9) is the 160 MHz level, `{1, 1, 2}` on PKX110, and the DCVS starts from it;
-  - S6 gives `A830Cp` its health hooks: sGFSR read through the SMMU window and never written back (new bits across the SQE
-    start fail it), and the GMU side's fault state (a fatal bit already taken, else one read-only poll of GMU2HOST bit 15 and
-    the CM3 NMI bits) in every round of its waits; CP_INIT is bounded by 200 ms;
-  - a failure of S6-S8 and a hang verdict first read the GMU's late messages for 3 s (`A830Hfi::drainLate`, before the
-    streams FAULT and the status block is written); the counts go to `hfi_late` and the S5-S8 diagnostic pages show
-    `L<messages>/<acks>/<errors>`; the S5 page adds the TCM words read back, `GENERAL_11` and the RSC status;
-  - OOB_GPU is set in S5 and never cleared until the next cold boot (also across wakes and recoveries; P1 slumber releases
-    it on entry);
-  - S8 does not attach GPU interrupt 332 and does not need it: the CP_MEM_WRITE check passes on the polled fence (16 ms
-    slice) and the scratch read-back, V4/V9 run as usual, and the DCVS thread retires completed jobs once a second;
-  - the DCVS stays at or below 342 MHz; `pagani-gpu-dcvs-max=<MHz>` lifts the cap (at most 734 MHz while ACD is off). Any
-    GPU sensor at 70 C or more, or no usable reading, holds 160 MHz until all are below 60 C; a vote the GMU does not
-    acknowledge ends the frequency changes for the boot.
-  - two performance switches, both 0 (the first round) by default: `pagani-gpu-maxlevel=<n>` (0-16) hands the GMU the
-    design's whole DT level table (the first vote still the 160 MHz `{1, 1, 2}`, the DDR rows still annibale's x = 0) and
-    makes GMU level n the DCVS ceiling (beyond the table: its top; at most 734 MHz while ACD is off, an explicit
-    `pagani-gpu-dcvs-max` lowers it, the 70/60 C rule stays); `pagani-gpu-irq=1` attaches GPU interrupt 332 in S8 with only
-    the ring fence interrupt unmasked, so fence waits wake on it instead of their 16 ms slice; a refused attach or a fence
-    interrupt that never arrives falls back to the polled fences for the boot, never an S8 failure. The RUN row then ends
-    with `m<n>` and `i1` (`i0`: given but polled).
-- `pagani-gpu-profile=0`, design: ARCHITECTURE as written (Linux/KGSL defaults), including 332 as the one hard interrupt
-  of S8, OOB_GPU cleared at the end of S7, the 734 MHz DCVS ceiling (900 MHz with ACD) and the thermal loop of
-  ARCHITECTURE 4.16 (2026-10-30): a ceiling that moves one level at a time around `pagani-gpu-ttarget` (95 C; down per
-  500 ms above it unless falling, up per 2 s at least 5 C under it, never below 525 MHz outside the 105 C emergency, which
-  takes 389 MHz at once), shown on the DCVS row as ` T95+`; `adreno830_thermal_state()` and `adreno830_cpu_hint()` feed
-  PaganiArmCpu's governor (`pagani-cpufreq=2`), which then keeps the CPU clusters off their top levels.
+The stages follow ARCHITECTURE (Linux/KGSL defaults): 332 is the one hard interrupt of S8, OOB_GPU is cleared at the end of S7,
+and the GMU gets the whole fuse-selected level table. The DCVS ceiling is the table top unless ACD did not come up (then the
+fastest level without an ACD value); PianoThermal and the power profile lower it through the ceiling slots. The GPU sensors are
+reported only (`adreno830_thermal_state()`). `pagani-gpu-irq=1` makes fence waits wake on 332; a refused attach or a fence
+interrupt that never arrives falls back to polled fences for the boot, never an S8 failure (the RUN row then ends with `i0`).
 
 `pagani-gpu-hwsched` is reserved for the GMU hardware scheduler, the proven fallback if the ring buffer fails after
 CP_INIT on the 13T: only 0 exists in this build, and any other value stops S0 (step `0x49`, reason 24, `kIOReturnUnsupported`).
@@ -120,8 +85,7 @@ CP_INIT on the 13T: only 0 exists in this build, and any other value stops S0 (s
 
 - Kernel archive: `scripts/build-adreno830.py` (the UniXNU component recipe, `build/adreno830/libAdreno830.a`); per file
   while developing: `python3 scripts/build-adreno830.py --tree <UniXNU tree> --out <dir> --only <source>`.
-- Host tests: `python3 tests/run-host-tests.py [names]` (clang -Wall -Wextra -Werror with ASan/UBSan over the host doubles;
-  `--firmware <dir>` adds the gen80000 pins).
+- Host tests: the repository's `tests/host-tests.toml` (the `gpu-*` entries, ASan/UBSan over the host doubles in `tests/`).
 - Board inputs and the board glue are checked in the device repository (`scripts/test-gpu-inputs.py`).
 
 Firmware (`gen80000_gmu.bin`, `_sqe.fw`, `_aqe.fw`, `_zap.mbn`) is never committed: the device build embeds the local copies

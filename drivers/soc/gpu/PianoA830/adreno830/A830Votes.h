@@ -24,10 +24,8 @@
  *    table, 4.3.2), and the CNOC rows {CN0 off, CN0 on};
  *  - the ACD table: bit g of enable_by_level for every GMU level with a qcom,acd-level, values in ascending g.
  * The three tables are also kept as ready HFI messages (header with sequence 0; A830Hfi stamps the sequence).
- * The level table is the board's selected one in both profiles (the fuse's whole bin: 14 levels up to 1100 MHz on erhai's bin 2),
- * with its DT bus-min/bus/bus-max and ACD values; there is no narrower table. annibale profile (A830Profile.h): the initial
- * level is 1 (the first vote {1, 1, 2}) and the bandwidth rows have x = 0 (A830VotesBwNoAb, K/adreno8_hfi.c:442-443). The
- * floor entry (GMU level 0) is the same in both profiles: vote 0, dependency 0xFFFFFFFF, 0 kHz (K/adreno8_cx.c:322-324).
+ * The level table is the board's selected one (the fuse's whole bin: 14 levels up to 1100 MHz on erhai's bin 2),
+ * with its DT bus-min/bus/bus-max and ACD values. The floor entry (GMU level 0): vote 0, dependency 0xFFFFFFFF, 0 kHz.
  * Pure computation: no hardware access, no allocation, no logging. */
 
 enum : uint32_t {
@@ -43,7 +41,6 @@ enum : uint32_t {
 /* Build options. */
 enum A830VotesOption : uint32_t {
     A830VotesLinuxDependency=1u<<0,   /* pagani-gpu-hfi bit0: dependency votes 0x0FFFC000|mx<<8|cx (Linux/author) */
-    A830VotesBwNoAb=1u<<1,            /* GMU bandwidth rows with x = 0 (KGSL without AB) instead of x = y (Linux a8xx) */
 };
 
 /* Where a build failed (A830VoteTables::error_step); error_value says which entry. */
@@ -75,10 +72,10 @@ struct A830VoteTables {
     /* GMU level table (4.1.4), ascending: GMU level g = index + 1. */
     Adreno830Level level[Adreno830LevelMax];
     uint8_t levels;           /* GPU levels; GMU levels 1..levels (the board's selected table) */
-    uint8_t initial;          /* initial GMU level (2 = 222 MHz on PKX110; annibale profile: 1, the slowest) */
+    uint8_t initial;          /* initial GMU level (2 = 222 MHz on PKX110) */
     int8_t bin;               /* matched speed-bin group, -1 none */
     uint8_t fused;            /* 1: the matched bin's faster levels were appended */
-    uint32_t options;         /* A830VotesOption used (annibale profile: with A830VotesBwNoAb) */
+    uint32_t options;         /* A830VotesOption used */
     /* Vote tables, index = GMU level (0 = off). */
     A830GxVote gx[A830VotesMaxGx];
     A830CxVote cx[A830VotesMaxCx];
@@ -146,12 +143,11 @@ public:
     /* The GX secondary rail: gmxc.lvl when present and not a dummy, else mx.lvl. */
     static const Sm8750RpmhArc &gxSecondary(const Sm8750RpmhResources &res);
     /* One GMU bandwidth row {SH0, MC0, ACV} through Sm8750RpmhGmuBwRequest; *wait = the commit bits. */
-    static IOReturn bwRow(const Sm8750RpmhResources &res,uint32_t kbps,uint32_t options,uint32_t data[3],uint32_t *wait);
+    static IOReturn bwRow(const Sm8750RpmhResources &res,uint32_t kbps,uint32_t data[3],uint32_t *wait);
 
     /* GX_BW_PERF_VOTE / PREPARE_SLUMBER bw word (4.16): bus | 0xFFFF0000 without AB; with AB (the GMU answered
      * GET_VALUE(GMU_AB_VOTE) == 1) bus | 1 << 8 | quantized << 16, quantized = ab_kBps * 65536 / (top_kBps * 4) clamped to
-     * [1, 0xFFFE] (KGSL adreno_gmu_bus_ab_quantize, num_ddr_channels 4). bus 0xFF means "unchanged". annibale profile:
-     * without AB the bus alone (its votes are {1, level, bus}, K/adreno8_hfi.c:553,658; section 14 row 24). */
+     * [1, 0xFFFE] (KGSL adreno_gmu_bus_ab_quantize, num_ddr_channels 4). bus 0xFF means "unchanged". */
     static uint32_t bwWord(uint8_t bus,bool abSupported,uint32_t abKbps,uint32_t topKbps);
     static uint32_t abQuantize(uint32_t abKbps,uint32_t topKbps);
 

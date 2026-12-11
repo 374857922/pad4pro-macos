@@ -4,7 +4,7 @@
 //    the boot argument nothing is mapped, read or published. N=1: the read-only survey (PianoA830Survey.cpp) around the driver's S0,
 //    which only reads (pins, cmd-db, SMEM, the speed-bin fuse); N=2: the staged bring-up S1..S10 (Adreno830Start.cpp) in polled mode
 //    (no interrupt is attached: the k27 KC has no armcpu_spi_enable/disable, the driver's weak defaults refuse the attach and every
-//    stage takes its polled path, as the annibale profile is designed to), piano-gpu-stop=N stopping after S_N. Both run on a
+//    stage takes its polled path), piano-gpu-stop=N stopping after S_N. Both run on a
 //    kernel thread of their own, never in matching.
 //  - AGXAccelerator: the macOS accelerator, an ordinary IOAccelerator subclass of IOGraphicsFamily. Its personality matches the
 //    NativeAdrenoGpuPublished service the driver's S9 registers (only after S0..S8 passed) and carries MetalPluginName
@@ -86,147 +86,9 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include "PianoLlccIsland.h"
 #include "PianoGpuCeiling.h"
 #include "PianoGpuIdle.h"
-#include "PianoGpuQualificationLog.h"
 #include "PianoGpuSysctl.h"
-#include "../../include/PianoGpuQualificationDisplay.h"
 
-extern "C" int adreno830_qual607_control(int);
 extern "C" uint64_t gPhysBase,gPhysSize,gDramBase;
-using QualLog=pianogpu::QualificationLog<>;
-static QualLog *gQualLog;
-static IOSimpleLock *gQualLogLock;
-extern "C" bool adreno830_qualification_log_ready() {return gQualLog && gQualLogLock;}
-extern "C" void adreno830_qualification_note(const char *line) {
-  if(adreno830_qualification_log_ready()) {
-    const auto irq=IOSimpleLockLockDisableInterrupt(gQualLogLock);
-    gQualLog->push(line);
-    IOSimpleLockUnlockEnableInterrupt(gQualLogLock,irq);
-  }
-  erhai_log::logLine("PianoA830: ", line); // convenience only; qualification evidence comes from the read-only export
-}
-extern "C" void adreno830_qualification_unsafe(A830ExitOrigin origin,uint64_t protectionAt,bool safeLow,bool safeOff) {
-  a830ExitTrace.terminal(origin,protectionAt,safeLow,safeOff);
-  // Native 0070 uses the SMC conduit (k27 0069). A graceful halt can wait on the very power mutex/HFI
-  // whose deadline expired. Only this unconfirmed-GX emergency bypasses filesystem and IOKit shutdown.
-  register uint64_t function __asm__("x0")=0x84000008u; // PSCI SYSTEM_OFF
-  __asm__ volatile("dsb sy; smc #0" : "+r"(function) : : "x1","x2","x3","memory");
-  function=0x84000009u; // SYSTEM_RESET if SYSTEM_OFF unexpectedly returned
-  __asm__ volatile("dsb sy; smc #0" : "+r"(function) : : "x1","x2","x3","memory");
-  panic("PianoA830: emergency PSCI power-off and reset returned");
-}
-extern "C" bool adreno830_qualification_board(piano_gpu_temps *out) {
-  IOService *thermal=IOService::copyMatchingService(IOService::serviceMatching("PianoThermal"));
-  if(!thermal)return false;
-  const IOReturn r=thermal->callPlatformFunction("piano-thermal-gpu-temps",false,out,nullptr,nullptr,nullptr);
-  thermal->release();return r==kIOReturnSuccess;
-}
-// gpu/fullopp1: the virtual skin sensor and its inputs for the Android thermal table (PianoThermal "piano-thermal-skin-temps"; a
-// PianoThermal without it answers unsupported: the guard then treats the skin as unknown and caps at 734 MHz).
-extern "C" bool adreno830_qualification_skin(piano_skin_temps *out) {
-  IOService *thermal=IOService::copyMatchingService(IOService::serviceMatching("PianoThermal"));
-  if(!thermal)return false;
-  const IOReturn r=thermal->callPlatformFunction("piano-thermal-skin-temps",false,out,nullptr,nullptr,nullptr);
-  thermal->release();return r==kIOReturnSuccess;
-}
-SYSCTL_DECL(_machdep);
-static struct sysctl_oid gQual607Oid;
-static struct sysctl_oid gQualLogOid;
-static struct sysctl_oid gExitTraceOid;
-static int exitTraceSysctl(struct sysctl_oid *,void *,int,struct sysctl_req *req) {
-  if(req->newptr || !kauth_cred_issuser(kauth_cred_get()))return EPERM;
-  const uint64_t boot=a830ExitTrace.boot();
-  if(!boot)return EAGAIN;
-  if(!req->oldptr) {req->oldidx=(A830ExitTrace::Capacity+2)*224;return 0;}
-  const uint32_t head=a830ExitTrace.head();
-  const uint32_t end=head<A830ExitTrace::Capacity?head:A830ExitTrace::Capacity;
-  A830ExitTrace::Record row,terminal;
-  const uint32_t terminalSeq=a830ExitTrace.copyTerminal(terminal);
-  const bool appendTerminal=terminalSeq>end && terminalSeq<=head;
-  // Do not output a successful partial snapshot if a producer reserved a slot but has not committed it.
-  for(uint32_t seq=1;seq<=end;++seq)
-    if(!a830ExitTrace.copy(seq,row))return EAGAIN;
-  char line[224];
-  int n=snprintf(line,sizeof line,"R3DXLOG-v1 record-bytes=%u boot=%llu next=%u lost=%u\n",
-                 unsigned(sizeof row),boot,head+1,head-end-unsigned(appendTerminal));
-  const size_t headerBytes=pianogpu::snapshotLength(n,sizeof line);
-  if(!headerBytes)return EIO;
-  int err=SYSCTL_OUT(req,line,headerBytes);
-  const auto writeRecord=[&](uint32_t seq,const A830ExitTrace::Record &r) {
-    const int written=snprintf(line,sizeof line,"R3DXREC seq=%u at=%llu stage=%u status=%u a=%llx b=%llx c=%llx d=%llx commit=%u\n",
-                             seq,r.at,r.stage,r.status,r.a,r.b,r.c,r.d,seq);
-    const size_t bytes=pianogpu::snapshotLength(written,sizeof line);
-    return bytes?SYSCTL_OUT(req,line,bytes):EIO;
-  };
-  for(uint32_t seq=1;!err && seq<=end;++seq) {
-    if(!a830ExitTrace.copy(seq,row))return EAGAIN;
-    err=writeRecord(seq,row);
-  }
-  if(!err && appendTerminal)err=writeRecord(terminalSeq,terminal);
-  if(err)return err;
-  n=snprintf(line,sizeof line,"R3DXEND next=%u",head+1);
-  const size_t endBytes=pianogpu::snapshotLength(n,sizeof line,true);
-  return endBytes?SYSCTL_OUT(req,line,endBytes):EIO;
-}
-static int qualLogSysctl(struct sysctl_oid *,void *,int,struct sysctl_req *req) {
-  if(req->newptr)return EPERM;
-  if(!adreno830_qualification_log_ready())return ENOMEM;
-  // sysctl first asks the required size. Reserve the maximum so concurrent new records cannot outgrow it.
-  if(!req->oldptr) {req->oldidx=QualLog::capacity*(QualLog::bytes+96)+256;return 0;}
-  auto irq=IOSimpleLockLockDisableInterrupt(gQualLogLock);
-  const auto bounds=gQualLog->bounds();
-  IOSimpleLockUnlockEnableInterrupt(gQualLogLock,irq);
-  char header[160];
-  int n=snprintf(header,sizeof header,"C5LOG-v1 first=%llu next=%llu rejected=%llu\n",bounds.first,bounds.next,bounds.rejected);
-  size_t bytes=pianogpu::snapshotLength(n,sizeof header);
-  if(!bytes)return EIO;
-  int err=SYSCTL_OUT(req,header,bytes);
-  QualLog::Record record;
-  for(uint64_t sequence=bounds.first;!err && sequence<bounds.next;++sequence) {
-    irq=IOSimpleLockLockDisableInterrupt(gQualLogLock);
-    const bool ok=gQualLog->copy(sequence,record);
-    IOSimpleLockUnlockEnableInterrupt(gQualLogLock,irq);
-    if(!ok)return EAGAIN; // snapshot overwritten while reading; never return a successful partial capture
-    n=snprintf(header,sizeof header,"C5REC seq=%llu bytes=%u\n",sequence,unsigned(record.length));
-    bytes=pianogpu::snapshotLength(n,sizeof header);
-    if(!bytes)return EIO;
-    err=SYSCTL_OUT(req,header,bytes);
-    if(!err)err=SYSCTL_OUT(req,record.text,record.length);
-    if(!err)err=SYSCTL_OUT(req,"\n",1);
-  }
-  if(!err)err=SYSCTL_OUT(req,"C5END\n",7); // includes final NUL for CTLTYPE_STRING
-  return err;
-}
-static int qual607Sysctl(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req) {
-  int value=adreno830_qual607_control(0);
-  const int err=sysctl_handle_int(oidp,&value,0,req);
-  if(err || !req->newptr)return err;
-  if(value<1 || value>4)return EINVAL;
-  return adreno830_qual607_control(value)<0?EAGAIN:0;
-}
-static void registerQual607(bool record) {
-  bzero(&gQual607Oid,sizeof gQual607Oid);
-  gQual607Oid.oid_parent=&sysctl__machdep_children;gQual607Oid.oid_number=OID_AUTO;
-  gQual607Oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  gQual607Oid.oid_name="piano_gpu_qual607";gQual607Oid.oid_handler=qual607Sysctl;gQual607Oid.oid_fmt="I";
-  gQual607Oid.oid_descr="GPU qualification flags; commands 3 and 4 require the R3b exit test";
-  gQual607Oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&gQual607Oid);
-  if(record) {
-    gQualLog=static_cast<QualLog *>(IOMallocZero(sizeof(QualLog)));gQualLogLock=IOSimpleLockAlloc();
-  }
-  bzero(&gQualLogOid,sizeof gQualLogOid);
-  gQualLogOid.oid_parent=&sysctl__machdep_children;gQualLogOid.oid_number=OID_AUTO;
-  gQualLogOid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  gQualLogOid.oid_name="piano_gpu_qual607_log";gQualLogOid.oid_handler=qualLogSysctl;gQualLogOid.oid_fmt="A";
-  gQualLogOid.oid_descr="C5LOG-v1 bounded read-only qualification records";
-  gQualLogOid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&gQualLogOid);
-  bzero(&gExitTraceOid,sizeof gExitTraceOid);
-  gExitTraceOid.oid_parent=&sysctl__machdep_children;gExitTraceOid.oid_number=OID_AUTO;
-  gExitTraceOid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  gExitTraceOid.oid_name="piano_gpu_r3b_exit";
-  gExitTraceOid.oid_handler=exitTraceSysctl;gExitTraceOid.oid_fmt="A";
-  gExitTraceOid.oid_descr="R3DXLOG-v1 bounded R3b exit stages";
-  gExitTraceOid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&gExitTraceOid);
-}
 #include <PianoDisplayFollow.h>
 
 SYSCTL_DECL(_machdep);
@@ -824,8 +686,8 @@ extern "C" void piano_a830_report(IOReturn result)
   if (f && (f->stage || f->step || f->reason || f->ior))
     piano_a830_note("last failure: S%u step %#x reason %u ior %#x reg %#llx value %#llx expect %#llx", f->stage, f->step, f->reason,
                     f->ior, f->reg, f->value, f->expect);
-  piano_a830_note("S0 facts: soc %u feature %#x speed-bin %#x profile %u (set %u) boot %u ms; aux0 %#llx aux1 %#llx", s.soc_id,
-                  s.feature_code, s.speed_bin, s.profile, s.profile_set, s.boot_ms, s.aux[0], s.aux[1]);
+  piano_a830_note("S0 facts: soc %u feature %#x speed-bin %#x boot %u ms; aux0 %#llx aux1 %#llx", s.soc_id,
+                  s.feature_code, s.speed_bin, s.boot_ms, s.aux[0], s.aux[1]);
   for (unsigned i = 0; i < A830StageCount; ++i)
     if (s.stage_us[i]) piano_a830_note("stage %s: %u us", stageName(i), s.stage_us[i]);
   for (unsigned i = 0; i < Adreno830StatusRows; ++i)
@@ -1236,7 +1098,7 @@ IOReturn gpuBoost(uintptr_t arg, uintptr_t hold, uintptr_t cap)
   if (!__atomic_load_n(&gBoostEnabled, __ATOMIC_ACQUIRE)) return kIOReturnOffline;
   if (!pianogpu::boostArgumentsFit(arg, hold, cap)) return kIOReturnBadArgument;
   const uint32_t mhzOrLevel = uint32_t(arg), holdMs = uint32_t(hold), capMhz = uint32_t(cap);
-  // gpu/fullopp1: param4 a cap for the hold (PianoThermal's launch: Android's 967 MHz); 0 none
+  // param4 a cap for the hold (PianoThermal's launch); 0 none
   if (capMhz ? adreno830_dcvs_boost_capped(mhzOrLevel, holdMs, capMhz) : adreno830_dcvs_boost(mhzOrLevel, holdMs)) return kIOReturnNotReady;
   const uint32_t n = adreno830_dcvs_boost_requests();
   if (n <= 3 || n % 1000 == 0)
@@ -1580,10 +1442,6 @@ void registerGpuPaged()
 } // namespace
 
 // ---- the GPU's ceiling slots (PianoGpuCeiling.h) ---------------------------------------------------------------------------------
-extern "C" void adreno830_note_ceiling_holder(uint32_t client);
-extern "C" void adreno830_set_skin_table(uint32_t table);
-extern "C" uint32_t adreno830_skin_table(void);
-extern "C" size_t adreno830_gpu_state(char *out, size_t size);
 namespace {
 IOLock *gCeilingLock;
 pianogpu::CeilingSlots gCeiling;
@@ -1599,7 +1457,6 @@ IOReturn ceilingSet(uintptr_t client, uintptr_t khz)
   }
   const pianogpu::CeilingSlots now = gCeiling;
   if (changed) adreno830_dcvs_set_ceiling(now.effective);
-  adreno830_note_ceiling_holder(now.holder());   // gpu/throttle1: the LV line's and machdep.piano_gpu_state's "lpm" / "thermal"
   const uint32_t n = changed ? ++gCeilingChanges : 0;
   if (gCeilingLock) IOLockUnlock(gCeilingLock);
   if (changed && A830IdleLogged(n)) {
@@ -1613,73 +1470,6 @@ IOReturn ceilingSet(uintptr_t client, uintptr_t khz)
 }
 }  // namespace
 
-// ---- gpu/fullopp1: the sweep's ceiling (test only, piano-gpu-fullopp=1) ---------------------------------------------------------------
-// machdep.piano_gpu_sweep_ceiling (root): MHz in ceiling slot 2 (the lowest slot still wins, so Low Power Mode and the thermal trip keep
-// theirs), 0 clears it. The per-OPP holds of spec gpu-fullopp1 set it to each level under the bench (the governor climbs to it).
-namespace {
-uint32_t gSweepMhz;
-int sysctlGpuSweepCeiling(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-  int value = int(__atomic_load_n(&gSweepMhz, __ATOMIC_ACQUIRE));
-  const int err = sysctl_handle_int(oidp, &value, 0, req);
-  if (err || !req->newptr) return err;
-  if (value < 0 || (value && (value < 160 || value > 1100))) return EINVAL;
-  if (ceilingSet(2, uint32_t(value) * 1000u) != kIOReturnSuccess) return EIO;
-  __atomic_store_n(&gSweepMhz, uint32_t(value), __ATOMIC_RELEASE);
-  gpuLine("sweep ceiling %d MHz (machdep.piano_gpu_sweep_ceiling, slot 2)", value);
-  return 0;
-}
-void registerGpuSweepCeiling()
-{
-  static struct sysctl_oid oid;
-  oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
-  oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  oid.oid_name="piano_gpu_sweep_ceiling";oid.oid_handler=sysctlGpuSweepCeiling;oid.oid_fmt="I";
-  oid.oid_descr="Test only (piano-gpu-fullopp=1): GPU ceiling slot 2 in MHz for the OPP sweep; 0 clears it";
-  oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
-}
-}  // namespace
-
-// ---- gpu/throttle1 (private/host-checks/20261124-gpu-throttle/TABLE.md): the skin table and the GPU state ----------------------
-// machdep.piano_gpu_skin_table (root, 0/1; boot default piano-gpu-skin-table, 1): 1 the docked table (one GMU level per 2 C band of
-// the virtual skin, 1050 from 35 C down to 525 from 55 C), 0 Android's normal scene (1050 from 25 C, 734 from 45 C). Only the
-// fullopp guard uses it; the die ladder, the XO rules, the guard exit and the unsafe exit are the same in both.
-// machdep.piano_gpu_state (read only): the voted level and MHz, the cap and MHz, why (demand = the governor votes below the cap, else
-// the binding limit: lpm, thermal, top, ladder, skin25, skin45, skinband, xo, skin-unknown, hard, startup, permit, knob, boostcap), the
-// governor's level, the table, its band, the guard's step, the external slot, skin / GPU raw / filtered / XO in deci-C.
-namespace {
-int sysctlGpuSkinTable(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-  int value = int(adreno830_skin_table());
-  const int err = sysctl_handle_int(oidp, &value, 0, req);
-  if (err || !req->newptr) return err;
-  if (value != 0 && value != 1) return EINVAL;
-  adreno830_set_skin_table(uint32_t(value));
-  gpuLine("skin table %s (machdep.piano_gpu_skin_table %d)", value ? "docked" : "android normal", value);
-  return 0;
-}
-int sysctlGpuState(struct sysctl_oid *, void *, int, struct sysctl_req *req)
-{
-  if (req->newptr) return EPERM;
-  char line[320];
-  const size_t n = adreno830_gpu_state(line, sizeof line);
-  return SYSCTL_OUT(req, line, n + 1 <= sizeof line ? n + 1 : sizeof line);
-}
-void registerGpuThrottle()
-{
-  static struct sysctl_oid table, state;
-  table.oid_parent = &sysctl__machdep_children; table.oid_number = OID_AUTO;
-  table.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  table.oid_name = "piano_gpu_skin_table"; table.oid_handler = sysctlGpuSkinTable; table.oid_fmt = "I";
-  table.oid_descr = "GPU skin table of the fullopp guard: 1 docked (2 C bands), 0 Android's normal scene";
-  table.oid_version = SYSCTL_OID_VERSION; sysctl_register_oid(&table);
-  state.oid_parent = &sysctl__machdep_children; state.oid_number = OID_AUTO;
-  state.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  state.oid_name = "piano_gpu_state"; state.oid_handler = sysctlGpuState; state.oid_fmt = "A";
-  state.oid_descr = "GPU level, cap, binding limit, skin table and temperatures (the fullopp guard, once a second)";
-  state.oid_version = SYSCTL_OID_VERSION; sysctl_register_oid(&state);
-}
-}  // namespace
 namespace {
 // erhai: the last one, piano_gpu_diagnostics, switches the address-space and per-client lines (va/map, va/sizes, clients and the
 // periodic pt lines) at run time.
@@ -1899,8 +1689,6 @@ void cxWakeNote(unsigned n, const A830CxWakeReading &cx)
              cx.powerStep < sizeof steps / sizeof steps[0] ? steps[cx.powerStep] : "?",
              cx.powerStatus < sizeof statuses / sizeof statuses[0] ? statuses[cx.powerStatus] : "?",
              cx.powerBlock == Sm8750GpuGcc ? "GCC" : "GPU_CC", cx.powerOffset, cx.powerValue);
-  else if (cx.ahbReg)
-    snprintf(failure, sizeof failure, "; the AHB timeout at %#llx read back %08x", (unsigned long long)cx.ahbReg, cx.ahbRead);
   piano_a830_note("gpu resume #%u: CX as found: GPU_CC %s; TCM_RET_CNTL %s%s%s", n, kept, tcm,
                   cx.coldFound ? ": CX lost, rebuilt cold" : "", failure);
   // The CX GDSC's words (GDSCR/CFG_GDSCR/GDS_HW_CTRL) and the GPU RSC's RSC_STATUS0_DRV0, on a line of their own: this wake against
@@ -2183,9 +1971,6 @@ bool PianoA830::start(IOService *provider)
   static bool started;
   if (started) return true;
   started = true;
-  // Board parsing happens later on the bring-up thread; allocate before its first qualification record, under S10's own rule
-  // (gpu/fullopp1b: the 7/607-only test here made every other top fail S10 with reason 12; A830QualificationTop.h).
-  registerQual607(piano_a830_qualification_top() != 0);
   if (gLevel > 2) {
     piano_a830_note("piano-gpu=%u: unknown level (1 survey, 2 bring-up); nothing done", gLevel);
     return true;
@@ -2216,18 +2001,6 @@ bool PianoA830::start(IOService *provider)
   // piano_a830_note: start() runs before the line ring exists (gpu-boost342a lost these two through gpuLine).
   if (gBoostArg) piano_a830_note("boost: piano-gpu-boost=1: the input kexts and callPlatformFunction(\"piano-gpu-boost\") raise a floor "
                                  "under every ceiling (machdep.piano_gpu_boost)");
-  // erhai: the fullopp line only on its own argument, no Android-curve preset (PianoA830Board.cpp).
-  if (bootArg("piano-gpu-fullopp", 0) == 1) {
-    registerGpuSweepCeiling();
-    piano_a830_note("fullopp: piano-gpu-fullopp=1: Android's bin-2 curve on the R3b line (ANALYSIS gpu-fullopp); "
-                    "machdep.piano_gpu_sweep_ceiling (root, test only) sets ceiling slot 2");
-    // gpu/throttle1: the docked skin table by default (owner 2026-11-24 05:45), piano-gpu-skin-table=0 keeps Android's normal scene
-    adreno830_set_skin_table(bootArg("piano-gpu-skin-table", 1) == 1 ? 1u : 0u);
-    registerGpuThrottle();
-    piano_a830_note("throttle: skin table %s (piano-gpu-skin-table, machdep.piano_gpu_skin_table); machdep.piano_gpu_state; "
-                    "android-curve preset %s (piano-gpu-android-curve)", adreno830_skin_table() ? "docked" : "android normal",
-                    "off (erhai)");
-  }
   if (const uint32_t floorMhz = bootArg("piano-gpu-input-floor", 0))
     piano_a830_note("input floor: piano-gpu-input-floor=%u MHz, held 80 ms after each submission, a 50 ms busy burst to the top (machdep.piano_gpu_input_floor)", floorMhz);
   registerGpuRecovery();
@@ -2320,10 +2093,6 @@ IOReturn PianoA830::setPowerState(unsigned long state, IOService *)
 IOReturn PianoA830::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
                                          void *param4)
 {
-  if (functionName && functionName->isEqualTo("piano-gpu-qualification-display")) {
-    adreno830_qualification_display(static_cast<const PianoGpuQualificationDisplay *>(param1));
-    return kIOReturnSuccess;
-  }
   if (functionName && functionName->isEqualTo("native-adreno-display-hold")) {
     const uintptr_t op = reinterpret_cast<uintptr_t>(param1);
     if (op == 0) {

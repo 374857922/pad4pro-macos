@@ -49,9 +49,8 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
     /* UniXNU-piano (2026-11-22, private GPU-SLOTS.md): pagani-gpu-va=64 (the macOS default) asks for a 64 GiB aperture, 32833 table pages
      * (128 MiB) with a 36-bit input, for 64 client windows of which 59 are 1 GiB: without IDR2.UBS >= 36 bits or its tables it is the 16
      * GiB aperture, then 4 GiB, as before. */
-    /* UniXNU-piano (2026-11-25, gpu/slots2, private 20261125-metal4032/ANALYSIS.md): pagani-gpu-va=256 (the macOS default) asks for a
-     * 256 GiB aperture with a 38-bit input in paged mode only (tables on demand: the space costs table pages for what it maps; the
-     * root stays a level-1 table, 256 of its 512 slots, which the annibale TCR's T0SZ 25 walks unchanged). Without paged mode, or
+    /* pagani-gpu-va=256 (the macOS default) asks for a 256 GiB aperture with a 38-bit input in paged mode only (tables on demand:
+     * the space costs table pages for what it maps; the root stays a level-1 table, 256 of its 512 slots). Without paged mode, or
      * without IDR2.UBS >= 38 bits, it is the 64 GiB request with its fallbacks. */
     const bool widest=config.aperture_gib==256 && config.paged && smmuInputBits(programmer->id2)>=38;
     const bool wider=(config.aperture_gib==64 || config.aperture_gib==256) && smmuInputBits(programmer->id2)>=36;

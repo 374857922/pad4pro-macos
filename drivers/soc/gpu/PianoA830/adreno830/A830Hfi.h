@@ -3,7 +3,6 @@
 #define A830_HFI_H
 #include <IOKit/IOTypes.h>
 #include <stdint.h>
-#include "A830ExitTrace.h"
 #include "A830Regs.h"
 #include "A830Votes.h"
 
@@ -23,18 +22,7 @@
  *  - the dbg queue is drained only by the thread holding the HFI mutex: after every command and from the 336 bottom
  *    half (drainDebug). Interrupt context never touches a queue index.
  * The class owns no hardware window: register access, sleeping, time and the mutex come from A830HfiIo.
- *
- * The annibale profile (A830Profile.h, read at run time) follows what the REDMI K90 port proved with the same GMU firmware
- * where kernel-sequences section 14 says so:
- *  - start(): no M7 (row 24: annibale sends no GET_VALUE); M5 {IFPC,0,0} must be acknowledged with data 0 and error 0
- *    (row 26); the version must also be major 2 (5.2 step 5); M9 and every later GX_BW_PERF_VOTE carry the bus level alone
- *    in bw, without KGSL's 0xFFFF0000 (row 24, 6.1: the first vote is {1, 1, 2});
- *  - the matching ACK: at least 3 dwords, FEATURE_CTRL 4 (data, error), and FEATURE_CTRL fails unless both are 0 whatever
- *    the HFI version (5.3, K/adreno8_hfi.c:193-220); a shorter one fails with reason 15, value its dwords, expect the need;
- *  - each poll clears GMU2HOST_INTR_INFO & (MSGQ | DBGQ) (K/adreno8_hfi.c:124: the GMU interrupts stay masked);
- *  - after a failed command the msg and dbg queues are drained for 3 s more before the failure is returned (drainLate,
- *    field-notes 9-1).
- * The design profile keeps ARCHITECTURE 4.7.5-4.7.6 as written. */
+ */
 
 /* Register access in GPU dword offsets (A8XX_GMUCX_*, A8XX_GMUAO_*, A8XX_GMU_DTCM_*; inside the board's gmu window at byte
  * offset 4 * dword - 0x37000, ARCHITECTURE 0.3), and the thread services. */
@@ -77,13 +65,9 @@ enum : uint16_t {
     A830HfiStatusNone=0xffff,   /* a message not sent or not answered (= A830HfiNotSent of Adreno830Status.h) */
 };
 enum : uint32_t {
-    A830HfiNoAb=0xffffffffu,    /* perfVote: no AB vote (bw[31:16] = 0xFFFF; annibale profile: 0) */
+    A830HfiNoAb=0xffffffffu,    /* perfVote: no AB vote (bw[31:16] = 0xFFFF) */
     A830HfiNoVote=0xffu,        /* level or bus "unchanged" (KGSL INVALID_DCVS_IDX) */
 };
-/* annibale's late poll after a failure (K/redwood_gpu_dispatch.c:166-178; field-notes 9-1 and its timeout table): the
- * GMU's own report of a failure often arrives after the driver stopped waiting, so the queues are read every 100 ms for 3 s
- * more (a round now and one after each of 30 steps) before the failure is reported. */
-enum : uint32_t {A830HfiLateDrainUs=3000000,A830HfiLateDrainStepUs=100000};
 /* Start messages M1..M9 (ARCHITECTURE 4.7.6); S5 step = 0x10 + M. */
 enum A830HfiMessage : uint8_t {
     A830HfiM1Perf=1,A830HfiM2Bw=2,A830HfiM3Acd=3,A830HfiM5Ifpc=5,A830HfiM6CoreFwStart=6,A830HfiM7AbQuery=7,A830HfiM8Start=8,
@@ -122,12 +106,8 @@ struct A830HfiStats {
     uint32_t last_unknown;      /* header of the last unexpected message */
     uint32_t last_err[18];      /* last F2H_MSG_ERR: hdr, code, data[16] */
     uint32_t votes,vote_failures;
-    uint32_t dropped_acks=0,drop_header=0,last_request=0,last_level=0,last_bw=0;
+    uint32_t last_request=0,last_level=0,last_bw=0;
     uint32_t level_acks[Adreno830LevelMax+1]={},last_ack=0;
-    /* drainLate (annibale profile): drains done, rounds polled, messages found (ACKs that came too late, F2H_MSG_ERR), and
-     * the last late F2H_MSG_ERR (hdr, code, data[16]). */
-    uint32_t late_drains,late_rounds,late_messages,late_acks,late_errors;
-    uint32_t late_err[18];
 };
 
 class A830Hfi {
@@ -146,12 +126,6 @@ public:
     IOReturn resetQueues();
     /* The GMU is going down (forced off, slumber done): no message until the next resetQueues()/start(). */
     void stop();
-    void qualificationLimiter(void (*limit)(void *,uint8_t &,uint8_t &),void *context) {qualLimit_=limit;qualContext_=context;}
-    void qualification(bool enabled) {qualification_=enabled;}
-    bool armDropAck() {
-        if(!qualification_ || __atomic_exchange_n(&dropUsed_,true,__ATOMIC_ACQ_REL))return false;
-        __atomic_store_n(&dropArmed_,true,__ATOMIC_RELEASE);return true;
-    }
 
     /* One command: payload excludes the header (dwords <= 254); waits for the matching ACK. ack may be null. On an ACK
      * whose status is non-zero the answer is still returned and the result is kIOReturnIOError (reason 15). An acknowledged
@@ -159,8 +133,7 @@ public:
     IOReturn send(uint8_t id,const uint32_t *payload,uint8_t dwords,A830HfiAck *ack);
 
     /* The start messages after B8 (ARCHITECTURE 4.7.6). P0 order: M1, M2, M5 {IFPC,0,0}, M6, M7, M8, M9; M3 between M2 and
-     * M5 with A830HfiStartAcd; M8 left out with A830HfiStartDeferStart. Every ACK must be 0 except M5's off form and M7.
-     * annibale profile: M1, M2, M5, M6, M8, M9 (A830HfiStartQueryAb is ignored, row 24), M5 strict, M9 bw = bus alone. */
+     * M5 with A830HfiStartAcd; M8 left out with A830HfiStartDeferStart. Every ACK must be 0 except M5's off form and M7. */
     IOReturn start(const A830VoteTables &tables,uint8_t init_level,uint8_t init_bus);     /* A830HfiStartDefault */
     IOReturn start(const A830VoteTables &tables,const A830HfiStartOptions &options);
     IOReturn sendStart();                                                                  /* M8 alone */
@@ -168,8 +141,7 @@ public:
     /* GX_BW_PERF_VOTE {ack_type 1, freq, bw} (4.16, KGSL gen8_gmu_dcvs_set): level 1..levels or 0xFF (unchanged),
      * bus 1..ddr_levels-1 or 0xFF; level 0 is refused (XO); nothing is sent when both are unchanged. While the HFI is
      * not started (slumber) the vote is only remembered (pending()) and kIOReturnSuccess returned. Without AB the bw word
-     * is bus | 0xFFFF0000 (design) or the bus alone (annibale, K/adreno8_hfi.c:553,658: {1, level, bus}). */
-    IOReturn confirmThermalExit(bool dropAck); // always exchange a new runtime 160 MHz / bus 2 vote
+     * is bus | 0xFFFF0000. */
     IOReturn perfVote(uint8_t level,uint8_t bus);
     IOReturn perfVote(uint8_t level,uint8_t bus,uint32_t ab_kbps);   /* ab_kbps: A830HfiNoAb = no AB vote */
     /* The same with the bw word built by the caller (A830Dcvs: A830Votes::bwWord): bits [7:0] the bus level (out of range =
@@ -189,15 +161,6 @@ public:
     /* The 336 bottom half (A830Gmu::gmuWork): takes the HFI mutex and drains the dbg queue. An F2H_MSG_ERR or a host
      * resource request found there returns an error (the caller starts the recovery). */
     IOReturn drainDebug();
-    /* annibale profile (field-notes 9-1 and P1 item 7, K/redwood_gpu_dispatch.c:166-178): after a failure or a hang verdict,
-     * before it is reported, the msg and dbg queues are read every 100 ms for `microseconds` (default 3 s). Each round
-     * clears GMU2HOST_INTR_INFO & (MSGQ | DBGQ) and stops at a CM3 fault or an NMI; every message is recorded in the late_*
-     * statistics only (failure() keeps the original cause; a late ACK still proves the queue layout, firstAckSeen()); an
-     * F2H_MSG_ERR (the report waited for) or a corrupt queue ends it. A failed command already drained this way, so the
-     * call is a no-op until the next command or resetQueues(). Takes the HFI mutex. Design profile: nothing, 0.
-     * Returns the number of messages drained. */
-    uint32_t drainLate(uint32_t microseconds=A830HfiLateDrainUs);
-
     bool started() const {return started_;}
     bool abSupported() const {return ab_;}
     bool firstAckSeen() const {return first_ack_;}   /* false after a timeout of the very first command: try the KGSL layout */
@@ -218,13 +181,10 @@ private:
     enum Outcome {Continue,Matched,Fatal};
 
     IOReturn transact(uint8_t id,const uint32_t *payload,uint32_t dwords,A830HfiAck *ack,uint16_t step,unsigned message,
-                      bool tolerate,uint32_t timeoutUs=A830_T_HFI_ACK_US,bool dropAck=false,A830ExitVote trace=A830ExitVote::None);
-    IOReturn exchange(uint8_t id,const uint32_t *payload,uint32_t dwords,A830HfiAck *ack,uint16_t step,unsigned message,
-                      bool tolerate,bool *pushed,uint32_t timeoutUs,bool dropAck,A830ExitVote trace);   /* transact without the annibale late drain */
-    uint32_t drainLateLocked(uint32_t microseconds);
+                      bool tolerate);
     IOReturn startLocked(const A830VoteTables &tables,const A830HfiStartOptions &options);
     IOReturn acdLocked(const A830VoteTables &tables);
-    IOReturn perfVoteLocked(uint8_t level,uint32_t bw,uint16_t step,unsigned message,uint32_t timeoutUs=A830_T_HFI_ACK_US,bool dropAck=false,A830ExitVote trace=A830ExitVote::None);
+    IOReturn perfVoteLocked(uint8_t level,uint32_t bw,uint16_t step,unsigned message);
     IOReturn voteLocked(uint8_t level,uint32_t bw);   /* perfVote/perfVoteBw: pending while stopped, checks, unchanged */
     IOReturn push(uint32_t header,const uint32_t *payload,uint32_t dwords);
     int pop(unsigned queue,Message *message);          /* 1 message, 0 empty, -1 corrupt */
@@ -246,10 +206,6 @@ private:
     uint32_t seq_=0;
     uint32_t version_=0;
     bool ready_=false,started_=false,ab_=false,first_ack_=false,pending_=false;
-    bool late_done_=false;    /* the last failure was drained already (drainLate) */
-    void (*qualLimit_)(void *,uint8_t &,uint8_t &)=nullptr;
-    void *qualContext_=nullptr;
-    bool qualification_=false,dropUsed_=false,dropArmed_=false;
     uint8_t level_=0,bus_=0,pending_level_=0,pending_bus_=0;
     uint32_t gx_levels_=0;    /* GX entries of the tables start() sent (level bound of perfVote) */
     uint32_t bus_levels_=0;   /* DDR levels (bus bound) */

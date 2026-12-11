@@ -47,9 +47,6 @@
  * While the GMU sleeps the target is only recorded (A830PowerState::setTarget) and sent as HFI M9 at the next start.
  * pagani-gpu-dcvs=0 votes pagani-gpu-perf once and keeps it (still under the ceilings).
  *
- * The annibale profile (A830Profile.h, read by init()) changes only the bandwidth word: bw carries the bus level alone (no
- * 0xFFFF0000), as the REDMI K90 port votes (kernel-sequences section 14 row 24). Its table, ceiling and vote-failure handling are
- * the ones above.
  *
  * The service thread (run()) also drives the rest of the run-time work: the pending recovery, slumber and touch
  * pre-wake (A830PowerState::tick), the hang watchdog every 500 ms while work is in flight, the fault poll of unwired
@@ -63,12 +60,6 @@ struct A830DcvsTable {
 };
 
 struct A830DcvsConfig {
-    bool qualificationR3b=false;
-    bool qualification607=false;
-    /* gpu/fullopp1 (private/host-checks/20261122-gpu-fullopp/ANALYSIS.md 3.2): KGSL's open constants (pagani-gpu-governor=2): the window
-     * on the timer only (no TE windows), the race to the top without needing the input floor. Adreno830Start sets windowMs 10, idleMs
-     * 80 and sustainKhz 0 with it. */
-    bool kgsl=false;
     /* boot knobs (ARCHITECTURE 3.6) */
     bool governor=true;                 /* pagani-gpu-dcvs (1); 0 = fixed at fixedLevel */
     uint32_t minMhz=160;                /* pagani-gpu-dcvs-min: the governor's floor */
@@ -130,11 +121,6 @@ struct A830DcvsOps {
      * in flight and no holder; lastSubmitNs: the newest submission. Returns the next time it needs a look (ns), 0 for none. May be null. */
     uint64_t (*idleTick)(void *context,uint64_t now,bool quiet,uint64_t lastSubmitNs);
 #endif
-    void (*qualificationFault)(void *context,uint8_t requested,uint8_t bus,IOReturn error)=nullptr;
-    void (*qualificationService)(void *context,uint64_t now)=nullptr;
-    void (*qualificationAck)(void *,uint8_t &,uint8_t &)=nullptr;
-    uint64_t (*qualificationThermal)(void *context)=nullptr; // R3b atomic guard snapshot
-    void (*qualificationSample)(void *context,uint64_t now,const Sm8750TsensSample *)=nullptr;
 };
 
 struct A830DcvsStats {
@@ -147,14 +133,12 @@ struct A830DcvsStats {
     uint64_t busyNs,lowBusyNs;
     uint32_t sustainHolds;              /* windows whose rules asked for more than the sustain limit */
     uint32_t touches,vsyncs,underruns;
-    uint8_t level,bus,floor,ceiling,thermalCeiling,zone;
+    uint8_t level,bus,floor,ceiling,zone;
     uint8_t ceilingWhy;                 /* A830DcvsCeiling*: what sets the knob ceiling (setAcd) */
     uint16_t busyPermille;              /* last status period */
     int32_t tempDeci;                   /* hottest GPU sensor, last valid read */
-    uint64_t residencyHighLongestNs,residency607LongestNs;
     uint64_t residencyTotalNs[Adreno830LevelMax + 1];
     uint32_t residency[Adreno830LevelMax + 1];   /* permille of the last residency window, by GMU level */
-    bool annibale;                      /* the annibale profile was in effect at init() */
     bool limiting;                      /* an external (thermal or power-profile) ceiling is below the knob ceiling */
 };
 /* Why the knob ceiling is where it is (A830DcvsStats::ceilingWhy): 0 = the table top. */
@@ -172,7 +156,6 @@ public:
 
     /* Hooks (lock-free, interrupt-safe). */
     void noteSubmit();                  /* every submission (wake boost, idle clock) */
-    void forceQualificationVote() {__atomic_store_n(&forceVote_,true,__ATOMIC_RELEASE);env_.wake(env_.context);}
     void noteVsync();                   /* a display TE */
     void noteLateFrame(uint32_t lateUs);/* a swap after its target TE */
     /* Display fence deadline (Linux msm dma_fence_set_deadline -> msm_devfreq_boost): non-blocking, lock-free.
@@ -187,7 +170,7 @@ public:
     /* A boost floor of khz (0: the touch boost's level) for holdMs (0: the touch hold), from any thread (piano-gpu-boost). Requests
      * combine: the highest floor until the latest end; every ceiling (knob, thermal, guard, external slots, Low Power Mode) wins. */
     void requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz=0);
-    /* gpu/fullopp1: a boost's cap (Android's launch hint: max_pwrlevel 2 = 967 MHz for the launch), in force until the boost ends;
+    /* A boost's cap (Android's launch hint: max_pwrlevel 2 = 967 MHz), in force until the boost ends;
      * 0 = none. The lowest cap of overlapping requests wins. */
     uint32_t boostCap(uint64_t now) const;
     uint32_t inputFloor() const {return __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE);}
@@ -212,8 +195,7 @@ public:
     uint8_t bus() const {return bus_;}
     uint8_t floorLevel() const {return floor_;}
     uint8_t ceiling() const;            /* min(knob/ACD ceiling, external ceiling, a boost's cap) */
-    uint8_t thermalCeiling() const {return thermalCeiling_;}   /* the table top; the R3b qualification guard's cap in that mode */
-    uint8_t knobCeiling() const {return knobCeiling_;}   /* gpu/throttle1: the knob / ACD-off ceiling, for A830Bind */
+    uint8_t knobCeiling() const {return knobCeiling_;}   /* the ACD-off ceiling */
     uint8_t policyLevel() const {return policy_;}        /* gpu/throttle1: the governor's own level before boosts and ceilings */
     const A830DcvsStats &stats() const {return stats_;}
     const Sm8750Thermal &thermal() const {return thermal_;}
@@ -228,7 +210,7 @@ private:
     void vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille);
     uint8_t fixedLevel() const;
     void updateWakeTargets();
-    void sampleThermal(uint64_t now);   /* the GPU sensors for the status rows and adreno830_thermal_state() */
+    void sampleThermal();   /* the GPU sensors for the status rows and adreno830_thermal_state() */
     void publishThermal(bool active);   /* the word adreno830_thermal_state() reads */
     void sampleTouch(uint64_t now);
     void checkDeadlineBoost(uint64_t now,uint64_t *nextTrigger);
@@ -247,10 +229,8 @@ private:
     Sm8750Thermal thermal_{};
     A830DcvsStats stats_{};
     bool initialized_=false,started_=false;
-    bool forceVote_=false;
-    bool annibale_=false;               /* the profile at init() */
     /* levels */
-    uint8_t level_=0,bus_=0,floor_=1,knobCeiling_=1,thermalCeiling_=1;
+    uint8_t level_=0,bus_=0,floor_=1,knobCeiling_=1;
     /* a vote the GMU refused: not sent again before the next window's decision */
     uint8_t refusedLevel_=0,refusedBus_=0;
     uint32_t refusedWindow_=0;
@@ -264,7 +244,7 @@ private:
     uint16_t down_=0,saturated_=0;      /* qualifying windows in a row: down rule, sustain rule */
     bool raisedLast_=false,idle_=false;
     uint32_t boostKhz_=0;uint64_t boostUntilNs_=0;   /* requestBoost: the floor and its end */
-    uint32_t boostCapKhz_=0;uint64_t boostCapUntilNs_=0;   /* gpu/fullopp1: a boost's cap and its end */
+    uint32_t boostCapKhz_=0;uint64_t boostCapUntilNs_=0;   /* a boost's cap and its end */
     uint32_t inputFloorKhz_=0;            /* the input floor in force (config, then machdep.piano_gpu_input_floor) */
     uint64_t wakeUntil_=0,touchUntil_=0,lateUntil_=0;
     uint8_t lateLevel_=0;
@@ -282,7 +262,6 @@ private:
 #endif
     /* periodic */
     uint64_t nextStatus_=0,nextWatchdog_=0,residencyStart_=0,statusStart_=0,statusBusyNs_=0,statusNs_=0,lastAccount_=0;
-    uint64_t highStreakNs_=0,l7StreakNs_=0;
     uint64_t residencyNs_[Adreno830LevelMax + 1]={};
     /* underruns */
     uint32_t underrunStreak_=0;
@@ -315,7 +294,7 @@ uint32_t adreno830_dcvs_input_floor(void);           /* MHz in force, 0 off */
 /* piano-gpu-boost (PianoGpuBoost.h): mhzOrLevel 0 = the touch boost's level, 1..16 a GMU level, else MHz; holdMs 0 = the touch
  * hold, at most 5000. -1 before the DCVS runs. */
 int adreno830_dcvs_boost(uint32_t mhz_or_level,uint32_t hold_ms);
-/* gpu/fullopp1: the same with a cap in MHz for the hold (0 none; Android's launch cap 967). */
+/* The same with a cap in MHz for the hold (0 none; Android's launch cap 967). */
 int adreno830_dcvs_boost_capped(uint32_t mhz_or_level,uint32_t hold_ms,uint32_t cap_mhz);
 uint32_t adreno830_dcvs_boost_requests(void);
 /* gpu-boost342c: out[0] GPU busy ns, out[1] busy ns at the lowest level, out[2] submissions, out[3] bursts begun, out[4] submissions

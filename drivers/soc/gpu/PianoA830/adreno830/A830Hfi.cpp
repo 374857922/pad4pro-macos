@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Hfi.h"
-#include "A830Profile.h"
 #include "Adreno830Status.h"
 #ifndef ADRENO830_HOST_TEST
 #include <IOKit/IOLib.h>
@@ -65,15 +64,8 @@ void windowWrite(void *context,uint32_t dword,uint32_t value)
 
 uint16_t clampStatus(uint32_t status) {return status>0xfffe?uint16_t(0xfffe):uint16_t(status);}
 
-/* The bw bits of a vote without AB: KGSL's 0xFFFF0000 (design), nothing for annibale, whose votes are {1, level, bus}
- * (kernel-sequences 6.1 and section 14 row 24, K/adreno8_hfi.c:553,658). */
-uint32_t noAbBits() {return adreno830_annibale()?0u:uint32_t(A830_HFI_BW_NO_AB);}
-
-/* annibale's ACK contract (K/adreno8_hfi.c:193-220, kernel-sequences 5.3): 3 dwords at least (hdr, echo, status), 4 for
- * FEATURE_CTRL (hdr, echo, data, error). */
-constexpr uint32_t AnnibaleAckDwords=3,AnnibaleFeatureAckDwords=4;
-/* annibale's GMU2HOST bits cleared by every HFI poll: messages and debug queue (K/adreno8_hfi.c:124). */
-constexpr uint32_t PollClear=A830_GMU2HOST_MSGQ|A830_GMU2HOST_DBGQ;
+/* The bw bits of a vote without AB: KGSL's 0xFFFF0000. */
+constexpr uint32_t noAbBits() {return A830_HFI_BW_NO_AB;}
 }
 
 /* ---- set-up ---------------------------------------------------------------------------------------------------------- */
@@ -153,7 +145,7 @@ IOReturn A830Hfi::resetQueues()
         h[A830_HFI_QHDR_WRITE_INDEX]=0;
     }
     fullBarrier();
-    seq_=0;started_=false;ab_=false;level_=0;bus_=0;late_done_=false;
+    seq_=0;started_=false;ab_=false;level_=0;bus_=0;
     for(unsigned m=0;m<A830HfiMessages;++m) {status_[m]=A830HfiStatusNone;headers_[m]=0;}
     failure_={};
     ready_=true;
@@ -320,69 +312,33 @@ IOReturn A830Hfi::drainLocked(unsigned queue,uint16_t step)
 /* ---- one command ---------------------------------------------------------------------------------------------------- */
 
 IOReturn A830Hfi::transact(uint8_t id,const uint32_t *payload,uint32_t dwords,A830HfiAck *ack,uint16_t step,
-                           unsigned message,bool tolerate,uint32_t timeoutUs,bool dropAck,A830ExitVote trace)
+                           unsigned message,bool tolerate)
 {
-    bool pushed=false;
-    const IOReturn result=exchange(id,payload,dwords,ack,step,message,tolerate,&pushed,timeoutUs,dropAck,trace);
-    if(trace!=A830ExitVote::None)
-        a830ExitTrace.add(A830ExitStage::VoteResult,uint32_t(result),uint32_t(trace),
-                         result?failure_.hdr:0,result?failure_.reason:0,result?failure_.value:0);
-    /* annibale: a bring-up command that reached the queue and failed is followed by the late drain before the caller reports it
-     * (field-notes 9-1). failure() is the command's own. Not for the run-time GX_BW_PERF_VOTE (message 0): its failure goes to the
-     * DCVS (an error answer) or to the recovery (no answer), which must not wait 3 s behind the HFI lock for it. */
-    if(result!=kIOReturnSuccess && pushed && adreno830_annibale() && !qualLimit_ && (message || id!=A830_HFI_H2F_GX_BW_PERF_VOTE))
-        (void)drainLateLocked(A830HfiLateDrainUs);
-    return result;
-}
-
-IOReturn A830Hfi::exchange(uint8_t id,const uint32_t *payload,uint32_t dwords,A830HfiAck *ack,uint16_t step,
-                           unsigned message,bool tolerate,bool *pushed,uint32_t timeoutUs,bool dropAck,A830ExitVote trace)
-{
-    late_done_=false;
     if(!ready_ || !shared_)return fail(step,A830ReasonUnexpectedState,kIOReturnNotReady,0,0);
     if(dwords>MaxPayload || (dwords && !payload))return fail(step,A830ReasonArgument,kIOReturnBadArgument,id,dwords);
-    const bool annibale=adreno830_annibale();
     seq_=(seq_+1)&0xfffu;
     const uint32_t header=A830_HFI_HDR(id,A830_HFI_MSG_CMD,dwords+1,seq_);
     if(message && message<A830HfiMessages)headers_[message]=header;
-    if(trace!=A830ExitVote::None)
-        a830ExitTrace.add(A830ExitStage::EnqueueBegin,uint32_t(trace),header,payload[1],payload[2]&255u);
-    *pushed=true;
     IOReturn result=push(header,payload,dwords);
     if(result!=kIOReturnSuccess)return result;
-    if(trace!=A830ExitVote::None)
-        a830ExitTrace.add(A830ExitStage::Enqueued,uint32_t(trace),header,payload[1],payload[2]&255u);
     if(!message && id==A830_HFI_H2F_GX_BW_PERF_VOTE) {
         stats_.last_request=header;stats_.last_level=dwords>1?payload[1]:0;stats_.last_bw=dwords>2?payload[2]:0;
     }
-    // Arm only after this runtime command has really entered the queue and rung the doorbell.
-    const bool drop=qualification_ && !message && id==A830_HFI_H2F_GX_BW_PERF_VOTE &&
-                    (dropAck || __atomic_exchange_n(&dropArmed_,false,__ATOMIC_ACQ_REL));
-    if(drop)stats_.drop_header=header;
     A830HfiAck local;
     A830HfiAck *answer=ack?ack:&local;
-    const uint64_t deadline=io_.now(io_.context)+timeoutUs;
+    const uint64_t deadline=io_.now(io_.context)+A830_T_HFI_ACK_US;
     bool matched=false,bit23=false;
     for(;;) {
-        if(timeoutUs<A830_T_HFI_ACK_US && io_.now(io_.context)>=deadline) {
-            ++stats_.timeouts;
-            return fail(step,A830ReasonTimeout,kIOReturnTimeout,header,stats_.last_info,0);
-        }
         const uint32_t info=rd(A8XX_GMUCX_GMU2HOST_INTR_INFO);
         stats_.last_info=info;
         if((info&A830_GMU2HOST_CM3_FAULT_LINUX) && !bit23) {bit23=true;++stats_.info_bit23;}   /* record only */
         if(info&A830_GMU2HOST_CM3_FAULT)return fail(step,A830ReasonGmuFault,kIOReturnIOError,header,info,0);
         if(io_.faulted && io_.faulted(io_.context))return fail(step,A830ReasonGmuFault,kIOReturnIOError,header,info,0);
-        /* annibale polls with the GMU interrupts masked and clears the message and debug bits each round. */
-        const uint32_t clear=info&(annibale?PollClear:uint32_t(A830_GMU2HOST_MSGQ));
+        const uint32_t clear=info&A830_GMU2HOST_MSGQ;
         if(clear)wr(A8XX_GMUCX_GMU2HOST_INTR_CLR,clear);
         Message incoming;
         int popped;
         while((popped=pop(A830_HFI_QUEUE_ID_MSG,&incoming))>0) {
-            if(drop && A830_HFI_HDR_TYPE(incoming.words[0])==A830_HFI_MSG_ACK && incoming.dwords>=2 &&
-               (incoming.words[1]&~A830_HFI_HDR_RECORD)==(header&~A830_HFI_HDR_RECORD)) {
-                ++stats_.dropped_acks;continue; // consume matching ACK and every duplicate; let the real deadline fail
-            }
             const Outcome outcome=handle(incoming,header,answer,step);
             if(outcome==Fatal)return failure_.ior;
             if(outcome==Matched)matched=true;
@@ -413,18 +369,6 @@ IOReturn A830Hfi::exchange(uint8_t id,const uint32_t *payload,uint32_t dwords,A8
     }
     /* KGSL treats a non-zero FEATURE_CTRL/SET_VALUE value as a failure too; GET_VALUE's value is the answer. */
     uint32_t status=answer->error?answer->error:(answer->v5 && id!=A830_HFI_H2F_GET_VALUE?answer->value:0);
-    if(trace!=A830ExitVote::None)
-        a830ExitTrace.add(A830ExitStage::MatchingAck,uint32_t(trace),header,answer->words[1],status,answer->dwords);
-    if(annibale) {
-        /* annibale (K/adreno8_hfi.c:193-220, section 14 row 26): a short ACK fails; FEATURE_CTRL is read as data, error
-         * whatever the HFI version and passes only with both 0 (K90: all five FEATURE_CTRL answered 0/0). */
-        const uint32_t need=id==A830_HFI_H2F_FEATURE_CTRL?AnnibaleFeatureAckDwords:AnnibaleAckDwords;
-        if(answer->dwords<need)return fail(step,A830ReasonHfiStatus,kIOReturnIOError,header,answer->dwords,need);
-        if(id==A830_HFI_H2F_FEATURE_CTRL) {
-            answer->v5=true;answer->value=answer->words[2];answer->error=answer->words[3];
-            status=answer->error?answer->error:answer->value;
-        }
-    }
     if(message && message<A830HfiMessages)status_[message]=clampStatus(status);
     /* The dbg queue, once per command, in the thread that holds the HFI mutex. */
     const IOReturn drained=drainLocked(A830_HFI_QUEUE_ID_DBG,step);
@@ -455,27 +399,16 @@ IOReturn A830Hfi::acdLocked(const A830VoteTables &tables)
     return transact(A830_HFI_H2F_ACD_TBL,tables.acd+1,A830_HFI_ACD_TABLE_DWORDS-1,nullptr,step,A830HfiM3Acd,false);
 }
 
-IOReturn A830Hfi::perfVoteLocked(uint8_t level,uint32_t bw,uint16_t step,unsigned message,uint32_t timeoutUs,bool dropAck,A830ExitVote trace)
+IOReturn A830Hfi::perfVoteLocked(uint8_t level,uint32_t bw,uint16_t step,unsigned message)
 {
-    if(qualLimit_) {
-        uint8_t boundedLevel=level==A830HfiNoVote?level_:level,boundedBus=uint8_t(bw);
-        qualLimit_(qualContext_,boundedLevel,boundedBus); // after M1..M8 / mutex wait, immediately before enqueue
-        level=boundedLevel;bw=(bw&~255u)|boundedBus;
-    }
-    if(qualLimit_ && trace==A830ExitVote::None) {
-        if(message==A830HfiM9Vote && a830ExitTrace.tracking())trace=A830ExitVote::RestartM9;
-        else if(!message && a830ExitTrace.boardDown(level_,level))trace=A830ExitVote::BoardHold;
-        else if(!message && a830ExitTrace.recoveryVote(level))trace=A830ExitVote::Recovery342;
-    }
     const uint32_t payload[3]={A830_HFI_GX_BW_PERF_ACK_BLOCK,level,bw};
-    const IOReturn result=transact(A830_HFI_H2F_GX_BW_PERF_VOTE,payload,3,nullptr,step,message,false,timeoutUs,dropAck,trace);
+    const IOReturn result=transact(A830_HFI_H2F_GX_BW_PERF_VOTE,payload,3,nullptr,step,message,false);
     if(result!=kIOReturnSuccess) {++stats_.vote_failures;return result;}
     ++stats_.votes;
     if(level<=Adreno830LevelMax)++stats_.level_acks[level];
     stats_.last_ack=message?headers_[message]:stats_.last_request;
     if(level!=A830HfiNoVote)level_=level;
     if((bw&0xffu)!=A830HfiNoVote)bus_=uint8_t(bw&0xffu);
-    if(qualLimit_)a830ExitTrace.noteAck(uint64_t(stats_.last_ack)|uint64_t(level_)<<32|uint64_t(bus_)<<40);
     pending_=false;
     return kIOReturnSuccess;
 }
@@ -498,10 +431,8 @@ IOReturn A830Hfi::startLocked(const A830VoteTables &tables,const A830HfiStartOpt
     if(options.bus!=A830HfiNoVote && options.bus>=tables.ddr_levels)
         return fail(StepTransport+A830HfiM9Vote,A830ReasonArgument,kIOReturnBadArgument,0,options.bus,tables.ddr_levels);
     version_=options.hfi_version?options.hfi_version:rd(A8XX_GMU_DTCM_HFI_VERSION);
-    const bool annibale=adreno830_annibale();
-    /* HFI 2.6.1 and later take H2F_MSG_TABLE; older firmware would need PERF_TBL, which this driver never sends. annibale
-     * also wants major version 2 (K/adreno8_hfi.c:355: "requires v2.6.1 or later v2"). */
-    if(version_<A830_GMU_HFI_TABLE_FORMAT_MIN || (annibale && A830_GMU_VER_MAJOR(version_)!=A830_GMU_VER_MAJOR(A830_GMU_HFI_VERSION)))
+    /* HFI 2.6.1 and later take H2F_MSG_TABLE; older firmware would need PERF_TBL, which this driver never sends. */
+    if(version_<A830_GMU_HFI_TABLE_FORMAT_MIN)
         return fail(StepTransport,A830ReasonUnexpectedState,kIOReturnUnsupported,0,version_,A830_GMU_HFI_TABLE_FORMAT_MIN);
     gx_levels_=tables.gx_count;
     bus_levels_=tables.ddr_levels;
@@ -517,14 +448,13 @@ IOReturn A830Hfi::startLocked(const A830VoteTables &tables,const A830HfiStartOpt
         return result;
     /* M3 (P3): ACD, only after the AOP was told ACD is on (QMP val 1). */
     if((options.flags&A830HfiStartAcd) && (result=acdLocked(tables))!=kIOReturnSuccess)return result;
-    /* M5: IFPC. P0 sends the off form explicitly (annibale ordinary mode); KGSL never sends it with IFPC off, so the
-     * firmware default is off and a non-zero answer is only recorded. P2: on with the hysteresis, fatal on error.
-     * annibale: the off form must be answered 0/0 as well (K/adreno8_hfi.c:717, section 14 row 26). */
+    /* M5: IFPC. P0 sends the off form explicitly; KGSL never sends it with IFPC off, so the firmware default is off and a
+     * non-zero answer is only recorded. P2: on with the hysteresis, fatal on error. */
     const bool ifpc=options.flags&A830HfiStartIfpc;
     const uint32_t feature[3]={A830_HFI_FEATURE_IFPC,ifpc?1u:0u,
                                ifpc?(options.ifpc_hysteresis?options.ifpc_hysteresis:A830_HFI_IFPC_HYSTERESIS):0u};
     if((result=transact(A830_HFI_H2F_FEATURE_CTRL,feature,3,nullptr,StepTransport+A830HfiM5Ifpc,A830HfiM5Ifpc,
-                        !ifpc && !annibale))!=kIOReturnSuccess)
+                        !ifpc))!=kIOReturnSuccess)
         return result;
     /* M6 CORE_FW_START {handle 0}. */
     const uint32_t handle=0;
@@ -532,9 +462,8 @@ IOReturn A830Hfi::startLocked(const A830VoteTables &tables,const A830HfiStartOpt
                         A830HfiM6CoreFwStart,false))!=kIOReturnSuccess)
         return result;
     started_=true;
-    /* M7 (optional): does the GMU take AB votes? Its answer only enables them (KGSL first boot). annibale never asks
-     * (kernel-sequences 5.5: no GET_VALUE; section 14 row 24: the first round drops M7), so its votes carry no AB. */
-    if((options.flags&A830HfiStartQueryAb) && !annibale) {
+    /* M7 (optional): does the GMU take AB votes? Its answer only enables them (KGSL first boot). */
+    if(options.flags&A830HfiStartQueryAb) {
         const uint32_t query[2]={A830_HFI_VALUE_GMU_AB_VOTE,0};
         A830HfiAck answer;
         result=transact(A830_HFI_H2F_GET_VALUE,query,2,&answer,StepTransport+A830HfiM7AbQuery,A830HfiM7AbQuery,true);
@@ -548,8 +477,7 @@ IOReturn A830Hfi::startLocked(const A830VoteTables &tables,const A830HfiStartOpt
         started_=false;
         return result;
     }
-    /* M9 the initial GX/bus vote (no AB: KGSL's first default vote precedes the AB query). annibale: {1, 1, 2}, the bus
-     * level alone in bw (kernel-sequences 6.1, K/adreno8_hfi.c:553; the level and bus come from its 160 MHz table row). */
+    /* M9 the initial GX/bus vote (no AB: KGSL's first default vote precedes the AB query). */
     if(options.level!=A830HfiNoVote || options.bus!=A830HfiNoVote) {
         const uint8_t bus=options.bus!=A830HfiNoVote && options.bus>0?options.bus:uint8_t(A830HfiNoVote);
         result=perfVoteLocked(options.level,noAbBits()|bus,StepTransport+A830HfiM9Vote,A830HfiM9Vote);
@@ -582,22 +510,6 @@ IOReturn A830Hfi::sendStart()
 
 /* ---- run time ------------------------------------------------------------------------------------------------------ */
 
-IOReturn A830Hfi::confirmThermalExit(bool dropAck)
-{
-    const auto trace=a830ExitTrace.tracking()?A830ExitVote::Low160:A830ExitVote::None;
-    a830ExitTrace.stage(A830ExitStage::HfiWait);
-    lock();
-    a830ExitTrace.stage(A830ExitStage::HfiLocked);
-    IOReturn result=kIOReturnNotReady;
-    if(qualification_ && ready_ && started_ && gx_levels_>1 && bus_levels_>2) {
-        // Shorter than the submission retry window. The strict restart keeps the normal HFI deadline.
-        result=perfVoteLocked(1,noAbBits()|2,A830_HFI_H2F_GX_BW_PERF_VOTE,0,100000,dropAck,trace);
-        if(result==kIOReturnSuccess && (level_!=1 || bus_!=2))result=kIOReturnIOError;
-    }
-    unlock();
-    return result;
-}
-
 IOReturn A830Hfi::voteLocked(uint8_t level,uint32_t bw)
 {
     const uint8_t bus=uint8_t(bw&0xffu);
@@ -609,8 +521,7 @@ IOReturn A830Hfi::voteLocked(uint8_t level,uint32_t bw)
     /* GMU level 0 (XO) is never voted (KGSL gen8_gmu_dcvs_set). */
     if(!level || (level!=A830HfiNoVote && level>=gx_levels_))
         return fail(A830_HFI_H2F_GX_BW_PERF_VOTE,A830ReasonArgument,kIOReturnBadArgument,0,level,gx_levels_);
-    /* A bus level outside (0, levels) means "unchanged", as KGSL does; AB bits only for a GMU that takes AB votes (never in
-     * the annibale profile, whose bw is the bus level alone). */
+    /* A bus level outside (0, levels) means "unchanged", as KGSL does; AB bits only for a GMU that takes AB votes. */
     bw=(bw&~0xffu)|(bus>0 && bus<bus_levels_?bus:uint32_t(A830HfiNoVote));
     if(!ab_)bw=noAbBits()|(bw&0xffu);
     if(level==A830HfiNoVote && bw==(noAbBits()|A830HfiNoVote))return kIOReturnSuccess;   /* nothing to change */
@@ -698,59 +609,6 @@ IOReturn A830Hfi::drainDebug()
     const IOReturn result=ready_ && shared_?drainLocked(A830_HFI_QUEUE_ID_DBG,0):kIOReturnNotReady;
     unlock();
     return result;
-}
-
-/* ---- late drain (annibale) ------------------------------------------------------------------------------------------ */
-
-/* annibale's late poll (K/redwood_gpu_dispatch.c:166-178 around adreno8_hfi_poll): rounds 100 ms apart; each one clears
- * GMU2HOST_INTR_INFO & (MSGQ | DBGQ), ends the drain at a CM3 fault or an NMI (nothing more will come), and empties the msg
- * and dbg queues. What it finds is recorded only; an F2H_MSG_ERR (the report waited for) or a corrupt queue ends it. */
-uint32_t A830Hfi::drainLateLocked(uint32_t microseconds)
-{
-    if(!ready_ || !shared_ || late_done_)return 0;
-    late_done_=true;
-    ++stats_.late_drains;
-    uint32_t drained=0;
-    /* A round now and one after each 100 ms step: 31 rounds cover the 3 s. */
-    const uint32_t steps=microseconds/A830HfiLateDrainStepUs;
-    for(uint32_t round=0;;++round) {
-        ++stats_.late_rounds;
-        const uint32_t info=rd(A8XX_GMUCX_GMU2HOST_INTR_INFO);
-        stats_.last_info=info;
-        if(info&PollClear)wr(A8XX_GMUCX_GMU2HOST_INTR_CLR,info&PollClear);
-        if((info&A830_GMU2HOST_CM3_FAULT) || (rd(A8XX_GMUCX_CM3_FW_INIT_RESULT)&A830_GMU_FW_INIT_NMI_MASK))break;
-        bool stop=false;
-        const unsigned queues[2]={A830_HFI_QUEUE_ID_MSG,A830_HFI_QUEUE_ID_DBG};
-        for(unsigned queue:queues) {
-            Message message;
-            int popped;
-            while((popped=pop(queue,&message))>0) {
-                ++drained;++stats_.late_messages;
-                const uint32_t hdr=message.words[0];
-                if(A830_HFI_HDR_TYPE(hdr)==A830_HFI_MSG_ACK) {
-                    /* An answer after the wait ended: the GMU reads these queues, it was only late. */
-                    ++stats_.late_acks;first_ack_=true;
-                } else if(A830_HFI_HDR_ID(hdr)==A830_HFI_F2H_ERR) {
-                    ++stats_.late_errors;
-                    for(unsigned i=0;i<18;++i)stats_.late_err[i]=i<message.dwords?message.words[i]:0;
-                    stop=true;
-                }
-            }
-            if(popped<0) {++stats_.malformed;stop=true;}
-        }
-        if(stop || round>=steps)break;
-        io_.sleep(io_.context,A830HfiLateDrainStepUs);
-    }
-    return drained;
-}
-
-uint32_t A830Hfi::drainLate(uint32_t microseconds)
-{
-    if(!adreno830_annibale())return 0;
-    lock();
-    const uint32_t drained=drainLateLocked(microseconds);
-    unlock();
-    return drained;
 }
 
 /* ---- kernel services ------------------------------------------------------------------------------------------------ */

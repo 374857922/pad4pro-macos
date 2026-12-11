@@ -7,9 +7,7 @@
 
 /* ARCHITECTURE 4.5 (survey, take-over, LPAC, aperture, release), 4.6.4 (TLB maintenance budget), 4.12 (context-fault
  * interrupts, storm guard, polling), 4.17 (restore after a CX collapse). Every register access goes through io_; nothing here
- * gates progress on a register the hypervisor or the firmware controls (sGFSR, sACR, ACTLR, FSR): those are recorded.
- * The annibale profile (A830Profile.h, the header's profile notes) changes the context values, the ACTLR banks, the TLB
- * invalidation, the global writes and the interrupts; everything else is the same in both profiles. */
+ * gates progress on a register the hypervisor or the firmware controls (sGFSR, sACR, ACTLR, FSR): those are recorded. */
 
 namespace {
 constexpr uint32_t kFault=A830_SMMU_FSR_FAULT_MASK;
@@ -85,15 +83,12 @@ IOReturn A830Smmu::init(const A830SmmuConfig &config)
         !config.platform.now_us || !config.platform.delay_us || config.cb_gpu==config.cb_gmu || config.cb_gpu>=MaxBanks ||
         config.cb_gmu>=MaxBanks || !streams || !config.actlr)return kIOReturnBadArgument;
     config_=config;io_=*io;
-    /* One profile for the object's life: the restore replays, the VM's TLB I/O and the polling follow what S3 programmed. */
-    annibale_=adreno830_annibale()!=0;sgfsr_seen_=0;
     for(unsigned i=0;i<MaxBanks;++i) {
         banks_[i]=Bank{};banks_[i].owner=this;banks_[i].cb=uint8_t(i);banks_[i].intid=i<4?config.irq_cb[i]:0;
     }
     table_io_={this,io_.register_bytes,tableRead32,tableRead64,tableWrite32,tableWrite64,tableBarrier};
-    /* annibale: the VM also synchronizes the bank after each map (TLBIASID + TLBSYNC = 1 through table_io_, section 14 row 12). */
     programmer_={this,&table_io_,0,0,0,programmerClaim,programmerProgram,programmerRoute,programmerVerify,programmerFault,
-                 programmerDisable,annibale_};
+                 programmerDisable};
     initialized_=true;
     return kIOReturnSuccess;
 }
@@ -192,9 +187,7 @@ IOReturn A830Smmu::releaseCacheLock()
     if(!surveyed_)return kIOReturnNotReady;
     uint32_t sacr=0;
     if(read32(A830_SMMU_GR0_SACR,&sacr))return fail(A830SmmuStepSacr,A830ReasonUnexpectedState,A830_SMMU_GR0_SACR,0,0,kIOReturnIOError);
-    /* Annibale: sACR is never written (kernel-sequences 14 #9: K90 wrote ACTLR 0x303 with whatever CACHE_LOCK held, and the
-     * global space Gunyah emulates is best written as little as possible); the value is only recorded. */
-    if(!annibale_ && (sacr&A830_SMMU_SACR_CACHE_LOCK)) {
+    if(sacr&A830_SMMU_SACR_CACHE_LOCK) {
         /* arm_mmu500_reset: CACHE_LOCK keeps ACTLR from being written. The emulation may drop the write: recorded only. */
         if(write32(A830_SMMU_GR0_SACR,sacr&~A830_SMMU_SACR_CACHE_LOCK) || barrier() || read32(A830_SMMU_GR0_SACR,&sacr))
             return fail(A830SmmuStepSacr,A830ReasonUnexpectedState,A830_SMMU_GR0_SACR,sacr,0,kIOReturnIOError);
@@ -207,8 +200,6 @@ void A830Smmu::globalCheck()
 {
     uint32_t gfsr=0;
     if(read32(A830_SMMU_GR0_SGFSR,&gfsr))return;
-    /* Annibale: never written back, so the value stays; only a change is recorded (and counted) as a new global fault. */
-    if(annibale_ && __atomic_exchange_n(&sgfsr_seen_,gfsr,__ATOMIC_RELAXED)==gfsr)return;
     if(!gfsr)return;
     uint32_t far_lo=0,far_hi=0;
     (void)read32(A830_SMMU_GR0_SGFAR,&far_lo);(void)read32(A830_SMMU_GR0_SGFAR_HI,&far_hi);
@@ -216,7 +207,7 @@ void A830Smmu::globalCheck()
     (void)read32(A830_SMMU_GR0_SGFSYNR2,&sgfsynr_[2]);
     sgfar_=uint64_t(far_hi)<<32|far_lo;
     /* Design: written back as read (arm_smmu_device_reset); the emulation may ignore it, the re-read is recorded. */
-    if(!annibale_) {(void)write32(A830_SMMU_GR0_SGFSR,gfsr);(void)barrier();}
+    (void)write32(A830_SMMU_GR0_SGFSR,gfsr);(void)barrier();
     (void)read32(A830_SMMU_GR0_SGFSR,&sgfsr_after_);
     __atomic_fetch_add(&global_faults_,1u,__ATOMIC_RELAXED);
     noteSticky(0xFFu,gfsr);
@@ -264,8 +255,7 @@ unsigned A830Smmu::attachIrqs()
             if(config_.status)__atomic_fetch_or(&config_.status->irq_off,bits[i],__ATOMIC_RELAXED);
         };
         if(b.irq_attached) {wired+=!b.irq_off;continue;}   /* no detach exists: one attach per boot */
-        /* Annibale: no SMMU interrupt in the first round (kernel-sequences 14 #13; SCTLR has no CFIE): polled, as unwired. */
-        if(annibale_ || !b.reset || !b.intid || !config_.platform.spi_attach) {off();continue;}
+        if(!b.reset || !b.intid || !config_.platform.spi_attach) {off();continue;}
         uint32_t readback=0;uint64_t router=0;
         const IOReturn status=config_.platform.spi_attach(b.intid,false,contextIrq,&b,&readback,&router);
         b.irq_readback=readback;
@@ -318,9 +308,9 @@ IOReturn A830Smmu::claimStream(const A830SmmuStream &stream)
 
 IOReturn A830Smmu::tlbSyncAt(uint32_t off)
 {
-    /* TLBSYNC (any value: ~0 as Linux, 1 as K90 in the annibale profile), then TLBSTATUS.SACTIVE polled: ten spins, then 1, 2,
+    /* TLBSYNC (~0 as Linux), then TLBSTATUS.SACTIVE polled: ten spins, then 1, 2,
      * 4 ... 1024 us apart, 1 s in all (Linux __arm_smmu_tlb_sync, TLB_LOOP_TIMEOUT). */
-    if(write32(off+A830_SMMU_CB_TLBSYNC,annibale_?A830SmmuAnnibaleTlbSync:A830_SMMU_TLBI_ALL_VALUE) || barrier())
+    if(write32(off+A830_SMMU_CB_TLBSYNC,A830_SMMU_TLBI_ALL_VALUE) || barrier())
         return kIOReturnIOError;
     const uint64_t start=config_.platform.now_us(config_.platform.cookie);
     for(unsigned polls=0;;++polls) {
@@ -343,10 +333,9 @@ IOReturn A830Smmu::tlbSyncAt(uint32_t off)
 }
 int A830Smmu::invalidateBank(unsigned cb,uint32_t off,uint32_t *reg)
 {
-    /* Design: TLBIALL. Annibale: TLBIASID of the bank's ASID, the only invalidation K90 used (every leaf has nG, so the ASID
-     * covers the whole space; kernel-sequences 7.5). Both are 32-bit stores. */
-    *reg=off+(annibale_?A830_SMMU_CB_TLBIASID:A830_SMMU_CB_TLBIALL);
-    return write32(*reg,annibale_?bankAsid(cb):A830_SMMU_TLBI_ALL_VALUE) || barrier();
+    (void)cb;
+    *reg=off+A830_SMMU_CB_TLBIALL;
+    return write32(*reg,A830_SMMU_TLBI_ALL_VALUE) || barrier();
 }
 
 IOReturn A830Smmu::programContext(unsigned cb,const ArmSmmu4KContextImage &image,uint32_t actlr,uint64_t ttbr1,
@@ -362,19 +351,9 @@ IOReturn A830Smmu::programContext(unsigned cb,const ArmSmmu4KContextImage &image
     auto step=[&](uint16_t n) {return uint16_t(base+n);};
     ArmSmmu4KContextImage want=image;
     want.ttbr1=ttbr1;
-    if(annibale_) {
-        /* kernel-sequences 7.4 for both banks. TCR T0SZ 25 walks the kit's tables unchanged: they start at level 1 from the
-         * same root page, whose 512 slots the kit writes (only 0..3 used), so the IOVAs between 4 GiB and 512 GiB stay
-         * invalid. TCR has no TTBR1 walk fields (EPD1 alone closes the upper region), so TTBR1 is 0 and the design's guard
-         * table is not used (kernel-sequences 14 #11: the guard only goes with the design TCR). Our PTEs use MAIR indexes 0
-         * and 1 only, the same bytes in both MAIR0 values. No CFIE: faults are polled. */
-        want.sctlr=A830SmmuAnnibaleSctlr;want.tcr=A830SmmuAnnibaleTcr;want.ttbr1=0;
-        want.mair0=A830SmmuAnnibaleMair0;want.mair1=0;
-    } else if(ttbr1&kPhysMask)want.tcr=tcrWithUpper(image.tcr);
+    if(ttbr1&kPhysMask)want.tcr=tcrWithUpper(image.tcr);
     want.reserved_zero=0;
-    /* Annibale: ACTLR on the GPU bank only (K90's direct-ring CB0 0x303); the GMU bank's is left as found. */
-    const bool actlr_write=!annibale_ || cb==config_.cb_gpu;
-    b->image=want;b->actlr=actlr;b->actlr_written=actlr_write;b->programmed=false;
+    b->image=want;b->actlr=actlr;b->programmed=false;
     __atomic_store_n(&b->enabled,false,__ATOMIC_RELEASE);
     A830SmmuReadback got{};
     uint32_t value=0,hi=0;
@@ -387,8 +366,8 @@ IOReturn A830Smmu::programContext(unsigned cb,const ArmSmmu4KContextImage &image
     if(write32(off+A830_SMMU_CB_SCTLR,0) || barrier() || read32(off+A830_SMMU_CB_SCTLR,&value))
         return io(A830SmmuStepSctlrOff,off+A830_SMMU_CB_SCTLR);
     if((status=check(A830SmmuStepSctlrOff,off+A830_SMMU_CB_SCTLR,value,0)))return status;
-    /* Step 4: ACTLR (0x303 by default; pagani-gpu-actlr), recorded only; a bank the profile leaves alone is read only. */
-    if((actlr_write && (write32(off+A830_SMMU_CB_ACTLR,actlr) || barrier())) || read32(off+A830_SMMU_CB_ACTLR,&b->actlr_read))
+    /* Step 4: ACTLR (0x303 by default; pagani-gpu-actlr), recorded only. */
+    if(write32(off+A830_SMMU_CB_ACTLR,actlr) || barrier() || read32(off+A830_SMMU_CB_ACTLR,&b->actlr_read))
         return io(A830SmmuStepActlr,off+A830_SMMU_CB_ACTLR);
     /* Step 5: VA64, then stage 1 translate with stage 2 bypass. */
     if(write32(A830_SMMU_GR1_CBA2R(cb),want.cba2r) || write32(A830_SMMU_GR1_CBAR(cb),want.cbar) || barrier() ||
@@ -418,7 +397,7 @@ IOReturn A830Smmu::programContext(unsigned cb,const ArmSmmu4KContextImage &image
     got.ttbr1=uint64_t(hi)<<32|value;
     if(got.ttbr1!=want.ttbr1)
         return fail(step(A830SmmuStepTtbr1),A830ReasonReadback,off+A830_SMMU_CB_TTBR1,got.ttbr1,want.ttbr1,kIOReturnIOError);
-    /* Step 10: MAIR0 0xFF44 (index 0 NC, index 1 WBRWA; annibale 0xF404FF44), MAIR1 0. */
+    /* Step 10: MAIR0 0xFF44 (index 0 NC, index 1 WBRWA), MAIR1 0. */
     if(write32(off+A830_SMMU_CB_MAIR0,want.mair0) || write32(off+A830_SMMU_CB_MAIR1,want.mair1) || barrier() ||
         read32(off+A830_SMMU_CB_MAIR0,&got.mair0) || read32(off+A830_SMMU_CB_MAIR1,&got.mair1))
         return io(A830SmmuStepMair,off+A830_SMMU_CB_MAIR0);
@@ -426,13 +405,13 @@ IOReturn A830Smmu::programContext(unsigned cb,const ArmSmmu4KContextImage &image
         (status=check(A830SmmuStepMair,off+A830_SMMU_CB_MAIR1,got.mair1,want.mair1)))return status;
     /* Step 11: FSR written with ones to clear. */
     if(write32(off+A830_SMMU_CB_FSR,kFault) || barrier())return io(A830SmmuStepFsr,off+A830_SMMU_CB_FSR);
-    /* Step 12: TLBIALL (annibale: TLBIASID of this context's ASID) and TLBSYNC (10 ms). */
+    /* Step 12: TLBIALL and TLBSYNC. */
     uint32_t tlbi=0;
     if(invalidateBank(cb,off,&tlbi))return io(A830SmmuStepTlb,tlbi);
     if((status=tlbSyncAt(off))!=kIOReturnSuccess)
         return fail(step(A830SmmuStepTlb),status==kIOReturnTimeout?A830ReasonTimeout:A830ReasonUnexpectedState,
                     off+A830_SMMU_CB_TLBSTATUS,A830_SMMU_TLBSTATUS_SACTIVE,0,status);
-    /* Step 13: enable (0x1167; annibale 0x27); from the write on, contextIrq counts this bank's faults. ASIDPNE may read 0. */
+    /* Step 13: enable (0x1167); from the write on, contextIrq counts this bank's faults. ASIDPNE may read 0. */
     if(write32(off+A830_SMMU_CB_SCTLR,want.sctlr))return io(A830SmmuStepEnable,off+A830_SMMU_CB_SCTLR);
     __atomic_store_n(&b->enabled,true,__ATOMIC_RELEASE);
     b->no_progress=0;
@@ -897,12 +876,7 @@ const NativeAdrenoSmmuProgrammer *A830Smmu::programmer()
 /* The VM's TLB I/O (ARCHITECTURE 4.6.4): the kit issues TLBIVAL with write64 (one 64-bit store here as on io_), TLBIASID and
  * TLBSYNC with write32, and polls TLBSTATUS with read32 up to its poll budget. A TLBSYNC write starts the clock; a busy status
  * after ten spins waits 1, 2, 4 ... 1024 us before returning, and a sync still busy after 10 ms reads as an I/O error, so the
- * kit fails the transaction and the VM keeps every page (no retry).
- * Annibale: the kit's invalidations (TLBIVA*, TLBIASID, TLBIALL) of a bank are dropped and each TLBSYNC it writes goes out as
- * TLBIASID of the bank's own ASID followed by TLBSYNC = 1 (kernel-sequences 7.5, 14 #12). The kit always writes its
- * invalidations after the leaves are published and completes them with a TLBSYNC, so the one TLBIASID written right before
- * that TLBSYNC covers every dropped one (all leaves are nG: the ASID is the whole space); a TLBSYNC without an invalidation
- * only costs an extra one. */
+ * kit fails the transaction and the VM keeps every page (no retry). */
 int A830Smmu::tableBank(size_t at) const
 {
     if(!surveyed_)return -1;
@@ -938,15 +912,6 @@ int A830Smmu::tableWrite32(void *cookie,size_t at,uint32_t value)
     A830Smmu *s=static_cast<A830Smmu *>(cookie);
     const int bank=s->tableBank(at);
     const uint32_t reg=uint32_t(at&0xFFF);
-    if(bank>=0 && s->annibale_) {
-        if(reg==A830_SMMU_CB_TLBIASID || reg==A830_SMMU_CB_TLBIALL)return 0;   /* the TLBIASID before the TLBSYNC covers it */
-        if(reg==A830_SMMU_CB_TLBSYNC) {
-            ++s->writes_;
-            const int failed=s->io_.write32(s->io_.cookie,at-reg+A830_SMMU_CB_TLBIASID,s->bankAsid(unsigned(bank)));
-            if(failed)return failed;
-            value=A830SmmuAnnibaleTlbSync;
-        }
-    }
     if(bank>=0 && reg==A830_SMMU_CB_TLBSYNC) {
         s->sync_started_us_[bank]=s->config_.platform.now_us(s->config_.platform.cookie);
         s->sync_polls_[bank]=0;
@@ -957,9 +922,6 @@ int A830Smmu::tableWrite32(void *cookie,size_t at,uint32_t value)
 int A830Smmu::tableWrite64(void *cookie,size_t at,uint64_t value)
 {
     A830Smmu *s=static_cast<A830Smmu *>(cookie);
-    const uint32_t reg=uint32_t(at&0xFFF);
-    if(s->annibale_ && s->tableBank(at)>=0 && (reg==A830_SMMU_CB_TLBIVA || reg==A830_SMMU_CB_TLBIVAA ||
-        reg==A830_SMMU_CB_TLBIVAL || reg==A830_SMMU_CB_TLBIVAAL))return 0;   /* the TLBIASID before the TLBSYNC covers it */
     ++s->writes_;
     return s->io_.write64(s->io_.cookie,at,value);
 }
@@ -989,8 +951,7 @@ IOReturn A830Smmu::programmerProgram(void *cookie,unsigned bank,const ArmSmmu4KC
         report->want=b.image;
         report->got={readback.cbar,readback.cba2r,readback.tcr,readback.tcr2,readback.mair0,readback.mair1,readback.sctlr,0,
                      readback.ttbr0,readback.ttbr1};
-        /* actlr 0: not written (the annibale profile's GMU bank); actlr_read is what the bank holds either way. */
-        report->actlr=b.actlr_written?b.actlr:0;report->actlr_read=b.actlr_read;report->fsr=readback.fsr;
+        report->actlr=b.actlr;report->actlr_read=b.actlr_read;report->fsr=readback.fsr;
         report->mismatch=readback.mismatch;
         report->step=status==kIOReturnSuccess?uint32_t(s->stepBase(bank,0xFFFF)+A830SmmuStepReadback):s->failure_.step;
         report->writes=s->writes_-writes;

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Cp.h"
 #include "A830HwInit.h"
-#include "A830Profile.h"
 #include "A830Regs.h"
 #include "Adreno830Status.h"
 #include "AdrenoPM4.h"
@@ -10,9 +9,7 @@
 #include <string.h>
 
 /* Order: Linux hw_init (a8xx_gpu.c), a8xx_cp_init, a8xx_set_hwcg, a8xx_patch_pwrup_reglist, a8xx_bus_clear_pending_transactions;
- * values: KGSL gen8_start/gen8_rb_start/gen8_cp_init_cmds/gen8_hwcg_set and the generated A830HwInit.h (ARCHITECTURE 4.8-4.11).
- * The annibale profile follows the sequences the REDMI K90 port proved (annibale kernel-sequences 9.2, 9.4, 9.7). Only
- * numeric facts are taken from those sources; the code is this driver's own. */
+ * values: KGSL gen8_start/gen8_rb_start/gen8_cp_init_cmds/gen8_hwcg_set and the generated A830HwInit.h (ARCHITECTURE 4.8-4.11). */
 
 
 namespace {
@@ -23,18 +20,7 @@ enum : uint32_t {
     P2sPolls=A830_T_CGC_P2S_US,       /* 10 polls, 1 us apart */
     SpinPolls=100,                    /* GBIF halt: 100 x 1 us spins before 100 us sleeps */
     PipeFirst=A8XX_PIPE_BR,PipeLast=A8XX_PIPE_DDE_BV,
-    /* The annibale profile (kernel-sequences 9.2 row 34, 9.4, 9.7). */
-    AnnibaleRbbmErrors=0x33C002C2u,   /* RBBM_INT_0_STATUS bits 1,6,7,9,22,23,24,25,28,29 (A8XX_INT_ERRORS without CP_SW) */
-    AnnibaleCpErrors=A830_CP_INTERRUPT_STATUS_MASK_GLOBAL_VALUE,   /* CP_INTERRUPT_STATUS_GLOBAL: BR..DDE_BV faults */
-    AnnibaleCxBusy=1u<<23,            /* GMUAO GPU_CX_BUSY_STATUS: clears when the GPU is idle (measured on the A830) */
-    AnnibaleInitUs=200000,            /* the CP_ME_INIT wait: 2000 polls of 100 us */
-    AnnibaleP2sPolls=3,               /* HWCG: P2S polled 3 times, 1 us before each */
-    CpSqeIcacheCntlPipe=0x008B0u,     /* CP_SQE_ICACHE_CNTL_PIPE (Mesa a8xx), annibale's timeout dump */
-    SgfsrDword=uint32_t((A830_SMMU_PHYS+A830_SMMU_GR0_SGFSR-A830_GPU_PHYS)/4),   /* sGFSR as a GPU-space dword (failure reg) */
 };
-static_assert(AnnibaleRbbmErrors==(A8XX_INT_ERRORS&~A8XX_RBBM_INT_0_CP_SW),"annibale's GPU error mask");
-static_assert(AnnibaleInitUs/A830_POLL_STEP_US==2000,"annibale waits 2000 rounds for CP_ME_INIT");
-static_assert(A830_GPU_PHYS+4ull*SgfsrDword==0x03DA0048ull,"sGFSR");
 /* The pipes S6 programs per pipe (Linux hw_init and a8xx_nonctxt_config skip LPAC: no LPAC queue). */
 bool hwInitPipe(uint32_t pipe) {return pipe!=A8XX_PIPE_LPAC && pipe<=A8XX_PIPE_DDE_BV;}
 static_assert(A830_HWINIT_PWRUP_COUNT<=255 && A830_HWINIT_IFPC_COUNT<=255 && A830_HWINIT_DYN_TRIPLETS<=0xffff,
@@ -81,27 +67,15 @@ IOReturn A830Cp::barrier(uint16_t step)
     io_error_=true;
     return fail(step,A830ReasonUnexpectedState,0,0,0,kIOReturnIOError);
 }
-/* annibale's checked write: the write, a barrier, then the register must read back what was written. */
-IOReturn A830Cp::writeChecked(uint16_t step,uint32_t reg,uint32_t value)
-{
-    IOReturn s=write(step,reg,value);
-    if(!s)s=barrier(step);
-    uint32_t seen=0;
-    if(!s)s=read(step,reg,&seen);
-    if(!s && seen!=value)s=fail(step,A830ReasonReadback,reg,seen,value,kIOReturnIOError);
-    return s;
-}
 /* CP_APERTURE_CNTL_HOST = pipe << 12 (slice 0, no slice select), skipped when it already holds that value; a barrier
- * follows so the pipe access after it is routed by it (KGSL gen8_host_aperture_set). The annibale profile reads every
- * aperture write back and stops when it differs (annibale gpu_aperture). */
+ * follows so the pipe access after it is routed by it (KGSL gen8_host_aperture_set). */
 IOReturn A830Cp::aperture(uint16_t step,uint32_t pipe)
 {
     const uint32_t value=A8XX_CP_APERTURE_CNTL_HOST_PIPE(pipe);
     if(value==aperture_)return kIOReturnSuccess;
     aperture_=ApertureUnknown;
     IOReturn status=kIOReturnSuccess;
-    if(adreno830_annibale())status=writeChecked(step,A8XX_CP_APERTURE_CNTL_HOST,value);   /* write, barrier, read-back */
-    else if(!(status=write(step,A8XX_CP_APERTURE_CNTL_HOST,value)))status=barrier(step);
+    if(!(status=write(step,A8XX_CP_APERTURE_CNTL_HOST,value)))status=barrier(step);
     if(!status)aperture_=value;
     return status;
 }
@@ -142,90 +116,39 @@ IOReturn A830Cp::attach(const A830CpIo *io,NativeAdrenoRing *ring,const A830CpSm
     attached_=true;
     return kIOReturnSuccess;
 }
-void A830Cp::setHealth(const A830CpHealth *health)
-{
-    health_=health?*health:A830CpHealth{};
-}
-/* annibale's status check (gpu_status_ok; kernel-sequences 9.2 row 34): no fault on the GMU side (A830CpHealth), no GPU
- * error bit in RBBM_INT_0_STATUS, no pipe fault in CP_INTERRUPT_STATUS_GLOBAL; any of them is fatal at once. */
-IOReturn A830Cp::checkStatus(uint16_t step)
-{
-    if(health_.gmu_fault) {
-        const int fault=health_.gmu_fault(health_.cookie);
-        if(fault)return fail(step,A830ReasonGmuFault,0,uint32_t(fault),0,kIOReturnIOError);
-    }
-    uint32_t irq=0,cp=0;
-    IOReturn s=read(step,A8XX_RBBM_INT_0_STATUS,&irq);
-    if(!s)s=read(step,A8XX_CP_INTERRUPT_STATUS_GLOBAL,&cp);
-    if(s)return s;
-    stall_.int0_status=irq;stall_.global_status=cp;
-    if(irq&AnnibaleRbbmErrors)
-        return fail(step,(irq&A8XX_RBBM_INT_0_HANG_DETECT)?A830ReasonHang:A830ReasonCpFault,A8XX_RBBM_INT_0_STATUS,irq,0,
-                    kIOReturnIOError);
-    if(cp&AnnibaleCpErrors)return fail(step,A830ReasonCpFault,A8XX_CP_INTERRUPT_STATUS_GLOBAL,cp,0,kIOReturnIOError);
-    return kIOReturnSuccess;
-}
-/* annibale's sGFSR sample through A830CpHealth (0 without the hook); a read that does not complete is fatal. */
-IOReturn A830Cp::globalFault(uint16_t step,uint32_t *sgfsr)
-{
-    *sgfsr=0;
-    if(!health_.global_fault || !health_.global_fault(health_.cookie,sgfsr))return kIOReturnSuccess;
-    *sgfsr=0;
-    return fail(step,A830ReasonSmmuFault,SgfsrDword,0,0,kIOReturnIOError);
-}
-
-/* ARCHITECTURE 4.8, steps 1-17 (Linux hw_init order, KGSL gen8_start values). The annibale profile writes the subset annibale
- * proved, in its order (kernel-sequences 9.2 rows 1-31, the direct ring; section 14 row 29): the halt releases read back
- * strictly, RBBM_INT_0_MASK = 0 right after them, steps 3-15 without the eight extra writes of the design (UCHE CCHE trap and
- * write-through bases, RBBM and slice perfcounter enables, CP_PERFCTR_CP_SEL[0], bicubic TABLE_0, the GMEM save/restore
- * enable, RBBM_INT_CLEAR_CMD), the CP global mask, the SECVID range last. Step 9a follows config.llcc_scid in both profiles
- * (0 unless pagani-gpu-llcc=1 activated the slices). */
+/* ARCHITECTURE 4.8, steps 1-17 (Linux hw_init order, KGSL gen8_start values). Step 9a only with config.llcc_scid. */
 IOReturn A830Cp::initLocked(const A830HwInitConfig &config)
 {
     IOReturn s=kIOReturnSuccess;
     uint32_t value=0;
-    const bool annibale=adreno830_annibale();
 #define A830_TRY(expr) do {if((s=(expr)))return s;} while(0)
-    /* 1. Aperture to 0 (forced), then the GBIF halts cleared in case GX was not collapsed; each cleared halt read back once
-     *    (design: recorded, Linux's posting read; annibale: after a barrier, and it must be 0). */
+    /* 1. Aperture to 0 (forced), then the GBIF halts cleared in case GX was not collapsed; each read back once (Linux's posting read). */
     A830_TRY(aperture(A830CpStepClearHalt,A8XX_PIPE_NONE));
     const uint32_t halts[2]={A8XX_GBIF_HALT,A8XX_RBBM_GBIF_HALT};
     uint32_t *const halted[2]={&record_.gbif_halt,&record_.rbbm_gbif_halt};
     for(unsigned i=0;i<2;++i) {
         A830_TRY(write(A830CpStepClearHalt,halts[i],0));
-        if(annibale)A830_TRY(barrier(A830CpStepClearHalt));
         A830_TRY(read(A830CpStepClearHalt,halts[i],halted[i]));
-        if(annibale && *halted[i])return fail(A830CpStepClearHalt,A830ReasonReadback,halts[i],*halted[i],0,kIOReturnIOError);
     }
-    /* annibale: every GPU interrupt masked before anything else, its waits poll (9.2 row 3; section 14 rows 29, 36). */
-    if(annibale)A830_TRY(write(A830CpStepIrqMasks,A8XX_RBBM_INT_0_MASK,0));
-    /* 2. No secure rendering: the trusted range off (Linux; KGSL would program its secure window). annibale writes it last. */
-    auto secvid=[&]()->IOReturn {
-        IOReturn r=write(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_CNTL,0);
-        if(!r)r=write64(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_TRUSTED_BASE,0);
-        return r?r:write(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_TRUSTED_SIZE,0);
-    };
-    if(!annibale)A830_TRY(secvid());
+    /* 2. No secure rendering: the trusted range off (Linux; KGSL would program its secure window). */
+    A830_TRY(write(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_CNTL,0));
+    A830_TRY(write64(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_TRUSTED_BASE,0));
+    A830_TRY(write(A830CpStepSecvid,A8XX_RBBM_SECVID_TSB_TRUSTED_SIZE,0));
     /* 3. Every block counts into the GPU busy counter. */
     A830_TRY(write(A830CpStepBusyMask,A8XX_RBBM_PERFCTR_GPU_BUSY_MASKED,A830_RBBM_PERFCTR_GPU_BUSY_MASKED_VALUE));
     /* 4. The GMEM window as UCHE and SP see it (64 MiB). */
     A830_TRY(write64(A830CpStepGmemRange,A8XX_UCHE_CCHE_GC_GMEM_RANGE_MIN,config.gmem_base));
     A830_TRY(write64(A830CpStepGmemRange,A8XX_SP_HLSQ_GC_GMEM_RANGE_MIN,config.gmem_base));
-    /* 5. The UCHE trap region one page below the top of the 49-bit space; write-through base = trap base (no L2 bypass).
-     *    The CCHE copies are the design's only. */
+    /* 5. The UCHE trap region one page below the top of the 49-bit space; write-through base = trap base (no L2 bypass). */
     A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_TRAP_BASE,config.uche_trap_base));
     A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_WRITE_THRU_BASE,config.uche_trap_base));
-    if(!annibale) {
-        A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_CCHE_TRAP_BASE,config.uche_trap_base));
-        A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_CCHE_WRITE_THRU_BASE,config.uche_trap_base));
-    }
-    /* 6. Performance counters on, the IFPC countable on GMU XOCLK_1, CP counter 0 counts cycles (annibale: XOCLK_1 only). */
-    if(!annibale) {
-        A830_TRY(write(A830CpStepCounters,A8XX_RBBM_PERFCTR_CNTL,A830_RBBM_PERFCTR_CNTL_VALUE));
-        A830_TRY(write(A830CpStepCounters,A8XX_RBBM_SLICE_PERFCTR_CNTL,A830_RBBM_PERFCTR_CNTL_VALUE));
-    }
+    A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_CCHE_TRAP_BASE,config.uche_trap_base));
+    A830_TRY(write64(A830CpStepTrapBase,A8XX_UCHE_CCHE_WRITE_THRU_BASE,config.uche_trap_base));
+    /* 6. Performance counters on, the IFPC countable on GMU XOCLK_1, CP counter 0 counts cycles. */
+    A830_TRY(write(A830CpStepCounters,A8XX_RBBM_PERFCTR_CNTL,A830_RBBM_PERFCTR_CNTL_VALUE));
+    A830_TRY(write(A830CpStepCounters,A8XX_RBBM_SLICE_PERFCTR_CNTL,A830_RBBM_PERFCTR_CNTL_VALUE));
     A830_TRY(write(A830CpStepCounters,A8XX_GMUCX_POWER_COUNTER_SELECT_XOCLK_1,A830_GMU_PWRCNT_XOCLK1_IFPC));
-    if(!annibale)A830_TRY(write(A830CpStepCounters,A8XX_CP_PERFCTR_CP_SEL(0),A830_CP_PERFCTR_CP_SEL0_VALUE));
+    A830_TRY(write(A830CpStepCounters,A8XX_CP_PERFCTR_CP_SEL(0),A830_CP_PERFCTR_CP_SEL0_VALUE));
     /* 7. UBWC (ARCHITECTURE 4.14.3; KGSL gen8_start encoding): BV and BR GRAS, BR RB, then the global SP/TPL1 copies. */
     {
         uint32_t mode=0,amsbc=0,rgb565=0,fp16=0,rgba8888=0;
@@ -247,8 +170,8 @@ IOReturn A830Cp::initLocked(const A830HwInitConfig &config)
         A830_TRY(write(A830CpStepUbwc,A8XX_SP_NC_MODE_CNTL,sp));
         A830_TRY(write(A830CpStepUbwc,A8XX_TPL1_NC_MODE_CNTL,tpl1));
     }
-    /* 8. Bicubic filter weights 0..19 (annibale: 1..19, TABLE_0 is never written). */
-    for(uint32_t i=annibale?1:0;i<A830_HWINIT_BICUBIC_COUNT;++i)
+    /* 8. Bicubic filter weights 0..19. */
+    for(uint32_t i=0;i<A830_HWINIT_BICUBIC_COUNT;++i)
         A830_TRY(write(A830CpStepBicubic,A8XX_TPL1_BICUBIC_WEIGHTS_TABLE(i),A830HwInitBicubic[i]));
     /* 9. UCHE client prefetch. */
     A830_TRY(write(A830CpStepClientPf,A8XX_UCHE_CLIENT_PF,A830_UCHE_CLIENT_PF_VALUE));
@@ -299,12 +222,10 @@ IOReturn A830Cp::initLocked(const A830HwInitConfig &config)
     A830_TRY(pipeWrite(A830CpStepProtect,A8XX_PIPE_BR,A8XX_CP_PROTECT_PIPE(15),A830_HWINIT_PROTECT_LAST_VALUE));
     A830_TRY(pipeWrite(A830CpStepProtect,A8XX_PIPE_BV,A8XX_CP_PROTECT_PIPE(15),A830_HWINIT_PROTECT_LAST_VALUE));
     A830_TRY(aperture(A830CpStepProtect,A8XX_PIPE_NONE));
-    /* 14. GMEM save/restore for preemption (Linux writes it unconditionally; harmless without preemption). Not annibale's. */
-    if(!annibale) {
-        A830_TRY(pipeWrite(A830CpStepGmemSaveRestore,A8XX_PIPE_BR,A8XX_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE,
-                           A830_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_VALUE));
-        A830_TRY(aperture(A830CpStepGmemSaveRestore,A8XX_PIPE_NONE));
-    }
+    /* 14. GMEM save/restore for preemption (Linux writes it unconditionally; harmless without preemption). */
+    A830_TRY(pipeWrite(A830CpStepGmemSaveRestore,A8XX_PIPE_BR,A8XX_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE,
+                       A830_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_VALUE));
+    A830_TRY(aperture(A830CpStepGmemSaveRestore,A8XX_PIPE_NONE));
     /* 15. Per pipe: privileged CP accesses (BR also the crash dumper), the software and hardware fault interrupt masks. */
     for(uint32_t pipe=PipeFirst;pipe<=PipeLast;++pipe) {
         if(!hwInitPipe(pipe))continue;
@@ -314,12 +235,10 @@ IOReturn A830Cp::initLocked(const A830HwInitConfig &config)
     }
     A830_TRY(aperture(A830CpStepPipeMasks,A8XX_PIPE_NONE));
     /* 16. Interrupts: stale status cleared, the CP global and RBBM masks set. GIC 332 is wired only in S8, so a level here
-     *     stays pending inside the GPU. annibale: the CP global mask only (RBBM_INT_0_MASK stays 0, nothing is cleared),
-     *     then the SECVID range of step 2. */
-    if(!annibale)A830_TRY(write(A830CpStepIrqMasks,A8XX_RBBM_INT_CLEAR_CMD,0xffffffffu));
+     *     stays pending inside the GPU. */
+    A830_TRY(write(A830CpStepIrqMasks,A8XX_RBBM_INT_CLEAR_CMD,0xffffffffu));
     A830_TRY(write(A830CpStepIrqMasks,A8XX_CP_INTERRUPT_STATUS_MASK_GLOBAL,A830_CP_INTERRUPT_STATUS_MASK_GLOBAL_VALUE));
-    if(!annibale)A830_TRY(write(A830CpStepIrqMasks,A8XX_RBBM_INT_0_MASK,A8XX_INT_MASK));
-    else A830_TRY(secvid());
+    A830_TRY(write(A830CpStepIrqMasks,A8XX_RBBM_INT_0_MASK,A8XX_INT_MASK));
     /* 17. CP_SMMU_APERTURE is the SCM call of S3 (and of the recovery), not a register here. */
     return barrier(A830CpStepIrqMasks);
 #undef A830_TRY
@@ -341,8 +260,6 @@ IOReturn A830Cp::hwInit(const A830HwInitConfig &config)
         failure_=first;                                       /* the report keeps the failure that stopped hw_init */
     }
     unlock();
-    /* annibale: hw_init ends with its status check (9.2 row 34); global registers and the GMU hook, so outside the lock. */
-    if(!status && adreno830_annibale())status=checkStatus(A830CpStepHealth);
     if(!status) {++record_.hw_inits;secure_=true;}
     return status;
 }
@@ -381,30 +298,12 @@ IOReturn A830Cp::loadMicrocode(uint64_t sqe_iova,uint64_t aqe_iova)
     if(!attached_)return kIOReturnNotReady;
     if(!sqe_iova || (sqe_iova&4095) || sqe_iova>=(1ull<<48) || (aqe_iova&4095) || aqe_iova>=(1ull<<48))
         return fail(A830CpStepMicrocode,A830ReasonArgument,A8XX_CP_SQE_INSTR_BASE,sqe_iova,A830_GPU_VA_SQE,kIOReturnBadArgument);
-    if(adreno830_annibale()) {
-        /* annibale (9.2 rows 35-36, gpu_ucode_base): each base written, a barrier, both halves read back equal. */
-        auto base=[this](uint32_t reg,uint64_t iova)->IOReturn {
-            IOReturn r=write64(A830CpStepMicrocode,reg,iova);
-            if(!r)r=barrier(A830CpStepMicrocode);
-            for(uint32_t half=0;!r && half<2;++half) {
-                const uint32_t want=uint32_t(iova>>(32*half));
-                uint32_t seen=0;
-                r=read(A830CpStepMicrocode,reg+half,&seen);
-                if(!r && seen!=want)r=fail(A830CpStepMicrocode,A830ReasonReadback,reg+half,seen,want,kIOReturnIOError);
-            }
-            return r;
-        };
-        const IOReturn sqe=base(A8XX_CP_SQE_INSTR_BASE,sqe_iova);
-        return sqe || !aqe_iova?sqe:base(A8XX_CP_AQE_INSTR_BASE_0,aqe_iova);
-    }
     IOReturn status=write64(A830CpStepMicrocode,A8XX_CP_SQE_INSTR_BASE,sqe_iova);
     if(!status && aqe_iova)status=write64(A830CpStepMicrocode,A8XX_CP_AQE_INSTR_BASE_0,aqe_iova);
     return status?status:barrier(A830CpStepMicrocode);
 }
 /* KGSL gen8_rb_start order: the BR and BV read pointer shadows, the control word, the base. CP_RB_RPTR and CP_RB_WPTR are then
- * only recorded: KGSL never checks the hardware pointers here (ARCHITECTURE 4.9, 10 #1).
- * annibale (kernel-sequences 9.7 steps 3-4; section 14 row 32): the pointers are read first and must both be 0 (a cold CP),
- * then the base, the control word and the BR and BV shadow addresses, every half written, fenced and read back equal. */
+ * only recorded: KGSL never checks the hardware pointers here (ARCHITECTURE 4.9, 10 #1). */
 IOReturn A830Cp::startRing(uint64_t ring_iova,uint64_t ring_bytes,uint64_t memptrs_iova)
 {
     if(!attached_ || !ring_->attached())return kIOReturnNotReady;
@@ -420,20 +319,6 @@ IOReturn A830Cp::startRing(uint64_t ring_iova,uint64_t ring_bytes,uint64_t mempt
     const uint32_t cntl=A8XX_CP_RB_CNTL_BUFSZ(log2)|A8XX_CP_RB_CNTL_BLKSZ(block);
     const uint64_t rptr=memptrs_iova+A830_MEMPTRS_RPTR,bv=memptrs_iova+A830_MEMPTRS_BV_RPTR;
     IOReturn s=kIOReturnSuccess;
-    if(adreno830_annibale()) {
-        s=read(A830CpStepRing,regs.rptr,&record_.rptr_at_start);
-        if(!s)s=read(A830CpStepRing,regs.wptr,&record_.wptr_at_start);
-        if(s)return s;
-        if(record_.rptr_at_start || record_.wptr_at_start)
-            return fail(A830CpStepRing,A830ReasonUnexpectedState,record_.rptr_at_start?regs.rptr:regs.wptr,
-                        record_.rptr_at_start|uint64_t(record_.wptr_at_start)<<32,0,kIOReturnNotReady);
-        const uint32_t sequence[7][2]={{regs.base,uint32_t(ring_iova)},{regs.base+1,uint32_t(ring_iova>>32)},{regs.cntl,cntl},
-            {regs.rptr_addr,uint32_t(rptr)},{regs.rptr_addr+1,uint32_t(rptr>>32)},
-            {regs.bv_rptr_addr,uint32_t(bv)},{regs.bv_rptr_addr+1,uint32_t(bv>>32)}};
-        const uint32_t count=regs.bv_rptr_addr?7:5;
-        for(uint32_t i=0;!s && i<count;++i)s=writeChecked(A830CpStepRing,sequence[i][0],sequence[i][1]);
-        return s;
-    }
     s=write64(A830CpStepRing,regs.rptr_addr,rptr);
     if(!s && regs.bv_rptr_addr)s=write64(A830CpStepRing,regs.bv_rptr_addr,bv);
     if(!s)s=write(A830CpStepRing,regs.cntl,cntl);
@@ -461,59 +346,9 @@ IOReturn A830Cp::waitIdle(uint32_t timeout_us)
 {
     return idle(timeout_us,A830CpStepMeInit);
 }
-/* annibale's wait (kernel-sequences 9.7 step 9; section 14 row 33): every poll runs the status check, then reads both read
- * pointers and their memptrs shadows, which must lie inside the ring; the GPU is idle when the BR pointer and its shadow
- * equal the write index, GPU_CX_BUSY_STATUS bit 23 is clear and RBBM_STATUS has no bit but bit 0, confirmed by one more
- * status check. A 100 us sleep follows every poll that was not idle; polls of them at most. */
-IOReturn A830Cp::idleAnnibale(uint32_t polls,uint16_t step)
-{
-    const uint32_t target=ring_->writeIndex(),words=uint32_t(ring_->ringBytes()/4);
-    const uint64_t start=now();
-    bool reached=false;
-    for(uint32_t poll=0;poll<polls;++poll) {
-        uint32_t rptr=0,bv=0;
-        IOReturn s=checkStatus(step);
-        if(!s)s=read(step,A8XX_CP_RB_RPTR,&rptr);
-        if(!s)s=read(step,A8XX_CP_RB_RPTR_BV,&bv);
-        if(s)return s;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        const volatile uint32_t *memptrs=ring_->memptrs();
-        const uint32_t shadow=__atomic_load_n(&memptrs[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
-        const uint32_t bvShadow=__atomic_load_n(&memptrs[A830_MEMPTRS_BV_RPTR/4],__ATOMIC_RELAXED);
-        stall_.rptr=rptr;stall_.bv_rptr=bv;stall_.shadow_rptr=shadow;stall_.shadow_bv_rptr=bvShadow;
-        if(rptr>=words || shadow>=words)
-            return fail(step,A830ReasonUnexpectedState,A8XX_CP_RB_RPTR,rptr|uint64_t(shadow)<<32,words,kIOReturnIOError);
-        if(bv>=words || bvShadow>=words)
-            return fail(step,A830ReasonUnexpectedState,A8XX_CP_RB_RPTR_BV,bv|uint64_t(bvShadow)<<32,words,kIOReturnIOError);
-        reached=rptr==target && shadow==target;
-        if(reached) {
-            s=read(step,A8XX_GMUAO_GPU_CX_BUSY_STATUS,&stall_.cx_busy);
-            if(!s && !(stall_.cx_busy&AnnibaleCxBusy))s=read(step,A8XX_RBBM_STATUS,&stall_.rbbm_status);
-            if(s)return s;
-            if(!(stall_.cx_busy&AnnibaleCxBusy) && !(stall_.rbbm_status&A8XX_RBBM_STATUS_BUSY_MASK)) {
-                if((s=checkStatus(step)))return s;
-                const uint64_t spent=now()-start;
-                record_.idle_us=uint32_t(spent>0xffffffffull?0xffffffffull:spent);
-                record_.cx_busy_idle=stall_.cx_busy;
-                return kIOReturnSuccess;
-            }
-        }
-        io_.sleep_us(io_.cookie,A830_POLL_STEP_US);
-    }
-    /* The criterion that failed: the read pointers, then GPU_CX_BUSY_STATUS, then RBBM_STATUS. */
-    if(!reached)
-        return fail(step,A830ReasonTimeout,A8XX_CP_RB_RPTR,stall_.rptr|uint64_t(stall_.shadow_rptr)<<32,target,kIOReturnTimeout);
-    if(stall_.cx_busy&AnnibaleCxBusy)
-        return fail(step,A830ReasonTimeout,A8XX_GMUAO_GPU_CX_BUSY_STATUS,stall_.cx_busy,0,kIOReturnTimeout);
-    return fail(step,A830ReasonTimeout,A8XX_RBBM_STATUS,stall_.rbbm_status,0,kIOReturnTimeout);
-}
 IOReturn A830Cp::idle(uint32_t timeout_us,uint16_t step)
 {
     if(!attached_ || !ring_->attached())return kIOReturnNotReady;
-    if(adreno830_annibale()) {   /* polls of 100 us, at least one */
-        const uint64_t polls=(uint64_t(timeout_us)+A830_POLL_STEP_US-1)/A830_POLL_STEP_US;
-        return idleAnnibale(polls?uint32_t(polls):1u,step);
-    }
     const uint32_t target=ring_->writeIndex();
     const uint64_t start=now();
     for(;;) {
@@ -557,20 +392,9 @@ IOReturn A830Cp::startCp(uint64_t pwrup_iova,uint32_t *fence)
         smmu_.recordSticky(smmu_.cookie);
         if(route)return fail(A830CpStepLpacRoute,A830ReasonSmmuRoute,0,readback,A830_SMMU_S2CR_TRANS_NSH(A830_SMMU_CB_GPU),route);
     }
-    /* annibale (9.7 steps 5-6; section 14 row 32): sGFSR before the SQE start and again after its barrier; a bit already set
-     * is only recorded (Gunyah may keep a stale one), a bit that appeared with the start is fatal. CP_SQE_CNTL must then read
-     * back 1, before anything reaches the ring. The design records the read-back only. */
-    const bool annibale=adreno830_annibale();
-    IOReturn s=annibale?globalFault(A830CpStepSqeStart,&record_.sgfsr_before):kIOReturnSuccess;
-    if(!s)s=write(A830CpStepSqeStart,A8XX_CP_SQE_CNTL,A830_CP_SQE_CNTL_START);
+    IOReturn s=write(A830CpStepSqeStart,A8XX_CP_SQE_CNTL,A830_CP_SQE_CNTL_START);
     if(!s)s=barrier(A830CpStepSqeStart);
-    if(!s && annibale && !(s=globalFault(A830CpStepSqeStart,&record_.sgfsr_after)) &&
-        (record_.sgfsr_after&~record_.sgfsr_before))
-        s=fail(A830CpStepSqeStart,A830ReasonSmmuFault,SgfsrDword,record_.sgfsr_after,record_.sgfsr_before,kIOReturnIOError);
-    if(!s)s=read(A830CpStepSqeStart,A8XX_CP_SQE_CNTL,&record_.sqe_cntl_readback);
-    if(!s && annibale && record_.sqe_cntl_readback!=A830_CP_SQE_CNTL_START)
-        s=fail(A830CpStepSqeStart,A830ReasonReadback,A8XX_CP_SQE_CNTL,record_.sqe_cntl_readback,A830_CP_SQE_CNTL_START,
-               kIOReturnIOError);
+    if(!s)s=read(A830CpStepSqeStart,A8XX_CP_SQE_CNTL,&record_.sqe_cntl_readback);   /* recorded only */
     if(s)return s;
     uint32_t words[A830_CP_INIT_RING_DWORDS]={0};
     if(AdrenoPM4Type7(A8XX_PM4_CP_THREAD_CONTROL,1,&words[0])!=AdrenoPM4Success ||
@@ -589,7 +413,7 @@ IOReturn A830Cp::startCp(uint64_t pwrup_iova,uint32_t *fence)
     if(s)return fail(A830CpStepMeInit,s==kIOReturnTimeout?A830ReasonTimeout:A830ReasonUnexpectedState,A8XX_CP_RB_WPTR,
                      ring_->writeIndex(),A830_CP_INIT_RING_DWORDS,s);
     *fence=wptr;
-    s=idle(annibale?AnnibaleInitUs:A830_T_CP_IDLE_US,A830CpStepMeInit);   /* annibale 200 ms (2000 polls), design 2 s */
+    s=idle(A830_T_CP_IDLE_US,A830CpStepMeInit);
     if(!s)++record_.cp_starts;
     return s;
 }
@@ -598,7 +422,6 @@ void A830Cp::dumpLocked()
     A830CpStall &d=stall_;
     d={};
     bool ok=true;
-    const bool annibale=adreno830_annibale();
     auto get=[&](uint32_t reg,uint32_t *value) {if(io_.read32(io_.cookie,reg,value)) {*value=0;ok=false;}};
     get(A8XX_RBBM_STATUS,&d.rbbm_status);get(A8XX_RBBM_STATUS1,&d.rbbm_status1);get(A8XX_RBBM_INT_0_STATUS,&d.int0_status);
     get(A8XX_GMUAO_RBBM_INT_UNMASKED_STATUS_SHADOW,&d.int0_unmasked);
@@ -606,14 +429,6 @@ void A830Cp::dumpLocked()
     get(A8XX_CP_RL_ERROR_DETAILS_0,&d.rl_error[0]);get(A8XX_CP_RL_ERROR_DETAILS_1,&d.rl_error[1]);
     get(A8XX_CP_CP2GMU_STATUS,&d.cp2gmu);get(A8XX_CP_INTERRUPT_STATUS_GLOBAL,&d.global_status);
     get(A8XX_GMUAO_GPU_CX_BUSY_STATUS,&d.cx_busy);
-    if(annibale) {   /* the rest of annibale's timeout dump (kernel-sequences 9.7 step 10) */
-        uint32_t lo=0,hi=0;
-        get(A8XX_RBBM_GFX_STATUS,&d.gfx_status);get(A8XX_RBBM_GFX_BR_STATUS,&d.gfx_br_status);
-        get(A8XX_RBBM_GFX_BV_STATUS,&d.gfx_bv_status);get(A8XX_RBBM_MISC_STATUS,&d.misc_status);
-        get(A8XX_CP_SQE_INSTR_BASE,&lo);get(A8XX_CP_SQE_INSTR_BASE_HI,&hi);d.sqe_base=uint64_t(hi)<<32|lo;
-        get(A8XX_CP_RB_BASE,&lo);get(A8XX_CP_RB_BASE_HI,&hi);d.rb_base=uint64_t(hi)<<32|lo;
-        get(A8XX_CP_RB_CNTL,&d.rb_cntl);
-    }
     if(ring_->attached()) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         d.shadow_rptr=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
@@ -626,7 +441,6 @@ void A830Cp::dumpLocked()
         get(A8XX_CP_HW_FAULT_STATUS_PIPE,&pipe.hw_fault);get(A8XX_CP_INTERRUPT_STATUS_PIPE,&pipe.interrupt);
         get(A8XX_CP_PIPE_STATUS_PIPE,&pipe.pipe_status);get(A8XX_CP_SQE_STATUS_PIPE,&pipe.sqe_status);
         get(A8XX_CP_PROTECT_STATUS_PIPE,&pipe.protect_status);
-        if(annibale)get(CpSqeIcacheCntlPipe,&pipe.icache_cntl);
         for(uint32_t i=0;i<SqeStatCount;++i) {
             if(io_.write32(io_.cookie,A8XX_CP_SQE_STAT_ADDR_PIPE,i)) {ok=false;break;}
             get(A8XX_CP_SQE_STAT_DATA_PIPE,&pipe.sqe_stat[i]);
@@ -643,10 +457,6 @@ void A830Cp::dumpStall(Adreno830Status *status)
     dumpLocked();
     unlock();
     failure_=kept;
-    /* annibale: sGFSR at the timeout (its gpu_global_fault_sample), outside the MMIO lock. */
-    if(adreno830_annibale() && health_.global_fault && health_.global_fault(health_.cookie,&stall_.sgfsr)) {
-        stall_.sgfsr=0;stall_.valid=false;
-    }
     if(!status)return;
     const A830CpStall &d=stall_;
     status->aux[0]=d.rptr|uint64_t(d.wptr)<<32;
@@ -715,23 +525,19 @@ IOReturn A830Cp::patchPwrup(void *page)
 }
 /* a8xx_set_hwcg(on) with the KGSL AO values; the P2S transfer is polled 10 x 1 us. A timeout is recorded only (the author's
  * build treated it as fatal, which it is not); like Linux and KGSL it then leaves RBBM_CLOCK_CNTL_GLOBAL at 1 (clocks forced
- * on, gating not loaded) instead of turning the override off over an incomplete transfer. The annibale profile posts the
- * trigger with a barrier and polls 3 x 1 us; without TXDONE the override also stays on, and the call fails (annibale 9.4). */
+ * on, gating not loaded) instead of turning the override off over an incomplete transfer. */
 IOReturn A830Cp::enableHwcg()
 {
     if(!attached_)return kIOReturnNotReady;
-    const bool annibale=adreno830_annibale();
     IOReturn s=write(A830CpStepHwcg,A8XX_RBBM_CGC_0_PC,A830_RBBM_CGC_0_PC_VALUE);
     for(uint32_t i=0;!s && i<A830_HWINIT_AO_HWCG_COUNT;++i)
         s=write(A830CpStepHwcg,A830HwInitAoHwcg[i].offset,A830HwInitAoHwcg[i].value);
     if(!s)s=write(A830CpStepHwcg,A8XX_RBBM_CLOCK_CNTL_GLOBAL,1);
     if(!s)s=write(A830CpStepHwcg,A8XX_RBBM_CGC_GLOBAL_LOAD_CMD,1);
     if(!s)s=write(A830CpStepHwcg,A8XX_RBBM_CGC_P2S_TRIG_CMD,1);
-    if(!s && annibale)s=barrier(A830CpStepHwcg);
     if(s)return s;
     uint32_t status=0;
-    const uint32_t polls=annibale?AnnibaleP2sPolls:P2sPolls;
-    for(uint32_t poll=0;poll<polls;++poll) {
+    for(uint32_t poll=0;poll<P2sPolls;++poll) {
         io_.delay_us(io_.cookie,1);
         if((s=read(A830CpStepHwcg,A8XX_RBBM_CGC_P2S_STATUS,&status)))return s;
         if(status&A8XX_RBBM_CGC_P2S_STATUS_TXDONE)break;
@@ -739,8 +545,7 @@ IOReturn A830Cp::enableHwcg()
     record_.p2s_status=status;
     if(!(status&A8XX_RBBM_CGC_P2S_STATUS_TXDONE)) {
         ++record_.hwcg_timeouts;
-        return annibale?fail(A830CpStepHwcg,A830ReasonTimeout,A8XX_RBBM_CGC_P2S_STATUS,status,A8XX_RBBM_CGC_P2S_STATUS_TXDONE,
-                             kIOReturnTimeout):kIOReturnSuccess;
+        return kIOReturnSuccess;
     }
     return write(A830CpStepHwcg,A8XX_RBBM_CLOCK_CNTL_GLOBAL,0);
 }
@@ -763,9 +568,7 @@ IOReturn A830Cp::finishSecure(void *pwrup_page,uint32_t timeout_us)
     if(!s)s=programGmemProtect();
     if(!s && pwrup_page && !pwrup_patched_)s=patchPwrup(pwrup_page);
     if(s)return s;
-    /* Step 11. annibale's first round keeps the inherited clock gating (section 14 row 35: fewer variables until the desktop
-     * runs); the design turns it on. */
-    return adreno830_annibale()?kIOReturnSuccess:enableHwcg();
+    return enableHwcg();   /* step 11 */
 }
 IOReturn A830Cp::haltSqe()
 {

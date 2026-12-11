@@ -4,7 +4,6 @@
 #include "NativeAdrenoSmmuContext.h"
 #include "Adreno830Status.h"
 #include "Sm8750Scm.h"
-#include "A830Profile.h"
 
 /* The A830 GPU SMMU (ARM MMU-500 at 0x3DA0000, ARCHITECTURE 4.5, 4.12): the read-only survey of S3, the take-over of the GMU
  * bank (CB2, slot 1, SID 5) and the GPU bank (CB0, slot 0, SID 0, LPAC SID 1 on slot 3), the context-fault interrupts, the TLB
@@ -14,30 +13,14 @@
  * sCR0 writes are ignored, CB registers hold random values at boot). So only functional bits gate progress: the S2CR type and
  * bank of our routes, our SMRs, SCTLR (written 0 reads 0; enabled reads back what was written, ASIDPNE dropped), the context
  * image under the tolerance rules of 4.5.4 (TCR2.TBI0/TBI1 may read 1, TCR.EPD1 may be cleared once the CP ran), CLIENTPD.
- * ACTLR, sACR, sGFSR and the context FSRs are read, written back where the profile says so, and recorded; they never fail a
- * step.
- *
- * Profiles (A830Profile.h, read once by init()):
- *  - annibale (1): what the REDMI K90 port proved on the same SoC (kernel-sequences 7.4-7.6, section 14 rows 9, 11, 12,
- *    13). Both banks get SCTLR 0x27 (no CFIE, HUPCF or ASIDPNE), TCR 0x00803519 (T0SZ 25, EPD1, no TTBR1 walk fields),
- *    TTBR1 0 and MAIR0 0xF404FF44; ACTLR is written on the GPU bank only; every TLB invalidation is a 32-bit TLBIASID of
- *    the bank's ASID followed by TLBSYNC (also for the VM's transactions, see tableIo); sACR is never written and sGFSR
- *    never written back; 710/712 are not attached (poll() reads the FSRs). The ASID stays CB + 1 (row 11).
- *  - design (0, default): ARCHITECTURE 4.5.3-4.5.7 as written: SCTLR 0x1167, the kit's TCR (CB0 with the TTBR1 guard fields),
- *    MAIR0 0xFF44, ACTLR on both banks, TLBIALL, sACR.CACHE_LOCK cleared, sGFSR written back, 710/712 attached.
+ * ACTLR, sACR, sGFSR and the context FSRs are read, written back, and recorded; they never fail a step.
+ * SCTLR 0x1167, the kit's TCR (CB0 with the TTBR1 guard fields), MAIR0 0xFF44, ACTLR on both banks, TLBIALL, sACR.CACHE_LOCK
+ * cleared, sGFSR written back, 710/712 attached (ARCHITECTURE 4.5.3-4.5.7).
  *
  * Register access: every access goes through the injected ArmSmmu4KIo; on the device A830SmmuBindMmio binds out-of-line
  * helpers that keep every value (zero included) in a general register (never WZR/XZR, which the emulation refuses) and use one
  * 64-bit store for a 64-bit register: TLBIVA/TLBIVAA/TLBIVAL/TLBIVAAL must be single 64-bit stores (the first half of a split
  * store would already invalidate with ASID 0), TLBIASID/TLBIALL/TLBSYNC/SCTLR/FSR are 32-bit registers (ARCHITECTURE 4.5.2). */
-
-/* The context values of the annibale profile, the same for both banks (kernel-sequences 7.4 steps 9, 12, 14, 15). */
-enum : uint32_t {
-    A830SmmuAnnibaleSctlr=0x27u,        /* M | TRE | AFE | CFRE: faults are polled */
-    A830SmmuAnnibaleTcr=0x00803519u,    /* T0SZ 25, IRGN0/ORGN0 WBWA, SH0 inner, TG0 4K, EPD1; T1SZ/TG1 0 */
-    A830SmmuAnnibaleMair0=0xF404FF44u,  /* index 0 NC 0x44 and 1 WBRWA 0xFF as in the design, 2 device 0x04, 3 0xF4 */
-    A830SmmuAnnibaleTlbSync=1u,         /* the TLBSYNC value K90 wrote */
-};
 
 struct A830SmmuStream {uint8_t slot,cb;uint16_t sid;};
 
@@ -166,7 +149,6 @@ public:
         uint32_t intid;
         uint8_t cb;
         bool reset,programmed,enabled,irq_attached,irq_off;
-        bool actlr_written;           /* false: the annibale profile left this bank's ACTLR as found (read, recorded) */
         uint32_t no_progress,irq_readback;
         uint32_t actlr,actlr_read,fsr_boot;
         ArmSmmu4KContextImage image;  /* what programContext wrote (TTBR1/TCR included) */
@@ -192,11 +174,9 @@ private:
     uint32_t sync_polls_[MaxBanks]{};
     uint32_t sync_timeouts_=0,sync_slowest_us_=0;
     uint32_t sacr_after_=0,sgfsr_after_=0,global_faults_=0,storms_=0;
-    uint32_t sgfsr_seen_=0;           /* annibale: the sGFSR last recorded (it is never written back, so it stays) */
     uint64_t sgfar_=0;uint32_t sgfsynr_[3]{};
     int64_t aperture_x0_=0;uint32_t aperture_state_=0;   /* 0 not run, 1 granted, 2 refused (record only) */
     bool initialized_=false,surveyed_=false;
-    bool annibale_=false;             /* adreno830_annibale() when init() ran */
     int read32(uint32_t offset,uint32_t *value) const;
     int write32(uint32_t offset,uint32_t value) const;
     int barrier() const;
@@ -205,8 +185,8 @@ private:
     int tableBank(size_t at) const;
     /* The bank's ASID as programmed (TTBR0[63:48] of its image; 0 before programContext). */
     uint32_t bankAsid(unsigned cb) const {return cb<MaxBanks?uint32_t(banks_[cb].image.ttbr0>>48)&0xFFFFu:0;}
-    /* The whole-bank invalidation of step 12 and 4.5.7 at the bank's register offset (the TLBSYNC wait follows): TLBIALL
-     * (design) or TLBIASID of the bank's ASID (annibale). reg receives the register; non-zero on an I/O failure. */
+    /* The whole-bank invalidation of step 12 and 4.5.7 at the bank's register offset (the TLBSYNC wait follows): TLBIALL.
+     * reg receives the register; non-zero on an I/O failure. */
     int invalidateBank(unsigned cb,uint32_t cb_offset,uint32_t *reg);
     uint16_t stepBase(unsigned cb,uint16_t sid) const;
     IOReturn fail(uint16_t step,uint16_t reason,uint32_t offset,uint64_t value,uint64_t expect,IOReturn result);
@@ -235,30 +215,25 @@ public:
     A830Smmu()=default;
     A830Smmu(const A830Smmu &)=delete;
     A830Smmu &operator=(const A830Smmu &)=delete;
-    /* Binds the configuration and reads the profile (adreno830_annibale()) for this object's life; no register access. */
+    /* Binds the configuration; no register access. */
     IOReturn init(const A830SmmuConfig &config);
     /* ARCHITECTURE 4.5.3 steps 1, 2, 5, 6 (read-only): IDs (S1TS, SMS, 4K pages, >= 4 banks, 4K granule, OAS), sCR0.CLIENTPD,
      * every SMR/S2CR (refuses a valid SMR covering SID 0/1/5 or a valid route translating to CB0/CB2) and the slot choice, CB0..CB3
      * state. The result goes to out (may be null) and to fillStatus. Repeatable. */
     IOReturn survey(A830SmmuSurvey *out);
-    /* Step 3: sACR read and recorded. Design: CACHE_LOCK set -> write sACR with it clear; the readback is recorded only.
-     * Annibale: never written (K90 wrote ACTLR 0x303 without it). Never fails on the value. */
+    /* Step 3: sACR read and recorded; CACHE_LOCK set -> write sACR with it clear; the readback is recorded only. */
     IOReturn releaseCacheLock();
-    /* Step 4: sGFSR non-zero -> record sGFAR/sGFSYNR0-2 and the re-read. Design: the value is written back first. Annibale:
-     * never written back (kernel-sequences 14 #9). Never fails on the value. */
+    /* Step 4: sGFSR non-zero -> written back, sGFAR/sGFSYNR0-2 and the re-read recorded. Never fails on the value. */
     IOReturn clearGlobalFault();
     /* Before any context-fault interrupt (4.5.4): SCTLR = 0 (must read 0), FSR = 0xC00001FE (re-read recorded). */
     IOReturn resetBank(unsigned cb);
     /* 710/712 for the GPU and GMU banks, only after resetBank of both; attach failures or a readback other than an enabled
-     * level Group 1 SPI at 0xA0 are recorded in irq_off (the banks are then polled). Annibale: neither is attached in the first
-     * round (kernel-sequences 14 #13), both are in irq_off and polled. Returns the number of interrupts wired. */
+     * level Group 1 SPI at 0xA0 are recorded in irq_off (the banks are then polled). Returns the number of interrupts wired. */
     unsigned attachIrqs();
     /* 4.5.4 steps 1-2: S2CR = 0x00020300 (read back type FAULT), SMR = 0x80000000 | sid (read back equal). */
     IOReturn claimStream(const A830SmmuStream &stream);
     /* Steps 3-14 with the tolerance rules. ttbr1: 0 (CB2), or ASID << 48 | a zeroed guard table (CB0): the design then sets
-     * the TTBR1 walk fields (T1SZ = T0SZ, WBWA, inner shareable, 4K) with EPD1 kept set; the annibale profile writes TTBR1 0
-     * and its own SCTLR/TCR/MAIR0 (see above) whatever the image says, ACTLR on the GPU bank only, TLBIASID at step 12. The
-     * bank counts as enabled for contextIrq once step 13 wrote SCTLR. */
+     * the TTBR1 walk fields (T1SZ = T0SZ, WBWA, inner shareable, 4K) with EPD1 kept set. The bank counts as enabled for contextIrq once step 13 wrote SCTLR. */
     IOReturn programContext(unsigned cb,const ArmSmmu4KContextImage &image,uint32_t actlr,uint64_t ttbr1,A830SmmuReadback *readback);
     /* Steps 15-16: S2CR = 0x300 | cb, read back (v & 0x030303FF) == 0x300 | cb; FSR recorded and written back if non-zero. */
     IOReturn routeStream(const A830SmmuStream &stream);
@@ -271,7 +246,7 @@ public:
     IOReturn verifyRoutes(unsigned cb);
     /* 4.5.7: the stream's S2CR to FAULT, its SMR kept valid. */
     IOReturn faultStream(const A830SmmuStream &stream);
-    /* SCTLR = 0, TLBIALL (annibale: TLBIASID of the bank's ASID), TLBSYNC (the bank stops counting as enabled first). */
+    /* SCTLR = 0, TLBIALL, TLBSYNC (the bank stops counting as enabled first). */
     IOReturn disableBank(unsigned cb);
     /* ARCHITECTURE 4.5.7 for one stream: S2CR FAULT, then SCTLR = 0 and the invalidation + sync of its bank. The caller has
      * stopped the CP and halted GBIF; only after success may the bank's tables be freed. Any failure: keep all memory until a
@@ -287,11 +262,11 @@ public:
      * any register read it takes the ring's fences (platform.fences, when bound) for the fault record (sampled). */
     static void contextIrq(void *context);
     /* 4.12.3 (context = the A830Smmu; written, not attached in the first version): records sGFSR/sGFSYNR0-2/sGFAR, writes
-     * back (design; annibale records a changed value only and never writes it). */
+     * back. */
     static void globalIrq(void *context);
     /* Fault bottom half: hands every recorded fault to sink in order (any thread; one consumer). Returns how many. */
     unsigned drainFaults(void (*sink)(void *cookie,const A830SmmuFault &fault),void *cookie);
-    /* Once a second from the DCVS thread while 710/712 are not wired or were turned off (always, in the annibale profile):
+    /* Once a second from the DCVS thread while 710/712 are not wired or were turned off:
      * CB0/CB2 FSR read, recorded and written back; sGFSR as globalIrq (never on the submit path). */
     void poll();
     /* The S6 start check (ARCHITECTURE 4.9, A830CpSmmu): the gate is the LPAC route reading back translate-to-CB0
@@ -312,12 +287,8 @@ public:
     IOReturn restore();
     /* The injected programmer of NativeAdrenoSmmuContext; streams map to A830SmmuStream {slot, bank, sid}. */
     const NativeAdrenoSmmuProgrammer *programmer();
-    /* The TLB I/O the VM gives the kit (programmer()->io). Annibale: the kit's TLBIVA/TLBIVAA/TLBIVAL/TLBIVAAL, TLBIASID and
-     * TLBIALL are not forwarded; every TLBSYNC it writes to a bank goes out as TLBIASID of that bank's ASID, then TLBSYNC = 1,
-     * so the hardware sees K90's only invalidation (kernel-sequences 7.5, 14 #12) and 32-bit stores only. The annibale
-     * programmer also sets sync_after_map, so a map (invalid to valid) gets that invalidation too, as on K90. */
+    /* The TLB I/O the VM gives the kit (programmer()->io). */
     const ArmSmmu4KIo *tableIo() const {return &table_io_;}
-    bool annibale() const {return annibale_;}
     /* Writes the S3 page words (see above) into status, the aperture outcome (A830StatusAperture of apertureState) included. */
     void fillStatus(Adreno830Status *status) const;
     const A830SmmuSurvey &surveyed() const {return survey_;}

@@ -167,7 +167,7 @@ IOReturn NativeAdrenoRing::kick()
  * flush, both performance counter SRAM inits (RBBM and slice), the cache event and the wait until RBBM_PERFCTR_SRAM_INIT_STATUS
  * bit 0; then the cache flush/invalidate with a wait for idle, both threads and IFPC off around the user words. The thread the
  * user words run on must be BOTH, as Linux selects it (on the Gen8 A840 a BR-only thread stopped Turnip's first submission:
- * tu_init_hw needs BV to see its buffer). Independent of the bring-up profile (A830Profile.h). */
+ * tu_init_hw needs BV to see its buffer). */
 IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,uint32_t *end)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);

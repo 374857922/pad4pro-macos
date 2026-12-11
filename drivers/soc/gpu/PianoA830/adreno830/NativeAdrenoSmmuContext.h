@@ -44,12 +44,6 @@ struct NativeAdrenoSmmuProgrammer {
     IOReturn (*fault)(void *cookie,unsigned bank,const ArmSmmu4KStream *streams,size_t count);
     /* SCTLR = 0, TLBIALL and TLBSYNC; only after fault. Tables may be freed only when this succeeded. */
     IOReturn (*disable)(void *cookie,unsigned bank);
-    /* true: the VM follows every successful map with one invalidation of the bank's ASID and its TLBSYNC through io
-     * (ArmSmmu4KSyncContextTlb, all = 0). A830Smmu sets it in the annibale profile, whose table I/O sends that as TLBIASID +
-     * TLBSYNC = 1: the K90 port invalidated after a map too (kernel-sequences 7.5, section 14 row 12). false: a map issues
-     * no TLB maintenance (ARCHITECTURE 4.6.4: an SMMU caches no invalid translation and the tables above the leaves are
-     * fixed). */
-    bool sync_after_map;
 };
 /* What a NativeAdrenoVm needs to update the tables of a programmed, routed context (NativeAdrenoSmmuContext::binding). */
 struct NativeAdrenoSmmuBinding {

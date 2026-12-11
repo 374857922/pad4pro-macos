@@ -68,64 +68,40 @@ static inline uint64_t A830StatusAperture(uint32_t state)
 /* S4 page ("CXT", "GMU", "SQE"): aux[0] the CX always-on counter written, aux[1] the measured skew in ticks,
  * aux[2] GMU blocks | DDR bytes << 32, aux[3] SQE bytes | AQE bytes << 32, aux[4] TCM bytes. */
 /* S5 page ("GMU FW", "HFI", "OOB"): aux[0] core version | HFI version << 32, aux[1] CM3_FW_INIT_RESULT | init ms (16 bits,
- * saturating) << 32 | TCM words read back (16 bits, saturating) << 48, aux[2] HFI status M1 | M2 << 16 | M6 << 32 | M8 << 48,
+ * saturating) << 32, aux[2] HFI status M1 | M2 << 16 | M6 << 32 | M8 << 48,
  * aux[3] M9 | M5 << 16 | OOB ack us << 32, aux[4] GFX_PWR_CLK_STATUS | RPMH_POWER_STATE << 32,
- * aux[5] RSC_STATUS0_DRV0 at the cold boot | GMU2HOST_INTR_INFO << 32. The AO status shown is sticky[A830StickyGmuAo]; GENERAL_11
- * is gmu_general11 and the late HFI drain hfi_late (both global, below). The annibale fields (TCM words, GENERAL_11, RSC status)
- * show only once S0 accepted the annibale profile: the design profile does not read them.
+ * aux[5] GMU2HOST_INTR_INFO << 32. The AO status shown is sticky[A830StickyGmuAo].
  * HFI statuses are 16 bits; A830HfiNotSent marks a message not sent (or not answered). */
 enum : uint16_t {A830HfiNotSent=0xffff};
-/* hfi_late: the annibale profile's late HFI drain (A830Hfi::drainLate, field-notes 9-1), counted since the boot: drains |
- * messages found << 8 | late ACKs << 16 | late F2H_MSG_ERR << 24, each byte saturating at 255. Written before the failure of
- * S5 (a failed HFI command drains itself), S6-S8 (the orchestrator drains first) and a hang verdict is published; shown as
- * "L<messages>/<acks>/<errors>" on the S5, S6/S7 and S8 pages once a drain ran. */
-static inline uint32_t A830StatusLate(uint32_t drains,uint32_t messages,uint32_t acks,uint32_t errors)
-{
-    return (drains<255?drains:255)|(messages<255?messages:255)<<8|(acks<255?acks:255)<<16|(errors<255?errors:255)<<24;
-}
 /* S6/S7 page ("CP", "SQE", "ZAP"): aux[0] CP_RB_RPTR | CP_RB_WPTR << 32, aux[1] RBBM_STATUS | CP_HW_FAULT << 32,
  * aux[2] SQE PC BR | BV << 32, aux[3] CP_PROTECT_STATUS | GMU_RBBM_INT_UNMASKED_STATUS << 32 (A830Cp::dumpStall),
  * aux[4] ZAP x0 of the deciding SMC (64 bits), aux[5] its x1[31:0] | step << 32 | WAITQ sleeps (<= 255) << 40 |
- * SMC instructions (<= 0xffff) << 48 (A830Zap::noteStatus). The ZAP row ends with the late HFI drain (hfi_late) once one ran. */
+ * SMC instructions (<= 0xffff) << 48 (A830Zap::noteStatus). */
 /* S8 page ("IRQ 332", "COH", "TS"): aux[0] GIC readback | wake us << 32, aux[1] 332 count, aux[2] coherence results
  * (2 bits each: V4, V9a, V9b, V9c from bit 0; A830Coh*), aux[3] CP always-on counter, aux[4] GMU AO counter,
- * aux[5] scratch readback | self-test fence << 32. The COH row ends with the late HFI drain (hfi_late) once one ran. */
+ * aux[5] scratch readback | self-test fence << 32. */
 enum : uint8_t {A830CohNotRun,A830CohPass,A830CohFail};
 /* S9 page: aux[0] native_adreno_publish | publishMetal << 32 (IOReturns), aux[1] publishMetal step | IOGPUFamily load
  * result << 32; generic layout. */
 /* S10 and run page ("DCVS", "MEM", "IRQ"): aux[0] DCVS min MHz | max MHz << 16 | first level shown << 32 | level count
- * << 40 | the performance knobs << 48 (A830StatusKnobs: pagani-gpu-maxlevel bits 48-55, pagani-gpu-irq bit 56); aux[1..3]
- * residency per level in permille, 10 bits each, six per word (level i: aux[1 + i / 6] bits (i % 6) * 10; at most 16 levels,
- * aux[3] bits 40-50 hold the design profile's thermal loop, A830StatusThermal below); aux[4] pool
- * MiB | pool MiB in use << 16 | coherence level << 32 | GPU VM objects (15 bits) << 34 | MiB mapped in the GPU VM (15 bits,
+ * << 40 | pagani-gpu-irq at bit 56 (A830StatusKnobs; bits 48-55 zero); aux[1..3]
+ * residency per level in permille, 10 bits each, six per word (level i: aux[1 + i / 6] bits (i % 6) * 10; at most 16 levels);
+ * aux[4] pool MiB | pool MiB in use << 16 | coherence level << 32 | GPU VM objects (15 bits) << 34 | MiB mapped in the GPU VM (15 bits,
  * adreno830_status_vm; the MEM row ends with " vm <MiB>" once it is not 0, then with the GPU clients the DCVS thread stored,
  * Adreno830StatusClients below) << 49; aux[5] the slumber row (seconds | wakes << 24 | last wake
  * ms << 48). Row 3 uses the run-time counters and, once the DCVS thread stored one, the ring's queue period
- * (Adreno830StatusQueue below, kept outside the block). The RUN row (row 0) ends with " m<maxlevel>" and " i<1|0>" after the
- * profile when those knobs are set (i1: 332 live, i0: given but polled, irq_off bit 0), each only when it fits whole, then
+ * (Adreno830StatusQueue below, kept outside the block). The RUN row (row 0) ends with " i<1|0>" when pagani-gpu-irq is set
+ * (i1: 332 live, i0: given but polled, irq_off bit 0), when it fits whole, then
  * " <t>C", the hottest GPU sensor in whole degrees (aux[0] bits 57-63, A830StatusTemp; 0 = no valid reading yet). */
 enum : unsigned {A830StatusKnobsShift=48,A830StatusTempShift=57};
-static inline uint64_t A830StatusKnobs(uint32_t maxlevel,uint32_t irq)
+static inline uint64_t A830StatusKnobs(uint32_t irq)
 {
-    return ((uint64_t)(maxlevel<255?maxlevel:255)|(uint64_t)(irq?1:0)<<8)<<A830StatusKnobsShift;
+    return (uint64_t)(irq?1:0)<<(A830StatusKnobsShift+8);
 }
 static inline uint64_t A830StatusTemp(int32_t deci)
 {
     const int32_t celsius=deci>0?(deci+5)/10:0;
     return (uint64_t)(celsius<127?celsius:127)<<A830StatusTempShift;
-}
-/* The design profile's thermal loop (A830Dcvs, ARCHITECTURE 4.16) in the run page's aux[3] bits 40-50 (the residency of levels
- * 12-15 uses bits 0-39, so the run page shows at most 16 levels): the target in whole degrees C (bits 40-46, 0 = none: the
- * field is left out), the trend of the filtered reading (bits 47-48, A830StatusTrend*) and A830StatusThermalEmergency (bit 49).
- * The DCVS row shows it after the ceiling: "DCVS <min>-<max> T<target><?|=|+|->[!] t<residency>" ('?' no usable reading, '='
- * steady, '+' rising, '-' falling, '!' the 105 C emergency). */
-enum : unsigned {A830StatusThermalShift=40};
-enum : uint32_t {A830StatusTrendNone,A830StatusTrendSteady,A830StatusTrendRising,A830StatusTrendFalling};
-enum : uint32_t {A830StatusThermalEmergency=1u<<0};
-static inline uint64_t A830StatusThermal(int32_t target_deci,uint32_t trend,uint32_t flags)
-{
-    const int32_t celsius=target_deci>0?(target_deci+5)/10:0;
-    return ((uint64_t)(celsius<127?celsius:127)|(uint64_t)(trend&3)<<7|(uint64_t)(flags&1)<<9)<<A830StatusThermalShift;
 }
 /* The one ring's queue over the last status period (A830Fence's queue meter, ARCHITECTURE 4.13.5): every kernel and framed
  * submission is stamped right before the barrier and WPTR write that hand it to the CP, every completion measured when the
@@ -220,7 +196,7 @@ struct Adreno830Status {
     uint16_t step;                  /* step within the stage (ARCHITECTURE 8.3) */
     uint16_t reason,attempts;       /* A830Reason; GMU cold-boot attempts */
     uint32_t ioreturn;
-    uint32_t hfi_late;              /* annibale: the late HFI drain, A830StatusLate() packing (was reserved0) */
+    uint32_t reserved0;
     uint64_t reg,value,expect;      /* last physical address (or SMC function, HFI header) touched, value read, value expected */
     uint64_t aux[6];                /* stage specific, see the page layouts */
     uint32_t stage_us[A830StageCount],boot_ms;   /* time per stage, total (after a recovery: of the latest restart) */
@@ -229,9 +205,8 @@ struct Adreno830Status {
     uint32_t irq_off;               /* interrupts not wired or turned off by the storm guard: A830IrqOff* */
     uint32_t sticky[4];             /* record only, last non-zero: sGFSR, CB0 FSR, CB2 FSR, GMU AO status */
     uint8_t qmp,coh_limit;          /* QMP: 0 not run, 1 done, 2 timeout, 3 refused; coherence ceiling 0/1/2 */
-    uint8_t profile,profile_set;    /* pagani-gpu-profile in effect (A830Profile.h), valid once S0 accepted it (profile_set 1) */
-    uint32_t gmu_general11;         /* annibale: GENERAL_11 (0x3D7E72C) the last cold boot read before B6, 0 in RB mode (was
-                                       reserved1, the padding before the 64-bit counters) */
+    uint8_t reserved2,knobs_set;    /* knobs_set: S0 accepted the knobs */
+    uint32_t reserved1;
     /* run-time counters (relaxed atomic adds from IRQ, submit and DCVS paths) */
     /* retired: hardware seqnos observed by A830Fence's deduplicating queue accountant since start; excludes recovery skips. */
     uint64_t submits,retired,irqs,fence_irqs,waits,wait_timeouts,late_wakeups;
@@ -239,9 +214,9 @@ struct Adreno830Status {
     uint32_t mhz,busy_permille,gmu_level,bus_level,votes,vote_failures;
     char rows[Adreno830StatusRows][Adreno830StatusRowBytes];   /* laid out rows: row 0 always, rows 1-3 the diagnostic page */
 };
-static_assert(offsetof(Adreno830Status,hfi_late)==20 && offsetof(Adreno830Status,reg)==24 &&
+static_assert(offsetof(Adreno830Status,reserved0)==20 && offsetof(Adreno830Status,reg)==24 &&
               offsetof(Adreno830Status,stage_us)==96 && offsetof(Adreno830Status,irq_off)==164 &&
-              offsetof(Adreno830Status,qmp)==184 && offsetof(Adreno830Status,gmu_general11)==188 &&
+              offsetof(Adreno830Status,qmp)==184 && offsetof(Adreno830Status,reserved1)==188 &&
               offsetof(Adreno830Status,submits)==192 && offsetof(Adreno830Status,retired)==200 && offsetof(Adreno830Status,rows)==304 &&
               sizeof(Adreno830Status)==576,"Adreno830Status layout is read by the plugin and host tools");
 
@@ -311,15 +286,11 @@ void adreno830_status_irq_off(uint32_t bits);                     /* A830IrqOff*
 void adreno830_status_sticky(unsigned index,uint32_t value);      /* keeps the last non-zero value */
 static inline void adreno830_status_add32(uint32_t *counter,uint32_t n) {__atomic_fetch_add(counter,n,__ATOMIC_RELAXED);}
 static inline void adreno830_status_add64(uint64_t *counter,uint64_t n) {__atomic_fetch_add(counter,n,__ATOMIC_RELAXED);}
-/* The performance knobs S0 accepted (pagani-gpu-maxlevel, pagani-gpu-irq): kept until the next reset and written into the
- * run page's aux[0] (A830StatusKnobs) by every adreno830_status_dcvs. Store only. */
-void adreno830_status_knobs(uint32_t maxlevel,uint32_t irq);
+/* pagani-gpu-irq as S0 accepted it: kept until the next reset and written into the run page's aux[0] (A830StatusKnobs) by every
+ * adreno830_status_dcvs. Store only. */
+void adreno830_status_knobs(uint32_t irq);
 /* The DCVS thread's last valid GPU temperature (deci-degrees C): carried into the run page by the next adreno830_status_dcvs. */
 void adreno830_status_temperature(int32_t deci);
-/* The design profile's thermal loop (DCVS thread, once a second before the DCVS row): target, trend (A830StatusTrend*) and
- * A830StatusThermal* flags, carried into the run page's aux[3] (A830StatusThermal) by the next adreno830_status_dcvs. Store
- * only; a reset forgets it (the annibale profile never stores one: its DCVS row stays as it was). */
-void adreno830_status_thermal(int32_t target_deci,uint32_t trend,uint32_t flags);
 /* Bytes mapped in the GPU VM (every live BO: own, pooled, imported, scanout): carried into the MEM row by the next
  * adreno830_status_memory, so a leak of GPU memory shows as a "vm" that only grows. */
 void adreno830_status_vm(uint64_t bytes);
@@ -369,10 +340,8 @@ void adreno830_status_dcvs(uint32_t mhz,uint32_t busy_permille,uint32_t gmu_leve
                            uint32_t max_mhz,unsigned first,unsigned count,const uint16_t *residency_permille);
 void adreno830_status_memory(uint32_t pool_mib,uint32_t used_mib,uint32_t imports,uint32_t coherent);
 /* Pure: lays out the rows a status block shows in this mode and returns how many rows the overlay gets (0, 1 or 4).
- * Every row is NUL terminated and at most Adreno830StatusRowMax characters. Once S0 accepted the profile (profile_set),
- * row 0 ends with " p<profile>" (p1 annibale, p0 design) in every state, as long as the row has room for it: only the
- * longest FAIL and RUN rows (64-66 characters) leave it out. The RUN row then adds the performance knobs of the run page
- * (" m<n>", " i<1|0>"), each when it fits whole. */
+ * Every row is NUL terminated and at most Adreno830StatusRowMax characters. Once S0 accepted the knobs (knobs_set), the RUN
+ * row adds the performance knobs of the run page (" m<n>", " i<1|0>"), each when it fits whole. */
 unsigned adreno830_status_format(const Adreno830Status *status,char rows[Adreno830StatusRows][Adreno830StatusRowBytes],unsigned mode);
 /* The same with the ring's queue period (null: exactly the layout above). Only the run page's rows 2 and 3 change. Row 3: "IRQ
  * <n> wait <n> to <n> late <n> | q <avg>/<max>ms d<depth> s<slow>" (wptr left out; it stays in the block); the four counters

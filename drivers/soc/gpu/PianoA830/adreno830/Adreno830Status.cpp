@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "Adreno830Status.h"
-#include "A830Profile.h"
 #include <string.h>
 
 extern "C" {
@@ -33,7 +32,6 @@ bool published;
 uint32_t publishLock;
 uint64_t runKnobs;   /* A830StatusKnobs of the knobs S0 accepted; ORed into the run page's aux[0] by adreno830_status_dcvs */
 uint64_t runTemp;    /* A830StatusTemp of the DCVS thread's last valid reading; ORed in the same way */
-uint64_t runThermal; /* A830StatusThermal of the design profile's thermal loop; ORed into the run page's aux[3] the same way */
 uint64_t runVm;      /* MiB mapped in the GPU VM << 49, ORed into the run page's aux[4] by adreno830_status_memory */
 /* The ring's queue period the DCVS thread stored last (adreno830_status_queue): not in the block, laid out on row 3 of the run
  * page by every publish. Both under the publish lock. */
@@ -104,14 +102,6 @@ public:
 uint64_t clamp(uint64_t value,uint64_t limit) {return value<limit?value:limit;}
 uint32_t lo(uint64_t word) {return uint32_t(word);}
 uint32_t hi(uint64_t word) {return uint32_t(word>>32);}
-/* The S5 page's annibale fields exist once S0 accepted that profile: the design profile reads none of them. */
-bool annibaleFields(const Adreno830Status *s) {return s->profile_set && s->profile==A830ProfileAnnibale;}
-/* " L<messages>/<acks>/<errors>" of the late HFI drain (hfi_late, A830StatusLate) once one ran, each shown up to 99. */
-void lateDrain(Row &r,uint32_t late)
-{
-    if(!(late&0xff))return;
-    r.str(" L").dec(clamp((late>>8)&0xff,99)).put('/').dec(clamp((late>>16)&0xff,99)).put('/').dec(clamp(late>>24,99));
-}
 
 void row0(const Adreno830Status *s,Row r)
 {
@@ -153,15 +143,9 @@ void row0(const Adreno830Status *s,Row r)
         r.put('S').dec(s->stage).put(' ').str(name).str(" IDLE");
         break;
     }
-    /* The bring-up profile in effect (pagani-gpu-profile, A830Profile.h), last, whenever it fits whole. */
-    const unsigned digits=s->profile>=100?3u:s->profile>=10?2u:1u;
-    if(s->profile_set && r.room()>=2u+digits)r.str(" p").dec(s->profile);
-    /* The RUN row then shows the performance knobs of the run page (A830StatusKnobs), each when it fits whole:
-     * " m<pagani-gpu-maxlevel>", " i1" for pagani-gpu-irq=1 with 332 live, " i0" once it fell back to polling. */
-    if(s->profile_set && s->state==A830Done && s->stage==A830SRunning) {
-        const uint32_t maxlevel=uint32_t(s->aux[0]>>A830StatusKnobsShift)&0xff;
+    /* The RUN row then shows " i1" for pagani-gpu-irq=1 with 332 live, " i0" once it fell back to polling, when it fits whole. */
+    if(s->knobs_set && s->state==A830Done && s->stage==A830SRunning) {
         const bool irq=(s->aux[0]>>(A830StatusKnobsShift+8))&1;
-        if(maxlevel && r.room()>=2u+(maxlevel>=100?3u:maxlevel>=10?2u:1u))r.str(" m").dec(maxlevel);
         if(irq && r.room()>=3u)r.str(" i").put(s->irq_off&A830IrqOffGpu?'0':'1');
         const uint32_t celsius=uint32_t(s->aux[0]>>A830StatusTempShift)&0x7f;
         if(celsius && r.room()>=2u+(celsius>=100?3u:celsius>=10?2u:1u))r.put(' ').dec(celsius).put('C');
@@ -254,31 +238,25 @@ void hfiStatus(Row &r,const char *name,uint16_t status)
     else r.hex(status,1);
 }
 
-/* S5: "GMU FW <core> HFI <hfi> INIT <result> <ms>ms[ TCM <words>]", "HFI M1 <st> M2 <st> M6 <st> M8 <st> M9 <st>
- * [ L<m>/<a>/<e>][ G11 <general11>]", "OOB <us>us GX <pwrclk> RPMH <state> AO <ao>[ RSC <rsc>]": TCM, G11 and RSC in the annibale
- * profile (B4 read-back, GENERAL_11 before B6, RSC_STATUS0_DRV0 at B3), L once a late HFI drain ran. Worst cases 60, 66, 63. */
+/* S5: "GMU FW <core> HFI <hfi> INIT <result> <ms>ms", "HFI M1 <st> M2 <st> M6 <st> M8 <st> M9 <st>",
+ * "OOB <us>us GX <pwrclk> RPMH <state> AO <ao>". */
 void gmuPage(const Adreno830Status *s,Rows rows)
 {
-    const bool annibale=annibaleFields(s);
     Row fw(rows[1]);
     fw.str("GMU FW ").hex(lo(s->aux[0]),8).str(" HFI ").hex(hi(s->aux[0]),8).str(" INIT ").hex(lo(s->aux[1]),8).put(' ')
       .dec((s->aux[1]>>32)&0xffff).str("ms");
-    if(annibale)fw.str(" TCM ").dec(s->aux[1]>>48);
     Row hfi(rows[2]);
     hfi.str("HFI");
     hfiStatus(hfi," M1 ",uint16_t(s->aux[2]));hfiStatus(hfi," M2 ",uint16_t(s->aux[2]>>16));
     hfiStatus(hfi," M6 ",uint16_t(s->aux[2]>>32));hfiStatus(hfi," M8 ",uint16_t(s->aux[2]>>48));
     hfiStatus(hfi," M9 ",uint16_t(s->aux[3]));
-    lateDrain(hfi,s->hfi_late);
-    if(annibale)hfi.str(" G11 ").hex(s->gmu_general11,8);
     Row oob(rows[3]);
     oob.str("OOB ").dec(clamp(hi(s->aux[3]),999999)).str("us GX ").hex(lo(s->aux[4]),8).str(" RPMH ").hex(hi(s->aux[4]),1)
        .str(" AO ").hex(s->sticky[A830StickyGmuAo],8);
-    if(annibale)oob.str(" RSC ").hex(lo(s->aux[5]),8);
 }
 
 /* S6/S7: "CP RPTR <r> WPTR <w> RBBM <status> HW <fault>", "SQE PC <br>/<bv> PROT <prot> UNMASK <shadow>",
- * "ZAP x0 <x0> x1 <x1> step <n> wq <n>[ L<m>/<a>/<e>]" (the late HFI drain of an S6/S7 failure or a recovery, worst case 53). */
+ * "ZAP x0 <x0> x1 <x1> step <n> wq <n>". */
 void cpPage(const Adreno830Status *s,Rows rows)
 {
     Row(rows[1]).str("CP RPTR ").dec(clamp(lo(s->aux[0]),99999)).str(" WPTR ").dec(clamp(hi(s->aux[0]),99999)).str(" RBBM ")
@@ -288,7 +266,6 @@ void cpPage(const Adreno830Status *s,Rows rows)
     Row zap(rows[3]);
     zap.str("ZAP x0 ").hex(lo(s->aux[4]),1).str(" x1 ").hex(lo(s->aux[5]),1).str(" step ").dec((s->aux[5]>>32)&0xff)
        .str(" wq ").dec((s->aux[5]>>40)&0xff);
-    lateDrain(zap,s->hfi_late);
 }
 
 char coherence(uint64_t bits,unsigned test)
@@ -301,7 +278,7 @@ char coherence(uint64_t bits,unsigned test)
 }
 
 /* S8: "IRQ 332 rb <readback> n<count> wake <us>us off <irq_off>", "COH V4 <p/f> V9a <p/f> V9b <p/f/-> V9c <p/f/->
- * [ L<m>/<a>/<e>]" (the late HFI drain of an S8 failure), "TS CP <hi:lo> AO <hi:lo>". */
+ * ", "TS CP <hi:lo> AO <hi:lo>". */
 void fencePage(const Adreno830Status *s,Rows rows)
 {
     Row(rows[1]).str("IRQ 332 rb ").hex(lo(s->aux[0])&0xffff,4).str(" n").dec(clamp(s->aux[1],9999999999ULL)).str(" wake ")
@@ -309,7 +286,6 @@ void fencePage(const Adreno830Status *s,Rows rows)
     Row coh(rows[2]);
     coh.str("COH V4 ").put(coherence(s->aux[2],0)).str(" V9a ").put(coherence(s->aux[2],1)).str(" V9b ")
        .put(coherence(s->aux[2],2)).str(" V9c ").put(coherence(s->aux[2],3));
-    lateDrain(coh,s->hfi_late);
     Row(rows[3]).str("TS CP ").hex(hi(s->aux[3]),8).put(':').hex(lo(s->aux[3]),8).str(" AO ").hex(hi(s->aux[4]),8).put(':')
         .hex(lo(s->aux[4]),8);
 }
@@ -369,20 +345,13 @@ void clientTail(Row &r,const Adreno830StatusClients &c)
     else r.dec(total);
 }
 
-/* Run page (S10 and Running): "DCVS <min>-<max>[ T<target><trend>[!]] t<permille>/<permille>...", "MEM pool <MiB> used <MiB>
- * imp <n> coh <c>", "IRQ <n> wait <n> to <n> late <n> wptr <n>", or with the ring's queue period "IRQ <n> wait <n> to <n> late
- * <n> | q ...". The thermal field (aux[3] bits 40-50, A830StatusThermal) is at most 7 characters and comes before the residency,
- * which is cut with '+' when the row is full. */
+/* Run page (S10 and Running): "DCVS <min>-<max> t<permille>/<permille>...", "MEM pool <MiB> used <MiB> imp <n> coh <c>",
+ * "IRQ <n> wait <n> to <n> late <n> wptr <n>", or with the ring's queue period "IRQ <n> wait <n> to <n> late <n> | q ...". The
+ * residency is cut with '+' when the row is full. */
 void runPage(const Adreno830Status *s,Rows rows,const Adreno830StatusQueue *queue,const Adreno830StatusClients *clients)
 {
     Row d(rows[1]);
     d.str("DCVS ").dec(s->aux[0]&0xffff).put('-').dec((s->aux[0]>>16)&0xffff);
-    const uint64_t thermal=s->aux[3]>>A830StatusThermalShift;
-    if(thermal&0x7f) {
-        static const char trends[]="?=+-";
-        d.str(" T").dec(thermal&0x7f).put(trends[(thermal>>7)&3]);
-        if((thermal>>9)&1)d.put('!');
-    }
     d.str(" t");
     const unsigned count=unsigned(s->aux[0]>>40)&0xff;
     for(unsigned i=0;i<count && i<16;++i) {
@@ -499,7 +468,6 @@ void adreno830_status_reset(void)
     published=false;publishedCount=0;
     __atomic_store_n(&runKnobs,uint64_t(0),__ATOMIC_RELAXED);
     __atomic_store_n(&runTemp,uint64_t(0),__ATOMIC_RELAXED);
-    __atomic_store_n(&runThermal,uint64_t(0),__ATOMIC_RELAXED);
     __atomic_store_n(&runVm,uint64_t(0),__ATOMIC_RELAXED);
     runQueueSet=false;
     runClientsSet=false;
@@ -688,19 +656,14 @@ void adreno830_status_meter(void)
     if(write)boot_progress_trace(line);
 }
 
-void adreno830_status_knobs(uint32_t maxlevel,uint32_t irq)
+void adreno830_status_knobs(uint32_t irq)
 {
-    __atomic_store_n(&runKnobs,A830StatusKnobs(maxlevel,irq),__ATOMIC_RELAXED);
+    __atomic_store_n(&runKnobs,A830StatusKnobs(irq),__ATOMIC_RELAXED);
 }
 
 void adreno830_status_temperature(int32_t deci)
 {
     __atomic_store_n(&runTemp,A830StatusTemp(deci),__ATOMIC_RELAXED);
-}
-
-void adreno830_status_thermal(int32_t target_deci,uint32_t trend,uint32_t flags)
-{
-    __atomic_store_n(&runThermal,A830StatusThermal(target_deci,trend,flags),__ATOMIC_RELAXED);
 }
 
 void adreno830_status_vm(uint64_t bytes)
@@ -824,7 +787,7 @@ void adreno830_status_dcvs(uint32_t mhz,uint32_t busy_permille,uint32_t gmu_leve
         for(unsigned i=0;i<count;++i)words[i/6]|=uint64_t(clamp(residency_permille[i],1000))<<((i%6)*10);
         s->aux[0]=clamp(min_mhz,0xffff)|clamp(max_mhz,0xffff)<<16|uint64_t(first&0xff)<<32|uint64_t(count)<<40|
                   __atomic_load_n(&runKnobs,__ATOMIC_RELAXED)|__atomic_load_n(&runTemp,__ATOMIC_RELAXED);
-        s->aux[1]=words[0];s->aux[2]=words[1];s->aux[3]=words[2]|__atomic_load_n(&runThermal,__ATOMIC_RELAXED);
+        s->aux[1]=words[0];s->aux[2]=words[1];s->aux[3]=words[2];
     }
     adreno830_status_publish();
 }
