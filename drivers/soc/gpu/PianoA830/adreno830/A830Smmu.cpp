@@ -319,7 +319,7 @@ IOReturn A830Smmu::claimStream(const A830SmmuStream &stream)
 IOReturn A830Smmu::tlbSyncAt(uint32_t off)
 {
     /* TLBSYNC (any value: ~0 as Linux, 1 as K90 in the annibale profile), then TLBSTATUS.SACTIVE polled: ten spins, then 1, 2,
-     * 4 ... 1024 us apart, 10 ms in all (ARCHITECTURE 4.6.4). */
+     * 4 ... 1024 us apart, 1 s in all (Linux __arm_smmu_tlb_sync, TLB_LOOP_TIMEOUT). */
     if(write32(off+A830_SMMU_CB_TLBSYNC,annibale_?A830SmmuAnnibaleTlbSync:A830_SMMU_TLBI_ALL_VALUE) || barrier())
         return kIOReturnIOError;
     const uint64_t start=config_.platform.now_us(config_.platform.cookie);

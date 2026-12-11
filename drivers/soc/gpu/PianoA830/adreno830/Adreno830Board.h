@@ -49,20 +49,16 @@ enum Adreno830Knob : uint32_t {
      * and sequential blocks counted; 2 the same with a line for every access; 0 off. Nothing is written while BootProgress's
      * log is off (pagani-ramoops=0) or absent. */
     Adreno830KnobTrace,
-    /* Performance switches of the annibale profile (both 0 = the first round as measured, 2026-10-30):
-     *  - pagani-gpu-maxlevel=n (0..Adreno830LevelMax): the GMU gets the whole DT-derived level table the design profile
-     *    builds (A830Votes, option A830VotesFullTable) instead of annibale's 160/222/342 MHz points, everything else of the
-     *    profile kept, and the DCVS ceiling is GMU level n (n beyond the table: its top) instead of 342 MHz, still under the
-     *    ACD-off 734 MHz ceiling, an explicit pagani-gpu-dcvs-max and the thermal rule (A830Dcvs). In the design profile
-     *    (whose table is already whole) n is only that ceiling.
+    /* Two switches (both 0 by default):
+     *  - pagani-gpu-maxlevel=n (0..Adreno830LevelMax): an explicit lower DCVS ceiling, GMU level n (n beyond the table: its
+     *    top); 0 = none. It never adds levels: the GMU always gets the whole selected table (A830Votes) in both profiles,
+     *    and the ceiling is the table top unless ACD did not come up (then the fastest level without an ACD value) or a
+     *    user, thermal or power-profile ceiling is lower (A830Dcvs).
      *  - pagani-gpu-irq=1: S8 attaches GPU interrupt 332 as the design does and unmasks the ring fence interrupt only
      *    (A830IrqConfig::own_mask), so fence waits wake on it; a refused attach or a fence interrupt that never arrives
      *    leaves the polled fences of the first round (irq_off bit 0), never a failure. No effect in the design profile
      *    (332 is its hard dependency there). */
     Adreno830KnobMaxLevel,Adreno830KnobIrq,
-    /* pagani-gpu-ttarget=<C> (50..100, default 95): the target temperature of the design profile's thermal loop (A830Dcvs,
-     * ARCHITECTURE 4.16); the annibale profile keeps its 70/60 C rule. */
-    Adreno830KnobTtarget,
     /* pagani-screenoff=<bits> (default 0), shared with the board's other drivers (bit 0 the CPU governor, bit 2 the panel):
      * bit 1 lets the GPU slumber while the display is off (A830PowerConfig::screenSlumber, CX kept), bit 3 with the full
      * collapse instead. Other bits are not the GPU's: S0 checks no range. */
@@ -108,7 +104,6 @@ struct Adreno830Board {
                            profile,hwsched,             /* profile A830Profile* (0/1); hwsched 0 (reserved) */
                            trace,                       /* 0 off, 1 bring-up trace (default), 2 every access */
                            maxlevel,irq,                /* maxlevel 0 or a GMU level (1..16); irq 0/1 (annibale profile) */
-                           ttarget,                     /* design thermal loop target, whole degrees C (50..100) */
                            screenoff,                   /* pagani-screenoff bits (the GPU's: 1 slumber while dark, 3 full) */
                            kopt;} knobs;                /* pagani-gpu-kopt bits (NativeAdrenoKopt*) */
     uint32_t qualification_r3b;                   /* explicit bounded R3b-607 mode; no daily default */
@@ -154,7 +149,6 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
     {"pagani-gpu-trace",&Adreno830Board::Adreno830Knobs::trace},
     {"pagani-gpu-maxlevel",&Adreno830Board::Adreno830Knobs::maxlevel},
     {"pagani-gpu-irq",&Adreno830Board::Adreno830Knobs::irq},
-    {"pagani-gpu-ttarget",&Adreno830Board::Adreno830Knobs::ttarget},
     {"pagani-screenoff",&Adreno830Board::Adreno830Knobs::screenoff},
     {"pagani-gpu-kopt",&Adreno830Board::Adreno830Knobs::kopt}};
 inline constexpr const char *Adreno830PoolKnobName="pagani-gpu-pool";
@@ -165,11 +159,11 @@ inline constexpr const char *Adreno830SystemDiagName="pagani-diag";
 /* Defaults of ARCHITECTURE 3.6: the host rail and DDR votes the author's build was measured with (rails 1, DDR level 11,
  * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0, the 16 GiB CB0 aperture (2026-10-31: 32 client windows;
  * the context falls back to 4 GiB by itself without a 34-bit input or its 32 MiB of tables, pagani-gpu-va=4 asks for it). coherent defaults
- * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to annibale; the
- * DCVS maximum stays the design's 734 MHz here, and the annibale profile caps the governor at 342 MHz unless
- * pagani-gpu-dcvs-max is given (A830Dcvs; the flag bit tells the two apart). The register trace is on while the bring-up
- * runs on hardware (it writes nothing unless BootProgress's ramoops log runs). pagani-gpu-maxlevel and pagani-gpu-irq
- * default to 0: the first round's three levels and polled fences. The design thermal loop aims at 95 C. */
+ * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to annibale. The
+ * DCVS maximum knob's value applies only when pagani-gpu-dcvs-max is given (the flag bit tells the two apart); otherwise
+ * the ceiling is the selected table's top (A830Dcvs). The register trace is on while the bring-up runs on hardware (it
+ * writes nothing unless BootProgress's ramoops log runs). pagani-gpu-maxlevel 0: no lower ceiling; pagani-gpu-irq 0: polled
+ * fences (the erhai board passes 1). */
 static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
 {
     *knobs={};
@@ -180,7 +174,7 @@ static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
      * back to 64, 16, then 4 GiB. pagani-gpu-va=64 is the 2026-11-22 table (1 GiB ordinary windows), the A/B switch. */
     knobs->va=256;
 #endif
-    knobs->profile=A830ProfileAnnibale;knobs->hwsched=0;knobs->trace=1;knobs->ttarget=95;knobs->kopt=NativeAdrenoKoptAll;
+    knobs->profile=A830ProfileAnnibale;knobs->hwsched=0;knobs->trace=1;knobs->kopt=NativeAdrenoKoptAll;
 }
 
 /* Fill board->knobs, board->flags and board->pool_mib from a boot-argument getter (PE_parse_boot_argn on the device, a table in

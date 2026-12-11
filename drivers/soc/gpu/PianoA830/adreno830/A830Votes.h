@@ -24,17 +24,10 @@
  *    table, 4.3.2), and the CNOC rows {CN0 off, CN0 on};
  *  - the ACD table: bit g of enable_by_level for every GMU level with a qcom,acd-level, values in ascending g.
  * The three tables are also kept as ready HFI messages (header with sequence 0; A830Hfi stamps the sequence).
- * annibale profile (A830Profile.h; kernel-sequences section 14 rows 2 and 25, 15.1 item 1): the GMU level table is the
- * three points annibale runs on, 160/222/342 MHz at vlvl 0x32/0x34/0x38 and DDR index 2/2/3 (K/adreno8_cx.c:117-121),
- * taken from the board's selected table and required to match there exactly; each keeps one DDR index (bus_min = bus =
- * bus_max) and no ACD value, so the HFI perf table has the four entries {off, 160, 222, 342} (24 payload dwords, 5.4) and
- * the ACD table is empty; the initial level is 1 (160 MHz: the first vote is {1, 1, 2}, 6.1); the bandwidth rows always
- * have x = 0 (A830VotesBwNoAb, K/adreno8_hfi.c:442-443). The floor entry (GMU level 0) is the same in both profiles: vote 0,
- * dependency 0xFFFFFFFF, 0 kHz (K/adreno8_cx.c:322-324, adreno8_dep_vote).
- * pagani-gpu-maxlevel != 0 (A830VotesFullTable) keeps the board's whole selected table in the annibale profile as well: the
- * design's levels with their DT bus-min/bus/bus-max and ACD values, the same GX/dependency/CX votes and ACD table (sent only
- * with pagani-gpu-acd=1, as in the design), the 12 DDR rows with annibale's x = 0; the initial level stays the 160 MHz
- * level, so the first vote is still {1, 1, 2}.
+ * The level table is the board's selected one in both profiles (the fuse's whole bin: 14 levels up to 1100 MHz on erhai's bin 2),
+ * with its DT bus-min/bus/bus-max and ACD values; there is no narrower table. annibale profile (A830Profile.h): the initial
+ * level is 1 (the first vote {1, 1, 2}) and the bandwidth rows have x = 0 (A830VotesBwNoAb, K/adreno8_hfi.c:442-443). The
+ * floor entry (GMU level 0) is the same in both profiles: vote 0, dependency 0xFFFFFFFF, 0 kHz (K/adreno8_cx.c:322-324).
  * Pure computation: no hardware access, no allocation, no logging. */
 
 enum : uint32_t {
@@ -45,15 +38,12 @@ enum : uint32_t {
     A830VotesMaxAcd=16,                     /* MAX_ACD_NUM_LEVELS (stride 1 uses data[0..15] of data[32]) */
     A830VotesPerfDwordsMax=3u+2u+3u*A830VotesMaxGx+2u+2u*A830VotesMaxCx,   /* 64: hdr, version, type, two entries */
     A830VotesNoFuse=0xffffffffu,            /* A830VoteInputs::speed_bin when the fuse was not read */
-    A830VotesAnnibaleLevels=3,              /* annibale profile: GPU levels 160/222/342 MHz (GMU levels 1..3) */
-    A830VotesAnnibaleInitial=1,             /* annibale profile: the first vote's GMU level (160 MHz) */
 };
 
 /* Build options. */
 enum A830VotesOption : uint32_t {
     A830VotesLinuxDependency=1u<<0,   /* pagani-gpu-hfi bit0: dependency votes 0x0FFFC000|mx<<8|cx (Linux/author) */
     A830VotesBwNoAb=1u<<1,            /* GMU bandwidth rows with x = 0 (KGSL without AB) instead of x = y (Linux a8xx) */
-    A830VotesFullTable=1u<<2,         /* pagani-gpu-maxlevel != 0: no annibale narrowing, the board's whole selected table */
 };
 
 /* Where a build failed (A830VoteTables::error_step); error_value says which entry. */
@@ -61,9 +51,7 @@ enum A830VotesStep : uint32_t {
     A830VotesStepNone,
     A830VotesStepCmdDb,       /* error_value = Sm8750Rpmh status, error_resource = Sm8750RpmhRes* */
     A830VotesStepBins,        /* the board's bins: error_value = bin index (0xff: none usable) */
-    A830VotesStepLevels,      /* level selection: error_value = Sm8750SocInfo status, or the table size; annibale profile:
-                                 error_value = the annibale level (1..3) the board's table lacks with the same kHz, vlvl
-                                 and bus, error_resource = its kHz */
+    A830VotesStepLevels,      /* level selection: error_value = Sm8750SocInfo status, or the table size */
     A830VotesStepCommon,      /* the common prefix disagrees with board.common_level_count: error_value = computed count */
     A830VotesStepGx,          /* no gfx.lvl level >= the vlvl of GMU level error_value (error_resource = vlvl) */
     A830VotesStepCx,          /* no cx.lvl level >= the vlvl of GMU clock error_value */
@@ -86,10 +74,10 @@ struct A830VoteInputs {
 struct A830VoteTables {
     /* GMU level table (4.1.4), ascending: GMU level g = index + 1. */
     Adreno830Level level[Adreno830LevelMax];
-    uint8_t levels;           /* GPU levels; GMU levels 1..levels (annibale profile: 3, or the board's with A830VotesFullTable) */
-    uint8_t initial;          /* initial GMU level (2 = 222 MHz on PKX110; annibale profile: 1 = 160 MHz, also full-table) */
+    uint8_t levels;           /* GPU levels; GMU levels 1..levels (the board's selected table) */
+    uint8_t initial;          /* initial GMU level (2 = 222 MHz on PKX110; annibale profile: 1, the slowest) */
     int8_t bin;               /* matched speed-bin group, -1 none */
-    uint8_t fused;            /* 1: the matched bin's faster levels were appended (annibale profile: always 0) */
+    uint8_t fused;            /* 1: the matched bin's faster levels were appended */
     uint32_t options;         /* A830VotesOption used (annibale profile: with A830VotesBwNoAb) */
     /* Vote tables, index = GMU level (0 = off). */
     A830GxVote gx[A830VotesMaxGx];
@@ -137,17 +125,15 @@ public:
     static IOReturn build(const Sm8750CmdDb &db,const Adreno830Board &board,const A830VoteInputs &inputs,
                           A830VoteTables *out);
     /* S0, from what the orchestrator already parsed and selected (one cmd-db parse, one level table for the whole boot).
-     * Every build goes through here; the annibale profile narrows `levels` to annibale's three points here, unless
-     * options has A830VotesFullTable (pagani-gpu-maxlevel). */
+     * Every build goes through here. */
     static IOReturn build(const Sm8750RpmhResources &res,const Adreno830Board &board,const Sm8750GpuLevelTable &levels,
                           uint32_t options,A830VoteTables *out);
 
     /* M1 level-table selection (4.1.3/4.1.4): the board's six bins through Sm8750GpuLevelsSelect (KGSL bin match), checked
-     * against board.common_level_count. Fills level/levels/initial/bin/fused of out only (the board's table in both
-     * profiles: the annibale narrowing belongs to build). */
+     * against board.common_level_count. Fills level/levels/initial/bin/fused of out only. */
     static IOReturn selectLevels(const Adreno830Board &board,const A830VoteInputs &inputs,A830VoteTables *out);
-    /* The inputs the board's knobs and S0's reads give: pagani-gpu-speedbin, pagani-gpu-hfi bit0, pagani-gpu-maxlevel
-     * (A830VotesFullTable); speedBin is A830VotesNoFuse when the qfprom read failed. */
+    /* The inputs the board's knobs and S0's reads give: pagani-gpu-speedbin, pagani-gpu-hfi bit0; speedBin is A830VotesNoFuse
+     * when the qfprom read failed. */
     static A830VoteInputs inputsFor(const Adreno830Board &board,uint32_t speedBin,uint32_t socCode);
     /* The board's bins in Sm8750SocInfo form (a bin with sku codes matches by SKU, a bin without by speed bin). Returns the
      * number of usable bins copied (bins with no level table are left out and end the list). */

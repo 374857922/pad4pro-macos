@@ -153,7 +153,7 @@ static void testSlumberCaptureOrderingAndFormatting()
     power.start(2, 2);
 
     A830PowerState::SuspendInfo info{};
-    CHECK(power.suspend(100000, &info) == kIOReturnSuccess);
+    CHECK(power.suspend(&info) == kIOReturnSuccess);
     CHECK(hwAtRsccSleep != size_t(-1) && hwAtCxPowerOff != size_t(-1) && hwAtRsccSleep < hwAtCxPowerOff);
 
     bool sawPrepZero = false, sawPrepNonzero = false;

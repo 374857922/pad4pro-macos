@@ -175,8 +175,8 @@ struct A830PowerConfig {
     /* Slumber while the display is off (pagani-screenoff bit 1: CxKeep, with bit 3: Full; the board's knob): the system turned
      * the display off (setScreenOff, from pagani_screen_state) and the GPU was quiet for screenIdleMs since then and since its
      * last work. Meanwhile touches neither count as activity nor pre-wake; a submission wakes it as always, and the display
-     * coming back wakes it at once (A830WakeScreen). A failed entry or wake of such a slumber ends the rule for the boot
-     * (screenBlocked; the recovery takes the GPU back as for any power failure). Off: the screen state is not looked at. */
+     * coming back wakes it at once (A830WakeScreen). A failed entry or wake goes to the recovery, after which the rule applies
+     * again. Off: the screen state is not looked at. */
     uint8_t screenSlumber=A830SlumberOff;
     uint32_t screenIdleMs=1000;
 #ifdef ADRENO830_MACOS
@@ -196,13 +196,6 @@ struct A830PowerStats {
     uint32_t warnings;                /* Sm8750GpuPowerOff warnings of the last full slumber */
     uint32_t screenEntries,screenWakes;   /* slumbers entered by the screen rule; wakes because the display came back */
     uint32_t coldFound;               /* wakes that cxLostFound turned cold after the entry had seen CX kept */
-    bool screenBlocked;               /* a screen-rule slumber or its wake failed: the rule is off for the boot */
-#ifdef ADRENO830_MACOS
-    /* UniXNU-piano (A830Idle.h): a P1 slumber (config.slumber) or its wake failed: no P1 slumber for the rest of the boot (the
-     * recovery takes the GPU back as for any power failure; without this the next quiet moment would try again, and three
-     * recoveries in a minute lose the GPU). */
-    bool slumberBlocked;
-#endif
 };
 
 /* Host builds have no kIOReturnNotResponding in their IOKit double. */
@@ -238,17 +231,15 @@ public:
     bool screenSlept() const {return __atomic_load_n(&screenSlept_,__ATOMIC_ACQUIRE);}
     IOReturn wake(A830WakeReason reason);   /* takes the mutex; no-op when Active */
 #ifdef ADRENO830_MACOS
-    /* UniXNU-piano (A830Suspend.h): the system suspend. suspend() shuts the gate (from then on acquire() waits for resume()
-     * instead of waking the GPU, no touch, screen or IFPC wake runs, tick() does nothing), waits up to waitUs for no holder and
-     * nothing in flight with the GPU up or asleep (a recovery in progress is waited out), and enters the full slumber, from a
-     * CX-keeping one through a wake. Success: asleep in the full slumber with the gate shut (*info: the wait, the entry, the
-     * CX power-off's warnings, whether it slept already). kIOReturnBusy: not quiet within waitUs, nothing changed. kIOReturnIOError:
-     * the entry (or the CX-keeping slumber's wake) failed: fail() gave the GPU to the recovery. A830ReturnNotResponding: lost,
-     * never started, or still being recovered after waitUs. On every failure the gate is open again. Thread context; takes the
-     * mutex. resume() opens the gate and, with wakeNow, wakes the GPU at once (*wakeUs: how long it took); a failed wake goes to the
+    /* The system suspend (A830Suspend.h). suspend() shuts the gate (acquire() then waits for resume() instead of waking the GPU; no
+     * touch, screen or IFPC wake; tick() does nothing), waits for the GPU to be quiet (no holder, everything in flight retired or
+     * failed by a recovery: a hang is the hang detection's and the recovery's, which end it) and enters the full slumber, from a
+     * CX-keeping one through a wake. No deadline of its own: it ends with the GPU down, the entry failed (kIOReturnIOError: fail()
+     * gave the GPU to the recovery) or the GPU lost (A830ReturnNotResponding). On a failure the gate is open again. Thread context;
+     * takes the mutex. resume() opens the gate and, with wakeNow, wakes the GPU at once (*wakeUs); a failed wake goes to the
      * recovery as any wake does. */
     struct SuspendInfo {uint32_t waitedUs,entryUs,warnings;bool alreadyAsleep;};
-    IOReturn suspend(uint32_t waitUs,SuspendInfo *info);
+    IOReturn suspend(SuspendInfo *info);
     IOReturn resume(bool wakeNow,uint32_t *wakeUs);
     bool suspended() const {return __atomic_load_n(&suspended_,__ATOMIC_SEQ_CST);}
 #endif

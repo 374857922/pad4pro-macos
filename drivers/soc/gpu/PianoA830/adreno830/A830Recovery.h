@@ -17,14 +17,16 @@
  *   (CP_SET_SECURE_MODE 0 only: the ZAP stays resident; GMEM_PROTECT, HWCG, OOB clear; the annibale profile keeps
  *   OOB_GPU set, as its first bring-up did) -> fence waiters woken ->
  *   interrupt lines and the storm-guarded ones re-enabled (armcpu_spi_enable) -> gate open, "GPU RUN".
- * The SMMU contexts are not touched while CX stayed up. A failed recovery, or the 3rd report within 60 s, makes the
- * loss permanent: the gate stays closed (newUserClient refuses, every connection is faulted), "GPU LOST" stays.
+ * The SMMU contexts are not touched while CX stayed up. Only a recovery whose own step fails (the drain of a register holder,
+ * the GMU force-off, the GMU or CP restart, the replay) makes the loss permanent: the gate stays closed (newUserClient refuses,
+ * every connection is faulted), "GPU LOST" stays. How often the GPU hung is no reason by itself (Linux msm recover_worker has no
+ * global limit; it counts faults per submitqueue and wedges the GPU only when the recovery fails, msm_gpu_recovery_failed).
  * In-flight jobs are failed, not replayed (design 4.13.4) -- unless the replay ops are there (UniXNU-piano 2026-11-22, private
  * 20261122-render/ANALYSIS.md; Linux msm recover_worker is the behaviour reference): then nobody is faulted at the gate; once the GMU
  * is forced off the plan op names the culprit (a client's cause only: the job the CP stood in), faults its connection alone and
  * gives the fence S6 restarts at (the culprit's job counts as completed); after S7 and the interrupt restore the replay op puts
  * every other job in flight into the ring again, with its own fence, before the gate opens. Innocent clients (WindowServer first)
- * keep their device and their frames. adreno830_recovery_set_replay(0) (piano-gpu-recovery-replay=0) restores the old behaviour.
+ * keep their device and their frames.
  *
  * report() may be called from any context, interrupt context included (two atomics and env.wake); the recovery itself
  * runs on the service thread (A830Dcvs owns it) or synchronously through recover() (S8 self-test timeout, tests). */
@@ -60,7 +62,7 @@ struct A830IbState {uint64_t ib1Base,ib2Base;uint32_t ib1Rem,ib2Rem;};
 enum A830Gate : uint8_t {A830GateOpen,A830GateRecovering,A830GateLost};
 
 /* Whether a fault is one a client's job can cause, so the hang is charged to the process whose job the CP stood in
- * (native_adreno_recovery_begin, NativeAdrenoClientHangLimit): RBBM HANG_DETECT, CP_HW_ERROR (a protected register or an
+ * (native_adreno_recovery_begin, counted only): RBBM HANG_DETECT, CP_HW_ERROR (a protected register or an
  * illegal packet in an IB) and the software watchdog. A GMU fault or watchdog bite, an HFI exchange, the fenced WPTR write,
  * a slumber or wake and the S8 self-test are the driver's own (unlike hangClass, which counts the self-test as a hang). */
 static inline bool A830FaultBlamesClient(uint8_t cause)
@@ -102,10 +104,7 @@ struct A830RecoveryOps {
 };
 
 struct A830RecoveryConfig {
-    bool enabled=true;              /* M10: a global loss is recovered first; false = M7-M9 behaviour (loss is final) */
-    bool replay=true;               /* the replay ops are used (and adreno830_recovery_set_replay did not turn it off) */
-    uint32_t windowMs=60000;        /* the 3rd report within this window is final */
-    uint8_t maxInWindow=2;          /* recoveries allowed within the window */
+    bool replay=true;               /* the replay ops are used (the strict qualification mode never replays) */
     /* Linux erhai-v1.0.2 msm_gpu.h:240-241, msm_gpu.c:1032-1040, msm_ringbuffer.h:89-94, a8xx_gpu.c:1336:
      * DRM_MSM_HANGCHECK_DEFAULT_PERIOD (500 ms) halved to 250 ms with CP progress probing, 500 ms no-progress limit. */
     uint32_t watchdogPeriodMs=250;  /* progress check period while work is in flight */
@@ -154,7 +153,7 @@ public:
     static uint16_t reasonOf(uint8_t cause);
     bool lost() const {return __atomic_load_n(&lost_,__ATOMIC_ACQUIRE);}
     bool busy() const {return __atomic_load_n(&running_,__ATOMIC_ACQUIRE);}   /* a recovery is running */
-    /* The running (or last) recovery replays: decided once at its start (config, ops, adreno830_recovery_set_replay). The gate op
+    /* The running (or last) recovery replays: decided once at its start (config, ops). The gate op
      * reads it to halt the shell without faulting anybody. */
     bool replaying() const {return __atomic_load_n(&replaying_,__ATOMIC_ACQUIRE);}
     const A830HangSnapshot &snapshot() const {return snapshot_;}
@@ -196,7 +195,6 @@ private:
     bool cxAccessible() const {return power_->cxOn() && (!rops_.cxAccessible || rops_.cxAccessible(rops_.context));}
     void minimalSnapshot(uint8_t cause,uint64_t detail);
     void loseLocked(uint8_t cause,uint8_t stage,uint16_t step,IOReturn result);
-    bool allowed(uint64_t now);
     uint32_t rd(uint8_t window,uint32_t offset) const {return io_.read32(io_.context,window,offset);}
     void wr(uint8_t window,uint32_t offset,uint32_t value) const {io_.write32(io_.context,window,offset,value);}
     bool pollGpu(uint32_t dword,uint32_t mask,uint32_t timeoutUs);
@@ -221,7 +219,6 @@ private:
     bool qualificationSafeLow_=false;
     void (*unsafe_)(void *,A830ExitOrigin)=nullptr;
     void *unsafeContext_=nullptr;
-    uint64_t history_[4]={};            /* start times of the recent recoveries */
     /* watchdog */
     uint64_t wdLastProgress_=0;
     uint32_t wdFence_=0,wdRptr_=0,wdIb1Rem_=0,wdProgressRetries_=0;
@@ -237,10 +234,6 @@ void adreno830_recovery_report(uint8_t cause,uint64_t detail);
 uint8_t adreno830_recovery_gate(void);
 /* Handoff to the ABI gate, from report publication until the worker has stopped admission. */
 bool adreno830_recovery_report_pending(void);
-/* UniXNU-piano (2026-11-22): 1 (the default) the recoveries replay the jobs of innocent clients, 0 every job in flight fails as before
- * (piano-gpu-recovery-replay=0, machdep.piano_gpu_recovery_replay: an A/B switch). Read at each recovery's start; any context. */
-void adreno830_recovery_set_replay(uint32_t on);
-uint32_t adreno830_recovery_replay_mode(void);
 /* The running device's recovery counters (false before init): machdep.piano_gpu_recovery. */
 bool adreno830_recovery_stats(A830RecoveryStats *out);
 #ifdef ADRENO830_MACOS

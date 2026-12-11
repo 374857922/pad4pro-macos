@@ -160,7 +160,7 @@ struct A830SmmuConfig {
 
 class A830Smmu final {
 public:
-    enum : unsigned {MaxBanks=8,MaxStreams=8,StormLimit=64,SyncSpin=10,SyncBudgetUs=10000,SyncBackoffMaxUs=1024};
+    enum : unsigned {MaxBanks=8,MaxStreams=8,StormLimit=64,SyncSpin=10,SyncBudgetUs=1000000,SyncBackoffMaxUs=1024};   /* Linux arm-smmu.h TLB_SPIN_COUNT, TLB_LOOP_TIMEOUT */
     struct Bank {                     /* one context bank this driver owns; the interrupt context of contextIrq */
         A830Smmu *owner;
         uint32_t intid;

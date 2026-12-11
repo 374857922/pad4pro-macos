@@ -66,9 +66,6 @@ void boot(uint32_t maxMhz = 1100, uint8_t skinTable = 1)
 
   A830DcvsConfig config;
   config.qualificationR3b = config.qualification607 = config.kgsl = config.acd = true;
-  config.maxGiven = true;
-  config.maxLevel = 14;
-  config.maxMhz = maxMhz;
   config.minMhz = 222;
   config.initialLevel = 1;
   config.windowMs = 10;
@@ -78,6 +75,7 @@ void boot(uint32_t maxMhz = 1100, uint8_t skinTable = 1)
   ops.qualificationService = [](void *, uint64_t now) { guard.checkLease(now); };
   ops.qualificationThermal = [](void *) { return guard.thermalSnapshot(); };
   CHECK(dcvs.init(config, table, gIo, gPowerEnv, ops, &power, &recovery, nullptr) == kIOReturnSuccess);
+  if (maxMhz < 1100) adreno830_dcvs_set_ceiling(maxMhz * 1000);   // a user's lower ceiling is an external one
   CHECK(dcvs.start() == kIOReturnSuccess);
 }
 

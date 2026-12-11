@@ -22,35 +22,6 @@ IOReturn refuse(A830VoteTables *out,uint32_t step,uint32_t value,uint32_t resour
     return result;
 }
 
-/* annibale's GPU levels (kernel-sequences section 14 row 2 and 15.1 item 1; K/adreno8_cx.c:117-121 adreno8_boot_speeds):
- * the points all six K90 DT bins share, none with a qcom,acd-level, as {kHz, vlvl, DDR index}. GMU level g is entry g - 1. */
-struct AnnibaleLevel {uint32_t khz,vlvl;uint8_t bus;};
-constexpr AnnibaleLevel AnnibaleLevels[A830VotesAnnibaleLevels]={{160000,0x32,2},{222000,0x34,2},{342000,0x38,3}};
-
-/* The annibale profile's table: each of its three points must be in the board's selected table with the same kHz, vlvl
- * and DDR index (they are on PKX110: ARCHITECTURE 4.1.4); kept with one DDR index and no ACD value (annibale votes
- * {1, level, bus} and never sends ACD, K/adreno8_hfi.c:553,658). */
-IOReturn annibaleLevels(A830VoteTables *out)
-{
-    Adreno830Level picked[A830VotesAnnibaleLevels]={};
-    for(unsigned i=0;i<A830VotesAnnibaleLevels;++i) {
-        const AnnibaleLevel &want=AnnibaleLevels[i];
-        unsigned k=0;
-        while(k<out->levels && out->level[k].khz!=want.khz)++k;
-        if(k==out->levels || out->level[k].vlvl!=want.vlvl || out->level[k].bus!=want.bus)
-            return refuse(out,A830VotesStepLevels,i+1,want.khz,kIOReturnUnsupported);
-        picked[i]=out->level[k];
-        picked[i].bus_min=picked[i].bus_max=want.bus;
-        picked[i].acd=0;
-    }
-    memset(out->level,0,sizeof out->level);
-    for(unsigned i=0;i<A830VotesAnnibaleLevels;++i)out->level[i]=picked[i];
-    out->levels=A830VotesAnnibaleLevels;
-    out->initial=A830VotesAnnibaleInitial;   /* 160 MHz: the first vote {1, 1, 2} (K/adreno8_hfi.c:553) */
-    out->fused=0;
-    return kIOReturnSuccess;
-}
-
 /* The GX (index = GMU level) and CX vote tables, ARCHITECTURE 4.7.7. */
 IOReturn voteTables(const Sm8750RpmhResources &res,const Adreno830Board &board,A830VoteTables *out)
 {
@@ -186,7 +157,7 @@ void copyLevels(const Sm8750GpuLevelTable &table,A830VoteTables *out)
 
 uint32_t optionsOf(const Adreno830Board &board)
 {
-    return ((board.knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u)|(board.knobs.maxlevel?uint32_t(A830VotesFullTable):0u);
+    return (board.knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u;
 }
 }
 
@@ -364,15 +335,9 @@ IOReturn A830Votes::build(const Sm8750RpmhResources &res,const Adreno830Board &b
         if(!levels.levels[i].khz || !levels.levels[i].vlvl || (i && levels.levels[i].khz<=levels.levels[i-1].khz))
             return refuse(out,A830VotesStepLevels,i,levels.levels[i].khz,kIOReturnBadArgument);
     copyLevels(levels,out);
-    if(annibale && !(options&A830VotesFullTable)) {
-        const IOReturn narrowed=annibaleLevels(out);
-        if(narrowed!=kIOReturnSuccess)return narrowed;
-    } else if(annibale) {
-        /* pagani-gpu-maxlevel: the design's whole table (levels, bus mapping, ACD values); the first vote stays annibale's
-         * 160 MHz level, {1, 1, 2} on PKX110 (S5 picks it the same way). */
-        const uint8_t first=A830Votes::levelAtOrAbove(*out,AnnibaleLevels[0].khz/1000u);
-        out->initial=first?first:1;
-    }
+    /* The board's selected table is the GMU's in both profiles: every level the fuse selected, with its DT bus mapping and ACD
+     * value (the ACD table goes out only when the AOSS handshake succeeded, S5). The first vote stays the slowest level. */
+    if(annibale)out->initial=1;
     IOReturn result=voteTables(res,board,out);
     if(result==kIOReturnSuccess)result=bwMessage(res,board,out);
     if(result==kIOReturnSuccess)result=acdMessage(out);

@@ -33,10 +33,7 @@ OSDefineMetaClassAndStructors(AGXAccelerator,IOAcceleratorES)
 IOReturn AGXAccelerator::newUserClient(task_t owningTask,void *securityID,UInt32 type,OSDictionary *properties,
     IOUserClient **handler)
 {
-    /* sheng-gpu-metal-opens: connections ever granted to each process that runs the plugin (0 = unlimited; ARCHITECTURE 3.6). */
-    unsigned limit=40;
-    PE_parse_boot_argn("sheng-gpu-metal-opens",&limit,sizeof(limit));
-    return native_adreno_new_user_client(this,owningTask,securityID,type,properties,handler,limit);
+    return native_adreno_new_user_client(this,owningTask,securityID,type,properties,handler);
 }
 OSObject *AGXAccelerator::copyProperty(const OSSymbol *key) const
 {

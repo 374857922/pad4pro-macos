@@ -7,8 +7,8 @@
 /* UniXNU-piano (macOS 27, compiled with ADRENO830_MACOS): the GPU's part of a system suspend, piano-gpu-suspend=1 (UniXNU-piano
  * docs/drivers/gpu.md "System suspend", docs/power.md §4, package/include/PianoPowerContract.h). Four steps, each on the thread
  * the system runs it on, in this order:
- *   1. kOff (setPowerState, the power tree's thread): the submission gate shut, the GPU quiet within idleWaitMs (no holder,
- *      everything retired, a recovery in progress waited out), then A830PowerState's full slumber (PREPARE_SLUMBER, the RSCC
+ *   1. kOff (setPowerState, the power tree's thread): the submission gate shut, the GPU quiet (no holder, everything retired; a
+ *      hang is ended by the hang detection and the recovery, after which the GPU is idle), then A830PowerState's full slumber (PREPARE_SLUMBER, the RSCC
  *      sleep that drops the GMU's own GX, CX and DDR votes through the GPU's RSC, GBIF halt, the CX power-off). The GPU then
  *      stays asleep: no submission, touch, screen or IFPC wake, and no idle vote, until step 4 (A830PowerState::suspend).
  *   2. the platform sleep action (IOCPUSleepKernel's PreSleep, after every driver of the power tree acknowledged its kOff): the
@@ -21,9 +21,9 @@
  *   3. the platform wake action (PostResume, before any driver's kOn): the rails back to what was held, then the DDR.
  *   4. kOn: the votes again if step 3 did not run or failed, the gate open and, with eagerWake, the GPU woken at once (its first
  *      frame then waits for nothing; the wake's time is reported against wakeBoundMs).
- * A failure in 1 leaves the GPU as it was (busy: nothing changed) or with the recovery (a failed slumber entry: kOff waits for it
- * to bring the GPU back), never half down, and ends the GPU's participation for the boot; the system suspend goes on without the
- * GPU's share (k27 0062 has no cancel a driver could ask for). A failure in 2 puts back what went down; in 3 it is tried again in 4.
+ * A failed slumber entry in 1 gives the GPU to the recovery (kOff waits for it to finish) and asks the kernel to cancel this sleep
+ * (pianopower::cancelSystemSleep, k27 0064): the GPU is up, so the system must not report itself asleep. The next sleep tries again.
+ * A failure in 2 puts back what went down; in 3 it is tried again in 4.
  * The votes stay ACTIVE-only: what persists through the sleep is these lowered values (no SLEEP/WAKE TCS is written here). */
 
 /* The display's scanout as the power contract reads it (PianoPowerContract.h pianopower::displayScanout). */
@@ -34,13 +34,11 @@ enum : uint32_t {A830SuspendDisplayRailVlvl=0x140};
 
 struct A830SuspendConfig {
     bool enabled=false;          /* piano-gpu-suspend=1 */
-    uint32_t idleWaitMs=500;     /* piano-gpu-suspend-idle-ms: quiet within this or the suspend goes on without the GPU (50..2000) */
     uint32_t railVlvl=0x140;     /* piano-gpu-suspend-rails: host CX/MX while suspended (RPMh vlvl); 0: the rails' votes gone */
     uint8_t ddrFloorLevel=5;     /* the display's DDR floor while it scans (piano-gpu-idle-ddr's level) */
     bool eagerWake=true;         /* piano-gpu-suspend-wake: wake the GPU in kOn (0: the first submission wakes it) */
     uint32_t wakeBoundMs=100;    /* piano-gpu-suspend-wake-ms: a wake slower than this is reported as over the bound */
     uint32_t displayWaitMs=300;  /* PreSleep: how long to wait for PianoDpu's panel sleep to finish (it runs on its own thread) */
-    bool cancel=false;           /* piano-gpu-suspend-cancel=1 (UniXNU-piano, 2026-11-12): a failed entry cancels the sleep (0064) */
     uint32_t failTest=0;         /* piano-gpu-suspend-fail-test=N: suspend N counts as a failed entry, the GPU untouched (a test) */
 };
 
@@ -74,29 +72,25 @@ enum A830SuspendPhase : uint8_t {A830SuspendUp,A830SuspendGpuDown,A830SuspendVot
 /* kOff's outcome. */
 enum A830SuspendOutcome : uint8_t {
     A830SuspendOk,          /* the GPU is down (full slumber, gate shut) */
-    A830SuspendOff,         /* not participating: piano-gpu-suspend=0, the GPU not running, or blocked by an earlier failure */
-    A830SuspendBusy,        /* still busy after idleWaitMs: nothing changed */
-    A830SuspendFailed,      /* the slumber entry failed: the recovery has the GPU (kOff waited for it); participation off for the boot */
+    A830SuspendOff,         /* not participating: piano-gpu-suspend=0 or the GPU not running */
+    A830SuspendFailed,      /* the slumber entry failed: the recovery has the GPU (kOff waits for it); the sleep is cancelled */
     A830SuspendLost,        /* the GPU is lost: nothing of it is touched, its votes stay */
 };
 
 struct A830SuspendMachine {
     uint8_t phase=A830SuspendUp;
-    bool blocked=false;          /* a failed entry: no participation for the rest of the boot */
     uint8_t last=A830SuspendOff; /* the last kOff outcome */
     uint32_t suspends=0,refusals=0,voteDowns=0,voteFailures=0,wakes=0,wakeFailures=0,overBound=0;
     uint32_t lastWakeUs=0,maxWakeUs=0;
-    bool sleepWanted() const {return phase==A830SuspendUp && !blocked;}
+    bool sleepWanted() const {return phase==A830SuspendUp;}
     void sleepDone(uint8_t outcome)
     {
         last=outcome;
         if(outcome==A830SuspendOk) {phase=A830SuspendGpuDown;++suspends;return;}
         if(outcome!=A830SuspendOff)++refusals;
-        if(outcome==A830SuspendFailed)blocked=true;
     }
-    /* UniXNU-piano (2026-11-12, docs/power.md 3.7): the outcome a system sleep must not go on with, for the board's opt-in cancel
-     * (piano-gpu-suspend-cancel=1, k27 0064's piano-sleep-cancel=1): a failed slumber entry (the recovery had the GPU, possibly still
-     * running it when the CPUs would freeze). Busy, lost or off cost only the GPU's share of the saving: no cancel. */
+    /* A system sleep must not go on with the GPU up after a failed slumber entry (the cancel is k27 0064's). Lost or off: nothing of
+     * the GPU is powered by this driver's votes beyond what the loss left; no cancel. */
     static bool cancelWanted(uint8_t outcome) {return outcome==A830SuspendFailed;}
     bool votesDownWanted() const {return phase==A830SuspendGpuDown;}
     void votesDownDone(bool ok) {if(ok) {phase=A830SuspendVotesDown;++voteDowns;} else ++voteFailures;}
@@ -194,7 +188,7 @@ struct A830RsccSnap;
 extern "C" {
 #endif
 /* The orchestrator's steps (Adreno830Start.cpp; thread context; NotReady before S10 bound the power state). */
-int32_t adreno830_suspend_gpu(uint32_t idleWaitMs,A830SuspendReport *report);
+int32_t adreno830_suspend_gpu(A830SuspendReport *report);
 int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
 int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);

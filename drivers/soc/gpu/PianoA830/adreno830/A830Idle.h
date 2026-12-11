@@ -36,9 +36,8 @@
  *      3.28 GB/s average, 4.26 GB/s peak (the 2310-line vertical total), and its DPU at least 0.8 GB/s peak: level 5 is above all three.
  *      NOM_L1 for CX and MX: the same DT holds MMCX at NOM_L1 for the boot framebuffer (the MDP at 575 MHz), and on SM8750 MMCX has CX
  *      as its parent domain, so Linux keeps CX at NOM_L1 while the panel is lit; UFS at HS-G5 (403 MHz), USB and PCIe Gen3 need NOM.
- *      MMCX itself is never voted by this driver (what the boot stages voted stays). A failed vote ends the idle votes for the boot (the
- *      held votes are put back first, best effort); a failed slumber entry or wake ends the slumber for the boot (A830PowerState, after
- *      the recovery).
+ *      MMCX itself is never voted by this driver (what the boot stages voted stays). A failed Down puts the held votes back and is
+ *      tried again after the next activity; a failed slumber entry or wake goes to the recovery, after which slumber goes on.
  * Slumber and the lowered host votes never ran on any hardware before piano (Adreno830 PROGRESS: the slumber rounds of M13 were never
  * run on the 13T; Linux slumbers this GPU 66 ms after its last work and runs IFPC): level 1 is the default; level 2 is the A/B's
  * (docs/drivers/gpu.md, "GPU idle power"). */
@@ -71,11 +70,12 @@ enum A830IdleAction : uint8_t {A830IdleKeep,A830IdleDown,A830IdleUp};
 
 /* The idle votes' state (the DCVS thread's alone). step: quiet = nothing in flight and no holder, the GPU up or asleep (not being
  * recovered); lastActivity = the newest submission's time (ns, may be later than now: it was stamped after now was read). Returns the
- * action and sets *next to the time of the next look it needs (0: none). done: the action's outcome; a failure blocks the idle votes for
- * the boot (an Up that failed leaves them recorded down: the caller tries Up again on the next activity, a failed Down is not retried). */
+ * action and sets *next to the time of the next look it needs (0: none). done: the action's outcome. A failed Up leaves them recorded down
+ * (the next look tries Up again); a failed Down (its votes put back by the caller) is tried again after the next submission's quiet time,
+ * not before: nothing has changed until then. */
 struct A830IdleVotes {
-    bool down=false,blocked=false;
-    uint64_t downAt=0,activityAtDown=0;
+    bool down=false,failedDown=false;
+    uint64_t downAt=0,activityAtDown=0,activityAtFailure=0;
     uint32_t downs=0,ups=0,failures=0;
     A830IdleAction step(uint64_t now,bool quiet,uint64_t lastActivity,uint32_t idleMs,uint64_t *next)
     {
@@ -86,7 +86,7 @@ struct A830IdleVotes {
             if(!quiet || lastActivity!=activityAtDown)return A830IdleUp;
             return A830IdleKeep;
         }
-        if(blocked || !quiet)return A830IdleKeep;
+        if(!quiet || (failedDown && lastActivity==activityAtFailure))return A830IdleKeep;
         if(lastActivity>now || now-lastActivity<wait) {
             if(next)*next=lastActivity+wait;
             return A830IdleKeep;
@@ -96,11 +96,13 @@ struct A830IdleVotes {
     void done(A830IdleAction action,bool ok,uint64_t now,uint64_t lastActivity)
     {
         if(action==A830IdleDown) {
+            failedDown=!ok;
             if(ok) {down=true;downAt=now;activityAtDown=lastActivity;++downs;}
-            else {blocked=true;++failures;}
+            else {activityAtFailure=lastActivity;++failures;}
         } else if(action==A830IdleUp) {
-            if(ok) {down=false;++ups;}
-            else {blocked=true;++failures;}
+            if(ok)down=false;
+            if(ok)++ups;
+            else ++failures;
         }
     }
 };
@@ -121,8 +123,7 @@ enum A830IdleEventKind : uint8_t {
     A830IdleEventUp,        /* back up after they held downMs */
     A830IdleEventSlumber,   /* the GPU slumbered (A830PowerState P1), entryUs */
     A830IdleEventWake,      /* woke after asleepMs, the wake (what the first submission waited) wakeUs */
-    A830IdleEventFailed,    /* a vote failed (result: the Sm8750Rpmh status); the idle votes are off for the boot */
-    A830IdleEventSlumberOff,/* a slumber or a wake failed (A830PowerState); P1 is off for the boot */
+    A830IdleEventFailed,    /* a vote failed (result: the Sm8750Rpmh status); tried again after the next activity */
     A830IdleEventSummary,   /* the last minute: counts, time down, the longest wake */
     A830IdleEventFloor,     /* S10, mode 2: the boot DDR vote dropped to the display's floor (result 0) or could not (result) */
 };

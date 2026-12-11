@@ -455,6 +455,7 @@ struct RecoveryHarness {
     uint32_t failInflightResult = 3;
     IOReturn discardResult = kIOReturnSuccess;
     unsigned gateCalls = 0, failCalls = 0, discardCalls = 0, cpStarts = 0;
+    IOReturn cpResult = kIOReturnSuccess;
     uint8_t lastGate = 0xff, stateAtGate = 0xff;
     std::vector<uint8_t> gateStates;
 
@@ -464,6 +465,7 @@ struct RecoveryHarness {
         nowNs = 1000000;
         adreno830_status = Adreno830Status{};
         gateCalls = failCalls = discardCalls = cpStarts = 0;
+        cpResult = kIOReturnSuccess;
         lastGate = 0xff;
         gateStates.clear();
 
@@ -493,7 +495,7 @@ struct RecoveryHarness {
         pops.hfiSend = [](void *, uint8_t, const uint32_t *, uint8_t) -> IOReturn { return kIOReturnSuccess; };
         pops.cpStart = [](void *c, uint32_t, uint16_t *) -> IOReturn {
             ++static_cast<RecoveryHarness *>(c)->cpStarts;
-            return kIOReturnSuccess;
+            return static_cast<RecoveryHarness *>(c)->cpResult;
         };
         pops.secureResume = [](void *, uint16_t *) -> IOReturn { return kIOReturnSuccess; };
         pops.irqEnable = [](void *, uint32_t, bool) {};
@@ -528,7 +530,6 @@ struct RecoveryHarness {
         };
 
         A830RecoveryConfig rc{};
-        rc.enabled = true;
         rc.replay = replay;
         CHECK(power.init(A830PowerConfig{}, io, env, pops) == kIOReturnSuccess);
         CHECK(rec.init(rc, io, env, pops, rops, &power) == kIOReturnSuccess);
@@ -564,6 +565,27 @@ void testPlanUnavailableAndLegacyDiscard()
     CHECK(h.discardCalls == 1 && !h.rec.lost() && h.lastGate == A830GateOpen);
 
     std::puts("PASS: PlanUnavailable forces final loss; recoverable path never publishes A830Lost; legacy calls discardInflight");
+}
+
+/* How often the GPU hangs is no reason to give it up: hangs 1 s apart all recover (Linux recover_worker has no global limit);
+ * only a recovery step that fails (here the CP restart) is final. */
+void testRepeatedHangsRecoverAndOnlyStepFailureLoses()
+{
+    RecoveryHarness h;
+    h.setup(true);
+    for (unsigned i = 0; i < 6; ++i) {
+        h.nowNs += 1000000000ull;
+        h.rec.report(A830FaultHang, i);
+        CHECK(h.rec.runPending() == kIOReturnSuccess);
+        CHECK(!h.rec.lost() && h.lastGate == A830GateOpen && adreno830_status.state != A830Lost);
+    }
+    CHECK(h.rec.stats().recoveries == 6 && h.rec.stats().failures == 0 && h.cpStarts == 6);
+    h.cpResult = kIOReturnTimeout;
+    h.nowNs += 1000000000ull;
+    h.rec.report(A830FaultWatchdog, 7);
+    CHECK(h.rec.runPending() != kIOReturnSuccess);
+    CHECK(h.rec.lost() && h.lastGate == A830GateLost && h.rec.stats().failures == 1);
+    std::puts("PASS: six hangs in 6 s all recover; only a failed recovery step (CP restart) loses the GPU");
 }
 
 void testOrphanReclaimMountAndContextScopedClose()
@@ -615,6 +637,7 @@ int main()
     testCulpritIsolationAndCpNopReplay();
     testRecoveringWaiterWakeup();
     testPlanUnavailableAndLegacyDiscard();
+    testRepeatedHangsRecoverAndOnlyStepFailureLoses();
     testOrphanReclaimMountAndContextScopedClose();
     a830HostShutdown();
     return 0;

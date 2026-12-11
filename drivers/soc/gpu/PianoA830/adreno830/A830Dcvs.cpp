@@ -59,25 +59,19 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     if(config.qualification607 && (!recovery || !adreno830_annibale()))return kIOReturnBadArgument;
     config_=config;table_=table;io_=io;env_=env;ops_=ops;power_=power;recovery_=recovery;tsens_=tsens;
     stats_={};forceVote_=false;highStreakNs_=l7StreakNs_=0;
-    annibale_=adreno830_annibale();hot_=false;stopped_=false;
+    annibale_=adreno830_annibale();refusedLevel_=refusedBus_=0;refusedWindow_=0;
     stats_.annibale=annibale_;
     Sm8750ThermalInit(&thermal_);
     level_=config.initialLevel;bus_=config.initialBus;
     floor_=levelAtLeast(config.minMhz*1000u);
     sustainLevel_=config.sustainKhz?levelAtMost(config.sustainKhz):table.count;
     setAcd(config.acd);
-    /* Until a sensor reads valid the zone is Unknown: start under its cap; the first reading decides (design: the top at once
-     * when it is at least 5 C below the target). The annibale rule starts cool, as the K90 port does; the first window's
-     * reading decides (no usable reading: 160 MHz at once). */
-    thermalFloor_=levelAtLeast(config.thermalFloorKhz);
-    emergencyLevel_=levelAtMost(config.thermalEmergencyKhz);
-    unreadableLevel_=levelAtMost(Sm8750ThermalUnreadableCapKhz);
-    thermalCeiling_=annibale_?table_.count:unreadableLevel_;
-    filtered16_=trendRef16_=0;filterValid_=emergency_=false;trend_=0;trendAt_=coolSince_=recoverAt_=0;
+    /* No temperature decision here (the external ceiling is the thermal control's); the R3b qualification guard alone sets this. */
+    thermalCeiling_=table_.count;
     __atomic_store_n(&published_,0u,__ATOMIC_RELEASE);
     policy_=level_;
     haveSample_=false;down_=saturated_=0;raisedLast_=false;idle_=false;
-    wakeUntil_=touchUntil_=lateUntil_=retryAt_=0;lateLevel_=0;lastBusyPermille_=0;windowBusyNs_=burstBusyNs_=0;
+    wakeUntil_=touchUntil_=lateUntil_=0;lateLevel_=0;lastBusyPermille_=0;windowBusyNs_=burstBusyNs_=0;
     submits_=seenSubmits_=vsyncs_=windowVsyncs_=late_=seenLate_=underrunTotal_=seenUnderruns_=0;
     lastSubmitNs_=lastVsyncNs_=lastWindow_=0;touchPrimed_=false;
     inputFloorKhz_=config.inputFloorKhz;boostKhz_=0;boostUntilNs_=0;
@@ -105,23 +99,19 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
 void A830Dcvs::setAcd(bool running)
 {
     config_.acd=running;
-    // The selected OPP table is the ceiling. User caps remain available for comparisons.
-    uint32_t maxKhz=config_.maxGiven?config_.maxMhz*1000u:table_.levels[table_.count-1].khz;
-    if(config_.maxLevel) {
-        /* pagani-gpu-maxlevel=n: GMU level n (beyond the table: its top) replaces the default maximum and the annibale
-         * 342 MHz; an explicit pagani-gpu-dcvs-max still lowers it, the ACD-off ceiling below still applies. */
-        const uint32_t levelKhz=table_.levels[min8(config_.maxLevel,table_.count)-1].khz;
-        maxKhz=config_.maxGiven && config_.maxMhz*1000u<levelKhz?config_.maxMhz*1000u:levelKhz;
-    }
+    /* The selected table's top, lowered only by a hardware precondition (ACD). */
+    uint32_t maxKhz=table_.levels[table_.count-1].khz;
+    uint8_t why=0;
     if(!running) {
-        // OPPs carrying an ACD setting require the AOSS and GMU handshake. If it
-        // fails, retain the fastest OPP without that dependency, not an arbitrary cap.
+        /* A level with a qcom,acd-level runs only with ACD (the AOSS QMP message and the GMU's ACD table, S1/S5): without it the
+         * fastest level that has none. */
         uint32_t withoutAcd=table_.levels[0].khz;
         for(unsigned i=0;i<table_.count;++i)
             if(!table_.levels[i].acd)withoutAcd=table_.levels[i].khz;
-        if(maxKhz>withoutAcd)maxKhz=withoutAcd;
+        if(maxKhz>withoutAcd) {maxKhz=withoutAcd;why|=A830DcvsCeilingAcdOff;}
     }
     knobCeiling_=levelAtMost(maxKhz);
+    stats_.ceilingWhy=why;
     if(floor_>knobCeiling_)floor_=knobCeiling_;
 }
 
@@ -580,20 +570,13 @@ uint8_t A830Dcvs::decide(uint64_t now,uint32_t busyPermille,bool active)
     const uint64_t demand=current*busyPermille/config_.targetBusyPermille;
     uint8_t policy=policy_;
     bool raised=false;
-    /* Under thermal pressure (design: the filtered temperature within 5 C of the target or above it) the up rules step one
-     * level per window at most: fewer bursts to levels the thermal loop then has to take back. */
-    const uint8_t oneUp=min8(uint8_t(level_+1),table_.count);
-    const bool pressure=thermalPressure();
     if(busyPermille>=config_.upBusyPermille) {
         const uint8_t jump=min8(uint8_t(level_+config_.upJump),table_.count);
         const uint8_t needed=levelAtLeast(uint32_t(demand*config_.upBoostPermille/1000));
-        uint8_t up=max8(jump,needed);
-        if(pressure && up>oneUp) {up=oneUp;++stats_.pressureSteps;}
-        policy=max8(up,policy);
+        policy=max8(max8(jump,needed),policy);
         raised=true;
     } else if(demand>current) {
-        uint8_t needed=levelAtLeast(uint32_t(demand*config_.upMarginPermille/1000));
-        if(pressure && needed>oneUp) {needed=oneUp;++stats_.pressureSteps;}
+        const uint8_t needed=levelAtLeast(uint32_t(demand*config_.upMarginPermille/1000));
         if(needed>policy) {policy=needed;raised=true;}
     } else if(policy<level_ && demand>khz(policy)) {
         /* Under a boost: the governor level follows demand, so that the boost ends at the level the load needs, not at the floor. */
@@ -760,11 +743,11 @@ void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille
 {
     power_->limitQualification(level,bus,A830ExitContext::Dcvs);
     if(!level || level>table_.count)return;
-    if(stopped_)return;              /* annibale: an unacknowledged vote ended the changes (the target stays level_) */
     power_->setTarget(level,bus);    /* sent as HFI M9 if the GMU starts before this vote goes out */
     const bool force=config_.qualification607 && __atomic_exchange_n(&forceVote_,false,__ATOMIC_ACQ_REL);
     if(level==level_ && bus==bus_ && !force)return;
-    if(now<retryAt_)return;
+    /* The GMU refused this very vote: it goes again with the next window's decision, not on every tick before it. */
+    if(level==refusedLevel_ && bus==refusedBus_ && stats_.windows==refusedWindow_ && !force)return;
     /* bw: the bus level under KGSL's no-AB mark 0xFFFF0000 (design), or alone (annibale, section 14 row 24); the AB vote
      * replaces the mark when the GMU takes one. */
     uint32_t bw=annibale_?uint32_t(bus):bus|A830_HFI_BW_NO_AB;
@@ -813,16 +796,18 @@ void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille
             lastAccount_=env_.nowNs(env_.context);
             return;
         }
-        if(annibale_) {
-            /* annibale (kernel-sequences 13): a vote the GMU did not acknowledge ends the frequency changes for this boot;
-             * the GPU keeps the level it acknowledged last, and so does the next GMU start (HFI M9 of the target). */
-            stopped_=true;stats_.votesStopped=true;
-            power_->setTarget(level_,bus_);
+        /* The GPU stays at the level the GMU acknowledged last (Linux a6xx_gmu_set_freq: dev_err, gmu->freq unchanged). No answer
+         * at all (no ACK, a GMU fault: A830ReturnNotResponding from the perfVote op) is a GMU failure: the recovery's. An error
+         * answer is logged by the op; the next window's decision votes again. */
+        if(result==A830ReturnNotResponding && recovery_) {
+            ++stats_.voteTimeouts;
+            recovery_->report(A830FaultHfi,uint32_t(result));
             return;
         }
-        retryAt_=now+ms(config_.voteRetryMs);   /* keep the current level; try again later */
+        refusedLevel_=level;refusedBus_=bus;refusedWindow_=stats_.windows;
         return;
     }
+    refusedLevel_=refusedBus_=0;
     account(now);
     level_=level;bus_=bus;
 #if defined(ADRENO830_MACOS) && !defined(ADRENO830_HOST_TEST)
@@ -837,102 +822,25 @@ void A830Dcvs::sampleThermal(uint64_t now)
     if(config_.qualificationR3b) {
         const uint64_t s=ops_.qualificationThermal?ops_.qualificationThermal(ops_.context):0;
         thermalCeiling_=(s&(1ull<<40))?uint8_t(s):1;
-        hot_=false;stats_.thermalHot=false;
-        stats_.tempDeci=int16_t(s>>8);stats_.filteredDeci=int16_t(s>>24);
+        stats_.tempDeci=int16_t(s>>8);
         stats_.thermalCeiling=thermalCeiling_;stats_.limiting=thermalCeiling_<knobCeiling_;
         thermal_.last_deci=stats_.tempDeci;thermal_.ever_valid=(s&(1ull<<40))!=0;
         thermal_.zone=thermal_.ever_valid?Sm8750ThermalNormal:Sm8750ThermalUnknown;
         if(stats_.tempDeci>thermal_.peak_deci)thermal_.peak_deci=stats_.tempDeci;
-        stats_.zone=uint8_t(thermal_.zone);publishThermal(true);return;
+        stats_.zone=uint8_t(thermal_.zone);updateWakeTargets();publishThermal(true);return;
     }
     Sm8750TsensSample sample;
     const int read=Sm8750TsensReadGpu(tsens_,&sample);
     if(ops_.qualificationSample)ops_.qualificationSample(ops_.context,now,&sample);
-    Sm8750ThermalUpdate(&thermal_,read,&sample);   /* the zone (Unknown, Critical) and the last usable reading */
+    Sm8750ThermalUpdate(&thermal_,read,&sample);   /* the zone (Unknown, Critical) and the last usable reading: reported only */
     if(thermal_.ever_valid)stats_.tempDeci=thermal_.last_deci;
     stats_.zone=uint8_t(thermal_.zone);
-    const bool wasLimiting=thermalCeiling_<knobCeiling_;
-    if(annibale_) {
-        /* annibale (kernel-sequences 13, K90's processor rule applied to the GPU): hot at 70 C or without a usable reading
-         * (the zone keeps the last valid one through short VALID gaps), cool again only below 60 C; hot holds 160 MHz, down
-         * at once and back at once, as its speed rule does. */
-        if(thermal_.zone==Sm8750ThermalUnknown || thermal_.last_deci>=config_.annibaleHotDeci)hot_=true;
-        else if(thermal_.last_deci<config_.annibaleCoolDeci)hot_=false;
-        stats_.thermalHot=hot_;
-        thermalCeiling_=hot_?levelAtMost(config_.annibaleHotKhz):table_.count;
-    } else {
-        thermalLoop(now);
-    }
-    if(!wasLimiting && thermalCeiling_<knobCeiling_)++stats_.thermalCaps;
-    stats_.filteredDeci=filterValid_?filtered16_/16:0;stats_.trend=trend_;stats_.emergency=emergency_;
-    stats_.limiting=thermal_.zone!=Sm8750ThermalUnknown && thermalCeiling_<knobCeiling_;
-    updateWakeTargets();
+#ifdef ADRENO830_MACOS
+    stats_.limiting=externalCeiling_ && externalCeiling_<knobCeiling_;
+#else
+    stats_.limiting=false;
+#endif
     publishThermal(true);
-}
-
-void A830Dcvs::thermalLoop(uint64_t now)
-{
-    if(thermal_.zone==Sm8750ThermalUnknown) {
-        /* No usable reading (never, or Sm8750ThermalInvalidLimit windows in a row): 607 MHz for as long as that lasts (down at
-         * once, back up from an emergency one level per 500 ms); the loop starts over from the next reading. */
-        if(thermalCeiling_>unreadableLevel_)thermalCeiling_=unreadableLevel_;
-        else if(thermalCeiling_<unreadableLevel_ && now>=recoverAt_) {
-            ++thermalCeiling_;recoverAt_=now+ms(config_.thermalRecoverMs);
-        }
-        filterValid_=emergency_=false;trend_=0;coolSince_=0;
-        return;
-    }
-    const int32_t deci=thermal_.last_deci,target=config_.thermalTargetDeci,cool=target-config_.thermalBandDeci;
-    if(!filterValid_) {
-        filtered16_=trendRef16_=deci*16;trendAt_=now;trend_=0;filterValid_=true;coolSince_=0;
-        /* First reading: well below the target nothing has to be held back (the top at once); otherwise the loop works from
-         * the ceiling in effect. */
-        if(deci<=cool && thermal_.zone!=Sm8750ThermalCritical)thermalCeiling_=table_.count;
-    } else {
-        filtered16_+=(deci*16-filtered16_)/4;
-    }
-    const int32_t filtered16=filtered16_;
-    bool decide=false;
-    if(now-trendAt_>=ms(config_.thermalTrendMs)) {
-        /* The trend of the filtered reading over the window that ends now; one down decision per window. */
-        const int32_t delta=filtered16-trendRef16_,dead=config_.thermalTrendDeci*16;
-        trend_=int8_t(delta>dead?1:delta<-dead?-1:0);
-        trendRef16_=filtered16;trendAt_=now;
-        decide=true;
-    }
-    /* Emergency: the critical zone (105 C on the hottest reading, left below 100 C) drops at once and holds. */
-    if(thermal_.zone==Sm8750ThermalCritical) {
-        if(!emergency_) {emergency_=true;++stats_.emergencies;}
-        if(thermalCeiling_>emergencyLevel_)thermalCeiling_=emergencyLevel_;
-        coolSince_=0;recoverAt_=now+ms(config_.thermalRecoverMs);
-        return;
-    }
-    emergency_=false;
-    if(thermalCeiling_<thermalFloor_) {
-        /* Back from an emergency: up to the floor one level per 500 ms; below it the desktop is not fluid. */
-        if(now>=recoverAt_) {++thermalCeiling_;recoverAt_=now+ms(config_.thermalRecoverMs);++stats_.thermalUps;}
-        coolSince_=0;
-        return;
-    }
-    if(filtered16<=cool*16) {
-        /* At least 5 C below the target: up one level per 2 s of it (beyond the knob/ACD ceiling the steps change nothing). */
-        if(!coolSince_)coolSince_=now;
-        else if(now-coolSince_>=ms(config_.thermalUpMs) && thermalCeiling_<table_.count) {
-            ++thermalCeiling_;coolSince_=now;++stats_.thermalUps;
-        }
-        return;
-    }
-    coolSince_=0;
-    if(decide && filtered16>target*16 && trend_>=0) {
-        /* Above the target and not falling: one level down from the ceiling in effect, never below the floor. */
-        const uint8_t ceiling=min8(thermalCeiling_,knobCeiling_);
-        if(ceiling>thermalFloor_) {thermalCeiling_=uint8_t(ceiling-1);++stats_.thermalDowns;}
-    }
-}
-
-bool A830Dcvs::thermalPressure() const
-{
-    return !annibale_ && filterValid_ && filtered16_>=(config_.thermalTargetDeci-config_.thermalBandDeci)*16;
 }
 
 void A830Dcvs::publishThermal(bool active)
@@ -940,7 +848,7 @@ void A830Dcvs::publishThermal(bool active)
     uint32_t flags=0;
     if(active && thermal_.zone!=Sm8750ThermalUnknown) {
         flags|=A830ThermalValid;
-        if(thermalCeiling_<knobCeiling_)flags|=A830ThermalLimiting;
+        if(stats_.limiting)flags|=A830ThermalLimiting;
         if(thermal_.zone==Sm8750ThermalCritical)flags|=A830ThermalEmergency;
     }
     const int32_t deci=thermal_.ever_valid?thermal_.last_deci:0;
@@ -1010,11 +918,6 @@ void A830Dcvs::periodic(uint64_t now)
     uint16_t residency[Adreno830LevelMax];
     for(unsigned i=0;i<table_.count;++i)residency[i]=uint16_t(stats_.residency[i+1]);
     if(thermal_.ever_valid)adreno830_status_temperature(stats_.tempDeci);   /* " <t>C" at the end of the RUN row */
-    if(!annibale_) {   /* the design loop on the DCVS row: " T<target><trend>", "!" in an emergency */
-        const uint32_t trend=!filterValid_?A830StatusTrendNone:trend_>0?A830StatusTrendRising:trend_<0?A830StatusTrendFalling
-                                                                                                      :A830StatusTrendSteady;
-        adreno830_status_thermal(config_.thermalTargetDeci,trend,emergency_?A830StatusThermalEmergency:0u);
-    }
     adreno830_status_dcvs(khz(level_)/1000,stats_.busyPermille,level_,bus_,khz(floor_)/1000,khz(ceiling())/1000,1,table_.count,
                           residency);
 #if defined(ADRENO830_MACOS) && !defined(ADRENO830_HOST_TEST)

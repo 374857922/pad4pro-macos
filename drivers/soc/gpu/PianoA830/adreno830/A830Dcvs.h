@@ -6,7 +6,7 @@
 #include "Adreno830Board.h"
 #include "Sm8750Tsens.h"
 
-/* GPU frequency governor, thermal cap and the run-time service thread of the A830 (ARCHITECTURE 4.16, 5.3.6,
+/* GPU frequency governor, its ceilings and the run-time service thread of the A830 (ARCHITECTURE 4.16, 5.3.6,
  * IMPLEMENTATION_PLAN M11; M13 d for the ACD ceiling).
  *
  * Busy: the GMU XO power counter 0 (POWER_COUNTER_XOCLK_0_H/L, selected with countable 0x20 and enabled in S5, 4.7.8),
@@ -14,8 +14,7 @@
  * display reports TEs, 16 ms otherwise.
  * Policy (defaults, all in A830DcvsConfig): busy = ticks / (window x 19.2 MHz); demand = current x busy / 0.75.
  *   up: busy >= 0.90 -> at least two levels up and at least the level of demand x 1.25; otherwise demand above the
- *       current frequency -> the lowest level >= demand x 1.1; under thermal pressure (the filtered temperature within
- *       5 C of the target or above it) both rules step up one level per window at most;
+ *       current frequency -> the lowest level >= demand x 1.1;
  *   sustain: above 734 MHz only a load that kept the GPU at 90 % busy or more: 12 windows in a row (about 200 ms) at the top
  *       level reached so far allow one level more, however far the rules above ask (a burst stops at 734 MHz);
  *   down: one level after 4 consecutive windows (6 right after a step up) whose demand is <= 0.85 x the next lower level (above 734 MHz
@@ -34,39 +33,23 @@
  * second's mean fps did not follow the frequency, but the seconds at 115 fps or more did fall with busy (0-60 %: 31/126, 60-75 %: 9/60,
  * 75-85 %: 2/20, 85 % and up: 0/20), and the frames of a model fed that run's load were late by more than one frame twice as often at
  * 85 % as at 75 % (tests: testFrameHeadroom holds the 75 %). A correlation and a model, not a controlled test on the device.
- *   ceiling: pagani-gpu-dcvs-max (734 MHz while ACD is off; with ACD on and no explicit maximum, the table top) and the
- *       thermal ceiling below.
- * Thermal ceiling of the design profile (4.16, 2026-10-30): a closed loop around a target temperature instead of step caps.
- *   input: the hottest GPU sensor of each window (Sm8750Thermal), filtered (1/4 per window); its trend over 500 ms windows:
- *       rising above +0.2 C, falling below -0.2 C, else steady;
- *   down: one level per trend window while the filtered temperature is above the target (pagani-gpu-ttarget, 95 C) and
- *       not falling, never below 525 MHz (the floor that keeps the desktop fluid);
- *   up: one level per 2 s while it stays at least 5 C below the target (the dwell restarts when it leaves that band);
- *   between the two: the ceiling holds (the hysteresis band);
- *   emergency: Sm8750ThermalCritical (105 C, left below 100 C) -> 389 MHz at once and held; once left, back up to the floor
- *       one level per 500 ms;
- *   first reading (at start or after unreadable sensors): at least 5 C below the target -> the top at once, otherwise the
- *       loop works from the ceiling in effect; no usable reading (zone Unknown) -> 607 MHz for as long as that lasts.
- *   The ceiling, the target and the trend show on the DCVS row (" T80+", "!" in an emergency); adreno830_thermal_state()
- *   tells PaganiArmCpu's governor whether this ceiling limits the GPU (the CPU then gives up its top levels, 4.16).
+ *   ceiling: the selected table's top (1100 MHz on erhai's bin 2), as a hardware precondition the fastest level without an ACD
+ *       value when ACD did not come up (the AOSS QMP message refused or the GMU did not take the ACD table: 342 MHz on erhai's
+ *       table). setAcd() publishes which of the two holds (A830DcvsStats::ceilingWhy); Adreno830Start prints it at S10 and
+ *       machdep.piano_gpu_max_available_mhz reads the ceiling. A user's lower ceiling is an external one (below).
+ *   Below that: the external ceiling (adreno830_dcvs_set_ceiling: the system's thermal control, Sm8750Thermal, and the power
+ *       profile's slots). This driver makes no temperature decision of its own: the GPU sensors are read each window for the
+ *       status rows and adreno830_thermal_state() only.
  * Votes: GX_BW_PERF_VOTE {1, level, bus | 0xFFFF0000} only when the level or bus changes; the bus is the level's DT bus,
- * its bus-max while MDP underruns keep growing (5.3.6). A failed vote is counted and the level kept (retried after 1 s).
+ * its bus-max while MDP underruns keep growing (5.3.6). A vote the GMU answers with an error is counted and logged and the level
+ * kept (Linux a6xx_gmu_set_freq: dev_err, gmu->freq unchanged); the next window's decision votes again. A vote the GMU does not
+ * answer at all (no ACK, a GMU fault) is a GMU failure: it goes to the recovery (A830FaultHfi).
  * While the GMU sleeps the target is only recorded (A830PowerState::setTarget) and sent as HFI M9 at the next start.
- * pagani-gpu-dcvs=0 votes pagani-gpu-perf once and keeps it (still under the thermal and ACD ceilings).
+ * pagani-gpu-dcvs=0 votes pagani-gpu-perf once and keeps it (still under the ceilings).
  *
- * The annibale profile (A830Profile.h, read by init(); kernel-sequences section 13 and section 14 rows 24 and 38) keeps the
- * governor above and changes three things, as the REDMI K90 port runs it on the same SoC:
- *   ceiling: 342 MHz in the first round (no level above it was ever run under XNU); an explicit pagani-gpu-dcvs-max lifts
- *       it (still under the 734 MHz ACD-off ceiling);
- *   thermal: any GPU sensor at 70 C or more, or no usable reading (Sm8750Thermal zone Unknown), holds the GPU at 160 MHz
- *       until every sensor is below 60 C, and the ceiling comes back at once; the design's thermal loop above does not
- *       apply (nor its one-level up rule under pressure);
- *   votes: bw carries the bus level alone (no 0xFFFF0000), and a vote the GMU does not acknowledge ends the frequency
- *       changes for the boot (the GPU stays at the level it last acknowledged, also for the next GMU start).
- * pagani-gpu-maxlevel=n (A830DcvsConfig::maxLevel, both profiles; in the annibale profile S0 then hands over the whole DT
- * table): the knob ceiling is GMU level n (n beyond the table: its top) instead of pagani-gpu-dcvs-max's default and the
- * annibale 342 MHz; an explicit pagani-gpu-dcvs-max still lowers it, the ACD-off 734 MHz and the thermal ceilings still
- * apply. The governor, its boosts and the bus of each level (DT bus, bus-max under underruns) are the ones above.
+ * The annibale profile (A830Profile.h, read by init()) changes only the bandwidth word: bw carries the bus level alone (no
+ * 0xFFFF0000), as the REDMI K90 port votes (kernel-sequences section 14 row 24). Its table, ceiling and vote-failure handling are
+ * the ones above.
  *
  * The service thread (run()) also drives the rest of the run-time work: the pending recovery, slumber and touch
  * pre-wake (A830PowerState::tick), the hang watchdog every 500 ms while work is in flight, the fault poll of unwired
@@ -88,9 +71,7 @@ struct A830DcvsConfig {
     bool kgsl=false;
     /* boot knobs (ARCHITECTURE 3.6) */
     bool governor=true;                 /* pagani-gpu-dcvs (1); 0 = fixed at fixedLevel */
-    uint32_t minMhz=160,maxMhz=734;     /* pagani-gpu-dcvs-min / -max */
-    bool maxGiven=false;                /* pagani-gpu-dcvs-max was on the command line */
-    uint8_t maxLevel=0;                 /* pagani-gpu-maxlevel: 0 = the ceilings above; n = GMU level n (beyond: the top) */
+    uint32_t minMhz=160;                /* pagani-gpu-dcvs-min: the governor's floor */
     uint8_t fixedLevel=2;               /* pagani-gpu-perf */
     bool acd=false;                     /* ACD running (pagani-gpu-acd=1 and its HFI table acknowledged, 4.17 P3) */
     bool abVote=false;                  /* send an AB vote (needs HFI M7 GET_VALUE GMU_AB_VOTE == 1) */
@@ -123,19 +104,8 @@ struct A830DcvsConfig {
     uint32_t lateHoldMs=100;
     uint32_t deadlineLeadMs=3;          /* Linux msm_fence: trigger boost this long before a display fence deadline */
     uint32_t deadlineBoostHoldMs=50;    /* Linux msm_gpu_devfreq: hold the doubled clock and bus-max before handing back */
-    uint32_t acdOffMaxKhz=734000;
     uint32_t sustainKhz=734000;         /* the highest level a burst reaches; 0 = none (every level at once) */
     uint16_t sustainWindows=12;         /* saturated windows in a row at that level or above for one level more */
-    /* thermal loop of the design profile (4.16) */
-    int32_t thermalTargetDeci=950;      /* pagani-gpu-ttarget (whole C on the command line, x 10 here) */
-    int32_t thermalBandDeci=50;         /* up only this far below the target; thermal pressure from here up */
-    uint32_t thermalTrendMs=500;        /* trend window; one down step at most per window */
-    int32_t thermalTrendDeci=2;         /* filtered change over a trend window beyond +-this: rising / falling */
-    uint32_t thermalUpMs=2000;          /* up one level per this while the band below the target held */
-    uint32_t thermalFloorKhz=525000;    /* the loop's lowest ceiling outside an emergency */
-    uint32_t thermalEmergencyKhz=389000;/* Sm8750ThermalCritical (>= 105 C until below 100 C): at once */
-    uint32_t thermalRecoverMs=500;      /* after an emergency: back up to the floor one level per this */
-    uint32_t voteRetryMs=1000;
     uint32_t underrunHoldMs=10000;      /* bus-max and the raised host floor end after this long without growth */
     uint32_t statusMs=1000;             /* status rows, fault poll, memory row, underrun check */
 #if defined(ADRENO830_MACOS) || defined(ADRENO830_HOST_TEST)
@@ -144,11 +114,6 @@ struct A830DcvsConfig {
     uint32_t idleWindowMs=0;
 #endif
     uint32_t residencyMs=10000;         /* residency window of the DCVS row */
-    /* annibale profile (kernel-sequences 13, section 14 row 38) */
-    uint32_t annibaleMaxKhz=342000;     /* first-round ceiling while pagani-gpu-dcvs-max is not given */
-    int32_t annibaleHotDeci=700;        /* any sensor at or above (or no usable reading): held at annibaleHotKhz */
-    int32_t annibaleCoolDeci=600;       /* ... until the hottest sensor is below this */
-    uint32_t annibaleHotKhz=160000;
 };
 
 struct A830DcvsOps {
@@ -173,7 +138,7 @@ struct A830DcvsOps {
 };
 
 struct A830DcvsStats {
-    uint32_t windows,votes,voteFailures,wakeBoosts,touchBoosts,lateBoosts,deadlineBoosts,lateFrames,thermalCaps,busMaxEntries,floorRaises;
+    uint32_t windows,votes,voteFailures,voteTimeouts,wakeBoosts,touchBoosts,lateBoosts,deadlineBoosts,lateFrames,thermalCaps,busMaxEntries,floorRaises;
     uint32_t boostRequests;             /* requestBoost calls (piano-gpu-boost: input kexts, the CPU agent) */
     /* gpu-boost342c (machdep.piano_gpu_busy): bursts begun (a submission after the input hold ran out), submissions inside a burst
      * while the lowest level was voted, bursts sent to the top (burstTopMs); GPU busy time in all and at the lowest level (each
@@ -183,21 +148,17 @@ struct A830DcvsStats {
     uint32_t sustainHolds;              /* windows whose rules asked for more than the sustain limit */
     uint32_t touches,vsyncs,underruns;
     uint8_t level,bus,floor,ceiling,thermalCeiling,zone;
+    uint8_t ceilingWhy;                 /* A830DcvsCeiling*: what sets the knob ceiling (setAcd) */
     uint16_t busyPermille;              /* last status period */
     int32_t tempDeci;                   /* hottest GPU sensor, last valid read */
     uint64_t residencyHighLongestNs,residency607LongestNs;
     uint64_t residencyTotalNs[Adreno830LevelMax + 1];
     uint32_t residency[Adreno830LevelMax + 1];   /* permille of the last residency window, by GMU level */
     bool annibale;                      /* the annibale profile was in effect at init() */
-    bool thermalHot;                    /* annibale: held at 160 MHz by the 70/60 C rule */
-    bool votesStopped;                  /* annibale: an unacknowledged vote ended the frequency changes */
-    /* the design profile's thermal loop (4.16) */
-    int32_t filteredDeci;               /* filtered hottest sensor (0 before a reading) */
-    int8_t trend;                       /* over the last trend window: +1 rising, 0 steady, -1 falling */
-    bool emergency;                     /* Sm8750ThermalCritical: the ceiling held at 389 MHz */
-    bool limiting;                      /* the thermal ceiling is below the knob/ACD ceiling */
-    uint32_t thermalDowns,thermalUps,emergencies,pressureSteps;   /* loop steps, emergencies entered, up steps cut to one */
+    bool limiting;                      /* an external (thermal or power-profile) ceiling is below the knob ceiling */
 };
+/* Why the knob ceiling is where it is (A830DcvsStats::ceilingWhy): 0 = the table top. */
+enum : uint8_t {A830DcvsCeilingAcdOff=1u<<0};
 
 class A830Dcvs {
 public:
@@ -233,7 +194,7 @@ public:
     uint32_t submissions() const {return __atomic_load_n(&submits_,__ATOMIC_RELAXED);}
     void noteUnderruns(uint32_t total); /* MDP INTF1 underrun count (cumulative) */
     void park();                        /* a reset is coming: hold the lowest level and its bus from the next tick on */
-    void setAcd(bool running);          /* ACD came up or went away (ceiling) */
+    void setAcd(bool running);          /* ACD came up or went away: the knob ceiling and its reason (stats().ceilingWhy) */
 #ifdef ADRENO830_MACOS
     /* UniXNU-piano: the external ceiling (adreno830_dcvs_set_ceiling) changed: apply it at the next tick, which this wakes. */
     void noteCeiling();
@@ -250,8 +211,8 @@ public:
     uint8_t level() const {return level_;}
     uint8_t bus() const {return bus_;}
     uint8_t floorLevel() const {return floor_;}
-    uint8_t ceiling() const;            /* min(knob/ACD ceiling, thermal ceiling) */
-    uint8_t thermalCeiling() const {return thermalCeiling_;}
+    uint8_t ceiling() const;            /* min(knob/ACD ceiling, external ceiling, a boost's cap) */
+    uint8_t thermalCeiling() const {return thermalCeiling_;}   /* the table top; the R3b qualification guard's cap in that mode */
     uint8_t knobCeiling() const {return knobCeiling_;}   /* gpu/throttle1: the knob / ACD-off ceiling, for A830Bind */
     uint8_t policyLevel() const {return policy_;}        /* gpu/throttle1: the governor's own level before boosts and ceilings */
     const A830DcvsStats &stats() const {return stats_;}
@@ -267,9 +228,7 @@ private:
     void vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille);
     uint8_t fixedLevel() const;
     void updateWakeTargets();
-    void sampleThermal(uint64_t now);
-    void thermalLoop(uint64_t now);     /* the design profile's closed loop (4.16) */
-    bool thermalPressure() const;       /* design: filtered temperature at or above target - band */
+    void sampleThermal(uint64_t now);   /* the GPU sensors for the status rows and adreno830_thermal_state() */
     void publishThermal(bool active);   /* the word adreno830_thermal_state() reads */
     void sampleTouch(uint64_t now);
     void checkDeadlineBoost(uint64_t now,uint64_t *nextTrigger);
@@ -289,15 +248,12 @@ private:
     A830DcvsStats stats_{};
     bool initialized_=false,started_=false;
     bool forceVote_=false;
-    bool annibale_=false,hot_=false,stopped_=false;   /* the profile at init(); annibale thermal hold; votes ended */
+    bool annibale_=false;               /* the profile at init() */
     /* levels */
     uint8_t level_=0,bus_=0,floor_=1,knobCeiling_=1,thermalCeiling_=1;
-    /* thermal loop (design profile) */
-    uint8_t thermalFloor_=1,emergencyLevel_=1,unreadableLevel_=1;
-    int32_t filtered16_=0,trendRef16_=0;      /* filtered hottest sensor, deci-C x 16 */
-    bool filterValid_=false,emergency_=false;
-    int8_t trend_=0;
-    uint64_t trendAt_=0,coolSince_=0,recoverAt_=0;
+    /* a vote the GMU refused: not sent again before the next window's decision */
+    uint8_t refusedLevel_=0,refusedBus_=0;
+    uint32_t refusedWindow_=0;
     uint32_t published_=0;                    /* adreno830_thermal_state: deci-C (int16) | A830Thermal* flags << 16 */
     /* busy sampling */
     uint64_t lastTicks_=0,lastSample_=0;
@@ -310,7 +266,7 @@ private:
     uint32_t boostKhz_=0;uint64_t boostUntilNs_=0;   /* requestBoost: the floor and its end */
     uint32_t boostCapKhz_=0;uint64_t boostCapUntilNs_=0;   /* gpu/fullopp1: a boost's cap and its end */
     uint32_t inputFloorKhz_=0;            /* the input floor in force (config, then machdep.piano_gpu_input_floor) */
-    uint64_t wakeUntil_=0,touchUntil_=0,lateUntil_=0,retryAt_=0;
+    uint64_t wakeUntil_=0,touchUntil_=0,lateUntil_=0;
     uint8_t lateLevel_=0;
     uint32_t lastBusyPermille_=0;
     uint64_t windowBusyNs_=0,burstBusyNs_=0;   /* the last window's busy time; the burst's so far (burstTopMs) */
@@ -374,8 +330,8 @@ void adreno830_dcvs_submit(void);
 void adreno830_dcvs_park(void);
 #ifdef ADRENO830_MACOS
 /* UniXNU-piano (docs/drivers/thermal.md §10.5): a reversible ceiling, kHz (the highest level at or below it, the lowest level when
- * none is), 0 clears it; PianoThermal's passive trip (PianoA830's "piano-gpu-ceiling" platform function) and later macOS Low Power
- * Mode. It applies below the knob and thermal ceilings and to every boost, in fixed mode too, from the next service tick (which it
+ * none is), 0 clears it; the GPU's only temperature limit (Sm8750Thermal through PianoA830's "piano-gpu-ceiling" platform function)
+ * and the power profile's slots. It applies below the knob ceiling and to every boost, in fixed mode too, from the next service tick (which it
  * wakes); one set before S10 applies when the DCVS starts. Lock-free, any thread. */
 void adreno830_dcvs_set_ceiling(uint32_t khz);
 void adreno830_dcvs_park_if_above(uint32_t requiredKhz);
@@ -390,9 +346,10 @@ extern volatile uint32_t pagani_input_touch_events;
 extern volatile uint32_t pagani_screen_state;
 /* For PaganiArmCpu's governor (pagani-cpufreq=2; ArmCpu.cpp carries weak defaults returning 0), lock-free, any thread:
  *  - adreno830_thermal_state: the hottest GPU sensor of the last DCVS window in deci-degrees C (0 before a usable reading)
- *    and, in *flags (may be null), A830ThermalValid (a usable reading), A830ThermalLimiting (the thermal ceiling holds the
- *    GPU below its knob/ACD ceiling: the design loop, or the annibale 160 MHz hold), A830ThermalEmergency (105 C until below
- *    100 C). While the GPU sleeps, is being recovered or is lost, the flags are 0 and the last temperature stays.
+ *    and, in *flags (may be null), A830ThermalValid (a usable reading), A830ThermalLimiting (an external ceiling, the thermal
+ *    control's or the power profile's, holds the GPU below its knob ceiling), A830ThermalEmergency (the sensor zone is critical:
+ *    105 C until below 100 C; reported only, the decision is the thermal control's). While the GPU sleeps, is being recovered
+ *    or is lost, the flags are 0 and the last temperature stays.
  *  - adreno830_cpu_hint: a free-running count of accepted GPU submissions (adreno830_status.submits); a change means GPU
  *    work, and the CPU governor then keeps a mid level for 100 ms. */
 enum : uint32_t {A830ThermalValid=1u<<0,A830ThermalLimiting=1u<<1,A830ThermalEmergency=1u<<2};

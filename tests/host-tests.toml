@@ -366,7 +366,6 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-python3 -c 'import sys, tomllib; g = tomllib.load(open("boards/erhai/board.toml", "rb"))["gpu"]; print("#pragma once\n#define ERHAI_GPU_PASSIVE_MC %d\n#define ERHAI_GPU_HYSTERESIS_MC %d" % (g["thermal_passive_mc"], g["thermal_hysteresis_mc"]))' > "$OUT/ErhaiGpuPolicy.h"
 cc -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu/include -c "$a/platform/sm8750/Sm8750Tsens.c" -o "$OUT/tsens.o"
 c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/soc/gpu/include -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
 "$OUT/t"

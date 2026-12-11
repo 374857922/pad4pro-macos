@@ -327,9 +327,10 @@ IOReturn A830Hfi::transact(uint8_t id,const uint32_t *payload,uint32_t dwords,A8
     if(trace!=A830ExitVote::None)
         a830ExitTrace.add(A830ExitStage::VoteResult,uint32_t(result),uint32_t(trace),
                          result?failure_.hdr:0,result?failure_.reason:0,result?failure_.value:0);
-    /* annibale: a command that reached the queue and failed is followed by the late drain before the caller reports it
-     * (field-notes 9-1). failure() is the command's own. */
-    if(result!=kIOReturnSuccess && pushed && adreno830_annibale() && !qualLimit_ && !(qualification_ && !message && id==A830_HFI_H2F_GX_BW_PERF_VOTE))
+    /* annibale: a bring-up command that reached the queue and failed is followed by the late drain before the caller reports it
+     * (field-notes 9-1). failure() is the command's own. Not for the run-time GX_BW_PERF_VOTE (message 0): its failure goes to the
+     * DCVS (an error answer) or to the recovery (no answer), which must not wait 3 s behind the HFI lock for it. */
+    if(result!=kIOReturnSuccess && pushed && adreno830_annibale() && !qualLimit_ && (message || id!=A830_HFI_H2F_GX_BW_PERF_VOTE))
         (void)drainLateLocked(A830HfiLateDrainUs);
     return result;
 }

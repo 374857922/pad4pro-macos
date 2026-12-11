@@ -312,7 +312,6 @@ struct ColdHarness {
         pcfg.drainUs = drainUs;
         pcfg.slumber = slumber;
         A830RecoveryConfig rcfg{};
-        rcfg.enabled = true;
         rcfg.replay = true;
         CHECK(power.init(pcfg, io, env, pops) == kIOReturnSuccess);
         CHECK(rec.init(rcfg, io, env, pops, rops, &power) == kIOReturnSuccess);

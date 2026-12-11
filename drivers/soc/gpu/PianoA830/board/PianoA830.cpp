@@ -235,7 +235,7 @@ extern "C" const Adreno830Board *piano_a830_board(void);
 
 extern "C" void proc_selfname(char *, int);
 extern "C" int proc_selfpid(void);
-extern "C" IOReturn native_adreno_new_user_client(IOService *, task_t, void *, uint32_t, OSDictionary *, IOUserClient **, unsigned);
+extern "C" IOReturn native_adreno_new_user_client(IOService *, task_t, void *, uint32_t, OSDictionary *, IOUserClient **);
 extern "C" void native_adreno_note_property_read(const char *);
 extern "C" int vsnprintf(char *, size_t, const char *, va_list) __attribute__((format(printf, 3, 0)));
 extern "C" int get_preemption_level(void);
@@ -783,11 +783,8 @@ extern "C" void adreno830_board_idle_event(const A830IdleEvent *e)
             e->count, e->us / 1000, e->us % 1000);
     break;
   case A830IdleEventFailed:
-    gpuLine("idle: a host vote failed (rpmh %d, #%u): no idle votes for this boot; DDR level %u CX %#x MX %#x", e->result, e->count,
-            e->ddrLevel, e->cxVlvl, e->mxVlvl);
-    break;
-  case A830IdleEventSlumberOff:
-    gpuLine("idle: a slumber or wake failed (step %#x, %#x, %u failures): no slumber for this boot", e->us, unsigned(e->result), e->count);
+    gpuLine("idle: a host vote failed (rpmh %d, #%u): tried again after the next activity; DDR level %u CX %#x MX %#x", e->result,
+            e->count, e->ddrLevel, e->cxVlvl, e->mxVlvl);
     break;
   case A830IdleEventFloor:
     if (!e->result)
@@ -1302,21 +1299,15 @@ void registerGpuRefusals()
 // Inert without the boot argument: the sysctl is then not registered. Root writes 1 (a software-watchdog hang, the class of the
 // gpu-daily1 iconservicesagent hang) or 2 (a CP hang) and the fault is reported to A830Recovery exactly as the fence watchdog or the
 // hang interrupt would report it; the recovery that follows is the real one (on the daily line: the daily recovery, no strict). Nothing
-// stops the GPU: whoever's job happens to be in flight is the "culprit" (machdep.piano_gpu_fault_hold below gives a real one). At most one per 70 s, so the recovery's "third in
-// 60 s is final" rule stays out of reach. Read: injections so far.
+// stops the GPU: whoever's job happens to be in flight is the "culprit" (machdep.piano_gpu_fault_hold below gives a real one). Read:
+// injections so far.
 uint32_t gFaultTests;
-uint64_t gFaultTestLastNs;
 int sysctlGpuFaultTest(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req)
 {
   int value=int(__atomic_load_n(&gFaultTests,__ATOMIC_ACQUIRE));
   const int err=sysctl_handle_int(oidp,&value,0,req);
   if(err || !req->newptr)return err;
   if(value!=1 && value!=2)return EINVAL;
-  uint64_t now=0;
-  absolutetime_to_nanoseconds(mach_absolute_time(),&now);
-  const uint64_t last=__atomic_load_n(&gFaultTestLastNs,__ATOMIC_ACQUIRE);
-  if(last && now-last<70ull*1000000000ull)return EBUSY;
-  __atomic_store_n(&gFaultTestLastNs,now,__ATOMIC_RELEASE);
   const uint32_t n=__atomic_add_fetch(&gFaultTests,1u,__ATOMIC_ACQ_REL);
   gpuLine("fault test #%u: %s reported to the recovery (machdep.piano_gpu_fault_test, piano-gpu-fault-test=1)",n,
           value==1?"a watchdog hang":"a CP hang");
@@ -1329,34 +1320,28 @@ void registerGpuFaultTest()
   oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
   oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
   oid.oid_name="piano_gpu_fault_test";oid.oid_handler=sysctlGpuFaultTest;oid.oid_fmt="I";
-  oid.oid_descr="Test only (piano-gpu-fault-test=1): 1 reports a watchdog hang, 2 a CP hang to the GPU recovery; at most one per 70 s";
+  oid.oid_descr="Test only (piano-gpu-fault-test=1): 1 reports a watchdog hang, 2 a CP hang to the GPU recovery";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
 // ---- test-only real GPU hang with a known culprit (piano-gpu-fault-test=1, machdep.piano_gpu_fault_hold; gpu-recover2) --------------
 // Root writes a pid: the next submission of that process's GPU connections starts with a wait nothing ever satisfies
 // (NativeAdrenoSubmit::armHold), so the CP stops inside that process's job and every later job (WindowServer's frames included) queues
 // behind it, in flight. The fence watchdog finds the hang after piano-gpu-hang-ms (2 s) and the recovery runs: with the replay
-// (machdep.piano_gpu_recovery_replay=1) only that process is faulted, the others' jobs are replayed. At most one per 35 s (two
-// recoveries in 60 s are allowed, the third is final). ESRCH: no live GPU connection of that pid. Read: holds armed so far.
+// only that process's connection is faulted, the others' jobs are replayed. ESRCH: no live GPU connection of that pid. Read: holds armed
+// so far.
 uint32_t gFaultHolds;
-uint64_t gFaultHoldLastNs;
 int sysctlGpuFaultHold(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req)
 {
   int value=int(__atomic_load_n(&gFaultHolds,__ATOMIC_ACQUIRE));
   const int err=sysctl_handle_int(oidp,&value,0,req);
   if(err || !req->newptr)return err;
   if(value<=1)return EINVAL;
-  uint64_t now=0;
-  absolutetime_to_nanoseconds(mach_absolute_time(),&now);
-  const uint64_t last=__atomic_load_n(&gFaultHoldLastNs,__ATOMIC_ACQUIRE);
-  if(last && now-last<35ull*1000000000ull)return EBUSY;
   char name[20]={};
   const unsigned connections=native_adreno_fault_hold(value,name);
   if(!connections)return ESRCH;
-  __atomic_store_n(&gFaultHoldLastNs,now,__ATOMIC_RELEASE);
   const uint32_t n=__atomic_add_fetch(&gFaultHolds,1u,__ATOMIC_ACQ_REL);
-  gpuLine("fault hold #%u: pid %d %s (%u connection%s): its next submission stops the CP (a real hang, culprit known; replay %s)",n,
-          value,name,connections,connections==1?"":"s",adreno830_recovery_replay_mode()?"on":"off");
+  gpuLine("fault hold #%u: pid %d %s (%u connection%s): its next submission stops the CP (a real hang, culprit known)",n,
+          value,name,connections,connections==1?"":"s");
   return 0;
 }
 void registerGpuFaultHold()
@@ -1365,47 +1350,28 @@ void registerGpuFaultHold()
   oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
   oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
   oid.oid_name="piano_gpu_fault_hold";oid.oid_handler=sysctlGpuFaultHold;oid.oid_fmt="I";
-  oid.oid_descr="Test only (piano-gpu-fault-test=1): a pid whose next GPU submission stops the CP (a real hang); at most one per 35 s";
+  oid.oid_descr="Test only (piano-gpu-fault-test=1): a pid whose next GPU submission stops the CP (a real hang)";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
-// ---- the recovery's replay (2026-11-22, private 20261122-render/ANALYSIS.md): an A/B switch and its counters --------------------------
-// piano-gpu-recovery-replay=0 (default 1) and machdep.piano_gpu_recovery_replay (root, 0/1, read at each recovery's start): 1 replays
-// the jobs of innocent clients and faults the culprit alone (Linux msm recover_worker's behaviour), 0 fails every job in flight and
-// faults every connection that had one (the behaviour before: an innocent WindowServer lost its device and the session ended).
-int sysctlGpuRecoveryReplay(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req)
-{
-  int value=int(adreno830_recovery_replay_mode());
-  const int err=sysctl_handle_int(oidp,&value,0,req);
-  if(err || !req->newptr)return err;
-  if(value!=0 && value!=1)return EINVAL;
-  if(uint32_t(value)!=adreno830_recovery_replay_mode())
-    gpuLine("recovery replay %s (machdep.piano_gpu_recovery_replay): %s",value?"on":"off",
-            value?"innocent clients' jobs are replayed, the culprit alone is faulted":"every job in flight fails (the old behaviour)");
-  adreno830_recovery_set_replay(uint32_t(value));
-  return 0;
-}
+// ---- the recovery's counters: machdep.piano_gpu_recovery (read only) ------------------------------------------------------------------
 int sysctlGpuRecovery(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
   A830RecoveryStats s{};
   if(!adreno830_recovery_stats(&s))return SYSCTL_OUT(req,"none\n",6);
   char line[pianogpu::kRecoverySnapshotBytes];
-  const size_t bytes=pianogpu::recoverySnapshot(line,adreno830_recovery_replay_mode(),s,
+  const size_t bytes=pianogpu::recoverySnapshot(line,adreno830_recovery_gate()==A830GateLost,s,
                                               __atomic_load_n(&gFaultHolds,__ATOMIC_ACQUIRE));
   return bytes?SYSCTL_OUT(req,line,bytes):EIO;
 }
 void registerGpuRecovery()
 {
-  static struct sysctl_oid replay,stats;
-  replay.oid_parent=&sysctl__machdep_children;replay.oid_number=OID_AUTO;
-  replay.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  replay.oid_name="piano_gpu_recovery_replay";replay.oid_handler=sysctlGpuRecoveryReplay;replay.oid_fmt="I";
-  replay.oid_descr="GPU recovery: 1 replays innocent clients' jobs and faults the culprit alone, 0 fails every job in flight";
-  replay.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&replay);
+  static struct sysctl_oid stats;
   stats.oid_parent=&sysctl__machdep_children;stats.oid_number=OID_AUTO;
   stats.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
   stats.oid_name="piano_gpu_recovery";stats.oid_handler=sysctlGpuRecovery;stats.oid_fmt="A";
-  stats.oid_descr="GPU recovery counters: mode, recoveries, replays, jobs replayed and failed, last and longest gate-to-open time (us)";
+  stats.oid_descr="GPU recovery counters: lost, recoveries, replays, jobs replayed and failed, step failures, last and longest gate-to-open time (us), "
+                  "the lost cause";
   stats.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&stats);
 }
 // ---- GPU-PAGED P0b (adreno830/NativeAdrenoPoolBypass.h; private analysis DESIGN.md section 4 and its gate) -------------------------
@@ -1757,7 +1723,7 @@ void registerGpuControls()
       "piano_gpu_irq_attached","piano_gpu_irq_off","piano_gpu_irq_polled","piano_gpu_irq_count",
       "piano_gpu_fence_irqs","piano_gpu_fence_signals","piano_gpu_irq_attach_result",
       "piano_gpu_fence_irq_wakes","piano_gpu_fence_late_wakes","piano_gpu_diagnostics"};
-  const char *descriptions[]={"GPU user ceiling MHz (0: selected OPP maximum)","GPU selected OPP maximum MHz",
+  const char *descriptions[]={"GPU user ceiling MHz (0: none)","GPU highest available MHz (the table top, or the fastest level without ACD when ACD is off)",
       "GPU fence interrupts requested (0/1)","GPU fence interrupts active (0: polling fallback)",
       "GPU SPI attached", "GPU storm guard off", "GPU polling selected", "GIC GPU SPI dispatches",
       "GPU cache flush timestamp interrupts", "Fence interrupt signals to waiters", "Boot GPU SPI attach IOReturn",
@@ -1810,8 +1776,8 @@ void suspendPublish()
 {
   if (!gService) return;
   char text[160];
-  snprintf(text, sizeof text, "suspends %u, refused %u%s, votes down %u, vote failures %u, wakes %u (failed %u, over %u ms: %u), longest %u us",
-           gSuspend.suspends, gSuspend.refusals, gSuspend.blocked ? " (off for this boot)" : "", gSuspend.voteDowns,
+  snprintf(text, sizeof text, "suspends %u, refused %u, votes down %u, vote failures %u, wakes %u (failed %u, over %u ms: %u), longest %u us",
+           gSuspend.suspends, gSuspend.refusals, gSuspend.voteDowns,
            gSuspend.voteFailures, gSuspend.wakes, gSuspend.wakeFailures, gSuspendConfig.wakeBoundMs, gSuspend.overBound,
            gSuspend.maxWakeUs);
   gService->setProperty("piano-gpu-suspend", text);
@@ -1821,31 +1787,24 @@ void suspendGpu()
 {
   const unsigned n = gSuspend.suspends + gSuspend.refusals + 1;
   if (!gSuspend.sleepWanted()) {
-    piano_a830_note("gpu suspend #%u: not taking part (%s): the GPU and its votes stay as they are", n,
-                    gSuspend.blocked ? "off for this boot after a failed entry" : "its votes are still down");
+    piano_a830_note("gpu suspend #%u: not taking part (its votes are still down): the GPU and its votes stay as they are", n);
     return;
   }
   if (gDpu) gDpu->release();
   gDpu = IOService::copyMatchingService(IOService::serviceMatching("PianoDpu"));
   A830SuspendReport r{};
-  // piano-gpu-suspend-fail-test=N (a test's switch, default 0): suspend N counts as a failed entry without touching the GPU (no gate,
-  // no wait, no slumber; no GPU suspend for the rest of the boot, as after a real failed entry), for the opt-in cancel's proof.
+  // piano-gpu-suspend-fail-test=N (a test hook, default 0): suspend N counts as a failed entry without touching the GPU.
   const bool failTest = gSuspendConfig.failTest && n == gSuspendConfig.failTest;
-  const IOReturn result = failTest ? kIOReturnIOError : adreno830_suspend_gpu(gSuspendConfig.idleWaitMs, &r);
-  uint8_t outcome = A830SuspendOk;
+  const IOReturn result = failTest ? kIOReturnIOError : adreno830_suspend_gpu(&r);
+  uint8_t outcome = A830SuspendFailed;
   if (result == kIOReturnSuccess) outcome = A830SuspendOk;
   else if (result == kIOReturnNotReady) outcome = A830SuspendOff;
-  else if (result == kIOReturnBusy) outcome = A830SuspendBusy;
-  else if (result == kIOReturnIOError) outcome = A830SuspendFailed;
-  else outcome = r.powerPhase == A830PowerLost ? A830SuspendLost : A830SuspendBusy;   // still being recovered after the wait
+  else if (result == A830ReturnNotResponding) outcome = A830SuspendLost;
   gSuspend.sleepDone(outcome);
-  // piano-gpu-suspend-cancel=1 (default 0; docs/power.md 3.7): a failed entry cancels the whole sleep (k27 0064, piano-sleep-cancel=1),
-  // asked after the recovery wait below, still inside kOff (the thread call acknowledges after it).
-  const bool cancel = gSuspendConfig.cancel && A830SuspendMachine::cancelWanted(outcome);
   switch (outcome) {
   case A830SuspendOk:
     piano_a830_note("gpu suspend #%u: GPU down in %u.%03u ms (quiet after %u us; %s; %s): submissions wait for the resume", n,
-                    r.waitedUs / 1000, r.waitedUs % 1000, r.waitedUs - r.entryUs,
+                    (r.waitedUs + r.entryUs) / 1000, (r.waitedUs + r.entryUs) % 1000, r.waitedUs,
                     r.alreadyAsleep ? "already in its full slumber" : "full slumber entered",
                     r.cxCollapsed || r.alreadyAsleep ? "CX GDSC collapsed" : "CX STILL ON: another voter keeps the GDSC");
     a830FormatRsccSnap(adreno830_last_rscc_snap(), adreno830_cmd_db(), n, A830RsccMaxNoteBody,
@@ -1854,40 +1813,22 @@ void suspendGpu()
   case A830SuspendOff:
     piano_a830_note("gpu suspend #%u: not taking part (the GPU is not running): its votes stay as they are", n);
     break;
-  case A830SuspendBusy:
-    piano_a830_note("gpu suspend #%u: REFUSED: still busy after %u ms (work in flight, a holder or a recovery): the GPU stays up as it "
-                    "was, its votes too; the suspend goes on without the GPU's share", n, gSuspendConfig.idleWaitMs);
-    break;
   case A830SuspendLost:
-    piano_a830_note("gpu suspend #%u: REFUSED: the GPU is lost: nothing of it is touched, its votes stay", n);
+    piano_a830_note("gpu suspend #%u: the GPU is lost: nothing of it is touched, its votes stay", n);
     break;
   default: {
-    if (failTest) {
-      piano_a830_note("gpu suspend #%u: REFUSED (piano-gpu-suspend-fail-test=%u: a failed entry, the GPU not touched); no GPU suspend for "
-                      "the rest of the boot; %s", n, gSuspendConfig.failTest, gSuspendConfig.cancel ?
-                      "the kernel is asked to cancel this sleep (piano-gpu-suspend-cancel=1)" : "the suspend goes on without the GPU's share");
-      break;
-    }
-    // The recovery has the GPU: wait for it here, so the suspend never freezes a GPU half down.
-    uint32_t waited = 0;
-    A830PowerState *power = adreno830_power_state();
-    while (power && waited < 3000 && power->phase() != A830PowerActive && power->phase() != A830PowerLost) {
-      IOSleep(10);
-      waited += 10;
-    }
-    const A830PowerPhase phase = power ? power->phase() : A830PowerLost;
-    piano_a830_note("gpu suspend #%u: REFUSED: the slumber entry failed; the recovery %s after %u ms; no GPU suspend for the rest of the "
-                    "boot; %s", n, phase == A830PowerActive ? "brought it back" : phase == A830PowerLost ? "lost it" : "is STILL RUNNING",
-                    waited, gSuspendConfig.cancel ? "the kernel is asked to cancel this sleep (piano-gpu-suspend-cancel=1)"
-                                                  : "the suspend goes on without the GPU's share");
+    // The recovery has the GPU: it ends (brought back or lost) before this kOff does, so the sleep never freezes a GPU half down.
+    A830PowerState *power = failTest ? nullptr : adreno830_power_state();
+    while (power && power->phase() != A830PowerActive && power->phase() != A830PowerLost) IOSleep(1);
+    const IOReturn c = pianopower::cancelSystemSleep("PianoA830", "the GPU's slumber entry failed");
+    piano_a830_note("gpu suspend #%u: the slumber entry FAILED (%#x%s); the recovery %s; cancel of the sleep: %s", n, unsigned(result),
+                    failTest ? ", piano-gpu-suspend-fail-test" : "",
+                    !power ? "was not involved" : power->phase() == A830PowerActive ? "brought the GPU back" : "lost it",
+                    c == kIOReturnSuccess ? "taken, nothing is suspended"
+                    : c == kIOReturnUnsupported ? "REFUSED by the kernel (piano-sleep-cancel=0 or no k27 0064): the system sleeps with the GPU up"
+                    : c == kIOReturnNotReady ? "no system sleep in progress" : "too late");
     break;
   }
-  }
-  if (cancel) {
-    const IOReturn c = pianopower::cancelSystemSleep("PianoA830", "the GPU's slumber entry failed (the recovery had it)");
-    piano_a830_note("gpu suspend #%u: cancel of the sleep: %s", n, c == kIOReturnSuccess ? "taken, nothing is suspended (a normal wake follows)"
-                    : c == kIOReturnUnsupported ? "refused (piano-sleep-cancel=0, no piano-sleep, or a kernel before k27 0064): the sleep goes on"
-                    : c == kIOReturnNotReady ? "no system sleep in progress" : "too late");
   }
   suspendPublish();
 }
@@ -2038,8 +1979,6 @@ void suspendConfigure(unsigned level)
   A830SuspendConfig &c = gSuspendConfig;
   c = A830SuspendConfig{};
   c.enabled = level >= 2 && bootArg("piano-gpu-suspend", 0) == 1;
-  const uint32_t idle = bootArg("piano-gpu-suspend-idle-ms", 500);
-  c.idleWaitMs = idle < 50 ? 50 : idle > 2000 ? 2000 : idle;
   // Default 0 when scanout is verified stopped (A830SuspendRailVlvl still enforces NOM_L1 0x140 while scanout runs/unknown).
   c.railVlvl = bootArg("piano-gpu-suspend-rails", 0);
   c.eagerWake = bootArg("piano-gpu-suspend-wake", 1) != 0;
@@ -2047,7 +1986,6 @@ void suspendConfigure(unsigned level)
   c.wakeBoundMs = bound < 1 ? 1 : bound > 10000 ? 10000 : bound;
   const uint32_t display = bootArg("piano-gpu-suspend-display-ms", 300);
   c.displayWaitMs = display > 2000 ? 2000 : display;
-  c.cancel = c.enabled && bootArg("piano-gpu-suspend-cancel", 0) == 1;
   c.failTest = c.enabled ? bootArg("piano-gpu-suspend-fail-test", 0) : 0;
 }
 
@@ -2056,21 +1994,18 @@ void suspendConfigure(unsigned level)
 void suspendJoin()
 {
   if (!gSuspendConfig.enabled || !gService || gJoined) return;
-  for (unsigned i = 0; i < 500 && !__atomic_load_n(&gStartDone, __ATOMIC_ACQUIRE); ++i) IOSleep(10);   // start() returned
+  while (!__atomic_load_n(&gStartDone, __ATOMIC_ACQUIRE)) IOSleep(10);   // start() always ends with it set
   gSuspendConfig.ddrFloorLevel = gDisplayFloorLevel;
   gPmCall = thread_call_allocate_with_options(pmWork, nullptr, THREAD_CALL_PRIORITY_KERNEL_HIGH, 0);
   gJoined = true;
   const IOReturn r = pianopower::join(gService);
-  piano_a830_note("gpu suspend: piano-gpu-suspend=1: %s the power tree (%#x): kOff waits up to %u ms for quiet, then the full slumber; "
+  piano_a830_note("gpu suspend: piano-gpu-suspend=1: %s the power tree (%#x): kOff waits for the GPU to be quiet, then the full slumber; "
                   "PreSleep: DDR to the keepalive minimum (the display's floor, level %u, while it scans), CX/MX to %#x%s; PostResume "
                   "puts them back; kOn %s (bound %u ms)", r == kIOReturnSuccess ? "joined" : "COULD NOT JOIN", unsigned(r),
-                  gSuspendConfig.idleWaitMs, gSuspendConfig.ddrFloorLevel, gSuspendConfig.railVlvl,
+                  gSuspendConfig.ddrFloorLevel, gSuspendConfig.railVlvl,
                   gSuspendConfig.railVlvl ? " (at least NOM_L1 while the panel scans)" : " (the votes gone; NOM_L1 while the panel scans)",
                   gSuspendConfig.eagerWake ? "wakes the GPU" : "opens the gate (the first submission wakes it)", gSuspendConfig.wakeBoundMs);
   if (r != kIOReturnSuccess) gJoined = false;
-  if (gJoined && gSuspendConfig.cancel)
-    piano_a830_note("gpu suspend: piano-gpu-suspend-cancel=1: a failed slumber entry asks the kernel to cancel that sleep (k27 0064 "
-                    "with piano-sleep-cancel=1; else the sleep goes on without the GPU's share)");
   suspendPublish();
 }
 }  // namespace
@@ -2295,13 +2230,7 @@ bool PianoA830::start(IOService *provider)
   }
   if (const uint32_t floorMhz = bootArg("piano-gpu-input-floor", 0))
     piano_a830_note("input floor: piano-gpu-input-floor=%u MHz, held 80 ms after each submission, a 50 ms busy burst to the top (machdep.piano_gpu_input_floor)", floorMhz);
-  // 2026-11-22 (private 20261122-render/ANALYSIS.md): the recovery replays innocent clients' jobs unless piano-gpu-recovery-replay=0.
-  adreno830_recovery_set_replay(bootArg("piano-gpu-recovery-replay", 1) != 0 ? 1u : 0u);
   registerGpuRecovery();
-  piano_a830_note("recovery: piano-gpu-recovery-replay=%u: %s (machdep.piano_gpu_recovery_replay, machdep.piano_gpu_recovery)",
-                  adreno830_recovery_replay_mode(), adreno830_recovery_replay_mode() ?
-                  "a GPU hang faults the culprit alone, the other clients' jobs in flight are replayed" :
-                  "a GPU hang fails every job in flight (the old behaviour)");
   if (bootArg("piano-gpu-fault-test", 0) == 1) {
     registerGpuFaultTest();
     registerGpuFaultHold();
@@ -2496,8 +2425,7 @@ bool AGXAccelerator::start(IOService *provider)
 
 IOReturn AGXAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler)
 {
-  const unsigned limit = bootArg("piano-gpu-metal-opens", 0);   // connections ever granted to the plugin (0 = no limit)
-  return native_adreno_new_user_client(this, owningTask, securityID, type, properties, handler, limit);
+  return native_adreno_new_user_client(this, owningTask, securityID, type, properties, handler);
 }
 
 static OSObject *notePropertyRead(const char *key, OSObject *value)

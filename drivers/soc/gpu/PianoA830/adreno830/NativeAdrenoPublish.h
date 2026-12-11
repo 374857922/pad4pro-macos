@@ -24,7 +24,7 @@ class OSDictionary;
  * address space (one SMMU context), so the windows never overlap (a GPU page fault names its connection by the faulting address) and
  * together they are the aperture's client range, but for the gaps of the 16 GiB table; more slots means smaller windows. 4 GiB aperture (va_start + va_size up to 4 GiB,
  * pagani-gpu-va=4, and what the default falls back to): slot 0, the render server's (backboardd, 934 MiB reached in int-196), 0x20000000 + 0x60000000; slots
- * 1-3 large, 0x16000000 (352 MiB) each from 0x80000000, for the long-lived Metal clients (NativeAdrenoLargeClientList); slots 4-11
+ * 1-3 large, 0x16000000 (352 MiB) each from 0x80000000; slots 4-11
  * small, 0x07C00000 (124 MiB) each from 0xC2000000, for every other process (the poster extensions, apps), the last one 8 KiB short
  * so the table ends at 0xFFFFE000 as before; slots 12-31 have no window there. 16 GiB aperture (pagani-gpu-va=16, 2026-10-30, the
  * default since 2026-10-31: every app and extension may be a Metal client, and eleven windows were all a 4 GiB space could cut: run
@@ -45,13 +45,11 @@ class OSDictionary;
  * Each slot is also a submit range (NativeAdrenoSubmitRanges) with its own reserved job.
  * UniXNU-piano (2026-11-22, private GPU-SLOTS.md): 64 slots on macOS. An installed session (v13.1y3) refused every app opened after 24
  * GPU connections (21 ordinary apps in small slots, 4 kept, large slots 2-3 empty all session: Dock and WallpaperAgent never open a
- * device on 27.3), and Maps ran out of its 320 MiB window: the 64 GiB table below gives 54 ordinary 1 GiB windows. The keep is 2 on
- * macOS (NativeAdrenoListedSmallKeepMacOS) and an ordinary app borrows a free large slot instead of being refused. */
+ * device on 27.3), and Maps ran out of its 320 MiB window: the 64 GiB table below gives 54 ordinary 1 GiB windows. */
 #ifdef ADRENO830_MACOS
-enum : unsigned {NativeAdrenoMaxClients=64,NativeAdrenoLargeSlots=3,NativeAdrenoListedSmallKeep4G=3,NativeAdrenoListedSmallKeep16G=4,
-                 NativeAdrenoListedSmallKeepMacOS=2};
+enum : unsigned {NativeAdrenoMaxClients=64,NativeAdrenoLargeSlots=3};
 #else
-enum : unsigned {NativeAdrenoMaxClients=32,NativeAdrenoLargeSlots=3,NativeAdrenoListedSmallKeep4G=3,NativeAdrenoListedSmallKeep16G=4};
+enum : unsigned {NativeAdrenoMaxClients=32,NativeAdrenoLargeSlots=3};
 #endif
 struct NativeAdrenoClientWindow {uint64_t start,bytes;};
 inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows4G[NativeAdrenoMaxClients]={
@@ -294,78 +292,12 @@ static inline unsigned NativeAdrenoFaultNote(const NativeAdrenoClientWindow *win
     counts[verdict]=counts[verdict]+1;
     return slot;
 }
-/* Process lists, comma separated. NativeAdrenoSandboxGrantList is the accelerator's NativeSandboxGrantProcess (Adreno830Start.cpp
- * kMetalPrepare): the processes whose open of the accelerator the kernel (zzw-native-adreno-sandbox-grant.patch) grants in place of the
- * sandbox's verdict, i.e. every process the seed's NativeAdrenoMetal.clients lists besides the render server; a listed process the grant
- * leaves out may be refused by its own profile and then has no device either. The poster extensions are the ones whose 21H461 code
- * creates a Metal device: MTLCreateSystemDefaultDevice in the executable (AegirPoster, MercuryPosterExtension, MonogramPosterExtension,
- * WeatherPoster) or in its poster framework (HelloPoster; WatchFacesWallpaperSupport for KaleidoscopePoster, PridePosterExtension,
- * RhizomePoster, ExtragalacticPoster; PhotosUIPrivate / PhotoImaging for the two photo providers; PaperBoardUI for LegacyPoster), Core
- * Image (KaleidoscopePoster), SpriteKit (EmojiPoster) or SceneKit (AvatarKit). Gradient, Unity, Clock, Collections and Infograph posters
- * reach no Metal device in their code and are left out. NativeAdrenoLargeClientList: the processes whose connections prefer a large
- * window (slots 1..NativeAdrenoLargeSlots): the long-lived clients that had 682 MiB windows before (R1: widgets blank in 170 MiB;
- * int-198: iconservicesagent reached 128 MiB). */
-#ifdef ADRENO830_MACOS
-/* UniXNU-piano (macOS 27): the macOS Metal clients in place of iPadOS's. The render server is WindowServer (NativeAdrenoPublish.cpp
- * kRenderServer); the long-lived clients that hold a device for the whole session are the Dock (its blur and icon layers), the
- * wallpaper agent and iconservicesagent, which take the large windows; the rest of the session's system clients (Finder, loginwindow,
- * Control Centre, Notification Centre with its widgets, the window manager, SystemUIServer, Spotlight, the Safari/WebKit GPU process,
- * the widget renderer chronod) small ones. proc_selfname gives at most 16 characters (MAXCOMLEN): "com.apple.WebKit.GPU" is matched on
- * its first 16. The real count is still to be measured on piano (gpu-native-plan risk R4). */
-inline constexpr char NativeAdrenoSandboxGrantList[]=
-    "WindowServer,Dock,WallpaperAgent,iconservicesagent,Finder,loginwindow,ControlCenter,NotificationCenter,WindowManager,"
-    "SystemUIServer,Spotlight,com.apple.WebKit.GPU,chronod,universalaccessd,screencaptureui";
-inline constexpr char NativeAdrenoLargeClientList[]="Dock,WallpaperAgent,iconservicesagent";
-#else
-inline constexpr char NativeAdrenoSandboxGrantList[]=
-    "backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard,AegirPoster,KaleidoscopePoster,PhotosPosterProvider,"
-    "AmbientPhotoFramePosterProvider,MercuryPosterExtension,MonogramPosterExtension,HelloPosterExtension,PridePosterExtension,"
-    "RhizomePoster,ExtragalacticPoster,EmojiPosterExtension,AvatarPosterExtension,WeatherPoster,LegacyPoster";
-inline constexpr char NativeAdrenoLargeClientList[]="WidgetRenderer_Default,PosterBoard,iconservicesagent";
-#endif
 /* The accelerator's NativeSandboxGrantAll (2026-10-30): with the optional XNU patch zzwc-native-adreno-sandbox-grant-all.patch every
  * process's open of this accelerator's user client is granted in place of its sandbox's verdict (setting its properties is not), so
  * an app or extension the plugin's NativeAdrenoMetal.clients names by class (@apps, @extensions) is never refused by a profile that
- * does not name AGXDeviceUserClient. Without that patch the property is inert and only NativeAdrenoSandboxGrantList is granted. Which
+ * does not name AGXDeviceUserClient. Without that patch the property is inert. Which
  * processes get a device stays the plugin's rule. */
 inline constexpr bool NativeAdrenoSandboxGrantAll=true;
-/* Whether a comma-separated list names a process, as proc_selfname copied its name into a buffer of capacity bytes (at most capacity - 1
- * characters): an entry shorter than that must equal the whole name, a longer one is compared over what the buffer holds. This is the
- * kernel grant's own rule with capacity 17 (zzw-native-adreno-sandbox-grant.patch); the publish shell uses its 20-byte name buffer. */
-static inline bool NativeAdrenoListNamesProcess(const char *list,const char *name,size_t capacity)
-{
-    if(!list || !name || capacity<2)return false;
-    for(const char *at=list;*at;) {
-        size_t length=0;
-        while(at[length] && at[length]!=',')++length;
-        const size_t compared=length<capacity-1?length:capacity-1;
-        size_t same=0;
-        while(same<compared && name[same]==at[same])++same;
-        if(length && same==compared && (length>=capacity-1 || !name[length]))return true;
-        at+=length+(at[length]==','?1:0);
-    }
-    return false;
-}
-/* The slot a new GPU connection takes (ARCHITECTURE 6.2): slot 0 (the render server's window) for the render server when free; the
- * render server's second connection and NativeAdrenoLargeClientList a free large slot (1..NativeAdrenoLargeSlots), else a small one. A
- * small-class process the grant list names (listed: NativeAdrenoSandboxGrantList, the poster extensions) a free small slot, else
- * borrows a free large one. Any other process (an app or extension the plugin admits by class, 2026-10-30) only a small slot, and only
- * while more than NativeAdrenoListedSmallKeep4G (the 4 GiB table's eight) or NativeAdrenoListedSmallKeep16G (the 16 GiB table's 28)
- * of them are free: the listed clients always find a window however many apps hold one (with apps in every small slot the
- * lock-screen poster could not get a device and went black). The 2 GiB table has no small window: only listed processes get one of
- * slots 1-3 there. NativeAdrenoMaxClients when nothing is free for the connection. Slot 0 is never another process's.
- * UniXNU-piano (2026-11-22): on macOS's 16 and 64 GiB tables the keep is NativeAdrenoListedSmallKeepMacOS (2), and any other process
- * with the small (ordinary) windows down to the keep borrows a free large slot while more than NativeAdrenoLargeKeepForList are free,
- * instead of a refusal (the installed v13.1y3 refused Preview with large slots 2-3 empty). */
-static inline unsigned NativeAdrenoListedSmallKeep(const NativeAdrenoClientWindow *windows)
-{
-#ifdef ADRENO830_MACOS
-    /* UniXNU-piano: 2 on macOS's 16 and 64 GiB tables (the listed processes are the session's system UI, which opens at login). */
-    if(windows==NativeAdrenoClientWindows16G || windows==NativeAdrenoClientWindows64G || windows==NativeAdrenoClientWindows256G)
-        return NativeAdrenoListedSmallKeepMacOS;
-#endif
-    return windows==NativeAdrenoClientWindows16G?unsigned(NativeAdrenoListedSmallKeep16G):unsigned(NativeAdrenoListedSmallKeep4G);
-}
 static inline bool NativeAdrenoIsDecoderSlot(const NativeAdrenoClientWindow *windows,unsigned slot)
 {
 #ifdef ADRENO830_MACOS
@@ -377,38 +309,27 @@ static inline bool NativeAdrenoIsDecoderSlot(const NativeAdrenoClientWindow *win
     return false;
 #endif
 }
-/* UniXNU-piano (2026-11-22): any other process, with the small windows down to the keep, borrows a free large slot while more than this
- * many large ones are free (the one left is the large list's: iconservicesagent restarting while its old connection still drains). */
-enum : unsigned {NativeAdrenoLargeKeepForList=1};
-static inline unsigned NativeAdrenoClientSlotFor(bool render_server,bool large,bool listed,const NativeAdrenoClientWindow *windows,
+/* The slot a new GPU connection takes (ARCHITECTURE 6.2): slot 0 (the render server's window) for the render server when free, the
+ * decoder's slot for the decoder; anyone else (the render server's second connection included) the largest free window, the lowest
+ * slot among equals. No process gets a window by its name. NativeAdrenoMaxClients when nothing is free. */
+static inline unsigned NativeAdrenoClientSlotFor(bool render_server,const NativeAdrenoClientWindow *windows,
     const bool taken[NativeAdrenoMaxClients],bool decoder=false)
 {
     if(!windows || !taken)return NativeAdrenoMaxClients;
     if(render_server && windows[0].bytes && !taken[0])return 0;
-    unsigned first_large=NativeAdrenoMaxClients,first_small=NativeAdrenoMaxClients,small_free=0,large_free=0;
+    unsigned best=NativeAdrenoMaxClients;
     for(unsigned s=1;s<NativeAdrenoMaxClients;++s) {
         if(!windows[s].bytes || taken[s])continue;
         if(NativeAdrenoIsDecoderSlot(windows,s)) {
             if(decoder)return s;
             continue;
         }
-        if(s<=NativeAdrenoLargeSlots) {if(first_large==NativeAdrenoMaxClients)first_large=s;++large_free;}
-        else {if(first_small==NativeAdrenoMaxClients)first_small=s;++small_free;}
+        if(best==NativeAdrenoMaxClients || windows[s].bytes>windows[best].bytes)best=s;
     }
-    if(render_server || large)return first_large<NativeAdrenoMaxClients?first_large:first_small;
-    if(listed)return first_small<NativeAdrenoMaxClients?first_small:first_large;
-    if(small_free>NativeAdrenoListedSmallKeep(windows))return first_small;
-#ifdef ADRENO830_MACOS
-    if((windows==NativeAdrenoClientWindows16G || windows==NativeAdrenoClientWindows64G || windows==NativeAdrenoClientWindows256G) &&
-       large_free>NativeAdrenoLargeKeepForList)
-        return first_large;
-#else
-    (void)large_free;
-#endif
-    return NativeAdrenoMaxClients;
+    return best;
 }
-/* Why an open found no slot, in one log line (adreno830_status_diag_lines, ARCHITECTURE 6.2): the process, its class (L large, l listed, a any
- * other), the free small windows against the ones kept for the listed processes, then every holder as <slot>:<name>/<seconds without a
+/* Why an open found no slot, in one log line (adreno830_status_diag_lines, ARCHITECTURE 6.2): the process, r for the render server or a,
+ * the free small windows (the second number is 0), then every holder as <slot>:<name>/<seconds without a
  * call into the driver>, "~" before the name of an orphan, the name cut to 10 characters. That table is what the choice between more
  * windows and giving an idle connection's back needs: run 20261031-223924 knew only that the opens were refused. "+<n>" counts the
  * lines the rate limit dropped since the last one. At most 26 + 19 + 21 x 32 characters: BootProgress continues it in '+' records.
@@ -501,10 +422,10 @@ static inline size_t NativeAdrenoClientObjectsFor(bool render_server,bool large)
  * meant for the others (its own BoMap could be refused). The mailbox stays with the render server's slot 0. The kernel's own client
  * (a board self-test) holds 16384 objects and keeps no reserve. */
 struct NativeAdrenoClientTerms {size_t objects;bool reserve,mailbox;};
-static inline NativeAdrenoClientTerms NativeAdrenoClientTermsFor(bool kernel,bool render_server,bool large,unsigned slot)
+static inline NativeAdrenoClientTerms NativeAdrenoClientTermsFor(bool kernel,bool render_server,unsigned slot)
 {
     const bool own=kernel || render_server;
-    return {NativeAdrenoClientObjectsFor(own,large),!own,!kernel && render_server && slot==0};
+    return {NativeAdrenoClientObjectsFor(own,slot>=1 && slot<=NativeAdrenoLargeSlots),!own,!kernel && render_server && slot==0};
 }
 /* Called under the registry lock. With zero recoveries this matches existing mount order:
  * wait out an active close/reset, check admission, then sweep once and refuse a pinned slot 0.
@@ -533,24 +454,16 @@ static inline IOReturn NativeAdrenoPrepareMount(Blocked blocked,Refusal refusal,
  * the pool only while that much of it stays free, else from contiguous or scattered pages as when the pool is full
  * (NativeAdrenoUserClient::setReserve). */
 enum : size_t {NativeAdrenoPoolRenderShare=4};
-/* GPU hangs a process name may cause before its opens are refused for the rest of the boot (the culprit is the client range whose job
- * the CP stood in when the hang was detected, NativeAdrenoSubmit::halt). A830Recovery gives up the GPU for good at the third recovery
- * within 60 s, and an app that hangs it every launch would take every process's GPU with it. The render server is never refused. */
-enum : unsigned {NativeAdrenoClientHangLimit=2};
-/* The open policy of ARCHITECTURE 4.13.4 and 6.2 for a GPU connection: a global device loss refuses it (a page fault never does);
- * limit (sheng-gpu-metal-opens, 0 = unlimited) caps the connections granted to one process name since its last healthy one; a name
- * whose jobs hung the GPU NativeAdrenoClientHangLimit times is refused (kIOReturnNotPermitted: its plugin then has no device and
- * Core Image no Metal context); there is no other per-process cap, only the NativeAdrenoMaxClients slots at a time. 0 = admit. */
-static inline IOReturn NativeAdrenoOpenRefusal(bool device_lost,unsigned limit,unsigned opens_so_far,unsigned hangs=0)
+/* The open policy for a GPU connection: only a global device loss refuses it. A hang costs the connection whose job hung its context
+ * (loseContext), never the process's next open (Linux msm faults the submitqueue, not the task). Beyond that, the NativeAdrenoMaxClients
+ * slots at a time. */
+static inline IOReturn NativeAdrenoOpenRefusal(bool device_lost)
 {
-    if(device_lost)return NativeAdrenoReturnNotResponding;
-    if(hangs>=NativeAdrenoClientHangLimit)return NativeAdrenoReturnNotPermitted;
-    if(limit && opens_so_far>=limit)return kIOReturnBusy;
-    return kIOReturnSuccess;
+    return device_lost?NativeAdrenoReturnNotResponding:kIOReturnSuccess;
 }
 /* One row of the publish shell's per-name table (native_adreno_client_log, NativeAdrenoPublish.cpp): the process name as the shell's
  * 20-byte buffer holds it, opens granted, refused, closes, the slot of its live connection (0xff none), the highest GPU address its
- * mappings reached (MiB), its last refusal, and the GPU hangs its jobs caused (NativeAdrenoClientHangLimit). */
+ * mappings reached (MiB), its last refusal, and the GPU hangs its jobs caused (counted only). */
 struct NativeAdrenoClientRecord {char name[20]; uint32_t opens, refused, closes, slot, peak_mib, last_refusal, hangs;};
 /* Whether a row holds name (compared as strncmp over the row's 20 bytes). */
 static inline bool NativeAdrenoClientRecordIs(const NativeAdrenoClientRecord &row,const char *name)
@@ -749,10 +662,9 @@ struct DisplayHoldSnapshot;
 struct DisplayHoldWaitResult;
 bool native_adreno_display_hold_snapshot(DisplayHoldSnapshot *out);
 IOReturn native_adreno_display_hold_wait(uint64_t watermark,uint32_t timeoutMs,DisplayHoldWaitResult *out);
-/* IOService::newUserClient of both services (provider = the service; limit = sheng-gpu-metal-opens, 0 = unlimited, connections ever
- * granted per process name). */
+/* IOService::newUserClient of both services (provider = the service). */
 IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,uint32_t type,OSDictionary *properties,
-    IOUserClient **handler,unsigned limit);
+    IOUserClient **handler);
 void native_adreno_note_property_read(const char *key);
 /* Weak defaults for boards without the provider (the statically linked kernel refuses undefined weak references): the display
  * hand-off (PD NativeGOPPresenter) answers kIOReturnUnsupported and has no scanout; the UFS log export refuses (-1). */

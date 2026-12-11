@@ -8,13 +8,9 @@
  * (IOKit/IOReturn.h); host tests compare against these names, the kernel build checks them against IOReturn.h below. */
 static constexpr IOReturn NativeAdrenoReturnNotResponding=IOReturn(0xe00002edu);   /* kIOReturnNotResponding: the device is lost */
 static constexpr IOReturn NativeAdrenoReturnAborted=IOReturn(0xe00002ebu);          /* kIOReturnAborted: the connection is closing */
-static constexpr IOReturn NativeAdrenoReturnNotPermitted=IOReturn(0xe00002e2u);     /* kIOReturnNotPermitted: a name refused for hangs */
 #if defined(kIOReturnNotResponding) && defined(kIOReturnAborted)
 static_assert(NativeAdrenoReturnNotResponding==kIOReturnNotResponding && NativeAdrenoReturnAborted==kIOReturnAborted,
               "NativeAdreno status codes are IOReturn.h's");
-#endif
-#if defined(kIOReturnNotPermitted)
-static_assert(NativeAdrenoReturnNotPermitted==kIOReturnNotPermitted,"NativeAdreno status codes are IOReturn.h's");
 #endif
 /* The client ranges a recovery or a fault names, bit r for range r (NativeAdrenoSubmit.h's NativeAdrenoSubmitRanges, the publish shell's
  * connection slots). UniXNU-piano (2026-11-22, GPU-SLOTS): 64 bits on macOS (64 slots), 32 upstream. */
@@ -102,11 +98,11 @@ void native_adreno_device_lost(uint32_t reason);
  * begin: no new submission reaches the ring (submitters wait, at most their 200 ms bound, then get Busy), new connections wait, and
  *        every connection with a job in flight gets faults += 1 (its jobs are lost), whatever the cause. Call it before halting GBIF.
  *        charge_culprit: the cause is one a client's job can produce (RBBM hang detect, CP_HW_ERROR, the software watchdog;
- *        A830FaultBlamesClient), so the process whose job the CP stood in (NativeAdrenoSubmit::halt) is charged one hang against
- *        NativeAdrenoClientHangLimit; a GMU, HFI, fenced-write, slumber, wake or self-test fault charges nobody.
+ *        A830FaultBlamesClient), so the process whose job the CP stood in (NativeAdrenoSubmit::halt) is counted as the culprit (logs
+ *        only); a GMU, HFI, fenced-write, slumber, wake or self-test fault charges nobody.
  * end(true): after the ring was restarted and the memptrs fence set to the last issued seqno: every job's references are released
  *        (the GPU was power cycled, nothing of them runs any more), every connection gets suspends += 1, and submissions and
- *        connections are accepted again. end(false): the recovery failed or was the third in 60 s; the loss becomes permanent
+ *        connections are accepted again. end(false): a recovery step failed; the loss becomes permanent
  *        (native_adreno_device_lost semantics). */
 void native_adreno_recovery_begin(bool charge_culprit);
 IOReturn native_adreno_recovery_discard(void);

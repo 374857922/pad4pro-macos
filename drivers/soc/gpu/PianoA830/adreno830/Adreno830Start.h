@@ -28,10 +28,9 @@
  *    slumber entry releases it, A830PowerState);
  *  - S8: GPU interrupt 332 is not attached and not a gate: the CP_MEM_WRITE check passes on the polled fence (16 ms slice)
  *    and the scratch read-back, the DCVS thread retires completed jobs once a second (row 36);
- *  - S10: the DCVS stays at or below 342 MHz unless pagani-gpu-dcvs-max is given (row 38, A830Dcvs).
- * Its two performance switches (Adreno830Board.h, both 0 by default, S0 checks maxlevel <= 16 and irq <= 1):
- *  - pagani-gpu-maxlevel=n: S0 builds the vote tables with A830VotesFullTable (the design's whole DT table, the first vote
- *    still {1, 1, 2}) and S10 hands n to A830Dcvs as the ceiling level (A830DcvsConfig::maxLevel);
+ *  - S10: the DCVS runs over the whole selected table, as in the design (A830Votes, A830Dcvs).
+ * Its two switches (Adreno830Board.h, both 0 by default, S0 checks maxlevel <= 16 and irq <= 1):
+ *  - pagani-gpu-maxlevel=n: an explicit lower ceiling, GMU level n (A830DcvsConfig::maxLevel); the table is the same;
  *  - pagani-gpu-irq=1: S8 attaches 332 (step 0x01) with A830IrqConfig::own_mask = the fence interrupt only and runs the
  *    CP_MEM_WRITE check with its interrupt criteria; a refused attach is recorded (irq_off bit 0), a fence interrupt that does
  *    not arrive or wake the waiter turns 332 off for the boot (A830Irq::fallBack); either way S8 carries on with the polled

@@ -444,8 +444,7 @@ void runMode(Rig &rig, unsigned mode)
         } while (Clock::now() < deadline);
         CHECK(waiting == 2);
 
-        // Keep the production two-per-minute policy. Only the virtual clock advances.
-        gEnv.now += uint64_t(rig.recovery.config().windowMs) * 1'000'000;
+        gEnv.now += 60'000'000'000ull;   // only the virtual clock advances
         const uint8_t cause = apart ? A830FaultHang : A830FaultCpHwError;
         const auto before = rig.recovery.stats();
         rig.recovery.report(cause, far);

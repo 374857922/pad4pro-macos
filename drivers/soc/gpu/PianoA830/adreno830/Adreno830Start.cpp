@@ -29,7 +29,6 @@
 #include "../../include/PianoGpuQualificationDisplay.h"
 #include <stdarg.h>
 #include <Adreno830OppMax.h>
-#include <ErhaiGpuPolicy.h>
 #ifdef ADRENO830_MACOS
 #include "A830Idle.h"
 #include "A830Suspend.h"
@@ -198,7 +197,24 @@ struct Adreno830Device {
 #endif
 };
 
+/* The AOSS QMP channel's owner word, one message at a time across the kexts that write its msgram (0 free, else the holder's tag);
+ * the other kexts import this copy (PianoA830 is their library). A holder keeps it for one send, which the AOP answers or the sender
+ * gives up on within its own timeouts (Linux qcom_aoss qmp_send: HZ), so a taker waits for it without a deadline of its own and
+ * never writes the msgram without it. */
 extern "C" {__attribute__((weak)) volatile uint32_t sm8750_aoss_qmp_owner;}
+namespace {
+void qmpDelay(void *,uint32_t microseconds);
+void qmpTake()
+{
+    for(;;) {
+        uint32_t expected=0;
+        if(__atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,uint32_t(Sm8750RpmhLockOwnerGpu),false,__ATOMIC_ACQUIRE,
+                                       __ATOMIC_RELAXED))return;
+        qmpDelay(nullptr,1000);
+    }
+}
+void qmpGive() {__atomic_store_n(&sm8750_aoss_qmp_owner,0u,__ATOMIC_RELEASE);}
+}
 namespace {
 Adreno830Device g830;
 /* UniXNU-piano (2026-11-23, GPU-PAGED P1, NativeAdrenoVm.h): the GPU VM's mode and limits, set by the board before S3. */
@@ -376,9 +392,7 @@ IOReturn kMetalPrepare(Adreno830MetalReport *report)
     IOService *accelerator=native_adreno_accelerator_allocate();
     if(!accelerator)return kIOReturnNoMemory;
     if(!accelerator->init()) {accelerator->release();return kIOReturnError;}
-    /* The two keys the original _MTLRegisterDevices reads, and the processes whose open of this accelerator the kernel's
-     * sandbox grant (zzw-native-adreno-sandbox-grant.patch) lets through: the render server and every Metal client the seed lists
-     * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
+    /* The two keys the original _MTLRegisterDevices reads. No Apple device identity is claimed. */
     accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
     accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
     metalAccelerator=accelerator;
@@ -1153,7 +1167,6 @@ IOReturn validateBoard(const Adreno830Board *board,Adreno830Failure *failure)
         {Adreno830KnobTrace,knobs.trace,2},   /* 0 off, 1 runs counted, 2 a line per access (A830Trace.h) */
         {Adreno830KnobMaxLevel,knobs.maxlevel,Adreno830LevelMax},   /* 0, or a GMU level (beyond the table: its top) */
         {Adreno830KnobIrq,knobs.irq,1},
-        {Adreno830KnobTtarget,knobs.ttarget,100},  /* the thermal loop's target, C: 5 C under the 105 C emergency at most */
         {Adreno830KnobKopt,knobs.kopt,NativeAdrenoKoptAll},   /* NativeAdrenoKopt.h: a bit past these is no change this build has */
         {Adreno830KnobStop,knobs.stop==Adreno830StopNever?0:knobs.stop,A830SDcvs}};
     for(const auto &limit:knobLimits)
@@ -1171,10 +1184,7 @@ IOReturn validateBoard(const Adreno830Board *board,Adreno830Failure *failure)
         return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobPerf,knobs.perf,Adreno830LevelMax);
     if(knobs.va!=2 && knobs.va!=4 && knobs.va!=16 && knobs.va!=64 && knobs.va!=256)   /* UniXNU-piano: 64 (GPU-SLOTS), 256 (gpu/slots2) */
         return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobVa,knobs.va,4);
-    if(knobs.dcvs_min_mhz>knobs.dcvs_max_mhz)
-        return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobDcvsMin,knobs.dcvs_min_mhz,knobs.dcvs_max_mhz);
     if(!knobs.actlr)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobActlr,knobs.actlr,1);
-    if(knobs.ttarget<50)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobTtarget,knobs.ttarget,50);
     /* Each embedded image must be the pinned one: a missing image (the weak zero-length default) or a different build of
      * the firmware stops here, before any of it reaches the GMU or the CP. */
     for(unsigned i=0;i<sizeof Adreno830BoardFirmware/sizeof Adreno830BoardFirmware[0];++i) {
@@ -1245,11 +1255,10 @@ IOReturn stageInputs(Adreno830Device *d,Adreno830Failure *f)
         return refuse(f,A830S0StepLevelTable,A830ReasonArgument,count,selected,b->common_level_count);
     if(b->knobs.perf>d->levels.count)
         return refuse(f,A830S0StepLevelTable,A830ReasonArgument,Adreno830KnobPerf,b->knobs.perf,d->levels.count);
-    /* The GX/CX/dependency votes, the GMU bandwidth table and the ACD table, kept for every later GMU boot (4.7.7).
-     * pagani-gpu-maxlevel: the annibale profile keeps the whole selected table too (A830VotesFullTable). */
+    /* The GX/CX/dependency votes, the GMU bandwidth table and the ACD table over the whole selected table, kept for every
+     * later GMU boot (4.7.7). */
     adreno830_status_step(A830S0StepVotes);
-    const uint32_t options=((b->knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u)|
-                           uint32_t(A830VotesFullTable);
+    const uint32_t options=(b->knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u;
     if((r=A830Votes::build(d->rpmh,*b,d->levels,options,&d->votes))!=kIOReturnSuccess)
         return refuse(f,A830S0StepVotes,A830ReasonCmdDb,d->votes.error_resource,
                       uint64_t(d->votes.error_step)<<16|(d->votes.error_value&0xffff),0,r);
@@ -1294,8 +1303,8 @@ IOReturn stageInputs(Adreno830Device *d,Adreno830Failure *f)
                     b->knobs.acd?"on":"off",unsigned(d->votes.acd_levels));
         } else qualLog("R3a C5-607-v1 full-table verified M1=49 GX12 CX3 M2=160 profile1 speedbin0 ACDoff host-rails1 DDR11");
     }
-    if(!A830Votes::levelAtOrAbove(d->votes,b->knobs.dcvs_min_mhz) || !A830Votes::levelAtOrBelow(d->votes,b->knobs.dcvs_max_mhz))
-        return refuse(f,A830S0StepLevelTable,A830ReasonArgument,Adreno830KnobDcvsMax,b->knobs.dcvs_max_mhz,b->knobs.dcvs_min_mhz);
+    if(!A830Votes::levelAtOrAbove(d->votes,b->knobs.dcvs_min_mhz))
+        return refuse(f,A830S0StepLevelTable,A830ReasonArgument,Adreno830KnobDcvsMin,b->knobs.dcvs_min_mhz,0);
     /* gen80000_gmu.bin blocks (4.7.1): the PREALLOC requests size the GMU memory of S3. */
     adreno830_status_step(A830S0StepGmuImage);
     if((r=A830GmuFirmware::parse(b->gmu_fw.bytes,size_t(b->gmu_fw.length),&d->gmu_blocks))!=kIOReturnSuccess)
@@ -1367,18 +1376,9 @@ IOReturn stagePower(Adreno830Device *d,Adreno830Failure *f)
             d->qmp_msgram={reinterpret_cast<void *>(uintptr_t(A830WinAossMsgram)),rpmhRead,rpmhWrite,qmpDelay};
             d->qmp_ipcc={reinterpret_cast<void *>(uintptr_t(A830WinIpcc)),rpmhRead,rpmhWrite,qmpDelay};
             Sm8750AossQmpInit(&d->qmp,&d->qmp_msgram,uint32_t(b->aoss_msgram.bytes),&d->qmp_ipcc);
-            /* One message at a time on the channel PaganiAdsp and PaganiWifi share: their lock word, a 3 s wait, then this message anyway. */
-            bool qmpLocked=false;
-            for(unsigned waited=0;waited<3000 && !qmpLocked;++waited) {
-                uint32_t expected=0;
-                qmpLocked=__atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,uint32_t(Sm8750RpmhLockOwnerGpu),false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
-                if(!qmpLocked)qmpDelay(nullptr,1000);
-            }
+            qmpTake();
             const int rc=Sm8750AossQmpSendAcdState(&d->qmp,b->knobs.acd?1:0);
-            if(qmpLocked) {
-                uint32_t expected=uint32_t(Sm8750RpmhLockOwnerGpu);
-                __atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,0u,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
-            }
+            qmpGive();
             s.qmp=uint8_t(Sm8750AossQmpStatusCode(rc));
             d->acd_ready=b->knobs.acd && rc==Sm8750AossQmpOk;
         } else s.qmp=A830QmpRefused;
@@ -1768,6 +1768,16 @@ IOReturn gmuStartOnce(Adreno830Device *d,uint8_t level,uint8_t bus,bool ifpc,Adr
         return hfiFailure(f,r);
     }
     d->acd_running=(options.flags&A830HfiStartAcd)!=0;
+#ifndef ADRENO830_HOST_TEST
+    /* The ACD outcome once per boot (the first GMU start): what the AOSS answered to the QMP message (S1), whether the table has ACD
+     * levels and whether the GMU took the table (FEATURE_CTRL ACD + ACD_TBL acknowledged). Without it the DCVS ceiling is the fastest
+     * level without an ACD value (A830Dcvs::setAcd). */
+    if(!d->floor_done)
+        IOLog("PianoA830: gpu acd: qmp %s (pagani-gpu-acd=%u), table %u ACD levels (mask %#x), GMU %s\n",
+              adreno830_status.qmp==A830QmpDone?"accepted":adreno830_status.qmp==A830QmpTimeout?"TIMED OUT":
+              adreno830_status.qmp==A830QmpRefused?"REFUSED":"not sent",unsigned(b->knobs.acd),unsigned(d->votes.acd_levels),
+              unsigned(d->votes.acd_mask),d->acd_running?"took the ACD table: ACD on":d->acd_ready?"not asked (no ACD level)":"ACD off");
+#endif
     /* After the first GX_BW_PERF_VOTE answer: the host DDR floor (default = the boot level: nothing is sent), then the
      * software fuse once more (4.3.3, 4.7.6). */
     if(!d->floor_done) {
@@ -1806,18 +1816,9 @@ IOReturn gmuStartOnce(Adreno830Device *d,uint8_t level,uint8_t bus,bool ifpc,Adr
 int resendAcdState(Adreno830Device *d,int value)
 {
     if(!mapped(A830WinAossMsgram) || !mapped(A830WinIpcc))return -1;
-    bool locked=false;
-    for(unsigned waited=0;waited<3000 && !locked;++waited) {
-        uint32_t expected=0;
-        locked=__atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,uint32_t(Sm8750RpmhLockOwnerGpu),false,__ATOMIC_ACQUIRE,
-                                           __ATOMIC_RELAXED);
-        if(!locked)qmpDelay(nullptr,1000);
-    }
+    qmpTake();
     const int rc=Sm8750AossQmpSendAcdState(&d->qmp,value);
-    if(locked) {
-        uint32_t expected=uint32_t(Sm8750RpmhLockOwnerGpu);
-        __atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,0u,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
-    }
+    qmpGive();
     return rc;
 }
 IOReturn stageGmu(Adreno830Device *d,Adreno830Failure *f)
@@ -2847,7 +2848,6 @@ void bindPower(Adreno830Device *d)
     d->power_state.init(power,d->power_win,d->power_env,d->power_ops);
     d->power_state.setFaultSink(powerFaultSink,nullptr);
     A830RecoveryConfig recovery;
-    recovery.enabled=true;   /* M10: a global loss is recovered first */
 #ifdef ADRENO830_MACOS
     /* UniXNU-piano: piano-gpu-hang-ms, the no-progress time the software watchdog calls a hang (the board keeps it in 1000..60000). A
      * full-panel pass at the annibale clocks (160-342 MHz) can run past the 2 s that suit the 13T's iPadOS work. */
@@ -2856,15 +2856,31 @@ void bindPower(Adreno830Device *d)
     d->recovery.init(recovery,d->power_win,d->power_env,d->power_ops,d->recovery_ops,&d->power_state);
     d->power_state.start(d->level,d->bus);
 }
+/* The DCVS's GX_BW_PERF_VOTE. An error answer of the GMU (HFI status) comes back as it is, with a line (the first 8, then every
+ * 10th, 100th, ...): the DCVS keeps the level and votes again with its next decision. No answer, or a GMU fault or NMI while
+ * waiting for it, is A830ReturnNotResponding: the GMU failed, the DCVS hands it to the recovery. */
+uint32_t gVoteRefusals;
 IOReturn dcvsPerfVote(void *,uint8_t level,uint32_t bw)
 {
     const uint8_t bus=uint8_t(bw&0xff);
+    IOReturn r;
     if(bw&0x100u) {
         const uint32_t top=adreno830_ddr_kbps(g830.board->ddr_levels-1u);
         const uint64_t ab=uint64_t(bw>>16)*top*4ull/65536ull;
-        return g830.hfi.perfVote(level,bus,uint32_t(ab));
-    }
-    return g830.hfi.perfVote(level,bus);
+        r=g830.hfi.perfVote(level,bus,uint32_t(ab));
+    } else r=g830.hfi.perfVote(level,bus);
+    if(r==kIOReturnSuccess)return r;
+    const A830HfiFailure &why=g830.hfi.failure();
+    if(why.reason!=A830ReasonHfiStatus)return A830ReturnNotResponding;
+    const uint32_t count=++gVoteRefusals;
+#ifndef ADRENO830_HOST_TEST
+    uint64_t mark=1;
+    while(mark<count)mark*=10;
+    if(count<=8 || mark==count)
+        IOLog("PianoA830: gpu dcvs: the GMU refused GX_BW_PERF_VOTE level %u bus %u (status %#x, refusal %u): the level stays, "
+              "the next decision votes again\n",unsigned(level),unsigned(bus),unsigned(why.value),count);
+#endif
+    return r;
 }
 #ifdef ADRENO830_MACOS
 /* UniXNU-piano (A830Suspend.h): the host-vote mutex (none in a run without the kernel's mutexes: the host tests' doubles). */
@@ -2893,7 +2909,6 @@ struct IdleReport {
     uint32_t downs=0,ups=0,slumbers=0,wakes=0,maxWakeUs=0;   /* in the period */
     uint32_t seenEntries=0,seenWakes=0;
     uint64_t seenSleptNs=0;
-    bool slumberOffSaid=false;
 } gIdleReport;
 uint32_t railVlvl(const Sm8750RpmhArc &arc,uint32_t hlvl) {return hlvl<arc.count?arc.vlvl[hlvl]:0;}
 void idleEvent(A830IdleEvent event)
@@ -2952,11 +2967,6 @@ uint64_t dcvsIdleTick(void *,uint64_t now,bool quiet,uint64_t lastSubmit)
         }
     }
     r.seenSleptNs=ps.sleptNs;
-    if(ps.slumberBlocked && !r.slumberOffSaid) {
-        r.slumberOffSaid=true;
-        A830IdleEvent e{};e.kind=A830IdleEventSlumberOff;e.count=ps.failures;e.result=int32_t(ps.lastError);e.us=ps.lastStep;
-        idleEvent(e);
-    }
     uint64_t next=0;
     const A830IdleAction action=gIdleVotes.step(now,quiet,lastSubmit,gIdle.idleMs,&next);
     if(action==A830IdleDown) {
@@ -3238,16 +3248,9 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     config.inputFloorKhz=b->input_floor_mhz*1000u;
     // Use the 342 MHz control without a load generator; thermal and sticky limits still apply.
     config.minMhz=b->qualification_exit_test?342:b->knobs.dcvs_min_mhz;
-    config.maxMhz=b->knobs.dcvs_max_mhz;
-    config.maxGiven=(b->flags&(1u<<Adreno830KnobDcvsMax))!=0;
-    config.maxLevel=uint8_t(b->knobs.maxlevel);   /* pagani-gpu-maxlevel: the ceiling level (S0 checked <= 16) */
-    config.thermalTargetDeci=int32_t(b->knobs.ttarget)*10;   /* pagani-gpu-ttarget (S0 checked 50..100 C) */
     config.fixedLevel=uint8_t(b->knobs.perf);
     config.acd=d->acd_running;   /* The AOP and GMU acknowledged ACD. */
     config.sustainKhz=0;         // No first-round burst ceiling below the selected OPP maximum.
-    config.annibaleHotDeci=ERHAI_GPU_PASSIVE_MC/100;
-    config.annibaleCoolDeci=(ERHAI_GPU_PASSIVE_MC-ERHAI_GPU_HYSTERESIS_MC)/100;
-    config.annibaleHotKhz=d->votes.level[0].khz;
     config.abVote=d->hfi.abSupported();
     config.initialLevel=d->level;config.initialBus=d->bus;
     config.hostBootKbps=adreno830_ddr_kbps(b->knobs.ddr_boot);
@@ -3294,7 +3297,7 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
         if(residency607)qualLog("R3b residency qualification window-s=625 floor-mhz=607");
         if(b->qualification_daily) {
             gQualification.daily();
-            qualLog("R3b DAILY v1 auto-arm=1 window=none floor-mhz=%u max-mhz=%u",unsigned(config.minMhz),unsigned(config.maxMhz));
+            qualLog("R3b DAILY v1 auto-arm=1 window=none floor-mhz=%u max-mhz=%u",unsigned(config.minMhz),unsigned(b->knobs.dcvs_max_mhz));
         }
         if(config.qualificationR3b)qualLog("R3b CONFIG R3b-607-v1 soft=800 cool=750 hard=850 halt=1050 floor=3 guard-ms=100 lease-ms=250 down-ms=500 up-ms=2000 board-hold=62000,37000 board-release=60000,35000 board-hard=65000,40000");
         if(config.qualificationR3b)qualLog("R3b CXGATE v2 ahb=enable-or-running gmu=clk-or-noc gdsc=pwr-on");
@@ -3322,6 +3325,14 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     IOReturn r=d->dcvs.init(config,table,d->power_win,d->power_env,ops,&d->power_state,&d->recovery,
                             mapped(A830WinTsensTm)?&d->tsens_io:nullptr);
     if(r!=kIOReturnSuccess)return refuse(f,A830S10StepDcvs,A830ReasonArgument,0,r,0,r);
+    /* machdep.piano_gpu_max_available_mhz: the ceiling in effect, not the table top (they differ when ACD is off). */
+    const uint8_t top=d->dcvs.knobCeiling();
+    d->oppMax.publishKhz(d->dcvs.khz(top));
+#ifndef ADRENO830_HOST_TEST
+    IOLog("PianoA830: gpu dcvs: ceiling %u MHz (GMU level %u of %u, table top %u MHz)%s\n",unsigned(d->dcvs.khz(top)/1000),
+          unsigned(top),unsigned(table.count),unsigned(table.levels[table.count-1].khz/1000),
+          (d->dcvs.stats().ceilingWhy&A830DcvsCeilingAcdOff)?": ACD off, the fastest level without an ACD value":"");
+#endif
     /* pagani-gpu-dcvs=0: one GX_BW_PERF_VOTE {perf, bus} and the level stays; =1: the governor. The service thread starts
      * in both modes (recovery, watchdog, fault polls, the status rows). */
     if((r=d->dcvs.start())!=kIOReturnSuccess)
@@ -3448,29 +3459,26 @@ void reportVotes(A830SuspendReport *r,bool after)
 }
 
 /* Step 1 (kOff): the gate, the quiet, the full slumber (A830PowerState::suspend). */
-extern "C" int32_t adreno830_suspend_gpu(uint32_t idleWaitMs,A830SuspendReport *report)
+extern "C" int32_t adreno830_suspend_gpu(A830SuspendReport *report)
 {
     A830SuspendReport local{};
     A830SuspendReport *r=report?report:&local;
     *r=A830SuspendReport{};
     if(!g830.power_bound || !adreno830_running()) {r->result=kIOReturnNotReady;return r->result;}
-    /* A recovery reported and not yet run (the DCVS thread runs it, and it would bring the GPU up again under the shut gate): waited
-     * out first, within the same quiet time. */
-    const uint64_t begin=nowUs(),budgetUs=uint64_t(idleWaitMs)*1000u;
-    while(g830.recovery.pending() && nowUs()-begin<budgetUs)suspendSleepUs(1000);
-    const uint64_t spent=nowUs()-begin;
-    if(g830.recovery.pending()) {
-        r->result=kIOReturnBusy;r->waitedUs=uint32_t(spent);r->powerPhase=g830.power_state.phase();
-        return r->result;
-    }
+    const uint64_t begin=nowUs();
     A830PowerState::SuspendInfo info{};
-    IOReturn result=g830.power_state.suspend(uint32_t(budgetUs>spent?budgetUs-spent:1000u),&info);
-    if(result==kIOReturnSuccess && g830.recovery.pending()) {
-        /* Reported while the GPU went down: the gate open again and the recovery's turn; this suspend goes on without the GPU. */
+    IOReturn result;
+    for(;;) {
+        /* A reported recovery runs first (on the DCVS thread; it brings the GPU up again): the GPU goes down after it, idle. */
+        while(g830.recovery.pending() || g830.recovery.busy())suspendSleepUs(1000);
+        if(g830.recovery.lost()) {result=A830ReturnNotResponding;break;}
+        result=g830.power_state.suspend(&info);
+        if(result!=kIOReturnSuccess || !g830.recovery.pending())break;
+        /* A hang reported while the GPU went down: up again for its recovery, then down once more. */
         (void)g830.power_state.resume(false,nullptr);
-        result=kIOReturnBusy;
     }
-    info.waitedUs+=uint32_t(spent);
+    const uint64_t spent=nowUs()-begin;
+    info.waitedUs=uint32_t(spent>info.entryUs?spent-info.entryUs:0);
     r->result=result;r->waitedUs=info.waitedUs;r->entryUs=info.entryUs;r->warnings=info.warnings;
     r->alreadyAsleep=info.alreadyAsleep;
     r->cxCollapsed=result==kIOReturnSuccess && !g830.power_state.cxOn() && !(info.warnings&Sm8750GpuOffCxStillOn);
