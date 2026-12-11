@@ -456,7 +456,7 @@ static void withheld_and_deadline(void)
     CHECK(dsp.release_at - dsp.attach_at >= SSR_DEADLINE_MS && dsp.release_at - dsp.attach_at < SSR_DEADLINE_MS + 7000);   /* < 59 s */
     CHECK(logged("the listener was not up within the deadline") && core.status.stage == -SsrStRegister);
 
-    /* the glue's abort while the bring-up is held (the guard struck, or quiet ran past the deadline) */
+    /* the glue's abort while the bring-up is held (the guard struck, or the deadline passed) */
     start(0, 0, INIT_ALWAYS);
     dsp.silent_open = 1;
     for (unsigned i = 0; i < 50 && !dsp.opens; ++i) CHECK(ssr_core_step(&core));

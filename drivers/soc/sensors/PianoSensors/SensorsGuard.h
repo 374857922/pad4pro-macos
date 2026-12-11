@@ -30,7 +30,6 @@ void sg_defaults(SgConfig *c);
 typedef struct {
     int dsp_up;                          /* the DSP said ready on SMP2P and its GLINK link is up */
     int fatal;                           /* the SMP2P fatal bit (slave-kernel bit 0) */
-    int quiet;                           /* PianoPower asks clients to hold still (charger configuration in progress) */
     uint32_t charger_state;              /* SG_CHARGER_UP when the charger domain is up */
     uint32_t charger_ups;                /* the charger domain's generation (its transitions to up) */
     uint32_t link_generation;            /* the GLINK link's generation (moves on every down) */

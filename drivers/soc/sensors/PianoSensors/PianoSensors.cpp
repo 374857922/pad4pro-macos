@@ -1130,8 +1130,8 @@ void PianoSensors::rpcThread(void *self, wait_result_t)
 void PianoSensors::publishStatus(const SgDsp &d, const PianoAdspHealth &h)
 {
   char line[200];
-  snprintf(line, sizeof line, "stage %d up %u fatal %u/%u link %u charger_pd %#x gen %u quiet %#x%s%s", h.stage, h.dsp_up, h.fatal,
-           h.fatal_reports, h.link_generation, h.charger_pd, h.charger_generation, h.quiet, h.crash[0] ? " crash: " : "", h.crash);
+  snprintf(line, sizeof line, "stage %d up %u fatal %u/%u link %u charger_pd %#x gen %u%s%s", h.stage, h.dsp_up, h.fatal,
+           h.fatal_reports, h.link_generation, h.charger_pd, h.charger_generation, h.crash[0] ? " crash: " : "", h.crash);
   setProperty("piano-sensors-dsp", line);
   IOLockLock(gGuardLock);
   const int state = gGuard.state, reason = gGuard.reason;
@@ -1246,9 +1246,9 @@ void PianoSensors::run()
     IOLockUnlock(gGuardLock);
     if (first || h.stage != last.stage || h.dsp_up != last.dsp_up || h.fatal != last.fatal || h.fatal_reports != last.fatal_reports ||
         h.link_generation != last.link_generation || h.charger_pd != last.charger_pd || h.charger_generation != last.charger_generation ||
-        h.quiet != last.quiet || strncmp(h.crash, last.crash, sizeof h.crash)) {
-      note("dsp: stage %d up %u fatal %u/%u link %u charger_pd %#x gen %u quiet %#x%s%s%s", h.stage, h.dsp_up, h.fatal, h.fatal_reports,
-           h.link_generation, h.charger_pd, h.charger_generation, h.quiet, h.crash[0] ? " crash: " : "", h.crash,
+        strncmp(h.crash, last.crash, sizeof h.crash)) {
+      note("dsp: stage %d up %u fatal %u/%u link %u charger_pd %#x gen %u%s%s%s", h.stage, h.dsp_up, h.fatal, h.fatal_reports,
+           h.link_generation, h.charger_pd, h.charger_generation, h.crash[0] ? " crash: " : "", h.crash,
            h.crash[0] && sg_crash_is_sensors(h.crash) ? " (the sensor framework)" : "");
       last = h;
     }
@@ -1308,11 +1308,10 @@ uint32_t PianoSensors::runStreams(uint64_t t, int state, int reason, const Piano
   if (gEngine->off) {
     stopAlsService();
     // The ports that carried a request are closed (the hub forgets their streams) only while the DSP may still be told: the strike
-    // was ours or the charger's restart, the DSP is up without a fatal sign, the charger domain up again and PianoPower not asking
-    // for quiet. A dead or dying DSP is never touched.
+    // was ours or the charger's restart, the DSP is up without a fatal sign and the charger domain up again.
     const bool tellable = reason == SG_REASON_ERRORS || reason == SG_REASON_FILE_STORM || reason == SG_REASON_DISABLED ||
                           reason == SG_REASON_CHARGER || reason == SG_REASON_FILES;
-    if (!closedAfterStrike && tellable && h.version == PIANO_ADSP_HEALTH_VERSION && h.dsp_up && !h.fatal && !h.quiet && h.charger_pd == SG_CHARGER_UP) {
+    if (!closedAfterStrike && tellable && h.version == PIANO_ADSP_HEALTH_VERSION && h.dsp_up && !h.fatal && h.charger_pd == SG_CHARGER_UP) {
       ss_close_all(gEngine);
       closedAfterStrike = true;
     }
@@ -1346,11 +1345,9 @@ uint32_t PianoSensors::runStreams(uint64_t t, int state, int reason, const Piano
   if (asleep && __atomic_load_n(&gAckDue, __ATOMIC_ACQUIRE)) {
     const bool idle = ss_idle(gEngine) != 0;
     if (!idle && t - sleepSince < kSleepWaitMs) return 20;
-    // Not off in time: their ports are closed (the hub drops a gone client's requests), unless PianoPower asks for quiet (then they
-    // stay on through the sleep: nothing is sent while it configures the charger).
-    if (!idle && !h.quiet) ss_force_off(gEngine);
-    note("streams: ready for the sleep after %llu ms%s", (unsigned long long)(t - sleepSince),
-         idle ? "" : h.quiet ? " (not off: PianoPower asks for quiet)" : " (ports closed)");
+    // Not off in time: their ports are closed (the hub drops a gone client's requests).
+    if (!idle) ss_force_off(gEngine);
+    note("streams: ready for the sleep after %llu ms%s", (unsigned long long)(t - sleepSince), idle ? "" : " (ports closed)");
     __atomic_store_n(&gAckDue, 0u, __ATOMIC_RELEASE);
     acknowledgeSetPowerState();
   }
@@ -1391,9 +1388,8 @@ void PianoSensors::runRpc()
   for (;;) {
     const int state = guardState();
     const bool serving = gCore->status.stage >= SsrStListen;
-    // Between the attach and the listening the sensor PD may already wait for us: the bring-up goes on without tokens (a handful of
-    // calls), is held only while PianoPower asks for quiet, and ends at the guard's strike or the deadline with the session released
-    // (SensorsRpc.c: never to a dying DSP), so no PD thread is left waiting into its watchdog (2026-11-14: the fatal 59 s after).
+    // Between the attach and the listening the sensor PD may already wait for us: the bring-up goes on without tokens and ends at the
+    // guard's strike or the deadline with the session released (SensorsRpc.c), so no PD thread is left waiting into its watchdog.
     if (ssr_core_bringing_up(gCore)) {
       if (state == SG_OFF || ssr_core_overdue(gCore)) {
         ssr_core_abort(gCore, state == SG_OFF ? "the guard is off before the listening" : "the listener was not up within the deadline");

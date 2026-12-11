@@ -23,8 +23,8 @@ int main(void) {
     d.fatal=1; assert(sg_observe(&g,&d,3)==SG_WAIT); assert(!sg_serve_files(&g));
     d.fatal=0; d.link_generation++;
     assert(sg_observe(&g,&d,4)==SG_RUN);
-    d.quiet=1; assert(sg_observe(&g,&d,5)==SG_WAIT);
-    d.quiet=0; assert(sg_observe(&g,&d,6)==SG_RUN);
+    d.charger_state=0; assert(sg_observe(&g,&d,5)==SG_WAIT);
+    d.charger_state=SG_CHARGER_UP; assert(sg_observe(&g,&d,6)==SG_RUN);
     sg_disable(&g); d.link_generation++;
     assert(sg_observe(&g,&d,7)==SG_OFF);
     SsrCore *c=calloc(1,sizeof(*c)); SsrConfig cfg={0};

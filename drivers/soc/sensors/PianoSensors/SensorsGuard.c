@@ -37,7 +37,7 @@ static void off(SgGuard *g, int reason)
     g->reason = reason;
 }
 
-/* RUN or BACKOFF by the clock (only once started and not quiet). */
+/* RUN or BACKOFF by the clock (only once started). */
 static int running_state(const SgGuard *g, uint64_t now_ms)
 {
     return now_ms < g->backoff_until ? SG_BACKOFF : SG_RUN;
@@ -51,7 +51,7 @@ int sg_observe(SgGuard *g, const SgDsp *d, uint64_t now_ms)
         sg_init(g, &config);
     }
     if (d->fatal || (d->crash && d->crash[0]) || !d->dsp_up ||
-        d->charger_state != SG_CHARGER_UP || d->quiet) {
+        d->charger_state != SG_CHARGER_UP) {
         g->reason = d->fatal ? SG_REASON_FATAL : (d->crash && d->crash[0]) ? SG_REASON_CRASH :
                     !d->dsp_up ? SG_REASON_LINK : d->charger_state != SG_CHARGER_UP ? SG_REASON_CHARGER : SG_REASON_NONE;
         g->state = SG_WAIT;

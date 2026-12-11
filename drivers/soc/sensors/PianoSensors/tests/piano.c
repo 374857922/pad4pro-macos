@@ -34,7 +34,7 @@ static void wr64(uint8_t *p, uint64_t v) {wr32(p, (uint32_t)v); wr32(p + 4, (uin
 // ---------------------------------------------------------------- guard
 static SgDsp healthy(void)
 {
-    SgDsp d = {1, 0, 0, SG_CHARGER_UP, 1, 7, NULL};
+    SgDsp d = {1, 0, SG_CHARGER_UP, 1, 7, NULL};
     return d;
 }
 
@@ -53,9 +53,9 @@ static void guard(void)
     CHECK(sg_observe(&g, &d, 2000) == SG_WAIT);
     d = healthy();
     CHECK(sg_observe(&g, &d, 3000) == SG_WAIT && !sg_may_request(&g, 3000));
-    d.quiet = 1;   // PianoPower asks for quiet: the settling starts over
+    d.charger_state = 0;   // the charger domain went down: the settling starts over
     CHECK(sg_observe(&g, &d, 10000) == SG_WAIT);
-    d.quiet = 0;
+    d.charger_state = SG_CHARGER_UP;
     CHECK(sg_observe(&g, &d, 11000) == SG_WAIT);
     CHECK(sg_observe(&g, &d, 11000 + c.settle_ms - 1) == SG_WAIT);
     CHECK(sg_observe(&g, &d, 11000 + c.settle_ms) == SG_RUN);
@@ -774,13 +774,13 @@ static void health_arena(void)
     h.charger_generation = 2;
     h.link_generation = 5;
     SgDsp d = sensors_dsp_of(&h);
-    CHECK(d.dsp_up && !d.fatal && !d.quiet && d.charger_state == SG_CHARGER_UP && d.charger_ups == 2 && d.link_generation == 5 && !d.crash);
+    CHECK(d.dsp_up && !d.fatal && d.charger_state == SG_CHARGER_UP && d.charger_ups == 2 && d.link_generation == 5 && !d.crash);
     h.fatal_reports = 1;   // a fatal report in the past is enough
     CHECK(sensors_dsp_of(&h).fatal);
     h.fatal_reports = 0;
-    h.quiet = PIANO_ADSP_QUIET_CHARGER;
-    CHECK(sensors_dsp_of(&h).quiet);
-    h.quiet = 0;
+    h.fatal = 1;
+    CHECK(sensors_dsp_of(&h).fatal);
+    h.fatal = 0;
     strcpy(h.crash, "err_qdi.c:EF:qsh_process");
     d = sensors_dsp_of(&h);
     CHECK(d.crash && sg_crash_is_sensors(d.crash));
@@ -788,14 +788,14 @@ static void health_arena(void)
     h.version = PIANO_ADSP_HEALTH_VERSION + 1;   // another contract: a fatal sign, never up
     d = sensors_dsp_of(&h);
     CHECK(d.fatal && !d.dsp_up);
-    // ... and through the guard: quiet holds, a past fatal report ends it
+    // ... and through the guard: the charger domain down holds, a past fatal report ends it
     SgGuard g;
     sg_init(&g, NULL);
     h.version = PIANO_ADSP_HEALTH_VERSION;
-    h.quiet = 1;
+    h.charger_pd = 0;
     d = sensors_dsp_of(&h);
     CHECK(sg_observe(&g, &d, 0) == SG_WAIT && sg_observe(&g, &d, 60000) == SG_WAIT);
-    h.quiet = 0;
+    h.charger_pd = 0x1fffffff;
     d = sensors_dsp_of(&h);
     sg_observe(&g, &d, 60000);
     CHECK(sg_observe(&g, &d, 80000) == SG_RUN);
