@@ -1,7 +1,7 @@
 PianoDpu is new code for UniXNU-piano (BSD-2-Clause-Patent, LICENSE). Level 1: a read-only survey; level 2 (B1b): the zero-copy
 flips (DpuSmmu.h, DpuFlip.h, DpuFlip.cpp, PianoDpuFlipClient.h, tests/dpu_flip_host.cpp; provenance in the B1b paragraph at the end);
-the opt-in writing slices B1c (refresh), B1d (Night Light), B1e (panel sleep) (DpuSlices.h/.cpp, DpuRefresh.h, DpuPcc.h, DpuPanel.h,
-tests/dpu_model.h and dpu_{refresh,pcc,panel}_host.cpp; their facts below). What it takes from other work, and from where:
+the opt-in writing slices B1d (Night Light), B1e (panel sleep) (DpuSlices.h/.cpp, DpuPcc.h, DpuPanel.h,
+tests/dpu_model.h and dpu_{pcc,panel}_host.cpp; their facts below). What it takes from other work, and from where:
 
 UniXNU-piano (this repository), BSD-2-Clause-Patent:
   package/PianoAudio/PianoAudio.cpp (sha256 cb0499f7fa02dec2919101843c70a1d3d7b9eed389c77625ac032782321f6a8a): the kext's shape
@@ -37,7 +37,7 @@ The writing slices' facts (specifications only, nothing copied):
   Project-SunUEFI patches/linux/7.3/0002-display.patch (GPL-2.0; sha256
     5eae6fca95b4b772c996c941c58ca13423c6ac2c836291791b434839579ee2c2): the seamless VFP update on piano: one vblank waited, the DSI
     timing DB mode (msm-relative 0x1e8) / TOTAL / timing flush (0x1e4) on the clock master then the slave, INTF_VSYNC_PERIOD_F0 =
-    vtotal * htotal and the CTL INTF flush, DB mode cleared after the commit completed; programmable fetch kept off (DpuRefresh.h).
+    vtotal * htotal and the CTL INTF flush, DB mode cleared after the commit completed; programmable fetch kept off (the shadow words in DpuSlices.h).
   The Ubuntu piano kernel's msm (GPL-2.0, below): dsi_host.c (sha256 94ed063d4a9b568e3385c699276c82933d534ef4e6d80d4d8e425f9deb3f960e:
     the video-mode command transfer: CMD_MODE_EN beside video, CMD_DMA_CTRL's LOW_POWER, TRIG_CTRL with BLOCK_DMA_WITHIN_FRAME, a
     bonded pair's commands on DSI0 then DSI1), registers/display/dsi.xml (sha256

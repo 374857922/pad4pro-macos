@@ -2,7 +2,7 @@
 
 piano's display processor for native macOS 27: the SM8750 MDSS / DPU 12.0 that scans the boot framebuffer out to the NT36532 panel
 through two bonded DSI 6G controllers. **Level 1**: a read-only survey of what the boot stages left driving the panel, so that the
-zero-copy flips (B1b), refresh switching (B1c) and Night Light (B1d) start from measured facts. **Level 2 (B1b)**: the zero-copy
+zero-copy flips (B1b) and Night Light (B1d) start from measured facts. **Level 2 (B1b)**: the zero-copy
 flips, a ladder of four steps (`piano-dpu-flip=1..4`), the last of which serves NativeGopDisplay (`native-gop-display-flip=1`).
 
 - `piano-dpu=1`: the display clocks first (nothing of MDSS is loaded unless GCC's display AHB, the MDSS GDSC, its AHB and the MDP
@@ -17,10 +17,10 @@ flips, a ladder of four steps (`piano-dpu-flip=1..4`), the last of which serves 
   source address and stride with one CTL flush, latched at the next frame (the vsync interrupt, SPI 83, enabled only around a flush);
   step 1 re-flushes their own addresses, step 2 shifts the boot framebuffer by 64 rows for 2 s, step 3 reprograms the DPU stream's own
   SMMU bank in place (identity blocks for 2-4 GiB plus four 32 MiB windows below 2 GiB, never moving the stream) and shows a test
-  pattern through a window, step 4 maps each IOSurface NativeGopDisplay hands over into a window and flips to it. Any missed latch,
-  SMMU fault or underrun puts the boot framebuffer back, the bank as found, and turns flips off for the boot (NativeGopDisplay copies).
-- Writing slices, each inert without its own argument (and all on top of `piano-dpu` >= 1): `piano-dpu-refresh=plan|60|120|auto`
-  (B1c: 120 <-> 60 Hz by the vertical front porch, verified, reverted on an anomaly, an idle policy), `piano-dpu-pcc=1|2` (B1d: Night
+  pattern through a window, step 4 maps each IOSurface NativeGopDisplay hands over into a window and flips to it. A missed latch
+  refuses that frame (NativeGopDisplay copies it) and an underrun is counted; an SMMU fault puts the boot framebuffer back, the bank
+  as found, and turns flips off for the boot.
+- Writing slices, each inert without its own argument (and all on top of `piano-dpu` >= 1): `piano-dpu-pcc=1|2` (B1d: Night
   Light in the DSPPs' PCC from macOS's colour matrices), `piano-dpu-panel=1` (B1e: the panel's light sleep with display sleep over the
   DSI command FIFO, the timing engines stopped slave first). One thread, its own page maps and a store guard that cannot reach TLMM.
 - `piano-dpu-cold=0|1|2|3` (`DpuCold.h`, default 3): a system sleep with the internal display off powers the display off after the
@@ -51,11 +51,11 @@ is described above and in `DpuCold.h`.
 | `PianoDpuFlipClient.h` | the `PianoDpuFlip` request NativeGopDisplay sends (header only, no link dependency) |
 | `tests/dpu_host.cpp` | host tests of level 1 against register models (the gate, what is and is never loaded, decoders, verdicts, SMMU, walk) |
 | `tests/dpu_flip_host.cpp` | host tests of B1b against DPU/MDSS/SMMU/RAM models (`dpu_flip_host N` prints step N's lines) |
-| `DpuSlices.h` | portable: what B1c/B1d/B1e share: the Io, the store guard, the live path, frame edges, line windows, latches, the rate |
-| `DpuRefresh.h`, `DpuPcc.h`, `DpuPanel.h` | portable: B1c's switch and policy, B1d's conversion and stores, B1e's DCS FIFO packets and sleep/wake |
+| `DpuSlices.h` | portable: what B1d/B1e share: the Io, the store guard, the live path, frame edges, line windows, latches, the rate |
+| `DpuPcc.h`, `DpuPanel.h` | portable: B1d's conversion and stores, B1e's DCS FIFO packets and sleep/wake |
 | `DpuSlices.cpp` | the slices in the kernel: arguments, the worker thread, page maps, the platform functions NativeGopDisplay calls; the sleep actions and the cold path's maps, RPMh votes and log lines |
 | `DpuCold.h` | portable: the cold path's capture, power-off and rebuild by depth, its store list (host tests: `../tests/cold-path.cpp`) |
-| `tests/dpu_model.h`, `tests/dpu_{refresh,pcc,panel}_host.cpp` | a timed register model and the slices' host tests |
+| `tests/dpu_model.h`, `tests/dpu_{pcc,panel}_host.cpp` | a timed register model and the slices' host tests |
 
 Build: `tooling/k27/build-native-piano-dpu.sh` (all host tests, the objects, the import check). PianoDpu is in
 `configs/k27-native-kexts.txt` and inert without `piano-dpu`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).

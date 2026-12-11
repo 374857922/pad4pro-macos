@@ -617,13 +617,11 @@ private:
     //   piano-dpu-pcc=1|2       swap_set_color_matrix / set_gamma_table: logged (their raw bytes, B1d-0) and handed to PianoDpu's
     //                           PCC (PianoDpuColorMatrix / PianoDpuGammaTable); 2 also lets PianoDpu read a whole 0xc0c-byte table
     //   piano-dpu-panel=1       each display power change handed to PianoDpu (PianoDpuPanel: the panel's light sleep)
-    //   piano-dpu-refresh=auto  each frame shown handed to PianoDpu (PianoDpuSwap: its 60/120 Hz policy)
     // The service is found by class like the backlight's (no link dependency), retained once found, in fields of their own.
     static constexpr unsigned kColorFunctions = 16, kGammaWords = 771;
     uint32_t fDpuPcc;
-    bool fDpuPanel, fDpuSwaps;
+    bool fDpuPanel;
     IOService *fDpuSlices;            // retained once found (the flip's fDpu is the copy thread's)
-    const OSSymbol *fDpuSwapSymbol;
     uint64_t fDpuSlicesLookupNext;
     uint32_t fColorCalls, fColorChanges, fColorSeen, fGammaCalls, fGammaChanges, fGammaHash;
     uint32_t fColorFunction[kColorFunctions];
@@ -1032,13 +1030,9 @@ bool NativeGopDisplay::start(IOService *provider)
         PE_parse_boot_argn("piano-touch", &touch, sizeof(touch));
         fPanelWantsTouch = touch != 0;
     }
-    char dpuRefresh[16] = {};
-    fDpuSwaps = !fExternal && PE_parse_boot_arg_str("piano-dpu-refresh", dpuRefresh, sizeof(dpuRefresh)) && !strcmp(dpuRefresh, "auto");
-    if (fDpuPcc || fDpuPanel || fDpuSwaps) {
-        fDpuSwapSymbol = OSSymbol::withCStringNoCopy("PianoDpuSwap");
-        GOPLOG("PianoDpu callouts:%s%s%s\n", fDpuPcc ? " colour matrices and gamma tables (piano-dpu-pcc)" : "",
-              fDpuPanel ? " display power (piano-dpu-panel)" : "", fDpuSwaps ? " frames shown (piano-dpu-refresh=auto)" : "");
-    }
+    if (fDpuPcc || fDpuPanel)
+        GOPLOG("PianoDpu callouts:%s%s\n", fDpuPcc ? " colour matrices and gamma tables (piano-dpu-pcc)" : "",
+              fDpuPanel ? " display power (piano-dpu-panel)" : "");
     if ((fCopyMode & kCopyFencedRefresh) && fRefreshPolicy == gopcompose::kRefreshAlways)
         fRefreshPolicy = gopcompose::kRefreshUncovered;
     if (fCopyAB)
@@ -1264,7 +1258,6 @@ void NativeGopDisplay::stop(IOService *provider)
     OSSafeReleaseNULL(fVsyncEvent);
     OSSafeReleaseNULL(fJobDone);
     OSSafeReleaseNULL(fDpuSlices);
-    OSSafeReleaseNULL(fDpuSwapSymbol);
 }
 
 // Called by IOMobileFramebufferLegacy::start before it creates the default surface and registers the service (it tests bit 0).
@@ -2436,11 +2429,6 @@ void NativeGopDisplay::program_hardware_gated()
             fSecondFrames = 0;
         }
         fSecondFrames++;
-        if (fDpuSwaps && fDpuSwapSymbol) {   // PianoDpu's refresh policy: a frame is shown
-            IOService *dpu = dpuService(false);
-            if (dpu)
-                dpu->callPlatformFunction(fDpuSwapSymbol, false, nullptr, nullptr, nullptr, nullptr);
-        }
     }
     // The job and the completion rule in one step under the lock: the copy thread cannot take a job that reads a surface this swap
     // releases between the check and the offer (the offer merges such a job into this one, which reads only what stays on screen).

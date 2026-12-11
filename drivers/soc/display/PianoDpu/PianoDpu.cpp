@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // PianoDpu: piano's display processor (SM8750 MDSS / DPU 12.0, two bonded DSI 6G controllers, the NT36532 panel) for macOS 27, native
-// at EL1. Design, the staged plan (zero-copy flips, refresh switching, Night Light, panel off/on) and the test plan:
+// at EL1. Design, the staged plan (zero-copy flips, Night Light, panel off/on) and the test plan:
 // docs/drivers/dpu.md. Facts and their sources: DpuHw.h. This is level 1 only:
 //   piano-dpu=1  a read-only survey of what the boot stages left driving the panel, logged as "PianoDpu: ..." lines: the display
 //                clocks (the gate: nothing of MDSS is loaded while its AHB or core clock is off), every pipe's source address,
@@ -22,7 +22,7 @@
 //                level 1, all to GCC_DISP_AHB_CBCR, undone after the survey unless a later stage reads MDSS.
 //   piano-dpu=2  level 1, then B1b, the zero-copy flips (DpuFlip.cpp: piano-dpu-flip=N, the ladder of docs/drivers/dpu.md section 8);
 //                the service is registered so that NativeGopDisplay (native-gop-display-flip=1) finds its "PianoDpuFlip" function.
-// The writing slices B1c (piano-dpu-refresh), B1d (piano-dpu-pcc) and B1e (piano-dpu-panel) are DpuSlices.cpp's: their own thread,
+// The writing slices B1d (piano-dpu-pcc) and B1e (piano-dpu-panel) are DpuSlices.cpp's: their own thread,
 // page maps and store guard, started here after the survey's thread and waiting for it (at any level >= 1); their platform functions
 // come through callPlatformFunction below. Without their arguments nothing of them runs.
 #include <IOKit/IOService.h>

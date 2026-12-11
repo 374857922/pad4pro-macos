@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// A timed register model of piano's panel path for the B1c/B1d/B1e host tests (dpu_refresh_host.cpp, dpu_pcc_host.cpp,
-// dpu_panel_host.cpp): the Io of DpuSlices.h over simulated time. What it models, from the facts in DpuHw.h / DpuSlices.h:
+// A timed register model of piano's panel path for the B1d/B1e host tests (dpu_pcc_host.cpp, dpu_panel_host.cpp): the Io of DpuSlices.h over simulated time. What it models, from the facts in DpuHw.h / DpuSlices.h:
 //   - INTF1/INTF2 timing engines: frame length and line time at a fixed pixel clock, frame and line counters, INTF_STATUS;
 //     INTF1 gates INTF2 while bonded. A handed-off slave latches EN = 0 at its own frame end.
 //     VSYNC_PERIOD_F0 is a shadow taken at a CTL INTF flush;

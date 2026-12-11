@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PianoDpu's writing slices B1c (refresh by the vertical front porch, DpuRefresh.h), B1d (Night Light in the DSPP's PCC, DpuPcc.h)
-// and B1e (panel sleep over the DSI command path, DpuPanel.h): what they share, portable (host tests in tests/dpu_*_host.cpp
+// PianoDpu's writing slices B1d (Night Light in the DSPP's PCC, DpuPcc.h) and B1e (panel sleep over the DSI command path, DpuPanel.h): what they share, portable (host tests in tests/dpu_*_host.cpp
 // against tests/dpu_model.h). docs/drivers/dpu.md §4.3-4.5 is the design, §8 the test plan.
 //
 // Every hardware access goes through an Io (the kernel's in DpuSlices.cpp, a timed register model in the tests):
@@ -12,8 +11,8 @@
 //   uintptr_t irqOff(); void irqRestore(uintptr_t)   a few back-to-back stores with nothing in between
 //
 // The store guard (storeAllowed) is the whole list of registers the three slices write: CTL flush words, INTF1/INTF2's timing
-// engine enable, fetch configuration, porch timing and counter enable, the DSPPs' PCC, the DSI controllers' command-DMA words,
-// video TOTAL, timing shadow words, the panel transaction's DSI host reset and local clock control, and the DPU's INTF underrun
+// engine enable, fetch configuration and counter enable, the DSPPs' PCC, the DSI controllers' command-DMA words, the TPG
+// FIFO reset in the third timing shadow word, the panel transaction's DSI host reset and local clock control, and the DPU's INTF underrun
 // status (write-one-to-clear, those two bits only). Never TLMM (so
 // never the panel's reset gpio98 or the supply enables gpio117/118 that switch the KTZ8866's AVDD/AVEE), never the backlight's I2C,
 // the display clocks, the DSI PHYs, VBIF, REGDMA, the SSPPs, the LMs, the DSC or the SMMU.
@@ -51,7 +50,7 @@ constexpr uint64_t dsiReg(unsigned l, uint32_t off) { return kDsi[l] + off; }
 // The DSI 6G words the slices write, offsets from the controller's base (DpuHw.h counts like the hardware: msm's dsi.xml + 4).
 // Command DMA (msm dsi.xml CMD_DMA_CTRL 0x38, DMA_LEN 0x48, TRIG_CTRL 0x80, TRIG_DMA 0x8c, INTR_CTRL 0x10c, TEST_PATTERN_GEN_CTRL
 // 0x158; the command FIFO word and the second DMA control word from UniXNU-sm8750-common's PeripheralIO.h, which sends DCS through
-// this FIFO on an SM8750 command-mode panel): see DpuPanel.h. Video timing: TOTAL (DpuHw.h) and the timing shadow words (DpuRefresh.h).
+// this FIFO on an SM8750 command-mode panel): see DpuPanel.h. Video timing: TOTAL (DpuHw.h) and the timing shadow words.
 constexpr uint32_t kDsiSwReset = 0x118;   // dsi.xml RESET 0x114, with the 6G register shift
 // SM8750 dynamic force-on clocks during a host reset (Ubuntu v1.4.0 dsi_host.c:2621–2632).
 constexpr uint32_t kDsiResetClocks = 0x23f | (1u << 8) | (1u << 11) | (1u << 21);
@@ -74,7 +73,6 @@ inline bool storeAllowed(uint64_t pa, uint32_t v, int panelCtl = -1)
       return true;
   for (unsigned i = 1; i <= 2; ++i) {
     if (pa == intfReg(i, kIntfEn)) return v <= 1;
-    if (pa == intfReg(i, kIntfVsyncPeriod)) return true;
     if (pa == intfReg(i, kIntfConfig) || pa == intfReg(i, kIntfProgFetch)) return true;
     if (pa == intfReg(i, kIntfCountEn)) return v == kCountersOn;
   }
@@ -85,8 +83,8 @@ inline bool storeAllowed(uint64_t pa, uint32_t v, int panelCtl = -1)
       if (pa == dsiReg(l, kDsiSwReset)) return v <= 1;
       if (pa == dsiReg(l, kDsiClkCtrl)) return true;
     }
-    const uint32_t at[] = {kDsiCtrl, kDsiTotal, kDsiCmdDmaCtrl, kDsiDmaLength, kDsiTrigDma, kDsiIntrCtrl, kDsiTpgCtrl, kDsiTpgFifo,
-                           kDsiDmaCtrl1, kDsiShadow[0], kDsiShadow[1], kDsiShadow[2]};
+    const uint32_t at[] = {kDsiCtrl, kDsiCmdDmaCtrl, kDsiDmaLength, kDsiTrigDma, kDsiIntrCtrl, kDsiTpgCtrl, kDsiTpgFifo, kDsiDmaCtrl1,
+                           kDsiShadow[2]};
     for (uint32_t off : at)
       if (pa == dsiReg(l, off)) return true;
   }

@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Boot options for the writing slices. The caller supplies the boot-argument readers.
 #pragma once
+#include <stdint.h>
 #include <string.h>
-#include "DpuRefresh.h"
 
 namespace pianodpu::slices {
 
-constexpr unsigned kRefreshOff = 0, kRefreshAuto = 1, kRefreshPlan = 2;
-
 struct SliceArgs {
   unsigned level = 0;
-  unsigned refresh = kRefreshOff, refreshDb = 1, refreshTest = 0;
-  refresh::PolicyConfig policy;
   unsigned pcc = 0, pccEncode = 1, pccNegative = 0;
   bool nightShift = false;
   bool pccTest = false;
@@ -20,7 +16,7 @@ struct SliceArgs {
   bool panelTrace = false, panelVideoOnly = false;
   unsigned ahbVote = 0;   // piano-dpu-ahb-vote: 1 = the gate's Linux rule for GCC's display AHB (DpuAhbVote.h)
 
-  bool wanted() const { return refresh || pcc || panel || nightShift; }
+  bool wanted() const { return pcc || panel || nightShift; }
 };
 
 template <class ReadNumber, class ReadString>
@@ -34,18 +30,6 @@ SliceArgs readStartupArgs(ReadNumber readNumber, ReadString readString)
   SliceArgs args;
   args.level = argNumber("piano-dpu", 0, 0, 100);
   char s[32] = {};
-  if (readString("piano-dpu-refresh", s, sizeof s)) {
-    if (!strcmp(s, "auto")) args.refresh = kRefreshAuto;
-    else if (!strcmp(s, "plan")) args.refresh = kRefreshPlan;
-    else if (!strcmp(s, "60")) args.refresh = 60;
-    else if (!strcmp(s, "120")) args.refresh = 120;
-  }
-  args.refreshDb = argNumber("piano-dpu-refresh-db", 1, 0, 2);
-  args.refreshTest = argNumber("piano-dpu-refresh-test", 0, 0, 1000);
-  args.policy.idleMs = argNumber("piano-dpu-refresh-idle", 1000, 100, 60000);
-  args.policy.burstSwaps = argNumber("piano-dpu-refresh-burst", 2, 1, 8);
-  args.policy.burstWindowMs = argNumber("piano-dpu-refresh-window", 250, 20, 5000);
-  args.policy.dwellMs = argNumber("piano-dpu-refresh-dwell", 200, 50, 60000);
   args.pcc = argNumber("piano-dpu-pcc", 0, 0, 2);
   uint32_t nightShift = 0;
   readNumber("native-gop-display-night-shift", &nightShift, sizeof nightShift);
@@ -58,7 +42,6 @@ SliceArgs readStartupArgs(ReadNumber readNumber, ReadString readString)
   args.ahbVote = argNumber("piano-dpu-ahb-vote", (args.nightShift || args.panel) && args.level >= 2 ? 1 : 0, 0, 2);
   args.pccEncode = argNumber("piano-dpu-pcc-encode", 1, 0, 1);
   args.pccNegative = argNumber("piano-dpu-pcc-negative", 0, 0, 1);
-  memset(s, 0, sizeof s);
   if (readString("piano-dpu-pcc-test", s, sizeof s)) {
     unsigned k = 0, v = 0;
     bool digit = false, ok = true;

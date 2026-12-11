@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PianoDpu's writing slices in the kernel: B1c refresh (DpuRefresh.h), B1d Night Light (DpuPcc.h), B1e panel sleep (DpuPanel.h);
+// PianoDpu's writing slices in the kernel: B1d Night Light (DpuPcc.h), B1e panel sleep (DpuPanel.h);
 // docs/drivers/dpu.md §4.3-4.5 (design), §6 (arguments), §8 (test images and expected lines). Each slice is inert without its own
 // argument, and all of them need piano-dpu >= 1: the read-only survey (PianoDpu.cpp) runs first and is waited for, so every boot
 // that writes also logs what it found. One thread (this file's worker) does every store, one sequence at a time; the platform
 // functions below only record a request and wake it.
-//   piano-dpu-refresh=plan|60|120|auto   plan: the verdict and the stores a switch would make, nothing written; 60 / 120: switch
-//                                        once at the start and stay; auto: the idle policy (DpuRefresh.h) fed by NativeGopDisplay's
-//                                        swaps (it calls PianoDpuSwap when it has the same argument)
-//   piano-dpu-refresh-db=0|1|2           the DSI timing shadow: 1 SunUEFI's place (default), 2 downstream's, 0 none (TOTAL directly)
-//   piano-dpu-refresh-test=N             first N round trips 120 -> 60 -> 120, one second at each rate (stops at an anomaly)
-//   piano-dpu-refresh-idle=MS, -burst=N, -window=MS, -dwell=MS   the policy (1000, 2, 250, 200)
 //   piano-dpu-pcc=1|2                    1: the PCC as found (the identity, normally) written once at the start, then macOS's colour
 //                                        matrices (NativeGopDisplay forwards swap_set_color_matrix); 2: also its gamma tables, fitted
 //   piano-dpu-pcc-encode=0               a diagonal as macOS sends it (default: from linear light to the encoded values)
@@ -26,7 +20,6 @@
 //                                        rebuilds it at wake; a failed step puts back what it took down (default 3; 0: the engines
 //                                        stop and the panel keeps its power, MMCX is held)
 // Platform functions (IOService::callPlatformFunction on the PianoDpu service, registered when a slice is on; no link dependency):
-//   "PianoDpuSwap"          no parameters: a frame was shown
 //   "PianoDpuColorMatrix"   p1 = the 72 bytes of an IOMFBColorFixedMatrix (9 uint64_t), p2 = its IOMFBColorMatrixFunction, p3 = the
 //                           call's third argument (logged)
 //   "PianoDpuGammaTable"    p1 = the table's 32-bit words, p2 = how many (fitted when piano-dpu-pcc=2 and 771 words)
@@ -58,7 +51,6 @@
 #include "DpuPcc.h"
 #include "DpuNightShift.h"
 #include "DpuPanel.h"
-#include "DpuRefresh.h"
 #include "DpuFlipKernel.h"
 #include "PianoDisplayFollow.h"
 #include "SleepScanout.h"
@@ -100,7 +92,6 @@ void readSliceArgs()
   if (gArgsRead) return;
   gA = readStartupArgs(PE_parse_boot_argn, PE_parse_boot_arg_str);
   // XN242 inherits the firmware video timing; KTZ8868 owns panel blanking.
-  gA.refresh = 0;
   gA.panel = false;
   if (gA.level >= 2) gA.ahbVote = 1;
   gA.panelTrace = false;
@@ -247,13 +238,12 @@ IOService *gService;
 IOLock *gLock;
 struct Shared {
   bool wake = false;
-  refresh::Policy policy;
   pcc::State color;
   bool colorDirty = false;
   pcc::NightShift nightShift;
   bool nightShiftDirty = false, modeSet = false;
   uint32_t nightMatrixCalls = 0, nightCorrectionCalls = 0;
-  uint32_t matrixCalls = 0, matrixRefused = 0, gammaCalls = 0, gammaFits = 0, swapCalls = 0, panelCalls = 0;
+  uint32_t matrixCalls = 0, matrixRefused = 0, gammaCalls = 0, gammaFits = 0, panelCalls = 0;
   uint64_t lastRaw[9] = {};
   uint32_t lastFunction = 0, lastArg = 0;
   const char *lastMatrixWhy = "";
@@ -269,10 +259,9 @@ struct Shared {
 
 // The worker's own state (only it touches these).
 LivePath gPath;
-bool gAsleep, gEnginesStopped, gRefreshBroken, gPanelBroken, gPanelUnsafe, gPccBroken;
+bool gAsleep, gEnginesStopped, gPanelBroken, gPanelUnsafe, gPccBroken;
 panel::Fetch gPanelFetch;
-unsigned gHz = 120;
-uint32_t gSwitches, gSwitchFailures, gSleeps, gPccApplies, gPccFailures;
+uint32_t gSleeps, gPccApplies, gPccFailures;
 pcc::Matrix gPccBase = pcc::identity(), gPccLast = pcc::identity();
 bool gPccLastValid;
 pcc::PanelPcc gNightShiftBase, gNightShiftLast;
@@ -280,7 +269,6 @@ bool gDisplayOff;
 uint32_t gSleepFlags;
 bool gSleepScanoutStopped;
 bool gSleepExternalActive;
-refresh::Options gRefreshOptions;
 panel::Options gPanelOptions;
 // The worker fills the preallocated ring (gPanelTrace, allocated with the arguments), then publishes a separate copy.
 struct PanelTraceReport {
@@ -289,12 +277,6 @@ struct PanelTraceReport {
   panel::Sent dcs[2];
   uint32_t dsiBeforeReset[2] = {};
 } gPanelReport;
-
-void milliHz(uint64_t mhz, unsigned *whole, unsigned *frac)
-{
-  *whole = unsigned(mhz / 1000);
-  *frac = unsigned(mhz % 1000);
-}
 
 void updateSleepFlags()
 {
@@ -322,7 +304,6 @@ void publish()
 {
   publishScanout(gService);
   if (!gService) return;
-  gService->setProperty("piano-dpu-refresh-hz", gHz, 32);
   if (gA.panel) gService->setProperty("piano-dpu-panel", gPanelUnsafe ? "fault" : gAsleep ? "asleep" : "awake");
   if (gA.pcc && gPccLastValid) {
     char s[96];
@@ -331,7 +312,6 @@ void publish()
   }
 }
 
-// ------------------------------------------------------------------------------------------------------------- B1c
 void nightShiftUpdate(bool replay, const char *why);
 
 bool reread(const char *after)
@@ -342,102 +322,7 @@ bool reread(const char *after)
     return false;
   }
   gPath = p;
-  gHz = 0;
-  for (const Mode &mode : kModes)
-    if (p.link[0].vtotal == modeVtotal(mode)) gHz = mode.hz;
   return true;
-}
-
-bool doSwitch(unsigned hz, const char *why)
-{
-  const unsigned vt = hz == 60 ? kVtotal60 : kVtotal120;
-  const uint64_t t0 = nowUs();
-  const refresh::Switch s = refresh::switchTo(gIo, gPath, vt, gRefreshOptions);
-  const uint32_t us = uint32_t(nowUs() - t0);
-  unsigned w, f;
-  milliHz(s.rate.milliHz, &w, &f);
-  ++gSwitches;
-  if (s.ok) {
-    if (gSwitches <= 50 || gSwitches % 100 == 0)
-      note("refresh: %u -> %u lines (%u Hz, %s): ok in %u us: latched in %d us, %u stores, line window %u of 3; measured %u.%03u Hz (frames "
-           "%u/%u in %llu us, lockstep); periods %08x/%08x dsi totals %08x/%08x; switch %u",
-           s.from, s.to, hz, why, us, s.latchUs, s.stores, s.tries - 1, w, f, s.rate.frames[0], s.rate.frames[1],
-           (unsigned long long)s.rate.us, s.period[0], s.period[1], s.dsiTotal[0], s.dsiTotal[1], gSwitches);
-  } else {
-    ++gSwitchFailures;
-    note("refresh: %u -> %u lines (%u Hz, %s): %s: %s%s; latched %d us, %u stores (%u refused), measured %u.%03u Hz (frames %u/%u), "
-         "underrun %08x, periods %08x/%08x dsi totals %08x/%08x",
-         s.from, s.to, hz, why, s.reverted ? "ANOMALY" : "refused", s.why,
-         s.reverted ? (s.revertOk ? "; switched back, verified" : "; SWITCHED BACK BUT THAT FAILED TOO (a reset brings the boot state)") : "",
-         s.latchUs, s.stores, s.refused, w, f, s.rate.frames[0], s.rate.frames[1], s.underrun, s.period[0], s.period[1], s.dsiTotal[0],
-         s.dsiTotal[1]);
-    {   // any failure: no more switches this boot
-      gRefreshBroken = true;
-      IOLockLock(gLock);
-      gS.policy.disable();
-      IOLockUnlock(gLock);
-      note("refresh: off for this boot");
-    }
-  }
-  if (reread("a switch") && s.ok && gA.nightShift) nightShiftUpdate(true, "refresh mode set");
-  publish();
-  return s.ok;
-}
-
-void refreshStart()
-{
-  gRefreshOptions.db = refresh::Db(gA.refreshDb);
-  const char *why = refresh::refuse(gPath);
-  note("refresh: %s; now %u lines (%u Hz); DSI timing shadow: %s (mode +%#x, flush +%#x); policy idle %u ms, burst %u in %u ms, dwell "
-       "%u ms; %s",
-       gA.refresh == kRefreshPlan ? "plan only (nothing written)" : gA.refresh == kRefreshAuto ? "auto" : gA.refresh == 60 ? "60 Hz" : "120 Hz",
-       gPath.link[0].vtotal, gHz, refresh::dbName(gRefreshOptions.db), refresh::dbWords(gRefreshOptions.db).mode,
-       refresh::dbWords(gRefreshOptions.db).flush, gA.policy.idleMs, gA.policy.burstSwaps, gA.policy.burstWindowMs, gA.policy.dwellMs,
-       why ? why : "the path takes a VFP switch");
-  for (unsigned l = 0; l < 2; ++l)
-    note("refresh: link %u: intf%u config %08x hsync %08x period %08x (htotal %u vtotal %u) counters %x; dsi%u total %08x (vtotal %u) "
-         "shadow words %08x %08x %08x",
-         l, l + 1, gPath.link[l].config, gPath.link[l].hsyncCtl, gPath.link[l].period, gPath.link[l].htotal, gPath.link[l].vtotal,
-         gPath.link[l].countEn, l, gPath.link[l].dsiTotal, gPath.link[l].dsiVtotal(), gIo.rd(dsiReg(l, kDsiShadow[0])),
-         gIo.rd(dsiReg(l, kDsiShadow[1])), gIo.rd(dsiReg(l, kDsiShadow[2])));
-  if (why) {
-    gRefreshBroken = true;
-    return;
-  }
-  if (gA.refresh == kRefreshPlan) {
-    const refresh::Plan pl = refresh::plan(gPath, gHz == 60 ? kVtotal120 : kVtotal60, gRefreshOptions.db);
-    char s[400];
-    size_t n = 0;
-    for (unsigned k = 0; k < pl.frameCount && n < sizeof s; ++k)
-      n += size_t(snprintf(s + n, sizeof s - n, "%s%#llx=%08x", k ? " " : "", (unsigned long long)pl.frame[k].pa, pl.frame[k].v));
-    for (unsigned k = 0; k < pl.afterCount && n < sizeof s; ++k)
-      n += size_t(snprintf(s + n, sizeof s - n, "%s%#llx=%08x", k ? " " : "; after the latch ", (unsigned long long)pl.after[k].pa, pl.after[k].v));
-    note("refresh: plan to %u Hz, inside INTF1 lines %u..%u of one frame: %s", gHz == 60 ? 120 : 60, refresh::kWindowLo,
-         refresh::kWindowHi, s);
-    gRefreshBroken = true;   // nothing more: plan only
-    return;
-  }
-  if (gA.refreshTest) {
-    unsigned ok = 0;
-    const uint64_t t0 = nowUs();
-    for (unsigned k = 0; k < gA.refreshTest && !gRefreshBroken; ++k) {
-      if (doSwitch(60, "test")) ++ok;
-      IOSleep(1000);
-      if (!gRefreshBroken && doSwitch(120, "test")) ++ok;
-      IOSleep(1000);
-    }
-    note("refresh: test: %u of %u switches ok in %llu s%s", ok, 2 * gA.refreshTest, (unsigned long long)((nowUs() - t0) / 1000000),
-         gRefreshBroken ? " (stopped at an anomaly)" : "");
-  }
-  if (gRefreshBroken) return;
-  if (gA.refresh == 60 && gHz != 60) doSwitch(60, "piano-dpu-refresh=60");
-  else if (gA.refresh == 120 && gHz != 120) doSwitch(120, "piano-dpu-refresh=120");
-  else if (gA.refresh == 60 || gA.refresh == 120) note("refresh: already %u Hz", gHz);
-  IOLockLock(gLock);
-  gS.policy.applied(gHz, nowMs());
-  if (gA.refresh != kRefreshAuto) gS.policy.disable();
-  IOLockUnlock(gLock);
-  publish();
 }
 
 // ------------------------------------------------------------------------------------------------------------- B1d
@@ -787,10 +672,7 @@ void serve()
   for (;;) {
     IOLockLock(gLock);
     uint64_t due = nextAlive;
-    const refresh::Policy::Decision d0 = gS.policy.decide(nowMs());
-    const bool autoRefresh = gA.refresh == kRefreshAuto && !gRefreshBroken && !gAsleep && !gPanelUnsafe;
-    if (autoRefresh && d0.nextMs && d0.nextMs < due) due = d0.nextMs;
-    if (!gS.wake && !(autoRefresh && d0.hz != gHz)) {
+    if (!gS.wake) {
       const uint64_t now = nowMs();
       if (due > now) {
         uint64_t deadline = 0;
@@ -815,7 +697,6 @@ void serve()
     const uint32_t gammaCalls = gS.gammaCalls, gammaWords = gS.gammaWords, gammaWorst = gS.gammaWorstMilli;
     const char *gammaWhy = gS.lastGammaWhy;
     gS.gammaLog = false;
-    const refresh::Policy::Decision d = gS.policy.decide(nowMs());
     IOLockUnlock(gLock);
 
     if (matrixLog && (calls <= 30 || !matrixOk))
@@ -866,22 +747,13 @@ void serve()
         publishPanelTrace();
       }
     }
-    if (gA.refresh == kRefreshAuto && !gRefreshBroken && !gAsleep && !gPanelUnsafe && d.hz != gHz) {
-      const bool ok = doSwitch(d.hz, d.hz == 60 ? "idle" : "swaps");
-      IOLockLock(gLock);
-      if (ok) gS.policy.applied(gHz, nowMs());
-      IOLockUnlock(gLock);
-    }
     if (nowMs() >= nextAlive) {
       nextAlive = nowMs() + 600000;
       IOLockLock(gLock);
-      const uint64_t swaps = gS.policy.swaps();
       const uint32_t mc = gS.matrixCalls, gc = gS.gammaCalls, pc = gS.panelCalls;
-      const bool refreshOff = gRefreshBroken;
       IOLockUnlock(gLock);
-      note("slices: alive: refresh %u Hz%s (%u switches, %u failed, %llu swaps); pcc %u applies (%u failed, %u matrix calls, %u gamma "
-           "calls); panel %s (%u sleeps, %u calls); %llu loads %llu stores %u refused %u map failures",
-           gHz, refreshOff ? " (off)" : "", gSwitches, gSwitchFailures, (unsigned long long)swaps, gPccApplies, gPccFailures, mc, gc,
+      note("slices: alive: pcc %u applies (%u failed, %u matrix calls, %u gamma calls); panel %s (%u sleeps, %u calls); %llu loads "
+           "%llu stores %u refused %u map failures", gPccApplies, gPccFailures, mc, gc,
            gAsleep ? "asleep" : "awake", gSleeps, pc, (unsigned long long)gLoads, (unsigned long long)gStores, gRefused, gMapFailures);
     }
   }
@@ -916,22 +788,12 @@ void worker(void *, wait_result_t)
     return;
   }
   gPath = p;
-  gHz = 120;
-  const bool refreshWrites = gA.refresh && gA.refresh != kRefreshPlan;
-  bool countEn = true;
   if (gA.panel) {
     const CounterInit init = initCounters(gIo, gPath);
-    countEn = init.enabled;
     gPanelBroken = !init.moving;
     note("panel: INTF counters: count-en %x/%x -> %x/%x; %s", p.link[0].countEn, p.link[1].countEn,
          gPath.link[0].countEn, gPath.link[1].countEn,
          init.moving ? "both frame and line counters advance" : "could not verify counter motion on both links; panel sleep off");
-  } else if (refreshWrites) {
-    countEn = countersOn(gIo, gPath);
-  }
-  if (refreshWrites && !countEn) {
-    note("refresh: INTF counter enables did not read back (count-en %x/%x): refresh off", gPath.link[0].countEn, gPath.link[1].countEn);
-    gRefreshBroken = true;
   }
   if (gA.pcc) {
     piano_dpu_slices_stage = 3;
@@ -944,19 +806,12 @@ void worker(void *, wait_result_t)
     gService->setProperty("piano-dpu-night-shift-correction-calls", uint64_t(0), 32);
     note("night shift: %s", gPccBroken ? "PCC base unavailable for DSPP0/1" : "captured base PCC for DSPP0/1");
   }
-  if (gA.refresh) {
-    piano_dpu_slices_stage = 4;
-    refreshStart();
-  } else {
-    gRefreshBroken = true;
-  }
   if (gA.panel && !gPanelBroken) {
     piano_dpu_slices_stage = 5;
     panelStart();
   }
   piano_dpu_slices_stage = 6;
-  const char *refreshState = gRefreshBroken ? "off" : gA.refresh == kRefreshAuto ? "auto" : "fixed";
-  note("slices: serving (refresh %s, pcc %s, panel %s)", refreshState,
+  note("slices: serving (pcc %s, panel %s)",
        gPccBroken ? "off" : gA.nightShift ? "Night Shift" : gA.pcc ? "on" : "off", gA.panel && !gPanelBroken ? "on" : "off");
   publish();
   IOLockLock(gLock);
@@ -1492,8 +1347,7 @@ void dpuSlicesStart(IOService *dpu)
 {
   sleepScanoutInit(dpu);
   if (!dpuSlicesWanted() || gLock) return;
-  note("slices: piano-dpu-refresh=%s pcc=%u panel=%u (B1c/B1d/B1e: these write; the survey above stays read only)%s",
-       gA.refresh == kRefreshAuto ? "auto" : gA.refresh == kRefreshPlan ? "plan" : gA.refresh == 60 ? "60" : gA.refresh == 120 ? "120" : "0", gA.pcc,
+  note("slices: pcc=%u panel=%u (B1d/B1e: these write; the survey above stays read only)%s", gA.pcc,
        gA.panel, gA.level ? "" : ": piano-dpu=0, not started");
   if (!gA.level) return;
   gService = dpu;
@@ -1569,18 +1423,6 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
     IOLockLock(gLock);
     gS.modeSet = gS.wake = true;
     IOLockWakeup(gLock, &gS, false);
-    IOLockUnlock(gLock);
-    *result = kIOReturnSuccess;
-    return true;
-  }
-  if (gA.refresh && name->isEqualTo("PianoDpuSwap")) {
-    IOLockLock(gLock);
-    ++gS.swapCalls;
-    const bool wake = gS.policy.swap(nowMs());
-    if (wake) {
-      gS.wake = true;
-      IOLockWakeup(gLock, &gS, false);
-    }
     IOLockUnlock(gLock);
     *result = kIOReturnSuccess;
     return true;
