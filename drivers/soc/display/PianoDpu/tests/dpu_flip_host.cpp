@@ -538,12 +538,6 @@ struct HostHw {
     ++liveCookies;
     return true;
   }
-  bool surfaceClean(void *cookie, uint64_t, uint64_t)
-  {
-    FakeSurface *f = static_cast<Cookie *>(cookie)->s;
-    ++f->cleans;
-    return f->cleanable;
-  }
   uint32_t surfaceCacheMode(void *cookie) { return static_cast<Cookie *>(cookie)->s->cacheMode; }
   CleanPages surfaceAttributes(const uint64_t *pages, unsigned count)
   {
@@ -1035,7 +1029,7 @@ static void testService()
   r.hw.advance(9000);
   CHECK(r.dpu.act(0, kSrc0Addr) == sm::slotIova(0) && r.dpu.act(1, kSrc0Addr) == sm::slotIova(0) && r.dpu.act(1, kSrcXy) == 1696);
   CHECK(r.dpu.lastFetch[0] == a.pages[0] && r.dpu.lastFetch[2] == a.pages[1] + 6784 % 4096 && r.dpu.lastFetch[3] == a.pages.back() + 4095);
-  CHECK(a.refs == 1 && a.cleans == 1 && r.f.slots.shown == 0 && r.dpu.act(0, kSrcFormat) == 0x000236ffu);
+  CHECK(a.refs == 1 && r.f.st.cleans == 1 && a.cleans == 0 && r.f.slots.shown == 0 && r.dpu.act(0, kSrcFormat) == 0x000236ffu);
   CHECK(r.hw.said("flip 1: 3392x2400 row 13568 -> window 0 iova 0x10000000 (mapped now)"));
   // B, then A again (its window kept), C, D: four windows.
   q = req(&b);
@@ -1052,10 +1046,11 @@ static void testService()
   CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.slots.shown == 1 && b.refs == 0 && e.refs == 1 && r.f.st.evictions == 1 && q.latched == 1);
   r.hw.advance(9000);
   CHECK(r.dpu.lastFetch[0] == e.pages[0] && r.dpu.lastFetch[3] == e.pages[(2399ull * 13568 + 13567) / 4096] + (2399ull * 13568 + 13567) % 4096);
-  // E again: no flush, cleaned again.
+  // E again: no flush, cleaned again (not verified write-combined: the whole backing through the aperture).
   const unsigned flushes = r.dpu.flushWrites;
+  const uint64_t cleans = r.f.st.cleans;
   q = req(&e);
-  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.dpu.flushWrites == flushes && e.cleans == 2 && r.f.st.reshows == 1 && q.latched == 0);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.dpu.flushWrites == flushes && r.f.st.cleans == cleans + 1 && r.f.st.reshows == 1 && q.latched == 0);
   // Refusals: nothing written to the pipes.
   const size_t writes = r.dpu.writes.size();
   q = req(&a, 13568, 0x52476841);   // 'RGhA'
@@ -1117,21 +1112,19 @@ static void testService()
 
 static void testClean()
 {
+  // One policy: a surface not verified write-combined is cleaned whole through the DRAM aperture at every flip, never through a
+  // cacheable alias; a clean that fails refuses the frame and the panel keeps what it shows.
   Rig r;
   CHECK(r.ready());
-  FakeSurface a(0x8d0000000ull, 2400ull * 13568);
-  a.cleanable = false;
+  FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
   PianoDpuFlipRequest q = req(&a);
-  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.st.uncleaned == 1 && r.hw.said("without"));
-  r.f.cfg.clean = 2;
-  FakeSurface b(0x8e0000000ull, 2400ull * 13568);
-  b.cleanable = false;
+  CHECK(r.f.request(q, true) == kPianoDpuFlipShown && r.f.st.cleans == 1 && r.f.st.cleanSkips == 0);
   q = req(&b);
-  CHECK(r.f.request(q) == kPianoDpuFlipClean && r.f.slots.shown == 0);
-  r.f.cfg.clean = 0;
-  FakeSurface c(0x8f0000000ull, 2400ull * 13568);
-  q = req(&c);
-  CHECK(r.f.request(q) == kPianoDpuFlipShown && c.cleans == 0);
+  CHECK(r.f.request(q, true) == kPianoDpuFlipShown && r.f.st.cleans == 2 && r.f.st.cleanSkips == 0);
+  CHECK(a.cleans == 0 && b.cleans == 0);
+  r.hw.failCleanBytes = UINT64_MAX;
+  q = req(&a);
+  CHECK(r.f.request(q, true) == kPianoDpuFlipClean && r.f.slots.slot[r.f.slots.shown].key == &b && r.f.st.cleanFailures >= 1);
 }
 
 static void testConditionalClean()
@@ -1142,7 +1135,6 @@ static void testConditionalClean()
   FakeSurface d(0x900000000ull, allocation), e(0x910000000ull, allocation);
   for (auto *surface : {&a, &b, &c, &d, &e}) surface->cacheMode = kSurfaceWriteCombined;
   Rig r;
-  r.f.cfg.cleanSkip = true;
   CHECK(r.ready());
   const auto show = [&](FakeSurface &surface, bool complete = true) {
     auto q = req(&surface);
@@ -1201,7 +1193,7 @@ static void testConditionalClean()
   CHECK(show(d) == kPianoDpuFlipShown && r.f.st.cleanReasons[unsigned(CleanReason::initialClean)] == 1);
   CHECK(r.f.st.cleanFailures == 1 && r.f.st.cleanInits == 6 && r.f.st.cleanFull == 5);
   r.hw.failCleanBytes = UINT64_MAX;
-  CHECK(show(e) == kPianoDpuFlipClean && r.f.st.cleanFailures == 3 && !r.f.st.uncleaned);
+  CHECK(show(e) == kPianoDpuFlipClean && r.f.st.cleanFailures == 3 && r.f.st.cleanInits == 6);
   CHECK(r.f.slots.slot[r.f.slots.shown].key == &d && r.f.st.cleanSkips == 14);
   CHECK(a.refs == 0 && r.f.st.evictions == 1);
   r.hw.failCleanBytes = 0;
@@ -1353,7 +1345,6 @@ static void testSafety()
   {   // the watch: an underrun the handler cleared (sticky bits): counted, the surface stays
     Rig r;
     CHECK(r.ready());
-    r.f.cfg.cleanSkip = true;
     FakeSurface a(0x8d0000000ull, 2400ull * 13568);
     PianoDpuFlipRequest q = req(&a);
     CHECK(r.f.request(q) == kPianoDpuFlipShown);
