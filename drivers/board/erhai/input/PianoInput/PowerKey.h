@@ -24,7 +24,7 @@ enum class PowerStep : uint8_t { none, ask };
 class PowerKey {
  public:
   // After a debounced sample at ms: down = the power key debounced down (Debounce's output), hold = a PianoPolicy service is there
-  // and the power key is reported to macOS at all (piano-input-mask). ask: a held-back short press ended, *heldMs its length.
+  // and the power key is reported to macOS. ask: a held-back short press ended, *heldMs its length.
   PowerStep update(bool down, bool hold, uint64_t ms, uint32_t *heldMs)
   {
     switch (state_) {

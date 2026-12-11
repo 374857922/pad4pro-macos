@@ -1,32 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PianoInput: native input for macOS 27 on piano (SM8750) as HID devices. First source: the three physical keys (power, vol-,
-// vol+), read from the PMICs over SPMI (Buttons.h, SpmiObserver.h) and published as a Consumer Control (HidReports.h) that
-// IOHIDFamily's IOHIDEventDriver turns into Power / Volume Increment / Volume Decrement key events. The touch screen (NT36532E
-// over GENI SPI) is to be the second source, a digitizer PianoHIDDevice of its own.
+// PianoInput: the three physical keys (power, vol-, vol+), read from the PMICs over SPMI (Buttons.h, SpmiObserver.h) and published
+// as a HID Consumer Control (HidReports.h); IOHIDEventDriver turns them into Power / Volume Increment / Volume Decrement.
+// The HID class (provenance: UPSTREAM) is the one IOHIDDevice subclass proven against this kernel collection's vtable. No
+// interrupts: a kernel thread polls read only, every 10 ms while a key is busy and for a second after, every 40 ms otherwise.
 //
-// The HID class (provenance: UPSTREAM) is the only IOHIDDevice subclass proven on this macOS
-// 27.0.1 kernel collection (its 334-slot vtable checked at KC link time); the same overrides, without virtio. No interrupts:
-// a kernel thread polls, read only (no PMIC register is written, no interrupt configured): every 10 ms while a key is down or
-// changing and for a second after, every piano-input-idle ms otherwise (docs/power-irq.md; the PMIC arbiter's interrupt path is
-// described there, not used).
-//
-// Boot arguments (default: inert, the service does not even probe):
-//   piano-input=1        publish the buttons device and poll
-//   piano-input=2        the same, and log every key edge and report
-//   piano-input-mask=N   the keys reported to macOS (bit 0 power, bit 1 vol+, bit 2 vol-; default 7); masked keys are still logged
-//   piano-input-idle=MS  the poll period while no key is busy (default 40; 0: every 10 ms always, as before; at most 200)
-//   piano-input-dark=MS  the idle period while the display is off (NativeGopDisplay's piano-display-power, followed through its
-//                        messages; default 0: as lit; at most 200): opt-in until short presses in the dark are tested (Buttons.h)
-//   piano-wake-log=S     the "idle: N wakeups" line every S seconds (default 60, 0 none; shared with the other converted drivers)
-// The power key with PianoPolicy (docs/policy.md 5.1, PowerKey.h): while a PianoPolicy service is there (piano-policy=N), a press is
-// not reported at once: still down after 1.5 s it is a long press (the HID Power usage down then, up at the release); released
-// before, PianoPolicy is asked on the release (callPlatformFunction "piano-policy-power-key", the press in ms): taken, macOS gets
-// nothing; not taken, the HID Power usage down and up at once. Without PianoPolicy the key is reported as it happens, as before.
-// System sleep (docs/power.md 4, PianoPowerContract.h): in the power tree; setPowerState(off) parks the poll thread between two
-// samples (no SPMI read while the kernel polls the power key through the same observer channel), on reads the keys afresh (a key
-// down then is reported only after it has been up once, as at start; the press that woke the tablet the kernel held until released).
-// Every step logs "PianoInput: ...": stage 1-6 of start, the raw PMIC registers once, the event driver attaching, and an
-// "alive" line with counters 15 s and 60 s after start, then every 5 minutes.
+// piano-input=1 publishes the device and polls; 2 also logs every key edge and report.
+// The power key with PianoPolicy (PowerKey.h): while a PianoPolicy service is there, a press still down after 1.5 s is a long press
+// (the HID Power usage down then, up at the release); released before, PianoPolicy is asked and either takes it or macOS gets the
+// HID Power usage down and up at once. System sleep parks the poll thread between two samples and reads the keys afresh on wake.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -48,7 +29,6 @@
 #include "HidReports.h"
 #include "PowerKey.h"
 #include <PianoPowerContract.h>
-#include <PianoDisplayFollow.h>
 
 using namespace pianoinput;
 
@@ -61,12 +41,8 @@ namespace {
 
 struct Args {
   uint32_t level;   // piano-input
-  uint32_t mask;    // piano-input-mask
-  uint32_t idle;    // piano-input-idle
-  uint32_t dark;    // piano-input-dark
 };
 Args gArgs;
-pianodisplay::Follow gDisplay;   // with piano-input-dark only
 
 uint32_t bootArg(const char *name, uint32_t fallback)
 {
@@ -78,9 +54,6 @@ uint32_t bootArg(const char *name, uint32_t fallback)
 void readArgs()
 {
   gArgs.level = bootArg("piano-input", 0);
-  gArgs.mask = bootArg("piano-input-mask", kKeysAll) & kKeysAll;
-  gArgs.idle = PollPlan::clampIdle(bootArg("piano-input-idle", kIdlePollMs));
-  gArgs.dark = clampDark(bootArg("piano-input-dark", 0));
 }
 
 // Explicit ldr/str, as PianoDwc3 does: every store from a general register.
@@ -220,15 +193,13 @@ IOService *PianoInput::probe(IOService *provider, SInt32 *score)
 bool PianoInput::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
-  note("start: piano-input=%u mask %#x: power, vol-, vol+ over SPMI, polled every %u ms (%u ms while idle%s), debounce %u ms, read only",
-       gArgs.level, gArgs.mask, kPollMs, gArgs.idle, gArgs.idle > kPollMs ? "" : ": not adaptive", kDebounceMs);
+  note("start: piano-input=%u: power, vol-, vol+ over SPMI, polled every %u ms (%u ms while idle), debounce %u ms, read only",
+       gArgs.level, kPollMs, kIdlePollMs, kDebounceMs);
   setProperty("piano-input", gArgs.level, 32);
   if (!probeKeys() || !publishButtons()) {
     setProperty("piano-input-stage", uint64_t(uint32_t(piano_input_stage)), 32);
     return true;   // stays attached and does nothing more
   }
-  if (gArgs.dark > gArgs.idle && gDisplay.start(nullptr, nullptr))
-    note("piano-input-dark=%u: every %u ms while idle with the display off (NativeGopDisplay's messages)", gArgs.dark, gArgs.dark);
   stage(5, "poll thread");
   fStartMs = nowMs();
   fLock = IOLockAlloc();
@@ -242,10 +213,8 @@ bool PianoInput::start(IOService *provider)
   registerService();
   stage(6, "running: the keys go to macOS as consumer usages Power 0x30, Volume Increment 0xE9, Volume Decrement 0xEA");
   setProperty("piano-input-stage", uint64_t(uint32_t(piano_input_stage)), 32);
-  note("power key: %s; system sleep: the poll thread parks while suspended (power tree joined: %#x)",
-       gArgs.mask & kKeyPower ? "held back for PianoPolicy while its service is there (a press under 1.5 s goes to it on the release, "
-                                "a longer one to macOS), else reported as it happens"
-                              : "masked (piano-input-mask): neither macOS nor PianoPolicy gets it",
+  note("power key: held back for PianoPolicy while its service is there (a press under 1.5 s goes to it on the release, a longer "
+       "one to macOS), else reported as it happens; system sleep: the poll thread parks while suspended (power tree joined: %#x)",
        pianopower::join(this));
   return true;
 }
@@ -266,7 +235,7 @@ bool PianoInput::probeKeys()
     stage(-2, "not an SPMI arbiter v7: nothing read");
     return false;
   }
-  const Apid pon = spmiFindApid(gIo, arbiter, kPonPpid), gpio = spmiFindApid(gIo, arbiter, kVolUpGpioPpid);
+  const Apid pon = spmiFindApid(gIo, arbiter, kPonPpid), gpio = spmiFindApid(gIo, arbiter, kGpioPpid);
   note("PON (SID 0 0x1300) APID %d owner EE %u; GPIO6 (SID 1 0x8d00) APID %d owner EE %u", pon.apid, pon.owner, gpio.apid, gpio.owner);
   if (pon.apid < 0 || gpio.apid < 0) {
     stage(-2, "a key peripheral is not in the APID map");
@@ -396,14 +365,14 @@ void PianoInput::pollThread(void *self, wait_result_t)
   PianoInput *input = static_cast<PianoInput *>(self);
   note("poll thread running (APIDs %d and %d)", input->fPonApid, input->fGpioApid);
   uint64_t nextDescribe = 15000;
-  PollPlan plan(gArgs.idle);
-  pianoirq::WakeStats wakes = pianoirq::wakeStats(pianoirq::wakeLogMs());
+  PollPlan plan(kIdlePollMs);
+  pianoirq::WakeStats wakes = pianoirq::wakeStats(60000);
   uint32_t fastWakes = 0;
   for (;;) {
     if (input->park()) {   // woken from a system sleep: the keys read afresh, as at start
       input->fFilter = Debounce();
       input->fPower.reset();
-      plan = PollPlan(gArgs.idle);
+      plan = PollPlan(kIdlePollMs);
       note("wake %u: polling again; the keys are read afresh (a key down now is reported only after it has been up once)",
            input->fSleeps);
     }
@@ -413,11 +382,11 @@ void PianoInput::pollThread(void *self, wait_result_t)
       input->describe(elapsed / 1000);
       nextDescribe = nextDescribe < 60000 ? 60000 : nextDescribe + 300000;
     }
-    const uint32_t period = darkPeriod(plan.next(input->fFilter, now), gArgs.dark > gArgs.idle && gDisplay.dark(), gArgs.dark);
+    const uint32_t period = plan.next(input->fFilter, now);
     pianoirq::WakeStats::Window w;
     if (wakes.due(now, &w)) {
       note("idle: %u wakeups in %u s, irq 0 (polled: %u at %u ms while a key was busy, %u at %u ms idle)", w.wakeups, w.seconds, fastWakes,
-           kPollMs, w.wakeups - fastWakes, gArgs.idle);
+           kPollMs, w.wakeups - fastWakes, kIdlePollMs);
       fastWakes = 0;
     }
     if (period == kPollMs) ++fastWakes;
@@ -451,18 +420,17 @@ void PianoInput::poll()
       if (!(changed & bit)) continue;
       ++fEdges;
       if (gArgs.level >= 2)
-        note("key %s %s (PON [10] %02x, GPIO6 [10] %02x)%s", keyName(bit), down & bit ? "down" : "up", fPon, fGpio,
-             gArgs.mask & bit ? "" : ", masked: not reported");
+        note("key %s %s (PON [10] %02x, GPIO6 [10] %02x)", keyName(bit), down & bit ? "down" : "up", fPon, fGpio);
     }
   }
   // The power key (PowerKey.h): with PianoPolicy there at the press it is held back; a short press is PianoPolicy's to take.
   const bool power = down & kKeyPower;
-  const bool hold = fPower.starts(power) && (gArgs.mask & kKeyPower) && policy();
+  const bool hold = fPower.starts(power) && policy();
   uint32_t heldMs = 0;
   const uint64_t at = nowMs();
   const uint32_t longs = fPower.longPresses();
   const PowerStep step = fPower.update(power, hold, at, &heldMs);
-  const uint8_t report = fPower.report(down, gArgs.mask);
+  const uint8_t report = fPower.report(down, kKeysAll);
   if (step == PowerStep::ask) askPolicy(heldMs, report);
   else if (fPower.longPresses() != longs)
     note("power key: held %u ms: a long press, macOS's (HID Power usage down now, up at the release)", kLongPressMs);
@@ -514,8 +482,8 @@ bool PianoInput::park()
   return parking;
 }
 
-// docs/power.md 4: off = the poll thread parked (nothing of this driver is powered: the PMIC keys are the kernel's while suspended);
-// on = the thread polls again. Synchronous both ways: the park is at most one poll period away (piano-input-idle, <= 200 ms).
+// off = the poll thread parked (the PMIC keys are the kernel's while suspended); on = the thread polls again. Synchronous both
+// ways: the park is at most one poll period away.
 IOReturn PianoInput::setPowerState(unsigned long state, IOService *)
 {
   if (!fRunning) return pianopower::kAckNow;

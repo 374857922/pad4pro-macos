@@ -3,7 +3,7 @@
 // channels), Buttons.h's decoding and debounce, PowerKey.h (the power key held back for PianoPolicy, through the debounce at the
 // 10 ms rate, and its reset after a wake), and HidReports.h's buttons descriptor (parsed item by item: the bits it declares are
 // the bits the driver sends).
-//   c++ -std=c++20 -Wall -Wextra -Werror -I.. buttons_host.cpp -o /tmp/buttons_host && /tmp/buttons_host
+//   tests/host-tests.toml "input-buttons"
 #include "SpmiObserver.h"
 #include "Buttons.h"
 #include "HidReports.h"
@@ -64,7 +64,7 @@ static void testSpmi()
   const Io io = m.io();
   const Arbiter a = spmiArbiter(io);
   CHECK(a.v7 && a.count == 300 && a.version == 0x70010000);
-  const Apid pon = spmiFindApid(io, a, kPonPpid), gpio = spmiFindApid(io, a, kVolUpGpioPpid), none = spmiFindApid(io, a, 0x071);
+  const Apid pon = spmiFindApid(io, a, kPonPpid), gpio = spmiFindApid(io, a, kGpioPpid), none = spmiFindApid(io, a, 0x071);
   CHECK(pon.apid == 9 && pon.owner == 0);   // EE 0's entry over EE 3's
   CHECK(gpio.apid == 200 && gpio.owner == 0);
   CHECK(none.apid < 0);
@@ -95,8 +95,8 @@ static void testDecode()
 {
   CHECK(decodeKeys(0x00, 0x01) == 0);
   CHECK(decodeKeys(0x80, 0x01) == kKeyPower);
-  CHECK(decodeKeys(0x40, 0x01) == kKeyVolumeDown);
-  CHECK(decodeKeys(0x00, 0x00) == kKeyVolumeUp);
+  CHECK(decodeKeys(0x40, 0x01) == kKeyVolumeUp);     // RESIN is volume up on this board
+  CHECK(decodeKeys(0x00, 0x00) == kKeyVolumeDown);   // PM8550 GPIO6, active low
   CHECK(decodeKeys(0xff, 0xfe) == kKeysAll);
   CHECK(decodeKeys(0x3f, 0xff) == 0);   // other PON bits are not keys
 }
@@ -157,7 +157,7 @@ struct PressRun {
   uint64_t reportedAfter = 0;
   unsigned samples = 0, idleSecondSamples = 0;
 };
-static PressRun runPress(uint32_t idleMs, uint64_t start, uint64_t length, uint8_t key = kKeyVolumeUp, uint32_t darkMs = 0)
+static PressRun runPress(uint32_t idleMs, uint64_t start, uint64_t length, uint8_t key = kKeyVolumeUp)
 {
   PollPlan plan(idleMs);
   Debounce d;
@@ -172,29 +172,24 @@ static PressRun runPress(uint32_t idleMs, uint64_t start, uint64_t length, uint8
       r.reportedAfter = t - start;
     }
     if (r.reported && !(down & key)) r.released = true;
-    t += darkPeriod(plan.next(d, t), darkMs != 0, darkMs);
+    t += plan.next(d, t);
   }
   return r;
 }
 
-// piano-input-dark=MS: the display-off idle period; nothing changes lit or with 0; a busy key keeps 10 ms; capped at 200 ms; a press
-// of the period plus the debounce plus a fast poll is always reported (every phase), with about 1000/MS samples an idle second.
-static void testDarkPolling()
+// The driver polls at the fixed idle period: a press of the period plus the debounce plus one fast sample is always reported,
+// whatever its phase against the polls, and an idle second costs about 1000 / kIdlePollMs samples.
+static void testIdlePeriod()
 {
-  CHECK(darkPeriod(kIdlePollMs, false, 100) == kIdlePollMs && darkPeriod(kIdlePollMs, true, 0) == kIdlePollMs);
-  CHECK(darkPeriod(kPollMs, true, 100) == kPollMs && darkPeriod(kIdlePollMs, true, 100) == 100);
-  CHECK(darkPeriod(kIdlePollMs, true, 20) == kIdlePollMs && darkPeriod(kIdlePollMs, true, 5000) == kIdlePollMaxMs);
-  for (uint32_t dark : {100u, 200u})
-    for (uint64_t phase = 0; phase < dark; phase += 7) {
-      const uint64_t shortest = dark + kDebounceMs + kPollMs;
-      const PressRun r = runPress(kIdlePollMs, 10000 + phase, shortest, kKeyPower, dark);
-      CHECK(r.reported && r.released && r.reportedAfter <= dark + kDebounceMs + kPollMs);
-      CHECK(r.idleSecondSamples >= 1000 / dark - 1 && r.idleSecondSamples <= 1000 / dark + 1);
-    }
-  // A tap shorter than the period can fall between two samples in the dark (lit at 40 ms it is reported): why it is opt-in.
-  bool missed = false;
-  for (uint64_t phase = 0; phase < 100 && !missed; ++phase) missed = !runPress(kIdlePollMs, 10000 + phase, 60, kKeyPower, 100).reported;
-  CHECK(missed);
+  CHECK(PollPlan(kIdlePollMs).adaptive() && PollPlan(kIdlePollMs).backoff.idleMs == kIdlePollMs);
+  CHECK(PollPlan::clampIdle(kIdlePollMs) == kIdlePollMs);
+  for (uint64_t phase = 0; phase < kIdlePollMs; phase += 3) {
+    const PressRun r = runPress(kIdlePollMs, 10000 + phase, kIdlePollMs + kDebounceMs + kPollMs, kKeyPower);
+    CHECK(r.reported && r.released);
+    CHECK(r.reportedAfter <= kIdlePollMs + kDebounceMs + kPollMs);
+    CHECK(r.idleSecondSamples >= 1000 / kIdlePollMs - 1 && r.idleSecondSamples <= 1000 / kIdlePollMs + 1);
+  }
+  CHECK(kIdlePollMs + kDebounceMs + kPollMs < 100);   // a deliberate press of 100 ms is never missed
 }
 
 static void testAdaptivePolling()
@@ -338,7 +333,7 @@ static void testPowerKey()
     CHECK(r.asks.size() == 1);
     CHECK(r.reports.size() == 2 && r.reports[0].second == kKeyVolumeUp && r.reports[1].second == 0);
   }
-  {   // the power key masked (piano-input-mask): never held back, never reported, never asked
+  {   // the power key masked out of the report: never held back, never reported, never asked
     KeyRun r;
     r.mask = kKeyVolumeUp | kKeyVolumeDown;
     r.press(1000, 300, 3000);
@@ -425,10 +420,10 @@ static void testDescriptor()
 
 int main()
 {
-  testDarkPolling();
   testSpmi();
   testDecode();
   testDebounce();
+  testIdlePeriod();
   testAdaptivePolling();
   testPowerKey();
   testDescriptor();

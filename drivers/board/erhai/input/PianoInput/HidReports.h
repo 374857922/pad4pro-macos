@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The HID devices PianoInput publishes, one PianoHIDDevice (one IOHIDDevice) per input kind:
-//   buttons  a Consumer Control: Power (0x30), Volume Increment (0xE9), Volume Decrement (0xEA), one bit each, no report ID.
-//            A consumer-only device: IOHIDEventDriver posts the keys and Keyboard Setup Assistant has nothing to ask about.
-//   touch    (later: NT36532E over GENI SPI) a second device of its own, Digitizer/Touch Screen as its primary usage, Built-In and
-//            displayUUID set, as the VM-era HID class's digitizer (UPSTREAM); its descriptor and reports go next to the buttons' here.
-// Descriptor written for piano from the HID 1.11 specification and the HID Usage Tables (consumer page 0x0C).
+// The buttons device PianoInput publishes: a Consumer Control with Power (0x30), Volume Increment (0xE9) and Volume Decrement
+// (0xEA), one bit each, no report ID (HID 1.11, HID Usage Tables page 0x0C). Consumer-only, so Keyboard Setup Assistant has
+// nothing to ask about.
 #ifndef PIANO_INPUT_HID_REPORTS_H
 #define PIANO_INPUT_HID_REPORTS_H
 #include <stdint.h>
@@ -13,9 +10,8 @@ namespace pianoinput {
 
 enum class Kind : uint8_t { buttons };
 
-// Vendor 6900 (0x1AF4) is the source HID class's (UPSTREAM); the product IDs are PianoInput's own ('PB'; 'PT' for touch).
-// tooling/k27/kext/PianoInput.json's codeless IOHIDEventDriver personality matches the buttons' pair.
-constexpr uint32_t kVendorId = 0x1af4, kProductButtons = 0x5042, kProductTouch = 0x5054;
+// Vendor 0x1AF4 is the source HID class's (UPSTREAM); product 'PB'. PianoInput.json's IOHIDEventDriver personality matches the pair.
+constexpr uint32_t kVendorId = 0x1af4, kProductButtons = 0x5042;
 
 enum : uint8_t { kKeyPower = 1u << 0, kKeyVolumeUp = 1u << 1, kKeyVolumeDown = 1u << 2, kKeysAll = 7 };
 
