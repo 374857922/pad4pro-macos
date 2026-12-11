@@ -75,12 +75,12 @@ void native_ufs_power_veto(const char *who);
 // Diagnostics. state: 0 off, 1 blank (read-only probe), 2 resumed, 3 fresh, 4 refused/failed, 5 degraded after an I/O error,
 // 6 resumed read-only (probe), 7 kept (another seed's store, untouched; Data volatile). header: persist::checkHeader result.
 // flags: the header's extension flags (1 self-contained); store_tag: the first 4 bytes of the store's seed digest;
-// flattened: pages data-store-flatten wrote this boot; volatile_bytes: RAM held by the volatile disk's written pages.
+// volatile_bytes: RAM held by the volatile disk's written pages.
 volatile uint32_t native_data_persist_state = 0, native_data_persist_header = 9, native_data_persist_gpt = 0xff, native_data_persist_gpt_after = 0xff,
                   native_data_persist_flags = 0, native_data_persist_store_tag = 0;
 volatile uint64_t native_data_persist_pages = 0, native_data_persist_loaded = 0, native_data_persist_writes = 0,
                   native_data_persist_syncs = 0, native_data_persist_errors = 0, native_data_persist_first_lba = 0,
-                  native_data_persist_present = 0, native_data_persist_flattened = 0, native_ram_block_volatile_bytes = 0;
+                  native_data_persist_present = 0, native_ram_block_volatile_bytes = 0;
 // Unmap of the direct disk: doUnmap calls, pages unmapped on the medium, extents with no whole page in them (or past the disk, or
 // after a store error), extents whose UNMAP failed (their pages hold what they held: APFS reads none of them).
 volatile uint64_t native_data_persist_unmap_calls = 0, native_data_persist_unmap_pages = 0, native_data_persist_unmap_skipped = 0,
@@ -210,8 +210,8 @@ class NativeRamBlock : public IOBlockStorageDevice {
   // Direct mode (the store is open read-write): changed pages live in the store window only, never in RAM; reads of them go to the
   // window. A failed store write stops all further writes (a page the system was told is written must be on the medium).
   bool direct = false, directFailed = false;
-  // Unmap (TRIM) in direct mode (DirectUnmap.h): on when the UFS LU supports UNMAP (native_ufs_store_unmap_open) and data-store-unmap
-  // is not 0; only then is the feature advertised. unmapTicks: time spent in UFS unmaps; unmapShownAt: the last status line.
+  // Unmap (TRIM) in direct mode (DirectUnmap.h): on when the UFS LU supports UNMAP (native_ufs_store_unmap_open);
+  // only then is the feature advertised. unmapTicks: time spent in UFS unmaps; unmapShownAt: the last status line.
   bool storeUnmap = false;
   uint64_t unmapTicks = 0, unmapShownAt = 0;
   void initDirectStages() {
@@ -595,60 +595,7 @@ public:
   // Called once, before the Data volume is mounted (native_ram_block_volume_seed): open the store window, put the pages that
   // earlier boots changed back into the sparse disk, and from then on write changed pages through. The seed identity
   // (seedHash) is not affected. Any refusal or error leaves the disk volatile, exactly as without persistence.
-  // Boot arguments (docs/data-store.md):
-  //   sheng-data-reset=1|2   start the store over, whatever it holds (the old pages are dropped, not applied); 2 also asks for Setup
-  //                          (BootWatchdogPolicy.c)
-  //   data-store-replace=1   replace a store made for another seed. Without it such a store is kept untouched and Data
-  //                          runs volatile for this boot (state 7). =0x<8 hex>: only the store whose seed begins with those digits.
-  //   data-store-flatten=1   write every seed page the store lacks into it, then mark it self-contained (resumable)
-  static bool discardRequested() { uint32_t v = 0; return PE_parse_boot_argn("sheng-data-reset", &v, sizeof v) && (v == 1 || v == 2); }
-  static uint32_t replaceRequested() { uint32_t v = 0; return PE_parse_boot_argn("data-store-replace", &v, sizeof v) ? v : 0; }
-  static bool flattenRequested() { uint32_t v = 0; return PE_parse_boot_argn("data-store-flatten", &v, sizeof v) && v == 1; }
-  //   data-store-lba=N       the store window must start at LBA N
-  //                          (NativeUfs refuses another place) and the store must be bound to it (PersistOverlay.h kBound): a valid
-  //                          store not bound to N is kept as another seed's; a new store is bound to N. 0 or absent: as before.
-  static uint64_t bindRequested() { uint64_t v = 0; return PE_parse_boot_argn("data-store-lba", &v, sizeof v) ? v : 0; }
   static void seedText(const uint8_t digest[32], char out[9]) { snprintf(out, 9, "%08x", persist::seedTag(digest)); }
-  static constexpr uint32_t kFlattenPages = 256;   // 1 MiB per flatten run
-  // data-store-flatten (PersistOverlay.h flatten): only this seed's store, open read-write. Runs before the disk is published.
-  void flattenStore() {
-    char ours[9], theirs[9];
-    seedText(seedHash, ours);
-    seedText(overlay.storeSeed, theirs);
-    if (!direct || !overlay.active || overlay.readOnly) {
-      IOLog("NativeRamBlock: data-store-flatten=1: the store is not open read-write this boot (state %u); nothing flattened\n",
-            native_data_persist_state);
-      return;
-    }
-    if (overlay.selfContained) {
-      IOLog("NativeRamBlock: data-store-flatten=1: the store is self-contained already (made with seed %s); nothing to do\n", theirs);
-      return;
-    }
-    uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(kFlattenPages * persist::kBlock));
-    const uint32_t runPages = buffer ? kFlattenPages : kStagePages;
-    const uint64_t before = overlay.present;
-    uint64_t written = 0;
-    IOLog("NativeRamBlock: flatten: seed %s, %llu of %llu pages present; writing the seed's other pages into the store\n",
-          ours, overlay.present, overlay.pages);
-    StoreOps ops;
-    int result = isBig ? overlay.flatten(ops, big, buffer ? buffer : stage, runPages, &written)
-                       : overlay.flatten(ops, sparse, buffer ? buffer : stage, runPages, &written);
-    if (buffer) IOFree(buffer, kFlattenPages * persist::kBlock);
-    native_data_persist_flattened = written;
-    native_data_persist_present = overlay.present;
-    native_data_persist_flags = overlay.flags;
-    if (result > 0) {
-      IOLog("NativeRamBlock: flatten done: %llu seed pages written now (%llu present before, %llu now); the store is self-contained: "
-            "any seed boots it from now on, a seed only starts a new store\n", written, before, overlay.present);
-    } else {
-      // Every run that reached the medium carries its bits; what is on the medium is still this seed's valid store.
-      directFailed = true;
-      native_data_persist_state = 5;
-      __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
-      IOLog("NativeRamBlock: flatten stopped by a store error after %llu pages: the store stays seed %s's and valid; Data writes are off "
-            "this boot; data-store-flatten=1 again resumes it\n", written, ours);
-    }
-  }
   // NativeUfs failed for good: the macos partition never opens. Said on the console and on the disk (DataStoreUnavailable), not only
   // in the store's state: whatever is written to Data now lives in RAM and is gone at the next boot.
   void storeUnavailable(const char *why) {
@@ -688,16 +635,8 @@ public:
         stage = static_cast<uint8_t *>(IOMallocZero(kStagePages * persist::kBlock));
         overlay.setDirtyBitmap(overlayDirty);
         StoreOps ops;
-        const uint64_t bind = bindRequested();
-        persist::Open result = overlayBits && stage ? overlay.open(ops, pages, seedHash, mode == 1, overlayBits, discardRequested(),
-                                                                   replaceRequested(), bind, systemSeed)
+        persist::Open result = overlayBits && stage ? overlay.open(ops, pages, seedHash, mode == 1, overlayBits, systemSeed)
                                                     : persist::Open::Failed;
-        if (overlay.refused)
-          IOLog("NativeRamBlock: sheng-data-reset or data-store-replace ignored: the store is a system disk, never started over\n");
-        if (bind)
-          IOLog("NativeRamBlock: data-store-lba=%llu: window at LBA %llu, store %s\n", bind, first,
-                overlay.boundElsewhere ? (overlay.boundLba ? "bound to another window: kept" : "not bound to a window: kept")
-                : result == persist::Open::Fresh ? "new, bound to it" : overlay.boundLba == bind ? "bound to it" : "-");
         native_data_persist_header = static_cast<uint32_t>(overlay.header);
         native_data_persist_flags = overlay.flags;
         native_data_persist_store_tag = persist::seedTag(overlay.storeSeed);
@@ -721,14 +660,11 @@ public:
           // Store guard: another seed's store (a test image, a rebuilt seed) is never replaced without being asked to.
           native_data_persist_state = 7;
           overlay.active = false;
-          IOLog("NativeRamBlock: the store belongs to seed %s (this seed %s): kept; Data is volatile this boot; data-store-replace=1 starts over\n",
+          IOLog("NativeRamBlock: the store belongs to seed %s (this seed %s): kept; Data is volatile this boot\n",
                 theirs, ours);
         } else if (result == persist::Open::Fresh) {
           native_data_persist_state = 3;
           direct = mode == 2;
-          if (overlay.replaced)
-            IOLog("NativeRamBlock: the store was started over on request (data-store-replace or sheng-data-reset): a new store for seed %s, "
-                  "generation %llu\n", ours, overlay.generation);
         } else if (mode == 2) {
           // Resumed read-write: nothing is copied into RAM. The window answers for every page whose bit is set.
           direct = true;
@@ -772,13 +708,8 @@ public:
           }
         }
         if (result == persist::Open::Resumed && overlay.selfContained)
-          IOLog("NativeRamBlock: self-contained store (made with seed %s, %llu pages flattened; this seed %s): the seed is not read\n",
+          IOLog("NativeRamBlock: self-contained store (made with seed %s, %llu pages written by the installer; this seed %s): the seed is not read\n",
                 theirs, overlay.flattened, ours);
-        if (flattenRequested()) {
-          if (result == persist::Open::Kept)
-            IOLog("NativeRamBlock: data-store-flatten=1: the store is seed %s's and flattens only under that seed; nothing written\n", theirs);
-          else flattenStore();
-        }
         native_data_persist_present = overlay.present;
         native_data_persist_gpt_after = native_ufs_store_gpt_check();
         if (direct && !directFailed && overlay.active && !overlay.readOnly) {
@@ -1410,15 +1341,8 @@ void NativeRamBlock::volatileReserveShown()
 
 // Direct mode (attachStore, the store open read-write): ask NativeUfs whether LUN 0 takes UNMAP for the store's page area, and
 // advertise unmap to APFS only if it does. Called with the gate held, before the disk is registered.
-//   data-store-unmap=0   never unmap the store's pages (the feature is not advertised, as before)
 void NativeRamBlock::storeUnmapOpen()
 {
-  uint32_t wanted = 1;
-  PE_parse_boot_argn("data-store-unmap", &wanted, sizeof wanted);
-  if (!wanted) {
-    IOLog("NativeRamBlock: Data unmap off (data-store-unmap=0): freed pages stay on the medium\n");
-    return;
-  }
   uint32_t perCommand = 0;
   const char *why = "";
   const uint64_t floor = persist::pageBlock(overlay.pages, 0);

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host ASan+UBSan tests of the system disk store (PersistOverlay.h kSystem): the store the installer writes (its header made by
 // image/system_disk.py store_header, read from argv[1], with the empty seed's digest in argv[2]) is resumed with that empty seed,
-// and nothing starts it over, replaces it or applies another seed to it: sheng-data-reset (discard), data-store-replace (replace)
-// and a seed change leave every byte of the window as it was. An empty seed never makes a store of its own.
+// and a seed change leaves every byte of the window as it was. An empty seed never makes a store of its own.
 // The two images an installation flashes (store_image, then store_header_image; argv[3] the disk, argv[4] and argv[5] the images)
 // are applied as the bootloader does: with only the first, over a blank window or an earlier store, no store is opened and
 // nothing written; with both, the disk's pages are the store's and no earlier page comes back.
@@ -76,11 +75,11 @@ Device systemStore (const Case &c)
 }
 
 persist::Open openWith (Device &d, persist::Overlay &o, std::vector<uint8_t> &bits, uint64_t pages, const uint8_t seed[32],
-                        bool discard, uint32_t replace, bool systemSeed, bool ro = false)
+                        bool systemSeed, bool ro = false)
 {
   bits.assign (persist::bitmapBlocks (pages) * persist::kBlock, 0);
   d.writes = d.syncs = 0;
-  return o.open (d, pages, seed, ro, bits.data (), discard, replace, 0, systemSeed);
+  return o.open (d, pages, seed, ro, bits.data (), systemSeed);
 }
 
 void testHeaderFromTheBuild (const Case &c)
@@ -101,24 +100,9 @@ void testResumedWithItsEmptySeed (const Case &c)
   const std::vector<uint8_t> before = d.blocks;
   persist::Overlay o;
   std::vector<uint8_t> bits;
-  assert (openWith (d, o, bits, c.pages, c.empty, false, 0, true) == persist::Open::Resumed);
-  assert (o.selfContained && o.system && o.sameSeed && !o.refused && o.present == c.pages);
+  assert (openWith (d, o, bits, c.pages, c.empty, true) == persist::Open::Resumed);
+  assert (o.selfContained && o.system && o.sameSeed && o.present == c.pages);
   assert (d.writes == 0 && d.blocks == before);
-}
-
-void testResetAndReplaceRefused (const Case &c)
-{
-  const uint32_t requests[][2] = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 0, persist::seedTag (c.empty) } };
-  for (const auto &r : requests) {
-    Device d = systemStore (c);
-    const std::vector<uint8_t> before = d.blocks;
-    persist::Overlay o;
-    std::vector<uint8_t> bits;
-    // With its own seed the store is resumed as it is; the request is refused, not carried out.
-    assert (openWith (d, o, bits, c.pages, c.empty, r[0], r[1], true) == persist::Open::Resumed);
-    assert (o.refused == (r[0] != 0) && !o.replaced && o.generation == 1);
-    assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
-  }
 }
 
 void testSeedChangeKeepsIt (const Case &c)
@@ -126,34 +110,30 @@ void testSeedChangeKeepsIt (const Case &c)
   uint8_t other[32];
   memcpy (other, c.empty, 32);
   other[31] ^= 1;
-  const uint32_t replaces[] = { 0, 1, persist::seedTag (c.empty) };
-  for (uint32_t replace : replaces)
-    for (int discard = 0; discard < 2; ++discard)
-      for (int systemSeed = 0; systemSeed < 2; ++systemSeed) {
-        // Another seed of the same size, a data seed or another empty one: kept untouched, whatever is asked.
-        Device d = systemStore (c);
-        const std::vector<uint8_t> before = d.blocks;
-        persist::Overlay o;
-        std::vector<uint8_t> bits;
-        assert (openWith (d, o, bits, c.pages, other, discard, replace, systemSeed) == persist::Open::Kept);
-        assert (o.system && !o.active && o.present == c.pages);
-        assert (o.refused == (discard || replace));
-        assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
-      }
+  for (int systemSeed = 0; systemSeed < 2; ++systemSeed) {
+    // Another seed of the same size, a data seed or another empty one: kept untouched.
+    Device d = systemStore (c);
+    const std::vector<uint8_t> before = d.blocks;
+    persist::Overlay o;
+    std::vector<uint8_t> bits;
+    assert (openWith (d, o, bits, c.pages, other, systemSeed) == persist::Open::Kept);
+    assert (o.system && !o.active && o.present == c.pages);
+    assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
+  }
   // A seed of another size (an empty seed of another partition size, or a data seed): kept as well.
   Device d = systemStore (c);
   const std::vector<uint8_t> before = d.blocks;
   persist::Overlay o;
   std::vector<uint8_t> bits;
-  assert (openWith (d, o, bits, c.pages - 1, c.empty, true, 1, true) == persist::Open::Kept);
+  assert (openWith (d, o, bits, c.pages - 1, c.empty, true) == persist::Open::Kept);
   assert (d.writes == 0 && d.blocks == before);
-  assert (openWith (d, o, bits, c.pages - 1, c.empty, true, 1, false) == persist::Open::Kept);
+  assert (openWith (d, o, bits, c.pages - 1, c.empty, false) == persist::Open::Kept);
   assert (d.writes == 0 && d.blocks == before);
 }
 
 void testEmptySeedMakesNoStore (const Case &c)
 {
-  // Blank, damaged, and a valid store that is not a system disk: the empty seed writes nothing, even when asked to start over.
+  // Blank, damaged, and a valid store that is not a system disk: the empty seed writes nothing.
   for (int kind = 0; kind < 4; ++kind) {
     Device d (persist::windowBlocks (c.pages));
     if (kind == 1) memcpy (d.blocks.data (), "SHNGDATA", 8);
@@ -162,9 +142,9 @@ void testEmptySeedMakesNoStore (const Case &c)
     const std::vector<uint8_t> before = d.blocks;
     persist::Overlay o;
     std::vector<uint8_t> bits;
-    const persist::Open result = openWith (d, o, bits, c.pages, c.empty, true, 1, true);
+    const persist::Open result = openWith (d, o, bits, c.pages, c.empty, true);
     assert (result == (kind < 2 ? persist::Open::Missing : persist::Open::Kept));
-    assert (!o.active && o.refused == (kind >= 2));
+    assert (!o.active);
     assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
   }
 }
@@ -207,11 +187,11 @@ void testInterruptedInstall (const Case &c, const std::vector<uint8_t> &disk, co
     const std::vector<uint8_t> before = d.blocks;
     persist::Overlay o;
     std::vector<uint8_t> bits;
-    assert (openWith (d, o, bits, c.pages, c.empty, false, 0, true) == persist::Open::Missing);
+    assert (openWith (d, o, bits, c.pages, c.empty, true) == persist::Open::Missing);
     assert (!o.active && o.header == 1);
     assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
     flash (d, header);
-    assert (openWith (d, o, bits, c.pages, c.empty, false, 0, true) == persist::Open::Resumed);
+    assert (openWith (d, o, bits, c.pages, c.empty, true) == persist::Open::Resumed);
     assert (o.system && o.selfContained && o.present == written.size () && d.writes == 0);
     for (uint64_t i : written) {
       assert (o.has (i));
@@ -223,14 +203,37 @@ void testInterruptedInstall (const Case &c, const std::vector<uint8_t> &disk, co
 
 void testOrdinaryStoresUnchanged (const Case &c)
 {
-  // Without kSystem and without an empty seed, a blank window still gets a new store and a reset still starts one over.
+  // Without kSystem and without an empty seed, a blank window gets a new store, which the next open resumes.
   uint8_t seed[32];
   memset (seed, 0x5a, 32);
   Device d (persist::windowBlocks (c.pages));
   persist::Overlay o;
   std::vector<uint8_t> bits;
-  assert (openWith (d, o, bits, c.pages, seed, false, 0, false) == persist::Open::Fresh && o.generation == 1 && !o.system);
-  assert (openWith (d, o, bits, c.pages, seed, true, 0, false) == persist::Open::Fresh && o.replaced && o.generation == 2);
+  assert (openWith (d, o, bits, c.pages, seed, false) == persist::Open::Fresh && o.generation == 1 && !o.system);
+  assert (openWith (d, o, bits, c.pages, seed, false) == persist::Open::Resumed && o.generation == 1);
+}
+
+void testAnotherSeedsStoreKept (const Case &c)
+{
+  // An ordinary store of one seed, opened read-write with another: never applied, never started over, every byte kept.
+  uint8_t seed[32], other[32];
+  memset (seed, 0x5a, 32);
+  memset (other, 0xa5, 32);
+  Device d (persist::windowBlocks (c.pages));
+  persist::Overlay o;
+  std::vector<uint8_t> bits;
+  assert (openWith (d, o, bits, c.pages, seed, false) == persist::Open::Fresh);
+  assert (o.writeRun (d, 3, 1, std::vector<uint8_t> (persist::kBlock, 0x77).data ()));
+  const std::vector<uint8_t> before = d.blocks;
+  assert (openWith (d, o, bits, c.pages, other, false) == persist::Open::Kept);
+  assert (!o.active && !o.sameSeed && o.header == 3);
+  assert (o.generation == 1 && o.present == 1);
+  assert (d.writes == 0 && d.syncs == 0 && d.blocks == before);
+  assert (persist::seedTag (o.storeSeed) == persist::seedTag (seed));
+  // Read-only over a blank window: reported, nothing written.
+  Device blank (persist::windowBlocks (c.pages));
+  assert (openWith (blank, o, bits, c.pages, seed, false, true) == persist::Open::Blank);
+  assert (!o.active && blank.writes == 0 && blank.syncs == 0);
 }
 
 }  // namespace
@@ -250,10 +253,10 @@ int main (int argc, char **argv)
   c.pages = info.pages;
   testHeaderFromTheBuild (c);
   testResumedWithItsEmptySeed (c);
-  testResetAndReplaceRefused (c);
   testSeedChangeKeepsIt (c);
   testEmptySeedMakesNoStore (c);
   testOrdinaryStoresUnchanged (c);
+  testAnotherSeedsStoreKept (c);
   const std::vector<uint8_t> disk = readFile (argv[3]);
   assert (disk.size () == c.pages * persist::kBlock);
   testInterruptedInstall (c, disk, readFile (argv[4]), readFile (argv[5]));
