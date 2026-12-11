@@ -66,10 +66,10 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     __atomic_store_n(&published_,0u,__ATOMIC_RELEASE);
     policy_=level_;
     haveSample_=false;down_=saturated_=0;raisedLast_=false;idle_=false;
-    wakeUntil_=touchUntil_=lateUntil_=0;lateLevel_=0;lastBusyPermille_=0;windowBusyNs_=burstBusyNs_=0;
+    wakeUntil_=touchUntil_=lateUntil_=0;lateLevel_=0;lastBusyPermille_=0;windowBusyNs_=0;
     submits_=seenSubmits_=vsyncs_=windowVsyncs_=late_=seenLate_=underrunTotal_=seenUnderruns_=0;
     lastSubmitNs_=lastVsyncNs_=lastWindow_=0;touchPrimed_=false;
-    inputFloorKhz_=config.inputFloorKhz;boostKhz_=0;boostUntilNs_=0;
+    boostKhz_=0;boostUntilNs_=0;
     seenSeqno_=power->submittedSeqno();hookedSubmits_=0;
     nextStatus_=nextWatchdog_=0;residencyStart_=statusStart_=lastAccount_=0;statusBusyNs_=statusNs_=0;
     for(auto &ns:residencyNs_)ns=0;
@@ -208,14 +208,12 @@ void A830Dcvs::noteSubmit()
     const uint64_t now=env_.nowNs(env_.context);
     __atomic_fetch_add(&submits_,1u,__ATOMIC_RELAXED);
     const uint64_t previous=__atomic_exchange_n(&lastSubmitNs_,now,__ATOMIC_ACQ_REL);
-    /* gpu-boost342c: a submission after the input hold ran out begins a burst; one inside a burst at the lowest level is a frame the
-     * floor did not cover (machdep.piano_gpu_busy). */
-    const bool burst=now-previous>=ms(config_.inputHoldMs);
+    /* One inside a burst at the lowest level is a frame demand did not cover (machdep.piano_gpu_busy). */
+    const bool burst=now-previous>=ms(config_.burstGapMs);
     if(burst)__atomic_fetch_add(&stats_.burstStarts,1u,__ATOMIC_RELAXED);
     else if(__atomic_load_n(&level_,__ATOMIC_ACQUIRE)<=1)__atomic_fetch_add(&stats_.lowSubmits,1u,__ATOMIC_RELAXED);
-    /* First work after idle, or (input floor) the first after its hold ran out while the idle rule had not fired yet: let the thread
-     * apply the wake boost and the floor now instead of at the next window. */
-    if(__atomic_load_n(&idle_,__ATOMIC_ACQUIRE) || (burst && __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE)))env_.wake(env_.context);
+    /* First work after idle: let the thread apply the wake boost now instead of at the next window. */
+    if(__atomic_load_n(&idle_,__ATOMIC_ACQUIRE))env_.wake(env_.context);
 }
 
 void A830Dcvs::noteVsync()
@@ -415,11 +413,7 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         if(nextDeadlineTrigger && nextDeadlineTrigger<next)next=nextDeadlineTrigger;
         if(deadlineBoostUntil_>now && deadlineBoostUntil_<next)next=deadlineBoostUntil_;
 #ifdef ADRENO830_MACOS
-        /* gpu-boost342c: the input hold and a boost end on time, not at the stretched idle window (up to 250 ms later). */
-        if(__atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE)) {
-            const uint64_t holdEnd=__atomic_load_n(&lastSubmitNs_,__ATOMIC_ACQUIRE)+ms(config_.inputHoldMs);
-            if(holdEnd>now && holdEnd<next)next=holdEnd;
-        }
+        /* A boost ends on time, not at the stretched idle window (up to 250 ms later). */
         const uint64_t boostEnd=__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE);
         if(boostEnd>now && boostEnd<next)next=boostEnd;
 #endif
@@ -569,14 +563,6 @@ uint8_t A830Dcvs::decide(uint64_t now,uint32_t busyPermille,bool active)
     } else {
         down_=0;
     }
-    /* gpu-boost342c, Android's race to the top (A830DcvsConfig::burstTopMs): with the input floor set, a burst whose busy time adds up
-     * to 50 ms over windows at or above the target busy goes to the top level; the sustain limit below and every ceiling still win. */
-    if(active && busyPermille>=config_.targetBusyPermille)burstBusyNs_+=windowBusyNs_;
-    else burstBusyNs_=0;
-    if(config_.burstTopMs && __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE) && burstBusyNs_>=ms(config_.burstTopMs)) {
-        if(policy<table_.count) {policy=table_.count;raised=true;++stats_.burstTops;}
-        burstBusyNs_=0;
-    }
     if(raised) {raisedLast_=true;down_=0;}
     /* Sustain: a burst stops at sustainLevel_; beyond it, or beyond the level reached so far, one level per sustainWindows windows
      * saturated in a row. What is already reached stays for the down rule to take back. */
@@ -588,7 +574,7 @@ uint8_t A830Dcvs::decide(uint64_t now,uint32_t busyPermille,bool active)
     /* Idle: 64 ms without a submission and nothing in flight -> the floor. */
     const uint64_t lastSubmit=__atomic_load_n(&lastSubmitNs_,__ATOMIC_ACQUIRE);
     if(!active && now-lastSubmit>=ms(config_.idleMs)) {
-        policy=floor_;down_=saturated_=0;raisedLast_=false;burstBusyNs_=0;
+        policy=floor_;down_=saturated_=0;raisedLast_=false;
         __atomic_store_n(&idle_,true,__ATOMIC_RELEASE);
     }
     if(policy<floor_)policy=floor_;
@@ -711,8 +697,6 @@ uint8_t A830Dcvs::wanted(uint64_t now) const
     if(now<lateUntil_)level=max8(level,lateLevel_);
     if(deadlineBoostActive(now))level=max8(level,deadlineBoostLevel_);
     if(now<__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE))level=max8(level,levelAtLeast(__atomic_load_n(&boostKhz_,__ATOMIC_ACQUIRE)));
-    const uint32_t input=__atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE);
-    if(input && now-__atomic_load_n(&lastSubmitNs_,__ATOMIC_ACQUIRE)<ms(config_.inputHoldMs))level=max8(level,levelAtLeast(input));
     level=max8(level,floor_);
     /* The ceilings win over every boost. */
     return level>ceiling()?ceiling():level;
@@ -896,15 +880,6 @@ extern "C" uint32_t adreno830_dcvs_idle(void)
     return dcvs && dcvs->isIdle()?1u:0u;
 }
 
-extern "C" int adreno830_dcvs_set_input_floor(uint32_t mhz)
-{
-    if(mhz && (mhz<160 || mhz>1100))return -2;
-    A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
-    if(!dcvs)return -1;
-    dcvs->setInputFloor(mhz*1000u);
-    return 0;
-}
-
 extern "C" int adreno830_dcvs_boost(uint32_t mhz_or_level,uint32_t hold_ms)
 {
     A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
@@ -934,22 +909,16 @@ extern "C" uint32_t adreno830_dcvs_boost_requests(void)
     return dcvs?__atomic_load_n(&dcvs->stats().boostRequests,__ATOMIC_RELAXED):0;
 }
 
-extern "C" int adreno830_dcvs_busy(uint64_t out[6])
+extern "C" int adreno830_dcvs_busy(uint64_t out[5])
 {
-    for(unsigned i=0;i<6;++i)out[i]=0;
+    for(unsigned i=0;i<5;++i)out[i]=0;
     A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
     if(!dcvs)return -1;
     const A830DcvsStats &s=dcvs->stats();
     out[0]=__atomic_load_n(&s.busyNs,__ATOMIC_RELAXED);out[1]=__atomic_load_n(&s.lowBusyNs,__ATOMIC_RELAXED);
     out[2]=dcvs->submissions();out[3]=__atomic_load_n(&s.burstStarts,__ATOMIC_RELAXED);
-    out[4]=__atomic_load_n(&s.lowSubmits,__ATOMIC_RELAXED);out[5]=__atomic_load_n(&s.burstTops,__ATOMIC_RELAXED);
+    out[4]=__atomic_load_n(&s.lowSubmits,__ATOMIC_RELAXED);
     return 0;
-}
-
-extern "C" uint32_t adreno830_dcvs_input_floor(void)
-{
-    A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
-    return dcvs?dcvs->inputFloor()/1000u:0;
 }
 
 extern "C" void adreno830_dcvs_underruns(uint32_t total)

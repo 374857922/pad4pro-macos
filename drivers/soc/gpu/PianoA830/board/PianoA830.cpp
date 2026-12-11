@@ -1065,28 +1065,6 @@ int sysctlGpuRefusals(struct sysctl_oid *,void *,int,struct sysctl_req *req)
   }
   return any?SYSCTL_OUT(req,"",1):SYSCTL_OUT(req,"none\n",6);
 }
-// machdep.piano_gpu_input_floor (root): the DCVS input floor in MHz (0 off; 160..1100), A830Dcvs::setInputFloor. Read: the floor in force.
-int sysctlGpuInputFloor(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req)
-{
-  int value=int(adreno830_dcvs_input_floor());
-  const int err=sysctl_handle_int(oidp,&value,0,req);
-  if(err || !req->newptr)return err;
-  if(value<0)return EINVAL;
-  const int r=adreno830_dcvs_set_input_floor(uint32_t(value));
-  if(r==-2)return EINVAL;
-  if(r)return EAGAIN;
-  gpuLine("input floor %d MHz (machdep.piano_gpu_input_floor; hold 80 ms after each submission)",value);
-  return 0;
-}
-void registerGpuInputFloor()
-{
-  static struct sysctl_oid oid;
-  oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
-  oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  oid.oid_name="piano_gpu_input_floor";oid.oid_handler=sysctlGpuInputFloor;oid.oid_fmt="I";
-  oid.oid_descr="GPU DCVS input floor (MHz) held 80 ms after each submission; 0 off";
-  oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
-}
 // ---- the boost floor (piano-gpu-boost, machdep.piano_gpu_boost) ----------------------------------------------------------------
 volatile uint32_t gBoostEnabled;   // piano-gpu-boost=1 at start; machdep.piano_gpu_boost 0/1 at run time
 uint32_t gBoostArg;                // piano-gpu-boost=1 on the command line (never changes)
@@ -1130,12 +1108,12 @@ void registerGpuBoost()
 int sysctlGpuBusy(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  uint64_t v[6];
+  uint64_t v[5];
   if(adreno830_dcvs_busy(v))return SYSCTL_OUT(req,"none\n",6);
   char line[192];
-  const int n=snprintf(line,sizeof line,"busy_us %llu low_busy_us %llu submits %llu bursts %llu low_submits %llu tops %llu\n",
+  const int n=snprintf(line,sizeof line,"busy_us %llu low_busy_us %llu submits %llu bursts %llu low_submits %llu\n",
                        (unsigned long long)(v[0]/1000),(unsigned long long)(v[1]/1000),(unsigned long long)v[2],(unsigned long long)v[3],
-                       (unsigned long long)v[4],(unsigned long long)v[5]);
+                       (unsigned long long)v[4]);
   if(n<=0)return EIO;
   return SYSCTL_OUT(req,line,size_t(n)<sizeof line?size_t(n)+1:sizeof line);
 }
@@ -1145,7 +1123,7 @@ void registerGpuBusy()
   oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
   oid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
   oid.oid_name="piano_gpu_busy";oid.oid_handler=sysctlGpuBusy;oid.oid_fmt="A";
-  oid.oid_descr="GPU busy time (all, at the lowest level), submissions, bursts, burst submissions at the lowest level, bursts to the top";
+  oid.oid_descr="GPU busy time (all, at the lowest level), submissions, bursts, burst submissions at the lowest level";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
 void registerGpuRefusals()
@@ -1987,7 +1965,6 @@ bool PianoA830::start(IOService *provider)
   setProperty("piano-gpu", gLevel, 32);
   gService = this;
   registerGpuRefusals();
-  registerGpuInputFloor();
   registerGpuBoost();
   registerGpuBusy();
   // GPU-PAGED P0b: the pool bypass switch, off unless piano-gpu-pool-bypass=1 (machdep.piano_gpu_pool_bypass switches it at run time)
@@ -2001,8 +1978,6 @@ bool PianoA830::start(IOService *provider)
   // piano_a830_note: start() runs before the line ring exists (gpu-boost342a lost these two through gpuLine).
   if (gBoostArg) piano_a830_note("boost: piano-gpu-boost=1: the input kexts and callPlatformFunction(\"piano-gpu-boost\") raise a floor "
                                  "under every ceiling (machdep.piano_gpu_boost)");
-  if (const uint32_t floorMhz = bootArg("piano-gpu-input-floor", 0))
-    piano_a830_note("input floor: piano-gpu-input-floor=%u MHz, held 80 ms after each submission, a 50 ms busy burst to the top (machdep.piano_gpu_input_floor)", floorMhz);
   registerGpuRecovery();
   if (bootArg("piano-gpu-fault-test", 0) == 1) {
     registerGpuFaultTest();

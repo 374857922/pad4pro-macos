@@ -78,17 +78,8 @@ struct A830DcvsConfig {
     uint16_t upBusyPermille=900,upJump=2,upBoostPermille=1250,upMarginPermille=1100;
     uint16_t downMarginPermille=850,downWindows=4,downWindowsAfterUp=6;
     uint32_t idleMs=64;
-    /* input floor (gpu-daily2, GPU-ANDROID.md 5): every submission holds >= inputFloorKhz until inputHoldMs after it (0 = off):
-     * a stream of composed frames (a gesture, a scroll, an animation) never starts at the floor; an idle desktop still falls to
-     * it once the idle rule (idleMs) fires. Ceilings (knob, guard, external slots such as Low Power Mode) win over it.
-     * gpu-boost342c (BOOST342.md): the hold is Android's 80 ms idle timer (KGSL), and the first submission after a hold ran out wakes
-     * the thread, so a burst's first frame gets the floor at once. */
-    uint32_t inputFloorKhz=0,inputHoldMs=80;
-    /* Android's race to the top (msm-adreno-tz CEILING, GPU-ANDROID.md): while the input floor is set, sustained work whose GPU busy
-     * time adds up to burstTopMs goes to the top level at once; the sustain limit and every ceiling still win. 0 = off. Our 16 ms
-     * windows never hold 50 ms alone, so the busy time adds up over windows in a row at or above the target busy (75 %); a lighter
-     * or idle window starts again (a light frame stream stays where demand puts it). */
-    uint32_t burstTopMs=50;
+    /* A submission this long after the previous one begins a burst (machdep.piano_gpu_busy; Android's 80 ms KGSL idle timer). */
+    uint32_t burstGapMs=80;
     uint32_t wakeBoostKhz=525000,wakeBoostMs=50;
     uint32_t touchBoostKhz=525000,touchHoldMs=300;
     uint16_t lateBusyPermille=500;
@@ -126,10 +117,9 @@ struct A830DcvsOps {
 struct A830DcvsStats {
     uint32_t windows,votes,voteFailures,voteTimeouts,wakeBoosts,touchBoosts,lateBoosts,deadlineBoosts,lateFrames,thermalCaps,busMaxEntries,floorRaises;
     uint32_t boostRequests;             /* requestBoost calls (piano-gpu-boost: input kexts, the CPU agent) */
-    /* gpu-boost342c (machdep.piano_gpu_busy): bursts begun (a submission after the input hold ran out), submissions inside a burst
-     * while the lowest level was voted, bursts sent to the top (burstTopMs); GPU busy time in all and at the lowest level (each
-     * window's busy time counted at the level voted when the window closes: off by at most the vote latency of a burst's start). */
-    uint32_t burstStarts,lowSubmits,burstTops;
+    /* machdep.piano_gpu_busy: bursts begun (burstGapMs), submissions inside a burst while the lowest level was voted; GPU busy time in
+     * all and at the lowest level (each window's busy time counted at the level voted when the window closes). */
+    uint32_t burstStarts,lowSubmits;
     uint64_t busyNs,lowBusyNs;
     uint32_t sustainHolds;              /* windows whose rules asked for more than the sustain limit */
     uint32_t touches,vsyncs,underruns;
@@ -166,14 +156,12 @@ public:
     bool deadlineBoostEnabled() const {return __atomic_load_n(&deadlineBoostEnabled_,__ATOMIC_ACQUIRE)!=0;}
     bool deadlineBoostActive(uint64_t now) const {return deadlineBoostUntil_ && now<deadlineBoostUntil_;}
     bool isIdle() const {return __atomic_load_n(&idle_,__ATOMIC_ACQUIRE);}
-    void setInputFloor(uint32_t khz) {__atomic_store_n(&inputFloorKhz_,khz,__ATOMIC_RELEASE);env_.wake(env_.context);}
     /* A boost floor of khz (0: the touch boost's level) for holdMs (0: the touch hold), from any thread (piano-gpu-boost). Requests
      * combine: the highest floor until the latest end; every ceiling (knob, thermal, guard, external slots, Low Power Mode) wins. */
     void requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz=0);
     /* A boost's cap (Android's launch hint: max_pwrlevel 2 = 967 MHz), in force until the boost ends;
      * 0 = none. The lowest cap of overlapping requests wins. */
     uint32_t boostCap(uint64_t now) const;
-    uint32_t inputFloor() const {return __atomic_load_n(&inputFloorKhz_,__ATOMIC_ACQUIRE);}
     uint32_t submissions() const {return __atomic_load_n(&submits_,__ATOMIC_RELAXED);}
     void noteUnderruns(uint32_t total); /* MDP INTF1 underrun count (cumulative) */
     void park();                        /* a reset is coming: hold the lowest level and its bus from the next tick on */
@@ -245,11 +233,10 @@ private:
     bool raisedLast_=false,idle_=false;
     uint32_t boostKhz_=0;uint64_t boostUntilNs_=0;   /* requestBoost: the floor and its end */
     uint32_t boostCapKhz_=0;uint64_t boostCapUntilNs_=0;   /* a boost's cap and its end */
-    uint32_t inputFloorKhz_=0;            /* the input floor in force (config, then machdep.piano_gpu_input_floor) */
     uint64_t wakeUntil_=0,touchUntil_=0,lateUntil_=0;
     uint8_t lateLevel_=0;
     uint32_t lastBusyPermille_=0;
-    uint64_t windowBusyNs_=0,burstBusyNs_=0;   /* the last window's busy time; the burst's so far (burstTopMs) */
+    uint64_t windowBusyNs_=0;   /* the last window's busy time */
     /* hooks */
     uint32_t submits_=0,seenSubmits_=0,windowSubmits_=0,vsyncs_=0,windowVsyncs_=0,late_=0,seenLate_=0,underrunTotal_=0,
              seenUnderruns_=0;
@@ -289,8 +276,6 @@ void adreno830_dcvs_fence_deadline(uint32_t fence,uint64_t deadline_ns);
 void adreno830_dcvs_set_deadline_boost(uint32_t enabled);
 uint32_t adreno830_dcvs_deadline_boost_enabled(void);
 uint32_t adreno830_dcvs_idle(void);
-int adreno830_dcvs_set_input_floor(uint32_t mhz);   /* 0 off, else 160..1100 MHz; -1 before the DCVS runs */
-uint32_t adreno830_dcvs_input_floor(void);           /* MHz in force, 0 off */
 /* piano-gpu-boost (PianoGpuBoost.h): mhzOrLevel 0 = the touch boost's level, 1..16 a GMU level, else MHz; holdMs 0 = the touch
  * hold, at most 5000. -1 before the DCVS runs. */
 int adreno830_dcvs_boost(uint32_t mhz_or_level,uint32_t hold_ms);
@@ -298,8 +283,8 @@ int adreno830_dcvs_boost(uint32_t mhz_or_level,uint32_t hold_ms);
 int adreno830_dcvs_boost_capped(uint32_t mhz_or_level,uint32_t hold_ms,uint32_t cap_mhz);
 uint32_t adreno830_dcvs_boost_requests(void);
 /* gpu-boost342c: out[0] GPU busy ns, out[1] busy ns at the lowest level, out[2] submissions, out[3] bursts begun, out[4] submissions
- * inside a burst at the lowest level, out[5] bursts sent to the top. 0 before the DCVS runs (out zeroed). */
-int adreno830_dcvs_busy(uint64_t out[6]);  /* a swap that missed its target TE by late_us */
+ * inside a burst at the lowest level. 0 before the DCVS runs (out zeroed). */
+int adreno830_dcvs_busy(uint64_t out[5]);  /* a swap that missed its target TE by late_us */
 void adreno830_dcvs_underruns(uint32_t total);     /* cumulative MDP INTF1 underruns (INTR_STATUS bit 26) */
 /* The submit path (NativeAdrenoUserClient/Submit): one call per submission, lock-free. */
 void adreno830_dcvs_submit(void);

@@ -2818,9 +2818,6 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     A830DcvsConfig config;
     __atomic_store_n(&runtimeIrqWanted,b->knobs.irq!=0,__ATOMIC_RELEASE);
     config.governor=b->knobs.dcvs!=0;
-    if(b->input_floor_mhz && (b->input_floor_mhz<160 || b->input_floor_mhz>1100))
-        return refuse(f,A830S10StepDcvs,A830ReasonArgument,0,b->input_floor_mhz,1100,kIOReturnBadArgument);
-    config.inputFloorKhz=b->input_floor_mhz*1000u;
     config.minMhz=b->knobs.dcvs_min_mhz;
     config.fixedLevel=uint8_t(b->knobs.perf);
     config.acd=d->acd_running;   /* The AOP and GMU acknowledged ACD. */
