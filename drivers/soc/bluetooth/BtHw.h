@@ -1,25 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
-// piano (Xiaomi Pad 8 Pro, SM8750) facts for the WCN7860 Bluetooth path, as Sm8750Bluetooth reads them. Facts only; no code, comment or
-// table is copied from any source. Sources:
-//   DT    = out/inputs/piano-boot.dtb (the running Ubuntu DT, dtc -I dtb -O dts): geniqup@8c0000 (the QUP2 wrapper: clocks m-ahb
-//           gcc 129 / s-ahb gcc 130, iommus <apps_smmu 0x423 0>), serial@898000 (qcom,geni-uart: interrupts <0 461 4>, clock "se"
-//           gcc 121 = GCC_QUPV3_WRAP2_S6_CLK, pinctrl qup-uart14-default + qup-uart14-cts-rts, no dmas property) and its child
-//           bluetooth (qcom,wcn7860-bt: six outputs of the PMU as supplies, max-speed 3200000), wcn7860-pmu (bt-enable-gpios
-//           <pm8550ve-f gpio 3>, wlan-enable-gpios <tlmm 16>, swctrl-gpios <tlmm 18>), pmic@5 gpio@8800 bt-en-default-state
-//   KDTS  = the Ubuntu piano kernel's sm8750.dtsi / sm8750-xiaomi-piano.dts (piano/dev 7f8d6bed): the pin roles ("TX, RX" gpio26/27,
-//           "CTS, RTS" gpio24/25), "Stock bt_uwb_en: VIN1, no bias, output", "Baud index 0x11 (3.2 Mbaud) in every stock
-//           gngbtnv20 NVM", the PMU's supply map
-//   GCC   = drivers/clk/qcom/gcc-sm8750.c and dt-bindings qcom,sm8750-gcc.h of that kernel: the wrapper/SE6 branch offsets, vote
-//           bits, the SE6 RCG and its frequency table (rates, sources, dividers, M/N), parent map 5, its DFS registration
-//   RCG   = drivers/clk/qcom/clk-rcg2.c: the CMD/CFG/M/N layout and the DFS registers of a QUP RCG
-//   PINS  = drivers/pinctrl/qcom/pinctrl-sm8750.c: gpio24..27 function 1 = qup2_se6; gpio18 function 1 = wcn_sw_ctrl
-//   PGPIO = drivers/pinctrl/qcom/pinctrl-spmi-gpio.c: the register layout of a PMIC GPIO (LV/MV subtypes), the order of its
-//           configuration writes
-//   ARB   = drivers/spmi/spmi-pmic-arb.c (v7) and this repository's k27 0057 / PianoTorch: the owner channel of an APID
-//   FW    = xiaomipad-8pro-mainline firmware/piano-bluetooth-rom20.json: "OS3.0.303.0.WPYCNXM bluetooth_a FAT image, image directory"
-//   SHENG = UniXNU-sheng porting.toml and reports (BSD-2-Clause-Patent; SM8550 + WCN7850, hardware-verified): the same QUP2 SE6 at
-//           0x898000 with INTID 493 and stream 0x423 on SM8550; GENI firmware revision 0x204 (protocol 2) and QUP 0x30090000 read there
+// WCN7860 Bluetooth path facts, as Sm8750Bluetooth reads them. Sources:
+//   DT    = Linux sm8750.dtsi and sm8750-erhai.dts: serial@898000 (uart14, qcom,geni-uart, SPI 461, GCC_QUPV3_WRAP2_S6_CLK, pins
+//           gpio24..27, max-speed 3200000), the wrapper geniqup@8c0000 (iommus <apps_smmu 0x423 0>), wcn7860-pmu (bt-enable-gpios
+//           <pm8550ve_f_gpios 3>, wlan-enable-gpios <tlmm 16>)
+//   GCC   = drivers/clk/qcom/gcc-sm8750.c, clk-rcg2.c: the wrapper/SE6 branches, vote bits, the SE6 RCG and its DFS table
+//   PINS  = drivers/pinctrl/qcom/pinctrl-sm8750.c, pinctrl-spmi-gpio.c: gpio24..27 function 1 = qup2_se6; the PMIC GPIO layout
+//   ARB   = drivers/spmi/spmi-pmic-arb.c (v7): the owner channel of an APID
 #pragma once
 #include <stdint.h>
 #include "ErhaiWifiBoard.h"
@@ -100,8 +87,8 @@ struct Pin {
   int8_t pull;        // -1 down, 0 none, 1 up (the DT's state)
   bool output;        // a GPIO the PMU's driver drives (WLAN_EN)
 };
-// DT: qup-uart14-default gpio26/27 qup2_se6 2 mA pull-up (KDTS: TX, RX); qup-uart14-cts-rts gpio24/25 qup2_se6 2 mA pull-down
-// (KDTS: CTS, RTS); wlan-en-state gpio16 GPIO pull-down output low; SW_CTRL gpio18 (an input from the chip; PINS function 1 is
+// DT: qup-uart14-default gpio26/27 qup2_se6 2 mA pull-up (TX, RX); qup-uart14-cts-rts gpio24/25 qup2_se6 2 mA pull-down
+// (CTS, RTS); wlan-en-state gpio16 GPIO pull-down output low; SW_CTRL gpio18 (an input from the chip; PINS function 1 is
 // wcn_sw_ctrl, the DT uses it as a GPIO). Which pad carries which signal is the DT's comment (verified as a source fact; the pads'
 // levels at hand-over are needs-boot). The SE itself reports the RX line (SE_GENI_IOS bit 0) and CTS (bit 1, low = asserted).
 constexpr Pin kPins[] = {{"CTS", 24, 1, -1, false}, {"RTS", 25, 1, -1, false}, {"TX", 26, 1, 1, false},
@@ -116,7 +103,7 @@ constexpr unsigned kUartDriveMa = 2;   // the DT's drive-strength for all four
 
 // ---- BT_EN: pm8550ve "f" (SPMI SID 5) GPIO 3 ----
 // A PMIC GPIO n is peripheral 0x88 + n - 1 (gpio@8800, DT gpio numbers are 1-based: PGPIO's PMIC_GPIO_PHYSICAL_OFFSET), so
-// PPID 0x58a. The stock state (KDTS "bt_uwb_en", DT bt-en-default-state): function normal, VIN1, no bias, output low.
+// PPID 0x58a. The stock state (DT bt-en-default-state): function normal, VIN1, no bias, output low.
 constexpr uint8_t kBtEnSid = ERHAI_WIFI_BT_SID, kBtEnPage = ERHAI_WIFI_BT_PAGE;
 constexpr uint16_t kBtEnPpid = uint16_t(kBtEnSid << 8 | kBtEnPage);
 // PGPIO registers: TYPE 0x04 (0x10 = GPIO), SUBTYPE 0x05 (0x10..0x15 the LV/MV kinds), STATUS1 0x08, RT_STS 0x10 (bit 0 the pin's
@@ -148,7 +135,7 @@ constexpr unsigned kBtEnLowMs = 100;
 constexpr uint64_t kSmmu = 0x15000000, kSmmuBytes = 0x100000;
 
 // ---- the link and the controller ----
-// DT max-speed 3200000; the controller starts at 115200 (Linux's init speed for every QCA UART part); KDTS: the stock NVMs carry
+// DT max-speed 3200000; the controller starts at 115200 (Linux's init speed for every QCA UART part); the stock NVMs carry
 // baud index 0x11 (3.2 Mbit/s). Hardware flow control (CTS/RTS) on both sides.
 constexpr uint32_t kInitBaud = 115200, kOperBaud = 3200000;
 // pwrseq-qcom-wcn's wcn7860 entry: the six rails (shared with Wi-Fi), then the enable pin high, then 50 ms before the chip

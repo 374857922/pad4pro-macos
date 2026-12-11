@@ -98,7 +98,7 @@ static void testSurveyGates()
   CHECK(s.in(kSe6 + kTxFifo, kTxFifoStatus - kTxFifo) == 0);
   CHECK(s.in(kQup2, kQup2Bytes) == 1);
   for (uint32_t off : kSeSurveyOffsets) CHECK(!inFifoWindow(off));
-  // Not wanted (sm8750-bt-se=0): nothing of the SE.
+  // Not wanted: nothing of the SE.
   s.loads.clear();
   se = surveySe(c, false, loader(s));
   CHECK(!se.read && s.in(kSe6, kSe6Bytes) == 0);

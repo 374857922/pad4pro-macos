@@ -110,10 +110,10 @@ struct FwIo {
 
 struct Options {
   unsigned level = 0;                  // sm8750-bt: 2 power, 3 + UART, 4 + controller
-  bool loopback = true;                // sm8750-bt-loop=0: no self test
+  bool loopback = true;                // the UART loopback self test before the controller
   bool release = true;                 // the rails put with PIANO_WCN_RELEASE when this driver gives them up
   unsigned btEnLowMs = kBtEnLowMs, pmuMs = kPmuPowerUpMs;
-  int stopAfter = 0;                   // sm8750-bt-stop=N: return after step N (2xx/3xx here, 4xx in setup)
+  int stopAfter = 0;                   // return after step N (2xx/3xx here, 4xx in setup); 0 runs all
   int32_t maxClockErrorPpm = 25000;    // a serial clock further than 2.5 % from the baud rate is refused
   SetupOptions setup;                  // level 4
 };

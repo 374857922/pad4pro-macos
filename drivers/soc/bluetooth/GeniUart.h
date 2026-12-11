@@ -7,8 +7,7 @@
 // Level 1's rules:
 //   always       GCC (the QUP2 vote word, the five branch CBCRs, the SE6 RCG and its DFS table) and TLMM (the UART's four pins,
 //                WLAN_EN, SW_CTRL): always-on blocks
-//   SE clocked   (the five branches running; an AHB branch under hardware gating counts only with sm8750-bt-hwcg=1 and its vote
-//                bit set) the wrapper's version word and SE6's registers, except the FIFO windows: a load of the RX FIFO pops a
+//   SE clocked   (the five branches running) the wrapper's version word and SE6's registers, except the FIFO windows: a load of the RX FIFO pops a
 //                word, so 0x700..0x7ff is never loaded by anything in this file
 //   SMMU         the stream-match groups and stream-to-context words of stream 0x423, and the bank of a translating match
 // A load from an unclocked block can stall the bus: every gated load happens after its gate read true in the same pass.
