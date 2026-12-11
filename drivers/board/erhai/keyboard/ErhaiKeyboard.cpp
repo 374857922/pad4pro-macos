@@ -827,9 +827,9 @@ void worker(void *,wait_result_t) {
     clearControls("disconnected");
     session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
     int lastHall=-1;
-    unsigned lows=0,highs=0;
+    erhaiwire::AttachSense sense;
     uint64_t seenLeds=0;
-    bool recheck=false,lastSense=false,senseKnown=false;
+    bool lastSense=false,senseKnown=false;
     bool powered=false,handshakeAttempted=false;
     uint64_t poweredAt=0,lastStats=0,lastLed=0,rxBefore=0,nextSample=0;
     phase("waiting for unpowered attach sense");
@@ -839,8 +839,8 @@ void worker(void *,wait_result_t) {
             if(powered){
                 releaseInput();
                 erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
-                erhaiuart::stop();
-                powered=false;recheck=false;senseKnown=false;highs=lows=0;
+                if(!erhaiuart::stop())phase("DMA quiescence unconfirmed; reset at the next attach");
+                powered=false;senseKnown=false;sense.reset();
             }
             __atomic_store_n(&sleepDone,1u,__ATOMIC_RELEASE);
             erhaiuart::wait(seen,200);continue;
@@ -850,6 +850,7 @@ void worker(void *,wait_result_t) {
         int hall=erhaiuart::hallOpen();
         if(hall>=0 && hall!=lastHall){
             lastHall=hall;
+            sense.evidence();
             session.hallClosed = !hall;
             if (!hall) releaseInput();
             count("piano-keyboard-hall",unsigned(hall));
@@ -870,23 +871,21 @@ void worker(void *,wait_result_t) {
                 session.owner->setProperty("UnpoweredDetectLow",low?kOSBooleanTrue:kOSBooleanFalse);
                 lastSense=low;senseKnown=true;
             }
-            nextSample=now+(recheck?50:20);
-            if(low){highs=0;if(lows<12)++lows;}
-            else {
-                lows=0;if(highs<20)++highs;
-                if(highs>=(recheck?20u:3u)){
-                    recheck=false;
-                    if(session.online){
-                        removeHids();
-                        setCoverAttached(false);
-                        session.touchpadPolicy.onDisconnect();
-                        clearControls("disconnected");
-                    }
-                }
+            nextSample=now+sense.periodMs();
+            const auto event=sense.sample(low);
+            if(event==erhaiwire::AttachSense::detach && session.online){
+                removeHids();
+                setCoverAttached(false);
+                session.touchpadPolicy.onDisconnect();
+                clearControls("disconnected");
             }
-            if(lows>=(recheck?12u:6u)){
+            if(event==erhaiwire::AttachSense::attach){
                 ++session.powerCycles;phase("configuring SE0");
-                if(!erhaiuart::start(session.owner)){erhaiuart::stop();phase("UART setup failed");counts();return;}
+                if(!erhaiuart::start(session.owner)){
+                    erhaiuart::stop();sense.failed();
+                    phase("UART setup failed; tried again when the cover is reattached or the hall sensor changes");
+                    counts();continue;
+                }
                 session.parser.reset();session.synced=session.heartbeat=session.restarted=false;
                 session.pending={};session.lastRx=poweredAt=erhaiuart::milliseconds();rxBefore=session.rxBytes;
                 session.powerOn=poweredAt;session.lastCommand=0;
@@ -922,12 +921,16 @@ void worker(void *,wait_result_t) {
             }
         }
         now=erhaiuart::milliseconds();
+        // POGO_KB_GRACE_MS and POGO_KB_SILENCE_MS of the Linux driver (oneplus-pogo-keyboard.c, after the vendor's pogo_keyboard).
         if(now-poweredAt>=2000 && now-session.lastRx>=500){
             if(session.online)removeHids();
             setCoverAttached(false);session.touchpadPolicy.onDisconnect();clearControls("disconnected");
             erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
-            if(!erhaiuart::stop()){phase("DMA quiescence unconfirmed");counts();return;}
-            powered=false;recheck=true;senseKnown=false;highs=lows=0;
+            powered=false;senseKnown=false;
+            if(!erhaiuart::stop()){
+                sense.failed();phase("DMA quiescence unconfirmed; reset at the next attach");counts();continue;
+            }
+            sense.poweredOff();
             count("RXBytesLastPowerCycle",session.rxBytes-rxBefore);counts();
             phase("waiting for unpowered attach sense");continue;
         }

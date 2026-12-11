@@ -192,10 +192,13 @@ int hallOpen(){
 }
 bool detected(){return !(detect.region.get(4)&1);}
 void power(bool enabled){supply.level(enabled);}
+namespace { bool quiesce(); }
 bool start(IOService *owner) {
     if(!se.open(erhaiboard::uart,0x4000)||!wrapper.open(erhaiboard::wrapper,0x2000)||!gcc.open(erhaiboard::gcc,0x60000))return false;
-    if(!votes(true)){IOLog("ErhaiKeyboard: QUP2 clock vote unavailable\n");return false;}
-    clocked=true;
+    if(!clocked){
+        if(!votes(true)){IOLog("ErhaiKeyboard: QUP2 clock vote unavailable\n");return false;}
+        clocked=true;
+    }
     // SE0, both AHB ports, core and core2x must be accessible before MMIO on the wrapper/engine.
     const unsigned branches[]={0x232a0,0x2329c,0x23298,0x232b4,erhaiboard::engine_cbcr};
     const uint64_t end=micros()+2000;
@@ -219,10 +222,9 @@ bool start(IOService *owner) {
        rx.widthBits!=32 || rx.depth<4 || tx.depth<4)return false;
     rxDepth=rx.depth;
     transportOwner=owner;
-    if(halted)return false;
-    if(se.get(kDmaDebug)&(kDmaTxActive|kDmaRxActive)){
-        owner->setProperty("QupDmaPhase","SE0 inherited active DMA");return false;
-    }
+    // A DMA still running (one we could not stop, or the firmware's) is cancelled and reset before the engine is set up again.
+    if(se.get(kDmaDebug)&(kDmaTxActive|kDmaRxActive)){txSubmitted=rxSubmitted=true;halted=true;}
+    if(halted && !quiesce()){owner->setProperty("QupDmaPhase","SE0 DMA did not quiesce");return false;}
     se.set(kSeIrqEn,0);
     if(!cancel(kMCmdActive,kMCmdCtrl,kMIrqStatus,kMIrqClear)||!cancel(kSCmdActive,kSCmdCtrl,kSIrqStatus,kSIrqClear))return false;
     unsigned rates[8]={},levels=0;
@@ -305,19 +307,24 @@ bool stopRxDma(){
     se.set(kDmaRxIrqClr,se.get(kDmaRxIrqStat));rxSubmitted=false;
     return !(se.get(kDmaDebug)&kDmaRxActive);
 }
+// The DMA may still write the backing while it runs: until it is idle the backing and the clocks stay.
+bool quiesce() {
+    bool txIdle=!txSubmitted || (cancel(kMCmdActive,kMCmdCtrl,kMIrqStatus,kMIrqClear) && resetDma(true));
+    bool rxIdle=stopRxDma();
+    if(!txIdle || !rxIdle) {
+        halted=true;ioFault="DMA did not quiesce; backing and clocks held";publishDma(transportOwner);return false;
+    }
+    txSubmitted=false;halted=false;
+    return true;
+}
 }
 bool stop() {
     if(receiver){
         auto interruptState=IOSimpleLockLockDisableInterrupt(irqLock);
         se.set(kSeIrqEn,0);receiver=false;
         IOSimpleLockUnlockEnableInterrupt(irqLock,interruptState);
-        bool txIdle=!txSubmitted || (cancel(kMCmdActive,kMCmdCtrl,kMIrqStatus,kMIrqClear) && resetDma(true));
-        bool rxIdle=stopRxDma();
-        if(!txIdle || !rxIdle) {
-            halted=true;ioFault="DMA did not quiesce; backing and clocks held";publishDma(transportOwner);return false;
-        }
-        txSubmitted=false;halted=false;
-    }
+        if(!quiesce())return false;
+    } else if(halted && !quiesce())return false;
     direction.level(false);txPin.config(0,3,0,false);
     if(originalClockSaved){
         se.set(kSerMClkCfg,savedMClk);se.set(kSerSClkCfg,savedSClk);se.set(kClkSel,savedClkSel);
