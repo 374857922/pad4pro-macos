@@ -15,23 +15,21 @@ struct VrmCmd {
 };
 
 struct PowerOptions {
-  bool rearCci = true;       // sm8750-camera-rear-bus=0 (default): CCI0; 1: software I2C on gpio115/116
+  bool rearCci = true;       // CCI0; false: software I2C on gpio115/116
   bool mclk24 = true;        // retained diagnostic field; both SmartSens parts require 24 MHz
   unsigned cciKhz = 400;     // 100 or 400 (CCI clock from the XO)
   unsigned bitHalfUs = 5;    // the software I2C's half bit (5: about 80-100 kHz)
-  bool busPullUp = true;     // sm8750-camera-pull=1 (default on erhai): SM8750 TLMM bias-pull-up on software I2C lines
+  bool busPullUp = true;     // SM8750 TLMM bias-pull-up on the software I2C lines
   bool blind = false;        // vote a rail whose PMIC state could not be read
-  unsigned holdMs = 0;       // keep the sensor powered this long after the ID (sm8750-camera-hold)
-  int stopAt = 0;            // sm8750-camera-stop: power down after this step
+  unsigned holdMs = 0;       // keep the sensor powered this long after the ID
+  int stopAt = 0;            // power down after this step (0: none)
   // Before the first CAMCC access (the rear on CCI0, or `camss`): CAMCC's power domains voted through the shared multimedia-vote
   // helper (ops.mmRails: MXC and MMCX at low_svs, MMCX with the display's floor), as Linux has them up before it touches CAMCC (GCC's
   // camera AHB is off at boot, so CAMCC's first access is this level's); withdrawn after the power-down.
-  // sm8750-camera-votes=0 leaves them out.
   bool votes = true;
-  // TITAN_TOP (with CAMCC's domains, GCC's camera AHB and the camera top AHB) for either sensor and bus: both sensor nodes of the
-  // KDTS name TITAN_TOP as their power domain, so Linux has it on whenever a sensor is powered, its MCLK enabled (the front's MCLK4
-  // does not run without TITAN_TOP and CAMCC's domains); level 3 needs it for CSIPHY, CSID and TFE. The kernel always sets it; false
-  // is the host model's tests only.
+  // TITAN_TOP (with CAMCC's domains, GCC's camera AHB and the camera top AHB) for either sensor and bus: both sensor nodes name it
+  // as their power domain, so Linux has it on whenever a sensor is powered, and CSIPHY, CSID and TFE need it. False stays for the
+  // host model's tests only.
   bool camss = true;
 };
 
@@ -60,7 +58,7 @@ inline const char *failureName(Failure f)
   case Failure::bus: return "the bus is held low";
   case Failure::idMismatch: return "the chip ID is not the expected one";
   case Failure::idRead: return "the chip ID read failed";
-  case Failure::stopped: return "stopped (sm8750-camera-stop)";
+  case Failure::stopped: return "stopped on request";
   case Failure::votes: return "the shared multimedia votes (MXC/MMCX) were not sent";
   }
   return "?";

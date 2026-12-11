@@ -21,7 +21,7 @@ typedef struct {
   uint32_t sensor;      // kSm8750CameraRear or kSm8750CameraFront
   uint32_t pattern;     // the rear's colour bars (1) or the scene (0)
   uint32_t ae;          // the exposure loop (1) or the drivers' defaults (0)
-  uint32_t aeTarget;    // its target above the black level (0: the kext's sm8750-camera-ae-target)
+  uint32_t aeTarget;    // its target above the black level (0: the default 160)
   uint32_t timeoutMs;   // how long the call waits (0: 20000)
 } Sm8750CameraCaptureArgs;
 
@@ -34,7 +34,7 @@ typedef struct {
   uint32_t aeVerdict, aeSamples;       // CameraStream.h AeVerdict (0 not run, 1 converged, 2 dark, 3 dim, 4 saturated, ...)
   uint32_t means[4];    // the frame's mean per Bayer position (with the black level)
   uint32_t sequence;    // captures since boot
-  uint32_t level;       // sm8750-camera's level
+  uint32_t level;       // 5
   uint64_t timeNs;      // when the frame was kept (mach_absolute_time in ns)
   char verdict[96];     // the result line's text
 } Sm8750CameraFrameInfo;

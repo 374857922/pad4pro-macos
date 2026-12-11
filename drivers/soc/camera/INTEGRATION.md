@@ -35,9 +35,9 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --per
 
 DMA 使用受管、物理连续的内存，每页检查 `pmap_valid_address`；启动时可预留内存，但不触碰相机 MMIO。当前实现不直接映射 board.toml 的 `camera`/`camera-2` 保留区，不需要新增保留内存条目。ISP 在用户态执行，内核不使用浮点。
 
-正常生产启动不必加 `sm8750-camera` 参数：服务发布后等待客户端请求。`sm8750-camera=1` 明确运行只读 survey；`=2` 运行上电读 ID；`=3` 运行有界 RAW 抓帧；`=5` 明确运行 survey 后提供客户端服务。默认 native BGGR，黑电平 64，用户态 ISP 完成 180° 旋转。`sm8750-camera-full=1` 选择全尺寸，否则使用 binning。彩条模式未实现，显式请求会拒绝，不会把场景帧伪装成彩条。
+服务不需要启动参数：发布后等待客户端请求。输出 native BGGR，黑电平 64，用户态 ISP 完成 180° 旋转。两颗传感器都用 2×2 binning（后摄 2104×1560、前摄 1632×1224，约 30 fps）。彩条模式未实现，显式请求会拒绝，不会把场景帧伪装成彩条。
 
-实时流（ABI 2）在 16 MiB 早期预留内使用两块交替 DMA 目标缓冲发布传感器送出的每一帧（binning 模式约 30 fps）：每次 `BUF_DONE` 到达后立即将另一块挂给硬件同时由 CPU 消费已完成的那块，并在停流关闭写主控前排空仍在途的目标缓冲。全尺寸模式（`sm8750-camera-full=1`）在 16 MiB 预留内放不下两块目标，自动使用单目标；有界抓帧（`sm8750-camera=3`）始终使用单目标。停流日志 `abi2 live stopped …` 在原有字段之后追加 `sof`、`bufdone`、`missed`（硬件未写入的帧）、`slotfull`（三个槽均被占用而丢弃的帧）、`drained`（停流前等写完、不发布的那一块）和 `targets`。
+实时流（ABI 2）在 16 MiB 早期预留内使用两块交替 DMA 目标缓冲发布传感器送出的每一帧（binning 模式约 30 fps）：每次 `BUF_DONE` 到达后立即将另一块挂给硬件同时由 CPU 消费已完成的那块，并在停流关闭写主控前排空仍在途的目标缓冲。有界抓帧（ABI 1）始终使用单目标。停流日志 `abi2 live stopped …` 在原有字段之后追加 `sof`、`bufdone`、`missed`（硬件未写入的帧）、`slotfull`（三个槽均被占用而丢弃的帧）、`drained`（停流前等写完、不发布的那一块）和 `targets`。
 
 ## 专用 App 与 CLI
 
