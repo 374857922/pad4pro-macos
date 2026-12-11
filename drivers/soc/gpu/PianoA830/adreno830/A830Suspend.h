@@ -187,6 +187,9 @@ extern "C" {
 #endif
 /* The orchestrator's steps (Adreno830Start.cpp; thread context; NotReady before S10 bound the power state). */
 int32_t adreno830_suspend_gpu(A830SuspendReport *report);
+/* Blocks (thread context) until GPU fence `fence` retires (kIOReturnSuccess), the GPU is lost (kIOReturnNotResponding), mach absolute
+ * time deadline_abs passes (kIOReturnTimeout; 0 none) or the fence is not running yet (kIOReturnNotReady). */
+IOReturn adreno830_fence_wait(uint32_t fence,uint64_t deadline_abs);
 int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
 int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);

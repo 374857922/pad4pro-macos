@@ -40,7 +40,9 @@ struct A830PowerIo {
 
 /* Kernel services. nowNs is monotonic; sleepUs may block (thread context); delayUs spins; lock/unlock is the power
  * mutex (sleepable); wait blocks the service thread until wake() or the absolute deadline; wake is interrupt-safe;
- * startThread starts the one service thread (A830Dcvs::run). */
+ * startThread starts the one service thread (A830Dcvs::run). waitEvent blocks (thread context) until wakeEvent(event), ready(argument)
+ * or deadline_ns (0: none); ready is looked at once the wait is armed, so a wake between the caller's look and the block is not lost.
+ * wakeEvent is interrupt-safe. */
 struct A830PowerEnv {
     void *context;
     uint64_t (*nowNs)(void *context);
@@ -51,6 +53,8 @@ struct A830PowerEnv {
     void (*wait)(void *context,uint64_t deadline_ns);
     void (*wake)(void *context);
     IOReturn (*startThread)(void *context,void (*body)(void *argument),void *argument);
+    void (*waitEvent)(void *context,const void *event,bool (*ready)(void *argument),void *argument,uint64_t deadline_ns);
+    void (*wakeEvent)(void *context,const void *event);
 };
 
 /* Arguments of A830PowerOps::gmuStart. */
@@ -249,6 +253,10 @@ public:
     IOReturn collapseCxForRecovery();
     void endRecovery(bool ok,uint8_t level,uint8_t bus);
     void markLost();
+    /* A fence retired (the fence interrupt, any context): wakes a suspend waiting for the work in flight. */
+    void noteRetired() {changed();}
+    /* Until the phase is Active or Lost (a recovery or transition in progress ends), thread context. */
+    void waitSettled();
     /* Where slumber/wake failures go (A830Recovery::report). */
     void setFaultSink(void (*sink)(void *context,uint8_t cause,uint64_t detail),void *context);
 
@@ -298,6 +306,10 @@ private:
     IOReturn suspendLocked(SuspendInfo *info);   /* UniXNU-piano: one attempt at the full slumber, mutex held */
 #endif
     bool drain(uint32_t us);
+    /* The state waiters look at (phase, holders, the suspend gate, the work in flight) changed: wake them. */
+    void changed() const {if(__atomic_load_n(&waiters_,__ATOMIC_SEQ_CST))env_.wakeEvent(env_.context,&waiters_);}
+    void waitFor(bool (*ready)(void *),uint64_t deadlineNs);
+    void setPhase(A830PowerPhase p) {__atomic_store_n(&phase_,uint8_t(p),__ATOMIC_SEQ_CST);changed();}
     void fail(uint16_t step,IOReturn result,uint8_t cause);
     bool poll(uint8_t window,uint32_t offset,uint32_t mask,uint32_t value,uint32_t timeoutUs,uint32_t stepUs);
     uint32_t rd(uint8_t window,uint32_t offset) const {return io_.read32(io_.context,window,offset);}
@@ -314,6 +326,7 @@ private:
     void *sinkContext_=nullptr;
     uint8_t phase_=A830PowerDown;
     uint32_t refs_=0,access_=0,gxAccess_=0;
+    uint32_t waiters_=0;   /* threads in waitFor; also its wait channel */
     uint64_t lastActivity_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
     uint32_t seenSubmitted_=0;
     uint8_t targetLevel_=2,targetBus_=2,submitLevel_=0,submitBus_=0,touchLevel_=0,touchBus_=0;

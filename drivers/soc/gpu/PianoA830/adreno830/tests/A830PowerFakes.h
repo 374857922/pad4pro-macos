@@ -143,8 +143,16 @@ static void envUnlock(void *) {if(!gEnv.locked){std::fprintf(stderr,"power mutex
 static void envWait(void *,uint64_t deadline) {++gEnv.waits;if(deadline>gEnv.now)gEnv.now=deadline;}
 static void envWake(void *) {++gEnv.wakes;}
 static IOReturn envThread(void *,void (*)(void *),void *) {++gEnv.threads;return kIOReturnSuccess;}
-static const A830PowerEnv gPowerEnv={nullptr,envNow,envSleep,envDelay,envLock,envUnlock,envWait,envWake,nullptr};
-static const A830PowerEnv gThreadEnv={nullptr,envNow,envSleep,envDelay,envLock,envUnlock,envWait,envWake,envThread};
+/* One thread: nothing else can make ready true, so the wait runs to its deadline. */
+static void envWaitEvent(void *,const void *,bool (*ready)(void *),void *argument,uint64_t deadline)
+{
+    if(!ready(argument) && deadline>gEnv.now)gEnv.now=deadline;
+}
+static void envWakeEvent(void *,const void *) {}
+static const A830PowerEnv gPowerEnv={nullptr,envNow,envSleep,envDelay,envLock,envUnlock,envWait,envWake,nullptr,envWaitEvent,
+                                     envWakeEvent};
+static const A830PowerEnv gThreadEnv={nullptr,envNow,envSleep,envDelay,envLock,envUnlock,envWait,envWake,envThread,envWaitEvent,
+                                      envWakeEvent};
 
 /* ---- operations of the other modules ----------------------------------------------------------------------------- */
 struct FakeOps {

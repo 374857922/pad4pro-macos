@@ -247,6 +247,7 @@ void A830Fence::signal()
     publishFencePage(completed());
     queueCompleted(a830Now(),false);
     a830Wakeup(&event_);
+    if(config_.signalled)config_.signalled(config_.signalled_context);
 }
 
 void A830Fence::markLost()

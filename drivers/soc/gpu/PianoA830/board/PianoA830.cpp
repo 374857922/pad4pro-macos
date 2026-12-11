@@ -1609,7 +1609,7 @@ void suspendGpu()
   default: {
     // The recovery has the GPU: it ends (brought back or lost) before this kOff does, so the sleep never freezes a GPU half down.
     A830PowerState *power = failTest ? nullptr : adreno830_power_state();
-    while (power && power->phase() != A830PowerActive && power->phase() != A830PowerLost) IOSleep(1);
+    if (power) power->waitSettled();
     const IOReturn c = pianopower::cancelSystemSleep("PianoA830", "the GPU's slumber entry failed");
     piano_a830_note("gpu suspend #%u: the slumber entry FAILED (%#x%s); the recovery %s; cancel of the sleep: %s", n, unsigned(result),
                     failTest ? ", piano-gpu-suspend-fail-test" : "",
@@ -2121,6 +2121,13 @@ IOReturn PianoA830::callPlatformFunction(const OSSymbol *functionName, bool wait
               fence, submitted, retired, waitMs);
       adreno830_recovery_report(A830FaultWatchdog, (uint64_t(waitMs) << 32) | fence);
     }
+    return kIOReturnSuccess;
+  }
+  // The display's wait for a GPU fence (adreno830_fence_wait): param1 = the fence, param2 = a mach absolute deadline (0 none),
+  // param3 = IOReturn * for Success, NotResponding (lost), Timeout or NotReady. Blocks; thread context.
+  if (functionName && functionName->isEqualTo("piano-gpu-fence-wait")) {
+    if (!param3) return kIOReturnBadArgument;
+    *static_cast<IOReturn *>(param3) = adreno830_fence_wait(uint32_t(uintptr_t(param1)), uint64_t(uintptr_t(param2)));
     return kIOReturnSuccess;
   }
   // Display fence deadline boost (Linux msm dma_fence_set_deadline -> msm_devfreq_boost): param1 = GPU fence seqno,

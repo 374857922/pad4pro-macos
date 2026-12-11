@@ -57,6 +57,8 @@ struct A830FenceConfig {
     uint32_t watchdog_period_ms;  /* 0: 250 (Linux msm DRM_MSM_HANGCHECK_DEFAULT_PERIOD / 2) */
     uint32_t hang_ms;             /* 0: 500 (2 * watchdog_period_ms; max 1000 ms with 3 progress retries) */
     uint32_t slice_ms;            /* 0: 16 (A830_FENCE_WAIT_SLICE_US) */
+    void (*signalled)(void *context);   /* every signal(), interrupt context (A830PowerState::noteRetired); may be null */
+    void *signalled_context;
 };
 /* How one wait went (optional output). */
 struct A830WaitStats {

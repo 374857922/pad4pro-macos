@@ -496,7 +496,12 @@ struct RecoveryHarness {
             [](void *) {}, [](void *) {},
             [](void *, uint64_t) {},
             [](void *) {},
-            [](void *, void (*)(void *), void *) -> IOReturn { return kIOReturnSuccess; }};
+            [](void *, void (*)(void *), void *) -> IOReturn { return kIOReturnSuccess; },
+            [](void *c, const void *, bool (*ready)(void *), void *a, uint64_t deadline) {
+                auto *h = static_cast<RecoveryHarness *>(c);
+                if (!ready(a) && deadline > h->nowNs) h->nowNs = deadline;
+            },
+            [](void *, const void *) {}};
         A830PowerOps pops{};
         pops.context = this;
         pops.cxPowerOn = [](void *) -> IOReturn { return kIOReturnSuccess; };

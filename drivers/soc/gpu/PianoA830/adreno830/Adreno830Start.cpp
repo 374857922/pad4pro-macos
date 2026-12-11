@@ -185,20 +185,25 @@ struct Adreno830Device {
 /* The AOSS QMP channel's owner word, one message at a time across the kexts that write its msgram (0 free, else the holder's tag);
  * the other kexts import this copy (PianoA830 is their library). A holder keeps it for one send, which the AOP answers or the sender
  * gives up on within its own timeouts (Linux qcom_aoss qmp_send: HZ), so a taker waits for it without a deadline of its own and
- * never writes the msgram without it. */
+ * never writes the msgram without it. Whoever gives it back wakes the word (thread_wakeup on its address). */
 extern "C" {__attribute__((weak)) volatile uint32_t sm8750_aoss_qmp_owner;}
 namespace {
-void qmpDelay(void *,uint32_t microseconds);
+const Adreno830Os &os();
 void qmpTake()
 {
     for(;;) {
         uint32_t expected=0;
         if(__atomic_compare_exchange_n(&sm8750_aoss_qmp_owner,&expected,uint32_t(Sm8750RpmhLockOwnerGpu),false,__ATOMIC_ACQUIRE,
                                        __ATOMIC_RELAXED))return;
-        qmpDelay(nullptr,1000);
+        os().wait_until(const_cast<uint32_t *>(&sm8750_aoss_qmp_owner),
+                        [](void *) {return __atomic_load_n(&sm8750_aoss_qmp_owner,__ATOMIC_ACQUIRE)==0;},nullptr,0);
     }
 }
-void qmpGive() {__atomic_store_n(&sm8750_aoss_qmp_owner,0u,__ATOMIC_RELEASE);}
+void qmpGive()
+{
+    __atomic_store_n(&sm8750_aoss_qmp_owner,0u,__ATOMIC_RELEASE);
+    os().wake(const_cast<uint32_t *>(&sm8750_aoss_qmp_owner));
+}
 }
 namespace {
 Adreno830Device g830;
@@ -268,6 +273,14 @@ void kWait(const void *event,uint32_t timeout_us)
         thread_block(THREAD_CONTINUE_NULL);
 }
 void kWake(const void *event) {thread_wakeup(event_t(const_cast<void *>(event)));}
+void kWaitUntil(const void *event,bool (*ready)(void *),void *argument,uint64_t deadline_us)
+{
+    uint64_t deadline=0;
+    if(deadline_us)nanoseconds_to_absolutetime(deadline_us*1000,&deadline);
+    if(assert_wait_deadline(event_t(const_cast<void *>(event)),THREAD_UNINT,deadline)!=THREAD_WAITING)return;
+    if(ready(argument)) {clear_wait(current_thread(),THREAD_AWAKENED);return;}
+    thread_block(THREAD_CONTINUE_NULL);
+}
 struct KernelBody {void (*body)(void *);void *argument;};
 KernelBody kernelBodies[4];
 void kThreadEntry(void *parameter,wait_result_t)
@@ -379,7 +392,7 @@ void kMetalDiscard()
 #endif
 
 const Adreno830Os kernelOs={kNowUs,kDelayUs,kSleepUs,kMap,kUnmap,Sm8750ScmSmcInstruction,kMutexAlloc,kMutexLock,kMutexUnlock,
-    kWait,kWake,kThreadStart,kCallAllocate,kCallEnter,armcpu_spi_attach,armcpu_spi_disable,armcpu_spi_enable,armcpu_spi_count,
+    kWait,kWake,kWaitUntil,kThreadStart,kCallAllocate,kCallEnter,armcpu_spi_attach,armcpu_spi_disable,armcpu_spi_enable,armcpu_spi_count,
     kCounter,kIrqDisable,kIrqRestore,kMetalPrepare,kMetalCommit,kMetalDiscard};
 const Adreno830Os *osTable=&kernelOs;
 #else
@@ -1037,6 +1050,11 @@ void envWait(void *,uint64_t deadline_ns)
     os().wait(&g830.power_event,uint32_t(us>4000000000ull?4000000000ull:us));
 }
 void envWake(void *) {os().wake(&g830.power_event);}
+void envWaitEvent(void *,const void *event,bool (*ready)(void *),void *argument,uint64_t deadline_ns)
+{
+    os().wait_until(event,ready,argument,deadline_ns/1000);
+}
+void envWakeEvent(void *,const void *event) {os().wake(event);}
 IOReturn envStartThread(void *,void (*body)(void *),void *argument)
 {
     return os().thread_start?os().thread_start(body,argument):kIOReturnUnsupported;
@@ -2060,6 +2078,8 @@ void tierProbeLine(const char *line,void *)
 #endif
 
 void bindPower(Adreno830Device *d);
+/* A830Fence::signal (interrupt context): a suspend waiting for the work in flight looks again. */
+void fenceSignalled(void *context) {static_cast<Adreno830Device *>(context)->power_state.noteRetired();}
 IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
 {
     const Adreno830Board *b=d->board;
@@ -2076,10 +2096,10 @@ IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
 #ifdef ADRENO830_MACOS
     /* UniXNU-piano: piano-gpu-hang-ms (adreno830_board_hang_ms, 0: the 2000 ms default) for the fence watchdog, as for the recovery's. */
     const A830FenceConfig fence={static_cast<volatile uint32_t *>(const_cast<void *>(d->buffers[GpuBufferMemptrs].cpu)),&d->irq,
-                                 0,adreno830_board_hang_ms(),0};
+                                 0,adreno830_board_hang_ms(),0,fenceSignalled,d};
 #else
     const A830FenceConfig fence={static_cast<volatile uint32_t *>(const_cast<void *>(d->buffers[GpuBufferMemptrs].cpu)),&d->irq,
-                                 0,0,0};
+                                 0,0,0,fenceSignalled,d};
 #endif
     if((r=d->fence.start(fence))!=kIOReturnSuccess)return refuse(f,A830S8StepStart,A830ReasonNoMemory,1,r,0,r);
     /* The completion waits, and the queue meter's stamp of every fenced submission (ARCHITECTURE 4.13.5). */
@@ -2562,7 +2582,7 @@ void bindPower(Adreno830Device *d)
     if(!d->host_mutex)d->host_mutex=os().mutex_alloc?os().mutex_alloc():nullptr;
 #endif
     d->power_win={nullptr,powerWinRead,powerWinWrite,powerWinBarrier};
-    d->power_env={nullptr,envNowNs,envSleepUs,envDelayUs,envLock,envUnlock,envWait,envWake,envStartThread};
+    d->power_env={nullptr,envNowNs,envSleepUs,envDelayUs,envLock,envUnlock,envWait,envWake,envStartThread,envWaitEvent,envWakeEvent};
     d->power_ops={nullptr,opCxPowerOn,opCxPowerOff,opSmmuRestore,opCxTimerSeed,opGmuStart,opGmuForceOff,opRsccSleep,opOobSet,
                   opOobClear,opHfiSend,opCpStart,opSecureResume,opIrqEnable,opLastSubmitted,opRetired,opPrepareCxCollapse,
                   opCxLostFound,opGxSupply};
@@ -2764,7 +2784,7 @@ void dcvsPollFaults(void *)
     g830.smmu.poll();
     /* Without 332 (turned off by the storm guard or the user) nobody runs the fence interrupt's retire call:
      * completed jobs are retired here, once a second, so they never pin buffers or job slots (waiters poll on their own). */
-    if(!g830.irq.attached() || g830.irq.off() || g830.irq.polled())native_adreno_retire_completed();
+    if(!g830.irq.attached() || g830.irq.off() || g830.irq.polled()) {native_adreno_retire_completed();g830.power_state.noteRetired();}
 }
 void dcvsMemoryRow(void *,uint32_t *pool,uint32_t *used,uint32_t *imports,uint32_t *coherent)
 {
@@ -2965,6 +2985,13 @@ void reportVotes(A830SuspendReport *r,bool after)
     if(after) {r->ddrAfter=ddr;r->cxAfter=cx;r->mxAfter=mx;}
     else {r->ddrBefore=ddr;r->cxBefore=cx;r->mxBefore=mx;}
 }
+}
+
+extern "C" IOReturn adreno830_fence_wait(uint32_t fence,uint64_t deadline_abs)
+{
+    /* Through a recovery: the replay completes the fence, or the skipped job counts as completed; only a loss ends it early. */
+    const IOReturn r=g830.fence.wait(fence,deadline_abs?deadline_abs:UINT64_MAX,nullptr,nullptr,nullptr);
+    return r==kA830NotResponding?kIOReturnNotResponding:r;
 }
 
 /* Step 1 (kOff): the gate, the quiet, the full slumber (A830PowerState::suspend). */
