@@ -237,9 +237,8 @@ static bool hostSuspend (void)
     ++gPower.vetoes;
     why = veto;
     kind = UfsAbort::Veto;
-  } else if (!gHost.ready || gHost.poisoned || hostAsyncPoisoned () || gHostPanic) {
-    why = (gHost.poisoned || hostAsyncPoisoned ()) ? "the transport is quarantined (an earlier command failed)" : gHostPanic ? "a panic is in progress"
-                                                                                          : "the transport is not up";
+  } else if (!gHost.ready || gHost.poisoned || hostAsyncPoisoned ()) {
+    why = (gHost.poisoned || hostAsyncPoisoned ()) ? "the transport is quarantined (an earlier command failed)" : "the transport is not up";
   }
   if (why) goto aborted;
   step = "queue hold";

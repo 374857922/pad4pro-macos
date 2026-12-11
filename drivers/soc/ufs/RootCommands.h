@@ -467,8 +467,6 @@ static IOLock *gSlotLock = nullptr;
 // With the pool empty, takers queue in arrival order and a freed slot goes straight to the oldest of them (no thread can be passed over).
 struct UfsSlotWaiter { UfsSlotWaiter *next; int slot; };
 static UfsSlotWaiter *gSlotWaitHead = nullptr, *gSlotWaitTail = nullptr;
-// Set once by the panic path (native_ufs_log_panic). Commands only poll (TransferPoll.h), so they also run with interrupts masked.
-static bool gHostPanic = false;
 // Queue hold for system sleep (RootPower.h, native-ufs-suspend=1; under gSlotLock).
 static bool gHostHeld = false;
 static uint64_t gHoldWaits = 0;
@@ -483,18 +481,6 @@ static void hostSlotsInit (unsigned count, IOLock *lock)
 static UfsSlot hostSlotTake (bool *pooled)
 {
   *pooled = false;
-  if (gHostPanic) {
-    if (gSlotPool.count > 1) return ufsSlot (gSlotPool.allocPanic ());
-    for (unsigned tries = 0; tries < 200000; tries++) {
-      if (IOLockTryLock (gSlotLock)) {
-        const int idx = gSlotPool.tryAlloc (false);
-        IOLockUnlock (gSlotLock);
-        if (idx >= 0) { *pooled = true; break; }
-      }
-      IODelay (1);
-    }
-    return ufsSlot (0);
-  }
   IOLockLock (gSlotLock);
   while (gHostHeld) {
     ++gHoldWaits;
@@ -521,7 +507,6 @@ static UfsSlot hostSlotTake (bool *pooled)
 static void hostSlotGive (const UfsSlot &slot, bool pooled)
 {
   if (!pooled) return;
-  if (gHostPanic) { gSlotPool.free (slot.index); return; }   // no sleeper wakes in a panic
   IOLockLock (gSlotLock);
   if (UfsSlotWaiter *waiter = gSlotWaitHead) {
     if (gSlotPool.busy) --gSlotPool.busy;
@@ -538,7 +523,7 @@ static void hostSlotGive (const UfsSlot &slot, bool pooled)
 // Atomic non-blocking batch take of `wanted` normal slots; returns false if held, waiters exist, or < wanted free.
 static bool hostSlotTryTakeBatch (unsigned wanted, unsigned *outSlots)
 {
-  if (gHostPanic || !wanted) return false;
+  if (!wanted) return false;
   IOLockLock (gSlotLock);
   const bool ok = !gHostHeld && !gSlotWaitHead && gSlotPool.tryAllocBatch (wanted, outSlots, false);
   IOLockUnlock (gSlotLock);

@@ -14,25 +14,9 @@
 #endif
 #include <mach/mach_vm.h>
 #include <sys/param.h>
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK   // UniXNU-piano: the development build needs neither
-#include "verified_root.h"
-#include "VerifiedBlockPolicy.h"
-
-#endif
-extern "C" {
-extern const struct vr_crypto vr_xnu_crypto;
-extern const uint8_t verified_root_key[];
-}
-#endif
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSIterator.h>
 #include <IOKit/IOBSD.h>
-#if defined(NATIVE_UFS_UNVERIFIED_ROOT) && NATIVE_UFS_UNVERIFIED_ROOT && !(defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK)
-#include <IOKit/IODeviceTreeSupport.h>
-#include <libkern/c++/OSUnserialize.h>
-#include <uuid/uuid.h>
-#endif
 
 #include "../../common/block-io/DiskIdentity.h"
 #include <kern/thread.h>
@@ -80,15 +64,6 @@ static bool gRootDiagnosticEnabled;
 static void rootDiagnosticFailure (const char *reason);
 
 extern "C" {
-// Optional passive observer; absent in ordinary builds. It may run while a
-// window lock is held, so its contract forbids blocking or transport access.
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
-// The source runtime archive carries a weak no-op definition; a weak
-// reference here would become an unresolved pointer-auth import instead.
-void boot_progress_poll (void);
-#else
-void boot_progress_poll (void) __attribute__((weak));
-#endif
 volatile uint32_t native_ufs_probe_calls = 0;
 volatile uint32_t native_ufs_matched = 0;
 volatile uint32_t native_ufs_probe_requested = 0;
@@ -431,7 +406,6 @@ static void hostCpuQosResume (void);
 static void hostAccountStoreOp (bool write, uint64_t t0);
 #include "RootCommands.h"
 
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
 // UniXNU-piano: the power contract's UFS side (RootPower.h: native-ufs-suspend=1, native-ufs-ahit=MS) and its port.
 static uint64_t hostPowerMicros (uint64_t ticks)
 {
@@ -459,7 +433,6 @@ static bool hostPowerGateClocks (const char **why, uint32_t *gatedCount);
 static bool hostPowerRestoreClocks (const char **why);
 static bool hostPowerClocksUp (void);
 #include "RootPower.h"
-#endif
 
 // ---- Completion interrupt and async queue --------------------------------------------------------------------------
 // The controller's interrupt (GIC SPI 265, level high) with UTRCS and fatal error bits enabled (Linux ufshcd_intr /
@@ -599,7 +572,7 @@ struct XnuUfsAsyncPort {
 static XnuUfsAsyncPort gUfsAsyncPort;
 static UfsAsyncEngine<UfsSdbQueue<XnuUfsMmio>, XnuUfsAsyncPort> gAsyncEngine (gUfsQueue, gUfsAsyncPort);
 
-static bool hostInterruptMode (void) { return gIrqMode && !gHostPanic; }
+static bool hostInterruptMode (void) { return gIrqMode; }
 static bool hostAsyncSubmit (const UfsSlot &slot, uint64_t deadline, UfsAsyncCallback cb, void *ctx)
 {
   return gAsyncEngine.submit (slot.index, slot.entry, deadline, cb, ctx);
@@ -701,7 +674,6 @@ static void hostDmaCleanPhys (const UfsPrd *prd, unsigned prds) { hostDmaCachePh
 static void hostDmaCivacPhys (const UfsPrd *prd, unsigned prds) { hostDmaCachePhys (prd, prds, kDmaCacheCivac); }
 static void hostDmaInvalPhys (const UfsPrd *prd, unsigned prds) { hostDmaCachePhys (prd, prds, kDmaCacheInval); }
 extern "C" void native_ufs_set_zero_copy (int on) { gZeroCopy = on != 0; }
-extern "C" void native_ufs_set_spin (uint32_t) {}
 
 static void hostEnableInterrupt (void)
 {
@@ -823,7 +795,6 @@ static bool hostBringUp (const char **why)
     *why = "slot PRDT allocation";
     return false;
   }
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
   // UniXNU-piano: never touch the controller with its power domain or bus clocks off (a stalled bus access hangs the CPU).
   {
     rootStage ("GCC power and clocks");
@@ -841,7 +812,6 @@ static bool hostBringUp (const char **why)
       return false;
     }
   }
-#endif
   rootStage ("controller map");
   gHost.hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, gHost.hcMap);
   if (!gHost.hc) {
@@ -960,11 +930,9 @@ static bool hostBringUp (const char **why)
     if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
       gHost.ready = true;
       hostEnableInterrupt ();
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
       // UniXNU-piano: native-ufs-ahit=MS, the runtime auto-hibernate timer (RootPower.h); without it AHIT stays 0 as hostWakeLink left it.
       uint32_t ahitMs = 0;
       if (PE_parse_boot_argn ("native-ufs-ahit", &ahitMs, sizeof (ahitMs))) hostAutoHibernateStart (ahitMs);
-#endif
       return true;
     }
     if (gHost.poisoned) break;
@@ -1275,7 +1243,7 @@ extern "C" int native_ufs_export_write (uint64_t, uint32_t, const void *) { retu
 // UIC command at a time. Returns 1 with *value, 0 on refusal, timeout or a nonzero result code (*value then holds 0xffff0000 | code).
 extern "C" int native_ufs_dme_get (uint32_t attribute, uint32_t selector, uint32_t *value)
 {
-  if (!gHost.ready || !value || gHostPanic) return 0;
+  if (!gHost.ready || !value) return 0;
   IOLockLock (gHost.lock);
   int ok = 0;
   *value = 0xffffffffU;
@@ -1357,7 +1325,6 @@ extern "C" void native_ufs_slot_stats (uint32_t *slots, uint32_t *peak, uint64_t
 }
 
 extern "C" int native_ufs_log_sync (void) { return 0; }
-extern "C" int native_ufs_log_panic (void) { return 0; }
 
 // Re-read the GPT header and entry array and compare their CRCs with what was recorded at root start. 0 = unchanged.
 extern "C" unsigned native_ufs_store_gpt_check (void)
@@ -1373,15 +1340,6 @@ extern "C" unsigned native_ufs_store_gpt_check (void)
   if (blocks > 4 || hostRead4k (0, gStoreGeometry.entriesLba, blocks, entries) != kIOReturnSuccess) return 4;
   return rootCrc32 (entries, gStoreGeometry.entryCount * 128) == gStoreGeometry.entriesCrc ? 0 : 5;
 }
-
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
-// The source runtime owns registration and attachment after IOStorageFamily
-// has loaded. No second IOKit personality starts this service in that mode.
-extern "C" IOService *native_ufs_source_create (void)
-{
-  return new NativeUfs;
-}
-#endif
 
 static char gRootDiagnosticText[2500];
 // Passive diagnostic reader: cached software values only. It must remain safe
@@ -1454,7 +1412,6 @@ static OSSharedPtr<IOMemoryMap> gPowerGccMap, gPowerPhyGdscMap, gPowerTcsrMap;
 static uintptr_t gPowerGcc = 0, gPowerPhyGdsc = 0, gPowerTcsr = 0;
 static ufs_sleep_clocks::State gPowerClockState;
 
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
 namespace {
 static void ufsMmioWrite (uintptr_t base, uint32_t off, uint32_t v)
 {
@@ -1493,7 +1450,6 @@ static bool hostPowerClocksUp (void)
   return !gPowerClockState.active && !gPowerClockState.gatedMask && !gPowerClockState.memPhyCollapsed && !gPowerClockState.phyGdscCollapsed;
 }
 }
-#endif
 
 static void powerClockLine (const char *when)
 {
@@ -1513,7 +1469,6 @@ static void powerClockLine (const char *when)
 
 void NativeUfs::joinPower (void)
 {
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
   gPowerGcc = mapPhys (GCC_BASE + 0x77000, 0x1000, gPowerGccMap);
   gPowerPhyGdsc = mapPhys (GCC_BASE + GCC_UFS_MEM_PHY_GDSCR, 0x1000, gPowerPhyGdscMap);
   if (gGdscSleepArg == 1) gPowerTcsr = mapPhys (TCSR_UFS_CLKREF_PAGE, 0x1000, gPowerTcsrMap);
@@ -1531,15 +1486,10 @@ void NativeUfs::joinPower (void)
          "turns auto-hibernate off and puts the link into Hibern8; any failure first undoes it and %s\n",
          gCancelArg ? "the kernel is asked to cancel the sleep (native-ufs-suspend-cancel=1)" : "the sleep goes on with UFS up");
   powerClockLine ("power");
-#else
-  IOLog ("NativeUfs: power: native-ufs-suspend=1 needs the SM8750 link handling; no part in a system sleep\n");
-  gPowerJoin = -1;
-#endif
 }
 
 IOReturn NativeUfs::setPowerState (unsigned long state, IOService *)
 {
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
   if (!fPowerJoined) return kIOPMAckImplied;
   if (state != pianopower::kOff) {
     fPowerSeenOn = true;   // IOKit's initial change is to on (the root domain supplies it): nothing to undo then
@@ -1560,13 +1510,9 @@ IOReturn NativeUfs::setPowerState (unsigned long state, IOService *)
   } else if (gPower.state != UfsPower::Failed && ufsCancelWanted (gPower.abortKind)) {
     cancelSleep ();
   }
-#else
-  (void) state;
-#endif
   return kIOPMAckImplied;
 }
 
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
 // The abort just made is one a sleep must not happen in (ufsCancelWanted): native-ufs-suspend-cancel=1 asks the kernel to cancel it.
 void NativeUfs::cancelSleep (void)
 {
@@ -1587,7 +1533,6 @@ void NativeUfs::cancelSleep (void)
                      r == kIOReturnNotReady ? "no system sleep in progress" : "too late", gCancels, gCancelRefusals);
   }
 }
-#endif
 
 // For NativeRamBlock: the power parent of the Data disk (waits up to 10 s for the root start to decide); nullptr when
 // native-ufs-suspend is off or the join failed: the Data disk then takes no part either.
@@ -1600,11 +1545,7 @@ extern "C" IOService *native_ufs_power_parent (void)
 // From a power child's off (NativeRamBlock: its store's cache sync failed): the next suspend leaves the link up and says who.
 extern "C" void native_ufs_power_veto (const char *who)
 {
-#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
   __atomic_store_n (&gPowerVeto, who ? who : "a power child", __ATOMIC_RELEASE);
-#else
-  (void) who;
-#endif
 }
 
 bool NativeUfs::start (IOService *provider)
