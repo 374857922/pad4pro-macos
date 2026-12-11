@@ -406,14 +406,9 @@ static void profile()
   CHECK(view(actLid(), bat, true).profile == Profile::balanced && view(actLid(), bat, true).gpuKhz == 0);
   bat.power = Power::unknown;
   CHECK(view(actLid(), bat, true).profile == Profile::balanced);
-  // The profile part off: nothing.
-  Config off = actLid();
-  off.profile = false;
-  Engine o(off);
-  Inputs b = base();
-  b.lpm = true;
-  s = run(o, b);
-  CHECK(s.find("profile:") == std::string::npos && s.find("gpu:") == std::string::npos);
+  // Power Saver's ceiling is the constant, with every configuration.
+  bat.lpm = true;
+  CHECK(view(actLid(), bat, true).gpuKhz == kPowerSaverGpuKhz && kPowerSaverGpuKhz == 342000u);
 }
 
 static void profileUnsupported()
@@ -702,7 +697,7 @@ static void resolve()
 
 static void acDemandSleep()
 {
-  Config c = actLid(); c.profile = false; c.lidSleepAC = true;
+  Config c = actLid(); c.lidSleepAC = true;
   for (Power power : {Power::unknown, Power::battery, Power::external})
     for (bool on : {false, true}) for (bool wake : {false, true}) for (bool seen : {false, true}) {
       Inputs in = base(); in.power = power; in.sleepOn = on; in.wakeMask = wake ? kWakeLid : 0;

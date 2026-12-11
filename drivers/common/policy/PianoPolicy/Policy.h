@@ -59,15 +59,15 @@ inline bool displayEvents(bool marked, uint32_t messagesSeen) { return marked ||
 // Thresholds of the power key (PianoInput measures the press).
 constexpr uint32_t kLongPressMs = 1500;
 
+// Power Saver's GPU ceiling: the same tablet's Ubuntu power-saver profile caps the GPU devfreq at 342 MHz (erhai-power-saver
+// tuned.conf). PianoA830 applies the lowest of its ceiling slots.
+constexpr uint32_t kPowerSaverGpuKhz = 342000;
+
 struct Config {
   bool act = false;              // piano-policy=2 (1: decisions logged, nothing sent)
   bool lid = false;              // piano-policy-lid=1: act on the cover (only once the hall polarity is verified)
   bool lidSleepAC = false;       // opted-in demand sleep on a real AC close; never falsify AC or clear powerd masks
   bool lidConflict = false;      // piano-keyboard-lid != 0: PianoKeyboard already tells IOPMrootDomain the clamshell
-  bool profile = true;           // piano-policy-profile (0: no PianoThermal profile, no GPU ceiling)
-  // Power Saver's GPU ceiling: the same tablet's Ubuntu power-saver profile caps the GPU devfreq at 342 MHz (erhai-power-saver
-  // tuned.conf); 0 none. Sent whenever Power Saver is in force: PianoA830 applies the lower of it and its own maximum.
-  uint32_t gpuKhz = 342000;
   bool thermalOwnsGpu = false;   // PianoThermal at level 2: it writes the same single GPU ceiling slot at its passive trip
   uint32_t thermalGpuKhz = 160000;   // piano-thermal-gpu-mhz: the ceiling PianoThermal sets at passive (put back after a race)
   bool powerKey = true;          // piano-policy-powerkey
@@ -132,7 +132,7 @@ inline View view(const Config &c, const Inputs &in, bool seenOpen)
     v.profile = Profile::balanced;
     v.profileWhy = "Low Power Mode off";
   }
-  v.gpuKhz = c.profile && v.profile == Profile::saver ? c.gpuKhz : 0;
+  v.gpuKhz = v.profile == Profile::saver ? kPowerSaverGpuKhz : 0;
   v.keyboardWake = c.keyboard && in.screen == Screen::off && in.lid == Lid::open && in.attached;
   v.keyboardLatch = in.lid == Lid::open && in.attached && in.sleepOn && (in.wakeMask & kWakeKeyboard);
   return v;
@@ -217,13 +217,11 @@ class Engine {
     const bool demand = c_.lidSleepAC && v.close == Close::sleep && in.power == Power::external && in.lid == Lid::closed;
     if (demand && !acDemand_) out.add(Kind::root, kLidSleepNow, "AC lid demand-sleep opted in");
     acDemand_ = demand;
-    if (c_.profile) {
-      const uint32_t mode = in.lpm ? kThermalSaver : kThermalBalanced;
-      if (!profileUnsupported_ && mode != profileSent_)
-        out.add(Kind::thermalProfile, mode, in.lpm ? "Low Power Mode: Power Saver whatever the power source"
-                                                    : "Low Power Mode off: Balanced whatever the power source");
-      gpu(out, in, v.gpuKhz);
-    }
+    const uint32_t mode = in.lpm ? kThermalSaver : kThermalBalanced;
+    if (!profileUnsupported_ && mode != profileSent_)
+      out.add(Kind::thermalProfile, mode, in.lpm ? "Low Power Mode: Power Saver whatever the power source"
+                                                  : "Low Power Mode off: Balanced whatever the power source");
+    gpu(out, in, v.gpuKhz);
     return out;
   }
 
@@ -299,7 +297,7 @@ class Engine {
   {
     if (c_.keyboard && in.attached && in.lid == Lid::open && in.screen != Screen::unknown && (c_.displayTick || !in.displayEvents))
       return Tick::displayPoll;
-    if (c_.profile && c_.thermalOwnsGpu && !ownSlot_ && (gpuWritten_ || gpuHeld_)) return Tick::gpuShared;
+    if (c_.thermalOwnsGpu && !ownSlot_ && (gpuWritten_ || gpuHeld_)) return Tick::gpuShared;
     return Tick::none;
   }
   uint32_t tickMs(const Inputs &in) const { return tickWhy(in) == Tick::none ? 0 : kTickMs; }
