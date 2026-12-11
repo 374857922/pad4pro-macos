@@ -8,7 +8,7 @@
 // buffers' range) is fragmented, long before RAM runs out, hence the boot reservation and the smaller chunk sizes and other ranges.
 //
 //   - The pages come from chunks taken by a refill thread that holds no lock while it allocates and may wait for memory as long as it
-//     needs. At start it takes prefillPages (the boot reservation, data-volatile-reserve-mib) at once, while memory and the kernel's
+//     needs. At start it takes prefillPages (the boot reservation) at once, while memory and the kernel's
 //     address ranges are still unfragmented; past that it keeps reservePages ready ahead of the writers (deeper after every wait).
 //   - A chunk is 2 MiB when it can be; when that fails it falls back to 512, 128, 32 KiB and single pages, and over the allocator
 //     kinds the caller offers (the kernel: private data range, shared data range, the default heap): a failure there is fragmentation

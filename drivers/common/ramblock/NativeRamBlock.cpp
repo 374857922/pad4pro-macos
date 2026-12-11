@@ -42,6 +42,7 @@
 extern "C" {
 extern unsigned long gPhysBase, gPhysSize;
 extern uint64_t gDramBase, gDramSize;   // the ADT's /chosen dram-base, dram-size (arm_init)
+extern uint64_t vm_global_user_wire_limit;   // osfmk/vm/vm_kern.c kmem_set_user_wire_limits
 int native_ram_block_volume_device(const char *, dev_t *, char *, size_t);
 volatile uint32_t native_ram_block_ready = 0;
 volatile uint64_t native_ram_block_bytes = 0;
@@ -152,31 +153,28 @@ class NativeRamBlock : public IOBlockStorageDevice {
   bool isBig = false;
   // The volatile disk of a large seed (VolatileDisk.h), set up by attachStore whenever the store is not open read-write.
   // Its pages come from `pool` (VolatilePool.h), which a refill thread fills in chunks (2 MiB, smaller ones when those fail) and which
-  // takes the boot reservation (data-volatile-reserve-mib) at once; the I/O path never allocates.
+  // takes the boot reservation at once; the I/O path never allocates.
   VolatileDisk vol = {};
   VolatilePool pool;
-  bool refillStop = false, unmapOn = false;        // the refill thread's backoff sleeps on &refillStop: only stop() wakes it
+  bool refillStop = false;                         // the refill thread's backoff sleeps on &refillStop: only stop() wakes it
   uint8_t spareEvent = 0;                          // writers wait on &spareEvent, the refill thread on &pool
   uint64_t statusShown = ~0ULL, refusalsShown = 0, statusAt = 0, refillStartedAt = 0;
   bool reserveShown = false;
   static constexpr uint32_t kAdmitMs = 10000;      // the longest a write waits for pages before it is refused (an I/O error)
-  static uint64_t volatileBudgetPages() {
-    uint32_t mib = 0;
-    if (PE_parse_boot_argn("data-volatile-mib", &mib, sizeof mib) && mib >= 64 && mib <= 65536) return mib * 256ULL;
-    const uint64_t pages = gPhysSize / 4 / 4096;    // a quarter of the memory this kernel manages, at least 256 MiB
-    return pages < 65536 ? 65536 : pages;
+  // The pool's pages are wired. The budget is what the disk can use (every page of it and its directory leaves) up to what XNU lets
+  // be wired at all: vm_global_user_wire_limit keeps the rest of memory pageable for the system (kmem_set_user_wire_limits).
+  static uint64_t volatileBudgetPages(uint64_t diskBytes) {
+    const uint64_t disk = diskBytes / 4096 + VolatileDisk::entries(diskBytes), wireable = vm_global_user_wire_limit / 4096;
+    return disk < wireable ? disk : wireable;
   }
   // The boot reservation, taken by the refill thread as soon as the disk is set up, before the GPU and the desktop fragment the
   // kernel's address ranges (at 1080 MiB held no 2 MiB was left in the range IOMallocAligned uses). Default a sixth of the memory
   // this kernel manages, at most 2 GiB and the budget; desktop sessions peak at 1.1-1.6 GiB held. Its pages are wired for the whole
   // boot. Past it the pool grows as Data is written, from kmem's private data range first (not the GPU's) and smaller chunks when 2
   // MiB fail.
-  // data-volatile-reserve-mib=N: N MiB (up to the budget; 0: none, the pool grows from the start).
   static uint64_t volatileReservePages(uint64_t budget) {
     uint64_t pages = gPhysSize / 6 / 4096;
     if (pages > 524288) pages = 524288;
-    uint32_t mib = 0;
-    if (PE_parse_boot_argn("data-volatile-reserve-mib", &mib, sizeof mib) && mib <= 65536) pages = mib * 256ULL;
     return pages < budget ? pages : budget;
   }
   // The refill thread's allocators, in the order it tries them at each chunk size (VolatilePool.h kinds): 0 IOMallocData, kmem's
@@ -722,7 +720,7 @@ public:
       // A large seed without the store open read-write runs volatile (VolatileDisk.h) instead of refusing writes, its
       // pages from a budgeted pool that a refill thread fills (VolatilePool.h): the I/O path never allocates.
       vol.bytes = big.bytes;
-      pool.budgetPages = volatileBudgetPages();
+      pool.budgetPages = volatileBudgetPages(vol.bytes);
       pool.prefillPages = volatileReservePages(pool.budgetPages);
       pool.chunkCapacity = VolatilePool::capacityFor(pool.budgetPages);
       pool.chunks = static_cast<VolatileChunk *>(IOMallocZero(pool.chunkCapacity * sizeof(VolatileChunk)));
@@ -741,21 +739,16 @@ public:
         IOLog("NativeRamBlock: the volatile disk could not be set up: Data writes are refused this boot\n");
       } else {
         // Unmap (TRIM) gives APFS's freed blocks back to the pool, so the disk holds about the live data, not every block ever written.
-        uint32_t unmap = 1;
-        PE_parse_boot_argn("data-volatile-unmap", &unmap, sizeof unmap);
-        unmapOn = unmap != 0;
-        if (unmapOn) {
-          if (OSDictionary *features = OSDictionary::withCapacity(1)) {
-            features->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue);
-            setProperty(kIOStorageFeaturesKey, features);
-            features->release();
-          }
+        if (OSDictionary *features = OSDictionary::withCapacity(1)) {
+          features->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue);
+          setProperty(kIOStorageFeaturesKey, features);
+          features->release();
         }
         erhai_log::logf("NativeRamBlock: ",
-                        "volatile: budget %llu MiB (data-volatile-mib), %llu MiB reserved at start (data-volatile-reserve-mib), "
+                        "volatile: budget %llu MiB (the disk, up to XNU's wire limit of %llu MiB), %llu MiB reserved at start, "
                         "chunks of 2 MiB down to a page; a write past the budget (no space) or after %u ms without pages (no memory) fails as an "
-                        "I/O error; unmap %s",
-                        pool.budgetPages / 256, pool.prefillPages / 256, kAdmitMs, unmapOn ? "on" : "off (data-volatile-unmap=0)");
+                        "I/O error", pool.budgetPages / 256, (unsigned long long)(vm_global_user_wire_limit >> 20), pool.prefillPages / 256,
+                        kAdmitMs);
       }
     }
     if (!direct)
@@ -1449,7 +1442,7 @@ IOReturn NativeRamBlock::unmap(IOBlockStorageDeviceExtent *extents, UInt32 exten
     IOLockUnlock(gate);
     return kIOReturnSuccess;
   }
-  if (!online || !isBig || direct || !vol.dir || !unmapOn) { IOLockUnlock(gate); return kIOReturnUnsupported; }
+  if (!online || !isBig || direct || !vol.dir) { IOLockUnlock(gate); return kIOReturnUnsupported; }
   struct Give { VolatilePool *pool; void operator()(uint8_t *page) { pool->give(page); } } give = { &pool };
   for (UInt32 k = 0; k < extentsCount; ++k) {
     const uint64_t first = extents[k].blockStart, count = extents[k].blockCount;
