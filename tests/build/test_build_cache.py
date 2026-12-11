@@ -788,9 +788,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             (repo / 'userland/wifi-services/firmware.c').read_text() + '\n/* test */\n')
         self.assertNotEqual(wifi['artifacts_version'](), w0)
 
-        # Rotate tracks erhai-rotated.patch.
-        patch_file = repo / 'drivers/soc/sensors/erhai-rotated.patch'
-        patch_file.write_text(patch_file.read_text() + '\n')
+        # Rotate tracks its in-tree sources.
+        source = repo / 'drivers/soc/sensors/PianoAuto/daemon/piano-rotated.m'
+        source.write_text(source.read_text() + '\n')
         self.assertNotEqual(rot['version'](), r0)
 
     def test_project_identity_version_is_date_stable(self):

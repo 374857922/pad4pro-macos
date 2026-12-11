@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build and stage the native automatic display rotation LaunchAgent."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +16,12 @@ import tomllib
 PROJECT = Path(__file__).resolve().parents[2]
 NAME = 'piano-rotated'
 JOB = 'com.unixnu.piano-rotated.plist'
+SENSORS = PROJECT / 'drivers/soc/sensors'
+AUTO = SENSORS / 'PianoAuto'
+POLICY = SENSORS / 'PianoSensors'
+SOURCES = [AUTO / 'daemon/piano-rotated.m', AUTO / 'AutoRotate.c',
+           *(POLICY / n for n in ('SensorsPolicy.c', 'SensorsOrient.c', 'SensorsFixed.c'))]
+INCLUDES = [AUTO, POLICY, PROJECT / 'drivers/soc/power/include']
 
 
 def install_entries(directory):
@@ -36,12 +41,16 @@ def version():
         'darling': pin['darling'],
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['sensors']
+    state.update(json.dumps(board, sort_keys=True).encode())
     paths = [
-        PROJECT / 'pins/sensors.lock.toml',
         PROJECT / 'tools/build-support/rotate.py',
         PROJECT / 'tools/build-support/darwin-ld',
         PROJECT / 'tools/build-support/darling.py',
-        PROJECT / 'drivers/soc/sensors/erhai-rotated.patch',
+        SENSORS / 'board-header.py',
+        AUTO / 'daemon' / JOB,
+        *SOURCES,
+        *(p for d in INCLUDES for p in sorted(d.glob('*.h'))),
     ]
     if sys.platform == 'darwin':
         paths.append(PROJECT / 'tools/build-support/darling_macos.py')
@@ -52,18 +61,15 @@ def version():
 
 def _container_compile():
     work = Path('/build/rotate')
-    pkg = work / 'package'
-    auto = pkg / 'PianoAuto'
-    sensors = pkg / 'PianoSensors'
     sdk = os.environ['MACOS_SDK']
+    includes = [arg for d in (*INCLUDES, work) for arg in ('-I', d)]
     objects = []
-    for source in [auto / 'daemon/piano-rotated.m', auto / 'AutoRotate.c',
-                   *(sensors / n for n in ('SensorsPolicy.c', 'SensorsOrient.c', 'SensorsFixed.c'))]:
+    for source in SOURCES:
         obj = work / (source.stem + '.o')
         flags = ['-fobjc-arc', '-fblocks'] if source.suffix == '.m' else []
         subprocess.run(['/usr/bin/ccache', '/usr/lib/llvm-21/bin/clang', '-target', 'arm64e-apple-macos14.0',
                         '-isysroot', sdk, '-Wall', '-Wextra', '-Werror', '-O2', *flags,
-                        '-I', auto, '-I', sensors, '-I', pkg / 'include', '-c', source, '-o', obj], check=True)
+                        *includes, '-c', source, '-o', obj], check=True)
         objects.append(obj)
     binary = work / NAME
     subprocess.run([PROJECT / 'tools/build-support/darwin-ld', '-arch', 'arm64e', '-platform_version',
@@ -92,21 +98,13 @@ def artifacts(output, inputs, build):
             return root
         pc['evict'](cache_root, 'rotate', key)
     build['ensure_rcodesign'](output, inputs)
-    shutil.rmtree(work / 'package', ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
-    pin = tomllib.loads((PROJECT / 'pins/sensors.lock.toml').read_text())['source']
-    tree = output / 'sensors-upstream'
-    build['checkout']('sensors', pin, inputs, tree, objects_only=True)
-    archive = subprocess.check_output(['git', '-C', tree, 'archive', pin['commit'],
-                                       'package/PianoAuto', 'package/PianoSensors', 'package/include'])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(work, filter='data')
-    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i',
-                    PROJECT / 'drivers/soc/sensors/erhai-rotated.patch'], cwd=work, check=True)
+    subprocess.run([sys.executable, SENSORS / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
+                    work / 'ErhaiSensorsBoard.h'], check=True)
     build['graphics_compile'](output, inputs, 'rotate.py')
     temp = work / 'install.tar.tmp'
     with tarfile.open(temp, 'w') as tar:
-        for (path, mode), src in zip(install_entries(root), (work / NAME, work / 'package/PianoAuto/daemon' / JOB)):
+        for (path, mode), src in zip(install_entries(root), (work / NAME, AUTO / 'daemon' / JOB)):
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, path)
             path.chmod(mode)

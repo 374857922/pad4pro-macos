@@ -658,10 +658,11 @@ Sensor driver, FastRPC file pack and orientation and light policies
   Sources: package/PianoSensors, package/PianoAuto, package/include/PianoAdspContract.h,
   package/include/PianoPowerContract.h, package/include/PianoDspMemory.h and tooling/k27/kext/PianoSensors.json.
   Copyright (c) 2026, UniXNU contributors and Leo Zhang. BSD-2-Clause-Patent.
-  See the pinned package LICENSE and UPSTREAM files for individual credits.
+  See the LICENSE and UPSTREAM files in drivers/soc/sensors for individual credits.
   drivers/soc/sensors holds package/PianoSensors and package/PianoAuto of
-  that commit unchanged without the package/ prefix
-  (drivers/soc/sensors/ORIGIN.toml); package/include is the one in
+  that commit without the package/ prefix, with this project's changes
+  (drivers/soc/sensors/ORIGIN.toml); the sensor driver and the rotation
+  agent are built from them. package/include is the one in
   drivers/soc/power, the same files.
 
 Native peripheral and display integration:
