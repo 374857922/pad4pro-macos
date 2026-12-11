@@ -8,7 +8,6 @@ paths = [
     "package/NativeGopDisplay",
     "package/PianoDpu",
     "package/common/PianoIrq.h",
-    "package/PianoDp/DpFake.h",
     "package/include",
     "package/PianoBacklight/PianoBacklightClient.h",
     "package/PianoTouch/PianoTouchClient.h",

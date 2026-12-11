@@ -9,8 +9,7 @@
 // thread_wakeup, IOLockWakeup with a lock the driver never holds while calling NativeGopDisplay): never call back into
 // NativeGopDisplay, never block, never print at length.
 //
-// The panel's instance is preferred: one with piano-display-power-messages replaces one without (D6's second instance,
-// piano-dp-fake, shares the class and publishes no display power). Without the property (a NativeGopDisplay from before 2026-11-12)
+// The panel's instance is preferred: one with piano-display-power-messages replaces one without. Without the property (a NativeGopDisplay from before 2026-11-12)
 // the messages still arrive if it sends them (from 2026-11-11); state() is then what the property says, read at each message and at
 // start. Use it from one translation unit of a kext (its functions are inline).
 #ifndef PIANO_DISPLAY_FOLLOW_H

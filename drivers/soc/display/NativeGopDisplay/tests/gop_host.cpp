@@ -2021,8 +2021,8 @@ static void testFencePoll()
 static void testColorLog()
 {
     using namespace gopcolor;
-    CHECK(!nightShiftEnabled(0, false) && !nightShiftEnabled(1, true) && !nightShiftEnabled(2, false));
-    CHECK(nightShiftEnabled(1, false) && kNightShiftLocation == 9);
+    CHECK(!nightShiftEnabled(0) && !nightShiftEnabled(2) && !nightShiftEnabled(UINT32_MAX));
+    CHECK(nightShiftEnabled(1) && kNightShiftLocation == 9);
     CHECK(s3132ToMilli(0x0000000100000000ull) == 1000);          // 1.0
     CHECK(s3132ToMilli(0xffffffff00000000ull) == -1000);         // -1.0 (two's complement, not sign-magnitude)
     CHECK(s3132ToMilli(0x0000000080000000ull) == 500);           // 0.5
@@ -2082,34 +2082,34 @@ static void testVsyncPacing()
 {
     using namespace goprefresh;
     // Hardware vsync suppresses software timer when hwIrqLive is active and work or vsync clients are present.
-    auto d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, true, false, false);
+    auto d = chooseVblSource(true, false, true, true, 0, false, false, false, true, false, false);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
 
     // Active VSync clients or timed-held swap keep hardware vsync alive even without queued/waiting swap.
-    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
-    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, false, true);
+    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, false, true);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
 
     // Idle with no activity, no vsync clients, and no timed hold stops hardware vsync cleanly without arming software timer.
-    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, false, false);
+    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, false, false);
     CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && !d.keepHwVsync && d.idleStopped);
 
     // Fallback to software timer when hardware IRQ is unavailable (keeps running for queued swap, vsync clients, or timed hold).
-    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, true, true, false, false);
+    d = chooseVblSource(false, false, true, true, 0, false, false, true, true, false, false);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
-    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(false, false, true, true, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
-    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, false, false, false, true);
+    d = chooseVblSource(false, false, true, true, 0, false, false, false, false, false, true);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
 
     // Panel off with nothing pending stops both.
-    d = chooseVblSource(true, true, false, true, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(true, true, true, true, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && d.darkStopped);
 
-    // External D6 display keeps software timer (fVblIdleStop is false on external).
-    d = chooseVblSource(true, false, true, true, false, true, 0, false, false, false, false, false, false);
-    CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
+    // A live interrupt stops when idle even without the idle-stop policy (no software timer as a fallback).
+    d = chooseVblSource(true, false, false, true, 0, false, false, false, false, false, false);
+    CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && d.idleStopped);
 
     // GPU fence deadline projection onto hardware vsync grid (24 MHz ticks: 200000 = 8.333 ms, margin 12000 = 500 us).
     const uint64_t P = 200000, M = 12000;

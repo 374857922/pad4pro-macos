@@ -19,13 +19,9 @@
 // this file), so no other display kext is linked natively. probe() takes the nub only on a node marked native-gop-display (that
 // opt-in ADT's own node), not with boot-arg native-gop-display=0, and not when an /arm-io/virtio-gpu exists (a virtual machine's
 // ADT, where another display driver owns the nub); the refusal strings below still name the VM-era display kext of that case. One
-// display is published either way, unless PianoDp's D6 probe is armed (piano-dp=1 with piano-dp-fake=S or piano-dp-fake-boot=1,
-// package/PianoDp/DpFake.h, docs/drivers/displayport.md D6): then the nub reports two display ports and a second instance of this
-// class, matched by the personality NativeGopDisplayExternal, is a test display backed by a RAM surface, disconnected until its plug
-// schedule connects it, that touches no hardware. Without those arguments its probe refuses silently and nothing of it runs.
+// display is published either way.
 //
-// Every step logs "NativeGopDisplay: ..." (IOLog), so the pstore console mailbox of a headless boot tells how far it got; the second
-// display's lines say "NativeGopDisplay-ext: ...".
+// Every step logs "NativeGopDisplay: ..." (IOLog), so the pstore console mailbox of a headless boot tells how far it got.
 #include "IOMobileFramebufferABI.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -51,7 +47,6 @@
 #include <sys/sysctl.h>
 #include "../PianoDpu/PianoDpuFlipClient.h"   // the zero-copy flip's request (native-gop-display-flip=1)
 #include "../PianoDpu/DpuHw.h"
-#include "../PianoDp/DpFake.h"                 // D6: the second, RAM-backed test display (piano-dp-fake)
 #include "GopCompose.h"                        // the composition and the swap pipeline (portable, tests/gop_host.cpp)
 #include "GopScale.h"
 #include "GopDensity.h"
@@ -127,7 +122,7 @@ static void unregisterNativeGopCopyThreadsSysctl()
 }
 
 // The panel's frame timeline (FrameTrace.h): swap submitted, programmed with its GPU fence, fence seen by the copy thread, flip call
-// and its latch, content counted as shown. The second display (piano-dp-fake) traces into a ring that is never turned on.
+// and its latch, content counted as shown.
 static ErhaiTraceRing gDisplayTrace = {0, 16384, 0, nullptr}, gDisplayTraceIdle = {0, 1, 0, nullptr};
 static struct sysctl_oid gDisplayTraceOids[2];
 static bool gDisplayTraceRegistered = false;
@@ -140,9 +135,8 @@ static int displayTraceRead(struct sysctl_oid *, void *, int, struct sysctl_req 
     return erhaiTraceRead(&gDisplayTrace, req);
 }
 
-// Every line of an instance names it: "NativeGopDisplay: " (the panel), "NativeGopDisplay-ext: " (D6's second display). A line
-// longer than the console's 254 characters goes out in pieces (drivers/common/log/LogLine.h).
-#define GOPLOG(fmt, ...) erhai_log::logf(*logTag() ? "NativeGopDisplay-ext: " : "NativeGopDisplay: ", fmt, ##__VA_ARGS__)
+// A line longer than the console's 254 characters goes out in pieces (drivers/common/log/LogLine.h).
+#define GOPLOG(fmt, ...) erhai_log::logf("NativeGopDisplay: ", fmt, ##__VA_ARGS__)
 #define GOPSTATUS(...) do { if (fStatusLog) GOPLOG(__VA_ARGS__); } while (0)
 
 // NATIVE_GOP_IOMFB_ABI (tooling/k27/build-native-gop-display.sh, from the collection the kernel collection is built from):
@@ -357,7 +351,7 @@ public:
     IOReturn get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *, bool) const override;
 
 private:
-    // The rate the panel scans out at (the board's first mode; D6: its own), told through every interface WindowServer reads
+    // The rate the panel scans out at (the board's first mode), told through every interface WindowServer reads
     // (GopRefresh.h): the timing element, get_timing_attributes_gated, IOMFBDisplayRefresh and the VBL tick's grid.
     uint32_t fRefreshHz;
     mutable uint32_t fTimingAttributeCalls = 0;
@@ -703,19 +697,6 @@ private:
     // swapped before its work was done (a GPU) is shown complete once it finishes. Only while the family keeps it on screen (it does
     // not hand a surface on a layer back to WindowServer); a frame whose fence wait saw the GPU done needs only the last.
     unsigned fSwapInfoRead, fSwapInfoWrite;
-    // D6 (docs/drivers/displayport.md, package/PianoDp/DpFake.h): the second instance, matched by the personality whose
-    // NativeGopDisplayRole is "piano-dp-fake". It has no framebuffer: a RAM surface stands in (its copies and thumbnails go there,
-    // nothing scans it out), none of the panel's callouts run (backlight, PianoDpu), and it starts disconnected until the plug
-    // schedule connects it (connected from the start with piano-dp-fake-boot=1). Its VBL timer stops while it is disconnected.
-    bool fExternal;                   // this instance is D6's second display
-    bool fPlugged;                    // its hot-plug state as last notified
-    pianodp::FakeConfig fFake;
-    uint32_t fPlugStep;               // the next step of the schedule
-    IOBufferMemoryDescriptor *fRamSurface;
-    IOTimerEventSource *fPlugTimer;
-    const char *logTag() const {return fExternal ? "-ext" : "";}
-    bool setupRamSurface();
-    static void plugFired(OSObject *, IOTimerEventSource *);
 };
 
 OSDefineMetaClassAndStructors(NativeGopDisplay, IOMobileFramebufferLegacy)
@@ -783,38 +764,14 @@ static bool adtNumber(IORegistryEntry *node, const char *key, uint64_t *value)
     return true;
 }
 
-// D6's boot arguments as one configuration (package/PianoDp/DpFake.h): armed only with piano-dp >= 1 and piano-dp-fake=S or
-// piano-dp-fake-boot=1.
-static pianodp::FakeConfig fakeFromBootArgs()
-{
-    pianodp::FakeArgs a;
-    PE_parse_boot_argn("piano-dp", &a.dp, sizeof(a.dp));
-    PE_parse_boot_argn("piano-dp-fake", &a.plug, sizeof(a.plug));
-    PE_parse_boot_argn("piano-dp-fake-boot", &a.boot, sizeof(a.boot));
-    PE_parse_boot_argn("piano-dp-fake-unplug", &a.unplug, sizeof(a.unplug));
-    PE_parse_boot_argn("piano-dp-fake-cycles", &a.cycles, sizeof(a.cycles));
-    PE_parse_boot_argn("piano-dp-fake-primary", &a.primary, sizeof(a.primary));
-    char mode[32] = {}, mm[32] = {};
-    if (PE_parse_boot_arg_str("piano-dp-fake-mode", mode, sizeof(mode)))
-        a.mode = mode;
-    if (PE_parse_boot_arg_str("piano-dp-fake-mm", mm, sizeof(mm)))
-        a.mm = mm;
-    return pianodp::fakeConfig(a);
-}
-
 // Whether this display takes the nub: the ADT node's native-gop-display marker (configs/k27-gop-display.toml, only in the ADT made with
 // make-piano-adt.py --gop-display) says yes, boot-arg native-gop-display overrides it (0: leave the nub to another display driver,
 // 1: take it), and never when an /arm-io/virtio-gpu exists.
 IOService *NativeGopDisplay::probe(IOService *provider, SInt32 *score)
 {
-    // D6's personality (NativeGopDisplayExternal) is probed on every boot: silent and refused without its arguments.
-    OSString *role = OSDynamicCast(OSString, getProperty("NativeGopDisplayRole"));
-    fExternal = role && role->isEqualTo("piano-dp-fake");
-    if (fExternal) {
-        fFake = fakeFromBootArgs();
-        if (!fFake.armed)
-            return nullptr;
-    }
+    // The pinned descriptor's second personality (NativeGopDisplayRole piano-dp-fake) was a test display: never taken.
+    if (getProperty("NativeGopDisplayRole"))
+        return nullptr;
     IORegistryEntry *node = adtNode(provider);
     uint64_t marker = 0;
     unsigned enabled = adtNumber(node, "native-gop-display", &marker) && marker;
@@ -898,7 +855,7 @@ bool NativeGopDisplay::start(IOService *provider)
     fRefreshHz = pianodpu::kModes[0].hz;
     uint32_t builtin = 0;
     PE_parse_boot_argn("native-gop-display-builtin", &builtin, sizeof(builtin));
-    fBuiltin = builtin == 1 && !fExternal;   // D6's second display stays external
+    fBuiltin = builtin == 1;
     fWidthMM = adtNumber(node, "panel-width-mm", &number) ? static_cast<uint32_t>(number) : 239;
     fHeightMM = adtNumber(node, "panel-height-mm", &number) ? static_cast<uint32_t>(number) : 163;
     char mm[32] = {};
@@ -957,44 +914,27 @@ bool NativeGopDisplay::start(IOService *provider)
     PE_parse_boot_argn("native-gop-display-copy-threads", &fCopyThreads, sizeof(fCopyThreads));
     if (fCopyThreads < 1 || fCopyThreads > 6)
         fCopyThreads = 6;
-    if (!fExternal) {
-        __atomic_store_n(&gCopyThreads, fCopyThreads, __ATOMIC_RELEASE);
-        registerNativeGopCopyThreadsSysctl();
-        fCopyThreadsSysctl = true;
-        fTrace = &gDisplayTrace;
-        if (!gDisplayTraceRegistered) {
-            erhaiTraceRegister(gDisplayTraceOids, "erhai_trace_display_on", "erhai_trace_display", displayTraceControl, displayTraceRead);
-            gDisplayTraceRegistered = true;
-        }
+    __atomic_store_n(&gCopyThreads, fCopyThreads, __ATOMIC_RELEASE);
+    registerNativeGopCopyThreadsSysctl();
+    fCopyThreadsSysctl = true;
+    fTrace = &gDisplayTrace;
+    if (!gDisplayTraceRegistered) {
+        erhaiTraceRegister(gDisplayTraceOids, "erhai_trace_display_on", "erhai_trace_display", displayTraceControl, displayTraceRead);
+        gDisplayTraceRegistered = true;
     }
     unsigned copyAB = 0;
     PE_parse_boot_argn("native-gop-display-copy-ab", &copyAB, sizeof(copyAB));
     fCopyAB = copyAB != 0;
     fCopyModeWanted = fCopyMode;
-    if (fExternal) {   // D6: its own timing and size; nothing scans the RAM surface, so no refresh copies; none of the panel's callouts
-        fRefreshHz = fFake.hz;
-        fWidthMM = fFake.widthMm;
-        fHeightMM = fFake.heightMm;
-        fRefreshPolicy = gopcompose::kRefreshOff;
-        GOPLOG("D6 (piano-dp-fake): a second display %ux%u@%u, %ux%u mm, primary %u, %s; RAM-backed, no hardware touched%s%s\n",
-               fFake.width, fFake.height, fFake.hz, fFake.widthMm, fFake.heightMm, fFake.primary,
-               fFake.atBoot ? "connected from its start" : "disconnected until its plug timer", *fFake.note ? "; " : "", fFake.note);
-        // Other drivers find the panel's display by class (PianoBacklight, PianoKeyboard, PianoPolicy, PianoSensors, PianoTouch);
-        // with two instances that lookup may return this one. It publishes no display power, and D6's images run none of them.
-        GOPLOG("D6: drivers that look NativeGopDisplay up by class may find this instance: test it without them\n");
-    }
     // The display power's capability for its readers (docs/policy.md 5.6), before the service registers: each change of
-    // piano-display-power is messaged, so PianoPolicy (and any other reader) needs no polling. D6's instance publishes neither.
-    if (!fExternal)
-        setProperty("piano-display-power-messages", true);
+    // piano-display-power is messaged, so PianoPolicy (and any other reader) needs no polling.
+    setProperty("piano-display-power-messages", true);
     // Damage copies (2026-11-12, §5c): native-gop-display-damage=0 brings back every frame copied whole and, unless
     // native-gop-display-vbl says otherwise, the 60 Hz tick while the display is on.
     fDamageMode = 1;
     PE_parse_boot_argn("native-gop-display-damage", &fDamageMode, sizeof(fDamageMode));
     if (fDamageMode > 1)
         fDamageMode = 1;
-    if (fExternal)   // D6's RAM surface: nothing scans it, nothing to save
-        fDamageMode = 0;
     fPipe.damage = fDamageMode != 0;
     fDamageFullS = 10;
     PE_parse_boot_argn("native-gop-display-damage-full", &fDamageFullS, sizeof(fDamageFullS));
@@ -1003,19 +943,18 @@ bool NativeGopDisplay::start(IOService *provider)
     fAuditState = 0x9e3779b9u;
     unsigned vbl = fDamageMode ? 2 : 1;
     PE_parse_boot_argn("native-gop-display-vbl", &vbl, sizeof(vbl));
-    fVblDarkStop = vbl != 0 && !fExternal;
-    fVblIdleStop = vbl >= 2 && !fExternal;
+    fVblDarkStop = vbl != 0;
+    fVblIdleStop = vbl >= 2;
     unsigned backlight = 0;
     PE_parse_boot_argn("erhai-backlight", &backlight, sizeof(backlight));
-    fBacklightCallout = backlight >= 2 && !fExternal;
-    if (!fExternal)
-        PE_parse_boot_argn("piano-dpu-pcc", &fDpuPcc, sizeof(fDpuPcc));
+    fBacklightCallout = backlight >= 2;
+    PE_parse_boot_argn("piano-dpu-pcc", &fDpuPcc, sizeof(fDpuPcc));
     unsigned colorLog = 0;
     PE_parse_boot_argn("native-gop-display-color-log", &colorLog, sizeof(colorLog));
     unsigned nightShift = 0;
     PE_parse_boot_argn("native-gop-display-night-shift", &nightShift, sizeof(nightShift));
-    fDpuNightShift = gopcolor::nightShiftEnabled(nightShift, fExternal);
-    fColorLog = (colorLog == 1 && !fExternal) || fDpuNightShift;
+    fDpuNightShift = gopcolor::nightShiftEnabled(nightShift);
+    fColorLog = colorLog == 1 || fDpuNightShift;
     if (fDpuNightShift) {
         fDpuPcc = 0;
         GOPLOG("night shift: set_matrix (slot 309, location 9) and setBrightnessCorrection (slot 314) routed to PianoDpu\n");
@@ -1024,7 +963,7 @@ bool NativeGopDisplay::start(IOService *provider)
                "family does (native-gop-display-color-log=1; nothing applied)\n");
     unsigned dpuPanel = 0;
     PE_parse_boot_argn("piano-dpu-panel", &dpuPanel, sizeof(dpuPanel));
-    fDpuPanel = dpuPanel == 1 && !fExternal;
+    fDpuPanel = dpuPanel == 1;
     if (fDpuPanel) {
         unsigned touch = 0;
         PE_parse_boot_argn("piano-touch", &touch, sizeof(touch));
@@ -1051,7 +990,7 @@ bool NativeGopDisplay::start(IOService *provider)
     PE_parse_boot_argn("piano-dpu-flip", &dpuFlip, sizeof(dpuFlip));
     unsigned flip = dpuLevel >= 2 && dpuFlip >= 4 ? 1 : 0;
     PE_parse_boot_argn("native-gop-display-flip", &flip, sizeof(flip));
-    fFlipMode = flip != 0 && !fExternal;
+    fFlipMode = flip != 0;
     if (fFlipMode) {
         fDpuFlipSymbol = OSSymbol::withCString(kPianoDpuFlipFunction);
         fFlipMode = fDpuFlipSymbol != nullptr;
@@ -1085,31 +1024,23 @@ bool NativeGopDisplay::start(IOService *provider)
                "differs turns damage off for the boot; the whole panel again every %u s while frames come%s; the VBL tick %s "
                "(native-gop-display-damage=0: every frame whole, as before)\n", gopcompose::kAuditPoints, fDamageFullS,
                fDamageFullS ? "" : " (0: never)", fVblIdleStop ? "stops while nothing moves" : "runs while the display is on");
-    else if (!fExternal)
+    else
         GOPLOG("damage copies off (native-gop-display-damage=0): every frame composed whole; the VBL tick %s\n",
                fVblIdleStop ? "stops while nothing moves (native-gop-display-vbl=2)" : "runs while the display is on");
-    if (fExternal) {
-        if (!setupRamSurface()) {
-            provider->setProperty("DisplayPortCount", 1ULL, 32);   // WindowServer then waits for the panel alone
-            GOPLOG("not published: the nub reports 1 display port again\n");
-            return false;
-        }
-    } else {
-        if (!readFramebuffer())
-            return false;
-        IOMemoryDescriptor *memory = IOMemoryDescriptor::withPhysicalAddress(fVideoPhys, fVideo.v_rowBytes * fVideo.v_height,
-                                                                             kIODirectionInOut);
-        if (memory) {
-            fScanoutMap = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
-            memory->release();
-        }
-        if (!fScanoutMap) {
-            GOPLOG("cannot map the framebuffer at %#llx\n", fVideoPhys);
-            return false;
-        }
-        fScanout = reinterpret_cast<uint8_t *>(fScanoutMap->getVirtualAddress());
-        GOPLOG("framebuffer mapped write-combined at %p (%lu bytes)\n", fScanout, fVideo.v_rowBytes * fVideo.v_height);
+    if (!readFramebuffer())
+        return false;
+    IOMemoryDescriptor *memory = IOMemoryDescriptor::withPhysicalAddress(fVideoPhys, fVideo.v_rowBytes * fVideo.v_height,
+                                                                         kIODirectionInOut);
+    if (memory) {
+        fScanoutMap = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
+        memory->release();
     }
+    if (!fScanoutMap) {
+        GOPLOG("cannot map the framebuffer at %#llx\n", fVideoPhys);
+        return false;
+    }
+    fScanout = reinterpret_cast<uint8_t *>(fScanoutMap->getVirtualAddress());
+    GOPLOG("framebuffer mapped write-combined at %p (%lu bytes)\n", fScanout, fVideo.v_rowBytes * fVideo.v_height);
     // The panel until WindowServer's first frame (GopCompose.h startPlan): a verbose boot's text console keeps the framebuffer as it
     // drew it (it repaints only what changes, so a colour under it stays around the text, crossed by lines: the bluish background of
     // 2026-11-12), a graphics boot's is cleared to black; native-gop-display-fill=0xRRGGBB paints a colour, -bars=1 the colour bars.
@@ -1122,7 +1053,7 @@ bool NativeGopDisplay::start(IOService *provider)
     uint32_t vcText = 0;
     PE_parse_boot_argn("-v", &verbose, sizeof(verbose));
     PE_parse_boot_argn("vc-text", &vcText, sizeof(vcText));
-    const bool textConsole = !fExternal && gopcompose::textConsole(fVideo.v_display, verbose != 0, vcText);
+    const bool textConsole = gopcompose::textConsole(fVideo.v_display, verbose != 0, vcText);
     const gopcompose::StartPlan plan = gopcompose::startPlan(bars != 0, fillGiven, fillRgb, textConsole);
     if (plan.kind == gopcompose::StartFill::Bars) {
         drawBars();
@@ -1150,7 +1081,7 @@ bool NativeGopDisplay::start(IOService *provider)
         break;
     }
     unsigned shot = 0;
-    fShotEnabled = !fExternal && PE_parse_boot_argn("native-gop-display-shot", &shot, sizeof shot) && shot == 1;
+    fShotEnabled = PE_parse_boot_argn("native-gop-display-shot", &shot, sizeof shot) && shot == 1;
     unsigned snapshot = 0;
     fShotDiagnostics = fShotEnabled && PE_parse_boot_argn("piano-dpu-snapshot", &snapshot, sizeof snapshot) && snapshot == 1;
     fShotRegistered = false;
@@ -1172,10 +1103,7 @@ bool NativeGopDisplay::start(IOService *provider)
             IOLockFree(fSwapWaitLock);
         fSwapWaitLock = nullptr;
         OSSafeReleaseNULL(fScanoutMap);
-        OSSafeReleaseNULL(fRamSurface);
         fScanout = nullptr;
-        if (fExternal)
-            provider->setProperty("DisplayPortCount", 1ULL, 32);
         return false;
     }
     thread_deallocate(copier);
@@ -1186,10 +1114,7 @@ bool NativeGopDisplay::start(IOService *provider)
         stopCopies();
         stopSwapWaiters();
         OSSafeReleaseNULL(fScanoutMap);
-        OSSafeReleaseNULL(fRamSurface);
         fScanout = nullptr;
-        if (fExternal)
-            provider->setProperty("DisplayPortCount", 1ULL, 32);
         return false;
     }
     if (fShotEnabled)
@@ -1244,9 +1169,7 @@ void NativeGopDisplay::stop(IOService *provider)
         surface = nullptr;
     }
     OSSafeReleaseNULL(fScanoutMap);
-    OSSafeReleaseNULL(fRamSurface);
     fScanout = nullptr;
-    OSSafeReleaseNULL(fPlugTimer);
     OSSafeReleaseNULL(fGpu);
     OSSafeReleaseNULL(fGpuFenceSymbol);
     OSSafeReleaseNULL(fGpuHoldSymbol);
@@ -1281,19 +1204,10 @@ bool NativeGopDisplay::start_hardware()
         fDefer = gopcompose::kDeferNever;
         GOPLOG("no work-loop source for the deferred completions: every swap completes at once, flip mode off\n");
     }
-    if (!fExternal) {
-        fVsyncEvent = IOInterruptEventSource::interruptEventSource(this, vsyncAction);
-        if (!fVsyncEvent || getWorkLoop()->addEventSource(fVsyncEvent) != kIOReturnSuccess) {
-            OSSafeReleaseNULL(fVsyncEvent);
-            GOPLOG("no work-loop source for hardware vsync ticks: keeping software timer\n");
-        }
-    }
-    if (fExternal) {   // D6: the plug schedule's timer, on the same work loop
-        fPlugTimer = IOTimerEventSource::timerEventSource(this, plugFired);
-        if (!fPlugTimer || getWorkLoop()->addEventSource(fPlugTimer) != kIOReturnSuccess) {
-            OSSafeReleaseNULL(fPlugTimer);
-            GOPLOG("no plug timer: the second display stays as it starts\n");
-        }
+    fVsyncEvent = IOInterruptEventSource::interruptEventSource(this, vsyncAction);
+    if (!fVsyncEvent || getWorkLoop()->addEventSource(fVsyncEvent) != kIOReturnSuccess) {
+        OSSafeReleaseNULL(fVsyncEvent);
+        GOPLOG("no work-loop source for hardware vsync ticks: keeping software timer\n");
     }
     fVBL->enable();
     if (IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE)) {
@@ -1305,20 +1219,6 @@ bool NativeGopDisplay::start_hardware()
     PMinit();
     getPlatform()->PMRegisterDevice(getProvider(), this);   // the provider is no power-managed AppleARMIODevice here
     registerPowerDriver(this, gPowerStates, 2);
-    if (fExternal) {   // D6: disconnected (or connected with piano-dp-fake-boot=1) until the schedule's first step
-        fPlugged = fFake.atBoot;
-        hotPlug_notify(fPlugged ? 1 : 0);
-        const pianodp::PlugStep first = pianodp::plugStep(fFake, 0);
-        if (fPlugTimer && first.valid)
-            fPlugTimer->setTimeoutMS(first.atS * 1000);
-        if (first.valid)
-            GOPLOG("hardware started (VBL timer %u Hz while connected, power states registered, hot plug %u; %s in %u s)\n", fRefreshHz,
-                   fPlugged ? 1u : 0u, first.connect ? "plugged" : "unplugged", first.atS);
-        else
-            GOPLOG("hardware started (VBL timer %u Hz, power states registered, hot plug %u; no change scheduled)\n", fRefreshHz,
-                   fPlugged ? 1u : 0u);
-        return true;
-    }
     // The panel is always there: report it plugged in (the digital out state IOMobileFramebufferGetDigitalOutState answers). Unplugged
     // (0), WindowServer kept the display disabled and composited a virtual one as the main display.
 #if NATIVE_GOP_IOMFB_ABI == 2
@@ -1358,10 +1258,6 @@ IOReturn NativeGopDisplay::stop_hardware_gated()
         }
         getWorkLoop()->removeEventSource(fVsyncEvent);
     }
-    if (fPlugTimer) {   // released in stop()
-        fPlugTimer->cancelTimeout();
-        getWorkLoop()->removeEventSource(fPlugTimer);
-    }
     if (IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE)) {
         IOLockLock(waitLock);
         fSwapWaitStopping = true;
@@ -1369,47 +1265,6 @@ IOReturn NativeGopDisplay::stop_hardware_gated()
         IOLockUnlock(waitLock);
     }
     return kIOReturnSuccess;
-}
-
-// D6: the second display's frame store, RAM only this kext writes (its copies and thumbnails) and nothing scans out.
-bool NativeGopDisplay::setupRamSurface()
-{
-    memset(&fVideo, 0, sizeof(fVideo));
-    fVideo.v_width = fFake.width;
-    fVideo.v_height = fFake.height;
-    fVideo.v_rowBytes = fFake.width * 4;
-    fVideo.v_depth = 32;
-    fVideoPhys = 0;
-    const uint64_t bytes = static_cast<uint64_t>(fVideo.v_rowBytes) * fVideo.v_height;
-    fRamSurface = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, bytes, 4096);
-    fScanout = fRamSurface ? static_cast<uint8_t *>(fRamSurface->getBytesNoCopy()) : nullptr;
-    if (!fScanout) {
-        OSSafeReleaseNULL(fRamSurface);
-        GOPLOG("no RAM surface of %llu bytes\n", bytes);
-        return false;
-    }
-    GOPLOG("RAM surface %lux%lu row %lu (%llu bytes): frames are copied there and never scanned out\n", fVideo.v_width,
-           fVideo.v_height, fVideo.v_rowBytes, bytes);
-    return true;
-}
-
-// D6, on the work loop: the plug schedule's next step (hot plug 1 or 0), then the timer for the one after it.
-void NativeGopDisplay::plugFired(OSObject *owner, IOTimerEventSource *timer)
-{
-    auto *display = static_cast<NativeGopDisplay *>(owner);
-    const pianodp::PlugStep step = pianodp::plugStep(display->fFake, display->fPlugStep);
-    if (!step.valid)
-        return;
-    display->fPlugStep++;
-    display->fPlugged = step.connect;
-    display->hotPlug_notify(step.connect ? 1 : 0);
-    const pianodp::PlugStep next = pianodp::plugStep(display->fFake, display->fPlugStep);
-    IOLog("NativeGopDisplay-ext: hot plug %u, %u s after the start (piano-dp-fake: connection %u of %u)%s\n", step.connect ? 1u : 0u,
-          step.atS, step.plugNumber, display->fFake.cycles, next.valid ? "" : "; the schedule is done");
-    if (next.valid)
-        timer->setTimeoutMS((next.atS - step.atS) * 1000);
-    if (step.connect)
-        display->swap_begin_gated();   // the VBL ticks again (they stop while disconnected)
 }
 
 void NativeGopDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
@@ -1424,10 +1279,10 @@ void NativeGopDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
         if (late > display->fVBLLateMaxNs)
             display->fVBLLateMaxNs = late;
     }
-    if (!display->fExternal && !display->fHwVsyncLive)
+    if (!display->fHwVsyncLive) {
         display->dispatchVsyncNotify(now, display->effectivePeriodAbs());
-    if (display->fExternal || !display->fHwVsyncLive)
         display->recordVblankEdge(now, display->fTickRuns);
+    }
     display->swap_begin_gated();
 }
 
@@ -1623,20 +1478,20 @@ IOReturn NativeGopDisplay::swap_begin_gated()
         fWakeLate = fWakeMaxNs = fVBLLate = fVBLLateMaxNs = 0;
         fCopies = fCopyNs = fCopyMaxNs = fPrepareNs = fReadNs = fConvertNs = fWriteNs = 0;
     }
-    const bool vsyncClients = !fExternal && vsyncClientsWanted();
+    const bool vsyncClients = vsyncClientsWanted();
     const bool hasActivity = fFrames != frames ||
                              at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr ||
                              fWaitingSwap != nullptr || fPipe.refreshLeft != 0 ||
                              __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE) ||
                              vsyncClients || timedHeld;
-    if (!fExternal && fVsyncEvent) {
+    if (fVsyncEvent) {
         ensureDpuVsync();
         if (hasActivity)
             dpuVsyncActivity();
     }
     const goprefresh::VblDecision vbl = goprefresh::chooseVblSource(
         fHwVsyncLive && fVsyncEvent != nullptr, fPowerPublished && !fPowerPublishedOn,
-        fExternal, fPlugged, fFlipMode || fVblIdleStop, fVblDarkStop, fPipe.refreshLeft,
+        fFlipMode || fVblIdleStop, fVblDarkStop, fPipe.refreshLeft,
         __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE), fWaitingSwap != nullptr,
         at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr, hasActivity, vsyncClients, timedHeld);
     if (vbl.idleStopped && !fVblIdle)
@@ -1690,7 +1545,7 @@ uint64_t NativeGopDisplay::effectivePeriodAbs() const
 
 void NativeGopDisplay::dispatchVsyncNotify(uint64_t edgeAbs, uint64_t periodAbs)
 {
-    if (fExternal || !edgeAbs || !periodAbs)
+    if (!edgeAbs || !periodAbs)
         return;
     if (fPowerPublished && !fPowerPublishedOn)
         return;
@@ -1715,7 +1570,7 @@ void NativeGopDisplay::dispatchVsyncNotify(uint64_t edgeAbs, uint64_t periodAbs)
 bool NativeGopDisplay::swapNotDue(IOMFBSwapIORequest *swap) const
 {
 #if NATIVE_GOP_IOMFB_ABI == 2
-    if (fExternal || !swap || !fHwVsyncLive)
+    if (!swap || !fHwVsyncLive)
         return false;
     uint64_t requestedCont = 0, acceptedCont = 0;
     memcpy(&requestedCont, reinterpret_cast<const uint8_t *>(swap) + kSwapInfoA, sizeof(requestedCont));
@@ -1752,7 +1607,7 @@ IOService *NativeGopDisplay::lookupDpuForVsync(bool allowThrottle)
 
 void NativeGopDisplay::ensureDpuVsync()
 {
-    if (fExternal || !fDpuVsyncSymbol || !fVsyncEvent)
+    if (!fDpuVsyncSymbol || !fVsyncEvent)
         return;
     IOService *dpu = lookupDpuForVsync(!fDpuVsyncRegistered);
     if (!dpu)
@@ -1778,7 +1633,7 @@ void NativeGopDisplay::ensureDpuVsync()
 
 void NativeGopDisplay::dpuVsyncActivity()
 {
-    if (fExternal || !fDpuVsyncSymbol)
+    if (!fDpuVsyncSymbol)
         return;
     IOService *dpu = lookupDpuForVsync(true);
     if (!dpu)
@@ -1794,7 +1649,7 @@ void NativeGopDisplay::dpuVsyncActivity()
 
 void NativeGopDisplay::dpuVsyncDisable()
 {
-    if (fExternal || !fDpuVsyncSymbol)
+    if (!fDpuVsyncSymbol)
         return;
     IOService *dpu = lookupDpuForVsync(false);
     if (!dpu)
@@ -1940,7 +1795,7 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
         return familyResult;
     }
 
-    if ((options & gopswap::kSwapWaitNonBlocking) == 0 && !fExternal)
+    if ((options & gopswap::kSwapWaitNonBlocking) == 0)
         dpuVsyncActivity();
 
     IOReturn result = kIOReturnSuccess;
@@ -2058,8 +1913,7 @@ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, 
             fSwapTimeline.noteSubmit(recSwapID);
         IOLockUnlock(waitLock);
     }
-    if (!fExternal)
-        dpuVsyncActivity();
+    dpuVsyncActivity();
     if (rec && fBacklightCallout)
         swapBrightness(reinterpret_cast<const uint8_t *>(rec));
     const IOReturn ret = IOMobileFramebufferLegacy::swap_submit(rec, client, out);
@@ -2113,8 +1967,7 @@ IOReturn NativeGopDisplay::do_power_state_change_gated()
                 backlightCallout(true);
         }
     } else {
-        if (!fExternal)
-            publishDisplayPower(on);
+        publishDisplayPower(on);
         if (fBacklightCallout)
             backlightCallout(on);
     }
@@ -2125,7 +1978,7 @@ IOReturn NativeGopDisplay::do_power_state_change_gated()
     GOPLOG("display %s\n", on ? "on" : "off");
     if (!on)
         wakeSwapWaiters();
-    if (!on && !fExternal) {
+    if (!on) {
         dpuVsyncDisable();
         fPeriodTracker.reset();
         __atomic_store_n(&fCalibratedPeriodAbs, 0ull, __ATOMIC_RELEASE);
@@ -2410,13 +2263,11 @@ void NativeGopDisplay::program_hardware_gated()
             reinterpret_cast<const OSObject *>(taken)->retain();
     if (change.base) {
         if (!fFrames++) {   // WindowServer's first frame: the verbose boot console stops drawing over the framebuffer
-            if (!fExternal)
-                PE_initialize_console(nullptr, kPEDisableScreen);
+            PE_initialize_console(nullptr, kPEDisableScreen);
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             fFirstFrameMs = ns / 1000000ull;
-            GOPLOG("first frame (swap %u)%s (at %llu ms)\n", swapID,
-                   fExternal ? ": WindowServer draws on the second display" : "; boot console released from the screen", fFirstFrameMs);
+            GOPLOG("first frame (swap %u); boot console released from the screen (at %llu ms)\n", swapID, fFirstFrameMs);
         }
         setProperty("frames-selected", fFrames, 64); // Selection only; presentation is counted by runJob.
         uint64_t now = mach_absolute_time(), second = 0;
@@ -2571,7 +2422,7 @@ void NativeGopDisplay::jobDoneAction(OSObject *owner, IOInterruptEventSource *, 
         display->fDeferMaxNs = waited;
     const uint32_t doneSwapID = at<uint32_t>(swap, kSwapID);
     display->fPipe.swapDone(__atomic_load_n(&display->fLastFlipped, __ATOMIC_ACQUIRE));
-    display->fPendingRelbufAbs = display->fExternal ? 0ull : __atomic_load_n(&display->fLastLatchAbs, __ATOMIC_ACQUIRE);
+    display->fPendingRelbufAbs = __atomic_load_n(&display->fLastLatchAbs, __ATOMIC_ACQUIRE);
     if (at<IOMFBSwapIORequest *>(display, kCurrentSwap) == swap)
         display->swap_complete_gated();
     display->fPendingRelbufAbs = 0;
@@ -2844,7 +2695,7 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
     gopcompose::commitJob(fPanel, plan, *flipped, onPanel);
     // One count per content generation, including a previously unfinished frame's successful retry.
     // Refresh copies, a reshow without a latch, dropped jobs and failed/partial copies do not count.
-    if (!fExternal && (latched || copied) && job.content && job.content != fPresentedContent) {
+    if ((latched || copied) && job.content && job.content != fPresentedContent) {
         fPresentedContent = job.content;
         ++fPresented;
         uint64_t latchAbs = 0;
@@ -2927,7 +2778,7 @@ IOReturn NativeGopDisplay::waitGpuHold(uint64_t watermark, DisplayHoldWaitResult
 void NativeGopDisplay::armGpuFenceDeadline(uint32_t fence)
 {
     IOService *gpu = __atomic_load_n(&fGpu, __ATOMIC_ACQUIRE);
-    if (fExternal || !fence || !gpu || !fGpuDeadlineSymbol)
+    if (!fence || !gpu || !fGpuDeadlineSymbol)
         return;
     uint64_t marginAbs = 0;
     nanoseconds_to_absolutetime(500000ULL, &marginAbs);
@@ -3971,7 +3822,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         at<uint32_t>(color, kElementScore) = kColorID;
         if (!colors->setObject(color) || !timingColors->setObject(color))
             break;
-        const pianodpu::Mode *mode = fExternal ? nullptr : &pianodpu::kModes[0];
+        const pianodpu::Mode *mode = &pianodpu::kModes[0];
         if (!appendTiming(timings, timingColors, kTimingID, width, height, fRefreshHz, mode))
             break;
         // The serial number is the size: WindowServer keeps the chosen mode per display identity. LegacyManufacturerID is the EDID
@@ -3981,11 +3832,11 @@ bool NativeGopDisplay::createDisplayAttributes()
         // ProductAttributes.ProductID only when (val & 0xff) == 'A' followed by little-endian ASCII decimal digits;
         // numeric 0x8750 falls back ("Using Gestalt Model ID") to panel ID 0xa049 and skips DisplayProductID-8750.
         // External displays keep their numeric EDID product ID.
-        const uint64_t productID = fExternal ? pianodp::kFakeProductId : fBuiltin ? pianodpu::kBuiltinProductId : pianodpu::kProductId;
+        const uint64_t productID = fBuiltin ? pianodpu::kBuiltinProductId : pianodpu::kProductId;
         if (!(appendString(product, "ManufacturerID", "OPL") && appendNumber(product, "LegacyManufacturerID", 0x3e0c) &&
-              appendNumber(product, "ProductID", productID, fBuiltin && !fExternal ? 64 : 32) &&
+              appendNumber(product, "ProductID", productID, fBuiltin ? 64 : 32) &&
               appendNumber(product, "SerialNumber", width << 16 | height) &&
-              appendString(product, "ProductName", fExternal ? pianodp::kFakeProductName : "OnePlus Pad 2 Pro") &&
+              appendString(product, "ProductName", "OnePlus Pad 2 Pro") &&
               appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
             break;
         if (!(appendDictionary(chromaticity, "Red", point(41943, 21627)) && appendDictionary(chromaticity, "Green", point(19661, 39322)) &&
@@ -4004,35 +3855,33 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         if (!(appendString(transport, "Upstream", "Other") && appendString(transport, "Downstream", "Other")))
             break;
-        const uint64_t maxSrcTotal = fExternal ? 0 : uint64_t(pianodpu::kRenderMaxWidth) * pianodpu::kRenderMaxHeight;
+        const uint64_t maxSrcTotal = uint64_t(pianodpu::kRenderMaxWidth) * pianodpu::kRenderMaxHeight;
         if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", 16384) && appendNumber(sourceLimits, "MaxSrcBufferHeight", 16384) &&
               appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", maxSrcTotal) &&
               appendNumber(sourceLimits, "IOMFBMaxCompressedSizeInBytes", 0)))
             break;
-        if (!fExternal) {
-            // One flattened desktop canvas is handed to IOMFB and split across the four VIG pipes by PianoDpu.
-            OSArray *pipeWidths = OSArray::withCapacity(4), *pipeHeights = OSArray::withCapacity(4);
-            if (!pipeWidths || !pipeHeights) {
-                OSSafeReleaseNULL(pipeWidths);
-                OSSafeReleaseNULL(pipeHeights);
-                break;
-            }
-            for (unsigned i = 0; i < 4; ++i) {
-                OSNumber *w = OSNumber::withNumber(i ? 0 : pianodpu::kRenderMaxWidth, 32);
-                OSNumber *h = OSNumber::withNumber(pianodpu::kRenderMaxHeight, 32);
-                if (w) pipeWidths->setObject(w);
-                if (h) pipeHeights->setObject(h);
-                OSSafeReleaseNULL(w);
-                OSSafeReleaseNULL(h);
-            }
-            const bool pipeLimits = pipeWidths->getCount() == 4 && pipeHeights->getCount() == 4 &&
-                                    sourceLimits->setObject("MaxSrcRectWidthForPipe", pipeWidths) &&
-                                    sourceLimits->setObject("MaxSrcRectHeightForPipe", pipeHeights);
+        // One flattened desktop canvas is handed to IOMFB and split across the four VIG pipes by PianoDpu.
+        OSArray *pipeWidths = OSArray::withCapacity(4), *pipeHeights = OSArray::withCapacity(4);
+        if (!pipeWidths || !pipeHeights) {
             OSSafeReleaseNULL(pipeWidths);
             OSSafeReleaseNULL(pipeHeights);
-            if (!pipeLimits)
-                break;
+            break;
         }
+        for (unsigned i = 0; i < 4; ++i) {
+            OSNumber *w = OSNumber::withNumber(i ? 0 : pianodpu::kRenderMaxWidth, 32);
+            OSNumber *h = OSNumber::withNumber(pianodpu::kRenderMaxHeight, 32);
+            if (w) pipeWidths->setObject(w);
+            if (h) pipeHeights->setObject(h);
+            OSSafeReleaseNULL(w);
+            OSSafeReleaseNULL(h);
+        }
+        const bool pipeLimits = pipeWidths->getCount() == 4 && pipeHeights->getCount() == 4 &&
+                                sourceLimits->setObject("MaxSrcRectWidthForPipe", pipeWidths) &&
+                                sourceLimits->setObject("MaxSrcRectHeightForPipe", pipeHeights);
+        OSSafeReleaseNULL(pipeWidths);
+        OSSafeReleaseNULL(pipeHeights);
+        if (!pipeLimits)
+            break;
         if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", 4) && appendNumber(scalingLimits, "RGBLayer_MaxScale", 4)))
             break;
         // The CPU compositor consumes one composed desktop plane. Without this root property, CA may detach a fullscreen
@@ -4040,12 +3889,11 @@ bool NativeGopDisplay::createDisplayAttributes()
         // failing this contract must fail start, never expose the permissive default. Cursor capability inputs stay unchanged.
         if (!appendNumber(numLayers, "MaxNumLayers", 1, 32) || !setProperty("IOMFBNumLayers", numLayers))
             break;
-        setProperty("IOMFBUUID", fExternal ? pianodp::kFakeUuid : "4E474F50-4449-5350-0000-000000008750");
-        // External, display index 0: the attributes macOS 27's WindowServer accepted on the VM-era display (UPSTREAM). D6's display:
-        // external too, "primary" as piano-dp-fake-primary says (default 0, the panel's value; what WindowServer makes of it is D6's
-        // question). native-gop-display-builtin=1: the panel built-in instead (fBuiltin).
+        setProperty("IOMFBUUID", "4E474F50-4449-5350-0000-000000008750");
+        // External, display index 0: the attributes macOS 27's WindowServer accepted on the VM-era display (UPSTREAM).
+        // native-gop-display-builtin=1: the panel built-in instead (fBuiltin).
         setProperty("external", !fBuiltin);
-        setProperty("primary", fExternal ? static_cast<unsigned long long>(fFake.primary) : 0ULL, 32);
+        setProperty("primary", 0ULL, 32);
         done = setProperty("DisplayAttributes", attributes) && setProperty("Transport", transport) &&
             setProperty("ColorElements", colors) && setProperty("TimingElements", timings) &&
             setProperty("IOMFBMaxSrcPixels", sourceLimits) && setProperty("IOMFBScalingLimits", scalingLimits);
@@ -4291,7 +4139,7 @@ IOReturn NativeGopDisplay::notify_swap_done_gated(unsigned int swapID, ::SwapInf
         return kIOReturnUnsupported;
     }
 #if NATIVE_GOP_IOMFB_ABI == 2
-    if (!fExternal && swapID) {
+    if (swapID) {
         const uint64_t shownAbs = fPendingRelbufAbs ? fPendingRelbufAbs : mach_absolute_time();
         (void)iomfbRelbufInfoDispatch(this, swapID, shownAbs, shownAbs);
     }
@@ -4342,8 +4190,7 @@ bool NativeGopDisplay::are_timings_enabled() const {return false;}
 
 // UniXNU-piano (2026-11-11): the display's nub, here so the native collection needs no other display kext. IOMobileFramebuffer.framework
 // counts the DisplayPortCount of the AppleParavirtGPU services (it matches the class name) when an /arm-io node is compatible
-// "paravirtualizedgraphics,gpu" (make-piano-adt.py's /arm-io/gop-display). One display port, as the VM-era nub (UPSTREAM); two with
-// D6's arguments.
+// "paravirtualizedgraphics,gpu" (make-piano-adt.py's /arm-io/gop-display). One display port, as the VM-era nub (UPSTREAM).
 class AppleParavirtGPU : public IOService {
     OSDeclareDefaultStructors(AppleParavirtGPU)
 public:
@@ -4356,11 +4203,8 @@ bool AppleParavirtGPU::start(IOService *provider)
 {
     if (!IOService::start(provider))
         return false;
-    // D6 (piano-dp-fake, DpFake.h): a second display port for NativeGopDisplay's second instance, so WindowServer waits for both.
-    const bool fake = fakeFromBootArgs().armed;
-    setProperty("DisplayPortCount", fake ? 2ULL : 1ULL, 32);
+    setProperty("DisplayPortCount", 1ULL, 32);
     registerService();
-    IOLog("NativeGopDisplay: AppleParavirtGPU nub on %s, %s\n", provider->getName(),
-          fake ? "2 display ports (piano-dp-fake: the second is D6's RAM-backed test display)" : "1 display port");
+    IOLog("NativeGopDisplay: AppleParavirtGPU nub on %s, 1 display port\n", provider->getName());
     return true;
 }

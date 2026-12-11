@@ -10,7 +10,7 @@
 namespace gopcolor {
 
 constexpr uint32_t kNightShiftLocation = 9;
-constexpr bool nightShiftEnabled(uint32_t arg, bool external) { return arg == 1 && !external; }
+constexpr bool nightShiftEnabled(uint32_t arg) { return arg == 1; }
 
 // A two's-complement S31.32 word in thousandths, rounded to nearest (exact for any 64-bit value: the integer part separately).
 inline int64_t s3132ToMilli(uint64_t raw)
