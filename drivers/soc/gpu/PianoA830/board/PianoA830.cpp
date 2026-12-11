@@ -1615,7 +1615,7 @@ void suspendGpu()
                     failTest ? ", piano-gpu-suspend-fail-test" : "",
                     !power ? "was not involved" : power->phase() == A830PowerActive ? "brought the GPU back" : "lost it",
                     c == kIOReturnSuccess ? "taken, nothing is suspended"
-                    : c == kIOReturnUnsupported ? "REFUSED by the kernel (piano-sleep-cancel=0 or no k27 0064): the system sleeps with the GPU up"
+                    : c == kIOReturnUnsupported ? "REFUSED by the kernel (no piano-sleep): the system sleeps with the GPU up"
                     : c == kIOReturnNotReady ? "no system sleep in progress" : "too late");
     break;
   }
