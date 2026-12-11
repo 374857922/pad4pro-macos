@@ -266,7 +266,7 @@ constexpr unsigned kFrontSupplyToMclkUs = 6000, kFrontMclkToResetUs = 12000, kFr
 // table itself is data: data/camera/csiphy-v2.4.tbl), CSID980 = camss-csid-980.c (the lite CSID's registers), CSID680 =
 // camss-csid-680.c (the RDI interrupt bits, whose lite-980 register is at the same offset 0xec: the bits are *inferred* to match),
 // VFE4 = camss-vfe-gen4.c (the TFE-lite bus and its write masters), CAMSS = camss.c (sm8750's clocks and rates, the interconnect
-// paths), ICC = drivers/interconnect/qcom/sm8750.c (MM1's nodes), DTCAM = sm8750-xiaomi-piano-camera.dtsi (the camss node).
+// paths), ICC = drivers/interconnect/qcom/sm8750.c (MM1's nodes), DTCAM = sm8750-erhai.dts (&camss and its CSIPHY 4/5 ports).
 
 // --- CAMCC PLL0 (Taycan ELU; CAMCC, PLL): MODE +0 (31 LOCK_DET, 2 RESET_N, 1 BYPASSNL, 0 OUTCTRL), OPMODE +4 (1 run), L_VAL +0x10
 // (15:0 L, 31:16 CAL_L), ALPHA +0x14, USER_CTL +0x18 (2:0 the main/even/odd outputs, 13:10 the even divider, 17:14 the odd
