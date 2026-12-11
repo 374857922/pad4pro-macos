@@ -191,11 +191,6 @@ def display_abi():
 
 
 def graphics():
-    policy = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['gpu']
-    (INCLUDE / 'ErhaiGpuPolicy.h').write_text(
-        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n#pragma once\n'
-        f'#define ERHAI_GPU_PASSIVE_MC {policy["thermal_passive_mc"]}\n'
-        f'#define ERHAI_GPU_HYSTERESIS_MC {policy["thermal_hysteresis_mc"]}\n')
     # The driver and the shared headers it includes are drivers/soc/gpu's, not the native checkout's.
     compile_graphics(DRIVERS / 'soc/gpu/PianoA830')
 

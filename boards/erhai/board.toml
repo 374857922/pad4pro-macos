@@ -570,10 +570,6 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
          ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
 
 [gpu]
-# linux-sm8750 erhai-v0.12.2, sm8750.dtsi gpuss0..7 trips: passive 105 C, hysteresis 5 C.
-# Sm8750Thermal owns the 125 C critical shutdown for all SoC zones.
-thermal_passive_mc = 105000
-thermal_hysteresis_mc = 5000
 # GPU memory model (piano-gpu-mem): "paged" maps each buffer with one record and builds the
 # page tables on demand, so neither a fixed buffer pool nor a range table bounds the desktop.
 memory = "paged"
