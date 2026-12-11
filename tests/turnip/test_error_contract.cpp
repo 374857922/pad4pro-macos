@@ -72,7 +72,6 @@ static constexpr kern_return_t kIOReturnUnsupported = (kern_return_t)0xe00002c7u
 enum {
    kIOMapAnywhere = 1u,
    kIOMapWriteCombineCache = 2u,
-   kIOMapCopybackCache = 4u,
 };
 
 enum VkResult {
@@ -144,7 +143,6 @@ enum {
 
 enum {
    NativeAdrenoParamsHostImport = 1u << 0,
-   NativeAdrenoParamsOwnedCoherent = 1u << 1,
 };
 
 enum {
@@ -1092,7 +1090,7 @@ static void reset_test_env(struct tu_device &dev, struct tu_physical_device &pde
    dw.info.va_start = 0x10000000ull;
    dw.info.va_size = 1ull << 30;
    dw.params.max_bo_bytes = 256ull << 20;
-   dw.params.flags = NativeAdrenoParamsHostImport | NativeAdrenoParamsOwnedCoherent;
+   dw.params.flags = NativeAdrenoParamsHostImport;
    darwin_conn_va = {};
    memset(darwin_devices, 0, sizeof(darwin_devices));
    darwin_devices[0] = &retire;

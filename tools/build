@@ -1453,9 +1453,6 @@ def turnip_sources(output, inputs):
     reset_checkout('mesa', PIN['mesa'], inputs, mesa)
     builder = directory / 'builder'
     reset_checkout('builder', PIN['builder'], inputs, builder)
-    native = directory / 'native'
-    pin = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
-    reset_checkout('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
     # One series against the pinned Mesa: the imported darwin backend and its fixes, then this project's own. Each file names its origin.
     patches = sorted((REPO / 'userland/turnip/patches').glob('*.patch'))
     for patch in patches:
@@ -1473,11 +1470,7 @@ def turnip_sources(output, inputs):
     source, commit = gpu_source(output, inputs)
     versioned.write_bytes(subprocess.check_output(
         ['git', '-C', source, 'show', commit + ':package/PianoA830/adreno830/NativeAdrenoABI.h']))
-    shutil.copyfile(native / 'tooling/metal/turnip-a830/NativeAdrenoABICompat.h', abi / 'NativeAdrenoABICompat.h')
-    includes = '#include "NativeAdrenoABI.v2.h"\n'
-    if 'NativeAdrenoParamsOwnedCoherent' not in versioned.read_text():
-        includes += '#include "NativeAdrenoABICompat.h"\n'
-    (abi / 'NativeAdrenoABI.h').write_text(includes)
+    (abi / 'NativeAdrenoABI.h').write_text('#include "NativeAdrenoABI.v2.h"\n')
     print(mesa)
 
 

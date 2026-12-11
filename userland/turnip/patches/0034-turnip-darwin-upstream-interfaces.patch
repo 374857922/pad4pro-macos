@@ -52,7 +52,7 @@ index e7402b9..2d63b76 100644
  {
     /* Darwin has no dmabuf; the later equivalent is an IOSurface import. */
     return vk_error(dev, VK_ERROR_FEATURE_NOT_PRESENT);
-@@ -1868,9 +1870,7 @@ darwin_device_init(struct tu_device *dev)
+@@ -1865,9 +1867,7 @@ darwin_device_init(struct tu_device *dev)
        dev->physical_device->max_bo_size = darwin_object_limit();
     }
     darwin_limits_device = dev->physical_device;
@@ -63,7 +63,7 @@ index e7402b9..2d63b76 100644
     struct darwin_retire_state *retire = (struct darwin_retire_state *)
        vk_zalloc(&dev->vk.alloc, sizeof(*retire), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
     if (!retire) {
-@@ -2027,7 +2027,7 @@ darwin_device_check_status(struct tu_device *device)
+@@ -2024,7 +2024,7 @@ darwin_device_check_status(struct tu_device *device)
  static VkResult
  darwin_sparse_vma_init(struct tu_device *dev, struct vk_object_base *base,
                         struct tu_sparse_vma *out_vma, uint64_t *out_iova,
@@ -72,7 +72,7 @@ index e7402b9..2d63b76 100644
  {
     if (flags & TU_SPARSE_VMA_MAP_ZERO)
        return vk_error(dev, VK_ERROR_FEATURE_NOT_PRESENT);
-@@ -2149,7 +2149,6 @@ tu_knl_darwin_load(struct tu_instance *instance)
+@@ -2146,7 +2146,6 @@ tu_knl_darwin_load(struct tu_instance *instance)
     device->sync_types[2] = NULL;
  
     device->heap.size = tu_get_system_heap_size(device);
