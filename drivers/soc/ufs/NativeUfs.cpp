@@ -1152,12 +1152,14 @@ extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const
   return ok;
 }
 
-// UniXNU-piano: NativeRamBlock publishes the Data disk from a thread that can run before the root layout is read; it waits on this
-// before opening its store. 1 ready, 0 root bring-up still running, -1 it failed (the store will never open).
-extern "C" int native_ufs_store_ready (void)
+// The root start's outcome, decided once (rootDecide): 1 the macos partition is found, -1 it never will be (the start failed, or
+// native-ufs-root=0). Published as the IOResources property NativeUfsRoot, which NativeRamBlock's Data disk waits for before
+// opening its store; *why: the root start's failure (nullptr: native-ufs-root=0).
+static volatile int gRootOutcome = 0;
+extern "C" int native_ufs_store_result (const char **why)
 {
-  if (layoutReady () && gHost.ready) return 1;
-  return native_ufs_root_failure ? -1 : 0;
+  if (why) *why = native_ufs_root_failure;
+  return __atomic_load_n (&gRootOutcome, __ATOMIC_ACQUIRE);
 }
 
 // Store window commands, in mach_absolute_time ticks: count and time of reads, writes and cache flushes, and the longest single call.
@@ -1558,6 +1560,13 @@ static uint32_t gCancels = 0, gCancelRefusals = 0;
 // touched (no hold, no drain, no sync, no UIC command), so an unattended run proves the cancel path with the link never in Hibern8.
 static uint32_t gAbortTest = 0;
 static volatile int gPowerJoin = 0;   // 0 root start still running, 1 joined, -1 not taking part
+static void rootDecide (int outcome)
+{
+  if (__atomic_load_n (&gRootOutcome, __ATOMIC_ACQUIRE)) return;
+  if (gPowerJoin == 0) gPowerJoin = -1;
+  __atomic_store_n (&gRootOutcome, outcome, __ATOMIC_RELEASE);
+  IOService::publishResource ("NativeUfsRoot", outcome > 0 ? kOSBooleanTrue : kOSBooleanFalse);
+}
 static NativeUfs *gPowerOwner = nullptr;
 // UEFI's UFS clocks and power domains, read only, for the log: NativeUfs holds none of them and never writes GCC (GccUfs.h).
 static OSSharedPtr<IOMemoryMap> gPowerGccMap, gPowerPhyGdscMap, gPowerTcsrMap;
@@ -1686,11 +1695,10 @@ void NativeUfs::cancelSleep (void)
   }
 }
 
-// For NativeRamBlock: the power parent of the Data disk (waits up to 10 s for the root start to decide); nullptr when
-// native-ufs-suspend is off or the join failed: the Data disk then takes no part either.
+// For NativeRamBlock, which asks once NativeUfsRoot is published: the power parent of the Data disk; nullptr when native-ufs-suspend
+// is off or the join failed: the Data disk then takes no part either.
 extern "C" IOService *native_ufs_power_parent (void)
 {
-  for (unsigned i = 0; i < 100 && __atomic_load_n (&gPowerJoin, __ATOMIC_ACQUIRE) == 0; ++i) IOSleep (100);
   return __atomic_load_n (&gPowerJoin, __ATOMIC_ACQUIRE) == 1 ? gPowerOwner : nullptr;
 }
 
@@ -1709,6 +1717,7 @@ bool NativeUfs::start (IOService *provider)
   if (!PE_parse_boot_argn ("native-ufs-suspend-cancel", &gCancelArg, sizeof (gCancelArg)) || gCancelArg != 1) gCancelArg = 0;
   if (!PE_parse_boot_argn ("native-ufs-suspend-abort-test", &gAbortTest, sizeof (gAbortTest))) gAbortTest = 0;
   if (!gPowerArg) gPowerJoin = -1;
+  if (!rootMode) rootDecide (-1);
   IOLog ("NativeUfs: start on %s root=%u system-part=%s\n", provider ? provider->getName () : "?", rootMode, kMacosName);
   // Default: match for observability only, never touch the controller. Hardware work runs once,
   // from the root-device personality; the ufshc nub match stays observation-only.
@@ -1718,7 +1727,8 @@ bool NativeUfs::start (IOService *provider)
   if (!gScratch) {
     gScratch = static_cast<uint8_t *> (IOMallocAligned (kDataMax, 4096));
     if (!gScratch) {
-      gPowerJoin = -1;
+      native_ufs_root_failure = "scratch allocation";
+      rootDecide (-1);
       return false;
     }
     bzero (gScratch, kDataMax);
@@ -1726,7 +1736,8 @@ bool NativeUfs::start (IOService *provider)
   if (!gSlotPrds) {
     gSlotPrds = static_cast<UfsPrd (*)[kMaxPrds]> (IOMallocZero (kSlots * kMaxPrds * sizeof (UfsPrd)));
     if (!gSlotPrds) {
-      gPowerJoin = -1;
+      native_ufs_root_failure = "slot PRDT allocation";
+      rootDecide (-1);
       return false;
     }
   }
@@ -1737,7 +1748,7 @@ bool NativeUfs::start (IOService *provider)
   PE_parse_boot_argn ("native-ufs-diagnostics", &diagnostic, sizeof (diagnostic));
   gRootDiagnosticEnabled = diagnostic == 1;
   const bool started = startRoot (provider);
-  if (gPowerJoin == 0) gPowerJoin = -1;
+  rootDecide (started ? 1 : -1);
   return started;
 }
 

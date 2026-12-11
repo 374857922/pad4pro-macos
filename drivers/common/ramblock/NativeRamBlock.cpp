@@ -732,6 +732,14 @@ public:
             "this boot; data-store-flatten=1 again resumes it\n", written, ours);
     }
   }
+  // NativeUfs failed for good: the macos partition never opens. Said on the console and on the disk (DataStoreUnavailable), not only
+  // in the store's state: whatever is written to Data now lives in RAM and is gone at the next boot.
+  void storeUnavailable(const char *why) {
+    native_data_persist_state = 4;
+    if (OSString *text = OSString::withCString(why)) { setProperty("DataStoreUnavailable", text); text->release(); }
+    erhai_log::logf("NativeRamBlock: ", "the storage controller failed (%s): the macos partition cannot be opened; Data runs in RAM "
+                    "this boot and everything written to it is lost at the next boot", why);
+  }
   void attachStore() {
     if (!gate) return;
     IOLockLock(gate);
@@ -1078,7 +1086,7 @@ static IOService *prepareProjectDisk(IOService *provider, const uint8_t *image, 
 }
 
 #include <kern/thread.h>
-extern "C" int native_ufs_store_ready(void);   // NativeUfs
+extern "C" int native_ufs_store_result(const char **why);   // NativeUfs
 // Publish once IOResources has matched IOBSD
 static void publishWhenBSDMatched(void *argument, wait_result_t)
 {
@@ -1092,13 +1100,19 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
     matching->release();
   }
   ram->publishProject();   // before the wait for the Data store: the image does not depend on it
-  // The store is part of NativeUfs's root layout: wait for it (60 s at most), open the store, then publish the disk,
-  // so APFS never reads Data before its changed pages are attached.
+  // The store is part of NativeUfs's root layout: the disk is published only once NativeUfs has found it or failed for good, so APFS
+  // never reads Data before its changed pages are attached.
   if (native_ufs_store_mode()) {
     storeTrace("IOBSD matched; waiting for NativeUfs's root layout (data-persist=%u)", native_ufs_store_mode());
-    unsigned waited = 0;
-    for (; waited < 600 && !native_ufs_store_ready(); ++waited) IOSleep(100);
-    storeTrace("root layout: ready %d after %u ms", native_ufs_store_ready(), waited * 100);
+    if (OSDictionary *matching = IOService::resourceMatching("NativeUfsRoot")) {
+      if (IOService *resources = IOService::waitForMatchingService(matching)) resources->release();
+      matching->release();
+    }
+    const char *why = nullptr;
+    if (native_ufs_store_result(&why) < 0) {
+      ram->storeUnavailable(why ? why : "native-ufs-root=0");
+    }
+    storeTrace("root layout decided");
   } else {
     storeTrace("IOBSD matched; data-persist=0: no store to open");
   }
