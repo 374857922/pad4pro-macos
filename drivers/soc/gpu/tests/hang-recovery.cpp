@@ -320,7 +320,41 @@ uint32_t submitBo(NativeAdrenoUserClient &uc, uint64_t handle, uint64_t iova)
     return uint32_t(rep.fence);
 }
 
-void testCulpritIsolationAndCpNopReplay()
+/* The words the replay wrote: an IB to iova, and a CP_NOP fence marker (a cancelled job). */
+void scanRing(const Rig &r, uint64_t iova, bool *sawIb, bool *sawNop)
+{
+    const uint32_t nopHeader = 0x70000000u | (A8XX_PM4_CP_NOP << 16) | 1u;
+    *sawIb = *sawNop = false;
+    for (uint32_t i = 0; i + 1 < sizeof(r.ringMem) / 4; ++i) {
+        if (r.ringMem[i] == uint32_t(iova) && r.ringMem[i + 1] == uint32_t(iova >> 32))
+            *sawIb = true;
+        if ((r.ringMem[i] & 0xfff00000u) == (nopHeader & 0xfff00000u) && (r.ringMem[i] & 0x7fffu) == 1u)
+            *sawNop = true;
+    }
+}
+
+void restartAndReplay(Rig &r, const NativeAdrenoSubmitPlan &plan, uint32_t expected)
+{
+    std::memset(r.ringMem, 0, sizeof(r.ringMem));
+    uint32_t last = 0, restart = plan.restart;
+    CHECK(r.ring.recover(&last, &restart) == kIOReturnSuccess);
+    r.memptrs[1] = restart;
+    r.memptrs[3] = restart;
+    uint32_t replayed = 0;
+    CHECK(r.submit.replay(&replayed) == kIOReturnSuccess);
+    CHECK(replayed == expected);
+    r.submit.resume();
+}
+
+void complete(Rig &r, uint32_t fence)
+{
+    r.memptrs[1] = fence;
+    r.memptrs[3] = fence;
+}
+
+/* A hang skips the culprit's job only: its connection keeps its context (as Metal fails that command buffer only), its later job replays,
+ * and it submits and completes again after the recovery; the innocent's job replays. A closing client's job becomes a CP_NOP marker. */
+void testCulpritKeepsItsConnection()
 {
     auto r = std::make_unique<Rig>();
     setupRig(*r);
@@ -330,7 +364,6 @@ void testCulpritIsolationAndCpNopReplay()
     CHECK(culprit.open(NativeAdrenoAbiVersion, &r->vm, &r->submit, &r->ring, 32, 36) == kIOReturnSuccess);
     CHECK(culprit.attachStatus(&culpritStatus) == kIOReturnSuccess);
     CHECK(culprit.setScope(0, kWin0Base, kWinSize) == kIOReturnSuccess);
-
     CHECK(innocent.open(NativeAdrenoAbiVersion, &r->vm, &r->submit, &r->ring, 32, 36) == kIOReturnSuccess);
     CHECK(innocent.attachStatus(&innocentStatus) == kIOReturnSuccess);
     /* Shared queue range 0 with distinct context token and VA window. */
@@ -340,7 +373,6 @@ void testCulpritIsolationAndCpNopReplay()
     const uint64_t h1 = allocAndMap(culprit, kWin0Base);
     const uint64_t h2 = allocAndMap(innocent, kWin1Base);
     const uint64_t h3 = allocAndMap(culprit, kWin0Base + 0x4000);
-
     const uint32_t f1 = submitBo(culprit, h1, kWin0Base);
     const uint32_t f2 = submitBo(innocent, h2, kWin1Base);
     const uint32_t f3 = submitBo(culprit, h3, kWin0Base + 0x4000);
@@ -349,68 +381,52 @@ void testCulpritIsolationAndCpNopReplay()
     NativeAdrenoRangeMask ranges = 0;
     uint32_t oldest = UINT32_MAX;
     CHECK(r->submit.halt(&ranges, &oldest) == kIOReturnSuccess);
-
     NativeAdrenoSubmitPlan plan{};
     CHECK(r->submit.plan(true, &plan) == kIOReturnSuccess);
     CHECK(plan.mode == NativeAdrenoSubmitPlanReplay);
-    CHECK(plan.culprit_fence == f1);
-    CHECK(plan.culprit_context == culprit.context());
-    CHECK(plan.restart == f1);
-    CHECK(plan.failed == 2);       /* stalled f1 + cancelled follow-up f3 */
-    CHECK(plan.replay_jobs == 1);  /* innocent f2 only */
-    CHECK(plan.first_replay == f2 && plan.last_replay == f2);
+    CHECK(plan.culprit_fence == f1 && plan.culprit_context == culprit.context() && plan.restart == f1);
+    CHECK(plan.failed == 1 && plan.replay_jobs == 2);
+    CHECK(plan.first_replay == f2 && plan.last_replay == f3);
 
-    culpritStatus.loseContext();
-    CHECK(culpritStatus.contextLost() && culpritStatus.faults() == 1);
+    restartAndReplay(*r, plan, 2);
+    bool sawIb = false, sawNop = false;
+    scanRing(*r, kWin0Base + 0x4000, &sawIb, &sawNop);
+    CHECK(sawIb);
+    scanRing(*r, kWin1Base, &sawIb, &sawNop);
+    CHECK(sawIb);
+
+    /* The skipped job's fence counts as completed; the replayed ones complete; nobody's context is lost. */
+    NativeAdrenoAbiWaitFence waitSkipped{f1, 0};
+    CHECK(culprit.waitFence(&waitSkipped, &r->ringClock) == kIOReturnSuccess);
+    complete(*r, f3);
+    NativeAdrenoAbiWaitFence waitInnocent{f2, 1000000}, waitFollow{f3, 1000000};
+    CHECK(innocent.waitFence(&waitInnocent, &r->ringClock) == kIOReturnSuccess);
+    CHECK(culprit.waitFence(&waitFollow, &r->ringClock) == kIOReturnSuccess);
+    CHECK(!culpritStatus.contextLost() && culpritStatus.faults() == 0);
     CHECK(!innocentStatus.contextLost() && innocentStatus.faults() == 0);
 
-    /* Lost context is rejected for both new submits and fence waits. */
-    NativeAdrenoAbiSubmit rejected{};
-    rejected.buffer_count = 1;
-    rejected.buffers[0] = {h3, kWin0Base + 0x4000, 64};
-    NativeAdrenoAbiSubmitReply rep{};
-    CHECK(culprit.submit(&rejected, &rep, nullptr) == NativeAdrenoReturnNotResponding);
-    NativeAdrenoAbiWaitFence wf{f1, 0};
-    CHECK(culprit.waitFence(&wf, &r->ringClock) == NativeAdrenoReturnNotResponding);
+    /* The culprit's next command buffer runs as any other. */
+    const uint32_t f4 = submitBo(culprit, h1, kWin0Base);
+    CHECK(f4 == 4);
+    complete(*r, f4);
+    NativeAdrenoAbiWaitFence waitNext{f4, 1000000};
+    CHECK(culprit.waitFence(&waitNext, &r->ringClock) == kIOReturnSuccess);
 
-    /* Clear ring memory before replay to inspect exact packets written for f2 and f3. */
-    std::memset(r->ringMem, 0, sizeof(r->ringMem));
-    uint32_t last = 0, restart = plan.restart;
-    CHECK(r->ring.recover(&last, &restart) == kIOReturnSuccess);
-    r->memptrs[1] = restart;
-    r->memptrs[3] = restart;
-    uint32_t replayed = 0;
-    CHECK(r->submit.replay(&replayed) == kIOReturnSuccess);
-    CHECK(replayed == 1);
-    r->submit.resume();
-
-    /* Verify innocent IB survived replay while culprit follow-up f3 became a CP_NOP fence marker (no IB3 packets). */
-    const uint32_t ibHeader = 0x70000000u | (0x3fu << 16) | 3u;
-    const uint32_t nopHeader = 0x70000000u | (A8XX_PM4_CP_NOP << 16) | 1u;
-    (void)ibHeader;
-    bool sawInnocentIb = false, sawCulpritFollowIb = false, sawCpNop = false;
-    const uint32_t wptrWords = r->ring.lastSubmitted() ? (sizeof(r->ringMem) / 4) : 0;
-    for (uint32_t i = 0; i + 1 < wptrWords; ++i) {
-        if (r->ringMem[i] == uint32_t(kWin1Base) && r->ringMem[i + 1] == 0)
-            sawInnocentIb = true;
-        if (r->ringMem[i] == uint32_t(kWin0Base + 0x4000))
-            sawCulpritFollowIb = true;
-        if ((r->ringMem[i] & 0xfff00000u) == (nopHeader & 0xfff00000u) && (r->ringMem[i] & 0x7fffu) == 1u)
-            sawCpNop = true;
-    }
-    CHECK(sawInnocentIb && !sawCulpritFollowIb && sawCpNop);
-
-    /* Hardware finishes f2 and f3: innocent wait completes cleanly; all culprit BOs free. */
-    r->memptrs[1] = f3;
-    r->memptrs[3] = f3;
-    NativeAdrenoAbiWaitFence waitInnocent{f2, 1000000};
-    CHECK(innocent.waitFence(&waitInnocent, &r->ringClock) == kIOReturnSuccess);
-    CHECK(innocentStatus.faults() == 0 && !innocentStatus.contextLost());
+    /* A closing client's job in flight at a recovery keeps its fence as a CP_NOP marker, never its IB. */
+    const uint32_t f5 = submitBo(innocent, h2, kWin1Base);
+    CHECK(f5 == 5 && innocent.cancelJobs());
+    CHECK(r->submit.halt(&ranges, &oldest) == kIOReturnSuccess);
+    CHECK(r->submit.plan(false, &plan) == kIOReturnSuccess);
+    CHECK(plan.mode == NativeAdrenoSubmitPlanReplay && !plan.culprit_fence && plan.restart == f4 && plan.failed == 1);
+    restartAndReplay(*r, plan, 0);
+    scanRing(*r, kWin1Base, &sawIb, &sawNop);
+    CHECK(!sawIb && sawNop);
+    complete(*r, f5);
 
     CHECK(culprit.releaseAll(&r->ringClock, 0) == kIOReturnSuccess);
     CHECK(innocent.releaseAll(&r->ringClock, 0) == kIOReturnSuccess);
     CHECK(r->vm.objectCount() == 0);
-    std::puts("PASS: hang culprit isolation, follow-up CP_NOP marker, innocent fence completion");
+    std::puts("PASS: hang skips the culprit's job only; its connection submits and completes after the recovery; close -> CP_NOP");
 }
 
 void testRecoveringWaiterWakeup()
@@ -634,7 +650,7 @@ void testOrphanReclaimMountAndContextScopedClose()
 
 int main()
 {
-    testCulpritIsolationAndCpNopReplay();
+    testCulpritKeepsItsConnection();
     testRecoveringWaiterWakeup();
     testPlanUnavailableAndLegacyDiscard();
     testRepeatedHangsRecoverAndOnlyStepFailureLoses();

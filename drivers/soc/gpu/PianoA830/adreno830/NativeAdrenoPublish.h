@@ -454,9 +454,8 @@ static inline IOReturn NativeAdrenoPrepareMount(Blocked blocked,Refusal refusal,
  * the pool only while that much of it stays free, else from contiguous or scattered pages as when the pool is full
  * (NativeAdrenoUserClient::setReserve). */
 enum : size_t {NativeAdrenoPoolRenderShare=4};
-/* The open policy for a GPU connection: only a global device loss refuses it. A hang costs the connection whose job hung its context
- * (loseContext), never the process's next open (Linux msm faults the submitqueue, not the task). Beyond that, the NativeAdrenoMaxClients
- * slots at a time. */
+/* The open policy for a GPU connection: only a global device loss refuses it; a hang skips one job and costs no connection. Beyond that,
+ * the NativeAdrenoMaxClients slots at a time. */
 static inline IOReturn NativeAdrenoOpenRefusal(bool device_lost)
 {
     return device_lost?NativeAdrenoReturnNotResponding:kIOReturnSuccess;

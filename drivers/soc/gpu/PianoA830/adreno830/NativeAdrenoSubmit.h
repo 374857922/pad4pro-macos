@@ -37,13 +37,11 @@ enum : uint32_t {
      * kext's static data stays as it was (gpu-recover2's first KC: 0x43180 bytes of __DATA found no gap in the kext collection). */
     NativeAdrenoSubmitReplayStoreWords=NativeAdrenoSubmitJobs*NativeAdrenoSubmitJobWords,
 };
-/* UniXNU-piano (2026-11-22, private 20261122-render/ANALYSIS.md "ONE change"): a recovery's plan for the jobs in flight, made once the GPU
- * stopped (NativeAdrenoSubmit::plan). Replay (the behaviour of Linux msm recover_worker): the jobs the CP passed retire, the job the CP
- * stood in (fence done + 1) is the culprit when the cause is a client's (charge): its fence counts as completed (restart = its fence)
- * and only its range is faulted; every other job in flight is replayed with its own fence (replay()). FailAll (the behaviour before):
- * restart = the last fence issued, every range with a job in flight is faulted and every job dropped; taken when the submit object is
- * poisoned, when a fence in (restart, issued] has no job here (a kernel submission: nothing could complete it), or when the jobs would
- * not fit the empty ring again, or a job in flight has no kept words (no replay store attached: attachReplayStore). */
+/* A recovery's plan for the jobs in flight, made once the GPU stopped (NativeAdrenoSubmit::plan). Replay (Linux msm recover_worker): the
+ * jobs the CP passed retire, the job the CP stood in (fence done + 1) is the culprit when the cause is a client's (charge) and is skipped
+ * (restart = its fence); every other job in flight, the culprit's later ones included, is replayed with its own fence. FailAll: every
+ * job is dropped, taken when the submit object is poisoned, a fence in (restart, issued] has no job here (a kernel submission), the
+ * jobs would not fit the empty ring again, or a job has no kept words (no replay store). */
 enum : uint8_t {NativeAdrenoSubmitPlanNone,NativeAdrenoSubmitPlanReplay,NativeAdrenoSubmitPlanFailAll};
 enum : uint8_t {NativeAdrenoSubmitFallbackNone,NativeAdrenoSubmitFallbackPoisoned,NativeAdrenoSubmitFallbackGap,
                 NativeAdrenoSubmitFallbackRoom,NativeAdrenoSubmitFallbackNoStore};

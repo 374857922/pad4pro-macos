@@ -489,11 +489,6 @@ IOReturn NativeAdrenoSubmit::plan(bool charge,NativeAdrenoSubmitPlan *out)
         p.culprit_range=jobs_[order[0]].queue/NativeAdrenoSubmitRangeQueues;
         p.culprit_fence=jobs_[order[0]].fence;
         p.culprit_context=jobs_[order[0]].context;
-        /* Keep the original fence sequence, but never run another IB owned by the lost device. */
-        for(uint32_t i=1;i<n;++i) {
-            Job &later=jobs_[order[i]];
-            if(p.culprit_context && later.context==p.culprit_context)later.cancelled=true;
-        }
     }
     const uint32_t skip=p.culprit_fence?1u:0u;
     if(poisoned_)p.fallback=NativeAdrenoSubmitFallbackPoisoned;

@@ -1672,7 +1672,7 @@ extern "C" bool native_adreno_note_page_fault(uint64_t far,uint32_t completed,ui
         native_adreno_fault_attribution);
     if(at<NativeAdrenoMaxClients) {
         IOLockLock(g.lock);
-        if(CoreBox *box=slotBox(at)) {box->status.noteFault();attributed=true;slot=at;}
+        if(slotBox(at)) {attributed=true;slot=at;}
         IOLockUnlock(g.lock);
     }
     if(attributed) {
@@ -1842,16 +1842,11 @@ extern "C" uint32_t native_adreno_recovery_plan(bool charge_culprit,uint32_t *re
         if(box->core.context()==plan.culprit_context)culprit=box;
     });
     chargeCulpritLocked(charge_culprit,plan.culprit_fence?plan.culprit_range:UINT32_MAX,culprit);
-    /* When innocent fences cannot be reconstructed, only loseLocked may publish a global failure.
-     * A revive can discard all old jobs because final loss already invalidated their owners. */
+    /* Fences that cannot be reconstructed lose the device (loseLocked); a revive discards old jobs whose owners that loss invalidated. */
     const bool unavailable=plan.mode==NativeAdrenoSubmitPlanFailAll && !lost();
     const bool attributed=culprit && !unavailable;
-    if(attributed) {
-        culprit->status.loseContext();
-        bumpFencePageEpoch();
-    }
 #ifdef ADRENO830_MACOS
-    /* Who is faulted (their device is lost) and whose jobs are replayed (they keep their device and their frames). */
+    /* The skipped job's owner and the jobs replayed; every connection keeps its context. */
     char line[240];
     {
         const CoreBox *culprit=plan.culprit_fence && plan.culprit_range<NativeAdrenoMaxClients?slotBox(plan.culprit_range):nullptr;
@@ -1870,7 +1865,7 @@ extern "C" uint32_t native_adreno_recovery_plan(bool charge_culprit,uint32_t *re
                     if(const CoreBox *box=slotBox(s))at+=snprintf(line+at,sizeof line-size_t(at)," %u:%s",s,box->name);
         } else {
             if(at>0 && size_t(at)<sizeof line)
-                at+=snprintf(line+at,sizeof line-size_t(at),"; faulted %u; jobs in flight replayed: %u (fences %u-%u):",plan.failed,
+                at+=snprintf(line+at,sizeof line-size_t(at),"; skipped %u; jobs in flight replayed: %u (fences %u-%u):",plan.failed,
                     plan.replay_jobs,plan.first_replay,plan.last_replay);
             for(unsigned s=0;s<NativeAdrenoMaxClients && at>0 && size_t(at)<sizeof line;++s)
                 if(plan.replay_ranges&NativeAdrenoRangeBit(s)) {
