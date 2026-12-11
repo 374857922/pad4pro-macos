@@ -78,10 +78,9 @@ static void table()
             for (int sleep = 0; sleep < 3; ++sleep)
               for (int seen = 0; seen < 2; ++seen)
                 for (int attached = 0; attached < 2; ++attached)
-                  for (int gpuNeeded = 0; gpuNeeded < 2; ++gpuNeeded) {
+                  {
                     Config c = actLid();
                     c.lid = lidOn;
-                    c.gpuNeeded = gpuNeeded;
                     Inputs in;
                     in.lid = lid;
                     in.power = power;
@@ -97,9 +96,10 @@ static void table()
                     else if (power == Power::battery && sleep == 2 && seen) CHECK(v.close == Close::sleep);
                     else CHECK(v.close == Close::lock);
                     CHECK(*v.closeWhy);
-                    // The profile: Power Saver with Low Power Mode or off external power, Balanced on it without.
-                    CHECK(v.profile == ((lpm || power != Power::external) ? Profile::saver : Profile::balanced));
-                    CHECK(v.gpuKhz == (v.profile == Profile::saver && gpuNeeded ? 342000u : 0u));
+                    // The profile: Power Saver with Low Power Mode (the user's choice) whatever the power source; its GPU ceiling
+                    // whenever it is in force (PianoA830 applies the lower of it and its own maximum).
+                    CHECK(v.profile == (lpm ? Profile::saver : Profile::balanced));
+                    CHECK(v.gpuKhz == (lpm ? 342000u : 0u));
                     // gpio95: only with the display off, the cover open and attached; the latch for a suspend only with the cover
                     // open and attached, system sleep on and its bit 16.
                     CHECK(v.keyboardWake == (screen == Screen::off && lid == Lid::open && attached));
@@ -132,7 +132,7 @@ static void coverOnBattery()
   Engine e(actLid());
   Inputs in = base();
   // Start, cover open, on battery: the AC adaptor gone, then clamshell sleep allowed, then the state.
-  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened");
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened profile:2");
   CHECK(run(e, in) == "");
   // Close: IOPMrootDomain sleeps (clamshell sleep allowed).
   in.lid = Lid::closed;
@@ -164,7 +164,7 @@ static void bootClosed()
   Engine e(actLid());
   Inputs in = base();
   in.lid = Lid::closed;
-  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (none) root:kIOPMClamshellClosed");
+  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (none) root:kIOPMClamshellClosed profile:2");
   in.lid = Lid::open;
   CHECK(run(e, in) == "root:kIOPMClamshellOpened user root:kIOPMEnableClamshell");
   in.lid = Lid::closed;
@@ -222,7 +222,7 @@ static void noSleep()
     Inputs in = base();
     if (which) in.wakeMask = kWakePowerKey;
     else in.sleepOn = false;
-    CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (none) root:kIOPMClamshellOpened");
+    CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (none) root:kIOPMClamshellOpened profile:2");
     in.lid = Lid::closed;
     CHECK(run(e, in) == "root:kIOPMClamshellClosed");
   }
@@ -248,7 +248,7 @@ static void lidOff()
   Engine e(actLid());
   Inputs in = base();
   in.lid = Lid::unknown;
-  CHECK(run(e, in) == "");
+  CHECK(run(e, in) == "profile:2");
   in.lid = Lid::open;
   CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened");
 }
@@ -369,10 +369,10 @@ static void displayEventsTick()
   CHECK(f.tickMs(fi) == 0);
   // The GPU's shared-slot tick is not the display's: it stays with the display evented.
   Config g = actLid();
-  g.gpuNeeded = true;
   g.thermalOwnsGpu = true;
   Engine s(g);
   Inputs si = base();
+  si.lpm = true;
   si.displayEvents = true;
   run(s, si);
   CHECK(s.tickWhy(si) == Engine::Tick::gpuShared && s.tickMs(si) == Engine::kTickMs);
@@ -383,35 +383,34 @@ static void displayEventsTick()
 
 static void profile()
 {
-  Config c = actLid();
-  c.gpuNeeded = true;
-  Engine e(c);
+  Engine e(actLid());
   Inputs in = base();
   in.power = Power::external;
-  // On power without Low Power Mode: Balanced, nothing to send (PianoThermal by the power source, no ceiling at boot).
+  // Low Power Mode off: Balanced (PianoThermal told so once), no GPU ceiling, on power and on battery alike.
+  CHECK(run(e, in).find("profile:2") != std::string::npos && run(e, in).find("gpu:") == std::string::npos);
+  in.power = Power::battery;
   std::string s = run(e, in);
   CHECK(s.find("profile:") == std::string::npos && s.find("gpu:") == std::string::npos);
-  // Low Power Mode on: Power Saver on power too.
+  // Low Power Mode on: Power Saver and its 342 MHz ceiling (Ubuntu's power-saver), whatever PianoA830's own maximum.
   in.lpm = true;
   CHECK(run(e, in) == "profile:1 gpu:342000");
-  // Off again: back to PianoThermal's own choice, no ceiling.
-  in.lpm = false;
-  CHECK(run(e, in) == "profile:0 gpu:0");
-  // On battery: PianoThermal's own choice already is Power Saver; the ceiling.
-  in.power = Power::battery;
+  in.power = Power::external;
   s = run(e, in);
-  CHECK(s.find("profile:") == std::string::npos && s.find("gpu:342000") != std::string::npos);
-  // Without gpuNeeded (PianoA830's own maximum is 342 MHz): no GPU call ever.
-  Engine q(actLid());
-  Inputs b = base();
-  CHECK(run(q, b).find("gpu:") == std::string::npos);
-  b.lpm = true;
-  CHECK(run(q, b).find("gpu:") == std::string::npos);
+  CHECK(s.find("profile:") == std::string::npos && s.find("gpu:") == std::string::npos);
+  // Off again: Balanced, the ceiling cleared.
+  in.lpm = false;
+  CHECK(run(e, in) == "profile:2 gpu:0");
+  // On battery or with the power source unknown, without Low Power Mode: still Balanced, no ceiling (Ubuntu's tuned-ppd keeps the
+  // profile on battery).
+  Inputs bat = base();
+  CHECK(view(actLid(), bat, true).profile == Profile::balanced && view(actLid(), bat, true).gpuKhz == 0);
+  bat.power = Power::unknown;
+  CHECK(view(actLid(), bat, true).profile == Profile::balanced);
   // The profile part off: nothing.
   Config off = actLid();
   off.profile = false;
-  off.gpuNeeded = true;
   Engine o(off);
+  Inputs b = base();
   b.lpm = true;
   s = run(o, b);
   CHECK(s.find("profile:") == std::string::npos && s.find("gpu:") == std::string::npos);
@@ -438,26 +437,27 @@ static void profileUnsupported()
 static void thermalSharedSlot()
 {
   Config c = actLid();
-  c.gpuNeeded = true;
   c.thermalOwnsGpu = true;
   Engine e(c);
   Inputs in = base();
+  in.lpm = true;
   CHECK(run(e, in).find("gpu:342000") != std::string::npos);
   CHECK(e.gpuWritten() == 342000);
   CHECK(e.tickMs(in) == Engine::kTickMs);
-  // PianoThermal goes passive (its 160 MHz in the slot): not written over, and a change to Balanced does not clear it.
+  // PianoThermal goes passive (its 160 MHz in the slot): not written over, and Low Power Mode off does not clear it.
   in.thermal = Thermal::passive;
   CHECK(run(e, in).find("gpu:") == std::string::npos);
   CHECK(e.gpuHeld());
-  in.power = Power::external;
+  in.lpm = false;
   CHECK(run(e, in).find("gpu:") == std::string::npos);
-  in.power = Power::battery;
+  in.lpm = true;
   // Back below passive (PianoThermal cleared the slot): ours again.
   in.thermal = Thermal::warm;
   CHECK(run(e, in).find("gpu:342000") != std::string::npos);
   // The race: passive came between the read and the write: PianoThermal's ceiling put back.
   Engine r(c);
   Inputs ri = base();
+  ri.lpm = true;
   Actions a = r.step(ri, 0);
   CHECK(str(a).find("gpu:342000") != std::string::npos);
   const Actions back = r.gpuDone(342000, Result::taken, Thermal::passive);
@@ -471,6 +471,7 @@ static void thermalSharedSlot()
   // PianoA830 not there yet: asked again at the next step.
   Engine m(c);
   Inputs mi = base();
+  mi.lpm = true;
   Actions first = m.step(mi, 0);
   CHECK(str(first).find("gpu:342000") != std::string::npos);
   m.gpuDone(342000, Result::absent, Thermal::normal);
@@ -480,6 +481,7 @@ static void thermalSharedSlot()
   nk.keyboard = false;
   Engine t(nk);
   Inputs ti = base();
+  ti.lpm = true;
   run(t, ti);
   CHECK(t.tickMs(ti) == Engine::kTickMs);
   Config nt = nk;
@@ -493,26 +495,27 @@ static void ownGpuSlot()
 {
   // PianoA830 with its slots (piano-gpu-ceiling-clients = 4, docs/policy.md 5.3): client 1, nothing of the interim arbitration.
   Config c = actLid();
-  c.gpuNeeded = true;
   c.thermalOwnsGpu = true;
   c.keyboard = false;   // the keyboard's own tick out of the way
   Engine e(c);
   Inputs in = base();
+  in.lpm = true;
   in.gpuClients = 4;
-  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened gpu:342000@1");
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened profile:1 gpu:342000@1");
   CHECK(e.gpuOwnSlot() && e.gpuWritten() == 342000 && !e.gpuHeld());
   CHECK(e.tickMs(in) == 0);   // no 5 s tick for the GPU
-  // PianoThermal passive (the shell no longer reads the breadcrumb; even a stale one is ignored): Balanced clears our slot, Power
-  // Saver writes it again, never held.
+  // PianoThermal passive (the shell no longer reads the breadcrumb; even a stale one is ignored): Low Power Mode off clears our slot, on
+  // writes it again, never held.
   in.thermal = Thermal::passive;
-  in.power = Power::external;
+  in.lpm = false;
   CHECK(run(e, in).find("gpu:0@1") != std::string::npos && !e.gpuHeld());
-  in.power = Power::battery;
+  in.lpm = true;
   CHECK(run(e, in).find("gpu:342000@1") != std::string::npos && !e.gpuHeld());
   CHECK(e.tickMs(in) == 0);
   // No put-back after a write, whatever the breadcrumb says.
   Engine r(c);
   Inputs ri = base();
+  ri.lpm = true;
   ri.gpuClients = 4;
   Actions a = r.step(ri, 0);
   CHECK(str(a).find("gpu:342000@1") != std::string::npos);
@@ -522,6 +525,7 @@ static void ownGpuSlot()
   for (uint32_t clients : {0u, 1u}) {
     Engine o(c);
     Inputs oi = base();
+    oi.lpm = true;
     oi.gpuClients = clients;
     CHECK(run(o, oi).find("gpu:342000") != std::string::npos);
     CHECK(run(o, oi).find("@") == std::string::npos);
@@ -533,23 +537,26 @@ static void ownGpuSlot()
   // wrote client 1; from then on our own slot (no put-back now, no tick, client 1 for the next writes).
   Engine m(c);
   Inputs mi = base();
+  mi.lpm = true;
   Actions first = m.step(mi, 0);
   CHECK(str(first).find("gpu:342000") != std::string::npos && str(first).find("@") == std::string::npos);
   CHECK(m.gpuDone(342000, Result::taken, Thermal::passive, kGpuClientPolicy).n == 0);
   CHECK(m.gpuOwnSlot() && m.gpuWritten() == 342000 && !m.gpuHeld() && m.tickMs(mi) == 0);
-  mi.power = Power::external;
+  mi.lpm = false;
   CHECK(str(m.step(mi, 0)).find("gpu:0@1") != std::string::npos);
   // Seen once, for the boot: an input without the property later does not bring the shared path back.
   Engine l(c);
   Inputs li = base();
+  li.lpm = true;
   li.gpuClients = 4;
   run(l, li);
   li.gpuClients = 0;
-  li.power = Power::external;
+  li.lpm = false;
   CHECK(run(l, li).find("gpu:0@1") != std::string::npos && l.gpuOwnSlot());
   // Seen before any write (PianoA830 published first, the shared path had held for PianoThermal): the hold is dropped.
   Engine h(c);
   Inputs hi = base();
+  hi.lpm = true;
   hi.thermal = Thermal::passive;
   CHECK(run(h, hi).find("gpu:") == std::string::npos && h.gpuHeld());
   hi.gpuClients = 4;
@@ -559,6 +566,7 @@ static void ownGpuSlot()
   obs.act = false;
   Engine ob(obs);
   Inputs oi = base();
+  oi.lpm = true;
   oi.gpuClients = 4;
   CHECK(run(ob, oi).find("gpu:342000@1") != std::string::npos);
 }
@@ -624,7 +632,7 @@ static void observe()
   c.act = false;
   Engine e(c);
   Inputs in = base();
-  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened");
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened profile:2");
   Actions out;
   const char *why = "";
   CHECK(e.powerKey(in, 100, out, &why) == Key::passThrough && out.n == 0);

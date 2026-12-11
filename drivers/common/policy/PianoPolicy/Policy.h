@@ -42,8 +42,9 @@ constexpr uint32_t kSleepNow = 1u << 0, kClamshellClosed = 1u << 4, kDisableClam
 // k27 0064: AC lid demand-sleep bit (matches IOPMrootDomain.cpp handlePowerNotification).
 constexpr uint32_t kLidSleepNow = kSleepNow | (1u << 19);
 
-// PianoThermal's profile call ("piano-thermal-profile", docs/policy.md 5.2): 0 by the power source (as today), 1 Power Saver.
-constexpr uint32_t kThermalAuto = 0, kThermalSaver = 1;
+// PianoThermal's profile call ("piano-thermal-profile", docs/policy.md 5.2): 0 by the power source (its own at boot), 1 Power Saver,
+// 2 Balanced.
+constexpr uint32_t kThermalAuto = 0, kThermalSaver = 1, kThermalBalanced = 2;
 // PianoA830's ceiling slots (docs/policy.md 5.3, package/PianoA830/board/PianoGpuCeiling.h): a PianoA830 that publishes
 // piano-gpu-ceiling-clients >= 2 keeps one slot per caller and runs the GPU at the lowest; the power profile's is client 1, so
 // PianoThermal's passive ceiling (client 0) stays in force whatever is written here: no breadcrumb read, no tick, no put-back.
@@ -64,8 +65,9 @@ struct Config {
   bool lidSleepAC = false;       // opted-in demand sleep on a real AC close; never falsify AC or clear powerd masks
   bool lidConflict = false;      // piano-keyboard-lid != 0: PianoKeyboard already tells IOPMrootDomain the clamshell
   bool profile = true;           // piano-policy-profile (0: no PianoThermal profile, no GPU ceiling)
-  uint32_t gpuKhz = 342000;      // piano-policy-gpu-mhz: Power Saver's GPU ceiling (Ubuntu's Power Saver: 342 MHz); 0 none
-  bool gpuNeeded = false;        // PianoA830's own maximum is above gpuKhz (piano-gpu-dcvs-max / -maxlevel given); else a no-op
+  // Power Saver's GPU ceiling: the same tablet's Ubuntu power-saver profile caps the GPU devfreq at 342 MHz (erhai-power-saver
+  // tuned.conf); 0 none. Sent whenever Power Saver is in force: PianoA830 applies the lower of it and its own maximum.
+  uint32_t gpuKhz = 342000;
   bool thermalOwnsGpu = false;   // PianoThermal at level 2: it writes the same single GPU ceiling slot at its passive trip
   uint32_t thermalGpuKhz = 160000;   // piano-thermal-gpu-mhz: the ceiling PianoThermal sets at passive (put back after a race)
   bool powerKey = true;          // piano-policy-powerkey
@@ -121,17 +123,16 @@ inline View view(const Config &c, const Inputs &in, bool seenOpen)
       v.closeWhy = in.power == Power::external ? "AC lid demand-sleep opted in" : "on battery: sleep";
     }
   }
+  // Power Saver is the user's choice (macOS Low Power Mode), not the power source: Ubuntu's tuned-ppd on this tablet maps the same
+  // profile on battery as on AC (erhai-ppd.conf [battery]).
   if (in.lpm) {
     v.profile = Profile::saver;
     v.profileWhy = "Low Power Mode";
-  } else if (in.power == Power::external) {
-    v.profile = Profile::balanced;
-    v.profileWhy = "on external power";
   } else {
-    v.profile = Profile::saver;
-    v.profileWhy = in.power == Power::battery ? "on battery" : "power source unknown";
+    v.profile = Profile::balanced;
+    v.profileWhy = "Low Power Mode off";
   }
-  v.gpuKhz = c.profile && v.profile == Profile::saver && c.gpuNeeded ? c.gpuKhz : 0;
+  v.gpuKhz = c.profile && v.profile == Profile::saver ? c.gpuKhz : 0;
   v.keyboardWake = c.keyboard && in.screen == Screen::off && in.lid == Lid::open && in.attached;
   v.keyboardLatch = in.lid == Lid::open && in.attached && in.sleepOn && (in.wakeMask & kWakeKeyboard);
   return v;
@@ -217,10 +218,10 @@ class Engine {
     if (demand && !acDemand_) out.add(Kind::root, kLidSleepNow, "AC lid demand-sleep opted in");
     acDemand_ = demand;
     if (c_.profile) {
-      const uint32_t mode = in.lpm ? kThermalSaver : kThermalAuto;
+      const uint32_t mode = in.lpm ? kThermalSaver : kThermalBalanced;
       if (!profileUnsupported_ && mode != profileSent_)
         out.add(Kind::thermalProfile, mode, in.lpm ? "Low Power Mode: Power Saver whatever the power source"
-                                                    : "PianoThermal's own choice by the power source");
+                                                    : "Low Power Mode off: Balanced whatever the power source");
       gpu(out, in, v.gpuKhz);
     }
     return out;

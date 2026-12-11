@@ -25,9 +25,9 @@
 //                     kIOPMDisableClamshell (closing sleeps or only locks), kIOPMSetACAdaptorConnected (the power source, so its
 //                     clamshell rules see it), kIOPMSleepNow (the power key); requestUserActive (display wake: cover open, power
 //                     key with the display off, gpio95)
-//   PianoThermal      callPlatformFunction("piano-thermal-profile", mode): 1 Power Saver with Low Power Mode, 0 its own choice
-//   PianoA830         callPlatformFunction("piano-gpu-ceiling", kHz, client): Power Saver's ceiling (342 MHz), 0 clears; only
-//                     when PianoA830's own maximum is above it. With PianoA830's slots client 1 (the lowest slot wins: PianoThermal's
+//   PianoThermal      callPlatformFunction("piano-thermal-profile", mode): 1 Power Saver with Low Power Mode, 0 otherwise
+//   PianoA830         callPlatformFunction("piano-gpu-ceiling", kHz, client): Power Saver's ceiling (342 MHz, Ubuntu's power-saver),
+//                     0 clears; PianoA830 applies the lower of it and its own maximum. With PianoA830's slots client 1 (the lowest slot wins: PianoThermal's
 //                     passive ceiling stays in force by itself); without them the shared slot (param2 null), never written over
 //                     PianoThermal's passive ceiling (the breadcrumb read, a 5 s tick while ours is in, the put-back after a race)
 // Answers (platform functions on this service, any thread):
@@ -88,9 +88,8 @@ volatile int32_t piano_policy_stage = 0;
 namespace {
 
 struct Args {
-  uint32_t level, lid, profile, gpuMhz, powerKey, kbd, holdoffMs, lpm, displayTick, keyboardLid, gpuDcvsMax, gpuMaxLevel, thermal,
-      thermalGpuMhz, sleep, sleepWake, lidSleepAC;
-  bool gpuMaxGiven;
+  uint32_t level, lid, profile, gpuMhz, powerKey, kbd, holdoffMs, lpm, displayTick, keyboardLid, thermal, thermalGpuMhz, sleep,
+      sleepWake, lidSleepAC;
 };
 Args gArgs;
 
@@ -116,13 +115,9 @@ void readArgs()
   gArgs.holdoffMs = clampArg(bootArg("piano-policy-kbd-holdoff", 1000), 0, 10000);
   gArgs.lpm = bootArg("piano-policy-lpm", 0) == 1 ? 1 : 0;
   gArgs.displayTick = bootArg("piano-policy-display-tick", 0) == 1 ? 1 : 0;
-  // The other drivers' own arguments, read here as they read them (no call needed): PianoKeyboard's clamshell mode, PianoA830's
-  // DCVS maximum (342 MHz unless piano-gpu-dcvs-max or piano-gpu-maxlevel is given), PianoThermal's level and passive GPU ceiling.
+  // The other drivers' own arguments, read here as they read them (no call needed): PianoKeyboard's clamshell mode, PianoThermal's
+  // level and passive GPU ceiling.
   gArgs.keyboardLid = bootArg("piano-keyboard-lid", 0);
-  bool dcvsGiven = false, levelGiven = false;
-  gArgs.gpuDcvsMax = bootArg("piano-gpu-dcvs-max", 342, &dcvsGiven);
-  gArgs.gpuMaxLevel = bootArg("piano-gpu-maxlevel", 0, &levelGiven);
-  gArgs.gpuMaxGiven = (dcvsGiven && gArgs.gpuDcvsMax > gArgs.gpuMhz) || (levelGiven && gArgs.gpuMaxLevel);
   gArgs.thermal = clampArg(bootArg("piano-thermal", 0), 0, 2);
   gArgs.thermalGpuMhz = clampArg(bootArg("piano-thermal-gpu-mhz", 160), 100, 1100);
   // k27 0062's own (its piano_sleep_init): the system sleep state when machdep.piano_sleep refuses our read (resolveSleep).
@@ -327,7 +322,6 @@ bool PianoPolicy::start(IOService *provider)
   fConfig.lidConflict = gArgs.keyboardLid != 0;
   fConfig.profile = gArgs.profile != 0;
   fConfig.gpuKhz = gArgs.gpuMhz * 1000u;
-  fConfig.gpuNeeded = gArgs.gpuMaxGiven;
   fConfig.thermalOwnsGpu = gArgs.thermal >= 2;
   fConfig.thermalGpuKhz = gArgs.thermalGpuMhz * 1000u;
   fConfig.powerKey = gArgs.powerKey != 0;
@@ -344,8 +338,7 @@ bool PianoPolicy::start(IOService *provider)
   note("start: piano-policy=%u (%s), cover %s, profile %s, GPU ceiling %u MHz (%s), power key %s, keyboard wake %s (hold-off %u ms)",
        gArgs.level, fConfig.act ? "acting" : "decisions only: nothing sent",
        !fConfig.lid ? "not acted on (piano-policy-lid=0)" : fConfig.lidConflict ? "NOT acted on: piano-keyboard-lid is set" : "acted on",
-       fConfig.profile ? "on" : "off", gArgs.gpuMhz,
-       !gArgs.gpuMhz ? "none" : fConfig.gpuNeeded ? "PianoA830's own maximum is above it" : "a no-op: PianoA830's own maximum is 342 MHz",
+       fConfig.profile ? "on" : "off", gArgs.gpuMhz, gArgs.gpuMhz ? "with Low Power Mode" : "none",
        fConfig.powerKey ? "on" : "off", fConfig.keyboard ? "on" : "off", fConfig.holdoffMs);
   const char *const state = fSleepOn ? "on" : "off (piano-sleep=1 turns it on)";
   const char *const wakeKey = fWakeMask & kWakePowerKey ? "power key" : "-";
