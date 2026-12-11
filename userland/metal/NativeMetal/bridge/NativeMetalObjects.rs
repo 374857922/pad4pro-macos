@@ -1415,6 +1415,8 @@ const PUBLIC_ANSWERS: &[(&str, u32)] = &[
     ("supportsYCBCRFormats12", 1),
     ("supportsYCBCRPackedFormats12", 1),
     ("supportsSIMDGroup", 1),
+    ("supportsShaderBarycentricCoordinates", 1),
+    ("areBarycentricCoordsSupported", 1),
     ("minimumLinearTextureAlignmentForPixelFormat:", 2),
     ("supportsTextureSampleCount:", 3),
     ("supportsVertexAmplificationCount:", 3),
@@ -1452,24 +1454,20 @@ pub unsafe extern "C" fn nmb_device_answer_selector(index: usize, kind: *mut u32
     selector.as_ptr()
 }
 
-/// The GPU families of the target hardware (iPad7,1, A10X: MTLGPUFamilyApple3 and the families below it), which the target OS was built
-/// against and which `supportsFamily:` answers true even where rows of Apple's tables are not exact here. The OS takes its only working path
-/// through them: Core Image's Metal context needs Apple2 (`CIMetalDeviceIsSupported`), and without it falls back to an OpenGL ES context
-/// this device has none of (iconservicesagent crashed in `CI::GLContext::init`, int-155); QuartzCore splits a frame into command buffers of
-/// 128 draws where Apple3 is false (`MetalContext::flush`). Each waived row stays the runtime's own refusal where it is used, and
-/// `nmb_device_family_waivers` names them for the journal.
-/// True where `NATIVE_METAL_TILE=1` (the boot argument `metal-tile=1`): the private flag `supportsTileShaders` answers yes and
-/// `supportsFamily:` also answers Apple4, the family whose rows are imageblocks and tile shaders, so a client that has a tile
-/// path takes it. Off by default: the runtime runs a tile dispatch as a compute dispatch between two instances of the pass, with
-/// the attachments copied to a scratch image and back, where the GPU's own tile memory cannot be reached; a client's path without
-/// tile shaders draws the same at reduced sizes. What the path costs here is not measured.
-fn tile_shaders_offered() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("NATIVE_METAL_TILE").is_some_and(|value| value == "1"))
-}
-
-const TARGET_FAMILIES: [GpuFamily; 5] =
-    [GpuFamily::Apple1, GpuFamily::Apple2, GpuFamily::Apple3, GpuFamily::Common1, GpuFamily::Common2];
+/// The families `supportsFamily:` answers true for every caller although rows of Apple's tables are not exact here; each such row stays
+/// the runtime's refusal where it is used, and `nmb_device_family_waivers` names them. Core Image's Metal context needs Apple2
+/// (`CIMetalDeviceIsSupported`) and QuartzCore batches 128 draws per command buffer without Apple3 (`MetalContext::flush`). Every
+/// macOS 27 GPU is Mac2, and ANGLE's Metal display (`IsMetalRendererAvailable`) and ES 3.0 and WebKit's WebGPU adapter gate on it; Mac2's
+/// rows past Apple3's share the gaps Apple3 waives but device notifications, which Metal.framework serves for a plugin device.
+const TARGET_FAMILIES: [GpuFamily; 7] = [
+    GpuFamily::Apple1,
+    GpuFamily::Apple2,
+    GpuFamily::Apple3,
+    GpuFamily::Common1,
+    GpuFamily::Common2,
+    GpuFamily::Mac1,
+    GpuFamily::Mac2,
+];
 
 /// The rows of Apple's tables the device does not meet in the target families `supportsFamily:` answers true (`TARGET_FAMILIES`), one
 /// family per line ("Apple2 4: <row> ..."), into `out` (NUL-terminated); the length the whole text needs.
@@ -1543,11 +1541,6 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
         return device.private().count(c).value().ok_or_else(none);
     }
     if let Some(f) = PrivateFlag::ALL.into_iter().find(|f| f.selector() == selector) {
-        // QuartzCore's render context reads `supportsTileShaders` once (its tile downsample and blur paths); the runtime answers no
-        // because it refuses part of Metal's tile shading. `metal-tile=1` answers yes, to measure what the path costs here.
-        if f == PrivateFlag::SupportsTileShaders && tile_shaders_offered() {
-            return Ok(1);
-        }
         return device.private().flag(f).value().map(u64::from).ok_or_else(none);
     }
     let gap = |r: Result<bool, metal2vulkan_runtime::RuntimeGap>| r.map(u64::from).map_err(|g| format!("{selector}: {g:?}"));
@@ -1588,6 +1581,11 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
             let exact = |r: FeatureRow| rows.iter().any(|a| a.row == FamilyRow::Feature(r) && a.state == RowState::Exact);
             (exact(FeatureRow::SimdBarrier) && exact(FeatureRow::SimdPermute)) as u64
         }
+        "supportsShaderBarycentricCoordinates" | "areBarycentricCoordsSupported" => {
+            let rows = d.family_rows(GpuFamily::Apple7);
+            let row = FamilyRow::Feature(FeatureRow::BarycentricCoordinates);
+            rows.iter().any(|a| a.row == row && a.state == RowState::Exact) as u64
+        }
         "supportsYCBCRFormats12" => format_supported(PixelFormat::YCBCR124202P) as u64,
         "supportsYCBCRPackedFormats12" => format_supported(PixelFormat::YCBCR124202PPACKED) as u64,
         "minimumLinearTextureAlignmentForPixelFormat:" => d
@@ -1597,9 +1595,7 @@ fn device_answer(device: &NmbDevice, selector: &str, arg: u64) -> Result<u64, St
         "supportsVertexAmplificationCount:" => gap(p.supports_vertex_amplification_count(arg))?,
         "supportsRasterizationRateMapWithLayerCount:" => gap(p.supports_rasterization_rate_map_with_layer_count(arg))?,
         "supportsFamily:" => {
-            (d.supports_family(arg as i64)
-                || TARGET_FAMILIES.iter().any(|f| f.raw() == arg as i64)
-                || (tile_shaders_offered() && GpuFamily::Apple4.raw() == arg as i64)) as u64
+            (d.supports_family(arg as i64) || TARGET_FAMILIES.iter().any(|f| f.raw() == arg as i64)) as u64
         }
         "supportsPrimitiveType:" => p.supports_primitive_type(arg) as u64,
         "supportsTextureWriteRoundingMode:" => p.supports_texture_write_rounding_mode(arg) as u64,

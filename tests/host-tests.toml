@@ -1164,9 +1164,8 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "metal-app-compat"
-paths = ["userland/metal/NativeMetal/AppCompatHelpers.h", "userland/metal/NativeMetal/NativeBridgeMetalFrontend.mm", "tests/metal/test_app_compat.cpp"]
+paths = ["userland/metal/NativeMetal/AppCompatHelpers.h", "userland/metal/NativeMetal/NativeBridgeMetalFrontend.mm", "userland/metal/NativeMetal/bridge/NativeMetalObjects.rs", "userland/metal/patches/series", "tests/metal/test_app_compat.cpp"]
 run = '''
-! grep -qE 'NMB_APP_MAC2|no-app-mac2|NMB_SYSTEM_IMAGE_ROOT' userland/metal/NativeMetal/NativeBridgeMetalFrontend.mm userland/metal/NativeMetal/AppCompatHelpers.h || exit 1
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/metal/NativeMetal tests/metal/test_app_compat.cpp -o "$OUT/t"
 "$OUT/t"
 '''

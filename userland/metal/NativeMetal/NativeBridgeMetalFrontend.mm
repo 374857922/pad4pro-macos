@@ -4364,6 +4364,10 @@ static uint64_t encodeCommandOf(id object) {
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s afterStages:(MTLRenderStages)a beforeStages:(MTLRenderStages)b {
  ENCODE([self check:nmb_render_memory_barrier(self.handle,s,a,b) what:"memoryBarrierWithScope:afterStages:beforeStages:"]);
 }
+// The SDK's replacement for textureBarrier.
+- (void)textureBarrier {
+ [self memoryBarrierWithScope:MTLBarrierScopeRenderTargets afterStages:MTLRenderStageFragment beforeStages:MTLRenderStageFragment];
+}
 @end
 
 @interface NBBlitEncoder : NBEncoder
@@ -6271,7 +6275,6 @@ static id nbTargetDeviceArchitecture() {
  if(told.fetch_add(1)<1)NBLOG(@"native-metal: target device architecture: cpuType %x subType %x",0x01000013,0x130);
  return arch;
 }
-static BOOL deviceDoesBarycentrics();
 @interface NBDeviceMethods : NSObject
 @end
 static void fillBaseLimits(id device);
@@ -6290,8 +6293,6 @@ static void fillBaseLimits(id device);
 - (BOOL)isLargeMRTSupported {return YES;}
 - (BOOL)supportsComputeCompressedTextureWrite {return NO;}
 - (BOOL)supportsConditionalLoadStore {return NO;}
-- (BOOL)supportsShaderBarycentricCoordinates {return deviceDoesBarycentrics();}
-- (BOOL)areBarycentricCoordsSupported {return deviceDoesBarycentrics();}
 - (id)targetDeviceArchitecture {return nbTargetDeviceArchitecture();}
 // A texture over a buffer starts where a linear texture may: the texel-buffer alignment the runtime answers for the linear one.
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)format {
@@ -6318,15 +6319,17 @@ static void fillBaseLimits(id device);
 - (BOOL)isLowPower {return NO;}
 - (BOOL)isRemovable {return NO;}
 - (BOOL)isHeadless {return NO;}
-// supportsFamily: and the other queries the runtime answers are installed from it (installAnswers); supportsFamily: also answers the target
-// hardware's families (the bridge's TARGET_FAMILIES, journaled with their waived rows as F lines). A legacy feature set is a family at an OS
-// release: iOS_GPUFamilyN_vM is MTLGPUFamilyAppleN on an iOS that has vM (this one has them all), so it is answered as supportsFamily:
-// answers that family. The base implementation would read Apple tables this device does not have; answering NO had GFXBench refuse
-// Car Chase (UNSUPPORTED_TC_TYPE: ASTC is iOS_GPUFamily2_v1) and turn off tessellation. macOS and tvOS sets are not this platform.
+// A legacy feature set is a family at an OS release, answered as that family: iOS_GPUFamilyN_vM is AppleN, macOS_GPUFamily1 and 2 are Mac1
+// and Mac2, and macOS_ReadWriteTextureTier2 is the read-write texture tier. The base implementation reads Apple GPU tables this device has not.
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)set {
  static const uint8_t families[]={1,2,1,2,3,1,2,3,1,2,3,4,1,2,3,4,5};   // MTLFeatureSet_iOS_GPUFamily1_v1 (0) to iOS_GPUFamily5_v1 (16)
- if((NSUInteger)set>=sizeof families)return NO;
- return [(id<MTLDevice>)self supportsFamily:(MTLGPUFamily)(MTLGPUFamilyApple1+families[set]-1)];
+ if((NSUInteger)set<sizeof families)return [(id<MTLDevice>)self supportsFamily:(MTLGPUFamily)(MTLGPUFamilyApple1+families[set]-1)];
+ switch((NSUInteger)set) {
+ case 10000: case 10001: case 10003: case 10004: case 10005:   // macOS_GPUFamily1_v1 to v4, macOS_GPUFamily2_v1
+  return [(id<MTLDevice>)self supportsFamily:MTLGPUFamilyMac2];
+ case 10002: return [(id<MTLDevice>)self readWriteTextureSupport]>=MTLReadWriteTextureTier2;   // macOS_ReadWriteTextureTier2
+ default: return NO;
+ }
 }
 // The original discovery (_MTLAddDevice) runs these four on every device it registers. The target's own versions fill the base class's limits
 // and feature tables from a hardware profile (`featureProfile`, `indirectArgumentBufferCapabilities`, a table of Apple GPUs) that this device
@@ -7003,24 +7006,19 @@ static uint64_t icbFlag(id d,const char *name,bool fallback) {
 }
 @end
 
-// The device queries the runtime answers (nmb_device_answer_selector), as methods of the device class. One without an argument is read once
-// and installed only where the device has an answer of its own; one with an argument asks the runtime once per argument and keeps the answer
-// (every answer is a fixed property of the device; QuartzCore asks thousands a second while the screen moves), and a refusal answers 0/NO
-// with the reason logged once.
+// The runtime's device answers as methods of the device class. Each is a fixed property of the device, so one with an argument is asked once
+// per argument and kept: QuartzCore asks thousands a second while the screen moves.
 static std::unordered_map<SEL,uint64_t> gAnswers;
 static NSUInteger countAnswer(id,SEL cmd) {return (NSUInteger)gAnswers.at(cmd);}
 static BOOL flagAnswer(id,SEL cmd) {return gAnswers.at(cmd)!=0;}
-// Diagnostic A/B switch, read when the process starts: ask the runtime on every call again.
-static const bool gNoAnswerCache=access("/private/var/ngpu/debug/no-answer-cache",F_OK)==0;
 static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
  static std::mutex lock;
  static std::unordered_map<SEL,std::unordered_map<NSUInteger,uint64_t>> kept;
- if(!gNoAnswerCache) {std::lock_guard<std::mutex> hold(lock);
+ {std::lock_guard<std::mutex> hold(lock);
   auto answers=kept.find(cmd);
   if(answers!=kept.end()){auto answer=answers->second.find(arg);if(answer!=answers->second.end())return answer->second;}}
  uint64_t value=0;
  if(!nmb_device_answer(gDevice,sel_getName(cmd),arg,&value)){NBLOG(@"native-metal: %s(%lu): %@",sel_getName(cmd),(unsigned long)arg,lastError());value=0;}
- if(gNoAnswerCache)return value;
  std::lock_guard<std::mutex> hold(lock);
  kept[cmd][arg]=value;
  return value;
@@ -7028,104 +7026,15 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
 static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
 static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
 static BOOL signedFlagArgAnswer(id,SEL cmd,NSInteger arg) {return askAnswer(cmd,(NSUInteger)arg)!=0;}
-// droidvmFamilyBlockers: the rows of Apple's tables that keep a GPU family (a raw MTLGPUFamily) from being claimed on this device, each with
-// its state, one per line (nmb_device_family_blockers): what gfxprobe families prints for a family supportsFamily: answers false.
+// droidvmFamilyBlockers: the rows of Apple's tables that keep a family from being claimed here, with their states (gfxprobe families).
 static NSString *familyBlockers(id,SEL,NSInteger family) {
  std::string text(nmb_device_family_blockers(gDevice,family,nullptr,0)+1,'\0');
  nmb_device_family_blockers(gDevice,family,text.data(),text.size());
  return [NSString stringWithUTF8String:text.c_str()];
 }
-static BOOL (*gFamilyAnswer)(id,SEL,NSInteger);
-enum FamilyCaller {FamilyCallerOther,FamilyCallerRenderBox,FamilyCallerWebGPU,FamilyCallerANGLE,FamilyCallerBrowserGPU,FamilyCallerApp};
-static BOOL deviceDoesBarycentrics() {
- static const BOOL does=[]() -> BOOL {
-  if(!gDevice)return NO;
-  std::string text(nmb_device_family_blockers(gDevice,1007,nullptr,0)+1,'\0');
-  nmb_device_family_blockers(gDevice,1007,text.data(),text.size());
-  return text.find("Tile shaders")!=std::string::npos && text.find("Barycentric coordinates")==std::string::npos;
- }();
- return does;
-}
-static bool appImage(const Dl_info &caller) {
- static const void *const own=[]() -> const void * {Dl_info me;return dladdr((const void *)&deviceDoesBarycentrics,&me)?me.dli_fbase:nullptr;}();
- if(caller.dli_fbase==own)return false;
- return nbIsAppImagePath(caller.dli_fname);
-}
-// The other images that hold ANGLE's Metal display or Dawn's Metal backend (the browsers' GL, WebGL and WebGPU), matched by exact
-// library basename or framework directory: a standalone ANGLE or Dawn, and the Chromium frameworks that link both in (Chrome,
-// Chromium, Edge, Brave, Electron apps). WebKit's ANGLE is FamilyCallerANGLE.
-static bool browserGpuImage(const char *path) {
- const char *slash=strrchr(path,'/');
- if(!slash)return false;
- static const char *const libraries[]={"libGLESv2.dylib","libwebgpu_dawn.dylib"};
- for(const char *library:libraries)if(strcmp(slash+1,library)==0)return true;
- static const char *const frameworks[]={
-  "/Google Chrome Framework.framework/","/Chromium Framework.framework/","/Microsoft Edge Framework.framework/",
-  "/Brave Browser Framework.framework/","/Electron Framework.framework/"};
- for(const char *framework:frameworks)if(strstr(path,framework))return true;
- return false;
-}
-// The framework whose code is at a return address, looked up once per address: dladdr searches the image's symbol table, and
-// QuartzCore's pixel-format queries ask supportsFamily: for every surface it makes (a masked corner, a backdrop, a blur's mips) and every
-// IOSurface it checks -- the render server's display thread spent 15% of its running time in that search during page swipes.
-static FamilyCaller familyCaller(void *address) {
- static std::mutex lock;
- static std::unordered_map<void *,FamilyCaller> known;
- {std::lock_guard<std::mutex> hold(lock);auto found=known.find(address);if(found!=known.end())return found->second;}
- Dl_info caller;
- FamilyCaller kind=FamilyCallerOther;
- if(dladdr(address,&caller) && caller.dli_fname) {
-  if(strstr(caller.dli_fname,"/RenderBox.framework/"))kind=FamilyCallerRenderBox;
-  else if(strstr(caller.dli_fname,"/WebGPU.framework/"))kind=FamilyCallerWebGPU;
-  else if(strstr(caller.dli_fname,"/libANGLE-shared.dylib"))kind=FamilyCallerANGLE;
-  else if(browserGpuImage(caller.dli_fname))kind=FamilyCallerBrowserGPU;
-  else if(appImage(caller))kind=FamilyCallerApp;
- }
- std::lock_guard<std::mutex> hold(lock);
- if(known.size()<4096)known.emplace(address,kind);
- return kind;
-}
-// WebKit's WebGPU (WebGPU.framework, in Safari's GPU process) makes an adapter only for a device in MTLGPUFamilyApple4 or later: Apple's
-// feature set tables list no WebGPU limits for Apple1 to Apple3, so requestAdapter() answered null and every page saw no WebGPU. The rows
-// Apple4 adds that this device refuses (gfxprobe families: imageblocks, tile shaders, raster order groups, post-depth coverage) are the
-// Apple GPUs' tile-memory features, which WebGPU has no API for, so WebGPU alone is told Apple4 (the family its tables start at).
-// WebKit's WebGL (ANGLE's Metal renderer, WebCore.framework/Frameworks/libANGLE-shared.dylib) offers ES 3.0, so WebGL 2, only from Apple4
-// on (ANGLE 09a869c24593, in iPadOS 27's WebKit): ES 3.0 needs 12 vertex uniform blocks, which ANGLE binds through an argument buffer,
-// and Apple3's tier-1 argument buffers count their entries against the 31 buffers a function takes. This device's are tier 2, so ANGLE is
-// told Apple4 too. Its other Apple4 checks pick what this device does: non-uniform dispatch, render passes without attachments, render
-// targets under 4 bytes a pixel, and raster order groups for pixel local storage, which WebKit does not offer pages.
-// ANGLE's Metal display exists on macOS only for a default device in MTLGPUFamilyMac2 (IsMetalRendererAvailable), so Chrome's GPU
-// process failed "Initialization of all (1) EGL display types failed" on this device and lost GL, WebGL and WebGPU with it; WebKit's
-// ANGLE has the same check. The Mac2 rows this device does not meet beyond the ones its Apple3 answer already waives are mesh shading,
-// tessellation through indirect arguments, texture barriers, device notifications and some stencil resolves (droidvmFamilyBlockers:
-// 2002 against 1003); ANGLE on arm64 and Dawn use none of them, and each feature they take from Mac2 is either asked apart (BC
-// compression, sample counts, depth24Stencil8, raster order groups, argument-buffer and read-write-texture tiers) or within what the
-// runtime builds (stencil resolve through Vulkan 1.2's subpass resolve, passes without attachments). So these images alone are told
-// Mac2; every other caller (WindowServer, QuartzCore, RenderBox, games that would take mesh shading or tessellation from it) keeps the
-// device's own answer.
-static BOOL familyForCaller(id self,SEL _cmd,NSInteger family) {
- if((family>=1003 && family<2000) || family==2002) {   // MTLGPUFamilyApple3 to Apple10, MTLGPUFamilyMac2
-  const FamilyCaller kind=familyCaller(__builtin_return_address(0));
-  if(family==2002) {
-   if(kind==FamilyCallerANGLE || kind==FamilyCallerBrowserGPU)return YES;
-   if(kind==FamilyCallerApp) {
-    static std::once_flag told;std::call_once(told,[](){NBLOG(@"native-metal: family Mac2 answered for an app image (%s)",getprogname());});
-    return YES;
-   }
-   return gFamilyAnswer(self,_cmd,family);
-  }
-  if(kind==FamilyCallerRenderBox)return NO;
-  if((kind==FamilyCallerWebGPU || kind==FamilyCallerANGLE) && family==1004)return YES;   // MTLGPUFamilyApple4
- }
- return gFamilyAnswer(self,_cmd,family);
-}
-// The base class keeps its limits in one plain structure inside the device object ([device limits] returns its address) and its own getters
-// read their fields from it. This device answers the getters itself, but macOS's IconRendering reads the 2D texture bounds from the structure:
-// finding 0 x 0 it treated every icon texture as too large ("Attempting to create too large MTLTexture (max: 0x0)"), and iconservicesagent
-// grew to 450 MB within seconds, was killed for it and started again, without end (sheng macOS run49).
-// The original initLimits fills the structure from an Apple GPU table. Here every field a base getter reads gets the answer this device
-// gives for the same selector: the field is found by writing a marker into the structure and calling the base class's getter, so no
-// offset of any OS version is assumed. A selector whose base getter does not read one field of it is left alone; fields without an answer stay 0.
+// _MTLDevice's getters read a limits structure inside the device, and IconRendering reads the 2D texture bounds from it directly (0 x 0 makes
+// every icon texture too large). Each field a base getter reads gets this device's answer; the field is found by writing a marker and calling
+// the getter, so no OS's layout is assumed.
 static void fillBaseLimits(id device) {
  Class base=objc_getClass("_MTLDevice");
  SEL limitsSel=sel_registerName("limits");
@@ -7184,18 +7093,13 @@ static void installAnswers(Class cls) {
   SEL sel=sel_registerName(name);uint64_t value=0;
   switch(kind) {
   case NMB_ANSWER_COUNT: case NMB_ANSWER_FLAG:
-   // UniXNU-piano: the unified log and the problem notes only (harmlessProblem): five such lines from every Metal process filled the
-   // console after a login with nothing the process draws depending on them.
+   // Not a problem row: nothing a process draws depends on these.
    if(!nmb_device_answer(gDevice,name,0,&value)){
     if(class_getInstanceMethod(cls,sel))continue;
     NSString *nbText=[NSString stringWithFormat:@"native-metal: no device answer: %@",lastError()];
     os_log(OS_LOG_DEFAULT,"%{public}s",nbText.UTF8String?:"?");noteProblem(nbText);continue;
    }
-   // Extended-range 10-bit (XR10) framebuffers are withheld: this display chain presents 8-bit BGRX scanout only. The render server picks its
-   // wide-gamut 64-bit (and Apple-compressed) framebuffer when a device offers them, and the display driver could not show it (int-089: the
-   // swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused).
-   // macOS: only the scanout compositor (WindowServer) needs the 8-bit framebuffer restriction; Weather renders XR10 CAMetalLayers
-   // into surfaces WindowServer consumes, and hidden from it QuartzCore threw CAMetalLayerInvalid at setPixelFormat:.
+   // The scanout shows 8-bit BGRX only, so the compositor must not pick an XR10 framebuffer; other processes' XR10 layers it composites.
    if(!strcmp(name,"supportsExtendedXR10Formats") && (kMacOS ? !strcmp(getprogname(),"WindowServer") :
       (!strstr(getprogname(),"Poster") || !strcmp(getprogname(),"PosterBoard"))))value=0;
    gAnswers[sel]=value;
@@ -7205,10 +7109,6 @@ static void installAnswers(Class cls) {
   case NMB_ANSWER_FLAG_ARG: class_addMethod(cls,sel,(IMP)flagArgAnswer,"B24@0:8Q16");break;
   case NMB_ANSWER_FLAG_SIGNED_ARG: class_addMethod(cls,sel,(IMP)signedFlagArgAnswer,"B24@0:8q16");break;
   }
- }
- if(Method family=class_getInstanceMethod(cls,@selector(supportsFamily:))) {
-  gFamilyAnswer=(BOOL (*)(id,SEL,NSInteger))method_getImplementation(family);
-  method_setImplementation(family,(IMP)familyForCaller);
  }
 }
 

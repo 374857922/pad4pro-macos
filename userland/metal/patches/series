@@ -14,3 +14,4 @@ metal-runtime-worker-start.patch
 metal-scheduled-on-submit.patch
 metal-failed-cb-runtime.patch
 metal-submit-batch-bookkeeping.patch
+texture-barrier-is-a-render-target-barrier.patch
