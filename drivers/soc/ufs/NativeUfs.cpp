@@ -41,6 +41,7 @@
 #include "TransferPoll.h"
 #include "UfsAsyncQueue.h"
 #include "UfsCpuQos.h"
+#include "UfsReset.h"
 #include "SmmuTakeover.h"
 #include <Sm8750SmmuLock.h>
 
@@ -319,7 +320,7 @@ struct UfsHost {
   uint32_t dmaBytes;
   IOLock *lock;   // the command slot pool's (RootCommands.h)
   bool ready;
-  bool poisoned = false;
+  bool down = false;
   uintptr_t smmu = 0, cb = 0;
 };
 UfsHost gHost = { OSSharedPtr<IOMemoryMap> (), OSSharedPtr<IOMemoryMap> (), 0, nullptr, nullptr, 0, 0, nullptr, false };
@@ -393,7 +394,7 @@ static bool hostAsyncSubmit (const UfsSlot &slot, uint64_t deadline, UfsAsyncCal
 static bool hostAsyncSubmitDirect (const UfsSlot &slot, uint64_t deadline);
 static void hostAsyncWaitDirect (unsigned slotIndex, int *status, uint32_t *ocs, bool *live);
 static void hostAsyncDisarmTimeout (void);
-static bool hostAsyncPoisoned (void);
+static bool hostAsyncDown (void);
 static uint32_t hostOutstandingMask (void);
 static uint64_t hostDmaAddress (const void *va);
 static void hostDmaCleanPhys (const UfsPrd *prd, unsigned prds);
@@ -404,15 +405,21 @@ static void hostCpuQosEnd (void);
 static void hostCpuQosQuiesce (void);
 static void hostCpuQosResume (void);
 static void hostAccountStoreOp (bool write, uint64_t t0);
-#include "RootCommands.h"
-
-// UniXNU-piano: the power contract's UFS side (RootPower.h: native-ufs-suspend=1, native-ufs-ahit=MS) and its port.
-static uint64_t hostPowerMicros (uint64_t ticks)
+// The error handler (after RootPower.h).
+static bool hostAsyncRecovering (void);
+static bool hostRecoverOwner (void);
+static bool hostRecoverFault (const char *reason);
+static bool hostRecoverRun (const char *reason);
+static void hostRequeueLater (unsigned slotIndex);
+static uint64_t hostMicros (uint64_t ticks)
 {
   uint64_t ns = 0;
   absolutetime_to_nanoseconds (ticks, &ns);
   return ns / 1000;
 }
+#include "RootCommands.h"
+
+// UniXNU-piano: the power contract's UFS side (RootPower.h: native-ufs-suspend=1, native-ufs-ahit=MS) and its port.
 static void hostPowerLog (const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void hostPowerLog (const char *format, ...)
 {
@@ -437,8 +444,7 @@ static bool hostPowerClocksUp (void);
 // ---- Completion interrupt and async queue --------------------------------------------------------------------------
 // The controller's interrupt (GIC SPI 265, level high) with UTRCS and fatal error bits enabled (Linux ufshcd_intr /
 // ufshcd_transfer_req_compl). Completions are reaped in primary IRQ context and callbacks delivered on a deferred
-// thread_call. Timeouts arm a one-shot deadline timer and quarantine the transport (failing all in-flight commands
-// with live=true, without UTRLCLR, since no UTMRL ABORT TASK + controller reset stack is present); no periodic polling.
+// thread_call; a fatal status or a missed deadline runs the error handler (hostRecoverRun) on its own thread_call.
 extern "C" IOReturn armcpu_spi_attach (uint32_t, bool, void (*) (void *), void *, uint32_t *, uint64_t *);
 extern "C" IOReturn armcpu_spi_set_enabled (uint32_t, bool);
 constexpr uint32_t kUfsIrq = kUfsSpi + 32;
@@ -454,6 +460,8 @@ static thread_call_t gDeliveryCalls[kDeliveryWorkers] = {};
 static volatile uint32_t gDeliveryNext = 0;
 static thread_call_t gTimeoutCall = nullptr;
 static IOLock *gTimeoutLock = nullptr;
+static thread_call_t gRecoverCall = nullptr;
+static thread_call_t gRequeueCalls[kSlots] = {};   // a BUSY command's queue delay, per slot
 
 // Per-slot direct primary-IRQ waiter state (zero thread_call hop for synchronous callers).
 struct UfsDirectWait {
@@ -568,11 +576,13 @@ struct XnuUfsAsyncPort {
   }
   void lockTimeout () { IOLockLock (gTimeoutLock); }
   void unlockTimeout () { IOLockUnlock (gTimeoutLock); }
+  void scheduleRecovery () { if (gRecoverCall) thread_call_enter (gRecoverCall); }
+  void prepareRequeue (unsigned slotIndex) { hostPrepareRequeue (slotIndex); }
 };
 static XnuUfsAsyncPort gUfsAsyncPort;
 static UfsAsyncEngine<UfsSdbQueue<XnuUfsMmio>, XnuUfsAsyncPort> gAsyncEngine (gUfsQueue, gUfsAsyncPort);
 
-static bool hostInterruptMode (void) { return gIrqMode; }
+static bool hostInterruptMode (void) { return gIrqMode && !hostRecoverOwner (); }
 static bool hostAsyncSubmit (const UfsSlot &slot, uint64_t deadline, UfsAsyncCallback cb, void *ctx)
 {
   return gAsyncEngine.submit (slot.index, slot.entry, deadline, cb, ctx);
@@ -603,7 +613,7 @@ static void hostAsyncWaitDirect (unsigned slotIndex, int *status, uint32_t *ocs,
   *live = w.live;
 }
 static void hostAsyncDisarmTimeout (void) { if (gIrqLock && gTimeoutLock) gAsyncEngine.disarmTimeout (); }
-static bool hostAsyncPoisoned (void) { return gAsyncEngine.isPoisoned (); }
+static bool hostAsyncDown (void) { return gAsyncEngine.isDown (); }
 static uint32_t hostOutstandingMask (void)
 {
   return gAsyncEngine.outstandingMask () | __atomic_load_n (&gPolledOutstanding, __ATOMIC_ACQUIRE);
@@ -617,6 +627,134 @@ static void hostDeliverCompletions (thread_call_param_t, thread_call_param_t)
 static void hostTimeoutWatchdog (thread_call_param_t, thread_call_param_t)
 {
   gAsyncEngine.checkTimeouts (mach_absolute_time ());
+}
+
+// ---- The error handler (Linux ufshcd_err_handler; UfsReset.h has the reset) ---------------------------------------------
+static thread_t gRecoverOwner = nullptr;
+static ufs_reset::Snapshot gLinkSnapshot;
+extern "C" volatile uint64_t native_ufs_recoveries = 0, native_ufs_recover_failures = 0;
+static bool hostAsyncRecovering (void) { return gAsyncEngine.isRecovering (); }
+static bool hostRecoverOwner (void) { return gRecoverOwner && gRecoverOwner == current_thread (); }
+
+struct XnuResetPort {
+  UfsSlot slot;
+  uint32_t read32 (unsigned offset) { return ::read32 (gHost.hc, offset); }
+  void write32 (unsigned offset, uint32_t value) { hostWrite (offset, value); }
+  void delayUs (unsigned us) { IODelay (us); }
+  void sleepMs (unsigned ms) { IOSleep (ms); }
+  bool waitRegister (unsigned offset, uint32_t mask, uint32_t value, unsigned ms) { return hostWaitRegister (offset, mask, value, ms); }
+  // One UIC command: UCCS with a zero result, then `follow` (UPMS for a power mode change) with HCS.UPMCRS = PWR_LOCAL. 500 ms each:
+  // Linux UIC_CMD_TIMEOUT_DEFAULT.
+  bool uic (uint32_t command, uint32_t arg1, uint32_t arg3, uint32_t *value, uint32_t follow, const char **why)
+  {
+    if (!hostWaitRegister (0x30, 8, 8, 500)) { *why = "UIC not ready"; return false; }
+    hostWrite (0x20, ufs_reset::kIsUccs | follow);
+    hostWrite (0x94, arg1);
+    hostWrite (0x98, 0);
+    hostWrite (0x9c, arg3);
+    hostWrite (0x90, command);
+    bool done = hostWaitRegister (0x20, ufs_reset::kIsUccs, ufs_reset::kIsUccs, 500);
+    const uint32_t result = ::read32 (gHost.hc, 0x98) & 0xff;
+    if (done && !result && follow && !(::read32 (gHost.hc, 0x20) & kUfsFatalStatus)) done = hostWaitRegister (0x20, follow, follow, 500);
+    const uint32_t is = ::read32 (gHost.hc, 0x20);
+    if (value) *value = ::read32 (gHost.hc, 0x9c);
+    hostWrite (0x20, ufs_reset::kIsUccs | follow);
+    if (!done) { *why = "UIC command timed out"; return false; }
+    if (result) { *why = "UIC command refused"; return false; }
+    if (is & kUfsFatalStatus) { *why = "fatal status during a UIC command"; return false; }
+    if (follow && ((::read32 (gHost.hc, 0x30) >> 8) & 7) != 1) { *why = "power mode change not PWR_LOCAL"; return false; }
+    return true;
+  }
+  bool startQueue (const char **why) { return hostStartQueue (why); }
+  bool nop (uint32_t timeoutUs) { return hostNopOn (slot, timeoutUs) == kIOReturnSuccess; }
+  bool query (uint8_t opcode, uint8_t idn, uint32_t *value) { return hostQueryOn (slot, opcode, idn, value) == kIOReturnSuccess; }
+  // The bring-up's timeout for these (START STOP UNIT).
+  int scsi (uint8_t lun, const uint8_t *cdb, unsigned length, uint32_t *status)
+  {
+    const IOReturn r = hostScsiDir (slot, lun, cdb, length, 0, 0, 500000, status);
+    return r == kIOReturnSuccess ? 0 : *status != 0xffff ? 1 : -1;
+  }
+  void failed (unsigned attempt, const char *step, const char *why)
+  {
+    hostPowerLog ("recover: host reset attempt %u of %u FAILED at %s: %s (IS %08x HCS %08x HCE %08x)", attempt, ufs_reset::kHostResets,
+                  step, why, ::read32 (gHost.hc, 0x20), ::read32 (gHost.hc, 0x30), ::read32 (gHost.hc, 0x34));
+  }
+};
+
+// Run by the thread that started the recovery (the engine's thread call, hostRecoverFault, the wake). Under gHost.lock throughout:
+// one UIC command at a time, and a system sleep's link steps wait for it.
+static bool hostRecoverRun (const char *reason)
+{
+  const uint64_t t0 = mach_absolute_time ();
+  IOLockLock (gHost.lock);
+  if (!hostPowerClocksUp ()) {
+    // The controller went to sleep first: its clocks are off, so the wake runs this (hostResume).
+    IOLockUnlock (gHost.lock);
+    hostPowerLog ("recover: %s: the controller sleeps; the wake resets it", reason);
+    return false;
+  }
+  const uint32_t is = read32 (gHost.hc, 0x20), hcs = read32 (gHost.hc, 0x30), db = read32 (gHost.hc, 0x58);
+  uint32_t uec[5];
+  for (unsigned i = 0; i < 5; ++i) uec[i] = read32 (gHost.hc, 0x38 + 4 * i);   // read clears them
+  gRecoverOwner = current_thread ();
+  const UfsSlot slot = hostRecoverySlot ();
+  // With a single slot, its held command is saved around the handler's own commands.
+  alignas (64) static uint8_t saved[32 + kUcdStride];
+  if (gSlotPool.count == 1) { memcpy (saved, slot.utrd, 32); memcpy (saved + 32, slot.ucd, kUcdStride); }
+  XnuResetPort port { slot };
+  const char *step = "", *why = "";
+  bool stopped = false;
+  unsigned attempts = 0;
+  const bool ok = ufs_reset::resetAndRestore (port, gLinkSnapshot, &step, &why, &stopped, &attempts);
+  if (ok && gPower.ahitRuntime) hostWrite (0x18, gPower.ahitRuntime);
+  if (gSlotPool.count == 1) {
+    memcpy (slot.utrd, saved, 32);
+    memcpy (slot.ucd, saved + 32, kUcdStride);
+    if (!gListUncached) cacheCivac (slot.utrd, 32);
+    cacheCivac (slot.ucd, kUcdStride);
+  }
+  gRecoverOwner = nullptr;
+  IOLockUnlock (gHost.lock);
+  if (!ok) {
+    gHost.down = true;
+    gHost.ready = false;
+  }
+  const unsigned rung = gAsyncEngine.finishRecovery (ok, stopped);
+  __atomic_fetch_add (ok ? &native_ufs_recoveries : &native_ufs_recover_failures, 1, __ATOMIC_RELAXED);
+  if (ok)
+    hostPowerLog ("recover: %s (IS %08x HCS %08x DB %08x UIC errors %08x/%08x/%08x/%08x/%08x): host reset in %u attempt(s), %llu us; "
+                  "%u commands rung again (%llu timeouts, %llu fatal so far)", reason, is, hcs, db, uec[0], uec[1], uec[2], uec[3], uec[4],
+                  attempts, (unsigned long long) hostMicros (mach_absolute_time () - t0), rung,
+                  (unsigned long long) gAsyncEngine.timeouts, (unsigned long long) gAsyncEngine.fatalCount);
+  else
+    hostPowerLog ("recover: %s (IS %08x HCS %08x DB %08x UIC errors %08x/%08x/%08x/%08x/%08x): NOT recovered after %u host resets "
+                  "(%s: %s); the controller %s; every held command failed, the transport is down", reason, is, hcs, db, uec[0],
+                  uec[1], uec[2], uec[3], uec[4], attempts, step, why, stopped ? "is stopped" : "did not stop");
+  return ok;
+}
+
+static void hostRecoverCall (thread_call_param_t, thread_call_param_t)
+{
+  hostRecoverRun ("a fatal status or a command timeout");
+}
+
+// A fault found in thread context: this thread runs the recovery. With one already running, false only when the transport is down:
+// the caller's next command is held by the engine until that recovery ends.
+static bool hostRecoverFault (const char *reason)
+{
+  if (gAsyncEngine.startRecovery ()) return hostRecoverRun (reason);
+  return !gHost.down && !gAsyncEngine.isDown ();
+}
+
+static void hostRequeueCall (thread_call_param_t slot, thread_call_param_t)
+{
+  hostStoreAsyncRetry (&gAsyncStoreReqs[reinterpret_cast<uintptr_t> (slot)]);
+}
+static void hostRequeueLater (unsigned slotIndex)
+{
+  uint64_t deadline = 0;
+  clock_interval_to_deadline (kUfsQueueDelayMs, kMillisecondScale, &deadline);
+  thread_call_enter_delayed (gRequeueCalls[slotIndex], deadline);
 }
 
 // native-ufs-perf=1: the link as the boot firmware left it, once after the bring-up.
@@ -688,7 +826,15 @@ static void hostEnableInterrupt (void)
   }
   if (!gTimeoutCall) gTimeoutCall = thread_call_allocate_with_priority (hostTimeoutWatchdog, nullptr, THREAD_CALL_PRIORITY_KERNEL);
   if (!gTimeoutLock) gTimeoutLock = IOLockAlloc ();
-  if (!gIrqLock || !gTimeoutLock || !gCpuQosLock || !gCpuQosCall || !gTimeoutCall) return;
+  if (!gRecoverCall) gRecoverCall = thread_call_allocate_with_priority (hostRecoverCall, nullptr, THREAD_CALL_PRIORITY_KERNEL);
+  for (uintptr_t i = 0; i < kSlots; ++i)
+    if (!gRequeueCalls[i])
+      gRequeueCalls[i] = thread_call_allocate_with_priority (hostRequeueCall, reinterpret_cast<thread_call_param_t> (i),
+                                                             THREAD_CALL_PRIORITY_KERNEL);
+  if (!gIrqLock || !gTimeoutLock || !gCpuQosLock || !gCpuQosCall || !gTimeoutCall || !gRecoverCall) return;
+  for (unsigned i = 0; i < kSlots; ++i) {
+    if (!gRequeueCalls[i]) return;
+  }
   for (unsigned i = 0; i < kDeliveryWorkers; ++i) {
     if (!gDeliveryCalls[i]) return;
   }
@@ -704,7 +850,7 @@ static void hostEnableInterrupt (void)
   }
   gIrqMode = true;
   native_ufs_irq_mode = 1;
-  IOLog ("NativeUfs: interrupt mode enabled (INTID %u, IE %08x, %u data slots + 1 panic slot, %u delivery workers, cpu qos %u us)\n",
+  IOLog ("NativeUfs: interrupt mode enabled (INTID %u, IE %08x, %u data slots + 1 recovery slot, %u delivery workers, cpu qos %u us)\n",
          kUfsIrq, kUfsIrqEnableMask, gSlotPool.poolCount (), kDeliveryWorkers, kUfsCpuQosLimitUs);
 }
 
@@ -784,8 +930,8 @@ static bool ufsBusClocksOn (unsigned gdsc, unsigned axi, unsigned ahb, unsigned 
 
 static bool hostBringUp (const char **why)
 {
-  if (gHost.poisoned) {
-    *why = "transport quarantined";
+  if (gHost.down) {
+    *why = "transport down";
     return false;
   }
   if (gHost.ready) {
@@ -929,13 +1075,19 @@ static bool hostBringUp (const char **why)
     uint32_t scsi = 0;
     if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
       gHost.ready = true;
+      // What a host reset restores (UfsReset.h): taken with the link as the boot firmware left it and AHIT 0 (hostWakeLink).
+      XnuResetPort port { ufsSlot (0) };
+      gLinkSnapshot = ufs_reset::take (port);
+      IOLog ("NativeUfs: link snapshot for the error handler: %u of %u local and %u of %u device attributes\n",
+             unsigned (__builtin_popcount (gLinkSnapshot.localOk)), ufs_reset::kLocals, unsigned (__builtin_popcount (gLinkSnapshot.peerOk)),
+             ufs_reset::kPeers);
       hostEnableInterrupt ();
       // UniXNU-piano: native-ufs-ahit=MS, the runtime auto-hibernate timer (RootPower.h); without it AHIT stays 0 as hostWakeLink left it.
       uint32_t ahitMs = 0;
       if (PE_parse_boot_argn ("native-ufs-ahit", &ahitMs, sizeof (ahitMs))) hostAutoHibernateStart (ahitMs);
       return true;
     }
-    if (gHost.poisoned) break;
+    if (gHost.down) break;
     IOSleep (10);
   }
   gHost.ready = false;
@@ -1080,7 +1232,7 @@ extern "C" int native_ufs_store_read_async (uint64_t rel, uint32_t blocks, void 
                                             void (*cb) (void *ctx, int ok, bool live), void *ctx)
 {
   if (!cb || !gStoreRegionBlocks || !dst || !blocks || rel >= gStoreRegionBlocks || blocks > gStoreRegionBlocks - rel ||
-      !gHost.ready || gHost.poisoned || hostAsyncPoisoned ()) return 0;
+      !gHost.ready || gHost.down || hostAsyncDown ()) return 0;
   if (blocks > kXferMax / 4096) return -1;
   const IOReturn r = hostStoreSubmitAsync (false, false, gStoreRegionFirst + rel, blocks, dst, cb, ctx);
   if (r != kIOReturnSuccess) return r == kIOReturnUnsupported ? -1 : 0;
@@ -1091,7 +1243,7 @@ extern "C" int native_ufs_store_write_async (uint64_t rel, uint32_t blocks, cons
                                              void (*cb) (void *ctx, int ok, bool live), void *ctx)
 {
   if (!cb || storeMode () != 2 || !gStoreRegionBlocks || !src || !blocks || rel >= gStoreRegionBlocks ||
-      blocks > gStoreRegionBlocks - rel || !gHost.ready || gHost.poisoned || hostAsyncPoisoned ()) return 0;
+      blocks > gStoreRegionBlocks - rel || !gHost.ready || gHost.down || hostAsyncDown ()) return 0;
   if (blocks > kXferMax / 4096) return -1;
   const IOReturn r = hostStoreSubmitAsync (true, fua != 0, gStoreRegionFirst + rel, blocks, const_cast<void *> (src), cb, ctx);
   if (r != kIOReturnSuccess) return r == kIOReturnUnsupported ? -1 : 0;
@@ -1396,7 +1548,7 @@ static uint32_t gPowerArg = 0;
 // native-ufs-gdsc-sleep=1 (default 0): after gating the 9 GCC UFS branch clocks in Hibern8, also gate tcsr_ufs_clkref_en
 // and collapse gcc_ufs_mem_phy_gdsc / gcc_ufs_phy_gdsc (with RETAIN_FF_ENABLE preserved) so VDD_CX can collapse.
 static uint32_t gGdscSleepArg = 0;
-// native-ufs-suspend-cancel=1 (2026-11-12, default 0; docs/power.md §3.7): a suspend NativeUfs had to abort for a state the system
+// native-ufs-suspend-cancel=1 (default 0): a suspend NativeUfs had to abort for a state the system
 // must not sleep in (RootPower.h ufsCancelWanted: the Data store not synced, I/O in flight, the cache not synced, a link that cannot
 // enter Hibern8) asks the kernel to cancel the whole sleep (pianopower::cancelSystemSleep; honoured by k27 0064 with
 // piano-sleep-cancel=1, else refused and the sleep goes on with UFS up, as before).
