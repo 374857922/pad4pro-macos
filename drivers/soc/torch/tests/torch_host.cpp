@@ -5,9 +5,11 @@
 using namespace sm8750torch;
 struct Fake {
     uint8_t reg[256] = {}; unsigned writes=0, reads=0; bool corrupt=false;
+    uint8_t hotAtLowest = 0, thrsh1Lowered = 0xff;   // STATUS2 bits the module reports with both thresholds at their lowest
     static bool read(void *p, uint8_t r, uint8_t *v, unsigned n) {
         auto &f=*static_cast<Fake *>(p); ++f.reads;
         memcpy(v,f.reg+r,n); if (f.corrupt && r==kRegItarget0) *v ^= 1;
+        if (r==kRegStatus2 && n==1 && f.hotAtLowest && f.reg[kRegThermThrsh2]==0) { *v |= f.hotAtLowest; f.thrsh1Lowered = f.reg[kRegThermThrsh1]; }
         return true;
     }
     static bool write(void *p,uint8_t r,uint8_t v) {
@@ -38,5 +40,12 @@ int main() {
     // No duration: lit until turned off, at the rated current when none is asked for.
     Fake idle; Torch steady(idle.bus());
     assert(steady.request(1,kOnMa,0).lit && steady.poll(1000000).lit && steady.ma()==kOnMa);
+    // Warm at the lowest thresholds: OTST2 allows 500 mA in all, OTST1 1000 mA; the thresholds go back as found.
+    Fake warm; warm.reg[kRegThermThrsh1]=5; warm.reg[kRegThermThrsh2]=4; warm.hotAtLowest=kSts2Otst2; Torch derated(warm.bus());
+    auto lit=derated.request(1,kOnMa,0);
+    assert(lit.lit && lit.ma==500 && lit.ceilingMa==500 && warm.reg[kRegThermThrsh1]==5 && warm.reg[kRegThermThrsh2]==4);
+    assert(warm.thrsh1Lowered==0);
+    Fake v01; v01.hotAtLowest=kSts2Otst1; Torch older(v01.bus()); Survey s01; s01.revision=kRevisionV0p1; older.checkBootState(0,s01);
+    assert(older.request(1,kOnMa,0).ma==1000 && v01.thrsh1Lowered==kOtst1MinV0p1);
     puts("four-channel torch: PASS");
 }

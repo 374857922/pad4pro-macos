@@ -147,6 +147,7 @@ constexpr Writable kWritable[] = {
     {kRegItarget0 + 3, kItargetMask}, {kRegModuleEn, kModuleEnBit}, {kRegIres, 0x0f},
     {kRegStrobe0 + 0, kStrobeMask}, {kRegStrobe0 + 1, kStrobeMask}, {kRegStrobe0 + 2, kStrobeMask},
     {kRegStrobe0 + 3, kStrobeMask}, {kRegChanEn, 0x0f}, {kRegTorchClamp, kClampMask},
+    {kRegThermThrsh1, kThrshMask}, {kRegThermThrsh2, kThrshMask},
 };
 inline bool writable(uint8_t reg, uint8_t mask)
 {
@@ -180,6 +181,10 @@ constexpr unsigned kDefaultLevel = 0;
 // has no safety timer (Linux qcom-flash-led sets none either), so a request without a duration stays on until turned off.
 constexpr unsigned kHardMaxMa = kFactoryTorchMaxMa;
 constexpr unsigned kOnMa = kHardMaxMa;
+// leds-qcom-flash.c: the lowest over-temperature thresholds of the four-channel module (OTST1 3 on revision 0x01, else 0; OTST2
+// 0) and the total current allowed when the module reports OTST1 or OTST2 at them.
+constexpr uint8_t kRevisionV0p1 = 0x01, kOtst1MinV0p1 = 3, kOtst1Min = 0, kOtst2Min = 0;
+constexpr unsigned kOtst1CeilingMa = 1000, kOtst2CeilingMa = 500;
 inline unsigned clampMa(unsigned ma, unsigned maxMa)
 {
   if (maxMa > kHardMaxMa) maxMa = kHardMaxMa;
@@ -266,6 +271,25 @@ class Controller {
       if (mask & (1u << ch)) ok = put(r, uint8_t(kRegTimer0 + ch), 0xff, 0);
     ok = ok && put(r, kRegModuleEn, kModuleEnBit, kModuleEnBit) && put(r, kRegChanEn, mask, mask);
     return r;
+  }
+
+  // Linux's derating before every on (update_allowed_flash_current, on the torch path too): with both over-temperature
+  // thresholds at their lowest, STATUS2 tells how warm the module is; OTST2 allows 500 mA in all, OTST1 1000 mA. The thresholds
+  // are put back whatever happened. ceilingMa is left alone when neither bit is set.
+  bool thermalCeiling(uint8_t revision, unsigned &ceilingMa, StepResult &r)
+  {
+    uint8_t thrsh1 = 0, thrsh2 = 0, status2 = 0;
+    if (!bus_.read(bus_.ctx, kRegThermThrsh1, &thrsh1, 1) || !bus_.read(bus_.ctx, kRegThermThrsh2, &thrsh2, 1))
+      return fail(r, kRegThermThrsh1, 0, 0, "the thermal thresholds could not be read");
+    const bool lowered = put(r, kRegThermThrsh1, kThrshMask, revision == kRevisionV0p1 ? kOtst1MinV0p1 : kOtst1Min) &&
+                         put(r, kRegThermThrsh2, kThrshMask, kOtst2Min);
+    const bool read = lowered && bus_.read(bus_.ctx, kRegStatus2, &status2, 1);
+    const bool restored1 = put(r, kRegThermThrsh1, kThrshMask, uint8_t(thrsh1 & kThrshMask));
+    const bool restored = put(r, kRegThermThrsh2, kThrshMask, uint8_t(thrsh2 & kThrshMask)) && restored1;
+    if (!read) return fail(r, kRegStatus2, 0, 0, "STATUS2 could not be read at the lowest thresholds");
+    if ((status2 & kSts2Otst2) && ceilingMa > kOtst2CeilingMa) ceilingMa = kOtst2CeilingMa;
+    else if ((status2 & kSts2Otst1) && ceilingMa > kOtst1CeilingMa) ceilingMa = kOtst1CeilingMa;
+    return restored;
   }
 
   // Torch off: channels, module, current to the lowest step. Every step is tried even after a failure.
@@ -429,6 +453,7 @@ class Torch {
     unsigned ma = 0;
     Reason reason = Reason::none;   // why it is off (or why an on was refused)
     StepResult steps;           // the writes of this action
+    unsigned ceilingMa = kHardMaxMa;   // the thermal derating's allowance for this on
     bool cleanedUp = false;
     StepResult cleanup;         // explicit off after a failed activation
     bool sampled = false;
@@ -438,6 +463,7 @@ class Torch {
   Outcome checkBootState(uint64_t nowMs, const Survey &s)
   {
     ctl_.seed(s);
+    revision_ = s.revision;
     if (!s.moduleEn() && !s.chanEn()) return {};
     if (operational()) return turnOff(nowMs, Reason::bootFoundOn);
     // Startup may finish surveying while the power callback has control blocked.
@@ -464,9 +490,17 @@ class Torch {
       o.ma = ma_;
       return o;
     }
-    const uint8_t itarget = itargetForMa(clampMa(ma, kHardMaxMa));
+    StepResult derate;
+    if (!ctl_.thermalCeiling(revision_, o.ceilingMa, derate)) {
+      o.steps = derate;
+      o.reason = Reason::writeFailed;
+      return o;
+    }
+    const uint8_t itarget = itargetForMa(clampMa(ma, o.ceilingMa));
     mask_ = kSm8750ChannelMask;
     o.steps = ctl_.on(itarget, clampForMa(kHardMaxMa));
+    o.steps.writes += derate.writes;
+    o.steps.readbacks += derate.readbacks;
     unsigned unreadable = 0;
     Reason bad = Reason::writeFailed;
     if (o.steps.ok) {
@@ -571,7 +605,7 @@ class Torch {
   Controller ctl_;
   bool lit_ = false;
   unsigned ma_ = 0, unreadable_ = 0;
-  uint8_t itarget_ = 0, mask_ = 0;
+  uint8_t itarget_ = 0, mask_ = 0, revision_ = 0;
   uint64_t deadlineMs_ = 0;
   Reason lastReason_ = Reason::none, powerBlock_ = Reason::none;
 };

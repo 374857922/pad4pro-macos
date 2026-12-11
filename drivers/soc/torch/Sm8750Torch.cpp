@@ -199,7 +199,9 @@ void logOutcome(const char *what, const Torch::Outcome &o, unsigned askedMa)
     note("on: %u mA (4 x %u mA, itarget %u, clamp %u) for %s; %u writes, %u read back; status %02x %02x %02x rt %02x, enables %02x %02x",
          o.ma, o.ma / 4, itargetForMa(o.ma), clampForMa(kHardMaxMa), what, r.writes, r.readbacks, o.live.status1,
          o.live.status2, o.live.status3, o.live.rt, o.live.moduleEn, o.live.chanEn);
-    if (askedMa && askedMa != o.ma) note("on: %u mA asked, %u mA set (the limit is %u mA, 5 mA steps a channel)", askedMa, o.ma, kHardMaxMa);
+    if (askedMa && askedMa != o.ma)
+      note("on: %u mA asked, %u mA set (the limit is %u mA%s, 5 mA steps a channel)", askedMa, o.ma, o.ceilingMa,
+           o.ceilingMa < kHardMaxMa ? " after the module's over-temperature derating" : "");
     return;
   }
   note("off (%s): %s; %u writes, %u read back%s", what, reasonName(o.reason), r.writes, r.readbacks, r.ok ? "" : "; A STEP FAILED");
