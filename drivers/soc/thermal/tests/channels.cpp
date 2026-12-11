@@ -49,6 +49,7 @@ int main()
   const uint8_t found[kConfigBytes] = {0, 0, 0, 0xc3, 0, 0, 0};
   struct { const ChannelDesc &c; uint8_t bytes[kConfigBytes]; } expect[] = {
     {xo, {0x00, 0x80, 0x01, 0xdb, 0x80, 0x44, 0x02}},             // PMK8550 xo-therm, decimation 1360, settle 200 us
+    {skin, {0x01, 0x80, 0x01, 0xdb, 0x80, 0x44, 0x02}},           // PM8550 (SID 1) skin-therm, as xo-therm
     {connectors[0], {0x07, 0x80, 0x01, 0xd7, 0x80, 0x47, 0x02}},  // PMIH0108 (SID 7) channel 0x47, decimation 340
     {connectors[1], {0x07, 0x80, 0x01, 0xd7, 0x80, 0x4c, 0x02}},  // PMIH0108 (SID 7) channel 0x4c, decimation 340
   };
