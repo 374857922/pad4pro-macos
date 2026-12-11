@@ -87,69 +87,6 @@ volatile uint64_t native_data_persist_unmap_calls = 0, native_data_persist_unmap
                   native_data_persist_unmap_failures = 0;
 }
 
-// native-ram-trace=1 prints a short console line before and after each step
-// of the Data store's set-up: the waits for IOBSD and for NativeUfs's root layout, the GPT check, the window, the header and bitmap
-// I/O, the cache syncs, the disk's registration. Each line carries the milliseconds since the publish thread started, so a set-up
-// that stops names the step it stopped in and how long the steps before it took. Without the argument nothing is printed and the
-// set-up is unchanged (the same I/O in the same order; the trace only observes it).
-namespace {
-bool gStoreTrace;
-uint64_t gStoreTraceStart;
-__attribute__((format(printf, 1, 2))) void storeTrace(const char *format, ...)
-{
-  if (!gStoreTrace) return;
-  char prefix[64];
-  uint64_t ns = 0;
-  absolutetime_to_nanoseconds(mach_absolute_time() - gStoreTraceStart, &ns);
-  snprintf(prefix, sizeof prefix, "NativeRamBlock: store +%llu ms: ", ns / 1000000);
-  va_list ap;
-  va_start(ap, format);
-  erhai_log::vlogf(prefix, format, ap);
-  va_end(ap);
-}
-// One store call of the set-up, before (done false) or after it (done true, ok its result). The header block is described once read;
-// the bitmap gets a line at its first block, every 32nd and its last; the page area its first call; every failure its own line.
-void storeTraceIo(char op, uint64_t block, uint32_t count, uint64_t bitmapBlocks, bool done, bool ok, const void *data)
-{
-  if (!gStoreTrace) return;
-  const char *what = op == 'r' ? "read" : "write";
-  if (done && !ok) {
-    storeTrace("%s of block %llu (%u blocks) FAILED", what, block, count);
-    return;
-  }
-  if (block == 0) {
-    if (!done) {
-      storeTrace("%s the header (block 0)", op == 'r' ? "reading" : "writing");
-    } else if (op == 'w') {
-      storeTrace("header written");
-    } else {
-      persist::HeaderInfo info;
-      const int parsed = data ? persist::parseHeader(static_cast<const uint8_t *>(data), &info) : 1;
-      if (parsed == 1) storeTrace("header read: no store header (blank or foreign)");
-      else if (parsed == 2) storeTrace("header read: damaged (version, size or CRC)");
-      else
-        storeTrace("header read: SHNGDATA v1, %llu pages, seed %08x, generation %llu, flags %u", info.pages, persist::seedTag(info.seed),
-                   info.generation, info.flags);
-    }
-    return;
-  }
-  if (block <= bitmapBlocks) {
-    if (!done && block == 1)
-      storeTrace(op == 'r' ? "reading the bitmap (%llu blocks)" : "clearing the bitmap (%llu blocks, one FUA write each)", bitmapBlocks);
-    else if (done && block == bitmapBlocks)
-      storeTrace(op == 'r' ? "bitmap read (%llu blocks)" : "bitmap cleared (%llu blocks)", bitmapBlocks);
-    else if (done && block % 32 == 0)
-      storeTrace("bitmap block %llu of %llu %s", block, bitmapBlocks, op == 'r' ? "read" : "written");
-    return;
-  }
-  static bool pagesSeen;
-  if (!pagesSeen) {
-    if (done) pagesSeen = true;
-    storeTrace("%s page area block %llu (%u blocks)%s", what, block, count, done ? ": done (later page calls get no line)" : "");
-  }
-}
-}  // namespace
-
 class NativeRamBlock : public IOBlockStorageDevice {
   OSDeclareDefaultStructors(NativeRamBlock)
   BlockIOQueue<NativeRamBlock, 31, false> io = {};
@@ -646,30 +583,12 @@ class NativeRamBlock : public IOBlockStorageDevice {
   void storeUnmapOpen();
   void storeUnmapStatus();
   struct StoreOps {
-    // The set-up's calls get native-ram-trace=1's lines (attachStore sets traceBitmap to the bitmap's size); 0: none.
-    uint64_t traceBitmap = 0;
     bool read(uint64_t b, uint32_t n, void *d) {
       __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED);
-      if (!traceBitmap) return native_ufs_store_read(b, n, d);
-      storeTraceIo('r', b, n, traceBitmap, false, false, nullptr);
-      const bool ok = native_ufs_store_read(b, n, d);
-      storeTraceIo('r', b, n, traceBitmap, true, ok, d);
-      return ok;
+      return native_ufs_store_read(b, n, d);
     }
-    bool write(uint64_t b, uint32_t n, const void *s) {
-      if (!traceBitmap) return native_ufs_store_write(b, n, s);
-      storeTraceIo('w', b, n, traceBitmap, false, false, nullptr);
-      const bool ok = native_ufs_store_write(b, n, s);
-      storeTraceIo('w', b, n, traceBitmap, true, ok, s);
-      return ok;
-    }
-    bool sync() {
-      if (!traceBitmap) return native_ufs_store_sync();
-      storeTrace("cache sync");
-      const bool ok = native_ufs_store_sync();
-      storeTrace(ok ? "synced" : "cache sync FAILED");
-      return ok;
-    }
+    bool write(uint64_t b, uint32_t n, const void *s) { return native_ufs_store_write(b, n, s); }
+    bool sync() { return native_ufs_store_sync(); }
   };
   void persistFailed() { overlay.active = false; native_data_persist_state = 5; __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED); }
 public:
@@ -746,25 +665,20 @@ public:
     char ours[9], theirs[9] = "-";
     seedText(seedHash, ours);
     unsigned mode = &native_ufs_store_mode ? native_ufs_store_mode() : 0;
-    storeTrace("set-up: data-persist=%u, seed %s, %s disk", mode, ours, isBig ? "large" : sparse.pages ? "sparse" : "flat");
     // An empty seed is a system disk's: the disk is all in the store the installer wrote (PersistOverlay.h kSystem). The macos
     // partition holds only that store, so any other seed leaves it closed: no other store is ever made or replaced there.
     const bool systemSeed = isBig && !big.capacity;
     if (mode && (sparse.pages || isBig) && !systemSeed) {
       native_data_persist_state = 4;
-      storeTrace("window not opened: the seed is not a system disk's");
       IOLog("NativeRamBlock: seed %s is not a system disk's empty seed: the macos partition is not opened; Data is volatile\n", ours);
     } else if (mode && (sparse.pages || isBig) && &native_ufs_store_open && &native_ufs_store_read && &native_ufs_store_write &&
         &native_ufs_store_sync && &native_ufs_store_gpt_check) {
       uint64_t pages = (isBig ? big.bytes : sparse.bytes) / 4096, first = 0;
       const char *why = "";
       native_data_persist_pages = pages;
-      storeTrace("GPT check");
       native_data_persist_gpt = native_ufs_store_gpt_check();
-      storeTrace("GPT check: %u; opening the window (%llu blocks)", native_data_persist_gpt, persist::windowBlocks(pages));
       if (!native_ufs_store_open(persist::windowBlocks(pages), &first, &why)) {
         native_data_persist_state = 4;
-        storeTrace("window refused: %s", why);
         IOLog("NativeRamBlock: persistent store refused: %s\n", why);
       } else {
         native_data_persist_first_lba = first;
@@ -774,9 +688,6 @@ public:
         stage = static_cast<uint8_t *>(IOMallocZero(kStagePages * persist::kBlock));
         overlay.setDirtyBitmap(overlayDirty);
         StoreOps ops;
-        if (gStoreTrace) ops.traceBitmap = bb;
-        storeTrace("window open at LBA %llu; opening the store (%s, data-store-replace %#x, sheng-data-reset %d)", first,
-                   mode == 1 ? "read only" : "read-write", replaceRequested(), discardRequested() ? 1 : 0);
         const uint64_t bind = bindRequested();
         persist::Open result = overlayBits && stage ? overlay.open(ops, pages, seedHash, mode == 1, overlayBits, discardRequested(),
                                                                    replaceRequested(), bind, systemSeed)
@@ -787,11 +698,6 @@ public:
           IOLog("NativeRamBlock: data-store-lba=%llu: window at LBA %llu, store %s\n", bind, first,
                 overlay.boundElsewhere ? (overlay.boundLba ? "bound to another window: kept" : "not bound to a window: kept")
                 : result == persist::Open::Fresh ? "new, bound to it" : overlay.boundLba == bind ? "bound to it" : "-");
-        storeTrace("store opened: %s (header check %d, generation %llu, present %llu)",
-                   result == persist::Open::Resumed ? "resumed" : result == persist::Open::Fresh ? "fresh"
-                   : result == persist::Open::Blank ? "blank" : result == persist::Open::Kept ? "kept"
-                   : result == persist::Open::Missing ? "missing" : "FAILED",
-                   overlay.header, overlay.generation, overlay.present);
         native_data_persist_header = static_cast<uint32_t>(overlay.header);
         native_data_persist_flags = overlay.flags;
         native_data_persist_store_tag = persist::seedTag(overlay.storeSeed);
@@ -930,7 +836,6 @@ public:
                     "direct %d, seed %s, store seed %s, flags %u, generation %llu, present %llu",
                     native_data_persist_state, native_data_persist_header, native_data_persist_first_lba, native_data_persist_pages, direct,
                     ours, theirs, native_data_persist_flags, overlay.generation, overlay.present);
-    storeTrace("set-up done");
     IOLockUnlock(gate);
   }
 
@@ -1089,10 +994,6 @@ extern "C" int native_ufs_store_result(const char **why);   // NativeUfs
 static void publishWhenBSDMatched(void *argument, wait_result_t)
 {
   NativeRamBlock *ram = static_cast<NativeRamBlock *>(argument);
-  uint32_t trace = 0;
-  gStoreTrace = PE_parse_boot_argn("native-ram-trace", &trace, sizeof trace) && trace == 1;
-  gStoreTraceStart = mach_absolute_time();
-  storeTrace("publish thread: waiting for IOBSD");
   if (OSDictionary *matching = IOService::resourceMatching(kIOBSDKey)) {
     if (IOService *resources = IOService::waitForMatchingService(matching)) resources->release();
     matching->release();
@@ -1101,24 +1002,16 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
   // The store is part of NativeUfs's root layout: the disk is published only once NativeUfs has found it or failed for good, so APFS
   // never reads Data before its changed pages are attached.
   if (native_ufs_store_mode()) {
-    storeTrace("IOBSD matched; waiting for NativeUfs's root layout (data-persist=%u)", native_ufs_store_mode());
     if (OSDictionary *matching = IOService::resourceMatching("NativeUfsRoot")) {
       if (IOService *resources = IOService::waitForMatchingService(matching)) resources->release();
       matching->release();
     }
     const char *why = nullptr;
-    if (native_ufs_store_result(&why) < 0) {
-      ram->storeUnavailable(why ? why : "native-ufs-root=0");
-    }
-    storeTrace("root layout decided");
-  } else {
-    storeTrace("IOBSD matched; data-persist=0: no store to open");
+    if (native_ufs_store_result(&why) < 0) ram->storeUnavailable(why ? why : "native-ufs-root=0");
   }
   ram->attachStore();
-  ram->joinPower();   // native-ufs-suspend=1 with the store open read-write (PowerHold.h); else nothing
-  storeTrace("registering the disk");
+  ram->joinPower();   // UniXNU-piano: native-ufs-suspend=1 with the store open read-write (PowerHold.h); else nothing
   ram->registerService();
-  storeTrace("disk registered");
   ram->release();
 }
 
