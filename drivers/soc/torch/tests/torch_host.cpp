@@ -16,7 +16,7 @@ struct Fake {
     Bus bus() { return {this,read,write}; }
 };
 int main() {
-    static_assert(kDefaultLevel==0 && kDefaultOnMa==400 && kHardMaxMa==1000);
+    static_assert(kDefaultLevel==0 && kOnMa==1000 && kHardMaxMa==1000);
     static_assert(kSm8750ChannelMask==0x0f && kPair0Mask==0x09 && kPair1Mask==0x06);
     Fake f; Controller c(f.bus());
     for (unsigned ma=20;ma<=1000;ma+=20) {
@@ -27,14 +27,16 @@ int main() {
     }
     f.corrupt=true; assert(!c.on(19,49).ok); f.corrupt=false;
     auto off=c.off(); assert(off.ok && off.writes==off.readbacks && !f.reg[kRegChanEn]);
-    Torch torch(f.bus(),{},1000); Temperatures temp;
-    assert(torch.request(1,400,1,temp).lit);
+    Torch torch(f.bus());
+    assert(torch.request(1,400,1).lit);
     f.reg[kRegStatus2]=kSts2Otst1;
-    assert(!torch.poll(2,temp).lit && !f.reg[kRegChanEn]);
-    Fake hot; hot.reg[kRegStatus2]=kSts2Otst2; Torch guarded(hot.bus(),{},1000);
-    assert(!guarded.request(1,400,1,temp).lit);
-    Fake shorted; shorted.reg[kRegStatus1]=1; Torch fault(shorted.bus(),{},1000);
-    assert(!fault.request(1,400,1,temp).lit && !shorted.reg[kRegChanEn]);
-    assert(!bootSwitchEnabled(nullptr,"sm8750-torch"));
+    assert(!torch.poll(2).lit && !f.reg[kRegChanEn]);
+    Fake hot; hot.reg[kRegStatus2]=kSts2Otst2; Torch guarded(hot.bus());
+    assert(!guarded.request(1,400,1).lit);
+    Fake shorted; shorted.reg[kRegStatus1]=1; Torch fault(shorted.bus());
+    assert(!fault.request(1,400,1).lit && !shorted.reg[kRegChanEn]);
+    // No duration: lit until turned off, at the rated current when none is asked for.
+    Fake idle; Torch steady(idle.bus());
+    assert(steady.request(1,kOnMa,0).lit && steady.poll(1000000).lit && steady.ma()==kOnMa);
     puts("four-channel torch: PASS");
 }
