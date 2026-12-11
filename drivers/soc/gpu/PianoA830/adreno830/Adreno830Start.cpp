@@ -3134,6 +3134,19 @@ extern "C" uint32_t erhai_gpu_max_mhz(void)
 {
     return g830.oppMax.mhz();
 }
+/* The fused bin's GPU levels in kHz, lowest first, up to erhai_gpu_max_mhz (the thermal cooling states). Returns how many (at most
+ * capacity written); 0 before S0 selected the table. Lock-free. */
+extern "C" uint32_t erhai_gpu_levels_khz(uint32_t *khz,uint32_t capacity)
+{
+    const uint32_t top=erhai_gpu_max_mhz()*1000u;
+    uint32_t n=0;
+    for(uint32_t i=0;top && i<g830.votes.levels;++i)
+        if(g830.votes.level[i].khz<=top) {
+            if(khz && n<capacity)khz[n]=g830.votes.level[i].khz;
+            ++n;
+        }
+    return n;
+}
 extern "C" uint32_t erhai_gpu_irq_control(int value)
 {
     if(value>=0)__atomic_store_n(&runtimeIrqWanted,uint32_t(value),__ATOMIC_RELEASE);
