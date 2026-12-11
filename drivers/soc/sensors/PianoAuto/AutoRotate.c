@@ -10,7 +10,6 @@ void par_defaults(ParConfig *c)
     c->verify_ms = 2000;
     c->retry_first_ms = 2000;
     c->retry_max_ms = 60000;
-    c->give_up = 5;
     c->touch_retry_ms = 5000;
     c->cover_lock = PAR_LOCK_HOLD;
     c->unknown_cover_attached = 0;
@@ -36,7 +35,6 @@ void par_init(ParAgent *a, const ParConfig *c)
     a->manual_edge = PS_EDGE_NONE;
     a->failures = a->backoff_ms = 0;
     a->retry_at = 0;
-    a->gave_up = 0;
     a->touch = -1;
     a->touch_retry_at = 0;
     a->applies = a->confirmed = a->refused = a->unconfirmed = a->manual_changes = 0;
@@ -83,6 +81,10 @@ void par_edge(ParAgent *a, int edge, uint64_t now_ms)
 {
     (void)now_ms;
     if (edge < PS_EDGE_TOP || edge > PS_EDGE_RIGHT) edge = PS_EDGE_NONE;
+    if (edge != PS_EDGE_NONE && edge != a->edge) {   /* turned: a new request, not a retry of the failed one */
+        a->failures = a->backoff_ms = 0;
+        a->retry_at = 0;
+    }
     a->edge = edge;
     if (a->manual && edge != PS_EDGE_NONE && edge != a->manual_edge) a->manual = 0;   /* turned to another edge: automatic again */
 }
@@ -98,7 +100,6 @@ static void failed(ParAgent *a, uint64_t now)
     if (!a->backoff_ms) a->backoff_ms = a->cfg.retry_first_ms;
     else a->backoff_ms = a->backoff_ms > a->cfg.retry_max_ms / 2 ? a->cfg.retry_max_ms : a->backoff_ms * 2;
     a->retry_at = now + a->backoff_ms;
-    if (a->failures >= a->cfg.give_up) a->gave_up = 1;
     a->rot.rotation = a->shown;
 }
 
@@ -164,10 +165,6 @@ ParDecision par_step(ParAgent *a, uint64_t now_ms, int can_apply)
         d.why = "the rotation asked for did not show: backing off";
         return d;
     }
-    if (a->gave_up) {
-        d.why = "automatic rotation given up after repeated failures";
-        return d;
-    }
     if (a->shown < 0) {
         d.why = "the rotation shown is not known yet";
         return d;
@@ -219,7 +216,7 @@ uint64_t par_deadline(const ParAgent *a, uint64_t now_ms)
     if (a->asked >= 0) {
         const uint64_t verify = a->asked_ms + a->cfg.verify_ms;   /* read it back every 250 ms until then */
         TAKE(now_ms + 250 < verify ? now_ms + 250 : verify);
-    } else if (!a->gave_up && a->shown >= 0) {
+    } else if (a->shown >= 0) {
         const int cover = cover_now(a, now_ms);
         uint64_t at = 0;
         if (cover == 1) {

@@ -153,8 +153,6 @@ static void restart(SsEngine *e, int i, uint64_t at)
 {
     SsChannel *ch = &e->ch[i];
     PasStream *s = stream_of(e, i);
-    /* FAILED is for this boot, even if a port/service/SUID is replaced. */
-    if (s->state == PAS_FAILED) return;
     if (i == SS_LIGHT) light_invalid(e, 0);
     if (s->sessions || s->outstanding != PAS_ACT_NONE) ch->restarts++;
     pas_init(s, &e->cfg.stream);
@@ -328,14 +326,13 @@ static void result(SsEngine *e, int ok)
     if (e->ops->result) e->ops->result(e->ops->context, ok);
 }
 
-/* Logs the stream's transitions and tells the guard about timeouts; a failed stream's outputs go to rest. */
+/* Logs the stream's transitions and tells the guard about timeouts. */
 static void observe(SsEngine *e, int i, uint64_t at)
 {
     SsChannel *ch = &e->ch[i];
     PasStream *s = stream_of(e, i);
     SntText t;
-    if (i == SS_LIGHT && (s->state == PAS_FAILED || s->dirty ||
-        (s->state != PAS_ON && s->state != PAS_ENABLING))) light_invalid(e, s->state == PAS_FAILED);
+    if (i == SS_LIGHT && (s->dirty || (s->state != PAS_ON && s->state != PAS_ENABLING))) light_invalid(e, 0);
     if (s->timeouts != ch->timeouts_seen) {
         ch->timeouts += s->timeouts - ch->timeouts_seen;
         ch->timeouts_seen = s->timeouts;
@@ -375,13 +372,6 @@ static void observe(SsEngine *e, int i, uint64_t at)
         snt_kd(&t, "session", s->sessions);
         snt_kd(&t, "samples_total", ch->samples);
         emit(e, i, &t, at, 0);
-    } else if (s->state == PAS_FAILED) {
-        snt_str(&t, "failed for the boot (");
-        snt_udec(&t, s->fails);
-        snt_str(&t, " failures in a row); its outputs at rest");
-        emit(e, i, &t, at, 1);
-        if (i == SS_LIGHT) light_invalid(e, 1);
-        else set_edge(e, PS_EDGE_NONE, at);
     }
 }
 
@@ -615,7 +605,7 @@ int ss_idle(const SsEngine *e)
         const SsChannel *ch = &e->ch[i];
         const PasStream *s = cstream_of(e, i);
         if (!ch->open || !ch->up) continue;
-        if (s->outstanding != PAS_ACT_NONE || s->dirty || (s->state != PAS_OFF && s->state != PAS_FAILED)) return 0;
+        if (s->outstanding != PAS_ACT_NONE || s->dirty || s->state != PAS_OFF) return 0;
     }
     return 1;
 }
@@ -626,7 +616,7 @@ void ss_force_off(SsEngine *e)
         SsChannel *ch = &e->ch[i];
         const PasStream *s = stream_of(e, i);
         if (!ch->open || !ch->up) continue;
-        if (s->outstanding == PAS_ACT_NONE && !s->dirty && (s->state == PAS_OFF || s->state == PAS_FAILED)) continue;
+        if (s->outstanding == PAS_ACT_NONE && !s->dirty && s->state == PAS_OFF) continue;
         const uint64_t at = now(e);
         SntText t;
         snt_str(line(e, i, &t), "not off in time: its port closed (the hub drops a gone client's requests)");

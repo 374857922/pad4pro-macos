@@ -47,7 +47,7 @@ typedef struct {
     int edge;                            /* piano-sensors-edge: PS_EDGE_* (ps_edge_name), PS_EDGE_NONE while the stream is off */
     uint64_t seq;                        /* piano-sensors-seq: moves with every change of the outputs */
     unsigned changed;                    /* SS_OUT_*: what moved in this publication */
-    int light_valid, light_fault;         /* lux belongs to this live session; fault latches for the boot */
+    int light_valid, light_fault;         /* lux belongs to this live session; fault: the sensors are turned off for the boot */
     uint32_t light_session;
 } SsOutputs;
 

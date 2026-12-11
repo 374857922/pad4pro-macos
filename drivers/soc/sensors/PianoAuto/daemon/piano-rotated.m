@@ -5,7 +5,7 @@
 //   reads    PianoSensors' "piano-sensors-edge" (its level 4: "top", "left", "bottom", "right", "none"; a number 0..3 is taken
 //            too) whenever its "piano-sensors-seq" moves, polled every 250 ms only while that can matter (PianoSensors at level 4,
 //            the cover not attached; every 5 s while the display sleeps): PianoSensors sets its properties without a notification
-//            (sensors.md section 5) and is found by class even unregistered; PianoKeyboard's "piano-keyboard-attached" (0/1) on each
+//            (sensors.md section 5) and is found by IOKit matching; PianoKeyboard's "piano-keyboard-attached" (0/1) on each
 //            kIOMessageServicePropertyChange it sends;
 //   decides  AutoRotate.c over SensorsPolicy's ps_rotation_step, the functions the host tests run;
 //   rotates  WindowServer's own rotation of the panel's display, the one System Settings > Displays > Rotation sets. No public API
@@ -54,8 +54,6 @@
 #define SEQ_PROPERTY "piano-sensors-seq"
 #define SENSORS_LEVEL_PROPERTY "piano-sensors"
 #define COVER_PROPERTY "piano-keyboard-attached"
-// NativeGopDisplay's ProductAttributes: ManufacturerID "XMI" (EISA: X=24, M=13, I=9), ProductID 0x8750.
-static const uint32_t kPanelVendor = (24u << 10) | (13u << 5) | 9u, kPanelModel = 0x8750;
 
 static os_log_t gLog;
 static int gStderr, gLevel, gTestEdges, gRunning;   // gRunning: the agent's loop (not --probe / --set)
@@ -154,8 +152,10 @@ static CGDirectDisplayID panelDisplay(void)
     uint32_t n = 0;
     if (CGGetOnlineDisplayList(8, ids, &n) != kCGErrorSuccess) n = 0;
     for (uint32_t i = 0; i < n; ++i)
-        if (CGDisplayVendorNumber(ids[i]) == kPanelVendor && CGDisplayModelNumber(ids[i]) == kPanelModel) return ids[i];
-    return n == 1 ? ids[0] : CGMainDisplayID();
+        if (CGDisplayIsBuiltin(ids[i])) return ids[i];
+    static int told;
+    if (!told++) note("no built-in display among %u online displays: nothing is rotated", n);
+    return kCGNullDirectDisplay;
 }
 
 static int degreesShown(CGDirectDisplayID d)
@@ -271,7 +271,7 @@ typedef struct {
     io_object_t interest;
     io_iterator_t matching;
 } Watched;
-static Watched gSensors = {"PianoSensors", 0, 0, 0}, gKeyboard = {"PianoKeyboard", 0, 0, 0}, gTouch = {"PianoTouch", 0, 0, 0};
+static Watched gSensors = {"PianoSensors", 0, 0, 0}, gKeyboard = {"ErhaiKeyboard", 0, 0, 0}, gTouch = {"ErhaiTouchHID", 0, 0, 0};
 static IONotificationPortRef gPort;
 
 static int readNumber(io_service_t s, const char *key, long *out)
@@ -308,23 +308,6 @@ static int readEdge(io_service_t s)
     return edge;
 }
 
-// A service by class even when it never called registerService (matching finds registered ones only): the service plane, walked.
-static io_service_t findByClass(const char *cls)
-{
-    io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
-    io_iterator_t it = 0;
-    io_service_t found = 0;
-    if (root && IORegistryEntryCreateIterator(root, kIOServicePlane, kIORegistryIterateRecursively, &it) == KERN_SUCCESS) {
-        for (io_object_t o; !found && (o = IOIteratorNext(it));) {
-            if (IOObjectConformsTo(o, cls)) found = o;
-            else IOObjectRelease(o);
-        }
-        IOObjectRelease(it);
-    }
-    if (root) IOObjectRelease(root);
-    return found;
-}
-
 static int pushTouch(int degrees)
 {
     static int failures, failedDegrees = -1;
@@ -352,7 +335,6 @@ static int pushTouch(int degrees)
 // ------------------------------------------------------------------------------------------------------------- the policy
 static CFRunLoopTimerRef gTimer, gSensorsTimer;
 static long gSensorsSeq = -1;
-static unsigned gSensorsLookups;
 static int gInPolicy, gAgain, gLastShown = -2, gLastWant = -2, gLastEdge = -2, gLastCover = -2;
 static const char *gLastWhy;
 
@@ -440,15 +422,10 @@ static void readInputs(void)
 }
 
 // PianoSensors' properties come without a notification: its sequence every 250 ms while an edge can matter (level 4, the cover not
-// attached, the display awake; every 5 s while it sleeps), never otherwise. Not found yet: looked for every 30 s, 20 times.
+// attached, the display awake; every 5 s while it sleeps), never otherwise. PianoSensors itself is found by its matching notification.
 static void sensorsTick(void)
 {
     double next = 0;
-    if (!gSensors.service && !gTestEdges && gSensorsLookups < 20) {
-        ++gSensorsLookups;
-        if ((gSensors.service = findByClass(gSensors.cls))) note("found %s (not registered: by class)", gSensors.cls);
-        else next = 30;
-    }
     long level = 0, seq = -1;
     const int wanted = gRunning && !gTestEdges && gSensors.service && readNumber(gSensors.service, SENSORS_LEVEL_PROPERTY, &level) &&
                        level >= 4 && gLastCover != PAR_COVER_ATTACHED;
@@ -487,6 +464,7 @@ static void interest(void *ctx, io_service_t service, natural_t type, void *argu
     if (gRunning && (type == kIOMessageServicePropertyChange || type == kIOMessageServiceIsTerminated)) {
         readInputs();
         runPolicy();
+        if (w == &gSensors && type == kIOMessageServiceIsTerminated) sensorsTick();
     }
 }
 
@@ -505,6 +483,7 @@ static void matched(void *ctx, io_iterator_t iterator)
     if (gRunning) {
         readInputs();
         runPolicy();
+        if (w == &gSensors) sensorsTick();
     }
 }
 
@@ -543,7 +522,7 @@ static void probe(void)
         const CGRect b = CGDisplayBounds(ids[i]);
         printf("  display %#x: vendor %#x model %#x%s, %.0fx%.0f points, rotation %.0f degrees, %s%s\n", ids[i], CGDisplayVendorNumber(ids[i]),
                CGDisplayModelNumber(ids[i]),
-               CGDisplayVendorNumber(ids[i]) == kPanelVendor && CGDisplayModelNumber(ids[i]) == kPanelModel ? " (the panel)" : "",
+               CGDisplayIsBuiltin(ids[i]) ? " (built in)" : "",
                b.size.width, b.size.height, CGDisplayRotation(ids[i]), CGDisplayIsAsleep(ids[i]) ? "asleep" : "awake",
                ids[i] == CGMainDisplayID() ? ", main" : "");
     }
@@ -556,7 +535,6 @@ static void probe(void)
                display ? ((int (*)(id, SEL))objc_msgSend)(display, gMp.get) : -1, mpBool(display, gMp.sensor, -1));
     }
     long v = -1;
-    if (!gSensors.service) gSensors.service = findByClass(gSensors.cls);
     long level = 0, seq = -1;
     printf("  PianoSensors: %s, level %ld, %s %s, %s %ld\n", gSensors.service ? "found" : "not found",
            readNumber(gSensors.service, SENSORS_LEVEL_PROPERTY, &level) ? level : 0L, EDGE_PROPERTY,

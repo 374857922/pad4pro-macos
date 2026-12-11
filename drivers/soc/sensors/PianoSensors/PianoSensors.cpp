@@ -508,13 +508,13 @@ void loadPack()
   }
   uint32_t lun = 0;
   uint64_t first = 0, blocks = 0;
-  for (unsigned waited = 0; !native_ufs_part_find(SL_PARTITION, &lun, &first, &blocks); ++waited) {
-    if (waited >= 120) {
-      strlcpy(gPackText, "no ESP partition (NativeUfs did not publish \"" SL_PARTITION "\" within 120 s)", sizeof gPackText);
-      __atomic_store_n(&gPackState, SL_NOT_FOUND, __ATOMIC_RELEASE);
-      return;
-    }
-    IOSleep(1000);
+  // NativeUfs matches the same root device at a higher probe score and starts first, so its bring-up is decided by now.
+  if (!native_ufs_part_find(SL_PARTITION, &lun, &first, &blocks)) {
+    strlcpy(gPackText, "no ESP partition (\"" SL_PARTITION "\" not in the UFS partition tables, or the UFS host is down)", sizeof gPackText);
+    note("pack: %s", gPackText);
+    __atomic_store_n(&gPackState, SL_NOT_FOUND, __ATOMIC_RELEASE);
+    wake(&gRpcEvents, kEvPack);
+    return;
   }
   Partition *part = IOMallocType(Partition);
   FatVolume *volume = IOMallocType(FatVolume);
@@ -716,7 +716,7 @@ void stopAlsService()
 
 void syncAlsService()
 {
-  if (gArgs.als == 0 || gEngine->off || gEngine->light.stream.state == PAS_FAILED) {
+  if (gArgs.als == 0 || gEngine->off) {
     stopAlsService();
     return;
   }

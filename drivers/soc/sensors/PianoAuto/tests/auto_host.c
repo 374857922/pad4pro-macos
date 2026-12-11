@@ -213,7 +213,7 @@ static void test_rotate(void)
     par_observed(&a, 90, 0);
     CHECK(at(1500).apply == 0);
 
-    // refused: backoff 2, 4, 8, 16 s, then given up (5 in a row); the policy still says what it wants
+    // refused: backoff 2, 4, 8, 16, 32, 60 s while it keeps failing; turning to another edge asks at once
     start(&c);
     par_edge(&a, PS_EDGE_LEFT, 1000);
     CHECK(at(1000).apply == -1 && at(1600).apply == 90);
@@ -222,13 +222,16 @@ static void test_rotate(void)
     d = at(2700);                                    // past the minimum interval, inside the backoff
     CHECK(d.apply == -1 && d.want == 90 && par_deadline(&a, 2700) == 3600);
     uint64_t t = 3600;
-    for (uint32_t backoff = 4000; a.failures < 5; backoff *= 2) {
+    for (uint32_t backoff = 4000; a.failures < 8; backoff = backoff * 2 > 60000 ? 60000 : backoff * 2) {
         CHECK(at(t).apply == 90);
         par_applied(&a, 90, 0, t);
-        if (a.failures < 5) CHECK(a.retry_at == t + backoff);
+        CHECK(a.retry_at == t + backoff);
         t = a.retry_at;
     }
-    CHECK(a.gave_up && a.refused == 5 && at(t + 100000).apply == -1);
+    CHECK(a.refused == 8 && at(t).apply == 90);
+    par_applied(&a, 90, 0, t);
+    par_edge(&a, PS_EDGE_RIGHT, t + 10);
+    CHECK(a.failures == 0 && at(t + 2010).apply == 270);
     // unconfirmed: taken but never shown -> a failure at the verify deadline, then tried again after the backoff
     start(&c);
     par_edge(&a, PS_EDGE_LEFT, 1000);
@@ -310,9 +313,7 @@ static void test_android_als(void)
     pas_sent(&l.stream, PAS_ACT_ENABLE, 6);
     CHECK(pal_event(&l, sfx_float_from_ratio(15000, 1), 7) == (int32_t)pa_sdr_permille(1952) && l.lux == 11165);
     CHECK(l.stream.sessions == 2 && !pal_select_curve(&l, PS_ALS_REFERENCE, 1, 921));
-    l.stream.state = PAS_FAILED;
-    CHECK(pal_select_curve(&l, PS_ALS_LEGACY, 2, 921) && l.stream.state == PAS_FAILED);
-    CHECK(pal_event(&l, 0, 8) == -1 && pal_tick(&l, 20000) == -1);
+    CHECK(pal_select_curve(&l, PS_ALS_LEGACY, 2, 921));
 }
 
 int main(void)

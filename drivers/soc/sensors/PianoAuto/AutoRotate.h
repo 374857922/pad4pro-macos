@@ -8,7 +8,7 @@
  *     rotation made while attached is turned back, PAR_LOCK_HOLD); detached, the sensor counts again only after detach_hold_ms (a
  *     cover being put on or taken off makes and breaks its contacts) and an edge that settled afresh;
  *   - what is shown: every rotation asked for must be read back within verify_ms; a refused or unconfirmed one backs off (2 s, doubling
- *     to 60 s) and give_up failures in a row end automatic rotation for the session; a rotation made by someone else (System Settings)
+ *     to 60 s), and turning the tablet to another edge asks at once; a rotation made by someone else (System Settings)
  *     is adopted, and automatic rotation then waits until the tablet is turned to another edge;
  *   - touch: PianoTouch is told the rotation shown, never one only asked for, again after every change (TouchRotation.h).
  * Rotations are CGDisplayRotation's degrees (clockwise; 90 = the panel's left edge up). Portable C, integer only, no C library;
@@ -33,7 +33,6 @@ typedef struct {
     uint32_t detach_hold_ms;       /* 1500 */
     uint32_t verify_ms;            /* 2000: a rotation not read back by then has failed */
     uint32_t retry_first_ms, retry_max_ms;   /* 2000, 60000 */
-    uint32_t give_up;              /* 5 failures in a row: automatic rotation off until the agent restarts */
     uint32_t touch_retry_ms;       /* 5000: PianoTouch not there or refusing */
     int cover_lock;                /* PAR_LOCK_HOLD */
     int unknown_cover_attached;    /* 0: no PianoKeyboard (or no answer) counts as detached */
@@ -53,7 +52,6 @@ typedef struct {
     int manual, manual_edge;       /* someone else rotated: automatic rotation waits for an edge other than manual_edge */
     uint32_t failures, backoff_ms;
     uint64_t retry_at;
-    int gave_up;
     int touch;                     /* degrees PianoTouch was told, -1 none */
     uint64_t touch_retry_at;
     uint32_t applies, confirmed, refused, unconfirmed, manual_changes;

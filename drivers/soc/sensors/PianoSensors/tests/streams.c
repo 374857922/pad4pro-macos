@@ -786,19 +786,16 @@ static void test_guard(void)
     run(1200);
     CHECK(hub[SS_LIGHT].enables == enables + 2 && hub[SS_LIGHT].enabled && eng.light.stream.state == PAS_ON && !eng.light.stream.dirty);
     CHECK(clean() == 0);
-    // the hub refuses every enable: the stream fails for the boot and latches light_fault
+    // the hub refuses every enable: the stream keeps asking with its backoff, and streams once the hub takes it again
     hub[SS_LIGHT].refuse = 1;
     ss_service(&eng, SS_LIGHT, 1, 2);            // a restart of the service: a fresh client, which the hub now refuses
     hub[SS_LIGHT].enabled = 0;
     run(70000);
-    CHECK(eng.light.stream.state == PAS_FAILED && out.light_fault && !out.light_valid && hub[SS_LIGHT].enables == enables + 2 + 6);
-    run(70000);
-    CHECK(hub[SS_LIGHT].enables == enables + 8);
-    ss_service(&eng, SS_LIGHT, 1, 3);
-    conditions(0, 0, 0, 0, 0);
-    conditions(1, 0, 1, 1, 0);
-    run(1000);
-    CHECK(eng.light.stream.state == PAS_FAILED && out.light_fault && !out.light_valid);
+    CHECK(eng.light.stream.state != PAS_ON && !out.light_fault && !out.light_valid && hub[SS_LIGHT].enables >= enables + 2 + 6);
+    hub[SS_LIGHT].refuse = 0;
+    run(33000);
+    CHECK(eng.light.stream.state == PAS_ON && hub[SS_LIGHT].enabled);
+    CHECK(eng.light.stream.fails == 0 && !eng.light.stream.dirty);
     // a strike: nothing more is sent, packets are ignored, the outputs at rest; the ports that carried a request are closed when the
     // glue says the DSP may still be told
     fresh(&cfg);

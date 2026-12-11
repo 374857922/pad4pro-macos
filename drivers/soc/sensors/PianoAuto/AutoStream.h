@@ -20,8 +20,8 @@
  *     before the next enable; a late answer is ignored;
  *   - an error event of the hub about the stream (message 130) is a failure that also leaves the hub's state unknown: its events are
  *     dropped, and once no request is out a disable goes out first (after the backoff), then a fresh enable;
- *   - failures back off (retry_first_ms doubling to retry_max_ms); failures in a row end the stream for the boot (PAS_FAILED), and the
- *     guard (SensorsGuard) still counts each one.
+ *   - failures back off (retry_first_ms doubling to retry_max_ms) while the stream is wanted; the next open (want rising) or a
+ *     restart on a reappearing port starts without the backoff. The guard (SensorsGuard) still counts each one.
  * Portable C, integer only, no allocation, no C library; host-tested (tests/stream_tests.h). */
 #ifndef PIANO_AUTO_STREAM_H
 #define PIANO_AUTO_STREAM_H
@@ -30,7 +30,7 @@
 extern "C" {
 #endif
 
-enum {PAS_OFF = 0, PAS_ENABLING = 1, PAS_ON = 2, PAS_DISABLING = 3, PAS_FAILED = 4};
+enum {PAS_OFF = 0, PAS_ENABLING = 1, PAS_ON = 2, PAS_DISABLING = 3};
 enum {PAS_ACT_NONE = 0, PAS_ACT_ENABLE = 1, PAS_ACT_DISABLE = 2};
 enum {PAS_EV_DROP = 0, PAS_EV_USE = 1, PAS_EV_FIRST = 2};
 
@@ -39,7 +39,6 @@ typedef struct {
     uint32_t first_event_ms;         /* 3000 */
     uint32_t rearms;                 /* 2 */
     uint32_t retry_first_ms, retry_max_ms;   /* 1000, 32000 */
-    uint32_t failures;               /* 6 in a row: PAS_FAILED */
 } PasConfig;
 
 typedef struct {
@@ -69,7 +68,7 @@ void pas_sent(PasStream *s, int action, uint64_t now_ms);
 void pas_response(PasStream *s, int ok, uint64_t now_ms);
 /* An event (an indication with this client's samples): PAS_EV_DROP, PAS_EV_USE, PAS_EV_FIRST. */
 int pas_event(PasStream *s, uint64_t now_ms);
-/* An error event of the hub about this stream (message 130): a failure (backoff, counted toward PAS_FAILED), the hub's state unknown
+/* An error event of the hub about this stream (message 130): a failure (backoff), the hub's state unknown
  * (events dropped; a disable before the next enable). An enable out stays out: its answer ends it, and a success then does not reset
  * the backoff the error started. */
 void pas_error(PasStream *s, uint64_t now_ms);
