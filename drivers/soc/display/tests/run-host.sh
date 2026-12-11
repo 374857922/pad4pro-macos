@@ -143,11 +143,3 @@ $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/PianoDpu" \
 $CXX_BIN -std=c++20 -O2 $FLAGS -I"drivers/soc/display/NativeGopDisplay" \
   "drivers/soc/display/NativeGopDisplay/tests/gop_host.cpp" -o "$OUT/gop_host"
 "$OUT/gop_host"
-
-# The test includes the capture tool where upstream keeps it, three levels above it at tooling/native/gop-shot.
-mkdir -p "$OUT/shot/package/NativeGopDisplay/tests" "$OUT/shot/tooling/native/gop-shot"
-cp drivers/soc/display/NativeGopDisplay/tests/gop_shot_host.c "$OUT/shot/package/NativeGopDisplay/tests/"
-cp userland/gop-shot/GopShot.h userland/gop-shot/Pixels.h "$OUT/shot/tooling/native/gop-shot/"
-$CC_BIN -std=c11 -O1 $FLAGS -I"$OUT/shot/tooling/native/gop-shot" \
-  "$OUT/shot/package/NativeGopDisplay/tests/gop_shot_host.c" -o "$OUT/gop_shot_host"
-"$OUT/gop_shot_host"

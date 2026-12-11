@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../../tooling/native/gop-shot/Pixels.h"
+#include "../Pixels.h"
 
 _Static_assert(sizeof(GopShotHeader) == 24, "version 2 header size");
 
