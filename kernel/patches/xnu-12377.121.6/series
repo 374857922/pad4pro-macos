@@ -140,3 +140,4 @@ local/arm64-hold-the-SoCCP-s-bus-path-asleep-until-it-parks-in-D3.patch
 local/arm64-keep-the-SoCCP-gate-open-once-its-image-has-parked.patch
 local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch
 local/arm64-honour-a-driver-s-sleep-cancel-without-a-boot-argument.patch
+local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch
