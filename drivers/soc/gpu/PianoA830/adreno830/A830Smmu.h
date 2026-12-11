@@ -18,12 +18,12 @@
  * step.
  *
  * Profiles (A830Profile.h, read once by init()):
- *  - annibale (default): what the REDMI K90 port proved on the same SoC (kernel-sequences 7.4-7.6, section 14 rows 9, 11, 12,
+ *  - annibale (1): what the REDMI K90 port proved on the same SoC (kernel-sequences 7.4-7.6, section 14 rows 9, 11, 12,
  *    13). Both banks get SCTLR 0x27 (no CFIE, HUPCF or ASIDPNE), TCR 0x00803519 (T0SZ 25, EPD1, no TTBR1 walk fields),
  *    TTBR1 0 and MAIR0 0xF404FF44; ACTLR is written on the GPU bank only; every TLB invalidation is a 32-bit TLBIASID of
  *    the bank's ASID followed by TLBSYNC (also for the VM's transactions, see tableIo); sACR is never written and sGFSR
  *    never written back; 710/712 are not attached (poll() reads the FSRs). The ASID stays CB + 1 (row 11).
- *  - design (0): ARCHITECTURE 4.5.3-4.5.7 as written: SCTLR 0x1167, the kit's TCR (CB0 with the TTBR1 guard fields),
+ *  - design (0, default): ARCHITECTURE 4.5.3-4.5.7 as written: SCTLR 0x1167, the kit's TCR (CB0 with the TTBR1 guard fields),
  *    MAIR0 0xFF44, ACTLR on both banks, TLBIALL, sACR.CACHE_LOCK cleared, sGFSR written back, 710/712 attached.
  *
  * Register access: every access goes through the injected ArmSmmu4KIo; on the device A830SmmuBindMmio binds out-of-line

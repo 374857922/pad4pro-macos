@@ -40,7 +40,7 @@ enum Adreno830Knob : uint32_t {
     /* M13 single-variable switches the design leaves unnamed (IMPLEMENTATION_PLAN M13 c, e, f; ARCHITECTURE 4.4.2, 4.17):
      * all default to the design's P0 (no slumber, no IFPC, no CX_AHB timeout detection). */
     Adreno830KnobSlumber,Adreno830KnobIfpc,Adreno830KnobAhbTimeout,
-    /* The bring-up profile (A830Profile.h): 1 annibale (default), 0 design; S0 checks it and sets adreno830_profile_value
+    /* The bring-up profile (A830Profile.h): 0 design (default), 1 annibale; S0 checks it and sets adreno830_profile_value
      * before anything reads it. HWSCHED is reserved: 0 only, S0 refuses anything else (reason 24) until the GMU hardware
      * scheduler is built (annibale kernel-sequences section 14 row 1: RB is the main line, HWSCHED the proven fallback). */
     Adreno830KnobProfile,Adreno830KnobHwsched,
@@ -159,7 +159,7 @@ inline constexpr const char *Adreno830SystemDiagName="pagani-diag";
 /* Defaults of ARCHITECTURE 3.6: the host rail and DDR votes the author's build was measured with (rails 1, DDR level 11,
  * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0, the 16 GiB CB0 aperture (2026-10-31: 32 client windows;
  * the context falls back to 4 GiB by itself without a 34-bit input or its 32 MiB of tables, pagani-gpu-va=4 asks for it). coherent defaults
- * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to annibale. The
+ * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to the design. The
  * DCVS maximum knob's value applies only when pagani-gpu-dcvs-max is given (the flag bit tells the two apart); otherwise
  * the ceiling is the selected table's top (A830Dcvs). The register trace is on while the bring-up runs on hardware (it
  * writes nothing unless BootProgress's ramoops log runs). pagani-gpu-maxlevel 0: no lower ceiling; pagani-gpu-irq 0: polled
@@ -174,7 +174,7 @@ static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
      * back to 64, 16, then 4 GiB. pagani-gpu-va=64 is the 2026-11-22 table (1 GiB ordinary windows), the A/B switch. */
     knobs->va=256;
 #endif
-    knobs->profile=A830ProfileAnnibale;knobs->hwsched=0;knobs->trace=1;knobs->kopt=NativeAdrenoKoptAll;
+    knobs->profile=A830ProfileDesign;knobs->hwsched=0;knobs->trace=1;knobs->kopt=NativeAdrenoKoptAll;
 }
 
 /* Fill board->knobs, board->flags and board->pool_mib from a boot-argument getter (PE_parse_boot_argn on the device, a table in
