@@ -1335,12 +1335,12 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         # (read-only in PianoA830, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
         # piano-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
         # (piano-llcc-early=0 skips that).
-        args += (f' piano-policy=2 piano-policy-gpu-mhz=0 piano-sleep=1 piano-sleep-state=3 piano-sleep-poll=250'
+        args += (f' piano-policy=2 piano-sleep=1 piano-sleep-state=3 piano-sleep-poll=250'
                  f' piano-llcc-island=0 piano-llcc-island-live=1 piano-sleep-wake=0x3'
                  f' piano-policy-lid={int(sleep_cfg["lid_enabled"])} piano-policy-lid-sleep-ac=1'
                  f' piano-sleep-hall-gpio={sleep_cfg["hall_gpio"]} piano-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
-                 f' piano-gpu-suspend=1 piano-gpu-cohtest=1 native-ufs-suspend=1 piano-wifi-sleepoff=2 sm8750-bt=5')
-        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 native-gop-display-120=1 piano-dpu-pcc=1 piano-dpu-ahb-vote=1 piano-dpu-clean-skip=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2 piano-dp=1'
+                 f' piano-gpu-suspend=1 piano-gpu-cohtest=1 native-ufs-suspend=1 piano-wifi-sleepoff=2 sm8750-bt=1')
+        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 piano-dpu-pcc=1 piano-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.

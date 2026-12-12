@@ -235,8 +235,7 @@ def backlight():
 
 def storage_driver(persistent=False):
     includes = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
-    defines = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'NATIVE_UFS_SM8750=1',
-               'NATIVE_UFS_UNVERIFIED_ROOT=1']
+    defines = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
     if persistent:
         defines.append('NATIVE_UFS_DATA_WRITES=1')
     # The driver publishes no block device of its own (the system disk is NativeRamBlock's), so upstream's link

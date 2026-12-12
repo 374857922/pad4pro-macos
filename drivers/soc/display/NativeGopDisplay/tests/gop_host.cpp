@@ -21,7 +21,7 @@
 //     behind the text with black stroke lines through it (the bluish background of 2026-11-12, reproduced).
 //   - the copy's prepare of a surface PianoDpu's window also holds (pianoPrepareSurface against XNU's read-only rule): never refused,
 //     whichever came first and however the other prepared it (the black copies after the first flips of 2026-11-15, reproduced).
-//   - the fixed refresh contract (GopRefresh.h, native-gop-display-120=1): the 32.32 periods against the family's own constants (60 Hz
+//   - the fixed refresh contract (GopRefresh.h): the 32.32 periods against the family's own constants (60 Hz
 //     0x04444444, 24 Hz 0x0aaaaaaa), 120 Hz min = max = 0x02222222 and 8333333 ns, the accepted range, and the VBL tick's absolute
 //     deadlines (phase kept across mid-period re-arms, missed ticks skipped without a burst, a fresh grid after a long stall).
 //   c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I.. gop_host.cpp -o /tmp/gop_host && /tmp/gop_host
