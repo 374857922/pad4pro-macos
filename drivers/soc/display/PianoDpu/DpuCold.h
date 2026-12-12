@@ -150,9 +150,10 @@ constexpr bool rebuiltAsRead(uint32_t off) { return off != slices::kDsiTpgCtrl &
 // PHY_STATUS bit 0 (REFGEN ready), GLBL_DIGTOP_SPARE10 (the REFGEN vote); lane LPRX_CTRL; PLL SYSTEM_MUXES, COMMON_STATUS_ONE bit 0.
 constexpr uint32_t kPhyClkCfg0 = 0x010, kPhyClkCfg1 = 0x014, kPhyRbuf = 0x01c, kPhyCtrl3 = 0x030, kPhyPllCntrl = 0x03c,
                    kPhyLaneCtrl0 = 0x0a0, kPhyDigReset = 0x128, kPhyStatus = 0x140, kPhyRefgen = 0x1ac;
-constexpr uint32_t kPhyClkEn = 1u << 5, kPhyPllBias = 1u << 5, kPhyLanesOn = 0x1fu;
+constexpr uint32_t kPhyClkEn = 1u << 5, kPhyDsiClkSel = 3u, kPhyPixDiv = 0xf0u, kPhyPllBias = 1u << 5, kPhyLanesOn = 0x1fu;
 constexpr uint32_t kLaneLprx = 0x14;
-constexpr uint32_t kPllSystemMuxes = 0x028, kPllStatusOne = 0x1b0, kPllBiasOn = 0xc0;
+constexpr uint32_t kPllSystemMuxes = 0x028, kPllOutdivRate = 0x154, kPllStatusOne = 0x1b0, kPllPerfOptimize = 0x260;
+constexpr uint32_t kPllBiasOn = 0xc0;
 // dsi_7nm_phy_enable's words between CTRL_0 = 0x60 and CTRL_0 = 0x7f: CTRL_4, LANE_CFG0/1, GLBL_CTRL, VREG_CTRL_0/1, CTRL_3, then the
 // strength words (STR_SWI_CAL_SEL, HSTX_STR_0/1, PEMPH_0/1, RESCODE TOP/BOT/MID, LPTX_STR); after it LANE_CTRL0..4, CTRL_1, CTRL_2,
 // CTRL_5 (set_usecase), DPHY_SOT and TIMING_CTRL_0..13. CLK_CFG0/1, RBUF and PLL_CNTRL follow the PLL.
@@ -161,10 +162,11 @@ constexpr uint32_t kPhyEarlyWords[] = {0x114, 0x034, 0x038, 0x018, 0x020, 0x110,
 constexpr uint32_t kPhyLateWords[] = {0x0a0, 0x0a4, 0x0a8, 0x0ac, 0x0b0, 0x028, 0x02c, 0x1b0, 0x040, 0x0b4, 0x0b8, 0x0bc, 0x0c0,
                                       0x0c4, 0x0c8, 0x0cc, 0x0d0, 0x0d4, 0x0d8, 0x0dc, 0x0e0, 0x0e4, 0x0e8};
 // The master PLL's words in dsi_pll_commit, dsi_pll_config_hzindep_reg, dsi_pll_ssc_commit order (SYSTEM_MUXES goes with the bias;
-// COMMON_STATUS_ONE is status). The slave PLL is never started (its PHY takes the master's bit clock): Linux programs only its bias.
+// COMMON_STATUS_ONE is status). The slave PLL is never started (its PHY takes the master's bit clock); dsi_pll_v7_2_program_slave
+// still gives it the master's OUTDIV_RATE, pixel divider, DSI clock select and PERF_OPTIMIZE.
 constexpr uint32_t kPllOrder[] = {0x0bc, 0x0e0, 0x0e4, 0x0e8, 0x0ec, 0x158, 0x194, 0x250, 0x248, 0x258, 0x240, 0x018, 0x004, 0x010,
                                   0x020, 0x024, 0x044, 0x068, 0x078, 0x0a8, 0x0b8, 0x0c8, 0x160, 0x168, 0x170, 0x178, 0x190, 0x090,
-                                  0x094, 0x260, 0x150, 0x154};
+                                  0x094, kPllPerfOptimize, 0x150, kPllOutdivRate};
 
 // The DPU words written back after the GDSC comes up, in msm's order (MDP_TOP, SSPP, LM, DSPP, PINGPONG, DSC, MERGE_3D, INTF, CTL):
 // configuration only, never a flush, start, reset, status or interrupt clear. Offsets from kMdss; MDSS's UBWC words first.
@@ -673,12 +675,19 @@ struct Run {
     for (unsigned l = 0; l < 2; ++l)
       if (!phyOn(l)) return false;
     at("PLL on");
-    // dsi_pll_7nm_vco_set_rate (the master's rate words), restore_state (each PHY's dividers), vco_prepare: both biases, the
-    // master started and locked, both digital resets, both global clocks, both retime FIFOs.
+    // dsi_pll_7nm_vco_set_rate (the master's rate words), restore_state (the master's dividers), vco_prepare: both biases,
+    // dsi_pll_v7_2_program_slave (the slave's OUTDIV_RATE, CLK_CFG0, CLK_CFG1 DSICLK_SEL and PERF_OPTIMIZE from the master's), the
+    // master started and locked, both digital resets, both global clocks (the slave keeps that DSICLK_SEL), both retime FIFOs.
+    const PhyRegs &master = s.phy[0];
+    const uint32_t dsiClkSel = phyWord(master, kPhyClkCfg1) & kPhyDsiClkSel;
     for (unsigned l = 0; l < 2; ++l) wr(kDsiPll[l] + kPllSystemMuxes, kPllBiasOn);
     io.delayUs(1);
-    for (uint32_t w : kPllOrder) wr(kDsiPll[0] + w, pllWord(s.phy[0], w));
-    for (unsigned l = 0; l < 2; ++l) wr(kDsiPhy[l] + kPhyClkCfg0, phyWord(s.phy[l], kPhyClkCfg0));
+    for (uint32_t w : kPllOrder) wr(kDsiPll[0] + w, pllWord(master, w));
+    wr(kDsiPhy[0] + kPhyClkCfg0, phyWord(master, kPhyClkCfg0));
+    wr(kDsiPll[1] + kPllOutdivRate, pllWord(master, kPllOutdivRate));
+    wr(kDsiPhy[1] + kPhyClkCfg0, (phyWord(master, kPhyClkCfg0) & kPhyPixDiv) | 1u);
+    wr(kDsiPhy[1] + kPhyClkCfg1, (io.rd(kDsiPhy[1] + kPhyClkCfg1) & ~kPhyDsiClkSel) | dsiClkSel);
+    wr(kDsiPll[1] + kPllPerfOptimize, pllWord(master, kPllPerfOptimize));
     wr(kDsiPhy[0] + kPhyPllCntrl, 1);
     if (!poll(kDsiPll[0] + kPllStatusOne, 1, 1, 100, 5000, "the DSI PLL did not lock")) {
       wr(kDsiPhy[0] + kPhyPllCntrl, 0);
@@ -690,7 +699,8 @@ struct Run {
     }
     for (unsigned l = 0; l < 2; ++l) {
       wr(kDsiPhy[l] + kPhyCtrl3, phyWord(s.phy[l], kPhyCtrl3));
-      wr(kDsiPhy[l] + kPhyClkCfg1, phyWord(s.phy[l], kPhyClkCfg1));
+      const uint32_t cfg1 = phyWord(s.phy[l], kPhyClkCfg1);
+      wr(kDsiPhy[l] + kPhyClkCfg1, l ? (cfg1 & ~kPhyDsiClkSel) | dsiClkSel : cfg1);
     }
     for (unsigned l = 0; l < 2; ++l) wr(kDsiPhy[l] + kPhyRbuf, 1);
     at("link clocks on");
