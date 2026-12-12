@@ -3,6 +3,26 @@
 
 [中文](CHANGELOG.md)
 
+## 0.9.0
+
+2026-12-12
+
+Minor release: the CPU throttles at the hardware's thermal trip points, with 16% more eight-thread throughput; a GPU hang no longer logs the session out; Safari renders WebGL 2 on the GPU; the torch stays lit; storage, audio, sensors, the keyboard and the display recover from errors by themselves instead of staying off for the rest of the boot; Metal answers GPU families truthfully; community changes to Metal, Turnip and audio are merged. Upgrade from `0.8.2` with `tools/install update`; from `0.8.0` or `0.8.1`, reinstall macOS only.
+
+- **CPU thermal control**: the CPU starts throttling at 118 °C and the GPU at 105 °C, the trip points and step_wise rules Linux uses on this board; the body temperature follows the XO sensor's 88/90/100 °C, and the skin thermistor's reading is published. The CPU used to start throttling in steps at 80 °C. Median of three runs each of `erhai-bench cpu 60 8`: eight threads 2659 → 3089 (+16%), against 3249 on the same tablet under Ubuntu; no throttling even at the 103 °C peak.
+- **Recovering from a GPU hang** (#196): when the GPU hangs on a process's work, the driver resets the GPU and skips that work; the process keeps its connection, WindowServer keeps compositing and the session is no longer logged out. The GPU is given up only when the reset itself fails. In testing, two real hangs each on Safari's GPU process and on WindowServer all recovered, with the session kept. Thanks to @wuyi-levard for the report.
+- **GPU frequency**: the GPU starts with the same power-up and frequency sequences as Linux, and the whole fused frequency table is used, up to 1100 MHz; waiting for the GPU is event-driven instead of a 1 ms poll. Power Saver's GPU ceiling applies only with Low Power Mode on. Safari now renders WebGL 2 on the GPU, which reaches 1100 MHz under that load (in v0.8.x the GPU took no part).
+- **Metal GPU families**: `supportsFamily` answers every caller the same: Mac2 supported, Apple4 and above not. Some callers used to get an untrue Apple-family answer.
+- **Storage recovers from errors**: on a fatal controller status or a command timeout, the UFS host is reset as Linux's `ufshcd_err_handler` does and the commands in flight are sent again; in testing a reset took about 0.21 seconds and reads and writes worked afterwards. One error used to stop storage for the rest of the boot.
+- **Audio, sensors and the keyboard recover from errors**: a full audio queue only drops packets, the DSP is set up again when its channel comes back, and the amplifier is probed again at the next open; sensor streams and auto-rotation retry with back-off instead of stopping after a few failures; when the keyboard cover's UART fails to start, it starts again the next time the cover is attached.
+- **Display**: `swap_wait` reports completion only after the frame has latched, and returns a timeout when the caller's deadline passes; a latch timeout drops only that frame and the next frame is zero-copy as before (one failure used to turn zero-copy off for the rest of the boot); a lost vsync interrupt goes back to interrupt mode once it arrives; the gamma table and colour matrix report success only when the DPU actually applies them. The display's wait for GPU fences is woken by the interrupt.
+- **Other recovery**: a CPU idle level is turned off only when the firmware explicitly refuses it; video decoding waits for its interrupt handler to leave before powering off, and an interrupt storm is judged per session.
+- **Torch**: it used to go dark right after turning on: the channels of this tablet's second LED pair always read open, and the guard turned the whole torch off for it. As on Linux, it now turns off only for a short circuit, over-temperature, current limit or low supply, and the first LED pair stays lit at its rated 500 mA; at turn-on the module's temperature is read and the current reduced by Linux's rules.
+- **Metal interfaces** (#193, #194, #195): render and compute pipelines report their compiled memory and threadgroup shape; a heap reports only the backing still allocated; texture view descriptors and parent resources can be queried, and views and external storage of PVRTC textures keep working as before. Thanks to @EnglandLobster.
+- **Turnip** (#206): a failed command stream is reset before its buffers are reused, fixing crashes in several processes after a refused mapping (#197). Thanks to @wuyi-levard.
+- **Microphone** (#202): the built-in microphone and speakers publish fixed IOAudio2 input and output sources, and invoking Siri no longer asks to connect a microphone (#199). Thanks to @wuyi-levard.
+- **Code cleanup**: display, input and external-display code written for another tablet is removed, along with bring-up switches, boot arguments and test interfaces; Bluetooth powers up along one path; the external display trains its link and lists modes by Linux's rules; the on-screen keyboard tells the tablet's own keyboards by their Built-In property.
+
 ## 0.8.2
 
 2026-12-12
