@@ -6196,8 +6196,11 @@ static NBFunction *zeroRestFunction(NBFunction *f,NSString *why=lastError()) {
 static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipelineDescriptor *p,std::vector<NmbFunction *> &linkedStore,
                               std::vector<NmbFunction *> &privateStore,NSError **error,std::vector<NmbDynamicLibrary *> *preloadedStore=nullptr) {
  if(!d || ![(id)d.computeFunction isKindOfClass:[NBFunction class]] || ![(NBFunction *)d.computeFunction handle]){if(error)*error=nbError(@"foreign compute function");return false;}
- if(@available(macOS 26.0,iOS 26.0,*)) {
-  const MTLSize required=d.requiredThreadsPerThreadgroup;
+ // macOS 26 API: asked through the runtime as the other newer descriptor properties here are; @available needs compiler-rt,
+ // which this link does not take.
+ const SEL requiredSel=@selector(requiredThreadsPerThreadgroup);
+ if([d respondsToSelector:requiredSel]) {
+  const MTLSize required=((MTLSize (*)(id,SEL))objc_msgSend)(d,requiredSel);
   if(required.width>UINT32_MAX || required.height>UINT32_MAX || required.depth>UINT32_MAX) {
    if(error)*error=nbError(@"required compute threadgroup dimensions exceed the bridge's range");return false;
   }
