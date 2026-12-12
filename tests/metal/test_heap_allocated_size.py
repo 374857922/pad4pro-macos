@@ -16,6 +16,6 @@ queries.write_text(
     between(bridge, 'pub extern "C" fn nmb_heap_size(', '\n#[unsafe(no_mangle)]\npub extern "C" fn nmb_heap_max_available_size(')
 )
 exe = out / 'heap-allocated-size'
-subprocess.run(['rustc', '--edition=2024', '--test', 'tests/metal/test_heap_allocated_size.rs', '-o', exe],
+subprocess.run(['rustc', '--edition=2021', '--test', 'tests/metal/test_heap_allocated_size.rs', '-o', exe],
                env={**os.environ, 'HEAP_QUERIES': str(queries.resolve())}, check=True)
 subprocess.run([exe], env={**os.environ, 'NATIVE_METAL_PURGE': '1'}, check=True)
