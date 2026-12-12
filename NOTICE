@@ -255,7 +255,7 @@ Native build inputs
   Desktop trust cache assembly inventories the final APFS files using
   image/macho_inventory.c and image/trust_gate.py.
   The Metal patches metal-encode-thread-handshake, metal-compiler-arguments,
-  metal-function-reflection (with AirSignature.h) and metal-browser-gpu-family
+  and metal-function-reflection (with AirSignature.h)
   port frontend patches 0008-0011 of lenzhang/UniXNU-xiaomipad8pro
   5ba8df86d8957842d5f6e7a26b22b492b1e2746e (tooling/metal/turnip-a830/frontend;
   MIT, Copyright (c) 2026, Leo Zhang) to this frontend.
@@ -268,7 +268,7 @@ Native build inputs
   frontend patches 0013, 0016 and 0019 of lenzhang/UniXNU-xiaomipad8pro
   223b22cc92e5acff648c715b906cb41df5c450a1 (tooling/metal/turnip-a830/frontend,
   commits a3cd6e5a, f5c5de0f and 1175c1ee; MIT, Copyright (c) 2026, Leo Zhang)
-  for SPI device answers, app MTLGPUFamilyMac2/barycentric queries,
+  for SPI device answers,
   MTLTargetDeviceArchitecture and 0xCAFEBABE fat AIR slice loading.
   The Metal patches metal-failed-cb-runtime and metal-failed-cb-frontend
   (with CommandBufferContract.h) port drawable presentation completion gating
@@ -292,6 +292,9 @@ Native storage, input and thermal adaptations
   original terms are in drivers/soc/ufs/LICENSE. Per-file origin headers
   distinguish this inherited implementation from BSD-2-Clause-Patent helpers
   and adaptations; the latter do not replace the original BSD-2-Clause terms.
+  drivers/soc/ufs/UfsReset.h rewrites the host reset sequence of
+  package/NativeUfs/RootRecover.h at UniXNU-xiaomipad8pro (Leo Zhang)
+  db63836a (BSD-2-Clause-Patent).
   GPU input tables follow this revision's generator; stock firmware is bundled.
   UniXNU-xiaomipad8pro (Leo Zhang), ba3f4c833e93e47a319d8a6668f6b2baf06d4311,
   BSD-2-Clause-Patent: drivers/board/erhai/touch/TouchScreenHid.h,
