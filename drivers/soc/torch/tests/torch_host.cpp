@@ -37,6 +37,9 @@ int main() {
     assert(!guarded.request(1,400,1).lit);
     Fake shorted; shorted.reg[kRegStatus1]=1; Torch fault(shorted.bus());
     assert(!fault.request(1,400,1).lit && !shorted.reg[kRegChanEn]);
+    // erhai under Linux, both LEDs lit: the second pair's channels read open, the real-time fault bit set. It stays on.
+    Fake open; open.reg[kRegStatus1]=0x28; open.reg[kRegIntRtSts]=0x49; Torch half(open.bus());
+    assert(half.request(1,kOnMa,0).lit && half.poll(1000).lit && open.reg[kRegChanEn]==0x0f);
     // No duration: lit until turned off, at the rated current when none is asked for.
     Fake idle; Torch steady(idle.bus());
     assert(steady.request(1,kOnMa,0).lit && steady.poll(1000000).lit && steady.ma()==kOnMa);

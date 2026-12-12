@@ -388,8 +388,8 @@ class Controller {
 
 // ----------------------------------------------------------------------------------------------------------- the guard
 enum class Reason : uint8_t {
-  none, user, timeout, bootFoundOn, pmicThermal, pmicCurrent, pmicVoltage, shortCircuit, channelOpen, statusUnreadable, lostState,
-  writeFailed, pmicFault, sleep, shutdown
+  none, user, timeout, bootFoundOn, pmicThermal, pmicCurrent, pmicVoltage, shortCircuit, statusUnreadable, lostState, writeFailed,
+  sleep, shutdown
 };
 inline const char *reasonName(Reason r)
 {
@@ -402,11 +402,9 @@ inline const char *reasonName(Reason r)
     case Reason::pmicCurrent: return "the module's current-limit bits";
     case Reason::pmicVoltage: return "the module's low-supply bit";
     case Reason::shortCircuit: return "a channel's short-circuit bit";
-    case Reason::channelOpen: return "a channel's open-circuit bit (the LED, its supply, or the wiring is absent: register-perfect but no light)";
     case Reason::statusUnreadable: return "the status could not be read";
     case Reason::lostState: return "the module or channel enables differ from the requested state";
     case Reason::writeFailed: return "a write or its read-back failed";
-    case Reason::pmicFault: return "the PMIC real-time fault bit (open, short, or regulator not ready)";
     case Reason::sleep: return "system sleep";
     case Reason::shutdown: return "shutdown or restart";
   }
@@ -421,7 +419,8 @@ inline Reason supplyFault(uint8_t status2)
   return Reason::none;
 }
 
-// The module's own protection decides: a known trip takes precedence over unreadable fields.
+// The module's own protection decides: a known trip takes precedence over unreadable fields. An open channel is not a trip:
+// erhai's second LED (<2 3>) reads open with the real-time fault bit set while lit under Linux, which reads only the short bits.
 inline Reason judge(const Controller::Live &l, unsigned &unreadable, uint8_t mask = kSm8750ChannelMask)
 {
   if (l.statusOk) {
@@ -429,9 +428,7 @@ inline Reason judge(const Controller::Live &l, unsigned &unreadable, uint8_t mas
     if (supply != Reason::none) return supply;
     const Faults f = decodeFaults(l.status1, l.status2, l.status3, mask);
     if (f.shortCircuit) return Reason::shortCircuit;
-    if (f.open && l.ok) return Reason::channelOpen;
   }
-  if (l.rtOk && (l.rt & kRtFault)) return Reason::pmicFault;
   // STATUS3 timer expiry is diagnostic. Either enable read can establish lost state.
   if ((l.moduleOk && !(l.moduleEn & kModuleEnBit)) || (l.channelsOk && (l.chanEn & 0x0f) != mask))
     return Reason::lostState;
