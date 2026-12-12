@@ -101,8 +101,6 @@ bool panelDisplayUuid(char *out, size_t size) {
         while (OSObject *o = it->getNextObject()) {
             IOService *svc = OSDynamicCast(IOService, o);
             if (!svc) continue;
-            const OSString *role = OSDynamicCast(OSString, svc->getProperty("NativeGopDisplayRole"));
-            if (role && role->isEqualTo("piano-dp-fake")) continue;
             const OSString *u = OSDynamicCast(OSString, svc->getProperty("IOMFBUUID"));
             if (u && screenUuidValid(u->getCStringNoCopy())) {
                 strlcpy(out, u->getCStringNoCopy(), size);
