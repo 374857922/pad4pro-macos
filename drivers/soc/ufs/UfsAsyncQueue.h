@@ -22,7 +22,7 @@ enum : int {
 };
 
 // Slot allocator independent of SDB vs MCQ transport.
-// When count > 1, slot (count - 1) is reserved for the error handler's own commands (RootRecover.h) and never handed out by the
+// When count > 1, slot (count - 1) is reserved for the error handler's own commands (UfsReset.h) and never handed out by the
 // normal pool (31 concurrent data slots + 1 recovery slot on a 32-slot controller): a recovery can run with every pool slot held.
 struct UfsSlotPool {
   unsigned count = 1;
