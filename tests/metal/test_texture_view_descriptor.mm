@@ -189,27 +189,30 @@ int main() {
         id<MTLTexture> pv = (id<MTLTexture>)source(MTLPixelFormatRGBA8Unorm, linear);
         const unsigned before = viewCalls;
         NSRange first = NSMakeRange(0, 1);
-        check([pv newTextureViewWithPixelFormat:linear] == nil, "same-format PVRTC view needs compressed backing");
-        check([pv newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm] == nil, "the decoded carrier must stay private");
-        check([metal newTextureViewWithPixelFormat:linear] == nil, "a regular texture cannot alias as PVRTC");
-        check([pv newTextureViewWithPixelFormat:srgb textureType:MTLTextureType2D levels:first slices:first] == nil,
-              "the ranged overload must refuse PVRTC aliases");
-        check([pv newTextureViewWithPixelFormat:srgb textureType:MTLTextureType2D levels:first slices:first swizzle:desc.swizzle] == nil,
-              "the swizzled overload must refuse PVRTC aliases");
+        // PVRTC is decoded into an RGBA8 carrier; its views and external storage take the carrier format and stay usable.
+        check([pv newTextureViewWithPixelFormat:linear].pixelFormat == MTLPixelFormatRGBA8Unorm, "a PVRTC view takes the carrier format");
+        check([pv newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm] != nil, "the carrier can be viewed as RGBA8");
+        check([metal newTextureViewWithPixelFormat:linear].pixelFormat == MTLPixelFormatRGBA8Unorm,
+              "a regular texture viewed as PVRTC takes the carrier format");
+        check([pv newTextureViewWithPixelFormat:srgb textureType:MTLTextureType2D levels:first slices:first] != nil,
+              "the ranged overload maps PVRTC to the carrier");
+        check([pv newTextureViewWithPixelFormat:srgb textureType:MTLTextureType2D levels:first slices:first swizzle:desc.swizzle] != nil,
+              "the swizzled overload maps PVRTC to the carrier");
         if (hasDescriptor) {
             desc.pixelFormat = srgb;
             desc.sliceRange = first;
-            check([pv newTextureViewWithDescriptor:desc] == nil, "the descriptor overload must refuse PVRTC aliases");
+            check([pv newTextureViewWithDescriptor:desc] != nil, "the descriptor overload maps PVRTC to the carrier");
         }
-        check(viewCalls == before, "PVRTC view refusal must precede the bridge call");
+        check(viewCalls == before + (hasDescriptor ? 6 : 5), "every PVRTC view reaches the bridge");
 
         MTLTextureDescriptor *data = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:linear width:16 height:16 mipmapped:NO];
-        check(textureOnBuffer(buffer, data, 0, 64, false) == nil, "external buffer PVRTC must be refused");
-        check([buffer newLinearTextureWithDescriptor:data offset:0 bytesPerRow:64 bytesPerImage:1024] == nil,
-              "linear buffer PVRTC must be refused");
+        check(textureOnBuffer(buffer, data, 0, 64, false).descriptor.format == pvrtcCarrier(linear),
+              "external buffer PVRTC takes the carrier format");
+        check([buffer newLinearTextureWithDescriptor:data offset:0 bytesPerRow:64 bytesPerImage:1024] != nil,
+              "linear buffer PVRTC stays usable");
         SurfaceFactory *factory = [SurfaceFactory new];
         [factory newTextureWithDescriptor:data iosurface:surface plane:0];
-        check(externalBuffers == 0 && surfaceImports == 0, "external PVRTC must be refused before storage access");
+        check(externalBuffers == 2 && surfaceImports == 1, "external PVRTC reaches its storage");
         data.pixelFormat = MTLPixelFormatRGBA8Unorm;
         check(textureOnBuffer(buffer, data, 0, 64, false).descriptor.format == MTLPixelFormatRGBA8Unorm,
               "valid external RGBA storage must remain usable");
