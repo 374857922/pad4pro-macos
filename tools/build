@@ -1420,9 +1420,8 @@ def metal(output, inputs):
         stale.unlink(missing_ok=True)
     builder = directory / 'builder'
     reset_checkout('builder', PIN['builder'], inputs, builder, clean_excludes=('sources', 'toolchains', 'out'))
-    env = json.loads((builder / 'configs/env.lock.json').read_text())
-    pin = env['git']['metal2vulkan']
-    reset_checkout('metal2vulkan', pin, inputs, builder / pin['path'])
+    m2v = tomllib.loads((REPO / 'pins/metal2vulkan.lock.toml').read_text())['source']
+    reset_checkout('metal2vulkan', m2v, inputs, directory / 'metal2vulkan')
     native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
     reset_checkout('native', {'url': native['git'], 'commit': native['commit']}, inputs, directory / 'native')
     sdk = (inputs / PIN['mac_sdk']['directory']).resolve()
@@ -1521,7 +1520,8 @@ def graphics_versions():
         linker = (b'darwin\0' + PIN['cltools']['sha256'].encode()
                   + (REPO / 'tools/build-support/darling_macos.py').read_bytes())
     metal = hashlib.sha256(common)
-    update(metal, [REPO / 'tools/build-support/metal.py', REPO / 'userland/metal/NativeMetal',
+    update(metal, [REPO / 'pins/metal2vulkan.lock.toml', REPO / 'tools/build-support/metal.py',
+                   REPO / 'userland/metal/Cargo.lock', REPO / 'userland/metal/NativeMetal',
                    REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
     panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
     turnip = hashlib.sha256(common + linker + json.dumps(panel_active, sort_keys=True).encode())

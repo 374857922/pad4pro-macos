@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the native desktop Metal frontend, plugin objects and Rust bridge from source."""
 from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 
 PROJECT = Path('/project')
 GFX = Path('/build/metal')
@@ -63,14 +63,12 @@ def _compile_objc(item):
         '-I', METAL, src, '-o', GFX / (name + '.o'))
 
 
-def _bridge(lock, rust):
+def _bridge(rust):
     """NativeMetal's Rust bridge (bridge/NativeMetalBridge.rs: the metal2vulkan runtime behind a C ABI) as a static
-    library for arm64e macOS, the way the builder's scripts/build-metal-bridge-macos.py builds it, with the translator
-    patched by the series of userland/metal/patches. arm64e-apple-darwin is a tier 3 target: nightly, -Zbuild-std,
-    through the builder's configs/arm64e-apple-darwin.json (pointer authentication as clang's ABI); the dependencies' C
-    builds with LLVM 21 against the SDK."""
-    pin = lock['git']['metal2vulkan']
-    translator = BUILDER / pin['path']
+    library for arm64e macOS, with the translator patched by userland/metal/patches. arm64e-apple-darwin is a tier 3
+    target: nightly, -Zbuild-std, through configs/arm64e-apple-darwin.json (pointer authentication as clang's ABI);
+    the dependencies' C builds with LLVM 21 against the SDK."""
+    translator = GFX / 'metal2vulkan'
     series = PROJECT / 'userland/metal/patches'
     for line in (series / 'series').read_text().splitlines():
         if line.strip() and not line.startswith('#'):
@@ -109,8 +107,7 @@ def _bridge(lock, rust):
         '[profile.release]', 'panic = "unwind"', 'debug = 1', 'lto = "fat"', 'codegen-units = 1',
         'trim-paths = "all"', '',
     ]))
-    # The crates.io versions are the builder's (cargo build --locked)
-    shutil.copyfile(BUILDER / 'configs/metal-bridge.Cargo.lock', BRIDGE / 'Cargo.lock')
+    shutil.copyfile(PROJECT / 'userland/metal/Cargo.lock', BRIDGE / 'Cargo.lock')
     triple = 'arm64e-apple-darwin'
     key = triple.replace('-', '_')
     env = dict(os.environ, NMB_RUNTIME_ID='upstream-rate-map-20261113', RUSTFLAGS='-Zpointer-authentication=-init-fini',
@@ -144,8 +141,8 @@ def main():
     with ThreadPoolExecutor(max_workers=min(jobs, len(units))) as pool:
         list(pool.map(_compile_objc, units))
 
-    lock = json.loads((BUILDER / 'configs/env.lock.json').read_text())
-    rust = lock['host']['rust']['toolchain']
+    m2v = tomllib.loads((PROJECT / 'pins/metal2vulkan.lock.toml').read_text())
+    rust = m2v['rust']['toolchain']
     cargo_home = GFX / 'cargo'
     _prepare_cargo_home(cargo_home)
     rustup_home = Path('/rustup') if Path('/rustup').is_dir() else (GFX / 'rustup')
@@ -158,7 +155,7 @@ def main():
             '--default-toolchain', rust, '--component', 'rust-src')
     run('rustup', 'component', 'list', '--toolchain', rust, '--installed')
     try:
-        _bridge(lock, rust)
+        _bridge(rust)
     finally:
         stats = subprocess.run(['/usr/bin/sccache', '--show-stats'], capture_output=True, text=True)
         if stats.returncode == 0 and BRIDGE.is_dir():

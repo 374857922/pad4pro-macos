@@ -461,6 +461,23 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'camera', 'thermal', 'touch'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.hidpi] edit')
 
+    def test_metal2vulkan_pin_invalidates_metal_and_graphics_only(self):
+        repo = cloned_repo(self.root, ['pins', 'tools', 'userland'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        base = build_mod['graphics_versions']()
+        pin = repo / 'pins/metal2vulkan.lock.toml'
+        pin.write_text(pin.read_text() + '\n# bump\n')
+        after_pin = build_mod['graphics_versions']()
+        self.assertNotEqual(after_pin['metal'], base['metal'])
+        self.assertNotEqual(after_pin['graphics'], base['graphics'])
+        self.assertEqual(after_pin['turnip'], base['turnip'])
+        lock = repo / 'userland/metal/Cargo.lock'
+        lock.write_text(lock.read_text() + '\n# bump\n')
+        after_lock = build_mod['graphics_versions']()
+        self.assertNotEqual(after_lock['metal'], after_pin['metal'])
+        self.assertNotEqual(after_lock['graphics'], after_pin['graphics'])
+        self.assertEqual(after_lock['turnip'], base['turnip'])
+
     def test_disk_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
         repo = cloned_repo(self.root, ['image', 'tools', 'pins', 'boards'])
         vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))
