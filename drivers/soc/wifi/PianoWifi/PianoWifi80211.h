@@ -1222,7 +1222,7 @@ void PianoWifi80211::syncAssociation(bool emit, bool powerSetAccepted)
             old.phyKind != next.phyKind || old.bandwidthMhz != next.bandwidthMhz || old.rate != next.rate;
   IOLockUnlock(fLock);
   if (!emit) { IOLockUnlock(fSyncLock); return; }
-  const int32_t quality = linkQuality(raw.power != 0, next.authorized, next.rssi);
+  const int32_t quality = linkQuality(next.authorized, next.rssi);
   if (quality != fLinkQuality) {
     ifnet_t ifp = fNetif ? fNetif->getIfnet() : nullptr;
     if (ifp && ifnet_set_link_quality(ifp, quality) == 0) fLinkQuality = quality;

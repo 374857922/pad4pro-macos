@@ -127,15 +127,15 @@ enum : uint32_t {
 };
 
 // The interface's link quality metric (XNU IFNET_LQM_THRESH_*). configd publishes it as the interface's LinkQuality, and apsd
-// does not use an interface whose quality is off. -75 dBm is where macOS starts to roam (Apple, "Wi-Fi roaming support in Apple
-// devices"); -82 dBm is 802.11's minimum sensitivity at MCS 0 in 20 MHz. Abort (10) is never reported: the kernel drops TCP
-// connections on it.
-enum : int32_t { kLqmOff = -2, kLqmUnknown = -1, kLqmMinimallyViable = 20, kLqmPoor = 50, kLqmGood = 100 };
-inline int32_t linkQuality(bool power, bool authorized, int32_t rssiDbm)
+// does not use an interface whose quality is off. Off while the link is not authorized, as IOEthernetInterface reports a link
+// down (IONetworkingFamily IOEthernetInterface::inputEvent, which leaves 802.11 media to the Wi-Fi family). -75 dBm is where
+// macOS starts to roam (Apple, "Wi-Fi roaming support in Apple devices"); -82 dBm is 802.11's minimum sensitivity at MCS 0 in
+// 20 MHz. Abort (10) is never reported: the kernel drops TCP connections on it.
+enum : int32_t { kLqmOff = -2, kLqmMinimallyViable = 20, kLqmPoor = 50, kLqmGood = 100 };
+inline int32_t linkQuality(bool authorized, int32_t rssiDbm)
 {
-  if (!power) return kLqmOff;
-  if (!authorized || !rssiDbm) return kLqmUnknown;
-  if (rssiDbm >= -75) return kLqmGood;
+  if (!authorized) return kLqmOff;
+  if (!rssiDbm || rssiDbm >= -75) return kLqmGood;
   return rssiDbm >= -82 ? kLqmPoor : kLqmMinimallyViable;
 }
 

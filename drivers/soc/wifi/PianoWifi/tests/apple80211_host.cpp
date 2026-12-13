@@ -199,14 +199,14 @@ static void testCallers()
   CHECK(mayOpenClient(entitled) && !mayOpenClient(root) && !mayOpenClient(other) && !mayOpenClient(kernel));
 }
 
-// The link quality metric the interface reports: off with the radio, unknown until authorized, then by the beacons' signal.
+// The link quality metric the interface reports: off until the link is authorized, then by the beacons' signal (good before
+// the first reading).
 static void testLinkQuality()
 {
-  CHECK(linkQuality(false, true, -40) == kLqmOff);
-  CHECK(linkQuality(true, false, -40) == kLqmUnknown && linkQuality(true, true, 0) == kLqmUnknown);
-  CHECK(linkQuality(true, true, -40) == kLqmGood && linkQuality(true, true, -75) == kLqmGood);
-  CHECK(linkQuality(true, true, -76) == kLqmPoor && linkQuality(true, true, -82) == kLqmPoor);
-  CHECK(linkQuality(true, true, -83) == kLqmMinimallyViable && linkQuality(true, true, -100) == kLqmMinimallyViable);
+  CHECK(linkQuality(false, -40) == kLqmOff && linkQuality(false, 0) == kLqmOff);
+  CHECK(linkQuality(true, 0) == kLqmGood && linkQuality(true, -40) == kLqmGood && linkQuality(true, -75) == kLqmGood);
+  CHECK(linkQuality(true, -76) == kLqmPoor && linkQuality(true, -82) == kLqmPoor);
+  CHECK(linkQuality(true, -83) == kLqmMinimallyViable && linkQuality(true, -100) == kLqmMinimallyViable);
 }
 
 int main()
