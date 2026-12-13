@@ -142,6 +142,7 @@ struct WmiServiceReady {
   uint32_t hwMode = 0, phyMap = 0, hwModeConfig = 0;
   uint32_t regCap1 = 0, regCap2 = 0, regModes = 0;
   bool regCapsSeen = false;
+  bool db2dbm = false;
 };
 
 // The fields this level needs, read by their place in the structure (a firmware that sends a shorter one is not a failure: what
@@ -174,6 +175,16 @@ inline bool wmiParseServiceReady(WmiServiceReady &out, const uint8_t *payload, u
     for (unsigned i = 0; i < 4; ++i) out.serviceBitmap[i] = wmiGet(bitmap, i);
     out.bitmapSeen = true;
   }
+  return true;
+}
+
+inline bool wmiParseServiceAvailable(WmiServiceReady &out, const uint8_t *payload, uint32_t length)
+{
+  uint32_t size = 0;
+  const uint8_t *ev = wmiFind(payload, length, kWmiTagServiceAvailableEvent, &size);
+  if (!ev || size < 4 * 5) return false;
+  const uint32_t bit = kWmiSvcDb2Dbm - kWmiSvcExtFirst;
+  out.db2dbm = (wmiGet(ev, 1 + bit / 32) >> (bit % 32)) & 1;
   return true;
 }
 

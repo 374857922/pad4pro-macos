@@ -619,6 +619,9 @@ enum WmiTag : uint32_t {
 };
 // WMI_TLV_SERVICE_11AX in wmi_service_ready_event bitmap (4 bits/word, ath12k/wmi.h:2142, wmi.c:679).
 constexpr uint32_t kWmiSvc11ax = 98;
+// WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT (ath12k/wmi.h): the firmware's SNR words are already dBm. Services from 128 on come
+// in WMI_SERVICE_AVAILABLE, 32 bits per word after the segment offset (ath12k_wmi_tlv_services_parser).
+constexpr uint32_t kWmiSvcDb2Dbm = 178, kWmiSvcExtFirst = 128;
 // The resource configuration this chip's firmware wants (its own entry's values; the structure is 72 words after the TLV header,
 // and a firmware of another version may read more of them, which is why the whole structure is written and the words this driver
 // does not set are left zero).

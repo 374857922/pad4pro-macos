@@ -1215,7 +1215,7 @@ void PianoWifi80211::syncAssociation(bool emit, bool powerSetAccepted)
   ssidChanged = old.ssidLength != next.ssidLength || memcmp(old.ssid, next.ssid, pianowifi::kSsidMax) != 0;
   changed = associatedChanged || authorizedChanged || resultChanged || old.generation != next.generation ||
             stateChanged || bssidChanged || ssidChanged ||
-            old.channel != next.channel || old.rssi != next.rssi ||
+            old.channel != next.channel ||
             old.phyKind != next.phyKind || old.bandwidthMhz != next.bandwidthMhz || old.rate != next.rate;
   IOLockUnlock(fLock);
   if (!emit) { IOLockUnlock(fSyncLock); return; }

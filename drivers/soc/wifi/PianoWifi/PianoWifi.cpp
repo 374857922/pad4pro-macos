@@ -143,7 +143,7 @@ struct Args {
   bool nativeBoot, currentJoinReceipt;
   uint32_t l8, l8status, l8blocks, l8tracems;
   uint32_t sleepOff, rejoin, dropTest, clientWaitMs;
-  uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, ps, psIdleMs, l8stats, bgScanS, phy, apple80211;
+  uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, ps, psIdleMs, bgScanS, phy, apple80211;
   uint32_t rxba, reoPool, kickoutEnds;
   char country[3];   // piano-wifi-country=XX: the radio's country; empty keeps the firmware's own domain
 };
@@ -324,12 +324,10 @@ void readArgs()
   gArgs.haltWatch = bootArg("piano-wifi-haltwatch", 0);
   // For daily use on battery (boot 10q): piano-wifi-ps=1 turns the station's power save on once the port is open (it dozes
   // between beacons after piano-wifi-psidle=MS without traffic, default 200); the root-only sysctl machdep.piano_wifi_ps
-  // turns it on (1) or off (0) at run time, each change logged. piano-wifi-l8stats=0: no firmware device counters with the
-  // status lines (by default they are asked for at each one, and the rates over its interval are printed with them).
+  // turns it on (1) or off (0) at run time, each change logged.
   gArgs.ps = bootArg("piano-wifi-ps", 0) ? 1 : 0;
   gArgs.psIdleMs = bootArg("piano-wifi-psidle", 200);
   if (!gArgs.psIdleMs || gArgs.psIdleMs > 10000) gArgs.psIdleMs = 200;
-  gArgs.l8stats = bootArg("piano-wifi-l8stats", 1);
   // piano-wifi-phy=N (boot 10r): the most wanted PHY of a join: 0 legacy (every level up to 10q: TCP about 24 Mbit/s, the 54 Mbit/s
   // rate's ceiling), 1 HT, 2 HT and VHT; what the network offers decides the rest (WifiHtVht.h). The root-only sysctl
   // machdep.piano_wifi_phy changes it at run time and makes the station join again with it.
@@ -4290,7 +4288,7 @@ struct Level8 {
   bool on = false, selectionSent = false, live = false, txUp = false, linkUpTold = false;
   uint32_t selectionTries = 0, selections = 0;
   uint64_t associatedAt = 0, authorizedAt = 0, disconnectGraceUntil = 0, firstRxAt = 0, firstEapolAt = 0, lastStatus = 0,
-           nextPointers = 0;
+           nextPointers = 0, nextCounters = 0;
   bool disconnectGraceLogged = false;
   uint32_t eapolLogged = 0, eapolToPort = 0, eapolDropped = 0, eapolNotFromAp = 0, eapolMsg[7] = {};
   uint32_t toEn0 = 0, en0Dropped = 0, keyCommands = 0, keyComplete = 0, keyTimeouts = 0;
@@ -4299,6 +4297,7 @@ struct Level8 {
   uint16_t lastReason = 0;
   KeyComplete key;
   bool keyAnswered = false;
+  int32_t rssiDbm = 0;   // this association's beacon signal from the device counters; the snapshot reads it
 };
 Level8 gL8;
 uint8_t gL8Out[kStaOutBytes + 64];   // a command of level 8's own (a key is 25 words and its bytes)
@@ -4380,7 +4379,8 @@ extern "C" int piano_wifi_assoc_snapshot(struct piano_wifi_assoc_snapshot *out)
   for (unsigned i = 0; i < 6; ++i) out->bssid[i] = gSta.bssid[i];
   out->channel = uint16_t(gSta.choice.channel ? gSta.choice.channel : gSta.choice.net.channel);
   out->frequency_mhz = gSta.choice.freq ? gSta.choice.freq : gSta.choice.net.freq;
-  out->rssi_dbm = gSta.choice.rssi ? gSta.choice.rssi : gSta.choice.net.rssi;
+  const int32_t beacons = __atomic_load_n(&gL8.rssiDbm, __ATOMIC_RELAXED);
+  out->rssi_dbm = beacons ? beacons : gSta.choice.rssi ? gSta.choice.rssi : gSta.choice.net.rssi;
   const PhyMetrics metrics = phyMetrics(gSta.phy, gSta.choice.net);
   out->rate_mbps = metrics.rateMbps;
   out->phy_kind = uint8_t(gSta.phy.kind);
@@ -4472,6 +4472,9 @@ struct VdevCounters {
   int32_t beaconRssi = 0;
 };
 VdevCounters gVdevCounters;
+// How often the firmware's device counters are asked for while associated: the station's signal comes from them, as in
+// ath12k_mac_op_sta_statistics.
+constexpr uint64_t kCountersMs = 5000;
 struct RateWindow {
   uint64_t at = 0;
   uint32_t rxBytes = 0, txBytes = 0, rxFrames = 0, txFrames = 0, txAcked = 0, txNotAcked = 0;
@@ -4881,7 +4884,7 @@ __attribute__((noinline)) void level8Rates(uint64_t now, const char *why)
          "queue pool %u take(s), %u wrap(s)",
          why, __atomic_load_n(&gRxbaWanted, __ATOMIC_ACQUIRE), gBa.requests, gBa.accepted, gBa.declined, gBa.ended, gBa.acked,
          gBa.notAcked, gBa.failed, gBa.totalAccepted, gBa.total, gReoPool.takes, gReoPool.wraps);
-  } else if (gArgs.l8stats)
+  } else
     note("level 8 %s: the firmware's device counters: no answer yet (%u asked for)", why, v.asked);
 }
 
@@ -4923,6 +4926,8 @@ bool level8Counters(uint32_t id, const uint8_t *payload, uint32_t length)
     if (wmiGet(r, 0) != gLink.options.vdevId) continue;
     v.seen = true;
     v.beaconSnr = wmiGet(r, 1);
+    if (const int32_t snr = int32_t(v.beaconSnr))
+      __atomic_store_n(&gL8.rssiDbm, gLink.caps.db2dbm ? snr : snr + kNoiseFloorDbm, __ATOMIC_RELAXED);
     v.dataSnr = wmiGet(r, 2);
     v.txFrames = wmiGet(r, 3) + wmiGet(r, 4) + wmiGet(r, 5) + wmiGet(r, 6);
     v.rxFrames = wmiGet(r, 7);
@@ -5449,7 +5454,10 @@ bool level8Turn(uint64_t now)
   if (gArgs.l8status && gL8.live && now >= gL8.lastStatus + gArgs.l8status) {
     gL8.lastStatus = now;
     level8Status(now, "while associated");
-    if (gArgs.l8stats) level8AskCounters();   // printed with the next status
+  }
+  if (gL8.live && now >= gL8.nextCounters) {
+    gL8.nextCounters = now + kCountersMs;
+    level8AskCounters();
   }
   return blocked;
 }

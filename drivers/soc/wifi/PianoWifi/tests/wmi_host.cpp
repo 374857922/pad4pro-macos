@@ -1895,6 +1895,13 @@ static void testCodec()
   WmiReady ready;
   WmiScanEvent scan;
   WmiMgmtRx mgmt;
+  // WMI_SERVICE_AVAILABLE: service 178 (the firmware's SNR in dBm) is bit 18 of the second bitmap word.
+  uint8_t available[4 + 5 * 4] = {};
+  put32(available, 20u | uint32_t(kWmiTagServiceAvailableEvent) << kWmiTlvTagShift);
+  CHECK(wmiParseServiceAvailable(caps, available, sizeof available) && !caps.db2dbm);
+  put32(available + 4 + 2 * 4, 1u << 18);
+  CHECK(wmiParseServiceAvailable(caps, available, sizeof available) && caps.db2dbm);
+  CHECK(!wmiParseServiceAvailable(caps, available, 16));
   uint8_t tooShort[12] = {};
   put32(tooShort, 4u | uint32_t(kWmiTagServiceReadyEvent) << kWmiTlvTagShift);
   CHECK(!wmiParseServiceReady(caps, tooShort, sizeof tooShort));

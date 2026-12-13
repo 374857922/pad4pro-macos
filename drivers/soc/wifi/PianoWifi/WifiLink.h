@@ -996,6 +996,8 @@ inline void onEvent(Link &link, const uint8_t *message, uint32_t length, uint64_
     return;
   }
   case kWmiEvtServiceAvailable:
+    (void)wmiParseServiceAvailable(link.caps, payload, payloadLength);
+    return;
   case kWmiEvtVdevDeleteResp:
   case kWmiEvtDebugMessage:
   case kWmiEvtDiag:
