@@ -43,6 +43,8 @@
 
 // The KPI's private poster (Unsupported.exports): kev_msg_post refuses Apple's vendor code, which the apple80211 events carry.
 extern "C" int piano_kev_post_msg(struct kev_msg *) __asm__("_kev_post_msg");
+// kpi_interface.h's KERNEL_PRIVATE setter (Private.exports).
+extern "C" errno_t ifnet_set_link_quality(ifnet_t interface, int quality);
 // IONetworkInterface::setInterfaceSubType(unsigned int), a non-virtual member exported by the 27.3 IONetworkingFamily and absent
 // from the SDK's header: called with the interface as its object (x0) and the subfamily (w1); true when it took the value
 // (the interface not yet attached to the network stack).
@@ -87,6 +89,7 @@ class PianoWifi80211 : public IO80211Controller {
   bool fSubtypeTaken = false, fRegistered = false, fSysctl = false;
   int fAirportdPid = 0;
   int fDriverAvailablePosted = -1;   // the last DRIVER_AVAILABLE value posted (-1: none yet); guarded by fLock
+  int32_t fLinkQuality = 0;   // the last metric the interface took (0: none yet); under fSyncLock
   // counters (under fLock)
   uint64_t fRequests = 0, fUnknown = 0, fEvents = 0, fEventErrors = 0, fListRefreshes = 0, fOtherIoctls = 0;
   uint64_t fReported = ~0ull;
@@ -1219,6 +1222,11 @@ void PianoWifi80211::syncAssociation(bool emit, bool powerSetAccepted)
             old.phyKind != next.phyKind || old.bandwidthMhz != next.bandwidthMhz || old.rate != next.rate;
   IOLockUnlock(fLock);
   if (!emit) { IOLockUnlock(fSyncLock); return; }
+  const int32_t quality = linkQuality(raw.power != 0, next.authorized, next.rssi);
+  if (quality != fLinkQuality) {
+    ifnet_t ifp = fNetif ? fNetif->getIfnet() : nullptr;
+    if (ifp && ifnet_set_link_quality(ifp, quality) == 0) fLinkQuality = quality;
+  }
   // The initial idle state has no authorization edge. Reconcile after BSD
   // publication and family enable as well as on subsequent link changes,
   // before airportd/configd receive the matching power/association events.

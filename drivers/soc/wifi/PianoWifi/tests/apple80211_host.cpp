@@ -199,9 +199,20 @@ static void testCallers()
   CHECK(mayOpenClient(entitled) && !mayOpenClient(root) && !mayOpenClient(other) && !mayOpenClient(kernel));
 }
 
+// The link quality metric the interface reports: off with the radio, unknown until authorized, then by the beacons' signal.
+static void testLinkQuality()
+{
+  CHECK(linkQuality(false, true, -40) == kLqmOff);
+  CHECK(linkQuality(true, false, -40) == kLqmUnknown && linkQuality(true, true, 0) == kLqmUnknown);
+  CHECK(linkQuality(true, true, -40) == kLqmGood && linkQuality(true, true, -75) == kLqmGood);
+  CHECK(linkQuality(true, true, -76) == kLqmPoor && linkQuality(true, true, -82) == kLqmPoor);
+  CHECK(linkQuality(true, true, -83) == kLqmMinimallyViable && linkQuality(true, true, -100) == kLqmMinimallyViable);
+}
+
 int main()
 {
   testCallers();
+  testLinkQuality();
   // Replay validated SET19 -> production boot guard -> owner -> coherent GET
   // and accepted-SET event. Early OFF must not create even a pending cycle.
   for (bool explicitArm : {false, true}) {
