@@ -3,6 +3,20 @@
 
 [English](CHANGELOG.en.md)
 
+## 0.9.1
+
+2026-12-13
+
+本版修好了系统推送：Wi‑Fi 向系统报告真实的链路质量，推送服务开机后即可连接。同时合入社区对 iOS 模拟器、状态栏和安装器的修复，去掉视频编码时刷屏的日志，并完善深度睡眠后的显示恢复。从 `0.8.2` 或 `0.9.0` 可以用 `tools/install update` 升级。
+
+- **系统推送**（#190）：802.11 介质下没有组件设置接口的链路质量（IOEthernetInterface 只为以太网介质设置），configd 发布的 LinkQuality 一直是 off，apsd 因此从不连接，iCloud 登录也走不完。驱动现在用 `ifnet_set_link_quality` 报告：未授权时为 off，授权后按信标信号分档，-75 dBm 以上为 good（macOS 开始漫游的门槛），-82 dBm 以上为 poor（802.11 在 MCS 0 的最低灵敏度），更弱为 minimally viable；从不报告 abort。根因最早由 @wuyi-levard 在 #190 中查明。
+- **Wi‑Fi 信号强度**：关联期间每 5 秒向固件要一次设备计数，按 ath12k 的做法取信标信号（固件支持服务 178 时已是 dBm，否则加 -95 dBm 噪底）；此前一直是加入网络前扫描到的数值。`piano-wifi-l8stats` 启动参数随之删除。
+- **iOS 模拟器**（#191、#221）：Metal 实现 `newCommandQueueWithDescriptor:`，iOS 模拟器可以启动并显示画面。感谢 @wuyi-levard。
+- **状态栏**（#222、#224）：温度状态变化的通知改在主线程处理，展开面板时不再崩溃。感谢 @wuyi-levard。
+- **视频编码日志**（#211）：SMMU 故障快照只在确有故障时记录；此前 H.264 硬件编码每帧记录两行。
+- **深度睡眠后的显示**（#203）：冷路径重建链路时，按 Linux `dsi_pll_v7_2_program_slave` 为成对的从端 PHY 写入 PLL_OUTDIV_RATE、CLK_CFG0、CLK_CFG1 的 DSICLK_SEL 和 PERF_OPTIMIZE。基于 @deanu 的 #203。
+- **安装**（#209、#215、#216）：安装器接受项目号 24976（刷了海外版 OxygenOS 的同一台平板），感谢 @snwct；安装文档补充活动槽为 B 时如何切到 A 槽。
+
 ## 0.9.0
 
 2026-12-12

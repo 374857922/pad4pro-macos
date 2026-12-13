@@ -3,6 +3,20 @@
 
 [中文](CHANGELOG.md)
 
+## 0.9.1
+
+2026-12-13
+
+This release fixes system push notifications: Wi‑Fi reports its real link quality to the system, and the push service connects at startup. It also brings community fixes for the iOS Simulator, the status bar and the installer, removes log spam during video encoding, and completes the display's recovery after deep sleep. Upgrade from `0.8.2` or `0.9.0` with `tools/install update`.
+
+- **System push** (#190): nothing set the interface's link quality on 802.11 media (IOEthernetInterface sets it only for Ethernet media), so the LinkQuality configd published stayed off, apsd never connected, and signing in to iCloud could not finish. The driver now reports it with `ifnet_set_link_quality`: off until the link is authorized, then by the beacons' signal: good from -75 dBm (where macOS starts to roam), poor down to -82 dBm (802.11's minimum sensitivity at MCS 0), minimally viable below; abort is never reported. @wuyi-levard identified the root cause first, in #190.
+- **Wi‑Fi signal strength**: while associated, the firmware's device counters are asked for every 5 seconds and the beacons' signal is taken as ath12k does (already dBm when the firmware offers service 178, otherwise plus the -95 dBm noise floor); it used to stay at the value scanned before joining. The `piano-wifi-l8stats` boot argument goes with it.
+- **iOS Simulator** (#191, #221): Metal implements `newCommandQueueWithDescriptor:`, so the iOS Simulator starts and draws. Thanks to @wuyi-levard.
+- **Status bar** (#222, #224): thermal state notifications are handled on the main thread, so the open panel no longer crashes. Thanks to @wuyi-levard.
+- **Video encoding log** (#211): the SMMU fault snapshot is logged only when there is a fault; H.264 hardware encoding used to log two lines for every frame.
+- **Display after deep sleep** (#203): the cold path's link rebuild writes PLL_OUTDIV_RATE, CLK_CFG0, CLK_CFG1's DSICLK_SEL and PERF_OPTIMIZE to the bonded slave PHY, as Linux's `dsi_pll_v7_2_program_slave` does. Based on #203 by @deanu.
+- **Installation** (#209, #215, #216): the installer accepts project ID 24976 (the same tablet flashed with the global OxygenOS), thanks to @snwct; the installation guide explains how to move to slot A when slot B is active.
+
 ## 0.9.0
 
 2026-12-12
