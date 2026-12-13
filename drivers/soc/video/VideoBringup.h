@@ -941,11 +941,10 @@ class Bringup {
   {
     const vsmmu::Fault f = vsmmu::fault(plan, ops);
     rep.fsr |= f.fsr & vsmmu::kFsrFaults;
-    hw.note("V3 fault snapshot bank %u raw %08x fault-bits %08x format %u valid %u far %08x%08x fsynr0 %08x", plan.bank, f.fsr,
-            f.fsr & vsmmu::kFsrFaults, (f.fsr >> 9) & 3, unsigned((f.fsr & vsmmu::kFsrFaults) != 0), f.farHi, f.farLo, f.fsynr0);
-    hw.note("V3 fault syndrome %s CBFRSYNRA %08x SID %04x (FSYNR0 is not SID)", (f.fsr & vsmmu::kFsrFaults) ? "valid" : "stale",
-            f.cbfrsynra, f.cbfrsynra & 0xffffu);
     if (!(f.fsr & vsmmu::kFsrFaults)) return kOk;
+    hw.note("V3 fault snapshot bank %u raw %08x format %u far %08x%08x fsynr0 %08x", plan.bank, f.fsr, (f.fsr >> 9) & 3, f.farHi,
+            f.farLo, f.fsynr0);
+    hw.note("V3 fault syndrome CBFRSYNRA %08x SID %04x (FSYNR0 is not SID)", f.cbfrsynra, f.cbfrsynra & 0xffffu);
     hw.note("smmu: FAULT on the video bank: fsr %08x far %08x%08x fsynr0 %08x", f.fsr, f.farHi, f.farLo, f.fsynr0);
     return kErrFault;
   }
