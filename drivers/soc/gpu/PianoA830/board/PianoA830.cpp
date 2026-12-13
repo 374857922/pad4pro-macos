@@ -34,6 +34,7 @@
 #include <IOKit/graphics/IOAccelerator.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
+#include <mach/vm_param.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
@@ -1892,7 +1893,9 @@ IOService *PianoA830::probe(IOService *provider, SInt32 *score)
   NativeAdrenoMemory::setUnmappedUser(bootArg("piano-gpu-user-vm", 0) == 1);
   // GPU-PAGED P1: the VM's mode and its limits, before the bring-up thread reaches S3
   __atomic_store_n(&native_adreno_gpu_mem_paged, gpuMemPagedArg() ? 1u : 0u, __ATOMIC_RELEASE);
-  __atomic_store_n(&native_adreno_gpu_mem_cap_mib, bootArg("piano-gpu-mem-cap-mib", 0), __ATOMIC_RELEASE);
+  const uint32_t capMib = bootArg("piano-gpu-mem-cap-mib", 0);
+  __atomic_store_n(&native_adreno_gpu_mem_cap_mib,
+                   capMib ? capMib : piano_a830_paged_cap_default(max_mem), __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_gpu_mem_reserve_mib, bootArg("piano-gpu-mem-ws-reserve-mib", 0), __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_gpu_pt_audit_s, bootArg("piano-gpu-pt-audit", 0), __ATOMIC_RELEASE);
   {  // GPU-PAGED P1b: the parallel wiring of large user BOs

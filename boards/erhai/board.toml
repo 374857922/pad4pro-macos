@@ -573,10 +573,9 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
 # GPU memory model (piano-gpu-mem): "paged" maps each buffer with one record and builds the
 # page tables on demand, so neither a fixed buffer pool nor a range table bounds the desktop.
 memory = "paged"
-# Paged mode's two budgets (piano-gpu-mem-cap-mib, piano-gpu-mem-ws-reserve-mib): the GPU-mapped bytes of all clients
-# together, and the part of it only the render server may use. The upstream driver's daily values on a 13 GiB system;
-# about half of this board's 15144 MiB, and the first figure to revisit with measured desktop peaks.
-mapped_cap_mib = 7168
+# Paged mode's two budgets (piano-gpu-mem-cap-mib, piano-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap
+# to 75% of physical RAM (leaving >= 2 GiB for XNU) across 8/12/16 GB SKUs; render_reserve_mib reserves memory for WindowServer.
+mapped_cap_mib = 0
 render_reserve_mib = 1536
 # GPU idle power management (piano-gpu-idle, piano-gpu-idle-ddr): mode 2 enables GMU slumber and drops
 # host DDR/CX/MX votes when idle. The 3392x2400@120 Hz dual-DSI panel needs a minimum DDR floor of level 8

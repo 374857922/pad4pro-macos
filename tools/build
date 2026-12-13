@@ -1318,8 +1318,10 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += ' data-persist=2 stdio-log=apfs_boot_util'
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
         gpu = board['gpu']
-        args += (f' piano-gpu-mem={gpu["memory"]} piano-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
-                 f' piano-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
+        args += f' piano-gpu-mem={gpu["memory"]}'
+        if gpu['mapped_cap_mib']:
+            args += f' piano-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
+        args += (f' piano-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
                  f' piano-gpu-idle={gpu["idle_mode"]} piano-gpu-idle-ddr={gpu["idle_ddr_level"]}')
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']

@@ -43,6 +43,27 @@ static_assert(piano_a830_pool_default(13ull << 30) == 2048 && piano_a830_pool_de
               piano_a830_pool_default(4ull << 30) == 1024 && piano_a830_pool_default(2ull << 30) == 512 &&
               piano_a830_pool_default(0) == 512 && piano_a830_pool_default(64ull << 30) == 2048,
               "the pool default's steps");
+
+// Paged-mode mapped-bytes cap default: 75% of physical RAM while leaving at least 2 GiB for XNU,
+// rounded down to 256 MiB steps and floored at 4 GiB (7168 MiB fallback when RAM size is unknown).
+constexpr uint32_t piano_a830_paged_cap_default(uint64_t ram_bytes)
+{
+  const uint64_t phys_mib = ram_bytes >> 20;
+  if (!phys_mib) return 7168u;
+  const uint64_t three_quarters = (phys_mib * 3u) / 4u;
+  const uint64_t headroom_cap = phys_mib > 2048u ? phys_mib - 2048u : 0u;
+  uint64_t cap = three_quarters < headroom_cap ? three_quarters : headroom_cap;
+  cap = (cap / 256u) * 256u;
+  return cap < 4096u ? 4096u : uint32_t(cap);
+}
+static_assert(piano_a830_paged_cap_default(0) == 7168 &&
+              piano_a830_paged_cap_default(6ull << 30) == 4096 &&
+              piano_a830_paged_cap_default(8ull << 30) == 6144 &&
+              piano_a830_paged_cap_default(12ull << 30) == 9216 &&
+              piano_a830_paged_cap_default(15144ull << 20) == 11264 &&
+              piano_a830_paged_cap_default(16ull << 30) == 12288 &&
+              piano_a830_paged_cap_default(24ull << 30) == 18432,
+              "paged GPU cap scales with physical RAM");
 #endif
 
 enum : uint32_t {
