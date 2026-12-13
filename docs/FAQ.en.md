@@ -13,7 +13,7 @@ Versions of the OnePlus Pad 2 Pro (OPD2413):
 | 12 GB + 512 GB / 256 GB | Yes |
 | 8 GB + 256 GB | Not yet |
 
-RAM and storage handling: the bundle is built from this tablet's own memory layout, and the installer checks it again before writing. Both 256 GB and 512 GB UFS disks are supported (`--disk-gib 256|512`, `--disk-sectors`, `--android-gib`, and `--linux-gib` customize partitioning); 12 GB and 16 GB RAM variants are supported, while 8 GB variants are not supported yet. The international OnePlus Pad 3 is a different model and is not supported yet.
+RAM and storage handling: the bundle is built from this tablet's own memory layout, and the installer checks it again before writing. Both 256 GB and 512 GB UFS disks are supported (`--disk-gib 256|512`, `--disk-sectors`, `--android-gib`, and `--linux-gib` customize partitioning); 12 GB and 16 GB RAM variants are supported, while 8 GB variants are not supported yet. An OPD2413 flashed with the global OxygenOS (project ID 24976) also installs; an original international OnePlus Pad 3 has not been tested.
 
 The bootloader must be unlocked. The installer checks the model and project ID and refuses other devices. Do not run it on other devices.
 

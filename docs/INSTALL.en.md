@@ -13,7 +13,9 @@ This page covers the first installation, moving to a new version, and getting ba
 
 ## Preparation
 
-**Tablet**: OnePlus Pad 2 Pro, model OPD2413, 256 GB or 512 GB version (12 GB or 16 GB of RAM), with the bootloader unlocked and slot A active. Ubuntu does not need to be installed first.
+**Tablet**: OnePlus Pad 2 Pro, model OPD2413 (the same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works), 256 GB or 512 GB version (12 GB or 16 GB of RAM), with the bootloader unlocked and slot A active. Ubuntu does not need to be installed first.
+
+If slot B is active (`fastboot getvar current-slot` shows `b`, common after the tablet has taken a system update), do not switch with `fastboot --set-active=a`: it does not swap the vbmeta partitions' types, so the installer refuses, and slot A still holds the older Android. Instead, in the stock system on slot B, install the full package of the same version from Settings → Software update → Local install; the system writes it to slot A and restarts from slot A. Start the installation once `current-slot` reads `a`.
 
 **Computer**:
 

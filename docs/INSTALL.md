@@ -13,7 +13,9 @@
 
 ## 准备
 
-**平板**：一加平板 2 Pro，型号 OPD2413，256 GB 或 512 GB 版本（内存 12 GB 或 16 GB）；Bootloader 已解锁，当前活动槽是 A。不需要先装 Ubuntu。
+**平板**：一加平板 2 Pro，型号 OPD2413（刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以），256 GB 或 512 GB 版本（内存 12 GB 或 16 GB）；Bootloader 已解锁，当前活动槽是 A。不需要先装 Ubuntu。
+
+活动槽是 B 时（`fastboot getvar current-slot` 显示 `b`，平板接收过系统更新后常见），不要用 `fastboot --set-active=a` 切换：它不会交换 vbmeta 分区的类型，安装器会拒绝，A 槽里也还是旧版的 Android。请在 B 槽的原厂系统里，从“设置 → 软件更新 → 本地安装”安装同一版本的完整系统包，系统会写入 A 槽并从 A 槽重启。确认 `current-slot` 为 `a` 后再开始安装。
 
 **电脑**：
 

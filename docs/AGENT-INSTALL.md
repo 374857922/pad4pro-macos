@@ -17,7 +17,7 @@
    - `keep`：保留 Android 和 Linux（连同数据与分区表项），只重装 macOS；用于 `update` 不能升级的情况（**会清空 macOS 上的全部文件与设置**）
    - `recover`：查看状态 `inspect`、中断后续跑 `resume`、回退升级或恢复原厂 Android `restore-android`
 2. **平板硬件规格**
-   - 型号确认：必须是国内版一加平板 2 Pro（`OPD2413`，且 Bootloader 已解锁、当前活动槽为 A 槽；海外版 OnePlus Pad 3 不支持）
+   - 型号确认：必须是国内版一加平板 2 Pro（`OPD2413`，且 Bootloader 已解锁、当前活动槽为 A 槽；刷了海外版 OxygenOS、项目号为 24976 的同一台平板也可以；海外版 OnePlus Pad 3 原机未经实测）
    - 存储容量：`512 GB`（默认）或 `256 GB`（或实测 GPT 总扇区数 `--disk-sectors`）
    - 内存容量：`12 GB` 或 `16 GB`（`8 GB` 暂不支持）
 3. **系统布局 `--layout`（`update` 时必须与当前已装布局完全一致）**
