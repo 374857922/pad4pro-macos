@@ -133,6 +133,8 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   lenzhang/UniXNU-xiaomipad8pro e6b679160c2bb81d7886ca931bb0d906323fd80b.
   The orderly reboot restart-reason policy adapts patches/k27/0080 from
   the same revision.
+  The DEVELOPMENT sanitizer/debug-tracking strip and 4 KiB macOS free-page
+  reserve scaling follow UniXNU/UniXNU 4e9ef649 and 4a4dbb03 (APSL-2.0).
 
 Native build inputs
   tools/build fetches macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd

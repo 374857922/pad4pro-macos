@@ -142,3 +142,4 @@ local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch
 local/arm64-honour-a-driver-s-sleep-cancel-without-a-boot-argument.patch
 local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch
 local/makedefs-pass-assembler-with-cpp-in-SFLAGS_GEN.patch
+local/config-strip-DEVELOPMENT-sanitizer-and-debug-tracking-overhe.patch
