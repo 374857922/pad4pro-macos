@@ -72,9 +72,11 @@ Not available:
 
 Known limitations:
 
+- Only the power key wakes the tablet from sleep; wakes scheduled by the system do not fire yet.
+- Plugging in some USB-C docks or wired keyboards and mice can trigger a hardware reset (#13).
 - 8 GB RAM models are not supported yet (12 GB and 16 GB RAM with either 256 GB or 512 GB UFS are supported via `--disk-gib`, `--android-gib`, and `--linux-gib`).
 
-Planned, roughly in this order, with no promised version: deep standby; external displays and charging the pen.
+Planned, roughly in this order, with no promised version: iCloud; scheduled wake; external displays and charging the pen.
 
 ## Which settings differ from native macOS
 
