@@ -840,7 +840,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'drivers/common/platform/KeyStoreStandIn.cpp',
             'drivers/common/platform/ARMPlatformStandIn.json',
             'drivers/common/crypto/SoftwareAES.json',
-            'pins/keystore.lock.toml',
             'drivers/common/crypto/NativeAES.cpp',
         ):
             p = repo / rel

@@ -138,14 +138,6 @@ def reset_checkout(name, pin, inputs, destination, *, clean_excludes=()):
     checkout(name, pin, inputs, destination)
 
 
-def gpu_source(output, inputs):
-    # Turnip's ABI header: NativeAdrenoABI.h at the upstream GPU driver commit of pins/gpu.lock.toml.
-    pin = tomllib.loads((REPO / 'pins/gpu.lock.toml').read_text())['source']
-    source = output / 'gpu-source'
-    checkout('gpu', pin, inputs, source, objects_only=True)
-    return source, pin['commit']
-
-
 @functools.cache
 def docker_ncpu():
     return int(subprocess.check_output(['docker', 'info', '--format', '{{.NCPU}}'], text=True))
@@ -297,7 +289,7 @@ def ensure_collection_env(output, inputs):
 def storage_version():
     # Storage and common drivers share headers and kext compiler inputs.
     state = hashlib.sha256(audio_tools()['compiler_inputs']('storage'))
-    files = [REPO / 'pins/keystore.lock.toml', REPO / 'boot/stage0/handoff.h']
+    files = [REPO / 'boot/stage0/handoff.h']
     for folder in ('drivers/common', 'drivers/soc/ufs'):
         files += sorted(f for f in (REPO / folder).rglob('*')
                         if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json', '.py'))
@@ -472,7 +464,10 @@ def extra_version(name):
     if name == 'camera':
         cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
         state.update(json.dumps(cam_cfg, sort_keys=True).encode())
-        files += [REPO / 'pins/camera.lock.toml', REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
+        files += [REPO / 'drivers/common/rpmh/CmdDb.h', REPO / 'drivers/common/kext/NativeKextGlue.cpp',
+                  REPO / 'drivers/soc/power/PianoPower/SpmiObserver.h',
+                  REPO / 'drivers/soc/camera/Sm8750Camera.json.license',
+                  *sorted((REPO / 'drivers/soc/power/include').rglob('*.h'))]
     else:
         # torch and dp include the upstream headers in drivers/soc/power/include.
         files += sorted((REPO / 'drivers/soc/power/include').rglob('*.h'))
@@ -572,22 +567,6 @@ def _driver_cache_category(group, persistent=False):
     return 'drivers/' + group
 
 
-def _stage_camera_source(output, inputs):
-    pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
-    tree = output / 'wifi-upstream'
-    if not (tree / '.git').exists() or subprocess.run(['git', '-C', tree, 'cat-file', '-e', pin['commit']],
-                                                       stderr=subprocess.DEVNULL).returncode:
-        tree = output / 'camera-upstream'
-        checkout('camera', pin, inputs, tree, objects_only=True)
-    root = output / 'camera'
-    root.mkdir(exist_ok=True)
-    archive = root / 'source.tar'
-    run('git', '-C', tree, 'archive', '--output', archive, pin['commit'], 'package/include',
-        'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h', 'tooling/k27/NativeKextGlue.cpp')
-    with tarfile.open(archive) as tar:
-        tar.extractall(root, filter='data')
-
-
 DRIVER_GROUPS = ('storage', 'gpu', 'usb', 'backlight', 'touch', 'input', 'thermal', 'policy',
                  'video', 'sensors', 'bluetooth', 'wifi', 'audio', 'power', 'keyboard', 'torch', 'dp', 'camera')
 
@@ -613,8 +592,6 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
         return
 
     ensure_driver_compile_env(output, inputs)
-    if 'camera' in missing:
-        _stage_camera_source(output, inputs)
 
     drivers_py_groups = []
     for group in missing:
@@ -1416,8 +1393,6 @@ def compile_metal(output, inputs, image):
     reset_checkout('builder', PIN['builder'], inputs, builder, clean_excludes=('sources', 'toolchains', 'out'))
     m2v = tomllib.loads((REPO / 'pins/metal2vulkan.lock.toml').read_text())['source']
     reset_checkout('metal2vulkan', m2v, inputs, directory / 'metal2vulkan')
-    native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
-    reset_checkout('native', {'url': native['git'], 'commit': native['commit']}, inputs, directory / 'native')
     sdk = (inputs / PIN['mac_sdk']['directory']).resolve()
     if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
         sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {sdk}')
@@ -1456,10 +1431,7 @@ def turnip_sources(output, inputs):
     shutil.rmtree(abi, ignore_errors=True)
     abi.mkdir()
     versioned = abi / 'NativeAdrenoABI.v2.h'
-    # The ABI header of the kernel driver this image carries: the same commit as the driver (pins/gpu.lock.toml).
-    source, commit = gpu_source(output, inputs)
-    versioned.write_bytes(subprocess.check_output(
-        ['git', '-C', source, 'show', commit + ':package/PianoA830/adreno830/NativeAdrenoABI.h']))
+    shutil.copyfile(REPO / 'drivers/soc/gpu/PianoA830/adreno830/NativeAdrenoABI.h', versioned)
     (abi / 'NativeAdrenoABI.h').write_text('#include "NativeAdrenoABI.v2.h"\n')
     print(mesa)
 
@@ -1531,8 +1503,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
         for path in paths:
             for file in sorted([path] if path.is_file() else (p for p in path.rglob('*') if p.is_file())):
                 state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
-    native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
-    common = json.dumps([PIN['builder'], native, PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
+    common = json.dumps([PIN['builder'], PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
     linker = json.dumps([PIN['cltools'], PIN['darling']], sort_keys=True).encode()
     if sys.platform == 'darwin':
         linker = (b'darwin\0' + PIN['cltools']['sha256'].encode()
@@ -1545,7 +1516,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
                    REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
     panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
     turnip = hashlib.sha256(common + linker + json.dumps(panel_active, sort_keys=True).encode())
-    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'pins/gpu.lock.toml',
+    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/PianoA830/adreno830/NativeAdrenoABI.h',
                     REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld',
                     REPO / 'tools/build-support/darling.py'])
     turnip.update((REPO / 'tools/build-support/Dockerfile').read_bytes())
@@ -1896,7 +1867,6 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'wifi/wifi.trustcache'
             if args.trust_cache or current.is_file():
-                wifi['source'](output, inputs, checkout)
                 merged.write_bytes(wifi['trust'](output, current.read_bytes()))
             else:
                 merged.unlink(missing_ok=True)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile Sm8750Camera using the current XNU C++ recipe, without rebuilding a KC.
 Arguments: recipe.json pinned-package-directory NativeKextGlue.cpp generated-header-directory output-directory
-Run in the same path layout/container as the recipe. The package is from camera.lock.toml.
+Run in the same path layout/container as the recipe.
 """
 import json
 import os
@@ -28,8 +28,8 @@ def build(recipe, package, glue, generated, output):
                 value=next(args)
                 if not value.startswith('-W'): command += [arg,value]
             elif arg not in ('-MD','-MMD','-MP','-g') and not arg.startswith('-W'): command.append(arg)
-        for include in (source, generated, package/'include', package/'PianoPower', package/'PianoKeyboard',
-                        source.parents[1]/'common/smmu', source.parents[1]/'common/log'):
+        for include in (source, generated, package/'include', package/'PianoPower',
+                        source.parents[1]/'common/rpmh', source.parents[1]/'common/smmu', source.parents[1]/'common/log'):
             command += ['-I',str(include)]
         command += ['-DPIANO_KEXT_NAME="Camera"','-UTARGET_OS_OSX','-DTARGET_OS_OSX=1',
                     '-Wno-c99-designator','-Wno-reorder-init-list','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-missing-designated-field-initializers',

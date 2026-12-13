@@ -26,7 +26,7 @@ extern "C" int piano_rpmh_write_batch(uint32_t state, const struct piano_rpmh_cm
 
 namespace sm8750camera {
 
-using pianokeyboard::RscLayout;
+using sm8750_rpmh::RscLayout;
 
 constexpr uint32_t kAmcEnable = 1u << 16, kAmcTrigger = 1u << 24, kMsgidWriteResp = 8u | 1u << 8 | 1u << 16, kCmdCompleted = 1u << 16;
 constexpr unsigned kTcsPollMs = 100;

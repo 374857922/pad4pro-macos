@@ -271,7 +271,7 @@ int cmdDbLookup(void *, const char *name, uint32_t *address)
     map->release();
     gCmdDb = copy;
   }
-  return pianokeyboard::cmdDbFind(gCmdDb, kCmdDbBytes, name, address);
+  return sm8750_rpmh::cmdDbFind(gCmdDb, kCmdDbBytes, name, address);
 }
 const Pmic gPmic = {nullptr, pmicApid, pmicRead, cmdDbLookup};
 
@@ -322,7 +322,7 @@ bool mapRsc()
   }
   gRscVa = uintptr_t(gRscMap->getVirtualAddress());
   const uint32_t id = rd32(gRscVa);
-  gRsc.layout = pianokeyboard::rscLayout(id);
+  gRsc.layout = sm8750_rpmh::rscLayout(id);
   note("rsc: apps DRV-2 id %#x (version %u.%u), TCS block +%#x", id, (id >> 16) & 0xff, (id >> 8) & 0xff, kRscTcsBlock);
   return true;
 }

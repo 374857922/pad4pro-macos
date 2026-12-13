@@ -12,48 +12,13 @@ import struct
 import subprocess
 import sys
 import tarfile
-import tempfile
 import tomllib
+import uuid
 
 PROJECT = Path(__file__).resolve().parents[2]
-LOCK = tomllib.loads((PROJECT / 'pins/wifi.lock.toml').read_text())
 SERVICES = PROJECT / 'userland/wifi-services'
-BIN = ('wcn7860-firmware', 'piano-wifi-controls', 'piano-wifi-supplicant', 'piano-wifi-join')
+BIN = ('wcn7860-firmware', 'sm8750-wifi-controls', 'sm8750-wifi-supplicant', 'sm8750-wifi-join')
 KEXT = PROJECT / 'drivers/soc/wifi'
-
-
-def source(output, inputs, checkout):
-    tree = output / 'wifi-upstream'
-    checkout('wifi', LOCK['source'], inputs, tree)
-    return tree
-
-
-def stage(output, tree):
-    work = output / 'wifi'
-    work.mkdir(exist_ok=True)
-    destination = work / 'user-source'
-    patches = [SERVICES / 'erhai-interface.patch']
-    version = LOCK['source']['commit'] + ''.join(hashlib.sha256(p.read_bytes()).hexdigest() for p in patches)
-    stamp = destination / '.source-version'
-    if stamp.is_file() and stamp.read_text() == version:
-        return destination
-    paths = ['package/PianoWifi', 'package/include', *('tooling/native/' + n for n in BIN[1:]),
-             'tooling/userland/piano-airportd-kick']
-    with tempfile.TemporaryDirectory(dir=work) as temp:
-        root = Path(temp) / 'source'
-        root.mkdir()
-        with subprocess.Popen(['git', '-C', tree, 'archive', LOCK['source']['commit'], *paths],
-                              stdout=subprocess.PIPE) as git:
-            subprocess.run(['tar', '-xf', '-', '-C', root], stdin=git.stdout, check=True)
-            if git.wait():
-                raise RuntimeError('Exporting the pinned Wi-Fi source failed')
-        for patch in patches:
-            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', patch], cwd=root, check=True)
-        (root / '.source-version').write_text(version)
-        if destination.exists():
-            shutil.rmtree(destination)
-        root.rename(destination)
-    return destination
 
 
 def board():
@@ -79,7 +44,6 @@ def artifacts_version():
     meta = {'container': pin['container'], 'mac_sdk': pin['mac_sdk'], 'firmware': fw_spec}
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [
-        PROJECT / 'pins/wifi.lock.toml',
         PROJECT / 'tools/build-support/wifi.py',
         *sorted(p for p in SERVICES.rglob('*') if p.is_file() and p.suffix != '.license'),
         *(PROJECT / 'firmware/vendor/erhai/WCN7860' / f['name'] for f in fw_spec),
@@ -91,7 +55,6 @@ def artifacts_version():
 
 def compile_services():
     work = Path('/build/wifi')
-    src = work / 'user-source/tooling'
     root = work / 'install'
     output = root / 'usr/local/libexec'
     plists = root / 'Library/LaunchDaemons'
@@ -101,11 +64,11 @@ def compile_services():
     sdk = Path('/sdk')
     cc = '/usr/lib/llvm-21/bin/clang'
     frameworks = {'wcn7860-firmware': ['CoreFoundation', 'IOKit'],
-                  'piano-wifi-supplicant': [], 'piano-wifi-controls': ['CoreFoundation', 'SystemConfiguration', 'IOKit'],
-                  'piano-wifi-join': ['Foundation', 'CoreWLAN', 'Security', 'CoreLocation', 'IOKit', 'CoreFoundation']}
+                  'sm8750-wifi-supplicant': [], 'sm8750-wifi-controls': ['CoreFoundation', 'SystemConfiguration', 'IOKit'],
+                  'sm8750-wifi-join': ['Foundation', 'CoreWLAN', 'Security', 'CoreLocation', 'IOKit', 'CoreFoundation']}
     for name in BIN:
-        folder = src / 'native' / name
-        objc = name == 'piano-wifi-join'
+        folder = SERVICES / name
+        objc = name == 'sm8750-wifi-join'
         code = SERVICES / 'firmware.c' if name == BIN[0] else folder / (name + ('.m' if objc else '.c'))
         flags = ['-fobjc-arc'] if objc else []
         obj = work / (name + '.o')
@@ -121,8 +84,8 @@ def compile_services():
         else:
             job, = folder.glob('*.plist')
             shutil.copyfile(job, plists / job.name)
-    kick = src / 'userland/piano-airportd-kick'
-    script = output / 'piano-airportd-kick'
+    kick = SERVICES / 'sm8750-airportd-kick'
+    script = output / 'sm8750-airportd-kick'
     shutil.copyfile(kick / (script.name + '.sh'), script)
     script.chmod(0o755)
     job, = kick.glob('*.plist')
@@ -130,27 +93,34 @@ def compile_services():
 
 
 def install_entries(root):
-    entries = [(root / 'usr/local/libexec' / name, 0o755) for name in (*BIN, 'piano-airportd-kick')]
+    entries = [(root / 'usr/local/libexec' / name, 0o755) for name in (*BIN, 'sm8750-airportd-kick')]
     entries.extend((root / 'Library/Firmware/WCN7860' / f['name'], 0o644) for f in board()['firmware'])
-    labels = ['org.erhai.wcn7860-firmware', *('com.unixnu.' + name for name in (*BIN[1:], 'piano-airportd-kick'))]
+    labels = ['org.erhai.wcn7860-firmware', *('org.erhai.' + name for name in (*BIN[1:], 'sm8750-airportd-kick'))]
     entries.extend((root / 'Library/LaunchDaemons' / (label + '.plist'), 0o644) for label in labels)
     return sorted(entries)
 
 
 def trust(output, original):
-    sys.path[:0] = [str(output / 'wifi-upstream/tooling/k27'), str(PROJECT / 'image')]
-    os.environ['PIANO_K27_TREE'] = str(output)
-    stage = runpy.run_path(str(output / 'wifi-upstream/tooling/k27/stage-soft-metal.py'))
+    cdhash = runpy.run_path(str(PROJECT / 'userland/camera/trust.py'))['cdhash']
     root = output / 'wifi/install/usr/local/libexec'
-    hashes = [stage['cdhash'](root / name) for name in BIN]
-    if not all(hashes) or len(set(hashes)) != len(BIN):
+    hashes = sorted({cdhash(root / name) for name in BIN})
+    if len(hashes) != len(BIN) or any(len(h) != 20 for h in hashes):
         raise ValueError('Missing or duplicate Wi-Fi executable CDHash')
-    def modules(data):
-        count, = struct.unpack_from('<I', data)
-        offsets = struct.unpack_from(f'<{count}I', data, 4)
-        return [data[a:b] for a, b in zip(offsets, (*offsets[1:], len(data)))]
-    result = stage['trust_bundle'](hashes, original)
-    return original if modules(result)[0] in modules(original) else result
+    identifier = uuid.uuid5(uuid.NAMESPACE_URL, 'org.erhai.wifi:' + ''.join(h.hex() for h in hashes))
+    module = struct.pack('<I16sI', 2, identifier.bytes, len(hashes))
+    module += b''.join(h + bytes([2, 0, 0, 0]) for h in hashes)
+    count, = struct.unpack_from('<I', original)
+    offsets = list(struct.unpack_from(f'<{count}I', original, 4)) + [len(original)]
+    existing = [original[a:b] for a, b in zip(offsets, offsets[1:])]
+    if module in existing:
+        return original
+    modules = [module, *existing]
+    cursor = 4 + 4 * len(modules)
+    header = struct.pack('<I', len(modules))
+    for part in modules:
+        header += struct.pack('<I', cursor)
+        cursor += len(part)
+    return header + b''.join(modules)
 
 
 def artifacts(output, inputs, build):
@@ -171,8 +141,6 @@ def artifacts(output, inputs, build):
             return root
         pc['evict'](cache_root, 'wifi-user', key)
     shutil.rmtree(root, ignore_errors=True)
-    tree = source(output, inputs, build['checkout'])
-    stage(output, tree)
     sdk_pin = build['PIN']['mac_sdk']
     sdk = (inputs / sdk_pin['directory']).resolve()
     if not sdk.is_dir() or build['digest'](sdk / 'SDKSettings.json') != sdk_pin['settings_sha256']:

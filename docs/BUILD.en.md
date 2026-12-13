@@ -189,7 +189,7 @@ for job in com.unixnu.piano-wifi-join com.unixnu.piano-wifi-supplicant \
 done
 ```
 
-For rollback, restore the previous boot payload and remove the Wi-Fi files listed by `tar -tf install.tar`. Back up any existing files at those paths before replacing them. Network credentials remain local to macOS. For an offline source build, provide the optional Git mirror at `inputs/git/wifi`. [Wi-Fi sources and tool pins](../pins/wifi.lock.toml)
+For rollback, restore the previous boot payload and remove the Wi-Fi files listed by `tar -tf install.tar`. Back up any existing files at those paths before replacing them. Network credentials remain local to macOS. Wi-Fi userland services are maintained in-tree under `userland/wifi-services/`.
 
 ## Transfer the install tar over USB NCM
 

@@ -108,7 +108,7 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "platform-keystore"
-paths = ["drivers/common/platform/", "pins/keystore.lock.toml"]
+paths = ["drivers/common/platform/"]
 run = '''
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/host/libkern/c++" "$OUT/host/libkern/crypto" "$OUT/host/mach" "$OUT/host/sys"
 for h in IOKit/IODeviceTreeSupport.h IOKit/IOLib.h IOKit/IOLocks.h IOKit/IOMemoryDescriptor.h IOKit/IOService.h IOKit/IOUserClient.h kern/clock.h kern/thread_call.h libkern/c++/OSBoolean.h libkern/c++/OSData.h libkern/copyio.h libkern/crypto/sha2.h mach/mach_time.h sys/codesign.h sys/dirent.h sys/fcntl.h sys/kauth.h sys/uio.h sys/vnode.h; do
@@ -225,12 +225,9 @@ run = "python3 -m unittest discover -s tests/collection -p test_wifi_en0.py"
 
 [[test]]
 name = "camera"
-paths = ["drivers/soc/camera/", "boards/erhai/board.toml", "pins/camera.lock.toml"]
-needs = ["BUILD"]
+paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
 run = '''
-c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/camera.lock.toml | head -n1)
-git -C "$BUILD/camera-upstream" archive "$c" package/PianoKeyboard | tar -x -C "$OUT"
-make -s -C drivers/soc/camera test OUT="$OUT" PACKAGE="$OUT/package" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
+make -s -C drivers/soc/camera test OUT="$OUT" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
 '''
 
 [[test]]

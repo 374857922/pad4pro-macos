@@ -189,7 +189,7 @@ for job in com.unixnu.piano-wifi-join com.unixnu.piano-wifi-supplicant \
 done
 ```
 
-回退时恢复此前的启动载荷，并删除 `tar -tf install.tar` 所列的 Wi-Fi 文件。如果安装前已有同名文件，请先备份。网络凭据保存在 macOS 本机。离线编译可提供 `inputs/git/wifi` 固定源码缓存。[Wi-Fi 源码及工具锁](../pins/wifi.lock.toml)
+回退时恢复此前的启动载荷，并删除 `tar -tf install.tar` 所列的 Wi-Fi 文件。如果安装前已有同名文件，请先备份。网络凭据保存在 macOS 本机。Wi-Fi 用户态服务直接在仓内 `userland/wifi-services/` 维护。
 
 ## 通过 USB NCM 传输安装包
 

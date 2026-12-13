@@ -13,7 +13,6 @@ GFX = Path('/build/metal')
 BUILDER = GFX / 'builder'
 METAL = PROJECT / 'userland/metal/NativeMetal'
 PLUGIN = PROJECT / 'userland/metal/macOS-DroidVM/overlay/metal'
-NATIVE = GFX / 'native'
 SDK = BUILDER / 'toolchains/sdks/MacOSX26.1.sdk'
 BRIDGE = BUILDER / 'out/metal/bridge'
 LLVM = Path('/usr/lib/llvm-21/bin')
@@ -136,7 +135,7 @@ def main():
     _link_sdk()
     units = [('plugin', PLUGIN / 'NativeAdrenoMetalPlugin.mm'),
              ('frontend', METAL / 'NativeBridgeMetalFrontend.mm'),
-             ('reporter', NATIVE / 'tooling/metal/turnip-a830/abort_reporter.mm')]
+             ('reporter', METAL / 'abort_reporter.mm')]
     jobs = max(1, int(os.environ.get('JOBS', '8')))
     with ThreadPoolExecutor(max_workers=min(jobs, len(units))) as pool:
         list(pool.map(_compile_objc, units))
