@@ -47,8 +47,8 @@
 #include <sys/vnode.h>
 #include <stdarg.h>
 #define PIANO_SCM_LOCK_KERNEL 1
-#include <PianoPowerContract.h>
-#include <PianoScmLock.h>
+#include <Sm8750PowerContract.h>
+#include <Sm8750ScmLock.h>
 #include <Sm8750SmmuLock.h>
 extern "C" {
 #include "Sm8750Scm.h"
@@ -58,8 +58,8 @@ extern "C" {
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
 // The shared multimedia votes (package/include/Sm8750MmVotes.h): MXC, MMCX and MM1 reference-counted with Sm8750Camera; the words are
 // PianoA830's too (board/PianoA830.cpp).
-extern volatile uint32_t piano_mm_votes_owner;
-extern volatile uint32_t piano_mm_votes[32];
+extern volatile uint32_t sm8750_mm_votes_owner;
+extern volatile uint32_t sm8750_mm_votes[32];
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
 volatile int32_t sm8750_video_stage = 0;
 }
@@ -416,8 +416,8 @@ struct KernelHw {
     uint32_t expected = kDrv2Tag;
     __atomic_compare_exchange_n(&sm8750_rpmh_drv2_owner, &expected, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
   }
-  volatile uint32_t *mmWords() { return piano_mm_votes; }
-  volatile uint32_t *mmLock() { return &piano_mm_votes_owner; }
+  volatile uint32_t *mmWords() { return sm8750_mm_votes; }
+  volatile uint32_t *mmLock() { return &sm8750_mm_votes_owner; }
 
   // The AOP command database: copied once with aligned loads (no-map reserved memory, a device mapping).
   uint8_t *db = nullptr;

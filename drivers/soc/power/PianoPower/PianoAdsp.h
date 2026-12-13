@@ -5,7 +5,7 @@
 #define PIANO_ADSP_H
 #include <stddef.h>
 #include <stdint.h>
-#include "PianoAdspContract.h"
+#include "Sm8750AdspContract.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -3,7 +3,7 @@
 /* Header-only observation of a copied owner state and a bounded copy of its pending TX FIFO.
  * DATA payloads are never dumped: only GLINK and identified FastRPC/GPR/QRTR/QMI/PMIC headers. */
 #pragma once
-#include <PianoObserve.h>
+#include <Sm8750Observe.h>
 #include "QcomGlink.h"
 #include "AdspTrace.h"
 namespace adspobserve {

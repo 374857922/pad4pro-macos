@@ -43,11 +43,11 @@
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoObserveSysctl.h>
+#include <Sm8750ObserveSysctl.h>
 #include "AdspObserve.h"
 #include "AdspTrace.h"
 #define PIANO_SCM_LOCK_KERNEL 1
-#include <PianoScmLock.h>
+#include <Sm8750ScmLock.h>
 extern "C" {
 boolean_t pmap_valid_address(uint64_t addr);
 void erhai_adsp_charger_transport_lost(void);

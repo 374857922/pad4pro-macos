@@ -81,7 +81,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoPowerContract.h>
+#include <Sm8750PowerContract.h>
 #include <sys/sysctl.h>
 #include <sys/errno.h>
 #include <sys/kern_control.h>
@@ -112,7 +112,7 @@ void erhai_wifi_release_firmware();
 #include "WifiSurvey.h"
 #include "WifiWlfw.h"
 #define PIANO_WCN_RAILS_KERNEL
-#include <PianoWcnRails.h>   // the PMU's six rails, shared with PianoBluetooth (docs/drivers/bluetooth.md section 7)
+#include <Sm8750WcnRails.h>   // the PMU's six rails, shared with PianoBluetooth (docs/drivers/bluetooth.md section 7)
 
 using namespace pianowifi;
 
@@ -637,7 +637,7 @@ void unmapAll()
 // ------------------------------------------------------------------------------------------------------------- SPMI (observer)
 // The arbiter's windows (SpmiObserver.h): the core and owner tables read through load(); EE 0's observer channels through one
 // mapping of the whole window, made before the first command (spmiObserverMapped) and kept for the kext's life: every observer
-// command is a PianoSpmi.h transaction under the SPMI lock every kext shares, with interrupts masked, where nothing may map a page
+// command is a Sm8750Spmi.h transaction under the SPMI lock every kext shares, with interrupts masked, where nothing may map a page
 // (load()'s pages are mapped on first use). The one kind of store, the observer channel's read command, is refused for any other
 // window or offset. The counts change inside the lock's hold.
 unsigned gSpmiStores, gSpmiRefused;
@@ -686,11 +686,11 @@ void spmiWr(void *, Window w, uint32_t off, uint32_t value)
   ++gSpmiStores;
   __asm__ volatile("str %w0, [%1]" ::"r"(value), "r"(va + uintptr_t(off)) : "memory");
 }
-// The SPMI lock's counts (PianoSpmi.h), one line a report.
+// The SPMI lock's counts (Sm8750Spmi.h), one line a report.
 void reportSpmiLock(const char *when)
 {
   char line[360];
-  pianospmi::format(line, sizeof line);
+  sm8750spmi::format(line, sizeof line);
   note("%s: %s", when, line);
 }
 void spmiDelay(void *, unsigned us) { IODelay(us); }

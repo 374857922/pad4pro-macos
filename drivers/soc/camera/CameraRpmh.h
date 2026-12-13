@@ -51,7 +51,7 @@ struct VrmResult {
   uint32_t status[3] = {0, 0, 0};
 };
 
-// One command at its full RPMh address (an ARC's or a BCM's: level 3's shared multimedia votes, PianoMmVotes.h).
+// One command at its full RPMh address (an ARC's or a BCM's: level 3's shared multimedia votes, Sm8750MmVotes.h).
 struct RpmhCmd {
   uint32_t addr, data;
 };

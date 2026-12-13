@@ -21,7 +21,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoPowerContract.h>
+#include <Sm8750PowerContract.h>
 #include "TorchSpmi.h"
 #include <libkern/c++/OSData.h>
 #include "Sm8750TorchClient.h"

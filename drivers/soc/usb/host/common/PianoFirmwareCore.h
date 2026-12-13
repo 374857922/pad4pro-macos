@@ -6,7 +6,7 @@
  * match the pin. */
 #ifndef PIANO_FIRMWARE_CORE_H
 #define PIANO_FIRMWARE_CORE_H
-#include <PianoFirmware.h>
+#include <Sm8750Firmware.h>
 #include "FatVolume.h"
 #ifdef __cplusplus
 extern "C" {

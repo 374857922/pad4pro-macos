@@ -11,7 +11,7 @@
 #ifndef PIANO_INPUT_SPMI_OBSERVER_H
 #define PIANO_INPUT_SPMI_OBSERVER_H
 #include <stdint.h>
-#include "../include/PianoSpmi.h"   // the SPMI lock and the transactions every kext shares
+#include "Sm8750Spmi.h"   // the SPMI lock and the transactions every kext shares
 
 namespace pianoinput {
 
@@ -65,15 +65,15 @@ inline Apid spmiFindApid(const Io &io, const Arbiter &a, uint16_t ppid)
   return found;
 }
 
-enum class ReadResult : uint8_t { ok, error, timeout };   // pianospmi::Result's values
+enum class ReadResult : uint8_t { ok, error, timeout };   // sm8750spmi::Result's values
 
 // One byte of register `reg` of the peripheral at `apid`; *status gets the channel's last status word. One try (the poll loop reads
-// again at its next sample). The transaction is package/include/PianoSpmi.h's, under the SPMI lock every kext shares.
+// again at its next sample). The transaction is package/include/Sm8750Spmi.h's, under the SPMI lock every kext shares.
 inline ReadResult spmiRead8(const Io &io, int apid, uint8_t reg, uint8_t *value, uint32_t *status = nullptr)
 {
   if (apid < 0 || uint32_t(apid) >= kSpmiMaxApids) return ReadResult::error;
   const uint32_t ch = kObsvStride * uint32_t(apid);
-  return ReadResult(uint8_t(pianospmi::readOnce([&](uint32_t off) { return io.rd(io.ctx, Window::obsv, ch + off); },
+  return ReadResult(uint8_t(sm8750spmi::readOnce([&](uint32_t off) { return io.rd(io.ctx, Window::obsv, ch + off); },
                                                 [&](uint32_t off, uint32_t v) { io.wr(io.ctx, Window::obsv, ch + off, v); },
                                                 [&](unsigned us) { io.delayUs(io.ctx, us); }, reg, value, 1, status)));
 }

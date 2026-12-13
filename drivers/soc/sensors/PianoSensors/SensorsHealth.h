@@ -6,7 +6,7 @@
  * built against counts as a fatal sign (the fields may mean something else). Header only, plain C; host-tested (tests/piano.c). */
 #ifndef SENSORS_HEALTH_H
 #define SENSORS_HEALTH_H
-#include <PianoAdspContract.h>
+#include <Sm8750AdspContract.h>
 #include "SensorsGuard.h"
 
 static inline SgDsp sensors_dsp_of(const PianoAdspHealth *h)

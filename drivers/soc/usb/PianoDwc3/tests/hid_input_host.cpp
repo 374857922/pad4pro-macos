@@ -4,7 +4,7 @@
 // that a walk of the descriptor gives.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. -I../../PianoKeyboard hid_input_host.cpp -o /tmp/hid_input_host && /tmp/hid_input_host
 #include "HidInput.h"
-#include "HidDescriptors.h"
+#include "UsbHidDescriptors.h"
 #include "Wn8030Piano.h"
 #include <cstdio>
 #include <cstring>
@@ -15,9 +15,9 @@ using namespace pianousb;
 static int failures;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static_assert(kKeyboardReportBytes == pianokeyboard::kKeyboardBytes && kConsumerReportBytes == pianokeyboard::kConsumerBytes &&
-              kPointerReportBytes == pianokeyboard::kPointerBytes, "report sizes are PianoKeyboard's");
-static_assert(kReportKeyboard == pianokeyboard::kIdKeyboard && kReportConsumer == pianokeyboard::kIdConsumer, "report IDs");
+static_assert(kKeyboardReportBytes == sm8750_hid::kKeyboardBytes && kConsumerReportBytes == sm8750_hid::kConsumerBytes &&
+              kPointerReportBytes == sm8750_hid::kPointerBytes, "report sizes are PianoKeyboard's");
+static_assert(kReportKeyboard == sm8750_hid::kIdKeyboard && kReportConsumer == sm8750_hid::kIdConsumer, "report IDs");
 
 // Input report sizes (bytes, the ID byte included when the descriptor uses IDs) by report ID, from a HID 1.11 descriptor walk.
 static std::map<unsigned, unsigned> inputReports(const uint8_t *d, unsigned n)
@@ -68,8 +68,8 @@ int main(int argc, char **argv)
 {
   if (argc > 1 && argv[1][0] != 'v') return parseFile(argv[1]);
   // Descriptors vs. the parser's reports.
-  auto kb = inputReports(pianokeyboard::kKeyboardDescriptor, sizeof pianokeyboard::kKeyboardDescriptor);
-  auto pt = inputReports(pianokeyboard::kPointerDescriptor, sizeof pianokeyboard::kPointerDescriptor);
+  auto kb = inputReports(sm8750_hid::kKeyboardDescriptor, sizeof sm8750_hid::kKeyboardDescriptor);
+  auto pt = inputReports(sm8750_hid::kPointerDescriptor, sizeof sm8750_hid::kPointerDescriptor);
   CHECK(kb.size() == 2 && kb[kReportKeyboard] == kKeyboardReportBytes && kb[kReportConsumer] == kConsumerReportBytes);
   CHECK(pt.size() == 1 && pt[0] == kPointerReportBytes);
 

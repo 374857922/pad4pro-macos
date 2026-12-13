@@ -4,7 +4,7 @@
 // wakeup_present per Linux drivers/pinctrl/qcom/pinctrl-msm.c and pinctrl-sm8750.c)
 // and board-aware reserved-pin checks while keeping the PianoTlmmIrq Shared ABI.
 #pragma once
-#include <PianoIrq.h>
+#include <Sm8750Irq.h>
 #include <string.h>
 #ifdef KERNEL
 #include <IOKit/IODeviceTreeSupport.h>

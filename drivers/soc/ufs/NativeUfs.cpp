@@ -35,7 +35,7 @@
 #include <kern/debug.h>
 #include <stdarg.h>
 #include <LogLine.h>
-#include <PianoPowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
+#include <Sm8750PowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
 #include "Erhai.h"
 #include "UfsSleepClocks.h"
 #include "RootDiagnostics.h"

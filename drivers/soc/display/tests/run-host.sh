@@ -94,7 +94,7 @@ EOF
 for h in IOKit/IOService.h IOKit/IOPlatformExpert.h IOKit/pwr_mgt/RootDomain.h libkern/c++/OSString.h libkern/c++/OSBoolean.h pexpert/pexpert.h; do
   echo '#include "PianoHostFixture.h"' > "$OUT/host-contract/$h"
 done
-$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT/host-contract" -I"$OUT" -I"drivers/soc/display/include" -I"drivers/soc/display/PianoDpu" \
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT/host-contract" -I"$OUT" -I"drivers/common/include" -I"drivers/soc/display/PianoDpu" \
   drivers/soc/display/tests/display-scanout.cpp -o "$OUT/display-scanout"
 "$OUT/display-scanout"
 

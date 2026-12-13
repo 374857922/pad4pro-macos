@@ -65,22 +65,22 @@
 #include "SmmuStream.h"
 #include <Sm8750SmmuLock.h>
 #include "HidInput.h"
-#include "HidDescriptors.h"   // package/PianoKeyboard: the keyboard (+ consumer) and pointer report descriptors, shared
+#include "UsbHidDescriptors.h"   // package/PianoKeyboard: the keyboard (+ consumer) and pointer report descriptors, shared
 #include "UsbNet.h"           // the network function's macOS side (PianoUsbNet.cpp)
-#include "PianoBacklightClient.h"   // package/PianoBacklight: brightness keys to the backlight (piano-backlight-keys=1)
+#include "ErhaiBacklightClient.h"   // package/PianoBacklight: brightness keys to the backlight (piano-backlight-keys=1)
 #include "UsbIdle.h"          // the USB thread's wait tiers
 #include "UsbSleep.h"         // a system sleep's steps and the QSCRATCH guard
 #include "UsbDomain.h"
-#include "../PianoUsbHost/SmmuIdentity.h"
+#include "SmmuIdentity.h"
 #include "UsbHandoff.h"       // the controller hand-off to PianoUsbHost (piano-usb-handoff=1)
 #include "UsbCold.h"          // the cold start (piano-usb-cold)
 #include "LogCursor.h"        // the console's reader of the kernel log ring
 #include "BtRpmh.h"           // package/PianoBluetooth: one VRM transaction on apps DRV-2 (and PianoKeyboard's CmdDb.h lookup)
 #include "ChargerPmic.h"      // package/PianoPower: the PMIC's Type-C block, found read only (only where no other kext reads it)
-#include "../common/PianoIrq.h"
+#include "Sm8750Irq.h"
 #include "../../power/UsbcWake.h"   // ErhaiPower's USB-C presence word
-#include <PianoPowerContract.h>
-#include <PianoSpmi.h>   // the SPMI lock and the transactions every kext shares
+#include <Sm8750PowerContract.h>
+#include <Sm8750Spmi.h>   // the SPMI lock and the transactions every kext shares
 
 using namespace pianousb;
 
@@ -621,23 +621,23 @@ int setRestartReason(uint8_t reason)
     if (apid == count) err = -3;
     else if (!mapRegion(obsv, kObsv + 0x20ull * apid, 0x20) || !mapRegion(chnl, kChnl + 0x1000ull * apid, 0x20)) err = -4;
   }
-  // The three transactions (read, write, read back) are PianoSpmi.h's, each under the SPMI lock every kext shares.
+  // The three transactions (read, write, read back) are Sm8750Spmi.h's, each under the SPMI lock every kext shares.
   const uintptr_t o = obsv.va, c = chnl.va;
   auto obsRd = [o](uint32_t off) { return rd32(o + off); };
   auto obsWr = [o](uint32_t off, uint32_t v) { wr32(o + off, v); };
   auto chnRd = [c](uint32_t off) { return rd32(c + off); };
   auto chnWr = [c](uint32_t off, uint32_t v) {
     wr32(c + off, v);
-    if (off == pianospmi::kCmd) dsb();
+    if (off == sm8750spmi::kCmd) dsb();
   };
   auto spin = [](unsigned us) { IODelay(us); };
   uint8_t old = 0;
-  if (!err && pianospmi::read(obsRd, obsWr, spin, uint8_t(kOffset), &old, 1) != pianospmi::Result::ok) err = -5;
+  if (!err && sm8750spmi::read(obsRd, obsWr, spin, uint8_t(kOffset), &old, 1) != sm8750spmi::Result::ok) err = -5;
   if (!err) {
     const uint8_t value = uint8_t((old & 1) | uint8_t(reason << 1));
-    if (pianospmi::write(chnRd, chnWr, spin, uint8_t(kOffset), &value, 1) != pianospmi::Result::ok) err = -6;
+    if (sm8750spmi::write(chnRd, chnWr, spin, uint8_t(kOffset), &value, 1) != sm8750spmi::Result::ok) err = -6;
     uint8_t now = 0;
-    (void)pianospmi::read(obsRd, obsWr, spin, uint8_t(kOffset), &now, 1);
+    (void)sm8750spmi::read(obsRd, obsWr, spin, uint8_t(kOffset), &now, 1);
     cprintf("SDAM restart reason %#04x -> %#04x (APID %u)\n", old, now, apid);
   }
   Region *all[] = {&core, &cnfg, &obsv, &chnl};
@@ -690,13 +690,13 @@ void execute(const char *line)
       return;
     }
     usbStatus();
-  } else if (word(s, "spmi")) {   // PianoSpmi.h: the shared words (every kext's counts) and this kext's own
+  } else if (word(s, "spmi")) {   // Sm8750Spmi.h: the shared words (every kext's counts) and this kext's own
     char line[300], owner[5];
-    piano_spmi_tag_text(__atomic_load_n(&piano_spmi_words.owner, __ATOMIC_ACQUIRE), owner);
-    cprintf("SPMI lock: owner now %s, depth %u\n", owner, piano_spmi_words.depth);
-    pianospmi::format(line, sizeof line, PianoSpmiLineAll);
+    sm8750_spmi_tag_text(__atomic_load_n(&sm8750_spmi_words.owner, __ATOMIC_ACQUIRE), owner);
+    cprintf("SPMI lock: owner now %s, depth %u\n", owner, sm8750_spmi_words.depth);
+    sm8750spmi::format(line, sizeof line, Sm8750SpmiLineAll);
     cprintf("%s\n", line);
-    pianospmi::format(line, sizeof line, PianoSpmiLineOurs);
+    sm8750spmi::format(line, sizeof line, Sm8750SpmiLineOurs);
     cprintf("PianoDwc3's: %s\n", line);
   } else if (word(s, "ioreg")) {
     if (!parseNumber(s, &a) || a > 32) a = 32;
@@ -1175,14 +1175,14 @@ int spmiApid(uint32_t ppid)
   return found;
 }
 
-// One byte over EE 0's observer channel of `apid` (extended read): PianoSpmi.h's transaction under the SPMI lock every kext shares,
+// One byte over EE 0's observer channel of `apid` (extended read): Sm8750Spmi.h's transaction under the SPMI lock every kext shares,
 // tried again after a failure as SpmiObserver.h's spmiRead.
 bool spmiRead(int apid, uint8_t offset, uint8_t *value)
 {
   if (apid < 0 || apid >= 1024) return false;
   const uintptr_t ch = gSpmiObs.va + 0x20u * uint32_t(apid);
-  return pianospmi::read([ch](uint32_t off) { return rd32(ch + off); }, [ch](uint32_t off, uint32_t v) { wr32(ch + off, v); },
-                         [](unsigned us) { IODelay(us); }, offset, value, 1) == pianospmi::Result::ok;
+  return sm8750spmi::read([ch](uint32_t off) { return rd32(ch + off); }, [ch](uint32_t off, uint32_t v) { wr32(ch + off, v); },
+                         [](unsigned us) { IODelay(us); }, offset, value, 1) == sm8750spmi::Result::ok;
 }
 
 void probeRepeater()
@@ -1495,7 +1495,7 @@ bool coldCmdDb()
   char line[200];
   size_t n = 0;
   for (unsigned i = 0; i < cold::kRails && n < sizeof line; ++i) {
-    const int rc = pianokeyboard::cmdDbFind(copy, kCmdDbBytes, cold::kRailTable[i].cmdDb, &gRailAddr[i]);
+    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, cold::kRailTable[i].cmdDb, &gRailAddr[i]);
     if (rc) gRailAddr[i] = 0;
     gCmdDbOk = gCmdDbOk && !rc;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", cold::kRailTable[i].cmdDb, rc)
@@ -1584,15 +1584,15 @@ int coldSpmiWrite(uint16_t ppid, uint8_t reg, uint8_t v)
     if (!mapRegion(gChnl, kSpmiChnl + uint64_t(kSpmiChnlStride) * uint32_t(apid), 0x20)) return -12;
     gChnlApid = apid;
   }
-  // One byte (opcode 0, extended write): PianoSpmi.h's transaction under the SPMI lock every kext shares.
+  // One byte (opcode 0, extended write): Sm8750Spmi.h's transaction under the SPMI lock every kext shares.
   const uintptr_t c = gChnl.va;
-  const pianospmi::Result r = pianospmi::write([c](uint32_t off) { return rd32(c + off); },
+  const sm8750spmi::Result r = sm8750spmi::write([c](uint32_t off) { return rd32(c + off); },
                                                [c](uint32_t off, uint32_t value) {
                                                  wr32(c + off, value);
-                                                 if (off == pianospmi::kCmd) dsb();
+                                                 if (off == sm8750spmi::kCmd) dsb();
                                                },
                                                [](unsigned us) { IODelay(us); }, reg, &v, 1);
-  return r == pianospmi::Result::ok ? 0 : r == pianospmi::Result::error ? -5 : -60;
+  return r == sm8750spmi::Result::ok ? 0 : r == sm8750spmi::Result::error ? -5 : -60;
 }
 
 // The PMIC's Type-C block (ChargerPmic.h's discovery), read only, and only where no other kext reads it: one observer channel serves
@@ -2510,7 +2510,7 @@ void pianonet::usbKick() { gWake.kick(); }
 namespace {
 constexpr uint32_t kHidProductId = 0x5055;   // 'PU'; vendor 0x1AF4 as PianoInput/PianoKeyboard (tooling/k27/kext/PianoDwc3.json)
 const char *const kHidProducts[2] = {"Piano USB Keyboard", "Piano USB Pointer"};
-inline const pianokeyboard::DeviceInfo &hidShape(uint8_t kind) { return pianokeyboard::deviceInfo(pianokeyboard::Kind(kind)); }
+inline const sm8750_hid::DeviceInfo &hidShape(uint8_t kind) { return sm8750_hid::deviceInfo(sm8750_hid::Kind(kind)); }
 }  // namespace
 
 class PianoUsbHID : public IOHIDDevice {
@@ -2527,7 +2527,7 @@ public:
   OSString *newTransportString() const override { return OSString::withCString("USB"); }
   OSString *newManufacturerString() const override { return OSString::withCString("UniXNU"); }
   OSString *newProductString() const override { return OSString::withCString(kHidProducts[fKind]); }
-  OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(pianokeyboard::kVendorId, 32); }
+  OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(sm8750_hid::kVendorId, 32); }
   OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(kHidProductId, 32); }
   OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(0x50550000u | fKind, 32); }
   OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(hidShape(fKind).usagePage, 32); }
@@ -2707,7 +2707,7 @@ bool publishHid(IOService *owner)
     }
     gHidDevice[k] = hid;
     note("hid: %s: vendor %#x product %#x, usage %#x/%#x, %u-byte descriptor (PianoKeyboard's), registry ID %#llx", kHidProducts[k],
-         pianokeyboard::kVendorId, kHidProductId, hidShape(k).usagePage, hidShape(k).usage, hidShape(k).descriptorBytes,
+         sm8750_hid::kVendorId, kHidProductId, hidShape(k).usagePage, hidShape(k).usage, hidShape(k).descriptorBytes,
          hid->getRegistryEntryID());
   }
   if (OSDictionary *matching = IOService::serviceMatching("IOHIDEventService")) {

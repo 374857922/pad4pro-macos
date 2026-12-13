@@ -4,7 +4,7 @@
 #include "HardwareJobs.h"
 #include "CapturePipeline.h"
 #include "PianoGpr.h"
-#include "PianoPowerContract.h"
+#include "Sm8750PowerContract.h"
 #include "Hardware.h"
 #include "AudioRecovery.h"
 #include "../audio-input/CaptureHardware.h"

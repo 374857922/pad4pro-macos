@@ -50,12 +50,12 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoObserveSysctl.h>
+#include <Sm8750ObserveSysctl.h>
 #include "SensorsFaultObserve.h"
 #include <libkern/zlib.h>
 #include <machine/machine_routines.h>
-#include <PianoAdspContract.h>
-#include <PianoPowerContract.h>
+#include <Sm8750AdspContract.h>
+#include <Sm8750PowerContract.h>
 extern "C" {
 #include "FatVolume.h"
 #include "SensorsAddon.h"

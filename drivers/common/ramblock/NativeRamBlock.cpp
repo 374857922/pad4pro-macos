@@ -37,7 +37,7 @@
 #include <IOKit/storage/IOStorage.h>
 #include "PowerHold.h"
 #include "../block-io/BlockIOQueue.h"
-#include <PianoPowerContract.h>   // The Data disk's part of a system sleep (native-ufs-suspend=1, PowerHold.h)
+#include <Sm8750PowerContract.h>   // The Data disk's part of a system sleep (native-ufs-suspend=1, PowerHold.h)
 
 extern "C" {
 extern unsigned long gPhysBase, gPhysSize;

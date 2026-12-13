@@ -664,7 +664,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         u0 = build_mod['usb_version']()
         for rel in (
             'drivers/soc/usb/PianoDwc3/PianoDwc3.cpp',
-            'drivers/soc/usb/common/PianoIrq.h',
+            'drivers/common/irq/Sm8750Irq.h',
             'drivers/soc/usb/host/PianoUsbHost/PianoUsbHost.cpp',
             'drivers/soc/usb/host/tooling/k27/xhci-abi.py',
             'drivers/soc/power/UsbcWake.h',

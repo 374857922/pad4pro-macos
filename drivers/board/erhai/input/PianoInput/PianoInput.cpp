@@ -28,7 +28,7 @@
 #include "Buttons.h"
 #include "HidReports.h"
 #include "PowerKey.h"
-#include <PianoPowerContract.h>
+#include <Sm8750PowerContract.h>
 
 using namespace pianoinput;
 
@@ -530,10 +530,10 @@ void PianoInput::describe(uint64_t seconds)
 {
   note("alive at %llu s: %llu samples, %u read errors, %u key edges, %u reports, keys %02x, PON [10] %02x, GPIO6 [10] %02x", seconds,
        fSamples, fReadErrors, fEdges, fReports, fDown, fPon, fGpio);
-  char lockLine[300];   // the SPMI lock every kext shares (PianoSpmi.h): ours, then every kext's (two lines: ours are 320 bytes)
-  pianospmi::format(lockLine, sizeof lockLine, PianoSpmiLineOurs);
+  char lockLine[300];   // the SPMI lock every kext shares (Sm8750Spmi.h): ours, then every kext's (two lines: ours are 320 bytes)
+  sm8750spmi::format(lockLine, sizeof lockLine, Sm8750SpmiLineOurs);
   note("%s", lockLine);
-  pianospmi::format(lockLine, sizeof lockLine, PianoSpmiLineAll);
+  sm8750spmi::format(lockLine, sizeof lockLine, Sm8750SpmiLineAll);
   note("%s", lockLine);
   OSIterator *interfaces = fButtons->getChildIterator(gIOServicePlane);
   while (OSObject *object = interfaces ? interfaces->getNextObject() : nullptr) {

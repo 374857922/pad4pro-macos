@@ -3,7 +3,7 @@
 #define A830_GPU_TIER_H
 #include <stddef.h>
 #include <stdint.h>
-#include "../../include/PianoExtraRam.h"
+#include "Sm8750ExtraRam.h"
 #if defined(KERNEL)
 #include <libkern/libkern.h>   /* snprintf */
 #else

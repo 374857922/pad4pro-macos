@@ -21,9 +21,9 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoPowerContract.h>
+#include <Sm8750PowerContract.h>
 #define PIANO_WCN_RAILS_KERNEL
-#include <PianoWcnRails.h>
+#include <Sm8750WcnRails.h>
 #include "BtBringup.h"
 #include "Address.h"
 #include "qbt_transport.h"
@@ -533,7 +533,7 @@ bool readCmdDb()
   bool all = true;
   for (unsigned i = 0; i < PIANO_WCN_VOTED_RAILS && n < sizeof line; ++i) {
     const char *name = piano_wcn_rail_table[i].cmd_db;
-    const int rc = pianokeyboard::cmdDbFind(copy, kCmdDbBytes, name, &gRailAddress[i]);
+    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, name, &gRailAddress[i]);
     if (rc) gRailAddress[i] = 0;
     all = all && !rc;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", name, rc)
@@ -639,17 +639,17 @@ int hwPmicWrite(void *, uint8_t reg, uint8_t value)
     return -13;
   }
   if (!mapRegion(gChnl, kSpmiChnls + uint64_t(kChnlStride) * uint32_t(gBtEn.apid), kChnlBytes)) return -14;
-  // The transaction is PianoSpmi.h's, under the SPMI lock every kext shares (mapped above: nothing inside the hold maps or logs).
+  // The transaction is Sm8750Spmi.h's, under the SPMI lock every kext shares (mapped above: nothing inside the hold maps or logs).
   const uintptr_t va = gChnl.va;
   uint32_t st = 0;
-  const pianospmi::Result r = pianospmi::write([va](uint32_t off) { return rd32(va + off); },
+  const sm8750spmi::Result r = sm8750spmi::write([va](uint32_t off) { return rd32(va + off); },
                                                [va](uint32_t off, uint32_t v) {
                                                  wr32(va + off, v);
-                                                 if (off == pianospmi::kCmd) dsb();
+                                                 if (off == sm8750spmi::kCmd) dsb();
                                                },
                                                [](unsigned us) { IODelay(us); }, reg, &value, 1, &st);
   ++gPmicWrites;
-  const bool ok = r == pianospmi::Result::ok;
+  const bool ok = r == sm8750spmi::Result::ok;
   note("pmic write BT_EN %#04x = %02x: status %08x (%s)", reg, value, st, ok ? "done" : (st & 1u) ? "FAILED/denied" : "timed out");
   return ok ? 0 : -5;
 }
@@ -1247,9 +1247,9 @@ void Sm8750Bluetooth::survey()
   stage(6, "the survey is done");
   note("survey: %llu MMIO loads, 0 MMIO stores; %u SPMI observer reads; %u pages mapped, %u map failures", (unsigned long long)gLoads,
        gSpmiReads, gPageCount, gMapFailures);
-  {   // the SPMI lock every kext shares (PianoSpmi.h): this kext's transactions and waits, and every kext's
+  {   // the SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's
     char lockLine[360];
-    pianospmi::format(lockLine, sizeof lockLine);
+    sm8750spmi::format(lockLine, sizeof lockLine);
     note("%s", lockLine);
   }
   unmapAll();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "PianoPowerContract.h"
+#include "Sm8750PowerContract.h"
 #include "DpuPanel.h"
 #include <cassert>
 #include <cstdio>

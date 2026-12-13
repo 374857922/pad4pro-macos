@@ -3,7 +3,7 @@
 // The ADSP service owns the DSP, transport, and charger-domain discovery.
 #include "PowerSource.h"
 #include "ErhaiPowerBoard.h"
-#include "PianoAdspContract.h"
+#include "Sm8750AdspContract.h"
 #include "UsbcObservation.h"
 #include "PortEvents.h"
 #include "UsbcPan.h"

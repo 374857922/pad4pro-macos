@@ -2,7 +2,7 @@
 #pragma once
 #include <IOKit/IOLib.h>
 #include "AudioSequence.h"
-#include "PianoAdspContract.h"
+#include "Sm8750AdspContract.h"
 class IOService;
 namespace erhaicapture {
 // The single adsp_apps worker owns graph state. Only the codec operation runs on a thread call.

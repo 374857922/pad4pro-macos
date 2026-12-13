@@ -6,7 +6,7 @@
 #define PIANO_INPUT_BUTTONS_H
 #include <stdint.h>
 #include "HidReports.h"
-#include "../common/PianoIrq.h"
+#include "Sm8750Irq.h"
 #include <ErhaiInputBoard.h>
 
 namespace pianoinput {

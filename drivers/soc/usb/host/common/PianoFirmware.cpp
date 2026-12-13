@@ -14,7 +14,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include <PianoFirmware.h>
+#include <Sm8750Firmware.h>
 #include "PianoFirmwareCore.h"
 
 extern "C" {

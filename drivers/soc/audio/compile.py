@@ -16,12 +16,14 @@ adsp = power / 'PianoPower'
 drivers = runpy.run_path(str(repo / 'tools/build-support/drivers.py'))
 subprocess.run([sys.executable, local/'audio/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiAudioBoard.h'], check=True)
 subprocess.run([sys.executable, local/'audio-input/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiMicBoard.h'], check=True)
-deps = [work, power/'include', drivers['INCLUDE']]
+deps = [work, drivers['INCLUDE']]
 targets = sys.argv[1:] or ['ErhaiAdsp', 'ErhaiAudio']
 if 'ErhaiAdsp' in targets:
-    sources = ['PianoAdsp.cpp', 'PianoAdspFirmware.c', 'FatVolume.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c',
-               'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'Sm8750Scm.c', 'PianoQrtr.c', 'QcomQrtr.c', 'QrtrPorts.c']
-    drivers['compile_driver']('ErhaiAdsp', [local/'adsp/ErhaiAdsp.cpp', *(adsp/n for n in sources)],
+    sources = ['PianoAdsp.cpp', 'PianoAdspFirmware.c', 'QcomGlink.c', 'QcomQmp.c',
+               'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'PianoQrtr.c', 'QcomQrtr.c', 'QrtrPorts.c']
+    common = repo / 'drivers/common'
+    drivers['compile_driver']('ErhaiAdsp', [local/'adsp/ErhaiAdsp.cpp', *(adsp/n for n in sources),
+                              common/'fat/FatVolume.c', common/'mdt/QcomMdt.c', common/'scm/Sm8750Scm.c'],
                               [adsp, *deps], descriptor=local/'adsp/ErhaiAdsp.json')
 if 'ErhaiAudio' in targets:
     subprocess.run([sys.executable, local/'audio/aw-profile.py', work/'AwProfile.h'], check=True)

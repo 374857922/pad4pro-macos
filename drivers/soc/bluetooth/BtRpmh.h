@@ -15,11 +15,11 @@
 #pragma once
 #include <stdint.h>
 #include "CmdDb.h"
-#include "PianoWcnRails.h"
+#include "Sm8750WcnRails.h"
 
 namespace sm8750bt {
 
-using pianokeyboard::RscLayout;
+using sm8750_rpmh::RscLayout;
 
 constexpr uint32_t kAmcEnable = 1u << 16, kAmcTrigger = 1u << 24, kMsgidWriteResp = 8u | 1u << 8 | 1u << 16, kCmdCompleted = 1u << 16;
 constexpr unsigned kTcsPollMs = 100, kTcsPollUs = 10;

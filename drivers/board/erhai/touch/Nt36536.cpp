@@ -18,7 +18,7 @@
 // arch/arm64/boot/dts/qcom/sm8750-erhai.dts and drivers/input/touchscreen/nt36536.
 #include "../../../common/tlmm/Sm8750TlmmIrq.h"
 #include "../../../common/privilege/CallerPrivilege.h"
-#include <PianoDisplayFollow.h>
+#include <Sm8750DisplayFollow.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/hid/IOHIDDevice.h>

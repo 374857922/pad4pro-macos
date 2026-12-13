@@ -26,7 +26,7 @@ extern "C" {
 #define PS_TYPE_REGISTRY "registry"
 
 /* The disabled CDSP carveout is shared with audio. */
-#include <PianoDspMemory.h>
+#include <Sm8750DspMemory.h>
 #if PS_CDSP_BASE != PIANO_DSP_MEMORY_BASE || PS_CDSP_BYTES != PIANO_DSP_MEMORY_BYTES
 #error "DSP slice layout must match the board carveout"
 #endif

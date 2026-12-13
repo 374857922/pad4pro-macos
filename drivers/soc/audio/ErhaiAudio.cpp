@@ -13,8 +13,8 @@
 #include "OutputVolume.h"
 #include "AudioSequence.h"
 #include "PianoGpr.h"
-#include "PianoAdspContract.h"
-#include "PianoPowerContract.h"
+#include "Sm8750AdspContract.h"
+#include "Sm8750PowerContract.h"
 extern "C" void erhai_adsp_irq_counters(uint64_t *irqs,uint64_t *wakeups,uint64_t *fallbacks);
 namespace {
 using namespace erhai;

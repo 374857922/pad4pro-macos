@@ -52,23 +52,23 @@
 #include "DpuNightShift.h"
 #include "DpuPanel.h"
 #include "DpuFlipKernel.h"
-#include "PianoDisplayFollow.h"
+#include "Sm8750DisplayFollow.h"
 #include "SleepScanout.h"
 #include "DpuCold.h"
-#include <PianoMmVotes.h>
+#include <Sm8750MmVotes.h>
 
 using namespace pianodpu;
 using namespace pianodpu::slices;
 
 extern "C" {
 // The kernel's RPMh transport (apps DRV-2: an ACTIVE write waits for its completion; a SLEEP write only updates the cache the
-// suspend flushes) and PianoA830's shared multimedia vote words (PianoMmVotes.h).
+// suspend flushes) and PianoA830's shared multimedia vote words (Sm8750MmVotes.h).
 struct piano_rpmh_cmd {
   uint32_t addr, data, wait;
 };
 int piano_rpmh_write_batch(uint32_t state, const struct piano_rpmh_cmd *cmds, uint32_t count);
-extern volatile uint32_t piano_mm_votes_owner;
-extern volatile uint32_t piano_mm_votes[32];
+extern volatile uint32_t sm8750_mm_votes_owner;
+extern volatile uint32_t sm8750_mm_votes[32];
 extern volatile int32_t piano_dpu_stage;          // PianoDpu.cpp's survey: 5 when done (B1b's steps 6..8 follow), negative when failed
 volatile int32_t piano_dpu_slices_stage = 0;      // this file's breadcrumb: the step reached, negative when it failed there
 }
@@ -965,9 +965,9 @@ unsigned gColdConfigured, gColdDepth;   // piano-dpu-cold; the depth in force (0
 bool gColdFailed;                       // a step failed: the cold path is off for the boot
 bool gColdOff, gColdSleepVote;          // the display is off; MMCX's SLEEP vote is 0 for this sleep
 cold::Snapshot *gColdSnap;
-PianoMmArc gColdMmcx;
+Sm8750MmArc gColdMmcx;
 uint32_t gColdLdo;                      // the panel's vddio VRM (board.toml [display.panel.power] vddio)
-PianoMmVotes gColdVotes;
+Sm8750MmVotes gColdVotes;
 uint32_t gColdMisses, gColdRefused;
 
 struct ColdIo {
@@ -1013,40 +1013,40 @@ struct ColdIo {
   }
 } gColdIo;
 
-uint32_t coldMmAddress(void *, unsigned r) { return r == PIANO_MM_MMCX ? gColdMmcx.addr : 0; }
-int coldMmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r == PIANO_MM_MMCX ? piano_mm_arc_level(&gColdMmcx, vlvl, hlvl) : -3; }
-int coldMmSend(void *, const PianoMmCmd *cmds, unsigned n)
+uint32_t coldMmAddress(void *, unsigned r) { return r == SM8750_MM_MMCX ? gColdMmcx.addr : 0; }
+int coldMmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r == SM8750_MM_MMCX ? sm8750_mm_arc_level(&gColdMmcx, vlvl, hlvl) : -3; }
+int coldMmSend(void *, const Sm8750MmCmd *cmds, unsigned n)
 {
-  piano_rpmh_cmd c[PIANO_MM_RESOURCES];
-  for (unsigned i = 0; i < n && i < PIANO_MM_RESOURCES; ++i) c[i] = {cmds[i].addr, cmds[i].data, 1u};
-  return n && n <= PIANO_MM_RESOURCES && piano_rpmh_write_batch(kRpmhActive, c, n) == 0 ? 0 : -5;
+  piano_rpmh_cmd c[SM8750_MM_RESOURCES];
+  for (unsigned i = 0; i < n && i < SM8750_MM_RESOURCES; ++i) c[i] = {cmds[i].addr, cmds[i].data, 1u};
+  return n && n <= SM8750_MM_RESOURCES && piano_rpmh_write_batch(kRpmhActive, c, n) == 0 ? 0 : -5;
 }
 void coldMmSleep(void *, uint32_t ms) { IODelay(1000 * ms); }
 void coldMmReport(void *, uint32_t event, uint32_t a, uint32_t b)
 {
-  if (event == PianoMmLockBusy) note("cold: the shared vote lock stayed held by %#x for %u ms", a, b);
-  else if (event == PianoMmLockLost) note("cold: the shared vote lock was found held by %#x when given back", a);
+  if (event == Sm8750MmLockBusy) note("cold: the shared vote lock stayed held by %#x for %u ms", a, b);
+  else if (event == Sm8750MmLockLost) note("cold: the shared vote lock was found held by %#x when given back", a);
 }
-const PianoMmVotesOps gColdMmOps = {nullptr, coldMmAddress, coldMmLevel, coldMmSend, coldMmSleep, coldMmReport};
+const Sm8750MmVotesOps gColdMmOps = {nullptr, coldMmAddress, coldMmLevel, coldMmSend, coldMmSleep, coldMmReport};
 
 // Under the shared vote lock (then DRV-2's, inside the write): at entry MMCX's SLEEP vote 0, unless another client needs MMCX; at
 // wake the level DRV-2 holds sent ACTIVE and completed, and set as its SLEEP vote again (so a sleep without the cold path keeps it).
 int coldMmcx(bool sleepOff, uint32_t *held)
 {
-  if (int rc = piano_mm_lock(&gColdVotes)) return rc;
-  int rc = PianoMmOk;
-  *held = piano_mm_load(&piano_mm_votes[piano_mm_sent_index(PIANO_MM_MMCX)]);
-  if (!(piano_mm_load(&piano_mm_votes[PIANO_MM_SENT_VALID]) & (1u << PIANO_MM_MMCX))) {
-    rc = PianoMmNoLevel;   // never voted through the cache: a SLEEP vote would not be flushed against a wake one
+  if (int rc = sm8750_mm_lock(&gColdVotes)) return rc;
+  int rc = Sm8750MmOk;
+  *held = sm8750_mm_load(&sm8750_mm_votes[sm8750_mm_sent_index(SM8750_MM_MMCX)]);
+  if (!(sm8750_mm_load(&sm8750_mm_votes[SM8750_MM_SENT_VALID]) & (1u << SM8750_MM_MMCX))) {
+    rc = Sm8750MmNoLevel;   // never voted through the cache: a SLEEP vote would not be flushed against a wake one
   } else if (sleepOff) {
     const piano_rpmh_cmd c = {gColdMmcx.addr, 0, 0};
-    if (piano_mm_holders(&gColdVotes, PIANO_MM_MMCX) & ~(1u << PIANO_MM_DISPLAY)) rc = PianoMmBusy;
-    else if (piano_rpmh_write_batch(kRpmhSleep, &c, 1)) rc = PianoMmSend;
+    if (sm8750_mm_holders(&gColdVotes, SM8750_MM_MMCX) & ~(1u << SM8750_MM_DISPLAY)) rc = Sm8750MmBusy;
+    else if (piano_rpmh_write_batch(kRpmhSleep, &c, 1)) rc = Sm8750MmSend;
   } else {
     const piano_rpmh_cmd c = {gColdMmcx.addr, *held, 1u};
-    if (piano_rpmh_write_batch(kRpmhActive, &c, 1) || piano_rpmh_write_batch(kRpmhSleep, &c, 1)) rc = PianoMmSend;
+    if (piano_rpmh_write_batch(kRpmhActive, &c, 1) || piano_rpmh_write_batch(kRpmhSleep, &c, 1)) rc = Sm8750MmSend;
   }
-  piano_mm_unlock(&gColdVotes);
+  sm8750_mm_unlock(&gColdVotes);
   return rc;
 }
 
@@ -1122,8 +1122,8 @@ void coldInit()
         memcpy(db + i, &w, 4);
       }
       map->release();
-      if (piano_mm_cmd_db(db, kCmdDbBytes, kPanelVddio, kCmdDbVrm, &gColdLdo, nullptr, nullptr)) why = "cmd-db has no panel vddio";
-      else if (gColdConfigured >= cold::kMdssDepth && piano_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &gColdMmcx))
+      if (sm8750_mm_cmd_db(db, kCmdDbBytes, kPanelVddio, kCmdDbVrm, &gColdLdo, nullptr, nullptr)) why = "cmd-db has no panel vddio";
+      else if (gColdConfigured >= cold::kMdssDepth && sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &gColdMmcx))
         why = "cmd-db has no mmcx.lvl";
     } else {
       why = "cmd-db could not be read";
@@ -1131,17 +1131,17 @@ void coldInit()
     if (db) IOFreeData(db, kCmdDbBytes);
   }
   if (!why && gColdConfigured >= cold::kMdssDepth) {
-    gColdVotes.words = piano_mm_votes;
-    gColdVotes.lock = &piano_mm_votes_owner;
+    gColdVotes.words = sm8750_mm_votes;
+    gColdVotes.lock = &sm8750_mm_votes_owner;
     gColdVotes.tag = kMmTagDisplay;
-    gColdVotes.client = PIANO_MM_DISPLAY;
+    gColdVotes.client = SM8750_MM_DISPLAY;
     gColdVotes.bound_ms = 100;
-    gColdVotes.floor[PIANO_MM_MMCX] = kMmcxNeed;
+    gColdVotes.floor[SM8750_MM_MMCX] = kMmcxNeed;
     gColdVotes.ops = &gColdMmOps;
-    const uint32_t need[PIANO_MM_RESOURCES] = {0, kMmcxNeed, 0};
-    const int rc = piano_mm_votes_update(&gColdVotes, 1u << PIANO_MM_MMCX, need);
+    const uint32_t need[SM8750_MM_RESOURCES] = {0, kMmcxNeed, 0};
+    const int rc = sm8750_mm_votes_update(&gColdVotes, 1u << SM8750_MM_MMCX, need);
     note("cold: the display's MMCX need %#x: %s, hlvl %u, %u command(s) sent", kMmcxNeed, rc ? "FAILED" : "ok",
-         gColdVotes.level[PIANO_MM_MMCX], gColdVotes.count);
+         gColdVotes.level[SM8750_MM_MMCX], gColdVotes.count);
     if (rc) why = "the display's MMCX vote failed";
   }
   if (why) {
@@ -1196,8 +1196,8 @@ void coldSleep(unsigned seq)
   if (gColdSnap->depth >= cold::kMdssDepth) {
     uint32_t held = 0;
     const int rc = coldMmcx(true, &held);
-    gColdSleepVote = rc == PianoMmOk;
-    vote = rc == PianoMmOk ? "0 (held level " : rc == PianoMmBusy ? "kept: another client needs it (" : "kept: FAILED (";
+    gColdSleepVote = rc == Sm8750MmOk;
+    vote = rc == Sm8750MmOk ? "0 (held level " : rc == Sm8750MmBusy ? "kept: another client needs it (" : "kept: FAILED (";
     note("cold #%u: off to depth %u in %llu ms (%u stores, DCS %u, DISPCC PLLs%s%s%s); MMCX sleep vote %s%u)", seq,
          gColdSnap->depth, (unsigned long long)(off.us / 1000), off.stores, off.dcsSent, gColdSnap->ccUse & 1u ? " pll0" : "",
          gColdSnap->ccUse & 2u ? " pll1" : "", gColdSnap->ccUse ? "" : " none", vote, held);
@@ -1233,7 +1233,7 @@ bool coldWake(unsigned seq, bool *rebuilt)
   if (gColdConfigured >= cold::kMdssDepth && gColdMmcx.addr) {
     uint32_t held = 0;
     const int rc = coldMmcx(false, &held);
-    if (rc && (rc != PianoMmNoLevel || gColdSleepVote)) {
+    if (rc && (rc != Sm8750MmNoLevel || gColdSleepVote)) {
       note("cold #%u: MMCX's ACTIVE vote (hlvl %u) did not complete (%d): the display is not touched", seq, held, rc);
       gColdOff = gColdSleepVote = false;
       gColdDepth = 0;

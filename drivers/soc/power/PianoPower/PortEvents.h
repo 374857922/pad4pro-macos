@@ -7,7 +7,7 @@
 #ifndef PIANO_PORT_EVENTS_H
 #define PIANO_PORT_EVENTS_H
 #include <stdint.h>
-#include "PianoAdspContract.h"
+#include "Sm8750AdspContract.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

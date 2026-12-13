@@ -31,7 +31,7 @@
 #include <vm/memory_types.h>
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
-#include "../common/PianoIrq.h"
+#include "Sm8750Irq.h"
 #include <Sm8750SmmuLock.h>
 
 extern "C" task_t kernel_task;

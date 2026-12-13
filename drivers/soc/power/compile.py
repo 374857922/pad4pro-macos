@@ -25,5 +25,5 @@ drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPower',
     [here/'ErhaiPower.cpp', here/'PowerSource.cpp', here/'protocol/BatteryBattmgr.c',
      here/'PianoPower/PortEvents.c'],
-    [here, here/'protocol', work, here/'include', here/'PianoPower'],
+    [here, here/'protocol', work, here/'PianoPower'],
     descriptor=here/'ErhaiPower.json')

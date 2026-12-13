@@ -72,12 +72,12 @@
 #include "NubInterrupt.h"
 #include "SmmuStream.h"
 #include "ChargerPmic.h"
-#include "../common/PianoIrq.h"
+#include "Sm8750Irq.h"
 #include "UcsiClient.h"       // levels 3/4: the UCSI client (H4)
 #include "PortRole.h"         // the witnesses and the role switch
 #include "UsbHandoff.h"       // PianoDwc3's side of the hand-off (package/PianoDwc3)
-#include <PianoUsbcContract.h>   // PianoPower's USB-C relay (UCSI)
-#include <PianoAdspContract.h>   // PianoPower's USB-C port events (the port notifications, read only)
+#include <Sm8750UsbcContract.h>   // PianoPower's USB-C relay (UCSI)
+#include <Sm8750AdspContract.h>   // PianoPower's USB-C port events (the port notifications, read only)
 
 SYSCTL_DECL(_kern);
 
@@ -2237,9 +2237,9 @@ void PianoUsbHost::run()
   summary(v, t.ok, c, k, q, r, line, sizeof line);
   setProperty("piano-usbhost-survey", line);
   note("summary: %s", line);
-  {   // the SPMI lock every kext shares (PianoSpmi.h): this kext's transactions and waits, and every kext's
+  {   // the SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's
     char lockLine[360];
-    pianospmi::format(lockLine, sizeof lockLine);
+    sm8750spmi::format(lockLine, sizeof lockLine);
     note("%s", lockLine);
   }
 

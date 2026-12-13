@@ -20,7 +20,7 @@
 #include "BtBringup.h"
 #include "Address.h"
 #include "BtRpmh.h"
-#include "PianoWcnRails.h"
+#include "Sm8750WcnRails.h"
 #include "QcaSim.h"
 #include <cstdio>
 #include <cstring>
@@ -750,7 +750,7 @@ static void testAddress()
 // a TCS that never completes is left and skipped next time.
 struct RscModel {
   std::map<uint32_t, uint32_t> regs;
-  RscLayout l = pianokeyboard::rscLayout(0x00030000);
+  RscLayout l = sm8750_rpmh::rscLayout(0x00030000);
   bool complete = true;
   unsigned triggers = 0, sleeps = 0, delays = 0, delayedUs = 0;
   uint32_t lastAddr = 0, lastData = 0, lastWait = 0;

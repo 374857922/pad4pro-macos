@@ -21,7 +21,7 @@ AUTO = SENSORS / 'PianoAuto'
 POLICY = SENSORS / 'PianoSensors'
 SOURCES = [AUTO / 'daemon/piano-rotated.m', AUTO / 'AutoRotate.c',
            *(POLICY / n for n in ('SensorsPolicy.c', 'SensorsOrient.c', 'SensorsFixed.c'))]
-INCLUDES = [AUTO, POLICY, PROJECT / 'drivers/soc/power/include']
+INCLUDES = [AUTO, POLICY, PROJECT / 'drivers/common/include']
 
 
 def install_entries(directory):

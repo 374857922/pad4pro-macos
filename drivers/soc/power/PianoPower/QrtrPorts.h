@@ -6,7 +6,7 @@
 #define QRTR_PORTS_H
 #include <stdint.h>
 #include "QcomQrtr.h"
-#include "PianoAdspContract.h"
+#include "Sm8750AdspContract.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

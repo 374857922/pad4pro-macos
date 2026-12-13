@@ -83,7 +83,7 @@ static void testSpmi()
   m.failStatus = 0;
   m.hang = true;
   const unsigned before = m.delays;
-  // 1000 polls of 1 us, then (PianoSpmi.h) up to 5000 us more inside the hold for the command in flight to finish
+  // 1000 polls of 1 us, then (Sm8750Spmi.h) up to 5000 us more inside the hold for the command in flight to finish
   CHECK(spmiRead8(io, pon.apid, kRegRtStatus, &v) == ReadResult::timeout && m.delays - before == 1000 + 5000);
 
   Arb old;

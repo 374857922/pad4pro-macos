@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 Leo Zhang. */
 #pragma once
 #include "ChargeContract.h"
-#include "../include/PianoUsbcContract.h"
+#include "Sm8750UsbcContract.h"
 
 /* Called only by the command owner's worker. An ACK's
  * MessageIn is never exposed as connector status. No commands are generated. */

@@ -52,8 +52,8 @@
 #include "GopDensity.h"
 #include "GopFence.h"
 #include "GopPanelPower.h"
-#include "../PianoBacklight/PianoBacklightClient.h"
-#include "../PianoTouch/PianoTouchClient.h"
+#include "ErhaiBacklightClient.h"
+#include "ErhaiTouchClient.h"
 #include "GopRefresh.h"                        // the fixed refresh contract (tests/gop_host.cpp)
 #include "SwapChainTimeline.h"                 // swap_wait retirement & VBlank timeline
 #include "GopColorLog.h"                       // the Night Shift observer (native-gop-display-color-log=1; tests/gop_host.cpp)

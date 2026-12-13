@@ -41,7 +41,7 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #include <sys/errno.h>
-#include <PianoBoardTemps.h>
+#include <Sm8750BoardTemps.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 SYSCTL_DECL(_machdep);
@@ -77,9 +77,9 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include <sys/kauth.h>
 #include <sys/sysctl.h>
 #define PIANO_SCM_LOCK_KERNEL 1
-#include <PianoScmLock.h>
-#include <PianoSpmi.h>   // the SPMI lock's words (PianoSpmiWords), defined below
-#include <PianoPowerContract.h>
+#include <Sm8750ScmLock.h>
+#include <Sm8750Spmi.h>   // the SPMI lock's words (Sm8750SpmiWords), defined below
+#include <Sm8750PowerContract.h>
 #include "A830Suspend.h"
 #include "A830RsccSnap.h"
 #include "A830PowerState.h"
@@ -90,7 +90,7 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include "PianoGpuSysctl.h"
 
 extern "C" uint64_t gPhysBase,gPhysSize,gDramBase;
-#include <PianoDisplayFollow.h>
+#include <Sm8750DisplayFollow.h>
 
 SYSCTL_DECL(_machdep);
 
@@ -558,20 +558,20 @@ volatile uint32_t piano_wcn_rails_state = 0;
 extern "C" volatile uint32_t piano_wcn_pmu_owner;
 volatile uint32_t piano_wcn_pmu_owner = 0;
 
-// The shared multimedia votes (package/include/PianoMmVotes.h, docs/drivers/camera.md §4.3.1): MXC, MMCX and BCM MM1 on apps DRV-2,
+// The shared multimedia votes (package/include/Sm8750MmVotes.h, docs/drivers/camera.md §4.3.1): MXC, MMCX and BCM MM1 on apps DRV-2,
 // reference-counted between PianoVideo and PianoCamera (the display's floor in its own word): the lock and the state words, kept
 // here for the same reason as the words above. PianoA830 itself never touches them (it votes none of the three).
-extern "C" volatile uint32_t piano_mm_votes_owner;
-volatile uint32_t piano_mm_votes_owner = 0;
-extern "C" volatile uint32_t piano_mm_votes[32];
-volatile uint32_t piano_mm_votes[32] = {};
+extern "C" volatile uint32_t sm8750_mm_votes_owner;
+volatile uint32_t sm8750_mm_votes_owner = 0;
+extern "C" volatile uint32_t sm8750_mm_votes[32];
+volatile uint32_t sm8750_mm_votes[32] = {};
 
-// The SPMI transaction lock (package/include/PianoSpmi.h, docs/spmi-lock.md): one transaction at a time on the PMIC arbiter across
+// The SPMI transaction lock (package/include/Sm8750Spmi.h, docs/spmi-lock.md): one transaction at a time on the PMIC arbiter across
 // every kext that drives it (PianoPower, PianoThermal, PianoWifi, PianoBluetooth, PianoCamera, PianoDwc3, PianoTorch, PianoInput,
 // PianoUsbHost): the owner word, the holder, the nesting and every kext's counts, kept here for the same reason as the words above.
 // PianoA830 itself never touches the arbiter.
-extern "C" PianoSpmiWords piano_spmi_words;
-PianoSpmiWords piano_spmi_words = {};
+extern "C" Sm8750SpmiWords sm8750_spmi_words;
+Sm8750SpmiWords sm8750_spmi_words = {};
 
 namespace {
 __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)

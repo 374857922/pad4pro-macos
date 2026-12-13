@@ -2,7 +2,7 @@
 // Port-state adapter for the SM8750 DisplayPort models; no MMIO or mux writes.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
-#include <PianoAdspContract.h>
+#include <Sm8750AdspContract.h>
 #include "DpPort.h"
 class Sm8750Dp : public IOService {
     OSDeclareDefaultStructors(Sm8750Dp)

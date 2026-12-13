@@ -16,7 +16,7 @@
 #pragma once
 #include "UsbHostSurvey.h"
 #include "Ucsi.h"
-#include "../include/PianoUsbcContract.h"
+#include "Sm8750UsbcContract.h"
 #include "../../../power/UsbcWake.h"   // ErhaiPower's USB-C presence word
 
 namespace pianousbhost {

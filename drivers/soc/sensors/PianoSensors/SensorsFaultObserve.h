@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 Leo Zhang. */
 /* SMMUv2 register facts only. Never plans a free bank, writes a route or clears a fault. */
 #pragma once
-#include <PianoObserve.h>
+#include <Sm8750Observe.h>
 namespace sensorsobserve {
 template <class Read> void faults(pianoobserve::Text &t, Read rd, uint64_t bytes, const uint16_t (&sids)[4]) {
     const uint32_t idr0=rd(0x20),idr1=rd(0x24),idr2=rd(0x28);
