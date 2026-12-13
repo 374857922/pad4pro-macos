@@ -61,13 +61,13 @@
 | ✅ | 蓝牙 | 支持经典蓝牙与低功耗蓝牙，可配对键盘、鼠标与耳机，配对信息在重启后保留 |
 | ✅ | 视频播放 | H.264、HEVC（8 位、10 位）、VP9 与 AV1 硬件解码，含 4K，经 VideoToolbox 提供给应用；Safari 默认使用，Chrome 159 及以上的 H.264 视频也走硬件解码；Chrome 158 及更早版本使用软件解码 |
 | ✅ | 视频编码 | H.264（avc1）、HEVC 8 位（hvc1）与 HEVC 10 位 Main 10（P010）硬件编码，支持 640×480 至 4K，经 VideoToolbox 提供给系统与应用 |
+| ✅ | Apple 账户 | 可以登录 Apple 账户，使用 iCloud 与 App Store |
 | ❌ | 外接显示器 | 暂不支持画面输出 |
 | ❌ | 深度待机 | 开发中 |
-| ❌ | Apple 账户、iCloud、App Store | 开发中 |
 | ❌ | 系统在线更新、FileVault | 暂不支持 |
 | ❌ | x86 应用 | 仅支持 arm64 应用 |
 
-**后续计划**：深度待机；Apple 账户、iCloud 与 App Store；外接显示器、手写笔充电。
+**后续计划**：深度待机；外接显示器、手写笔充电。
 
 ## 安装
 
@@ -113,7 +113,7 @@
 - [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存；支持自定义 Android / Linux 分区大小）
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可用主机备份运行 `tools/install restore-android` 恢复）
 - [为什么要自己构建，不提供下载](docs/FAQ.md#为什么要自己构建不提供下载)（含 Apple 文件与 GPL/APSL 链接限制，构建产物不可分发）
-- [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（开发中；目前应用请从开发者官网下载 arm64 版本）
+- [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（可以，0.8.0 起）
 - [如何升级到新版本](docs/INSTALL.md#升级)（构建新安装包后运行 `tools/install update`，保留用户文件与设置；`stage0` 或 UEFI 有更新时会自动无损重挂 `boot_a`）
 - [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot，并有自动回退与续跑恢复）
 
