@@ -650,7 +650,7 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
     return true;
   }
   if (!__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {   // not serving: nothing on the panel but the boot framebuffer
-    r->result = r->surface ? kPianoDpuFlipOff : kPianoDpuFlipShown;
+    r->result = (r->surface || r->keepBase) ? kPianoDpuFlipOff : kPianoDpuFlipShown;
     r->latchUs = r->workUs = 0;
     r->latched = 0;
     r->latchTimeAbs = r->latchSeq = 0;
@@ -878,11 +878,16 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     const bool failed = gFlipper.state == flip::State::failed;
     if (failed) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
     const uint64_t timeouts = gFlipper.st.latchTimeouts, late = gFlipper.st.lateLatches, underruns = gFlipper.st.underruns;
+    const uint64_t curFlips = gFlipper.st.cursorFlips, curOnly = gFlipper.st.cursorOnlyFlips;
+    const bool curReady = gFlipper.cursorReady;
     IOLockUnlock(lock);
     if (gOwner) {
       gOwner->setProperty("piano-dpu-latch-timeouts", timeouts, 64);
       gOwner->setProperty("piano-dpu-late-latches", late, 64);
       gOwner->setProperty("piano-dpu-underruns", underruns, 64);
+      gOwner->setProperty("piano-dpu-cursor-ready", curReady);
+      gOwner->setProperty("piano-dpu-cursor-flips", curFlips, 64);
+      gOwner->setProperty("piano-dpu-cursor-only-flips", curOnly, 64);
     }
     if (failed) {
       IOLockLock(lock);

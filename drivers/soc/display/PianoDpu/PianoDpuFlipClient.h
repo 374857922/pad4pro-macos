@@ -22,7 +22,7 @@
 
 #define kPianoDpuServiceClass "PianoDpu"
 #define kPianoDpuFlipFunction "PianoDpuFlip"
-#define kPianoDpuFlipVersion 4u
+#define kPianoDpuFlipVersion 5u
 
 // Hardware vsync subscription and vblank keep-alive for NativeGopDisplay. Non-blocking; safe to call from the
 // work loop or swap path while a flip waits. Callback runs in primary interrupt context with PianoDpu's IRQ lock held.
@@ -102,10 +102,29 @@ enum PianoDpuFlipResult : uint32_t {
   kPianoDpuFlipResults
 };
 
+enum PianoDpuCursorOp : uint32_t {
+  kPianoDpuCursorKeep = 0,    // leave hardware cursor unchanged
+  kPianoDpuCursorHide = 1,    // unstage DMA4/DMA5 atomically with this flip
+  kPianoDpuCursorShow = 2,    // program/clean DMA4/DMA5 atomically with this flip
+};
+
+struct PianoDpuCursorRequest {
+  uint32_t op;                // PianoDpuCursorOp
+  void *surface;              // cursor IOSurface (OSObject); retained while mapped in cursor slot
+  void *memory;               // cursor IOMemoryDescriptor
+  uint64_t offset;            // pixel byte offset inside memory
+  uint64_t rowBytes, width, height;
+  uint32_t format;            // must be 'BGRA'
+  int32_t panelX, panelY;     // surface pixel (0, 0) position on panel
+  int32_t glyphX, glyphY, glyphW, glyphH;  // visible glyph rect inside surface
+};
+
 struct PianoDpuFlipRequest {
   uint32_t size;              // sizeof(PianoDpuFlipRequest)
   uint32_t version;           // kPianoDpuFlipVersion
-  // in (surface == nullptr: back to the boot framebuffer, the rest ignored)
+  // in (keepBase != 0: keep current flipped base surface and update cursor only;
+  //     else surface == nullptr: back to boot framebuffer, surface != nullptr: flip base surface)
+  uint32_t keepBase;
   void *surface;              // the IOSurface (an OSObject): the window cache's key; retained while it has a window
   void *memory;               // its IOMemoryDescriptor (retained and prepared while it has a window)
   uint64_t offset;            // the pixels' offset in that memory (IOSurface base offset)
@@ -115,6 +134,7 @@ struct PianoDpuFlipRequest {
   uint32_t copyUs;            // the caller's mean copy time so far (0: unknown): what a flip saves, for PianoDpu's log
   // Full-panel source ROI; zero width/height keeps the legacy native request.
   uint32_t sourceX, sourceY, sourceWidth, sourceHeight;
+  PianoDpuCursorRequest cursor;
   // out
   uint32_t result;            // PianoDpuFlipResult
   uint32_t latchUs;           // flush to latch

@@ -238,7 +238,8 @@ struct DpuModel {
   void latchPipe(unsigned i)
   {
     const uint64_t b = kMdp + kPipes[i].base;
-    for (uint32_t off : {kSrc0Addr, kSrc1Addr, kYStride0, kSrcFormat, kSrcFormatRec1, kSrcXy, kSrcXyRec1, kSrcSize, kSrcSizeRec1, kMultirect})
+    for (uint32_t off : {kSrc0Addr, kSrc1Addr, kYStride0, kSrcFormat, kSrcFormatRec1, kSrcXy, kSrcXyRec1, kSrcSize, kSrcSizeRec1,
+                         kOutSize, kOutXy, kMultirect})
       active[b + off] = rd(b + off);
   }
   uint32_t act(unsigned pipe, uint32_t off) { return active[kMdp + kPipes[pipe].base + off]; }
@@ -246,7 +247,9 @@ struct DpuModel {
   {
     lastFetch.clear();
     fetchIova.clear();
+    const uint32_t pipeAct = rd(kMdp + kCtlBase + kCtlPipeActive);
     for (unsigned i = 0; i < kPipeCount; ++i) {
+      if (!((pipeAct >> kPipes[i].activeBit) & 1u)) continue;
       if (!act(i, kSrcSize) || !act(i, kSrc0Addr)) continue;
       const bool two = act(i, kMultirect) & 1u;
       for (unsigned r = 0; r < (two ? 2u : 1u); ++r) {
@@ -335,6 +338,9 @@ static void bootState(DpuModel &d, int variant = 0)
       set(b + kYStride0, kSplashStride);
       set(b + kSrcFormat, 0x000237ff);
       set(b + kUnpack, 0x03020001);
+      set(b + kUbwcStatic, 0xc0000101u);
+      set(b + kFetchConfig, 0x00000087u);
+      set(b + kQosCtrl, 0x00000001u);
       set(kMdp + kLmBase + kLmStride * v + lmStage(0) + kLmFgSrcSel, 0xc040u | v);
       set(kMdp + kLmBase + kLmStride * v + kLmOutSize, kPanelHeight << 16 | (kPanelWidth / 4));
       set(kMdp + kLmBase + kLmStride * v + kLmOpMode, (v & 1) ? 0x80000000u : 0u);
@@ -692,7 +698,8 @@ static void testTables()
     CHECK(!sm::mapSlot(t, 0, many.data(), 4, 0x8c2001000ull, [&](const void *, size_t) {}, &why));
     CHECK(!sm::mapSlot(t, sm::kSlots, many.data(), 4, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
   }
-  CHECK(sm::kTablePages == 130 && sm::slotIova(3) == 0x1c000000u && sm::kSlotPages == 16384);
+  CHECK(sm::kTablePages == 132 && sm::slotIova(3) == 0x1c000000u && sm::kSlotPages == 16384);
+  CHECK(sm::cursorSlotIova(0) == 0x20000000u && sm::cursorSlotIova(1) == 0x20200000u && sm::kCursorSlotPages == 512);
   CHECK(sm::kTcrS1 == 0x00800020u && sm::tcr2S1(5) == 0x00038005u && sm::tcrS2(5) == 0x00050060u);
 }
 
@@ -1657,6 +1664,141 @@ static void testVblankOffDelay()
   CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
 }
 
+static PianoDpuCursorRequest curReq(FakeSurface *s, int32_t px, int32_t py, uint32_t w = 64, uint32_t h = 64)
+{
+  PianoDpuCursorRequest c{};
+  if (!s) {
+    c.op = kPianoDpuCursorHide;
+    return c;
+  }
+  c.op = kPianoDpuCursorShow;
+  c.surface = s;
+  c.memory = s;
+  c.rowBytes = w * 4;
+  c.width = w;
+  c.height = h;
+  c.format = kFourccBgra;
+  c.panelX = px;
+  c.panelY = py;
+  c.glyphX = 0;
+  c.glyphY = 0;
+  c.glyphW = int32_t(w);
+  c.glyphH = int32_t(h);
+  return c;
+}
+
+static void testCursorPlane()
+{
+  // 2-LM topology is not eligible for the 4-LM DMA4+DMA5 cursor plane.
+  {
+    Rig r2(0);
+    CHECK(r2.ready() && !r2.f.cursorReady);
+    FakeSurface desk(0x8d0000000ull, 2400ull * 13568);
+    FakeSurface cur(0x8e0000000ull, 64ull * 256);
+    PianoDpuFlipRequest q = req(&desk);
+    q.cursor = curReq(&cur, 200, 300);
+    CHECK(r2.f.request(q) == kPianoDpuFlipOff);
+  }
+
+  // 4-LM Erhai topology: DMA4 on LM0+LM1 (left 0..1695), DMA5 on LM2+LM3 (right 1696..3391), stage 6.
+  Rig r(3);
+  r.hw.attachIrq();
+  CHECK(r.ready() && r.f.cursorReady);
+  const uint64_t ctl = kMdp + kCtlBase;
+  const uint64_t dma4 = kMdp + kPipes[8].base, dma5 = kMdp + kPipes[9].base;
+  auto lm6Src = [&](unsigned m) { return r.dpu.rd(kMdp + kLmBase + kLmStride * m + lmStage(cursor::kStage) + kLmFgSrcSel); };
+  auto lm6Op = [&](unsigned m) { return r.dpu.rd(kMdp + kLmBase + kLmStride * m + lmStage(cursor::kStage) + kLmBlendOp); };
+  auto lm6Alpha = [&](unsigned m) { return r.dpu.rd(kMdp + kLmBase + kLmStride * m + lmStage(cursor::kStage) + kLmConstAlpha); };
+
+  FakeSurface d0(0x8d0000000ull, 2400ull * 13568), d1(0x8d4000000ull, 2400ull * 13568);
+  FakeSurface c0(0x8e0000000ull, 64ull * 256), c1(0x8e0100000ull, 64ull * 256), c2(0x8e0200000ull, 64ull * 256);
+
+  // 1. Combined desktop + left-only cursor flip (x=200, y=300): DMA4 staged on LM0+LM1, DMA5 idle.
+  PianoDpuFlipRequest q = req(&d0);
+  q.cursor = curReq(&c0, 200, 300);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(r.f.slots.shown == 0 && r.f.cursorSlots.shown == 0);
+  CHECK(lm6Src(0) == cursor::kSideSource[0] && lm6Src(1) == cursor::kSideSource[0]);
+  CHECK(lm6Op(0) == cursor::kBlendOp && lm6Alpha(0) == cursor::kConstAlpha);
+  CHECK(lm6Src(2) == cursor::kNoSource && lm6Src(3) == cursor::kNoSource);
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == cursor::kFetchBit[0]);
+  CHECK(r.dpu.rd(dma4 + kSrc0Addr) == sm::cursorSlotIova(0));
+  CHECK(r.dpu.rd(dma4 + kSrcSize) == ((64u << 16) | 64u) && r.dpu.rd(dma4 + kOutXy) == ((300u << 16) | 200u));
+  CHECK(r.dpu.rd(dma4 + kUbwcStatic) == 0xc0000101u && r.dpu.rd(dma4 + kFetchConfig) == 0x87u);
+  CHECK(r.f.fsr() == 0 && r.f.st.underruns == 0 && r.f.st.cursorFlips == 1 && r.f.st.cursorCleans == 1);
+
+  // 2. Cursor-only flip across the center seam x=1696 (x=1660, w=64 -> left 36 px on DMA4, right 28 px on DMA5).
+  r.dpu.writes.clear();
+  q = {};
+  q.size = sizeof q;
+  q.version = kPianoDpuFlipVersion;
+  q.keepBase = 1;
+  q.cursor = curReq(&c0, 1660, 400);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(r.f.st.cursorOnlyFlips == 1 && r.f.st.cursorFlips == 2 && r.f.st.cursorMaps == 1);
+  CHECK(lm6Src(0) == cursor::kSideSource[0] && lm6Src(1) == cursor::kSideSource[0]);
+  CHECK(lm6Src(2) == cursor::kSideSource[1] && lm6Src(3) == cursor::kSideSource[1]);
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) ==
+        (cursor::kFetchBit[0] | cursor::kFetchBit[1]));
+  CHECK(r.dpu.rd(dma4 + kSrcSize) == ((64u << 16) | 36u) && r.dpu.rd(dma4 + kSrcXy) == 0u &&
+        r.dpu.rd(dma4 + kOutXy) == ((400u << 16) | 1660u));
+  CHECK(r.dpu.rd(dma5 + kSrcSize) == ((64u << 16) | 28u) && r.dpu.rd(dma5 + kSrcXy) == 36u &&
+        r.dpu.rd(dma5 + kOutXy) == ((400u << 16) | 0u));
+  // Cursor-only flip must not write VIG0..3 registers (0x04000..0x0bfff).
+  for (auto &w : r.dpu.writes)
+    CHECK(w.first < kMdp + kPipes[0].base || w.first >= kMdp + kPipes[3].base + 0x2000u);
+
+  // 3. Move cursor purely to right half (x=2600 -> outX=904 on DMA5): DMA4 unstaged, DMA5 active.
+  q.cursor = curReq(&c0, 2600, 1200);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(1) == cursor::kNoSource);
+  CHECK(lm6Src(2) == cursor::kSideSource[1] && lm6Src(3) == cursor::kSideSource[1]);
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == cursor::kFetchBit[1]);
+  CHECK(r.dpu.rd(dma5 + kSrcSize) == ((64u << 16) | 64u) && r.dpu.rd(dma5 + kOutXy) == ((1200u << 16) | 904u));
+
+  // 4. Edge clipping (-20, -10) and off-screen hide (4000, 100).
+  q.cursor = curReq(&c0, -20, -10);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(r.dpu.rd(dma4 + kSrcSize) == ((54u << 16) | 44u) && r.dpu.rd(dma4 + kSrcXy) == ((10u << 16) | 20u) &&
+        r.dpu.rd(dma4 + kOutXy) == 0u);
+  q.cursor = curReq(&c0, 4000, 100);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(2) == cursor::kNoSource && r.f.cursorSlots.shown == -1);
+
+  // 5. Cursor SMMU slot eviction (3 cursors over 2 cursor slots) never evicts desktop slots.
+  const uint64_t deskEvictionsBefore = r.f.st.evictions;
+  q = req(&d1);
+  q.cursor = curReq(&c1, 100, 100);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.cursorSlots.shown == 1);
+  q = {};
+  q.size = sizeof q;
+  q.version = kPianoDpuFlipVersion;
+  q.keepBase = 1;
+  q.cursor = curReq(&c2, 120, 120);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.cursorSlots.shown == 0 && r.f.st.cursorMaps == 3);
+  CHECK(r.f.st.evictions == deskEvictionsBefore && r.f.slots.find(&d0, &d0.length) == 0 && r.f.slots.find(&d1, &d1.length) == 1);
+
+  // 6. Panel wake invalidation followed by explicit hide cleanly re-unstages both cursor halves.
+  r.f.invalidateCleanEpochs();
+  CHECK(!r.f.cursorProgrammedValid);
+  q = req(&d1);
+  q.cursor = curReq(nullptr, 0, 0);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1 && r.f.cursorProgrammedValid);
+  CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(2) == cursor::kNoSource);
+
+  // 7. toBoot() atomically hides active cursor and restores splash; revert() frees all cookies.
+  q = req(&d0);
+  q.cursor = curReq(&c2, 1660, 200);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.cursorSlots.shown >= 0);
+  q = req(nullptr);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+  CHECK(r.f.slots.shown == -1 && r.f.cursorSlots.shown == -1);
+  CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(2) == cursor::kNoSource);
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == 0);
+  r.f.revert("cursor test cleanup");
+  CHECK(r.hw.liveCookies == 0 && c0.refs == 0 && c1.refs == 0 && c2.refs == 0);
+}
+
 int main(int argc, char **argv)
 {
   if (argc > 1) {   // dpu_flip_host N: step N against the model, its log lines as the kernel prints them (docs/drivers/dpu.md §8)
@@ -1696,6 +1838,7 @@ int main(int argc, char **argv)
   testHiDPIValidation();
   testCadence();
   testVblankOffDelay();
+  testCursorPlane();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;
