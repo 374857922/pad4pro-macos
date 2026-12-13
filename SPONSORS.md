@@ -27,3 +27,8 @@ To be listed anonymously or under a different name, leave a message in Issues.
 - 梁嘉辉
 - Fan.RR
 - 万川API
+- D.JT
+- 慢胖大海龟
+- Xaver
+- 嗷夜的小鱼干
+- nadelacruz-00
