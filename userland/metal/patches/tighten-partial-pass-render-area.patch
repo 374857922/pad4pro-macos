@@ -1,0 +1,129 @@
+SPDX-License-Identifier: MIT
+
+Tighten VkRenderPassBeginInfo.render_area to drawn.bounds() for single-instance
+Load-only render passes whose draws are scissored inside the framebuffer, and
+defer inline begin when a large Load-only pass starts with a sub-half-frame
+scissor so Adreno GMEM skips untouched tiles.
+
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 3de037c..9ade578 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -6149,10 +6149,59 @@ impl RenderLowering {
+             }
+         }
+         let [width, height] = layout.extent;
+-        let render_area = vk::Rect2D {
++        let mut render_area = vk::Rect2D {
+             offset: vk::Offset2D { x: 0, y: 0 },
+             extent: vk::Extent2D { width, height },
+         };
++        let no_stored_clear = layout
++            .colors
++            .iter()
++            .flatten()
++            .all(|c| c.load != LoadAction::Clear || !clear_reach::stores(c.store))
++            && layout.depth_stencil.as_ref().is_none_or(|ds| {
++                [ds.depth, ds.stencil]
++                    .into_iter()
++                    .flatten()
++                    .all(|a| a.load != LoadAction::Clear || !clear_reach::stores(a.store))
++            });
++        if reach == clear_reach::PassReach::Draws
++            && layout.layers == 1
++            && no_stored_clear
++            && !inline
++            && !dont_care.any()
++            && dispatches.is_empty()
++            && executions.is_empty()
++            && pending.is_empty()
++            && !copying
++            && !resolve_after
++            && later_resolves.is_empty()
++            && !subpass_resolves
++            && merged.is_empty()
++            && shadow_copies.is_none()
++            && stand_in_copies.is_none()
++            && instances.len() == 1
++            && instances[0].leading.is_none()
++            && instances[0].routes.probes.is_none()
++        {
++            if let Some([x0, y0, x1, y1]) = drawn.bounds() {
++                let x0 = x0.min(width);
++                let y0 = y0.min(height);
++                let x1 = x1.min(width);
++                let y1 = y1.min(height);
++                if x0 < x1 && y0 < y1 {
++                    render_area = vk::Rect2D {
++                        offset: vk::Offset2D {
++                            x: x0 as i32,
++                            y: y0 as i32,
++                        },
++                        extent: vk::Extent2D {
++                            width: x1 - x0,
++                            height: y1 - y0,
++                        },
++                    };
++                }
++            }
++        }
+         if let Some(first) = &first_texel_copies {
+             core.shadow_copies(first);
+         }
+diff --git a/crates/metal2vulkan-runtime/src/render/inline_first.rs b/crates/metal2vulkan-runtime/src/render/inline_first.rs
+index d4a61e2..1ec1535 100644
+--- a/crates/metal2vulkan-runtime/src/render/inline_first.rs
++++ b/crates/metal2vulkan-runtime/src/render/inline_first.rs
+@@ -527,6 +527,52 @@ impl RenderLowering {
+             counts.pass_not_inline(NotInline::Draws);
+             return Ok(None);
+         }
++        // Defer inline begin on large Load-only passes whose first draw is scissored under half
++        // the target so render_area tightens to drawn.bounds() and skips untouched GMEM tiles.
++        let [w, h] = self.layout.extent;
++        let full_pixels = u64::from(w) * u64::from(h);
++        let load_only = self.layout.layers == 1
++            && self
++                .layout
++                .colors
++                .iter()
++                .flatten()
++                .all(|c| c.load == LoadAction::Load)
++            && self.layout.depth_stencil.as_ref().is_none_or(|ds| {
++                [ds.depth, ds.stencil]
++                    .into_iter()
++                    .flatten()
++                    .all(|a| a.load != LoadAction::Clear)
++            });
++        if full_pixels >= 512 * 512 && load_only {
++            let mut scissors = [vk::Rect2D::default(); super::MAX_VIEWPORTS];
++            let rects = self
++                .state
++                .vk_scissors_in(&self.scissors, true, &mut scissors);
++            if !rects.is_empty() {
++                let mut bounds = [u32::MAX, u32::MAX, 0u32, 0u32];
++                for r in rects {
++                    let x0 = r.offset.x.max(0) as u32;
++                    let y0 = r.offset.y.max(0) as u32;
++                    let x1 = x0.saturating_add(r.extent.width).min(w);
++                    let y1 = y0.saturating_add(r.extent.height).min(h);
++                    if x0 < x1 && y0 < y1 {
++                        bounds[0] = bounds[0].min(x0);
++                        bounds[1] = bounds[1].min(y0);
++                        bounds[2] = bounds[2].max(x1);
++                        bounds[3] = bounds[3].max(y1);
++                    }
++                }
++                if bounds[0] < bounds[2] && bounds[1] < bounds[3] {
++                    let drawn_pixels =
++                        u64::from(bounds[2] - bounds[0]) * u64::from(bounds[3] - bounds[1]);
++                    if drawn_pixels * 2 < full_pixels {
++                        counts.pass_not_inline(NotInline::Draws);
++                        return Ok(None);
++                    }
++                }
++            }
++        }
+         // Borrowed from the core, which the pass's hold below takes once the objects are found.
+         let device = self.core.device();
+         // As its colors' loads stand at the open, before a memoryless color's below.
