@@ -170,6 +170,7 @@ extern "C" int sm8750_thermal_connector(const char *name, int32_t *milliC, uint6
     }
     return -2;
 }
+extern "C" void sm8750_cpu_input_boost(void) { boostInputNow(); }
 
 class Sm8750Thermal : public IOService {
     OSDeclareDefaultStructors(Sm8750Thermal)
@@ -630,6 +631,7 @@ void Sm8750Thermal::poll() {
     setProperty("gpu-ceiling-khz", gpuCap, 32);
     if (hottestDeciC[2] > -2049) setProperty("gpu-temp-deci-c", uint64_t(uint32_t(hottestDeciC[2])), 32);
     const int peakCpu = hottestDeciC[0] > hottestDeciC[1] ? hottestDeciC[0] : hottestDeciC[1];
+    setProperty("cpu-input-boosts", __atomic_load_n(&schedState.inputBoosts, __ATOMIC_RELAXED), 64);
     publishThermalPressure(zones.stage(), speedPct, peakCpu);
     if (doLog)
         IOLog("Sm8750Thermal: thermal state %d (CPU %d/%d deci-C, states %u/%u; GPU %d deci-C, state %u, %u kHz)\n",
@@ -722,6 +724,8 @@ bool Sm8750Thermal::prepareHardware() {
         tracker = {};  // Packed per-core stamps are relative to this registration.
         nanoseconds_to_absolutetime(32 * NSEC_PER_MSEC, &tracker.halfLife);   // PELT's half-life
         tracker.base = mach_absolute_time();
+        nanoseconds_to_absolutetime(uint64_t(governor::kInputBoostDurationMs) * NSEC_PER_MSEC,
+                                    &schedState.inputBoostDurationAbs);
     }
     return true;
 }
