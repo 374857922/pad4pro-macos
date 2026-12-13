@@ -172,7 +172,7 @@ def main():
     cross.write_text(cross_text)
     base_options = ('gallium-drivers= vulkan-drivers=freedreno freedreno-kmds=darwin platforms=macos glx=disabled '
                     'egl=disabled gbm=disabled opengl=false gles1=disabled gles2=disabled llvm=disabled '
-                    'shared-glapi=disabled xmlconfig=disabled shader-cache=disabled tools= build-tests=false '
+                    'shared-glapi=disabled xmlconfig=disabled shader-cache=enabled tools= build-tests=false '
                     'video-codecs= vulkan-layers= libunwind=disabled lmsensors=disabled valgrind=disabled '
                     'expat=disabled zstd=disabled buildtype=release b_ndebug=true').split()
     build_id = (ROOT / 'build-id').read_text().strip()
