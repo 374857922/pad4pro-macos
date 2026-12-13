@@ -61,13 +61,13 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
-| ✅ | Apple Account | Sign in with an Apple Account and use iCloud and the App Store |
+| 🟡 | Apple Account | Signing in with an Apple Account and to the App Store works; iCloud is not yet available |
 | ❌ | External displays | Video output is not yet supported |
 | ❌ | Deep standby | In development |
 | ❌ | Online system updates, FileVault | Not yet supported |
 | ❌ | x86 apps | Only arm64 apps are supported |
 
-**Roadmap**: deep standby; external displays, stylus charging.
+**Roadmap**: iCloud; deep standby; external displays, stylus charging.
 
 ## Install
 
@@ -113,7 +113,7 @@ Multi-boot installation, upgrades and restoring Android are covered in [Install,
 - [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM; supports custom Android / Linux partition sizes)
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; host backups restore stock Android via `tools/install restore-android`)
 - [Why do I have to build it myself instead of downloading it](docs/FAQ.en.md#why-do-i-have-to-build-it-myself-instead-of-downloading-it) (contains Apple files and GPL/APSL-linked code, so build outputs cannot be distributed)
-- [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (yes, since 0.8.0)
+- [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (the App Store yes; iCloud not yet)
 - [How to upgrade](docs/INSTALL.en.md#upgrade) (build a new bundle and run `tools/install update` while keeping user files and settings; `boot_a` is losslessly re-hooked automatically when Stage 0 or board UEFI changes)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact for fastboot, with automatic fallback and resume support)
 

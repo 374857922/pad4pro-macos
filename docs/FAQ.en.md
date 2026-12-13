@@ -37,7 +37,7 @@ So this repository distributes only source code and model-wide stock firmware; e
 
 ## Can I use the App Store and iCloud
 
-Yes. Since 0.8.0 you can sign in with an Apple Account and use iCloud and the App Store. FileVault is not yet supported.
+The App Store yes, iCloud not yet. Since 0.8.0 you can sign in with an Apple Account and to the App Store; iCloud is not yet available and is being fixed. FileVault is not yet supported.
 
 Online system updates do not work either: the system is assembled on your computer from a fixed macOS version. Once this project supports a newer macOS version, changing versions needs a new installation; an [upgrade](INSTALL.en.md#upgrade) only updates this project's own components.
 
@@ -65,6 +65,7 @@ If you cannot solve it, keep the whole `--work` directory and open an issue with
 
 Not available:
 
+- iCloud (see [above](#can-i-use-the-app-store-and-icloud));
 - online system updates;
 - FileVault disk encryption;
 - x86 apps.
