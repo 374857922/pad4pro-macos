@@ -72,6 +72,20 @@ static void testPlanPolicy()
     Plan cursorOnly = gopscale::plan(fallbackPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false);
     CHECK(!cursorOnly.tryFlip && !cursorOnly.full && cursorOnly.count == 1);
 
+    // Hardware cursor enabled over QSEED-scaled desktop stays on DPU flip for both full and cursor-only swaps.
+    PanelState hwScaledPanel;
+    Plan scaledHwCur = gopscale::plan(hwScaledPanel, frame, geometry, cursorRect, whole, true, true, false, false, true);
+    CHECK(scaledHwCur.tryFlip && !scaledHwCur.cursorOnlyFlip && !scaledHwCur.cursorForced);
+    commitJob(hwScaledPanel, scaledHwCur, true, cursorRect);
+    CHECK(hwScaledPanel.flipped && (hwScaledPanel.cursor == cursorRect));
+    Plan scaledCurMove = gopscale::plan(hwScaledPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false, true);
+    CHECK(scaledCurMove.tryFlip && scaledCurMove.cursorOnlyFlip && !scaledCurMove.cursorForced);
+    commitJob(hwScaledPanel, scaledCurMove, true, cursorMoved);
+    Plan scaledCurHide = gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false, true);
+    CHECK(scaledCurHide.tryFlip && scaledCurHide.cursorOnlyFlip);
+    commitJob(hwScaledPanel, scaledCurHide, true, Rect{});
+    CHECK(gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false, true).count == 0);
+
     // Non-fullscreen destination does not try full-panel QSEED scanout, still composes on CPU.
     auto partial = geometry;
     partial.destination.w /= 2;

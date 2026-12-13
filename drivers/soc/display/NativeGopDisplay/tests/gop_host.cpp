@@ -672,6 +672,31 @@ static void testPanel()
   Job hidden = cj;
   hidden.overlay = nullptr;
   CHECK(planJob(f, hidden, Rect{}, whole).count == 0);   // still no cursor over the flipped frame
+
+  // flip mode with hardware cursor (hwCursor = true): desktop + cursor flip atomically, cursor-only updates keep base
+  PanelState hc;
+  fj.overlay = K;
+  plan = planJob(hc, fj, cursorA, whole, false, true);
+  CHECK(plan.tryFlip && !plan.cursorOnlyFlip && !plan.cursorForced && plan.bootBack && plan.full);
+  commitJob(hc, plan, true, cursorA);
+  CHECK(hc.flipped && !hc.current && (hc.cursor == cursorA));
+  // Cursor moves over flipped desktop: cursor-only DPU flip.
+  plan = planJob(hc, cj, cursorB, whole, false, true);
+  CHECK(plan.tryFlip && plan.cursorOnlyFlip && !plan.cursorForced && plan.bootBack && plan.full);
+  commitJob(hc, plan, true, cursorB);
+  CHECK(hc.flipped && (hc.cursor == cursorB));
+  // Cursor hides over flipped desktop: cursor-only DPU hide, then second hide is a no-op.
+  plan = planJob(hc, hidden, Rect{}, whole, false, true);
+  CHECK(plan.tryFlip && plan.cursorOnlyFlip && !plan.cursorForced);
+  commitJob(hc, plan, true, Rect{});
+  CHECK(hc.flipped && hc.cursor.empty());
+  plan = planJob(hc, hidden, Rect{}, whole, false, true);
+  CHECK(!plan.tryFlip && plan.count == 0);
+  // If DPU refuses cursor-only flip, fallback composes into boot framebuffer and clears flipped.
+  plan = planJob(hc, cj, cursorA, whole, false, true);
+  CHECK(plan.tryFlip && plan.cursorOnlyFlip && plan.full && plan.bootBack);
+  commitJob(hc, plan, false, cursorA);
+  CHECK(!hc.flipped && hc.current && (hc.cursor == cursorA));
 }
 
 // --------------------------------------------------------------------------------------------------------------------- refresh

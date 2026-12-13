@@ -575,14 +575,15 @@ struct PanelState {   // the copy thread's
   Rect sinceFull;         // the bounding box of the frames' damage composed since the last whole composition (a refresh's area)
 };
 struct Plan {
-  bool tryFlip = false;      // offer the base to the DPU first (flip mode, a swap's full job, no cursor on the panel)
+  bool tryFlip = false;      // offer base (and/or hardware cursor) to the DPU first
+  bool cursorOnlyFlip = false;  // flip mode: keep current flipped base and update/hide hardware cursor only
   unsigned count = 0;        // the rectangles to compose into the boot framebuffer (when not flipped)
   Rect rect[3];
   bool full = false;         // rect[0] is the whole panel (statistics and thumbnails come from those)
   bool damage = false;       // a frame (or its refresh) composed from its damage: frameRect and the cursor's rectangles
   Rect frameRect;            // with damage: the part of layer 0 recomposed (possibly empty)
   bool bootBack = false;     // then ask the DPU for the boot framebuffer back (flip mode)
-  bool cursorForced = false; // flip mode composes because a cursor is on the panel (the DPU has no cursor pipe yet)
+  bool cursorForced = false; // flip mode composes because a cursor is on the panel without hardware cursor support
 };
 // One more rectangle of a damage plan: every rectangle it overlaps is folded into it (again while it grows), then it is added. Composing
 // a pixel twice would be harmless, but costs; a plan gets at most three (the frame's damage and the cursor's two).
@@ -610,16 +611,23 @@ inline void addRect(Plan &plan, const Rect &r)
 // refresh: the frame on screen was), no whole composition is due. Then a frame whose job knows its damage, on a boot framebuffer that
 // is on the panel and holds the composition, recomposes only that damage and the cursor's old and new rectangles; every other frame
 // the whole panel, as before.
-inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor, const Rect &whole, bool damageOk = false)
+inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor, const Rect &whole, bool damageOk = false,
+                    bool hwCursor = false)
 {
   Plan plan;
   if (job.kind == Job::kNone) return plan;
   if (panel.flipped && job.refresh) return plan;   // the DPU reads the surface itself every frame
   const bool fullJob = job.kind == Job::kFull;
   if (fullJob || panel.flipped || (!panel.current && job.base)) {
-    if (panel.flipped && !fullJob && cursor.empty()) return plan;   // still no cursor over the flipped surface
-    if (job.flip && !job.refresh && fullJob && job.base && cursor.empty()) plan.tryFlip = true;
-    plan.cursorForced = job.flip && !cursor.empty();
+    if (panel.flipped && !fullJob) {
+      if (cursor.empty() && (!hwCursor || panel.cursor.empty())) return plan;
+      if (hwCursor && job.flip && !job.refresh) {
+        plan.tryFlip = true;
+        plan.cursorOnlyFlip = true;
+      }
+    }
+    if (job.flip && !job.refresh && fullJob && job.base && (hwCursor || cursor.empty())) plan.tryFlip = true;
+    plan.cursorForced = !hwCursor && job.flip && !cursor.empty();
     if (damageOk && fullJob && !job.frameAll && panel.current && !panel.flipped) {
       plan.damage = true;
       plan.frameRect = intersect(job.refresh ? panel.sinceFull : job.frameDamage, whole);
@@ -659,7 +667,7 @@ inline void commitJob(PanelState &panel, const Plan &plan, bool flipped, const R
   if (plan.tryFlip && flipped) {
     panel.flipped = true;
     panel.current = false;
-    panel.cursor = Rect();
+    panel.cursor = cursor;
     panel.sinceFull = Rect();
     return;
   }

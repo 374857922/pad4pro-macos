@@ -578,6 +578,7 @@ private:
     // frame), and the VBL timer runs only while refresh copies or a stalled queue need it. The DPU has no cursor pipe yet: while a
     // cursor is on the panel every frame is composed into the boot framebuffer (and that put back), flips resume once it hides.
     bool fFlipMode;
+    bool fHwCursor;
     // native-gop-display-builtin=1 (default 0): the panel published as a built-in display ("external" false, as a Mac's internal
     // panel), so System Settings and CGDisplayIsBuiltin call it built-in. Off by default: WindowServer treats a built-in display
     // differently (CoreBrightness's backlight service, docs/drivers/backlight.md section 5), not yet tried on the tablet.
@@ -594,7 +595,10 @@ private:
     IOSurface *fFlippedSurface = nullptr;         // copy thread: last flipped base surface (retained while DPU scans it)
     gopcompose::BaseGeometry fFlippedGeometry{};  // copy thread: geometry used when fFlippedSurface was flipped
     void setFlippedSurface(IOSurface *surface, const gopcompose::BaseGeometry &geometry);
-    bool dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request, bool producerComplete = false, const gopcompose::BaseGeometry *geometry = nullptr);
+    bool dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request, bool producerComplete = false,
+                 const gopcompose::BaseGeometry *geometry = nullptr, bool keepBase = false,
+                 IOSurface *cursorSurface = nullptr, const gopcompose::Overlay *cursorOverlay = nullptr,
+                 const Rect *cursorOnPanel = nullptr);
     // The PianoDpu callouts (docs/drivers/dpu.md §4.3-4.5), each off without its boot argument (and then nothing of this runs):
     //   piano-dpu-pcc=1|2       swap_set_color_matrix / set_gamma_table: logged (their raw bytes, B1d-0) and handed to PianoDpu's
     //                           PCC (PianoDpuColorMatrix / PianoDpuGammaTable); 2 also lets PianoDpu read a whole 0xc0c-byte table
@@ -975,12 +979,17 @@ bool NativeGopDisplay::start(IOService *provider)
     unsigned flip = dpuLevel >= 2 && dpuFlip >= 4 ? 1 : 0;
     PE_parse_boot_argn("native-gop-display-flip", &flip, sizeof(flip));
     fFlipMode = flip != 0;
+    unsigned hwCursor = 1;
+    PE_parse_boot_argn("native-gop-display-hw-cursor", &hwCursor, sizeof(hwCursor));
+    fHwCursor = false;
     if (fFlipMode) {
         fDpuFlipSymbol = OSSymbol::withCString(kPianoDpuFlipFunction);
         fFlipMode = fDpuFlipSymbol != nullptr;
+        fHwCursor = fFlipMode && fCursorMode != 0 && hwCursor != 0;
         fDefer = gopcompose::kDeferAlways;
         GOPLOG("flip mode (native-gop-display-flip): each swap's surface to PianoDpu's flip (piano-dpu=2 "
-              "piano-dpu-flip=4), copied when refused or while a cursor is on the panel; a swap completes once on the panel\n");
+              "piano-dpu-flip=4), hw-cursor=%u; copied when refused; a swap completes once on the panel\n",
+              fHwCursor ? 1u : 0u);
         unsigned lossless = 0;
         PE_parse_boot_argn("native-gop-display-flip-lossless", &lossless, sizeof(lossless));
         __atomic_store_n(&gFlipLossless, lossless ? 1u : 0u, __ATOMIC_RELEASE);
@@ -2306,7 +2315,9 @@ void NativeGopDisplay::setFlippedSurface(IOSurface *surface, const gopcompose::B
 // PianoDpu's "PianoDpuFlip" (the copy thread only): surface on the panel, or with nullptr the boot framebuffer back. True once the
 // hardware latched it. PianoDpu's service is looked up once a second until found (it registers only with piano-dpu=2).
 bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request, bool producerComplete,
-                               const gopcompose::BaseGeometry *geometry)
+                               const gopcompose::BaseGeometry *geometry, bool keepBase,
+                               IOSurface *cursorSurface, const gopcompose::Overlay *cursorOverlay,
+                               const Rect *cursorOnPanel)
 {
     if (!fDpu) {
         const uint64_t now = mach_absolute_time();
@@ -2326,8 +2337,9 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request,
     *request = {};
     request->size = sizeof(*request);
     request->version = kPianoDpuFlipVersion;
+    request->keepBase = keepBase ? 1u : 0u;
     bool normalized = false;
-    if (surface) {
+    if (!keepBase && surface) {
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
         // plane 0 is read only for an '&BGA' surface that has one (no plane accessor with a plane count of 0)
         const bool planar = format == gopcompose::kFormatBGRALossless && planes >= 1;
@@ -2357,13 +2369,34 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request,
                   request->offset, request->rowBytes);
         }
     }
+    if (!keepBase && !surface) {
+        request->cursor.op = kPianoDpuCursorHide;
+    } else if (fHwCursor && cursorSurface && cursorOverlay && cursorOverlay->visible && cursorOnPanel && !cursorOnPanel->empty()) {
+        request->cursor.op = kPianoDpuCursorShow;
+        request->cursor.surface = cursorSurface;
+        request->cursor.memory = ioSurfaceMemory(cursorSurface);
+        request->cursor.offset = ioSurfaceBaseOffset(cursorSurface);
+        request->cursor.rowBytes = ioSurfaceBytesPerRow(cursorSurface);
+        request->cursor.width = ioSurfaceWidth(cursorSurface);
+        request->cursor.height = ioSurfaceHeight(cursorSurface);
+        request->cursor.format = ioSurfacePixelFormat(cursorSurface);
+        request->cursor.panelX = cursorOverlay->x;
+        request->cursor.panelY = cursorOverlay->y;
+        request->cursor.glyphX = cursorOverlay->glyph.x;
+        request->cursor.glyphY = cursorOverlay->glyph.y;
+        request->cursor.glyphW = cursorOverlay->glyph.w;
+        request->cursor.glyphH = cursorOverlay->glyph.h;
+    } else if (fHwCursor) {
+        request->cursor.op = kPianoDpuCursorHide;
+    }
     void *handoff = producerComplete ? reinterpret_cast<void *>(kPianoDpuFlipProducerComplete) : nullptr;
     if (fDpu->callPlatformFunction(fDpuFlipSymbol, false, request, handoff, nullptr, nullptr) != kIOReturnSuccess)
         return false;
     static unsigned refusals;
-    if (surface && request->result != kPianoDpuFlipShown && refusals++ < 8)
-        GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s; copied\n", pianoDpuFlipResultName(request->result),
-              request->width, request->height, request->rowBytes, request->format, normalized ? " (from '&BGA' plane 0)" : "");
+    if ((surface || keepBase) && request->result != kPianoDpuFlipShown && refusals++ < 8)
+        GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s%s; copied\n", pianoDpuFlipResultName(request->result),
+              request->width, request->height, request->rowBytes, request->format, normalized ? " (from '&BGA' plane 0)" : "",
+              keepBase ? " (cursor-only)" : "");
     if (normalized && request->result == kPianoDpuFlipShown)
         fLosslessFlips++;
     return request->result == kPianoDpuFlipShown;
@@ -2604,22 +2637,29 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
     const bool frameCovered = job.refresh ? fFrameCovered : covered;
     gopcompose::Plan plan = gopscale::plan(fPanel, job, geometry, onPanel, whole, scaled, fFlipMode,
                                            __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE),
-                                           gopcompose::damageAllowed(fDamageMode && !fDamageAuditOff, frameCovered, fullDue));
+                                           gopcompose::damageAllowed(fDamageMode && !fDamageAuditOff, frameCovered, fullDue),
+                                           fHwCursor);
     PianoDpuFlipRequest request{};
     bool copied = false, latched = false;
     if (plan.tryFlip) {
         erhaiTrace(fTrace, kErhaiTraceFlipRequest, uint32_t(job.content));
-        const bool flipOk = dpuFlip(base, &request, frameCovered, scaled ? &geometry : nullptr);
+        const bool flipOk = dpuFlip(plan.cursorOnlyFlip ? nullptr : base, &request, frameCovered,
+                                    (!plan.cursorOnlyFlip && scaled) ? &geometry : nullptr,
+                                    plan.cursorOnlyFlip, cursor, &o, &onPanel);
         erhaiTrace(fTrace, kErhaiTraceFlipDone, uint32_t(job.content), request.result | (request.latched ? 1u << 16 : 0u),
                    request.latchUs);
         if (flipOk) {
             *flipped = true;
             latched = request.latched != 0;
             fFlips++;
-            setFlippedSurface(base, geometry);
-            if (scaled)
-                setProperty("frames-dpu-scaled", ++fHardwareScaledFrames, 64);
-        } else if (scaled) {
+            if (!plan.cursorOnlyFlip) {
+                setFlippedSurface(base, geometry);
+                if (scaled)
+                    setProperty("frames-dpu-scaled", ++fHardwareScaledFrames, 64);
+            } else {
+                fCursorJobs++;
+            }
+        } else if (scaled && !plan.cursorOnlyFlip) {
             setProperty("hardware-scale-refusals", ++fHardwareScaleRefusals, 64);
         }
     }
@@ -3827,8 +3867,10 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         }
         for (unsigned i = 0; i < 4; ++i) {
-            OSNumber *w = OSNumber::withNumber(i ? 0 : pianodpu::kRenderMaxWidth, 32);
-            OSNumber *h = OSNumber::withNumber(pianodpu::kRenderMaxHeight, 32);
+            const uint32_t pw = i == 0 ? pianodpu::kRenderMaxWidth : (i == 1 && fHwCursor) ? 512u : 0u;
+            const uint32_t ph = i == 0 ? pianodpu::kRenderMaxHeight : (i == 1 && fHwCursor) ? 512u : 0u;
+            OSNumber *w = OSNumber::withNumber(pw, 32);
+            OSNumber *h = OSNumber::withNumber(ph, 32);
             if (w) pipeWidths->setObject(w);
             if (h) pipeHeights->setObject(h);
             OSSafeReleaseNULL(w);
@@ -3848,6 +3890,11 @@ bool NativeGopDisplay::createDisplayAttributes()
         // failing this contract must fail start, never expose the permissive default. Cursor capability inputs stay unchanged.
         if (!appendNumber(numLayers, "MaxNumLayers", 1, 32) || !setProperty("IOMFBNumLayers", numLayers))
             break;
+        // Disable detached YUV direct-to-display layers so fullscreen video stays on the BGRA GPU-composited path.
+        setProperty("IOMFBRGBSupportsCursorOnSCLregionKey", fHwCursor ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("IOMFBYUVSupportKey", kOSBooleanFalse);
+        setProperty("IOMFBYUV420UnSupported", kOSBooleanTrue);
+        setProperty("IOMFBYUVPackedUnSupported", kOSBooleanTrue);
         setProperty("IOMFBUUID", "4E474F50-4449-5350-0000-000000008750");
         // External, display index 0: the attributes macOS 27's WindowServer accepted on the VM-era display (UPSTREAM).
         // native-gop-display-builtin=1: the panel built-in instead (fBuiltin).
