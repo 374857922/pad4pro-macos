@@ -1491,7 +1491,7 @@ static void watchImportPressure() {
  static dispatch_source_t source;
  static int reclaimToken=0;
  dispatch_once(&once,^{
-  (void)notify_register_dispatch("org.unixnu.piano.gpu-reclaim",&reclaimToken,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),
+  (void)notify_register_dispatch("org.erhai.sm8750.gpu-reclaim",&reclaimToken,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),
    ^(int){if(isRenderServer())trimHeldImports(false,0);});
   source=dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,0,
    DISPATCH_MEMORYPRESSURE_NORMAL|DISPATCH_MEMORYPRESSURE_WARN|DISPATCH_MEMORYPRESSURE_CRITICAL,dispatch_get_global_queue(QOS_CLASS_UTILITY,0));

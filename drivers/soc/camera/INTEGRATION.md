@@ -23,7 +23,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --per
 
 1. `tools/build:extra_drivers()` 直接使用仓内公共头、SPMI/CmdDb 头与 `drivers/common/kext/NativeKextGlue.cpp`。
 2. `tools/build-support/drivers.py:extra_driver('camera')` 从板级 TOML 生成 `ErhaiCameraBoard.h`，调用 `build-kext.py`，输出至 `output/native-kexts/Sm8750Camera/` 并发布描述文件。
-3. `tools/build-support/collection.py` 已将 `Sm8750Camera` 纳入 `MODULES`；bundle 为 `org.erhai.driver.Sm8750Camera`，依赖 `ARMPlatformStandIn` 和 `PianoA830`，沿用集合读回的依赖校验。
+3. `tools/build-support/collection.py` 已将 `Sm8750Camera` 纳入 `MODULES`；bundle 为 `org.erhai.driver.Sm8750Camera`，依赖 `ARMPlatformStandIn` 和 `Sm8750Gpu`，沿用集合读回的依赖校验。
 4. `tools/build-support/utilities.py` 调用 `userland/camera/build.py`，编译、签名 App 和 CLI，生成 `output/utilities/install/` 与 `output/utilities/install.tar`。
 5. `tools/build-support/desktop.py` 自动将安装清单纳入 Data 卷，并通过 `utilities.py:trust()` 把最终签名程序的 CDHash 合入桌面 TrustCache。
 

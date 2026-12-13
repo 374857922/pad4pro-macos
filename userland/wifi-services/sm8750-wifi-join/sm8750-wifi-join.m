@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// sm8750-wifi-join: hands PianoWifi the network to join, once, from a root-only file (docs/drivers/wifi.md §13.2).
+// sm8750-wifi-join: hands Sm8750Wifi the network to join, once, from a root-only file (docs/drivers/wifi.md §13.2).
 //
 //   /usr/local/libexec/sm8750-wifi-join [FILE]      (FILE defaults to /private/var/db/sm8750-wifi/profile)
 //
@@ -33,7 +33,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "../../../package/PianoWifi/WifiProfile.h"
+#include "../../../drivers/soc/wifi/Sm8750Wifi/WifiProfile.h"
 
 static void timeline(const char *format, ...)
 {
@@ -43,7 +43,7 @@ static void timeline(const char *format, ...)
   vsnprintf(event, sizeof event, format, args);
   va_end(args);
   const int saved_errno = errno;
-  fprintf(stdout, "PianoWifiBootJoinTimelineV1: time=%lld pid=%d %s\n",
+  fprintf(stdout, "Sm8750WifiBootJoinTimelineV1: time=%lld pid=%d %s\n",
           (long long)time(NULL), getpid(), event);
   fflush(stdout);
   errno = saved_errno;
@@ -57,7 +57,7 @@ static int finish(int status, const char *stage)
 
 static void alarm_expired(int signo)
 {
-  static const char line[] = "PianoWifiBootJoinTimelineV1: exit signal=SIGALRM\n";
+  static const char line[] = "Sm8750WifiBootJoinTimelineV1: exit signal=SIGALRM\n";
   (void)write(STDERR_FILENO, line, sizeof line - 1);
   // SA_RESETHAND restores the default disposition. Preserve the signal observed by launchd.
   (void)kill(getpid(), signo);
@@ -107,7 +107,7 @@ static int native_boot(void)
 {
   int value;
   size_t size = sizeof value;
-  if (sysctlbyname("machdep.piano_wifi_native_boot", &value, &size, NULL, 0) || size != sizeof value)
+  if (sysctlbyname("machdep.sm8750_wifi_native_boot", &value, &size, NULL, 0) || size != sizeof value)
     return -1;
   return value == 1;
 }
@@ -147,7 +147,7 @@ extern OSStatus SecTrustedApplicationCreateApplicationGroup(
 @property (readonly) NSString *identifier;
 - (instancetype)initWithExternalForm:(NSDictionary *)form;
 @end
-@interface CWNetworkProfile (PianoNativeProfile)
+@interface CWNetworkProfile (Sm8750NativeProfile)
 - (CWFNetworkProfile *)coreWiFiNetworkProfile;
 @end
 @interface CWFKeyValueStore : NSObject
@@ -238,7 +238,7 @@ static enum saved_profile ensure_system_credential(NSData *ssid, NSString *passw
   return [stored isEqualToString:password] ? SavedReady : SavedPreserved;
 }
 
-static enum saved_profile provision(const struct piano_wifi_profile *p)
+static enum saved_profile provision(const struct sm8750_wifi_profile *p)
 {
   NSData *ssid = [NSData dataWithBytes:p->ssid length:p->ssid_len];
   CWMutableNetworkProfile *profile = [CWMutableNetworkProfile networkProfile];
@@ -301,15 +301,15 @@ static int provision_from_stdin(void)
     n = read(STDIN_FILENO, bytes + length, sizeof bytes - length);
     if (n > 0) length += (size_t)n;
   } while (length < sizeof bytes && (n > 0 || (n < 0 && errno == EINTR)));
-  struct piano_wifi_profile p = {};
+  struct sm8750_wifi_profile p = {};
   const char *problem = !length || length == sizeof bytes || n < 0 ? "read" :
-                        piano_wifi_profile_parse(bytes, (uint32_t)length, &p);
+                        sm8750_wifi_profile_parse(bytes, (uint32_t)length, &p);
   wipe(bytes, sizeof bytes);
   int result = SavedUnavailable;
   if (!problem) {
     @autoreleasepool { result = provision(&p); }
   }
-  piano_wifi_profile_wipe(&p);
+  sm8750_wifi_profile_wipe(&p);
   return result;
 }
 
@@ -404,7 +404,7 @@ static int location_ready(struct location_readiness *state, char *executable, un
 }
 
 struct apple_join {
-  const struct piano_wifi_profile *profile;
+  const struct sm8750_wifi_profile *profile;
   uint64_t kick_time;
   char *executable;
   struct location_readiness location;
@@ -418,7 +418,7 @@ static uint32_t receipt(void *unused)
 {
   (void)unused;
   char line[256] = {}; size_t n = sizeof line;
-  if (sysctlbyname(PIANO_WIFI_PROFILE_SYSCTL, line, &n, NULL, 0)) {
+  if (sysctlbyname(SM8750_WIFI_PROFILE_SYSCTL, line, &n, NULL, 0)) {
     timeline("SET20 poll result=read-error errno=%d", errno);
     return 0;
   }
@@ -436,7 +436,7 @@ static int native_join_seen(CWInterface *interface)
 {
   uint64_t generation = 0;
   size_t size = sizeof generation;
-  if (sysctlbyname(PIANO_WIFI_CURRENT_JOIN_SYSCTL, &generation, &size, NULL, 0) == 0) {
+  if (sysctlbyname(SM8750_WIFI_CURRENT_JOIN_SYSCTL, &generation, &size, NULL, 0) == 0) {
     if (size != sizeof generation || generation > UINT32_MAX) {
       timeline("fallback skipped=invalid-current-join");
       return 1;
@@ -489,7 +489,7 @@ static int ready(void *context)
   if (error || !count) return 0;
   for (CWNetwork *network in found) {
     if (![network.ssidData isEqualToData:name]) continue;
-    if (a->profile->flags & PianoWifiProfileBssid) {
+    if (a->profile->flags & Sm8750WifiProfileBssid) {
       char bssid[18]; const uint8_t *b = a->profile->bssid;
       snprintf(bssid, sizeof bssid, "%02x:%02x:%02x:%02x:%02x:%02x", b[0],b[1],b[2],b[3],b[4],b[5]);
       if ([network.bssid caseInsensitiveCompare:[NSString stringWithUTF8String:bssid]] != NSOrderedSame) continue;
@@ -505,7 +505,7 @@ static int associate(void *context)
 {
   struct apple_join *a = context;
   if (!a->interface.powerOn || native_join_seen(a->interface)) return -1;
-  const struct piano_wifi_profile *p = a->profile;
+  const struct sm8750_wifi_profile *p = a->profile;
   NSString *password = p->psk_len ? [[NSString alloc] initWithBytes:p->psk length:p->psk_len encoding:NSUTF8StringEncoding] : nil;
   NSError *error = nil;
   puts("sm8750-wifi-join: Apple boot join invoked (credentials not logged)"); fflush(stdout);
@@ -520,7 +520,7 @@ static void pause_join(void *unused) { (void)unused; sleep(2); }
 
 int main(int argc, char **argv)
 {
-  const char *path = argc > 1 ? argv[1] : PIANO_WIFI_PROFILE_PATH;
+  const char *path = argc > 1 ? argv[1] : SM8750_WIFI_PROFILE_PATH;
   if (geteuid() != 0) {
     fprintf(stderr, "sm8750-wifi-join: run as root\n");
     return finish(1, "root");
@@ -535,11 +535,11 @@ int main(int argc, char **argv)
     return 0;
   }
   timeline("start");
-  // No PianoWifi in this boot (or not at a level that joins): nothing to do. launchd may start this before the kext has
+  // No Sm8750Wifi in this boot (or not at a level that joins): nothing to do. launchd may start this before the kext has
   // registered its sysctl, so it is looked for during 30 s before that conclusion.
   size_t probe = 0;
   for (int attempt = 1; ; ++attempt) {
-    const int result = sysctlbyname(PIANO_WIFI_PROFILE_SYSCTL, NULL, &probe, NULL, 0);
+    const int result = sysctlbyname(SM8750_WIFI_PROFILE_SYSCTL, NULL, &probe, NULL, 0);
     timeline("OID attempt=%d result=%d errno=%d", attempt, result, result ? errno : 0);
     if (!result) break;
     if (attempt == 30) return finish(0, "OID");
@@ -571,14 +571,14 @@ int main(int argc, char **argv)
   }
   // The shared parser (WifiProfile.h): the kext's and this helper's rules are one, the supplicant's the same (a last line
   // without its newline is a file still being written: refused, review of 2026-11-14 R1/R2).
-  struct piano_wifi_profile p;
-  const char *problem = piano_wifi_profile_parse((const uint8_t *)text, (uint32_t)got, &p);
+  struct sm8750_wifi_profile p;
+  const char *problem = sm8750_wifi_profile_parse((const uint8_t *)text, (uint32_t)got, &p);
   timeline("profile parse=%s", problem ? "refused" : "ok");
   wipe(text, sizeof text);
   if (problem) {
     close(fd);
     fprintf(stderr, "sm8750-wifi-join: the profile is not usable: %s; nothing handed over\n", problem);
-    piano_wifi_profile_wipe(&p);
+    sm8750_wifi_profile_wipe(&p);
     return finish(1, "profile-parse");
   }
   // Bound both readiness and synchronous CoreWLAN/XPC calls. No retry after an
@@ -611,20 +611,20 @@ int main(int argc, char **argv)
     }
     close(fd);
     if (saved == SavedPreserved) {
-      rc = PianoBootJoinSkipped;
+      rc = Sm8750BootJoinSkipped;
     } else {
       struct apple_join a = { .profile = &p, .kick_time = kick_time, .executable = argv[0] };
-      struct piano_boot_join_transport transport = { &a, ready, receipt, associate, pause_join };
-      rc = piano_boot_join(&transport, BootJoinDeadline / 2);
+      struct sm8750_boot_join_transport transport = { &a, ready, receipt, associate, pause_join };
+      rc = sm8750_boot_join(&transport, BootJoinDeadline / 2);
     }
   }
-  piano_wifi_profile_wipe(&p);
-  if (rc == PianoBootJoinSkipped) return finish(0, "fallback-skipped");
+  sm8750_wifi_profile_wipe(&p);
+  if (rc == Sm8750BootJoinSkipped) return finish(0, "fallback-skipped");
   if (rc) {
     fprintf(stderr, "sm8750-wifi-join: boot transaction failed stage %d; no retry\n", rc);
     static const char *const stage[] = { "complete", "readiness", "associate", "SET20" };
     return finish(1, stage[rc]);
   }
-  puts("PianoWifiBootAppleJoinV1: fresh SET20/profile receipt; one boot request complete");
+  puts("Sm8750WifiBootAppleJoinV1: fresh SET20/profile receipt; one boot request complete");
   return finish(0, "complete");
 }

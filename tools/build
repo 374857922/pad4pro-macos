@@ -298,15 +298,16 @@ def gpu_version():
 
 
 def usb_version():
-    usb = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['usb']
-    state = hashlib.sha256(json.dumps(usb, sort_keys=True).encode())
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    state = hashlib.sha256(json.dumps({'usb': board['usb'], 'wifi': board['wifi']}, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('usb'))
-    # The host driver includes the upstream PianoPower and include headers of drivers/soc/power, PianoDwc3 its UsbcWake.h.
-    for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/PianoPower'):
+    # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
+    # and the shared WCN rails header generated from [wifi].
+    for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power'):
         for path in sorted(p for p in root.rglob('*') if p.is_file() and 'tests' not in p.relative_to(root).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    path = REPO / 'drivers/soc/power/UsbcWake.h'
-    state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/wifi/board-header.py'):
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
@@ -317,7 +318,7 @@ def keyboard_version():
     state.update(audio_tools()['compiler_inputs']('keyboard'))
     directory = REPO / 'drivers/board/erhai/keyboard'
     files = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json'))
-    for path in [REPO / 'pins/keyboard.lock.toml', REPO / 'drivers/soc/wifi/PianoWifi/WifiSmmuWindow.h', *files]:
+    for path in [REPO / 'pins/keyboard.lock.toml', REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -451,7 +452,7 @@ def extra_version(name):
     if name == 'camera':
         cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
         state.update(json.dumps(cam_cfg, sort_keys=True).encode())
-        files += [REPO / 'drivers/soc/power/PianoPower/SpmiObserver.h',
+        files += [REPO / 'drivers/soc/power/Sm8750Power/SpmiObserver.h',
                   REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
     else:
         pass
@@ -500,17 +501,17 @@ def _driver_artifacts(output, group, persistent=False):
                       ('native-kexts/NativeUfs.json', objects / 'NativeUfs.json')]
         return items
     modules = {
-        'gpu': ['PianoA830'],
-        'usb': ['PianoDwc3', 'PianoUsbHost', 'PianoXhciHost'],
-        'backlight': ['ErhaiBacklight', 'PianoDpu', 'NativeGopDisplay'],
+        'gpu': ['Sm8750Gpu'],
+        'usb': ['Sm8750Dwc3', 'Sm8750UsbHost', 'Sm8750XhciHost'],
+        'backlight': ['ErhaiBacklight', 'Sm8750Dpu', 'NativeGopDisplay'],
         'touch': ['ErhaiTouch'],
-        'input': ['PianoInput'],
+        'input': ['ErhaiButtons'],
         'thermal': ['Sm8750Thermal'],
-        'policy': ['PianoPolicy'],
+        'policy': ['Sm8750Policy'],
         'video': ['Sm8750Video'],
-        'sensors': ['PianoSensors'],
+        'sensors': ['Sm8750Sensors'],
         'bluetooth': ['Sm8750Bluetooth'],
-        'wifi': ['PianoWifi', 'PianoWifiEthernet'],
+        'wifi': ['Sm8750Wifi', 'Sm8750WifiEthernet'],
         'audio': ['ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput'],
         'power': ['ErhaiPower', 'ErhaiPump'],
         'keyboard': ['ErhaiKeyboard'],
@@ -523,7 +524,7 @@ def _driver_artifacts(output, group, persistent=False):
         items.append((n, objects / n))
         items.append((f'{n}.json', objects / f'{n}.json'))
     if group == 'usb':
-        items.append(('PianoUsbHostStackA2.json', objects / 'PianoUsbHostStackA2.json'))
+        items.append(('Sm8750UsbHostStackA2.json', objects / 'Sm8750UsbHostStackA2.json'))
     if group == 'camera':
         items.append(('Sm8750Camera.json.license', objects / 'Sm8750Camera.json.license'))
     return items
@@ -1262,63 +1263,63 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         console = config['ramoops_base'] + config['console_offset']
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compression_limit=1572864 vm_compressor=2 '
-                'piano-usb=2 piano-usb-net=1 piano-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
-                'rootauth=0 piano-gpu=2 piano-gpu-user-vm=1 '
+                'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
+                'rootauth=0 sm8750-gpu=2 sm8750-gpu-user-vm=1 '
                 'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
                 'panic_on_crash_disabled=1')
         # There is no Secure Enclave. acm_fastsim=1 makes AppleCredentialManager (in the collection's keep list) run
         # its built-in software command dispatcher instead of waiting for AppleSEPManager, so LocalAuthentication can
         # create the credential contexts that every password sheet and authorization prompt goes through.
         args += ' acm_fastsim=1'
-        args += ' piano-wifi=8 piano-wifi-l8status=0 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=3 piano-wifi-sheng=0x7b'
-        args += f' piano-wifi-country={wifi_country(output)}'
+        args += ' sm8750-wifi=8 sm8750-wifi-l8status=0 sm8750-wifi-iova=1 sm8750-wifi-apple80211=1 sm8750-wifi-native-boot=1 sm8750-wifi-phy=3 sm8750-wifi-sheng=0x7b'
+        args += f' sm8750-wifi-country={wifi_country(output)}'
         # The system disk lives in its store on the macos partition, read and written there.
         # stdio-log: launchd's mount phases (apfs_boot_util) print what they find and why they stop, and how they ended.
         args += ' data-persist=2 stdio-log=apfs_boot_util'
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
         gpu = board['gpu']
-        args += f' piano-gpu-mem={gpu["memory"]}'
+        args += f' sm8750-gpu-mem={gpu["memory"]}'
         if gpu['mapped_cap_mib']:
-            args += f' piano-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
-        args += (f' piano-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
-                 f' piano-gpu-idle={gpu["idle_mode"]} piano-gpu-idle-ddr={gpu["idle_ddr_level"]}')
+            args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
+        args += (f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
+                 f' sm8750-gpu-idle={gpu["idle_mode"]} sm8750-gpu-idle-ddr={gpu["idle_ddr_level"]}')
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
-        args += ' erhai-backlight=2 piano-rotate=3 native-gop-display-builtin=1 piano-input=1 piano-cpuidle=2'
-        args += f' piano-rtc=1 piano-rtc-sdam-offset={rtc_off:#x}'
+        args += ' erhai-backlight=2 sm8750-rotate=3 native-gop-display-builtin=1 erhai-buttons=1 sm8750-cpuidle=2'
+        args += f' sm8750-rtc=1 sm8750-rtc-sdam-offset={rtc_off:#x}'
         if board['reset']['cause_record']:
-            args += f' piano-reset-cause-sdam={board["sleep"]["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
-        args += f' piano-panic-record={config["ramoops_base"] + board["reset"]["panic_record_offset"]:#x}'
-        # piano-gpu-cohtest=1: the GPU self-test proves cached IO coherence (the Adreno SMMU is dma-coherent in Linux's
+            args += f' erhai-reset-cause-sdam={board["sleep"]["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
+        args += f' erhai-panic-record={config["ramoops_base"] + board["reset"]["panic_record_offset"]:#x}'
+        # sm8750-gpu-cohtest=1: the GPU self-test proves cached IO coherence (the Adreno SMMU is dma-coherent in Linux's
         # sm8750.dtsi) and then maps GPU-writable shared buffers cached and coherent instead of uncached.
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
-        # OSI enabled via piano-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep piano-llcc-island=0
-        # (read-only in PianoA830, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
-        # piano-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
-        # (piano-llcc-early=0 skips that).
-        args += (f' piano-policy=2 piano-sleep=1 piano-sleep-state=3 piano-sleep-poll=250'
-                 f' piano-llcc-island=0 piano-llcc-island-live=1 piano-sleep-wake=0x3'
-                 f' piano-policy-lid={int(sleep_cfg["lid_enabled"])} piano-policy-lid-sleep-ac=1'
-                 f' piano-sleep-hall-gpio={sleep_cfg["hall_gpio"]} piano-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
-                 f' piano-gpu-suspend=1 piano-gpu-cohtest=1 native-ufs-suspend=1 piano-wifi-sleepoff=2 sm8750-bt=1')
-        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 piano-dpu-pcc=1 piano-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
+        # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep sm8750-llcc-island=0
+        # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
+        # sm8750-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
+        # (sm8750-llcc-early=0 skips that).
+        args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
+                 f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
+                 f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1'
+                 f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
+                 f' sm8750-gpu-suspend=1 sm8750-gpu-cohtest=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1')
+        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
-        args += ' sm8750-video=6 sm8750-video-vt=1 piano-sensors=4'
-        args += ' piano-usb-handoff=1 piano-usb-smmu=2 piano-usbhost=4 piano-usbhost-handoff=6 piano-usbhost-a2=1'
+        args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
+        args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1'
     else:
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
         args = f'-v pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} vm_compression_limit=1572864'
-    args += f' piano-usb-shell={int(development)} piano-usb-hid={int(development)}'
+    args += f' sm8750-usb-shell={int(development)} sm8750-usb-hid={int(development)}'
     if development:
         args += ' erhai-touch-inject=1'
         args += ' erhai-keyboard-sim=1'
     if reset_after:
-        args += f' piano-reset-after={reset_after}'
+        args += f' erhai-reset-after={reset_after}'
     else:
-        args += ' piano-boot-guard=180 piano-boot-guard-exec=WindowServer piano-reset-to=normal'
+        args += ' erhai-boot-guard=180 erhai-boot-guard-exec=WindowServer erhai-reset-to=normal'
     if boot_args:
         args = merge_boot_args(args, boot_args)
     command += ['--boot-args', args]
@@ -1413,7 +1414,7 @@ def turnip_sources(output, inputs):
     shutil.rmtree(abi, ignore_errors=True)
     abi.mkdir()
     versioned = abi / 'NativeAdrenoABI.v2.h'
-    shutil.copyfile(REPO / 'drivers/soc/gpu/PianoA830/adreno830/NativeAdrenoABI.h', versioned)
+    shutil.copyfile(REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h', versioned)
     (abi / 'NativeAdrenoABI.h').write_text('#include "NativeAdrenoABI.v2.h"\n')
     print(mesa)
 
@@ -1498,7 +1499,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
                    REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
     panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
     turnip = hashlib.sha256(common + linker + json.dumps(panel_active, sort_keys=True).encode())
-    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/PianoA830/adreno830/NativeAdrenoABI.h',
+    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h',
                     REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld',
                     REPO / 'tools/build-support/darling.py'])
     turnip.update((REPO / 'tools/build-support/Dockerfile').read_bytes())

@@ -41,7 +41,7 @@ static void testPlanPolicy()
     Plan newer = gopscale::plan(panel, retry, geometry, Rect{}, whole, true, true, true, false);
     CHECK(newer.tryFlip && newer.full && newer.count == 1);
 
-    // 2. Refusal / PianoDpu off fallback: full-panel CPU composition, bootBack, and NO VBL retry spin.
+    // 2. Refusal / Sm8750Dpu off fallback: full-panel CPU composition, bootBack, and NO VBL retry spin.
     PanelState fallbackPanel = panel;  // was previously flipped on DPU
     Plan refused = gopscale::plan(fallbackPanel, frame, geometry, Rect{}, whole, true, true, false, false);
     CHECK(refused.tryFlip && refused.full && refused.count == 1 && (refused.rect[0] == whole) && refused.bootBack);

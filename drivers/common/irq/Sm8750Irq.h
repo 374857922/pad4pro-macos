@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PianoIrq.h: interrupts for piano's native kexts (SM8750, k27 XNU at EL1 under Gunyah), and the adaptive polling that stands in
-// when there is none. Shared by PianoDwc3, PianoInput and PianoTouch; PianoKeyboard's change is described in docs/power-irq.md.
+// Sm8750Irq.h: interrupts for piano's native kexts (SM8750, k27 XNU at EL1 under Gunyah), and the adaptive polling that stands in
+// when there is none. Shared by Sm8750Dwc3, ErhaiButtons and ErhaiTouch; ErhaiKeyboard's change is described in docs/power-irq.md.
 // Facts and the reasoning behind them: docs/power-irq.md. Written for UniXNU-piano; Linux drivers (pinctrl-msm, qcom-pdc,
 // spmi-pmic-arb, dwc3) were read as the specification of the hardware only, nothing is taken from their code.
 //
@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-namespace pianoirq {
+namespace sm8750irq {
 namespace {
 
 // ------------------------------------------------------------------------------------------------------------------- facts
@@ -43,7 +43,7 @@ constexpr uint32_t kSpiDwc3PwrEvent = 130;  // "pwr_event" (QSCRATCH)
 constexpr uint32_t kSpiDwc3HsPhy = 131;     // "hs_phy_irq"
 constexpr uint32_t kSpiTlmmSummary = 208;   // pinctrl@f100000: every TLMM GPIO whose INTR_CFG targets the apps processor (KPSS)
 constexpr uint32_t kSpiQup1Se2 = 355;       // spi@a88000 (the touch controller's serial engine)
-constexpr uint32_t kSpiQup1Se6 = 363;       // i2c@a98000 (the keyboard cover's serial engine; PianoKeyboard bit-bangs the pins)
+constexpr uint32_t kSpiQup1Se6 = 363;       // i2c@a98000 (the keyboard cover's serial engine; ErhaiKeyboard bit-bangs the pins)
 
 // PDC (interrupt-controller@b220000, qcom,pdc-ranges <pin spi count>): a PDC input pin becomes GIC SPI `spi + (pin - first)`,
 // as level-high or rising edge (the PDC inverts falling edges and active-low levels).
@@ -214,7 +214,7 @@ struct WakeStats {
 constexpr WakeStats wakeStats(uint32_t windowMs) { return WakeStats{windowMs, 0, false, 0, 0, 0, 0, 0, 0}; }
 
 }  // namespace
-}  // namespace pianoirq
+}  // namespace sm8750irq
 
 // ------------------------------------------------------------------------------------------------------------------ kernel
 #ifdef KERNEL
@@ -234,7 +234,7 @@ extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)
                                       uint64_t *router);
 extern "C" uint64_t armcpu_spi_count(uint32_t intid);
 
-namespace pianoirq {
+namespace sm8750irq {
 namespace {
 
 inline uint32_t rd32(uintptr_t a)
@@ -258,8 +258,8 @@ inline uint32_t bootArg(const char *name, uint32_t fallback)
   if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
   return v;
 }
-// piano-wake-log=S: the period of every converted driver's wake-up line, in seconds (default 60, 0 none).
-inline uint32_t wakeLogMs() { return bootArg("piano-wake-log", 60) * 1000; }
+// sm8750-wake-log=S: the period of every converted driver's wake-up line, in seconds (default 60, 0 none).
+inline uint32_t wakeLogMs() { return bootArg("sm8750-wake-log", 60) * 1000; }
 
 // One mapping of device memory (uncached), kept for the life of the kext.
 inline uintptr_t mapDevice(uint64_t pa, uint64_t bytes)
@@ -297,7 +297,7 @@ inline bool waitFor(volatile uint32_t *gen, uint32_t seen, uint32_t ms)
 struct Waiter {
   volatile uint32_t gen;
   uint32_t now() const { return generation(&gen); }
-  void kick() { pianoirq::kick(&gen); }
+  void kick() { sm8750irq::kick(&gen); }
   bool wait(uint32_t seen, uint32_t ms) { return waitFor(&gen, seen, ms); }
 };
 
@@ -364,7 +364,7 @@ inline IOInterruptEventSource *workLoopSource(OSObject *owner, IOWorkLoop *loop,
 
 // ----------------------------------------------------------------------------------- TLMM GPIO interrupts (the summary SPI)
 // Every TLMM GPIO enabled with target 3 feeds one level-high summary line, SPI 208, and an INTID has one handler: the first kext
-// whose armcpu_spi_attach succeeds owns the line and a table in an OSData published as the resource "PianoTlmmIrq" (its bytes
+// whose armcpu_spi_attach succeeds owns the line and a table in an OSData published as the resource "Sm8750TlmmIrq" (its bytes
 // are the table: counters and GPIO numbers, no pointer); the others find it and claim a slot. The owner's handler checks each
 // claimed GPIO: enabled and latched -> it writes the slot's masked INTR_CFG (the enable bit off: the pin stops holding the line)
 // and moves the slot's wake-up word. The client consumes the latch as with polling (INTR_STATUS <- 0) and arms again.
@@ -373,7 +373,7 @@ inline IOInterruptEventSource *workLoopSource(OSObject *owner, IOWorkLoop *loop,
 namespace tlmm {
 constexpr uint32_t kMagic = 0x50544951u /* 'PTIQ' */, kVersion = 1;
 constexpr unsigned kSlots = 8;
-constexpr const char *kResource = "PianoTlmmIrq";
+constexpr const char *kResource = "Sm8750TlmmIrq";
 enum : uint32_t { kStateNone = 0, kStateUp = 1, kStateStorm = 2, kStateRefused = 3 };
 struct Shared {
   uint32_t magic, version, intid, foreign;   // foreign: the first GPIO found enabled to the apps processor + 1 (0 none)
@@ -561,5 +561,5 @@ struct Pin {
 }  // namespace tlmm
 
 }  // namespace
-}  // namespace pianoirq
+}  // namespace sm8750irq
 #endif  // KERNEL

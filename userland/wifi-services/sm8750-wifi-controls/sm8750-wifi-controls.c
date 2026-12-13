@@ -52,7 +52,7 @@ static struct sample sample(SCDynamicStoreRef store)
 static int armed(void)
 {
   int value = 0; size_t size = sizeof value;
-  return !sysctlbyname("machdep.piano_wifi_power_explicit", &value, &size, NULL, 0) && size == sizeof value && value == 1;
+  return !sysctlbyname("machdep.sm8750_wifi_power_explicit", &value, &size, NULL, 0) && size == sizeof value && value == 1;
 }
 static int probe(SCDynamicStoreRef store, int set_check)
 {
@@ -75,25 +75,25 @@ static int probe(SCDynamicStoreRef store, int set_check)
 }
 int main(int argc, char **argv)
 {
-  SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("PianoWifiDesktopControls"), NULL, NULL);
+  SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("Sm8750WifiDesktopControls"), NULL, NULL);
   if (!store) return 1;
   if (argc == 2 && (!strcmp(argv[1], "--probe") || !strcmp(argv[1], "--country-set-check"))) {
     int rc = probe(store, !strcmp(argv[1], "--country-set-check")); CFRelease(store); return rc;
   }
   if (argc != 1 || geteuid()) { CFRelease(store); return 1; }
   openlog("sm8750-wifi-controls", LOG_PID, LOG_DAEMON);
-  struct piano_wifi_desktop_gate gate = {0};
+  struct sm8750_wifi_desktop_gate gate = {0};
   for (;;) {
     if (armed()) break; // restart or a deliberate manual arm: never reset user policy
     struct sample s = sample(store);
-    if (piano_wifi_desktop_ready(&gate, s.uid, s.desktop, s.published, s.on)) {
+    if (sm8750_wifi_desktop_ready(&gate, s.uid, s.desktop, s.published, s.on)) {
       // Recheck immediately before the one-way handoff; no power setter and no
       // fabricated dynamic-store state is involved.
       struct sample again = sample(store);
       if (again.desktop && again.published && again.on && again.uid == gate.prior) {
         int one = 1;
-        if (!sysctlbyname("machdep.piano_wifi_power_explicit", NULL, NULL, &one, sizeof one) && armed()) {
-          syslog(LOG_NOTICE, "PianoWifiUsable2 desktop handoff: stable console, published AirPort, raw power ON; menu OFF enabled");
+        if (!sysctlbyname("machdep.sm8750_wifi_power_explicit", NULL, NULL, &one, sizeof one) && armed()) {
+          syslog(LOG_NOTICE, "Sm8750WifiUsable2 desktop handoff: stable console, published AirPort, raw power ON; menu OFF enabled");
           break;
         }
       }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of the shared multimedia votes (package/include/Sm8750MmVotes.h): two simulated clients (PianoVideo, PianoCamera), each
+// Host tests of the shared multimedia votes (package/include/Sm8750MmVotes.h): two simulated clients (Sm8750Video, Sm8750Camera), each
 // its own Sm8750MmVotes with its own tag, over one set of words and one model of apps DRV-2 (the vote it holds per resource):
-//   - one user: the commands are exactly those PianoVideo's VideoRpmh.h sent before the helper (its railsUp/railsDown/bus rules,
+//   - one user: the commands are exactly those Sm8750Video's VideoRpmh.h sent before the helper (its railsUp/railsDown/bus rules,
 //     kept here as the reference), over every sequence of up to six of its operations, with and without a display floor;
 //   - two users: a release never drops the other's need (MXC back to the camera's level, not 0; MM1 stays on), the highest floor
 //     wins, the maximum of the needs is voted, only what changes is sent, the last release votes MXC 0 and MM1 off;
@@ -96,7 +96,7 @@ static void setup(Client &k, Drv2 &d, volatile uint32_t *words, volatile uint32_
   k.v.bound_ms = 50;
 }
 
-// ------------------------------------------------------------------------- PianoVideo's rules before the helper (the reference)
+// ------------------------------------------------------------------------- Sm8750Video's rules before the helper (the reference)
 constexpr uint32_t kVlvlLowSvs = 0x40, kVlvlSvs = 0x80, kVlvlNomL1 = 0x140;
 struct OldVotes {
   uint32_t floorVlvl;
@@ -217,7 +217,7 @@ static void testTwoUsers()
   CHECK(sm8750_mm_holders(&camera.v, SM8750_MM_MXC) == 0 && sm8750_mm_holders(&camera.v, SM8750_MM_MM1) == 0);
   CHECK(lock == 0 && words[SM8750_MM_TRANSACTIONS] == d.log.size());
 
-  // The highest floor wins: the video core with piano-video-mmcx-floor=0 never takes MMCX below the camera's floor.
+  // The highest floor wins: the video core with sm8750-video-mmcx-floor=0 never takes MMCX below the camera's floor.
   {
     volatile uint32_t w2[SM8750_MM_WORDS] = {};
     volatile uint32_t l2 = 0;
@@ -231,7 +231,7 @@ static void testTwoUsers()
     CHECK(sm8750_mm_votes_rails(&v2.v, 0, 0) == 0 && e.held[kMmcxAddr] == lvl(SM8750_MM_MMCX, kVlvlNomL1) && e.held[kMxcAddr] == 0);
     CHECK(w2[sm8750_mm_floor_index(SM8750_MM_MMCX)] == kVlvlNomL1);
   }
-  // PianoCamera's actual needs (MXC low_svs, no MMCX need: the boot display's vote covers it): MMCX is never sent by the camera,
+  // Sm8750Camera's actual needs (MXC low_svs, no MMCX need: the boot display's vote covers it): MMCX is never sent by the camera,
   // so the boot's DRV-2 MMCX vote stays exactly; the video core's later MMCX vote still honours the camera's declared floor.
   {
     volatile uint32_t w4[SM8750_MM_WORDS] = {};

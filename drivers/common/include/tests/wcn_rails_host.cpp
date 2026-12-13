@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of the shared WCN7860 rails helper (package/include/PianoWcnRails.h, docs/drivers/bluetooth.md §7.1), two simulated radios
-// (Wi-Fi and Bluetooth, each its own PianoWcnRails with its own tag and hold mutex) over one pair of words and one model of the PMIC
+// Host tests of the shared WCN7860 rails helper (package/include/Sm8750WcnRails.h, docs/drivers/bluetooth.md §7.1), two simulated radios
+// (Wi-Fi and Bluetooth, each its own Sm8750WcnRails with its own tag and hold mutex) over one pair of words and one model of the PMIC
 // and apps DRV-2:
 //   - the reference count: the first get votes the six rails (mode NPM, voltage, enable; DT order), the second only reads them back;
 //     a put that is not the last changes nothing; the last put keeps the rails unless it asks to release, and a release withdraws only
@@ -51,7 +51,7 @@ struct Regulator {
 struct Tx {
   uint32_t tag;
   std::string resource;
-  std::vector<PianoWcnVrmCmd> cmds;
+  std::vector<Sm8750WcnVrmCmd> cmds;
 };
 
 struct Model {
@@ -66,9 +66,9 @@ struct Model {
 
   Model()
   {
-    for (unsigned i = 0; i < PIANO_WCN_RAIL_COUNT; ++i) {
-      const PianoWcnRail &t = piano_wcn_rail_table[i];
-      const uint16_t ppid = uint16_t(t.sid << 8 | (t.smps ? piano_wcn_smps_page(t.smps) : piano_wcn_ldo_page(t.ldo)));
+    for (unsigned i = 0; i < SM8750_WCN_RAIL_COUNT; ++i) {
+      const Sm8750WcnRail &t = sm8750_wcn_rail_table[i];
+      const uint16_t ppid = uint16_t(t.sid << 8 | (t.smps ? sm8750_wcn_smps_page(t.smps) : sm8750_wcn_ldo_page(t.ldo)));
       Regulator r;
       r.type = t.smps ? 0x21 : 0x04;
       r.othersMv = t.min_mv;
@@ -79,31 +79,31 @@ struct Model {
     // At hand-over: vddaon (smpd4) and vdddig (smpf5) on (other consumers), the PHY LDOs on, the rest off.
     reg("smpd4").othersEnable = true;
     reg("smpd4").othersMv = 880;
-    reg("smpd4").mode = PianoWcnVrmModeNpm;
+    reg("smpd4").mode = Sm8750WcnVrmModeNpm;
     reg("smpf5").othersEnable = true;
     reg("smpf5").othersMv = 880;
-    reg("smpf5").mode = PianoWcnVrmModeNpm;
+    reg("smpf5").mode = Sm8750WcnVrmModeNpm;
     reg("ldof1").othersEnable = true;
     reg("ldog3").othersEnable = true;
   }
   Regulator &reg(const char *name) { return regs[byName[name]]; }
-  int vrm(uint32_t tag, const char *resource, const PianoWcnVrmCmd *cmds, unsigned count)
+  int vrm(uint32_t tag, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned count)
   {
     if (inside.fetch_add(1) != 0) overlaps++;
     if (slow) std::this_thread::sleep_for(std::chrono::microseconds(50));
     int rc = 0;
     {
       std::lock_guard<std::mutex> g(m);
-      txs.push_back({tag, resource, std::vector<PianoWcnVrmCmd>(cmds, cmds + count)});
+      txs.push_back({tag, resource, std::vector<Sm8750WcnVrmCmd>(cmds, cmds + count)});
       auto it = byName.find(resource);
       if (it == byName.end() || failOn == resource || !count || count > 3) {
         rc = -5;
       } else {
         Regulator &r = regs[it->second];
         for (unsigned i = 0; i < count; ++i) {
-          if (cmds[i].reg == PianoWcnVrmMode) r.mode = uint8_t(cmds[i].value);
-          if (cmds[i].reg == PianoWcnVrmVoltage) r.appsMv = uint16_t(cmds[i].value);
-          if (cmds[i].reg == PianoWcnVrmEnable) {
+          if (cmds[i].reg == Sm8750WcnVrmMode) r.mode = uint8_t(cmds[i].value);
+          if (cmds[i].reg == Sm8750WcnVrmVoltage) r.appsMv = uint16_t(cmds[i].value);
+          if (cmds[i].reg == Sm8750WcnVrmEnable) {
             r.appsEnable = cmds[i].value != 0;
             r.voted = r.voted || r.appsEnable;
           }
@@ -151,12 +151,12 @@ struct Radio {
   std::function<void(uint32_t)> onSleep;
   std::vector<Event> events;
   bool threaded = false;
-  PianoWcnRailsOps ops{};
-  PianoWcnRails rails{};
+  Sm8750WcnRailsOps ops{};
+  Sm8750WcnRails rails{};
   Radio(Model *mo, volatile uint32_t *state, volatile uint32_t *lock, uint32_t tag, bool knowsPpids) : model(mo)
   {
     ops.context = this;
-    ops.vrm = [](void *c, const char *res, const PianoWcnVrmCmd *cmds, unsigned n) {
+    ops.vrm = [](void *c, const char *res, const Sm8750WcnVrmCmd *cmds, unsigned n) {
       Radio *r = static_cast<Radio *>(c);
       return r->model->vrm(r->rails.tag, res, cmds, n);
     };
@@ -180,10 +180,10 @@ struct Radio {
     rails.lock = lock;
     rails.tag = tag;
     rails.ops = &ops;
-    if (knowsPpids) {   // PianoWifi's way: the PPIDs from its own survey
-      for (unsigned i = 0; i < PIANO_WCN_RAIL_COUNT; ++i) {
-        const PianoWcnRail &t = piano_wcn_rail_table[i];
-        rails.ppid[i] = uint16_t(t.sid << 8 | (t.smps ? piano_wcn_smps_page(t.smps) : piano_wcn_ldo_page(t.ldo)));
+    if (knowsPpids) {   // Sm8750Wifi's way: the PPIDs from its own survey
+      for (unsigned i = 0; i < SM8750_WCN_RAIL_COUNT; ++i) {
+        const Sm8750WcnRail &t = sm8750_wcn_rail_table[i];
+        rails.ppid[i] = uint16_t(t.sid << 8 | (t.smps ? sm8750_wcn_smps_page(t.smps) : sm8750_wcn_ldo_page(t.ldo)));
       }
       ops.pmic_type = nullptr;
     }
@@ -198,8 +198,8 @@ struct Radio {
 
 static unsigned railIndex(const char *cmdDb)
 {
-  for (unsigned i = 0; i < PIANO_WCN_RAIL_COUNT; ++i)
-    if (!strcmp(piano_wcn_rail_table[i].cmd_db, cmdDb)) return i;
+  for (unsigned i = 0; i < SM8750_WCN_RAIL_COUNT; ++i)
+    if (!strcmp(sm8750_wcn_rail_table[i].cmd_db, cmdDb)) return i;
   return 99;
 }
 
@@ -208,62 +208,62 @@ static void testReferenceCount()
 {
   Model m;
   volatile uint32_t state = 0, lock = 0;
-  Radio bt(&m, &state, &lock, PianoWcnTagBt, false), wifi(&m, &state, &lock, PianoWcnTagWifi, true);
+  Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false), wifi(&m, &state, &lock, Sm8750WcnTagWifi, true);
 
   // Bluetooth first: the four off rails are voted in DT order (mode + enable; voltage already >= min_mv),
   // while smpd4 and smpf5 are already enabled at >= min_mv and >= min_mode so no VRM write is needed.
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk);
-  CHECK(m.count(PianoWcnTagBt) == 4 && m.txs.size() == 4);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk);
+  CHECK(m.count(Sm8750WcnTagBt) == 4 && m.txs.size() == 4);
   static const char *const kOrder[6] = {"ldof3", "ldof2", "smpd4", "smpf5", "smpi7", "smpg3"};
   static const char *const kVoted[4] = {"ldof3", "ldof2", "smpi7", "smpg3"};
   for (unsigned i = 0; i < 4 && i < m.txs.size(); ++i) {
     const Tx &t = m.txs[i];
-    const PianoWcnRail &spec = piano_wcn_rail_table[railIndex(kVoted[i])];
+    const Sm8750WcnRail &spec = sm8750_wcn_rail_table[railIndex(kVoted[i])];
     CHECK(t.resource == kVoted[i] && t.cmds.size() == 2);
-    CHECK(t.cmds[0].reg == PianoWcnVrmMode && t.cmds[0].value == spec.min_mode);
-    CHECK(t.cmds[1].reg == PianoWcnVrmEnable && t.cmds[1].value == 1);
+    CHECK(t.cmds[0].reg == Sm8750WcnVrmMode && t.cmds[0].value == spec.min_mode);
+    CHECK(t.cmds[1].reg == Sm8750WcnVrmEnable && t.cmds[1].value == 1);
   }
-  const uint32_t added = (1u << 0 | 1u << 1 | 1u << 4 | 1u << 5) << PIANO_WCN_ADDED_SHIFT;   // the four that were off
-  CHECK(state == (PIANO_WCN_BT | PIANO_WCN_UP | added) && lock == 0);
-  CHECK(piano_wcn_rails_owners(&bt.rails) == (PIANO_WCN_BT | PIANO_WCN_UP));
-  CHECK(bt.rails.voted == 0 && bt.rails.kept == 6 && bt.rails.votes == 1 && bt.saw(PianoWcnRailsVoted));
+  const uint32_t added = (1u << 0 | 1u << 1 | 1u << 4 | 1u << 5) << SM8750_WCN_ADDED_SHIFT;   // the four that were off
+  CHECK(state == (SM8750_WCN_BT | SM8750_WCN_UP | added) && lock == 0);
+  CHECK(sm8750_wcn_rails_owners(&bt.rails) == (SM8750_WCN_BT | SM8750_WCN_UP));
+  CHECK(bt.rails.voted == 0 && bt.rails.kept == 6 && bt.rails.votes == 1 && bt.saw(Sm8750WcnRailsVoted));
   for (const char *phy : {"ldof1", "ldog3"}) {   // the PHY LDOs: read, never voted
     for (const Tx &t : m.txs) CHECK(t.resource != phy);
     CHECK(bt.rails.rail[railIndex(phy)].read && bt.rails.rail[railIndex(phy)].read_after);
   }
   // Bluetooth again: idempotent, nothing sent.
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && m.txs.size() == 4 && bt.rails.verifies == 1);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && m.txs.size() == 4 && bt.rails.verifies == 1);
 
   // Wi-Fi second: a read-back, no transaction, both owners.
-  CHECK(piano_wcn_rails_get(&wifi.rails, PIANO_WCN_WLAN) == PianoWcnOk);
-  CHECK(m.txs.size() == 4 && wifi.rails.verifies == 1 && wifi.rails.votes == 0 && wifi.saw(PianoWcnRailsVerified));
-  CHECK(state == (PIANO_WCN_BT | PIANO_WCN_WLAN | PIANO_WCN_UP | added));
+  CHECK(sm8750_wcn_rails_get(&wifi.rails, SM8750_WCN_WLAN) == Sm8750WcnOk);
+  CHECK(m.txs.size() == 4 && wifi.rails.verifies == 1 && wifi.rails.votes == 0 && wifi.saw(Sm8750WcnRailsVerified));
+  CHECK(state == (SM8750_WCN_BT | SM8750_WCN_WLAN | SM8750_WCN_UP | added));
 
   // Bluetooth leaves asking for a release: Wi-Fi still owns the rails, nothing is withdrawn.
-  CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == PIANO_WCN_WLAN);
-  CHECK(m.txs.size() == 4 && bt.rails.withdrawn == 0 && state == (PIANO_WCN_WLAN | PIANO_WCN_UP | added));
+  CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == SM8750_WCN_WLAN);
+  CHECK(m.txs.size() == 4 && bt.rails.withdrawn == 0 && state == (SM8750_WCN_WLAN | SM8750_WCN_UP | added));
   // Wi-Fi leaves without a release (its default): the rails stay voted and known up.
-  CHECK(piano_wcn_rails_put(&wifi.rails, PIANO_WCN_WLAN) == 0);
-  CHECK(m.txs.size() == 4 && state == (PIANO_WCN_UP | added));
+  CHECK(sm8750_wcn_rails_put(&wifi.rails, SM8750_WCN_WLAN) == 0);
+  CHECK(m.txs.size() == 4 && state == (SM8750_WCN_UP | added));
   for (const char *n : kOrder) CHECK(m.reg(n).enabled());
   // Bluetooth comes back (a wake): the read-back alone.
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && m.txs.size() == 4);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && m.txs.size() == 4);
   // Its last put with a release: only the four enables it added are withdrawn; vddaon/vdddig (other consumers) stay on.
-  CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == 0);
+  CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == 0);
   CHECK(m.txs.size() == 8 && bt.rails.withdrawn == (1u << 0 | 1u << 1 | 1u << 4 | 1u << 5) && state == 0);
   for (size_t i = 4; i < m.txs.size(); ++i)
-    CHECK(m.txs[i].cmds.size() == 1 && m.txs[i].cmds[0].reg == PianoWcnVrmEnable && m.txs[i].cmds[0].value == 0);
+    CHECK(m.txs[i].cmds.size() == 1 && m.txs[i].cmds[0].reg == Sm8750WcnVrmEnable && m.txs[i].cmds[0].value == 0);
   CHECK(!m.reg("ldof3").enabled() && !m.reg("ldof2").enabled() && !m.reg("smpi7").enabled() && !m.reg("smpg3").enabled());
   CHECK(m.reg("smpf5").enabled() && m.reg("smpd4").enabled() && m.reg("ldof1").enabled() && m.reg("ldog3").enabled());
   // A release with nothing added (everything was on already at min_mode) withdraws nothing and keeps the rails known up.
   Model on;
-  for (auto &[ppid, r] : on.regs) { r.othersEnable = true; r.mode = PianoWcnVrmModeNpm; }
+  for (auto &[ppid, r] : on.regs) { r.othersEnable = true; r.mode = Sm8750WcnVrmModeNpm; }
   volatile uint32_t s2 = 0, l2 = 0;
-  Radio a(&on, &s2, &l2, PianoWcnTagBt, false);
-  CHECK(piano_wcn_rails_get(&a.rails, PIANO_WCN_BT) == PianoWcnOk && s2 == (PIANO_WCN_BT | PIANO_WCN_UP));
-  CHECK(piano_wcn_rails_put(&a.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == 0 && s2 == PIANO_WCN_UP && on.txs.size() == 0);
+  Radio a(&on, &s2, &l2, Sm8750WcnTagBt, false);
+  CHECK(sm8750_wcn_rails_get(&a.rails, SM8750_WCN_BT) == Sm8750WcnOk && s2 == (SM8750_WCN_BT | SM8750_WCN_UP));
+  CHECK(sm8750_wcn_rails_put(&a.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == 0 && s2 == SM8750_WCN_UP && on.txs.size() == 0);
   // A put of a client that is not an owner: counted, the owners unchanged.
-  CHECK(piano_wcn_rails_put(&a.rails, PIANO_WCN_WLAN) == 0 && a.rails.put_unbalanced == 1 && a.saw(PianoWcnRailsPutUnbalanced));
+  CHECK(sm8750_wcn_rails_put(&a.rails, SM8750_WCN_WLAN) == 0 && a.rails.put_unbalanced == 1 && a.saw(Sm8750WcnRailsPutUnbalanced));
 }
 
 static void testVoltageRules()
@@ -273,15 +273,15 @@ static void testVoltageRules()
   m.reg("smpi7").othersMv = 1330;    // above minimum: no voltage command
   m.reg("ldof3").othersMv = 1700;    // below minimum: voted to 1800 mV
   volatile uint32_t state = 0, lock = 0;
-  Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk);
+  Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk);
   CHECK(bt.rails.voted == 1 && bt.rails.kept == 5);
   const unsigned g3 = railIndex("smpg3"), i7 = railIndex("smpi7"), f3 = railIndex("ldof3");
   CHECK(bt.rails.rail[g3].kept_voltage && bt.rails.rail[g3].voted == 0);
   CHECK(bt.rails.rail[i7].kept_voltage && bt.rails.rail[i7].voted == 0);
   CHECK(!bt.rails.rail[f3].kept_voltage && bt.rails.rail[f3].voted == 1800);
   CHECK(m.txs[0].resource == "ldof3" && m.txs[0].cmds.size() == 3);
-  CHECK(m.txs[0].cmds[0].reg == PianoWcnVrmMode && m.txs[0].cmds[1].reg == PianoWcnVrmVoltage && m.txs[0].cmds[1].value == 1800);
+  CHECK(m.txs[0].cmds[0].reg == Sm8750WcnVrmMode && m.txs[0].cmds[1].reg == Sm8750WcnVrmVoltage && m.txs[0].cmds[1].value == 1800);
 }
 
 static void testFaults()
@@ -290,25 +290,25 @@ static void testFaults()
     Model m;
     m.reg("smpd4").unreadable = true;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnRailRead && bt.rails.step == -PianoWcnStepRead);
-    CHECK(m.txs.empty() && state == 0 && lock == 0 && bt.saw(PianoWcnRailsFailed));
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailRead && bt.rails.step == -Sm8750WcnStepRead);
+    CHECK(m.txs.empty() && state == 0 && lock == 0 && bt.saw(Sm8750WcnRailsFailed));
     bt.rails.blind = 1;
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && m.txs.size() == 5 && (state & PIANO_WCN_BT));
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && m.txs.size() == 5 && (state & SM8750_WCN_BT));
   }
   {   // a missing PHY LDO is only read: no refusal
     Model m;
     m.reg("ldog3").unreadable = true;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk);
   }
   {   // a refused transaction with nobody on the rails: the attempt's own enables are withdrawn again
     Model m;
     m.failOn = "smpi7";
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnRailVote && bt.rails.step == -PianoWcnStepVote);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailVote && bt.rails.step == -Sm8750WcnStepVote);
     CHECK(state == 0 && lock == 0);
     CHECK(!m.reg("ldof3").enabled() && !m.reg("ldof2").enabled() && m.reg("smpf5").enabled() && m.reg("smpd4").enabled());
     CHECK(m.txs.size() == 3 + 2);   // two votes (ldof3, ldof2), the refused smpi7, two withdrawals (ldof3, ldof2)
@@ -317,68 +317,68 @@ static void testFaults()
     Model m;
     m.reg("ldof3").lowerAfterVote = 30;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnRailDropped && bt.rails.step == -PianoWcnStepCheck);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailDropped && bt.rails.step == -Sm8750WcnStepCheck);
     CHECK(state == 0);
   }
   {   // a failed rollback keeps its enable recorded so a later release can retry it
     Model m;
     m.reg("ldof3").lowerAfterVote = 30;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
     bt.onSleep = [&](uint32_t) { m.failOn = "ldof3"; };
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnRailDropped);
-    CHECK(state == (1u << PIANO_WCN_ADDED_SHIFT) && m.reg("ldof3").enabled() && lock == 0);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailDropped);
+    CHECK(state == (1u << SM8750_WCN_ADDED_SHIFT) && m.reg("ldof3").enabled() && lock == 0);
     m.failOn.clear();
-    CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == 0);
+    CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == 0);
     CHECK(state == 0 && !m.reg("ldof3").enabled());
   }
   {   // a rail that dropped while up is voted again; a re-vote that fails with an owner present withdraws nothing
     Model m;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false), wifi(&m, &state, &lock, PianoWcnTagWifi, true);
-    CHECK(piano_wcn_rails_get(&wifi.rails, PIANO_WCN_WLAN) == PianoWcnOk && m.txs.size() == 4);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false), wifi(&m, &state, &lock, Sm8750WcnTagWifi, true);
+    CHECK(sm8750_wcn_rails_get(&wifi.rails, SM8750_WCN_WLAN) == Sm8750WcnOk && m.txs.size() == 4);
     m.reg("ldof2").appsEnable = false;   // something took apps' vote away
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && bt.saw(PianoWcnRailsRevote) && m.txs.size() == 5);
-    CHECK(state == (PIANO_WCN_WLAN | PIANO_WCN_BT | PIANO_WCN_UP | (0x33u << PIANO_WCN_ADDED_SHIFT)));
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && bt.saw(Sm8750WcnRailsRevote) && m.txs.size() == 5);
+    CHECK(state == (SM8750_WCN_WLAN | SM8750_WCN_BT | SM8750_WCN_UP | (0x33u << SM8750_WCN_ADDED_SHIFT)));
     m.reg("ldof2").appsEnable = false;
     m.reg("smpi7").appsEnable = false;
     m.failOn = "smpi7";
-    CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT) == PIANO_WCN_WLAN);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnRailVote);
-    CHECK(state == (PIANO_WCN_WLAN | (0x33u << PIANO_WCN_ADDED_SHIFT)) && m.reg("ldof2").enabled());   // not up, nothing withdrawn
+    CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT) == SM8750_WCN_WLAN);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailVote);
+    CHECK(state == (SM8750_WCN_WLAN | (0x33u << SM8750_WCN_ADDED_SHIFT)) && m.reg("ldof2").enabled());   // not up, nothing withdrawn
     m.failOn.clear();
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && (state & PIANO_WCN_UP));
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && (state & SM8750_WCN_UP));
     // A release whose withdrawal is refused keeps that rail's bit for the next one.
-    CHECK(piano_wcn_rails_put(&wifi.rails, PIANO_WCN_WLAN) == PIANO_WCN_BT);
+    CHECK(sm8750_wcn_rails_put(&wifi.rails, SM8750_WCN_WLAN) == SM8750_WCN_BT);
     m.failOn = "ldof3";
-    CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == 0 && bt.rails.step == -PianoWcnStepRelease);
-    CHECK(state == (0x01u << PIANO_WCN_ADDED_SHIFT) && m.reg("ldof3").enabled() && !m.reg("smpg3").enabled());
+    CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == 0 && bt.rails.step == -Sm8750WcnStepRelease);
+    CHECK(state == (0x01u << SM8750_WCN_ADDED_SHIFT) && m.reg("ldof3").enabled() && !m.reg("smpg3").enabled());
   }
   {   // the page rule: an LDO answering on the alternate page, found by its type
     Model m;
-    const uint16_t primary = uint16_t(5 << 8 | piano_wcn_ldo_page(2)), alternate = uint16_t(5 << 8 | piano_wcn_ldo_page_alt(2));
+    const uint16_t primary = uint16_t(5 << 8 | sm8750_wcn_ldo_page(2)), alternate = uint16_t(5 << 8 | sm8750_wcn_ldo_page_alt(2));
     m.regs[alternate] = m.regs[primary];
     m.regs[primary].present = false;
     m.byName["ldof2"] = alternate;
     volatile uint32_t state = 0, lock = 0;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && bt.rails.ppid[railIndex("ldof2")] == alternate);
-    CHECK(bt.rails.ppid[railIndex("smpi7")] == uint16_t(8 << 8 | piano_wcn_smps_page(7)));
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && bt.rails.ppid[railIndex("ldof2")] == alternate);
+    CHECK(bt.rails.ppid[railIndex("smpi7")] == uint16_t(8 << 8 | sm8750_wcn_smps_page(7)));
     Model w;   // a peripheral of the wrong kind at the primary page: not taken
-    w.regs[uint16_t(6 << 8 | piano_wcn_smps_page(3))].type = 0x04;
-    Radio c(&w, &state, &lock, PianoWcnTagWifi, false);
+    w.regs[uint16_t(6 << 8 | sm8750_wcn_smps_page(3))].type = 0x04;
+    Radio c(&w, &state, &lock, Sm8750WcnTagWifi, false);
     state = 0;
-    CHECK(piano_wcn_rails_get(&c.rails, PIANO_WCN_WLAN) == PianoWcnRailRead && c.rails.ppid[railIndex("smpg3")] == 0);
+    CHECK(sm8750_wcn_rails_get(&c.rails, SM8750_WCN_WLAN) == Sm8750WcnRailRead && c.rails.ppid[railIndex("smpg3")] == 0);
   }
   {   // bad arguments
     volatile uint32_t state = 0, lock = 0;
     Model m;
-    Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
-    CHECK(piano_wcn_rails_get(&bt.rails, 0) == PianoWcnArgument && piano_wcn_rails_get(&bt.rails, 0x100) == PianoWcnArgument);
-    CHECK(piano_wcn_rails_get(nullptr, PIANO_WCN_BT) == PianoWcnArgument && piano_wcn_pmu_lock(nullptr, 1) == PianoWcnArgument);
+    Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, 0) == Sm8750WcnArgument && sm8750_wcn_rails_get(&bt.rails, 0x100) == Sm8750WcnArgument);
+    CHECK(sm8750_wcn_rails_get(nullptr, SM8750_WCN_BT) == Sm8750WcnArgument && sm8750_wcn_pmu_lock(nullptr, 1) == Sm8750WcnArgument);
     bt.rails.tag = 0;
-    CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnArgument && piano_wcn_rails_owners(nullptr) == 0);
+    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnArgument && sm8750_wcn_rails_owners(nullptr) == 0);
   }
 }
 
@@ -386,38 +386,38 @@ static void testLock()
 {
   Model m;
   volatile uint32_t state = 0, lock = 0;
-  Radio bt(&m, &state, &lock, PianoWcnTagBt, false);
+  Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
   // Nesting: the enable-pin section around a get.
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 1) == PianoWcnOk && lock == PianoWcnTagBt && bt.rails.holds == 1);
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk && lock == PianoWcnTagBt && bt.rails.holds == 1);
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 0) == PianoWcnOk && lock == 0 && bt.rails.holds == 0);
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 1) == Sm8750WcnOk && lock == Sm8750WcnTagBt && bt.rails.holds == 1);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && lock == Sm8750WcnTagBt && bt.rails.holds == 1);
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 0) == Sm8750WcnOk && lock == 0 && bt.rails.holds == 0);
   // Unbalanced give: counted, nothing changes.
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 0) == PianoWcnOk && bt.rails.unbalanced == 1 && bt.saw(PianoWcnLockUnbalanced));
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 0) == Sm8750WcnOk && bt.rails.unbalanced == 1 && bt.saw(Sm8750WcnLockUnbalanced));
   // Held by Wi-Fi: waited for, reported; it gives the lock back after 7 ms.
-  lock = PianoWcnTagWifi;
+  lock = Sm8750WcnTagWifi;
   bt.events.clear();
   bt.slept = 0;
   bt.onSleep = [&](uint32_t slept) {
     if (slept == 7) lock = 0;
   };
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 1) == PianoWcnOk && lock == PianoWcnTagBt && bt.rails.contended == 1);
-  CHECK(bt.events.size() == 2 && bt.events[0].event == PianoWcnLockWaiting && bt.events[0].a == PianoWcnTagWifi);
-  CHECK(bt.events[1].event == PianoWcnLockGot && bt.events[1].b == 7 && bt.rails.max_wait_ms == 7);
-  piano_wcn_pmu_lock(&bt.rails, 0);
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 1) == Sm8750WcnOk && lock == Sm8750WcnTagBt && bt.rails.contended == 1);
+  CHECK(bt.events.size() == 2 && bt.events[0].event == Sm8750WcnLockWaiting && bt.events[0].a == Sm8750WcnTagWifi);
+  CHECK(bt.events[1].event == Sm8750WcnLockGot && bt.events[1].b == 7 && bt.rails.max_wait_ms == 7);
+  sm8750_wcn_pmu_lock(&bt.rails, 0);
   // Held past the bound: busy, the lock not taken, nothing changed (a get answers busy, a put still drops its bit).
-  lock = PianoWcnTagWifi;
+  lock = Sm8750WcnTagWifi;
   bt.onSleep = nullptr;
   bt.rails.bound_ms = 12000;
   bt.events.clear();
   const uint32_t before = state;
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnBusy && lock == PianoWcnTagWifi && state == before);
-  CHECK(bt.rails.busy == 1 && bt.saw(PianoWcnLockBusy) && bt.saw(PianoWcnLockStillWaiting) && bt.rails.holds == 0);
-  CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT) == 0 && !(state & PIANO_WCN_BT) && (state & PIANO_WCN_UP));
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnBusy && lock == Sm8750WcnTagWifi && state == before);
+  CHECK(bt.rails.busy == 1 && bt.saw(Sm8750WcnLockBusy) && bt.saw(Sm8750WcnLockStillWaiting) && bt.rails.holds == 0);
+  CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT) == 0 && !(state & SM8750_WCN_BT) && (state & SM8750_WCN_UP));
   // A give that finds another tag (the word was cleared and taken meanwhile): counted as lost, left alone.
   lock = 0;
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 1) == PianoWcnOk);
-  lock = PianoWcnTagWifi;
-  CHECK(piano_wcn_pmu_lock(&bt.rails, 0) == PianoWcnOk && bt.rails.lost == 1 && lock == PianoWcnTagWifi);
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 1) == Sm8750WcnOk);
+  lock = Sm8750WcnTagWifi;
+  CHECK(sm8750_wcn_pmu_lock(&bt.rails, 0) == Sm8750WcnOk && bt.rails.lost == 1 && lock == Sm8750WcnTagWifi);
 }
 
 static void testThreads()
@@ -425,33 +425,33 @@ static void testThreads()
   Model m;
   m.slow = true;
   volatile uint32_t state = 0, lock = 0;
-  Radio bt(&m, &state, &lock, PianoWcnTagBt, false), wifi(&m, &state, &lock, PianoWcnTagWifi, true);
+  Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false), wifi(&m, &state, &lock, Sm8750WcnTagWifi, true);
   bt.threaded = wifi.threaded = true;
   std::atomic<int> pinInside{0}, pinOverlaps{0}, getFailures{0};
   std::atomic<unsigned> maxOwners{0};
   auto run = [&](Radio &r, unsigned client, unsigned seed) {
     for (unsigned i = 0; i < 150; ++i) {
       // Raise the enable pin: the lock around the get and the pin, as both drivers do.
-      if (piano_wcn_pmu_lock(&r.rails, 1)) {
+      if (sm8750_wcn_pmu_lock(&r.rails, 1)) {
         getFailures++;
         continue;
       }
-      if (piano_wcn_rails_get(&r.rails, client)) getFailures++;
+      if (sm8750_wcn_rails_get(&r.rails, client)) getFailures++;
       if (pinInside.fetch_add(1) != 0) pinOverlaps++;
-      unsigned owners = piano_wcn_rails_owners(&r.rails) & PIANO_WCN_CLIENTS;
+      unsigned owners = sm8750_wcn_rails_owners(&r.rails) & SM8750_WCN_CLIENTS;
       if (owners > maxOwners) maxOwners = owners;
       std::this_thread::sleep_for(std::chrono::microseconds(30));
       pinInside--;
-      piano_wcn_pmu_lock(&r.rails, 0);
+      sm8750_wcn_pmu_lock(&r.rails, 0);
       std::this_thread::sleep_for(std::chrono::microseconds((seed * 7 + i * 13) % 40));
-      piano_wcn_rails_put(&r.rails, client | ((i + seed) % 3 == 0 ? PIANO_WCN_RELEASE : 0));
+      sm8750_wcn_rails_put(&r.rails, client | ((i + seed) % 3 == 0 ? SM8750_WCN_RELEASE : 0));
     }
   };
-  std::thread a([&] { run(bt, PIANO_WCN_BT, 1); }), b([&] { run(wifi, PIANO_WCN_WLAN, 2); });
+  std::thread a([&] { run(bt, SM8750_WCN_BT, 1); }), b([&] { run(wifi, SM8750_WCN_WLAN, 2); });
   a.join();
   b.join();
   CHECK(m.overlaps == 0 && pinOverlaps == 0 && getFailures == 0);
-  CHECK((state & PIANO_WCN_CLIENTS) == 0 && lock == 0 && bt.rails.holds == 0 && wifi.rails.holds == 0);
+  CHECK((state & SM8750_WCN_CLIENTS) == 0 && lock == 0 && bt.rails.holds == 0 && wifi.rails.holds == 0);
   CHECK(bt.rails.put_unbalanced == 0 && wifi.rails.put_unbalanced == 0 && bt.rails.lost == 0 && wifi.rails.lost == 0);
   CHECK(bt.rails.votes + wifi.rails.votes >= 1 && bt.rails.verifies + wifi.rails.verifies >= 1);
   CHECK(maxOwners != 0);
@@ -461,18 +461,18 @@ static void testTimedOutPutDuringGet()
 {
   Model m;
   volatile uint32_t state = 0, lock = 0;
-  Radio bt(&m, &state, &lock, PianoWcnTagBt, false), wifi(&m, &state, &lock, PianoWcnTagWifi, true);
-  CHECK(piano_wcn_rails_get(&bt.rails, PIANO_WCN_BT) == PianoWcnOk);
+  Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false), wifi(&m, &state, &lock, Sm8750WcnTagWifi, true);
+  CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk);
   // A dropped rail makes Wi-Fi revote. Bluetooth times out putting its bit while Wi-Fi waits for the rails to settle.
   m.reg("ldof2").appsEnable = false;
   bt.rails.bound_ms = 1;
   wifi.onSleep = [&](uint32_t) {
-    CHECK(piano_wcn_rails_put(&bt.rails, PIANO_WCN_BT | PIANO_WCN_RELEASE) == 0);
+    CHECK(sm8750_wcn_rails_put(&bt.rails, SM8750_WCN_BT | SM8750_WCN_RELEASE) == 0);
     CHECK(bt.rails.busy == 1 && bt.rails.withdrawn == 0);
   };
-  CHECK(piano_wcn_rails_get(&wifi.rails, PIANO_WCN_WLAN) == PianoWcnOk);
-  CHECK((state & PIANO_WCN_CLIENTS) == PIANO_WCN_WLAN);
-  CHECK(piano_wcn_rails_put(&wifi.rails, PIANO_WCN_WLAN | PIANO_WCN_RELEASE) == 0);
+  CHECK(sm8750_wcn_rails_get(&wifi.rails, SM8750_WCN_WLAN) == Sm8750WcnOk);
+  CHECK((state & SM8750_WCN_CLIENTS) == SM8750_WCN_WLAN);
+  CHECK(sm8750_wcn_rails_put(&wifi.rails, SM8750_WCN_WLAN | SM8750_WCN_RELEASE) == 0);
   CHECK(state == 0 && lock == 0 && !m.reg("ldof2").enabled());
 }
 

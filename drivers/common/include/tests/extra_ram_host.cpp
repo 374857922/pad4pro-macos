@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of PianoExtraRam.h (docs/extra-ram.md): ADT parsing, the allow/never/window checks, ownership by use tag, slab
+// Host tests of Sm8750ExtraRam.h (docs/extra-ram.md): ADT parsing, the allow/never/window checks, ownership by use tag, slab
 // hand-out, the self-test against a simulated RAM with aliases and bit errors, the device hook and the report.
 #include "Sm8750ExtraRam.h"
 
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace pianoxram;
+using namespace sm8750xram;
 
 static int failures = 0;
 #define CHECK(c)                                                                 \
@@ -181,7 +181,7 @@ int main()
     // Before the self-test nothing is handed out.
     uint64_t out[4];
     CHECK(!p.take(1, false, out) && p.takeFails == 1);
-    // Stage 2 and the any-owner: the CMA block goes to the use named by piano-extra-ram-any only.
+    // Stage 2 and the any-owner: the CMA block goes to the use named by sm8750-extra-ram-any only.
     Pool q;
     CHECK(q.load(v.data(), v.size(), cfg(UseVideo, UseVideo, 2)) == 2 && q.runs[8].state == StateOurs && q.runs[8].slabs == 128);
     Pool r;

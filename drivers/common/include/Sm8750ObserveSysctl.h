@@ -6,7 +6,7 @@
 #include <sys/errno.h>
 #include "Sm8750Observe.h"
 SYSCTL_DECL(_machdep);
-namespace pianoobserve {
+namespace sm8750observe {
 /* CTLFLAG_RD alone does not restrict readers. Check credentials before allocation or hardware loads. */
 template <class Fill> int readOnly(struct sysctl_req *req, Fill fill) {
     if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;

@@ -26,16 +26,16 @@
 extern "C" boolean_t pmap_valid_address(uint64_t);
 
 using namespace sm8750camera;
-using pianopower::Window;
+using sm8750power::Window;
 
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage or step reached, negative when it failed there.
 volatile int32_t sm8750_camera_stage = 0;
-// PianoA830's lock words (Sm8750Rpmh.h, Sm8750GpuPower.c): PianoA830 is listed before this kext and named as a library in
-// Sm8750Camera.json, so the KC link resolves both to its one copy (as for PianoWifi, PianoTouch, PianoBluetooth).
+// Sm8750Gpu's lock words (Sm8750Rpmh.h, Sm8750GpuPower.c): Sm8750Gpu is listed before this kext and named as a library in
+// Sm8750Camera.json, so the KC link resolves both to its one copy (as for Sm8750Wifi, ErhaiTouch, Sm8750Bluetooth).
 extern volatile uint32_t sm8750_gcc_vote_owner;
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
-// The shared multimedia votes (package/include/Sm8750MmVotes.h: MXC, MMCX, MM1 with PianoVideo), PianoA830's words too.
+// The shared multimedia votes (package/include/Sm8750MmVotes.h: MXC, MMCX, MM1 with Sm8750Video), Sm8750Gpu's words too.
 extern volatile uint32_t sm8750_mm_votes_owner;
 extern volatile uint32_t sm8750_mm_votes[32];
 // XNU's (osfmk/arm64): the bytes left on the current thread's kernel stack (or the interrupt stack it is on).
@@ -216,13 +216,13 @@ void ioWr(void *, Window w, uint32_t offset, uint32_t value)
   wr32(windowBase(w) + offset, value);
 }
 void ioDelay(void *, unsigned us) { IODelay(us); }
-const pianopower::Io gIo = {nullptr, ioRd, ioWr, ioDelay};
-pianopower::Arbiter gArbiter;
+const sm8750power::Io gIo = {nullptr, ioRd, ioWr, ioDelay};
+sm8750power::Arbiter gArbiter;
 bool gSpmiTried, gSpmiOk;
 
 bool mapSpmi()
 {
-  using namespace pianopower;
+  using namespace sm8750power;
   if (gSpmiTried) return gSpmiOk;
   gSpmiTried = true;
   if (!mapRegion(gCore, kSpmiCore, kSpmiCoreBytes) || !mapRegion(gCnfg, kSpmiCnfg, kSpmiCnfgBytes) ||
@@ -238,7 +238,7 @@ bool mapSpmi()
 int pmicApid(void *, uint16_t ppid, int *apid, uint32_t *owner)
 {
   if (!mapSpmi()) return -19;
-  const pianopower::Apid a = pianopower::spmiFindApid(gIo, gArbiter, ppid);
+  const sm8750power::Apid a = sm8750power::spmiFindApid(gIo, gArbiter, ppid);
   *apid = a.apid;
   *owner = a.owner;
   return a.apid < 0 ? -19 : 0;
@@ -246,7 +246,7 @@ int pmicApid(void *, uint16_t ppid, int *apid, uint32_t *owner)
 int pmicRead(void *, int apid, uint8_t reg, uint8_t *value, unsigned n)
 {
   if (!mapSpmi()) return -19;
-  return pianopower::spmiRead(gIo, apid, reg, value, n) == pianopower::ReadResult::ok ? 0 : -5;
+  return sm8750power::spmiRead(gIo, apid, reg, value, n) == sm8750power::ReadResult::ok ? 0 : -5;
 }
 
 // ---------------------------------------------------------------------------------------------------------------- cmd-db
@@ -366,7 +366,7 @@ int mmSend(void *, const Sm8750MmCmd *cmds, unsigned n)
   for (unsigned i = 0; i < n && i < 3; ++i) c[i] = {cmds[i].addr, cmds[i].data};
   VrmResult res;
   const int rc = rpmhSend(gRsc, gRscIo, c, n, res);
-  note("rsc: shared votes: %u command(s) (%#x=%#x%s) via piano_rpmh_write_batch %s (rc %d)", n, c[0].addr, c[0].data,
+  note("rsc: shared votes: %u command(s) (%#x=%#x%s) via sm8750_rpmh_write_batch %s (rc %d)", n, c[0].addr, c[0].data,
        n > 1 ? ", ..." : "", rc == 0 ? "completed" : rc == -16 ? "NOT sent (busy)" : "NOT completed", rc);
   return rc;
 }
@@ -523,7 +523,7 @@ class Ops {
   };
   bool rearReset(bool high) {
     if (!mapSpmi()) return false;
-    auto a = pianopower::spmiFindApid(gIo, gArbiter, ERHAI_CAMERA_REAR_RESET_PPID);
+    auto a = sm8750power::spmiFindApid(gIo, gArbiter, ERHAI_CAMERA_REAR_RESET_PPID);
     if (a.apid < 0 || a.owner != 0) return false;
     Region channel = {};
     if (!mapRegion(channel, 0x0c500000ull + uint64_t(a.apid)*0x1000, 0x20)) return false;
@@ -898,7 +898,7 @@ bool Sm8750Camera::start(IOService *provider)
     return true;
   }
   thread_deallocate(t);
-  pianopower::join(this);   // setPowerState(kOff) waits for a running sequence's power-down
+  sm8750power::join(this);   // setPowerState(kOff) waits for a running sequence's power-down
   registerService();
   return true;
 }
@@ -1228,7 +1228,7 @@ IOReturn Sm8750CameraUserClient::clientMemoryForType(UInt32 type, IOOptionBits *
 // Block new capture requests and signal live cancellation before waiting for the hardware sequence.
 IOReturn Sm8750Camera::setPowerState(unsigned long state, IOService *)
 {
-  const bool off = state == pianopower::kOff;
+  const bool off = state == sm8750power::kOff;
   if (gServeLock) {
     IOLockLock(gServeLock);
     gSuspended = off;
@@ -1239,5 +1239,5 @@ IOReturn Sm8750Camera::setPowerState(unsigned long state, IOService *)
     IOLockLock(gSequenceLock);
     IOLockUnlock(gSequenceLock);
   }
-  return pianopower::kAckNow;
+  return sm8750power::kAckNow;
 }

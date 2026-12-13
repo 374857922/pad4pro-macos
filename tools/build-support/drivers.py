@@ -30,7 +30,7 @@ OUTPUT = Path('/build/native-kexts')
 INCLUDE = OUTPUT / 'include'
 PIN = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
 GLUE = DRIVERS / 'common/kext/NativeKextGlue.cpp'
-os.environ['PIANO_K27_TREE'] = str(WORK)
+os.environ['SM8750_K27_TREE'] = str(WORK)
 
 
 def run(*args, **kwargs):
@@ -45,6 +45,13 @@ def stage_common_headers():
         dst = INCLUDE / src.name
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             dst.write_bytes(src.read_bytes())
+    wifi_board = INCLUDE / 'ErhaiWifiBoard.h'
+    tmp_board = INCLUDE / '.ErhaiWifiBoard.h.tmp'
+    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'boards/erhai/board.toml', tmp_board)
+    if not wifi_board.is_file() or wifi_board.read_bytes() != tmp_board.read_bytes():
+        tmp_board.replace(wifi_board)
+    else:
+        tmp_board.unlink()
 
 
 def replace_exact(text, old, new, label):
@@ -88,7 +95,7 @@ def _compile_objects(name, sources, target, includes=(), defines=(),
         for include in (*includes, *COMMON_INCLUDES):
             command += ['-I', str(include)]
         tag_name = re.sub(r'^(Sm8750|Adreno830|Erhai)', '', name) or name
-        command += [f'-DPIANO_KEXT_NAME="{tag_name}"']
+        command += [f'-DSM8750_KEXT_NAME="{tag_name}"']
         for define in defines:
             command += ['-U', define[2:]] if define.startswith('U:') else ['-D', define]
         command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-c99-designator',
@@ -116,14 +123,14 @@ def compile_driver(name, sources, includes=(), defines=(), descriptor=None, dest
     shutil.rmtree(target, ignore_errors=True)
     _compile_objects(name, [*sources, GLUE], target, includes=includes, defines=defines)
     objects = target / 'objects.json'
-    if name == 'PianoA830':
+    if name == 'Sm8750Gpu':
         run('python3', SUPPORT / 'coalesce-weak.py', objects, target / 'coalesced')
         objects = target / 'coalesced/objects.json'
     if descriptor is None:
         raise ValueError(f'Missing in-tree descriptor for {name}')
     spec = json.loads(Path(descriptor).read_text())
-    if name in ('NativeUfs', 'PianoDwc3'):
-        spec.setdefault('libraries', {})['com.unixnu.driver.ARMPlatformStandIn'] = '1.0.0'
+    if name in ('NativeUfs', 'Sm8750Dwc3'):
+        spec.setdefault('libraries', {})['org.erhai.driver.ARMPlatformStandIn'] = '1.0.0'
     spec['objects'] = str(objects)
     (destination / (name + '.json')).write_text(json.dumps(spec, indent=2) + '\n')
 
@@ -187,7 +194,7 @@ def display_abi():
 
 def graphics():
     # The driver and the shared headers it includes are drivers/soc/gpu's, not the native checkout's.
-    compile_graphics(DRIVERS / 'soc/gpu/PianoA830')
+    compile_graphics(DRIVERS / 'soc/gpu/Sm8750Gpu')
 
 
 def compile_graphics(root):
@@ -205,11 +212,11 @@ def compile_graphics(root):
     sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Llcc Tsens'.split()]
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
     sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
-    sources += [board / n for n in ['PianoA830.cpp', 'PianoA830Board.cpp', 'PianoA830Survey.cpp']]
+    sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuSurvey.cpp']]
     gpu = DRIVERS / 'soc/gpu'
-    compile_driver('PianoA830', [*sources, gpu / 'VendorFirmware.cpp'],
+    compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
                    [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu],
-                   ['ADRENO830_MACOS'], descriptor=gpu / 'PianoA830.json')
+                   ['ADRENO830_MACOS'], descriptor=gpu / 'Sm8750Gpu.json')
 
 
 def backlight():
@@ -220,9 +227,9 @@ def backlight():
     display = DRIVERS / 'soc/display'
     adapter = display / 'dpu'
     run(sys.executable, adapter / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiDpuBoard.h')
-    dpu = display / 'PianoDpu'
-    compile_driver('PianoDpu', [dpu / n for n in ('PianoDpu.cpp', 'DpuFlip.cpp', 'DpuSlices.cpp')],
-                   [INCLUDE, adapter], ['PIANO_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'PianoDpu.json')
+    dpu = display / 'Sm8750Dpu'
+    compile_driver('Sm8750Dpu', [dpu / n for n in ('Sm8750Dpu.cpp', 'DpuFlip.cpp', 'DpuSlices.cpp')],
+                   [INCLUDE, adapter], ['SM8750_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'Sm8750Dpu.json')
     # GopShot.h, the frame capture layout, is the one of userland/gop-shot.
     compile_driver('NativeGopDisplay', [display / 'NativeGopDisplay/NativeGopDisplay.cpp'],
                    [INCLUDE, display, PROJECT / 'userland/gop-shot'], ['NATIVE_GOP_IOMFB_ABI=2'],
@@ -246,29 +253,29 @@ def usb_host():
     host = DRIVERS / 'soc/usb/host'
     power = DRIVERS / 'soc/power'
     run(sys.executable, host / 'board-header.py', board, INCLUDE / 'ErhaiUsbHostBoard.h')
-    compile_driver('PianoUsbHost', [host / 'PianoUsbHost/PianoUsbHost.cpp'],
-                   [host / 'PianoUsbHost', DRIVERS / 'soc/usb/PianoDwc3', power / 'PianoPower', INCLUDE],
-                   descriptor=host / 'PianoUsbHost.json')
+    compile_driver('Sm8750UsbHost', [host / 'Sm8750UsbHost/Sm8750UsbHost.cpp'],
+                   [host / 'Sm8750UsbHost', DRIVERS / 'soc/usb/Sm8750Dwc3', power / 'Sm8750Power', INCLUDE],
+                   descriptor=host / 'Sm8750UsbHost.json')
     abi = host / 'tooling/k27/xhci-abi.py'
     base = INPUTS / 'desktop_collection.bin'
-    out = OUTPUT / 'PianoXhciHost'
+    out = OUTPUT / 'Sm8750XhciHost'
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(exist_ok=True)
-    obj = out / 'PianoXhciHost.o'
+    obj = out / 'Sm8750XhciHost.o'
     thunks = out / 'xhci-thunks.o'
     run(sys.executable, abi, 'check-kc', base)
     run(sys.executable, abi, 'header', '--out', out)
-    _compile_objects('PianoXhciHost', [host / 'PianoXhciHost/PianoXhciHost.cpp'], out, includes=[out])
+    _compile_objects('Sm8750XhciHost', [host / 'Sm8750XhciHost/Sm8750XhciHost.cpp'], out, includes=[out])
     run(sys.executable, abi, 'thunks', obj, '--out', out)
     run('/usr/bin/ccache', '/usr/lib/llvm-21/bin/clang', '-target', 'arm64e-apple-ios', '-c',
         out / 'xhci-thunks.S', '-o', thunks)
     run(sys.executable, abi, 'check-object', obj, '--thunks', thunks)
-    run(sys.executable, abi, 'check-imports', base, '--objects', obj, thunks, '--descriptor', host / 'PianoXhciHost.json')
+    run(sys.executable, abi, 'check-imports', base, '--objects', obj, thunks, '--descriptor', host / 'Sm8750XhciHost.json')
     (out / 'objects.json').write_text(json.dumps([str(obj), str(thunks)]))
-    spec = json.loads((host / 'PianoXhciHost.json').read_text())
+    spec = json.loads((host / 'Sm8750XhciHost.json').read_text())
     spec['objects'] = str(out / 'objects.json')
-    (OUTPUT / 'PianoXhciHost.json').write_text(json.dumps(spec, indent=2))
-    shutil.copyfile(host / 'PianoUsbHostStackA2.json', OUTPUT / 'PianoUsbHostStackA2.json')
+    (OUTPUT / 'Sm8750XhciHost.json').write_text(json.dumps(spec, indent=2))
+    shutil.copyfile(host / 'Sm8750UsbHostStackA2.json', OUTPUT / 'Sm8750UsbHostStackA2.json')
 
 
 def usb_driver():
@@ -277,9 +284,9 @@ def usb_driver():
         f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in board['usb']['repeater']['tuning']))
     headers = INPUTS / PIN['mac_sdk']['directory'] / 'System/Library/Frameworks/Kernel.framework/Headers'
     usb = DRIVERS / 'soc/usb'
-    compile_driver('PianoDwc3', [usb / 'PianoDwc3/PianoDwc3.cpp', usb / 'PianoDwc3/PianoUsbNet.cpp'],
-                   [usb / 'PianoDwc3', DRIVERS / 'soc/bluetooth', DRIVERS / 'soc/power/PianoPower',
-                    INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=usb / 'PianoDwc3.json')
+    compile_driver('Sm8750Dwc3', [usb / 'Sm8750Dwc3/Sm8750Dwc3.cpp', usb / 'Sm8750Dwc3/Sm8750UsbNet.cpp'],
+                   [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', DRIVERS / 'soc/power/Sm8750Power',
+                    INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=usb / 'Sm8750Dwc3.json')
 
     usb_host()
 
@@ -297,10 +304,10 @@ def input_driver():
         f'#define ERHAI_INPUT_GPIO_VOL_DOWN_BIT {board["gpio_vol_down_bit"]:#x}u\n'
         f'#define ERHAI_INPUT_GPIO_VOL_UP_BIT {board["gpio_vol_up_bit"]:#x}u\n')
     tree = DRIVERS / 'board/erhai/input'
-    inp = tree / 'PianoInput'
-    compile_driver('PianoInput', [inp / 'PianoInput.cpp'], [inp, INCLUDE],
-                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'ERHAI_INPUT_BOARD=1', 'PIANO_KEXT_NAME="PianoInput"'],
-                   descriptor=tree / 'PianoInput.json')
+    inp = tree / 'ErhaiButtons'
+    compile_driver('ErhaiButtons', [inp / 'ErhaiButtons.cpp'], [inp, INCLUDE],
+                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'ERHAI_INPUT_BOARD=1'],
+                   descriptor=tree / 'ErhaiButtons.json')
 
 
 def platform_standin():
@@ -316,10 +323,10 @@ def platform_standin():
 
 
 def policy_driver():
-    policy = DRIVERS / 'common/policy/PianoPolicy'
-    compile_driver('PianoPolicy', [policy / 'PianoPolicy.cpp'], [policy, INCLUDE],
+    policy = DRIVERS / 'common/policy/Sm8750Policy'
+    compile_driver('Sm8750Policy', [policy / 'Sm8750Policy.cpp'], [policy, INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'],
-                   descriptor=DRIVERS / 'common/policy/PianoPolicy.json')
+                   descriptor=DRIVERS / 'common/policy/Sm8750Policy.json')
 
 
 def bluetooth_driver():
@@ -328,7 +335,7 @@ def bluetooth_driver():
     work.mkdir(parents=True, exist_ok=True)
     board_header = work / 'ErhaiWifiBoard.h'
     run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'boards/erhai/board.toml', board_header)
-    includes = [work, bt, DRIVERS / 'soc/power/PianoPower', INCLUDE]
+    includes = [work, bt, DRIVERS / 'soc/power/Sm8750Power', INCLUDE]
     sources = [bt / 'Sm8750Bluetooth.cpp', bt / 'BtFirmware.c', bt / 'QbtTty.c',
                DRIVERS / 'common/fat/FatVolume.c']
     compile_driver('Sm8750Bluetooth', sources, includes, ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'],
@@ -351,12 +358,12 @@ def video_driver():
 def sensors_driver():
     sdk_headers()
     folder = DRIVERS / 'soc/sensors'
-    sensors, auto = folder / 'PianoSensors', folder / 'PianoAuto'
+    sensors, auto = folder / 'Sm8750Sensors', folder / 'Sm8750Rotate'
     run(sys.executable, folder / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiSensorsBoard.h')
-    sources = [sensors / 'PianoSensors.cpp', *sorted(sensors.glob('*.c')), auto / 'AutoStream.c',
+    sources = [sensors / 'Sm8750Sensors.cpp', *sorted(sensors.glob('*.c')), auto / 'AutoStream.c',
                DRIVERS / 'common/fat/FatVolume.c']
-    compile_driver('PianoSensors', sources, [sensors, auto, INCLUDE],
-                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=folder / 'PianoSensors.json')
+    compile_driver('Sm8750Sensors', sources, [sensors, auto, INCLUDE],
+                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=folder / 'Sm8750Sensors.json')
 
 
 def touch_driver():

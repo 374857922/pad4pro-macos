@@ -11,14 +11,14 @@ other. The 27.3 line uses it to take the IOMobileFramebuffer declarations genera
 AppleParavirtDisplay names the pure virtual slots) for 27.3's mac17j collection, which has no IOMobileFramebufferLegacy subclass.
 Exit 0 when every class matches, 1 otherwise (each difference printed). --vtables-only: exit 0 when the vtables match, whatever
 the instance sizes (then printed as `size CLASS REFERENCE TARGET`, for a caller that lays the subclass out by the target's size).
-Reads the k27 tree's scripts (PIANO_K27_TREE).
+Reads the k27 tree's scripts (SM8750_K27_TREE).
 """
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-TREE = Path(os.environ['PIANO_K27_TREE'])
+TREE = Path(os.environ['SM8750_K27_TREE'])
 sys.path.insert(0, str(TREE / 'scripts'))
 import fileset_kc  # noqa: E402
 

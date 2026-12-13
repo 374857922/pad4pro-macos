@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The SPMI transaction lock and the arbiter's channel primitives every native kext uses: one transaction at a time on piano's SPMI
-// PMIC arbiter (v7, DT spmi@c400000, EE 0, the application processor) across PianoPower (gauges' charger reads, the complex watch,
-// the charger writes, the RTC), PianoThermal (the ADC's conversions), PianoWifi, PianoBluetooth, PianoCamera, PianoDwc3 (the eUSB2
-// repeater, the restart reason), PianoTorch, PianoInput and PianoUsbHost. Include it as <Sm8750Spmi.h> (tooling/k27/build-native-
+// PMIC arbiter (v7, DT spmi@c400000, EE 0, the application processor) across Sm8750Power (gauges' charger reads, the complex watch,
+// the charger writes, the RTC), Sm8750Thermal (the ADC's conversions), Sm8750Wifi, Sm8750Bluetooth, Sm8750Camera, Sm8750Dwc3 (the eUSB2
+// repeater, the restart reason), Sm8750Torch, ErhaiButtons and Sm8750UsbHost. Include it as <Sm8750Spmi.h> (tooling/k27/build-native-
 // kext.py puts package/include on every kext's include path) or as "../include/Sm8750Spmi.h" from a kext's own header (the host
 // tests of the kexts compile with their own directory only). docs/spmi-lock.md is the reference.
 //
-// Why (2026-11-12/13, RAM boots of the same payload): with charging at level 2 and PianoThermal's ADC on the bus, PianoWifi's level 1
-// regulator survey failed at random where ESP v3.2 (no PianoThermal, charging level 1) read every regulator: TYPE reads ending with
+// Why (2026-11-12/13, RAM boots of the same payload): with charging at level 2 and Sm8750Thermal's ADC on the bus, Sm8750Wifi's level 1
+// regulator survey failed at random where ESP v3.2 (no Sm8750Thermal, charging level 1) read every regulator: TYPE reads ending with
 // an error status through five tries (v33p, v33c: before the DSP started), and reads that ended "ok" with another register's value
-// (v34p: ldof3, an LDO, read TYPE 0x00; smpi7, an SMPS, read 0x04, an LDO's), so level 2 stopped at step -201; PianoThermal's first
+// (v34p: ldof3, an LDO, read TYPE 0x00; smpi7, an SMPS, read 0x04, an LDO's), so level 2 stopped at step -201; Sm8750Thermal's first
 // ADC round lost a conversion to a "dropped" write (status 0x9) on two of those boots. Each kext drove its observer and owner
 // channels with its own copy of the accessor and nothing shared between them. Linux's spmi-pmic-arb (read for behaviour only) never
 // has two commands in flight on one bus: one bus-wide raw spinlock, taken with interrupts off, covers every command from the store
@@ -17,10 +17,10 @@
 // their APIDs (and a masked write's read and write together). Nothing shows that v7's per-APID channels may run concurrently (v1
 // had one channel per EE, the "dropped" status says a command was not performed); this lock gives piano Linux's regime.
 //
-// The words: `sm8750_spmi_words` (Sm8750SpmiWords), defined by PianoA830 in board/PianoA830.cpp next to sm8750_scm_owner and the
-// other shared words: PianoA830 links before every user and each user's descriptor names com.unixnu.driver.PianoA830 as a library,
+// The words: `sm8750_spmi_words` (Sm8750SpmiWords), defined by Sm8750Gpu in board/Sm8750Gpu.cpp next to sm8750_scm_owner and the
+// other shared words: Sm8750Gpu links before every user and each user's descriptor names org.erhai.driver.Sm8750Gpu as a library,
 // so the KC linker resolves every import to that one copy.
-//   owner     0 free, else the holder's tag: four letters of its kext's name after "Piano" (PIANO_KEXT_NAME, which build-native-
+//   owner     0 free, else the holder's tag: four letters of its kext's name after "Piano" (SM8750_KEXT_NAME, which build-native-
 //             kext.py defines: "WIFI", "THER", "POWE", "CAME", "DWC3", "TORC", "BLUE", "INPU", "USBH").
 //   holder    the holding thread; depth its nesting (a take by the thread that holds it only counts).
 //   the rest  every kext's counts together (changed by the holder only): the lines each kext logs show them next to its own.
@@ -36,7 +36,7 @@
 //           read; after a timeout, up to 5 ms more until the channel reports done, so the next holder finds the bus quiet. Never a
 //           sleep, a log line, a mapping or an allocation inside (the channel windows are mapped before).
 //   give    the outermost give clears the holder, compare-exchanges tag -> 0 and restores the interrupts.
-//   retry   piano_spmi read(): a read that failed (failure or dropped) or timed out is tried again up to four times, 500 us apart
+//   retry   sm8750_spmi read(): a read that failed (failure or dropped) or timed out is tried again up to four times, 500 us apart
 //           with the lock free (as the 2026-11-12 SpmiObserver.h retries, a548070/3cb778a); a denied read is final. Writes are not
 //           retried here: a caller that knows its write is idempotent may.
 #ifndef SM8750_SPMI_H
@@ -270,15 +270,17 @@ static inline void sm8750_spmi_format(const Sm8750SpmiLock *l, char *out, size_t
 // ----------------------------------------------------------------------------------------------- the channel primitives (C++)
 #ifdef __cplusplus
 
-// The tag of a kext from its name (PIANO_KEXT_NAME): the four letters after "Piano" (or "Native"), upper case, space-padded.
+// The tag of a kext from its name (SM8750_KEXT_NAME): the four letters after "Sm8750"/"Erhai"/"Native", upper case, space-padded.
 constexpr uint32_t sm8750_spmi_tag_of(const char *name)
 {
     const char *p = name;
-    const char piano[] = "Piano", native[] = "Native";
-    bool isPiano = true, isNative = true;
-    for (int i = 0; i < 5; ++i) isPiano = isPiano && p[i] == piano[i];
+    const char sm8750[] = "Sm8750", erhai[] = "Erhai", native[] = "Native";
+    bool isSm8750 = true, isErhai = true, isNative = true;
+    for (int i = 0; i < 6 && isSm8750; ++i) isSm8750 = p[i] == sm8750[i];
+    for (int i = 0; i < 5 && isErhai; ++i) isErhai = p[i] == erhai[i];
     for (int i = 0; i < 6 && isNative; ++i) isNative = p[i] == native[i];
-    if (isPiano) p += 5;
+    if (isSm8750) p += 6;
+    else if (isErhai) p += 5;
     else if (isNative) p += 6;
     uint32_t t = 0;
     bool ended = false;
@@ -303,10 +305,10 @@ constexpr uint32_t sm8750_spmi_tag_of(const char *name)
 #include <kern/thread.h>
 #include <machine/machine_routines.h>
 
-extern "C" Sm8750SpmiWords sm8750_spmi_words;   // PianoA830's (board/PianoA830.cpp)
+extern "C" Sm8750SpmiWords sm8750_spmi_words;   // Sm8750Gpu's (board/Sm8750Gpu.cpp)
 
-#ifndef PIANO_KEXT_NAME
-#define PIANO_KEXT_NAME "SPMI"
+#ifndef SM8750_KEXT_NAME
+#define SM8750_KEXT_NAME "SPMI"
 #endif
 
 inline uintptr_t sm8750_spmi_kernel_mask(void *) { return uintptr_t(ml_set_interrupts_enabled(FALSE)); }
@@ -321,7 +323,7 @@ inline uint64_t sm8750_spmi_kernel_now(void *)
 }
 inline constexpr Sm8750SpmiLockOps sm8750_spmi_kernel_ops = {nullptr, sm8750_spmi_kernel_mask, sm8750_spmi_kernel_unmask,
                                                            sm8750_spmi_kernel_self, sm8750_spmi_kernel_spin, sm8750_spmi_kernel_now};
-constinit inline Sm8750SpmiLock sm8750_spmi_kext_lock = {&sm8750_spmi_words, sm8750_spmi_tag_of(PIANO_KEXT_NAME), 0,
+constinit inline Sm8750SpmiLock sm8750_spmi_kext_lock = {&sm8750_spmi_words, sm8750_spmi_tag_of(SM8750_KEXT_NAME), 0,
                                                        &sm8750_spmi_kernel_ops, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 namespace sm8750spmi {
 inline Sm8750SpmiLock *lock() { return &sm8750_spmi_kext_lock; }

@@ -13,12 +13,12 @@ import tarfile
 import tomllib
 
 PROJECT = Path(__file__).resolve().parents[2]
-NAME = 'piano-rotated'
-JOB = 'com.unixnu.piano-rotated.plist'
+NAME = 'sm8750-rotated'
+JOB = 'org.erhai.sm8750-rotated.plist'
 SENSORS = PROJECT / 'drivers/soc/sensors'
-AUTO = SENSORS / 'PianoAuto'
-POLICY = SENSORS / 'PianoSensors'
-SOURCES = [AUTO / 'daemon/piano-rotated.m', AUTO / 'AutoRotate.c',
+AUTO = SENSORS / 'Sm8750Rotate'
+POLICY = SENSORS / 'Sm8750Sensors'
+SOURCES = [AUTO / 'daemon/sm8750-rotated.m', AUTO / 'AutoRotate.c',
            *(POLICY / n for n in ('SensorsPolicy.c', 'SensorsOrient.c', 'SensorsFixed.c'))]
 INCLUDES = [AUTO, POLICY, PROJECT / 'drivers/common/include']
 
@@ -29,7 +29,7 @@ def install_entries(directory):
 
 
 def version():
-    """Content key covering every source, patch, pin and tool that builds piano-rotated."""
+    """Content key covering every source, patch, pin and tool that builds sm8750-rotated."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
     meta = {
         'builder': pin['builder'],
@@ -76,7 +76,7 @@ def _container_compile():
                     '-framework', 'Foundation', '-framework', 'CoreFoundation', '-framework', 'CoreGraphics',
                     '-framework', 'IOKit', '-lobjc', '-lSystem'], check=True)
     subprocess.run(['/build/graphics-tools/rcodesign', 'sign', '--config-file', '/dev/null',
-                    '--binary-identifier', 'com.unixnu.piano-rotated', binary], check=True)
+                    '--binary-identifier', 'org.erhai.sm8750-rotated', binary], check=True)
 
 
 def artifacts(output, inputs, build):

@@ -23,7 +23,7 @@ This command generates images and installation files on the host. The camera sta
 
 1. `tools/build:extra_drivers()` compiles directly against the in-tree common headers, SPMI/CmdDb headers, and `drivers/common/kext/NativeKextGlue.cpp`.
 2. `tools/build-support/drivers.py:extra_driver('camera')` generates `ErhaiCameraBoard.h` from the board TOML, invokes `build-kext.py`, writes `output/native-kexts/Sm8750Camera/` and publishes the descriptor.
-3. `tools/build-support/collection.py` already includes `Sm8750Camera` in `MODULES`. Bundle `org.erhai.driver.Sm8750Camera` depends on `ARMPlatformStandIn` and `PianoA830` and uses the existing collection readback dependency checks.
+3. `tools/build-support/collection.py` already includes `Sm8750Camera` in `MODULES`. Bundle `org.erhai.driver.Sm8750Camera` depends on `ARMPlatformStandIn` and `Sm8750Gpu` and uses the existing collection readback dependency checks.
 4. `tools/build-support/utilities.py` invokes `userland/camera/build.py` to compile and sign the app and CLI, producing `output/utilities/install/` and `output/utilities/install.tar`.
 5. `tools/build-support/desktop.py` automatically adds the installation entries to the Data volume and merges the final signed executable CDHashes into the desktop TrustCache through `utilities.py:trust()`.
 

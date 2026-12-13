@@ -8,7 +8,7 @@
 #ifndef KERNEL
 #include <stdio.h>
 #endif
-namespace pianoobserve {
+namespace sm8750observe {
 struct Text {
     char *data; size_t capacity, used = 0; bool truncated = false;
     void add(const char *fmt, ...) __attribute__((format(printf, 2, 3))) {

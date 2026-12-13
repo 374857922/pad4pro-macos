@@ -13,5 +13,5 @@ for t in scm_lock_host wcn_rails_host mm_votes_host spmi_lock_host extra_ram_hos
   "${CXX:-c++}" -std=c++20 "${flags[@]}" -I "$P" -I "$T" "$P/tests/$t.cpp" -o "$T/$t"
   "$T/$t"
 done
-printf '#include "Sm8750ScmLock.h"\n#include "Sm8750WcnRails.h"\n#include "Sm8750MmVotes.h"\n#include "Sm8750Spmi.h"\nint main(void) { return piano_scm_lock_owner(0) == 0 && piano_wcn_rails_owners(0) == 0 && sm8750_mm_need(0, 0, 0) == 0 && sm8750_spmi_owner(0) == 0 ? 0 : 1; }\n' > "$T/c.c"
+printf '#include "Sm8750ScmLock.h"\n#include "Sm8750WcnRails.h"\n#include "Sm8750MmVotes.h"\n#include "Sm8750Spmi.h"\nint main(void) { return sm8750_scm_lock_owner(0) == 0 && sm8750_wcn_rails_owners(0) == 0 && sm8750_mm_need(0, 0, 0) == 0 && sm8750_spmi_owner(0) == 0 ? 0 : 1; }\n' > "$T/c.c"
 "${CC:-cc}" -std=c11 "${flags[@]}" -I "$P" -I "$T" "$T/c.c" -o "$T/c" && "$T/c"

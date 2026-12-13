@@ -41,10 +41,10 @@ static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
 // plain BGRA rows (NativeGopDisplay::openSource reads it as such).
 static constexpr uint32_t kFormatBGRALossless = fourcc('&', 'B', 'G', 'A');
 
-// The layout a zero-copy flip offers PianoDpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface with
+// The layout a zero-copy flip offers Sm8750Dpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface with
 // one plane of 4-byte elements is offered as plain 'BGRA' at plane 0's offset and rows (the top-level row of such a surface is not its
 // pixel pitch: flip4 logged "row 3200" for a 3200-wide frame); every other surface keeps its top-level layout and format, which
-// PianoDpu refuses or takes exactly as before. Nothing is read or decoded here; PianoDpu's checks stay the bounds authority.
+// Sm8750Dpu refuses or takes exactly as before. Nothing is read or decoded here; Sm8750Dpu's checks stay the bounds authority.
 struct FlipLayout {
     uint64_t offset, rowBytes;
     uint32_t format;

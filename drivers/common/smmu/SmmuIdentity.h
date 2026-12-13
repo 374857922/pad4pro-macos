@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include <DramStage1.h>
 
-namespace pianousbhost {
+namespace sm8750usbhost {
 constexpr uint32_t kCbSctlr=0, kCbTcr2=0x10, kCbTtbr0=0x20, kCbTtbr1=0x28, kCbTcr=0x30,
   kCbContextIdr=0x34, kCbMair0=0x38, kCbMair1=0x3c, kCbFsr=0x58, kCbFar=0x60, kCbFsynr0=0x68,
   kCbTlbiAll=0x618, kCbTlbSync=0x7f0, kCbTlbStatus=0x7f4;
@@ -33,7 +33,7 @@ inline bool identityCovers(uint32_t smr,uint16_t stream) {
   return ((smr^stream)&0x7fff&~((smr>>16)&0x7fff))==0;
 }
 // Fingerprint/revalidation is a detectable no-competition precondition, not a
-// cross-kext atomic lock. SID 0x40 itself has exactly one initializer (PianoDwc3).
+// cross-kext atomic lock. SID 0x40 itself has exactly one initializer (Sm8750Dwc3).
 template<class Read> const char *identityOwners(const IdentityPlan &p, Read rd, uint64_t &stamp) {
   stamp=1469598103934665603ull;
   auto mix=[&](uint32_t v){stamp=(stamp^v)*1099511628211ull;};
@@ -156,4 +156,4 @@ bool unwindSmmuIdentity(const IdentityPlan &p,Read rd,Write wr,Expired expired,I
   if(!identitySync(cb+kCbTlbiAll,cb+kCbTlbSync,cb+kCbTlbStatus,rd,wr,expired))return false;
   tx={};return true; // CBAR/CBA2R remain legal S1, M=0; unknown reset words are not restored.
 }
-} // namespace pianousbhost
+} // namespace sm8750usbhost

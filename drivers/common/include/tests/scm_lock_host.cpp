@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests of the secure-call lock protocol (package/include/PianoScmLock.h, docs/scm-lock.md):
+// Host tests of the secure-call lock protocol (package/include/Sm8750ScmLock.h, docs/scm-lock.md):
 //   - take/give: the word goes to the kext's tag and back; nested holds of one kext only count; the last give frees the word;
 //   - waiting: a word held by another kext is waited for in 1 ms sleeps, reported at the first wait, every second and when it
 //     comes free; the wait is recorded (contended, max_wait_ms);
@@ -31,8 +31,8 @@ struct Model {
   int mutexDepth = 0, mutexMax = 0;
   std::vector<Event> events;
   std::function<void(uint32_t)> onSleep;     // what the other kext does meanwhile (by total ms slept)
-  PianoScmLockOps ops{};
-  PianoScmLock lock{};
+  Sm8750ScmLockOps ops{};
+  Sm8750ScmLock lock{};
   Model(volatile uint32_t *w, uint32_t tag, uint32_t bound = 0)
   {
     word = w;
@@ -55,100 +55,100 @@ struct Model {
 static void testTakeGive()
 {
   volatile uint32_t word = 0;
-  Model a(&word, PianoScmTagA830);
-  CHECK(piano_scm_lock_take(&a.lock) == PianoScmLockOk && word == PianoScmTagA830 && a.lock.holds == 1);
-  CHECK(piano_scm_lock_take(&a.lock) == PianoScmLockOk && a.lock.holds == 2);   // a call inside the kext's own sequence
-  piano_scm_lock_give(&a.lock);
-  CHECK(word == PianoScmTagA830 && a.lock.holds == 1);
-  piano_scm_lock_give(&a.lock);
+  Model a(&word, Sm8750ScmTagA830);
+  CHECK(sm8750_scm_lock_take(&a.lock) == Sm8750ScmLockOk && word == Sm8750ScmTagA830 && a.lock.holds == 1);
+  CHECK(sm8750_scm_lock_take(&a.lock) == Sm8750ScmLockOk && a.lock.holds == 2);   // a call inside the kext's own sequence
+  sm8750_scm_lock_give(&a.lock);
+  CHECK(word == Sm8750ScmTagA830 && a.lock.holds == 1);
+  sm8750_scm_lock_give(&a.lock);
   CHECK(word == 0 && a.lock.holds == 0 && a.lock.takes == 1);
   CHECK(a.slept == 0 && a.events.empty() && a.mutexDepth == 0 && a.mutexMax == 1);
-  CHECK(piano_scm_lock_owner(&a.lock) == 0);
+  CHECK(sm8750_scm_lock_owner(&a.lock) == 0);
   // Unbalanced: counted, the word untouched (another kext's hold stays).
-  word = PianoScmTagPower;
-  piano_scm_lock_give(&a.lock);
-  CHECK(word == PianoScmTagPower && a.lock.unbalanced == 1 && a.events.size() == 1 && a.events[0].event == PianoScmLockUnbalanced);
+  word = Sm8750ScmTagPower;
+  sm8750_scm_lock_give(&a.lock);
+  CHECK(word == Sm8750ScmTagPower && a.lock.unbalanced == 1 && a.events.size() == 1 && a.events[0].event == Sm8750ScmLockUnbalanced);
   // Bad arguments.
-  CHECK(piano_scm_lock_take(nullptr) == PianoScmLockArgument);
-  PianoScmLock bad = a.lock;
+  CHECK(sm8750_scm_lock_take(nullptr) == Sm8750ScmLockArgument);
+  Sm8750ScmLock bad = a.lock;
   bad.tag = 0;
-  CHECK(piano_scm_lock_take(&bad) == PianoScmLockArgument);
+  CHECK(sm8750_scm_lock_take(&bad) == Sm8750ScmLockArgument);
   bad = a.lock;
   bad.word = nullptr;
-  CHECK(piano_scm_lock_take(&bad) == PianoScmLockArgument);
-  PianoScmLockOps noSleep = a.ops;
+  CHECK(sm8750_scm_lock_take(&bad) == Sm8750ScmLockArgument);
+  Sm8750ScmLockOps noSleep = a.ops;
   noSleep.sleep_ms = nullptr;
   bad = a.lock;
   bad.ops = &noSleep;
-  CHECK(piano_scm_lock_take(&bad) == PianoScmLockArgument);
-  piano_scm_lock_give(nullptr);   // no crash
+  CHECK(sm8750_scm_lock_take(&bad) == Sm8750ScmLockArgument);
+  sm8750_scm_lock_give(nullptr);   // no crash
 }
 
 static void testWait()
 {
-  volatile uint32_t word = PianoScmTagPower;   // the DSP's PAS sequence holds it
-  Model v(&word, PianoScmTagVideo);
+  volatile uint32_t word = Sm8750ScmTagPower;   // the DSP's PAS sequence holds it
+  Model v(&word, Sm8750ScmTagVideo);
   v.onSleep = [&](uint32_t ms) {
-    if (ms == 2500) word = 0;   // PianoPower gives it back after 2.5 s
+    if (ms == 2500) word = 0;   // Sm8750Power gives it back after 2.5 s
   };
-  CHECK(piano_scm_lock_take(&v.lock) == PianoScmLockOk);
-  CHECK(word == PianoScmTagVideo && v.slept == 2500 && v.lock.contended == 1 && v.lock.max_wait_ms == 2500);
+  CHECK(sm8750_scm_lock_take(&v.lock) == Sm8750ScmLockOk);
+  CHECK(word == Sm8750ScmTagVideo && v.slept == 2500 && v.lock.contended == 1 && v.lock.max_wait_ms == 2500);
   // Reported: the first wait, at 1 s and 2 s, and the end.
   CHECK(v.events.size() == 4);
   if (v.events.size() == 4) {
-    CHECK(v.events[0].event == PianoScmLockWaiting && v.events[0].other == PianoScmTagPower && v.events[0].waited == 0);
-    CHECK(v.events[1].event == PianoScmLockStillWaiting && v.events[1].waited == 1000);
-    CHECK(v.events[2].event == PianoScmLockStillWaiting && v.events[2].waited == 2000);
-    CHECK(v.events[3].event == PianoScmLockGot && v.events[3].other == PianoScmTagPower && v.events[3].waited == 2500);
+    CHECK(v.events[0].event == Sm8750ScmLockWaiting && v.events[0].other == Sm8750ScmTagPower && v.events[0].waited == 0);
+    CHECK(v.events[1].event == Sm8750ScmLockStillWaiting && v.events[1].waited == 1000);
+    CHECK(v.events[2].event == Sm8750ScmLockStillWaiting && v.events[2].waited == 2000);
+    CHECK(v.events[3].event == Sm8750ScmLockGot && v.events[3].other == Sm8750ScmTagPower && v.events[3].waited == 2500);
   }
   CHECK(v.mutexDepth == 1 || v.mutexDepth == 0);
   CHECK(v.mutexDepth == 0);   // the hold mutex is back
-  piano_scm_lock_give(&v.lock);
+  sm8750_scm_lock_give(&v.lock);
   CHECK(word == 0);
   // A word that changes owner while we wait is still waited for (another kext took it in between).
-  word = PianoScmTagA830;
-  Model p(&word, PianoScmTagPower);
+  word = Sm8750ScmTagA830;
+  Model p(&word, Sm8750ScmTagPower);
   p.onSleep = [&](uint32_t ms) {
-    if (ms == 10) word = PianoScmTagVideo;
+    if (ms == 10) word = Sm8750ScmTagVideo;
     if (ms == 20) word = 0;
   };
-  CHECK(piano_scm_lock_take(&p.lock) == PianoScmLockOk && p.slept == 20 && word == PianoScmTagPower);
-  CHECK(!p.events.empty() && p.events.back().event == PianoScmLockGot && p.events.back().other == PianoScmTagVideo);
-  piano_scm_lock_give(&p.lock);
+  CHECK(sm8750_scm_lock_take(&p.lock) == Sm8750ScmLockOk && p.slept == 20 && word == Sm8750ScmTagPower);
+  CHECK(!p.events.empty() && p.events.back().event == Sm8750ScmLockGot && p.events.back().other == Sm8750ScmTagVideo);
+  sm8750_scm_lock_give(&p.lock);
 }
 
 static void testBound()
 {
-  volatile uint32_t word = PianoScmTagA830;   // leaked: never given back
-  Model p(&word, PianoScmTagPower, 50);
-  CHECK(piano_scm_lock_take(&p.lock) == PianoScmLockTakenOver);
-  CHECK(word == PianoScmTagPower && p.slept == 50 && p.lock.taken_over == 1 && p.lock.holds == 1);
-  CHECK(!p.events.empty() && p.events.back().event == PianoScmLockTookOver && p.events.back().other == PianoScmTagA830 &&
+  volatile uint32_t word = Sm8750ScmTagA830;   // leaked: never given back
+  Model p(&word, Sm8750ScmTagPower, 50);
+  CHECK(sm8750_scm_lock_take(&p.lock) == Sm8750ScmLockTakenOver);
+  CHECK(word == Sm8750ScmTagPower && p.slept == 50 && p.lock.taken_over == 1 && p.lock.holds == 1);
+  CHECK(!p.events.empty() && p.events.back().event == Sm8750ScmLockTookOver && p.events.back().other == Sm8750ScmTagA830 &&
         p.events.back().waited == 50);
   // The old holder (A830, one hold) gives back: counted as lost, our hold stays.
-  Model a(&word, PianoScmTagA830);
+  Model a(&word, Sm8750ScmTagA830);
   a.lock.holds = 1;
-  piano_scm_lock_give(&a.lock);
-  CHECK(word == PianoScmTagPower && a.lock.lost == 1 && a.lock.holds == 0);
-  CHECK(!a.events.empty() && a.events.back().event == PianoScmLockLost && a.events.back().other == PianoScmTagPower);
-  piano_scm_lock_give(&p.lock);
+  sm8750_scm_lock_give(&a.lock);
+  CHECK(word == Sm8750ScmTagPower && a.lock.lost == 1 && a.lock.holds == 0);
+  CHECK(!a.events.empty() && a.events.back().event == Sm8750ScmLockLost && a.events.back().other == Sm8750ScmTagPower);
+  sm8750_scm_lock_give(&p.lock);
   CHECK(word == 0);
   // The default bound is 30 s.
-  word = PianoScmTagVideo;
-  Model d(&word, PianoScmTagA830);
-  CHECK(piano_scm_lock_take(&d.lock) == PianoScmLockTakenOver && d.slept == PianoScmLockDefaultBoundMs);
+  word = Sm8750ScmTagVideo;
+  Model d(&word, Sm8750ScmTagA830);
+  CHECK(sm8750_scm_lock_take(&d.lock) == Sm8750ScmLockTakenOver && d.slept == Sm8750ScmLockDefaultBoundMs);
   unsigned still = 0;
-  for (const Event &e : d.events) still += e.event == PianoScmLockStillWaiting;
-  CHECK(still == PianoScmLockDefaultBoundMs / PianoScmLockReportMs - 1);
-  piano_scm_lock_give(&d.lock);
+  for (const Event &e : d.events) still += e.event == Sm8750ScmLockStillWaiting;
+  CHECK(still == Sm8750ScmLockDefaultBoundMs / Sm8750ScmLockReportMs - 1);
+  sm8750_scm_lock_give(&d.lock);
   CHECK(word == 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------- threads
 struct Kext {
   std::mutex mutex;
-  PianoScmLockOps ops{};
-  PianoScmLock lock{};
+  Sm8750ScmLockOps ops{};
+  Sm8750ScmLock lock{};
   std::atomic<int> inside{0};
 };
 
@@ -156,7 +156,7 @@ static void testThreads()
 {
   volatile uint32_t word = 0;
   Kext kexts[2];
-  const uint32_t tags[2] = {PianoScmTagA830, PianoScmTagPower};
+  const uint32_t tags[2] = {Sm8750ScmTagA830, Sm8750ScmTagPower};
   for (unsigned i = 0; i < 2; ++i) {
     kexts[i].ops = {&kexts[i],
                     [](void *, uint32_t ms) { std::this_thread::sleep_for(std::chrono::microseconds(100 * ms)); },
@@ -167,14 +167,14 @@ static void testThreads()
   }
   std::atomic<int> overlaps{0}, sameKext{0}, notOwner{0};
   auto enter = [&](unsigned k) {
-    piano_scm_lock_take(&kexts[k].lock);
+    sm8750_scm_lock_take(&kexts[k].lock);
     if (word != tags[k]) notOwner++;
     if (kexts[k].inside.fetch_add(1) > 0) sameKext++;   // allowed: the kext's other thread
     if (kexts[1 - k].inside.load()) overlaps++;
   };
   auto leave = [&](unsigned k) {
     kexts[k].inside.fetch_sub(1);
-    piano_scm_lock_give(&kexts[k].lock);
+    sm8750_scm_lock_give(&kexts[k].lock);
   };
   auto pause = [] { std::this_thread::sleep_for(std::chrono::microseconds(20)); };
   auto worker = [&](unsigned k, unsigned seed) {
@@ -220,9 +220,9 @@ int main()
   testBound();
   testThreads();
   if (failures) {
-    std::printf("PianoScmLock host tests: %d failed\n", failures);
+    std::printf("Sm8750ScmLock host tests: %d failed\n", failures);
     return 1;
   }
-  std::printf("PianoScmLock host tests: all passed\n");
+  std::printf("Sm8750ScmLock host tests: all passed\n");
   return 0;
 }

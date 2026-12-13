@@ -10,9 +10,9 @@ import sys
 
 def build(work):
     here = Path(__file__).resolve().parent
-    obj = work / 'pianousb-shell.o'
+    obj = work / 'sm8750-usb-shell.o'
     root = work / 'install'
-    target = root / 'usr/local/libexec/pianousb-shell'
+    target = root / 'usr/local/libexec/sm8750-usb-shell'
     target.parent.mkdir(parents=True, exist_ok=True)
     sdk, cc, ld, signer = (os.environ[k] for k in ('SDK', 'CC', 'LD', 'SIGNER'))
     subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk,
@@ -20,9 +20,9 @@ def build(work):
     subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
                     '-syslibroot', sdk, '-o', target, obj, '-lSystem'], check=True)
     subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier',
-                    'com.unixnu.pianousb-shell', target], check=True)
+                    'org.erhai.sm8750-usb-shell', target], check=True)
     target.chmod(0o755)
-    launch = root / 'Library/LaunchDaemons/com.unixnu.pianousb-shell.plist'
+    launch = root / 'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist'
     launch.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(here / 'org.erhai.sm8750-usb-shell.plist', launch)
 

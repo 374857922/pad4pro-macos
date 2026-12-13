@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The piano ADT for the k27 kernel collection, made by UniXNU's own generator (scripts/unixnu/devicetree.py generate):
-hardware from dts/piano.dts (+ UniXNU-sm8750-common's sm8750.dtsi), identity from configs/k27-adt.toml instead of the
+hardware from dts/erhai.dts (+ UniXNU-sm8750-common's sm8750.dtsi), identity from configs/k27-adt.toml instead of the
 macos-27.3 profile, the rest of board.toml as it is.
 
-  make-piano-adt.py OUTPUT.adt --unique-chip-id HEX [--data] [--trust] [--addon] [--dtb-out FILE] [--psci-method smc|hvc] [--no-gop-display]
+  make-sm8750-adt.py OUTPUT.adt --unique-chip-id HEX [--data] [--trust] [--addon] [--dtb-out FILE] [--psci-method smc|hvc] [--no-gop-display]
                     [--bt-address-file FILE | --no-bt-address]
 
 --data / --trust: the payload carries a Data seed / trust cache (their /chosen/memory-map slots).
 --addon: the payload carries Payloads/kernel.macho.gpuaddon (the /chosen/memory-map GpuAddon slot DarwinBoot fills): a RAM test image
-  with the sensor pack (PIANO_SENSOR_PACK, docs/drivers/sensors.md section 5b). DarwinBoot refuses a slot without the file and a file
+  with the sensor pack (SM8750_SENSOR_PACK, docs/drivers/sensors.md section 5b). DarwinBoot refuses a slot without the file and a file
   without the slot, so an ADT with it is never the installed system's (build-esp.py refuses it).
 --psci-method: override /psci method (default: the DTS's, "smc"; "hvc" only for a test inside the VM).
 The [arm-io.*] nodes of configs/k27-gop-display.toml go under /arm-io: /arm-io/gop-display, the display nub of NativeGopDisplay on
   the boot framebuffer (docs/drivers/native-gop-display.md). --no-gop-display leaves them out (the ADT without a display).
 --bt-address-file FILE: the unit's Bluetooth address (one line, six hex pairs separated by colons, most significant first), private:
   by default private/bluetooth-address when that file exists (never committed: .gitignore), --no-bt-address none. It goes into
-  /arm-io/piano-bt as the six-byte property bt-address, which PianoBluetooth's level 4 writes to the controller
+  /arm-io/sm8750-bt as the six-byte property bt-address, which Sm8750Bluetooth's level 4 writes to the controller
   (docs/drivers/bluetooth.md section 8.3). No driver matches that node; the value is never printed.
 Environment: UNIXNU_RESEARCH (default ~/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research).
 """
@@ -87,17 +87,17 @@ def main():
     # or ESP booted by an FD whose DarwinBoot lacks firmware/patches/darwinboot/0001 (it refuses more than 8 GiB).
     p.add_argument('--ram-window', type=lambda v: int(v, 0), help='bytes, 2 MiB steps, 256 MiB to 13 GiB')
     p.add_argument('--bt-address-file', type=Path, help='the unit Bluetooth address (default: private/bluetooth-address if present)')
-    p.add_argument('--no-bt-address', action='store_true', help='no /arm-io/piano-bt node')
-    # The OS line's identity table (default configs/k27-adt.toml, or PIANO_ADT_IDENTITY): configs/k273-adt.toml is the 27.3 line's
+    p.add_argument('--no-bt-address', action='store_true', help='no /arm-io/sm8750-bt node')
+    # The OS line's identity table (default configs/k27-adt.toml, or SM8750_ADT_IDENTITY): configs/k273-adt.toml is the 27.3 line's
     # (Mac17,11). Its root and SystemOS volume UUIDs can be given here for a root image other than the table's.
-    p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
-    p.add_argument('--root-volume-uuid', default=os.environ.get('PIANO_ROOT_VOLUME_UUID'))
-    p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
+    p.add_argument('--identity', type=Path, default=Path(os.environ.get('SM8750_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
+    p.add_argument('--root-volume-uuid', default=os.environ.get('SM8750_ROOT_VOLUME_UUID'))
+    p.add_argument('--systemos-uuid', default=os.environ.get('SM8750_SYSTEMOS_UUID'))
     a = p.parse_args()
     dtb = a.dtb_out or a.output.with_suffix('.hw.dtb')
     dtb.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-i', str(RESEARCH / 'UniXNU-sm8750-common/dts'),
-                    '-o', str(dtb), str(DEVICE / 'dts/piano.dts')], check=True)
+                    '-o', str(dtb), str(DEVICE / 'dts/erhai.dts')], check=True)
     if a.psci_method:
         subprocess.run(['fdtput', '-t', 's', str(dtb), '/psci', 'method', a.psci_method], check=True)
     board = load_toml(DEVICE / 'board.toml')
@@ -119,8 +119,8 @@ def main():
         extra = [devicetree.platform_node(name, table) for name, table in nodes.items()]
     address = None if a.no_bt_address else bt_address(a.bt_address_file or DEVICE / 'private/bluetooth-address', a.bt_address_file)
     if address:
-        extra.append(devicetree.node('piano-bt', [('bt-address', address)]))
-    # macOS H4 metadata. The opt-in PianoBluetooth worker supplies the same private
+        extra.append(devicetree.node('sm8750-bt', [('bt-address', address)]))
+    # macOS H4 metadata. The opt-in Sm8750Bluetooth worker supplies the same private
     # address to this node and its registered IOService; no Apple UART driver matches it.
     extra.append(devicetree.node('bluetooth', [('device_type', b'bluetooth\0'),
                                               ('transport-encoding', struct.pack('<I', 1)),
@@ -131,7 +131,7 @@ def main():
     a.output.write_bytes(tree)
     print(f'{a.output}: {len(tree)} bytes (hardware {dtb}, identity {identity.name}){", with /arm-io/gop-display" if a.gop_display else ""}'
           f'{", with the GpuAddon slot" if a.addon else ""}'
-          f'{", with /arm-io/piano-bt (a private Bluetooth address)" if address else ""}')
+          f'{", with /arm-io/sm8750-bt (a private Bluetooth address)" if address else ""}')
 
 
 if __name__ == '__main__':

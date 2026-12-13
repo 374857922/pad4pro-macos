@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// sm8750-wifi-supplicant: the user-space side of PianoWifi's 802.1X port (docs/drivers/wifi.md section 13.7): the WPA2-Personal
+// sm8750-wifi-supplicant: the user-space side of Sm8750Wifi's 802.1X port (docs/drivers/wifi.md section 13.7): the WPA2-Personal
 // key handshake of a station joining the owner's own network, as IEEE 802.11-2020 section 12.7 describes it, over the kernel
-// control socket com.unixnu.driver.PianoWifi.8021x (package/PianoWifi/PianoWifiNet.h is the whole contract).
+// control socket org.erhai.driver.Sm8750Wifi.8021x (package/Sm8750Wifi/Sm8750WifiNet.h is the whole contract).
 //
 //   sm8750-wifi-supplicant [--profile FILE] [--once]   run as root (a LaunchDaemon); FILE defaults to the root-only join profile
 //   sm8750-wifi-supplicant --self-test                 the crypto against published vectors and a full exchange against a model
@@ -36,7 +36,7 @@
 #include <syslog.h>
 #include <unistd.h>
 
-#include "../../../package/PianoWifi/PianoWifiNet.h"
+#include "../../../drivers/soc/wifi/Sm8750Wifi/Sm8750WifiNet.h"
 
 #define DEFAULT_PROFILE "/private/var/db/sm8750-wifi/profile"
 
@@ -127,7 +127,7 @@ static void put_be16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = 
 
 static void mic_of(const uint8_t kck[16], const uint8_t *frame, size_t len, uint8_t mic[16])
 {
-  uint8_t copy[PIANO_WIFI_8021X_EAPOL_MAX];
+  uint8_t copy[SM8750_WIFI_8021X_EAPOL_MAX];
   memcpy(copy, frame, len);
   memset(copy + K_MIC, 0, 16);
   uint8_t digest[CC_SHA1_DIGEST_LENGTH];
@@ -198,24 +198,24 @@ typedef int (*send_fn)(void *ctx, uint16_t type, const void *body, size_t body_l
 
 static int send_eapol(send_fn send, void *ctx, const struct handshake *h, const uint8_t *frame, size_t len)
 {
-  struct piano_wifi_8021x_eapol e = { .generation = h->generation, .pdu_len = (uint16_t)len };
-  return send(ctx, PIANO_WIFI_8021X_EAPOL_TX, &e, sizeof e, frame, len);
+  struct sm8750_wifi_8021x_eapol e = { .generation = h->generation, .pdu_len = (uint16_t)len };
+  return send(ctx, SM8750_WIFI_8021X_EAPOL_TX, &e, sizeof e, frame, len);
 }
 
 static int send_key(send_fn send, void *ctx, const struct handshake *h, int group, uint8_t index, uint8_t cipher,
                     const uint8_t *key, uint8_t key_len, uint64_t rsc)
 {
-  struct piano_wifi_8021x_key k = { .generation = h->generation, .group = (uint8_t)group, .index = index, .cipher = cipher,
+  struct sm8750_wifi_8021x_key k = { .generation = h->generation, .group = (uint8_t)group, .index = index, .cipher = cipher,
                                     .key_len = key_len, .rsc = rsc };
   memcpy(k.key, key, key_len);
-  int rc = send(ctx, PIANO_WIFI_8021X_KEY, &k, sizeof k, NULL, 0);
+  int rc = send(ctx, SM8750_WIFI_8021X_KEY, &k, sizeof k, NULL, 0);
   wipe(&k, sizeof k);
   return rc;
 }
 
 static int send_request(send_fn send, void *ctx, uint16_t type, uint32_t generation, uint16_t reason)
 {
-  struct piano_wifi_8021x_request r = { .generation = generation, .reason = reason };
+  struct sm8750_wifi_8021x_request r = { .generation = generation, .reason = reason };
   return send(ctx, type, &r, sizeof r, NULL, 0);
 }
 
@@ -247,7 +247,7 @@ static int on_eapol(const uint8_t pmk[32], struct handshake *h, const uint8_t *f
   if ((size_t)K_DATA + data_len > len || (info & KI_VERSION) != 2) { say("a key frame of %zu bytes with key data %u or descriptor version %u: ignored", len, data_len, info & KI_VERSION); return 0; }
   if (h->replay_seen && memcmp(f + K_REPLAY, h->replay, 8) <= 0 && (info & KI_MIC)) { say("a key frame with an old replay counter: ignored"); return 0; }
   uint8_t *kck = h->ptk, *kek = h->ptk + 16, *tk = h->ptk + 32;
-  uint8_t out[PIANO_WIFI_8021X_EAPOL_MAX];
+  uint8_t out[SM8750_WIFI_8021X_EAPOL_MAX];
   if ((info & KI_PAIRWISE) && (info & KI_ACK) && !(info & KI_MIC)) {                       // message 1
     gEapolVersion = (f[0] == 1 || f[0] == 2) ? f[0] : 2;
     memcpy(h->anonce, f + K_NONCE, 32);
@@ -407,9 +407,9 @@ static bool load_pmk(const char *path, struct pmk_state *ps)
 // A menu association has no profile file.  The kext sends the validated
 // credential over the privileged 802.1X socket; keep it in this process only,
 // with the same length-only logging as the file path.
-static bool profile_from_wire(const struct piano_wifi_8021x_profile *wire, struct profile *out)
+static bool profile_from_wire(const struct sm8750_wifi_8021x_profile *wire, struct profile *out)
 {
-  if (!wire || wire->version != PIANO_WIFI_8021X_PROFILE_VERSION || wire->ssid_len < 1 || wire->ssid_len > 32 ||
+  if (!wire || wire->version != SM8750_WIFI_8021X_PROFILE_VERSION || wire->ssid_len < 1 || wire->ssid_len > 32 ||
       wire->psk_len > 64 || (wire->security != 0 && wire->security != 1))
     return false;
   if (wire->security == 1 && wire->psk_len != 64 && (wire->psk_len < 8 || wire->psk_len > 63)) return false;
@@ -442,10 +442,10 @@ static uint32_t gSeq;
 static int sock_send(void *ctx, uint16_t type, const void *body, size_t body_len, const void *tail, size_t tail_len)
 {
   (void)ctx;
-  uint8_t msg[PIANO_WIFI_8021X_MSG_MAX];
-  size_t len = sizeof(struct piano_wifi_8021x_hdr) + body_len + tail_len;
+  uint8_t msg[SM8750_WIFI_8021X_MSG_MAX];
+  size_t len = sizeof(struct sm8750_wifi_8021x_hdr) + body_len + tail_len;
   if (len > sizeof msg) return -EMSGSIZE;
-  struct piano_wifi_8021x_hdr hd = { .type = type, .length = (uint16_t)len, .seq = ++gSeq };
+  struct sm8750_wifi_8021x_hdr hd = { .type = type, .length = (uint16_t)len, .seq = ++gSeq };
   memcpy(msg, &hd, sizeof hd);
   memcpy(msg + sizeof hd, body, body_len);
   if (tail_len) memcpy(msg + sizeof hd + body_len, tail, tail_len);
@@ -459,7 +459,7 @@ static int open_port(void)
   int s = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
   if (s < 0) return -errno;
   struct ctl_info info = {0};
-  snprintf(info.ctl_name, sizeof info.ctl_name, "%s", PIANO_WIFI_8021X_CONTROL);
+  snprintf(info.ctl_name, sizeof info.ctl_name, "%s", SM8750_WIFI_8021X_CONTROL);
   if (ioctl(s, CTLIOCGINFO, &info) != 0) { int e = errno; close(s); return -e; }
   struct sockaddr_ctl addr = { .sc_len = sizeof addr, .sc_family = AF_SYSTEM, .ss_sysaddr = AF_SYS_CONTROL,
                                .sc_id = info.ctl_id, .sc_unit = 0 };
@@ -476,7 +476,7 @@ static int run(const char *profile_path, bool once)
     sleep(2);
   }
   say("connected to the 802.1X port");
-  sock_send(NULL, PIANO_WIFI_8021X_LINK_QUERY, &(struct piano_wifi_8021x_request){0}, sizeof(struct piano_wifi_8021x_request), NULL, 0);
+  sock_send(NULL, SM8750_WIFI_8021X_LINK_QUERY, &(struct sm8750_wifi_8021x_request){0}, sizeof(struct sm8750_wifi_8021x_request), NULL, 0);
   struct handshake h = {0};
   struct profile menu_profile = {0};
   bool menu_profile_valid = false;
@@ -486,25 +486,25 @@ static int run(const char *profile_path, bool once)
   time_t associated_at = 0;
   uint32_t nopmk_generation = 0;   // the association whose EAPOL frames found no profile (said once)
   for (;;) {
-    uint8_t msg[PIANO_WIFI_8021X_MSG_MAX];
+    uint8_t msg[SM8750_WIFI_8021X_MSG_MAX];
     ssize_t n = recv(gSock, msg, sizeof msg, 0);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       if (h.state == 0 && associated_at && time(NULL) - associated_at > 10) {
         say("no four-way message 1 within 10 s of the association: leaving (reason 15)");
-        sock_send(NULL, PIANO_WIFI_8021X_LEAVE, &(struct piano_wifi_8021x_request){ .generation = h.generation, .reason = 15 },
-                  sizeof(struct piano_wifi_8021x_request), NULL, 0);
+        sock_send(NULL, SM8750_WIFI_8021X_LEAVE, &(struct sm8750_wifi_8021x_request){ .generation = h.generation, .reason = 15 },
+                  sizeof(struct sm8750_wifi_8021x_request), NULL, 0);
         associated_at = 0;
       }
       continue;
     }
     if (n <= 0) { say("the port closed (%s)", n < 0 ? strerror(errno) : "end"); break; }
-    if ((size_t)n < sizeof(struct piano_wifi_8021x_hdr)) continue;
-    struct piano_wifi_8021x_hdr hd;
+    if ((size_t)n < sizeof(struct sm8750_wifi_8021x_hdr)) continue;
+    struct sm8750_wifi_8021x_hdr hd;
     memcpy(&hd, msg, sizeof hd);
     const uint8_t *body = msg + sizeof hd;
     size_t body_len = (size_t)n - sizeof hd;
-    if (hd.type == PIANO_WIFI_8021X_PROFILE && body_len == sizeof(struct piano_wifi_8021x_profile)) {
-      struct piano_wifi_8021x_profile wire;
+    if (hd.type == SM8750_WIFI_8021X_PROFILE && body_len == sizeof(struct sm8750_wifi_8021x_profile)) {
+      struct sm8750_wifi_8021x_profile wire;
       memcpy(&wire, body, sizeof wire);
       if (profile_from_wire(&wire, &menu_profile)) {
         menu_profile_valid = true;
@@ -517,10 +517,10 @@ static int run(const char *profile_path, bool once)
         say("the menu join profile message was refused (invalid lengths or security kind)");
       }
       wipe(&wire, sizeof wire);
-    } else if (hd.type == PIANO_WIFI_8021X_LINK && body_len >= sizeof(struct piano_wifi_8021x_link)) {
-      struct piano_wifi_8021x_link l;
+    } else if (hd.type == SM8750_WIFI_8021X_LINK && body_len >= sizeof(struct sm8750_wifi_8021x_link)) {
+      struct sm8750_wifi_8021x_link l;
       memcpy(&l, body, sizeof l);
-      if (l.state == PIANO_WIFI_8021X_STATE_ASSOCIATED && l.generation != h.generation) {
+      if (l.state == SM8750_WIFI_8021X_STATE_ASSOCIATED && l.generation != h.generation) {
         wipe(&h, sizeof h);
         h.generation = l.generation;
         memcpy(h.aa, l.bssid, 6);
@@ -541,16 +541,16 @@ static int run(const char *profile_path, bool once)
         } else if (!load_pmk(profile_path, &ps)) {
           say("no usable join profile: the four-way handshake cannot run (generation %u)", l.generation);
         }
-      } else if (l.state == PIANO_WIFI_8021X_STATE_AUTHORIZED) {
+      } else if (l.state == SM8750_WIFI_8021X_STATE_AUTHORIZED) {
         say("the port is open (generation %u)", l.generation);
-      } else if (l.state == PIANO_WIFI_8021X_STATE_IDLE) {
+      } else if (l.state == SM8750_WIFI_8021X_STATE_IDLE) {
         say("not associated (generation %u, reason %u)", l.generation, l.reason);
         wipe(h.ptk, sizeof h.ptk);
         h.state = 0; associated_at = 0;
         if (once && h.generation) break;
       }
-    } else if (hd.type == PIANO_WIFI_8021X_EAPOL_RX && body_len >= sizeof(struct piano_wifi_8021x_eapol)) {
-      struct piano_wifi_8021x_eapol e;
+    } else if (hd.type == SM8750_WIFI_8021X_EAPOL_RX && body_len >= sizeof(struct sm8750_wifi_8021x_eapol)) {
+      struct sm8750_wifi_8021x_eapol e;
       memcpy(&e, body, sizeof e);
       if (e.generation != h.generation || sizeof e + e.pdu_len > body_len) continue;
       if (!ps.have && menu_profile_valid && menu_profile_generation == h.generation) set_pmk_profile(&menu_profile, &ps);
@@ -563,16 +563,16 @@ static int run(const char *profile_path, bool once)
       }
       int rc = on_eapol(ps.pmk, &h, body + sizeof e, e.pdu_len, sock_send, NULL);
       if (rc == 1) {
-        int ra = send_request(sock_send, NULL, PIANO_WIFI_8021X_AUTHORIZE, h.generation, 0);
+        int ra = send_request(sock_send, NULL, SM8750_WIFI_8021X_AUTHORIZE, h.generation, 0);
         say("authorize sent: %d", ra);
         associated_at = 0;
       } else if (rc < 0) {
-        send_request(sock_send, NULL, PIANO_WIFI_8021X_LEAVE, h.generation, 15);
+        send_request(sock_send, NULL, SM8750_WIFI_8021X_LEAVE, h.generation, 15);
         say("left the association (generation %u)", h.generation);
         associated_at = 0;
       }
-    } else if (hd.type == PIANO_WIFI_8021X_RESULT && body_len >= sizeof(struct piano_wifi_8021x_result)) {
-      struct piano_wifi_8021x_result r;
+    } else if (hd.type == SM8750_WIFI_8021X_RESULT && body_len >= sizeof(struct sm8750_wifi_8021x_result)) {
+      struct sm8750_wifi_8021x_result r;
       memcpy(&r, body, sizeof r);
       if (r.status) say("request %u (seq %u): status %d, detail %u", r.request, hd.seq, r.status, r.detail);
     }
@@ -597,7 +597,7 @@ static int hexeq(const uint8_t *b, const char *hex)
 // A model authenticator for the self-test: holds what it sent and what came back.
 struct model {
   uint8_t pmk[32], aa[6], spa[6], anonce[32], gtk[16];
-  uint8_t last[PIANO_WIFI_8021X_EAPOL_MAX];
+  uint8_t last[SM8750_WIFI_8021X_EAPOL_MAX];
   size_t last_len;
   int eapol_tx, keys, key_group_index;
   uint8_t tk[16], gtk_got[16];
@@ -606,9 +606,9 @@ struct model {
 static int model_send(void *ctx, uint16_t type, const void *body, size_t body_len, const void *tail, size_t tail_len)
 {
   struct model *m = ctx;
-  if (type == PIANO_WIFI_8021X_EAPOL_TX) { memcpy(m->last, tail, tail_len); m->last_len = tail_len; m->eapol_tx++; }
-  if (type == PIANO_WIFI_8021X_KEY) {
-    const struct piano_wifi_8021x_key *k = body;
+  if (type == SM8750_WIFI_8021X_EAPOL_TX) { memcpy(m->last, tail, tail_len); m->last_len = tail_len; m->eapol_tx++; }
+  if (type == SM8750_WIFI_8021X_KEY) {
+    const struct sm8750_wifi_8021x_key *k = body;
     if (k->group) { memcpy(m->gtk_got, k->key, 16); m->key_group_index = k->index; } else memcpy(m->tk, k->key, 16);
     m->keys++;
   }

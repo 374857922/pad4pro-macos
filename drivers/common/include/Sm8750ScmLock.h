@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The kernel-wide secure-call lock: one owner of the secure world's yielding SiP calls (SCM over SMC) at a time, across every native
-// kext that makes them (PianoA830: GPU_INIT_REGS, the SMMU aperture, PAS 13 for the ZAP shader, SET_REMOTE_STATE; PianoPower: PAS 36
-// and 1 for the DSP, PAS shutdown; PianoVideo from its level 3: PAS 9 and MP_VIDEO_VAR). docs/scm-lock.md is the reference. Include
-// it as <PianoScmLock.h> (tooling/k27/build-native-kext.py puts package/include on every kext's include path).
+// kext that makes them (Sm8750Gpu: GPU_INIT_REGS, the SMMU aperture, PAS 13 for the ZAP shader, SET_REMOTE_STATE; Sm8750Power: PAS 36
+// and 1 for the DSP, PAS shutdown; Sm8750Video from its level 3: PAS 9 and MP_VIDEO_VAR). docs/scm-lock.md is the reference. Include
+// it as <Sm8750ScmLock.h> (tooling/k27/build-native-kext.py puts package/include on every kext's include path).
 //
 // Why: each kext's Sm8750Scm serialises only its own calls (its ops->lock), so two kexts could be in the secure world at once, and
 // a PAS load is several calls that belong together (init_image -> mem_setup -> the segments -> auth_and_reset). Linux holds one
 // global lock per call (qcom_scm's), and the K90 port never let two secure calls overlap; on piano an overlap of this kind is the
 // leading suspect of the whole-system stall of docs/drivers/charging.md §5a.
 //
-// The word: `sm8750_scm_owner`, one 32-bit word in PianoA830 (board/PianoA830.cpp defines it, as PianoA830 owns the DRV-2 word
-// sm8750_rpmh_drv2_owner of adreno830/platform/sm8750/Sm8750Rpmh.h). PianoA830 links before every other user (configs/
-// k27-native-kexts.txt), and each user's descriptor names com.unixnu.driver.PianoA830 as a library, so the KC linker resolves every
+// The word: `sm8750_scm_owner`, one 32-bit word in Sm8750Gpu (board/Sm8750Gpu.cpp defines it, as Sm8750Gpu owns the DRV-2 word
+// sm8750_rpmh_drv2_owner of adreno830/platform/sm8750/Sm8750Rpmh.h). Sm8750Gpu links before every other user (configs/
+// k27-native-kexts.txt), and each user's descriptor names org.erhai.driver.Sm8750Gpu as a library, so the KC linker resolves every
 // import to that single copy. 0 = free; any other value = the holding kext's tag (below).
 //
 // The protocol (this file implements it; nothing else writes the word):
@@ -26,8 +26,8 @@
 //   use:   the kext's Sm8750Scm ops->lock/unlock take and give it around every yielding request (after / before the kext's own SCM
 //          mutex: lock order SCM mutex -> hold mutex), and a multi-call sequence takes it once around the whole sequence (the calls
 //          inside then only count). Fast calls (GET_WQ_CTX in the wait-queue interrupt) take nothing, as before.
-#ifndef PIANO_SCM_LOCK_H
-#define PIANO_SCM_LOCK_H
+#ifndef SM8750_SCM_LOCK_H
+#define SM8750_SCM_LOCK_H
 
 #include <stdint.h>
 
@@ -36,62 +36,62 @@ extern "C" {
 #endif
 
 enum {
-    PianoScmTagA830 = 0x41383330u,    // "A830"
-    PianoScmTagPower = 0x504f5752u,   // "POWR"
-    PianoScmTagVideo = 0x56494445u,   // "VIDE"
-    PianoScmLockDefaultBoundMs = 30000,
-    PianoScmLockReportMs = 1000,
+    Sm8750ScmTagA830 = 0x41383330u,    // "A830"
+    Sm8750ScmTagPower = 0x504f5752u,   // "POWR"
+    Sm8750ScmTagVideo = 0x56494445u,   // "VIDE"
+    Sm8750ScmLockDefaultBoundMs = 30000,
+    Sm8750ScmLockReportMs = 1000,
 };
 // take()'s answers.
-enum { PianoScmLockOk = 0, PianoScmLockTakenOver = 1, PianoScmLockArgument = -22 };
+enum { Sm8750ScmLockOk = 0, Sm8750ScmLockTakenOver = 1, Sm8750ScmLockArgument = -22 };
 // What the report hook is told (with the other tag and the wait so far).
-enum { PianoScmLockWaiting = 1, PianoScmLockStillWaiting = 2, PianoScmLockGot = 3, PianoScmLockTookOver = 4, PianoScmLockLost = 5,
-       PianoScmLockUnbalanced = 6 };
+enum { Sm8750ScmLockWaiting = 1, Sm8750ScmLockStillWaiting = 2, Sm8750ScmLockGot = 3, Sm8750ScmLockTookOver = 4, Sm8750ScmLockLost = 5,
+       Sm8750ScmLockUnbalanced = 6 };
 
-typedef struct PianoScmLockOps {
+typedef struct Sm8750ScmLockOps {
     void *context;
     void (*sleep_ms)(void *context, uint32_t ms);   // blocks (thread context)
     void (*mutex_lock)(void *context);               // the kext's hold mutex (not its SCM request mutex)
     void (*mutex_unlock)(void *context);
     // Optional: called with the hold mutex held (keep it short: one log line).
     void (*report)(void *context, uint32_t event, uint32_t other, uint32_t waited_ms);
-} PianoScmLockOps;
+} Sm8750ScmLockOps;
 
-typedef struct PianoScmLock {
+typedef struct Sm8750ScmLock {
     volatile uint32_t *word;   // &sm8750_scm_owner (host tests: a word of their own)
     uint32_t tag;              // this kext's tag: nonzero, its own
-    uint32_t bound_ms;         // 0: PianoScmLockDefaultBoundMs
-    const PianoScmLockOps *ops;
+    uint32_t bound_ms;         // 0: Sm8750ScmLockDefaultBoundMs
+    const Sm8750ScmLockOps *ops;
     // Under the hold mutex:
     uint32_t holds;            // this kext's current holders (sequences and calls)
     uint32_t takes, contended, taken_over, lost, unbalanced, max_wait_ms;
-} PianoScmLock;
+} Sm8750ScmLock;
 
-static inline uint32_t piano_scm_lock_owner(const PianoScmLock *l)
+static inline uint32_t sm8750_scm_lock_owner(const Sm8750ScmLock *l)
 {
     return l && l->word ? __atomic_load_n(l->word, __ATOMIC_ACQUIRE) : 0;
 }
 
-static inline void piano_scm_lock_report(PianoScmLock *l, uint32_t event, uint32_t other, uint32_t waited)
+static inline void sm8750_scm_lock_report(Sm8750ScmLock *l, uint32_t event, uint32_t other, uint32_t waited)
 {
     if (l->ops->report) l->ops->report(l->ops->context, event, other, waited);
 }
 
 // Takes the lock for this kext (nested holds of the same kext only count). Never fails for a valid lock: past the bound it takes the
-// word over and answers PianoScmLockTakenOver.
-static inline int piano_scm_lock_take(PianoScmLock *l)
+// word over and answers Sm8750ScmLockTakenOver.
+static inline int sm8750_scm_lock_take(Sm8750ScmLock *l)
 {
     if (!l || !l->word || !l->tag || !l->ops || !l->ops->sleep_ms || !l->ops->mutex_lock || !l->ops->mutex_unlock)
-        return PianoScmLockArgument;
+        return Sm8750ScmLockArgument;
     l->ops->mutex_lock(l->ops->context);
     if (l->holds) {
         l->holds++;
         l->ops->mutex_unlock(l->ops->context);
-        return PianoScmLockOk;
+        return Sm8750ScmLockOk;
     }
-    const uint32_t bound = l->bound_ms ? l->bound_ms : (uint32_t)PianoScmLockDefaultBoundMs;
+    const uint32_t bound = l->bound_ms ? l->bound_ms : (uint32_t)Sm8750ScmLockDefaultBoundMs;
     uint32_t waited = 0, other = 0;
-    int answer = PianoScmLockOk;
+    int answer = Sm8750ScmLockOk;
     for (;;) {
         uint32_t expected = 0;
         if (__atomic_compare_exchange_n(l->word, &expected, l->tag, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
@@ -101,22 +101,22 @@ static inline int piano_scm_lock_take(PianoScmLock *l)
             // Take it over from whoever holds it now (if that changes under us, try again).
             if (__atomic_compare_exchange_n(l->word, &expected, l->tag, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
                 l->taken_over++;
-                answer = PianoScmLockTakenOver;
-                piano_scm_lock_report(l, PianoScmLockTookOver, other, waited);
+                answer = Sm8750ScmLockTakenOver;
+                sm8750_scm_lock_report(l, Sm8750ScmLockTookOver, other, waited);
                 break;
             }
             continue;
         }
         if (!waited) {
             l->contended++;
-            piano_scm_lock_report(l, PianoScmLockWaiting, other, 0);
-        } else if (waited % PianoScmLockReportMs == 0) {
-            piano_scm_lock_report(l, PianoScmLockStillWaiting, other, waited);
+            sm8750_scm_lock_report(l, Sm8750ScmLockWaiting, other, 0);
+        } else if (waited % Sm8750ScmLockReportMs == 0) {
+            sm8750_scm_lock_report(l, Sm8750ScmLockStillWaiting, other, waited);
         }
         l->ops->sleep_ms(l->ops->context, 1);
         waited++;
     }
-    if (waited && answer == PianoScmLockOk) piano_scm_lock_report(l, PianoScmLockGot, other, waited);
+    if (waited && answer == Sm8750ScmLockOk) sm8750_scm_lock_report(l, Sm8750ScmLockGot, other, waited);
     if (waited > l->max_wait_ms) l->max_wait_ms = waited;
     l->holds = 1;
     l->takes++;
@@ -125,18 +125,18 @@ static inline int piano_scm_lock_take(PianoScmLock *l)
 }
 
 // Gives one hold back; the kext's last one frees the word.
-static inline void piano_scm_lock_give(PianoScmLock *l)
+static inline void sm8750_scm_lock_give(Sm8750ScmLock *l)
 {
     if (!l || !l->word || !l->ops || !l->ops->mutex_lock || !l->ops->mutex_unlock) return;
     l->ops->mutex_lock(l->ops->context);
     if (!l->holds) {
         l->unbalanced++;
-        piano_scm_lock_report(l, PianoScmLockUnbalanced, piano_scm_lock_owner(l), 0);
+        sm8750_scm_lock_report(l, Sm8750ScmLockUnbalanced, sm8750_scm_lock_owner(l), 0);
     } else if (!--l->holds) {
         uint32_t expected = l->tag;
         if (!__atomic_compare_exchange_n(l->word, &expected, 0u, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
             l->lost++;
-            piano_scm_lock_report(l, PianoScmLockLost, expected, 0);
+            sm8750_scm_lock_report(l, Sm8750ScmLockLost, expected, 0);
         }
     }
     l->ops->mutex_unlock(l->ops->context);
@@ -147,23 +147,23 @@ static inline void piano_scm_lock_give(PianoScmLock *l)
 #endif
 
 // ----------------------------------------------------------------------------------------------------- the kernel side (C++ kexts)
-// A kext defines PIANO_SCM_LOCK_KERNEL before including this file and declares its lock with PIANO_SCM_KERNEL_LOCK(name, tag,
-// "Label"); then piano_scm_kernel_take(&name) / piano_scm_kernel_give(&name). The hold mutex is an IOLock made on first use; the
+// A kext defines SM8750_SCM_LOCK_KERNEL before including this file and declares its lock with SM8750_SCM_KERNEL_LOCK(name, tag,
+// "Label"); then sm8750_scm_kernel_take(&name) / sm8750_scm_kernel_give(&name). The hold mutex is an IOLock made on first use; the
 // report hook writes one IOLog line per event ("Label: secure-call lock ...").
-#if defined(PIANO_SCM_LOCK_KERNEL) && defined(__cplusplus)
+#if defined(SM8750_SCM_LOCK_KERNEL) && defined(__cplusplus)
 #include <IOKit/IOLib.h>
 #include <libkern/libkern.h>
 
-extern "C" volatile uint32_t sm8750_scm_owner;   // PianoA830's (board/PianoA830.cpp)
+extern "C" volatile uint32_t sm8750_scm_owner;   // Sm8750Gpu's (board/Sm8750Gpu.cpp)
 
-struct PianoScmKernelLock {
-    PianoScmLock lock;
-    PianoScmLockOps ops;
+struct Sm8750ScmKernelLock {
+    Sm8750ScmLock lock;
+    Sm8750ScmLockOps ops;
     IOLock *mutex;
     const char *label;
 };
 
-static inline IOLock *piano_scm_kernel_mutex(PianoScmKernelLock *k)
+static inline IOLock *sm8750_scm_kernel_mutex(Sm8750ScmKernelLock *k)
 {
     IOLock *m = __atomic_load_n(&k->mutex, __ATOMIC_ACQUIRE);
     if (m) return m;
@@ -172,29 +172,29 @@ static inline IOLock *piano_scm_kernel_mutex(PianoScmKernelLock *k)
     if (made) IOLockFree(made);
     return expected;
 }
-static inline void piano_scm_kernel_sleep(void *, uint32_t ms) { IOSleep(ms); }
-static inline void piano_scm_kernel_mutex_lock(void *c) { IOLockLock(piano_scm_kernel_mutex(static_cast<PianoScmKernelLock *>(c))); }
-static inline void piano_scm_kernel_mutex_unlock(void *c) { IOLockUnlock(static_cast<PianoScmKernelLock *>(c)->mutex); }
-static inline void piano_scm_kernel_report(void *c, uint32_t event, uint32_t other, uint32_t waited)
+static inline void sm8750_scm_kernel_sleep(void *, uint32_t ms) { IOSleep(ms); }
+static inline void sm8750_scm_kernel_mutex_lock(void *c) { IOLockLock(sm8750_scm_kernel_mutex(static_cast<Sm8750ScmKernelLock *>(c))); }
+static inline void sm8750_scm_kernel_mutex_unlock(void *c) { IOLockUnlock(static_cast<Sm8750ScmKernelLock *>(c)->mutex); }
+static inline void sm8750_scm_kernel_report(void *c, uint32_t event, uint32_t other, uint32_t waited)
 {
-    const PianoScmKernelLock *k = static_cast<const PianoScmKernelLock *>(c);
-    const char *what = event == PianoScmLockWaiting ? "held by %#x: waiting (%u ms)"
-                     : event == PianoScmLockStillWaiting ? "still held by %#x after %u ms"
-                     : event == PianoScmLockGot ? "free again (it was %#x's), taken after %u ms"
-                     : event == PianoScmLockTookOver ? "TAKEN OVER from %#x after %u ms (its holder never gave it back)"
-                     : event == PianoScmLockLost ? "given back, but %#x had taken it over (%u)"
+    const Sm8750ScmKernelLock *k = static_cast<const Sm8750ScmKernelLock *>(c);
+    const char *what = event == Sm8750ScmLockWaiting ? "held by %#x: waiting (%u ms)"
+                     : event == Sm8750ScmLockStillWaiting ? "still held by %#x after %u ms"
+                     : event == Sm8750ScmLockGot ? "free again (it was %#x's), taken after %u ms"
+                     : event == Sm8750ScmLockTookOver ? "TAKEN OVER from %#x after %u ms (its holder never gave it back)"
+                     : event == Sm8750ScmLockLost ? "given back, but %#x had taken it over (%u)"
                      : "given back without a hold (owner %#x, %u)";
     char line[160];
     snprintf(line, sizeof line, what, other, waited);
     IOLog("%s: secure-call lock (sm8750_scm_owner, ours %#x): %s\n", k->label, k->lock.tag, line);
 }
-#define PIANO_SCM_KERNEL_LOCK(name, tag, label)                                                                                  \
-    PianoScmKernelLock name = {{&sm8750_scm_owner, (tag), 0, &name.ops, 0, 0, 0, 0, 0, 0, 0},                                    \
-                               {&name, piano_scm_kernel_sleep, piano_scm_kernel_mutex_lock, piano_scm_kernel_mutex_unlock,       \
-                                piano_scm_kernel_report},                                                                         \
+#define SM8750_SCM_KERNEL_LOCK(name, tag, label)                                                                                  \
+    Sm8750ScmKernelLock name = {{&sm8750_scm_owner, (tag), 0, &name.ops, 0, 0, 0, 0, 0, 0, 0},                                    \
+                               {&name, sm8750_scm_kernel_sleep, sm8750_scm_kernel_mutex_lock, sm8750_scm_kernel_mutex_unlock,       \
+                                sm8750_scm_kernel_report},                                                                         \
                                nullptr, (label)}
-static inline int piano_scm_kernel_take(PianoScmKernelLock *k) { return piano_scm_lock_take(&k->lock); }
-static inline void piano_scm_kernel_give(PianoScmKernelLock *k) { piano_scm_lock_give(&k->lock); }
+static inline int sm8750_scm_kernel_take(Sm8750ScmKernelLock *k) { return sm8750_scm_lock_take(&k->lock); }
+static inline void sm8750_scm_kernel_give(Sm8750ScmKernelLock *k) { sm8750_scm_lock_give(&k->lock); }
 #endif
 
 #endif

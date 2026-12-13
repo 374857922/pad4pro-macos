@@ -11,7 +11,7 @@
 //
 // It chains: the process's own uncaught-exception and terminate handlers are called after the report, and each signal's previous action
 // is put back before the signal is raised again (a fault re-executes into it), so the process ends, or carries on, as it would have.
-// Kernel boot argument piano-metal-report=0 leaves it out, =2 installs it in every process that loads the plugin; the default (1) is the
+// Kernel boot argument sm8750-metal-report=0 leaves it out, =2 installs it in every process that loads the plugin; the default (1) is the
 // desktop's system processes below (WebKit's processes and the apps, which may keep signal handlers of their own, are left alone).
 #import <Foundation/Foundation.h>
 #include <cxxabi.h>
@@ -31,7 +31,7 @@
 extern "C" const char *nmb_runtime_build();
 
 namespace {
-// The processes the reporter is installed in by default: the kernel's grant list (package/PianoA830 NativeAdrenoPublish.h) without WebKit.
+// The processes the reporter is installed in by default: the kernel's grant list (package/Sm8750Gpu NativeAdrenoPublish.h) without WebKit.
 const char *const kProcesses[] = {"WindowServer", "Dock", "WallpaperAgent", "iconservicesagent", "Finder", "loginwindow", "ControlCenter",
                                   "NotificationCenter", "WindowManager", "SystemUIServer", "Spotlight", "chronod", "universalaccessd",
                                   "screencaptureui", "SecurityAgent", "MenuBarAgent"};
@@ -186,9 +186,9 @@ __attribute__((constructor)) void installReporter()
     // Unconditional loader identity for the first compositor, before any boot job can replace its executable.
     if (!strcmp(getprogname(), "WindowServer"))
         report("bridge=%s frontend=fc5354-seeded-v1", nmb_runtime_build());
-    // PIANO_METAL_REPORT in the environment stands in for the boot argument (the build Mac's check, tooling/metal/check-turnip-a830-host.py).
-    const char *forced = getenv("PIANO_METAL_REPORT");
-    const unsigned mode = forced && *forced ? (unsigned)strtoul(forced, nullptr, 0) : bootArgValue("piano-metal-report", 1);
+    // SM8750_METAL_REPORT in the environment stands in for the boot argument (the build Mac's check, tooling/metal/check-turnip-a830-host.py).
+    const char *forced = getenv("SM8750_METAL_REPORT");
+    const unsigned mode = forced && *forced ? (unsigned)strtoul(forced, nullptr, 0) : bootArgValue("sm8750-metal-report", 1);
     if (!mode) return;
     bool listed = mode >= 2;
     for (const char *name : kProcesses) listed = listed || !strcmp(getprogname(), name);
@@ -201,6 +201,6 @@ __attribute__((constructor)) void installReporter()
     action.__sigaction_u.__sa_sigaction = onSignal;
     sigemptyset(&action.sa_mask);
     for (size_t i = 0; i < sizeof kSignals / sizeof kSignals[0]; i++) sigaction(kSignals[i], &action, &gPrevious[i]);
-    report("abort reporter installed (piano-metal-report=0 leaves it out)");
+    report("abort reporter installed (sm8750-metal-report=0 leaves it out)");
 }
 }  // namespace

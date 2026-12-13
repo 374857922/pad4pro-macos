@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// pianousb-shell: a login shell for the Mac on PianoDwc3's port 1 (docs/drivers/usb-device-debug.md section 6).
-// Runs on the tablet's macOS (a LaunchDaemon, com.unixnu.pianousb-shell.plist): opens /dev/pianousb (the kernel creates it
-// with piano-usb-shell=1), starts the shell on a pseudo-terminal and copies bytes both ways. A new shell starts whenever the
-// last one exits; /dev/pianousb is reopened if it goes away.
-//   pianousb-shell [DEVICE [SHELL]]      defaults: /dev/pianousb /bin/zsh
-// On /dev/pianousb it runs only when the kernel was booted with piano-usb-shell=1 (the argument that makes the kernel create the
+// sm8750-usb-shell: a login shell for the Mac on Sm8750Dwc3's port 1 (docs/drivers/usb-device-debug.md section 6).
+// Runs on the tablet's macOS (a LaunchDaemon, org.erhai.sm8750-usb-shell.plist): opens /dev/sm8750usb (the kernel creates it
+// with sm8750-usb-shell=1), starts the shell on a pseudo-terminal and copies bytes both ways. A new shell starts whenever the
+// last one exits; /dev/sm8750usb is reopened if it goes away.
+//   sm8750-usb-shell [DEVICE [SHELL]]      defaults: /dev/sm8750usb /bin/zsh
+// On /dev/sm8750usb it runs only when the kernel was booted with sm8750-usb-shell=1 (the argument that makes the kernel create the
 // node): without it, it exits at once with status 0 and its job (KeepAlive SuccessfulExit false) is not started again, so an
 // installed profile without the argument has no shell and no polling for the node. Another DEVICE (a test pty) skips the check.
 // Waits with select(), never poll(): XNU's poll() is kqueue underneath, and a character device's knote attaches only when its
 // cdevsw is marked kqueue-capable (spec_kqfilter, filt_specattach: EINVAL otherwise) or the caller asks NOTE_LOWAT 1, which poll()
-// never does; so poll() on /dev/pianousb as k27 built it returns POLLNVAL at once, every time. The helper of 2026-11-12 polled and
-// took only POLLIN/POLLHUP/POLLERR: it spun at full CPU ("pianousb-shell caught burning CPU", desk-dev 17:27) and never read a byte
+// never does; so poll() on /dev/sm8750usb as k27 built it returns POLLNVAL at once, every time. The helper of 2026-11-12 polled and
+// took only POLLIN/POLLHUP/POLLERR: it spun at full CPU ("sm8750-usb-shell caught burning CPU", desk-dev 17:27) and never read a byte
 // the Mac sent, so the shell got no input and sent nothing back. select() goes to the cdevsw's d_select (selscan, fo_select) for
-// any device; PianoDwc3 now also marks its cdevsw kqueue-capable. Host test: test_pianousb_shell.py (a device whose poll() answers
-// POLLNVAL, as /dev/pianousb's did).
-// Build on the Mac (arm64, ad-hoc signed by the linker): clang -O2 -Wall -Wextra -o pianousb-shell pianousb-shell.c
+// any device; Sm8750Dwc3 now also marks its cdevsw kqueue-capable. Host test: test_pianousb_shell.py (a device whose poll() answers
+// POLLNVAL, as /dev/sm8750usb's did).
+// Build on the Mac (arm64, ad-hoc signed by the linker): clang -O2 -Wall -Wextra -o sm8750-usb-shell sm8750-usb-shell.c
 // Installed by configs/userland.toml (tooling/userland/stage.py, docs/userland.md).
 #include <errno.h>
 #include <fcntl.h>
@@ -30,14 +30,14 @@
 #include <unistd.h>
 #include <util.h>
 
-// piano-usb-shell=N in kern.bootargs with N not 0 (PianoDwc3 creates /dev/pianousb for any nonzero number).
+// sm8750-usb-shell=N in kern.bootargs with N not 0 (Sm8750Dwc3 creates /dev/sm8750usb for any nonzero number).
 static int shellArgument(void)
 {
   char args[2048];
   size_t size = sizeof args - 1;
   if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) return 0;
   args[size] = 0;
-  static const char key[] = "piano-usb-shell=";
+  static const char key[] = "sm8750-usb-shell=";
   for (char *p = args; (p = strstr(p, key)) != NULL; p += sizeof key - 1) {
     if (p != args && p[-1] != ' ') continue;
     return strtoul(p + sizeof key - 1, NULL, 0) != 0;
@@ -47,9 +47,9 @@ static int shellArgument(void)
 
 int main(int argc, char **argv)
 {
-  const char *device = argc > 1 ? argv[1] : "/dev/pianousb", *shell = argc > 2 ? argv[2] : "/bin/zsh";
-  if (strcmp(device, "/dev/pianousb") == 0 && !shellArgument()) {
-    fprintf(stderr, "pianousb-shell: no piano-usb-shell=1 in the boot arguments: no %s, nothing to do\n", device);
+  const char *device = argc > 1 ? argv[1] : "/dev/sm8750usb", *shell = argc > 2 ? argv[2] : "/bin/zsh";
+  if (strcmp(device, "/dev/sm8750usb") == 0 && !shellArgument()) {
+    fprintf(stderr, "sm8750-usb-shell: no sm8750-usb-shell=1 in the boot arguments: no %s, nothing to do\n", device);
     return 0;
   }
   signal(SIGPIPE, SIG_IGN);
@@ -59,7 +59,7 @@ int main(int argc, char **argv)
       sleep(2);
       continue;
     }
-    fprintf(stderr, "pianousb-shell: %s open\n", device);
+    fprintf(stderr, "sm8750-usb-shell: %s open\n", device);
     for (;;) {
       struct winsize ws = {.ws_row = 50, .ws_col = 160};
       int master = -1;
@@ -77,14 +77,14 @@ int main(int argc, char **argv)
       // queue (TTYHOG - 2 = 1022 B in bsd/kern/tty_dev.c ptcwrite); keeping master writes
       // non-blocking lets master reads keep draining t_outq so the shell's tcsetattr(TCSADRAIN)
       // (tty.c ttywait) and stdout writes cannot AB-BA deadlock against a blocked write(master).
-      // Keep fd (/dev/pianousb) blocking because PianoDwc3 puWrite drops bytes under IO_NDELAY.
+      // Keep fd (/dev/sm8750usb) blocking because Sm8750Dwc3 puWrite drops bytes under IO_NDELAY.
       int deviceGone = 0, shellGone = 0;
       const int mflags = fcntl(master, F_GETFL, 0);
       if (mflags < 0 || fcntl(master, F_SETFL, mflags | O_NONBLOCK) < 0) {
-        fprintf(stderr, "pianousb-shell: fcntl(master, O_NONBLOCK): %s\n", strerror(errno));
+        fprintf(stderr, "sm8750-usb-shell: fcntl(master, O_NONBLOCK): %s\n", strerror(errno));
         deviceGone = 1;
       }
-      static const char banner[] = "\r\nERHAI_USB_SHELL_READY\r\npianousb-shell: a new shell on the tablet (exit starts another)\r\n";
+      static const char banner[] = "\r\nERHAI_USB_SHELL_READY\r\nsm8750-usb-shell: a new shell on the tablet (exit starts another)\r\n";
       char toMaster[4096], toDev[4096];
       _Static_assert(sizeof banner - 1 <= sizeof toDev, "banner fits in toDev");
       size_t toMasterOff = 0, toMasterLen = 0;
@@ -102,7 +102,7 @@ int main(int argc, char **argv)
         const int n = select((fd > master ? fd : master) + 1, &r, &w, NULL, NULL);
         if (n < 0) {
           if (errno == EINTR) continue;
-          fprintf(stderr, "pianousb-shell: select: %s: %s reopened\n", strerror(errno), device);
+          fprintf(stderr, "sm8750-usb-shell: select: %s: %s reopened\n", strerror(errno), device);
           deviceGone = 1;   // a descriptor went bad: start again from the open
           break;
         }

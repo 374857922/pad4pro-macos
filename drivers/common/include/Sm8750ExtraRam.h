@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026 Leo Zhang.
 // RAM16G (docs/extra-ram.md): driver pools in HLOS memory XNU does not manage. DarwinBoot reserves the runs and publishes them in the
-// ADT as /chosen/piano-extra-ram, an array of 24-byte little-endian records {base u64, size u64, bank u32, use u32}:
+// ADT as /chosen/sm8750-extra-ram, an array of 24-byte little-endian records {base u64, size u64, bank u32, use u32}:
 //   bank 1 = region1 below XNU's window (0x880000000..0x8b7500000, R1: the GPU tier), bank 0 = region0, the 2 GiB bank at 0x80000000
 //   (R3: firmware/patches/darwinboot/region0-allow.json); use 0 any driver pool, 1 GPU, 2 DSP, 3 video, 4 camera, 5 display.
 // An all-zero record is padding. An older FD leaves the whole property zeroed.
 // This header is the portable half (no IOKit; host tests: tests/extra_ram_host.cpp): it parses the records, checks every run against
 // the allow-list and the never-use list compiled in below (the JSON's mirror: tests/region0_allow_check.py keeps them equal) and
 // against XNU's window, hands out 2 MiB slabs per use tag, runs a per-run self-test through a caller-supplied CPU window, and writes
-// the report machdep.piano_extra_ram_<use> shows. The kernel half is PianoExtraRamKernel.h.
+// the report machdep.sm8750_extra_ram_<use> shows. The kernel half is Sm8750ExtraRamKernel.h.
 //
 // One owner per run without a kernel-wide word: every kext that includes this parses the same ADT, but a run is served only to the
-// kext whose use tag equals the run's tag; use-0 ("any") runs only to the one use named by the boot argument piano-extra-ram-any
+// kext whose use tag equals the run's tag; use-0 ("any") runs only to the one use named by the boot argument sm8750-extra-ram-any
 // (default: nobody). So two kexts never take the same slab, and the header needs no state in another kext.
-#ifndef PIANO_EXTRA_RAM_H
-#define PIANO_EXTRA_RAM_H
+#ifndef SM8750_EXTRA_RAM_H
+#define SM8750_EXTRA_RAM_H
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -25,7 +25,7 @@
 #include <stdio.h>
 #endif
 
-namespace pianoxram {
+namespace sm8750xram {
 
 constexpr uint64_t kSlab = 2ull << 20;
 constexpr unsigned kMaxRuns = 16;          // records read from the ADT (more: counted as refused)
@@ -101,7 +101,7 @@ enum Refusal : uint32_t {
   RefWindow,     // overlaps XNU's window (gPhysBase..+gPhysSize)
   RefOverlap,    // overlaps an earlier run
   RefSmall,      // no whole 2 MiB slab inside, or more than kMaxSlabs
-  RefStage,      // its allowed span's stage is above piano-extra-ram-stage
+  RefStage,      // its allowed span's stage is above sm8750-extra-ram-stage
   RefUse,        // use does not match the allowed span
   RefSelfTest,   // the CPU self-test failed
   RefDevice,     // the driver's device-side check failed
@@ -150,8 +150,8 @@ inline uint64_t patternAt(uint64_t pa) { return (pa * 0x9e3779b97f4a7c15ull) ^ k
 
 struct Config {
   uint32_t use = UseNone;        // the caller's tag
-  uint32_t anyOwner = UseNone;   // piano-extra-ram-any: the one use served the use-0 runs
-  uint32_t stage = 1;            // piano-extra-ram-stage: the highest allowed-span stage served
+  uint32_t anyOwner = UseNone;   // sm8750-extra-ram-any: the one use served the use-0 runs
+  uint32_t stage = 1;            // sm8750-extra-ram-stage: the highest allowed-span stage served
   uint64_t xnuBase = 0, xnuSize = 0;
 };
 
@@ -165,7 +165,7 @@ class Pool {
   uint32_t refusals[RefCount] = {};
   uint32_t takes = 0, takeFails = 0, gives = 0, giveBad = 0, dropped = 0;
 
-  // Parses /chosen/piano-extra-ram (bytes may be null: no property). Returns the number of runs this caller owns.
+  // Parses /chosen/sm8750-extra-ram (bytes may be null: no property). Returns the number of runs this caller owns.
   unsigned load(const uint8_t *prop, size_t bytes, const Config &c)
   {
     reset();   // in place: no Pool-sized temporary on a kernel stack
@@ -334,11 +334,11 @@ class Pool {
     return n;
   }
 
-  // The text of machdep.piano_extra_ram_<use> (no trailing NUL counted). Truncated output ends with "...".
+  // The text of machdep.sm8750_extra_ram_<use> (no trailing NUL counted). Truncated output ends with "...".
   size_t report(char *out, size_t cap, uint32_t master, uint32_t driver) const
   {
     Writer w{out, cap, 0};
-    w.put("piano-extra-ram=%u driver=%u use=%s any-owner=%s stage<=%u adt=%s records=%u kept=%u dropped=%u\n", master, driver,
+    w.put("sm8750-extra-ram=%u driver=%u use=%s any-owner=%s stage<=%u adt=%s records=%u kept=%u dropped=%u\n", master, driver,
           useName(cfg.use), useName(cfg.anyOwner), cfg.stage, !present ? "absent" : formatBad ? "bad-length" : "ok", records, count,
           dropped);
     for (uint32_t r = 0; r < count; ++r) {
@@ -441,6 +441,6 @@ class Pool {
   }
 };
 
-} // namespace pianoxram
+} // namespace sm8750xram
 
 #endif

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Pogo attach, echo/reply, version, LEDs and report formats follow the Erhai
 // Linux keyboard driver at 658c139dd9f3f51acd019545febb65f7a7956be2.
-// The standard IOHIDDevice publication/report pattern follows PianoKeyboard
+// The standard IOHIDDevice publication/report pattern follows ErhaiKeyboard
 // (UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119).
 #include "KeyState.h"
 #include "CoverAttach.h"
@@ -288,8 +288,8 @@ void phase(const char *name) {
 }
 void publishCoverAttached(bool attached) {
     session.owner->setProperty("CoverConnected",attached?kOSBooleanTrue:kOSBooleanFalse);
-    session.owner->setProperty("piano-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
-    session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("piano-keyboard-attached"));
+    session.owner->setProperty("erhai-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
+    session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("erhai-keyboard-attached"));
 }
 void setCoverAttached(bool attached) {
     if(session.attach.setHardware(attached)) publishCoverAttached(session.attach.published);
@@ -380,7 +380,7 @@ void deliverKey(const uint8_t *data,unsigned length) {
 bool deliverTouch(const erhaiwire::Contacts &last, const erhaiwire::Contacts &now) {
     auto *h = devices[1];
     if (!h) return false;
-    if (now.count || now.button) sm8750_cpu_input_boost();
+    if (now.occupied()) sm8750_cpu_input_boost();
     const uint64_t nowMs = erhaiuart::milliseconds();
     const uint64_t elapsed = session.touchClock.next(nowMs >= session.touchEpoch ? nowMs - session.touchEpoch : 0);
     erhaimt::InputReport r;
@@ -857,8 +857,8 @@ void worker(void *,wait_result_t) {
             sense.evidence();
             session.hallClosed = !hall;
             if (!hall) releaseInput();
-            count("piano-keyboard-hall",unsigned(hall));
-            session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("piano-keyboard-hall"));
+            count("erhai-keyboard-hall",unsigned(hall));
+            session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("erhai-keyboard-hall"));
             IOLog("ErhaiKeyboard: hall %s\n",hall?"open":"closed");
         }
         if(erhaicharger::refresh(session.charger)){

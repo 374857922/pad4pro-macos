@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: lenzhang/UniXNU-xiaomipad8pro@2438556c77c90c22c7b76e57eb8b40c44b35f1af
-// GPU ceiling ABI and SCMI/TSENS transport follow PianoThermal, copyright 2026 Leo Zhang.
+// GPU ceiling ABI and SCMI/TSENS transport follow Sm8750Thermal, copyright 2026 Leo Zhang.
 // Hardware reference: linux-sm8750 91cf63eb6f80c6dec942f7bdc95cb6b031677387 (erhai-v0.12.2),
 // drivers/cpufreq/scmi-cpufreq.c, drivers/firmware/arm_scmi/{driver.c,perf.c,quirks.c},
 // kernel/sched/cpufreq_schedutil.c, drivers/thermal/qcom/tsens-v2.c and arch/arm64/boot/dts/qcom/sm8750-erhai.dts.
@@ -143,11 +143,11 @@ void setArray(IOService *service, const char *name, const uint64_t *values, unsi
     OSSafeReleaseNULL(array);
 }
 bool gpuCeiling(unsigned khz) {
-    auto *matching = IOService::serviceMatching("PianoA830");
+    auto *matching = IOService::serviceMatching("Sm8750Gpu");
     auto *service = matching ? IOService::copyMatchingService(matching) : nullptr;
     OSSafeReleaseNULL(matching);
     if (!service) return false;
-    auto ret = service->callPlatformFunction("piano-gpu-ceiling", false,
+    auto ret = service->callPlatformFunction("sm8750-gpu-ceiling", false,
                            reinterpret_cast<void *>(uintptr_t(khz)), nullptr, nullptr, nullptr);
     service->release();
     return ret == kIOReturnSuccess;

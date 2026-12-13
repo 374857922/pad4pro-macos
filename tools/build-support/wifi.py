@@ -43,6 +43,8 @@ def artifacts_version():
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [
         PROJECT / 'tools/build-support/wifi.py',
+        KEXT / 'Sm8750Wifi/Sm8750WifiNet.h',
+        KEXT / 'Sm8750Wifi/WifiProfile.h',
         *sorted(p for p in SERVICES.rglob('*') if p.is_file() and p.suffix != '.license'),
         *(PROJECT / 'firmware/vendor/erhai/WCN7860' / f['name'] for f in fw_spec),
     ]

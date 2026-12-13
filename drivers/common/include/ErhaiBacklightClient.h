@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The PianoBacklight service's interface for other drivers, header only (no link dependency: a caller finds the service by class
+// The ErhaiBacklight service's interface for other drivers, header only (no link dependency: a caller finds the service by class
 // name and calls IOService::callPlatformFunction, which every IOService has):
 //   "ErhaiBacklightDisplay"  param1 = on (0/1), param2 = the system power state, param3 = WindowServer's (setAPIPowerState)
-//                            power state: NativeGopDisplay's display power, from its do_power_state_change_gated (piano-backlight>=2)
+//                            power state: NativeGopDisplay's display power, from its do_power_state_change_gated (erhai-backlight>=2)
 //   "ErhaiBacklightStep"     param1 = steps (intptr_t, + brighter, - darker), param2 = the caller's name (a static C string)
 //   "ErhaiBacklightAmbient"  param1 = a target of the ambient light policy, permille of the code range (intptr_t; -1 leaves
 //                            automatic mode), param2 = the caller's name, param3 = the lux it came from (uintptr_t); only with
-//                            piano-backlight-auto=1 (else kIOReturnUnsupported). PianoSensors' piano-sensors-light-target property is
+//                            erhai-backlight-auto=1 (else kIOReturnUnsupported). Sm8750Sensors' sm8750-sensors-light-target property is
 //                            read as well (docs/drivers/sensors.md 5a.4)
 // Both only record the request and wake the service's thread: they never wait for I2C, so a gated or interrupt-free caller is fine.
-// NativeGopDisplay also publishes "piano-display-power" (a boolean, on itself) with each change, which the service reads as well.
+// NativeGopDisplay also publishes "sm8750-display-power" (a boolean, on itself) with each change, which the service reads as well.
 //
 // KeyWatch turns a producer's keyboard and consumer reports into steps: consumer usage 0x6F (Display Brightness Increment) and 0x70
 // (Display Brightness Decrement), HID Usage Tables 1.4 section 15, on the press; and the combo Right Ctrl + 1 (darker) / Right Ctrl + 2
 // (brighter), the F1/F2 places of a Mac keyboard's brightness keys. Callers send the reports to macOS unchanged as well. A producer
-// takes it behind piano-backlight-keys=1 (keysEnabled()); without it nothing changes.
-// Integration in a producer (PianoDwc3's HID thread does this; PianoKeyboard can do the same in its report dispatch):
-//   static pianobacklight::KeyWatch gBrightnessKeys;
-//   if (pianobacklight::keysEnabled()) pianobacklight::step(gBrightnessKeys.consumer(usage), "the cover");     // report 6
-//   if (pianobacklight::keysEnabled()) pianobacklight::step(gBrightnessKeys.keyboard(report9), "the cover");  // report 5
-// (report9: the keyboard report as the cover sent it, before PianoKeyboard's Fn-row filter turns Right Ctrl + 1 into F1)
-#ifndef PIANO_BACKLIGHT_CLIENT_H
-#define PIANO_BACKLIGHT_CLIENT_H
+// takes it behind erhai-backlight-keys=1 (keysEnabled()); without it nothing changes.
+// Integration in a producer (Sm8750Dwc3's HID thread does this; ErhaiKeyboard can do the same in its report dispatch):
+//   static erhaibacklight::KeyWatch gBrightnessKeys;
+//   if (erhaibacklight::keysEnabled()) erhaibacklight::step(gBrightnessKeys.consumer(usage), "the cover");     // report 6
+//   if (erhaibacklight::keysEnabled()) erhaibacklight::step(gBrightnessKeys.keyboard(report9), "the cover");  // report 5
+// (report9: the keyboard report as the cover sent it, before ErhaiKeyboard's Fn-row filter turns Right Ctrl + 1 into F1)
+#ifndef SM8750_BACKLIGHT_CLIENT_H
+#define SM8750_BACKLIGHT_CLIENT_H
 #include <stdint.h>
 
-namespace pianobacklight {
+namespace erhaibacklight {
 
 constexpr const char *kServiceClass = "ErhaiBacklight";
 constexpr const char *kFunctionDisplay = "ErhaiBacklightDisplay";
 constexpr const char *kFunctionStep = "ErhaiBacklightStep";
-constexpr const char *kFunctionAmbient = "ErhaiBacklightAmbient";   // = pianoauto::kFunctionAmbient (AmbientBacklight.h)
-// PianoSensors' level 4 properties (sensors.md section 5) the automatic mode reads.
-constexpr const char *kSensorsTargetProperty = "piano-sensors-light-target", *kSensorsSeqProperty = "piano-sensors-seq",
-                     *kSensorsLuxProperty = "piano-sensors-lux";
-constexpr const char *kDisplayPowerProperty = "piano-display-power";
+constexpr const char *kFunctionAmbient = "ErhaiBacklightAmbient";   // = sm8750rotate::kFunctionAmbient (AmbientBacklight.h)
+// Sm8750Sensors' level 4 properties (sensors.md section 5) the automatic mode reads.
+constexpr const char *kSensorsTargetProperty = "sm8750-sensors-light-target", *kSensorsSeqProperty = "sm8750-sensors-seq",
+                     *kSensorsLuxProperty = "sm8750-sensors-lux";
+constexpr const char *kDisplayPowerProperty = "sm8750-display-power";
 constexpr uint16_t kUsageBrightnessUp = 0x6f, kUsageBrightnessDown = 0x70;
 constexpr uint8_t kModRightCtrl = 0x10, kUsageKey1 = 0x1e, kUsageKey2 = 0x1f;
 
@@ -67,21 +67,21 @@ class KeyWatch {
   uint8_t held_ = 0;
 };
 
-}  // namespace pianobacklight
+}  // namespace erhaibacklight
 
 #ifdef KERNEL
 #include <IOKit/IOService.h>
 #include <pexpert/pexpert.h>
 
-namespace pianobacklight {
+namespace erhaibacklight {
 
-// piano-backlight-keys=1, read once.
+// erhai-backlight-keys=1, read once.
 inline bool keysEnabled()
 {
   static int enabled = -1;
   if (enabled < 0) {
     uint32_t value = 0;
-    enabled = PE_parse_boot_argn("piano-backlight-keys", &value, sizeof value) && value ? 1 : 0;
+    enabled = PE_parse_boot_argn("erhai-backlight-keys", &value, sizeof value) && value ? 1 : 0;
   }
   return enabled == 1;
 }
@@ -97,7 +97,7 @@ inline IOService *service()
   if (s && !__sync_bool_compare_and_swap(&found, nullptr, s)) s->release();
   return found;
 }
-// A light target for the automatic mode (PianoSensors' kext, if it calls rather than publishes): permille, or -1 to leave.
+// A light target for the automatic mode (Sm8750Sensors' kext, if it calls rather than publishes): permille, or -1 to leave.
 inline bool ambient(int32_t permille, uint32_t lux, const char *source)
 {
   IOService *s = service();
@@ -112,6 +112,6 @@ inline bool step(int delta, const char *source)
                                       nullptr, nullptr) == kIOReturnSuccess;
 }
 
-}  // namespace pianobacklight
+}  // namespace erhaibacklight
 #endif
 #endif

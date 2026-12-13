@@ -633,9 +633,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         build_mod = runpy.run_path(str(REPO / 'tools/build'))
         merge, valid = build_mod['merge_boot_args'], build_mod['BOOT_ARG'].fullmatch
         with patch('sys.stdout', io.StringIO()):
-            self.assertEqual(merge('-v piano-reset-after=900 a=1', ['piano-reset-after=600', 'piano-panic-test=1', '-v']),
-                             '-v piano-reset-after=600 a=1 piano-panic-test=1')
-        self.assertTrue(valid('piano-reset-cause-sdam=0x6e') and valid('-v') and valid('a=b,c/d:e'))
+            self.assertEqual(merge('-v erhai-reset-after=900 a=1', ['erhai-reset-after=600', 'erhai-panic-test=1', '-v']),
+                             '-v erhai-reset-after=600 a=1 erhai-panic-test=1')
+        self.assertTrue(valid('erhai-reset-cause-sdam=0x6e') and valid('-v') and valid('a=b,c/d:e'))
         self.assertFalse(valid('a b') or valid('a="b"') or valid("a='b'") or valid('') or valid('a='))
 
     def test_drivers_py_drops_removed_legacy_cli_and_groups(self):
@@ -649,9 +649,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         u0 = build_mod['usb_version']()
         for rel in (
-            'drivers/soc/usb/PianoDwc3/PianoDwc3.cpp',
+            'drivers/soc/usb/Sm8750Dwc3/Sm8750Dwc3.cpp',
             'drivers/common/irq/Sm8750Irq.h',
-            'drivers/soc/usb/host/PianoUsbHost/PianoUsbHost.cpp',
+            'drivers/soc/usb/host/Sm8750UsbHost/Sm8750UsbHost.cpp',
             'drivers/soc/usb/host/tooling/k27/xhci-abi.py',
             'drivers/soc/power/UsbcWake.h',
         ):
@@ -660,7 +660,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['usb_version'](), u0, f'{rel} did not invalidate usb_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/usb/PianoDwc3/tests/usb_gadget_host.cpp'
+        test_file = repo / 'drivers/soc/usb/Sm8750Dwc3/tests/usb_gadget_host.cpp'
         test_file.write_text(test_file.read_text() + '\n')
         self.assertEqual(build_mod['usb_version'](), u0)
 
@@ -676,7 +676,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         s0 = build_mod['sensors_version']()
-        p = repo / 'drivers/soc/sensors/PianoSensors/PianoSensors.cpp'
+        p = repo / 'drivers/soc/sensors/Sm8750Sensors/Sm8750Sensors.cpp'
         p.write_text(p.read_text() + '\n')
         self.assertNotEqual(build_mod['sensors_version'](), s0)
 
@@ -755,7 +755,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertIn('Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus', util['REQUIRED'])
         self.assertIn('usr/local/bin/erhai-torch', util['BINARIES'])
         self.assertIn('usr/local/bin/erhai-torch', util['REQUIRED'])
-        self.assertNotIn('usr/local/bin/piano-torch', util['BINARIES'])
+        self.assertNotIn('usr/local/bin/sm8750-torch', util['BINARIES'])
         self.assertIn('Library/LaunchAgents/org.erhai.status.plist', util['REQUIRED'])
         self.assertIn('usr/local/bin/erhai-bt-probe', util['DEV_BINARIES'])
         self.assertIn('usr/local/bin/erhai-bt-probe', util['REQUIRED'])
@@ -796,7 +796,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(wifi['artifacts_version'](), w0)
 
         # Rotate tracks its in-tree sources.
-        source = repo / 'drivers/soc/sensors/PianoAuto/daemon/piano-rotated.m'
+        source = repo / 'drivers/soc/sensors/Sm8750Rotate/daemon/sm8750-rotated.m'
         source.write_text(source.read_text() + '\n')
         self.assertNotEqual(rot['version'](), r0)
 
@@ -1078,8 +1078,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         base_display_abi = build_mod['display_abi_version']()
         base_kernel = build_mod['kernel_version']()
 
-        # (a) Changes in the nested in-tree display sources (drivers/soc/display/PianoDpu) MUST invalidate backlight_version() only.
-        nested_source = repo / 'drivers/soc/display/PianoDpu/DpuSlices.cpp'
+        # (a) Changes in the nested in-tree display sources (drivers/soc/display/Sm8750Dpu) MUST invalidate backlight_version() only.
+        nested_source = repo / 'drivers/soc/display/Sm8750Dpu/DpuSlices.cpp'
         orig_nested = nested_source.read_text()
         nested_source.write_text(orig_nested + '\n')
         after_nested = build_mod['driver_versions']()
@@ -1093,8 +1093,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         # (b) Editing one driver's recipe in drivers.py ONLY changes that driver group's version.
         drivers_py = repo / 'tools/build-support/drivers.py'
         orig_drivers_py = drivers_py.read_text()
-        self.assertIn("'common/policy/PianoPolicy'", orig_drivers_py)
-        drivers_py.write_text(orig_drivers_py.replace("'common/policy/PianoPolicy'", "'common/policy/PianoPolicyTest'"))
+        self.assertIn("'common/policy/Sm8750Policy'", orig_drivers_py)
+        drivers_py.write_text(orig_drivers_py.replace("'common/policy/Sm8750Policy'", "'common/policy/Sm8750PolicyTest'"))
         after_policy_spec = build_mod['driver_versions']()
         self.assertNotEqual(after_policy_spec['policy'], base_versions['policy'])
         self.assertEqual(build_mod['display_abi_version'](), base_display_abi)
@@ -1103,7 +1103,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                 self.assertEqual(after_policy_spec[grp], ver, f'{grp} changed when only policy spec in drivers.py changed')
 
         # Changing shared compile_driver() in drivers.py still invalidates all driver groups deterministically.
-        drivers_py.write_text(orig_drivers_py.replace('PIANO_KEXT_NAME=', 'PIANO_KEXT_TAG='))
+        drivers_py.write_text(orig_drivers_py.replace('SM8750_KEXT_NAME=', 'SM8750_KEXT_TAG='))
         after_shared = build_mod['driver_versions']()
         for grp, ver in base_versions.items():
             self.assertNotEqual(after_shared[grp], ver, f'{grp} missed shared drivers.py change')
@@ -1130,7 +1130,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         # (d) Incremental kernel-update classification allows bsd/ and iokit/ .h edits while gating KDK headers and build configs.
         classify = build_mod['classify_kernel_update']
         self.assertEqual(classify(['bsd/kern/kern_descrip.c']), 'incremental')
-        self.assertEqual(classify(['bsd/kern/kern_descrip.c', 'osfmk/arm64/piano_rpmh.h']), 'refresh-headers')
+        self.assertEqual(classify(['bsd/kern/kern_descrip.c', 'osfmk/arm64/sm8750_rpmh.h']), 'refresh-headers')
         self.assertEqual(classify(['bsd/kern/kern_descrip.c', 'bsd/sys/k27_fd_clofork.h']), 'refresh-headers')
         self.assertEqual(classify(['iokit/IOKit/IOService.h']), 'refresh-headers')
         self.assertEqual(classify(['EXTERNAL_HEADERS/CoreEntitlements/CoreEntitlements.h']), 'full')

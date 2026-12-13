@@ -6,17 +6,17 @@
 // for a rail), and only what changes is sent. Include it as <Sm8750MmVotes.h> (tooling/k27/build-native-kext.py puts package/include on
 // every kext's include path). docs/drivers/camera.md §4.3.1 is the reference.
 //
-// Who votes what (2026-11-12): PianoVideo (V1-V3: MXC svs, MMCX low_svs, MM1 on while the core is powered) and PianoCamera (levels
+// Who votes what (2026-11-12): Sm8750Video (V1-V3: MXC svs, MMCX low_svs, MM1 on while the core is powered) and Sm8750Camera (levels
 // 2-3: MXC low_svs for CAMCC, MMCX no need of its own (the boot display's vote covers CAMCC's low_svs) but its floor declared, MM1 on
 // for the camera NoC's qnm_camnoc_hf while a level 3 stream runs). The display has no
 // driver that votes (the boot framebuffer: ABL left MMCX at NOM_L1, and nothing natively lowers it): its need is the MMCX floor every
-// client declares (PianoVideo's piano-video-mmcx-floor, PianoCamera's piano-camera-mmcx-floor, both 0x140 by default); the floor word
-// keeps the highest floor any client declared, so no client's vote ever goes below another's floor. PianoA830 votes CX, MX, the DDR
+// client declares (Sm8750Video's sm8750-video-mmcx-floor, Sm8750Camera's sm8750-camera-mmcx-floor, both 0x140 by default); the floor word
+// keeps the highest floor any client declared, so no client's vote ever goes below another's floor. Sm8750Gpu votes CX, MX, the DDR
 // BCMs (SH0, MC0, ACV) and CN0 from DRV-2, none of these three: it only defines the words. A client slot is reserved for the display
 // and one for the GPU, for when either votes one of these resources.
 //
-// The words (defined by PianoA830 in board/PianoA830.cpp next to sm8750_scm_owner and the WCN rails' words, for the same reason:
-// PianoA830 links before every user, whose descriptors name com.unixnu.driver.PianoA830 as a library, so the KC resolves every import
+// The words (defined by Sm8750Gpu in board/Sm8750Gpu.cpp next to sm8750_scm_owner and the WCN rails' words, for the same reason:
+// Sm8750Gpu links before every user, whose descriptors name org.erhai.driver.Sm8750Gpu as a library, so the KC resolves every import
 // to that one copy):
 //   sm8750_mm_votes_owner      0 free, else the holder's tag (Sm8750MmTagVideo "VIDE", Sm8750MmTagCamera "CAM1": their DRV-2 tags)
 //   sm8750_mm_votes[32]        need[r][c] at 4 r + c: client c's need of resource r (a rail: the vlvl, 0 = none; MM1: the BCM command
@@ -36,7 +36,7 @@
 //            transaction leaves the client's needs as they were before the call (and sent[] unchanged): the words describe what
 //            DRV-2 was last told, successfully.
 //   one user the vote is exactly what that client alone would send: its need with its floor, only what changes, nothing for a
-//            resource it never needed (the rule PianoVideo's VideoRpmh.h had before this helper).
+//            resource it never needed (the rule Sm8750Video's VideoRpmh.h had before this helper).
 #ifndef SM8750_MM_VOTES_H
 #define SM8750_MM_VOTES_H
 
@@ -61,8 +61,8 @@ enum {
     SM8750_MM_WORDS = 32,
 };
 enum {
-    Sm8750MmTagVideo = 0x56494445u,            // "VIDE" (PianoVideo's DRV-2 tag)
-    Sm8750MmTagCamera = 0x43414d31u,           // "CAM1" (PianoCamera's)
+    Sm8750MmTagVideo = 0x56494445u,            // "VIDE" (Sm8750Video's DRV-2 tag)
+    Sm8750MmTagCamera = 0x43414d31u,           // "CAM1" (Sm8750Camera's)
     Sm8750MmDefaultBoundMs = 5000,
 };
 // The BCM command word (Linux bcm-voter.c's encoding): bit 30 commit, bit 29 valid, x (average) 27:14, y (peak) 13:0.
@@ -315,7 +315,7 @@ static inline int sm8750_mm_votes_bus(Sm8750MmVotes *v, int on)
 // ------------------------------------------------------------------------------------------------- cmd-db, for the rails
 // The AOP command database (Linux drivers/soc/qcom/cmd-db.c's layout: a 144-byte header with eight 16-byte slave records, 24-byte
 // entries, aux data from the data area) read for a client that has no reader of its own: a rail's address and its level table
-// (u16 vlvl per hlvl, zero padded; hlvl 0 may be 0), and a BCM's address. As PianoVideo's VideoRpmh.h reads it.
+// (u16 vlvl per hlvl, zero padded; hlvl 0 may be 0), and a BCM's address. As Sm8750Video's VideoRpmh.h reads it.
 typedef struct Sm8750MmArc {
     uint32_t addr;
     uint16_t vlvl[16];

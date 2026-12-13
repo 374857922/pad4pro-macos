@@ -6,7 +6,7 @@
 // These keys have no hardware effect (ARMPlatformStandIn.cpp is unchanged).
 // Their type is taken to be that of AppleARMPlatform's other gAppleARM... keys here (const OSSymbol *); their values are ours, from the
 // names and from QcomDwc3's published behaviour (BSD-2-Clause-Patent: the resource property AppleUSBCableType = "USBHost" while a USB
-// host is on the cable, i.e. in device mode, removed otherwise): inferred, not read from Apple's code. PianoUsbHost level 6 logs what
+// host is on the cable, i.e. in device mode, removed otherwise): inferred, not read from Apple's code. Sm8750UsbHost level 6 logs what
 // the resource service holds.
 #include <libkern/c++/OSSymbol.h>
 

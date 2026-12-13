@@ -8,7 +8,7 @@ placement" line per segment kind (the headroom left), and a refusal names the ke
 KC_NATIVE_PLACEMENT=best-fit.
 
 Measured (k27 0059 kernel, the 26A434 KC base): main's 21 kexts: __DATA's largest gap 63.9 -> 81.9 KiB, __TEXT_EXEC's 2931.8 ->
-3791.1 KiB, the rest unchanged; with Apple's USB host stack kept (PIANO_USBHOST_STACK=1) PianoTouch's 485.7 KiB __DATA_CONST,
+3791.1 KiB, the rest unchanged; with Apple's USB host stack kept (SM8750_USBHOST_STACK=1) ErhaiTouch's 485.7 KiB __DATA_CONST,
 refused by first fit (largest gap 470.2 KiB), links.
 
 diff --git a/scripts/kc-build.py b/scripts/kc-build.py

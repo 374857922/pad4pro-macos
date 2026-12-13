@@ -6,7 +6,7 @@ measurements. Off by default (byte for byte the same output). KC_NATIVE_CONST_TO
 __DATA_CONST,__const section without relocations (an .incbin firmware image, a table of numbers) goes to the kext's __TEXT,__const
 instead of its __DATA_CONST,__const: it needs no chained fixup and stays read only.
 
-Measured (main's 21 kexts): the natives' __DATA_CONST 833.7 -> 111.6 KiB (PianoTouch's two panel images and PianoA830's four GPU
+Measured (main's 21 kexts): the natives' __DATA_CONST 833.7 -> 111.6 KiB (ErhaiTouch's two panel images and Sm8750Gpu's four GPU
 images move to __TEXT), the collection's free __DATA_CONST 3190.5 -> 3912.6 KiB, its free __TEXT 4723.5 -> 4002.8 KiB.
 
 diff --git a/scripts/kc_native.py b/scripts/kc_native.py

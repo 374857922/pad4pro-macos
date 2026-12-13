@@ -170,21 +170,21 @@ After appending implementation-only XNU patches, `tools/build kernel-update --in
 
 ## Wi-Fi on an existing Data volume (development debugging)
 
-A fresh `desktop` build includes PianoWifi, PianoWifiEthernet, the WCN7860 firmware, the firmware loader, the supplicant, the desktop controls, the CoreWLAN join helper and launchd jobs; regular updates replace `BOOT.BIN` (the read-only project image) via `tools/install update`, see [Upgrade](INSTALL.en.md#upgrade). The standalone `wifi` target below is only for incremental developer debugging against an existing persistent Data volume, supplying its current trust cache:
+A fresh `desktop` build includes Sm8750Wifi, Sm8750WifiEthernet, the WCN7860 firmware, the firmware loader, the supplicant, the desktop controls, the CoreWLAN join helper and launchd jobs; regular updates replace `BOOT.BIN` (the read-only project image) via `tools/install update`, see [Upgrade](INSTALL.en.md#upgrade). The standalone `wifi` target below is only for incremental developer debugging against an existing persistent Data volume, supplying its current trust cache:
 
 ```sh
 tools/build wifi --persistent-data --inputs /path/to/inputs --output /path/to/build \
   --trust-cache /path/to/current.trustcache
 ```
 
-This produces `kernelcollection-persistent.bin`, `wifi/install.tar` and `wifi/wifi.trustcache`. The merged trust cache retains the original modules and trusts all four new Mach-O executables. Use it with the matching kernel collection and existing Data seed. Default Wi‑Fi boot arguments live in [`tools/build`](../tools/build), with `piano-wifi-country=<country code>` derived from the desktop's system region (`CN` for Simplified Chinese). The controls and join helper look up the BSD interface published by PianoWifi80211.
+This produces `kernelcollection-persistent.bin`, `wifi/install.tar` and `wifi/wifi.trustcache`. The merged trust cache retains the original modules and trusts all four new Mach-O executables. Use it with the matching kernel collection and existing Data seed. Default Wi‑Fi boot arguments live in [`tools/build`](../tools/build), with `sm8750-wifi-country=<country code>` derived from the desktop's system region (`CN` for Simplified Chinese). The controls and join helper look up the BSD interface published by Sm8750Wifi80211.
 
 Install the tar on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`. It adds 16 Wi-Fi files to Data. Launchd loads the jobs on the next boot with the matching kernel collection and trust cache. For a running system already using that pair, register the new jobs with:
 
 ```sh
-for job in com.unixnu.piano-wifi-join com.unixnu.piano-wifi-supplicant \
-           com.unixnu.piano-wifi-controls org.erhai.wcn7860-firmware \
-           com.unixnu.piano-airportd-kick; do
+for job in com.unixnu.sm8750-wifi-join com.unixnu.sm8750-wifi-supplicant \
+           com.unixnu.sm8750-wifi-controls org.erhai.wcn7860-firmware \
+           com.unixnu.sm8750-airportd-kick; do
   /bin/launchctl bootstrap system "/Library/LaunchDaemons/$job.plist"
 done
 ```
@@ -193,7 +193,7 @@ For rollback, restore the previous boot payload and remove the Wi-Fi files liste
 
 ## Transfer the install tar over USB NCM
 
-The desktop boot argument `piano-usb-net=1` enables USB Ethernet. Connect the tablet to the Linux build host, add a temporary IPv6 link-local address to its NCM interface and serve the install tar on that interface.
+The desktop boot argument `sm8750-usb-net=1` enables USB Ethernet. Connect the tablet to the Linux build host, add a temporary IPv6 link-local address to its NCM interface and serve the install tar on that interface.
 
 ```sh
 ncm=$(ip -o link | awk '/link\/ether 02:50:49:41:4e:03 / {gsub(/:$/, "", $2); print $2; exit}')
@@ -225,16 +225,16 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## Bluetooth and suspend-to-idle (WCN7860 / `s2idle`)
 
-Desktop builds include `Sm8750Bluetooth` (loading WCN7860 firmware directly from the stock `bluetooth_a` partition and presenting an in-kernel POSIX H4 UART compatibility shim to stock unmodified `BlueTool` and `bluetoothd`, with no userspace overlay), `PianoPolicy` and `s2idle` system suspend (default boot arguments are in [`tools/build`](../tools/build)). Updating Bluetooth requires only relinking the kernel collection (`tools/build collection`) and refreshing the boot bundle; for the extra debug features enabled by `--development` (including `/usr/local/bin/erhai-bt-probe`), see [Security](../SECURITY.en.md). Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
+Desktop builds include `Sm8750Bluetooth` (loading WCN7860 firmware directly from the stock `bluetooth_a` partition and presenting an in-kernel POSIX H4 UART compatibility shim to stock unmodified `BlueTool` and `bluetoothd`, with no userspace overlay), `Sm8750Policy` and `s2idle` system suspend (default boot arguments are in [`tools/build`](../tools/build)). Updating Bluetooth requires only relinking the kernel collection (`tools/build collection`) and refreshing the boot bundle; for the extra debug features enabled by `--development` (including `/usr/local/bin/erhai-bt-probe`), see [Security](../SECURITY.en.md). Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
 
 ## Native display (zero-copy DPU & PCC), hardware video decode, sensors, and USB host
 
-Desktop builds enable four additional native subsystems by default, with the authoritative boot arguments defined in [`tools/build`](../tools/build) (when `boot-args` exceeds the 896-byte head cap, `tools/boot-build-kc.py` automatically spills the tail into ADT `/chosen/piano-boot-args`, merged by XNU's `PE_boot_args_extend()` up to 4096 bytes):
+Desktop builds enable four additional native subsystems by default, with the authoritative boot arguments defined in [`tools/build`](../tools/build) (when `boot-args` exceeds the 896-byte head cap, `tools/boot-build-kc.py` automatically spills the tail into ADT `/chosen/erhai-boot-args`, merged by XNU's `PE_boot_args_extend()` up to 4096 bytes):
 
-- **Native display (`PianoDpu` + `NativeGopDisplay`)**: Enables 4-pipe VIG zero-copy `'&BGA'` flips and DSPP color matrix (adapted to macOS 27.3's 120-byte `IOMFBColorFixedMatrix`), with physical panel dimensions (`274x193 mm`) in `boards/erhai/gop.toml`.
+- **Native display (`Sm8750Dpu` + `NativeGopDisplay`)**: Enables 4-pipe VIG zero-copy `'&BGA'` flips and DSPP color matrix (adapted to macOS 27.3's 120-byte `IOMFBColorFixedMatrix`), with physical panel dimensions (`274x193 mm`) in `boards/erhai/gop.toml`.
 - **Hardware video decode/encode (`Sm8750Video` SM8750 Iris VPU 3.5 + VideoToolbox)**: By default reserves the decoder's 256 MiB DMA buffer at boot and publishes the hardware decoder to VideoToolbox (`kern.sm8750_video_vt` = `2`; pass `sm8750-video-vt=0` to stay on software decode and skip the 256 MiB reservation). The `vpu35_4v.mbn` firmware is bundled in the repository (`firmware/vendor/erhai/Sm8750Video/vpu35_4v.mbn`, pinned in `pins/vendor-firmware.lock.toml`), verified at build time and staged into the project image at `/Library/Firmware/Sm8750Video/vpu35_4v.mbn` for every boot path, with no manual extraction required.
-- **Sensors, auto-brightness, and auto-rotation (`PianoSensors` + `PianoAuto`)**: Exposes the ambient-light sensor as a native `IOHIDEventService` to CoreBrightness for automatic brightness. The installer and `update` read this tablet's calibration, build the private `erhai-sensors.pack` and write it to `/EFI/DARWIN/erhai-sensors.pack` on `macos_esp`; to build it by hand, use `python3 drivers/soc/sensors/make-erhai-sensor-pack.py` (**never commit it to a public repository**). The `piano-rotated` LaunchAgent and `ErhaiTouchHID` 4-way touch rotation ship in the project image and upgrade via `tools/install update`; standalone `tools/build rotate` is only for developer debugging.
-- **USB-C host role and Apple xHCI (`PianoUsbHost` + `PianoXhciHost`)**: Shares UCSI/port notifications via `ErhaiPower` to switch cleanly between USB device mode (NCM/HID) and Apple xHCI host mode (`PianoXhciHost`, an `AppleUSBXHCI` subclass).
+- **Sensors, auto-brightness, and auto-rotation (`Sm8750Sensors` + `Sm8750Rotate`)**: Exposes the ambient-light sensor as a native `IOHIDEventService` to CoreBrightness for automatic brightness. The installer and `update` read this tablet's calibration, build the private `erhai-sensors.pack` and write it to `/EFI/DARWIN/erhai-sensors.pack` on `macos_esp`; to build it by hand, use `python3 drivers/soc/sensors/make-erhai-sensor-pack.py` (**never commit it to a public repository**). The `sm8750-rotated` LaunchAgent and `ErhaiTouchHID` 4-way touch rotation ship in the project image and upgrade via `tools/install update`; standalone `tools/build rotate` is only for developer debugging.
+- **USB-C host role and Apple xHCI (`Sm8750UsbHost` + `Sm8750XhciHost`)**: Shares UCSI/port notifications via `ErhaiPower` to switch cleanly between USB device mode (NCM/HID) and Apple xHCI host mode (`Sm8750XhciHost`, an `AppleUSBXHCI` subclass).
 
 ## Backlight calibration
 

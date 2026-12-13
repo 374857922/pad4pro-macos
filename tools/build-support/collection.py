@@ -17,10 +17,10 @@ INPUTS = Path('/build/driver-inputs')
 OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay',
-           'SoftwareAES', 'ErhaiBootMailbox', 'ErhaiTouch', 'PianoA830', 'Sm8750Video', 'PianoDpu', 'PianoInput',
-           'Sm8750Thermal', 'PianoPolicy', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet', 'Sm8750Bluetooth',
+           'SoftwareAES', 'ErhaiBootMailbox', 'Sm8750Gpu', 'Sm8750Video', 'Sm8750Dpu', 'ErhaiButtons',
+           'Sm8750Thermal', 'ErhaiTouch', 'Sm8750Policy', 'Sm8750Dwc3', 'Sm8750Wifi', 'Sm8750WifiEthernet', 'Sm8750Bluetooth',
            'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'ErhaiPump', 'ErhaiBacklight',
-           'ErhaiKeyboard', 'PianoSensors', 'PianoUsbHost', 'PianoUsbHostStackA2', 'PianoXhciHost', 'Sm8750Torch',
+           'ErhaiKeyboard', 'Sm8750Sensors', 'Sm8750UsbHost', 'Sm8750UsbHostStackA2', 'Sm8750XhciHost', 'Sm8750Torch',
            'Sm8750Dp', 'Sm8750Camera')
 
 
@@ -177,7 +177,7 @@ def verify_bluetooth_stack(path, bluetooth, standin):
         absent = sorted(set(entry.get('OSBundleLibraries', {})) - set(entries))
         if absent:
             problems.append(f'{bundle_id}: unresolved library metadata {", ".join(absent)}')
-    usb_profile = any(b in entries for b in ('com.unixnu.driver.PianoUsbHostStack', 'com.unixnu.driver.PianoUsbHostStackA2'))
+    usb_profile = any(b in entries for b in ('org.erhai.driver.Sm8750UsbHostStack', 'org.erhai.driver.Sm8750UsbHostStackA2'))
     if standin['bundle'] not in executables:
         problems.append('native platform stand-in executable absent')
     for bundle_id in standin.get('stands_in_for', ()):

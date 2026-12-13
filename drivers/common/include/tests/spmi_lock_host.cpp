@@ -3,8 +3,8 @@
 //   - the protocol alone: take/give, nesting, the counts, the interrupt mask balanced, the bound's take-over, a lost hold;
 //   - the primitives against one channel: the command word, the byte packing, the retries outside the hold, the drain after a
 //     timeout inside it, a denied read final, readStable;
-//   - concurrency: threads that each run one kext's own accessor (PianoWifi's, PianoPower's and PianoInput's SpmiObserver.h,
-//     PianoThermal's PmicAdc.h Bus, PianoTorch's TorchCore.h write) at once against a model of the arbiter with one command engine
+//   - concurrency: threads that each run one kext's own accessor (Sm8750Wifi's, Sm8750Power's and ErhaiButtons's SpmiObserver.h,
+//     Sm8750Thermal's PmicAdc.h Bus, Sm8750Torch's TorchCore.h write) at once against a model of the arbiter with one command engine
 //     per EE: a command stored while another is in flight is dropped, and every observer channel shows the engine's last read data
 //     (the two failures of the 2026-11-12/13 probes: an error status, and "ok" with another register's value). Without the lock
 //     the model must see both kinds of corruption (the test proves it can); with it, none, every value right.
@@ -19,9 +19,9 @@
 #include <vector>
 
 #include "Sm8750Spmi.h"
-#include "../../../soc/wifi/PianoWifi/SpmiObserver.h"
-#include "../../../soc/power/PianoPower/SpmiObserver.h"
-#include "../../../board/erhai/input/PianoInput/SpmiObserver.h"
+#include "../../../soc/wifi/Sm8750Wifi/SpmiObserver.h"
+#include "../../../soc/power/Sm8750Power/SpmiObserver.h"
+#include "../../../board/erhai/input/ErhaiButtons/SpmiObserver.h"
 #include "../../../soc/thermal/PmicAdc.h"
 #include "../../../soc/torch/TorchCore.h"
 
@@ -82,9 +82,9 @@ static Sm8750SpmiLock makeLock(Sm8750SpmiWords *w, uint32_t tag)
 static void testProtocol()
 {
   Sm8750SpmiWords w{};
-  Sm8750SpmiLock a = makeLock(&w, sm8750_spmi_tag_of("PianoWifi")), b = makeLock(&w, sm8750_spmi_tag_of("PianoThermal"));
+  Sm8750SpmiLock a = makeLock(&w, sm8750_spmi_tag_of("Sm8750Wifi")), b = makeLock(&w, sm8750_spmi_tag_of("Sm8750Thermal"));
   CHECK(a.tag == 0x57494649u && b.tag == 0x54484552u);   // "WIFI", "THER"
-  CHECK(sm8750_spmi_tag_of("PianoDwc3") == 0x44574333u && sm8750_spmi_tag_of("NativeUfs") == 0x55465320u);   // "DWC3", "UFS "
+  CHECK(sm8750_spmi_tag_of("Sm8750Dwc3") == 0x44574333u && sm8750_spmi_tag_of("NativeUfs") == 0x55465320u);   // "DWC3", "UFS "
   CHECK(sm8750_spmi_tag_of("") == 0x20202020u);
 
   // take / give: the word, the holder, the mask
@@ -412,7 +412,7 @@ static uint32_t coreRd(uint32_t off)
 
 // Each kext's Io over the model.
 namespace wifiio {
-using namespace pianowifi;
+using namespace sm8750wifi;
 uint32_t rd(void *, Window w, uint32_t off) { return w == Window::obsv ? obsvRd(off) : w == Window::core ? coreRd(off) : 0; }
 void wr(void *, Window w, uint32_t off, uint32_t v)
 {
@@ -422,7 +422,7 @@ void delay(void *, unsigned us) { hostDelay(us); }
 const Io io = {nullptr, rd, wr, delay};
 }  // namespace wifiio
 namespace powerio {
-using namespace pianopower;
+using namespace sm8750power;
 uint32_t rd(void *, Window w, uint32_t off) { return w == Window::obsv ? obsvRd(off) : w == Window::core ? coreRd(off) : 0; }
 void wr(void *, Window w, uint32_t off, uint32_t v)
 {
@@ -432,7 +432,7 @@ void delay(void *, unsigned us) { hostDelay(us); }
 const Io io = {nullptr, rd, wr, delay};
 }  // namespace powerio
 namespace inputio {
-using namespace pianoinput;
+using namespace erhaibuttons;
 uint32_t rd(void *, Window w, uint32_t off) { return w == Window::obsv ? obsvRd(off) : w == Window::core ? coreRd(off) : 0; }
 void wr(void *, Window w, uint32_t off, uint32_t v)
 {
@@ -489,9 +489,9 @@ static void reader(int kind, unsigned seed, unsigned count, Tally &t)
     uint8_t v[8] = {};
     bool ok = false;
     switch (kind) {
-      case 0: ok = pianowifi::spmiRead(wifiio::io, apid, reg, v, bytes) == pianowifi::ReadResult::ok; break;
-      case 1: ok = pianopower::spmiRead(powerio::io, apid, reg, v, bytes) == pianopower::ReadResult::ok; break;
-      case 2: ok = pianoinput::spmiRead8(inputio::io, apid, reg, v) == pianoinput::ReadResult::ok; break;
+      case 0: ok = sm8750wifi::spmiRead(wifiio::io, apid, reg, v, bytes) == sm8750wifi::ReadResult::ok; break;
+      case 1: ok = sm8750power::spmiRead(powerio::io, apid, reg, v, bytes) == sm8750power::ReadResult::ok; break;
+      case 2: ok = erhaibuttons::spmiRead8(inputio::io, apid, reg, v) == erhaibuttons::ReadResult::ok; break;
       default: ok = bus.readApid(apid, reg, v, bytes) == sm8750thermal::adc::Err::none; break;
     }
     ++t.reads;
@@ -507,7 +507,7 @@ static void reader(int kind, unsigned seed, unsigned count, Tally &t)
   }
 }
 
-// One writer thread: PianoThermal's ADC writes (7 command bytes at 0x4f) or PianoTorch's one-byte writes, each read back through the
+// One writer thread: Sm8750Thermal's ADC writes (7 command bytes at 0x4f) or Sm8750Torch's one-byte writes, each read back through the
 // observer channel (its own APID: nobody else writes there).
 static void writer(int kind, unsigned seed, unsigned count, Tally &t)
 {
@@ -526,7 +526,7 @@ static void writer(int kind, unsigned seed, unsigned count, Tally &t)
       for (unsigned b = 0; ok && b < 7; ++b) same = same && back[b] == value[b];
     } else {
       ok = sm8750torch::spmiWriteByte(torchio::io, 0x46, value[0]) == sm8750torch::WriteResult::ok &&
-           pianopower::spmiRead(powerio::io, int(ArbModel::kTorchApid), 0x46, back, 1) == pianopower::ReadResult::ok;
+           sm8750power::spmiRead(powerio::io, int(ArbModel::kTorchApid), 0x46, back, 1) == sm8750power::ReadResult::ok;
       same = ok && back[0] == value[0];
     }
     ++t.writes;
@@ -564,7 +564,7 @@ static void testConcurrency()
     ArbModel arb;
     gArb = &arb;
     Sm8750SpmiWords w{};
-    Sm8750SpmiLock l = makeLock(&w, sm8750_spmi_tag_of("PianoHost"));
+    Sm8750SpmiLock l = makeLock(&w, sm8750_spmi_tag_of("Sm8750Host"));
     l.bound_us = 0xffffffffu;   // no take-over here (the host scheduler may park a holder for long; the bound is tested above)
     sm8750_spmi_host_lock = &l;
     gMaskedSpins = 0;
