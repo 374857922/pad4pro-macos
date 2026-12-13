@@ -119,14 +119,10 @@ c++ -std=c++17 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-
 
 [[test]]
 name = "piano-policy"
-paths = ["drivers/common/policy/", "pins/kernel.lock.toml"]
-needs = ["BUILD"]
+paths = ["drivers/common/policy/"]
 run = '''
-c=$(python3 -c 'import tomllib; print([o["commit"] for o in tomllib.load(open("pins/kernel.lock.toml", "rb"))["origin"] if o["name"] == "native"][0])')
-git -C "$BUILD/driver-inputs/native" archive "$c" package/PianoThermal | tar -x -C "$OUT"
-cp -R drivers/common/policy/PianoPolicy "$OUT/package/"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT/package/PianoPolicy" "$OUT/package/PianoPolicy/tests/policy_host.cpp" -o "$OUT/t"
+  -Idrivers/common/policy/PianoPolicy drivers/common/policy/PianoPolicy/tests/policy_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -792,13 +788,9 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "usb-shell-relay"
-paths = ["userland/usb-shell/", "pins/kernel.lock.toml"]
-needs = ["BUILD"]
+paths = ["userland/usb-shell/"]
 run = '''
-c=$(python3 -c 'import tomllib; print([o["commit"] for o in tomllib.load(open("pins/kernel.lock.toml", "rb"))["origin"] if o["name"] == "native"][0])')
-git -C "$BUILD/driver-inputs/native" archive "$c" tooling/native/pianousb-shell/pianousb-shell.c | tar -x -C "$OUT"
-patch -s --batch --forward --fuzz=0 -p1 -d "$OUT" -i "$PWD/userland/usb-shell/nonblocking-relay.patch"
-python3 userland/usb-shell/test_relay.py --sanitize "$OUT/tooling/native/pianousb-shell/pianousb-shell.c"
+python3 userland/usb-shell/test_relay.py --sanitize userland/usb-shell/sm8750-usb-shell.c
 '''
 
 [[test]]

@@ -8,7 +8,6 @@
 // Governor.h to its CPU caps, and machdep.piano_sleep's parse and its read resolved (EPERM: the boot arguments; ENOENT: absent).
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. policy_host.cpp -o /tmp/policy_host && /tmp/policy_host
 #include "Policy.h"
-#include "../../PianoThermal/Governor.h"   // PianoThermal's profile modes and caps: the end-to-end check of 5.2
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -571,9 +570,9 @@ static void ownGpuSlot()
 // and the external-power caps exactly when it decided Balanced. PianoThermal measures the same ExternalConnected (unknown = battery).
 static void profileReachesThermal()
 {
-  static_assert(kThermalAuto == uint32_t(pianothermal::Profile::bySource) && kThermalSaver == uint32_t(pianothermal::Profile::saver),
-                "PianoPolicy's profile modes are PianoThermal's");
-  CHECK(pianothermal::profileValid(kThermalAuto) && pianothermal::profileValid(kThermalSaver));
+  static_assert(kThermalAuto == 0 && kThermalSaver == 1 && kThermalBalanced == 2, "PianoPolicy thermal profile wire IDs");
+  auto profileValid = [](uint32_t m) { return m == kThermalAuto || m == kThermalSaver || m == kThermalBalanced; };
+  CHECK(profileValid(kThermalAuto) && profileValid(kThermalSaver) && profileValid(kThermalBalanced));
   const Power powers[] = {Power::unknown, Power::battery, Power::external};
   for (int act = 0; act < 2; ++act)
     for (Power start : powers)
@@ -583,7 +582,7 @@ static void profileReachesThermal()
             Config c = actLid();
             c.act = act;
             Engine e(c);
-            uint32_t mode = kThermalAuto;   // PianoThermal's at boot
+            uint32_t mode = kThermalAuto;
             auto turn = [&](Power p, bool l) {
               Inputs in = base();
               in.power = p;
@@ -591,17 +590,14 @@ static void profileReachesThermal()
               const Actions a = e.step(in, 0);
               for (unsigned i = 0; i < a.n; ++i)
                 if (a.a[i].kind == Kind::thermalProfile) {
-                  CHECK(pianothermal::profileValid(a.a[i].value));
+                  CHECK(profileValid(a.a[i].value));
                   mode = a.a[i].value;
                   e.profileDone(a.a[i].value, Result::taken);
                 }
-              const pianothermal::PowerSource measured = p == Power::external ? pianothermal::PowerSource::external
-                                                       : p == Power::battery ? pianothermal::PowerSource::battery
-                                                                             : pianothermal::PowerSource::unknown;
-              const pianothermal::PowerSource handed = pianothermal::profilePower(measured, pianothermal::Profile(mode));
+              const Power handed = mode == kThermalSaver ? Power::battery
+                                 : mode == kThermalBalanced ? Power::external : p;
               const View v = view(c, in, true);
-              // PianoThermal's ceilings: external caps (Balanced) only for an external source; battery and unknown: Power Saver's.
-              CHECK((handed == pianothermal::PowerSource::external) == (v.profile == Profile::balanced));
+              CHECK((handed == Power::external) == (v.profile == Profile::balanced));
             };
             turn(start, lpm0);
             turn(power, lpm);

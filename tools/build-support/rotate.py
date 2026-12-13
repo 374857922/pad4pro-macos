@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import runpy
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
@@ -120,25 +119,12 @@ def artifacts(output, inputs, build):
 
 
 def trust(output, base_trustcache):
-    tooling = output / 'driver-inputs/native/tooling/k27'
-    sys.path[:0] = [str(tooling), str(PROJECT / 'image')]
-    os.environ['PIANO_K27_TREE'] = str(output)
-    stage = runpy.run_path(str(tooling / 'stage-soft-metal.py'))
+    tc = runpy.run_path(str(PROJECT / 'tools/build-support/trustcache.py'))
     binary, _ = install_entries(output / 'rotate/install')[0]
-    digest = stage['cdhash'](binary)
+    digest = tc['cdhash'](binary)
     if not digest or len(digest) != 20:
         raise ValueError('Missing rotation agent CDHash')
-    result = stage['trust_bundle']([digest], base_trustcache)
-    count, = struct.unpack_from('<I', base_trustcache)
-    if not count:
-        return result
-    first, second = struct.unpack_from('<II', result, 4)
-    module = result[first:second]
-    offsets = struct.unpack_from(f'<{count}I', base_trustcache, 4)
-    for start, end in zip(offsets, (*offsets[1:], len(base_trustcache))):
-        if base_trustcache[start:end] == module:
-            return base_trustcache
-    return result
+    return tc['trust_bundle']([digest], base_trustcache, namespace='org.erhai.rotate')
 
 
 if __name__ == '__main__':

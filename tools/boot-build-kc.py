@@ -149,8 +149,9 @@ def write_identity_with_tail(src, dst, tail, persistent=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("kc", "fd", "dtb", "output", "adt-tools"):
+    for name in ("kc", "fd", "dtb", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--adt-tools", type=Path, default=ADT)
     parser.add_argument("--board-config", type=Path, default=BOARD / "board.toml")
     parser.add_argument("--root-volume-uuid")
     parser.add_argument("--abl-splash-region", action="store_true",
@@ -199,8 +200,11 @@ def main():
         device = work / "board"
         for sub in ("tooling/adt", "dts", "configs"):
             (device / sub).mkdir(parents=True)
-        generator = device / "tooling/adt/make-piano-adt.py"
-        shutil.copyfile(args.adt_tools / generator.name, generator)
+        generator = device / "tooling/adt/make-erhai-adt.py"
+        src_gen = args.adt_tools / "make-erhai-adt.py"
+        if not src_gen.is_file():
+            src_gen = args.adt_tools / "make-piano-adt.py"
+        shutil.copyfile(src_gen, generator)
         try:
             command, boot_args_tail = split_boot_args(args.boot_args)
         except ValueError as err:

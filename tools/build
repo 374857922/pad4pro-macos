@@ -31,15 +31,6 @@ def compile_cache_args(inputs):
     return runpy.run_path(str(REPO / 'tools/build-support/compile_cache.py'))['docker_args'](inputs)
 
 
-def ensure_native_checkout(output, inputs):
-    target = output / 'driver-inputs/native'
-    target.parent.mkdir(parents=True, exist_ok=True)
-    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
-    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
-    checkout('native', native, inputs, target)
-    return target
-
-
 def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
@@ -159,8 +150,6 @@ def in_container(output, inputs, image, script, *args):
 
 
 def display_abi_version():
-    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
-    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
     members = []
     for key in ('display_reference', 'desktop_collection'):
@@ -170,10 +159,12 @@ def display_abi_version():
     meta = {
         'container': PIN['container'],
         'builder': PIN['builder'],
-        'native': native,
         'members': members,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    for tool in ('decompress-kernelcache.py', 'check-family-abi.py'):
+        p = REPO / 'tools/build-support' / tool
+        state.update(p.relative_to(REPO).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
     audio = audio_tools()
     state.update(b'drivers.py\0' + audio['drivers_py_digest']('display-abi') + b'\0')
     audio['hash_kernel_abi_patches'](state, REPO)
@@ -205,7 +196,6 @@ def ensure_display_abi(output, inputs, *, need_header=True):
         stamp.write_text(key)
         return
     ensure_mac_sdk(output, inputs)
-    ensure_native_checkout(output, inputs)
     checkout('builder', PIN['builder'], inputs, output / 'builder')
     sources = json.loads((output / 'builder/configs/sources.lock.json').read_text())
     checkout('lzfse', sources['sources']['lzfse'], inputs, directory / 'lzfse')
@@ -277,12 +267,10 @@ def ensure_rcodesign(output, inputs):
 def ensure_driver_compile_env(output, inputs):
     ensure_kernel_sdk(output, inputs)
     ensure_mac_sdk(output, inputs)
-    ensure_native_checkout(output, inputs)
     ensure_display_abi(output, inputs, need_header=True)
 
 
 def ensure_collection_env(output, inputs):
-    ensure_native_checkout(output, inputs)
     ensure_display_abi(output, inputs, need_header=False)
 
 
@@ -619,8 +607,6 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
 
 
 def collection_link_version(persistent, kernel_macho_sha, versions):
-    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
-    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     meta = {
         'persistent': bool(persistent),
         'kernel_macho_sha256': kernel_macho_sha,
@@ -629,11 +615,13 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
         'container': PIN['container'],
         'desktop_collection': PIN['desktop_collection'],
         'mac17j_segments': PIN['mac17j_segments'],
-        'native': native,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     files = [
         REPO / 'tools/build-support/collection.py',
+        REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
+        REPO / 'tools/build-support/compact-kc-linkedit.py',
+        *sorted((REPO / 'tools/build-support/kc-patches').glob('*.patch')),
         REPO / 'kernel/config/desktop-kc-keep.txt',
         REPO / 'VERSION',
         REPO / 'tools/project_identity.py',
@@ -1207,7 +1195,6 @@ def merge_boot_args(args, extra):
 
 def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None,
               project=None, boot_args=()):
-    ensure_native_checkout(output, inputs)
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
     deb_extract = runpy.run_path(str(REPO / 'tools/build-support/deb_extract.py'))['extract']
@@ -1227,7 +1214,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     filename = f'boot{variant}{suffix}.img'
     command = ['python3', '/project/tools/boot-build-kc.py', '--kc', f'/build/kernelcollection{suffix}.bin',
                '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
-               '--adt-tools', '/build/driver-inputs/native/tooling/adt',
                '--abl-splash-region', '--output', f'/boot-output/{filename}']
     if esp:
         command += ['--esp-bundle', '/boot-output/BOOT.BIN']
@@ -1876,7 +1862,6 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'rotate/rotate.trustcache'
             if args.trust_cache or current.is_file():
-                ensure_native_checkout(output, inputs)
                 merged.write_bytes(rot['trust'](output, current.read_bytes()))
             else:
                 merged.unlink(missing_ok=True)

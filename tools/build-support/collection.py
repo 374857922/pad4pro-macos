@@ -393,7 +393,7 @@ def evict(path, kernel_path, keep, descriptors, builder):
 
 
 def main():
-    native = INPUTS / 'native'
+    support = Path('/project/tools/build-support')
     persistent = sys.argv[1:] == ['--persistent-data']
     suffix = '-persistent' if persistent else ''
     target = Path('/build') / f'kernelcollection{suffix}.bin'
@@ -408,12 +408,11 @@ def main():
         # Each call gets a clean copy of the pinned builder sources.
         subprocess.run(['git', 'clone', '-q', '--local', WORK, staging / 'builder'], check=True)
         builder = staging / 'builder'
-        for group in ('k27-kc', 'k273-kc'):
-            for patch in sorted((native / 'patches' / group).glob('*.patch')):
-                subprocess.run(['git', '-C', builder, 'apply', patch], check=True)
+        for patch in sorted((support / 'kc-patches').glob('*.patch')):
+            subprocess.run(['git', '-C', builder, 'apply', patch], check=True)
         (builder / 'configs/kc-keep.txt').write_text(KEEP.read_text())
         normalized = staging / 'desktop_collection.normalized.bin'
-        subprocess.run(['python3', native / 'tooling/k27/normalize-bluetooth-codeless.py', base, normalized], check=True)
+        subprocess.run(['python3', support / 'normalize-bluetooth-codeless.py', base, normalized], check=True)
         # The USB profile gates these two IOResources personalities itself.
         index = MODULES.index('Sm8750Bluetooth')
         bluetooth = json.loads(specs[index].read_text())
@@ -476,7 +475,7 @@ def main():
             if 'problem slots' in line and not line.endswith(': 0 problem slots'):
                 raise ValueError(line)
         compacted = staging / 'collection.compact.bin'
-        subprocess.run(['python3', native / 'tooling/k273/compact-kc-linkedit.py', candidate, compacted], check=True)
+        subprocess.run(['python3', support / 'compact-kc-linkedit.py', candidate, compacted], check=True)
         compacted.replace(candidate)
         verify_bluetooth_stack(candidate, bluetooth, json.loads((OBJECT_STANDIN := specs[MODULES.index('ARMPlatformStandIn')]).read_text()))
         descriptors = [json.loads(path.read_text()) for path in specs]

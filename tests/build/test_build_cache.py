@@ -638,20 +638,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertTrue(valid('piano-reset-cause-sdam=0x6e') and valid('-v') and valid('a=b,c/d:e'))
         self.assertFalse(valid('a b') or valid('a="b"') or valid("a='b'") or valid('') or valid('a='))
 
-    def test_ensure_native_checkout_checks_head_when_git_exists(self):
-        build_mod = runpy.run_path(str(REPO / 'tools/build'))
-        out = self.root / 'out'
-        native = out / 'driver-inputs/native'
-        native.mkdir(parents=True)
-        subprocess.run(['git', 'init', '-q', native], check=True)
-        (native / 'a.txt').write_text('wrong-commit')
-        subprocess.run(['git', '-C', native, 'add', 'a.txt'], check=True)
-        subprocess.run(['git', '-C', native, '-c', 'user.name=t', '-c', 'user.email=t@t',
-                        'commit', '-q', '-m', 'wrong'], check=True)
-        with self.assertRaises(SystemExit) as ctx:
-            build_mod['ensure_native_checkout'](out, self.root / 'inputs')
-        self.assertIn('expected', str(ctx.exception))
-
     def test_drivers_py_drops_removed_legacy_cli_and_groups(self):
         source = (REPO / 'tools/build-support/drivers.py').read_text()
         for removed in ('--gpu-only', '--storage-only', '--sdk-headers-only', '--persistent-data',
@@ -781,7 +767,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         # Utilities track userland sources (including usb-shell patch, osk, bt-probe and abi-probe), camera ABI headers, and VERSION.
         for rel in (
             'userland/torch/erhai-torch.c',
-            'userland/usb-shell/nonblocking-relay.patch',
+            'userland/usb-shell/sm8750-usb-shell.c',
             'userland/osk/erhai-osk.m',
             'userland/thermald/erhai-thermald.c',
             'userland/thermald/build.py',

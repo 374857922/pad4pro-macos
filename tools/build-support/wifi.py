@@ -8,12 +8,10 @@ from pathlib import Path
 import plistlib
 import runpy
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
 import tomllib
-import uuid
 
 PROJECT = Path(__file__).resolve().parents[2]
 SERVICES = PROJECT / 'userland/wifi-services'
@@ -101,26 +99,12 @@ def install_entries(root):
 
 
 def trust(output, original):
-    cdhash = runpy.run_path(str(PROJECT / 'userland/camera/trust.py'))['cdhash']
+    tc = runpy.run_path(str(PROJECT / 'tools/build-support/trustcache.py'))
     root = output / 'wifi/install/usr/local/libexec'
-    hashes = sorted({cdhash(root / name) for name in BIN})
+    hashes = sorted({tc['cdhash'](root / name) for name in BIN})
     if len(hashes) != len(BIN) or any(len(h) != 20 for h in hashes):
         raise ValueError('Missing or duplicate Wi-Fi executable CDHash')
-    identifier = uuid.uuid5(uuid.NAMESPACE_URL, 'org.erhai.wifi:' + ''.join(h.hex() for h in hashes))
-    module = struct.pack('<I16sI', 2, identifier.bytes, len(hashes))
-    module += b''.join(h + bytes([2, 0, 0, 0]) for h in hashes)
-    count, = struct.unpack_from('<I', original)
-    offsets = list(struct.unpack_from(f'<{count}I', original, 4)) + [len(original)]
-    existing = [original[a:b] for a, b in zip(offsets, offsets[1:])]
-    if module in existing:
-        return original
-    modules = [module, *existing]
-    cursor = 4 + 4 * len(modules)
-    header = struct.pack('<I', len(modules))
-    for part in modules:
-        header += struct.pack('<I', cursor)
-        cursor += len(part)
-    return header + b''.join(modules)
+    return tc['trust_bundle'](hashes, original, namespace='org.erhai.wifi')
 
 
 def artifacts(output, inputs, build):

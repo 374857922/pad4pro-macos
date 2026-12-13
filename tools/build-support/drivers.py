@@ -12,10 +12,9 @@ import sys
 import tomllib
 
 PROJECT = Path('/project')
+SUPPORT = PROJECT / 'tools/build-support'
 WORK = Path.cwd()
 INPUTS = Path('/build/driver-inputs')
-NATIVE = INPUTS / 'native'
-K27 = NATIVE / 'tooling/k27'
 DRIVERS = PROJECT / 'drivers'
 COMMON_INCLUDES = [
     DRIVERS / 'common/include',
@@ -118,7 +117,7 @@ def compile_driver(name, sources, includes=(), defines=(), descriptor=None, dest
     _compile_objects(name, [*sources, GLUE], target, includes=includes, defines=defines)
     objects = target / 'objects.json'
     if name == 'PianoA830':
-        run('python3', K27 / 'coalesce-weak.py', objects, target / 'coalesced')
+        run('python3', SUPPORT / 'coalesce-weak.py', objects, target / 'coalesced')
         objects = target / 'coalesced/objects.json'
     if descriptor is None:
         raise ValueError(f'Missing in-tree descriptor for {name}')
@@ -152,7 +151,7 @@ def sdk_headers():
 
 def display_abi():
     run('make', '-C', INPUTS / 'lzfse', '-j' + os.environ.get('JOBS', '8'))
-    decompress = NATIVE / 'tooling/k273/decompress-kernelcache.py'
+    decompress = SUPPORT / 'decompress-kernelcache.py'
     # Keep its IM4P parser and fat-slice checks, run the pinned Linux LZFSE decoder.
     linux_tool = INPUTS / 'decompress.py'
     source = replace_exact(decompress.read_text(), "'/usr/bin/compression_tool', '-decode', '-a', 'lzfse'",
@@ -168,7 +167,7 @@ def display_abi():
     base = INPUTS / 'desktop_collection.bin'
     family = 'com.apple.iokit.IOMobileGraphicsFamily'
     classes = ['IOMobileFramebuffer', 'IOMobileFramebufferLegacy', 'IOMFBSwapIORequest']
-    run('python3', NATIVE / 'tooling/k273/check-family-abi.py', '--vtables-only', ref, base,
+    run('python3', SUPPORT / 'check-family-abi.py', '--vtables-only', ref, base,
         *(f'{cls}@{family}' for cls in classes))
     header = INCLUDE / 'IOMobileFramebufferABI.h'
     header.unlink(missing_ok=True)
