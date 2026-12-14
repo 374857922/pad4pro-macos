@@ -1045,7 +1045,7 @@ static bool xpcCodeGen(uint32_t type,const std::vector<uint8_t> &request,NSData 
 static NSData *codeGenRequest(uint32_t type,const std::vector<uint8_t> &request,NSString **warnings,NSString **failure) {
  static dispatch_once_t once;
  dispatch_once(&once,^{
-  gXpcQueue=dispatch_queue_create("org.unixnu.metal-compiler",nullptr);
+  gXpcQueue=dispatch_queue_create("org.erhai.metal-compiler",nullptr);
   // Read the compiler version directory from Metal.framework's __cstring without mapping MTLCompiler.framework.
   static const char kFrameworkVersions[]="/System/Library/PrivateFrameworks/MTLCompiler.framework/Versions";
   unsigned long version=0;

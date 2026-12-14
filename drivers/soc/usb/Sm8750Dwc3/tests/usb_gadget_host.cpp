@@ -364,7 +364,7 @@ static void goldenDescriptors()
   CHECK(fnv(std::string(reinterpret_cast<const char *>(buf), n)) == 0x12889be8);
   n = qualifierDescriptor(buf, sizeof buf);
   CHECK(fnv(std::string(reinterpret_cast<const char *>(buf), n)) == 0x25c0b27a);
-  static const unsigned strings[7] = {0xa84732ed, 0xa9f877ff, 0xd1237a4b, 0x7932f33a, 0xec16bc07, 0x7b480db0, 0xa66a021b};
+  static const unsigned strings[7] = {0xa84732ed, 0xa9f877ff, 0x814500d5, 0x6f1e5514, 0xf949fa59, 0xe35ce14e, 0xa5c4af35};
   for (unsigned i = 0; i < 10; ++i) {
     const std::string acm = desc(stringDescriptor, i, kStringCountAcm), all = desc(stringDescriptor, i, kStringCount);
     if (i < 7) CHECK(fnv(acm) == strings[i] && acm == all);
@@ -763,13 +763,13 @@ static void scenario(unsigned P, bool net, bool quiet)
           addresses[3] == 0x83 && addresses[4] == 0x04 && addresses[5] == 0x84);
     if (P == 3) CHECK(addresses[6] == 0x85 && addresses[7] == 0x06 && addresses[8] == 0x86);
     if (net) CHECK(addresses[3 * P] == 0x87 && addresses[3 * P + 1] == 0x08 && addresses[3 * P + 2] == 0x88);
-    // The input port's functions are named "piano input" (string 6).
+    // The input port's functions are named "erhai input" (string 6).
     if (P == 3) CHECK(uint8_t(config[9 + 2 * 66 + 7]) == 6 && uint8_t(config[9 + 2 * 66 + 8 + 8]) == 6);
   }
   std::string lang = controlIn(h, g, setupBytes(0x80, 6, 0x0300, 0, 255));
   CHECK(lang.size() == 4 && uint8_t(lang[2]) == 0x09 && uint8_t(lang[3]) == 0x04);
   std::string product = controlIn(h, g, setupBytes(0x80, 6, 0x0302, 0x0409, 255));
-  CHECK(product.size() == 2 + 2 * std::strlen("piano macOS debug") && product[2] == 'p' && product[3] == 0);
+  CHECK(product.size() == 2 + 2 * std::strlen("erhai macOS debug") && product[2] == 'e' && product[3] == 0);
   std::string truncated = controlIn(h, g, setupBytes(0x80, 6, 0x0302, 0x0409, 2));
   CHECK(truncated.size() == 2);
   std::string qualifier = controlIn(h, g, setupBytes(0x80, 6, 0x0600, 0, 10));
@@ -780,7 +780,7 @@ static void scenario(unsigned P, bool net, bool quiet)
   if (!net) CHECK(stalls(h, g, setupBytes(0x80, 6, 0x0307, 0x0409, 255)));   // the ACM-only device has no string 7
   if (net) {   // the function's name and the Mac's MAC address (iMACAddress: 12 hex digits, UTF-16)
     const std::string name = controlIn(h, g, setupBytes(0x80, 6, 0x0307, 0x0409, 255));
-    CHECK(name.size() == 2 + 2 * std::strlen("piano network") && name[2] == 'p');
+    CHECK(name.size() == 2 + 2 * std::strlen("erhai network") && name[2] == 'e');
     const std::string mac = controlIn(h, g, setupBytes(0x80, 6, 0x0308, 0x0409, 255));
     CHECK(mac.size() == 26 && uint8_t(mac[0]) == 26 && uint8_t(mac[1]) == 3);
     std::string hex;
