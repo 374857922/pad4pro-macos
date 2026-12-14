@@ -242,6 +242,14 @@ paths = ["drivers/soc/wifi/abi/", "drivers/soc/wifi/tooling/"]
 run = "python3 drivers/soc/wifi/tooling/awdl-abi.py self-test"
 
 [[test]]
+name = "wifi-airlink"
+paths = ["drivers/soc/wifi/Sm8750AirLink/", "drivers/soc/wifi/Sm8750AirLink.json", "drivers/soc/wifi/include/"]
+run = '''
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/wifi/Sm8750AirLink -Idrivers/soc/wifi/include drivers/soc/wifi/Sm8750AirLink/tests/airlink_state_host.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "camera"
 paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
 run = '''
