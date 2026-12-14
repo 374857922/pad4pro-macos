@@ -609,7 +609,7 @@ def self_test(abi):
 
 
 def kc_scripts_dir():
-    in_tree = Path(__file__).resolve().parents[5] / 'tools/build-support/kc'
+    in_tree = Path(__file__).resolve().parents[6] / 'tools/build-support/kc'
     if (in_tree / 'fileset_kc.py').is_file():
         return in_tree
     return k27_tree() / 'scripts'
