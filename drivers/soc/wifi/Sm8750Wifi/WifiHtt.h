@@ -49,11 +49,11 @@ struct HttPeerMap {
   uint8_t mac[6] = {};
   bool unmapped = false, hasSearch = false;
 };
-constexpr unsigned kHttPeerMapsKept = 4;
+constexpr unsigned kHttPeerMapsKept = 16;
 
 struct HttRx {
   HttRing ring[kHttRings];
-  HttPeerMap peer[kHttPeerMapsKept];   // the last four peer maps and unmaps, the newest at (peerEvents - 1) % 4
+  HttPeerMap peer[kHttPeerMapsKept];   // the last kHttPeerMapsKept peer maps/unmaps, newest at (peerEvents - 1) % kHttPeerMapsKept
   uint32_t peerEvents = 0, peerUnmaps = 0;
   // the buffers: the refill ring's, then each status ring's
   uint64_t refillBus[kRxRefillEntries] = {};
@@ -71,6 +71,7 @@ struct HttRx {
   uint32_t t2hMessages = 0, t2hTypes[8] = {}, t2hTypeCount = 0, peerMaps = 0;
   uint32_t refillPosted = 0, refillTaken = 0, statusRecycled = 0, errorsSeen = 0, macBufFilled[kRxRadios] = {};
   uint32_t announced = 0;
+  bool errDstOwnedByDp = false;   // AWDL receives: the non-monitor destination ring is the data path's (dpAwdlRx)
 };
 
 namespace httdetail {
@@ -292,6 +293,9 @@ inline uint32_t httRefillFree(const HttRx &rx)
 inline bool httRefillReturn(HttRx &rx, uint32_t cookie, uint64_t bus)
 {
   if (cookie + 1 >= kRxRefillEntries || !bus || bus != rx.refillBus[cookie] || rx.held[cookie]) return false;
+  // While AWDL receives (errDstOwnedByDp), a buffer given back loses its done word, so a deferred or reposted one never
+  // replays a stale descriptor.
+  if (rx.errDstOwnedByDp && rx.refillVa[cookie]) httdetail::put32(rx.refillVa[cookie] + kRxDescInfo14, 0u);
   rx.held[cookie] = true;
   rx.returned[(rx.returnFirst + rx.returnCount++) % kRxRefillEntries] = uint16_t(cookie);
   return true;
@@ -312,6 +316,12 @@ inline uint32_t httRefillFlush(HttRx &rx, bool *deferred = nullptr)
     const uint16_t cookie = rx.returned[rx.returnFirst];
     rx.returnFirst = (rx.returnFirst + 1) % kRxRefillEntries;
     rx.held[cookie] = false;
+    // While AWDL receives, the done word and mpdu_start's flags go before reposting: a flush or a continuation buffer the
+    // hardware does not rewrite never replays an earlier packet's descriptor.
+    if (rx.errDstOwnedByDp && rx.refillVa[cookie]) {
+      put32(rx.refillVa[cookie] + kRxDescInfo14, 0u);
+      put32(rx.refillVa[cookie] + kRxDescMpduInfo4, 0u);
+    }
     putBuffer(r.va + r.ours * r.entryWords * 4, rx.refillBus[cookie], rx.rbm, cookie);
     r.ours = (r.ours + 1) % r.entries;
   }
@@ -374,7 +384,7 @@ inline void httTurn(HttRx &rx)
     }
   }
   HttRing &errors = rx.ring[kHttErrDst];
-  if (errors.announced) {
+  if (errors.announced && !rx.errDstOwnedByDp) {
     const uint32_t head = slotOf(errors, load(errors.head));
     if (head != errors.ours) {
       rx.errorsSeen += (head + errors.entries - errors.ours) % errors.entries;
