@@ -467,6 +467,12 @@ static int open_port(void)
   return s;
 }
 
+// Open associations (security == 0 in Sm8750WifiNet.h) have no WPA2 four-way handshake.
+static bool link_arms_handshake(uint32_t state, uint8_t security)
+{
+  return state == SM8750_WIFI_8021X_STATE_ASSOCIATED && security != 0;
+}
+
 static int run(const char *profile_path, bool once)
 {
   struct pmk_state ps = {0};
@@ -530,18 +536,24 @@ static int run(const char *profile_path, bool once)
         memcpy(h.ap_rsn, l.ap_rsn, h.ap_rsn_len);
         memcpy(h.own_rsn, l.own_rsn, h.own_rsn_len);
         h.pairwise = l.pairwise; h.group = l.group;
-        associated_at = time(NULL);
-        say("associated (generation %u, AID %u, %u MHz, pairwise %u, group %u, AKM %u): the four-way handshake's turn",
-            l.generation, l.aid, l.freq, l.pairwise, l.group, l.akm);
-        if (menu_profile_valid && menu_profile_generation == l.generation && menu_profile.wpa2) {
-          if (!set_pmk_profile(&menu_profile, &ps)) {
-            menu_profile_valid = false;
-            say("the menu join profile's key could not be derived (generation %u)", l.generation);
+        if (link_arms_handshake(l.state, l.security)) {
+          associated_at = time(NULL);
+          say("associated (generation %u, AID %u, %u MHz, pairwise %u, group %u, AKM %u): the four-way handshake's turn",
+              l.generation, l.aid, l.freq, l.pairwise, l.group, l.akm);
+          if (menu_profile_valid && menu_profile_generation == l.generation && menu_profile.wpa2) {
+            if (!set_pmk_profile(&menu_profile, &ps)) {
+              menu_profile_valid = false;
+              say("the menu join profile's key could not be derived (generation %u)", l.generation);
+            }
+          } else if (!load_pmk(profile_path, &ps)) {
+            say("no usable join profile: the four-way handshake cannot run (generation %u)", l.generation);
           }
-        } else if (!load_pmk(profile_path, &ps)) {
-          say("no usable join profile: the four-way handshake cannot run (generation %u)", l.generation);
+        } else {
+          associated_at = 0;
+          say("associated (generation %u, AID %u, %u MHz, open): no four-way handshake", l.generation, l.aid, l.freq);
         }
       } else if (l.state == SM8750_WIFI_8021X_STATE_AUTHORIZED) {
+        associated_at = 0;
         say("the port is open (generation %u)", l.generation);
       } else if (l.state == SM8750_WIFI_8021X_STATE_IDLE) {
         say("not associated (generation %u, reason %u)", l.generation, l.reason);
@@ -691,6 +703,9 @@ static int self_test(void)
   n = build_key(f, 2 | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENCRYPTED, replay, m.anonce, wk, (uint16_t)wkl, a.ptk);
   int before = m.eapol_tx;
   check(on_eapol(pmk, &h, f, n, model_send, &m) == 0 && m.eapol_tx == before, "a replayed message 3 is ignored");
+  check(!link_arms_handshake(SM8750_WIFI_8021X_STATE_ASSOCIATED, 0), "an open association does not arm the handshake timeout");
+  check(link_arms_handshake(SM8750_WIFI_8021X_STATE_ASSOCIATED, 1), "a WPA2-PSK association arms the handshake timeout");
+  check(!link_arms_handshake(SM8750_WIFI_8021X_STATE_AUTHORIZED, 1), "an authorized link does not arm the handshake timeout");
   // Group rekey.
   uint8_t gtk2[16]; arc4random_buf(gtk2, 16);
   kl = 0; kd[kl++] = 0xdd; kd[kl++] = 22; kd[kl++] = 0x00; kd[kl++] = 0x0f; kd[kl++] = 0xac; kd[kl++] = 1; kd[kl++] = 2; kd[kl++] = 0;
