@@ -3867,8 +3867,8 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         }
         for (unsigned i = 0; i < 4; ++i) {
-            const uint32_t pw = i == 0 ? sm8750dpu::kRenderMaxWidth : (i == 1 && fHwCursor) ? 512u : 0u;
-            const uint32_t ph = i == 0 ? sm8750dpu::kRenderMaxHeight : (i == 1 && fHwCursor) ? 512u : 0u;
+            const uint32_t pw = i == 0 ? sm8750dpu::kRenderMaxWidth : (i == 1 && fHwCursor) ? 256u : 0u;
+            const uint32_t ph = i == 0 ? sm8750dpu::kRenderMaxHeight : (i == 1 && fHwCursor) ? 256u : 0u;
             OSNumber *w = OSNumber::withNumber(pw, 32);
             OSNumber *h = OSNumber::withNumber(ph, 32);
             if (w) pipeWidths->setObject(w);
@@ -3885,12 +3885,11 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", 4) && appendNumber(scalingLimits, "RGBLayer_MaxScale", 4)))
             break;
-        // The CPU compositor consumes one composed desktop plane. Without this root property, CA may detach a fullscreen
-        // desktop/video onto slots reserved here for the cursor or ignored. start_hardware runs before the family registers us;
-        // failing this contract must fail start, never expose the permissive default. Cursor capability inputs stay unchanged.
-        if (!appendNumber(numLayers, "MaxNumLayers", 1, 32) || !setProperty("IOMFBNumLayers", numLayers))
+        // Expose Layer 1 for the hardware cursor (<= 256x256) while keeping general RGB and YUV multi-plane detachment off.
+        const uint32_t maxLayers = fHwCursor ? 2u : 1u;
+        if (!appendNumber(numLayers, "MaxNumLayers", maxLayers, 32) || !setProperty("IOMFBNumLayers", numLayers))
             break;
-        // Disable detached YUV direct-to-display layers so fullscreen video stays on the BGRA GPU-composited path.
+        setProperty("IOMFBRGBMultiPlaneSupportKey", kOSBooleanFalse);
         setProperty("IOMFBRGBSupportsCursorOnSCLregionKey", fHwCursor ? kOSBooleanTrue : kOSBooleanFalse);
         setProperty("IOMFBYUVSupportKey", kOSBooleanFalse);
         setProperty("IOMFBYUV420UnSupported", kOSBooleanTrue);
@@ -3920,7 +3919,8 @@ bool NativeGopDisplay::createDisplayAttributes()
         GOPLOG("createDisplayAttributes failed (%s)\n", done ? "set_digital_out_mode" : "an element or a property");
         return false;
     }
-    GOPLOG("layer policy: IOMFBNumLayers MaxNumLayers=1 (32-bit); single composed plane; cursor inputs unchanged; gpuoom-plane1\n");
+    GOPLOG("layer policy: IOMFBNumLayers MaxNumLayers=%u (32-bit); %s; yuv=0\n",
+           fHwCursor ? 2u : 1u, fHwCursor ? "base + hw cursor plane (256x256)" : "single composed plane");
     if (fBuiltin && fFlipMode && !setProperty("hardware-scale-api", uint64_t(kSm8750DpuFlipVersion), 32))
         return false;
     return true;
