@@ -30,7 +30,6 @@ OUTPUT = Path('/build/native-kexts')
 INCLUDE = OUTPUT / 'include'
 PIN = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
 GLUE = DRIVERS / 'common/kext/NativeKextGlue.cpp'
-os.environ['SM8750_K27_TREE'] = str(WORK)
 
 
 def run(*args, **kwargs):
@@ -178,7 +177,7 @@ def display_abi():
         *(f'{cls}@{family}' for cls in classes))
     header = INCLUDE / 'IOMobileFramebufferABI.h'
     header.unlink(missing_ok=True)
-    run('python3', WORK / 'scripts/gen-iomfb-abi.py', ref, header)
+    run('python3', SUPPORT / 'kc/gen-iomfb-abi.py', ref, header)
     lines = header.read_text().splitlines(keepends=True)
     updated = []
     hits = 0

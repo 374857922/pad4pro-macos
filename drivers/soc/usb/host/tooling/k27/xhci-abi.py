@@ -179,7 +179,7 @@ def write_header(abi, out):
 # ------------------------------------------------------------------------------------------- gate 1: is this the pinned collection
 def kc_vtable(kc, abi):
     """(targets, diversities, symbol names) of the class's vtable in the collection, from its chained fixups."""
-    sys.path.insert(0, str(k27_tree() / 'scripts'))
+    sys.path.insert(0, str(kc_scripts_dir()))
     import fileset_kc                                     # noqa: E402  (the k27 tree is read only)
     collection = fileset_kc.Kernelcache(Path(kc).read_bytes())
     sites = {}
@@ -202,7 +202,7 @@ def kc_vtable(kc, abi):
 
 
 def kc_instance_size(kc, cls='AppleUSBXHCI', fileset='com.apple.driver.usb.AppleUSBXHCI'):
-    sys.path.insert(0, str(k27_tree() / 'scripts'))
+    sys.path.insert(0, str(kc_scripts_dir()))
     import fileset_kc                                     # noqa: E402
     collection = fileset_kc.Kernelcache(Path(kc).read_bytes())
     want = f'__ZN{len(cls)}{cls}9MetaClassC2Ev'
@@ -426,7 +426,7 @@ def check_imports(abi, kc, objects, libraries):
     AppleUSBXHCI and IOUSBHostFamily, so a descriptor that names both as libraries cannot resolve it. Naming only AppleUSBXHCI is
     right anyway (that is the class we derive from, and its own bundle depends on the family).
     """
-    sys.path.insert(0, str(k27_tree() / 'scripts'))
+    sys.path.insert(0, str(kc_scripts_dir()))
     import fileset_kc                                     # noqa: E402
     collection = fileset_kc.Kernelcache(Path(kc).read_bytes())
     exported, private = {}, {}
@@ -606,6 +606,13 @@ def self_test(abi):
         raise Refused('xHCI ABI gate self-test FAILED: ' + '; '.join(problems))
     return (f'xHCI ABI gate self-test: a correct {slots}-slot subclass accepted, {len(cases)} drifted vtables and a changed '
             f'collection refused')
+
+
+def kc_scripts_dir():
+    in_tree = Path(__file__).resolve().parents[5] / 'tools/build-support/kc'
+    if (in_tree / 'fileset_kc.py').is_file():
+        return in_tree
+    return k27_tree() / 'scripts'
 
 
 def k27_tree():

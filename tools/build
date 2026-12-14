@@ -622,7 +622,7 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
         REPO / 'tools/build-support/collection.py',
         REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
         REPO / 'tools/build-support/compact-kc-linkedit.py',
-        *sorted((REPO / 'tools/build-support/kc-patches').glob('*.patch')),
+        *sorted((REPO / 'tools/build-support/kc').glob('*.py')),
         REPO / 'kernel/config/desktop-kc-keep.txt',
         REPO / 'VERSION',
         REPO / 'tools/project_identity.py',

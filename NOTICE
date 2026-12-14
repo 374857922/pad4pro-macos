@@ -47,11 +47,17 @@ Each entry names the upstream, the pinned revision, its licence, the files
 taken and what was changed here. Entries are added in the same commit that
 imports the code.
 
-The Piano* driver names, piano-* boot arguments and kern.piano_* sysctls are
-kept from UniXNU-xiaomipad8pro, where piano is the Xiaomi Pad 8 Pro codename
-(the same SM8750 SoC). They are built from pinned upstream sources with this
-project's patches and keep upstream names to stay mergeable; drivers written
-here use the Erhai prefix.
+SoC-common drivers, boot arguments and sysctls use the Sm8750* / sm8750-*
+prefix, and OnePlus Pad 2 Pro board-specific drivers and userland helpers use
+the Erhai* / erhai-* prefix. Historical upstream provenance entries below
+retain the original upstream filenames for attribution.
+
+Kernel collection linker (tools/build-support/kc/):
+  fileset_kc.py, ptrauth_disc.py, kc_reloc.py, kc_native.py, kc-build.py,
+  kc-vtable.py, gen-iomfb-abi.py, kc27-layout.py and kc-build273.py are
+  maintained in-tree (originally adapted from Droid-VM/macOS-DroidVM and
+  lenzhang/UniXNU-xiaomipad8pro, with best-fit native placement, read-only
+  constant packing, 27.3 mac17j layout support and prelink hooks integrated).
 
 GunyahVM (yzddMr6), revision 5ba760ec, GPL-2.0-only
   tools/apple_aea.py from src/gunyahvm/macos_aea.py, unchanged in substance.

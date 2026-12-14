@@ -18,8 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-TREE = Path(os.environ['SM8750_K27_TREE'])
-sys.path.insert(0, str(TREE / 'scripts'))
+KC_DIR = Path(__file__).resolve().parent / 'kc'
+sys.path.insert(0, str(KC_DIR))
 import fileset_kc  # noqa: E402
 
 DEFAULT = [('IOMobileFramebuffer', 'com.apple.iokit.IOMobileGraphicsFamily'),
@@ -27,7 +27,7 @@ DEFAULT = [('IOMobileFramebuffer', 'com.apple.iokit.IOMobileGraphicsFamily'),
 
 
 def vtable(kc_path, cls):
-    out = subprocess.run(['python3', str(TREE / 'scripts/kc-vtable.py'), str(kc_path), cls], capture_output=True, text=True)
+    out = subprocess.run(['python3', str(KC_DIR / 'kc-vtable.py'), str(kc_path), cls], capture_output=True, text=True)
     if out.returncode:
         return None
     return [tuple(line.split()[:3]) for line in out.stdout.splitlines()[1:]]

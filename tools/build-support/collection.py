@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Link the board's native objects in provider order and verify the resulting fileset."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import tempfile
 import tomllib
 
 WORK = Path.cwd()
+SUPPORT = Path(__file__).resolve().parent
+KC_DIR = SUPPORT / 'kc'
 INPUTS = Path('/build/driver-inputs')
 OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
@@ -114,7 +117,7 @@ def check_trackpad(bundles, executables):
 
 
 def readback(path, expected, codeless):
-    sys.path.insert(0, str(WORK / 'scripts'))
+    sys.path.insert(0, str(KC_DIR))
     from fileset_kc import Kernelcache
     collection = Kernelcache(path.read_bytes())
     info = next(s for s in collection.segments if s['name'] == '__PRELINK_INFO')['sections'][0]
@@ -165,7 +168,7 @@ def load_copyrights(specs, driver_root):
 
 def verify_bluetooth_stack(path, bluetooth, standin):
     """Verify the linked Bluetooth family, singleton gating, and inert hardware personalities."""
-    sys.path.insert(0, str(WORK / 'scripts'))
+    sys.path.insert(0, str(KC_DIR))
     from fileset_kc import Kernelcache
     collection = Kernelcache(path.read_bytes())
     info = next(s for s in collection.segments if s['name'] == '__PRELINK_INFO')['sections'][0]
@@ -291,23 +294,23 @@ def shift_function_starts(blob, delta):
     return bytes(out) + bytes(len(blob) - len(out))
 
 
-def builder_module(builder):
-    """kc-build.py's definitions without its main() call, as the builder's k27/kc-build27.py loads them."""
-    path = builder / 'scripts/kc-build.py'
-    source = path.read_text()
-    namespace = {'__file__': str(path), '__name__': 'kc_build'}
-    exec(compile(source[:source.rindex('\nmain()')], str(path), 'exec'), namespace)
-    return namespace
+def kc_build_module():
+    """Load the in-tree kc-build.py module without running main()."""
+    sys.path.insert(0, str(KC_DIR))
+    spec = importlib.util.spec_from_file_location('kc_build', KC_DIR / 'kc-build.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.__dict__
 
 
-def evict(path, kernel_path, keep, descriptors, builder):
+def evict(path, kernel_path, keep, descriptors):
     """Move the code of the kept kexts that the kernel's segments overlap into space this collection drops.
 
     kc-build keeps each kept kext at the donor's addresses and copies the kernel over Apple's, where ours is
     larger (its __TEXT_EXEC reaches down into the code of the kexts before Apple's). Those kexts move in the
     donor itself, so that kc27-layout and kc-build see them at their new place: their code is rewritten by
     move_code, and their chained pointers' targets, load command, symbols and function starts follow."""
-    build = builder_module(builder)
+    build = kc_build_module()
     data = bytearray(path.read_bytes())
     kc = build['fileset_kc'].Kernelcache(bytes(data))
     section = next(s for s in kc.segments if s['name'] == '__PRELINK_INFO')['sections'][0]
@@ -405,12 +408,6 @@ def main():
     base = INPUTS / 'desktop_collection.bin'
     with tempfile.TemporaryDirectory(dir='/build') as temp:
         staging = Path(temp)
-        # Each call gets a clean copy of the pinned builder sources.
-        subprocess.run(['git', 'clone', '-q', '--local', WORK, staging / 'builder'], check=True)
-        builder = staging / 'builder'
-        for patch in sorted((support / 'kc-patches').glob('*.patch')):
-            subprocess.run(['git', '-C', builder, 'apply', patch], check=True)
-        (builder / 'configs/kc-keep.txt').write_text(KEEP.read_text())
         normalized = staging / 'desktop_collection.normalized.bin'
         subprocess.run(['python3', support / 'normalize-bluetooth-codeless.py', base, normalized], check=True)
         # The USB profile gates these two IOResources personalities itself.
@@ -431,44 +428,20 @@ def main():
                     spec['libraries'][dependency] = identity['version']()
             specs[index] = staging / (spec['name'] + '.json')
             specs[index].write_text(json.dumps(spec))
-        evict(normalized, kernel, keep, descriptors, builder)
-        # Add attribution before the linker sizes and serializes __PRELINK_INFO.
-        linker = builder / 'scripts/kc-build.py'
-        source = linker.read_text()
-        marker = "    plist['_PrelinkInfoDictionary'] = entries"
-        if source.count(marker) != 1:
-            raise ValueError('Unsupported KC metadata serializer')
-        source = source.replace(marker,
-            "    import runpy\n    runpy.run_path('/project/tools/project_identity.py')['kext_entries'](entries, "
-            + repr(copyrights) + ")\n"
-            "    runpy.run_path('/project/tools/build-support/collection.py')['cover_personality'](entries)\n" + marker)
-        linker.write_text(source)
-        # Rebind Sandbox's sole _sysctlbyname GOT slot to k27_sandbox_sysctlbyname so
-        # Seatbelt evaluates (system-attribute virtual-device) as true without exposing
-        # VM state to AMFI, IOCryptoAcceleratorFamily, or userland sysctl.
-        driver = builder / 'k27/kc-build273-piano.py'
-        driver_source = driver.read_text()
-        rebind_marker = ("module.KEPT_POINTER_REBINDS = [(amfi_page_shift_slot("
-                         "[a for a in sys.argv[1:] if not a.startswith('-')][0]), '_k27_amfi_page_shift')]")
-        if driver_source.count(rebind_marker) != 1:
-            raise ValueError('Unsupported KC pointer rebind table')
-        driver_source = driver_source.replace(
-            rebind_marker,
-            rebind_marker + "\nimport runpy as _erhai_runpy\n"
-            "module.KEPT_POINTER_REBINDS += _erhai_runpy.run_path('/project/tools/build-support/collection.py')"
-            "['extra_rebinds']([a for a in sys.argv[1:] if not a.startswith('-')][0], module.fileset_kc)")
-        driver.write_text(driver_source)
+        evict(normalized, kernel, keep, descriptors)
+        copyrights_file = staging / 'copyrights.json'
+        copyrights_file.write_text(json.dumps(copyrights))
         layout = staging / 'segments.json'
-        subprocess.run(['python3', builder / 'k27/kc27-layout.py', normalized, kernel,
-                        '--natives', OBJECTS], check=True)
+        subprocess.run(['python3', KC_DIR / 'kc27-layout.py', normalized, kernel,
+                        '--keep-file', KEEP, '--natives', OBJECTS], check=True)
         # The layout checker estimates headroom using the current kernel's size.
         # Link the collection at the addresses actually used to link the Mach-O.
         segments = tomllib.loads(Path('/project/pins/kernel-build.lock.toml').read_text())['mac17j_segments']
         layout.write_text(json.dumps(dict(DATA_CONST_START=segments['__DATA_CONST'], DATA_START=segments['__KLDDATA'])))
         candidate = staging / 'collection.bin'
         env = dict(os.environ, KC_NATIVE_PLACEMENT='best-fit', KC_SEGADDRS_JSON=str(layout))
-        command = ['python3', builder / 'k27/kc-build273-piano.py', normalized, kernel, candidate, '--keep', *keep,
-                   '--native', *specs]
+        command = ['python3', KC_DIR / 'kc-build273.py', normalized, kernel, candidate,
+                   '--copyrights', copyrights_file, '--keep', *keep, '--native', *specs]
         with (Path('/build') / f'collection{suffix}.log').open('w') as report:
             subprocess.run(command, env=env, check=True, stdout=report, stderr=subprocess.STDOUT)
         for line in (Path('/build') / f'collection{suffix}.log').read_text().splitlines():
