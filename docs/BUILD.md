@@ -109,7 +109,7 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 tools/build boot --inputs /path/to/inputs --output /path/to/build
 ```
 
-入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译原生驱动，链接 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
+入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译原生驱动，经仓内 `tools/build-support/kc/` 链接器脚本生成 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
 
 打包已配好的桌面时，加 `--persistent-data --data-seed /path/to/scratch-disk.img --project-image /path/to/scratch-project.img --trust-cache /path/to/graphics.trustcache --root-image /path/to/disk.img`。空种子、项目映像和信任缓存须与准备好的系统盘匹配。`desktop` 会自动生成相互匹配的输入。
 
@@ -231,7 +231,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 桌面启动配方默认启用以下四项原生子系统，完整启动参数以 [`tools/build`](../tools/build) 为准（命令行超过 896 字节上限时，`tools/boot-build-kc.py` 自动将溢出参数写入 ADT `/chosen/erhai-boot-args`，由 XNU `PE_boot_args_extend()` 合并至 4096 字节缓冲区）：
 
-- **原生显示链（`Sm8750Dpu` + `NativeGopDisplay`）**：启用 4 条 VIG 管线零拷贝 `'&BGA'` 帧翻转与 DSPP 色彩矩阵（适配 macOS 27.3 120 字节 `IOMFBColorFixedMatrix`），ADT `gop.toml` 声明面板物理尺寸 `274x193 mm`。
+- **原生显示链（`Sm8750Dpu` + `NativeGopDisplay`）**：启用 4 条 VIG 主管线零拷贝 `'&BGA'` 帧翻转、`DMA4+DMA5` 硬件光标平面（`IOMFBNumLayers.MaxNumLayers=2`）与 DSPP 色彩矩阵（适配 macOS 27.3 120 字节 `IOMFBColorFixedMatrix`），ADT `gop.toml` 声明面板物理尺寸 `274x193 mm`。
 - **硬件视频编解码（`Sm8750Video` SM8750 Iris VPU 3.5 + VideoToolbox）**：默认在开机时保留解码器的 256 MiB DMA 缓冲并将硬件解码器发布到 VideoToolbox（`kern.sm8750_video_vt` 为 `2`；如需退回软件解码并跳过 256 MiB 缓冲，改用 `sm8750-video-vt=0`）。`vpu35_4v.mbn` 固件随仓提供（位于 `firmware/vendor/erhai/Sm8750Video/vpu35_4v.mbn`，哈希钉在 `pins/vendor-firmware.lock.toml`），构建时核对哈希并打入项目映像的 `/Library/Firmware/Sm8750Video/vpu35_4v.mbn`，所有启动路径自动携带，无须手工提取。
 - **传感器、自动亮度与自动旋屏（`Sm8750Sensors` + `Sm8750Rotate`）**：将环境光传感器发布为原生 `IOHIDEventService` 交给 CoreBrightness 自动调节亮度。安装器和 `update` 会自动读取本机校准、生成私有 `erhai-sensors.pack` 并写入 `macos_esp` 的 `/EFI/DARWIN/erhai-sensors.pack`；手动生成用 `python3 drivers/soc/sensors/make-erhai-sensor-pack.py`（**切勿提交到公开仓**）。自动旋屏守护进程 `sm8750-rotated` 与 `ErhaiTouchHID` 四角度触控旋转随项目映像构建并经 `tools/install update` 升级；独立 `tools/build rotate` 仅作开发调试。
 - **USB-C 主机角色与 Apple xHCI（`Sm8750UsbHost` + `Sm8750XhciHost`）**：通过 `ErhaiPower` 共享 UCSI 与端口事件在设备模式（NCM/HID）与主机模式（`Sm8750XhciHost`，`AppleUSBXHCI` 子类）间切换。
