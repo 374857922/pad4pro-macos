@@ -29,12 +29,15 @@ if (!$forever && open(my $ba, '-|', '/usr/sbin/sysctl', '-n', 'kern.bootargs')) 
     close $ba;
     $forever = 1 if defined $line && $line =~ /\berhai-watch-forever=1\b/;
 }
-my $boot_time = 0;
-if (open(my $bt, '-|', '/usr/sbin/sysctl', '-n', 'kern.boottime')) {
-    my $line = <$bt>;
-    close $bt;
-    $boot_time = $1 if defined $line && $line =~ /\bsec\s*=\s*(\d+)/;
+sub read_boot_time {
+    if (open(my $bt, '-|', '/usr/sbin/sysctl', '-n', 'kern.boottime')) {
+        my $line = <$bt>;
+        close $bt;
+        return $1 if defined $line && $line =~ /\bsec\s*=\s*(\d+)/;
+    }
+    return 0;
 }
+my $boot_time = read_boot_time();
 if ($watch) {
     # Release rc.server only after its child has left the boot task's process group.
     pipe(my $reader, my $writer) or die "pipe: $!";
@@ -141,6 +144,8 @@ sub new_reports {
         %incomplete = ();
         return 0;
     }
+    my $bt = read_boot_time();
+    $boot_time = $bt if $bt;
     my @roots = grep { -d $_ } ('/Library/Logs/DiagnosticReports', '/private/var/db',
         '/private/var/mobile/Library/Logs/CrashReporter', glob('/Users/*/Library/Logs/DiagnosticReports'));
     my (@paths, %modified, %stamp);

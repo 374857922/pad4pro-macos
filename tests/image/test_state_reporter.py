@@ -104,7 +104,9 @@ if [ "$1" = "-n" ] && [ "$2" = "kern.bootargs" ]; then
     exit 0
 fi
 if [ "$1" = "-n" ] && [ "$2" = "kern.boottime" ]; then
-    printf '{{ sec = {boot_time}, usec = 0 }} Thu Jan  1 00:00:00 1970\\n'
+    bt={boot_time}
+    [ -f "$STUB_ROOT/boot_time" ] && read -r bt < "$STUB_ROOT/boot_time"
+    printf '{{ sec = %s, usec = 0 }} Thu Jan  1 00:00:00 1970\\n' "$bt"
     exit 0
 fi
 echo "kern.maxvnodes: 1000"
@@ -379,6 +381,32 @@ fi
             self.assertIn('ERHAI-CRASH process=LegacyApp', out)
             self.assertNotIn('ERHAI-STATE settled', out)
             self.assertEqual(len(re.findall(r'^ERHAI-STATE uptime_s=', out, re.M)), 4)
+
+    def test_backward_clock_step_refreshes_boottime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stepped_crash = root / 'lib-diag/AfterNtpStep.ips'
+            body = make_crash_ips('AfterNtpStep')
+            stepped_bt = BOOT_TIME - 60
+            # Pass 2 simulates NTP stepping the clock back 60 s (XNU shifts kern.boottime
+            # identically) and a crash occurring immediately afterwards.
+            ps_script = f'''
+count_file="$STUB_ROOT/ps_count"
+n=$(cat "$count_file" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$count_file"
+if [ "$n" -eq 2 ]; then
+    echo {stepped_bt} > "$STUB_ROOT/boot_time"
+    cat <<'CRASH' > "{stepped_crash}"
+{body}CRASH
+    python3 -c 'import os; os.utime({str(stepped_crash)!r}, ({stepped_bt + 5}, {stepped_bt + 5}))'
+fi
+{HEALTHY_PS}
+'''
+            rc, err, out = run_reporter(root, ['--watch'], ps_script, max_passes=6)
+            self.assertEqual(rc, 0, err)
+            self.assertIn('ERHAI-CRASH process=AfterNtpStep', out)
+            self.assertIn('ERHAI-STATE settled', out)
 
 
 if __name__ == '__main__':
