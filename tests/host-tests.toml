@@ -1975,3 +1975,19 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/simdgroup_matrix_expressions.py us
 MATRIX_EXPRESSIONS="$OUT/expressions.rs" rustc --edition 2021 -D warnings --test tests/metal/test_simdgroup_matrix_shuffle_xor.rs -o "$OUT/t"
 "$OUT/t"
 '''
+
+[[test]]
+name = "metal-host-in-place-tile-store-bounds"
+paths = [
+  "userland/metal/patches/host-in-place-tile-store-bounds.patch",
+  "userland/metal/patches/series",
+  "tests/metal/host_tile_store_bounds.py",
+  "tests/metal/test_host_tile_store_bounds.rs",
+]
+run = '''
+PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/host_tile_store_bounds.py \
+  userland/metal/patches/host-in-place-tile-store-bounds.patch > "$OUT/host_tile_store_bounds.rs"
+HOST_TILE_STORE_BOUNDS="$OUT/host_tile_store_bounds.rs" rustc --edition 2021 --test \
+  tests/metal/test_host_tile_store_bounds.rs -o "$OUT/t"
+"$OUT/t"
+'''
