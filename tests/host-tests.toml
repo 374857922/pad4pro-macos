@@ -237,6 +237,11 @@ paths = ["userland/wifi-services/sm8750-wifi-supplicant/"]
 run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/wifi-services/sm8750-wifi-supplicant/tests/sae_host.c -o $OUT/sae_host && $OUT/sae_host"
 
 [[test]]
+name = "wifi-awdl-abi"
+paths = ["drivers/soc/wifi/abi/", "drivers/soc/wifi/tooling/"]
+run = "python3 drivers/soc/wifi/tooling/awdl-abi.py self-test"
+
+[[test]]
 name = "camera"
 paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
 run = '''
