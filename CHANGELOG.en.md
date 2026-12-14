@@ -3,6 +3,19 @@
 
 [中文](CHANGELOG.md)
 
+## 0.10.1
+
+2026-12-14
+
+This is a fix release that keeps fast charging running after pressing the power key or closing the keyboard cover while plugged in, and merges community fixes across stylus input, Bluetooth pairing, the on-screen keyboard, Metal graphics, display color matrices, Wi‑Fi and the state reporter. Upgrade from `0.8.2`, `0.9.x` or `0.10.0` with `tools/install update`.
+
+- **Charging with the screen off or cover closed** (#257): fixes chargers dropping to 0 W after a short power-key press or closing the keyboard cover while plugged in. The charge pump driver now joins the system power tree so it suspends only for real deep sleep and hands charging back cleanly to the main charger path, rather than stopping during dark wake. Thanks to @Rain2877 for the report.
+- **Stylus writing and on-screen keyboard** (#239, #240, #241, #242): supports all six pen types reported by the touch controller and ignores pen-ID frames that do not signal pen lift, fixing broken or interrupted writing on the OnePlus Pencil Pro; the on-screen keyboard now classifies external keyboards by their primary device usage so Bluetooth active pens with auxiliary keyboard usages no longer hide it. Thanks to @snwct.
+- **Bluetooth pairing** (#237, #238): constructs the Bluetooth HCI shim properly during startup and drops a stale readiness flag, fixing passive pairing failures with some Bluetooth Low Energy 5.0 peripherals. Thanks to @snwct.
+- **Graphics and display** (#198, #233, #251, #256, #259): adds uniform simdgroup matrix multiply-add translation in Metal for graphics and machine-learning workloads (#256); bounds writable in-place textures to tile-store and buffer limits, fixing heap-corruption crashes in processes such as icon cache generation (#198, #259); and accepts identity color matrices cleanly when hardware color correction is inactive, avoiding spurious color-matrix errors during typing or window updates (#233, #251). Thanks to @wuyi-levard and @jimdeng1221.
+- **Wi‑Fi stability and channel reporting** (#246, #247, #248): returns owned receive-exception link descriptors to the hardware pool instead of leaking them (#246); replaces stale scan entries when an access point changes its advertised network name (#247); and reports the wireless firmware's actual regulatory channels and bandwidths to macOS while fixing a channel-list stride overflow (#248). Thanks to @snwct.
+- **State reporter** (#253, #254): fixes the background state reporter failing to settle and staying at high CPU when old crash or non-crash diagnostic files are present, and refreshes boot time on each scan so backward clock adjustments after boot do not hide new crash reports. Thanks to @snwct.
+
 ## 0.10.0
 
 2026-12-14
