@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: BSD-2-Clause-Patent
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Read 4:2:0 YCbCr IOSurfaces with code-value formats 540 and 543 (RGB8, RGB10) in place, including texture2d.read(), with the
+surface's colour matrix. ClampToZero and ClampToBorderColor sample these as ClampToEdge (no real-Mac reference yet).
+
 diff --git a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs
 index 2e4be46..e1fff41 100644
 --- a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs
