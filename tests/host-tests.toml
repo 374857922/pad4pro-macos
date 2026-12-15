@@ -2089,3 +2089,19 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/ycbcr_in_place_frontend.py "$OUT"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" tests/metal/test_ycbcr_in_place_frontend.cpp -o "$OUT/t"
 "$OUT/t"
 '''
+
+[[test]]
+name = "metal-memory-reclaim"
+paths = [
+  "userland/metal/patches/reclaim-preallocated-and-ahead-blocks.patch",
+  "userland/metal/patches/series",
+  "tests/metal/memory_reclaim.py",
+  "tests/metal/test_memory_reclaim.rs",
+]
+run = '''
+PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/memory_reclaim.py \
+  userland/metal/patches/reclaim-preallocated-and-ahead-blocks.patch > "$OUT/memory_reclaim.rs"
+MEMORY_RECLAIM_HELPERS="$OUT/memory_reclaim.rs" rustc --edition 2021 -D warnings --test \
+  tests/metal/test_memory_reclaim.rs -o "$OUT/t"
+"$OUT/t"
+'''
