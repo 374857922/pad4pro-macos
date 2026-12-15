@@ -3,3 +3,5 @@
 *.patch -whitespace
 # Independent branches appending kernel patches to series keep both lines on merge.
 kernel/patches/*/series merge=union
+# Ensure shell/initramfs scripts and patches never acquire CRLF on Windows/WSL checkouts.
+* text=auto eol=lf

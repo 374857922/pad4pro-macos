@@ -201,13 +201,67 @@ class Serial:
             output += line + b'\n'
 
     def download(self, remote, local):
-        """Copy a tablet file or partition to the host, compressed on the tablet: partitions are mostly
-        padding and payloads mostly compressible, so a few times less crosses the line."""
-        encoded = self.run(f'gzip -c <{quote(remote)} | base64', timeout=600, label=f'download {remote} -> {local}')
+        """Copy a tablet file or partition to the host, compressed on the tablet and streamed in bounded pieces.
+        Chunking with per-piece SHA-256 verification prevents USB-CDC host driver RX ring overruns (e.g. Windows
+        usbser.sys) during large 100 MiB partition backups while preserving exact end-to-end integrity."""
+        piece = 512 << 10
+        tmp_expr = 'd=/run; [ -w "$d" ] || d=/tmp; f="$d/.erhai-dl.gz"'
         try:
-            data = gzip.decompress(base64.b64decode(encoded))
-        except (binascii.Error, EOFError, OSError, zlib.error) as error:
+            meta = self.run(
+                f'{tmp_expr}; rm -f "$f"; gzip -c <{quote(remote)} >"$f" && stat -c %s "$f" && sha256sum "$f"',
+                timeout=600,
+                label=f'download {remote} -> {local}',
+            )
+            lines = [ln.strip() for ln in meta.splitlines() if ln.strip()]
+            total = int(lines[-2])
+            want_gz_sha = lines[-1].split()[0]
+        except Exception as error:
             raise RuntimeError(f'Download of {remote} failed: {error}') from None
+
+        import hashlib
+        chunks = bytearray()
+        offset = 0
+        block = 0
+        shown = 0
+        try:
+            while offset < total:
+                last_err = None
+                for _attempt in range(3):
+                    try:
+                        out = self.run(
+                            f'{tmp_expr}; dd if="$f" of="$f.p" bs={piece} skip={block} count=1 2>/dev/null && '
+                            f'sha256sum "$f.p" && base64 <"$f.p"; rm -f "$f.p"',
+                            timeout=180,
+                            quiet=True,
+                        )
+                        first, _, body = out.partition('\n')
+                        part_sha = first.split()[0]
+                        raw = base64.b64decode(body)
+                        if hashlib.sha256(raw).hexdigest() != part_sha:
+                            raise ValueError('chunk digest mismatch')
+                        chunks.extend(raw)
+                        offset += len(raw)
+                        block += 1
+                        if total >= (2 << 20) and offset * 5 // total > shown:
+                            shown = offset * 5 // total
+                            print(f'SERIAL download {offset * 100 // total}% ({offset} of {total} gz bytes)', flush=True)
+                        last_err = None
+                        break
+                    except (binascii.Error, ValueError, RuntimeError) as error:
+                        last_err = error
+                if last_err is not None:
+                    raise RuntimeError(f'Download of {remote} failed: {last_err}') from None
+            if len(chunks) != total or hashlib.sha256(chunks).hexdigest() != want_gz_sha:
+                raise RuntimeError(f'Download of {remote} failed: compressed stream digest mismatch')
+            try:
+                data = gzip.decompress(bytes(chunks))
+            except (EOFError, OSError, zlib.error) as error:
+                raise RuntimeError(f'Download of {remote} failed: {error}') from None
+        finally:
+            try:
+                self.run(f'{tmp_expr}; rm -f "$f" "$f.p"', timeout=30, quiet=True)
+            except Exception:
+                pass
         with Path(local).open('xb') as stream:
             stream.write(data)
             stream.flush()
