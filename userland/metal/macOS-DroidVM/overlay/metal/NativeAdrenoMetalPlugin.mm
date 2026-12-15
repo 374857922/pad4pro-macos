@@ -315,8 +315,12 @@ static id deviceForPort(io_service_t port)
         }
         uint64_t registryID = 0;
         IORegistryEntryGetRegistryEntryID(port, &registryID);
-        // The display takes plain rows: no Apple framebuffer or IOSurface compression, which this GPU does not write.
-        setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
+        // The display takes plain rows: no Apple framebuffer or IOSurface compression, which this GPU does not write. QuartzCore reads
+        // the preferences once (CADeviceUseCompression, CADeviceUseFramebufferCompression) wherever it would choose a compressed format.
+        // Only WindowServer's display code reads the variable, which also lets it detach a layer it gives an uncompressed format; in an
+        // app, a setenv here races the app's threads reading the environment.
+        if (window)
+            setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
         CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
         CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
         // The system shader cache (NativeMetal SharedShaderCache.h): /Library/GPUBundles/NativeAdrenoMetal.cache, which every sandbox that
