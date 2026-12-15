@@ -32,7 +32,6 @@ enum class StopReason : uint8_t {
     ChargeStop,
     EptFault,
     EptLvp,
-    Timeout,
 };
 
 inline const char *phaseName(Phase p)
@@ -62,7 +61,6 @@ inline const char *stopReasonName(StopReason r)
     case StopReason::ChargeStop: return "charge-stop";
     case StopReason::EptFault: return "ept-fault";
     case StopReason::EptLvp: return "ept-lvp";
-    case StopReason::Timeout: return "timeout";
     }
     return "unknown";
 }
@@ -317,7 +315,6 @@ private:
         frameCheck_ = 0;
         frameAddr_ = 0;
         lvpRetried_ = false;
-        chargeStartMs_ = 0;
     }
 
     void quiesceChip()
@@ -524,7 +521,6 @@ private:
             st_.charging = false;
             st_.txVoltageMv = 0;
             st_.txCurrentMa = 0;
-            chargeStartMs_ = 0;
             st_.full = f.soc >= 100u;
             st_.stopReason = st_.full ? StopReason::Full : StopReason::ChargeStop;
         } else if (f.kind == AskKind::MacCheck) {
@@ -550,7 +546,6 @@ private:
             st_.charging = false;
             st_.txVoltageMv = 0;
             st_.txCurrentMa = 0;
-            chargeStartMs_ = 0;
             st_.stopReason = StopReason::EptFault;
         } else if (ept & kEptLvpBit) {
             hw_.setOffState(hw_.ctx, true);
@@ -569,7 +564,7 @@ private:
         }
     }
 
-    void handleIrq(uint64_t nowMs)
+    void handleIrq()
     {
         ++st_.irqCount;
         // Stock & cps8601.c:907-913 order: clear pending first, read 16-bit status, ack by writing status back.
@@ -587,7 +582,6 @@ private:
             if (!read16(kRegPingWidth, &width)) st_.pingWidth = width;
             st_.attached = true;
             st_.charging = true;
-            chargeStartMs_ = nowMs;
             wantHboostCode_ = cfg_.hboostAttachCode;
             hboostRound_ = 0;
             hboostRetryAtMs_ = 0;
@@ -627,16 +621,7 @@ private:
 
     uint32_t stepRunning(uint64_t nowMs, const erhaipower::PenHboostState &hb, bool irqPending)
     {
-        if (irqPending) handleIrq(nowMs);
-
-        if (st_.attached && st_.charging && chargeStartMs_ != 0 && nowMs >= chargeStartMs_ + kMaxChargeMs) {
-            hw_.setOffState(hw_.ctx, true);
-            st_.charging = false;
-            st_.txVoltageMv = 0;
-            st_.txCurrentMa = 0;
-            chargeStartMs_ = 0;
-            st_.stopReason = StopReason::Timeout;
-        }
+        if (irqPending) handleIrq();
 
         // Complete or time out any in-flight hboost transition.
         if (hboostReqSeq_ != 0) {
@@ -654,7 +639,6 @@ private:
                             hw_.setOffState(hw_.ctx, false);
                             st_.charging = true;
                             st_.stopReason = StopReason::None;
-                            if (chargeStartMs_ == 0) chargeStartMs_ = nowMs;
                         }
                         if (st_.charging && st_.stopReason == StopReason::None) sampleTxTelemetry();
                     }
@@ -701,7 +685,6 @@ private:
         else if ((st_.hboostCode != wantHboostCode_ || hboostForceRetry_) && hboostRound_ < kHboostMaxRounds &&
                  hboostRetryAtMs_ > nowMs)
             soonest(hboostRetryAtMs_);
-        if (st_.attached && st_.charging && chargeStartMs_ != 0) soonest(chargeStartMs_ + kMaxChargeMs);
         return next;
     }
 
@@ -724,7 +707,6 @@ private:
     uint64_t frameAddr_ = 0;
     uint64_t deadlineMs_ = 0;
     uint64_t hboostRetryAtMs_ = 0;
-    uint64_t chargeStartMs_ = 0;
 };
 
 }  // namespace erhaipencharger

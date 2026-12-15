@@ -71,8 +71,6 @@ constexpr uint32_t kHboostRetryMs = 500u;
 // cps8601.c:1028-1034: up to 3 bring-up retries spaced 15 s apart on early ADSP/I2C failure.
 constexpr unsigned kInitMaxRetries = 3u;
 constexpr uint32_t kInitRetryMs = 15000u;
-// stock oplus_wireless_pen.ko cps_wls_chrg_probe: default tx,enable_expired_time = 120 minutes.
-constexpr uint64_t kMaxChargeMs = 120ULL * 60ULL * 1000ULL;
 
 // ASK packet headers (cps8601.c:842-884; stock cps_wls_irq_handler).
 constexpr uint8_t kAskHdrMac = 0x48u;

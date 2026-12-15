@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host tests for the CPS8601 inductive pen charger state machine, 16-bit BE TimedI2c wire
-// framing, ASK MAC/SOC codec, EPT/LVP protection, 120-minute timeout, charger_pd recovery,
+// framing, ASK MAC/SOC codec, EPT/LVP protection, no charge time limit, charger_pd recovery,
 // and s2idle suspend/resume contract.
 #include <assert.h>
 #include <stdint.h>
@@ -774,7 +774,7 @@ void testEptLvpSingleRetryAndSecondInhibit()
     assert(s.status().stopReason == StopReason::EptLvp);
     assert(rig.hboostCodes.size() == reqsBefore + 1 && rig.lastHboostCode == 160u);
 
-    // Retry ACK succeeds -> releases off_state=0 and resumes charging WITHOUT extending 120-min cap.
+    // Retry ACK succeeds -> releases off_state=0 and resumes charging with no timed transition pending.
     now += 5;
     hb.doneSeq = rig.nextSeq;
     hb.doneCode = 160u;
@@ -782,7 +782,7 @@ void testEptLvpSingleRetryAndSecondInhibit()
     const uint32_t d = s.step(now, hb, false);
     assert(!rig.offState && s.status().charging && s.status().stopReason == StopReason::None);
     assert(s.status().txVoltageMv == 9900u && s.status().txCurrentMa == 120u);
-    assert(d == kMaxChargeMs - 10u);
+    assert(d == Session::kIdle);
 
     // Second LVP on the same attach MUST NOT retry again; stays safely inhibited.
     rig.set16(kRegIrqStatus, kIrqChgState);
@@ -791,7 +791,7 @@ void testEptLvpSingleRetryAndSecondInhibit()
     assert(rig.offState && !s.status().charging && s.status().stopReason == StopReason::EptLvp);
 }
 
-void testChargeTimeoutAndMislocated()
+void testNoChargeCutoffAndMislocated()
 {
     MockRig rig;
     Session s(rig.hw(), kBoardConfig);
@@ -813,16 +813,20 @@ void testChargeTimeoutAndMislocated()
     (void)s.step(now, hb, true);
     assert(s.status().mislocated && s.status().mislocatedCount == 1u);
 
-    // 1 ms before 120-minute cap: still charging.
-    now = startMs + kMaxChargeMs - 1;
-    assert(s.step(now, hb, false) == 1u);
+    // Attached and charging with no timed transition pending: only the pen or a fault ends the transfer.
+    rig.set16(kRegTxVoltage, 9900u);
+    rig.set16(kRegTxCurrent, 120u);
+    now += 1;
+    assert(s.step(now, hb, false) == Session::kIdle);
     assert(s.status().charging && !rig.offState);
 
-    // At 120 minutes: stops charging via off_state=1.
-    now = startMs + kMaxChargeMs;
+    // A day after attach: still charging, and an interrupt still samples the TX telemetry.
+    now = startMs + 24ULL * 60ULL * 60ULL * 1000ULL;
     assert(s.step(now, hb, false) == Session::kIdle);
-    assert(rig.offState && !s.status().charging && s.status().stopReason == StopReason::Timeout);
-    assert(s.status().txVoltageMv == 0u && s.status().txCurrentMa == 0u);
+    assert(s.status().charging && !rig.offState && s.status().stopReason == StopReason::None);
+    rig.set16(kRegIrqStatus, kIrqPingOk);
+    (void)s.step(now, hb, true);
+    assert(s.status().txVoltageMv == 9900u && s.status().txCurrentMa == 120u);
 }
 
 void testSuspendResumeAndPdRestartMidInit()
@@ -1208,7 +1212,7 @@ int main()
     testDetachBeforeAttachAckSerializesHboost();
     testEptFaultHighByteAndCtrlSafety();
     testEptLvpSingleRetryAndSecondInhibit();
-    testChargeTimeoutAndMislocated();
+    testNoChargeCutoffAndMislocated();
     testSuspendResumeAndPdRestartMidInit();
     testResetHighLatchedIrqNotLost();
     testCoalescedDetachWithEptAndSocStop();
