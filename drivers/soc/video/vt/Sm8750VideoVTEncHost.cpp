@@ -201,7 +201,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
         // reject any non-default-cacheable page so readSurfaceIntoRaw() falls back
         // to createMappingInTask(), honoring pmap_cache_attributes(pn).
         if (!enc::cacheablePhysicalRun(pa, uint64_t(run),
-                                       [](uint64_t p) { return pmap_cache_attributes(ppnum_t(p >> 12)); },
+                                       [](uint64_t p) { return pmap_cache_attributes(ppnum_t(atop(p))); },
                                        VM_WIMG_MASK, VM_WIMG_USE_DEFAULT, VM_WIMG_COPYBACK))
           return false;
         curOff = offset;

@@ -208,37 +208,33 @@ constexpr const char *kArcMxc = "mxc.lvl", *kArcMmcx = "mmcx.lvl", *kBcmMm1 = "M
 // Corners (RPMH_REGULATOR_LEVEL_*; DT rpmhpd opp table): what V1-V3 need. VIDEO_CC itself: MMCX and MXC at low_svs (its
 // required-opps); the 240 MHz OPP: MXC svs (0x80), MMCX low_svs_d1 (0x38). So MXC >= 0x80, MMCX >= 0x40.
 constexpr uint32_t kVlvlLowSvsD1 = 0x38, kVlvlLowSvs = 0x40, kVlvlSvs = 0x80,
-                   kVlvlNom = 0x100, kVlvlNomL1 = 0x140;
+                   kVlvlNom = 0x100, kVlvlNomL1 = 0x140, kVlvlTurbo = 0x180;
 constexpr uint32_t kMxcNeed = kVlvlSvs, kMmcxNeed = kVlvlLowSvs;
 // SM8750 Iris VPU 3.5 OPP points used by Sm8750Video (videocc-sm8750.c ftbl_video_cc_mvs0_clk_src
-// + DT iris_opp_table). All entries stay at or below kMmcxDisplayFloor (NOM_L1 = 0x140); 630 MHz (TURBO) is excluded.
+// + DT iris_opp_table). MMCX is voted max(this, kMmcxDisplayFloor), so an OPP above the display's floor only raises it.
 struct VideoOpp {
   uint32_t coreMHz;
   uint32_t pllL, pllAlpha;
   uint32_t mxcVlvl, mmcxVlvl;
 };
-constexpr unsigned kVideoOppCount = 3;
+constexpr unsigned kVideoOppCount = 4;
 constexpr VideoOpp kVideoOpps[kVideoOppCount] = {
   {240, 0x25, 0x8000, kVlvlSvs, kVlvlLowSvs},  // PLL0 720 MHz / 3 (boot/idle default)
   {338, 0x34, 0xd000, kVlvlSvs, kVlvlLowSvs},  // PLL0 1014 MHz / 3 (<= 1080p, 0 extra rail voltage)
-  {570, 0x59, 0x1000, kVlvlNom, kVlvlNomL1},   // PLL0 1710 MHz / 3 (> 1080p, fits display MMCX floor)
+  {570, 0x59, 0x1000, kVlvlNom, kVlvlNomL1},   // PLL0 1710 MHz / 3 (> 1080p)
+  {630, 0x62, 0x7000, kVlvlNom, kVlvlTurbo},   // PLL0 1890 MHz / 3 (> DCI 4K)
 };
 inline unsigned selectOppIndex(uint32_t width, uint32_t height)
 {
   const uint64_t px = uint64_t(width) * uint64_t(height);
   if (!px) return 0u;
-  // > 1080p coded (4K/8K decode & 4K encode): 570 MHz (MXC NOM, MMCX <= display floor NOM_L1).
-  // <= 1080p coded (1920x1088): 338 MHz (+41% over 240 MHz with 0 extra MXC/MMCX rail voltage).
-  return px > (1920ull * 1088ull) ? 2u : 1u;
+  // The core's top OPP for 8K-class sizes; 570 MHz up to DCI 4K; 338 MHz (no extra rail voltage over 240) up to 1080p.
+  return px > (4096ull * 2176ull) ? 3u : px > (1920ull * 1088ull) ? 2u : 1u;
 }
 // MMCX also feeds the boot framebuffer's display (DT mdss: power-domain MMCX; the MDP's OPP at 575 MHz requires NOM_L1, which
 // ABL leaves it at; docs/drivers/gpu.md). Nothing natively votes MMCX, and a DRV-2 vote replaces the DRV's earlier one: a vote below
 // NOM_L1 could take the display's rail away. So the MMCX vote is never below this floor and is never lowered under it.
 constexpr uint32_t kMmcxDisplayFloor = kVlvlNomL1;
-static_assert(kVideoOpps[0].mmcxVlvl <= kMmcxDisplayFloor &&
-              kVideoOpps[1].mmcxVlvl <= kMmcxDisplayFloor &&
-              kVideoOpps[2].mmcxVlvl <= kMmcxDisplayFloor,
-              "every VPU OPP must fit within kMmcxDisplayFloor");
 // BCM MM1 (qnm_video_mvp, qns_mem_noc_sf; bcm-voter.c bcm_aggregate_mask: x 0, y enable_mask when any of its nodes has bandwidth):
 // on = commit | valid | y 1, off = commit only (valid 0). The display rides MM0; the path's SH1 (qnm_mnoc_sf, also chm_apps: the
 // CPUs' own traffic, so necessarily on), SH0/MC0/ACV (DDR: Sm8750Gpu's host vote or the boot's, both above anything V1-V3 move) and

@@ -2321,7 +2321,8 @@ static void testOppScaling()
   CHECK(selectOppIndex(1920, 1080) == 1);
   CHECK(selectOppIndex(3840, 2160) == 2);
   CHECK(selectOppIndex(4096, 2160) == 2);
-  CHECK(selectOppIndex(7680, 4320) == 2);
+  CHECK(selectOppIndex(4096, 2176) == 2);
+  CHECK(selectOppIndex(7680, 4320) == 3);
 
   Run x(6);
   auto &m = *x.m;
