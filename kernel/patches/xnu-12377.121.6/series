@@ -153,3 +153,4 @@ local/config-adopt-macos-vm-options-and-encrypted-swap.patch
 local/vm-restore-macos-swap-budget-and-kva-bounded-compressor.patch
 local/vm-scale-compressor-free-reserved-limit-4k-parity.patch
 local/arm64-user-ssbs-default.patch
+local/arm64-commpage-crypto-from-isar0.patch
