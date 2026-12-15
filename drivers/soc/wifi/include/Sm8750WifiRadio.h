@@ -19,6 +19,9 @@ extern "C" {
 #define SM8750_WIFI_AWDL_MAX_ACTION 2048u
 #define SM8750_WIFI_AWDL_MAX_TEMPLATE 2048u
 #define SM8750_WIFI_AWDL_MAX_PAYLOAD 1500u
+// The PSF period an AWDL master keeps, in TU (OWL, seemoo-lab/owl src/state.c PSF_INTERVAL_MASTER_TU): the afPeriod of our
+// Synchronization Parameters TLV and the interval the sync template is sent at.
+#define SM8750_WIFI_AWDL_PSF_INTERVAL_TU 110u
 
 struct sm8750_wifi_awdl_config {
   uint32_t enabled;            // 0 = tear down AWDL VDEV deterministically, 1 = bring up / update

@@ -53,7 +53,7 @@ constexpr uint8_t kDefaultAwdlBssid[6] = {0x00u, 0x25u, 0x00u, 0xffu, 0x94u, 0x7
 constexpr uint32_t kDefaultMaxPeerCache = 8u;     // IO80211P2PDataPathManager expects 1..8
 constexpr uint32_t kMaxSyncTemplateBytes = SM8750_WIFI_AWDL_MAX_TEMPLATE;  // 2048 B
 constexpr size_t kChanSeqBytes = 0x190u;          // apple80211_awdl_sync_channel_sequence (400 B)
-constexpr uint32_t kDefaultPsfIntervalMs = 110u;  // Standard AWDL PSF period (~110 TU)
+constexpr uint32_t kDefaultPsfIntervalMs = SM8750_WIFI_AWDL_PSF_INTERVAL_TU * 1024u / 1000u;   // 1 TU = 1024 us
 constexpr uint32_t kAwdlRole = 6u;                // APPLE80211_VIF_AWDL
 constexpr uint32_t kSubfamilyWifi = 3u;           // IFNET_SUBFAMILY_WIFI
 constexpr uint32_t kMediaWifiAuto = 0x80u;        // IFM_IEEE80211 | IFM_AUTO
@@ -1164,7 +1164,7 @@ inline uint32_t buildAwdlActionFrame(const State &s, const uint8_t selfMac[6], c
   sp[0x06u] = ch;                                // masterChannel
   sp[0x07u] = 0u;                                // guardTime
   storeU16(sp, 0x08u, 16u);                      // awPeriod (16 TU)
-  storeU16(sp, 0x0au, 110u);                     // afPeriod (110 TU)
+  storeU16(sp, 0x0au, SM8750_WIFI_AWDL_PSF_INTERVAL_TU);   // afPeriod
   storeU16(sp, 0x0cu, 0x1800u);                  // awdlFlags
   storeU16(sp, 0x0eu, 16u);                      // awExtLength (checked == 16 by IO80211AWDLPeer)
   storeU16(sp, 0x10u, 16u);                      // awComLength

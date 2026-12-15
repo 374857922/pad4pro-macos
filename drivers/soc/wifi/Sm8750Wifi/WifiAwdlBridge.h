@@ -38,9 +38,8 @@ constexpr uint32_t kAwdlTxReasonTimeout = 0xfffeu;
 constexpr uint32_t kAwdlActionQueueCap = 16;
 constexpr uint32_t kAwdlDataQueueCap = 128;
 constexpr uint32_t kAwdlPeerCmdQueueCap = 16;
-// Default PSF interval matches Apple AWDL afPeriod = 110 TU (~112.64 ms, aligned with
-// Sm8750AirLinkState::kDefaultPsfIntervalMs; docs/architecture / macOS 27.3 IO80211Family).
-constexpr uint32_t kAwdlDefaultSyncIntervalMs = 110;
+// The sync template's period when Sm8750AirLink gives none (1 TU = 1024 us).
+constexpr uint32_t kAwdlDefaultSyncIntervalMs = SM8750_WIFI_AWDL_PSF_INTERVAL_TU * 1024u / 1000u;
 // Bounded WMI step and mgmt TX timeouts derived from Linux ath12k WMI_TIMEOUT_HZ (3000 ms):
 // half-timeout (1500 ms) per non-blocking AWDL bringup step, one-third (1000 ms) per WMI mgmt/data TX slot.
 constexpr uint32_t kAwdlStepTimeoutMs = 1500;
