@@ -90,10 +90,6 @@ struct Gpio {
         io = regs[1];
     }
 
-    // eGPIO bits as found: bit 0 present (TLMM bit 11), bit 1 apps enable (TLMM bit 12).
-    // eGPIO-capable board pins boot at POR 0x801 (present=1, apps enable=0); APSS claims them by
-    // setting kCtlEgpioEnable, matching Linux pinctrl-msm.c (msm_pinmux_set_mux), ErhaiPump and Nt36536.
-    unsigned egpio() const { return (ctl >> 11) & 3u; }
     bool high() const { return (regs[1] & 1u) != 0; }
 
     void write(unsigned word, uint32_t value)
@@ -243,10 +239,6 @@ struct Props {
     {
         if (dict) dict->setObject(key, value ? kOSBooleanTrue : kOSBooleanFalse);
     }
-    void put(const char *key, Props &child)
-    {
-        if (dict && child.dict) dict->setObject(key, child.dict);
-    }
     void publish(IOService *service, const char *key)
     {
         if (dict) service->setProperty(key, dict);
@@ -388,58 +380,32 @@ IOReturn ErhaiPenCharger::sleepEntry(void *target, void *, UInt32 type, IOServic
 
 void ErhaiPenCharger::setUp()
 {
-    Props probe, i2cProp, irqProp, gpioProp;
+    Props probe;
     bool busOk = false;
     if (bus.map(kI2cPins)) {
         bus.snapshot();
-        i2cProp.num("sda-gpio", bus.sda.number);
-        i2cProp.num("scl-gpio", bus.scl.number);
-        i2cProp.num("sda-ctl", bus.sda.ctl);
-        i2cProp.num("scl-ctl", bus.scl.ctl);
-        i2cProp.num("sda-egpio", bus.sda.egpio());
-        i2cProp.num("scl-egpio", bus.scl.egpio());
         // i2c_hub_3 has no clock-frequency override in sm8750-erhai.dts -> 100 kHz standard mode.
         bus.take(timing(erhaipump::kStandardModeNs));
-        i2cProp.num("idle-lines", bus.idle);
         busOk = true;
     } else {
-        i2cProp.text("refused", "TLMM page does not map");
+        probe.text("i2c", "TLMM page does not map");
     }
 
-    struct OutSpec {
-        const char *name;
-        unsigned pin;
-        Gpio *gpio;
-    };
-    const OutSpec outs[4] = {
-        {"sleep", kSleepGpio, &sleepGpio},
-        {"scan", kScanGpio, &scanGpio},
-        {"sw-en", kSwEnGpio, &swEnGpio},
-        {"off-state", kOffStateGpio, &offStateGpio},
-    };
+    Gpio *const outs[4] = {&sleepGpio, &scanGpio, &swEnGpio, &offStateGpio};
+    const unsigned outPins[4] = {kSleepGpio, kScanGpio, kSwEnGpio, kOffStateGpio};
     bool gpiosOk = true;
     for (unsigned i = 0; i < 4; ++i) {
-        Props one;
-        one.num("gpio", outs[i].pin);
-        if (!outs[i].gpio->open(outs[i].pin)) {
-            one.text("refused", "TLMM page does not map");
-            gpiosOk = false;
-        } else {
-            outs[i].gpio->snapshot();
-            one.num("ctl-found", outs[i].gpio->ctl);
-            one.num("egpio", outs[i].gpio->egpio());
-        }
-        gpioProp.put(outs[i].name, one);
+        if (outs[i]->open(outPins[i])) outs[i]->snapshot();
+        else gpiosOk = false;
     }
     if (gpiosOk) {
-        for (unsigned i = 0; i < 4; ++i) outs[i].gpio->takeOutput();
+        for (Gpio *g : outs) g->takeOutput();
+    } else {
+        probe.text("gpios", "TLMM page does not map");
     }
 
     if (irqGpio.open(kIrqGpio)) {
         irqGpio.snapshot();
-        irqProp.num("gpio", kIrqGpio);
-        irqProp.num("ctl-found", irqGpio.ctl);
-        irqProp.num("egpio", irqGpio.egpio());
         // Claim APSS TLMM ownership when eGPIO-capable so summary interrupts route to APSS.
         const uint32_t irqCtl =
             (irqGpio.ctl & ~kCtlConfig) | kCtlPullUp | ((irqGpio.ctl & kCtlEgpioPresent) ? kCtlEgpioEnable : 0u);
@@ -450,20 +416,16 @@ void ErhaiPenCharger::setUp()
         irqAttached = irqPin.open("ErhaiPenCharger", kIrqGpio, reinterpret_cast<uintptr_t>(irqGpio.regs),
                                   sm8750irq::tlmm::Trigger::falling, why, sizeof why, false);
         if (irqAttached) __atomic_store_n(&word, &irqPin.s->gen[irqPin.slot], __ATOMIC_RELEASE);
-        else irqProp.text("why", why);
+        else probe.text("irq", why);
     } else {
-        irqProp.text("refused", "TLMM page does not map");
+        probe.text("irq", "TLMM page does not map");
     }
-    irqProp.flag("attached", irqAttached);
 
     if (busOk && gpiosOk && irqAttached) {
         session = new Session(hardware(), kBoardConfig);
         hardwareOk = session != nullptr;
     }
 
-    probe.put("i2c", i2cProp);
-    probe.put("gpios", gpioProp);
-    probe.put("irq", irqProp);
     probe.flag("ready", hardwareOk);
     probe.publish(this, "PenChargerProbe");
     IOLog("ErhaiPenCharger: %s (i2c %s, gpios %s, irq %s)\n", hardwareOk ? "hardware ready" : "unavailable",
