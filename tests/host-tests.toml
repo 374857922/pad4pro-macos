@@ -1222,9 +1222,18 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 name = "metal-plugin-environment"
 paths = [
   "userland/metal/macOS-DroidVM/",
+  "userland/metal/NativeMetal/",
   "tests/metal/plugin_environment.py",
 ]
 run = "PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/plugin_environment.py"
+
+[[test]]
+name = "metal-shader-disk-cache-dir"
+paths = ["userland/metal/NativeMetal/SharedShaderCache.h", "tests/metal/test_shader_disk_cache_dir.cpp"]
+run = '''
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/metal/NativeMetal tests/metal/test_shader_disk_cache_dir.cpp -o "$OUT/t"
+"$OUT/t"
+'''
 
 [[test]]
 name = "metal-oop-compiler"
@@ -1860,6 +1869,22 @@ for p in userland/turnip/patches/00*.patch; do
   patch --batch --forward -s -p1 -d "$OUT/mesa" -i "$PWD/$p" || exit 1
 done
 PYTHONDONTWRITEBYTECODE=1 python3 tests/turnip/test_autotune_mode.py "$OUT/mesa/src/freedreno/vulkan"
+'''
+
+[[test]]
+name = "turnip-disk-cache-process-dir"
+paths = ["userland/turnip/patches/", "tests/turnip/disk_cache_process_dir.py", "tests/turnip/test_disk_cache_process_dir.c"]
+needs = ["MESA_SOURCE"]
+run = '''
+mkdir "$OUT/mesa"
+git -C "$MESA_SOURCE" archive 6faf5977d56fb4d7b859a6047590e30b2573f811 | tar -x -C "$OUT/mesa"
+for p in userland/turnip/patches/00*.patch; do
+  patch --batch --forward -s -p1 -d "$OUT/mesa" -i "$PWD/$p" || exit 1
+done
+PYTHONDONTWRITEBYTECODE=1 python3 tests/turnip/disk_cache_process_dir.py "$OUT/mesa" > "$OUT/disk_cache_process_dir.inc"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem "$OUT" \
+  tests/turnip/test_disk_cache_process_dir.c -o "$OUT/t"
+"$OUT/t"
 '''
 
 [[test]]

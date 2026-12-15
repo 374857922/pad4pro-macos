@@ -7,6 +7,8 @@ import re
 
 SOURCES = (
     Path('userland/metal/macOS-DroidVM/overlay/metal'),
+    Path('userland/metal/NativeMetal'),
+    Path('userland/metal/NativeMetal/bridge'),
 )
 CALL = re.compile(r'\b(setenv|putenv|unsetenv|set_var|remove_var)\s*\(')
 

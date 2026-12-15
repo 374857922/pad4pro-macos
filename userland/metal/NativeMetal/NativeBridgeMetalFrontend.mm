@@ -7523,7 +7523,12 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  if(gDeviceObject)return gDeviceObject;
  gMissing=missing;gInFlight=[NSMutableSet set];
  nmb_set_panic_note([](const char *what){NBLOG(@"native-metal: %s",what);});
- configureShaderDiskCache(cache ? cache : "");
+ // Turnip takes its shader disk cache directory before the runtime opens it (the same image; this reference is kept).
+ if(void *turnip=loader?dlopen(loader,RTLD_NOW|RTLD_LOCAL):nullptr) {
+  const std::string dir=shaderDiskCacheDirectory(cache ? cache : "");
+  if(auto setDir=(void (*)(const char *))dlsym(turnip,"tu_darwin_set_shader_cache_dir"))setDir(dir.empty()?nullptr:dir.c_str());
+  else NBLOG(@"native-metal: %s has no tu_darwin_set_shader_cache_dir",loader);
+ }
  if(cache && *cache)gCacheRoot=cache;
  const bool renderStderr=diagOn() && nativeIsRenderServer();
  if(diagOn() && !gCacheRoot.empty() && (renderStderr || (getenv("NATIVE_METAL_DUMP_CB") && !strcmp(getprogname(),"iconservicesagent")))) {
