@@ -15,14 +15,21 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 
+// macOS 27.3's powerd reads the battery per pack and per bank: the pack's BatteryData, then each AppleSmartBatteryBank child's
+// (_readPackAndBankBatteryData, every 250 ms while a bank is missing). This pack is one bank.
 class AppleSmartBatteryPack : public IOService {
     OSDeclareDefaultStructors(AppleSmartBatteryPack)
 };
 OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
+class AppleSmartBatteryBank : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryBank)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryBank, IOService)
 
 class AppleSmartBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(AppleSmartBattery)
     AppleSmartBatteryPack *pack = nullptr;
+    AppleSmartBatteryBank *bank = nullptr;
     OSString *packSerial = nullptr;
     erhaipower::PackCycles packCycles;
     erhaipower::Reserve reserveState;
@@ -47,6 +54,7 @@ class AppleSmartBattery : public IOPMPowerSource {
     }
 public:
     void free() override {
+        OSSafeReleaseNULL(bank);
         OSSafeReleaseNULL(pack);
         OSSafeReleaseNULL(packSerial);
         IOPMPowerSource::free();
@@ -54,6 +62,7 @@ public:
     void initPackSerial() { packSerial = OSString::withCString(erhaipower::kPackSerial); }
     void registerPack() {
         if (pack) pack->registerService(kIOServiceSynchronous);
+        if (bank) bank->registerService(kIOServiceSynchronous);
     }
     static uint32_t familyCode(erhaipower::AdapterKind k) {
         switch (k) {
@@ -180,15 +189,22 @@ public:
             property("BatteryData", batteryData);
             if (pack) {
                 pack->setProperty("BatteryData", batteryData);
+                bank->setProperty("BatteryData", batteryData);
             } else if (packSerial && packCycles.known) {
                 AppleSmartBatteryPack *candidate = OSTypeAlloc(AppleSmartBatteryPack);
-                if (candidate && candidate->init() &&
+                AppleSmartBatteryBank *child = OSTypeAlloc(AppleSmartBatteryBank);
+                if (candidate && candidate->init() && child && child->init() &&
                     candidate->setProperty("ID", (uint64_t)0, 32) &&
+                    candidate->setProperty("BankCount", (uint64_t)1, 32) &&
                     candidate->setProperty("BatteryData", batteryData) &&
-                    candidate->attach(this)) {
+                    child->setProperty("ID", (uint64_t)0, 32) &&
+                    child->setProperty("BatteryData", batteryData) &&
+                    child->attach(candidate) && candidate->attach(this)) {
                     pack = candidate;
+                    bank = child;
                     newPack = true;
                 } else {
+                    OSSafeReleaseNULL(child);
                     OSSafeReleaseNULL(candidate);
                 }
             }
