@@ -4884,6 +4884,7 @@ sm8750_wifi_awdl_ops gAwdlOps;
 void *gAwdlCtx;
 WifiAwdlBridge *gAwdlBridge;
 AwdlInbox *gAwdlInbox;
+bool gAwdlDmaFailed;   // this radio pass could not give AWDL its DMA
 uint64_t gAwdlLastPropMs;
 uint32_t gAwdlLastPropState = 0xffffffffu;
 
@@ -5052,18 +5053,20 @@ __attribute__((noinline)) void awdlTurn(IOService *owner, uint64_t now)
 {
   if (!gAwdlBridge || !gAwdlInbox || !gAwdlTxLock) return;
   awdlDrainInbox();
+  // AWDL's DMA comes out of this radio pass's window only once awdl0 asks for the radio: a pass without AirDrop takes none.
+  if (gAwdlBridge->desiredEnabled && !gAwdlBridge->dmaReady && !gAwdlDmaFailed && !gAwdlBridge->initDma(gArena)) {
+    gAwdlDmaFailed = true;
+    note("level 8: AWDL DMA allocation failed (arena %u/%u)", gArena.used, gArena.bytes);
+  }
   const AwdlBridgeIo io = awdlBridgeIo();
   gAwdlBridge->step(io, now, nowUs(), gHttPlanned ? &gHtt : nullptr);
-  awdlPublishProperty(owner, now, false);
+  if (gAwdlBridge->state != AwdlState::Off || gAwdlBridge->desiredEnabled) awdlPublishProperty(owner, now, false);
 }
 
 __attribute__((noinline)) void awdlRadioUp(IOService *owner, uint32_t chains)
 {
   if (!gAwdlBridge || !gAwdlInbox || !gAwdlCallLock || !gAwdlTxLock) return;
-  if (!gAwdlBridge->dmaReady && !gAwdlBridge->initDma(gArena)) {
-    note("level 8: AWDL DMA allocation failed (arena %u/%u)", gArena.used, gArena.bytes);
-    return;
-  }
+  gAwdlDmaFailed = false;
   gAwdlBridge->setRadioReady(true, chains, kWmiPdevIdSoc);
   IOLockLock(gAwdlCallLock);
   IOLockLock(gAwdlTxLock);
