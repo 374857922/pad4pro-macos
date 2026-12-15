@@ -1,10 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Shared Data directories (/usr/local/bin, /Applications, ...) hold only links to the project image, which a new boot bundle
-# replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash).
+# replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash). On the running system, the
+# system jobs this tablet cannot run (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
+# seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
+jobs=/opt/erhai/share/disabled-jobs
 tab=$(printf '\t')
 while IFS="$tab" read -r old new; do
     [ -n "$old" ] && [ -n "$new" ] || continue
@@ -21,3 +24,18 @@ for entry in "$root"/usr/local/bin/* "$root"/Applications/*; do
     /opt/erhai/*) [ -e "$root$target" ] || { /bin/rm -f "$entry"; printf 'project-links: removed %s\n' "$entry"; } ;;
     esac
 done
+[ -z "$root" ] || exit 0
+disabled=$(/bin/launchctl print-disabled system)
+while read -r job; do
+    [ -n "$job" ] || continue
+    case $disabled in
+    *"\"$job\" => disabled"*) ;;
+    *) /bin/launchctl disable "system/$job" && printf 'project-links: disabled %s\n' "$job" ;;
+    esac
+    # A running one goes at the next boot: stopping watchdogd panics the kernel.
+    state=$(/bin/launchctl print "system/$job" 2>/dev/null) || continue
+    case $state in
+    *"state = running"*) ;;
+    *) /bin/launchctl bootout "system/$job" && printf 'project-links: removed %s\n' "$job" ;;
+    esac
+done < "$jobs"

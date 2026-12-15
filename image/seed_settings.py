@@ -27,13 +27,8 @@ SKIP_PANES = (
     'TouchIDPrompt UnlockWithWatch Wallpaper Welcome'
 ).split()
 
-# System-domain jobs with no hardware or network behind them on this tablet; Spotlight and cryptexd stay on.
-DESKTOP_DISABLED = (
-    'com.apple.watchdogd', 'com.apple.PerfPowerServices', 'com.apple.PerfPowerServicesExtended',
-    'com.apple.AppSSODaemon',
-    'com.apple.msrpc.wkssvc', 'com.apple.msrpc.netlogon', 'com.apple.msrpc.srvsvc',
-    'com.apple.msrpc.echosvc', 'com.apple.msrpc.lsarpc', 'com.apple.msrpc.mdssvc',
-)
+# System-domain jobs with no hardware or network behind them on this tablet (the image applies the same list at every boot).
+DESKTOP_DISABLED = tuple(Path(__file__).with_name('disabled-jobs').read_text().split())
 
 
 # With Setup Assistant skipped, the recipe's language goes where the assistant writes it: AppleLanguages and
@@ -84,11 +79,10 @@ def input_sources(language):
             'AppleCurrentKeyboardLayoutInputSourceID': 'com.apple.keylayout.ABC'}
 
 
-def launchd_overrides(settings, previous):
+def launchd_overrides(previous):
     original = plistlib.loads(previous) if previous is not None else {}
     disabled = original.copy()
-    if settings.get('auto_login'):
-        disabled.update(dict.fromkeys(DESKTOP_DISABLED, True))
+    disabled.update(dict.fromkeys(DESKTOP_DISABLED, True))
     if disabled == original:
         return previous
     return plistlib.dumps(disabled, fmt=plistlib.FMT_BINARY)
@@ -102,7 +96,7 @@ def files(settings, originals):
         return path, plistlib.dumps(values, fmt=plistlib.FMT_BINARY), mode, uid, gid
 
     previous = originals.get(DISABLED)
-    disabled = launchd_overrides(settings, previous)
+    disabled = launchd_overrides(previous)
     if disabled != previous:
         yield DISABLED, disabled, 0o644, 0, 0
     if skips_setup(settings):

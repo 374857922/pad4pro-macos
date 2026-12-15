@@ -193,6 +193,7 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'userland/firmware-loader/org.unixnu.adreno-firmware.plist',
         'Library/LaunchDaemons/org.unixnu.adreno-firmware.plist')
     add(PROJECT / 'image/project-links.sh', 'opt/erhai/libexec/erhai-project-links', mode=0o755)
+    add(PROJECT / 'image/disabled-jobs', 'opt/erhai/share/disabled-jobs')
     add(PROJECT / 'image/org.erhai.project-links.plist', 'System/Library/LaunchDaemons/org.erhai.project-links.plist')
     add(PROJECT / 'image/erhai-persist.sh', 'opt/erhai/libexec/erhai-persist', mode=0o755)
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
