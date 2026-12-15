@@ -102,11 +102,11 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "erhai-pen-charger"
-paths = ["drivers/board/erhai/pen-charger/", "drivers/soc/power/PenLink.h", "drivers/soc/power/pump/TimedI2c.h", "boards/erhai/board.toml"]
+paths = ["drivers/board/erhai/pen-charger/", "drivers/soc/power/PenLink.h", "drivers/common/tlmm/Sm8750TimedI2c.h", "boards/erhai/board.toml"]
 run = '''
 python3 drivers/board/erhai/pen-charger/compile.py --header boards/erhai/board.toml "$OUT/ErhaiPenChargerBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT" -Idrivers/board/erhai/pen-charger -Idrivers/soc/power -Idrivers/soc/power/pump \
+  -I"$OUT" -Idrivers/board/erhai/pen-charger -Idrivers/soc/power -Idrivers/common/tlmm \
   drivers/board/erhai/pen-charger/tests/pen_charger.cpp -o "$OUT/t"
 "$OUT/t"
 '''
@@ -633,9 +633,9 @@ paths = ["drivers/soc/power/PenLink.h", "drivers/soc/power/ErhaiPower.cpp", "dri
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power drivers/soc/power/tests/pen_link.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "pump-i2c"
-paths = ["drivers/soc/power/pump/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump drivers/soc/power/pump/tests/i2c.cpp -o $OUT/t && $OUT/t"
+name = "tlmm-timed-i2c"
+paths = ["drivers/common/tlmm/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/tlmm drivers/common/tlmm/tests/timed-i2c.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "pump-session"

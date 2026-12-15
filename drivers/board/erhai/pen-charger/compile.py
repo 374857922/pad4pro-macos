@@ -55,8 +55,7 @@ def main() -> None:
     write_board_header(repo / 'boards/erhai/board.toml', work / 'ErhaiPenChargerBoard.h')
     drivers = runpy.run_path(str(repo / 'tools/build-support/drivers.py'))
     drivers['compile_driver']('ErhaiPenCharger', [here / 'ErhaiPenCharger.cpp'],
-                              [here, work, repo / 'drivers/soc/power', repo / 'drivers/soc/power/pump',
-                               repo / 'drivers/common/tlmm'],
+                              [here, work, repo / 'drivers/soc/power', repo / 'drivers/common/tlmm'],
                               descriptor=here / 'ErhaiPenCharger.json')
 
 

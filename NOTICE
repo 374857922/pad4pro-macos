@@ -178,7 +178,7 @@ Native build inputs
   and the board's tuning while the controller is lent, and arm each serial
   bulk OUT transfer one maximum packet long, as Linux
   drivers/usb/gadget/function/u_serial.c does.
-  drivers/soc/power/pump/TimedI2c.h derives from
+  drivers/common/tlmm/Sm8750TimedI2c.h derives from
   package/PianoBacklight/BitI2c.h at this revision: the open-drain software
   I2C master on two TLMM pins, with the bus timing kept by the counter to
   the fast-mode and standard-mode minimums of the I2C specification.

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Board-level driver for the ConvenientPower CPS8601 inductive pen charger on OPD2413 (erhai).
 // One kernel thread owns the CPS8601 state machine (PenChargerSession.h), the 100 kHz software
-// I2C bus (TimedI2c.h on GPIO 70/71), the four TLMM control outputs (sleep/scan/sw_en/off_state),
+// I2C bus (Sm8750TlmmPins.h on GPIO 70/71), the four TLMM control outputs (sleep/scan/sw_en/off_state),
 // and the falling-edge TLMM summary interrupt (Sm8750TlmmIrq.h on GPIO 172, never PDC wake).
 // The PMIC hboost rail (0x8011 / 0x10007) is requested through ErhaiPower (PenLink.h).
 // Hardware reference: linux-sm8750 drivers/power/supply/cps8601.c, arch/arm64/boot/dts/qcom/sm8750-erhai.dts,
 // drivers/pinctrl/qcom/pinctrl-sm8750.c, and stock OPD2413 oplus_wireless_pen.ko.
 #include <IOKit/IOService.h>
-#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMessage.h>
@@ -21,26 +20,25 @@
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <Sm8750TlmmIrq.h>
+#include <Sm8750TlmmPins.h>
 #include "PenLink.h"
-#include "TimedI2c.h"
 #include "PenChargerSession.h"
 #include "ErhaiPenChargerBoard.h"
 
 namespace erhaipencharger {
 namespace {
 
-// TLMM CTL (pinctrl-sm8750.c PINGROUP): pull 1:0, function 5:2, drive strength 8:6,
-// output enable 9, eGPIO present 11, eGPIO apps enable 12. IO: input bit 0, output bit 1.
-constexpr uint32_t kCtlPullUp = 3u, kCtlFunction = 0xfu << 2, kCtlConfig = 0x3ffu, kCtlOutputEnable = 1u << 9,
-                   kCtlEgpioPresent = 1u << 11, kCtlEgpioEnable = 1u << 12;
-constexpr uint32_t kIoOutHigh = 1u << 1;
+using sm8750tlmm::Gpio;
+using sm8750tlmm::I2cBus;
+using sm8750tlmm::kCtlConfig;
+using sm8750tlmm::kCtlEgpioEnable;
+using sm8750tlmm::kCtlEgpioPresent;
+using sm8750tlmm::kCtlPullUp;
 
-// Software I2C and thread wait bounds matched to ErhaiPump.cpp and Sm8750Irq.h.
-constexpr uint32_t kStretchNs = 1000000u;     // ErhaiPump.cpp kStretchNs: 1 ms SCL clock-stretch cap
+// Thread wait bounds matched to ErhaiPump.cpp and Sm8750Irq.h.
 constexpr uint32_t kSleepAckUs = 5000000u;    // ErhaiPump.cpp kSleepAckUs: 5 s sleep-notification budget
 constexpr uint32_t kTelemetryMs = 1000u;      // ErhaiPump.cpp kTelemetryMs: 1 Hz IORegistry publish cap
 constexpr uint32_t kIdleWaitMs = 60000u;      // Sm8750Irq.h wakeLogMs / ErhaiPump.cpp kIdleWaitMs: 60 s bounded idle
-constexpr uint32_t kBusSettleUs = 10u;        // ErhaiPump.cpp Bus::take IODelay(10): pull-up rise settle
 
 uint64_t uptimeMs()
 {
@@ -56,169 +54,18 @@ uint64_t ticks(uint64_t ns)
     return t;
 }
 
-// Each UM10204 minimum gets two ticks extra for truncation and counter-read lag (ErhaiPump.cpp timing()).
-erhaipump::I2cTiming timing(const uint32_t (&ns)[8])
+// CPS8601 registers: a 16-bit big-endian address and one data byte per transfer (cps8601.c cps8601_regmap_cfg).
+int readReg(I2cBus &bus, uint16_t reg, uint8_t *val)
 {
-    uint64_t t[8];
-    for (unsigned i = 0; i < 8; ++i) t[i] = ticks(ns[i]) + 2;
-    return {t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], ticks(kStretchNs)};
+    const uint8_t addr[2] = {uint8_t(reg >> 8), uint8_t(reg)};
+    return bus.writeRead(kI2cAddress, addr, sizeof addr, val, 1);
 }
 
-struct Gpio {
-    IOMemoryMap *map = nullptr;
-    volatile uint32_t *regs = nullptr;
-    unsigned number = 0;
-    uint32_t ctl = 0, io = 0;
-    bool taken = false;
-
-    bool open(unsigned n)
-    {
-        if (map) return true;
-        IODeviceMemory *memory =
-            IODeviceMemory::withRange(kTlmm + uint64_t(n) * sm8750irq::tlmm::kStride, sm8750irq::tlmm::kStride);
-        map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-        OSSafeReleaseNULL(memory);
-        if (!map) return false;
-        regs = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
-        number = n;
-        return true;
-    }
-
-    void snapshot()
-    {
-        ctl = regs[0];
-        io = regs[1];
-    }
-
-    bool high() const { return (regs[1] & 1u) != 0; }
-
-    void write(unsigned word, uint32_t value)
-    {
-        regs[word] = value;
-        __builtin_arm_dsb(0xf);
-    }
-
-    void takeOutput()
-    {
-        // Pre-drive low before enabling output so no glitch reaches sw_en or sleep (pinctrl-sm8750.c).
-        write(1, 0);
-        const uint32_t outCtl =
-            (ctl & ~kCtlConfig) | kCtlOutputEnable | ((ctl & kCtlEgpioPresent) ? kCtlEgpioEnable : 0u);
-        write(0, outCtl);
-        taken = true;
-    }
-
-    void set(bool highLevel)
-    {
-        if (taken) write(1, highLevel ? kIoOutHigh : 0u);
-    }
-
-    void restore()
-    {
-        if (!taken) return;
-        write(1, io & kIoOutHigh);
-        write(0, ctl);
-        taken = false;
-    }
-
-    void close()
-    {
-        OSSafeReleaseNULL(map);
-        regs = nullptr;
-        taken = false;
-    }
-};
-
-uint32_t released(uint32_t ctl)
+int writeReg(I2cBus &bus, uint16_t reg, uint8_t val)
 {
-    ctl = (ctl & ~(kCtlFunction | kCtlOutputEnable | 3u)) | kCtlPullUp;
-    return (ctl & kCtlEgpioPresent) ? (ctl | kCtlEgpioEnable) : ctl;
+    const uint8_t tx[3] = {uint8_t(reg >> 8), uint8_t(reg), val};
+    return bus.write(kI2cAddress, tx, sizeof tx);
 }
-
-// Open-drain software I2C master on GPIO 70/71 (i2c_hub_3, 100 kHz Standard Mode per sm8750-erhai.dts).
-// CPS8601 uses 16-bit big-endian register addresses with one data byte per transfer (cps8601.c:430-457).
-struct Bus {
-    Gpio sda, scl;
-    erhaipump::TimedI2c io;
-    uint32_t sdaFree = 0, sclFree = 0;
-    bool taken = false;
-    unsigned idle = 0;
-    uint32_t errors = 0;
-    int last = 0;
-
-    bool map(const unsigned pins[2]) { return sda.open(pins[0]) && scl.open(pins[1]); }
-
-    void snapshot()
-    {
-        sda.snapshot();
-        scl.snapshot();
-    }
-
-    void take(const erhaipump::I2cTiming &t)
-    {
-        sdaFree = released(sda.ctl);
-        sclFree = released(scl.ctl);
-        sda.write(0, sdaFree);
-        sda.write(1, 0);
-        scl.write(0, sclFree);
-        scl.write(1, 0);
-        taken = true;
-        io.configure({this,
-            [](void *ctx, bool release) {
-                auto *b = static_cast<Bus *>(ctx);
-                b->sda.write(0, release ? b->sdaFree : b->sdaFree | kCtlOutputEnable);
-            },
-            [](void *ctx, bool release) {
-                auto *b = static_cast<Bus *>(ctx);
-                b->scl.write(0, release ? b->sclFree : b->sclFree | kCtlOutputEnable);
-            },
-            [](void *ctx) { return static_cast<Bus *>(ctx)->sda.high(); },
-            [](void *ctx) { return static_cast<Bus *>(ctx)->scl.high(); },
-            [](void *) { return mach_absolute_time(); }}, t);
-        // ErhaiPump.cpp Bus::take: wait for the pull-ups to raise the released lines.
-        IODelay(kBusSettleUs);
-        idle = (sda.high() ? 1u : 0u) | (scl.high() ? 2u : 0u);
-    }
-
-    void give()
-    {
-        if (!taken) return;
-        Gpio *const pins[2] = {&sda, &scl};
-        const uint32_t free[2] = {sdaFree, sclFree};
-        for (unsigned i = 0; i < 2; ++i) {
-            pins[i]->write(0, free[i]);
-            pins[i]->write(1, pins[i]->io & kIoOutHigh);
-            pins[i]->write(0, pins[i]->ctl);
-        }
-        taken = false;
-    }
-
-    void close()
-    {
-        give();
-        sda.close();
-        scl.close();
-    }
-
-    int count(int result)
-    {
-        last = result;
-        if (result) ++errors;
-        return result;
-    }
-
-    int read8(uint8_t address, uint16_t reg, uint8_t *val)
-    {
-        const uint8_t addr[2] = {uint8_t(reg >> 8), uint8_t(reg)};
-        return count(io.writeRead(address, addr, sizeof addr, val, 1));
-    }
-
-    int write8(uint8_t address, uint16_t reg, uint8_t val)
-    {
-        const uint8_t tx[3] = {uint8_t(reg >> 8), uint8_t(reg), val};
-        return count(io.write(address, tx, sizeof tx));
-    }
-};
 
 struct Props {
     OSDictionary *dict = OSDictionary::withCapacity(32);
@@ -266,7 +113,7 @@ using namespace erhaipencharger;
 class ErhaiPenCharger : public IOService {
     OSDeclareDefaultStructors(ErhaiPenCharger)
     // Worker-thread state.
-    Bus bus;
+    I2cBus bus;
     Gpio sleepGpio, scanGpio, swEnGpio, offStateGpio, irqGpio;
     sm8750tlmm::Pin irqPin{};
     sm8750irq::Waiter own{};
@@ -310,10 +157,10 @@ Hardware ErhaiPenCharger::hardware()
 {
     return {this,
         [](void *ctx, uint16_t reg, uint8_t *val) {
-            return static_cast<ErhaiPenCharger *>(ctx)->bus.read8(kI2cAddress, reg, val);
+            return readReg(static_cast<ErhaiPenCharger *>(ctx)->bus, reg, val);
         },
         [](void *ctx, uint16_t reg, uint8_t val) {
-            return static_cast<ErhaiPenCharger *>(ctx)->bus.write8(kI2cAddress, reg, val);
+            return writeReg(static_cast<ErhaiPenCharger *>(ctx)->bus, reg, val);
         },
         [](void *ctx, bool high) { static_cast<ErhaiPenCharger *>(ctx)->sleepGpio.set(high); },
         [](void *ctx, bool high) { static_cast<ErhaiPenCharger *>(ctx)->scanGpio.set(high); },
@@ -381,21 +228,16 @@ IOReturn ErhaiPenCharger::sleepEntry(void *target, void *, UInt32 type, IOServic
 void ErhaiPenCharger::setUp()
 {
     Props probe;
-    bool busOk = false;
-    if (bus.map(kI2cPins)) {
-        bus.snapshot();
-        // i2c_hub_3 has no clock-frequency override in sm8750-erhai.dts -> 100 kHz standard mode.
-        bus.take(timing(erhaipump::kStandardModeNs));
-        busOk = true;
-    } else {
-        probe.text("i2c", "TLMM page does not map");
-    }
+    const bool busOk = bus.map(kTlmm, kI2cPins);
+    // i2c_hub_3 has no clock-frequency override in sm8750-erhai.dts -> 100 kHz standard mode.
+    if (busOk) bus.take(sm8750tlmm::i2cTiming(sm8750i2c::kStandardModeNs));
+    else probe.text("i2c", "TLMM page does not map");
 
     Gpio *const outs[4] = {&sleepGpio, &scanGpio, &swEnGpio, &offStateGpio};
     const unsigned outPins[4] = {kSleepGpio, kScanGpio, kSwEnGpio, kOffStateGpio};
     bool gpiosOk = true;
     for (unsigned i = 0; i < 4; ++i) {
-        if (outs[i]->open(outPins[i])) outs[i]->snapshot();
+        if (outs[i]->open(kTlmm, outPins[i])) outs[i]->snapshot();
         else gpiosOk = false;
     }
     if (gpiosOk) {
@@ -404,13 +246,12 @@ void ErhaiPenCharger::setUp()
         probe.text("gpios", "TLMM page does not map");
     }
 
-    if (irqGpio.open(kIrqGpio)) {
+    if (irqGpio.open(kTlmm, kIrqGpio)) {
         irqGpio.snapshot();
         // Claim APSS TLMM ownership when eGPIO-capable so summary interrupts route to APSS.
         const uint32_t irqCtl =
             (irqGpio.ctl & ~kCtlConfig) | kCtlPullUp | ((irqGpio.ctl & kCtlEgpioPresent) ? kCtlEgpioEnable : 0u);
         irqGpio.write(0, irqCtl);
-        irqGpio.taken = true;
         char why[160] = {};
         // Falling-edge summary IRQ only, wakeupEnable = false so stylus attach never wakes s2idle.
         irqAttached = irqPin.open("ErhaiPenCharger", kIrqGpio, reinterpret_cast<uintptr_t>(irqGpio.regs),
@@ -645,7 +486,7 @@ void ErhaiPenCharger::tearDown()
     offStateGpio.close();
 
     bus.close();
-    if (irqGpio.taken) irqGpio.write(0, irqGpio.ctl);
+    if (irqGpio.regs) irqGpio.write(0, irqGpio.ctl);
     irqGpio.close();
 }
 

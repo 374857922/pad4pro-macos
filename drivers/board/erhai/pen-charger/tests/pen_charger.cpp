@@ -11,7 +11,7 @@
 #include "Cps8601Regs.h"
 #include "PenChargerSession.h"
 #include "ErhaiPenChargerBoard.h"
-#include "TimedI2c.h"
+#include "Sm8750TimedI2c.h"
 
 namespace {
 
@@ -172,8 +172,8 @@ void testBoardConfigAndTimedI2cWire()
     slave.regs[0x02] = 0x1e;
     slave.regs[0x03] = 0x01;
 
-    erhaipump::TimedI2c i2c;
-    const erhaipump::I2cTiming timing = {10, 5, 4, 1, 4, 5, 4, 5, 1000};
+    sm8750i2c::TimedI2c i2c;
+    const sm8750i2c::I2cTiming timing = {10, 5, 4, 1, 4, 5, 4, 5, 1000};
     i2c.configure({&slave,
         [](void *ctx, bool rel) { auto *s = static_cast<WireSlave *>(ctx); s->masterSda = rel; s->update(); },
         [](void *ctx, bool rel) { auto *s = static_cast<WireSlave *>(ctx); s->masterScl = rel; s->update(); },
@@ -200,7 +200,7 @@ void testBoardConfigAndTimedI2cWire()
     assert(slave.regs[kRegOcpTh] == 0xf4u && slave.regs[kRegOcpTh + 1] == 0x01u);
 
     // Wrong slave address must NACK with kI2cNxio.
-    assert(read8(0x42u, kRegChipId, &lo) == erhaipump::kI2cNxio);
+    assert(read8(0x42u, kRegChipId, &lo) == sm8750i2c::kI2cNxio);
 }
 
 // Helper: inverse of CPS8601 nibble interleave for constructing valid ASK MAC address frames.
