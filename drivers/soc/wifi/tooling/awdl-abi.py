@@ -109,6 +109,14 @@ KC_CHECK_CLASSES = (
     'IO80211InfraInterface',
     'IO80211InfraProtocol',
 )
+# Their bases, which only the generated headers read; check-kc verifies them too, so every slot, diversity, symbol and size in
+# the manifest is re-derived from the pinned collection (only pure_slots' declarations are not in it).
+HEADER_BASE_CLASSES = (
+    'IOEthernetController',
+    'IOSkywalkInterface',
+    'IOSkywalkNetworkInterface',
+    'IOSkywalkEthernetInterface',
+)
 
 # Built-in XNU/IOKit/IONetworkingFamily base types already declared by system headers.
 PREDECLARED_TYPES = frozenset({
@@ -952,7 +960,7 @@ def check_kc(abi, kc_path, abi_path=DEFAULT_ABI):
                 symbol_of.setdefault(value, sym)
 
     checked_summary = []
-    for cls in KC_CHECK_CLASSES:
+    for cls in KC_CHECK_CLASSES + HEADER_BASE_CLASSES:
         info = abi['classes'][cls]
         point = int(info['vtable_address_point'], 16)
         for slot, want in enumerate(info['slots']):
@@ -1266,8 +1274,8 @@ def check_imports(abi, kc_path, objects, libraries=(), radio_header=DEFAULT_RADI
             continue
         va, bundle = hits[0]
         if bundle != 'com.apple.kernel':
-            if sym in pinned_linked and pinned_linked[sym].get('va'):
-                want_va = int(pinned_linked[sym]['va'], 16)
+            if sym in pinned_linked:
+                want_va = int(pinned_linked[sym], 16)
                 if va != want_va:
                     problems.append(f'{sym} resolves to {va:#x}, manifest pins {want_va:#x}')
                     continue
@@ -1608,8 +1616,8 @@ def main():
             for cls in KC_CHECK_CLASSES:
                 info = abi['classes'][cls]
                 print(
-                    f'  {cls:26s} size={info["instance_size"]} ({info["instance_size_dec"]})  '
-                    f'slots={info["slot_count"]} (base {info["base_slots"]})  pure={info["pure_count"]}'
+                    f'  {cls:26s} size={info["instance_size"]} ({int(info["instance_size"], 16)})  '
+                    f'slots={len(info["slots"])} (base {info["base_slots"]})  pure={info["pure_count"]}'
                 )
     except Refused as exc:
         sys.exit(f'AWDL ABI gate: {exc}')
