@@ -91,9 +91,9 @@ def original_table():
     return Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, parts)
 
 
-def installed_table():
-    """A three-system tablet as this version installs it with the default allocation."""
-    table = plan(original_table(), 'android-linux-macos', 0)
+def installed_table(layout='android-linux-macos', **sizes):
+    """A tablet as this version installs it, with synthetic partition GUIDs."""
+    table = plan(original_table(), layout, 0, **sizes)
     return replace(table, parts=[replace(p, guid=p.guid or GUID) for p in table.parts])
 
 
@@ -584,7 +584,7 @@ class Acceptance(unittest.TestCase):
         self.bundle, self.manifest = self.make_bundle('macos', self.root / 'bundle')
         self.log = io.StringIO()
 
-    def make_bundle(self, layout='macos', directory=None):
+    def make_bundle(self, layout='macos', directory=None, **sizes):
         bundle = Path(directory) if directory else (self.root / f'bundle-{layout}')
         bundle.mkdir(parents=True, exist_ok=True)
         systems = LAYOUT_SYSTEMS[layout]
@@ -606,7 +606,7 @@ class Acceptance(unittest.TestCase):
                     stream.write(boot)
                     stream.truncate(GIB)
             elif role in ('disk', 'disk_header'):
-                path.write_bytes(sparse_fill_zero(macos_bytes(layout)))
+                path.write_bytes(sparse_fill_zero(macos_bytes(layout, **sizes)))
             elif role == 'installer':
                 path.write_bytes(self.installer_bytes)
             elif role == 'stage0':
@@ -622,8 +622,8 @@ class Acceptance(unittest.TestCase):
             format=2,
             layout=layout,
             version='test-new',
-            disk_bytes=disk_capacity_mib(layout) * 1024 ** 2,
-            store_bytes=macos_bytes(layout),
+            disk_bytes=disk_capacity_mib(layout, **sizes) * 1024 ** 2,
+            store_bytes=macos_bytes(layout, **sizes),
             root_code_sha256='c' * 64,
             root_inputs_sha256='a' * 64,
             memory_sha256=self.memory_sha256,
@@ -653,6 +653,8 @@ class Acceptance(unittest.TestCase):
             if action == 'update'
             else self.android_boot_bytes
         )
+        if action == 'update' and table is None:
+            table = installed_table(layout)
         serial = FakeSerial(table or original_table(), boot_img, version=version, fail_backup=fail)
         fb = FakeFastboot(serial)
         app = main.Installer(args, fb, serial, board_toml=self.board_toml, gop_toml=self.gop_toml)
@@ -1340,6 +1342,82 @@ class Acceptance(unittest.TestCase):
         self.run_app(app)
         self.assertFalse(self.writes(app))
 
+    def test_update_layout_before_writes(self):
+        for layout, systems in LAYOUT_SYSTEMS.items():
+            sizes = dict(android_gib=16, linux_gib=80) if 'linux' in systems else dict(android_gib=96)
+            bundle, _ = self.make_bundle(layout, self.root / 'candidate', **sizes)
+            for apply in (False, True):
+                for mismatch in ('Android', 'Stage0 and Android', 'Linux', 'partition size', 'memory map'):
+                    with self.subTest(layout=layout, apply=apply, mismatch=mismatch):
+                        app = self.app(action='update', apply=apply, layout=layout, bundle=bundle,
+                                       table=installed_table(layout, **sizes))
+                        if 'Android' in mismatch:
+                            app.channel.live['boot_a'] = (self.hooked_macos_boot if 'android' in systems
+                                                          else self.hooked_android_boot)
+                            if 'Stage0' in mismatch:
+                                stage = bundle / 'other-stage0'
+                                stage.write_bytes(b'\xaa' + self.stage0_bytes[1:])
+                                app.manifest['files']['stage0'].update(name=stage.name, sha256=main.digest(stage))
+                        elif mismatch == 'Linux':
+                            other = 'macos' if 'linux' in systems else 'linux-macos'
+                            app.channel.table = installed_table(other, android_gib=96 if other == 'macos' else 16,
+                                                                linux_gib=None if other == 'macos' else 80)
+                            self.assertEqual(app.channel.table.part(MACOS_NAME).size, app.manifest['store_bytes'])
+                        elif mismatch == 'partition size':
+                            app.channel.table = installed_table(layout, android_gib=32)
+                        else:
+                            app.channel.files['/sys/firmware/fdt'] = FDT_16
+                        with self.assertRaisesRegex(ValueError, mismatch.split(' and ')[-1]):
+                            self.run_app(app)
+                        self.assertFalse(self.writes(app))
+                        self.assertFalse(app.work.exists())
+
+    def test_update_preview_reports_rehook(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                app = self.app(action='update')
+                if changed:
+                    stage = app.file('stage0')
+                    stage.write_bytes(b'\xaa' + self.stage0_bytes[1:])
+                    app.manifest['files']['stage0']['sha256'] = main.digest(stage)
+                self.log = io.StringIO()
+                self.run_app(app)
+                self.assertIn('boot_a: ' + ('re-hook required' if changed else 'unchanged'), self.log.getvalue())
+                self.assertFalse(self.writes(app))
+                self.assertFalse(app.work.exists())
+
+    def test_update_cli_preview_exit(self):
+        for case in ('success', 'gzip', 'identity', 'exit failure', 'inputs', 'root_inputs_sha256', 'root_code_sha256'):
+            with self.subTest(case=case):
+                app = self.app(action='update', layout='android-linux-macos')
+                if case == 'gzip':
+                    bad = self.root / 'corrupt.img'
+                    HOOK['seal_boot_image'](make_v4_android_raw(b'\x1f\x8btruncated'), BOOT_BYTES, None, AVBTOOL, bad)
+                    app.channel.live['boot_a'] = bad.read_bytes()
+                elif case == 'identity':
+                    app.channel.project_id = 'other'
+                elif case in ('inputs', 'exit failure'):
+                    app.channel.version['root_inputs_sha256'] = 'b' * 64
+                elif case != 'success':
+                    del app.channel.version[case]
+                if case == 'exit failure':
+                    def fail_exit():
+                        app.channel.commands.append('reboot-bootloader')
+                        raise TimeoutError('lost link')
+                    app.channel.reboot_bootloader = fail_exit
+                expected = ('compressed kernel' if case == 'gzip' else 'Wrong board' if case == 'identity' else
+                            'root_code_sha256' if case == 'root_code_sha256' else 'root_inputs_sha256')
+                with patch.object(main, 'Fastboot', return_value=app.fb), patch.object(main, 'Serial', return_value=app.channel), \
+                        patch.object(main, 'preflight'), contextlib.redirect_stdout(io.StringIO()) as log, \
+                        (contextlib.nullcontext() if case == 'success' else self.assertRaisesRegex(ValueError, expected)):
+                    main.cli(['update', '--serial', SERIAL, '--bundle', str(app.bundle), '--work', str(app.work)])
+                self.assertEqual('Add --execute' in log.getvalue(), case == 'success')
+                self.assertEqual(app.channel.commands.count('reboot-bootloader'), int(case != 'identity'))
+                self.assertEqual(app.fb.commands.count(('getvar', 'current-slot')), 1 if case in ('identity', 'exit failure') else 2)
+                self.assertEqual(app.channel.commands.count('DOWNLOAD /dev/disk/by-partlabel/boot_a'), int(case in ('success', 'gzip')))
+                self.assertFalse(self.writes(app))
+                self.assertFalse(app.work.exists())
+
     def test_update_keeps_data_and_root_rotates_prev_and_preserves_toml(self):
         app = self.app(action='update', apply=True, layout='android-linux-macos')
         live_boot_before = app.channel.live['boot_a']
@@ -1949,6 +2027,17 @@ class Acceptance(unittest.TestCase):
                 with patch.object(main, 'Installer') as installer:
                     main.cli(argv)
                 self.assertEqual(installer.call_args[0][0].next_boot, 'linux')
+
+    def test_update_cannot_match_absent_identities(self):
+        for key in ('root_code_sha256', 'root_inputs_sha256'):
+            for apply in (False, True):
+                with self.subTest(key=key, apply=apply):
+                    app = self.app(action='update', apply=apply)
+                    del app.channel.version[key]
+                    app.manifest[key] = None
+                    with self.assertRaisesRegex(ValueError, key):
+                        self.run_app(app)
+                    self.assertFalse(self.writes(app))
 
     def test_update_matches_the_system_by_code_inputs_and_size(self):
         same = dict(disk_bytes=self.manifest['disk_bytes'], root_code_sha256='c' * 64, root_inputs_sha256='a' * 64)
