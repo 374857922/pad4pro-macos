@@ -1448,7 +1448,7 @@ constexpr size_t kFvIdOff = 16, kFvKidOff = 32, kFvSaltOff = 48, kFvWrappedOff =
 constexpr size_t kFvInnerTagOff = 96, kFvDevTagOff = 112, kFvBlobBytes = 128;
 constexpr size_t kFvParamsBytes = 24;   // sizeof(aks_fv_param_s)
 constexpr size_t kMaxFvDerBytes = 4096;  // AppleKeyStore.framework aks_fv_* DER buffer cap
-constexpr int64_t kFvPbkdf2Iterations = 100000;  // matches image/seed_settings.py ShadowHash rounds
+constexpr int64_t kFvPbkdf2Iterations = 100000;  // no stock value: the shadow hash's cost, so a verifier is no cheaper to attack
 
 struct DerSlice {
     const uint8_t *data = nullptr;
