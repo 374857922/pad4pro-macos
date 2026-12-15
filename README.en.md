@@ -1,164 +1,59 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 <div align="center">
 
-# Native macOS on the OnePlus Pad 2 Pro
+# Native macOS on OPPO Pad 4 Pro (OPD2409)
 
-**Your next Mac doesn't have to be a Mac**
+**Independent port for OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**
 
-The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive stylus and the magnetic keyboard; the CPU performance of its Snapdragon 8 Elite sits between Apple M2 and M3.
+[![base](https://img.shields.io/badge/base-v0.10.0-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[![release](https://img.shields.io/badge/release-v0.10.0_preview-orange)](CHANGELOG.en.md) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
-
-[Highlights](#highlights) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Sponsor](#sponsor) · [中文](README.md)
+[Important Notice](#important-notice-not-interchangeable-with-oneplus-pad-2-pro) · [Hardware Verification](#hardware-verification-status) · [Build & Install](#build-and-install) · [Documentation](#documentation) · [Credits & License](#credits-and-license) · [简体中文](README.md)
 
 </div>
 
-> **Preview release**: some features are still in development. Installing erases all data on the tablet; back it up first and read the [disclaimer](#disclaimer) at the end.
+> **Preview & Data Warning**: Installing repartitions storage and **erases all user data** (Android, Linux, macOS). Back up personal files and stock partitions before proceeding (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
 
-Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 GB or 16 GB of RAM.
+## Important Notice: Not Interchangeable with OnePlus Pad 2 Pro
 
-## Highlights
+This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.10.0` (`bd4b5fc`)**, targeting **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**. **Bundles built for OnePlus Pad 2 Pro (`OPD2413`) and OPPO Pad 4 Pro (`OPD2409`) are NOT interchangeable:**
 
-- **Native execution**: the XNU kernel drives the hardware directly, with no virtualization layer; all eight CPU cores are enabled, with performance on par with Linux on the same device.
-- **Flagship performance**: Snapdragon 8 Elite, with CPU performance between Apple M2 and M3; the Adreno 830 GPU provides hardware graphics acceleration.
-- **Touch-enabled macOS**: a 13.2-inch 3.4K touchscreen at 120 Hz. Touchscreen Macs are currently found only in Apple's high-end MacBook Pro.
-- **Exceptional value**: a macOS device with touch and stylus support for the price of a tablet.
-- **Mobile productivity**: the active stylus supports pressure and tilt; the magnetic keyboard cover has an integrated trackpad that works as a native trackpad, with three- and four-finger gestures, suited to development, writing and everyday office work.
-- **Three operating systems**: Android, Ubuntu and macOS can be installed on the same device and switched from the unified boot menu or via `boot-switch`.
-- **Fully open source**: kernel patches, drivers and toolchain are all open source; every external dependency is pinned by version and checksum, and the whole system builds locally from source.
+- **Different UFS GPT geometry**: OPD2409 partition `#14 super` ends at LBA **`3643623`** and `#15 userdata` starts at LBA **`3643624`** (~`101.7 MiB` larger than OPD2413's `3617585` / `3617586`). The exact 512 GB `android-macos` / `macos` system disk size is **`453474 MiB`** (vs `453578 MiB` on OPD2413).
+- **Strict cross-SKU guards**: [`tools/boards.py`](tools/boards.py) enforces strict `Project ID (24924) ↔ board profile (boards/opd2409) ↔ 14 protected GPT partitions` validation and refuses cross-SKU flashing without writing to disk.
+- **Per-device memory map**: Always extract `erhai-memory.json` from the RAM installer (`tools/install inspect --board opd2409 --memory-output ...`) rather than converting Android's live FDT.
 
-Current limitations are listed under [Status](#status).
+## Hardware Verification Status
 
-Technical details are in the article [“安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？”](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA) (in Chinese) on the WeChat official account 熵减矩阵.
+- **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL (no downgrade or `abl_a` replacement required).
+- **Verified layout**: `android-macos` dual-boot (`16 GiB` `userdata` + `1 GiB` `macos_esp` + `8 MiB` `macos_nvram` + `442.86 GiB` `macos`).
+- **Key port additions**:
+  - Independent `boards/opd2409/` profile and `--board opd2409` support across build, menu, and installer tooling (keeping upstream `boards/erhai/` untouched).
+  - Automatic ColorOS 17 ABL `fastboot boot` v4 fallback in [`tools/installer/main.py`](tools/installer/main.py) using a matching Android v2 Stage 0 + UEFI trial image while retaining full PMIC SDAM2 `(0,0,0,0)` boot-health enforcement.
+  - Pure `LF` initramfs script enforcement (`.gitattributes` + [`tools/installer-build`](tools/installer-build)) and 512 KiB chunked SHA-256 verified serial downloads in [`tools/installer/transport.py`](tools/installer/transport.py).
 
-Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](https://xhslink.cn/o/7ioJZ8wAado).
+## Build and Install
 
-## Status
+See [docs/BUILD.en.md](docs/BUILD.en.md) and [docs/INSTALL.en.md](docs/INSTALL.en.md) for host prerequisites and local Apple SDK/KDK staging.
 
-✅ supported　🟡 partially supported　❌ not yet supported
+```sh
+# 1. Build RAM installer and extract this tablet's memory grant (zero writes)
+python3 tools/installer-build --board opd2409 --inputs /path/to/inputs --output /path/to/ram-installer
+python3 tools/install inspect --board opd2409 --serial <DEVICE_SERIAL> \
+  --installer-image /path/to/ram-installer/installer.img \
+  --memory-output /path/to/inputs/erhai-memory.json
 
-| Status | Feature | Notes |
-| :---: | --- | --- |
-| ✅ | System | macOS 27.3 developer beta, boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
-| ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on the 16 GB model |
-| ✅ | Storage | Installed on the internal storage; data persists across restarts |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate, 4-LM `DMA4+DMA5` hardware cursor zero-copy scanout, [five HiDPI scales](docs/hidpi.en.md) |
-| ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following |
-| ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
-| ✅ | Stylus | Writing with pressure and tilt; charging the stylus under macOS is not yet supported |
-| ✅ | Keyboard cover | Keyboard with Mac key positions (Command on both sides of the space bar, Option outside it, the magnifier key as fn), media keys, Caps Lock indicator and trackpad |
-| ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
-| ✅ | Wi‑Fi | Connects to 5 GHz WPA2 networks from the system Wi‑Fi menu |
-| ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
-| ✅ | Battery and charging | Battery level, with low-battery warnings and automatic sleep before the battery runs out; the stock 67 W SUPERVOOC charger and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
-| 🟡 | Sleep and wake | Deep sleep, with the chip's core power domain off; the display and its link are powered off in sleep; Wi‑Fi reconnects after wake; closing the cover turns the screen off. Only the power key wakes the tablet from sleep; wakes scheduled by the system do not fire yet |
-| ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
-| 🟡 | Camera | Photos with front and rear cameras through the ErhaiCamera app (fixed focus); video recording is not yet supported and other apps cannot access the cameras |
-| ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal |
-| ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
-| ✅ | Menu bar | Clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; restarts into Ubuntu or Android in one click; checks for updates |
-| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, flash drives), including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
-| ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
-| ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
-| ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
-| ✅ | Apple Account and iCloud | Signing in to an Apple Account, the App Store and core iCloud services (push notifications, Calendar, Find My, iCloud Drive) works; Advanced Data Protection requiring Apple's security chip is not supported |
-| ❌ | External displays | Video output is not yet supported |
-| ❌ | Online system updates, FileVault | Not yet supported |
-| ❌ | x86 apps | Only arm64 apps are supported |
+# 2. Build OPD2409 bundle
+python3 tools/build bundle --board opd2409 --inputs /path/to/inputs --output /path/to/build --layout android-macos
 
-**Roadmap**: scheduled wake; external displays, stylus charging.
-
-## Install
-
-### Install or upgrade with an AI agent
-
-If you work with an AI coding assistant, paste the prompt below (full Chinese contract in [AI agent install and upgrade guide](docs/AGENT-INSTALL.md)):
-
-```text
-请先完整阅读 https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/v0.10.0/docs/AGENT-INSTALL.md，逐项向我确认机型容量（256/512 GB、12/16 GB）、安装还是无损升级、目标系统布局与自定义分区大小，确认后再帮我在当前主机构建并刷入一加平板 2 Pro 原生 macOS。
+# 3. Read-only preview first, then add --erase-android after reviewing the plan
+python3 tools/install --board opd2409 --serial <DEVICE_SERIAL> \
+  --bundle /path/to/build/bundle-android-macos --layout android-macos --work /path/to/private-install
 ```
 
-**Requirements**
+## Documentation
 
-- A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader
-- An x86_64 Linux host (an Apple Silicon Mac cannot build the system disk yet) with Docker configured for at least 8 CPUs and 75 GiB of free working space; full requirements in [Build](docs/BUILD.en.md)
-- An Apple Account (a free one suffices) to download the Xcode SDKs and the Kernel Debug Kit (KDK) from Apple's developer site; where to place them is described in [Build](docs/BUILD.en.md)
-- A USB-C data cable
-- The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing
+- [DEVICE_AUDIT.md](DEVICE_AUDIT.md) · [HARDWARE_DIFF.md](HARDWARE_DIFF.md) · [PORTING_PLAN.md](PORTING_PLAN.md) · [RECOVERY_PLAN.md](RECOVERY_PLAN.md)
+- [docs/BUILD.en.md](docs/BUILD.en.md) · [docs/INSTALL.en.md](docs/INSTALL.en.md) · [docs/FAQ.en.md](docs/FAQ.en.md) · [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 
-> Installing **erases all data on the tablet** (Android, Linux and macOS). Back it up first.
+## Credits and License
 
-Put the tablet in fastboot mode and connect it to the host with the cable. `DEVICE_SERIAL` is the serial number shown by `fastboot devices`.
-
-1. **Build the bundle**: `--layout` accepts `macos` (macOS only), `android-macos`, `linux-macos` or `android-linux-macos`.
-
-   ```sh
-   tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
-   ```
-
-2. **Install**: without `--erase-android` the installer only previews its actions and writes nothing; once they look right, add the flag to execute. Before writing, the installer backs up the partition table and boot partitions to the host.
-
-   ```sh
-   python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
-     --layout macos --work /path/to/private-install --erase-android
-   ```
-
-3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on `macos` only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password, and change it after first login.
-
-Multi-boot installation, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md).
-
-## FAQ
-
-- [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM; supports custom Android / Linux partition sizes)
-- [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; host backups restore stock Android via `tools/install restore-android`)
-- [Why do I have to build it myself instead of downloading it](docs/FAQ.en.md#why-do-i-have-to-build-it-myself-instead-of-downloading-it) (contains Apple files and GPL/APSL-linked code, so build outputs cannot be distributed)
-- [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
-- [How to upgrade](docs/INSTALL.en.md#upgrade) (build a new bundle and run `tools/install update` while keeping user files and settings; `boot_a` is losslessly re-hooked automatically when Stage 0 or board UEFI changes)
-- [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact for fastboot, with automatic fallback and resume support)
-
-More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).
-
-## How it works
-
-On the host, `tools/build` locally assembles Apple's macOS system files with open-source XNU patches, native drivers and the project image, and `tools/install` writes the dedicated macOS partitions over USB. The stock boot chain (XBL → ABL, with Gunyah at EL2) stays untouched; Stage 0 in `boot_a` launches board UEFI and the `UniXNU.efi` menu, which hands off via DarwinBoot to EL1 XNU and native drivers on macOS while coexisting with Android and Ubuntu.
-
-The drivers follow this device's mainline Linux port, [linux-sm8750](https://github.com/yzddmr6/linux-sm8750); the full boot flow, repository layout and subsystem references are in [Architecture](docs/ARCHITECTURE.en.md).
-
-## Sponsor
-
-Porting macOS to a new mobile platform means implementing kernel patches and device drivers from scratch and debugging them repeatedly on real hardware, which takes substantial effort. This project is developed and maintained independently by its author. If it is useful to you, a donation helps accelerate its development. Entirely voluntary; thank you for your support.
-
-Thank you to everyone who has donated; see the [sponsor list](SPONSORS.md).
-
-Technical articles are published on the WeChat official account 熵减矩阵.
-
-<div align="center">
-<table>
-<tr><th>WeChat tip</th><th>WeChat official account: 熵减矩阵</th></tr>
-<tr>
-<td align="center"><img src="docs/images/sponsor-wechat.png" height="260" alt="WeChat tip code"></td>
-<td align="center"><img src="docs/images/wechat-official-account.png" height="260" alt="WeChat official account: 熵减矩阵"></td>
-</tr>
-</table>
-</div>
-
-## Acknowledgements
-
-This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
-
-## License
-
-Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linux GPL-2.0-only, Mesa/Turnip patches MIT, project images CC-BY-4.0. The SPDX identifier in each file is authoritative; full texts are in [LICENSES/](LICENSES/), and third-party sources and the bundled stock firmware are described in [NOTICE](NOTICE). This repository publishes source only; build output must not be distributed, see the [FAQ](docs/FAQ.en.md) for why.
-
-## Disclaimer
-
-<details>
-<summary>By downloading, building, installing or using this project you confirm that you have read and agree to these terms (click to expand)</summary>
-
-- This project is an experimental preview provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and non-infringement.
-- Unlocking the bootloader, repartitioning and installing a third-party system carry risks, including total data loss, an unbootable tablet, a void warranty or other damage. Decide for yourself whether you accept these risks, and back up before installing.
-- In no event shall the authors or contributors be liable for any direct or indirect damage arising from installing or using this project, and no after-sales support is provided.
-- If you do not agree with these terms, do not install.
-- This project is not affiliated with or endorsed by Apple, Qualcomm or OnePlus. macOS is a trademark of Apple Inc. This repository neither contains nor distributes Apple binaries or macOS system files; you obtain the system files from Apple locally, must comply with Apple's software license agreements when using them, and are responsible for confirming that you do.
-
-</details>
+Built on top of [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.10.0`) and its upstream credits (UniXNU, UniXNU-xiaomipad8pro, Droid-VM, Mesa/Turnip, SunUEFI, etc.; see [NOTICE](NOTICE)). All original licenses and SPDX identifiers under [LICENSES/](LICENSES/) apply. This repository contains source code only and distributes no Apple binaries or build artifacts.
