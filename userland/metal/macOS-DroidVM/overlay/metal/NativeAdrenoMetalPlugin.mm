@@ -322,10 +322,6 @@ static id deviceForPort(io_service_t port)
             setenv("TU_DARWIN_BO_CACHE_MB", "16", 0);
             setenv("TU_DARWIN_BO_CACHE_SMALL_MB", "8", 0);
         }
-        // macOS reads 4:2:0 YCbCr IOSurface textures (500, 505, 540, 543) over their planes in place by default;
-        // /private/var/ngpu/debug/no-ycbcr-planes disables both frontend and bridge planes-alone paths for A/B debugging.
-        if (access("/private/var/ngpu/debug/no-ycbcr-planes", F_OK) == 0)
-            setenv("NATIVE_METAL_YCBCR_PLANES", "0", 0);
         // The display takes plain rows: no Apple framebuffer or IOSurface compression, which this GPU does not write.
         setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
         CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);

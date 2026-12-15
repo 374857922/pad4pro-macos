@@ -39,13 +39,16 @@ static constexpr MTLTextureSwizzleChannels kDefaultSwizzle{
 #include "ycbcr_frontend.inc"
 
 int main() {
-    // 1. Single opt-out switch policy: enabled by default on macOS, disabled on non-macOS or NATIVE_METAL_YCBCR_PLANES=0.
-    assert(ycbcrPlanesInPlace(true, nullptr));
-    assert(ycbcrPlanesInPlace(true, "1"));
-    assert(ycbcrPlanesInPlace(true, ""));
-    assert(!ycbcrPlanesInPlace(false, nullptr));
-    assert(!ycbcrPlanesInPlace(false, "1"));
-    assert(!ycbcrPlanesInPlace(true, "0"));
+    // 1. Single opt-out switch policy: enabled by default on macOS, disabled on non-macOS, NATIVE_METAL_YCBCR_PLANES=0 or the
+    // no-ycbcr-planes debug file.
+    assert(ycbcrPlanesInPlace(true, nullptr, false));
+    assert(ycbcrPlanesInPlace(true, "1", false));
+    assert(ycbcrPlanesInPlace(true, "", false));
+    assert(!ycbcrPlanesInPlace(false, nullptr, false));
+    assert(!ycbcrPlanesInPlace(false, "1", false));
+    assert(!ycbcrPlanesInPlace(true, "0", false));
+    assert(!ycbcrPlanesInPlace(true, nullptr, true));
+    assert(!ycbcrPlanesInPlace(true, "1", true));
 
     // 2. Supported 4:2:0 formats (500, 505, 540, 543) with ShaderRead or ShaderRead|PixelFormatView.
     const uint64_t supported[] = {500, 505, 540, 543};

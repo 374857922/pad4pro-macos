@@ -27,11 +27,11 @@ def main() -> None:
     assert 'const char *ycbcr_matrix' in h_decl, f'missing ycbcr_matrix in header: {h_decl}'
     assert 'ycbcr_matrix: *const c_char' in r_decl, f'missing ycbcr_matrix in Rust bridge: {r_decl}'
 
-    # Verify the plugin maps /private/var/ngpu/debug/no-ycbcr-planes onto NATIVE_METAL_YCBCR_PLANES=0
-    # and does not reference the removed METAL2VULKAN_YCBCR_PLANES_ONLY variable.
-    plugin = (NATIVE_METAL.parent / 'macOS-DroidVM' / 'overlay' / 'metal' / 'NativeAdrenoMetalPlugin.mm').read_text()
-    assert 'METAL2VULKAN_YCBCR_PLANES_ONLY' not in plugin
-    assert 'setenv("NATIVE_METAL_YCBCR_PLANES", "0", 0)' in plugin
+    # The frontend and the bridge each read the debug file beside the variable.
+    debug_file = '"/private/var/ngpu/debug/no-ycbcr-planes"'
+    assert 'access(' + debug_file + ',F_OK)' in helpers[wrapper_start:wrapper_end], 'frontend switch does not read the debug file'
+    assert 'Path::new(' + debug_file + ').exists()' in between(rust, 'fn ycbcr_planes_on() -> bool {', '\n}\n'), \
+        'bridge switch does not read the debug file'
 
 
 if __name__ == '__main__':

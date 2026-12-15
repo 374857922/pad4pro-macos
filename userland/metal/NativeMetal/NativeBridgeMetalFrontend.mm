@@ -616,15 +616,16 @@ static constexpr bool kMacOS=true;
 #else
 static constexpr bool kMacOS=false;
 #endif
-// macOS reads 4:2:0 YCbCr IOSurface textures (500, 505, 540, 543) over their planes in place by default;
-// NATIVE_METAL_YCBCR_PLANES=0 (the existing bridge switch, also set by /private/var/ngpu/debug/no-ycbcr-planes) disables it.
-static bool ycbcrPlanesInPlace(bool macOS,const char *nativeEnv) {
- if(!macOS)return false;
+// macOS reads 4:2:0 YCbCr IOSurface textures (500, 505, 540, 543) over their planes in place by default; the bridge's switch,
+// NATIVE_METAL_YCBCR_PLANES=0 or /private/var/ngpu/debug/no-ycbcr-planes, disables it.
+static bool ycbcrPlanesInPlace(bool macOS,const char *nativeEnv,bool noPlanesFile) {
+ if(!macOS || noPlanesFile)return false;
  if(nativeEnv && strcmp(nativeEnv,"0")==0)return false;
  return true;
 }
 static bool ycbcrPlanesInPlace() {
- static const bool on=ycbcrPlanesInPlace(kMacOS,getenv("NATIVE_METAL_YCBCR_PLANES"));
+ static const bool on=ycbcrPlanesInPlace(kMacOS,getenv("NATIVE_METAL_YCBCR_PLANES"),
+  access("/private/var/ngpu/debug/no-ycbcr-planes",F_OK)==0);
  return on;
 }
 static bool isYCbCr420InPlaceFormat(uint64_t format) {

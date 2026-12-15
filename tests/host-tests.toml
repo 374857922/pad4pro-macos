@@ -2118,7 +2118,6 @@ paths = [
   "userland/metal/NativeMetal/NativeBridgeMetalFrontend.mm",
   "userland/metal/NativeMetal/bridge/NativeMetalObjects.h",
   "userland/metal/NativeMetal/bridge/NativeMetalObjects.rs",
-  "userland/metal/macOS-DroidVM/overlay/metal/NativeAdrenoMetalPlugin.mm",
   "tests/metal/submit_frontend.py",
   "tests/metal/ycbcr_in_place_frontend.py",
   "tests/metal/test_ycbcr_in_place_frontend.cpp",
