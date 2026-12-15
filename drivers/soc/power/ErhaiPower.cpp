@@ -381,6 +381,7 @@ static void sample(uint64_t now) {
     view.modelKnown = usbDecided;
     view.online = m.online && !m.unpowered(clock);
     view.holding = m.holdSince && !m.unpowered(clock);
+    view.limitHeld = m.held;
     static_assert(uint8_t(Supply::Base) == PathBase && uint8_t(Supply::Fixed9) == PathFixed9 &&
                   uint8_t(Supply::Pump) == PathPump && uint8_t(Supply::Pps) == PathPps &&
                   uint8_t(Supply::Qc9) == PathQc9, "ChargePath matches Supply::Path");
