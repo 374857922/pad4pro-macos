@@ -149,4 +149,4 @@ local/vm-macos-pageout-balance.patch
 local/arm64-ccidx-cache-info.patch
 local/arm64-hotpath-cache-idle.patch
 local/arm64-pmap-remove-batch.patch
-local/host-vm-stats-count-ratelimit.patch
+local/host-vm-stats-newer-revision.patch
