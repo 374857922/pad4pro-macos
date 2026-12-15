@@ -579,8 +579,6 @@ static void noteProblem(NSString *what) {
 }
 // A note from the plugin (NativeAdrenoMetalPlugin.mm), for the telemetry's problem lines.
 extern "C" void native_bridge_metal_note(const char *what) {noteProblem([NSString stringWithUTF8String:what]?:@"?");}
-// NMB_LOG_STDERR: also on stderr (a daemon's NSLog reaches only the unified log, which a bring-up board does not read).
-static bool logToStderr() {static bool on=getenv("NMB_LOG_STDERR")!=nullptr;return on;}
 // The GPU stack's log lines (log-gpu=1 on the boot line: the plugin sets SHENG_LOG_GPU): the log output, the pipeline journal. The problem notes that feed
 // the status rows (noteProblem) are kept either way. A line goes to the system log as a public string: NSLog's object arguments are
 // stored redacted on macOS 27 (every line of a refusal's text read "<private>" in the log archive).
@@ -594,7 +592,7 @@ static bool logGpuOn() {static const bool on=getenv("SHENG_LOG_GPU")!=nullptr;re
 // uses and this device has not got) stays visible without flooding the console. The unified log and the problem notes get every one.
 #define NBLOG(...) do{NSString *nbText=[NSString stringWithFormat:__VA_ARGS__];os_log(OS_LOG_DEFAULT,"%{public}s",nbText.UTF8String?:"?");\
  noteProblem(nbText);\
- if(logToStderr()){static std::atomic<uint32_t> nbSiteLines{0};const uint32_t nbLine=++nbSiteLines;\
+ {static std::atomic<uint32_t> nbSiteLines{0};const uint32_t nbLine=++nbSiteLines;\
   if(nbLine<=8)fprintf(stderr,"%s: %.140s\n",getprogname(),nbText.UTF8String?:"?");\
   else if(!(nbLine&(nbLine-1)))fprintf(stderr,"%s: [#%u] %.130s\n",getprogname(),nbLine,nbText.UTF8String?:"?");}}while(0)
 // The render server does not get past the loss of its GPU context: CoreAnimation keeps submitting to the dead context and

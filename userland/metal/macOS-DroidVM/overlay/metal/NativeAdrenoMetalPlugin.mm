@@ -326,8 +326,6 @@ static id deviceForPort(io_service_t port)
         // /private/var/ngpu/debug/no-ycbcr-planes disables both frontend and bridge planes-alone paths for A/B debugging.
         if (access("/private/var/ngpu/debug/no-ycbcr-planes", F_OK) == 0)
             setenv("NATIVE_METAL_YCBCR_PLANES", "0", 0);
-        // The frontend's refusals (a texture it does not make, with the reason) on stderr too, where stderr-log=1 shows them.
-        setenv("NMB_LOG_STDERR", "1", 1);
         // The display takes plain rows: no Apple framebuffer or IOSurface compression, which this GPU does not write.
         setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
         CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
