@@ -1425,7 +1425,7 @@ bool smmuStream(uint16_t stream)
 
 // ================================================================================================== level 4: DMA, BAR0, MHI
 // The DMA window: one physically contiguous range below 2^36 (what ath12k and the 13T's cnss2 both allow this chip).
-// With sm8750-wifi-iova=1 (default), SM8750 PCIe0 and apps_smmu are hardware cache-coherent (sm8750.dtsi pcie0/apps_smmu
+// With sm8750-wifi-iova=1 (what tools/build sets), SM8750 PCIe0 and apps_smmu are hardware cache-coherent (sm8750.dtsi pcie0/apps_smmu
 // dma-coherent), so the CPU uses XNU's normal WB-RWA cached mapping directly and matches it in the SMMU stage-1 PTEs.
 // Only the bypass debug path (sm8750-wifi-iova=0) falls back to a write-combined alias.
 IOBufferMemoryDescriptor *gDmaBuffer;

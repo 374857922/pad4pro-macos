@@ -601,7 +601,7 @@ int main()
     *dp.reo.theirs = slot * dp.reo.words;
     CHECK(dpPoll(dp, io, deliver) == 3 && got.size() == 1 && got[0].bytes == sub0);
 
-    // 2c. Valid sub0 followed by multicast sub1 taints clean sub2; parser error on sub1 sets lastErrors == kRxDescAmsduErr.
+    // 2c. A group inner DA in a unicast A-MSDU is delivered with its neighbours; a parser error sets kRxDescAmsduErr.
     got.clear();
     const uint32_t errParser = dp.st.rxErrors;
     fillRx(rx, 67, sub0, 0);
@@ -625,7 +625,8 @@ int main()
     reoEntry(dp, slot, rx.refillBus[71], 71, uint32_t(sub2.size()), kDpMsduLast);
     slot = (slot + 1) % dp.reo.entries;
     *dp.reo.theirs = slot * dp.reo.words;
-    CHECK(dpPoll(dp, io, deliver) == 5 && got.size() == 2 && got[0].bytes == sub0 && got[1].bytes == sub1);
+    CHECK(dpPoll(dp, io, deliver) == 5 && got.size() == 4 && got[0].bytes == sub0 && got[1].bytes == mcast &&
+          got[2].bytes == sub2 && got[3].bytes == sub1);
     CHECK(dp.st.rxErrors == errParser + 1 && dp.st.lastErrors == kRxDescAmsduErr);
 
     // 3. Multi-buffer continuation split across two dpPoll turns (also tainting any subsequent subframe of the same A-MSDU).

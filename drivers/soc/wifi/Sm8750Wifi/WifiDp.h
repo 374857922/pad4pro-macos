@@ -598,8 +598,9 @@ inline bool isRfc1042Da(const uint8_t *frame)
 // One received MSDU out of its buffer: the descriptor's checks (done, no error, not null data, Ethernet II, a length that
 // fits), then deliver(kind, frame, length, csumValid). `first`/`last` are the MSDU's place in its MPDU; WCN7860 decapsulates
 // each single-buffer A-MSDU subframe into its own 802.3 buffer. `allowAmsdu` is true on REO2SW1 and false on WBM2SW3; EAPOL,
-// group-addressed frames, and RFC 1042 first-subframe DAs inside an A-MSDU (including 1-subframe A-MSDUs marked by
-// RX_MPDU_START_INFO6_AMSDU_PRESENT, CVE-2020-24588) are always rejected. Returns true when the frame was delivered.
+// group-addressed MPDUs, and RFC 1042 first-subframe DAs inside an A-MSDU (including 1-subframe A-MSDUs marked by
+// RX_MPDU_START_INFO6_AMSDU_PRESENT, CVE-2020-24588) are always rejected. A group inner DA in a unicast A-MSDU is kept, as
+// mac80211 keeps it for a station (802.11v DMS sends mDNS and ND that way). Returns true when the frame was delivered.
 // Deliver receives csumValid (SM8750_WIFI_CSUM_* verified by hardware; 0 for EAPOL).
 template <class Deliver>
 inline bool deliverBuffer(Dp &dp, const uint8_t *va, bool first, bool last, bool allowAmsdu, Deliver &deliver)
@@ -628,7 +629,7 @@ inline bool deliverBuffer(Dp &dp, const uint8_t *va, bool first, bool last, bool
   } else {
     const uint8_t *frame = va + kRxDescBytes + pad;
     const bool eapol = frame[12] == 0x88 && frame[13] == 0x8e;
-    const bool group = (info13 & kRxDescMcbc) != 0 || (frame[0] & 1) != 0;
+    const bool group = (info13 & kRxDescMcbc) != 0;
     if (amsdu && ((first && isRfc1042Da(frame)) || eapol || group)) {
       ++dp.st.rxMulti;
       return false;
