@@ -13,7 +13,11 @@ import uuid
 import tomllib
 
 import apfs_vm
+
 from packed_ramdisk import regions
+
+# The system disk's APFS volume roles (apfs-add-volumes.py ROLES): Apple's System volume as OS, Preboot, Data and VM.
+VOLUME_ROLES = {'OS': 0x1, 'Preboot': 0x10, 'Data': 0x40, 'VM': 0x8}
 
 
 def prepare_scanner(work):
@@ -103,7 +107,7 @@ def disk_volumes(path):
     if Path(path).stat().st_size < layout['offset'] + layout['size']:
         raise ValueError('Expected the system disk that disk.json describes')
     roles = {v['role']: v['index'] for v in layout['volumes']}
-    return [(label, roles[role], (layout['offset'], layout['size'])) for label, role in (('OS', 0x1), ('Preboot', 0x10), ('Data', 0x40))]
+    return [(label, roles[VOLUME_ROLES[label]], (layout['offset'], layout['size'])) for label in ('OS', 'Preboot', 'Data')]
 
 
 def file_sha256(path):

@@ -145,8 +145,8 @@ def system_targets(image):
     if (layout['offset'], layout['size']) != (offset, size):
         raise ValueError('wrong main container window')
     roles = {v['role']: str(uuid.UUID(v['uuid'])).upper() for v in layout['volumes']}
-    # apfs-add-volumes.py: ROLES for System, Preboot, Data and VM.
-    labels = {'OS': 0x1, 'Preboot': 0x10, 'Data': 0x40, 'VM': 0x8}
+    import trust_gate
+    labels = trust_gate.VOLUME_ROLES
     if (set(roles) != set(labels.values()) or len(layout['volumes']) != len(roles)
             or len(set(roles.values())) != len(roles)):
         raise ValueError('missing or duplicate APFS role or UUID')
