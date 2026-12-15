@@ -9,6 +9,8 @@
 #include "UsbcPan.h"
 #include "ChargeModel.h"
 #include "ChargeControls.h"
+#include "AppleSMCBridge.h"
+#include "SmcChargeLimit.h"
 #include "PumpLink.h"
 #include "PenLink.h"
 #include "UsbcWake.h"
@@ -39,7 +41,9 @@ struct Runtime {
 };
 static Runtime runtime;
 static bool portEvents;
-static unsigned chargeLimit;
+// Low 32 bits hold the charge limit; high 32 bits hold CHLS byte 1. One atomic
+// keeps the SMC pair in one snapshot.
+static uint64_t chargeState;
 static bool inputSuspend;
 static bool pdStop;
 static bool refreshNow;
@@ -147,6 +151,25 @@ static void wakeWorker() {
     signal();
     IOLockUnlock(lock);
 }
+static void storeChargeLimit(unsigned percent) {
+    if (percent == 0 || percent == ChargeModel::kLimitMax) {
+        __atomic_store_n(&chargeState, packSmcChargeState(percent, 0), __ATOMIC_RELAXED);
+        return;
+    }
+    uint64_t state = __atomic_load_n(&chargeState, __ATOMIC_RELAXED);
+    for (;;) {
+        const uint64_t next = packSmcChargeState(percent, unpackSmcChargeState(state).flags);
+        if (__atomic_compare_exchange_n(&chargeState, &state, next, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return;
+    }
+}
+static bool setSmcChargeLimit(unsigned percent, uint8_t flags) {
+    if (!validSmcChargeLimit(percent)) return false;
+    __atomic_store_n(&chargeState, packSmcChargeState(percent, flags), __ATOMIC_RELAXED);
+    wakeWorker();
+    return true;
+}
+static unsigned chargeLimitNow() { return unpackSmcChargeState(__atomic_load_n(&chargeState, __ATOMIC_RELAXED)).limit; }
 extern "C" void erhai_power_pump_sync(const PumpStatus *status, bool recheck, PumpFeed *out) {
     IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
     *out = {};
@@ -478,7 +501,7 @@ static Facts facts(uint64_t now) {
         f.port.pdos = c.pdos < 7 ? c.pdos : 7;
         for (unsigned i = 0; i < f.port.pdos; ++i) f.port.pdo[i] = c.source_pdo[i];
     }
-    f.limit = __atomic_load_n(&chargeLimit, __ATOMIC_RELAXED);
+    f.limit = chargeLimitNow();
     f.stop = __atomic_load_n(&pdStop, __ATOMIC_RELAXED);
     f.inputSuspend = __atomic_load_n(&inputSuspend, __ATOMIC_RELAXED);
     return f;
@@ -856,8 +879,9 @@ static bool start(IOService *service) {
     uint32_t events = 1;
     PE_parse_boot_argn("erhai-port-events", &events, sizeof(events));
     portEvents = events != 0;
-    PE_parse_boot_argn("erhai-charge-limit", &chargeLimit, sizeof(chargeLimit));
-    if (!ChargeModel::validLimit(chargeLimit)) chargeLimit = 0;
+    unsigned bootLimit = 0;
+    PE_parse_boot_argn("erhai-charge-limit", &bootLimit, sizeof(bootLimit));
+    chargeState = packSmcChargeState(validSmcChargeLimit(bootLimit) ? bootLimit : 0, 0);
     runtime.service = service;
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
@@ -882,8 +906,18 @@ static bool start(IOService *service) {
     wakePen();    // a pen charger that attached before this start reads readiness now
     usbcWake.notify();
     service->registerService();
+    if (!erhai_smc_start(service))
+        IOLog("ErhaiPower: AppleSMC endpoint not published; the Settings charge limit stays inactive\n");
     return true;
 }
+}
+
+extern "C" uint64_t erhai_power_charge_state(void) {
+    return __atomic_load_n(&erhaipower::chargeState, __ATOMIC_RELAXED);
+}
+
+extern "C" bool erhai_power_set_smc_charge_limit(unsigned percent, uint8_t flags) {
+    return erhaipower::setSmcChargeLimit(percent, flags);
 }
 
 class ErhaiPower : public IOService {
@@ -908,8 +942,8 @@ public:
         case erhaipower::ControlAnswer::BadArgument: return kIOReturnBadArgument;
         case erhaipower::ControlAnswer::Apply: break;
         }
-        if (r.limit) __atomic_store_n(&erhaipower::chargeLimit, unsigned(r.limitValue), __ATOMIC_RELAXED);
         if (r.suspend) __atomic_store_n(&erhaipower::inputSuspend, r.suspendValue != 0, __ATOMIC_RELAXED);
+        if (r.limit) erhaipower::storeChargeLimit(unsigned(r.limitValue));
         erhaipower::wakeWorker();
         return kIOReturnSuccess;
     }
