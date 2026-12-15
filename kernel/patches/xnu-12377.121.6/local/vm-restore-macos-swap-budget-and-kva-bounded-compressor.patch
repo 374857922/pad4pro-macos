@@ -33,7 +33,7 @@ typical <= 64 GiB x86_64 macOS configurations) remain untouched because
 stock compressor_size fits within avail_va / 2.
 
 diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
-index 5666b8b..d877b6c 100644
+index 5666b8b..c2f712b 100644
 --- a/osfmk/vm/vm_compressor.c
 +++ b/osfmk/vm/vm_compressor.c
 @@ -75,6 +75,7 @@
@@ -44,26 +44,7 @@ index 5666b8b..d877b6c 100644
  
  /*
   * The segment buffer size is a tradeoff.
-@@ -715,6 +716,7 @@ cslot_copy(c_slot_t cdst, c_slot_t csrc)
- #endif
- 
- static vm_map_size_t compressor_size;
-+static vm_map_size_t compressor_kva_avail_va;
- static SECURITY_READ_ONLY_LATE(struct mach_vm_range) compressor_range;
- vm_map_t compressor_map;
- uint64_t compressor_pool_max_size;
-@@ -961,6 +963,10 @@ vm_compressor_set_size(void)
- 	c_compressed_record_sbuf_size = (vm_size_t)c_seg_allocsize + (PAGE_SIZE * 2);
- 	compressor_size += c_compressed_record_sbuf_size;
- #endif /* RECORD_THE_COMPRESSED_DATA */
-+
-+	if (compressor_kva_avail_va != 0) {
-+		(void)vm_compressor_fit_kva(compressor_kva_avail_va);
-+	}
- }
- STARTUP(KMEM, STARTUP_RANK_FIRST, vm_compressor_set_size);
- 
-@@ -968,6 +974,62 @@ KMEM_RANGE_REGISTER_DYNAMIC(compressor, &compressor_range, ^() {
+@@ -968,6 +969,51 @@ KMEM_RANGE_REGISTER_DYNAMIC(compressor, &compressor_range, ^() {
  	return compressor_size;
  });
  
@@ -73,9 +54,6 @@ index 5666b8b..d877b6c 100644
 +	vm_size_t c_segments_arr_size = 0;
 +	uint64_t fixed_overhead = c_seg_bufsize;
 +	uint32_t new_limit;
-+	uint32_t pool_limit;
-+
-+	compressor_kva_avail_va = avail_va;
 +
 +	if (vm_compression_limit != 0) {
 +		return compressor_size;
@@ -96,18 +74,10 @@ index 5666b8b..d877b6c 100644
 +		    (unsigned long long)avail_va);
 +	}
 +
-+	pool_limit = new_limit;
-+#if CONFIG_FREEZE
-+	if (c_segments_incore_limit < pool_limit) {
-+		pool_limit = c_segments_incore_limit;
-+	}
-+	c_segments_incore_limit = pool_limit;
-+#endif /* CONFIG_FREEZE */
-+
 +	c_segments_limit = new_limit;
-+	compressor_pool_size = (uint64_t)pool_limit * (uint64_t)c_seg_allocsize;
-+	c_segments_nearing_limit = (uint32_t)(((uint64_t)pool_limit * 98ULL) / 100ULL);
-+	c_segment_pages_compressed_limit = (pool_limit * (c_seg_bufsize / PAGE_SIZE) * compressor_pool_multiplier);
++	compressor_pool_size = (uint64_t)new_limit * (uint64_t)c_seg_allocsize;
++	c_segments_nearing_limit = (uint32_t)(((uint64_t)new_limit * 98ULL) / 100ULL);
++	c_segment_pages_compressed_limit = (new_limit * (c_seg_bufsize / PAGE_SIZE) * compressor_pool_multiplier);
 +	if (c_segment_pages_compressed_limit < (uint32_t)(max_mem / PAGE_SIZE)) {
 +		c_segment_pages_compressed_limit = (uint32_t)(max_mem / PAGE_SIZE);
 +	}
@@ -145,10 +115,10 @@ index 03e234d..96f36cc 100644
  #define VM_SWAP_SHOULD_DEFRAGMENT()     (((vm_swap_force_defrag == TRUE) || (c_swappedout_sparse_count > (vm_swapfile_total_segs_used / 4))) ? 1 : 0)
 diff --git a/osfmk/vm/vm_compressor_kva_policy.h b/osfmk/vm/vm_compressor_kva_policy.h
 new file mode 100644
-index 0000000..e187cd0
+index 0000000..7db98c9
 --- /dev/null
 +++ b/osfmk/vm/vm_compressor_kva_policy.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,78 @@
 +/* SPDX-License-Identifier: APSL-2.0 */
 +/*
 + * Runtime kernel-VA budget policy for compressor_map sizing
@@ -194,16 +164,7 @@ index 0000000..e187cd0
 +	return sum + fixed_overhead;
 +}
 +
-+/*
-+ * Deliberate 50/50 split of avail_va (the kernel_map hole remaining after all
-+ * non-compressor claims, including kmem_io): bound compressor_map VA to at most
-+ * avail_va / 2 so kmem_ptr_range_* and kmem_data_* always retain at least half
-+ * of avail_va.
-+ *
-+ * Never increases current_segments and never clamps upward when avail_va is
-+ * tight. Returns 0 if half of avail_va cannot hold even one segment plus
-+ * fixed_overhead.
-+ */
++/* Half of the VA left after the other claims, the same split kmem_add_extra_claims() gives kmem_ptr and kmem_data. */
 +static inline uint32_t
 +vm_compressor_kva_cap_segments(uint64_t avail_va, uint32_t current_segments,
 +    uint32_t seg_allocsize, uint32_t entry_size, uint64_t fixed_overhead,
