@@ -4104,8 +4104,12 @@ void saePortRelayDrain();
 
 bool awdlWmiEvent(uint32_t id, const uint8_t *payload, uint32_t length, uint64_t nowMs);
 
+bool awdlInUse();
+
+// Between joins, AWDL's events (and with them level 8's) still reach their owners; without AWDL this is no hook at all.
 bool awdlOnlyHook(void *, uint32_t id, const uint8_t *payload, uint32_t length, uint64_t now)
 {
+  if (!awdlInUse()) return false;
   if (awdlWmiEvent(id, payload, length, now)) return true;
   if (level8Event(id, payload, length)) return true;
   return false;
@@ -5026,6 +5030,7 @@ __attribute__((noinline)) void awdlPublishProperty(IOService *owner, uint64_t no
 {
   if (!owner || !gAwdlBridge) return;
   const uint32_t st = uint32_t(gAwdlBridge->state);
+  if (gAwdlLastPropState == 0xffffffffu && !awdlInUse()) return;   // no property until AWDL is first used
   const bool stateChanged = (st != gAwdlLastPropState);
   // Throttle periodic IORegistry telemetry updates to 2 s (state transitions always publish immediately).
   if (!force && !stateChanged && now < gAwdlLastPropMs + 2000u) return;
@@ -5060,7 +5065,7 @@ __attribute__((noinline)) void awdlTurn(IOService *owner, uint64_t now)
   }
   const AwdlBridgeIo io = awdlBridgeIo();
   gAwdlBridge->step(io, now, nowUs(), gHttPlanned ? &gHtt : nullptr);
-  if (gAwdlBridge->state != AwdlState::Off || gAwdlBridge->desiredEnabled) awdlPublishProperty(owner, now, false);
+  awdlPublishProperty(owner, now, false);
 }
 
 __attribute__((noinline)) void awdlRadioUp(IOService *owner, uint32_t chains)
@@ -5112,6 +5117,11 @@ __attribute__((noinline)) void awdlShutdownBounded(IOService *owner, uint32_t ma
   if (gAwdlAttached && gAwdlOps.radio_state) gAwdlOps.radio_state(gAwdlCtx, 0, kZeroMac);
   IOLockUnlock(gAwdlCallLock);
   awdlPublishProperty(owner, nowMs(), true);
+}
+
+bool awdlInUse()
+{
+  return gAwdlBridge && (gAwdlBridge->state != AwdlState::Off || gAwdlBridge->desiredEnabled);
 }
 
 bool awdlNeedsFastWake()
@@ -6817,7 +6827,7 @@ __attribute__((noinline)) const char *rejoinWait(IOService *owner, uint32_t wait
   const uint64_t until = nowMs() + waitMs;
   while (nowMs() < until) {
     const uint64_t now = nowMs();
-    if (__atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) || gUserControl.radioStop()) {
+    if (__atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE)) {
       stoppedOnRequest = true;
       if (!stopRequestedAt) stopRequestedAt = now;
       if (gArgs.level >= 8 && gAwdlBridge && gAwdlBridge->state != AwdlState::Off) {
@@ -7196,45 +7206,28 @@ int level7(IOService *owner)
            gArgs.dropTest);
       if (!simulateNotOurs) staStop(gSta, now);   // the teardown sends our deauthentication: the access point drops us as it would on its own
     }
-    const bool sysStopRequested = __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0;
-    const bool wantRadioStop = sysStopRequested || gUserControl.radioStop();
-    if (wantRadioStop) {
-      if (gUserControl.radioStop() && !userStopped) {
-        userStop = user;
-        userStopped = true;
-        userStopScans();
-      }
-      if (!stoppedOnRequest) {
-        stoppedOnRequest = true;
-        if (!stopRequestedAt) stopRequestedAt = now;
-        // Begin AWDL teardown concurrently under the same power-hook budget even if STA is already stopping.
-        if (gArgs.level >= 8 && gAwdlBridge && gAwdlBridge->state != AwdlState::Off) {
-          gAwdlBridge->beginShutdown(now, 200u);
-        }
-      }
-      if (!stopping) {
-        note("level 7: %s during %s: the join is taken down",
-             sysStopRequested
-                 ? (gStopWhy[0] == 's' && gStopWhy[1] == 'h' ? "a shutdown or restart asked the radio to stop"
-                                                              : "a suspend asked the radio to stop")
-                 : "user radio stop asked the radio to stop",
-             staStepName(gSta.step));
-        // a suspend's power hook waits 2.5 s for this thread: each answer of the teardown is then waited for 300 ms at most
-        staStop(gSta, now, 300u);
-        stopping = true;
-        stopAt = now;
-      }
-    } else if (!stopping && levelLate()) {
-      note("level 7: the level's hard deadline passed during %s: the join is taken down", staStepName(gSta.step));
-      staStop(gSta, now, 0u);
-      if (gArgs.level >= 8 && gAwdlBridge && gAwdlBridge->state != AwdlState::Off) {
-        gAwdlBridge->beginShutdown(now, kAwdlStepTimeoutMs);
-      }
+    if (!stopping && (__atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) || levelLate())) {
+      const bool requested = __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0;
+      if (requested) stoppedOnRequest = true;
+      note("level 7: %s during %s: the join is taken down",
+           requested ? (gStopWhy[0] == 's' && gStopWhy[1] == 'h' ? "a shutdown or restart asked the radio to stop"
+                                                                 : "a suspend asked the radio to stop")
+                     : "the level's hard deadline passed",
+           staStepName(gSta.step));
+      // a suspend's power hook waits 2.5 s for this thread: each answer of the teardown is then waited for 300 ms at most
+      staStop(gSta, now, requested ? 300u : 0u);
       stopping = true;
       stopAt = now;
     }
-    const uint64_t stopCapBase = (stoppedOnRequest && stopRequestedAt) ? stopRequestedAt : stopAt;
-    if (stopping && now > stopCapBase + (stoppedOnRequest ? 1500u : 8000u)) {
+    // AWDL's teardown runs beside the station's, inside the same power-hook budget.
+    if (gArgs.level >= 8 && gAwdlBridge && gAwdlBridge->state != AwdlState::Off) {
+      const bool requested = __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0 || gUserControl.radioStop();
+      if (requested || levelLate()) {
+        if (requested && !stopRequestedAt) stopRequestedAt = now;
+        gAwdlBridge->beginShutdown(now, requested ? 200u : kAwdlStepTimeoutMs);
+      }
+    }
+    if (stopping && now > stopAt + (__atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) ? 1500u : 8000u)) {
       why = "the teardown did not finish in time";
       break;
     }
@@ -7398,20 +7391,17 @@ int level7(IOService *owner)
   if (gArgs.level >= 8) {
     const bool radioStopRequested =
         stoppedOnRequest || __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0 || gUserControl.radioStop();
-    if (radioStopRequested) {
-      stoppedOnRequest = true;
-      if (!stopRequestedAt) stopRequestedAt = nowMs();
-    }
+    if (radioStopRequested && !stopRequestedAt) stopRequestedAt = nowMs();
     // Keep STA + AWDL + linkTeardown (<= 1000 ms) inside stopRadio()'s 2500 ms power-hook window:
     // AWDL teardown starts in parallel at gStopRequested, so cap any residual wait at min(400 ms, 1500 ms - elapsed).
     uint32_t awdlCapMs = kAwdlStepTimeoutMs;
-    if (stoppedOnRequest) {
+    if (radioStopRequested) {
       const uint64_t now = nowMs();
       const uint64_t elapsed = (stopRequestedAt && now >= stopRequestedAt) ? (now - stopRequestedAt) : 0ull;
       const uint64_t rem = elapsed < 1500ull ? (1500ull - elapsed) : 0ull;
       awdlCapMs = rem < 400ull ? uint32_t(rem) : 400u;
     }
-    awdlShutdownBounded(owner, awdlCapMs, stoppedOnRequest ? 200u : kAwdlStepTimeoutMs);
+    awdlShutdownBounded(owner, awdlCapMs, radioStopRequested ? 200u : kAwdlStepTimeoutMs);
     level8End(owner, nowMs());
   }
   gLink.hook = nullptr;
