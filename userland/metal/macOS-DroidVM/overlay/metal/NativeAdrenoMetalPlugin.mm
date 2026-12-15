@@ -315,21 +315,6 @@ static id deviceForPort(io_service_t port)
         }
         uint64_t registryID = 0;
         IORegistryEntryGetRegistryEntryID(port, &registryID);
-        // Turnip's darwin backend opens the accelerator itself, by class (its default is the iOS IOAcceleratorES) with the plugin's type.
-        setenv("TU_DARWIN_SERVICE", "AGXAccelerator", 1);
-        // The runtime's pooled blocks (the board's patches/metal2vulkan/0019): 16 MiB, not the runtime's 64, unless
-        // /private/var/ngpu/debug/block-mib holds another size for a test. Every block is wired guest memory, and at 64 MiB WindowServer
-        // held about 180 MiB of empty blocks, every other client's allocations then failing (45c8294). Upstream's iPadOS board went
-        // back to 64 MiB after 16 MiB blocks hung its render server's GPU context on 3 of 5 app open/close cycles (NativeMetal 8f735a2);
-        // the macOS VM has run at 16 MiB without a hang.
-        {
-            char text[16] = {};
-            if (FILE *file = fopen("/private/var/ngpu/debug/block-mib", "r")) {
-                if (!fgets(text, sizeof text, file)) text[0] = 0;
-                fclose(file);
-            }
-            setenv("METAL2VULKAN_BLOCK_MIB", text[0] ? text : "16", 0);
-        }
         // A client's cache of freed BOs (Turnip's darwin backend: TU_DARWIN_BO_CACHE_MB, 96 by default, and TU_DARWIN_BO_CACHE_SMALL_MB
         // for BOs of at most 1 MiB, 16): 16 and 8 MiB in every process but WindowServer, which keeps the defaults, as upstream's plugin
         // (NativeMetal 52162a4) for all but its render server. Every BO is wired guest memory and each resident client kept its cache full.
@@ -337,11 +322,6 @@ static id deviceForPort(io_service_t port)
             setenv("TU_DARWIN_BO_CACHE_MB", "16", 0);
             setenv("TU_DARWIN_BO_CACHE_SMALL_MB", "8", 0);
         }
-        // The render server's queue at a high global priority (the board's patches/metal2vulkan/0012, as upstream's plugin does for
-        // backboardd): a Vulkan queue's priority is fixed when the device opens, and the board's Turnip moves the process's ring to it
-        // (patches/mesa/turnip-darwin-queue-priority.patch), so WindowServer's frames do not wait on the GPU behind an app's.
-        if (!strcmp(getprogname(), "WindowServer"))
-            setenv("METAL2VULKAN_QUEUE_PRIORITY", "high", 0);
         // macOS reads 4:2:0 YCbCr IOSurface textures (500, 505, 540, 543) over their planes in place by default;
         // /private/var/ngpu/debug/no-ycbcr-planes disables both frontend and bridge planes-alone paths for A/B debugging.
         if (access("/private/var/ngpu/debug/no-ycbcr-planes", F_OK) == 0)
