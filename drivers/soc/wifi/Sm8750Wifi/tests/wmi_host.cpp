@@ -1195,21 +1195,19 @@ static void testRadioSetup()
     CHECK(h.run(800) == kLinkDone);
     CHECK(h.link.hwModeAnswered && h.link.hwModeStatus == 1 && h.link.error == kLinkErrNone);
   }
-  {   // kLinkSendHwMode uses advertised caps.hwMode when phyMap != 0 (including 5 = DBS_OR_SBS and 0 = SINGLE),
-      // and falls back to kWmiHwModeDbs (1) when phyMap == 0.
-    struct HwCase { uint32_t phyMap, advMode, wantMode; };
-    const HwCase cases[] = {{0x3u, 5u, 5u}, {0x1u, 0u, 0u}, {0u, 0u, kWmiHwModeDbs}};
-    for (const HwCase &c : cases) {
+  {   // kLinkSendHwMode sends DBS whatever mode the firmware advertises
+    const uint32_t advertised[][2] = {{0x3u, 5u}, {0x1u, 0u}, {0u, 0u}};   // {phyMap, hwMode}
+    for (const auto &c : advertised) {
       Host h;
       CHECK(h.start());
       h.begin(LinkOptions{});
       h.firmware.sendReady();
       for (int t = 0; t < 400 && h.link.step != kLinkReadyWait; ++t) h.turn();
       CHECK(h.link.step == kLinkReadyWait);
-      h.link.caps.phyMap = c.phyMap;
-      h.link.caps.hwMode = c.advMode;
+      h.link.caps.phyMap = c[0];
+      h.link.caps.hwMode = c[1];
       CHECK(h.run(800) == kLinkDone);
-      CHECK(h.firmware.hwModeSeen && h.firmware.hwModeIndex == c.wantMode);
+      CHECK(h.firmware.hwModeSeen && h.firmware.hwModeIndex == kWmiHwModeDbs);
     }
   }
   {   // an event this level knows nothing about: its identifier is kept for the log

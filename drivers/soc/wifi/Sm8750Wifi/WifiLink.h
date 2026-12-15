@@ -534,18 +534,16 @@ inline bool sendPending(Link &link, uint64_t nowMs)
     }
     break;
   }
-  case kLinkSendHwMode: {
-    const uint32_t hwMode = link.caps.phyMap ? link.caps.hwMode : kWmiHwModeDbs;
-    rc = send(link, uint8_t(link.endpoint), [hwMode](uint8_t *at, uint32_t capacity) {
+  case kLinkSendHwMode:
+    rc = send(link, uint8_t(link.endpoint), [](uint8_t *at, uint32_t capacity) {
       WmiWriter w;
-      return assocBuildSetHwMode(w, at, capacity, hwMode);
+      return assocBuildSetHwMode(w, at, capacity, kWmiHwModeDbs);
     });
     if (rc == 1) {
       link.hwModeSent = true;
       link.pace = nowMs + link.options.paceMs;
     }
     break;
-  }
   case kLinkSendPdevParam: {
     PdevParam plan[kPdevParamCount];
     const uint32_t count = pdevParamPlan(plan, kPdevParamCount, chainMaskOf(link.caps.rfChains));
