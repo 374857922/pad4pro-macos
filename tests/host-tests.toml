@@ -1826,12 +1826,15 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 name = "kernel-userspace-abi"
 paths = [
   "kernel/patches/xnu-12377.121.6/local/work_interval-serve-instance-start-update-finish.patch",
+  "kernel/patches/xnu-12377.121.6/local/persona-serve-pidinfo-by-audit-token.patch",
   "tests/kernel/test_userspace_abi.c",
 ]
 run = '''
 sed -n -e '/^+#define WORK_INTERVAL_OPERATION_\(START\|UPDATE\|FINISH\) /s/^+//p' \
   -e '/^+struct work_interval_instance_params {/,/^+};/s/^+//p' \
   kernel/patches/xnu-12377.121.6/local/work_interval-serve-instance-start-update-finish.patch > "$OUT/abi.h"
+sed -n '/^+#define PERSONA_OP_PIDINFO_AUDIT_TOKEN /s/^+//p' \
+  kernel/patches/xnu-12377.121.6/local/persona-serve-pidinfo-by-audit-token.patch >> "$OUT/abi.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" tests/kernel/test_userspace_abi.c -o "$OUT/t"
 "$OUT/t"
