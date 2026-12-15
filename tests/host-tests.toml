@@ -2652,3 +2652,13 @@ run = "python3 tests/installer/test_erhai_net.py"
 name = "installer-tablet"
 paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_tablet.py"
+
+[[test]]
+name = "adt-cpu-topology"
+paths = [
+  "boot/adt/unixnu/devicetree.py",
+  "boot/adt/dts/sm8750.dtsi",
+  "boards/erhai/erhai.dts",
+  "tests/adt/test_cpu_topology.py",
+]
+run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/adt/test_cpu_topology.py"
