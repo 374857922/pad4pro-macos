@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile both WCN7860 native modules against the current kernel's compiler recipes."""
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -12,7 +13,7 @@ WORK = Path('/build/wifi')
 WIFI = ERHAI / 'Sm8750Wifi'
 driver = runpy.run_path(str(PROJECT / 'tools/build-support/drivers.py'))
 WORK.mkdir(exist_ok=True)
-subprocess.run([sys.executable, ERHAI / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
+subprocess.run([sys.executable, ERHAI / 'board-header.py', PROJECT / f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml",
                 WORK / 'ErhaiWifiBoard.h'], check=True)
 includes = [WORK, WIFI, driver['INCLUDE']]
 driver['compile_driver']('Sm8750Wifi', [WIFI / 'Sm8750Wifi.cpp', ERHAI / 'WifiFirmware.cpp', WIFI / 'WifiQrtr.c',

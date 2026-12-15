@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the board's charge-pump driver."""
+import os
 import json
 from pathlib import Path
 import runpy
@@ -9,7 +10,7 @@ import tomllib
 repo = Path('/project')
 here = Path(__file__).resolve().parent
 work = Path('/build/pump')
-board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())
+board = tomllib.loads((repo/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())
 pump = board['power']['pump']
 usbss = board['usb']['host']
 thermistors = {c['name'] for c in board['thermal']['connectors']}

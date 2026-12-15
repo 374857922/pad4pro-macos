@@ -12,10 +12,12 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import boards as board_registry  # noqa: E402
 
 def board_memory(config, layout=None):
     """Render the hardware DTS and return the matching UEFI physical window."""
-    template = (ROOT / "boards/erhai/erhai.dts").read_text()
+    template = board_registry.resolve_board().dts.read_text()
     marker = "/* XNU_RAM_REG */"
     node = re.search(r'\bmemory@([\da-fA-F]+)\s*\{[^}]*?' + re.escape(marker), template)
     if node is None or template.count(marker) != 1:

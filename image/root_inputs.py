@@ -4,6 +4,7 @@ inventory covers. A boot bundle fits only the system it was built with: the inst
 build recorded beside disk.img, and an update requires the installed one. Only contents and recipe count: not the Data
 volume's contents (the account, the recipe's files: an installed Data volume is the user's), and not the host the build ran
 on (the program that writes files into a volume, apfs_vm.volume_job, or another host's)."""
+import os
 import ast
 import hashlib
 import json
@@ -33,7 +34,7 @@ def identity(cryptex_in_system):
     layout = {node.targets[0].id: ast.unparse(node.value) for node in ast.parse(source).body
               if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ('UUID', 'VOLUME', 'ARCHIVE_OPTIONS')}
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((REPO / f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())
     record = dict(apple=apple, cryptex_in_system=bool(cryptex_in_system), layout=layout,
                   preboot=board['adt']['chosen']['string']['owner-preboot-uuid'],
                   apfsprogs=tools['apfsprogs']['commit'],

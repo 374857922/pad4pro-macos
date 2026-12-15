@@ -5,18 +5,27 @@
 """Read sgdisk reports and plan the supported board layouts. No device IO."""
 import re
 import runpy
+import sys
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-CFG = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['installer']
+sys.path.insert(0, str(REPO / 'tools'))
+import boards as board_registry  # noqa: E402
+
+CFG = board_registry.resolve_board().installer
 SECTOR = CFG['sector_bytes']
 MIB = 1024 ** 2
 GIB = 1024 ** 3
 ALIGN = CFG['alignment_bytes'] // SECTOR
 MIN_DISK_SECTORS = 180 * GIB // SECTOR
 DISK_PRESETS = {256: 60817408, 512: CFG['disk_sectors']}
+
+
+def installer_cfg(board_id=None):
+    """Return the [installer] table for the specified (or active) board profile."""
+    return board_registry.resolve_board(board_id).installer
 APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
@@ -101,18 +110,19 @@ def parse(text):
     return Table(sectors, last, guid, parts)
 
 
-def validate(table):
+def validate(table, cfg=None):
+    cfg = CFG if cfg is None else cfg
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
          'Only supported UFS disk geometries (>= 256 GB) are accepted')
     need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
     need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
-    for part, fixed in zip(table.parts, CFG['protected']):
+    for part, fixed in zip(table.parts, cfg['protected']):
         need((part.number, part.first, part.last, part.name, part.kind) ==
              (fixed['number'], fixed['first'], fixed['last'], fixed['name'], fixed['type']),
              f'Protected partition {part.number} differs from the supported layout')
     need(len(table.parts) >= 15, 'Missing userdata')
     data = table.part('userdata')
-    need(data.number == 15 and data.first == CFG['userdata_first_lba'] and data.kind == ANDROID,
+    need(data.number == 15 and data.first == cfg['userdata_first_lba'] and data.kind == ANDROID,
          'userdata identity or start differs')
     for a, b in zip(table.parts, table.parts[1:]):
         need(a.first <= a.last < b.first, 'Overlapping or out-of-order partitions')
@@ -125,7 +135,7 @@ def validate(table):
     macos = [ESP_NAME, NVRAM_NAME, MACOS_NAME]
     need(names in [['linux_rootfs', 'linux_data'], macos, ['linux_rootfs', 'linux_data', *macos]],
          'Unrecognized partition layout')
-    need(data.size % GIB == 0 and CFG['android_gib'] * GIB <= data.size,
+    need(data.size % GIB == 0 and cfg['android_gib'] * GIB <= data.size,
          'Unrecognized Android allocation')
     need(tail[0].first == align(data.last + 1) and tail[-1].last == table.last,
          'Unrecognized layout endpoints')
@@ -135,11 +145,11 @@ def validate(table):
         if i:
             need(part.first == tail[i-1].last + 1, 'Gaps in system allocation')
     if names[0] == 'linux_rootfs':
-        need(tail[0].size == CFG['linux_root_gib'] * GIB, 'Unexpected Linux root size')
+        need(tail[0].size == cfg['linux_root_gib'] * GIB, 'Unexpected Linux root size')
     if 'macos_esp' in names:
         need(table.part('macos_esp').size == GIB, 'Unexpected ESP size')
-        need(table.part(NVRAM_NAME).size == CFG['macos_nvram_mib'] * MIB, 'Unexpected NVRAM size')
-        need(table.part(MACOS_NAME).size >= CFG['macos_gib'] * GIB, 'Unexpected macOS size')
+        need(table.part(NVRAM_NAME).size == cfg['macos_nvram_mib'] * MIB, 'Unexpected NVRAM size')
+        need(table.part(MACOS_NAME).size >= cfg['macos_gib'] * GIB, 'Unexpected macOS size')
     if names == ['linux_rootfs', 'linux_data']:
         return 'linux'
     if names[0] == 'linux_rootfs':
@@ -148,16 +158,17 @@ def validate(table):
     return 'macos'
 
 
-def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
+def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, cfg=None):
     """DISK_BYTES: the system disk the macos partition stores (0 to size the partition only)."""
-    validate(table)
+    cfg = CFG if cfg is None else cfg
+    validate(table, cfg=cfg)
     need(layout in LAYOUT_SYSTEMS, 'Unknown requested layout')
-    nvram_bytes = CFG['macos_nvram_mib'] * MIB
+    nvram_bytes = cfg['macos_nvram_mib'] * MIB
     need(nvram_bytes > 0 and nvram_bytes % (ALIGN * SECTOR) == 0, 'Invalid NVRAM size')
-    android_gib = CFG['android_gib'] if android_gib is None else android_gib
-    need(isinstance(android_gib, int) and android_gib >= CFG['android_gib'],
-         f'android-gib must be at least {CFG["android_gib"]} GiB')
-    user_last = CFG['userdata_first_lba'] + android_gib * GIB // SECTOR - 1
+    android_gib = cfg['android_gib'] if android_gib is None else android_gib
+    need(isinstance(android_gib, int) and android_gib >= cfg['android_gib'],
+         f'android-gib must be at least {cfg["android_gib"]} GiB')
+    user_last = cfg['userdata_first_lba'] + android_gib * GIB // SECTOR - 1
     need(user_last < table.last, 'Android allocation exceeds disk')
     user = replace(table.part('userdata'), last=user_last)
     cursor = align(user.last + 1)
@@ -168,10 +179,10 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
         parts.append(Partition(len(parts) + 1, cursor, cursor + blocks - 1, name, TYPES[name], ''))
         cursor += blocks
     if 'linux' in LAYOUT_SYSTEMS[layout]:
-        root_blocks = CFG['linux_root_gib'] * GIB // SECTOR
+        root_blocks = cfg['linux_root_gib'] * GIB // SECTOR
         if linux_gib is not None:
-            need(isinstance(linux_gib, int) and linux_gib >= CFG['linux_root_gib'] + 8,
-                 f'linux-gib must be at least {CFG["linux_root_gib"] + 8} GiB')
+            need(isinstance(linux_gib, int) and linux_gib >= cfg['linux_root_gib'] + 8,
+                 f'linux-gib must be at least {cfg["linux_root_gib"] + 8} GiB')
             linux_blocks = align(linux_gib * GIB // SECTOR)
         else:
             linux_blocks = ((table.last + 1 - cursor + ALIGN) // (2 * ALIGN)) * ALIGN
@@ -182,7 +193,7 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
     add('macos_esp', GIB // SECTOR)
     add(NVRAM_NAME, nvram_bytes // SECTOR)
     add(MACOS_NAME, table.last + 1 - cursor)
-    need(parts[-1].size >= CFG['macos_gib'] * GIB, f'The macos partition needs at least {CFG["macos_gib"]} GiB')
+    need(parts[-1].size >= cfg['macos_gib'] * GIB, f'The macos partition needs at least {cfg["macos_gib"]} GiB')
     blocks = (disk_bytes + SECTOR - 1) // SECTOR
     required = SECTOR * (1 + (blocks + 32767) // 32768 + blocks)
     need(parts[-1].size >= required, f'The system disk store needs {required} bytes; partition has {parts[-1].size}')
@@ -204,9 +215,10 @@ def keep_partitions(old, new):
     return replace(new, parts=parts)
 
 
-def commands(old, new):
+def commands(old, new, cfg=None):
     """Use the distribution GPT writer; rewrite the entries from the first one after the protected fourteen that
     changes, and preserve userdata identity and flags. None when the table stays as it is."""
+    cfg = CFG if cfg is None else cfg
     same = 14
     while same < min(len(old.parts), len(new.parts)) and old.parts[same] == new.parts[same]:
         same += 1
@@ -221,7 +233,7 @@ def commands(old, new):
             cmd += [f'--partition-guid={p.number}:{p.guid}']
         if p.name == 'userdata':
             cmd += [f'--attributes={p.number}:=:0x{p.flags}']
-    return cmd + [CFG['disk']]
+    return cmd + [cfg['disk']]
 
 
 def show(table):
@@ -230,15 +242,16 @@ def show(table):
         print(f'{p.number:6}  {p.first:13}  {p.last:13}  {p.size:14}  {p.name}')
 
 
-def macos_bytes(layout, *, disk_sectors=None, last_usable_lba=None, android_gib=None, linux_gib=None):
+def macos_bytes(layout, *, disk_sectors=None, last_usable_lba=None, android_gib=None, linux_gib=None, cfg=None, board=None):
     """The size of the macos partition an install layout gives a disk of DISK_SECTORS, in bytes."""
-    sectors = CFG['disk_sectors'] if disk_sectors is None else disk_sectors
-    last = (CFG['last_usable_lba'] if disk_sectors is None else sectors - 6) if last_usable_lba is None else last_usable_lba
+    cfg = (installer_cfg(board) if board is not None else CFG) if cfg is None else cfg
+    sectors = cfg['disk_sectors'] if disk_sectors is None else disk_sectors
+    last = (cfg['last_usable_lba'] if disk_sectors is None else sectors - 6) if last_usable_lba is None else last_usable_lba
     parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], '')
-             for p in CFG['protected']]
-    parts.append(Partition(15, CFG['userdata_first_lba'], last, 'userdata', ANDROID, ''))
+             for p in cfg['protected']]
+    parts.append(Partition(15, cfg['userdata_first_lba'], last, 'userdata', ANDROID, ''))
     table = Table(sectors, last, '', parts)
-    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib).part(MACOS_NAME).size
+    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib, cfg=cfg).part(MACOS_NAME).size
 
 
 def disk_capacity_mib(layout, **sizes):

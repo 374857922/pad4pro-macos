@@ -20,7 +20,17 @@ import tomllib
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+import boards as board_registry  # noqa: E402
 PIN = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
+
+
+def active_board(board_id=None):
+    return board_registry.resolve_board(board_id)
+
+
+def board_env_args():
+    return ['-e', f'{board_registry.BOARD_ENV}={active_board().board_id}']
 
 
 def product_cache_tools():
@@ -59,10 +69,11 @@ def stage_file(pin, inputs, destination):
         shutil.copyfile(destination, source)
 
 
-def boot_board():
+def boot_board(board_id=None):
     """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
-    stage0 = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['stage0']
-    gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
+    spec = active_board(board_id)
+    stage0 = tomllib.loads(spec.board_toml.read_text())['boot']['stage0']
+    gop = tomllib.loads(spec.gop_toml.read_text())['arm-io']['gop-display']['u64']
     return dict(kernel_load=stage0['kernel_load'], initrd_top=stage0['initrd_top'], dtb_window=stage0['dtb_window'],
                 splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=stage0['boot_bytes'])
 
@@ -145,6 +156,7 @@ def in_container(output, inputs, image, script, *args):
     run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
         '--user', f'{os.getuid()}:{os.getgid()}', '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs,
         '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', *compile_cache_args(inputs), '-w', '/build/builder',
+        *board_env_args(),
         '-e', 'HOME=/build', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'SOURCE_DATE_EPOCH=1794009600',
         '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}', image, 'python3', str(Path('/project/tools/build-support') / script), *args)
 
@@ -288,7 +300,7 @@ def storage_version():
 
 def gpu_version():
     root = REPO / 'drivers/soc/gpu'
-    policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
+    policy = tomllib.loads(active_board().board_toml.read_text())['gpu']
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('gpu'))
     state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
@@ -298,7 +310,7 @@ def gpu_version():
 
 
 def usb_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads(active_board().board_toml.read_text())
     state = hashlib.sha256(json.dumps({'usb': board['usb'], 'wifi': board['wifi']}, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('usb'))
     # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
@@ -312,7 +324,7 @@ def usb_version():
 
 
 def keyboard_version():
-    cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    cfg = tomllib.loads(active_board().board_toml.read_text())
     board = dict(cfg['keyboard'], hall_gpio=cfg['sleep']['hall_gpio'], hall_active_low=cfg['sleep']['hall_active_low'])
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('keyboard'))
@@ -324,7 +336,7 @@ def keyboard_version():
 
 
 def backlight_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']
+    spec = tomllib.loads(active_board().board_toml.read_text())['display']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('backlight'))
     state.update(display_abi_version().encode())
@@ -332,7 +344,7 @@ def backlight_version():
     files = sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     display_root = REPO / 'drivers/soc/display'
     files += sorted(p for p in display_root.rglob('*') if p.is_file() and 'tests' not in p.relative_to(display_root).parts)
-    files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
+    files += [REPO / 'userland/gop-shot/GopShot.h', active_board().gop_toml,
               REPO / 'drivers/soc/frametrace/FrameTrace.h']
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -340,7 +352,7 @@ def backlight_version():
 
 
 def touch_version():
-    panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']
+    panel = tomllib.loads(active_board().board_toml.read_text())['display']['panel']
     state = hashlib.sha256(json.dumps(panel, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('touch'))
     folder = REPO / 'drivers/board/erhai/touch'
@@ -355,7 +367,7 @@ def rotate_tools():
 
 
 def input_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['input']
+    spec = tomllib.loads(active_board().board_toml.read_text())['input']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('input'))
     for tree in (REPO / 'drivers/board/erhai/input',):
@@ -365,7 +377,7 @@ def input_version():
 
 
 def power_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads(active_board().board_toml.read_text())
     # [power] includes [power.pump]; the pump driver also reads [usb.host] and checks [thermal] connector names.
     inputs = {
         'power': board['power'],
@@ -391,7 +403,7 @@ def wifi_tools():
 
 def thermal_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']('thermal'))
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
+    board = tomllib.loads(active_board().board_toml.read_text())['thermal']
     state.update(json.dumps(board, sort_keys=True).encode())
     for path in sorted((REPO / 'drivers/soc/thermal').rglob('*')):
         if path.is_file() and path.suffix in ('.cpp', '.h', '.json', '.py'):
@@ -408,7 +420,7 @@ def policy_version():
 
 
 def video_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['video']
+    board = tomllib.loads(active_board().board_toml.read_text())['video']
     pins = tomllib.loads((REPO / 'pins/vendor-firmware.lock.toml').read_text())['file']
     fw_pin = next(entry for entry in pins if entry['path'] == board['firmware_path'])
     state = hashlib.sha256(json.dumps([board, fw_pin], sort_keys=True).encode())
@@ -422,7 +434,7 @@ def video_version():
 
 
 def sensors_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads(active_board().board_toml.read_text())
     inputs = [board['sensors'], board['audio']['smmu'], board['audio']['smmu_size']]
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('sensors'))
@@ -433,7 +445,7 @@ def sensors_version():
 
 
 def bluetooth_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['wifi']
+    board = tomllib.loads(active_board().board_toml.read_text())['wifi']
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('bluetooth'))
     bt_dir = REPO / 'drivers/soc/bluetooth'
@@ -450,7 +462,7 @@ def extra_version(name):
     state = hashlib.sha256(audio_tools()['compiler_inputs'](name))
     files = []
     if name == 'camera':
-        cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
+        cam_cfg = tomllib.loads(active_board().board_toml.read_text())['camera']
         state.update(json.dumps(cam_cfg, sort_keys=True).encode())
         files += [REPO / 'drivers/soc/power/Sm8750Power/SpmiObserver.h',
                   REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
@@ -667,7 +679,7 @@ def collection(output, inputs, persistent):
 def kernel_version():
     root = REPO / 'kernel/patches/xnu-12377.121.6'
     meta = {k: PIN[k] for k in ('builder', 'container', 'cltools', 'kdk', 'sdk', 'mac17j_segments')}
-    meta['sdam_poll_offset'] = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['sleep']['sdam_poll_offset']
+    meta['sdam_poll_offset'] = tomllib.loads(active_board().board_toml.read_text())['sleep']['sdam_poll_offset']
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [
         REPO / 'pins/kernel.lock.toml',
@@ -1004,7 +1016,8 @@ def _layout_names():
 
 
 def firmware_version(esp, memory_map, board_config=None):
-    board_config = board_config or REPO / 'boards/erhai/board.toml'
+    spec = active_board()
+    board_config = board_config or spec.board_toml
     board_cfg = tomllib.loads(board_config.read_text())
     layout = _layout_names()
     fw_board = {
@@ -1017,7 +1030,7 @@ def firmware_version(esp, memory_map, board_config=None):
     }
     size = digest(memory_map)
     version = hashlib.sha256(json.dumps([size, esp, PIN['container'], fw_board], sort_keys=True).encode())
-    files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
+    files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', spec.dts.relative_to(REPO).as_posix(),
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
              'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'tools/erhai-memory.py']
@@ -1038,7 +1051,8 @@ def firmware_version(esp, memory_map, board_config=None):
     return version.hexdigest()
 
 
-def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml', memory_map=None):
+def firmware(output, inputs, esp=False, board_config=None, memory_map=None):
+    board_config = board_config or active_board().board_toml
     src = output / 'firmware-inputs'
     src.mkdir(parents=True, exist_ok=True)
     # Both FD variants share the pinned source checkouts.
@@ -1276,7 +1290,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         # The system disk lives in its store on the macos partition, read and written there.
         # stdio-log: launchd's mount phases (apfs_boot_util) print what they find and why they stop, and how they ended.
         args += ' data-persist=2 stdio-log=apfs_boot_util'
-        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+        board = tomllib.loads(active_board().board_toml.read_text())
         gpu = board['gpu']
         args += f' sm8750-gpu-mem={gpu["memory"]}'
         if gpu['mapped_cap_mib']:
@@ -1337,6 +1351,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
             '-e', 'PATH=/build/boot-inputs/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',
             '-e', 'LD_LIBRARY_PATH=/build/boot-inputs/tools/usr/lib/x86_64-linux-gnu', '-e', f'PROJECT_REVISION={revision}',
+            *board_env_args(),
             '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
         if data and sys.platform == 'darwin':
             # Re-verify the gate natively on macOS so exact host (st_dev, st_ino, st_size, st_mtime_ns)
@@ -1448,6 +1463,7 @@ def graphics_compile(output, inputs, script, image, *, builtin_pack=None):
               *compile_cache_args(inputs), '-w', '/build/turnip', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
               '-e', 'MACOS_SDK=/build/' + str(sdk.relative_to(output)), '-e', 'PYTHONDONTWRITEBYTECODE=1',
               '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
+              *board_env_args(),
               '-e', f'TU_BUILTIN_IMAGE_ID={image}']
     command = ['python3', str(Path('/project/tools/build-support') / script)]
     if builtin_pack is not None:
@@ -1497,7 +1513,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
     update(metal, [REPO / 'pins/metal2vulkan.lock.toml', REPO / 'tools/build-support/metal.py',
                    REPO / 'userland/metal/Cargo.lock', REPO / 'userland/metal/NativeMetal',
                    REPO / 'userland/metal/macOS-DroidVM', REPO / 'userland/metal/patches'])
-    panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
+    panel_active = tomllib.loads(active_board().board_toml.read_text())['display']['panel']['active']
     turnip = hashlib.sha256(common + linker + json.dumps(panel_active, sort_keys=True).encode())
     update(turnip, [REPO / 'userland/turnip/patches', REPO / 'drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h',
                     REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld',
@@ -1624,16 +1640,18 @@ def stage0(output, inputs):
     print(target)
 
 
-def disk_capacity(layout, disk_sectors=None, android_gib=None, linux_gib=None):
+def disk_capacity(layout, disk_sectors=None, android_gib=None, linux_gib=None, board=None):
     """The size in MiB of the system disk whose store fills the macos partition of an install layout."""
     return runpy.run_path(str(REPO / 'tools/installer/layout.py'))['disk_capacity_mib'](
-        layout, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib)
+        layout, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib, board=board or active_board().board_id)
 
 
 def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_files=None, dry_run=False, development=False,
-           disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False):
+           disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False, board=None):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
+    board_spec = active_board(board)
+    board_args = ['--board', board_spec.board_id]
     work = output / 'bundle-work'
     installer = output / 'ram-installer'
     loader = output / 'boot-esp-persistent.img'
@@ -1667,31 +1685,32 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     kernel = output / 'builder/out/k27/kernel.macho'
     stamp = kernel.parent / 'kernel.inputs.sha256'
     if not kernel.is_file():
-        step('XNU kernel', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
+        step('XNU kernel', python, __file__, 'kernel', *board_args, '--inputs', inputs, '--output', output)
     elif stamp.is_file() and stamp.read_text() == kernel_version():
-        step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
+        step('XNU kernel (reused)', python, __file__, 'kernel', *board_args, '--inputs', inputs, '--output', output)
     else:
-        step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
-    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
+        step('XNU kernel update', python, __file__, 'kernel-update', *board_args, '--inputs', inputs, '--output', output)
+    step('RAM installer', python, REPO / 'tools/installer-build', *board_args, '--inputs', inputs, '--output', installer)
     if not memory_map.is_file():
         step('Memory map, read from the tablet in bootloader fastboot (read-only RAM session)',
-             python, REPO / 'tools/install', 'inspect', '--serial', serial or 'SERIAL',
+             python, REPO / 'tools/install', 'inspect', *board_args, '--serial', serial or 'SERIAL',
              '--installer-image', installer / 'installer.img', '--memory-output', memory_map)
-    sectors = disk_sectors or _layout_names()['DISK_PRESETS'][disk_gib]
+    disk_presets = {256: _layout_names()['DISK_PRESETS'][256], 512: board_spec.installer['disk_sectors']}
+    sectors = disk_sectors or disk_presets[disk_gib]
     size_args = (['--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +
                  (['--linux-gib', str(linux_gib)] if linux_gib is not None else []))
     step(f'Desktop with the system disk sized for the {layout} layout; up-to-date products are reused',
-         python, __file__, 'desktop', '--inputs', inputs, '--output', output, '--esp', '--persistent-data',
+         python, __file__, 'desktop', *board_args, '--inputs', inputs, '--output', output, '--esp', '--persistent-data',
          '--reset-after', 0, '--layout', layout, '--memory-map', memory_map, *size_args,
          *(['--recipe', recipe] if recipe else []), *(['--development'] if development else []),
          *(['--cryptex-in-system'] if cryptex_in_system else []))
     disk = volumes / 'disk.img'
-    size = disk_capacity(layout, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib)
+    size = disk_capacity(layout, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib, board=board_spec.board_id)
     if dry_run:
         built = disk.stat().st_size >> 20 if disk.is_file() else None
         print(f'    System disk {size} MiB; the current one is {built} MiB: ' + ('reused' if built == size else 'rebuilt'), flush=True)
-    step('Stage 0 boot selector', python, __file__, 'stage0', '--inputs', inputs, '--output', output)
+    step('Stage 0 boot selector', python, __file__, 'stage0', *board_args, '--inputs', inputs, '--output', output)
     esp_stage = work / 'esp'
     has_linux = 'linux' in _layout_names()['LAYOUT_SYSTEMS'][layout]
     if not dry_run:
@@ -1706,7 +1725,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         if not dry_run:
             generation = generation.resolve(strict=True)
         loader, payload = generation / loader.name, generation / payload.name
-    step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
+    step('Install bundle', python, REPO / 'tools/installer-pack', *board_args, '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,
          '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout,
          *size_args,
@@ -1719,7 +1738,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         shutil.rmtree(work)
     print(f'Bundle: {final}')
     print('Preview the installation (read-only), then add --erase-android to install:')
-    print('  ' + shlex.join(['python3', 'tools/install', '--serial', serial or 'SERIAL', '--bundle', str(final),
+    print('  ' + shlex.join(['python3', 'tools/install', '--board', board_spec.board_id, '--serial', serial or 'SERIAL', '--bundle', str(final),
                              '--layout', layout, '--work', '/path/to/private-install']))
 
 
@@ -1731,6 +1750,8 @@ def main():
     parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
+    parser.add_argument('--board', choices=sorted(board_registry.list_boards()),
+                        help='target board profile (default: ERHAI_BOARD env or erhai)')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
                         help='reset after SECONDS (default: 300); 0 enables guarded continuous operation')
     parser.add_argument('--development', action='store_true', help='enable the unauthenticated USB root shell and remote HID input (boot, desktop, bundle): for a test device only')
@@ -1763,6 +1784,9 @@ def main():
     parser.add_argument('--esp-files', type=Path, help='bundle: extra shared ESP file tree')
     parser.add_argument('--dry-run', action='store_true', help='bundle: print the steps without running them')
     args = parser.parse_args()
+    if args.board:
+        os.environ[board_registry.BOARD_ENV] = args.board
+    board_spec = active_board(args.board)
     if sys.platform == 'darwin' and args.target in ('volumes', 'desktop', 'bundle'):
         parser.error('macOS hosts do not support the single-container system disk yet; build volumes, desktop and bundle on Linux')
     if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi', 'rotate') or
@@ -1802,9 +1826,10 @@ def main():
         parser.error('--cryptex-in-system requires desktop, volumes or bundle')
     if args.target != 'bundle' and (args.serial or args.esp_files or args.dry_run):
         parser.error('--serial, --esp-files and --dry-run require bundle')
-    sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
+    disk_presets = {256: layout_mod['DISK_PRESETS'][256], 512: board_spec.installer['disk_sectors']}
+    sectors = args.disk_sectors or disk_presets[args.disk_gib]
     data_size = (disk_capacity(args.layout, disk_sectors=sectors, android_gib=args.android_gib,
-                               linux_gib=args.linux_gib) if args.layout else args.disk_size_mib or 102400)
+                               linux_gib=args.linux_gib, board=board_spec.board_id) if args.layout else args.disk_size_mib or 102400)
     output = args.output.resolve()
     if output.is_relative_to(REPO):
         parser.error('Build outside the source repository to keep Apple and stock files local')
@@ -1825,7 +1850,8 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         bundle(output, inputs, args.layout, memory_map.resolve(), args.serial, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development,
                disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
-               android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system)
+               android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system,
+               board=args.board)
         return
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':

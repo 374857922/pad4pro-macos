@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the board's PMIC GLINK battery and USB-C observer."""
+import os
 import json
 from pathlib import Path
 import runpy
@@ -10,7 +11,7 @@ repo = Path('/project')
 work = Path('/build/audio')
 work.mkdir(exist_ok=True)
 here = Path(__file__).resolve().parent
-board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['power']
+board = tomllib.loads((repo/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())['power']
 if board['battery_layout'] != 'oplus' or not 1 <= board['ucsi_connector'] <= 127:
     raise ValueError('Unsupported battery layout or UCSI connector')
 (work/'ErhaiPowerBoard.h').write_text(

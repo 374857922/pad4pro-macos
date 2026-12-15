@@ -46,7 +46,7 @@ def install_entries(directory, development=False):
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+    board = tomllib.loads((PROJECT / f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
         'builder': pin['builder'],

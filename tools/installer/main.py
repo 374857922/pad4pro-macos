@@ -15,6 +15,7 @@ import re
 import runpy
 import shlex
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -45,7 +46,9 @@ from sparse import encode, logical_size, zero_image
 from transport import Fastboot, Serial, preflight, quote
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tools'))
 sys.path.insert(0, str(REPO / 'boot/menu'))
+import boards as board_registry  # noqa: E402
 import config as menu_config  # noqa: E402
 
 TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
@@ -53,8 +56,9 @@ MENU = 'EFI/UniXNU/unixnu.toml'
 MEMORY_RULES = REPO / 'tools/erhai-memory.py'
 HOOK_TOOL = REPO / 'tools/boot-hook.py'
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
-BOARD_TOML = REPO / 'boards/erhai/board.toml'
-GOP_TOML = REPO / 'boards/erhai/gop.toml'
+_DEFAULT_BOARD = board_registry.resolve_board()
+BOARD_TOML = _DEFAULT_BOARD.board_toml
+GOP_TOML = _DEFAULT_BOARD.gop_toml
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
 STAGE0_SDAM_BYTES = 8
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
@@ -110,7 +114,7 @@ def memory_identity(record):
 
 
 class Installer:
-    def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD_TOML, gop_toml=GOP_TOML):
+    def __init__(self, args, fastboot=None, serial=None, board_toml=None, gop_toml=None):
         self.args = args
         self.fb = fastboot or Fastboot(args.serial, args.fastboot)
         self.channel = serial
@@ -119,8 +123,27 @@ class Installer:
         self.manifest = json.loads((self.bundle / 'install.json').read_text()) if self.bundle else None
         self.apply = args.erase_android or args.execute
         self.verified = set()
-        self.board_toml = Path(board_toml)
-        self.gop_toml = Path(gop_toml)
+        arg_board = getattr(args, 'board', None)
+        manifest_board = self.manifest.get('board') if self.manifest else None
+        if arg_board and manifest_board:
+            need(arg_board == manifest_board,
+                 f'Board mismatch: --board {arg_board} conflicts with bundle board {manifest_board}')
+        # Bind strictly when --board or --bundle is supplied; legacy bundles without a board field default to erhai.
+        if arg_board:
+            self.expected_board_id = arg_board
+        elif manifest_board:
+            self.expected_board_id = manifest_board
+        elif self.bundle is not None:
+            self.expected_board_id = board_registry.DEFAULT_BOARD
+        else:
+            self.expected_board_id = None
+        self.board_spec = board_registry.resolve_board(self.expected_board_id)
+        self.cfg = self.board_spec.installer
+        self.detected_project_id = None
+        self._custom_board_toml = board_toml is not None
+        self._custom_gop_toml = gop_toml is not None
+        self.board_toml = Path(board_toml) if board_toml is not None else self.board_spec.board_toml
+        self.gop_toml = Path(gop_toml) if gop_toml is not None else self.board_spec.gop_toml
 
     def file(self, role):
         entry = self.manifest['files'][role]
@@ -153,11 +176,20 @@ class Installer:
         raw = self.channel.run('installer-device inspect')
         model = re.search(r'^MODEL=(.*)$', raw, re.M)
         cmdline = re.search(r'^CMDLINE=(.*)$', raw, re.M)
-        need(model and (model[1] == 'OnePlus Pad 2 Pro' or ',erhai-' in model[1]), 'Wrong tablet model')
         need(cmdline is not None, 'Missing bootloader identity')
         words = cmdline[1].split()
-        project_ids = CFG.get('project_ids') or [CFG['project_id']]
-        need(any('oplusboot.prjname=' + pid in words for pid in project_ids), 'Wrong board project ID')
+        spec, pid = board_registry.match_device(
+            model[1] if model else None,
+            words,
+            expected_board_id=self.expected_board_id,
+        )
+        self.board_spec = spec
+        self.cfg = spec.installer
+        self.detected_project_id = pid
+        if not self._custom_board_toml:
+            self.board_toml = spec.board_toml
+        if not self._custom_gop_toml:
+            self.gop_toml = spec.gop_toml
         need(any(s in words for s in ('oplusboot.serialno=' + self.args.serial, 'androidboot.serialno=' + self.args.serial)),
              'Serial port belongs to a different tablet')
         need('rdinit=/init' in words and 'erhai.installer=1' in words, 'Not running the RAM installer')
@@ -165,7 +197,7 @@ class Installer:
         need(not re.search(r'^/dev/(?:sd|disk/)', mounts, re.M), 'A storage filesystem is already mounted')
         self.raw = raw
         self.table = parse(raw)
-        self.existing = validate(self.table)
+        self.existing = validate(self.table, cfg=self.cfg)
         show(self.table)
 
     def inspect(self):
@@ -209,7 +241,7 @@ class Installer:
         backup = self.work / 'backup'
         need(not backup.exists(), 'Backup already exists; choose a new --work directory and retain the old backup')
         backup.mkdir(parents=True)
-        self.channel.run('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
+        self.channel.run('sgdisk --backup=/run/gpt.bin ' + self.cfg['disk'])
         self.channel.download('/run/gpt.bin', backup / 'gpt.bin')
         need(digest(backup / 'gpt.bin') == self.channel.run('sha256sum /run/gpt.bin').split()[0],
              'GPT backup transfer mismatch; refusing writes')
@@ -340,7 +372,8 @@ class Installer:
         self.validate_next_boot()
         new = plan(self.table, self.args.layout, self.manifest['disk_bytes'],
                    android_gib=getattr(self.args, 'android_gib', None),
-                   linux_gib=getattr(self.args, 'linux_gib', None))
+                   linux_gib=getattr(self.args, 'linux_gib', None),
+                   cfg=self.cfg)
         if keep:
             new = keep_partitions(self.table, new)
         # The store holds the system disk for one partition size, the one BOOT.BIN's disk is sized for.
@@ -352,14 +385,14 @@ class Installer:
               'Proposed layout (all Android, Linux and macOS user data will be lost):')
         show(new)
         new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
-        cmd = commands(self.table, new)
+        cmd = commands(self.table, new, cfg=self.cfg)
         if keep:
             # In the read-only plan too: a tablet without its identity is refused, and the kept files are shown.
             with tempfile.TemporaryDirectory() as temporary:
                 self.keep_installed_files(self.work / 'kept' if self.apply else Path(temporary))
         self.preview('installer-device boot-info')
         self.preview_sensor_read()
-        self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
+        self.preview('sgdisk --backup=/run/gpt.bin ' + self.cfg['disk'])
         self.preview('download /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
         self.preview('sha256sum /run/gpt.bin')
         for name in TRIPLET:
@@ -384,9 +417,9 @@ class Installer:
                      'sha256sum /dev/disk/by-partlabel/boot_a')
         self.preview('installer-device inspect')
         if cmd:
-            self.preview('blockdev --setrw ' + CFG['disk'])
+            self.preview('blockdev --setrw ' + self.cfg['disk'])
             self.preview(shlex.join(cmd))
-            self.preview('sgdisk --verify ' + CFG['disk'])
+            self.preview('sgdisk --verify ' + self.cfg['disk'])
         else:
             self.preview('GPT unchanged')
         self.preview('installer-device inspect')
@@ -456,9 +489,9 @@ class Installer:
             self.park_boot()
         need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
         if cmd:
-            self.channel.run('blockdev --setrw ' + CFG['disk'])
+            self.channel.run('blockdev --setrw ' + self.cfg['disk'])
             self.channel.run(shlex.join(cmd))
-            checked = self.channel.run('sgdisk --verify ' + CFG['disk'])
+            checked = self.channel.run('sgdisk --verify ' + self.cfg['disk'])
             need('No problems found' in checked, 'GPT verification failed; keep backup and stop')
         actual = parse(self.channel.run('installer-device inspect'))
         need(actual == new, 'Written GPT differs from plan')
@@ -520,7 +553,7 @@ class Installer:
         new = Table(saved['sectors'], saved['last'], saved['guid'],
                     [Partition(**p) for p in saved['parts']])
         need(self.table == new, 'Live GPT differs from saved plan; restore GPT before continuing')
-        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']),
+        need('No problems found' in self.channel.run('sgdisk --verify ' + self.cfg['disk']),
              'Live GPT is invalid')
         show(new)
         if self.args.next_boot:
@@ -597,7 +630,7 @@ class Installer:
         tablet's identity and the user's menu configuration, copied into KEPT. Every installation writes an identity, so
         an ESP without a readable one is an installation stopped before it wrote the identity back: refused."""
         kept.mkdir(parents=True, exist_ok=True)
-        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {CFG["disk"]}{self.table.part("macos_esp").number} /run/esp')
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {self.cfg["disk"]}{self.table.part("macos_esp").number} /run/esp')
         try:
             existing = (self.fetch_esp(identity.FILE, kept / 'IDENTITY.BIN.prev').read_bytes()
                         if self.esp_has(identity.FILE) else None)
@@ -640,14 +673,14 @@ class Installer:
                 ([(menu, MENU)] if menu else []))
 
     def preview_device_files(self, table):
-        esp = CFG['disk'] + str(table.part('macos_esp').number)
+        esp = self.cfg['disk'] + str(table.part('macos_esp').number)
         files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE),
                  (str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK)]
         self.preview('fastboot boot installer.img')
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
             self.preview(f'upload {local} -> {staged}; sha256sum {staged}')
-        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -o rw {esp} /run/esp')
+        self.preview(f'blockdev --setrw {self.cfg["disk"]}; mount -t vfat -o rw {esp} /run/esp')
         for _, target in files:
             path = '/run/esp/' + target
             self.preview(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync; '
@@ -658,7 +691,7 @@ class Installer:
         """Add this tablet's files to the freshly written ESP from the RAM installer, and request NEXT_BOOT when no
         boot_a write follows to do it."""
         self.reconnect()
-        self.install_files(self.device_files(), CFG['disk'] + str(table.part('macos_esp').number))
+        self.install_files(self.device_files(), self.cfg['disk'] + str(table.part('macos_esp').number))
         if next_boot:
             self.channel.run('installer-device set-next-boot ' + next_boot)
         self.channel.reboot_bootloader()
@@ -671,7 +704,7 @@ class Installer:
             staged = '/run/' + PurePosixPath(target).name
             self.channel.upload(local, staged)
             need(self.channel.run('sha256sum ' + staged).split()[0] == digest(local), f'{target} transfer mismatch')
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        self.channel.run('blockdev --setrw ' + self.cfg['disk'])
         self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o rw {esp} /run/esp')
         try:
             for local, target in files:
@@ -688,7 +721,7 @@ class Installer:
     def verify_boot_target(self, table, boot_target):
         """Boot the hooked boot_a image via `fastboot boot` first and require positive evidence in PMIC SDAM2
         that the linux=1 trial sentinel was cleared by ErhaiBootMailbox before flashing boot_a."""
-        esp = CFG['disk'] + str(table.part('macos_esp').number)
+        esp = self.cfg['disk'] + str(table.part('macos_esp').number)
         boot_sha = digest(boot_target)
         trial_toml = self.work / 'unixnu-trial.toml'
         trial_toml.write_text(
@@ -706,7 +739,30 @@ class Installer:
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
 
         resume_cmd = self.resume_command()
-        self.fb.run('boot', boot_target)
+        try:
+            self.fb.run('boot', boot_target)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.output or '') + (exc.stderr or '')
+            if 'Invalid Parameter' not in detail or 'android' not in LAYOUT_SYSTEMS[self.args.layout]:
+                raise
+            # ColorOS 17 ABL rejects `fastboot boot` on Android header v4 images (even unmodified stock boot_a.img)
+            # while still booting Android v2 images in RAM and v4 images from UFS boot_a. Fall back to a matching
+            # v2 Stage 0 + UEFI trial image built from the exact same stage0.bin, uefi-esp.img, and board config
+            # so PMIC SDAM2 boot-health verification still runs end-to-end without weakening any guard.
+            print('NOTE Bootloader rejected `fastboot boot` on Android v4 boot-target.img (Invalid Parameter); '
+                  'retrying temporary trial boot with a matching Android v2 Stage 0 + UEFI image.', flush=True)
+            v2_trial = self.work / 'boot-v2-trial.img'
+            hook_mod = runpy.run_path(str(HOOK_TOOL))
+            hook_mod['hook_boot_image'](
+                no_android=True,
+                stage0_path=self.file('stage0'),
+                uefi_path=self.file('uefi_esp'),
+                output_path=v2_trial,
+                board_path=self.board_toml,
+                gop_path=self.gop_toml,
+                avbtool_path=AVBTOOL,
+            )
+            self.fb.run('boot', v2_trial)
         # Timed reset in XNU (or Gunyah watchdog on a hang) returns into boot_a, which still holds installer.img.
         try:
             self.wait_after_trial_boot()
@@ -851,7 +907,7 @@ class Installer:
         self.validate_bundle()
         self.check_memory()
         installed = self.installed_version()
-        esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
+        esp_device = self.cfg['disk'] + str(self.table.part('macos_esp').number)
         has_ext4 = 'ext4_dxe' in self.manifest['files']
         managed = [
             ('payload', 'EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/BOOT.PREV.BIN'),
@@ -960,7 +1016,7 @@ class Installer:
                     self.channel.upload(self.file(role), staged)
                     need(self.channel.run('sha256sum ' + staged).split()[0] == self.manifest['files'][role]['sha256'],
                          f'{rel} transfer mismatch')
-                self.channel.run('blockdev --setrw ' + CFG['disk'])
+                self.channel.run('blockdev --setrw ' + self.cfg['disk'])
                 self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
                 self.channel.run('mkdir -p /run/esp/EFI/DARWIN /run/esp/EFI/UniXNU')
                 for role, rel, prev_rel in changed:
@@ -1020,7 +1076,7 @@ class Installer:
             if has_toml:
                 self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
             else:
-                self.channel.run('blockdev --setrw ' + CFG['disk'])
+                self.channel.run('blockdev --setrw ' + self.cfg['disk'])
                 self.channel.run(f'mkdir -p /run/esp && mount -t vfat -o rw {esp_device} /run/esp && '
                                  'rm -f /run/esp/EFI/UniXNU/unixnu.toml && sync; '
                                  'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
@@ -1070,7 +1126,7 @@ class Installer:
         need(digest(backup / 'table.txt') == record['table_sha256'] and
              digest(backup / 'gpt.bin') == record['gpt_sha256'], 'GPT backup differs from saved record')
         original = parse((backup / 'table.txt').read_text())
-        validate(original)
+        validate(original, cfg=self.cfg)
         need(original.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
         for name in TRIPLET:
             path = backup / 'android' / (name + '.img')
@@ -1079,7 +1135,7 @@ class Installer:
         show(original)
         self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
                      'sha256sum /dev/disk/by-partlabel/boot_a')
-        self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
+        self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + self.cfg['disk'])
         self.preview('fastboot erase userdata; fastboot erase metadata')
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(backup / 'android' / (name + '.img'))]))
@@ -1092,9 +1148,9 @@ class Installer:
         self.park_boot()
         self.channel.upload(backup / 'gpt.bin', '/run/restore-gpt.bin')
         need(self.channel.run('sha256sum /run/restore-gpt.bin').split()[0] == record['gpt_sha256'], 'GPT transfer mismatch')
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run('sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
-        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']), 'Restored GPT is invalid')
+        self.channel.run('blockdev --setrw ' + self.cfg['disk'])
+        self.channel.run('sgdisk --load-backup=/run/restore-gpt.bin ' + self.cfg['disk'])
+        need('No problems found' in self.channel.run('sgdisk --verify ' + self.cfg['disk']), 'Restored GPT is invalid')
         need(parse(self.channel.run('installer-device inspect')) == original, 'Restored GPT differs')
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
@@ -1111,6 +1167,8 @@ def cli(argv=None):
     p = argparse.ArgumentParser(description='Standalone Erhai installer. Default: read-only plan.')
     p.add_argument('action', nargs='?', choices=('inspect', 'install', 'resume', 'update', 'restore-android'), default='install')
     p.add_argument('--serial', required=True)
+    p.add_argument('--board', choices=sorted(board_registry.list_boards()),
+                   help='Target board profile (default: bind from bundle or connected tablet Project ID)')
     p.add_argument('--bundle', type=Path, help='Local bundle produced by tools/installer-pack')
     p.add_argument('--layout', choices=LAYOUTS, default='macos')
     p.add_argument('--android-gib', type=int, help='install: Android userdata size in GiB (default: board minimum)')

@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import boards as board_registry  # noqa: E402
 PAGE = 4096
 
 
@@ -106,7 +109,7 @@ def physical_layout(banks, hlos, reserved):
         raise ValueError('DDR banks overlap')
     # Include the board's firmware display, hypervisor and ramoops reservations
     # even when ABL omits their named nodes in the live Linux FDT.
-    board = (ROOT / 'boards/erhai/erhai.dts').read_text().split('reserved-memory {', 1)[1].split('\n    };', 1)[0]
+    board = board_registry.resolve_board().dts.read_text().split('reserved-memory {', 1)[1].split('\n    };', 1)[0]
     for cells in re.findall(r'\breg\s*=\s*<([^>]+)>', board):
         retained.extend(pairs(struct.pack('>4I', *(int(x, 0) for x in cells.split()))))
     hlos = merge(hlos)
@@ -179,7 +182,7 @@ def fd_map(info, text):
     for i,(a,b) in enumerate(info['main']):
         additions.append(row('XNU_RAM' if not i else f'XNU_RAM{i}',a,b,'AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN'))
     # Map the complete retained console, framebuffer report and pmsg region.
-    dts = (ROOT/'boards/erhai/erhai.dts').read_text()
+    dts = board_registry.resolve_board().dts.read_text()
     match = re.search(r'ramoops@[0-9a-f]+\s*\{[^}]*reg\s*=\s*<([^>]+)>',dts)
     a,b = pairs(struct.pack('>4I',*(int(x,0) for x in match[1].split())))[0]
     additions.append(row('Ramoops',a,b,'AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN'))
