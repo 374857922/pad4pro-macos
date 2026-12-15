@@ -254,10 +254,10 @@ void testAskCodecs()
     assert(!validateBleMac(0ULL, 0u));
     assert(!validateBleMac(kInvalidBleMac, 0u));
 
-    // (0x28, 0x17, soc) stop frame.
-    uint8_t stopFrame[kRxFrameBytes] = {0x28, 0x17, 100};
-    const AskFrame fs = decodeAskFrame(stopFrame);
-    assert(fs.kind == AskKind::SocStop && fs.soc == 100u);
+    // (0x28, 0x17, soc) battery level frame.
+    uint8_t socFrame[kRxFrameBytes] = {0x28, 0x17, 100};
+    const AskFrame fs = decodeAskFrame(socFrame);
+    assert(fs.kind == AskKind::Soc && fs.soc == 100u);
 
     // Malformed frames must decode as Unknown.
     uint8_t bad[kRxFrameBytes] = {0x48, 0xb6, 1, 2, 3, 0x48, 0x00, 4, 5, 6, 0};
@@ -568,7 +568,7 @@ void testInitBackoffFailedAndPdRecovery()
     bringUpToRunning(rig, s, hb, now);
 }
 
-void testAttachMacFullStopAndDelayedAckRace()
+void testAttachMacSocAndDelayedAckRace()
 {
     MockRig rig;
     Session s(rig.hw(), kBoardConfig);
@@ -590,24 +590,24 @@ void testAttachMacFullStopAndDelayedAckRace()
     assert(d == kHboostTimeoutMs);
     const uint32_t attachSeq = rig.nextSeq;
 
-    // Deliver (0x28, 0x17, 100) full stop BEFORE the 10V hboost ACK arrives!
+    // (0x28, 0x17, 100) before the 10V hboost ACK: the pen reports full and the coil stays on.
     uint8_t fullFrame[kRxFrameBytes] = {0x28, 0x17, 100};
     rig.setRxFrame(fullFrame);
     rig.set16(kRegIrqStatus, kIrqRxFrame);
     now += 10;
     (void)s.step(now, hb, true);
-    assert(rig.offState);
-    assert(s.status().attached && !s.status().charging && s.status().full);
-    assert(s.status().penSoc == 100 && s.status().stopReason == StopReason::Full);
+    assert(!rig.offState);
+    assert(s.status().attached && s.status().charging && s.status().full);
+    assert(s.status().penSoc == 100 && s.status().stopReason == StopReason::None);
 
-    // Delayed 10V hboost ACK arrives now: MUST NOT clear off_state or resume charging!
+    // Delayed 10V hboost ACK: still charging, now at the attach voltage.
     now += 5;
     hb.doneSeq = attachSeq;
     hb.doneCode = 160u;
     hb.status = PenHboostStatus::Ok;
     assert(s.step(now, hb, false) == Session::kIdle);
-    assert(rig.offState);
-    assert(!s.status().charging && s.status().full && s.status().stopReason == StopReason::Full);
+    assert(!rig.offState);
+    assert(s.status().charging && s.status().full && s.status().stopReason == StopReason::None);
     assert(s.status().hboostCode == 160u);
 
     // Deliver ASK MAC in order (MacAddr first, MacCheck second) -> validates!
@@ -636,7 +636,7 @@ void testAttachMacFullStopAndDelayedAckRace()
     assert(s.step(now, hb, false) == Session::kIdle);
     assert(s.status().hboostCode == 100u);
 
-    // Second attach: MacCheck first, then MacAddr, plus TX telemetry and non-100% ChargeStop.
+    // Second attach: MacCheck first, then MacAddr, plus TX telemetry and a battery level below 100%.
     rig.set16(kRegTxVoltage, 9850u);
     rig.set16(kRegTxCurrent, 145u);
     rig.set16(kRegIrqStatus, kIrqRxAttach);
@@ -668,13 +668,13 @@ void testAttachMacFullStopAndDelayedAckRace()
     (void)s.step(now, hb, true);
     assert(s.status().bleMac == mac2);
 
-    // (0x28, 0x17, 65) -> ChargeStop (not full).
-    uint8_t stop65[kRxFrameBytes] = {0x28, 0x17, 65};
-    rig.setRxFrame(stop65);
+    // (0x28, 0x17, 65): level recorded, not full, still charging.
+    uint8_t soc65[kRxFrameBytes] = {0x28, 0x17, 65};
+    rig.setRxFrame(soc65);
     rig.set16(kRegIrqStatus, kIrqRxFrame);
     (void)s.step(now, hb, true);
-    assert(rig.offState && !s.status().charging && !s.status().full);
-    assert(s.status().penSoc == 65 && s.status().stopReason == StopReason::ChargeStop);
+    assert(!rig.offState && s.status().charging && !s.status().full);
+    assert(s.status().penSoc == 65 && s.status().stopReason == StopReason::None);
 }
 
 void testDetachBeforeAttachAckSerializesHboost()
@@ -934,7 +934,7 @@ void testResetHighLatchedIrqNotLost()
     assert(s.status().attached && s.status().charging && rig.lastHboostCode == 160u);
 }
 
-void testCoalescedDetachWithEptAndSocStop()
+void testCoalescedDetachWithEptAndSoc()
 {
     MockRig rig;
     rig.regs[kRegCtrl] = 0x0bu;
@@ -1208,14 +1208,14 @@ int main()
     testAskCodecs();
     testColdBootRetriesAndOrder();
     testInitBackoffFailedAndPdRecovery();
-    testAttachMacFullStopAndDelayedAckRace();
+    testAttachMacSocAndDelayedAckRace();
     testDetachBeforeAttachAckSerializesHboost();
     testEptFaultHighByteAndCtrlSafety();
     testEptLvpSingleRetryAndSecondInhibit();
     testNoChargeCutoffAndMislocated();
     testSuspendResumeAndPdRestartMidInit();
     testResetHighLatchedIrqNotLost();
-    testCoalescedDetachWithEptAndSocStop();
+    testCoalescedDetachWithEptAndSoc();
     testDetachDuringInFlightAttachTimeoutStillDropsTo7V();
     testAttachThenSuspendWithBridgeAndBackoffReuse();
     puts("pen_charger host tests passed");

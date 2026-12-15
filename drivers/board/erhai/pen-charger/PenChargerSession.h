@@ -28,8 +28,6 @@ enum class Phase : uint8_t {
 
 enum class StopReason : uint8_t {
     None,
-    Full,
-    ChargeStop,
     EptFault,
     EptLvp,
 };
@@ -57,8 +55,6 @@ inline const char *stopReasonName(StopReason r)
 {
     switch (r) {
     case StopReason::None: return "none";
-    case StopReason::Full: return "full";
-    case StopReason::ChargeStop: return "charge-stop";
     case StopReason::EptFault: return "ept-fault";
     case StopReason::EptLvp: return "ept-lvp";
     }
@@ -514,15 +510,11 @@ private:
             if (hw_.read8(hw_.ctx, uint16_t(kRegRxFrame + i), &raw[i])) return;
         }
         const AskFrame f = decodeAskFrame(raw);
-        if (f.kind == AskKind::SocStop) {
+        if (f.kind == AskKind::Soc) {
+            // The coil stays on, as in Linux cps8601.c cps8601_handle_rx_frame; the pen's own charger ends the charge.
+            // Stock stops here and resumes on the pen's Bluetooth battery level, which nothing here reads.
             st_.penSoc = int32_t(f.soc);
-            // Stock cps_wls_irq_handler: (0x28, 0x17, soc) stops wireless power transfer via off_state=1.
-            hw_.setOffState(hw_.ctx, true);
-            st_.charging = false;
-            st_.txVoltageMv = 0;
-            st_.txCurrentMa = 0;
             st_.full = f.soc >= 100u;
-            st_.stopReason = st_.full ? StopReason::Full : StopReason::ChargeStop;
         } else if (f.kind == AskKind::MacCheck) {
             frameCheck_ = f.macCheck;
             haveCheck_ = true;

@@ -78,29 +78,29 @@ constexpr uint8_t kAskCmdMacCheck = 0xc1u;
 constexpr uint8_t kAskCmdMacHi = 0xb6u;
 constexpr uint8_t kAskCmdMacLo = 0xb7u;
 constexpr uint8_t kAskHdrSoc = 0x28u;
-constexpr uint8_t kAskCmdSocStop = 0x17u;
+constexpr uint8_t kAskCmdSoc = 0x17u;
 constexpr uint64_t kInvalidBleMac = 0xffffffffffffULL;
 
 enum class AskKind : uint8_t {
     Unknown = 0,
     MacCheck = 1,
     MacAddr = 2,
-    SocStop = 3,
+    Soc = 3,
 };
 
 struct AskFrame {
     AskKind kind;
     uint32_t macCheck;   // 24-bit LE checksum when kind == MacCheck
     uint64_t macAddr;    // 48-bit unpacked BLE address when kind == MacAddr
-    uint8_t soc;         // reported battery percentage when kind == SocStop
+    uint8_t soc;         // reported battery percentage when kind == Soc
 };
 
 // Decodes an 11-byte ASK packet read from 0x0040..0x004a (cps8601.c:837-885; stock cps_wls_irq_handler).
 inline AskFrame decodeAskFrame(const uint8_t frame[kRxFrameBytes])
 {
     AskFrame out = {};
-    if (frame[0] == kAskHdrSoc && frame[1] == kAskCmdSocStop) {
-        out.kind = AskKind::SocStop;
+    if (frame[0] == kAskHdrSoc && frame[1] == kAskCmdSoc) {
+        out.kind = AskKind::Soc;
         out.soc = frame[2];
         return out;
     }
