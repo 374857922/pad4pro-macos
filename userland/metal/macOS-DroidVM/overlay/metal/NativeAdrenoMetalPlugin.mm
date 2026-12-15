@@ -315,13 +315,6 @@ static id deviceForPort(io_service_t port)
         }
         uint64_t registryID = 0;
         IORegistryEntryGetRegistryEntryID(port, &registryID);
-        // A client's cache of freed BOs (Turnip's darwin backend: TU_DARWIN_BO_CACHE_MB, 96 by default, and TU_DARWIN_BO_CACHE_SMALL_MB
-        // for BOs of at most 1 MiB, 16): 16 and 8 MiB in every process but WindowServer, which keeps the defaults, as upstream's plugin
-        // (NativeMetal 52162a4) for all but its render server. Every BO is wired guest memory and each resident client kept its cache full.
-        if (strcmp(getprogname(), "WindowServer")) {
-            setenv("TU_DARWIN_BO_CACHE_MB", "16", 0);
-            setenv("TU_DARWIN_BO_CACHE_SMALL_MB", "8", 0);
-        }
         // The display takes plain rows: no Apple framebuffer or IOSurface compression, which this GPU does not write.
         setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
         CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
