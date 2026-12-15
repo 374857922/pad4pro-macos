@@ -108,6 +108,18 @@ Put the tablet in fastboot mode and connect it to the host with the cable. `DEVI
 
 Multi-boot installation, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md).
 
+### In-place upgrades
+
+For a supported [in-place upgrade](docs/INSTALL.en.md#upgrade), add `--update-only` to the original build command. Keep the same layout, storage and partition sizes, recipe, cryptex settings and tablet memory map. This example assumes default allocations and a saved map.
+
+```sh
+tools/build bundle --layout android-linux-macos --update-only --inputs /path/to/inputs --output /path/to/build
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/update-android-linux-macos \
+  --work /path/to/private-update
+```
+
+Use the private `update-<layout>` directory only with the matching release of `tools/install update`. Check the read-only preview before appending `--execute` to the update command. The bundle omits both sparse images, the full ESP and the installation menu. It cannot take extra `--esp-files` or install, resume or recover a system. Keep the full bundle and backups. A cold build can still create the system disk. The mtools and [free space requirements](docs/BUILD.en.md) still apply.
+
 ## FAQ
 
 - [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM; supports custom Android / Linux partition sizes)

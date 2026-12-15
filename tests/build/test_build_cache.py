@@ -48,6 +48,61 @@ def cloned_repo(base, copy_dirs):
     return dest
 
 
+class BundleTest(unittest.TestCase):
+    def test_update_only(self):
+        build = runpy.run_path(str(REPO / 'tools/build'))
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp).resolve()
+            layout = 'android-linux-macos'
+            args = ['tools/build', 'bundle', '--inputs', tmp, '--output', tmp, '--layout', layout, '--update-only',
+                    '--android-gib', '128', '--linux-gib', '128']
+            (output / 'erhai-memory.json').touch()
+            full = output / ('bundle-' + layout)
+            full.mkdir()
+            (full / 'original').touch()
+            update = output / ('update-' + layout)
+            update.mkdir()
+            (update / 'original').touch()
+            for name in ('UniXNU.efi', 'Ext4Dxe.efi'):
+                (output / name).touch()
+
+            def invoke(argv, fail=False):
+                def run(*cmd):
+                    if cmd[1] == REPO / 'tools/installer-pack':
+                        self.assertIn('--update-only', cmd)
+                        self.assertEqual(cmd[cmd.index('--linux-gib') + 1], '128')
+                        self.assertTrue((cmd[cmd.index('--esp-files') + 1] / 'EFI/UniXNU/Ext4Dxe.efi').exists())
+                        if fail:
+                            raise subprocess.CalledProcessError(1, cmd)
+                        cmd[cmd.index('--output') + 1].mkdir()
+                real = runpy.run_path
+                def load(path):
+                    return {'check': lambda *a: []} if str(path).endswith('/preflight.py') else real(path)
+                with patch.object(sys, 'platform', 'linux'), patch.object(sys, 'argv', argv), \
+                        patch.object(runpy, 'run_path', load), patch.dict(build['main'].__globals__, run=run), \
+                        patch.object(sys, 'stdout', io.StringIO()) as log, patch.object(sys, 'stderr', io.StringIO()):
+                    build['main']()
+                    return log.getvalue()
+
+            for invalid in (args + ['--esp-files', tmp], [args[0], 'desktop', *args[2:]]):
+                with self.assertRaises(SystemExit):
+                    invoke(invalid)
+            preview = invoke(args + ['--dry-run'])
+            self.assertIn('--update-only', preview)
+            self.assertIn('disk.sparse', preview)
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke(args, fail=True)
+            self.assertTrue((update / 'original').exists())
+            for log in (preview, invoke(args)):
+                self.assertIn('tools/install update', log)
+                self.assertIn(str(update), log)
+                self.assertNotIn('--erase-android', log)
+                self.assertNotIn('--execute', log)
+            self.assertTrue(update.is_dir())
+            self.assertFalse((update / 'original').exists())
+            self.assertTrue((full / 'original').exists())
+
+
 class ProductCacheTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

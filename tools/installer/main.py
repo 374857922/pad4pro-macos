@@ -110,6 +110,17 @@ def memory_identity(record):
     return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+UPDATE_FORMAT = 'update-1'
+
+
+def update_files(layout):
+    names = dict(installer='installer.img', payload='BOOT.BIN', version='VERSION', stage0='stage0.bin',
+                 uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi')
+    if 'linux' in LAYOUT_SYSTEMS[layout]:
+        names['ext4_dxe'] = 'Ext4Dxe.efi'
+    return names
+
+
 class Installer:
     def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD_TOML, gop_toml=GOP_TOML):
         self.args = args
@@ -122,6 +133,16 @@ class Installer:
         self.verified = set()
         self.board_toml = Path(board_toml)
         self.gop_toml = Path(gop_toml)
+        if self.bundle:
+            need(isinstance(self.manifest, dict), 'Invalid install.json')
+            fmt = self.manifest.get('format')
+            need(fmt == UPDATE_FORMAT or (type(fmt) is int and fmt == 2), 'Unknown bundle format')
+            if fmt == UPDATE_FORMAT:
+                need(args.action == 'update' and not args.installer_image,
+                     'An update bundle requires update without --installer-image')
+                self.validate_update_bundle()
+            elif args.action == 'update':
+                self.validate_bundle()
 
     def file(self, role):
         entry = self.manifest['files'][role]
@@ -273,6 +294,32 @@ class Installer:
                   table_sha256=digest(backup / 'table.txt'), gpt_sha256=digest(backup / 'gpt.bin'),
                   current=info, android=android_info, android_source=source))
         return backup
+
+    def validate_update_bundle(self):
+        manifest = self.manifest
+        need(manifest.get('layout') in LAYOUTS, 'Bundle layout is missing or unsupported')
+        names = update_files(manifest['layout'])
+        files = manifest.get('files')
+        need(isinstance(files, dict) and files.keys() == names.keys(), 'Unexpected update bundle roles')
+        for role, name in names.items():
+            entry = files[role]
+            need(isinstance(entry, dict) and entry.get('name') == name, f'Expected {name} for {role}')
+            need(type(entry.get('bytes')) is int and entry['bytes'] > 0 and 'sha256' in entry, f'Invalid {role} record')
+        self.verify_files(names)
+        need({p.name for p in self.bundle.iterdir()} == {'install.json', *names.values()}, 'Unexpected update bundle files')
+        version = json.loads(self.file('version').read_text())
+        need(isinstance(version, dict), 'Invalid VERSION')
+        need(type(manifest.get('store_bytes')) is int and manifest['store_bytes'] > 0, 'Invalid store size')
+        hashes = ['root_code_sha256', 'root_inputs_sha256', 'memory_sha256']
+        if 'project_sha256' in manifest or 'project_sha256' in version:
+            hashes.append('project_sha256')
+        for record in (manifest, version):
+            need(isinstance(record.get('version'), str) and record['version'].strip(), 'Invalid version')
+            need(type(record.get('disk_bytes')) is int and record['disk_bytes'] > 0, 'Invalid disk_bytes')
+            for key in hashes:
+                need(isinstance(record.get(key), str) and re.fullmatch('[0-9a-fA-F]{64}', record[key]), f'Invalid {key}')
+        for key in ('version', 'disk_bytes', *hashes):
+            need(version[key] == manifest[key], f'VERSION differs from install.json for {key}')
 
     def validate_bundle(self):
         need(self.manifest and self.manifest.get('format') == 2, 'Expected installer bundle format 2')
@@ -859,7 +906,6 @@ class Installer:
 
     def update(self):
         """Upgrade ESP components in place, and re-hook Stage 0 / UEFI in boot_a after trial boot if needed."""
-        self.validate_bundle()
         self.check_memory()
         installed = self.installed_version()
         systems = LAYOUT_SYSTEMS[self.manifest['layout']]

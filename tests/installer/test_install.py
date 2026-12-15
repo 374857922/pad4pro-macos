@@ -5,6 +5,7 @@ import argparse
 import base64
 import contextlib
 from dataclasses import replace
+from functools import wraps
 import hashlib
 import io
 import json
@@ -521,7 +522,21 @@ class MailboxReport(unittest.TestCase):
             self.assertIn(b'SDAM2 next-boot readback mismatch', mismatch.stderr)
 
 
+def both_formats(test):
+    @wraps(test)
+    def run(self):
+        root = self.root
+        for self.update_only in (False, True):
+            with self.subTest(update_only=self.update_only):
+                self.root = root / ('update' if self.update_only else 'full')
+                self.root.mkdir()
+                test(self)
+    return run
+
+
 class Acceptance(unittest.TestCase):
+    update_only = False
+
     @classmethod
     def setUpClass(cls):
         cls._class_tmp = tempfile.TemporaryDirectory()
@@ -632,6 +647,22 @@ class Acceptance(unittest.TestCase):
         (bundle / 'install.json').write_text(json.dumps(manifest))
         return bundle, manifest
 
+    def update_bundle(self, full):
+        bundle = Path(tempfile.mkdtemp(dir=self.root))
+        manifest = json.loads((full / 'install.json').read_text())
+        entries = manifest.pop('files')
+        version = {k: v for k, v in manifest.items() if k not in ('format', 'layout', 'store_bytes')}
+        manifest.update(format='update-1', files={})
+        for role, name in main.update_files(manifest['layout']).items():
+            target = bundle / name
+            if role == 'version':
+                target.write_text(json.dumps(version))
+            else:
+                shutil.copyfile(full / entries[role]['name'], target)
+            manifest['files'][role] = dict(name=name, bytes=target.stat().st_size, sha256=main.digest(target))
+        (bundle / 'install.json').write_text(json.dumps(manifest))
+        return bundle
+
     def app(self, action='install', apply=False, layout='macos', table=None, fail=False, bundle=None, next_boot=None):
         if bundle is None and layout != 'macos' and action in ('install', 'resume', 'update'):
             bundle_dir = self.root / f'bundle-{layout}'
@@ -639,6 +670,8 @@ class Acceptance(unittest.TestCase):
                 self.make_bundle(layout, bundle_dir)
             bundle = bundle_dir
         use_bundle = bundle or self.bundle
+        if self.update_only:
+            use_bundle = self.update_bundle(use_bundle)
         manifest = json.loads((use_bundle / 'install.json').read_text())
         args = argparse.Namespace(
             serial=SERIAL, fastboot='fake-fastboot', bundle=use_bundle,
@@ -1342,22 +1375,23 @@ class Acceptance(unittest.TestCase):
         self.run_app(app)
         self.assertFalse(self.writes(app))
 
+    @both_formats
     def test_update_layout_before_writes(self):
         for layout, systems in LAYOUT_SYSTEMS.items():
             sizes = dict(android_gib=16, linux_gib=80) if 'linux' in systems else dict(android_gib=96)
-            bundle, _ = self.make_bundle(layout, self.root / 'candidate', **sizes)
+            bundle, manifest = self.make_bundle(layout, self.root / 'candidate', **sizes)
             for apply in (False, True):
                 for mismatch in ('Android', 'Stage0 and Android', 'Linux', 'partition size', 'memory map'):
                     with self.subTest(layout=layout, apply=apply, mismatch=mismatch):
+                        stage = bundle / 'stage0'
+                        stage.write_bytes(b'\xaa' + self.stage0_bytes[1:] if 'Stage0' in mismatch else self.stage0_bytes)
+                        manifest['files']['stage0']['sha256'] = main.digest(stage)
+                        (bundle / 'install.json').write_text(json.dumps(manifest))
                         app = self.app(action='update', apply=apply, layout=layout, bundle=bundle,
                                        table=installed_table(layout, **sizes))
                         if 'Android' in mismatch:
                             app.channel.live['boot_a'] = (self.hooked_macos_boot if 'android' in systems
                                                           else self.hooked_android_boot)
-                            if 'Stage0' in mismatch:
-                                stage = bundle / 'other-stage0'
-                                stage.write_bytes(b'\xaa' + self.stage0_bytes[1:])
-                                app.manifest['files']['stage0'].update(name=stage.name, sha256=main.digest(stage))
                         elif mismatch == 'Linux':
                             other = 'macos' if 'linux' in systems else 'linux-macos'
                             app.channel.table = installed_table(other, android_gib=96 if other == 'macos' else 16,
@@ -1386,6 +1420,7 @@ class Acceptance(unittest.TestCase):
                 self.assertFalse(self.writes(app))
                 self.assertFalse(app.work.exists())
 
+    @both_formats
     def test_update_cli_preview_exit(self):
         for case in ('success', 'gzip', 'identity', 'exit failure', 'inputs', 'root_inputs_sha256', 'root_code_sha256'):
             with self.subTest(case=case):
@@ -1418,6 +1453,7 @@ class Acceptance(unittest.TestCase):
                 self.assertFalse(self.writes(app))
                 self.assertFalse(app.work.exists())
 
+    @both_formats
     def test_update_keeps_data_and_root_rotates_prev_and_preserves_toml(self):
         app = self.app(action='update', apply=True, layout='android-linux-macos')
         live_boot_before = app.channel.live['boot_a']
@@ -1457,6 +1493,7 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('macos_nvram', str(writes3))
         self.assertEqual(app3.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app3.file('payload').read_bytes())
 
+    @both_formats
     def test_update_refuses_legacy_boot_a(self):
         # Stock unhooked Android v4 boot_a and legacy direct v2 boot_a are refused.
         legacy_v2_path = self.root / 'legacy-v2.img'
@@ -1476,6 +1513,7 @@ class Acceptance(unittest.TestCase):
                     self.run_app(app)
                 self.assertFalse(self.writes(app))
 
+    @both_formats
     def test_update_rehooks_boot_a_when_stage0_or_uefi_changes(self):
         other_shim = make_arm64_image(b'other-bootshim', size=4096, image_size=4096, efi_stub=False)
         other_uefi = HOOK['write_v2_boot'](other_shim, b'', HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000),
@@ -1507,6 +1545,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'], b'old payload')
                 self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
 
+    @both_formats
     def test_update_boot_a_rollback_and_readback_failure(self):
         other_shim = make_arm64_image(b'other-bootshim', size=4096, image_size=4096, efi_stub=False)
         other_uefi = HOOK['write_v2_boot'](other_shim, b'', HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000),
@@ -1547,6 +1586,15 @@ class Acceptance(unittest.TestCase):
         flashes = [c[-2] for c in app_readback_fail.fb.commands if 'flash' in c]
         self.assertEqual(flashes, ['boot_a', 'boot_a', 'boot_a'])
 
+        timeout = self.app(action='update', apply=True, bundle=bundle)
+        timeout.work = self.root / 'timeout'
+        with patch.object(timeout, 'wait_after_trial_boot', side_effect=TimeoutError), \
+                self.assertRaisesRegex(TimeoutError, 'boot_a holds the sealed RAM installer'):
+            self.run_app(timeout)
+        self.assertEqual(timeout.channel.live['boot_a'], self.installer_bytes)
+        backup, = (timeout.work / 'update-backup').glob('*/boot_a.img')
+        self.assertEqual(backup.read_bytes(), live_before)
+
     def test_256gb_and_custom_android_linux_allocations(self):
         from layout import DISK_PRESETS
         s512, s256 = DISK_PRESETS[512], DISK_PRESETS[256]
@@ -1571,6 +1619,7 @@ class Acceptance(unittest.TestCase):
         )
         self.assertEqual(int(pack_out.stdout.strip()), disk_capacity_mib('macos', disk_sectors=s256))
 
+    @both_formats
     def test_update_changes_the_project_image_and_keeps_data(self):
         for i, before in enumerate(('b' * 64, None)):
             self.manifest['project_sha256'] = 'a' * 64
@@ -1632,6 +1681,7 @@ class Acceptance(unittest.TestCase):
                 self.assertIn('automatic brightness and automatic rotation stay off', log)
                 self.assertIn('WARNING   python3 tools/install update --serial FIXTURE --bundle', log)
 
+    @both_formats
     def test_update_adds_a_missing_sensor_pack(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
@@ -1696,6 +1746,7 @@ class Acceptance(unittest.TestCase):
                 self.assertFalse(self.writes(app))
                 self.assertEqual(path.read_bytes(), record)
 
+    @both_formats
     def test_update_leaves_the_identity(self):
         # Every installation writes the identity; update neither reads nor rewrites what the ESP holds.
         for case, installed in (('v2', INSTALLED_IDENTITY), ('version-1', VERSION_1_IDENTITY), ('missing', None)):
@@ -1766,6 +1817,105 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 identity.pack(bad_ecid, bad_mac, bad_s, bad_m)
 
+    def test_update_bundle_rejected_before_connect(self):
+        full, _ = self.make_bundle('android-linux-macos')
+        bundle = self.update_bundle(full)
+        base = ['--serial', SERIAL, '--bundle', str(bundle), '--work', str(self.root / 'work')]
+
+        def refused(argv, reason):
+            with patch.object(main.Installer, 'connect') as connect, self.assertRaisesRegex(ValueError, reason):
+                main.cli(argv)
+            connect.assert_not_called()
+
+        for action in ([], ['install'], ['install', '--keep-android-linux'], ['resume'], ['inspect'],
+                       ['restore-android', '--backup', str(self.root)], ['update', '--installer-image', 'other']):
+            with self.subTest(action=action):
+                refused([*action, *base], 'requires update')
+        manifest = bundle / 'install.json'
+        original = manifest.read_text()
+        version = bundle / 'VERSION'
+        before = version.read_text()
+        for key in ('version', 'disk_bytes', 'root_code_sha256', 'root_inputs_sha256', 'memory_sha256', 'project_sha256'):
+            for target in ('manifest', 'version', 'both', 'mismatch', 'invalid'):
+                with self.subTest(key=key, target=target):
+                    m, v = json.loads(original), json.loads(before)
+                    m['project_sha256'] = v['project_sha256'] = 'b' * 64
+                    if target == 'invalid':
+                        m[key] = v[key] = {'version': ' ', 'disk_bytes': True}.get(key, 'z' * 64)
+                    elif target == 'mismatch':
+                        v[key] = {'version': 'other', 'disk_bytes': 1}.get(key, 'f' * 64)
+                    else:
+                        if target != 'manifest':
+                            del v[key]
+                        if target != 'version':
+                            del m[key]
+                    version.write_text(json.dumps(v))
+                    m['files']['version'].update(sha256=main.digest(version), bytes=version.stat().st_size)
+                    manifest.write_text(json.dumps(m))
+                    if key == 'project_sha256' and target == 'both':
+                        with patch.object(main.Installer, 'connect', side_effect=StopIteration), self.assertRaises(StopIteration):
+                            main.cli(['update', *base])
+                    else:
+                        refused(['update', *base], key)
+        version.write_text(before)
+        for case in ('unknown', 'ext4_dxe', 'extra', 'name', 'size', 'digest', 'store'):
+            with self.subTest(case=case):
+                m = json.loads(original)
+                files = m['files']
+                if case == 'unknown':
+                    m['format'] = 'update-2'
+                elif case == 'ext4_dxe':
+                    del files['ext4_dxe']
+                elif case == 'extra':
+                    files['disk'] = files['payload']
+                elif case == 'name':
+                    files['payload']['name'] = './BOOT.BIN'
+                elif case == 'size':
+                    files['installer']['bytes'] += 1
+                elif case == 'store':
+                    m['store_bytes'] = 0
+                else:
+                    files['installer']['sha256'] = '0' * 64
+                manifest.write_text(json.dumps(m))
+                refused(['update', *base], 'format|roles|Expected|size|digest')
+        manifest.write_text(original)
+        extra = bundle / 'disk.sparse'
+        extra.touch()
+        refused(['update', *base], 'Unexpected update bundle files')
+        extra.unlink()
+        payload = bundle / 'BOOT.BIN'
+        payload.write_bytes(b'?' * payload.stat().st_size)
+        refused(['update', *base, '--execute'], 'payload digest')
+        payload.unlink()
+        refused(['update', *base], 'Missing payload')
+        (full / 'disk').unlink()
+        refused(['update', '--serial', SERIAL, '--bundle', str(full)], 'Missing disk')
+
+    @both_formats
+    def test_update_allocations_and_changed_files(self):
+        from layout import DISK_PRESETS
+        layout = 'android-linux-macos'
+        for gb, sectors in DISK_PRESETS.items():
+            for sizes in ({}, dict(android_gib=32, linux_gib=80)):
+                with self.subTest(gb=gb, sizes=sizes):
+                    stock = stock_table()
+                    table = replace(stock, sectors=sectors, last=sectors - 6,
+                                    parts=stock.parts[:-1] + [replace(stock.parts[-1], last=sectors - 6)])
+                    table = plan(table, layout, 0, **sizes)
+                    table = replace(table, parts=[replace(p, guid=GUID) for p in table.parts])
+                    bundle, _ = self.make_bundle(layout, disk_sectors=sectors, **sizes)
+                    app = self.app(action='update', apply=True, layout=layout, table=table, bundle=bundle)
+                    app.work = self.root / f'changed-{gb}-{len(sizes)}'
+                    for role in ('uni_xnu_efi', 'ext4_dxe'):
+                        name = main.update_files(layout)[role]
+                        app.channel.files['/run/esp/EFI/UniXNU/' + name] = app.file(role).read_bytes()
+                    self.run_app(app)
+                    self.assertEqual([c for c in app.channel.commands if c.startswith('UPLOAD ')],
+                                     ['UPLOAD /run/BOOT.BIN.NEW', 'UPLOAD /run/VERSION.NEW'])
+                    self.assertEqual(app.channel.files['/run/esp/' + identity.FILE], INSTALLED_IDENTITY)
+                    self.assertEqual(app.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
+                    self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
+
     def test_installer_pack_native_stages_esp_for_macos_and_linux_layouts(self):
         pack_dir = self.root / 'pack-src'
         (pack_dir / 'esp-files/EFI/UniXNU').mkdir(parents=True)
@@ -1835,6 +1985,37 @@ class Acceptance(unittest.TestCase):
                        '--layout', layout, '--version', '0.4.0-test', '--root-code-sha256', 'c' * 64,
                        '--root-inputs-sha256', 'a' * 64, '--esp-files', str(esp_dir), '--stage0', str(stage0),
                        '--uefi-esp', str(uefi_esp), '--installer-image', str(installer_img), '--memory-map', str(mem_map)]
+            light = self.root / f'update-{layout}'
+            pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+            argv = [*command[1:], '--output', str(light), '--disk', str(disk), '--payload', str(payload)]
+            with patch.object(sys, 'argv', [*argv, '--update-only']), \
+                    patch.object(pack['system_disk'], 'store_image', side_effect=AssertionError), \
+                    patch.object(pack['system_disk'], 'store_header_image', side_effect=AssertionError), \
+                    patch.object(subprocess, 'run', side_effect=AssertionError), \
+                    patch.object(menu_config, 'generate_unixnu_toml', side_effect=AssertionError):
+                pack['main']()
+            update = json.loads((light / 'install.json').read_text())
+            self.assertEqual(update['format'], 'update-1')
+            roles = set(manifest['files']) - {'disk', 'disk_header', 'esp', 'unixnu_toml'}
+            self.assertEqual(update['files'], {role: manifest['files'][role] for role in roles})
+            self.assertEqual({p.name for p in light.iterdir()}, {'install.json'} | {manifest['files'][r]['name'] for r in roles})
+            self.assertEqual((light / 'VERSION').read_bytes(), (out_dir / 'VERSION').read_bytes())
+            app = self.app(action='update', layout=layout, bundle=light)
+            with patch.object(main, 'Fastboot', return_value=app.fb), patch.object(main, 'Serial', return_value=app.channel), \
+                    patch.object(main, 'preflight'), contextlib.redirect_stdout(self.log):
+                main.cli(['update', '--serial', SERIAL, '--bundle', str(light), '--work', str(app.work)])
+            self.assertFalse(self.writes(app))
+            self.assertIn('reboot-bootloader', app.channel.commands)
+            for flag in ([], ['--update-only']):
+                docker = [a for a in argv if a != '--native'] + flag
+                docker[docker.index('--output') + 1] = str(self.root / f'docker-{layout}-{len(flag)}')
+                with patch.object(sys, 'argv', docker), patch.object(subprocess, 'run') as run, \
+                        patch.dict(pack['main'].__globals__, root_code=lambda _: 'c' * 64, recorded_inputs=lambda *_: 'a' * 64):
+                    run.return_value.returncode = 0
+                    pack['main']()
+                native = run.call_args.args[0]
+                self.assertIn('--native', native)
+                self.assertEqual('--update-only' in native, bool(flag))
             other = out_dir / 'other.img'
             with other.open('wb') as stream:
                 stream.truncate(disk.stat().st_size + 1024 ** 2)
@@ -2039,6 +2220,7 @@ class Acceptance(unittest.TestCase):
                         self.run_app(app)
                     self.assertFalse(self.writes(app))
 
+    @both_formats
     def test_update_matches_the_system_by_code_inputs_and_size(self):
         same = dict(disk_bytes=self.manifest['disk_bytes'], root_code_sha256='c' * 64, root_inputs_sha256='a' * 64)
         cases = [(same, None),
