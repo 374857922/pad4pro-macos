@@ -21,6 +21,27 @@ This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-ma
 - **Strict cross-SKU guards**: [`tools/boards.py`](tools/boards.py) enforces strict `Project ID (24924) ↔ board profile (boards/opd2409) ↔ 14 protected GPT partitions` validation and refuses cross-SKU flashing without writing to disk.
 - **Per-device memory map**: Always extract `erhai-memory.json` from the RAM installer (`tools/install inspect --board opd2409 --memory-output ...`) rather than converting Android's live FDT.
 
+## Differences vs Upstream `v0.10.0` (`bd4b5fc`)
+
+| Area | Upstream `onepluspad-2pro-macos (v0.10.0)` | This Port `pad4pro-macos (OPD2409)` |
+| --- | --- | --- |
+| **Target Device** | OnePlus Pad 2 Pro (`OPD2413` / `erhai`) | **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`)** (upstream `erhai` kept intact) |
+| **Project ID Binding** | Hardcoded `24926` / `24976` | Disjoint registry in `tools/boards.py`: `opd2409` -> **`24924`**, `erhai` -> `24926`/`24976` |
+| **Partition `#14 super` End / `#15 userdata` Start** | `3617585` / `3617586` | **`3643623`** / **`3643624`** (`super` is ~`101.7 MiB` larger) |
+| **512 GB `macos` System Disk Size** | `453578 MiB` (`macos`/`android-macos`)<br>`226273 MiB` (`*linux-macos`) | **`453474 MiB`** (`macos`/`android-macos`)<br>**`226225 MiB`** (`*linux-macos`) |
+| **Multi-board Build & Packaging** | 20+ hardcoded `boards/erhai/board.toml` paths; `install.json` has no `board` field | Decoupled via `--board` / `ERHAI_BOARD` across 23 scripts; `install.json` records `board` & `project_ids` |
+| **ColorOS 17 ABL Trial Boot** | `fastboot boot` on Android v4 `boot-target.img` fails (`Invalid Parameter`) on ColorOS 17 ABL | Automatic fallback in `tools/installer/main.py` to matching v2 Stage 0 + UEFI trial image with full PMIC SDAM2 `(0,0,0,0)` verification |
+| **Large Partition Serial Backup** | Single-stream `gzip \| base64` (can overflow Windows `usbser.sys` RX ring on 96 MiB `boot_a`) | 512 KiB chunked download with per-chunk SHA-256 verification and automatic retry (`tools/installer/transport.py`) |
+| **Windows Checkout Safety** | CRLF checkout breaks Linux initramfs `#!/bin/sh` (`panic=10`) | `.gitattributes` LF rule + `tools/installer-build` LF normalization & CRLF shebang rejection |
+| **XNU Kernel & Drivers** | XNU 27.3 patches + SM8750 native drivers | **Unchanged from upstream `v0.10.0`** (13/15 board firmware blobs byte-identical; identical I2C peripherals) |
+
+### Module-by-Module Changes
+1. **Board profile**: Added `boards/opd2409/{board.toml,opd2409.dts,gop.toml,PanelReset.h}` with hardware-verified 6-LUN GPT geometry and `OPPO Pad 4 Pro` ADT/menu branding.
+2. **Board registry & guards**: Added `tools/boards.py`; updated `tools/installer/{layout.py,main.py}` and `tools/installer-pack` for strict `Project ID ↔ board ↔ protected GPT` binding and legacy OPD2413 bundle rejection.
+3. **Build/driver script decoupling**: Updated `tools/build`, `tools/boot-build-kc.py`, `tools/erhai-memory.py`, `tools/fw-prepare-diagnostic.py`, `boot/menu/config.py`, 10 `tools/build-support/*.py`, 3 `image/*.py`, and 5 `drivers/*/compile.py` scripts to resolve board paths via `tools/boards.py`.
+4. **Installer hardening**: Added ColorOS 17 v2 trial-boot fallback (`tools/installer/main.py`), chunked SHA-256 serial downloads (`tools/installer/transport.py`), and LF initramfs enforcement (`.gitattributes`, `tools/installer-build`).
+5. **Tests & docs**: Added 13 offline tests in `tests/installer/test_opd2409_port.py` plus `DEVICE_AUDIT.md`, `HARDWARE_DIFF.md`, `PORTING_PLAN.md`, and `RECOVERY_PLAN.md`; removed upstream sponsor files.
+
 ## Hardware Verification Status
 
 - **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL (no downgrade or `abl_a` replacement required).

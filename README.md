@@ -7,7 +7,7 @@
 
 [![base](https://img.shields.io/badge/base-v0.10.0-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[重要声明](#重要声明不与一加平板-2-pro-通用) · [实机验证状态](#实机验证状态) · [核心适配改动](#核心适配改动) · [构建与安装](#构建与安装) · [审计文档](#审计与移植文档) · [致谢与许可](#致谢与许可) · [English](README.en.md)
+[重要声明](#重要声明不与一加平板-2-pro-通用) · [与原版对比](#与原版-v0100-的关键差异) · [改动明细](#本项目具体改动明细按模块划分) · [实机验证](#实机验证状态) · [构建与安装](#构建与安装) · [审计文档](#审计与移植文档) · [English](README.en.md)
 
 </div>
 
@@ -48,17 +48,58 @@
 
 ---
 
-## 核心适配改动
+## 与原版 v0.10.0 的关键差异
 
-1. **独立板级目录与全链路解耦**
-   - 新增独立板级目录 [`boards/opd2409/`](boards/opd2409/)（`board.toml`、`opd2409.dts`、`gop.toml`、`PanelReset.h`），完整保留上游 `boards/erhai/` 原样不动。
-   - 新增 [`tools/boards.py`](tools/boards.py)，并将 `tools/build`、`tools/installer/*`、`tools/installer-build`、`tools/installer-pack`、`boot/menu/config.py` 等全链路构建与安装脚本改造为支持 `--board opd2409` / `ERHAI_BOARD=opd2409`。
-2. **ColorOS 17 ABL 试跑兼容**
-   - 实测 ColorOS 17 原厂 ABL 的 `fastboot boot` 会拒绝 Android header v4 镜像（即使对原厂未修改 `boot_a.img` 也返回 `Invalid Parameter`），但完全支持 Android v2 内存启动，且从 UFS `boot_a` 冷启动完整支持 v4。
-   - [`tools/installer/main.py`](tools/installer/main.py) 在 `verify_boot_target()` 中新增自动回退：遇到该 ABL 拒绝时，自动用同一份 `stage0.bin`、`uefi-esp.img` 与板级配置生成匹配 v2 试跑镜像完成 PMIC SDAM2 `(0,0,0,0)` 启动健康验证，**零弱化任何安全门禁**。
-3. **跨平台构建与串口传输加固**
-   - 增加 `.gitattributes` 与 [`tools/installer-build`](tools/installer-build) 的 initramfs 纯 `LF` 规范化及 CRLF shebang 硬拒检查，防止 Windows 检出导致 Linux `init` `panic=10`。
-   - 将 [`tools/installer/transport.py`](tools/installer/transport.py) 的串口下载升级为 **512 KiB 分片 + 逐片 SHA-256 校验与自动重试**，解决 Windows `usbser.sys` 接收 96 MiB `boot_a` / `vendor_boot_a` 备份流时的缓冲溢出丢包问题。
+下表列出本项目与上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) `v0.10.0`（commit `bd4b5fc`）在硬件参数、安装机制与工程实现上的核心不同：
+
+| 对比维度 | 原版 `onepluspad-2pro-macos (v0.10.0)` | 本项目 `pad4pro-macos (OPD2409)` |
+| --- | --- | --- |
+| **目标机型** | 一加平板 2 Pro（`OPD2413` / `erhai`） | **OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`）**（同时保留上游 `erhai` 未破坏） |
+| **Project ID 绑定** | 硬编码允许 `24926` / `24976` | 新增板级注册表强隔离：`opd2409` 唯一绑定 **`24924`**，`erhai` 保持 `24926` / `24976` |
+| **`#14 super` 结束 LBA** | `3617585` | **`3643623`**（大 26,038 个 4 KiB 扇区，约大 `101.7 MiB`） |
+| **`#15 userdata` 起始 LBA** | `3617586` | **`3643624`**（跨机型混刷会直接破坏 `super` 尾部） |
+| **512 GB `macos` 系统盘容量** | `macos`/`android-macos`: `453578 MiB`<br>`linux-macos`/`android-linux-macos`: `226273 MiB` | `macos`/`android-macos`: **`453474 MiB`**（少 104 MiB）<br>`linux-macos`/`android-linux-macos`: **`226225 MiB`**（少 48 MiB） |
+| **构建与脚本板级配置** | 全仓 20+ 处硬编码 `boards/erhai/board.toml` | 全部解耦为 `--board <id>` / `ERHAI_BOARD`，`--board opd2409` 全链路贯通 |
+| **安装包跨机型防混刷** | `install.json` 无 `board` / `project_ids` 字段 | `install.json` 写入 `board` 与 `project_ids`；旧版无 `board` 包默认绑定 `erhai` 并拒绝刷入 OPD2409 |
+| **系统与菜单标识** | ADT `product-name` 与 UniXNU 标题为 `OnePlus Pad 2 Pro` | ADT `product-name` 与 UniXNU 启动菜单标题为 **`OPPO Pad 4 Pro`** |
+| **ColorOS 17 ABL 试跑** | 直接对 Android v4 `boot-target.img` 执行 `fastboot boot`，在 ColorOS 17 ABL 上报 `Invalid Parameter` 失败 | 自动识别 v4 `Invalid Parameter` 并用同份 `stage0` + `uefi-esp` 生成匹配 Android v2 试跑镜像，完整执行 PMIC SDAM2 `(0,0,0,0)` 启动健康检验 |
+| **大分区串口下载稳定性** | 单次连续 `gzip \| base64` 吐出整个 96 MiB 分区，在 Windows `usbser.sys` 下易缓冲溢出丢包 | 升级为 **512 KiB 分片 + 逐片 SHA-256 校验 + 最多 3 次自动重试 + 整包校验** |
+| **Windows 检出构建防护** | 无 LF 强制约束，Windows `autocrlf=true` 会导致 RAM installer `init` 含 `CRLF` 触发 `panic=10` | 新增 `.gitattributes` 纯 LF 规则 + `installer-build` LF 规范化与 `runnable()` CRLF 硬拒门禁 |
+| **核心内核与驱动** | XNU 27.3 补丁 + SM8750/Adreno 830/WCN7860/触控/音频/电源/相机原生驱动 | **与上游 `v0.10.0` 保持完全一致**（实机审计确认 15 项板载固件中 13 项字节级一致，I2C 芯片全同源） |
+
+---
+
+## 本项目具体改动明细（按模块划分）
+
+基于 `v0.10.0` 共涉及 4 个主题提交，改动按模块清晰隔离，**未修改任何上游驱动逻辑或 `boards/erhai/` 原始配置**：
+
+### 1. 独立板级配置（新增 `boards/opd2409/`）
+- [`boards/opd2409/board.toml`](boards/opd2409/board.toml)：独立定义 `[board]`（`id="opd2409"`, `model="OPD2409"`, `device_code="OP615CL1"`, `product_name="OPPO Pad 4 Pro"`）、`[adt.product.string]` 及经实机 Root 6-LUN GPT 字节级核验的 `[installer]` 几何与 14 个受保护分区；硬件参数段与 `erhai` 同步并受离线防漂移测试保护。
+- [`boards/opd2409/opd2409.dts`](boards/opd2409/opd2409.dts)、[`boards/opd2409/gop.toml`](boards/opd2409/gop.toml)、[`boards/opd2409/PanelReset.h`](boards/opd2409/PanelReset.h)：独立的设备树入口、GOP 帧缓冲配置与面板复位头文件。
+
+### 2. 板级注册表与防混刷隔离
+- **新增 [`tools/boards.py`](tools/boards.py)**：自动发现 `boards/*/` 板级目录，强制校验各板级 `project_ids` 互斥无重叠，提供 `resolve_board()`、`board_for_project_id()` 与 `match_device()`（强制校验 `oplusboot.prjname` + 实时 DT `model`）。
+- **改造 [`tools/installer/layout.py`](tools/installer/layout.py)**：移除写死的全局 `CFG` 单板常量，改为按板级动态加载受保护分区、`userdata_first_lba`、`disk_sectors` 与容量计算。
+- **改造 [`tools/installer-pack`](tools/installer-pack)**：新增 `--board` 参数，并在生成的 `install.json` 中固化 `board` 与 `project_ids`。
+- **改造 [`tools/installer/main.py`](tools/installer/main.py)**：
+  - 新增 `--board` 参数；强制校验 `--board`、安装包 `install.json`、实机 `oplusboot.prjname`、`MODEL` 与 14 分区受保护表五方一致；
+  - 兼容缺失 `board` 字段的旧版 OPD2413 安装包（默认绑定 `erhai`，连接 OPD2409 时零写入拒绝）。
+
+### 3. 全链路构建、启动菜单与驱动脚本多板级解耦（23 个文件）
+- **构建入口与固件工具**：[`tools/build`](tools/build)、[`tools/boot-build-kc.py`](tools/boot-build-kc.py)、[`tools/erhai-memory.py`](tools/erhai-memory.py)、[`tools/fw-prepare-diagnostic.py`](tools/fw-prepare-diagnostic.py)、[`boot/menu/config.py`](boot/menu/config.py)（使 `unixnu.toml` 标题随绑定板级自动生成 `OPPO Pad 4 Pro`）。
+- **构建辅助与驱动编译脚本**：`tools/build-support/{audio,desktop,drivers,kernel,rotate,turnip,utilities,volumes,wifi-kexts,wifi}.py`、`image/{build_volumes,root_inputs,seed_settings}.py`、`drivers/{board/erhai/keyboard,soc/audio,soc/audio-output,soc/power,soc/power/pump}/compile.py` 全部改为通过 `tools/boards.py` 解析当前 `ERHAI_BOARD`。
+
+### 4. ColorOS 17 ABL 试跑兼容与跨平台传输加固
+- **ColorOS 17 v4 `fastboot boot` 自动回退（[`tools/installer/main.py`](tools/installer/main.py)）**：`verify_boot_target()` 在 `fastboot boot boot-target.img` 触发 ColorOS 17 ABL 的 `Invalid Parameter` 时，自动调用 `tools/boot-hook.py --no-android` 使用同份 `stage0.bin` + `uefi-esp.img` 构建匹配 Android v2 试跑镜像 `boot-v2-trial.img` 完成试跑，并继续严格校验 PMIC SDAM2 `(0,0,0,0)` 健康状态。
+- **512 KiB 分片 SHA-256 串口下载（[`tools/installer/transport.py`](tools/installer/transport.py)）**：将 `Serial.download()` 改为在平板 `/run` 压缩后按 512 KiB 分片读取、逐片校验 SHA-256（失败最多重试 3 次）并核对整包 gzip 与外层 SHA-256，消除 Windows `usbser.sys` 接收 96 MiB `boot_a`/`vendor_boot_a` 时的丢包。
+- **initramfs 纯 `LF` 防护（[`.gitattributes`](.gitattributes)、[`tools/installer-build`](tools/installer-build)）**：强制文本文件 `eol=lf`，并在打包 initramfs 时标准化脚本行尾且在 `runnable()` 中拒绝任何含 `\r` 的 shebang。
+
+### 5. 离线测试套件与实机审计文档
+- **新增 [`tests/installer/test_opd2409_port.py`](tests/installer/test_opd2409_port.py)**（13 项离线测试，全部通过）：覆盖板级互斥、共享硬件段防漂移、菜单标题绑定、initramfs 纯 LF 校验、OPD2409 四种布局与自定义容量、跨机型（OPD2413 ↔ OPD2409）几何与 Project ID 拒绝、旧版包拒绝、序列号不匹配拒绝，以及 ColorOS 17 ABL v2 试跑回退校验。
+- **新增 4 份实机移植文档**：[DEVICE_AUDIT.md](DEVICE_AUDIT.md)、[HARDWARE_DIFF.md](HARDWARE_DIFF.md)、[PORTING_PLAN.md](PORTING_PLAN.md)、[RECOVERY_PLAN.md](RECOVERY_PLAN.md)；移除上游赞助收款文件（`SPONSORS.md` 与赞赏/公众号二维码图片）。
+
+### 6. 与原版保持不变的部分
+- XNU 27.3 内核源码补丁序列（`kernel/`）、Apple 镜像组装与签名/信任缓存流水线、Turnip/Metal 图形栈、全部 SM8750 与板级硬件驱动源码（GPU、DPU、Wi-Fi、蓝牙、音频、充电、触控、手写笔、键盘盖、传感器、相机、睡眠）、上游 `boards/erhai/` 配置及全部 `pins/*.lock.toml` 锁定依赖均保持与 `v0.10.0` 一致。
 
 ---
 
