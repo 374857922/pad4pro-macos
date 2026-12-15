@@ -1,4 +1,6 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+> **OPPO Pad 4 Pro（OPD2409）独立适配版说明**：本分支在 `yzddmr6/onepluspad-2pro-macos` **`v0.10.0`** 基线上新增了对 **OPPO Pad 4 Pro（`OPD2409` / Project ID `24924`，16 GB + 512 GB，ColorOS 17 实机双系统通过）** 的独立板级支持（`--board opd2409`），详见 [**README_OPD2409.md**](README_OPD2409.md) 及 [DEVICE_AUDIT.md](DEVICE_AUDIT.md) / [HARDWARE_DIFF.md](HARDWARE_DIFF.md) / [PORTING_PLAN.md](PORTING_PLAN.md) / [RECOVERY_PLAN.md](RECOVERY_PLAN.md)。以下保留上游原版文档。
+
 <div align="center">
 
 # 一加平板 2 Pro 运行原生 macOS
