@@ -34,7 +34,7 @@ vm_offset_t phystokv_range(uint64_t pa, vm_size_t *length);
 namespace {
 constexpr int kBadData = -12909, kUnsupported = -12910, kBadState = -12903, kDecodeError = -12911, kNoMemory = -12904;
 // kVTVideoDecoderNotAvailableNowErr: the core's budget is spent; VideoToolbox's callers fall back to software for this stream.
-constexpr int kNotAvailableNow = -12913;
+constexpr int kNotAvailableNow = -12913, kEncoderNotAvailableNow = -12915;
 struct Client;
 struct Session {
   Client *client = nullptr;
@@ -89,7 +89,7 @@ struct Client {
   int pid = 0;
   IOLock *lock = nullptr;
   Session *sessions[sm8750video::vload::kMaxSessions] = {};   // by the UUID each +dec names
-  void *encSession = nullptr;
+  void *encoders[sm8750video::vload::kMaxSessions] = {};      // by the UUID each +enc names
 };
 Session *find(Client *c, const uint8_t uuid[16]);
 void failure(Session *s, uint32_t stage, int error) {
@@ -804,7 +804,7 @@ void *droidvm_vthost_client_open(void *transport,bool (*sendFn)(void *,const uin
   Client *c=new Client();if(!c)return nullptr;c->lock=IOLockAlloc();if(!c->lock){delete c;return nullptr;}
   c->transport=transport;c->send=sendFn;c->task=task;c->pid=pid;return c;
 }
-void droidvm_vthost_client_close(void *host){Client *c=static_cast<Client *>(host);if(!c)return;sm8750_video_vtenc_destroy(&c->encSession);for(Session *&s:c->sessions){destroy(s);s=nullptr;}IOLockFree(c->lock);delete c;}
+void droidvm_vthost_client_close(void *host){Client *c=static_cast<Client *>(host);if(!c)return;for(void *&e:c->encoders)sm8750_video_vtenc_destroy(&e);for(Session *&s:c->sessions){destroy(s);s=nullptr;}IOLockFree(c->lock);delete c;}
 int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t *ids,unsigned surfaces) {
   Client *c=static_cast<Client *>(host);Header h;if(!c||!m||n>contract::kMaxMessageBytes||!header(m,n,h))return -1;
   if(h.type==cc("dcan")){
@@ -821,7 +821,13 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
   if(sm8750video::vtenc::isEncoderMessage(h.type)){
     const sm8750video::vtenc::HostCallbacks cb{c->transport,c->send,c->task,c->pid};
     IOLockLock(c->lock);
-    const int rc=sm8750_video_vtenc_message(&c->encSession,&cb,m,n,ids,surfaces);
+    void *none=nullptr,**slot=&none;
+    for(void *&e:c->encoders)if(e&&sm8750_video_vtenc_owns(e,h.uuid)){slot=&e;break;}
+    if(slot==&none&&h.type==cc("+enc")){
+      for(void *&e:c->encoders)if(!e){slot=&e;break;}
+      if(slot==&none){status(c,h,kEncoderNotAvailableNow);IOLockUnlock(c->lock);return 0;}
+    }
+    const int rc=sm8750_video_vtenc_message(slot,&cb,m,n,ids,surfaces);
     IOLockUnlock(c->lock);
     return rc;
   }

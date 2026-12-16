@@ -712,6 +712,11 @@ void sm8750_video_vtenc_destroy(void **sessionSlot)
   delete s;
 }
 
+bool sm8750_video_vtenc_owns(const void *session, const uint8_t uuid[16])
+{
+  return session && !memcmp(static_cast<const EncHostSession *>(session)->uuid, uuid, 16);
+}
+
 int sm8750_video_vtenc_message(void **sessionSlot, const enc::HostCallbacks *cb,
                               const uint8_t *m, uint32_t n,
                               const uint32_t *surfaces, unsigned surfaceCount)
