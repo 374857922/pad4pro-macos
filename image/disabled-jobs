@@ -10,3 +10,5 @@ com.apple.msrpc.srvsvc
 com.apple.msrpc.echosvc
 com.apple.msrpc.lsarpc
 com.apple.msrpc.mdssvc
+com.apple.security.xprotectd
+com.apple.endpointsecurity.endpointsecurityd
