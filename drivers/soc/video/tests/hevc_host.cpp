@@ -281,4 +281,49 @@ static void iso14496Tests() {
     assert(sm8750video::avc::sps(nal.data(), nal.size(), parsed) && parsed.width == 1920 && parsed.height == 1088);
   }
 }
-int main(int argc, char **argv) { unit(); x265Tests(); iso14496Tests(); if (argc == 3) corpus(argv[1], argv[2]); else assert(argc == 1); }
+// Records built field by field: several sets, other chroma formats, PPS slice syntax.
+static Bytes vpsWith(unsigned id) {
+  Writer v; v.put(id, 4); v.put(3, 2); v.put(0, 6); v.put(0, 3); v.put(1, 1); v.put(0xffff, 16); ptl(v, 8);
+  ordering(v); v.put(0, 6); v.ue(0); v.put(0, 1); v.put(0, 1); v.end(); return v.nal(32);
+}
+static void rext(Writer &w) { w.put(0, 2); w.put(0, 1); w.put(4, 5); w.put(0x08000000, 32); w.put(0x9000, 16); w.put(0, 32); w.put(120, 8); }
+static Bytes spsWith(unsigned id, unsigned vps, unsigned width = 1920, unsigned height = 1080, unsigned pocMinus4 = 4,
+                     unsigned depth = 8, unsigned chroma = 1, bool rangeProfile = false) {
+  Writer s; s.put(vps, 4); s.put(0, 3); s.put(1, 1); if (rangeProfile) rext(s); else ptl(s, depth);
+  s.ue(id); s.ue(chroma); if (chroma == 3) s.put(0, 1);
+  s.ue(width); s.ue(height); s.put(0, 1);
+  s.ue(depth - 8); s.ue(depth - 8); s.ue(pocMinus4); ordering(s); s.ue(0); s.ue(3); s.ue(0); s.ue(3); s.ue(0); s.ue(0);
+  s.put(0, 1); s.put(1, 1); s.put(0, 1); s.put(0, 1); s.ue(1); s.ue(1); s.ue(0); s.ue(0); s.put(1, 1);
+  s.put(0, 1); s.put(0, 1); s.put(1, 1); s.put(0, 1); s.put(0, 1); s.end(); return s.nal(33);
+}
+static Bytes ppsWith(unsigned id, unsigned sps, unsigned extraBits = 0, bool outputFlag = false) {
+  Writer p; p.ue(id); p.ue(sps); p.put(0, 1); p.put(outputFlag, 1); p.put(extraBits, 3); p.put(0, 1); p.put(0, 1); p.ue(0); p.ue(0); p.se(0);
+  p.put(0, 1); p.put(0, 1); p.put(0, 1); p.se(0); p.se(0); p.put(0, 1); p.put(0, 1); p.put(0, 1); p.put(0, 1);
+  p.put(0, 1); p.put(1, 1); p.put(0, 1); p.put(0, 1); p.put(0, 1); p.put(0, 1); p.ue(0); p.put(0, 1); p.put(0, 1); p.end(); return p.nal(34);
+}
+static Bytes record(const std::vector<std::pair<unsigned, std::vector<Bytes>>> &arrays, unsigned depth = 8, unsigned chroma = 1, uint8_t profile = 1) {
+  Bytes out = {1, profile, uint8_t(profile == 4 ? 0x08 : 0x40), 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 120, 0xf0, 0, 0xfc,
+               uint8_t(0xfc | chroma), uint8_t(0xf8 + depth - 8), uint8_t(0xf8 + depth - 8), 0, 0, 0x0f, uint8_t(arrays.size())};
+  for (const auto &array : arrays) {
+    out.push_back(0x80 | array.first); out.push_back(uint8_t(array.second.size() >> 8)); out.push_back(uint8_t(array.second.size()));
+    for (const auto &n : array.second) { out.push_back(uint8_t(n.size() >> 8)); out.push_back(uint8_t(n.size())); out.insert(out.end(), n.begin(), n.end()); }
+  }
+  return out;
+}
+// 4:2:2 and 4:4:4 (Range Extensions, or mislabelled Main) are not what the decoder does: the format is refused before a
+// session starts. The same record in 4:2:0 is the control.
+static void chromaTests() {
+  const Bytes vps0 = vpsWith(0), pps0 = ppsWith(0, 0), control = record({{32, {vps0}}, {33, {spsWith(0, 0)}}, {34, {pps0}}});
+  c::Config cfg; assert(c::parseHevc(control.data(), control.size(), cfg) && cfg.valid());
+  for (unsigned chroma : {2u, 3u}) for (bool rangeProfile : {true, false}) {
+    const Bytes bad = record({{32, {vps0}}, {33, {spsWith(0, 0, 1920, 1080, 4, 8, chroma, rangeProfile)}}, {34, {pps0}}}, 8, chroma,
+                             rangeProfile ? 4 : 1);
+    c::Config out; assert(!c::parseHevc(bad.data(), bad.size(), out) && !out.valid());
+  }
+  std::cout << "HEVC_CHROMA_PASS 422_444_refused=1\n";
+}
+int main(int argc, char **argv) {
+  unit(); x265Tests(); iso14496Tests();
+  chromaTests();
+  if (argc == 3) corpus(argv[1], argv[2]); else assert(argc == 1);
+}

@@ -550,6 +550,18 @@ static void chromiumAndSafariSampleTests() {
   }
 }
 // The capability table's per-codec limits reach admission: VP9 to 4096 on a side and 36864 blocks (Level 5.2), the others to 8192.
+// 4:2:2 and 4:4:4 (High 4:2:2 and High 4:4:4 Predictive, or High mislabelled) are not what the decoder does: the
+// format is refused before a session starts. 4:2:0 High is the control.
+static void chromaTests() {
+  for(unsigned profile:{100u,122u,244u})for(unsigned chroma:{1u,2u,3u}){
+    BitWriter b;b.put(profile,8);b.put(0,8);b.put(40,8);b.ue(0);b.ue(chroma);if(chroma==3)b.put(0,1);b.ue(0);b.ue(0);b.put(0,1);b.put(0,1);
+    b.ue(0);b.ue(0);b.ue(2);b.ue(1);b.put(0,1);b.ue(119);b.ue(67);b.put(1,1);b.put(1,1);b.put(0,1);b.put(0,1);
+    const auto sps=b.nal(0x67),conf=avcc(sps,makePps());const bool decodable=profile==100&&chroma==1;
+    avc::Sps parsed;codec::Config cfg;
+    CHECK(avc::sps(sps.data(),uint32_t(sps.size()),parsed)==decodable);
+    CHECK(codec::parseAvc(conf.data(),uint32_t(conf.size()),cfg)==decodable&&cfg.valid()==decodable);
+  }
+}
 static void codecLimitTests()
 {
   const auto &vp9 = *caps::findById(caps::CodecId::Vp9), &hevc = *caps::findById(caps::CodecId::Hevc);
@@ -568,6 +580,7 @@ static void codecLimitTests()
 int main() {
   codecLimitTests();
   avcGapTests();
+  chromaTests();
   streamTests();hevcContractTests();chromiumAndSafariSampleTests();capabilitiesTests();vp9AndAv1ContractTests();
   uint8_t sample[252], au[287];
   vtwire::put32(sample,248); memcpy(sample+4,session::kAccessUnit+38,248);
