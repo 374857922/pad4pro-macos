@@ -3,7 +3,8 @@
 # Shared Data directories (/usr/local/bin, /Applications, ...) hold only links to the project image, which a new boot bundle
 # replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash). On the running system, the
 # system jobs this tablet cannot run (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
-# seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups.
+# seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups. And
+# bluetoothd's scan enhancements stay on: with them off (as 0.11.0 seeded) Classic inquiry and pairing fail.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -39,3 +40,6 @@ while read -r job; do
     *) /bin/launchctl bootout "system/$job" && printf 'project-links: removed %s\n' "$job" ;;
     esac
 done < "$jobs"
+bt=/Library/Preferences/com.apple.MobileBluetooth.debug
+/usr/bin/defaults read "$bt" ScanEnhancements 2>/dev/null | /usr/bin/grep -q DisableScanEnhancements &&
+    /usr/bin/defaults delete "$bt" ScanEnhancements && printf 'project-links: %s ScanEnhancements removed\n' "$bt"
