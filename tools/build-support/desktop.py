@@ -363,10 +363,13 @@ def _recipe_volume_digests(profile_path):
                         'image/build_volumes.py'):
                 h.update(rel.encode() + b'\0' + (PROJECT / rel).read_bytes() + b'\0')
         for item in sorted((f for f in cfg.get('file', []) if f['volume'] == vol), key=lambda x: x['path']):
-            h.update(item['path'].encode() + b'\0' + str(item.get('mode', 0o644)).encode() + b'\0')
+            h.update(item['path'].encode() + b'\0')
             if 'link' in item:
                 h.update(item['link'].encode() + b'\0')
                 continue
+            # What image/build_volumes.py overlay() gives the entry: without a mode, the source file's.
+            mode = item.get('mode', Path(item['source']).stat().st_mode & 0o777)
+            h.update(json.dumps([mode, item.get('uid', 0), item.get('gid', 0)]).encode() + b'\0')
             with Path(item['source']).open('rb') as stream:
                 h.update(hashlib.file_digest(stream, 'sha256').digest())
         hashes[vol] = h.hexdigest()

@@ -524,6 +524,23 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(disk0, disk1)
         self.assertEqual(identity0, identity1)
 
+    def test_recipe_file_owner_and_mode_invalidate_the_volume(self):
+        desktop = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
+        source = self.root / 'file'
+        source.write_text('x')
+        source.chmod(0o644)
+        profile = self.root / 'profile.toml'
+
+        def data(extra=''):
+            profile.write_text(f'[[file]]\nsource = {json.dumps(str(source))}\npath = "f"\nvolume = "Data"\n{extra}')
+            return desktop['_recipe_volume_digests'](profile)['Data']
+
+        base = data()
+        self.assertNotEqual(data('uid = 501\n'), base)
+        self.assertNotEqual(data('gid = 20\n'), base)
+        source.chmod(0o755)
+        self.assertNotEqual(data(), base)
+
     def test_volume_group_uuid_is_the_same_on_board_disk_and_kernel(self):
         # The System and Data volume group's UUID is written three times: the board's /chosen/boot-uuid (kern.bootuuid for
         # launchd's libignition), image/build_volumes.py UUID['Data'] (the Data volume, whose UUID the group takes) and the
