@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host test for kernel NativeAdrenoClientRoleFlags() + Turnip darwin_cache_default_mb()
-// across all five aperture tables in NativeAdrenoPublish.h (2G, 4G, 16G, 64G, 256G).
+// across all five aperture tables in NativeAdrenoPublish.h (2G, 4G, 16G, 64G, 512G).
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -42,30 +42,30 @@ int main()
     // 1. VM / virtio-gpu (va_size == 0, no role flags): render server tier.
     check_client(nullptr, 0, false, false, kRenderLarge, kRenderSmall);
 
-    // 2. 256 GiB aperture (macOS default, pagani-gpu-va=256):
+    // 2. 512 GiB aperture (macOS default, pagani-gpu-va=512):
     //    - WindowServer in slot 0 OR restarted in a fallback slot (e.g. slot 4 or slot 1): Render tier.
     //    - VideoToolbox decoder in slot 63 (or flagged decoder): client tier.
-    //    - Ordinary slots 4..62 (4 GiB) AND overflow slots 1..3 (2/1/1 GiB): client tier.
-    check_client(NativeAdrenoClientWindows256G, 0, true, false, kRenderLarge, kRenderSmall);
-    check_client(NativeAdrenoClientWindows256G, 4, true, false, kRenderLarge, kRenderSmall);
-    check_client(NativeAdrenoClientWindows256G, 1, true, false, kRenderLarge, kRenderSmall);
-    check_client(NativeAdrenoClientWindows256G, NativeAdrenoDecoderSlot256G, false, true, kClientLarge, kClientSmall);
-    for (unsigned s = 1; s < NativeAdrenoDecoderSlot256G; ++s) {
-        check_client(NativeAdrenoClientWindows256G, s, false, false, kClientLarge, kClientSmall);
+    //    - Ordinary slots 4..62 (7 GiB) AND overflow slots 1..3 (4 GiB): client tier.
+    check_client(NativeAdrenoClientWindows512G, 0, true, false, kRenderLarge, kRenderSmall);
+    check_client(NativeAdrenoClientWindows512G, 4, true, false, kRenderLarge, kRenderSmall);
+    check_client(NativeAdrenoClientWindows512G, 1, true, false, kRenderLarge, kRenderSmall);
+    check_client(NativeAdrenoClientWindows512G, NativeAdrenoDecoderSlot512G, false, true, kClientLarge, kClientSmall);
+    for (unsigned s = 1; s < NativeAdrenoDecoderSlot512G; ++s) {
+        check_client(NativeAdrenoClientWindows512G, s, false, false, kClientLarge, kClientSmall);
     }
-    // Verify NativeAdrenoClientSlotFor() allocation sequence on 256G never promotes later overflow clients.
+    // Verify NativeAdrenoClientSlotFor() allocation sequence on 512G never promotes later overflow clients.
     bool taken[NativeAdrenoMaxClients]{};
-    const unsigned wsSlot = NativeAdrenoClientSlotFor(true, NativeAdrenoClientWindows256G, taken, false);
+    const unsigned wsSlot = NativeAdrenoClientSlotFor(true, NativeAdrenoClientWindows512G, taken, false);
     assert(wsSlot == 0);
     taken[wsSlot] = true;
-    const unsigned decSlot = NativeAdrenoClientSlotFor(false, NativeAdrenoClientWindows256G, taken, true);
-    assert(decSlot == NativeAdrenoDecoderSlot256G);
+    const unsigned decSlot = NativeAdrenoClientSlotFor(false, NativeAdrenoClientWindows512G, taken, true);
+    assert(decSlot == NativeAdrenoDecoderSlot512G);
     taken[decSlot] = true;
     for (unsigned i = 0; i < 62; ++i) {
-        const unsigned s = NativeAdrenoClientSlotFor(false, NativeAdrenoClientWindows256G, taken, false);
+        const unsigned s = NativeAdrenoClientSlotFor(false, NativeAdrenoClientWindows512G, taken, false);
         assert(s < NativeAdrenoMaxClients);
         taken[s] = true;
-        check_client(NativeAdrenoClientWindows256G, s, false, false, kClientLarge, kClientSmall);
+        check_client(NativeAdrenoClientWindows512G, s, false, false, kClientLarge, kClientSmall);
     }
 
     // 3. 64 GiB aperture (pagani-gpu-va=64):

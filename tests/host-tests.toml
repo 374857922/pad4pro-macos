@@ -534,6 +534,27 @@ c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=
 '''
 
 [[test]]
+name = "gpu-client-windows"
+paths = [
+  "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoPublish.h",
+  "drivers/soc/gpu/Sm8750Gpu/adreno830/A830Regs.h",
+  "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoMemory.h",
+  "drivers/soc/gpu/Sm8750Gpu/board/Sm8750Gpu.h",
+  "drivers/soc/gpu/tests/client-windows.cpp",
+]
+run = '''
+a=drivers/soc/gpu/Sm8750Gpu/adreno830
+mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
+for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
+  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
+done
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_MACOS \
+  -isystem "$OUT/host" -isystem "$a/tests" -I"$a" -Idrivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K -Idrivers/common/include \
+  drivers/soc/gpu/tests/client-windows.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "gpu-error-contract"
 paths = ["drivers/soc/gpu/"]
 run = '''
