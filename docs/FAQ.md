@@ -89,7 +89,7 @@ Bootloader 要先解锁。安装器核对机型和 project ID，别的设备都�
 | 自动登录 `erhai`，管理员 | 开 | 同上 |
 | 账户的 SecureToken | 不启用 | 默认账户只用密码校验登录；在“用户与群组”里新建的账户使用纯软件的 SecureToken（没有安全芯片保护，见 [SECURITY](../SECURITY.md)） |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
-| 后台服务 watchdogd、PerfPowerServices、mobileactivationd、prngseedd、xprotectd、endpointsecurityd、AppSSODaemon、msrpc.* | 关闭 | 这台平板上没有它们要用的硬件（如安全隔区）或服务；开着只会反复重启，还会让调用它们的程序一直等待。升级时也会在开机时关闭 |
+| 后台服务 watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd、AppSSODaemon、msrpc.* | 关闭 | 这台平板上没有它们要用的硬件（如安全隔区）或服务；开着只会反复重启，还会让调用它们的程序一直等待。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
 
 壁纸、屏幕保护程序、唤醒时要不要密码和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
 
