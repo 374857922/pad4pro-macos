@@ -151,16 +151,4 @@ struct Guest {
   void clear(){request=deadline=0;type=0;replied=false;}
   void cancel(){clear();stopped=true;}
 };
-// Exclusivity is independent of per-picture credits. Quiesce failure is sticky.
-struct Owner {
-  enum Phase { Idle, Reserved, Running, Closing, Poisoned } phase = Idle;
-  uint32_t id=0, serial=0;
-  bool owns(uint32_t s) const {return s&&s==id&&(phase==Reserved||phase==Running);}
-  int acquire(uint32_t *s) {if(!s)return -22;if(phase!=Idle||serial==0xffff)return -16;*s=id=0x56360000u|++serial;phase=Reserved;return 0;}
-  bool start(uint32_t s) {if(!owns(s)||phase!=Reserved)return false;phase=Running;return true;}
-  int closing(uint32_t s,bool loans) {if(!owns(s))return -22;if(loans)return -16;phase=Closing;return 0;}
-  // DMA release proves memory safety, not a healthy device. A failed session
-  // must never bootstrap a new physical core in this boot.
-  void closed(bool held,int error=0) {if(phase!=Closing)return;phase=(held||error)?Poisoned:Idle;id=0;}
-};
 } }

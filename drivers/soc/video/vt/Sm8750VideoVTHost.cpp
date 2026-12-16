@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
-// VideoToolbox paravirtual decoder host on the Iris VPU: H.264, HEVC, VP9 and AV1, one stream at a time.
+// VideoToolbox paravirtual decoder host on the Iris VPU: H.264, HEVC, VP9 and AV1, each stream its own core session.
 #include <IOKit/IOLib.h>
 #include <LogLine.h>
 #include <sys/proc.h>
@@ -19,6 +19,7 @@
 #include "../VideoSmmu.h"
 #include "../VideoStreamState.h"
 #include "../VideoZeroCopy.h"
+#include "../VideoLoad.h"
 using namespace vtwire;
 using sm8750video::native::Frame;
 namespace contract = sm8750video::vtcontract;
@@ -32,6 +33,8 @@ vm_offset_t phystokv_range(uint64_t pa, vm_size_t *length);
 }
 namespace {
 constexpr int kBadData = -12909, kUnsupported = -12910, kBadState = -12903, kDecodeError = -12911, kNoMemory = -12904;
+// kVTVideoDecoderNotAvailableNowErr: the core's budget is spent; VideoToolbox's callers fall back to software for this stream.
+constexpr int kNotAvailableNow = -12913;
 struct Client;
 struct Session {
   Client *client = nullptr;
@@ -85,9 +88,10 @@ struct Client {
   task_t task = nullptr;
   int pid = 0;
   IOLock *lock = nullptr;
-  Session *session = nullptr;
+  Session *sessions[sm8750video::vload::kMaxSessions] = {};   // by the UUID each +dec names
   void *encSession = nullptr;
 };
+Session *find(Client *c, const uint8_t uuid[16]);
 void failure(Session *s, uint32_t stage, int error) {
   droidvm_vthost_errors = droidvm_vthost_errors + 1;
   droidvm_vthost_error_stage = stage;
@@ -653,6 +657,10 @@ void teardown(Session *s) {
   IOLog("Sm8750VideoVT V5a: invalidate safe worker-joined 1 surfaces-released 1 close-status %d\n",s->closeError);
 }
 void destroy(Session *s){if(!s)return;teardown(s);IOLockFree(s->lock);delete s;}
+Session *find(Client *c, const uint8_t uuid[16]) {
+  for(Session *s:c->sessions)if(s&&!memcmp(s->uuid,uuid,16))return s;
+  return nullptr;
+}
 bool descriptor(Client *c,const Header &h,const uint8_t *m,uint32_t n,contract::FormatReport &r,sm8750video::codec::Config *config) {
   const bool valid=contract::formatRequest(m,n,r,config);
   erhai_log::logf("Sm8750VideoVT V5b: ",
@@ -678,9 +686,9 @@ void attributes(Session *s,uint32_t codedW,uint32_t codedH) {
 int start(Session *s,const Header &h,const uint8_t *m,uint32_t n) {
   IOLockLock(s->lock);const bool started=s->started||s->stopping;IOLockUnlock(s->lock);if(started)return kBadState;
   contract::FormatReport r;if(!descriptor(s->client,h,m,n,r,&s->config)||s->config.format()!=s->selectedCodec)return kUnsupported;
-  const int rc=sm8750_video_native_open(&s->native);if(rc)return kDecodeError;
-  if(sm8750_video_native_prepare(s->native,&s->config)){
-    s->closeError=sm8750_video_native_close(s->native);s->native=0;return kDecodeError;
+  const int rc=sm8750_video_native_open(&s->native);if(rc)return rc==-16?kNotAvailableNow:kDecodeError;
+  if(const int prc=sm8750_video_native_prepare(s->native,&s->config)){
+    s->closeError=sm8750_video_native_close(s->native);s->native=0;return prc==-16?kNotAvailableNow:kDecodeError;
   }
   const auto initAttr=sm8750video::zerocopy::directAttributes(s->config.s.width,s->config.s.height,
                                                              s->config.s.codedWidth,s->config.s.codedHeight,s->config.depth);
@@ -779,7 +787,7 @@ void capabilities(Client *c,const Header &h,const uint8_t *m,uint32_t n){
 void properties(Client *c,const Header &h,bool value) {
   Plist *p=new Plist();if(!p){status(c,h,kNoMemory);return;}uint8_t b[512];int root;
   if(value){
-    Session *s=c->session;bool hardware=false;
+    Session *s=find(c,h.uuid);bool hardware=false;
     if(s){IOLockLock(s->lock);hardware=s->started&&!s->stopping;IOLockUnlock(s->lock);}
     root=p->boolean(hardware);
   }
@@ -796,7 +804,7 @@ void *droidvm_vthost_client_open(void *transport,bool (*sendFn)(void *,const uin
   Client *c=new Client();if(!c)return nullptr;c->lock=IOLockAlloc();if(!c->lock){delete c;return nullptr;}
   c->transport=transport;c->send=sendFn;c->task=task;c->pid=pid;return c;
 }
-void droidvm_vthost_client_close(void *host){Client *c=static_cast<Client *>(host);if(!c)return;sm8750_video_vtenc_destroy(&c->encSession);destroy(c->session);IOLockFree(c->lock);delete c;}
+void droidvm_vthost_client_close(void *host){Client *c=static_cast<Client *>(host);if(!c)return;sm8750_video_vtenc_destroy(&c->encSession);for(Session *&s:c->sessions){destroy(s);s=nullptr;}IOLockFree(c->lock);delete c;}
 int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t *ids,unsigned surfaces) {
   Client *c=static_cast<Client *>(host);Header h;if(!c||!m||n>contract::kMaxMessageBytes||!header(m,n,h))return -1;
   if(h.type==cc("dcan")){
@@ -817,9 +825,10 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
     IOLockUnlock(c->lock);
     return rc;
   }
-  Session *s=c->session;
+  Session *s=nullptr;
   if(h.flags==FlagGuestReply){
-    if(!s||memcmp(s->uuid,h.uuid,16))return -1;
+    IOLockLock(c->lock);s=find(c,h.uuid);IOLockUnlock(c->lock);
+    if(!s)return -1;
     IOLockLock(s->lock);const bool expected=s->guest.matches(h.request,h.type)&&!s->guest.expired(nowMs())&&!s->stopping;IOLockUnlock(s->lock);
     if(!expected)return -1;
     int32_t error=0;paramS32(m,n,cc(",err"),error);Param uuid;bool hasSurface=false;
@@ -841,18 +850,21 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
     return kBadData;
   }
   IOLockLock(c->lock);
-  s=c->session;const bool owned=s&&!memcmp(s->uuid,h.uuid,16);
+  s=find(c,h.uuid);const bool owned=s!=nullptr;
   if(h.type==cc("decs")||h.type==cc("encs"))inventory(c,h);
   else if(h.type==cc("dcap"))capabilities(c,h,m,n);
   else if(h.type==cc("+dec")){
     int32_t codec=0;
     const sm8750video::caps::CodecCaps *ccaps = paramS32(m,n,cc(",cod"),codec) ? sm8750video::caps::findByFourcc(uint32_t(codec)) : nullptr;
-    if(c->session||!ccaps)status(c,h,kUnsupported);
+    Session **slot=nullptr;
+    for(Session *&e:c->sessions)if(!e){slot=&e;break;}
+    if(owned||!ccaps)status(c,h,kUnsupported);
+    else if(!slot)status(c,h,kNotAvailableNow);
     else{
       s=new Session();if(s)s->lock=IOLockAlloc();
       if(!s||!s->lock){delete s;status(c,h,kNoMemory);}
       else{
-        s->selectedCodec=uint32_t(codec);s->client=c;memcpy(s->uuid,h.uuid,16);c->session=s;droidvm_vthost_sessions=droidvm_vthost_sessions+1;
+        s->selectedCodec=uint32_t(codec);s->client=c;memcpy(s->uuid,h.uuid,16);*slot=s;droidvm_vthost_sessions=droidvm_vthost_sessions+1;
         Plist *p=new Plist();if(!p)status(c,h,kNoMemory);else{
           uint8_t b[320];const int key=p->string("VTHostBuildVersion"),value=p->string("Sm8750Video native V11 AVC HEVC VP9 AV1");const int info=p->dict(&key,&value,1);
           Writer w(b,sizeof b);w.header(h.type,FlagReply,h.uuid,h.request);w.s32(cc(",err"),0);w.u32(cc(",ver"),6);w.plist(cc(",hin"),*p,info);send(c,w,b);delete p;
@@ -954,7 +966,7 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
       if(!schedule)status(c,h,decision==sm8750video::stream::FinishDecision::Failed?kDecodeError:kBadState);break;
     }
     case cc("dinv"):teardown(s);status(c,h,s->closeError?kDecodeError:0);break;
-    case cc("-dec"):c->session=nullptr;destroy(s);break;
+    case cc("-dec"):for(Session *&e:c->sessions)if(e==s)e=nullptr;destroy(s);break;
     case cc("dsup"):properties(c,h,false);break;
     case cc("dcop"):{Param p;char key[96]="";if(param(m,n,cc(",key"),p)&&plistString(p.value,p.size,key,sizeof key)&&!strcmp(key,"UsingHardwareAcceleratedVideoDecoder"))properties(c,h,true);else status(c,h,-12900);break;}
     case cc("dset"):case cc("dmul"):status(c,h,-12900);break;

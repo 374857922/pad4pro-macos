@@ -361,7 +361,7 @@ int ensureNativePrepared(EncHostSession *s)
   if (prepRc) {
     sm8750_video_native_enc_close(s->native);
     s->native = 0;
-    return kEncodeMalfunction;
+    return prepRc == -16 ? kEncoderBusy : kEncodeMalfunction;
   }
   s->avccScratchCap = s->geom.bitstream;
   s->sbufScratchCap = s->geom.bitstream + 4096u;
