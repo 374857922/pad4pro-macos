@@ -114,8 +114,8 @@ struct Config {
 inline bool nativeAdmitted(const Config &c) {
   const CodecCaps *info = caps::findById(c.kind);
   return info && c.valid() &&
-         caps::dimensionsSupported(c.s.width, c.s.height) &&
-         caps::codedDimensionsSupported(c.s.codedWidth, c.s.codedHeight) &&
+         caps::dimensionsSupported(*info, c.s.width, c.s.height) &&
+         caps::codedDimensionsSupported(*info, c.s.codedWidth, c.s.codedHeight) &&
          caps::is10BitPixelFormatSupported(c.kind, c.depth) &&
          c.s.level <= info->maxLevel;
 }

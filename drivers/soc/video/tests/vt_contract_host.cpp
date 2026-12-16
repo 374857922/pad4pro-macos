@@ -546,7 +546,24 @@ static void chromiumAndSafariSampleTests() {
     CHECK(!vtcontract::inputRequest(req.data(), uint32_t(req.size()), r, &avcCfg) && !strcmp(r.decision, "protected-sample"));
   }
 }
+// The capability table's per-codec limits reach admission: VP9 to 4096 on a side and 36864 blocks (Level 5.2), the others to 8192.
+static void codecLimitTests()
+{
+  const auto &vp9 = *caps::findById(caps::CodecId::Vp9), &hevc = *caps::findById(caps::CodecId::Hevc);
+  CHECK(caps::dimensionsSupported(vp9, 4096, 2304) && !caps::dimensionsSupported(vp9, 4096, 2320));
+  CHECK(!caps::dimensionsSupported(vp9, 4112, 2048) && !caps::dimensionsSupported(vp9, 8192, 4320));
+  CHECK(caps::dimensionsSupported(hevc, 8192, 4320) && vp9.maxSessions == 6 && hevc.maxSessions == 16);
+  CHECK(vp9.maxLevel == 52);
+  uint8_t vpcc[12] = {1, 0, 0, 0, 0, 51, 0x80, 1, 1, 1, 0, 0};
+  codec::Config c;
+  CHECK(codec::parseVp9(vpcc, sizeof vpcc, 3840, 2160, c) && codec::nativeAdmitted(c));
+  CHECK(!codec::parseVp9(vpcc, sizeof vpcc, 7680, 4320, c));
+  vpcc[5] = 60;
+  CHECK(codec::parseVp9(vpcc, sizeof vpcc, 3840, 2160, c) && !codec::nativeAdmitted(c));
+}
+
 int main() {
+  codecLimitTests();
   avcGapTests();
   streamTests();hevcContractTests();chromiumAndSafariSampleTests();capabilitiesTests();vp9AndAv1ContractTests();
   uint8_t sample[252], au[287];
