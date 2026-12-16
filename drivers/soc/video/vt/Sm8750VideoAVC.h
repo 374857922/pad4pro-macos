@@ -90,8 +90,14 @@ inline bool sps(const uint8_t *p, uint32_t n, Sps &s) {
     if (b.read(1)) for (unsigned i = 0; i < 8; ++i) if (b.read(1) && !scaling(b, i < 6 ? 16 : 64)) return false;
   }
   s.frameBits = b.ue() + 4; s.pocType = b.ue();
-  if (s.frameBits > 16 || (s.pocType != 0 && s.pocType != 2)) return false;
+  if (s.frameBits > 16 || s.pocType > 2) return false;
   if (!s.pocType) { s.pocBits = b.ue() + 4; if (s.pocBits > 16) return false; }
+  if (s.pocType == 1) { // H.264 7.3.2.1.1; the decoder derives the order (8.2.1.2), the host only skips the fields
+    b.read(1); b.se(); b.se();
+    const uint32_t cycle = b.ue();
+    if (!b.good || cycle > 255) return false; // num_ref_frames_in_pic_order_cnt_cycle, 7.4.2.1.1
+    for (uint32_t i = 0; i < cycle; ++i) b.se();
+  }
   s.refs = b.ue();
   if (s.refs > 16) return false; b.read(1); // H.264 §7.4.2.1.1 gaps_in_frame_num_value_allowed_flag
   const uint32_t mbw = b.ue() + 1, mbh = b.ue() + 1;
@@ -103,7 +109,7 @@ inline bool sps(const uint8_t *p, uint32_t n, Sps &s) {
   if (!b.good || s.left + s.right >= s.codedWidth || s.top + s.bottom >= s.codedHeight) return false;
   s.width = s.codedWidth - s.left - s.right; s.height = s.codedHeight - s.top - s.bottom;
   if (!caps::dimensionsSupported(s.width, s.height)) return false;
-  s.maxReorder = s.pocType ? 0 : s.refs; s.maxDpb = s.refs;
+  s.maxReorder = s.pocType == 2 ? 0 : s.refs; s.maxDpb = s.refs; // only POC type 2 is output order (8.2.1.3)
   if (b.read(1)) {
     if (b.read(1)) { const uint32_t aspect = b.read(8); if (aspect == 255) { if (!b.read(16) || !b.read(16)) return false; } else if (aspect > 16) return false; }
     if (b.read(1)) b.read(1);

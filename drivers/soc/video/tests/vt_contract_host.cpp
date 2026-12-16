@@ -29,7 +29,7 @@ struct BitWriter {
   }
 };
 static std::vector<uint8_t> makeSps(unsigned profile=77,unsigned poc=0,unsigned refs=2,unsigned width=19,bool fields=false,bool crop=false,unsigned reorder=1,bool gaps=false) {
-  BitWriter b; b.put(profile,8);b.put(profile==66?0xc0:0x40,8);b.put(13,8);b.ue(0);b.ue(0);b.ue(poc);if(!poc)b.ue(1);
+  BitWriter b; b.put(profile,8);b.put(profile==66?0xc0:0x40,8);b.put(13,8);b.ue(0);b.ue(0);b.ue(poc);if(!poc)b.ue(1);if(poc==1){b.put(0,1);b.se(-2);b.se(1);b.ue(2);b.se(2);b.se(4);}
   b.ue(refs);b.put(gaps,1);b.ue(width);b.ue(14);b.put(!fields,1);b.put(1,1);b.put(crop,1);
   b.put(1,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);
   b.put(1,1);b.put(1,1);b.ue(0);b.ue(0);b.ue(9);b.ue(9);b.ue(reorder);b.ue(refs);
@@ -95,7 +95,10 @@ static void streamTests() {
   fdsc.body=formatBody.data();for(unsigned n=0;n<formatBody.size();++n){fdsc.size=n;CHECK(!vtcontract::sampleFormat(fdsc,wrapped));}
   CHECK(c.same(c));avc::Config different=c;different.pps[2]^=1;CHECK(!c.same(different));
   CHECK(!avc::config(nullptr,0,different));
-  for(auto invalid:{makeSps(100),makeSps(77,1),makeSps(77,0,17),makeSps(77,0,2,512),makeSps(77,0,2,19,true),makeSps(77,0,2,19,false,true),makeSps(77,0,2,19,false,false,17)}){
+  // POC type 1 (H.264 8.2.1.2) is the decoder's to derive: the SPS is admitted and its pictures may be reordered.
+  {auto type1=avcc(makeSps(77,1),p);avc::Config t1;CHECK(avc::config(type1.data(),uint32_t(type1.size()),t1)&&t1.pocType==1&&t1.s.maxReorder==1);
+   auto type3=avcc(makeSps(77,3),p);CHECK(!avc::config(type3.data(),uint32_t(type3.size()),t1));}
+  for(auto invalid:{makeSps(100),makeSps(77,0,17),makeSps(77,0,2,512),makeSps(77,0,2,19,true),makeSps(77,0,2,19,false,true),makeSps(77,0,2,19,false,false,17)}){
     auto bad=avcc(invalid,p);CHECK(!avc::config(bad.data(),uint32_t(bad.size()),different));
   }
   for(auto invalid:{makePps(true,1),makePps(true,0,true),makePps(true,0,false,1)}){

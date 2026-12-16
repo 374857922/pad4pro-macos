@@ -218,11 +218,13 @@ static void iso14496Tests() {
   // HEVC Main Still Picture (profile=3, HFI enum 1, H.265 Annex A.3.4 maxDpb=1/reorder=0):
   // 8-bit with bit 36 (general_one_picture_only_constraint_flag, 0xb010) accepted when compat[2]==1
   // (0x70000000), rejected when compat[2]==0 (0x50000000) per H.265 §7.3.3, and 10-bit rejected.
-  struct StillCase { unsigned bits; uint32_t compat; bool expectOk; };
+  // A non-zero default display window (H.265 E.3.1, presentation metadata) is admitted with the conformance window as output.
+  struct StillCase { unsigned bits; uint32_t compat; bool expectOk; bool window; };
   for (const auto &sc : {
-      StillCase{8u, 0x70000000u, true},
-      StillCase{8u, 0x50000000u, false},
-      StillCase{10u, 0x70000000u, false},
+      StillCase{8u, 0x70000000u, true, false},
+      StillCase{8u, 0x70000000u, true, true},
+      StillCase{8u, 0x50000000u, false, false},
+      StillCase{10u, 0x70000000u, false, false},
   }) {
     auto writeStillPtl = [&](Writer &w, uint32_t compat) {
       w.put(0, 2); w.put(0, 1); w.put(3, 5); w.put(compat, 32);
@@ -238,7 +240,10 @@ static void iso14496Tests() {
     s.put(0, 1); s.put(0, 1); s.put(1, 1);
     // VUI present with aspect_ratio_info_present_flag=1, aspect_ratio_idc=0 (Unspecified, H.265 Table E.1).
     s.put(1, 1); s.put(1, 1); s.put(0, 8);
-    s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1);
+    s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1); s.put(0, 1);
+    s.put(sc.window, 1);
+    if (sc.window) { s.ue(2); s.ue(2); s.ue(4); s.ue(4); }
+    s.put(0, 1); s.put(0, 1);
     s.put(0, 1); s.end();
     const Bytes sps = s.nal(33);
     Bytes hvcc = {1, 3, uint8_t(sc.compat >> 24), 0, 0, 0, 0xb0, 0x10, 0, 0, 0, 0, 90,
@@ -251,7 +256,7 @@ static void iso14496Tests() {
     c::Config out;
     if (sc.expectOk) {
       assert(c::parseHevc(hvcc.data(), hvcc.size(), out) && out.valid() && out.s.profile == 3 && out.hfiProfile() == 1);
-      assert(out.s.maxDpb == 1 && out.s.maxReorder == 0);
+      assert(out.s.maxDpb == 1 && out.s.maxReorder == 0 && out.s.width == 1920 && out.s.height == 1080);
     } else {
       assert(!c::parseHevc(hvcc.data(), hvcc.size(), out));
     }

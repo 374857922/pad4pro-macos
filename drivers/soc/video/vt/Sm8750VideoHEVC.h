@@ -231,11 +231,9 @@ inline bool vui(Bits &b, Sps &s) {
   if (b.read(1)) { b.ue(5); b.ue(5); }
   b.read(1); if (b.read(1)) return false; // no field sequence
   b.read(1);
-  if (b.read(1)) { // default display window is additional presentation metadata
+  if (b.read(1)) { // the default display window: presentation metadata a decoder need not apply (H.265 E.3.1)
     const uint32_t l = b.ue(caps::kMaxWidth), r = b.ue(caps::kMaxWidth), t = b.ue(caps::kMaxHeight), d = b.ue(caps::kMaxHeight);
     if (!b.good || (l + r) * 2 >= s.width || (t + d) * 2 >= s.height) return false;
-    // A distinct display crop needs a separate output contract.
-    if (l || r || t || d) return false;
   }
   if (b.read(1)) {
     if (!b.read(32) || !b.read(32)) return false;
