@@ -79,6 +79,7 @@ class NativeDefaults(unittest.TestCase):
         self.assertNotIn(bt_debug, seeded({bt_debug: plistlib.dumps({'ScanEnhancements': {'OtherKey': 1}})}))
         links = (Path(__file__).resolve().parents[2] / 'image/project-links.sh').read_text()
         self.assertIn('/usr/bin/defaults delete "$bt" ScanEnhancements', links)
+        self.assertIn('/usr/bin/defaults write "$bt" GATT -dict-add MTU -int 512', links)
 
 
 class ScreenLock(unittest.TestCase):
