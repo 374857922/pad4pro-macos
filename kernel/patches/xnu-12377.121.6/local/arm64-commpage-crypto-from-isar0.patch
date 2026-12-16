@@ -21,6 +21,7 @@ kHasFeatSHA256, so it is set only when all four are present.
 
 The idea comes from sqlsec/Snapdragon-Hackintosh (X1E).
 
+Origin: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/7ad4c767de76f00c24f1a2bb7c5a42847626f017/patches/xnu-x1e/0033-x1e-commpage-crypto-from-isar0.patch
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c

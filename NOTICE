@@ -112,7 +112,8 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   https://github.com/apple-oss-distributions/xnu at
   ac9718fb1af618d5ce8678d0dc6e8a58f252216f (APSL-2.0), fetched by the build.
   The imported patches are kept under kernel/patches/xnu-12377.121.6:
-  droidvm/0001 through 0046, 0048 and 0049 from Droid-VM/macOS-DroidVM
+  droidvm/0001 through 0034, 0036 through 0046, 0048 and 0049 from
+    Droid-VM/macOS-DroidVM
     abcbc18f4791b9cd4a3b2a52c92ef8382435376d, patches/xnu-12377/;
   droidvm/pr2-nojop-all-pac-keys-off.patch from Droid-VM/macOS-DroidVM
     pull request #2 by gshost1, commit
@@ -141,6 +142,11 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   the same revision.
   The DEVELOPMENT sanitizer/debug-tracking strip and 4 KiB macOS free-page
   reserve scaling follow UniXNU/UniXNU 4e9ef649 and 4a4dbb03 (APSL-2.0).
+  local/arm64-hotpath-cache-idle, arm64-ccidx-cache-info, arm64-user-ssbs-default,
+  arm64-commpage-crypto-from-isar0 and arm64-inner-shareable-normal-memory adapt
+  patches/xnu-x1e/0025 and 0031 through 0034 of sqlsec/Snapdragon-Hackintosh
+  7ad4c767de76f00c24f1a2bb7c5a42847626f017 (APSL-2.0, as changes to XNU); each carries an
+  Origin: line naming its source.
 
 Native build inputs
   tools/build fetches macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd

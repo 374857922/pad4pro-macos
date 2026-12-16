@@ -20,6 +20,7 @@ CPU has SSBS (spectre_v4_enable_hw_mitigation()).
 
 The idea comes from sqlsec/Snapdragon-Hackintosh (X1E).
 
+Origin: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/7ad4c767de76f00c24f1a2bb7c5a42847626f017/patches/xnu-x1e/0032-x1e-user-ssbs-default.patch
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/status.c b/osfmk/arm64/status.c

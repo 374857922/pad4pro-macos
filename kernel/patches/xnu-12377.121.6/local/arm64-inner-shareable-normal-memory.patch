@@ -25,6 +25,7 @@ barriers cover the Inner Shareable domain as before.
 
 The idea comes from sqlsec/Snapdragon-Hackintosh (X1E).
 
+Origin: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/7ad4c767de76f00c24f1a2bb7c5a42847626f017/patches/xnu-x1e/0034-x1e-inner-shareable-normal-memory.patch
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
