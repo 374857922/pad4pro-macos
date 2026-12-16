@@ -109,6 +109,8 @@ When you open an issue, include the version, the installation layout (`--layout`
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.
 - **App crashes**: crash reports are in `/Library/Logs/DiagnosticReports` and `~/Library/Logs/DiagnosticReports`.
 - **Kernel log**: `sudo dmesg > ~/Desktop/kernel-log.txt`.
+- **The tablet restarted by itself**: soon after the restart, run `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` and `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt` and attach both files: the first says how the last session ended (an orderly restart, a kernel panic, a watchdog or boot-guard reset), the second is the kernel log from before the restart.
+- **The desktop suddenly returns to the login window**: WindowServer exited; it is not a restart. Attach the `WindowServer` report from `/Library/Logs/DiagnosticReports` with the matching time and the system log for that period.
 - **Installation or upgrade errors**: attach the complete terminal output of `tools/install`. Do not attach the backup files in `--work`.
 
 Remove personal information such as serial numbers, Wi‑Fi network names and account names before attaching. Do not report security problems in public issues; see [security](../SECURITY.en.md).
