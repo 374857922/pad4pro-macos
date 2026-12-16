@@ -438,7 +438,8 @@ class Installer:
         hook_mode = ('--android ' + str(self.work / 'backup/android/boot_a.img')) if 'android' in systems else '--no-android'
         self.preview(f'{when}tools/boot-hook.py {hook_mode} --stage0 stage0.bin --uefi uefi-esp.img -o ' +
                      str(self.work / 'boot-target.img'))
-        self.preview(f'{when}sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
+        self.preview(f'{when}sync; reboot-bootloader; fastboot flash boot_a installer.img (with the boot version '
+                     'properties of boot-target.img); fastboot boot installer.img; '
                      'sha256sum /dev/disk/by-partlabel/boot_a')
         self.preview('installer-device inspect')
         if cmd:
@@ -511,7 +512,7 @@ class Installer:
         if rehook:
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-            self.park_boot()
+            self.park_boot(self.work / 'boot-target.img')
         need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
         if cmd:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
@@ -534,17 +535,22 @@ class Installer:
             self.channel = None
         self.wait_ram_session(timeout=timeout)
 
-    def park_boot(self, mismatch_message='boot_a does not hold the RAM installer; the GPT is unchanged, stop'):
+    def park_boot(self, trial=None, mismatch_message='boot_a does not hold the RAM installer; the GPT is unchanged, stop'):
         """Put the sealed RAM installer in boot_a before the table changes, then start it again.
         An old system left in boot_a would start after any reset on partitions the new table re-points;
         an erased boot_a is no way out either, as this bootloader then refuses `fastboot boot` (Load
-        Error). A reset now starts the read-only RAM installer, whose session ends in fastboot."""
+        Error). A reset now starts the read-only RAM installer, whose session ends in fastboot.
+        ABL takes the boot version of the TRIAL image started with `fastboot boot` from boot_a, so the parked
+        installer carries TRIAL's."""
         image = self.args.installer_image or self.file('installer')
         with image.open('rb') as stream:
             stream.seek(-64, os.SEEK_END)
             sealed = stream.read(4) == b'AVBf'
         need(sealed and image.stat().st_size == int(self.fb.variable('partition-size:boot_a'), 16),
              'The RAM installer image must be AVB sealed to fill boot_a')
+        if trial is not None:
+            image = runpy.run_path(str(HOOK_TOOL))['seal_boot_version'](image, trial, AVBTOOL,
+                                                                         self.work / 'installer-parked.img')
         self.fb.flash('boot_a', image)
         self.reconnect()
         text = self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a')
@@ -815,6 +821,7 @@ class Installer:
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
             self.park_boot(
+                boot_target,
                 mismatch_message='Failed to re-park the RAM installer in boot_a after readback mismatch; '
                                  f'backups are in {self.work / "backup"}'
             )
@@ -946,7 +953,8 @@ class Installer:
                 self.preview(f'when /run/esp/{rel} changes: cp /run/esp/{rel} /run/esp/{prev_rel}.NEW && sync && '
                              f'mv /run/esp/{prev_rel}.NEW /run/esp/{prev_rel} && sync')
             self.preview(f'cp /run/{name}.NEW /run/esp/{rel}.NEW && sync && mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
-        self.preview('when boot_a Stage 0 or board UEFI differs: re-hook boot_a, park installer.img in boot_a, '
+        self.preview('when boot_a Stage 0 or board UEFI differs: re-hook boot_a, park installer.img (with the boot '
+                     'version properties of the re-hooked image) in boot_a, '
                      f'trial-boot with "{TRIAL_BOOT_ARGS}", verify PMIC SDAM2 guard counters clear, '
                      'then flash boot_a and readback; otherwise reboot via fastboot (boot_a untouched)')
         self.verify_files([role for role, _, _ in managed] + ['stage0', 'uefi_esp'])
@@ -1045,7 +1053,8 @@ class Installer:
             )
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-            self.park_boot(mismatch_message='boot_a does not hold the RAM installer before update trial boot; stop')
+            self.park_boot(boot_target,
+                           mismatch_message='boot_a does not hold the RAM installer before update trial boot; stop')
             self.install_files([(trial_toml, 'EFI/UniXNU/unixnu.toml')], esp_device)
             self.channel.run('installer-device clear-boot-state')
             self.channel.reboot_bootloader()

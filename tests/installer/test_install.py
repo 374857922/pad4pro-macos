@@ -1049,6 +1049,40 @@ class Acceptance(unittest.TestCase):
                         self.run_app(app)
                     self.assertFalse(self.writes(app))
 
+    def test_parked_installer_carries_the_boot_version_abl_reads(self):
+        # As ColorOS 15 A.25's boot (#273): header v4 with os_version 0, the version in the AVB footer.
+        version = {'com.android.build.boot.os_version': '15', 'com.android.build.boot.security_patch': '2025-04-01'}
+        raw = bytearray(make_v4_android_raw(self.android_kernel))
+        struct.pack_into('<I', raw, 16, 0)
+        stock, installer = self.root / 'stock-boot.img', self.root / 'installer.img'
+        HOOK['seal_boot_image'](bytes(raw), BOOT_BYTES, dict(rollback_index=0, rollback_index_location=4, flags=0, props={
+            **version, 'com.android.build.boot.fingerprint': 'OnePlus/OPD2413/OP5D55L1:15'}), AVBTOOL, stock)
+        HOOK['seal_boot_image'](b'installer rdinit=/init erhai.installer=1', BOOT_BYTES, None, AVBTOOL, installer)
+        app = self.app(apply=True, layout='android-macos', table=stock_table())
+        app.args.installer_image = installer
+        app.channel.live['boot_a'] = stock.read_bytes()
+        parked = []
+        run = app.fb.run
+
+        def abl(*args):
+            # GetOsVerAndSecPactchLevel for a trial boot: the version properties of the boot vbmeta chained from boot_a,
+            # else the started image's header, where 0 is EFI_INVALID_PARAMETER.
+            if args[:1] == ('boot',) and main.STAGE0_META_MAGIC in Path(args[1]).read_bytes():
+                footer = HOOK['parse_avb_footer'](app.channel.live['boot_a'])
+                parked.append(footer['props'])
+                if not set(version) <= set(footer['props']) and not struct.unpack_from('<I', Path(args[1]).read_bytes(), 16)[0]:
+                    raise subprocess.CalledProcessError(
+                        1, args, "FAILED (remote: 'Failed to load/authenticate boot image: Invalid Parameter')")
+            return run(*args)
+
+        app.fb.run = abl
+        self.run_app(app)
+        self.assertEqual(parked, [version])
+        self.assertEqual(sha(app.channel.live['boot_a']), main.digest(app.work / 'boot-target.img'))
+        resealed = (app.work / 'installer-parked.img').read_bytes()
+        size = HOOK['parse_avb_footer'](resealed)['original_size']
+        self.assertEqual(resealed[:size], installer.read_bytes()[:size])
+
     def test_resume_reruns_trial_boot_when_boot_target_changes(self):
         app = self.app(apply=True, layout='macos', table=stock_table())
 
