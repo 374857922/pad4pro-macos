@@ -126,7 +126,7 @@ The installer decides from the installed `VERSION` whether an upgrade applies; i
 - The new bundle's system disk must match the installed one. The installer checks the system's code identity (the code-signing hashes of all its programs), its build inputs (the Apple system images, the files on the system disk and the scripts that assemble it) and the system disk's size, not the image bytes, so a fresh clone or a rebuild in another directory still upgrades in place. Changing the system or the system disk's size needs a new installation.
 - Without a recognizable `VERSION` on the ESP it refuses rather than guess compatibility.
 
-Build the new version's bundle as in [preparation](#preparation), with the installed layout; put the tablet in fastboot, preview, then execute:
+Build the new version's bundle as in [preparation](#preparation), with the installed layout. For an upgrade alone, add `--update-only` to `tools/build bundle`: it writes `update-<layout>` with only the boot components an upgrade uses, without the system disk's two sparse images and the whole-ESP image (over 20 GB less), and it serves `update` only. Put the tablet in fastboot, preview, then execute:
 
 ```sh
 python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \

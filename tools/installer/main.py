@@ -113,12 +113,13 @@ def memory_identity(record):
 UPDATE_FORMAT = 'update-1'
 
 
+UPDATE_FILES = dict(installer='installer.img', payload='BOOT.BIN', version='VERSION', stage0='stage0.bin',
+                    uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi', ext4_dxe='Ext4Dxe.efi')
+
+
 def update_files(layout):
-    names = dict(installer='installer.img', payload='BOOT.BIN', version='VERSION', stage0='stage0.bin',
-                 uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi')
-    if 'linux' in LAYOUT_SYSTEMS[layout]:
-        names['ext4_dxe'] = 'Ext4Dxe.efi'
-    return names
+    linux = 'linux' in LAYOUT_SYSTEMS[layout]
+    return {role: name for role, name in UPDATE_FILES.items() if linux or role != 'ext4_dxe'}
 
 
 class Installer:
@@ -306,7 +307,6 @@ class Installer:
             need(isinstance(entry, dict) and entry.get('name') == name, f'Expected {name} for {role}')
             need(type(entry.get('bytes')) is int and entry['bytes'] > 0 and 'sha256' in entry, f'Invalid {role} record')
         self.verify_files(names)
-        need({p.name for p in self.bundle.iterdir()} == {'install.json', *names.values()}, 'Unexpected update bundle files')
         version = json.loads(self.file('version').read_text())
         need(isinstance(version, dict), 'Invalid VERSION')
         need(type(manifest.get('store_bytes')) is int and manifest['store_bytes'] > 0, 'Invalid store size')
@@ -1211,9 +1211,9 @@ def cli(argv=None):
     app = Installer(args)
     if app.apply and app.manifest and args.action in ('install', 'resume', 'update'):
         # Hash the bundle (the system disk store alone is tens of GB) before the RAM installer's session timer starts.
-        app.verify_files([role for role in ('disk', 'esp', 'payload', 'version', 'stage0', 'uefi_esp',
-                                            'uni_xnu_efi', 'ext4_dxe', 'unixnu_toml')
-                          if role in app.manifest['files']])
+        roles = (UPDATE_FILES if args.action == 'update' else
+                 ('disk', 'esp', 'payload', 'version', 'stage0', 'uefi_esp', 'uni_xnu_efi', 'ext4_dxe', 'unixnu_toml'))
+        app.verify_files([role for role in roles if role in app.manifest['files']])
     try:
         app.connect()
         try:

@@ -108,18 +108,6 @@
 
 多系统安装、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)。
 
-### 原地升级
-
-已安装且版本支持[原地升级](docs/INSTALL.md#升级)时，可在原构建命令上加 `--update-only`。沿用原布局、容量、分区、配方、cryptex 和本机内存表参数。下例假设使用默认分区且已保存内存表。
-
-```sh
-tools/build bundle --layout android-linux-macos --update-only --inputs /path/to/inputs --output /path/to/build
-python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/update-android-linux-macos \
-  --work /path/to/private-update
-```
-
-只将私有的 `update-<布局>` 目录传给同版本的 `tools/install update`。先检查只读预览，确认后在升级命令末尾加 `--execute`。升级包省去两份 sparse、整盘 ESP 和安装菜单，不支持额外的 `--esp-files`、安装、续跑或恢复。保留完整安装包和备份。冷缓存仍可能生成系统盘，mtools 和[构建空间要求](docs/BUILD.md)不变。
-
 ## 常见问题
 
 - [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存；支持自定义 Android / Linux 分区大小）

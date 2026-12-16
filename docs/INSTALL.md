@@ -126,7 +126,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 - 新安装包的系统盘要和已装的一样。安装器核对系统的代码身份（全部程序的代码签名哈希）、构建输入（Apple 系统映像、系统盘里的文件和组装脚本）和系统盘大小，不要求镜像逐字节相同，所以重新克隆仓库、换目录重建之后照样能升级。换系统或者改系统盘大小要重新安装。
 - ESP 上没有可识别的 `VERSION` 时拒绝，不猜兼容性。
 
-按[准备](#准备)构建新版本的安装包，布局和已装的一致；平板进 fastboot，先预览、再执行：
+按[准备](#准备)构建新版本的安装包，布局和已装的一致。只用来升级时，在 `tools/build bundle` 上加 `--update-only`，输出 `update-<布局>`：只含升级用到的启动组件，不生成系统盘的两份 sparse 和整盘 ESP（少二十多 GB），只能用于 `update`。平板进 fastboot，先预览、再执行：
 
 ```sh
 python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \

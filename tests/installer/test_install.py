@@ -1879,10 +1879,6 @@ class Acceptance(unittest.TestCase):
                 manifest.write_text(json.dumps(m))
                 refused(['update', *base], 'format|roles|Expected|size|digest')
         manifest.write_text(original)
-        extra = bundle / 'disk.sparse'
-        extra.touch()
-        refused(['update', *base], 'Unexpected update bundle files')
-        extra.unlink()
         payload = bundle / 'BOOT.BIN'
         payload.write_bytes(b'?' * payload.stat().st_size)
         refused(['update', *base, '--execute'], 'payload digest')
@@ -1890,6 +1886,24 @@ class Acceptance(unittest.TestCase):
         refused(['update', *base], 'Missing payload')
         (full / 'disk').unlink()
         refused(['update', '--serial', SERIAL, '--bundle', str(full)], 'Missing disk')
+
+    def test_update_hashes_only_what_it_uses(self):
+        full, manifest = self.make_bundle('android-linux-macos')
+        hashed = []
+        digest = main.digest
+
+        def record(path):
+            hashed.append(Path(path).name)
+            return digest(path)
+
+        for bundle in (full, self.update_bundle(full)):
+            (bundle / '.DS_Store').touch()
+            with self.subTest(bundle=bundle.name), patch.object(main, 'digest', record), \
+                    patch.object(main.Installer, 'connect', side_effect=StopIteration), self.assertRaises(StopIteration):
+                main.cli(['update', '--serial', SERIAL, '--bundle', str(bundle), '--work', str(self.root / 'work'),
+                          '--execute'])
+        self.assertTrue(hashed)
+        self.assertFalse({manifest['files'][role]['name'] for role in ('disk', 'disk_header', 'esp')} & set(hashed))
 
     @both_formats
     def test_update_allocations_and_changed_files(self):
