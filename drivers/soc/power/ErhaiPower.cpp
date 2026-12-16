@@ -523,6 +523,7 @@ static void telemetry(uint64_t clock) {
     put("Path", m.supply.path);
     put("PathReason", m.supply.reason);
     put("CellPhase", m.cell.phase);
+    put("ChargeLimit", chargeLimitNow());
     d->setObject("Held", m.held ? kOSBooleanTrue : kOSBooleanFalse);
     applied(d, "ChargeEnable", ChgEn); applied(d, "FloatMV", Fv); applied(d, "ChargeUA", Fcc);
     applied(d, "FullPara", FullPara); applied(d, "SetFull", SetFull);

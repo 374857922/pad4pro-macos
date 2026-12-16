@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// AppleSMC endpoint for powerd's charge limit. macOS
-// BatteryChargingStateManager activates a SOC limit through the AppleSMC key
-// CHLS ([socLimit, flags], 2 bytes): READ_KEYINFO then WRITE_BYTES over
-// selector 2. This platform has no ACPI APP0001 for AppleSMC.kext, so
-// ErhaiPower publishes the AppleSMC class here. Only CHLS is served, and only
-// to a task holding both com.apple.private.iokit.soc-limit and
-// com.apple.private.applesmc.user-access and running as platform code (powerd
-// holds both and is in the system trust cache). If a real SMC is ever
-// introduced, remove this endpoint rather than coexist with it.
+// AppleSMC endpoint for powerd's charge limit: BatteryChargingStateManager
+// writes [socLimit, flags] to the SMC key CHLS (READ_KEYINFO, then WRITE_BYTES
+// over selector 2). The tablet has no SMC and the kernel collection stands in
+// for AppleSMC.kext, so ErhaiPower publishes the class itself, serving only
+// CHLS and only to platform tasks holding powerd's two entitlements.
 #include "AppleSMCBridge.h"
 #include "SmcChargeLimit.h"
 #include <IOKit/IOService.h>

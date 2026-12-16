@@ -22,7 +22,7 @@ constexpr uint8_t kSmcCmdReadBytes = 5, kSmcCmdWriteBytes = 6, kSmcCmdReadKeyInf
 constexpr uint8_t kSmcResultOk = 0, kSmcResultNotFound = 0x84;
 
 struct SmcKeyData {
-    uint32_t key;              // 0x00: big-endian FourCC numeric
+    uint32_t key;              // 0x00: the FourCC as a host-order number
     uint8_t vers[6];           // 0x04
     uint8_t reserved0[2];      // 0x0a
     uint8_t pLimit[16];        // 0x0c
@@ -46,7 +46,6 @@ struct SmcChargeLimit {
     bool valid = false;
     unsigned limit = 0;        // 0 or 55..100
     uint8_t flags = 0;         // CHLS byte 1, echoed by READ_BYTES; its policy bits are not applied
-    // Preserve the flags as supplied; do not infer hardware behavior from individual bits.
 };
 
 struct SmcChargeState {
