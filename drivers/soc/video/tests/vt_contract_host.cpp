@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <tuple>
+#include <string>
 #include <vector>
 using namespace sm8750video;
 static int failures;
@@ -609,6 +610,88 @@ static void chromaTests() {
     CHECK(codec::parseAvc(conf.data(),uint32_t(conf.size()),cfg)==decodable&&cfg.valid()==decodable);
   }
 }
+// dtil as ParavirtualizedVideoDecoder_DecodeTile (26C5035r 0x196e1275c) writes it: ,til s64, ,tco =32p, ,tcd =32s, ,uui, ,opb
+// =32p, ,dfl and ,sbf; a VTInt32Point or Size is two big-endian int32 (the type's FourCC as its bytes, then rev of each).
+static std::vector<uint8_t> tileRequest(const std::vector<uint8_t> &sample,vtcontract::Placement at,uint32_t flags=1,uint32_t drop=0,
+                                        uint32_t retype=0,bool negative=false) {
+  using namespace vtwire;
+  uint8_t uuid[16]={},canvas[16]={9,8,7,6,5,4,3,2,1,0,1,2,3,4,5,6},head[512]={};Writer w(head,sizeof head);
+  w.header(cc("dtil"),FlagRequest,uuid,31);
+  auto pair=[&](uint32_t key,uint32_t type,uint32_t a,uint32_t b){
+    if(key==drop)return;
+    uint8_t v[8];put32(v,negative?uint32_t(-int32_t(a+2)):a);put32(v+4,b);w.raw(key,key==retype?cc("=s64"):type,v,8);
+  };
+  if(drop!=cc(",til"))w.s64(cc(",til"),77);
+  pair(cc(",tco"),cc("=32p"),at.x,at.y);pair(cc(",tcd"),cc("=32s"),at.width,at.height);
+  if(drop!=cc(",uui"))w.uuid(cc(",uui"),canvas);
+  pair(cc(",opb"),cc("=32p"),at.dx,at.dy);w.u32(cc(",dfl"),flags);
+  std::vector<uint8_t> body;uint32_t count=1,bytes=uint32_t(sample.size());
+  appendAtom(body,cc("nsmp"),&count,4);appendAtom(body,cc("ssiz"),&bytes,4);appendAtom(body,cc("sdat"),sample.data(),bytes);
+  std::vector<uint8_t> sbuf;appendAtom(sbuf,cc("sbuf"),body.data(),uint32_t(body.size()));
+  std::vector<uint8_t> request(head,head+w.size());const auto at0=request.size();request.resize(at0+16+sbuf.size());
+  put32(request.data()+at0,uint32_t(16+sbuf.size()));put32(request.data()+at0+4,cc("para"));put32(request.data()+at0+8,cc(",sbf"));
+  put32(request.data()+at0+12,cc("=sbf"));memcpy(request.data()+at0+16,sbuf.data(),sbuf.size());
+  return request;
+}
+static void tileTests() {
+  using namespace vtwire;
+  hevcfixture::Fixture tile(8,true,512,512);codec::Config cfg;
+  CHECK(codec::parseHevc(tile.hvcc.data(),uint32_t(tile.hvcc.size()),cfg));
+  std::vector<uint8_t> sample;hevcfixture::append(sample,tile.slice());
+  const vtcontract::Placement edge{0,0,448,464,3584,2560};
+  for(uint32_t flags:{0u,1u}){
+    auto request=tileRequest(sample,edge,flags);vtcontract::InputReport r;
+    CHECK(vtcontract::inputRequest(request.data(),uint32_t(request.size()),r,&cfg,true)&&r.token==77&&r.flags==flags&&r.picture.idr);
+    CHECK(r.at.x==0&&r.at.y==0&&r.at.width==448&&r.at.height==464&&r.at.dx==3584&&r.at.dy==2560&&r.canvas[0]==9&&r.canvas[15]==6);
+    CHECK(!vtcontract::inputRequest(request.data(),uint32_t(request.size()),r,&cfg,false)); // no ,frm: not a frame
+  }
+  auto frame=frameRequest(sample);vtcontract::InputReport r;
+  CHECK(!vtcontract::inputRequest(frame.data(),uint32_t(frame.size()),r,&cfg,true));       // no ,til: not a tile
+  for(uint32_t key:{cc(",til"),cc(",tco"),cc(",tcd"),cc(",uui"),cc(",opb")}){
+    auto missing=tileRequest(sample,edge,1,key);CHECK(!vtcontract::inputRequest(missing.data(),uint32_t(missing.size()),r,&cfg,true));
+  }
+  for(uint32_t key:{cc(",tco"),cc(",tcd"),cc(",opb")}){
+    auto retyped=tileRequest(sample,edge,1,0,key);CHECK(!vtcontract::inputRequest(retyped.data(),uint32_t(retyped.size()),r,&cfg,true));
+  }
+  auto negative=tileRequest(sample,edge,1,0,0,true);CHECK(!vtcontract::inputRequest(negative.data(),uint32_t(negative.size()),r,&cfg,true));
+  // The crop lies in the decoded picture, at even offsets; the canvas side is judged with the canvas (placement()).
+  for(const vtcontract::Placement bad:{vtcontract::Placement{2,0,512,512,0,0},vtcontract::Placement{0,0,513,2,0,0},vtcontract::Placement{0,0,0,2,0,0},
+                                       vtcontract::Placement{1,0,2,2,0,0},vtcontract::Placement{0,0,2,2,3,0},vtcontract::Placement{0,0,2,2,0,5}}){
+    auto request=tileRequest(sample,bad);CHECK(!vtcontract::inputRequest(request.data(),uint32_t(request.size()),r,&cfg,true));
+  }
+  auto odd=tileRequest(sample,vtcontract::Placement{0,0,511,1,0,0});CHECK(vtcontract::inputRequest(odd.data(),uint32_t(odd.size()),r,&cfg,true));
+  // A dtil over 2 MiB arrives as fragments of the same type (26C5035r 0x196e12af0); a dfrm cannot finish it.
+  {
+    const auto whole=tileRequest(sample,edge);Param sbf;CHECK(param(whole.data(),uint32_t(whole.size()),cc(",sbf"),sbf));
+    const size_t paraAt=size_t(sbf.value-16-whole.data()),half=sbf.size/2;
+    auto chunk=[&](const uint8_t *bytes,size_t n,bool meta,uint32_t flags){
+      std::vector<uint8_t> out(whole.begin(),whole.begin()+(meta?paraAt:HeaderBytes));put32(out.data()+12,flags);
+      const auto at=out.size();out.resize(at+16+n);put32(out.data()+at,uint32_t(16+n));put32(out.data()+at+4,cc("para"));
+      put32(out.data()+at+8,cc(",sbf"));put32(out.data()+at+12,cc("=sbf"));memcpy(out.data()+at+16,bytes,n);return out;
+    };
+    const auto first=chunk(sbf.value,half,true,FlagFragment),last=chunk(sbf.value+half,sbf.size-half,false,FlagRequest);
+    auto alloc=[](uint32_t n)->void*{return malloc(n);};auto release=[](void *p,uint32_t){free(p);};
+    vtcontract::FragmentAssembler frag;
+    CHECK(!frag.push(first.data(),uint32_t(first.size()),false,alloc,release));
+    CHECK(!frag.push(last.data(),uint32_t(last.size()),true,alloc,release));
+    CHECK(vtcontract::inputRequest(frag.buf,frag.totalBytes(),r,&cfg,true)&&r.token==77&&r.at.dx==3584);
+    frag.reset(release);
+    auto frameLast=last;put32(frameLast.data()+8,cc("dfrm"));
+    CHECK(!frag.push(first.data(),uint32_t(first.size()),false,alloc,release));
+    CHECK(frag.push(frameLast.data(),uint32_t(frameLast.size()),true,alloc,release));
+    frag.reset(release);
+  }
+  // TDsr: the canvas is the decoder's output format, and the tile requirements VideoToolbox's keys name.
+  for(uint32_t format:{cc("420v"),cc("xf20")}){
+    Plist p;const int cba=vtcontract::canvasAttributes(p,format),tdr=vtcontract::tileRequirements(p,*caps::findById(codec::CodecId::Hevc));
+    const int top[]={cba,tdr};const int all=p.array(top,2);
+    uint8_t bytes[2048];const uint32_t n=p.write(all,bytes,sizeof bytes);CHECK(n&&n<sizeof bytes);
+    const std::string text(reinterpret_cast<const char *>(bytes),n);
+    for(const char *key:{"PixelFormatType","IOSurfaceProperties","TileWidthPixelAlignment","TileHeightPixelAlignment","TileByteAlignment",
+                         "MinimumTileWidth","MaximumTileHeight","MinimumDecodableWidth","DecoderCanClipEdges","MaximumCanvasWidth",
+                         "MaximumCanvasRowBytes"})CHECK(text.find(key)!=std::string::npos);
+  }
+}
 static void codecLimitTests()
 {
   const auto &vp9 = *caps::findById(caps::CodecId::Vp9), &hevc = *caps::findById(caps::CodecId::Hevc);
@@ -626,7 +709,7 @@ static void codecLimitTests()
 
 int main() {
   codecLimitTests();
-  avcGapTests();
+  avcGapTests();tileTests();
   chromaTests();
   multiSetTests();
   streamTests();hevcContractTests();chromiumAndSafariSampleTests();capabilitiesTests();vp9AndAv1ContractTests();
