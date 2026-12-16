@@ -889,8 +889,8 @@ static void testAwdlRx()
       assert(dpPollEx(dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++calls; }, true) == 1u);
       assert(calls == 0u);
 
-      // (f2.9) Diverted A-MSDU member consumed on REO2SW0 (dp.reoExc) or WBM2SW3 (dp.rel3) between REO2SW1 sub0 and sub2
-      // clears dp.rxAmsduActive/dp.rxAmsduMpdu so later sub2 cannot inherit sub0's cached metadata across a gap.
+      // (f2.9) An A-MSDU split over two polls of REO2SW1 keeps its later subframes when REO2SW0 or WBM2SW3 passes another
+      // MPDU in between: the reorder unit sends a whole MPDU to one ring.
       auto pushReoExc = [&](uint32_t cookie, uint32_t info0) {
         const uint32_t head = dpdetail::slotOf(dp.reoExc, *dp.reoExc.theirs);
         uint8_t *e = dp.reoExc.va + head * dp.reoExc.words * 4;
@@ -901,7 +901,6 @@ static void testAwdlRx()
         put32(e + 28, info0);
         *dp.reoExc.theirs = ((head + 1u) % dp.reoExc.entries) * dp.reoExc.words;
       };
-      // Case A: REO2SW1 sub0 + diverted sub1 on REO2SW0 in the same poll -> sub2 on next poll MUST be dropped.
       prepAmsduSub(182u, true, false, kGoodWpa2, staSelf, apBssid, srcMac, 0x4288u, 7u, 0u, 0xe1u, 0u, 0u, 0u, 0x0800u);
       prepAmsduSub(183u, false, false, 0u, otherSta, otherSta, otherSta, 0u, 0u, 0u, 0xe2u, 0u, 0u, 0u, 0x0800u);
       pushReo(182u, kDpMsduFirst);
@@ -909,16 +908,18 @@ static void testAwdlRx()
       *rx.ring[kHttRefill].tail = rx.ring[kHttRefill].ours * rx.ring[kHttRefill].entryWords;
       calls = 0;
       assert(dpPollEx(dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++calls; }, true) == 2u);
-      assert(calls == 1u && !dp.rxAmsduActive && !dp.rxAmsduMpdu.addrValid);
-      prepAmsduSub(184u, false, true, kGoodWpa2, staSelf, apBssid, srcMac, 0x4288u, 7u, 0u, 0xe3u, 0u, 0u, 0u, 0x0800u);
+      assert(calls == 1u && dp.rxAmsduActive && dp.rxAmsduMpdu.addrValid);
+      prepAmsduSub(184u, false, true, 0u, otherSta, otherSta, otherSta, 0u, 0u, 0u, 0xe3u, 0u, 0u, 0u, 0x0800u);
       pushReo(184u, kDpMsduLast);
       *rx.ring[kHttRefill].tail = rx.ring[kHttRefill].ours * rx.ring[kHttRefill].entryWords;
-      const uint32_t multiBeforeExc = dp.st.rxMulti;
       calls = 0;
-      assert(dpPollEx(dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++calls; }, true) == 1u);
-      assert(calls == 0u && dp.st.rxMulti == multiBeforeExc + 1u);
+      assert(dpPollEx(
+                 dp, io,
+                 [&](DpRxKind kind, const DpRxMeta &meta, const uint8_t *, uint32_t) {
+                   if (dpAllowEn0Frame(kind, meta, true, true, apBssid, staSelf, true)) ++calls;
+                 }, true) == 1u);
+      assert(calls == 1u && !dp.rxAmsduActive);
 
-      // Case B: REO2SW1 sub0 + diverted sub1 released on WBM2SW3 in the same poll -> sub2 on next poll MUST be dropped.
       prepAmsduSub(185u, true, false, kGoodWpa2, staSelf, apBssid, srcMac, 0x4288u, 7u, 0u, 0xe4u, 0u, 0u, 0u, 0x0800u);
       prepAmsduSub(186u, false, false, 0u, otherSta, otherSta, otherSta, 0u, 0u, 0u, 0xe5u, 0u, 0u, 0u, 0x0800u);
       pushReo(185u, kDpMsduFirst);
@@ -926,14 +927,17 @@ static void testAwdlRx()
       *rx.ring[kHttRefill].tail = rx.ring[kHttRefill].ours * rx.ring[kHttRefill].entryWords;
       calls = 0;
       assert(dpPollEx(dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++calls; }, true) == 2u);
-      assert(calls == 1u && !dp.rxAmsduActive && !dp.rxAmsduMpdu.addrValid);
-      prepAmsduSub(187u, false, true, kGoodWpa2, staSelf, apBssid, srcMac, 0x4288u, 7u, 0u, 0xe6u, 0u, 0u, 0u, 0x0800u);
+      assert(calls == 1u && dp.rxAmsduActive && dp.rxAmsduMpdu.addrValid);
+      prepAmsduSub(187u, false, true, 0u, otherSta, otherSta, otherSta, 0u, 0u, 0u, 0xe6u, 0u, 0u, 0u, 0x0800u);
       pushReo(187u, kDpMsduLast);
       *rx.ring[kHttRefill].tail = rx.ring[kHttRefill].ours * rx.ring[kHttRefill].entryWords;
-      const uint32_t multiBeforeRel = dp.st.rxMulti;
       calls = 0;
-      assert(dpPollEx(dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++calls; }, true) == 1u);
-      assert(calls == 0u && dp.st.rxMulti == multiBeforeRel + 1u);
+      assert(dpPollEx(
+                 dp, io,
+                 [&](DpRxKind kind, const DpRxMeta &meta, const uint8_t *, uint32_t) {
+                   if (dpAllowEn0Frame(kind, meta, true, true, apBssid, staSelf, true)) ++calls;
+                 }, true) == 1u);
+      assert(calls == 1u && !dp.rxAmsduActive);
     }
 
     // (g) Multi-buffer kDpMsduContinuation raw A-MSDU coalescing + 1-buffer raw A-MSDU deaggregation.

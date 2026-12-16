@@ -79,8 +79,8 @@ struct DpTxBuf {
   bool busy = false;
 };
 
-// Per-MPDU 802.11 header metadata from QCC2072 rx_mpdu_start (populated by hardware only in the first MSDU of an A-MSDU;
-// Linux ath12k/wifi7/dp_rx.c ath12k_wifi7_dp_rx_h_mpdu).
+// An A-MSDU's rx_mpdu_start, from its first MSDU: the receive DMA does not write it into the later MSDUs' buffers (Linux
+// reads it per MSDU, but drops no unicast frame on it; en0's check while AWDL receives does).
 struct DpMpduMeta {
   uint16_t peerId = 0xffffu;
   uint16_t fctrl = 0;
@@ -1109,12 +1109,7 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
       mb();
       write(dp, io, release.r2, release.ours * release.words);
     }
-    if (moved) {
-      // Fail-closed (CVE-2020-24588): any exception buffer/link diverted to REO2SW0 invalidates cached REO2SW1 A-MSDU state.
-      dp.rxAmsduActive = false;
-      dp.rxAmsduMpdu = DpMpduMeta{};
-      publishTail(dp, io, r);
-    }
+    if (moved) publishTail(dp, io, r);
   }
   // ---- AWDL: the receive DMA's non-monitor destination ring (hal_reo_entrance_ring). With the MD/MO selection, frames of AWDL
   // peers outside the AST come here as MSDU link descriptor chains (or single buffers); so may some of en0's own. Every buffer
@@ -1352,12 +1347,7 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
       else
         ++dp.st.relOther;
     }
-    if (moved) {
-      // Fail-closed (CVE-2020-24588): any RX buffer released on WBM2SW3 invalidates cached REO2SW1 A-MSDU state.
-      dp.rxAmsduActive = false;
-      dp.rxAmsduMpdu = DpMpduMeta{};
-      publishTail(dp, io, r);
-    }
+    if (moved) publishTail(dp, io, r);
   }
   if (dp.rx && dp.rx->returnCount) {
     bool deferred = false;
