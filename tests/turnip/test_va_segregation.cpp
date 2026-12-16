@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Host contract test for Turnip Darwin VA small/large BO segregation (patch 0055).
+// Host contract test for Turnip Darwin VA small/large BO segregation (patch 0055) and for
+// TU_BO_ALLOC_NO_32B_ROLLOVER ranges kept inside one 4 GiB block (patch 0056).
 // Extracts the production darwin_va_* and darwin_allocate_iova implementations directly
 // from patched tu_knl_darwin.cc and exercises real BST/RB-tree lookups and WindowServer
 // peak-and-drain fragmentation workloads under ASan + UBSan.
@@ -30,6 +31,7 @@ enum VkResult {
 enum tu_bo_alloc_flags {
    TU_BO_ALLOC_NO_FLAGS = 0,
    TU_BO_ALLOC_REPLAYABLE = 1 << 2,
+   TU_BO_ALLOC_NO_32B_ROLLOVER = 1 << 7,
 };
 
 #define p_atomic_inc_return(p) __atomic_add_fetch((p), 1, __ATOMIC_RELAXED)
@@ -257,10 +259,10 @@ static void test_high_alloc_multi_hole_alignment_and_fallback()
    struct darwin_va *va = &darwin_conn_va;
 
    // Invalid arguments and empty tree return 0.
-   assert(darwin_va_alloc_high(va, 0, 4096) == 0);
-   assert(darwin_va_alloc_high(va, 4096, 0) == 0);
-   assert(darwin_va_alloc_high(va, 4096, 6144) == 0);
-   assert(darwin_va_alloc_high(va, 4096, 4096) == 0);
+   assert(darwin_va_alloc_high(va, 0, 4096, false) == 0);
+   assert(darwin_va_alloc_high(va, 4096, 0, false) == 0);
+   assert(darwin_va_alloc_high(va, 4096, 6144, false) == 0);
+   assert(darwin_va_alloc_high(va, 4096, 4096, false) == 0);
 
    // Multi-hole rb_node_prev traversal:
    //   low  hole: [0x20000000, 0x20100000) (1 MiB)
@@ -270,34 +272,34 @@ static void test_high_alloc_multi_hole_alignment_and_fallback()
    assert(darwin_va_add(va, 0x60000000ull, 128ull << 10));
    assert(darwin_va_add(va, 0x90000000ull, 16ull << 10));
    // OOM early-out via rb_tree_last(&va->size): asking for > 1 MiB returns 0 without modifying holes.
-   assert(darwin_va_alloc_high(va, 2ull << 20, 4096) == 0 && va->holes == 3);
+   assert(darwin_va_alloc_high(va, 2ull << 20, 4096, false) == 0 && va->holes == 3);
 
    // 64 KiB must skip the 16 KiB top hole via rb_node_prev and carve from the top of the 128 KiB middle hole.
-   const uint64_t got_mid = darwin_va_alloc_high(va, 64ull << 10, 4096);
+   const uint64_t got_mid = darwin_va_alloc_high(va, 64ull << 10, 4096, false);
    assert(got_mid == 0x60010000ull);
    // 16 KiB still fits in the top hole.
-   const uint64_t got_top = darwin_va_alloc_high(va, 16ull << 10, 4096);
+   const uint64_t got_top = darwin_va_alloc_high(va, 16ull << 10, 4096, false);
    assert(got_top == 0x90000000ull);
 
    // Alignment skip (at < hole->start): unaligned 64 KiB high hole [0x80001000, 0x80011000) rounds down to
    // 0x80000000 < hole->start under 64 KiB alignment, so it skips via rb_node_prev to [0x60000000, 0x60010000).
    assert(darwin_va_add(va, 0x80001000ull, 64ull << 10));
-   const uint64_t got_aligned = darwin_va_alloc_high(va, 64ull << 10, 64ull << 10);
+   const uint64_t got_aligned = darwin_va_alloc_high(va, 64ull << 10, 64ull << 10, false);
    assert(got_aligned == 0x60000000ull);
 
    // Now only the unaligned 64 KiB high hole [0x80001000, 0x80011000) and the 1 MiB low hole remain.
    // A second 64 KiB / 64 KiB-aligned request skips the unaligned high hole and falls back to the top of the low hole.
-   const uint64_t got_low_fallback = darwin_va_alloc_high(va, 64ull << 10, 64ull << 10);
+   const uint64_t got_low_fallback = darwin_va_alloc_high(va, 64ull << 10, 64ull << 10, false);
    assert(got_low_fallback == 0x200f0000ull);
 
    // A 128 KiB / 4 KiB-aligned request skips the 64 KiB high hole and also falls back into the low hole when high is full.
-   const uint64_t got_low_full = darwin_va_alloc_high(va, 128ull << 10, 4096);
+   const uint64_t got_low_full = darwin_va_alloc_high(va, 128ull << 10, 4096, false);
    assert(got_low_full == 0x200d0000ull);
 
    // Post-loop alignment exhaustion: biggest hole >= size passes early-out, yet no hole satisfies at >= hole->start.
    reset_va();
    assert(darwin_va_add(va, 0x80001000ull, 64ull << 10));
-   assert(darwin_va_alloc_high(va, 64ull << 10, 64ull << 10) == 0 && va->holes == 1);
+   assert(darwin_va_alloc_high(va, 64ull << 10, 64ull << 10, false) == 0 && va->holes == 1);
 
    reset_va();
 }
@@ -384,11 +386,96 @@ static void test_windowserver_peak_and_drain_no_fragmentation()
    assert(darwin_conn_va.used == 0 && darwin_conn_va.holes == 1 && largest_hole() == pdev.va_size);
 }
 
+
+static bool spans_4g(uint64_t iova, uint64_t size)
+{
+   return (iova >> 32) != ((iova + size - 1) >> 32);
+}
+
+// An IB1 BO (TU_BO_ALLOC_NO_32B_ROLLOVER) never crosses a multiple of 4 GiB, in the best-fit low path, the top-down path of
+// small BOs and a cached BO's reuse; other BOs still may, so a client window can cross the lines.
+static void test_no_32b_rollover()
+{
+   const uint64_t line = 0x100000000ull;
+   const enum tu_bo_alloc_flags ib1 = TU_BO_ALLOC_NO_32B_ROLLOVER;
+
+   // Best fit from the bottom: the lowest place that does not cross is the line itself.
+   reset_va();
+   struct tu_physical_device low = {line - (256ull << 20), 1ull << 30};
+   struct tu_device dev = {&low};
+   uint64_t a = 0;
+   assert(darwin_allocate_iova(&dev, 512ull << 20, 0, ib1, &a) == VK_SUCCESS);
+   assert(a == line && !spans_4g(a, 512ull << 20));
+   uint64_t b = 0;
+   assert(darwin_allocate_iova(&dev, 256ull << 20, 0, TU_BO_ALLOC_NO_FLAGS, &b) == VK_SUCCESS && b == low.va_start);
+   free_iova(a, 512ull << 20);
+   free_iova(b, 256ull << 20);
+
+   // Top-down (<= 1 MiB): ends on the line when the top of the window would cross it.
+   reset_va();
+   struct tu_physical_device top = {line - (1ull << 20), (3ull << 19)};
+   dev.physical_device = &top;
+   assert(darwin_allocate_iova(&dev, 1ull << 20, 0, ib1, &a) == VK_SUCCESS);
+   assert(a == line - (1ull << 20) && !spans_4g(a, 1ull << 20));
+   free_iova(a, 1ull << 20);
+
+   // A hole that only fits across the line: refused for an IB1, taken by any other BO.
+   reset_va();
+   struct tu_physical_device across = {line - (1ull << 19), 1ull << 20};
+   dev.physical_device = &across;
+   assert(darwin_allocate_iova(&dev, 1ull << 20, 0, ib1, &a) == VK_ERROR_OUT_OF_DEVICE_MEMORY && a == 0);
+   assert(darwin_allocate_iova(&dev, 2ull << 20, 0, ib1, &a) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   assert(darwin_allocate_iova(&dev, 1ull << 20, 0, TU_BO_ALLOC_NO_FLAGS, &a) == VK_SUCCESS && a == across.va_start &&
+          spans_4g(a, 1ull << 20));
+   free_iova(a, 1ull << 20);
+   assert(!darwin_va_alloc(&darwin_conn_va, (4ull << 30) + 4096, 4096, false, true));
+
+   // A window across two lines, mixed sizes and frees: no IB1 range ever crosses, other ranges do.
+   reset_va();
+   struct tu_physical_device wide = {3ull << 30, 10ull << 30};
+   dev.physical_device = &wide;
+   struct Alloc { uint64_t iova, size; };
+   std::vector<Alloc> live;
+   uint64_t seed = 0x2545F4914F6CDD1Dull;
+   unsigned crossed = 0, ib1s = 0;
+   for (unsigned i = 0; i < 4000; ++i) {
+      seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+      const unsigned roll = unsigned(seed >> 59);
+      if (!live.empty() && roll < 12) {
+         const size_t at = size_t(seed >> 20) % live.size();
+         free_iova(live[at].iova, live[at].size);
+         live[at] = live.back();
+         live.pop_back();
+         continue;
+      }
+      const bool small = roll & 1;
+      const uint64_t pages = small ? 1 + (seed >> 40) % 256 : 257 + (seed >> 33) % ((1536ull << 20) >> 12);
+      const uint64_t size = pages << 12;
+      const bool is_ib1 = roll & 2;
+      uint64_t iova = 0;
+      if (darwin_allocate_iova(&dev, size, 0, is_ib1 ? ib1 : TU_BO_ALLOC_NO_FLAGS, &iova) != VK_SUCCESS)
+         continue;
+      assert(iova >= wide.va_start && iova + size <= wide.va_start + wide.va_size);
+      if (is_ib1) {
+         ++ib1s;
+         assert(!spans_4g(iova, size));
+      } else if (spans_4g(iova, size)) {
+         ++crossed;
+      }
+      live.push_back({iova, size});
+   }
+   assert(ib1s > 100 && crossed > 0);
+   for (const Alloc &x : live)
+      free_iova(x.iova, x.size);
+   assert(darwin_conn_va.used == 0 && darwin_conn_va.holes == 1 && largest_hole() == wide.va_size);
+}
+
 int main()
 {
    test_basic_segregation_and_boundary();
    test_high_alloc_multi_hole_alignment_and_fallback();
    test_windowserver_peak_and_drain_no_fragmentation();
+   test_no_32b_rollover();
    std::puts("test_va_segregation: PASS");
    return 0;
 }

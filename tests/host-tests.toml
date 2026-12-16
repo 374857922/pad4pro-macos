@@ -2055,6 +2055,7 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 name = "turnip-va-segregation"
 paths = [
   "userland/turnip/patches/0055-turnip-darwin-va-segregate-small-bos.patch",
+  "userland/turnip/patches/0056-turnip-darwin-va-no-32b-rollover.patch",
   "tests/turnip/test_va_segregation.cpp",
 ]
 run = '''
