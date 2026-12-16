@@ -861,7 +861,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertIn('usr/local/bin/erhai-abi-probe', util['REQUIRED'])
         self.assertNotIn('usr/local/bin/erhai-abi-probe', util['BINARIES'])
 
-        # Utilities track userland sources (including usb-shell patch, osk, bt-probe and abi-probe), camera ABI headers, and VERSION.
+        # Utilities track userland sources (including usb-shell patch, osk, bt-probe and abi-probe), camera ABI headers, the video
+        # driver's decoder list, and VERSION.
         for rel in (
             'userland/torch/erhai-torch.c',
             'userland/usb-shell/sm8750-usb-shell.c',
@@ -873,7 +874,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/bt-probe/erhai-bt-probe.m',
             'userland/bt-probe/build.py',
             'userland/abi-probe/erhai-abi-probe.c',
+            'userland/video-service/build.py',
             'drivers/soc/camera/Sm8750CameraABI.h',
+            'drivers/soc/video/vt/Sm8750VideoCaps.h',
+            'drivers/soc/video/vt/Sm8750VideoVTContract.h',
         ):
             p = repo / rel
             orig = p.read_text()

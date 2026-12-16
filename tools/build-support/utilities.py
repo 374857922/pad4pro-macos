@@ -18,7 +18,8 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
             'usr/local/libexec/erhai-osk', 'usr/local/libexec/erhai-thermald',
-            'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension')
+            'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
+            'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
 REQUIRED = (*BINARIES, *DEV_BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
             'Applications/ErhaiStatus.app/Contents/Info.plist',
@@ -27,6 +28,8 @@ REQUIRED = (*BINARIES, *DEV_BINARIES, 'Applications/ErhaiCamera.app/Contents/Inf
             'Applications/ErhaiStatus.app/Contents/Resources/zh-Hans.lproj/Localizable.strings',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
+            'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
+            'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/_CodeSignature/CodeResources',
             'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
             'Library/LaunchDaemons/org.erhai.thermald.plist',
             'Library/LaunchDaemons/org.erhai.camera.extension.plist',
@@ -78,9 +81,12 @@ def version():
         PROJECT / 'boot/stage0/handoff.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
+        # The video service's Info.plist is the video driver's decoder list, built from its sources.
+        *sorted(p for p in (PROJECT / 'drivers/soc/video').rglob('*')
+                if p.is_file() and 'tests' not in p.relative_to(PROJECT).parts),
     ]
     if sys.platform == 'darwin':
         paths.append(PROJECT / 'tools/build-support/darling_macos.py')
@@ -126,6 +132,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/video-service/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     abi_src = PROJECT / 'userland/abi-probe/erhai-abi-probe.c'
     abi_obj = work / 'erhai-abi-probe.o'
