@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # 安装、升级与恢复
 
+> [!IMPORTANT]
+> 本页是上游一加平板 2 Pro（`OPD2413`）参考资料，不适用于 OPPO Pad 4 Pro（`OPD2409`）。OPD2409 请只从[本仓 README 的「构建与安装」](../README.md#构建与安装)开始，不要使用上游一加的 Release 安装包或设备操作命令。
+
 [English](INSTALL.en.md)
 
 本页讲第一次安装、换新版本，以及出了问题怎么回来。其他问题见 [FAQ](FAQ.md)。
@@ -25,7 +28,7 @@
 | Apple 开发者文件 | Xcode 26.5 的 iPhoneOS SDK、Xcode 26.1 的 macOS SDK 和 Kernel Debug Kit 26.5.2，从 Apple Developer 网站下载，需要登录，放法见[构建的输入](BUILD.md#输入) |
 | 安装 | Linux 或 macOS 电脑，Python 3.11 以上、fastboot，有权限访问 USB 串口。构建和安装可使用同一台电脑 |
 | 连接 | 一根 USB-C 数据线 |
-| 源码 | 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的版本标签（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装 |
+| 一加 OPD2413 源码 | 上游一加仓库的[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的版本标签（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装 |
 
 Linux 电脑先装一次 udev 规则。它让安装器能访问平板的串口，并让 ModemManager 不去碰这个串口；没装或者是旧版时，安装器在启动平板之前就会提示。
 

@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # 在 Linux 或 Apple Silicon Mac 上构建
 
+> [!IMPORTANT]
+> 本页是上游一加平板 2 Pro（`OPD2413`）参考资料，不适用于 OPPO Pad 4 Pro（`OPD2409`）。OPD2409 请只从[本仓 README 的「构建与安装」](../README.md#构建与安装)开始，不要使用上游一加的 Release 安装包或设备操作命令。
+
 [English](BUILD.en.md)
 
 安装、升级和恢复见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。

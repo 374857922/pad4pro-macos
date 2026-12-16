@@ -53,7 +53,9 @@ This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-ma
 
 ## Build and Install
 
-See [docs/BUILD.en.md](docs/BUILD.en.md) and [docs/INSTALL.en.md](docs/INSTALL.en.md) for host prerequisites and local Apple SDK/KDK staging.
+**Use this section for the China-market OPPO Pad 4 Pro (`OPD2409`, Project ID `24924`).** The verified configuration is the `android-macos` dual-boot layout on a 16 GB / 512 GB tablet running ColorOS 17. Build for `opd2409` from this repository. Do not use OnePlus `OPD2413` bundles or follow its upgrade and recovery commands.
+
+Use an x86_64 Linux host (or Windows with WSL2 on its native ext4 filesystem). For Apple SDK/KDK preparation only, see the [upstream SDK extraction instructions](docs/BUILD.en.md#apple-sdks-on-linux). Back up first using the [OPPO recovery plan](RECOVERY_PLAN.md), then run the read-only preview.
 
 ```sh
 # 1. Build RAM installer and extract this tablet's memory grant (zero writes)
@@ -73,7 +75,7 @@ python3 tools/install --board opd2409 --serial <DEVICE_SERIAL> \
 ## Documentation
 
 - [DEVICE_AUDIT.md](DEVICE_AUDIT.md) · [HARDWARE_DIFF.md](HARDWARE_DIFF.md) · [PORTING_PLAN.md](PORTING_PLAN.md) · [RECOVERY_PLAN.md](RECOVERY_PLAN.md)
-- [docs/BUILD.en.md](docs/BUILD.en.md) · [docs/INSTALL.en.md](docs/INSTALL.en.md) · [docs/FAQ.en.md](docs/FAQ.en.md) · [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
+- Upstream OnePlus `OPD2413` reference only: [Build](docs/BUILD.en.md) · [Install and recover](docs/INSTALL.en.md) · [FAQ](docs/FAQ.en.md) · [Architecture](docs/ARCHITECTURE.en.md)
 
 ## Credits and License
 

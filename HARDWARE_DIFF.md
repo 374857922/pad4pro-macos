@@ -12,7 +12,7 @@
 | **Project ID** | `24926`（国内）/ `24976`（海外 OxygenOS） | **`24924`** | **硬性不同** | 通过 `tools/boards.py` 严格一对一绑定，禁止混刷 |
 | **Live DT `model`** | `OnePlus Pad 2 Pro` 或含 `,erhai-` | `Qualcomm Technologies, Inc. Sun MTP,erhai DVT`（逗号后为 `,erhai ` 空格） | **格式不同** | 在 `boards/opd2409/board.toml` 声明 `model_exact` 与 `model_substrings = [",erhai ", ",erhai-"]` |
 | SoC / CPU 簇 | Qualcomm SM8750P（`sun`），6E + 2P | Qualcomm SM8750P（`sun`），6E + 2P | **一致** | 复用通用 SM8750 驱动与 XNU 补丁 |
-| 内存规格 | 12 GB / 16 GB（8 GB 不支持） | 16 GB（本机实测） | **一致** | 必须由本机 live FDT 提取独立 `erhai-memory.json`，安装前校验 `memory_sha256` |
+| 内存规格 | 12 GB / 16 GB（8 GB 不支持） | 16 GB（本机实测） | 仅验证 OPD2409 的 16 GB 机型 | 构建使用本机 RAM 安装器导出的内存表，存为 `erhai-memory.json`；安装前校验 `memory_sha256` |
 | **UFS LUN 0 `super` 结束 LBA** | `3617585`（起 `369388`） | **实机 Root 确认为 `3643623`**（大 26,038 个 4K 扇区 ≈ 101.7 MiB） | **硬性不同** | 独立声明在 `boards/opd2409/board.toml`，**严禁复用 OPD2413 参数**（1–14 号受保护分区已逐一实测匹配） |
 | **UFS LUN 0 `userdata` 起始 LBA** | `3617586` | **实机 Root 确认为 `3643624`** | **硬性不同** | 同上；安装器严格校验 `userdata` 起点及 1–14 号受保护分区，差 1 扇区即拒绝 |
 | UFS LUN 0 总扇区数（512 GB） | `124196864`（4096 B/sector） | **实机 Root 确认为 `124196864`**（SAMSUNG `KLUFG4NHHB-F0G1`，`last_usable=124196858`） | **实测一致** | 如其他 UFS 颗粒厂商导致总扇区数不同，安装/构建仍可通过 `--disk-sectors` 精确匹配 |
@@ -54,7 +54,7 @@
 
 在实机 `/proc/device-tree/reserved-memory/` 中列出的全部关键物理保留区域基址与 `boards/erhai/board.toml`（`[sensors].reserved`）完全对应：
 - `gunyah_hyp_region@80000000`, `cpucp_pdp_region@81200000`, `xbl_dtlog_region@81a00000`, `aop_image_region@81c00000`, `aop_cmd_db_region@81c60000`, `aop_tme_uefi_merged_region@81c80000`, `smem_region@81d00000`, `pdp_ns_shared_region@81f00000`, `cpucp_scandump_region@82000000`, `adsp_mhi_region@82380000`, `soccp_sdi_region@823a0000`, `pmic_minii_dump_region@823e0000`, `pvm_fw_region@824a0000`, `global_sync_region@82600000`, `tz_stat_region@82700000`, `qdss_apps_region@82800000`, `dsm_partition_1_region@84a00000`, `dsm_partition_2_region@89300000`, `mpss_region@8ba00000`, `q6_mpss_dtb_region@9b000000`, `ipa_fw_region@9b080000`, `ipa_gsi_region@9b090000`, `gpu_microcode_region@9b09a000`, `spss_region_region@9b0a0000`, `spu_secure_shared_memory_region@9b280000`, `spu_secure_shared_memory_region@9b2c0000`, `camera_region@9b300000`, `camera_2_region@9bb00000`, `video_region@9c300000`, `cvp_region@9cb00000`, `cdsp_region@9d200000`, `q6_cdsp_dtb_region@9eb00000`, `soccp_region@9ec00000`, `q6_adsp_dtb_region@9ed80000`, `adspslpi_region@9ee00000`, `xbl_ramdump_region@b8000000`, `tz_merged_region@d8000000`, `trust_ui_vm_region@f3800000`, `oem_vm_region@f7c00000`, `llcc_lpi_region@ff800000`, `ramoops-region`, `lost_reg_mem`, `lost_reg_mem2`。
-- **额外发现的 ColorOS 17 新增/动态保留节点**：`gunyah_hyp_region1@bd930000`、`botloader_mem@0x81CE4000`、`device_info_mem@0xA4F00000`。因此**必须通过本机实测 `/sys/firmware/fdt` 经 `tools/erhai-memory.py` 生成专属 `erhai-memory.json`**，绝不能复用他人或 OPD2413 的内存表。
+- **额外发现的 ColorOS 17 新增/动态保留节点**：`gunyah_hyp_region1@bd930000`、`botloader_mem@0x81CE4000`、`device_info_mem@0xA4F00000`。这些节点来自早期 Android 原厂环境的只读审计，不是构建输入。实机对比发现 Android live FDT 与 RAM 安装器的低位保留区不同；正式构建须采用本机 RAM 安装器导出的内存表，存为 `erhai-memory.json`，不要用 Android live FDT 或其他设备的内存表替代。见 [OPD2409 安装入口](README.md#构建与安装)。
 
 ---
 

@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # AI Agent 安装、升级与恢复执行契约（OPD2413）
 
+> [!IMPORTANT]
+> 本页是上游一加平板 2 Pro（`OPD2413`）参考资料，不适用于 OPPO Pad 4 Pro（`OPD2409`）。OPD2409 请只从[本仓 README 的「构建与安装」](../README.md#构建与安装)开始，不要使用上游一加的 Release 安装包或设备操作命令。
+
 本文件专门写给协助用户在**一加平板 2 Pro（OPD2413）**上构建、全新安装、无损升级或恢复原生 macOS 的 AI 编程助手。请按状态机顺序执行；每一步都有前置条件与停止条件，不得跳过预览，不得自行发明命令或擅自覆盖备份。
 
 配套完整参考文档：[安装、升级与恢复](INSTALL.md) · [构建说明](BUILD.md) · [常见问题](FAQ.md)
