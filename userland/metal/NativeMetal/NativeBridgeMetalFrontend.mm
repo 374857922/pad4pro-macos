@@ -4257,6 +4257,10 @@ static uint64_t encodeCommandOf(id object) {
 - (void)useHeap:(id<MTLHeap>)h {[self useHeap:h stagesRaw:0];}
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])h count:(NSUInteger)n {for(NSUInteger k=0;k<n;k++)[self useHeap:h[k] stagesRaw:0];}
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {(void)s;}
+- (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n {
+ (void)r;(void)n;
+ [self memoryBarrierWithScope:MTLBarrierScopeBuffers|MTLBarrierScopeTextures];
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r {[self execute:icb start:r.location count:r.length range:nil offset:0];}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb indirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o {
  [self execute:icb start:0 count:0 range:b offset:o];
@@ -4331,6 +4335,9 @@ static uint64_t encodeCommandOf(id object) {
 - (void)setFragmentBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {[self bytes:p length:n index:i stage:2];}
 - (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {[self texture:t index:i stage:1];}
 - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {[self texture:t index:i stage:2];}
+- (void)setVertexTextures:(const id<MTLTexture> __unsafe_unretained [])t withRange:(NSRange)r {
+ for(NSUInteger k=0;k<r.length;k++)[self texture:t[k] index:r.location+k stage:1];
+}
 - (void)setFragmentTextures:(const id<MTLTexture> __unsafe_unretained [])t withRange:(NSRange)r {
  for(NSUInteger k=0;k<r.length;k++)[self texture:t[k] index:r.location+k stage:2];
 }
@@ -4650,6 +4657,12 @@ static uint64_t encodeCommandOf(id object) {
 // render bundles clamp into their indirect command buffers).
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s afterStages:(MTLRenderStages)a beforeStages:(MTLRenderStages)b {
  ENCODE([self check:nmb_render_memory_barrier(self.handle,s,a,b) what:"memoryBarrierWithScope:afterStages:beforeStages:"]);
+}
+// The resources' barrier as the barrier of every scope they can belong to: it orders no less than Metal's.
+- (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n
+                       afterStages:(MTLRenderStages)a beforeStages:(MTLRenderStages)b {
+ (void)r;(void)n;
+ [self memoryBarrierWithScope:MTLBarrierScopeBuffers|MTLBarrierScopeTextures|MTLBarrierScopeRenderTargets afterStages:a beforeStages:b];
 }
 // The SDK's replacement for textureBarrier.
 - (void)textureBarrier {
@@ -6381,6 +6394,7 @@ static void countAskedTexture(NBTexture *texture,const NmbTextureDescriptor &des
 }
 - (void)dealloc {DetailSpan timing(19,(uintptr_t)_handle);if(_purgeCounted)countPurgeable(_purgeCounted,0,nmb_heap_size(_handle));nmb_heap_release(_handle);}
 - (NSUInteger)size {return nmb_heap_size(_handle);}
+- (NSUInteger)allocatedSize {return nmb_heap_size(_handle);}   // MTLAllocation: a heap holds its whole size
 - (NSUInteger)usedSize {return nmb_heap_used_size(_handle);}
 - (NSUInteger)currentAllocatedSize {return nmb_heap_allocated_size(_handle);}
 - (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment {return nmb_heap_max_available_size(_handle,alignment);}
