@@ -46,6 +46,7 @@ struct SmcChargeLimit {
     bool valid = false;
     unsigned limit = 0;        // 0 or 55..100
     uint8_t flags = 0;         // CHLS byte 1, echoed by READ_BYTES; its policy bits are not applied
+    // Preserve the flags as supplied; do not infer hardware behavior from individual bits.
 };
 
 struct SmcChargeState {
