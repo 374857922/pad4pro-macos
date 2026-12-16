@@ -1023,6 +1023,17 @@ paths = ["drivers/soc/gpu/DisplayHold.h", "drivers/soc/gpu/tests/display-hold.cp
 run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu drivers/soc/gpu/tests/display-hold.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "bench-imported-tools"
+paths = ["userland/bench/snapdragon-hackintosh/", "userland/bench/build.py"]
+run = '''
+cc -O3 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
+  userland/bench/snapdragon-hackintosh/tools/perf-suite/cpu_mem_bw.c -o "$OUT/mem-bw"
+"$OUT/mem-bw" --mb=4 --iters=1 --reps=1 --threads=1,2 | grep -q 'Triad  ( 2T): best'
+python3 -c 'import json, sys; json.dump({"kind": "raf", "label": "t", "workload": "scroll", "intervals_ms": [8.333] * 119 + [25.0]}, open(sys.argv[1], "w"))' "$OUT/raf.json"
+python3 -I userland/bench/snapdragon-hackintosh/tools/frame-pacing/report.py "$OUT/raf.json" | grep -q '120 intervals, avg 118.0 FPS'
+'''
+
+[[test]]
 name = "bench-frame-trace"
 paths = ["userland/bench/", "drivers/soc/frametrace/"]
 run = '''

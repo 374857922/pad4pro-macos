@@ -941,7 +941,6 @@ int main(int argc, const char *argv[]) {
             ad.usage = MTLTextureUsageShaderRead;
             ad.storageMode = MTLStorageModeManaged;
             id<MTLTexture> atlas = [dev newTextureWithDescriptor:ad];
-            uint16_t zero[4] = {0, 0, 0, 0};
             NSMutableData *blank = [NSMutableData dataWithLength:AW * AH * 8];
             [atlas replaceRegion:MTLRegionMake2D(0, 0, AW, AH) mipmapLevel:0 withBytes:blank.bytes bytesPerRow:AW * 8];
 
