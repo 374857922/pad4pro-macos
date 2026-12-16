@@ -753,6 +753,19 @@ Native peripheral and display integration:
   that revision, replacing the older copy from UniXNU-xiaomipad8pro, and its
   local changes add UID1-derived FairPlay selectors 0x89c and 0x89d.
 
+Measuring tools
+  userland/bench/snapdragon-hackintosh holds, at their upstream paths,
+  tools/perf-suite/cpu_mem_bw.c (MIT under the repository LICENSE, kept
+  beside it), gpu_microbench.mm (MIT) and real_mouse_drag.m,
+  tools/frame-pacing/auto_safari_drag.m, frame-pacing.html,
+  native_window_drag.m, receive.py and report.py (BSD-2-Clause-Patent) and
+  tools/stage4-native-metal/probes/pixel_regression.m (MIT) of
+  https://github.com/sqlsec/Snapdragon-Hackintosh
+  3563c007c6de461a9c6899f8e0ffe091dbd8e971 (sqlsec and the Snapdragon
+  Hackintosh contributors; ORIGIN.toml). Its local change removes an unused
+  variable from pixel_regression.m so that userland/bench/build.py builds it
+  with -Werror.
+
 Stock redistribution status
   pins/stock-license-status.lock.toml enumerates every bundled OTA member,
   including audio, the sensor configuration and the panel brightness XML, with
