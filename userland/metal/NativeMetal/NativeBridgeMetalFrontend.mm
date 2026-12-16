@@ -1216,22 +1216,28 @@ static void journal(const std::string &line) {
 }
 
 // A selector this file lacks (iPadOS 27's QuartzCore sends setResponsibleTaskIDs:count: to every command buffer, which 17 never did): answered
-// once as a no-op returning nil/0, and noted once, instead of the NSInvalidArgumentException that ended the render server. respondsToSelector:
-// still answers NO, so a caller that asks first keeps its own fallback.
+// as a no-op returning nil/0 instead of the NSInvalidArgumentException that ended the render server. respondsToSelector: still answers NO,
+// so a caller that asks first keeps its own fallback.
 static NSMethodSignature *missingSignature(id self,SEL selector) {
+ (void)self;(void)selector;
+ return [NSMethodSignature signatureWithObjCTypes:"@@:"];
+}
+// Every selector answered so is noted once per class, whether its signature came from missingSignature or from the class's Metal
+// protocol: a protocol method this file lacks (presentDrawable:afterMinimumDuration: left a game's frames unshown) went unseen.
+static void noteMissing(id self,SEL selector) {
  static std::mutex lock;static std::unordered_set<std::string> seen;
  std::string key=std::string(class_getName(object_getClass(self)))+" "+sel_getName(selector);
- {std::lock_guard<std::mutex> hold(lock);if(!seen.insert(key).second)return [NSMethodSignature signatureWithObjCTypes:"@@:"];}
+ {std::lock_guard<std::mutex> hold(lock);if(!seen.insert(key).second)return;}
  if(gMissing)gMissing(class_getName(object_getClass(self)),sel_getName(selector));
  // In the unified log too: a client's row keeps only its latest problem, and a later refusal hid which selector a framework sent.
  os_log(OS_LOG_DEFAULT,"native-metal: missing %{public}s (answered nil)",key.c_str());
  noteProblem([NSString stringWithFormat:@"missing %s (answered nil)",key.c_str()]);
- return [NSMethodSignature signatureWithObjCTypes:"@@:"];
 }
 // The objects declare their Metal protocols, so a selector they lack can come with the protocol's own signature: a void method takes
 // no return value (setting one traps in NSInvocation, SpringBoard crashed at launch) and a struct or double is answered with zeroes
 // of its own size.
 static void answerMissing(NSInvocation *invocation) {
+ noteMissing(invocation.target,invocation.selector);
  const NSUInteger length=invocation.methodSignature.methodReturnLength;
  if(!length)return;
  alignas(16) unsigned char zero[256]={};
