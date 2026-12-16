@@ -1140,6 +1140,21 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-sched-clutch-interactivity"
+paths = [
+  "kernel/patches/xnu-12377.121.6/local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c.patch",
+  "tests/kernel/test_sched_clutch_interactivity.c",
+]
+run = '''
+git init -q "$OUT/xnu"
+git -C "$OUT/xnu" apply --include=osfmk/kern/sched_clutch_interactivity.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c.patch"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT/xnu/osfmk/kern" tests/kernel/test_sched_clutch_interactivity.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-cpuidle-level"
 paths = [
   "kernel/patches/xnu-12377.121.6/sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch",
