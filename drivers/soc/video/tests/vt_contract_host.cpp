@@ -28,20 +28,28 @@ struct BitWriter {
     return out;
   }
 };
-static std::vector<uint8_t> makeSps(unsigned profile=77,unsigned poc=0,unsigned refs=2,unsigned width=19,bool fields=false,bool crop=false,unsigned reorder=1,bool gaps=false) {
-  BitWriter b; b.put(profile,8);b.put(profile==66?0xc0:0x40,8);b.put(13,8);b.ue(0);b.ue(0);b.ue(poc);if(!poc)b.ue(1);if(poc==1){b.put(0,1);b.se(-2);b.se(1);b.ue(2);b.se(2);b.se(4);}
+static std::vector<uint8_t> makeSps(unsigned profile=77,unsigned poc=0,unsigned refs=2,unsigned width=19,bool fields=false,bool crop=false,unsigned reorder=1,bool gaps=false,unsigned id=0) {
+  BitWriter b; b.put(profile,8);b.put(profile==66?0xc0:0x40,8);b.put(13,8);b.ue(id);b.ue(0);b.ue(poc);if(!poc)b.ue(1);if(poc==1){b.put(0,1);b.se(-2);b.se(1);b.ue(2);b.se(2);b.se(4);}
   b.ue(refs);b.put(gaps,1);b.ue(width);b.ue(14);b.put(!fields,1);b.put(1,1);b.put(crop,1);
   b.put(1,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);b.put(0,1);
   b.put(1,1);b.put(1,1);b.ue(0);b.ue(0);b.ue(9);b.ue(9);b.ue(reorder);b.ue(refs);
   return b.nal(0x67);
 }
-static std::vector<uint8_t> makePps(bool entropy=true,unsigned groups=0,bool redundant=false,unsigned sps=0) {
-  BitWriter b;b.ue(0);b.ue(sps);b.put(entropy,1);b.put(0,1);b.ue(groups);b.ue(1);b.ue(0);b.put(1,1);b.put(2,2);
+static std::vector<uint8_t> makePps(bool entropy=true,unsigned groups=0,bool redundant=false,unsigned sps=0,unsigned id=0) {
+  BitWriter b;b.ue(id);b.ue(sps);b.put(entropy,1);b.put(0,1);b.ue(groups);b.ue(1);b.ue(0);b.put(1,1);b.put(2,2);
   b.se(-2);b.se(0);b.se(-2);b.put(1,1);b.put(0,1);b.put(redundant,1);return b.nal(0x68);
 }
 static std::vector<uint8_t> avcc(const std::vector<uint8_t> &s,const std::vector<uint8_t> &p) {
   std::vector<uint8_t> out{1,s[1],s[2],s[3],0xff,0xe1,uint8_t(s.size()>>8),uint8_t(s.size())};
   out.insert(out.end(),s.begin(),s.end());out.push_back(1);out.push_back(uint8_t(p.size()>>8));out.push_back(uint8_t(p.size()));out.insert(out.end(),p.begin(),p.end());return out;
+}
+static std::vector<uint8_t> avccSets(const std::vector<std::vector<uint8_t>> &sps,const std::vector<std::vector<uint8_t>> &pps) {
+  std::vector<uint8_t> out{1,sps[0][1],sps[0][2],sps[0][3],0xff,uint8_t(0xe0|sps.size())};
+  for(const auto *list:{&sps,&pps}){
+    if(list==&pps)out.push_back(uint8_t(pps.size()));
+    for(const auto &n:*list){out.push_back(uint8_t(n.size()>>8));out.push_back(uint8_t(n.size()));out.insert(out.end(),n.begin(),n.end());}
+  }
+  return out;
 }
 static std::vector<uint8_t> picture(const avc::Config &c,unsigned type,unsigned frame,unsigned poc,unsigned firstMb=0,bool idr=false,bool reference=true,unsigned pps=0) {
   BitWriter b;b.ue(firstMb);b.ue(type);b.ue(pps);b.put(frame,c.s.frameBits);if(idr)b.ue(0);if(!c.s.pocType)b.put(poc,c.s.pocBits);
@@ -93,7 +101,7 @@ static void streamTests() {
   }
   auto invalidFormat=formatBody;invalidFormat[8]^=1;fdsc.body=invalidFormat.data();fdsc.size=uint32_t(invalidFormat.size());CHECK(!vtcontract::sampleFormat(fdsc,wrapped));
   fdsc.body=formatBody.data();for(unsigned n=0;n<formatBody.size();++n){fdsc.size=n;CHECK(!vtcontract::sampleFormat(fdsc,wrapped));}
-  CHECK(c.same(c));avc::Config different=c;different.pps[2]^=1;CHECK(!c.same(different));
+  CHECK(c.same(c));avc::Config different=c;different.sets[different.setBytes-1]^=1;CHECK(!c.same(different));
   CHECK(!avc::config(nullptr,0,different));
   // POC type 1 (H.264 8.2.1.2) is the decoder's to derive: the SPS is admitted and its pictures may be reordered.
   {auto type1=avcc(makeSps(77,1),p);avc::Config t1;CHECK(avc::config(type1.data(),uint32_t(type1.size()),t1)&&t1.pocType==1&&t1.s.maxReorder==1);
@@ -230,7 +238,8 @@ static void avcGapTests() {
   CHECK(vtcontract::normalize(sample.data(), uint32_t(sample.size()), normalized.data(),
                               uint32_t(normalized.size()), cfg, true) == normalized.size());
   CHECK(avc::normalized(normalized.data(), uint32_t(normalized.size()), cfg.avc));
-  CHECK(cfg.avc.spsBytes == spsBytes && !memcmp(normalized.data() + 4, record + 8, spsBytes));
+  CHECK(cfg.avc.setBytes == 8 + spsBytes + 5 && !memcmp(normalized.data(), cfg.avc.sets, cfg.avc.setBytes) &&
+        !memcmp(normalized.data() + 4, record + 8, spsBytes));
 }
 static void hevcContractTests() {
   using namespace vtwire;
@@ -550,6 +559,44 @@ static void chromiumAndSafariSampleTests() {
   }
 }
 // The capability table's per-codec limits reach admission: VP9 to 4096 on a side and 36864 blocks (Level 5.2), the others to 8192.
+// avcC with several SPS and PPS (ISO/IEC 14496-15 5.3.3.1): all of them reach the firmware ahead of the first
+// picture, which activates them by id; a second picture geometry or an ambiguous id is refused.
+static void multiSetTests() {
+  const auto s0=makeSps(),s1=makeSps(77,0,4,19,false,false,3,false,1);
+  const auto p0=makePps(),p1=makePps(true,0,false,1,1),p2=makePps(false,0,false,0,2);
+  const auto conf=avccSets({s0,s1},{p0,p1,p2});
+  avc::Config c;CHECK(avc::config(conf.data(),uint32_t(conf.size()),c));
+  CHECK(c.s.id==0&&c.s.refs==2&&c.p.id==0&&c.dpbFrames==4);
+  CHECK(c.parameterBytes()==uint32_t(5*4+s0.size()+s1.size()+p0.size()+p1.size()+p2.size()));
+  codec::Config wrapped;CHECK(codec::parseAvc(conf.data(),uint32_t(conf.size()),wrapped)&&wrapped.dpbFrames()==4u);
+  avc::Config single;const auto one=avcc(s0,p0);CHECK(avc::config(one.data(),uint32_t(one.size()),single)&&!single.same(c)&&single.dpbFrames==2);
+  for(unsigned pps:{0u,1u,2u}){
+    std::vector<uint8_t> sample;appendNal(sample,picture(c,2,0,0,0,true,true,pps));
+    avc::Picture pic;CHECK(avc::accessUnit(sample.data(),uint32_t(sample.size()),c,&pic)&&pic.idr);
+    std::vector<uint8_t> out(sample.size()+c.parameterBytes());
+    CHECK(vtcontract::normalize(sample.data(),uint32_t(sample.size()),out.data(),uint32_t(out.size()),wrapped,true)==out.size()&&
+          !memcmp(out.data(),c.sets,c.setBytes)&&avc::normalized(out.data(),uint32_t(out.size()),c));
+  }
+  for(unsigned n=0;n<conf.size();++n){avc::Config bad;CHECK(!avc::config(conf.data(),n,bad)&&!bad.valid());}
+  for(const auto &bad:{avccSets({s0,makeSps(77,0,2,20,false,false,1,false,1)},{p0}),avccSets({s0,s0},{p0}),
+                       avccSets({s0},{p0,makePps(false)}),avccSets({s0},{p0,p1}),avccSets({s0},{})}){
+    avc::Config out;CHECK(!avc::config(bad.data(),uint32_t(bad.size()),out)&&!out.valid());
+  }
+  // The public BV1sF1rzWERJ High-profile record (avcGapTests) with a second PPS, before its 4:2:0 8-bit extension.
+  const uint8_t record[]={
+    0x01,0x64,0x00,0x33,0xff,0xe1,0x00,0x23,0x27,0x64,0x00,0x33,0xac,0x13,0x1a,0x58,
+    0x4c,0x14,0x79,0x7f,0xfd,0x51,0x81,0x51,0x0d,0xa8,0x08,0x08,0x0a,0x00,0x00,0x03,
+    0x00,0x02,0x00,0x00,0x03,0x00,0x78,0x1e,0x2c,0x49,0x0b,0x01,0x00,0x05,0x28,0xee,
+    0x02,0xbc,0xb0,0xfd,0xf8,0xf8,0x00,
+  };
+  std::vector<uint8_t> two(record,record+43);two.push_back(2);two.insert(two.end(),record+44,record+51);
+  const auto high=makePps(true,0,false,0,1);two.push_back(0);two.push_back(uint8_t(high.size()));two.insert(two.end(),high.begin(),high.end());
+  two.insert(two.end(),record+51,record+55);
+  avc::Config real,realOne;
+  CHECK(avc::config(two.data(),uint32_t(two.size()),real)&&avc::config(record,sizeof record,realOne));
+  CHECK(real.s.width==296&&real.s.height==640&&real.dpbFrames==realOne.dpbFrames&&real.hfiProfile()==4&&real.hfiLevel()==15&&
+        real.setBytes==realOne.setBytes+4+high.size()&&!memcmp(real.sets,realOne.sets,realOne.setBytes));
+}
 // 4:2:2 and 4:4:4 (High 4:2:2 and High 4:4:4 Predictive, or High mislabelled) are not what the decoder does: the
 // format is refused before a session starts. 4:2:0 High is the control.
 static void chromaTests() {
@@ -581,6 +628,7 @@ int main() {
   codecLimitTests();
   avcGapTests();
   chromaTests();
+  multiSetTests();
   streamTests();hevcContractTests();chromiumAndSafariSampleTests();capabilitiesTests();vp9AndAv1ContractTests();
   uint8_t sample[252], au[287];
   vtwire::put32(sample,248); memcpy(sample+4,session::kAccessUnit+38,248);

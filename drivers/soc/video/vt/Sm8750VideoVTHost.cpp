@@ -719,7 +719,7 @@ int queue(Session *s,const uint8_t *m,uint32_t n,uint64_t request,contract::Inpu
     const bool firstIrap=s->hevcAccess.phase()==sm8750video::hevcra::Phase::WaitingFirstIrap;
     const bool resetMsb=irap&&(firstIrap||hevcType!=21);
     bool pocOk=false;
-    hevcPoc=nextHevcPoc.compute(r.picture.pocLsb,s->config.s.pocBits,resetMsb,&pocOk);
+    hevcPoc=nextHevcPoc.compute(r.picture.pocLsb,r.picture.pocBits,resetMsb,&pocOk);
     if(!pocOk){IOLockUnlock(s->lock);r.decision="hevc-poc-overflow";return kBadData;}
     const uint64_t decodeOrder=nextDecodeOrder+1;
     auto previewAccess=s->hevcAccess;
