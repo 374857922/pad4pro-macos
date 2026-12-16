@@ -3,6 +3,38 @@
 
 [中文](CHANGELOG.md)
 
+## 0.12.0
+
+2026-12-16
+
+This is a feature release focused on hardware video decoding and desktop stability: sandboxed apps such as browsers can use hardware decoding, and several videos can be decoded in hardware at once. It fixes the desktop dropping to the login window with many apps open (#310) and Wi‑Fi downloads almost stalling while the system has AWDL on, and adds enterprise Wi‑Fi, the battery charge limit and Lock Rotation in the status menu. You can upgrade directly from `0.8.2`, `0.9.x`, `0.10.x` or `0.11.x` with `tools/install update`.
+
+- **Hardware decoding in sandboxed apps**: the decoder processes of Chrome and Firefox, and sandboxed App Store apps, cannot open the video processor themselves; on a Mac they use the hardware through the system's decode service (VTDecoderXPCService). The tablet now works the same way: the project ships a decoder plug-in in the system's video plug-in folder, so sandboxed apps decode H.264, HEVC, VP9 and AV1 in hardware, frame for frame identical to decoding inside the app's own process.
+- **Several decodes at once** (#315): the video processor used to serve a single decode for the whole system, so a second video (Safari while the aerial wallpaper plays, for example) failed. Now up to 16 sessions share it, admitted within a total frame-size and frame-rate budget as in the Linux iris driver; over budget, the system falls back to software decoding. The clock is the lowest of seven levels that covers the load of all sessions. VP9 is limited to the stock rating: 4096 wide, 6 sessions.
+- **Video compatibility**: every parameter set in an `avcC`/`hvcC` record goes to the decoder; H.264 POC type 1 and HEVC default display windows are accepted; one app can hold several encoding sessions; 4:2:2 and 4:4:4 video is refused when the session is created, so the system falls back to software decoding.
+- **Desktop dropping to the login window with many apps open** (#310): WindowServer imports every app's window contents into its own GPU address space, which was only 3.5 GiB. With many apps open, or after playing high-resolution video, it became fragmented, a full-screen composite texture could not be allocated, and WindowServer aborted on an assertion, ending the login session. The GPU address space is now as large as the hardware allows, 512 GiB: 63.5 GiB for WindowServer and 7 GiB for each app (was 4 GiB), with the per-object limit raised from 1 GiB to about 4 GiB; only the command buffers that the hardware requires to stay within a 4 GiB boundary are kept within one. Small allocations are also kept at the top of the address space, and a failed allocation frees idle GPU memory and tries once more. Thanks to @snwct for tracking it down (#307, #308).
+- **Slow Wi‑Fi while AWDL is on** (#306): while the system had AWDL on (for AirDrop, Handoff and the like), every frame after the first in a router's aggregated frame was dropped, and downloads could fall below 1 Mbps. Each subframe now takes the address information of the first one in its aggregate. Thanks to @snwct.
+- **Enterprise Wi‑Fi** (#305): WPA2/WPA3 enterprise networks (802.1X) are supported, with authentication done by the system's own `eapolclient`. Not yet tested on an enterprise network; feedback in #219 is welcome. Thanks to @snwct.
+- **Battery charge limit** (#304): the charge limit in System Settings → Battery takes effect: at the limit charging stops and the power adapter keeps powering the tablet, with every charging protection still in force. Thanks to @wuyi-levard.
+- **Typing on the detached official keyboard** (#287): the keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit, and the system read only the first 516 bytes. With the Bluetooth GATT MTU at 512 the whole map is read, and the detached keyboard types; its trackpad is not supported yet. Thanks to @snwct for the suggestion and @jimdeng1221 for the measurements.
+- **Game graphics** (#317): Metal's `presentDrawable:afterMinimumDuration:` and store actions set late are now implemented, fixing the 3D scenes of Unity games run through PlayCover; a Metal method the frontend does not implement yet is logged once, to make such gaps easy to find. Thanks to @minjeg.
+- **Scheduling**: the thread groups of WindowServer's compositing are marked UI-critical, and three scoring defects in the clutch scheduler are fixed, so foreground animation is pushed aside less by background work when the CPU is busy. The idea comes from Snapdragon-Hackintosh.
+- **Lock Rotation**: the status menu's More Options has Lock Rotation.
+- **On-screen keyboard** (#226): with no keyboard attached, the on-screen keyboard comes back after it is closed, so a password can always be typed.
+- **Battery usage history**: PerfPowerServices runs again, so the usage history in Battery settings has data again.
+- **Install and upgrade** (#273, #309, #318): the parked installer carries the stock boot image's OS version and security patch level, so base firmware such as ColorOS 15 no longer refuses the trial boot; `tools/build bundle --update-only` packages only the boot components an upgrade uses, and an upgrade checks only the files it writes. Thanks to @bluesky2637, @kevin808 and @yang904529242-bit.
+- **Diagnosing restarts**: when a processor core stops taking interrupts, the kernel records what it was doing, readable after the restart; the FAQ has two new entries, "The tablet restarted by itself" and "The desktop suddenly returns to the login window", on what to collect.
+- **Measuring tools**: memory bandwidth, GPU and frame pacing tools imported from Snapdragon-Hackintosh; `erhai-bench trace analyze` no longer misses the GPU time of DisplayHold frames (#314). Thanks to @lcy0108 for the report.
+
+### Upgrade
+
+- After upgrading from `0.11.x`, turn the battery usage history on once and restart:
+
+  ```sh
+  sudo launchctl enable system/com.apple.PerfPowerServices
+  sudo launchctl enable system/com.apple.PerfPowerServicesExtended
+  ```
+
 ## 0.11.1
 
 2026-12-16
