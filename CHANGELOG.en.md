@@ -3,6 +3,22 @@
 
 [中文](CHANGELOG.md)
 
+## 0.11.1
+
+2026-12-16
+
+This is a fix release. It fixes App Store and other apps stalling for tens of seconds after opening and system background services restarting over and over, fixes accounts created in Users & Groups that could not log in (#272) and occasional crashes of apps such as Ghostty (#271), and brings in a batch of community GPU, video and memory improvements. You can upgrade from `0.8.2`, `0.9.x`, `0.10.x` or `0.11.0` directly with `tools/install update`.
+
+- **Stalling apps and background services that keep restarting**: system services this tablet cannot run (the activation service `mobileactivationd`, `prngseedd`, which reseeds randomness from the Secure Enclave, and others) had their execution denied by the kernel, but launchd kept them registered and retried every 10 s, so programs calling them waited. App Store asks the activation service for a device certificate through FairPlay when it plays its front-page video, and its main thread stalled for about 55 s. These services are now disabled in launchd and their callers get an error at once; an upgraded system disables them at boot too. On the same tablet the activation service used to fail to start 68 times in the first 10 minutes and App Store stalled for 55 s; with this release there are no such start failures and App Store responds normally.
+- **XProtect and endpoint security processes** (#168): the EndpointSecurity kernel extension that `xprotectd` and `endpointsecurityd` need does not match this project's kernel security policy interface, and the two restarted every 10 s; they are no longer loaded. XProtect is not available yet; see Known issues.
+- **AirDrop**: a system upgraded from an earlier release now writes the Bluetooth setting AirDrop needs at boot, so no manual command is needed.
+- **Logging in to new accounts** (#272, #294): the kernel keybag gains the SecureToken interfaces, so accounts created in Users & Groups can log in after a restart. Thanks to @snwct.
+- **Occasional app crashes** (#271): the graphics plugin no longer changes environment variables while an app runs, fixing occasional crashes when opening apps such as Ghostty. Thanks to @Ethan13322836698 for the report and @nadelacruz-00 for pinpointing it.
+- **The right lock state for system services**: system services without a login session (CoreDuet, Biome, background task scheduling and others) were always told the device was locked and could not reach protected data; they now get the real state.
+- **Real-time audio threads and system interfaces**: the kernel gains the start, update and finish operations of work intervals (real-time audio thread groups) and the persona lookup by audit token, which Apple's open-source kernel leaves out.
+- **GPU, video and memory** (#298, #299): fixes an interrupt storm after the GPU sleeps; the Metal memory pool reclaims preallocated and idle blocks (the author measured about 1.3–1.6 GiB less wired memory); the GPU wake boost no longer doubles to the top frequency on idle repaints; 4:2:0 video textures are read in place in every process, so VideoToolbox no longer falls back to the CPU. Thanks to @snwct and @wuyi-levard.
+- **Building on a Mac** (#300, #302): groundwork for assembling the system disk on an Apple Silicon Mac. Thanks to @yang904529242-bit.
+
 ## 0.11.0
 
 2026-12-15
