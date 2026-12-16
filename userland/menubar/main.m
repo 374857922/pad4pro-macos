@@ -14,6 +14,7 @@
 #import "SystemMetrics.h"
 #import "UpdateChecker.h"
 #include <math.h>
+#include <notify.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -22,6 +23,10 @@
 static NSString *const kIdentityVersionPath = @"/Library/Application Support/onepluspad-2pro-macos/VERSION";
 static NSString *const kIdentityNoticePath  = @"/Library/Application Support/onepluspad-2pro-macos/NOTICE";
 static NSString *const kProjectURLString    = @"https://github.com/yzddmr6/onepluspad-2pro-macos";
+// sm8750-rotated's rotation lock: the preference Locked of its domain, which it reads again on this notification
+// (drivers/soc/sensors/Sm8750Rotate/daemon/sm8750-rotated.m reloadPrefs).
+#define ROTATION_DOMAIN CFSTR("org.erhai.sm8750-rotated")
+#define ROTATION_PREFS_CHANGED "org.erhai.sm8750-rotated.prefs"
 
 static NSString *L(NSString *key) {
     return NSLocalizedString(key, nil);
@@ -58,6 +63,12 @@ static NSString *localizedTargetName(NSString *target) {
     if ([lower isEqualToString:@"macos"]) return L(@"switch.target.macos");
     if ([lower isEqualToString:@"menu"]) return L(@"switch.target.menu");
     return target;
+}
+
+static BOOL rotationLocked(void) {
+    CFPreferencesAppSynchronize(ROTATION_DOMAIN);
+    Boolean valid = false;
+    return CFPreferencesGetAppBooleanValue(CFSTR("Locked"), ROTATION_DOMAIN, &valid) && valid;
 }
 
 static ErhaiStatusPrefs defaultStatusPrefs(void) {
@@ -179,6 +190,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     NSMenuItem *_updateMenuItem;
     NSMenuItem *_changelogMenuItem;
     NSMenuItem *_customizeMenuItem;
+    NSMenuItem *_rotationLockMenuItem;
     NSMenuItem *_aboutMenuItem;
 }
 
@@ -319,6 +331,12 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
                                              keyEquivalent:@""];
     _customizeMenuItem.target = self;
     [self.adminMenu addItem:_customizeMenuItem];
+
+    _rotationLockMenuItem = [[NSMenuItem alloc] initWithTitle:L(@"admin.lockRotation")
+                                                       action:@selector(toggleRotationLock:)
+                                                keyEquivalent:@""];
+    _rotationLockMenuItem.target = self;
+    [self.adminMenu addItem:_rotationLockMenuItem];
 
     _aboutMenuItem = [[NSMenuItem alloc] initWithTitle:L(@"about.menu")
                                                 action:@selector(showAbout:)
@@ -797,6 +815,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 
 - (void)popoverRequestShowAdminMenuFromView:(NSView *)anchorView {
     [self refreshUpdateState];
+    _rotationLockMenuItem.state = rotationLocked() ? NSControlStateValueOn : NSControlStateValueOff;
     NSPoint pt = NSMakePoint(0.0, anchorView.bounds.size.height + 4.0);
     [self.adminMenu popUpMenuPositioningItem:nil atLocation:pt inView:anchorView];
 }
@@ -908,6 +927,13 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 
     [NSApp activateIgnoringOtherApps:YES];
     [NSApp orderFrontStandardAboutPanelWithOptions:opts];
+}
+
+- (void)toggleRotationLock:(id)sender {
+    (void)sender;
+    CFPreferencesSetAppValue(CFSTR("Locked"), rotationLocked() ? kCFBooleanFalse : kCFBooleanTrue, ROTATION_DOMAIN);
+    CFPreferencesAppSynchronize(ROTATION_DOMAIN);
+    notify_post(ROTATION_PREFS_CHANGED);
 }
 
 - (void)quitApp:(id)sender {
