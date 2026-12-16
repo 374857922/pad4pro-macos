@@ -541,6 +541,12 @@ bool nmb_compute_dispatch_indirect(NmbEncoder *, NmbBuffer *, uint64_t offset, c
 
 bool nmb_render_set_pipeline(NmbEncoder *, NmbRenderPipeline *);
 bool nmb_render_set_depth_stencil(NmbEncoder *, NmbDepthStencil *);
+bool nmb_render_set_color_store_action(NmbEncoder *, uint64_t action, uint32_t index);
+bool nmb_render_set_color_store_action_options(NmbEncoder *, uint64_t options, uint32_t index);
+bool nmb_render_set_depth_store_action(NmbEncoder *, uint64_t action);
+bool nmb_render_set_depth_store_action_options(NmbEncoder *, uint64_t options);
+bool nmb_render_set_stencil_store_action(NmbEncoder *, uint64_t action);
+bool nmb_render_set_stencil_store_action_options(NmbEncoder *, uint64_t options);
 bool nmb_render_set_viewport(NmbEncoder *, const double viewport[6]);
 bool nmb_render_set_scissor(NmbEncoder *, const uint64_t rect[4]);
 bool nmb_render_set_raster(NmbEncoder *, uint64_t cull_mode, uint64_t winding, uint64_t fill_mode);

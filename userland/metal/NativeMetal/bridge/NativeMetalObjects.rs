@@ -23,7 +23,7 @@ use metal2vulkan_runtime::{
     BinaryArchive, BinaryArchiveDescriptor, BlitCommandEncoder, FamilyRow, FeatureRow, GpuFamily, RowState, BlitOption, Buffer, ClearColor, CommandBuffer, CommandQueue, ComputeCommandEncoder,
     ComputePipelineState, Deallocator, DebugMessage, DepthStencilState, Device, DeviceOptions, MessageSeverity, MessageSink, Event, EventRef, Fence, Function, Heap, HeapDescriptor, HeapType, HostMemory, IoSurfacePlane, IoSurfaceYCbCr, Library, LoadAction, SurfaceYCbCrMatrix,
     Origin, PipelineOption, PipelineOptions, PurgeableState, PrivateCount, PrivateFlag, PrivateProperties, MAX_COLOR_ATTACHMENTS, Region, RenderCommandEncoder, RenderPassDescriptor, RenderPipelineState, ResourceOptions,
-    SamplerState, ScissorRect, SharedEvent, SharedEventListener, Size, StoreAction, Texture, TextureDescriptor, Viewport, VisibilityResultMode,
+    SamplerState, ScissorRect, SharedEvent, SharedEventListener, Size, StoreAction, StoreActionOptions, Texture, TextureDescriptor, Viewport, VisibilityResultMode,
 };
 use crate::purge::{Cause, Purge, Resource};
 use std::cell::RefCell;
@@ -4775,6 +4775,60 @@ pub extern "C" fn nmb_render_set_visibility_mode(encoder: *mut NmbEncoder, mode:
     guard(false, || {
         let mode = VisibilityResultMode::from_raw(mode).map_err(e("visibility result mode"))?;
         render(encoder)?.set_visibility_result_mode(mode, offset).map_err(e("visibility result mode"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_color_store_action(encoder: *mut NmbEncoder, action: u64, index: u32) -> bool {
+    guard(false, || {
+        render(encoder)?.set_color_store_action(StoreAction::from_raw(action).map_err(e("store action"))?, index)
+            .map_err(e("color store action"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_color_store_action_options(encoder: *mut NmbEncoder, options: u64, index: u32) -> bool {
+    guard(false, || {
+        render(encoder)?.set_color_store_action_options(StoreActionOptions::from_raw(options).map_err(e("store action options"))?, index)
+            .map_err(e("color store action options"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_depth_store_action(encoder: *mut NmbEncoder, action: u64) -> bool {
+    guard(false, || {
+        render(encoder)?.set_depth_store_action(StoreAction::from_raw(action).map_err(e("store action"))?)
+            .map_err(e("depth store action"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_depth_store_action_options(encoder: *mut NmbEncoder, options: u64) -> bool {
+    guard(false, || {
+        render(encoder)?.set_depth_store_action_options(StoreActionOptions::from_raw(options).map_err(e("store action options"))?)
+            .map_err(e("depth store action options"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_stencil_store_action(encoder: *mut NmbEncoder, action: u64) -> bool {
+    guard(false, || {
+        render(encoder)?.set_stencil_store_action(StoreAction::from_raw(action).map_err(e("store action"))?)
+            .map_err(e("stencil store action"))?;
+        Ok(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_render_set_stencil_store_action_options(encoder: *mut NmbEncoder, options: u64) -> bool {
+    guard(false, || {
+        render(encoder)?.set_stencil_store_action_options(StoreActionOptions::from_raw(options).map_err(e("store action options"))?)
+            .map_err(e("stencil store action options"))?;
         Ok(true)
     })
 }

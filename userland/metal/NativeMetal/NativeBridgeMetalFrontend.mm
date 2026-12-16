@@ -4318,6 +4318,24 @@ static uint64_t encodeCommandOf(id object) {
  _cachedDepthStencil=(NBDepthStencil *)state;
  ENCODE([self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"]);
 }
+- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {
+ ENCODE([self check:nmb_render_set_color_store_action(self.handle,(uint64_t)action,(uint32_t)index) what:"setColorStoreAction:atIndex:"]);
+}
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)options atIndex:(NSUInteger)index {
+ ENCODE([self check:nmb_render_set_color_store_action_options(self.handle,(uint64_t)options,(uint32_t)index) what:"setColorStoreActionOptions:atIndex:"]);
+}
+- (void)setDepthStoreAction:(MTLStoreAction)action {
+ ENCODE([self check:nmb_render_set_depth_store_action(self.handle,(uint64_t)action) what:"setDepthStoreAction"]);
+}
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {
+ ENCODE([self check:nmb_render_set_depth_store_action_options(self.handle,(uint64_t)options) what:"setDepthStoreActionOptions"]);
+}
+- (void)setStencilStoreAction:(MTLStoreAction)action {
+ ENCODE([self check:nmb_render_set_stencil_store_action(self.handle,(uint64_t)action) what:"setStencilStoreAction"]);
+}
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {
+ ENCODE([self check:nmb_render_set_stencil_store_action_options(self.handle,(uint64_t)options) what:"setStencilStoreActionOptions"]);
+}
 - (void)setViewport:(MTLViewport)v {
  const std::array<double,6> values={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
  if(dumpMaybe(self.commandBuffer) && dumpShown(self.dumpDraws+1))dumpLine(self.commandBuffer,[NSString stringWithFormat:@"pass %u viewport %g,%g %gx%g depth %g..%g",self.commandBuffer.dumpPasses,
@@ -5394,6 +5412,7 @@ static void noteSampleBuffers(id attachments,const char *what) {
 // A drawable (RenderBox's CAMetalLayer path) is presented only when the command buffer actually completed.
 - (void)presentDrawable:(id<MTLDrawable>)drawable {self.scheduledOnSubmit=YES;[self addCompletedHandler:^(id<MTLCommandBuffer>cb){if(nmb_should_present_drawable_for_status(cb.status))[drawable present];}];}
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {self.scheduledOnSubmit=YES;[self addCompletedHandler:^(id<MTLCommandBuffer>cb){if(nmb_should_present_drawable_for_status(cb.status))[drawable presentAtTime:time];}];}
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration {self.scheduledOnSubmit=YES;[self addCompletedHandler:^(id<MTLCommandBuffer>cb){if(nmb_should_present_drawable_for_status(cb.status))[drawable presentAfterMinimumDuration:duration];}];}
 - (void)enqueue {}
 - (void)event:(id<MTLEvent>)event value:(uint64_t)value signal:(bool)signal {
  if(![(id)event isKindOfClass:[NBEvent class]]){[self refuse:@"foreign event"];return;}
