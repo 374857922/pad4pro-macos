@@ -3,6 +3,17 @@
 
 [中文](CHANGELOG.md)
 
+## 0.12.2
+
+2026-12-18
+
+This is a performance and heat release: desktop composition takes half the GPU time, so web scrolling and Mission Control are visibly smoother; background work no longer runs on the two Prime cores, so CPU temperature and system power drop clearly when idle and under background load. You can upgrade directly from `0.8.2`, `0.9.x`, `0.10.x`, `0.11.x` or `0.12.x` with `tools/install update`.
+
+- **Faster desktop composition** (#323, #331): every composition pass of WindowServer carries a temporary (memoryless) colour attachment it almost never uses. The Metal translator cleared it at the start of each pass, so the GPU driver treated the 3392×2400 full-screen composition as a tiled pass and moved about 62 MiB between on-chip memory and DRAM in each one. Such an attachment that nothing reads or writes is now neither bound nor cleared; it is brought in, starting from 0, only when a draw uses it, as on a Mac. On the same tablet (3 rounds each): web scrolling 60 → 86 fps with frames longer than two refreshes 47% → 24%; the Mission Control animation 29 → 40 fps with 10.9 → 5.6 ms of GPU time a frame; 2.2 → 0.9 ms of GPU time a frame while dragging a window. Thanks to @lcy0108 (#331) for the implementation, and @treant5612 and @chinghoi for the diagnosis and measurements.
+- **Background work off the Prime cores**: with no Apple performance controller, utility and background priority work went to the two 4.32 GHz Prime cores first, where the firmware's energy model prices the same work 25–70% higher. It now stays on the six-core cluster as on a Mac, and foreground apps are unaffected; as on a Mac, command-line programs started through system services such as SSH are treated the same way. On the same tablet, eight busy threads ran at 68 °C instead of 102 °C on the hottest core and 9.0 W instead of 16.0 W system power, for 26% less throughput; idle after that load, 38 °C instead of 47 °C and 4.6 W instead of 5.7 W.
+- **Input boost at 2.4 GHz**: every touch, pen, keyboard and trackpad report raises both CPU clusters for 200 ms, so a whole gesture ran at 3.07 / 3.80 GHz. The boost now goes to 2.4 GHz and the governor still raises the clock where demand needs it; window dragging and scrolling keep their frame rates, and the median from an injected touch to the screen went from 12.5 to 7.5 ms.
+- **Kernel log**: the video driver no longer logs every SMMU store and TLB sync (about 4,800 lines in a regression run), so diagnostic lines such as the touch firmware reload are no longer pushed out of the kernel message buffer.
+
 ## 0.12.1
 
 2026-12-17
