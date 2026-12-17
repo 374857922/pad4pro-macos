@@ -871,14 +871,13 @@ run = "python3 userland/menubar/tests/localization_test.py"
 [[test]]
 name = "menubar-popover"
 paths = ["userland/menubar/"]
+needs = ["METAL_SDK"]
 run = '''
-if [[ $(uname -s) == Darwin ]]; then
-    cd userland/menubar
-    clang -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=14.0 -I. \
-        tests/popover_test.m StatusPopoverView.m -framework AppKit -framework Foundation \
-        -framework CoreGraphics -framework QuartzCore -o "$OUT/t"
-    "$OUT/t"
-fi
+cd userland/menubar
+xcrun clang -isysroot "$METAL_SDK" -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=14.0 -I. \
+    tests/popover_test.m StatusPopoverView.m -framework AppKit -framework Foundation \
+    -framework CoreGraphics -framework QuartzCore -o "$OUT/t"
+"$OUT/t"
 '''
 
 [[test]]
