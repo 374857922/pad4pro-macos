@@ -61,7 +61,6 @@ void ordering() {
     for (auto &in:q) { in.select(true); in.release=false; }
     Report down=frame(0), click=frame(2), up=frame(3), r{};
     down.sequence=1; click.sequence=2; up.sequence=3;
-    down.received=click.received=up.received=100;
     q[0].push(down); q[1].push(click); q[0].push(up);
     for (unsigned i=1; i<=3; ++i)
         assert(nextReport(q,true,true,r) && r.sequence==i);
@@ -69,10 +68,8 @@ void ordering() {
     q[1].push(click); q[0].push(up);
     assert(nextReport(q,true,false,r) && r.sequence==3);
     assert(!nextReport(q,true,false,r));
-    q[1].expire(599);
-    assert(q[1].count && !q[1].release);
-    q[1].expire(600);
-    assert(q[1].release && !q[0].release && !nextReport(q,true,true,r));
+    assert(nextReport(q,true,true,r) && r.sequence==2);
+    assert(!nextReport(q,true,true,r));
     empty(q[0]); empty(q[1]);
 }
 
@@ -136,5 +133,5 @@ int main() {
     assert(reportSize(3) == 30);
     queue();
     ordering();
-    std::puts("BLE reports passed (keyboard framing, FIFO, overflow, ordering, expiry, wired priority)");
+    std::puts("BLE reports passed (keyboard framing, FIFO, overflow, ordering, wired priority)");
 }

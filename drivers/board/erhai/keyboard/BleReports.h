@@ -21,14 +21,14 @@ constexpr unsigned reportSize(unsigned id) {
 }
 struct Report {
     uint8_t bytes[Decoder::reportSize];
-    uint64_t sequence = 0, received = 0;
+    uint64_t sequence = 0;
 };
 
 // Caller serializes all operations. Never block or call into another HID
 // device under the BLE callback's IOHID workloop gate.
 struct Inbox {
-    // Bound pending data to 2 KiB. Dropping a key-up or tip-up on overrun
-    // would leave input held, so discard the backlog and send releases first.
+    // A memory bound, not a time window: an overrun drops the backlog and
+    // sends releases first, so no key or contact stays held.
     static constexpr unsigned capacity = 2048 / sizeof(Report);
     Report pending[capacity];
     unsigned head, count;
@@ -50,10 +50,6 @@ struct Inbox {
         if (count == capacity) clear();
         pending[(head+count)%capacity]=r;
         ++count;
-    }
-    void expire(uint64_t now) {
-        // Never replay a stale burst after a slow or failed driver match.
-        if (count && now>=pending[head].received && now-pending[head].received>=500) clear();
     }
     bool pop(Report &r) {
         if (!count) return false;

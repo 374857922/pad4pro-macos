@@ -216,7 +216,6 @@ class ErhaiBleCover : public IOService {
         unsigned n = erhaible::reportSize(id);
         if (!n) return;
         erhaible::Report r{};
-        r.received=erhaiuart::milliseconds();
         bool valid = data->getLength()==n && data->readBytes(0,r.bytes,n)==n && r.bytes[0]==id;
         IOLockLock(bleLock);
         auto &queue=inbox[id==3];
@@ -722,12 +721,10 @@ void serviceBle(bool allow) {
     peer->release();
     syncTouchMode();
     for (auto *h:devices) if (h) h->checkMatch();
-    const uint64_t now=erhaiuart::milliseconds();
     for (unsigned i=0; i<2*erhaible::Inbox::capacity; ++i) {
         erhaible::Report r{};
         IOLockLock(bleLock);
         bool current=generation==sourceGeneration && !__atomic_load_n(&sleepWant,__ATOMIC_ACQUIRE);
-        if (current && !i) for (auto &q:inbox) q.expire(now);
         bool resetKeys=current && inbox[0].release;
         bool resetPad=current && inbox[1].release;
         if (current) inbox[0].release=inbox[1].release=false;
