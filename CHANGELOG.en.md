@@ -3,6 +3,29 @@
 
 [中文](CHANGELOG.md)
 
+## 0.12.1
+
+2026-12-17
+
+This is a fix release: it fixes PerfPowerServices keeping one processor core busy on 0.12.0, which warmed the tablet even when idle (#325), and brings a batch of community fixes: the touchpad of the detached keyboard, enterprise Wi‑Fi authentication, a Metal rendering hang, the compositor's frame wait, a misplaced status menu popover, and the installer's backup on exFAT. You can upgrade directly from `0.8.2`, `0.9.x`, `0.10.x`, `0.11.x` or `0.12.0` with `tools/install update`.
+
+- **A background process keeping a core busy** (#325): PerfPowerServices, running again since 0.12.0, enumerates the SMC keys when it starts. The tablet's AppleSMC endpoint accepted only `powerd`'s client type and refused the connection PerfPowerServices makes through `libSMC`; its enumeration loop ends only when the SMC reports no more keys, so after the failed connection it spun, using about one core. The endpoint now serves it with the Mac's class name, client type and request format, so the enumeration ends at once; the entitlement requirements are unchanged. On the same idle tablet, PerfPowerServices went from 59.7 s of CPU time per 60 s to 0. Thanks to @bloom2017 for the report and @wuyi-levard for the diagnosis and fix.
+- **Touchpad of the detached keyboard** (#287): when the official magnetic keyboard is detached and connects over Bluetooth, its touchpad works as a native trackpad, with multi-finger gestures and press-to-click; the keys and the Caps Lock light work as before. Thanks to @jimdeng1221.
+- **Enterprise Wi‑Fi**: some access points send their only EAP request about 10 ms after association, before the system's authentication process listens; it was dropped and authentication stalled. That frame is now kept until the authentication process listens. Thanks to @FAYER-0610.
+- **Metal rendering hang**: a render encoder waiting for room in the command queue was not woken when another thread emptied the queue, so the app hung. Thanks to @minjeg.
+- **Compositor frame wait**: the GPU progress a frame waits for is recorded when the frame is submitted, not when the hardware is programmed, where it could pick up the next frame's; single frames no longer wait a frame or more longer (up to 72 ms in the report). Thanks to @wuyi-levard.
+- **Status menu popover** (#319): choosing an option in the custom display panel no longer shifts the content or cuts off the bottom buttons. Thanks to @wuyi-levard.
+- **Installer** (#322): backing up the stock Android images no longer fails when the `--work` directory is on exFAT or another file system without hard links. Thanks to @yang904529242-bit.
+
+### Upgrade
+
+- If you upgraded from `0.11.x`, or turned PerfPowerServices off because of #325, turn it on once after upgrading and restart, so the battery usage history has data:
+
+  ```sh
+  sudo launchctl enable system/com.apple.PerfPowerServices
+  sudo launchctl enable system/com.apple.PerfPowerServicesExtended
+  ```
+
 ## 0.12.0
 
 2026-12-16
