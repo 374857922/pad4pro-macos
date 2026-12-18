@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The charge pump driver. One kernel thread at the highest fixed priority owns the SUPERVOOC session of the two
-// SC8547A (PumpSession.h), the three software I2C buses (TimedI2c.h: one per pump and the D+/D- switch's) and the
+// SC8547A (PumpSession.h), the three software I2C buses (Sm8750TlmmPins.h: one per pump and the D+/D- switch's) and the
 // primary pump's interrupt line; the charge model in ErhaiPower drives the session through PumpLink.h. The session's
 // interrupt handler runs with interrupts masked on the thread's CPU, so the I2C of one frame is never interrupted.
 // Hardware reference: linux-sm8750 923afcd8b90b809a1a2925408b03434fe92df3ce, drivers/power/supply/sc8547a.c (the
@@ -13,9 +13,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
-#include <IOKit/IOMessage.h>
-#include <IOKit/pwr_mgt/IOPM.h>
-#include <IOKit/pwr_mgt/RootDomain.h>
+#include <Sm8750PowerContract.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -28,10 +26,10 @@
 #include <mach/thread_policy.h>
 #include <sys/random.h>
 #include <Sm8750TlmmIrq.h>
+#include <Sm8750TlmmPins.h>
 #include "PumpSession.h"
 #include "ErhaiPumpCpuHold.h"
 #include "PumpLink.h"
-#include "TimedI2c.h"
 #include "ErhaiPumpBoard.h"
 #include "PumpRegisters.h"
 #include "ErhaiUsbss.h"
@@ -47,14 +45,18 @@ namespace erhaipump {
 namespace {
 using erhaipower::PumpFeed;
 using erhaipower::PumpPower;
+using sm8750i2c::I2cTiming;
+using sm8750i2c::kFastModeNs;
+using sm8750i2c::kStandardModeNs;
+using sm8750tlmm::Gpio;
+using sm8750tlmm::i2cTiming;
+using sm8750tlmm::kCtlConfig;
+using sm8750tlmm::kCtlFunction;
+using sm8750tlmm::kCtlPullUp;
+using Bus = sm8750tlmm::I2cBus;
 
-// TLMM CTL (pinctrl-sm8750.c PINGROUP): pull 1:0, function 5:2, drive strength 8:6, output enable 9,
-// eGPIO present 11, eGPIO apps enable 12. IO: input level bit 0, output value bit 1.
-constexpr uint32_t kCtlPullUp = 3, kCtlFunction = 0xfu << 2, kCtlConfig = 0x3ffu, kCtlOutputEnable = 1u << 9,
-                   kCtlEgpioPresent = 1u << 11, kCtlEgpioEnable = 1u << 12;
 constexpr uint8_t kRxDataDone = 0x02;     // the RX status byte (0x2f) of the primary
 constexpr uint64_t kConnectorMaxAgeMs = 3000;     // Sm8750Thermal reads the thermistors about once a second
-constexpr uint32_t kStretchNs = 1000000;          // a clock held low this long ends the transfer
 constexpr uint32_t kSleepAckUs = 5000000;         // the answer to a sleep notification comes within this
 constexpr uint64_t kSleepRetryMs = 1100;          // a failed stop is over once the pumps' 1 s watchdog ran out
 constexpr uint32_t kTelemetryMs = 1000;
@@ -83,123 +85,6 @@ uint64_t ticks(uint64_t ns)
     nanoseconds_to_absolutetime(ns, &t);
     return t;
 }
-// Each minimum gets two ticks more: one for the truncation of the conversion, one for a counter read that lags its
-// edge.
-I2cTiming timing(const uint32_t (&ns)[8])
-{
-    uint64_t t[8];
-    for (unsigned i = 0; i < 8; ++i) t[i] = ticks(ns[i]) + 2;
-    return {t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], ticks(kStretchNs)};
-}
-
-struct Gpio {
-    IOMemoryMap *map = nullptr;
-    volatile uint32_t *regs = nullptr;
-    unsigned number = 0;
-    uint32_t ctl = 0, io = 0;   // as found when the pin was taken
-
-    bool open(unsigned n)
-    {
-        if (map) return true;
-        IODeviceMemory *memory = IODeviceMemory::withRange(kTlmm + n * 0x1000ULL, 4096);
-        map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-        OSSafeReleaseNULL(memory);
-        if (!map) return false;
-        regs = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
-        number = n;
-        return true;
-    }
-    void snapshot()
-    {
-        ctl = regs[0];
-        io = regs[1];
-    }
-    // The island TLMM owns an eGPIO pin while its apps enable bit is clear.
-    bool island() const { return (ctl & kCtlEgpioPresent) && !(ctl & kCtlEgpioEnable); }
-    bool high() const { return regs[1] & 1; }
-    // Strongly ordered memory and a barrier: the write has reached the pin when this returns.
-    void write(unsigned word, uint32_t value)
-    {
-        regs[word] = value;
-        __builtin_arm_dsb(0xf);
-    }
-    void close()
-    {
-        OSSafeReleaseNULL(map);
-        regs = nullptr;
-    }
-};
-
-// GPIO function, input with the pull-up: an open-drain line released high; output enable pulls it low. A pin the
-// island TLMM can own (eGPIO) is driven by the apps TLMM only with its apps enable bit set, which is what the Linux
-// pin controller does when it muxes such a pin (pinctrl-msm.c msm_pinmux_set_mux); give() puts the bit back as found.
-uint32_t released(uint32_t ctl)
-{
-    ctl = (ctl & ~(kCtlFunction | kCtlOutputEnable | 3u)) | kCtlPullUp;
-    return ctl & kCtlEgpioPresent ? ctl | kCtlEgpioEnable : ctl;
-}
-
-// One software I2C bus on two TLMM pins, taken for the life of the driver.
-struct Bus {
-    Gpio sda, scl;
-    TimedI2c io;
-    uint32_t sdaFree = 0, sclFree = 0;
-    bool taken = false;
-    unsigned idle = 0;       // after take(): bit 0 SDA high, bit 1 SCL high
-    uint32_t errors = 0;     // failed transfers
-    int last = 0;            // the last transfer's result
-
-    bool map(const unsigned pins[2]) { return sda.open(pins[0]) && scl.open(pins[1]); }
-    void take(const I2cTiming &timing)
-    {
-        sda.snapshot();
-        scl.snapshot();
-        sdaFree = released(sda.ctl);
-        sclFree = released(scl.ctl);
-        sda.write(0, sdaFree);
-        sda.write(1, 0);
-        scl.write(0, sclFree);
-        scl.write(1, 0);
-        taken = true;
-        io.configure({this,
-            [](void *ctx, bool release) {
-                auto *b = static_cast<Bus *>(ctx);
-                b->sda.write(0, release ? b->sdaFree : b->sdaFree | kCtlOutputEnable);
-            },
-            [](void *ctx, bool release) {
-                auto *b = static_cast<Bus *>(ctx);
-                b->scl.write(0, release ? b->sclFree : b->sclFree | kCtlOutputEnable);
-            },
-            [](void *ctx) { return static_cast<Bus *>(ctx)->sda.high(); },
-            [](void *ctx) { return static_cast<Bus *>(ctx)->scl.high(); },
-            [](void *) { return mach_absolute_time(); }}, timing);
-        IODelay(10);   // the pull-up raises a released line well within this
-        idle = (sda.high() ? 1 : 0) | (scl.high() ? 2 : 0);
-    }
-    void give()
-    {
-        if (!taken) return;
-        Gpio *const pins[] = {&sda, &scl};
-        const uint32_t free[] = {sdaFree, sclFree};
-        for (unsigned i = 0; i < 2; ++i) {
-            pins[i]->write(0, free[i]);
-            pins[i]->write(1, pins[i]->io & 2);
-            pins[i]->write(0, pins[i]->ctl);
-        }
-        taken = false;
-    }
-    int count(int result)
-    {
-        last = result;
-        if (result) ++errors;
-        return result;
-    }
-    int read(uint8_t address, uint8_t reg, uint8_t *data, unsigned n)
-    {
-        return count(io.writeRead(address, &reg, 1, data, n));
-    }
-    int write(uint8_t address, const uint8_t *bytes, unsigned n) { return count(io.write(address, bytes, n)); }
-};
 
 struct Props {
     OSDictionary *dict = OSDictionary::withCapacity(40);
@@ -300,21 +185,20 @@ class ErhaiPump : public IOService {
     bool dpReqDp = false, dpReqUsb = false;
     uint8_t dpReqOrientation = 0;
     int dpReqResult = 0;
-    void *sleepRef = nullptr;      // a sleep notification waiting for the thread's answer
-    uint32_t sleepMessage = 0;
-    bool resumed = false;          // the system did not sleep after all, or woke
-    IONotifier *sleepNotifier = nullptr;
+    bool powerJoined = false;
+    bool powerSeenOn = false;      // first setPowerState(kOn) arrived (pre-kOn kOff is not a sleep)
+    bool sleepPending = false;     // setPowerState(kOff) waiting for acknowledgeSetPowerState()
+    bool resumed = false;          // setPowerState(kOn) woke the driver from s2idle
 
     static void entry(void *self, wait_result_t) { static_cast<ErhaiPump *>(self)->run(); }
     static void wakeEntry(void *self);
-    static IOReturn sleepEntry(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t);
     void kick() { sm8750irq::kick(__atomic_load_n(&word, __ATOMIC_ACQUIRE)); }
     void run();
     void setUp();
     void tearDown();
     void probeBus(Bus &b, const unsigned pins[2], const I2cTiming &t, Props &p);
     bool frame(uint64_t wokeAt);
-    void sleepRequest(uint64_t now, uint64_t &retryAt);
+    void sleepRequest(uint64_t now, uint64_t &retryAt, PumpFeed &feed);
     void telemetry(uint64_t now);
     void publishTelemetry(const Telemetry &t);
     void sleepUntil(uint32_t seen, uint64_t deadline);
@@ -335,6 +219,7 @@ public:
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     void free() override;
+    IOReturn setPowerState(unsigned long state, IOService *device) override;
 };
 OSDefineMetaClassAndStructors(ErhaiPump, IOService)
 
@@ -547,7 +432,7 @@ Hardware ErhaiPump::hardware()
 
 void ErhaiPump::probeBus(Bus &b, const unsigned pins[2], const I2cTiming &t, Props &p)
 {
-    if (!b.map(pins)) {
+    if (!b.map(kTlmm, pins)) {
         p.text("refused", "TLMM page does not map");
         return;
     }
@@ -558,14 +443,14 @@ void ErhaiPump::probeBus(Bus &b, const unsigned pins[2], const I2cTiming &t, Pro
 void ErhaiPump::setUp()
 {
     Props probe, primary, secondary, sw, irq;
-    const I2cTiming fast = timing(kFastModeNs);
+    const I2cTiming fast = i2cTiming(kFastModeNs);
     probeBus(pumps[0], kPumpPins[0], fast, primary);
     probeBus(pumps[1], kPumpPins[1], fast, secondary);
     // i2c3 has no clock-frequency in the device tree: the Linux GENI driver runs it at 100 kHz.
-    probeBus(usbss, kUsbssPins, timing(kStandardModeNs), sw);
+    probeBus(usbss, kUsbssPins, i2cTiming(kStandardModeNs), sw);
 
     // The interrupt line: sm8750-erhai.dts pps_cp_irq_default (function gpio, bias-pull-up, drive-strength 2, input).
-    if (irqGpio.open(kIrqGpio)) {
+    if (irqGpio.open(kTlmm, kIrqGpio)) {
         irqGpio.snapshot();
         irq.num("gpio", kIrqGpio);
         irq.num("ctl-found", irqGpio.ctl);
@@ -649,66 +534,69 @@ bool ErhaiPump::frame(uint64_t wokeAt)
     return stepNow;
 }
 
-// A sleep notification with the session's answer: an open session is suspended (sc8547a_suspend) before the system
-// may sleep; without one the pumps are off already. A suspend that cannot stop the pumps yet vetoes a sleep that can
-// be vetoed; one that cannot is answered after one more try once the pumps' watchdog stopped them. Until the system
-// wakes or stays awake nothing runs.
-void ErhaiPump::sleepRequest(uint64_t now, uint64_t &retryAt)
+// Power-tree sleep (setPowerState(kOff), only on real s2idle — never on Full->DarkWake where
+// ErhaiPower holds kPMCPUAssertion so charging keeps running with the display off): suspend any open
+// pump session, publish the stopped status back to ErhaiPower so the PMIC buck is never left suspended,
+// park the worker, and acknowledge.
+void ErhaiPump::sleepRequest(uint64_t now, uint64_t &retryAt, PumpFeed &feed)
 {
     IOLockLock(lock);
-    void *ref = sleepRef;
-    const uint32_t message = sleepMessage;
+    const bool pending = sleepPending;
     IOLockUnlock(lock);
-    if (!ref) {
+    if (!pending) {
         retryAt = 0;
         return;
     }
     if (retryAt && now < retryAt) return;
-    const int ret = usable && status.end == PumpStatus::Running ? session->suspend() : 0;
-    if (ret && message == kIOMessageSystemWillSleep && !retryAt) {
+    const bool wasRunning = usable && status.end == PumpStatus::Running;
+    const int ret = wasRunning ? session->suspend() : 0;
+    if (ret && !retryAt) {
         retryAt = now + kSleepRetryMs;
         return;
     }
-    IOLockLock(lock);
-    if (sleepRef == ref) sleepRef = nullptr;
-    IOLockUnlock(lock);
     retryAt = 0;
-    if (ret && message == kIOMessageCanSystemSleep) {
-        vetoSleepWakeNotification(ref);
-        return;
+    if (wasRunning && session) {
+        status = session->currentStatus();
+        if (ret) {
+            status.delivering = false;
+            status.needsBuckOff = false;
+            if (status.end == PumpStatus::Running) status.end = PumpStatus::Failed;
+        }
+        lastFrameMs = 0;
+        erhai_power_pump_sync(&status, true, &feed);
+        const PumpPower none = {0, 0, 0};
+        erhai_power_pump_power(&none);
     }
     failPendingDp(usbss::kErrBusy, true);
     cpuHold.release(cpuPort);
     if (irqAttached) irqPin.mask();
-    acknowledgeSleepWakeNotification(ref);
+    IOLockLock(lock);
+    const bool ack = sleepPending;
+    sleepPending = false;
+    IOLockUnlock(lock);
+    if (ack) acknowledgeSetPowerState();
 }
 
-IOReturn ErhaiPump::sleepEntry(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t)
+IOReturn ErhaiPump::setPowerState(unsigned long state, IOService *)
 {
-    auto *self = static_cast<ErhaiPump *>(target);
-    auto *note = static_cast<IOPowerStateChangeNotification *>(argument);
-    switch (type) {
-    case kIOMessageCanSystemSleep:
-    case kIOMessageSystemWillSleep:
-        IOLockLock(self->lock);
-        self->sleepRef = note->powerRef;
-        self->sleepMessage = type;
-        IOLockUnlock(self->lock);
-        note->returnValue = kSleepAckUs;
-        self->kick();
-        break;
-    case kIOMessageSystemWillNotSleep:
-    case kIOMessageSystemWillPowerOn:
-    case kIOMessageSystemHasPoweredOn:
-        IOLockLock(self->lock);
-        self->resumed = true;
-        IOLockUnlock(self->lock);
-        self->kick();
-        break;
-    default:
-        break;
+    if (!lock) return sm8750power::kAckNow;
+    if (state != sm8750power::kOff) {
+        IOLockLock(lock);
+        powerSeenOn = true;
+        resumed = true;
+        IOLockUnlock(lock);
+        kick();
+        return sm8750power::kAckNow;
     }
-    return kIOReturnSuccess;
+    IOLockLock(lock);
+    if (!powerSeenOn || quit || finished) {
+        IOLockUnlock(lock);
+        return sm8750power::kAckNow;
+    }
+    sleepPending = true;
+    IOLockUnlock(lock);
+    kick();
+    return kSleepAckUs;
 }
 
 // ErhaiPower's worker, when the model's want changed.
@@ -855,7 +743,6 @@ void ErhaiPump::run()
     setUp();
     if (switchPresent) __atomic_store_n(&gUsbssOwner, this, __ATOMIC_RELEASE);
     erhai_power_pump_attach(wakeEntry, this);
-    sleepNotifier = registerSleepWakeInterest(sleepEntry, this);
     PumpFeed feed = {};
     bool stepDue = true;
     uint64_t nextAt = 0;         // absolute time of the next step(), 0 none
@@ -882,7 +769,7 @@ void ErhaiPump::run()
             irqPin.arm();
             if (frame(wokeAt)) stepDue = true;
         }
-        sleepRequest(uptimeMs(), sleepRetryAt);
+        sleepRequest(uptimeMs(), sleepRetryAt, feed);
         if (!held) handleDpRequest();
         erhai_power_pump_sync(&status, false, &feed);
         if (usable && !held && (stepDue || (nextAt && mach_absolute_time() >= nextAt))) {
@@ -920,10 +807,6 @@ void ErhaiPump::run()
         if (sleepRetryAt) sooner(sleepRetryAt);
         sleepUntil(seen, deadline);
     }
-    if (sleepNotifier) {
-        sleepNotifier->remove();
-        sleepNotifier = nullptr;
-    }
     __atomic_store_n(&gUsbssOwner, nullptr, __ATOMIC_RELEASE);
     failPendingDp(usbss::kErrNoDev);
     // Drain any in-flight erhai_usbss_set_dp_mode caller before tearDown() releases the I2C bus and lock.
@@ -960,11 +843,7 @@ void ErhaiPump::tearDown()
     if (irqAttached) irqPin.mask();
     irqPin.ok = false;
     Bus *const buses[] = {&pumps[0], &pumps[1], &usbss};
-    for (Bus *b : buses) {
-        b->give();
-        b->sda.close();
-        b->scl.close();
-    }
+    for (Bus *b : buses) b->close();
     if (irqGpio.regs) irqGpio.write(0, irqGpio.ctl);
     irqGpio.close();
 }
@@ -994,6 +873,11 @@ bool ErhaiPump::start(IOService *provider)
     p.num("ExtendedResult", uint32_t(a));
     p.num("PrecedenceResult", uint32_t(b));
     p.publish(this, "PumpThread");
+    // Join the power tree rather than registerSleepWakeInterest (gIOGeneralInterest / LegacyApp):
+    // LegacyApp receives kIOMessageSystemWillSleep on Full->DarkWake transitions (Capabilities 15->9),
+    // which would suspend fast-charge pumps while ErhaiPower holds kPMCPUAssertion to keep charging.
+    powerJoined = sm8750power::join(this) == kIOReturnSuccess;
+    if (!powerJoined) PMstop();
     registerService();
     return true;
 }
@@ -1007,11 +891,15 @@ void ErhaiPump::stop(IOService *provider)
         kick();
         IOLockLock(lock);
         while (!finished) IOLockSleep(lock, &finished, THREAD_UNINT);
-        void *ref = sleepRef;
-        sleepRef = nullptr;
+        const bool ack = sleepPending;
+        sleepPending = false;
         IOLockUnlock(lock);
-        if (ref) acknowledgeSleepWakeNotification(ref);
+        if (ack) acknowledgeSetPowerState();
         threadStarted = false;
+    }
+    if (powerJoined) {
+        PMstop();
+        powerJoined = false;
     }
     cpuHold.release(cpuPort);
     IOService::stop(provider);

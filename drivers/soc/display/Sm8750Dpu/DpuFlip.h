@@ -237,6 +237,7 @@ enum class State : uint8_t { off, ready, failed };
 
 struct Latch {
   bool ok = false;
+  bool waited = false;
   uint32_t us = 0, irqs = 0, slices = 0, flush = 0;
   uint64_t latchTimeAbs = 0, latchSeq = 0;
 };
@@ -508,7 +509,7 @@ class Flipper {
       }
     }
   }
-  Latch flushCombined(const Target *baseNext, const cursor::Target *curNext)
+  Latch flushCombined(const Target *baseNext, const cursor::Target *curNext, int nextBaseSlot = -1, int nextCurSlot = -1)
   {
     const uint32_t baseFlush = baseNext ? path.flushMask : 0u;
     const uint32_t curFlush = (curNext && cursorReady) ? cursor::flushMask(cursorProgrammed, cursorProgrammedValid, *curNext) : 0u;
@@ -518,6 +519,8 @@ class Flipper {
       l.ok = true;
       return l;
     }
+    if (baseNext && nextBaseSlot >= 0) slots.pending = nextBaseSlot;
+    if (curNext && nextCurSlot >= 0) cursorSlots.pending = nextCurSlot;
     const uint64_t beforeSeq = hw.lastVsyncSeq();
     vsyncOn();
     if (baseNext) programBase(*baseNext);
@@ -530,19 +533,20 @@ class Flipper {
     hw.barrier();
     hw.wr(path.flushPa(), mask);
     hw.barrier();
-    const Latch l = waitLatch(beforeSeq, mask);
+    Latch l = waitLatch(beforeSeq, mask);
+    l.waited = true;
     vsyncOff();
     if (l.ok) {
       if (baseNext) current = *baseNext;
       if (curNext && curFlush) {
-        cursorCurrent = *curNext;
+        cursorCurrent = cursorProgrammed;
         cursorCurrent.dirtyPixels = false;
       }
       unlatched = false;
       pendingFlushMask = 0;
     } else {
       unlatched = true;
-      pendingFlushMask = mask;
+      pendingFlushMask |= mask;
     }
     return l;
   }
@@ -552,7 +556,8 @@ class Flipper {
     const uint64_t beforeSeq = hw.lastVsyncSeq();
     vsyncOn();
     program(t);
-    const Latch l = waitLatch(beforeSeq, path.flushMask);
+    Latch l = waitLatch(beforeSeq, path.flushMask);
+    l.waited = true;
     vsyncOff();
     if (l.ok) {
       current = t;
@@ -560,7 +565,7 @@ class Flipper {
       pendingFlushMask = 0;
     } else {
       unlatched = true;
-      pendingFlushMask = path.flushMask;
+      pendingFlushMask |= path.flushMask;
     }
     return l;
   }
@@ -943,7 +948,7 @@ class Flipper {
     int slot = -1;
     cursor::Target target{};
   };
-  uint32_t prepareCursor(const Sm8750DpuCursorRequest &c, PreparedCursor &out)
+  uint32_t prepareCursor(const Sm8750DpuCursorRequest &c, PreparedCursor &out, bool dirtyPixels = false)
   {
     out = {};
     if (c.op == kSm8750DpuCursorKeep) return kSm8750DpuFlipShown;
@@ -1008,7 +1013,7 @@ class Flipper {
     ++st.cursorCleans;
     const uint32_t iova = smmu::cursorSlotIova(unsigned(cs)) + uint32_t(c.offset);
     out.target = cursor::plan(iova, uint32_t(c.rowBytes), uint32_t(c.width), uint32_t(c.height), c.panelX, c.panelY,
-                              c.glyphX, c.glyphY, c.glyphW, c.glyphH, false);
+                              c.glyphX, c.glyphY, c.glyphW, c.glyphH, dirtyPixels);
     out.apply = true;
     out.slot = out.target.visible() ? cs : -1;
     return kSm8750DpuFlipShown;
@@ -1019,10 +1024,11 @@ class Flipper {
     r.latchUs = r.workUs = 0;
     if (state != State::ready || !cursorReady || slots.shown < 0) return refuse(r, kSm8750DpuFlipOff);
     PreparedCursor pc{};
-    const uint32_t curErr = prepareCursor(r.cursor, pc);
+    const uint32_t curErr = prepareCursor(r.cursor, pc, true);
     if (curErr != kSm8750DpuFlipShown) return refuse(r, curErr);
     const bool curChanged = pc.apply && (!cursorProgrammedValid || !cursorCurrent.sameGeometry(pc.target) ||
-                                         !cursorProgrammed.sameGeometry(pc.target) || cursorSlots.pending >= 0);
+                                         !cursorProgrammed.sameGeometry(pc.target) || pc.target.dirtyPixels ||
+                                         cursorSlots.pending >= 0);
     if (!curChanged) {
       r.result = kSm8750DpuFlipShown;
       r.workUs = uint32_t(hw.nowUs() - t0);
@@ -1030,9 +1036,8 @@ class Flipper {
       summary(false);
       return r.result;
     }
-    if (pc.slot >= 0) cursorSlots.pending = pc.slot;
     const uint64_t p0 = hw.nowUs();
-    const Latch l = flushCombined(nullptr, &pc.target);
+    const Latch l = flushCombined(nullptr, &pc.target, -1, pc.slot);
     r.latchUs = l.us;
     const uint32_t f = fsr();
     if (f & smmu::kFsrFaults) {
@@ -1135,13 +1140,14 @@ class Flipper {
     if (action == CleanEpoch::Action::refused) return refuse(r, kSm8750DpuFlipClean);
     const uint64_t cleanUs = hw.nowUs() - c0;
     PreparedCursor pc{};
-    const uint32_t curErr = prepareCursor(r.cursor, pc);
+    const uint32_t curErr = prepareCursor(r.cursor, pc, false);
     if (curErr != kSm8750DpuFlipShown) return refuse(r, curErr);
     const Target t{smmu::slotIova(unsigned(s)) + uint32_t(r.offset), uint32_t(r.rowBytes), true, r.sourceX, r.sourceY, sw, sh};
     const bool baseChanged = !(s == slots.shown && sameTarget(current, t) && programmedValid && sameTarget(programmed, t));
-    const bool curChanged = pc.apply && (!cursorProgrammedValid || !cursorCurrent.sameGeometry(pc.target) ||
-                                         !cursorProgrammed.sameGeometry(pc.target) || cursorSlots.pending >= 0);
-    if (!baseChanged && !curChanged) {
+    const bool curNewProgram = pc.apply && (!cursorProgrammedValid || !cursorProgrammed.sameGeometry(pc.target) ||
+                                            cursorSlots.pending >= 0);
+    const bool curNeedsWait = pc.apply && (curNewProgram || !cursorCurrent.sameGeometry(pc.target));
+    if (!baseChanged && !curNeedsWait) {
       ++st.reshows;
       st.recordCleanShown(action);
       if (cfg.cadenceS) ++cad.reshows;
@@ -1153,10 +1159,9 @@ class Flipper {
       summary(false);
       return r.result;
     }
-    if (baseChanged) slots.pending = s;
-    if (curChanged && pc.slot >= 0) cursorSlots.pending = pc.slot;
     const uint64_t p0 = hw.nowUs();
-    const Latch l = flushCombined(baseChanged ? &t : nullptr, curChanged ? &pc.target : nullptr);
+    const Latch l = flushCombined(baseChanged ? &t : nullptr, curNewProgram ? &pc.target : nullptr,
+                                  baseChanged ? s : -1, curNewProgram ? pc.slot : -1);
     r.latchUs = l.us;
     const uint32_t f = fsr();
     if (f & smmu::kFsrFaults) {
@@ -1174,14 +1179,18 @@ class Flipper {
       slots.shown = s;
       slots.pending = -1;
     }
-    if (curChanged) {
+    if (curNewProgram) {
       cursorSlots.shown = pc.slot;
       cursorSlots.pending = -1;
       ++st.cursorFlips;
     }
-    r.latched = 1;
-    r.latchTimeAbs = l.latchTimeAbs;
-    r.latchSeq = l.latchSeq;
+    if (l.waited) {
+      r.latched = 1;
+      r.latchTimeAbs = l.latchTimeAbs;
+      r.latchSeq = l.latchSeq;
+      st.latchUs += l.us;
+      if (l.us > st.latchMaxUs) st.latchMaxUs = l.us;
+    }
     const uint64_t work = p0 - t0;   // map + clean: the CPU's part (the latch is a wait)
     if (cfg.cadenceS && baseChanged) cadenceFlip(hw.nowUs(), t0, cleanUs, l.us, work);
     r.result = kSm8750DpuFlipShown;
@@ -1190,8 +1199,6 @@ class Flipper {
     else ++st.reshows;
     st.recordCleanShown(action);
     ++st.windowFlips;
-    st.latchUs += l.us;
-    if (l.us > st.latchMaxUs) st.latchMaxUs = l.us;
     st.workUs += work;
     st.copyUs += r.copyUs ? r.copyUs : 39000;
     if (baseChanged && st.flips <= cfg.detailFlips)
@@ -1209,7 +1216,8 @@ class Flipper {
     r.latchUs = r.workUs = 0;
     const bool baseBoot = sameTarget(current, Target{}) && programmedValid && sameTarget(programmed, Target{}) && slots.pending < 0;
     const bool curHidden = !cursorReady ||
-                           (cursorProgrammedValid && !cursorCurrent.visible() && !cursorProgrammed.visible() && cursorSlots.pending < 0);
+                           (cursorProgrammedValid && !cursorCurrent.visible() && !cursorProgrammed.visible() &&
+                            cursorSlots.pending < 0);
     if (baseBoot && curHidden) return r.result;
     if (state != State::ready) return r.result = kSm8750DpuFlipOff;
     const Target boot{};

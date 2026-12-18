@@ -21,6 +21,12 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
+#if __has_include(<new>)
+#include <new>
+#else
+// The kernel has no <new>: XNU's own forward declaration (libkern/c++/safe_allocation.h).
+void *operator new(size_t, void *) noexcept;
+#endif
 #include <Sm8750PowerContract.h>
 #define SM8750_WCN_RAILS_KERNEL
 #include <Sm8750WcnRails.h>
@@ -858,7 +864,7 @@ class Sm8750Bluetooth : public IOService {
   int fBootError = EAGAIN;
   IOService *fRadio = nullptr;
   uint64_t fNextStats = 0;
-  uint64_t fTxPackets = 0, fRxPackets = 0, fCompletions = 0, fLeReports = 0;
+  uint64_t fTxPackets = 0, fRxPackets = 0, fCompletions = 0, fLeReports = 0, fShimRxDelivered = 0;
   // The LE link's events (bt-lemask1): connections (LE [Enhanced] Connection Complete), Data Length Change, PHY Update Complete,
   // Disconnection Complete; the first few are logged with status/handle/reason only (never an address).
   uint64_t fLeConnections = 0, fLeLengthChanges = 0, fLePhyUpdates = 0, fDisconnections = 0, fLinkEventsLogged = 0;
@@ -898,11 +904,12 @@ bool Sm8750Bluetooth::start(IOService *provider)
     return true;
   }
   {
-    fShim = static_cast<ErhaiBtHciShim *>(IOMallocZeroData(sizeof(ErhaiBtHciShim)));
-    if (!fShim) {
+    void *shimMem = IOMallocZeroData(sizeof(ErhaiBtHciShim));
+    if (!shimMem) {
       stage(-1, "no HCI shim buffer");
       return true;
     }
+    fShim = ::new (shimMem) ErhaiBtHciShim();
     fShim->resetController();
     if (!publishRadio()) {
       stage(-500, "bt-path1: no valid address or bluetooth service; the H4 endpoint stays absent");
@@ -935,6 +942,7 @@ void Sm8750Bluetooth::stop(IOService *provider)
   fUartIrq.destroy();
   if (fTransport) qbt_transport_unregister_sysctls();
   if (fShim) {
+    fShim->~ErhaiBtHciShim();
     IOFreeData(fShim, sizeof(ErhaiBtHciShim));
     fShim = nullptr;
   }
@@ -1077,13 +1085,17 @@ void Sm8750Bluetooth::pump()
     if (!attached) fShim->resetSession();
     fSessionActive = attached;
   }
+  auto deliverToTty = [&](const uint8_t *buf, size_t len) -> size_t {
+    const size_t n = qbt_transport_receive(buf, uint32_t(len));
+    fShimRxDelivered += n;
+    return n;
+  };
   auto drainShimRx = [&]() {
     if (fShim->rxFramer.pos != 0 || !fShim->rxAvailable()) return;
-    (void)fShim->drainRx([](const uint8_t *buf, size_t len) -> size_t {
-      return qbt_transport_receive(buf, uint32_t(len));
-    });
+    (void)fShim->drainRx(deliverToTty);
   };
   auto flush = [&]() {
+    (void)fShim->drainHeldRx(deliverToTty);
     drainShimRx();
     if (p.rawHave > fObserved) {
       fRxDecoder.feed(gStream + fObserved, p.rawHave - fObserved, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
@@ -1177,8 +1189,12 @@ void Sm8750Bluetooth::pump()
     setProperty("sm8750-bt-h4-disconnections", fDisconnections, 64);
     setProperty("sm8750-bt-h4-le-masks", fShim->leMaskCount, 64);
     setProperty("sm8750-bt-h4-le-masks-patched", fShim->leMaskPatched, 64);
+    setProperty("sm8750-bt-h4-le-mask-from", fShim->lastLeMaskFrom, 64);
+    setProperty("sm8750-bt-h4-le-mask-to", fShim->lastLeMaskTo, 64);
+    setProperty("sm8750-bt-h4-le-ready-synth", fShim->leReadySynth, 64);
     setProperty("sm8750-bt-vsc-count", fShim->vscCount, 64);
     setProperty("sm8750-bt-h4-le-pb-fixed", fShim->leAclPbFixed, 64);
+    setProperty("sm8750-bt-h4-adv-rand-replayed", fShim->advRandReplayed, 64);
     fUartIrq.publish(this);
     setProperty("sm8750-bt-h4-backpressure", p.backpressurePolls, 64);
     const auto &framing = fRxDecoder.stats();
@@ -1366,17 +1382,22 @@ void Sm8750Bluetooth::run()
     bool slept = false, fastYield = false;
     if (fTransport && !fBootError && gB.up && !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE)) {
       const uint32_t obs = fUartIrq.wake.load();
-      const uint64_t rxBefore = gB.port.rxBytes, txBefore = fTxPackets;
+      const uint64_t rxBefore = gB.port.rxBytes, txBefore = fTxPackets, shimBefore = fShimRxDelivered;
       pump();
       const bool rxPending = (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
       const bool drainPending = __atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE) != 0;
+      const bool attached = qbt_transport_active();
+      const bool txWork = attached && fShim->hasTxWork();
       const bool idle = !fWant && !fPowerRequest && !fSuspended && !fBootError &&
                         !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE) &&
-                        !gB.port.rawHave && !qbt_transport_tx_pending() && !drainPending;
+                        !gB.port.rawHave && !qbt_transport_tx_pending() &&
+                        !txWork && !fShim->hasDrainableRx() && !drainPending;
       slept = fUartIrq.sleepIfIdle(idle, obs, rxPending);
       const bool rxNow = !slept && !fSuspended && gB.uart.clocked &&
                          (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
+      // Never put stalled/backpressured shim RX buffers into fastYield: let IOSleep(1) pace retries.
       fastYield = !slept && (gB.port.rxBytes != rxBefore || fTxPackets != txBefore ||
+                             fShimRxDelivered != shimBefore || txWork ||
                              fWant || fPowerRequest || fSuspended ||
                              fUartIrq.wake.load() != obs ||
                              (rxNow && gB.port.rawHave < gB.port.rawCap));

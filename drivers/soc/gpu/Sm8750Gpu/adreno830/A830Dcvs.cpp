@@ -68,7 +68,7 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     haveSample_=false;down_=saturated_=0;raisedLast_=false;idle_=false;
     wakeUntil_=touchUntil_=lateUntil_=0;lateLevel_=0;lastBusyPermille_=0;windowBusyNs_=0;
     submits_=seenSubmits_=vsyncs_=windowVsyncs_=late_=seenLate_=underrunTotal_=seenUnderruns_=0;
-    lastSubmitNs_=lastVsyncNs_=lastWindow_=0;touchPrimed_=false;
+    lastSubmitNs_=lastVsyncNs_=lastWindow_=0;touchPrimed_=false;inputEvents_=inputSeen_=0;
     boostKhz_=0;boostUntilNs_=0;
     seenSeqno_=power->submittedSeqno();hookedSubmits_=0;
     nextStatus_=nextWatchdog_=0;residencyStart_=statusStart_=lastAccount_=0;statusBusyNs_=statusNs_=0;
@@ -214,6 +214,12 @@ void A830Dcvs::noteSubmit()
     else if(__atomic_load_n(&level_,__ATOMIC_ACQUIRE)<=1)__atomic_fetch_add(&stats_.lowSubmits,1u,__ATOMIC_RELAXED);
     /* First work after idle: let the thread apply the wake boost now instead of at the next window. */
     if(__atomic_load_n(&idle_,__ATOMIC_ACQUIRE))env_.wake(env_.context);
+}
+
+void A830Dcvs::noteInput()
+{
+    __atomic_fetch_add(&inputEvents_,1u,__ATOMIC_RELEASE);
+    env_.wake(env_.context);
 }
 
 void A830Dcvs::noteVsync()
@@ -413,9 +419,11 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         if(nextDeadlineTrigger && nextDeadlineTrigger<next)next=nextDeadlineTrigger;
         if(deadlineBoostUntil_>now && deadlineBoostUntil_<next)next=deadlineBoostUntil_;
 #ifdef ADRENO830_MACOS
-        /* A boost ends on time, not at the stretched idle window (up to 250 ms later). */
+        /* Boosts end on time, not at the stretched idle window (up to 250 ms later). */
         const uint64_t boostEnd=__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE);
         if(boostEnd>now && boostEnd<next)next=boostEnd;
+        if(touchUntil_>now && touchUntil_<next)next=touchUntil_;
+        if(wakeUntil_>now && wakeUntil_<next)next=wakeUntil_;
 #endif
     } else {
         /* Asleep (or being recovered): no register, no vote. The GPU is idle, so the governor sits at the floor and
@@ -432,12 +440,15 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         __atomic_store_n(&idle_,true,__ATOMIC_RELEASE);
         const uint8_t level=wanted(now);
         power_->setTarget(level,busOf(level));
+#ifndef ADRENO830_MACOS
         /* Asleep: look at the touch counter every window so the pre-wake hides the wake in the finger's movement (not while the
-         * display is off under the screen rule: touches do not wake the GPU then, and the display's ticks wake this thread). */
+         * display is off under the screen rule: touches do not wake the GPU then, and the display's ticks wake this thread).
+         * On macOS, input kexts wake the thread directly through sm8750_gpu_input_boost(), so slumber never polls. */
         if(power_->phase()==A830PowerSlumber && power_->config().touchPrewake && !power_->screenOff()) {
             const uint64_t touchNext=now+ms(config_.windowMs);
             if(touchNext<next)next=touchNext;
         }
+#endif
     }
     /* 5. Hang watchdog every 500 ms while work is in flight. */
     if(recovery_) {
@@ -463,9 +474,12 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
 void A830Dcvs::sampleTouch(uint64_t now)
 {
     const uint32_t touches=pagani_input_touch_events;
-    if(!touchPrimed_) {touchSeen_=touches;touchPrimed_=true;return;}
-    if(touches==touchSeen_)return;
-    touchSeen_=touches;
+    const uint32_t inputs=__atomic_load_n(&inputEvents_,__ATOMIC_ACQUIRE);
+    bool fired=false;
+    if(!touchPrimed_) {touchSeen_=touches;touchPrimed_=true;}
+    else if(touches!=touchSeen_) {touchSeen_=touches;fired=true;}
+    if(inputs!=inputSeen_) {inputSeen_=inputs;fired=true;}
+    if(!fired)return;
     /* The screen rule: touches on the dark display neither boost nor pre-wake (A830PowerState::noteTouch ignores them too). */
     if(power_->config().screenSlumber!=A830SlumberOff && power_->screenOff())return;
     ++stats_.touches;
@@ -649,7 +663,10 @@ void A830Dcvs::checkDeadlineBoost(uint64_t now,uint64_t *nextTrigger)
         }
     }
     if(triggered && config_.governor) {
-        const uint8_t baseLevel=max8(level_,wanted(now));
+        /* Double from wantedLevel(now, includeWake=false) so transient non-input wakeBoost is not ratcheted
+         * by an idle repaint landing inside deadlineLeadMs, while policy, floor, touchBoost, lateLevel,
+         * requestBoost, and prior deadlineBoost all escalate on the first missed deadline. */
+        const uint8_t baseLevel=wantedLevel(now,false);
         const uint64_t doubledKhz=uint64_t(khz(baseLevel))*2u;
         const uint32_t targetKhz=doubledKhz>0xFFFFFFFFull?0xFFFFFFFFu:uint32_t(doubledKhz);
         const uint8_t boost=min8(levelAtLeast(targetKhz),ceiling());
@@ -688,11 +705,11 @@ void A830Dcvs::steer(uint64_t now)
     vote(now,level,bus,lastBusyPermille_);
 }
 
-uint8_t A830Dcvs::wanted(uint64_t now) const
+uint8_t A830Dcvs::wantedLevel(uint64_t now,bool includeWake) const
 {
     if(!config_.governor)return fixedLevel();
     uint8_t level=policy_;
-    if(now<wakeUntil_)level=max8(level,levelAtLeast(config_.wakeBoostKhz));
+    if(includeWake && now<wakeUntil_)level=max8(level,levelAtLeast(config_.wakeBoostKhz));
     if(now<touchUntil_)level=max8(level,levelAtLeast(config_.touchBoostKhz));
     if(now<lateUntil_)level=max8(level,lateLevel_);
     if(deadlineBoostActive(now))level=max8(level,deadlineBoostLevel_);
@@ -700,6 +717,11 @@ uint8_t A830Dcvs::wanted(uint64_t now) const
     level=max8(level,floor_);
     /* The ceilings win over every boost. */
     return level>ceiling()?ceiling():level;
+}
+
+uint8_t A830Dcvs::wanted(uint64_t now) const
+{
+    return wantedLevel(now,true);
 }
 
 void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille)
@@ -929,6 +951,11 @@ extern "C" void adreno830_dcvs_underruns(uint32_t total)
 extern "C" void adreno830_dcvs_submit(void)
 {
     if(A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE))dcvs->noteSubmit();
+}
+
+extern "C" void sm8750_gpu_input_boost(void)
+{
+    if(A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE))dcvs->noteInput();
 }
 
 extern "C" void adreno830_dcvs_park(void)

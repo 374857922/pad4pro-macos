@@ -148,7 +148,7 @@ class TestOpd2409BoardRegistry(unittest.TestCase):
         opd_raw = tomllib.loads((REPO / 'boards/opd2409/board.toml').read_text(encoding='utf-8'))
         shared_sections = (
             'payload', 'usb', 'display', 'tlmm', 'wifi', 'adsp', 'audio', 'power',
-            'thermal', 'desktop', 'keyboard', 'input', 'rtc', 'reset', 'sleep',
+            'stylus', 'thermal', 'desktop', 'keyboard', 'input', 'rtc', 'reset', 'sleep',
             'video', 'sensors', 'camera', 'gpu', 'boot',
         )
         for sec in shared_sections:

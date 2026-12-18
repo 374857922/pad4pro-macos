@@ -22,6 +22,7 @@ HeRadio makeHeRadio(bool allow160 = true)
   r.macRange = {5180, 5885};
   r.halRange = {5180, 5885};
   r.maxWidth = allow160 ? 3u : 2u;
+  r.vht5 = 0x339b79f2u;
   r.txChains = 3u;
   r.rxChains = 3u;
   r.nssRatio = 5u;  // enable=1, ratio=WMI_NSS_RATIO_1_NSS (2)
@@ -52,7 +53,8 @@ RegDomain makeReg5g(bool allow160)
   return d;
 }
 
-std::vector<uint8_t> buildHeBeacon(bool he160, bool withHeOpVht = true)
+std::vector<uint8_t> buildHeBeacon(bool he160, bool withHeOpVht = true, bool withHeCap = true, bool withHeOp = true,
+                                   uint8_t bssColor = 0x2a)
 {
   std::vector<uint8_t> f(kDot11HeaderBytes + kDot11BeaconFixedBytes, 0);
   f[0] = uint8_t(kDot11FcTypeManagement | kDot11SubtypeBeacon);
@@ -97,45 +99,48 @@ std::vector<uint8_t> buildHeBeacon(bool he160, bool withHeOpVht = true)
   // WMM IE
   addIe(kDot11ElementVendor, {0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x80});
 
-  // HE Capabilities IE (Ext ID 35)
-  std::vector<uint8_t> heCap;
-  heCap.push_back(kHeExtCapId);
-  const uint8_t mac[6] = {0x05, 0x08, 0x00, 0x18, 0x00, 0x00};  // AMPDU exp ext = 3 -> maxMpdu = 2^23-1
-  heCap.insert(heCap.end(), mac, mac + 6);
-  uint8_t phy[11] = {};
-  phy[0] = uint8_t(kHePhyCap0Bw80 | (he160 ? kHePhyCap0Bw160 : 0u));
-  phy[2] = 0x40u;  // UL_MU_FULL_MU_MIMO
-  phy[3] = 0x80u;  // SU_BEAMFORMER
-  phy[4] = 0x02u;  // MU_BEAMFORMER
-  phy[6] = 0x80u;  // PPE present
-  heCap.insert(heCap.end(), phy, phy + 11);
-  // MCS <=80 (rx/tx = 0xfffa)
-  heCap.push_back(0xfa); heCap.push_back(0xff); heCap.push_back(0xfa); heCap.push_back(0xff);
-  if (he160) {
+  if (withHeCap) {
+    // HE Capabilities IE (Ext ID 35)
+    std::vector<uint8_t> heCap;
+    heCap.push_back(kHeExtCapId);
+    const uint8_t mac[6] = {0x05, 0x08, 0x00, 0x18, 0x00, 0x00};  // AMPDU exp ext = 3 -> maxMpdu = 2^23-1
+    heCap.insert(heCap.end(), mac, mac + 6);
+    uint8_t phy[11] = {};
+    phy[0] = uint8_t(kHePhyCap0Bw80 | (he160 ? kHePhyCap0Bw160 : 0u));
+    phy[2] = 0x40u;  // UL_MU_FULL_MU_MIMO
+    phy[3] = 0x80u;  // SU_BEAMFORMER
+    phy[4] = 0x02u;  // MU_BEAMFORMER
+    phy[6] = 0x80u;  // PPE present
+    heCap.insert(heCap.end(), phy, phy + 11);
+    // MCS <=80 (rx/tx = 0xfffa)
     heCap.push_back(0xfa); heCap.push_back(0xff); heCap.push_back(0xfa); heCap.push_back(0xff);
+    if (he160) {
+      heCap.push_back(0xfa); heCap.push_back(0xff); heCap.push_back(0xfa); heCap.push_back(0xff);
+    }
+    const uint32_t ppet[8] = {0x1c7u, 0x1c7u};
+    uint8_t ppeBuf[25] = {};
+    const uint32_t ppeLen = wmiHeGenPpe(1, 0x3, ppet, ppeBuf, sizeof ppeBuf);
+    heCap.insert(heCap.end(), ppeBuf, ppeBuf + ppeLen);
+    addIe(kHeExtensionId, heCap);
   }
-  const uint32_t ppet[8] = {0x1c7u, 0x1c7u};
-  uint8_t ppeBuf[25] = {};
-  const uint32_t ppeLen = wmiHeGenPpe(1, 0x3, ppet, ppeBuf, sizeof ppeBuf);
-  heCap.insert(heCap.end(), ppeBuf, ppeBuf + ppeLen);
-  addIe(kHeExtensionId, heCap);
-
-  // HE Operation IE (Ext ID 36)
-  std::vector<uint8_t> heOp;
-  heOp.push_back(kHeExtOpId);
-  // params bits: 0x01 (default PE), 0x4000 (VHT op present in bit 14 = byte 2 bit 6), BSS color byte 4 = 0x2a
-  const uint32_t params = (withHeOpVht ? (1u << 14) : 0u) | (0x2au << 24) | 0x01u;
-  heOp.push_back(uint8_t(params));
-  heOp.push_back(uint8_t(params >> 8));
-  heOp.push_back(uint8_t(params >> 16));
-  heOp.push_back(uint8_t(params >> 24));
-  heOp.push_back(0xfc); heOp.push_back(0xff);  // basic MCS: 1-SS MCS 0-7
-  if (withHeOpVht) {
-    heOp.push_back(1);
-    heOp.push_back(42);
-    heOp.push_back(uint8_t(he160 ? 50 : 0));
+  if (withHeOp) {
+    // HE Operation IE (Ext ID 36)
+    std::vector<uint8_t> heOp;
+    heOp.push_back(kHeExtOpId);
+    // params bits: 0x01 (default PE), 0x4000 (VHT op present in bit 14 = byte 2 bit 6), BSS color byte 4
+    const uint32_t params = (withHeOpVht ? (1u << 14) : 0u) | (uint32_t(bssColor) << 24) | 0x01u;
+    heOp.push_back(uint8_t(params));
+    heOp.push_back(uint8_t(params >> 8));
+    heOp.push_back(uint8_t(params >> 16));
+    heOp.push_back(uint8_t(params >> 24));
+    heOp.push_back(0xfc); heOp.push_back(0xff);  // basic MCS: 1-SS MCS 0-7
+    if (withHeOpVht) {
+      heOp.push_back(1);
+      heOp.push_back(42);
+      heOp.push_back(uint8_t(he160 ? 50 : 0));
+    }
+    addIe(kHeExtensionId, heOp);
   }
-  addIe(kHeExtensionId, heOp);
 
   return f;
 }
@@ -315,6 +320,7 @@ void testStaHeJoinSequence()
   env.reg = &reg;
   env.heRadio = &radio;
   env.svc11ax = true;
+  env.fwVhtCaps = 0;  // heRadio->vht5 (WMI_TAG_MAC_PHY_CAPABILITIES.vht_cap_info_5g) drives ownVhtCap even when legacy word 11 is 0
   env.frame[kStaFrameAuth] = StaDma{authBuf, 0x1000, sizeof authBuf};
   env.frame[kStaFrameAssoc] = StaDma{assocBuf, 0x2000, sizeof assocBuf};
   env.frame[kStaFrameDeauth] = StaDma{deauthBuf, 0x3000, sizeof deauthBuf};
@@ -326,7 +332,7 @@ void testStaHeJoinSequence()
   assert(staSetProfile(sta, ssid, 7, Sm8750WifiSecOpen, nullptr));
 
   std::vector<uint32_t> cmds;
-  uint32_t txCookie = 0;
+  uint32_t txCookie = 0, assocLen = 0;
   uint64_t t = 100;
   auto stepCmd = [&](std::vector<uint8_t> &msg) {
     const uint32_t id = wmiEventId(msg.data(), uint32_t(msg.size()));
@@ -372,6 +378,7 @@ void testStaHeJoinSequence()
         ans[0] = uint8_t(kDot11FcTypeManagement | kDot11Auth);
         ans[kDot11HeaderBytes + 2] = 2;  // authSeq = 2
       } else {
+        assocLen = wmiGet(mc, 5);
         ans[0] = uint8_t(kDot11FcTypeManagement | kDot11AssocResponse);
         ans[kDot11HeaderBytes + 4] = 5;  // AID = 5
       }
@@ -403,6 +410,72 @@ void testStaHeJoinSequence()
   }
   assert(sta.step == kStaAssociated);
   assert(sta.heMuSent && sta.peerAssocSent);
+  const uint32_t expectedVht = ownVhtCapFromFw(0x339b79f2u);
+  assert(sta.phy.ownVhtCap == expectedVht);
+  // Inspect serialized wire Assoc Request in assocBuf to verify VHT Capabilities Info carries heRadio->vht5.
+  assert(assocLen > kDot11HeaderBytes + 4 && assocLen <= sizeof assocBuf);
+  bool foundVhtIe = false;
+  for (uint32_t pos = kDot11HeaderBytes + 4; pos + 2 <= assocLen;) {
+    const uint8_t ieId = assocBuf[pos], ieLen = assocBuf[pos + 1];
+    assert(pos + 2 + ieLen <= assocLen);
+    if (ieId == kDot11ElementVhtCap) {
+      assert(ieLen == kDot11VhtCapBytes);
+      const uint32_t wireVht = uint32_t(assocBuf[pos + 2]) | uint32_t(assocBuf[pos + 3]) << 8 |
+                               uint32_t(assocBuf[pos + 4]) << 16 | uint32_t(assocBuf[pos + 5]) << 24;
+      assert(wireVht == expectedVht);
+      foundVhtIe = true;
+    }
+    pos += 2u + ieLen;
+  }
+  assert(foundVhtIe);
+}
+
+void testScanAddMergesHe()
+{
+  ScanListWith<4> scan;
+  auto makeRx = [](const std::vector<uint8_t> &frame, int32_t signalDbm) {
+    WmiMgmtRx rx;
+    rx.freq = 5180;
+    rx.channel = 36;
+    rx.signalDbm = signalDbm;
+    rx.frame = frame.data();
+    rx.bytes = uint32_t(frame.size());
+    return rx;
+  };
+  // First frame for the BSSID has only VHT elements.
+  const auto vhtBeacon = buildHeBeacon(false, true, false, false);
+  ScanEntry *entry = scanAdd(scan, makeRx(vhtBeacon, -55));
+  assert(entry && scan.count == 1 && !entry->he.seen && !entry->heOp.seen);
+
+  const HeRadio radio = makeHeRadio(true);
+  const RegDomain reg160 = makeReg5g(true);
+  assert(phyChoose(*entry, kPhyHe, 2, true, 5180, &radio, true, &reg160, true).kind == kPhyVht);
+
+  // Subsequent probe response for the same BSSID brings HE Capabilities and HE Operation (160 MHz, BSS color 0x2a).
+  auto heProbe = buildHeBeacon(true, true, true, true, 0x2a);
+  heProbe[0] = uint8_t(kDot11FcTypeManagement | kDot11SubtypeProbeResponse);
+  entry = scanAdd(scan, makeRx(heProbe, -50));
+  assert(entry && scan.count == 1 && entry->he.seen && entry->heOp.seen);
+  assert((entry->he.phy[0] & kHePhyCap0Bw160) != 0);
+  assert((entry->heOp.params >> 24) == 0x2au && entry->heOp.vht[2] == 50);
+  const PhyChoice upgraded = phyChoose(*entry, kPhyHe, 2, true, 5180, &radio, true, &reg160, true);
+  assert(upgraded.kind == kPhyHe && upgraded.phyMode == kWmiModeHe160);
+
+  // Later beacon updates HE Operation (new BSS color 0x15, 80 MHz VHT op) without losing HE Capabilities.
+  const auto heUpdate = buildHeBeacon(false, true, false, true, 0x15);
+  entry = scanAdd(scan, makeRx(heUpdate, -48));
+  assert(entry && entry->he.seen && entry->heOp.seen);
+  assert((entry->he.phy[0] & kHePhyCap0Bw160) != 0);
+  assert((entry->heOp.params >> 24) == 0x15u && entry->heOp.vht[2] == 0);
+
+  // If the same BSSID advertises a different non-hidden SSID without HE, stale HE elements must be cleared.
+  auto renamedNoHe = buildHeBeacon(false, true, false, false);
+  const size_t ssidOff = kDot11HeaderBytes + kDot11BeaconFixedBytes;
+  assert(renamedNoHe[ssidOff] == kDot11ElementSsid && renamedNoHe[ssidOff + 1] == 7);
+  std::memcpy(&renamedNoHe[ssidOff + 2], "renamed", 7);
+  entry = scanAdd(scan, makeRx(renamedNoHe, -46));
+  assert(entry && scan.count == 1 && entry->ssidLength == 7 && std::memcmp(entry->ssidRaw, "renamed", 7) == 0);
+  assert(!entry->he.seen && !entry->heOp.seen);
 }
 
 }  // namespace
@@ -410,6 +483,7 @@ void testStaHeJoinSequence()
 int main()
 {
   testScanParseAndChoice();
+  testScanAddMergesHe();
   testAssocIeAndWmiBuilders();
   testStaHeJoinSequence();
   return 0;

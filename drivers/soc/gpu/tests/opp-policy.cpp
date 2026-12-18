@@ -143,6 +143,63 @@ static void testDeadlineBoost()
     dcvs.serviceTick(gEnv.now);
     CHECK(dcvs.level()==1);
     adreno830_dcvs_set_ceiling(0);
+
+    // 9. Transient non-input wakeBoost (342 MHz / 50 ms) must not ratchet on the first missed deadline
+    //    even while wakeBoost is already active (level_ == 342 MHz): doubles policy floor 160 -> 342 MHz
+    //    rather than doubling active wakeBoost 342 -> 734 MHz, while a second consecutive miss still escalates.
+    A830DcvsConfig wc;
+    wc.acd=true;wc.sustainKhz=0;wc.initialLevel=1;wc.initialBus=2;
+    wc.wakeBoostKhz=342000;wc.wakeBoostMs=50;wc.touchBoostKhz=734000;wc.touchHoldMs=300;
+    initBin2(power,recovery,dcvs,wc);
+    for(unsigned i=0;i<10;++i) {
+        gEnv.now+=16*Ms;
+        dcvs.serviceTick(gEnv.now);
+    }
+    CHECK(dcvs.level()==1 && dcvs.policyLevel()==1);
+    // Establish active wakeBoost FIRST (steer() sets wakeUntil_ and votes 342 MHz), then trigger a deadline
+    // inside the 50 ms wakeBoost window so pre-fix max8(level_, wanted(now)) would ratchet 342 -> 734 MHz.
+    gOps.lastSubmitted=40;gOps.retired=39;
+    dcvs.noteSubmit();
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.stats().wakeBoosts==1 && dcvs.khz(dcvs.level())==342000);
+    gEnv.now+=5*Ms;
+    dcvs.noteFenceDeadline(40,gEnv.now+1*Ms);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.stats().deadlineBoosts==1);
+    CHECK(dcvs.khz(dcvs.level())==342000);   // 2x floor (160 -> 342 MHz), not ratcheted above wakeBoost
+    gOps.lastSubmitted=41;gOps.retired=40;
+    dcvs.noteFenceDeadline(41,gEnv.now+1*Ms);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.stats().deadlineBoosts==2 && dcvs.khz(dcvs.level())==734000);   // consecutive miss still escalates
+
+    // 10. Interactive touchBoost (734 MHz) and explicit requestBoost (734 MHz) MUST remain in baseLevel
+    //     so the first missed frame escalates immediately to ceiling (1100 MHz).
+    initBin2(power,recovery,dcvs,wc);
+    for(unsigned i=0;i<10;++i) {
+        gEnv.now+=16*Ms;
+        dcvs.serviceTick(gEnv.now);
+    }
+    CHECK(dcvs.level()==1 && dcvs.policyLevel()==1);
+    sm8750_gpu_input_boost();
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.khz(dcvs.level())==734000);
+    gOps.lastSubmitted=50;gOps.retired=49;
+    dcvs.noteFenceDeadline(50,gEnv.now+1*Ms);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.stats().deadlineBoosts==1 && dcvs.khz(dcvs.level())==1100000);
+
+    initBin2(power,recovery,dcvs,wc);
+    for(unsigned i=0;i<10;++i) {
+        gEnv.now+=16*Ms;
+        dcvs.serviceTick(gEnv.now);
+    }
+    dcvs.requestBoost(734000,300);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.khz(dcvs.level())==734000);
+    gOps.lastSubmitted=60;gOps.retired=59;
+    dcvs.noteFenceDeadline(60,gEnv.now+1*Ms);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.stats().deadlineBoosts==1 && dcvs.khz(dcvs.level())==1100000);
 }
 
 static void testIdleExitWindow()
@@ -400,6 +457,67 @@ static void testSlumberAfterFailure()
     CHECK(power.stats().entries==entries+1 && power.phase()==A830PowerSlumber);
 }
 
+static void testInputPrewakeAndBoost()
+{
+    constexpr uint64_t Ms=1000000ull;
+    resetAll();
+    A830PowerState power;A830Recovery recovery;A830Dcvs dcvs;
+    gQueuePower=&power;
+    A830PowerConfig pc;
+    pc.slumber=A830SlumberFull;pc.idleMs=500;pc.touchPrewake=true;
+    CHECK(power.init(pc,gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
+    CHECK(recovery.init(A830RecoveryConfig{},gIo,gPowerEnv,gPowerOps,gRecoveryOps,&power)==kIOReturnSuccess);
+    power.start(1,2);
+    A830DcvsConfig c;
+    c.acd=true;c.sustainKhz=0;c.initialLevel=1;c.initialBus=2;
+    c.wakeBoostKhz=660000;c.wakeBoostMs=80;c.touchBoostKhz=734000;c.touchHoldMs=300;
+    c.idleWindowMs=250;
+    static const A830DcvsTable table={bins[2],uint8_t(counts[2]),kDdr,12};
+    static const Sm8750TsensIo sensors={nullptr,tsens};
+    temperature=450;
+    CHECK(dcvs.init(c,table,gIo,gPowerEnv,gDcvsOps,&power,&recovery,&sensors)==kIOReturnSuccess);
+    CHECK(dcvs.start()==kIOReturnSuccess);
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.level()==1 && power.phase()==A830PowerActive);
+
+    // 1. Active GPU: sm8750_gpu_input_boost wakes thread and jumps to 734 MHz immediately, then drops on time at 300 ms.
+    const uint32_t wakesBefore=gEnv.wakes;
+    sm8750_gpu_input_boost();
+    CHECK(gEnv.wakes==wakesBefore+1);
+    const uint64_t boostStart=gEnv.now;
+    uint64_t next=dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.khz(dcvs.level())==734000 && dcvs.stats().touchBoosts==1);
+    gEnv.now=boostStart+299*Ms;
+    next=dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.khz(dcvs.level())==734000 && next==boostStart+300*Ms);
+    gEnv.now=boostStart+300*Ms;
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.level()==1);
+
+    // 2. Quiet past idleMs: enters full slumber; on ADRENO830_MACOS slumber must not schedule 16 ms touch polling.
+    gEnv.now+=600*Ms;
+    dcvs.serviceTick(gEnv.now);
+    gEnv.now+=600*Ms;
+    next=dcvs.serviceTick(gEnv.now);
+    CHECK(power.phase()==A830PowerSlumber);
+    CHECK(next>=gEnv.now+500*Ms);
+
+    // 3. Input while asleep: sm8750_gpu_input_boost wakes DCVS and pre-wakes GPU at 734 MHz before any Metal submit.
+    const uint32_t wakesSlumber=gEnv.wakes;
+    sm8750_gpu_input_boost();
+    CHECK(gEnv.wakes==wakesSlumber+1);
+    gEnv.now+=1*Ms;
+    dcvs.serviceTick(gEnv.now);
+    CHECK(power.phase()==A830PowerActive && dcvs.khz(dcvs.level())==734000);
+
+    // 4. Thermal/external ceiling still dominates touch boost.
+    adreno830_dcvs_set_ceiling(525000);
+    gEnv.now+=1*Ms;
+    dcvs.serviceTick(gEnv.now);
+    CHECK(dcvs.khz(dcvs.level())==525000);
+    adreno830_dcvs_set_ceiling(0);
+}
+
 int main()
 {
     testOppMaxPublication();
@@ -411,7 +529,8 @@ int main()
     testDeadlineBoost();
     testIdleExitWindow();
     testHangcheckAlignment();
+    testInputPrewakeAndBoost();
     std::printf("PASS: six fused tables to their tops (1100 MHz on bin 2), 342 MHz without ACD, no thermal decision of the DCVS's own, "
                 "refused and unanswered votes, idle and suspend failures, slumber after a failure, deadline boost, idle-exit window, "
-                "hangcheck\n");
+                "hangcheck, input pre-wake and boost\n");
 }

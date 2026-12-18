@@ -24,6 +24,7 @@
 // Nothing here allocates, maps or sleeps.
 #pragma once
 #include <stdint.h>
+#include "WifiAssocSnapshot.h"
 #include "WifiHw.h"
 #include "WifiWmi.h"
 
@@ -135,7 +136,7 @@ inline uint32_t assocBuildSetCountry(WmiWriter &w, uint8_t *buffer, uint32_t cap
 // false when no rule covers it, which is how a channel is left out of the list.
 struct RegChannel {
   uint32_t freq = 0;
-  bool passive = false, radar = false, allowed = false;
+  bool indoor = false, passive = false, radar = false, allowed = false;
   int32_t powerDbm = 20;
   uint32_t maxBwMhz = 20;
 };
@@ -148,8 +149,9 @@ inline bool regChannel(const RegDomain &reg, uint32_t freq, RegChannel &out)
   for (uint32_t i = 0; i < reg.ruleCount; ++i) {
     const RegRule &rule = reg.rule[i];
     if (low < rule.startKhz || high > rule.endKhz) continue;
-    if (rule.flags & kRegRuleFlagDisabled) return false;
+    if (rule.flags & (kRegRuleFlagDisabled | kRegRuleFlagNo20Mhz)) return false;
     out.allowed = true;
+    out.indoor = (rule.flags & kRegRuleFlagIndoorOnly) != 0;
     out.radar = (rule.flags & kRegRuleFlagRadar) != 0;
     // A channel the domain forbids transmitting on first (no initiating radiation) is a passive one, and so is a radar
     // channel: a station may listen there but must not speak before it has heard a beacon.
@@ -198,6 +200,57 @@ inline bool regBondedBand(const RegDomain &reg, unsigned center, unsigned width,
   result.maxBwMhz = width;
   limits = result;
   return true;
+}
+
+// Maximum bonded channel bandwidth (20, 40, or 80 MHz; 0 if disallowed) that the active regulatory domain allows for `freq`,
+// merging contiguous rules via regBondedBand() (ath12k/reg.c AUTO-BW). macOS 27.3 CHANNELS_INFO reports only 40 MHz and
+// 80 MHz booleans; 160 MHz bonding is negotiated directly by phyChoose().
+inline uint32_t regChannelMaxBw(const RegDomain &reg, uint32_t freq)
+{
+  RegChannel base;
+  if (!regChannel(reg, freq, base)) return 0;
+  RegChannel limits;
+  if (freq >= 4900) {
+    constexpr uint32_t kCenters80[] = {5210, 5290, 5530, 5610, 5690, 5775};
+    for (uint32_t c : kCenters80)
+      if (freq + 30 >= c && freq <= c + 30 && regBondedBand(reg, c, 80, true, limits)) return 80;
+    constexpr uint32_t kCenters40[] = {5190, 5230, 5270, 5310, 5510, 5550, 5590, 5630, 5670, 5710, 5755, 5795};
+    for (uint32_t c : kCenters40)
+      if ((freq + 10 == c || freq == c + 10) && regBondedBand(reg, c, 40, true, limits)) return 40;
+  } else {
+    // Valid 2.4 GHz HT40 center frequencies span 2422..2462 MHz (ch 1+5 through ch 9+13).
+    if ((freq + 10 <= 2462 && regBondedBand(reg, freq + 10, 40, true, limits)) ||
+        (freq >= 2432 && regBondedBand(reg, freq - 10, 40, true, limits)))
+      return 40;
+  }
+  return 20;
+}
+
+inline void regBuildChannels(const RegDomain &reg, struct sm8750_wifi_reg_channels &out)
+{
+  static_assert(kAssocChannelCount <= SM8750_WIFI_REG_CHANNELS_MAX, "channel tables fit regulatory snapshot");
+  const uint32_t generation = out.generation;
+  out = {};
+  out.version = SM8750_WIFI_REG_CHANNELS_VERSION;
+  out.generation = generation;
+  if (!reg.seen) return;
+  for (unsigned band = 0; band < 2; ++band) {
+    const uint32_t *channels = band ? kAssocChannels5 : kAssocChannels24;
+    const unsigned count = band ? unsigned(sizeof kAssocChannels5 / sizeof kAssocChannels5[0])
+                                : unsigned(sizeof kAssocChannels24 / sizeof kAssocChannels24[0]);
+    for (unsigned i = 0; i < count && out.count < SM8750_WIFI_REG_CHANNELS_MAX; ++i) {
+      RegChannel ch;
+      if (!regChannel(reg, channels[i], ch) || !ch.allowed) continue;
+      struct sm8750_wifi_reg_channel &dst = out.channels[out.count++];
+      dst.frequency = uint16_t(ch.freq);
+      uint8_t flags = 0;
+      if (ch.indoor) flags |= uint8_t(SM8750_WIFI_REG_CHAN_INDOOR);
+      if (ch.radar) flags |= uint8_t(SM8750_WIFI_REG_CHAN_RADAR);
+      if (ch.passive) flags |= uint8_t(SM8750_WIFI_REG_CHAN_PASSIVE);
+      dst.flags = flags;
+      dst.max_bw_mhz = uint8_t(regChannelMaxBw(reg, ch.freq));
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------- 702: the channel list
@@ -379,9 +432,9 @@ struct VdevStart {
   bool passive = false, radar = false, pmf = false;
 };
 
-inline uint32_t assocBuildVdevStart(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const VdevStart &start)
+inline uint32_t assocBuildVdevStartEx(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const VdevStart &start, bool restart)
 {
-  wmiBegin(w, buffer, capacity, kWmiCmdVdevStart);
+  wmiBegin(w, buffer, capacity, restart ? kWmiCmdVdevRestart : kWmiCmdVdevStart);
   uint8_t *cmd = wmiStruct(w, kWmiTagVdevStartCmd, kWmiVdevStartWords);
   if (cmd) {
     wmiPut(cmd, 0, start.vdevId);
@@ -417,6 +470,11 @@ inline uint32_t assocBuildVdevStart(WmiWriter &w, uint8_t *buffer, uint32_t capa
   }
   (void)wmiTlv(w, kWmiTagArrayStruct, 0);   // no notice-of-absence descriptors
   return wmiEnd(w);
+}
+
+inline uint32_t assocBuildVdevStart(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const VdevStart &start)
+{
+  return assocBuildVdevStartEx(w, buffer, capacity, start, false);
 }
 
 struct VdevStartResp {
@@ -758,6 +816,19 @@ inline bool assocParsePeerDeleteResp(uint32_t &vdevId, uint8_t *peer, const uint
   return true;
 }
 
+inline uint32_t assocBuildPeerFlushTids(WmiWriter &w, uint8_t *buffer, uint32_t capacity, uint32_t vdevId, const uint8_t *peer,
+                                        uint32_t tidBitmap = 0xffffffffu)
+{
+  wmiBegin(w, buffer, capacity, kWmiCmdPeerFlushTids);
+  uint8_t *cmd = wmiStruct(w, kWmiTagPeerFlushTidsCmd, kWmiPeerFlushTidsWords);
+  if (cmd) {
+    wmiPut(cmd, 0, vdevId);
+    for (unsigned i = 0; i < 6; ++i) cmd[1 * 4 + i] = peer ? peer[i] : 0;
+    wmiPut(cmd, 3, tidBitmap);
+  }
+  return wmiEnd(w);
+}
+
 struct RoamEvent {
   bool seen = false;
   uint32_t vdevId = 0, reason = 0;
@@ -814,8 +885,9 @@ inline uint32_t assocBuildInstallKey(WmiWriter &w, uint8_t *buffer, uint32_t cap
 }
 
 struct KeyComplete {
-  bool seen = false;
+  bool seen = false, hasStatus = false;
   uint32_t vdevId = 0, index = 0, flags = 0, status = 0;
+  uint8_t peer[6] = {};
 };
 
 inline bool assocParseKeyComplete(KeyComplete &out, const uint8_t *payload, uint32_t length)
@@ -823,13 +895,16 @@ inline bool assocParseKeyComplete(KeyComplete &out, const uint8_t *payload, uint
   uint32_t size = 0;
   const uint8_t *ev = wmiFind(payload, length, kWmiTagVdevInstallKeyCompleteEvent, &size);
   if (!ev || size < 4 * 4) return false;
+  renew(out);
   out.seen = true;
   out.vdevId = wmiGet(ev, 0);
-  // The event carries the peer's address, then the key's index, its flags and the status; the address is not kept (nothing
-  // logs it).
+  for (unsigned i = 0; i < 6; ++i) out.peer[i] = ev[4 + i];
   out.index = wmiGet(ev, 3);
   if (size >= 5 * 4) out.flags = wmiGet(ev, 4);
-  if (size >= 6 * 4) out.status = wmiGet(ev, 5);
+  if (size >= 6 * 4) {
+    out.hasStatus = true;
+    out.status = wmiGet(ev, 5);
+  }
   return true;
 }
 

@@ -5,7 +5,7 @@
 
 **OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`，Project ID `24924`）独立适配分支**
 
-[![base](https://img.shields.io/badge/base-v0.10.0-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v0.12.2-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [重要声明](#重要声明不与一加平板-2-pro-通用) · [与原版对比](#与原版-v0100-的关键差异) · [改动明细](#本项目具体改动明细按模块划分) · [实机验证](#实机验证状态) · [构建与安装](#构建与安装) · [审计文档](#审计与移植文档) · [English](README.en.md)
 
@@ -15,7 +15,7 @@
 
 ## 重要声明：不与一加平板 2 Pro 通用
 
-本项目基于上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.10.0`（commit `bd4b5fc`）** 独立开发，面向 **OPPO Pad 4 Pro（国行 `OPD2409` / `OP615CL1`，Project ID `24924`）**，**与一加平板 2 Pro（`OPD2413`，Project ID `24926` / `24976`）不通用**：
+本项目基于上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.12.2`（commit `eb01b55`）** 独立开发，面向 **OPPO Pad 4 Pro（国行 `OPD2409` / `OP615CL1`，Project ID `24924`）**，**与一加平板 2 Pro（`OPD2413`，Project ID `24926` / `24976`）不通用**：
 
 - **UFS 分区几何不同**：OPD2409 的 `#14 super` 分区截止于 LBA **`3643623`**、`#15 userdata` 起始于 LBA **`3643624`**（比 OPD2413 的 `3617585` / `3617586` 大约 `101.7 MiB`），512 GB 机型 `android-macos` / `macos` 系统盘精确容量为 **`453474 MiB`**（OPD2413 为 `453578 MiB`）。
 - **严格跨机型防护**：直接混刷 OPD2413 与 OPD2409 的安装包会破坏 `super` 尾部导致原厂 Android 无法启动。本仓通过统一板级注册表 [`tools/boards.py`](tools/boards.py) 实现 **`Project ID (24924) ↔ 板级配置 (boards/opd2409) ↔ 14 个受保护分区精确边界`** 三重强绑定，跨机型刷写会被安装器零写入直接拒绝。
@@ -33,26 +33,26 @@
 | RAM 探针与试跑 | 主线 Linux 7.4.0 RAM installer、本机 `ram-memory.json` 导出、v2 Stage 0 + UEFI 试跑进入 macOS 27.3 桌面与 PMIC SDAM2 守卫归零 `(0,0,0,0)` 全部实机通过 |
 | 正式安装与开机 | 10/10 产物 SHA-256 校验、GPT 改写、双系统 `boot_a` 全量 96 MiB 读回校验与 UniXNU 图形菜单冷启动全部通过 |
 
-### 系统能力概览（继承上游 `v0.10.0`）
+### 系统能力概览（继承上游 `v0.12.2`）
 
 ✅ 支持　🟡 部分支持　❌ 暂不支持
 
 | 状态 | 功能 | 说明 |
 | :---: | --- | --- |
-| ✅ | 系统与性能 | 原生运行 macOS 27.3（无虚拟化），骁龙 8 至尊版八核 CPU 全启用，16 GB 机型可用约 14.8 GiB |
-| ✅ | 显示与触控 | Adreno 830 硬件加速，13.2 英寸 3392×2400 120 Hz，原生多点触控、亮度/自动亮度与四向旋屏 |
-| ✅ | 通信与外设 | Wi-Fi（WCN7860）、蓝牙、六扬声器播放与双麦录音、原装磁吸键盘盖/触控板、主动压感手写笔 |
+| ✅ | 系统与性能 | 原生运行 macOS 27.3（无虚拟化），骁龙 8 至尊版八核 CPU 全启用（`v0.12.2` 后台任务调度至 6 核簇大幅降温降耗），16 GB 机型可用约 14.9 GiB |
+| ✅ | 显示与触控 | Adreno 830 硬件加速（`v0.12.2` 桌面合成 GPU 耗时减半），13.2 英寸 3392×2400 120 Hz，原生多点触控与 2.4 GHz 交互提频、自动亮度与四向旋屏 |
+| ✅ | 通信与外设 | Wi-Fi（WCN7860，含 WPA3-SAE 与 AirDrop/AWDL）、蓝牙、六扬声器与双麦、原装键盘盖（含蓝牙分离模式原生触控板）、主动压感手写笔与 `CPS8601` 磁吸无线笔充 |
 | ✅ | 多系统共存 | 支持 `macos`、`android-macos`、`linux-macos`、`android-linux-macos` 四种布局，通过 UniXNU 菜单（标题 `OPPO Pad 4 Pro`）或 `boot-switch` 切换 |
 | 🟡 | 睡眠 / 相机 / USB-C | 支持深度睡眠（电源键唤醒）、ErhaiCamera 拍照、部分 USB-C 外设与 OTG |
 | ❌ | 限制项 | 暂不支持外接显示器、系统在线更新、FileVault、x86 应用与依赖 Apple 安全芯片的高级数据保护 |
 
 ---
 
-## 与原版 v0.10.0 的关键差异
+## 与原版 v0.12.2 的关键差异
 
-下表列出本项目与上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) `v0.10.0`（commit `bd4b5fc`）在硬件参数、安装机制与工程实现上的核心不同：
+下表列出本项目与上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) `v0.12.2`（commit `eb01b55`）在硬件参数、安装机制与工程实现上的核心不同：
 
-| 对比维度 | 原版 `onepluspad-2pro-macos (v0.10.0)` | 本项目 `pad4pro-macos (OPD2409)` |
+| 对比维度 | 原版 `onepluspad-2pro-macos (v0.12.2)` | 本项目 `pad4pro-macos (OPD2409)` |
 | --- | --- | --- |
 | **目标机型** | 一加平板 2 Pro（`OPD2413` / `erhai`） | **OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`）**（同时保留上游 `erhai` 未破坏） |
 | **Project ID 绑定** | 硬编码允许 `24926` / `24976` | 新增板级注册表强隔离：`opd2409` 唯一绑定 **`24924`**，`erhai` 保持 `24926` / `24976` |
@@ -65,7 +65,7 @@
 | **ColorOS 17 ABL 试跑** | 直接对 Android v4 `boot-target.img` 执行 `fastboot boot`，在 ColorOS 17 ABL 上报 `Invalid Parameter` 失败 | 自动识别 v4 `Invalid Parameter` 并用同份 `stage0` + `uefi-esp` 生成匹配 Android v2 试跑镜像，完整执行 PMIC SDAM2 `(0,0,0,0)` 启动健康检验 |
 | **大分区串口下载稳定性** | 单次连续 `gzip \| base64` 吐出整个 96 MiB 分区，在 Windows `usbser.sys` 下易缓冲溢出丢包 | 升级为 **512 KiB 分片 + 逐片 SHA-256 校验 + 最多 3 次自动重试 + 整包校验** |
 | **Windows 检出构建防护** | 无 LF 强制约束，Windows `autocrlf=true` 会导致 RAM installer `init` 含 `CRLF` 触发 `panic=10` | 新增 `.gitattributes` 纯 LF 规则 + `installer-build` LF 规范化与 `runnable()` CRLF 硬拒门禁 |
-| **核心内核与驱动** | XNU 27.3 补丁 + SM8750/Adreno 830/WCN7860/触控/音频/电源/相机原生驱动 | **与上游 `v0.10.0` 保持完全一致**（实机审计确认 15 项板载固件中 13 项字节级一致，I2C 芯片全同源） |
+| **核心内核与驱动** | XNU 27.3 补丁 + SM8750/Adreno 830/WCN7860/触控/音频/电源/手写笔充电/相机原生驱动 | **与上游 `v0.12.2` 保持完全一致**（实机审计确认 15 项板载固件中 13 项字节级一致，I2C 芯片含 `CPS8601 @ 0x41` 全同源） |
 
 ---
 
