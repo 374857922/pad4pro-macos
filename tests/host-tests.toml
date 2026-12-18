@@ -2451,3 +2451,19 @@ name = "macho-weak-self-binds"
 paths = ["tools/build-support/macho-weak-self-binds.py", "tests/tools/test_macho_weak_self_binds.py"]
 run = "python3 -m unittest tests/tools/test_macho_weak_self_binds.py"
 
+[[test]]
+name = "dynamic-memory"
+paths = [
+  "boot/darwin/ErhaiMemoryFdt.h",
+  "boot/darwin/ErhaiMemoryFdt.c",
+  "boot/darwin/DarwinBundle.h",
+  "boot/darwin/DarwinBundle.c",
+  "tools/erhai-memory.py",
+  "firmware/erhai/uefi-erhai.patch",
+  "boards/erhai/erhai.dts",
+  "tests/boot/test_dynamic_memory.c",
+  "tests/boot/test_dynamic_memory.py",
+  "tests/linux_uefi/fixtures/android-live-sanitized.dtb",
+]
+run = "python3 -m unittest tests/boot/test_dynamic_memory.py"
+

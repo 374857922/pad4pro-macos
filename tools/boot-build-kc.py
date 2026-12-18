@@ -162,7 +162,8 @@ def main():
     parser.add_argument("--trust-cache", type=Path)
     parser.add_argument("--root-image", type=Path)
     parser.add_argument("--trust-inventory", type=Path)
-    parser.add_argument("--memory-map", type=Path, required=True)
+    parser.add_argument("--memory-map", type=Path,
+                        help="optional static ABL/DDR map (default: dynamic from live ABL FDT at boot)")
     parser.add_argument("--unique-chip-id", default=PLACEHOLDER_ECID, metavar="HEX",
                         help="ECID in the device tree (default: a placeholder the loader replaces from the ESP)")
     args = parser.parse_args()
@@ -174,7 +175,7 @@ def main():
     board = tomllib.loads(config_path.read_text())
     board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
     memory = runpy.run_path(str(ROOT / "tools/erhai-memory.py"))
-    layout = memory['load'](args.memory_map)
+    layout = memory['load'](args.memory_map) if args.memory_map else None
     _, _, dts = board_memory(board, layout)
     if args.root_volume_uuid is None:
         args.root_volume_uuid = board["payload"]["adt"]["root_match_volume_uuid"]
@@ -222,7 +223,8 @@ def main():
                         "--unique-chip-id", args.unique_chip_id, "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
-        tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
+        if layout is not None:
+            tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
         fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
         if args.project_image:
             # The loader hands the seed field to the block driver whole; the driver finds the second packed disk behind the first.

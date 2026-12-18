@@ -950,7 +950,7 @@ def _layout_names():
     return runpy.run_path(str(REPO / 'tools/installer/layout.py'))
 
 
-def firmware_version(esp, memory_map, board_config=None):
+def firmware_version(esp, memory_map=None, board_config=None):
     board_config = board_config or REPO / 'boards/erhai/board.toml'
     board_cfg = tomllib.loads(board_config.read_text())
     layout = _layout_names()
@@ -962,8 +962,7 @@ def firmware_version(esp, memory_map, board_config=None):
         'esp_name': layout['ESP_NAME'],
         'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
     }
-    size = digest(memory_map)
-    version = hashlib.sha256(json.dumps([size, esp, PIN['container'], fw_board], sort_keys=True).encode())
+    version = hashlib.sha256(json.dumps(['dynamic', esp, PIN['container'], fw_board], sort_keys=True).encode())
     files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
@@ -971,7 +970,8 @@ def firmware_version(esp, memory_map, board_config=None):
     files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/erhai').iterdir()
                     if p.is_file() and p.suffix in ('.c', '.h', '.inc', '.inf', '.patch'))
     files += ['boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
-                                                 'DarwinBundle.c', 'DarwinBundle.h')]
+                                                 'DarwinBundle.c', 'DarwinBundle.h',
+                                                 'ErhaiMemoryFdt.h', 'ErhaiMemoryFdt.c')]
     files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/boot-manager').iterdir()
                     if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch'))
     files += ['firmware/boot-manager/generated/PickerAssets.h']
@@ -1053,7 +1053,7 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
                 prep_cmd += ['--ext4', ext4]
             run(*prep_cmd)
             run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config,
-                '--memory-map', memory_map, '--esp-name', layout['ESP_NAME'])
+                '--esp-name', layout['ESP_NAME'])
             if esp:
                 run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--esp-name', layout['ESP_NAME'],
                     '--linux-rootfs-name', layout['LINUX_ROOTFS_NAME'])
@@ -1147,8 +1147,10 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                '--abl-splash-region', '--output', f'/boot-output/{filename}']
     if esp:
         command += ['--esp-bundle', '/boot-output/BOOT.BIN']
-    mounts = ['-v', f'{memory_map.resolve()}:/target-memory.json:ro']
-    command += ['--memory-map', '/target-memory.json']
+    mounts = []
+    if memory_map is not None:
+        mounts = ['-v', f'{memory_map.resolve()}:/target-memory.json:ro']
+        command += ['--memory-map', '/target-memory.json']
     if data:
         for name, path in [('data-seed', data), ('trust-cache', trust)]:
             if not path or not path.is_file():
@@ -1579,7 +1581,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     else:
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
     step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
-    if not memory_map.is_file():
+    if memory_map is not None and not memory_map.is_file():
         step('Memory map, read from the tablet in bootloader fastboot (read-only RAM session)',
              python, REPO / 'tools/install', 'inspect', '--serial', serial or 'SERIAL',
              '--installer-image', installer / 'installer.img', '--memory-output', memory_map)
@@ -1587,9 +1589,10 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     size_args = (['--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +
                  (['--linux-gib', str(linux_gib)] if linux_gib is not None else []))
+    mem_args = ['--memory-map', memory_map] if memory_map is not None else []
     step(f'Desktop with the system disk sized for the {layout} layout; up-to-date products are reused',
          python, __file__, 'desktop', '--inputs', inputs, '--output', output, '--esp', '--persistent-data',
-         '--reset-after', 0, '--layout', layout, '--memory-map', memory_map, *size_args,
+         '--reset-after', 0, '--layout', layout, *mem_args, *size_args,
          *(['--recipe', recipe] if recipe else []), *(['--development'] if development else []),
          *(['--cryptex-in-system'] if cryptex_in_system else []))
     disk = volumes / 'disk.img'
@@ -1611,8 +1614,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     step(title, python, REPO / 'tools/installer-pack', '--inputs', inputs, *(['--update-only'] if update_only else []),
          '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,
          '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout,
-         *size_args,
-         '--memory-map', memory_map,
+         *size_args, *mem_args,
          '--version', (REPO / 'VERSION').read_text().strip(), '--esp-files', esp_stage,
          '--output', work / 'bundle')
     if not dry_run:
@@ -1719,9 +1721,9 @@ def main():
     if output.is_relative_to(REPO):
         parser.error('Build outside the source repository to keep Apple and stock files local')
     inputs = args.inputs.resolve()
-    memory_map = args.memory_map or inputs / 'erhai-memory.json'
-    if args.target in ('desktop','boot','firmware') and not memory_map.is_file():
-        parser.error('Collect /sys/firmware/fdt on the target and run tools/erhai-memory.py --fdt TARGET.dtb --output ' + str(memory_map))
+    memory_map = args.memory_map.resolve() if args.memory_map else None
+    if memory_map is not None and args.target in ('desktop', 'boot', 'firmware') and not memory_map.is_file():
+        parser.error('Memory map not found: ' + str(memory_map))
     try:
         _dispatch(args, output, inputs, mode, data_size, memory_map)
     finally:
@@ -1732,7 +1734,7 @@ def main():
 
 def _dispatch(args, output, inputs, mode, data_size, memory_map):
     if args.target == 'bundle':
-        bundle(output, inputs, args.layout, memory_map.resolve(), args.serial, args.recipe and args.recipe.resolve(),
+        bundle(output, inputs, args.layout, memory_map, args.serial, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development, update_only=args.update_only,
                disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
                android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system)
@@ -1787,7 +1789,8 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
             *(['--esp'] if args.esp else []), *(['--development'] if args.development else []), '--reset-after', args.reset_after,
             *[a for token in args.boot_arg for a in ('--boot-arg', token)],
-            '--memory-map', memory_map, '--data-seed', work / 'scratch-disk.img', '--trust-cache', work / 'graphics.trustcache',
+            *(['--memory-map', memory_map] if memory_map is not None else []),
+            '--data-seed', work / 'scratch-disk.img', '--trust-cache', work / 'graphics.trustcache',
             '--project-image', work / 'scratch-project.img')
         return
     if args.target == 'graphics':

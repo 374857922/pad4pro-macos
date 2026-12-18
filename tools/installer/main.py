@@ -209,15 +209,16 @@ class Installer:
             return runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
 
     def check_memory(self):
-        """The bundle's firmware and device tree carry the memory map it was built with; on a tablet with another
-        map (12 GB and 16 GB models, or a map copied from someone else's inputs) macOS would fail at the first
-        start after the disk was erased. Read-only, before anything is written."""
+        """Verify the target tablet's live FDT memory map before anything is written.
+        Dynamic bundles (memory_sha256 == 'dynamic') adapt at boot time; static bundles must match."""
         expected = self.manifest.get('memory_sha256')
         need(expected, 'This bundle does not record the memory map it was built for; rebuild it')
-        need(memory_identity(self.live_memory()) == expected,
+        live_id = memory_identity(self.live_memory())
+        if expected == 'dynamic':
+            return
+        need(live_id == expected,
              'This bundle was built for a different memory map than this tablet\'s (memory_sha256); nothing was '
-             'written. Remove erhai-memory.json from the build\'s inputs directory and build the bundle again with '
-             '--serial, which reads this tablet\'s map')
+             'written. Remove erhai-memory.json from the build\'s inputs directory and build the bundle again')
 
     def preview(self, command):
         print('PLAN ' + command, flush=True)
@@ -323,7 +324,11 @@ class Installer:
             need(isinstance(record.get('version'), str) and record['version'].strip(), 'Invalid version')
             need(type(record.get('disk_bytes')) is int and record['disk_bytes'] > 0, 'Invalid disk_bytes')
             for key in hashes:
-                need(isinstance(record.get(key), str) and re.fullmatch('[0-9a-fA-F]{64}', record[key]), f'Invalid {key}')
+                val = record.get(key)
+                valid = isinstance(val, str) and (
+                    (key == 'memory_sha256' and val == 'dynamic') or bool(re.fullmatch('[0-9a-fA-F]{64}', val))
+                )
+                need(valid, f'Invalid {key}')
         for key in ('version', 'disk_bytes', *hashes):
             need(version[key] == manifest[key], f'VERSION differs from install.json for {key}')
 

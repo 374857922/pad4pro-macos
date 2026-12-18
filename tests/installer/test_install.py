@@ -1379,6 +1379,26 @@ class Acceptance(unittest.TestCase):
         self.assertNotEqual(main.memory_identity(memory_record(FDT_16, self.root)),
                             main.memory_identity(memory_record(FDT_12, self.root)))
 
+    def test_dynamic_memory_bundle_accepts_12g_and_16g_and_rejects_bad_fdt(self):
+        bundle, manifest = self.make_bundle('macos')
+        manifest['memory_sha256'] = 'dynamic'
+        (bundle / 'install.json').write_text(json.dumps(manifest))
+        for label, fdt in (('12g', FDT_12), ('16g', FDT_16)):
+            with self.subTest(ram=label):
+                app = self.app(apply=True, layout='macos', bundle=bundle, table=stock_table())
+                app.args.work = app.work = self.root / f'dynamic-apply-{label}'
+                app.channel.files['/sys/firmware/fdt'] = fdt
+                self.run_app(app)
+                self.assertIn('DOWNLOAD /sys/firmware/fdt', app.channel.commands)
+                self.assertTrue(self.writes(app))
+        app = self.app(apply=True, layout='macos', bundle=bundle, table=stock_table())
+        app.args.work = app.work = self.root / 'dynamic-bad-fdt'
+        app.channel.files['/sys/firmware/fdt'] = b'not-a-valid-dtb'
+        with self.assertRaises(Exception):
+            self.run_app(app)
+        self.assertFalse(self.writes(app))
+        self.assertFalse(app.work.exists())
+
     def test_stock_backup_without_hard_links(self):
         app = self.app(apply=True, layout='android-macos', table=stock_table())
         originals = dict(app.channel.live)
@@ -1939,6 +1959,19 @@ class Acceptance(unittest.TestCase):
                             main.cli(['update', *base])
                     else:
                         refused(['update', *base], key)
+        version.write_text(before)
+        m, v = json.loads(original), json.loads(before)
+        m['memory_sha256'] = v['memory_sha256'] = 'dynamic'
+        version.write_text(json.dumps(v))
+        m['files']['version'].update(sha256=main.digest(version), bytes=version.stat().st_size)
+        manifest.write_text(json.dumps(m))
+        with patch.object(main.Installer, 'connect', side_effect=StopIteration), self.assertRaises(StopIteration):
+            main.cli(['update', *base])
+        m['memory_sha256'] = v['memory_sha256'] = 'DYNAMIC'
+        version.write_text(json.dumps(v))
+        m['files']['version'].update(sha256=main.digest(version), bytes=version.stat().st_size)
+        manifest.write_text(json.dumps(m))
+        refused(['update', *base], 'memory_sha256')
         version.write_text(before)
         for case in ('unknown', 'ext4_dxe', 'extra', 'name', 'size', 'digest', 'store'):
             with self.subTest(case=case):

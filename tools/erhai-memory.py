@@ -96,6 +96,37 @@ def extract(path):
     return {name: layout[name] for name in ('banks', 'granted', 'reserved')}
 
 
+def board_reserved_regions():
+    """Return (ramoops_start, ramoops_size, [(start, end), ...]) from boards/erhai/erhai.dts."""
+    dts = (ROOT / 'boards/erhai/erhai.dts').read_text()
+    board = dts.split('reserved-memory {', 1)[1].split('\n    };', 1)[0]
+    regions = []
+    for cells in re.findall(r'\breg\s*=\s*<([^>]+)>', board):
+        regions.extend(pairs(struct.pack('>4I', *(int(x, 0) for x in cells.split()))))
+    match = re.search(r'ramoops@[0-9a-f]+\s*\{[^}]*reg\s*=\s*<([^>]+)>', dts)
+    ra, rb = pairs(struct.pack('>4I', *(int(x, 0) for x in match[1].split())))[0]
+    return ra, rb - ra, regions
+
+
+def render_board_reserved_header():
+    """Generate ErhaiBoardReserved.h directly from boards/erhai/erhai.dts."""
+    ra, rsize, regions = board_reserved_regions()
+    rows = ',\n'.join(f'    {{{a:#x}ULL, {b:#x}ULL}}' for a, b in regions)
+    return (
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+        '#ifndef ERHAI_BOARD_RESERVED_H\n'
+        '#define ERHAI_BOARD_RESERVED_H\n'
+        '#include "ErhaiMemoryFdt.h"\n\n'
+        f'#define ERHAI_RAMOOPS_BASE {ra:#x}ULL\n'
+        f'#define ERHAI_RAMOOPS_SIZE {rsize:#x}ULL\n'
+        f'#define ERHAI_BOARD_RESERVED_COUNT {len(regions)}U\n\n'
+        'static const struct em_range kErhaiBoardReserved[ERHAI_BOARD_RESERVED_COUNT] = {\n'
+        f'{rows}\n'
+        '};\n'
+        '#endif\n'
+    )
+
+
 def physical_layout(banks, hlos, reserved):
     retained = list(reserved)
     for rows in (banks, hlos, reserved):
@@ -106,9 +137,8 @@ def physical_layout(banks, hlos, reserved):
         raise ValueError('DDR banks overlap')
     # Include the board's firmware display, hypervisor and ramoops reservations
     # even when ABL omits their named nodes in the live Linux FDT.
-    board = (ROOT / 'boards/erhai/erhai.dts').read_text().split('reserved-memory {', 1)[1].split('\n    };', 1)[0]
-    for cells in re.findall(r'\breg\s*=\s*<([^>]+)>', board):
-        retained.extend(pairs(struct.pack('>4I', *(int(x, 0) for x in cells.split()))))
+    _, _, fixed = board_reserved_regions()
+    retained.extend(fixed)
     hlos = merge(hlos)
     if not banks or not hlos or subtract(hlos, banks):
         raise ValueError('Missing or inconsistent DDR banks and ABL grants')

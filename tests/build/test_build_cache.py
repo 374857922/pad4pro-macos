@@ -893,6 +893,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'boot/darwin/DarwinLoader.inf',
             'boot/darwin/DarwinBundle.c',
             'boot/darwin/DarwinBundle.h',
+            'boot/darwin/ErhaiMemoryFdt.h',
+            'boot/darwin/ErhaiMemoryFdt.c',
             'firmware/erhai/RtPropertiesLib.c',
             'firmware/erhai/RtPropertiesLib.inf',
             'tools/fw-prepare-diagnostic.py',

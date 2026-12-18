@@ -112,10 +112,10 @@ def check(output, inputs, memory_map, serial, pin, digest):
     if (os.cpu_count() or 0) < 8:
         problems.append(f'host: the RAM installer and bundle containers request 8 CPUs '
                         f'(docker run --cpus 8) and Docker refuses more than this host has ({os.cpu_count()})')
-    if not memory_map.is_file():
+    if memory_map is not None and not memory_map.is_file():
         if not serial:
-            problems.append(f'input: no memory map at {memory_map}: put the tablet in bootloader fastboot and '
-                            'add --serial SERIAL, or read it from Ubuntu on the tablet (docs/BUILD.md)')
+            problems.append(f'input: no memory map at {memory_map}: omit --memory-map for a dynamic bundle, or '
+                            'add --serial SERIAL to read a static map from the tablet')
         elif not shutil.which('fastboot'):
             problems.append('host: fastboot not found (reads the memory map from the tablet; Debian/Ubuntu package fastboot)')
 

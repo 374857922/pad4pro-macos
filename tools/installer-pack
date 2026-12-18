@@ -94,7 +94,7 @@ def main():
     if args.print_disk_size_mib:
         print(capacity)
         return
-    for key in ('inputs', 'installer_image', 'disk', 'payload', 'stage0', 'uefi_esp', 'esp_files', 'memory_map', 'version', 'output'):
+    for key in ('inputs', 'installer_image', 'disk', 'payload', 'stage0', 'uefi_esp', 'esp_files', 'version', 'output'):
         if getattr(args, key) is None:
             p.error('--' + key.replace('_', '-') + ' is required for packaging')
     need((args.esp_files / 'EFI/UniXNU/UniXNU.efi').is_file(), 'Missing EFI/UniXNU/UniXNU.efi in --esp-files')
@@ -128,7 +128,8 @@ def main():
             native_args += ['--android-gib', str(args.android_gib)]
         if args.linux_gib is not None:
             native_args += ['--linux-gib', str(args.linux_gib)]
-        for key in ('installer_image', 'disk', 'payload', 'esp_files', 'stage0', 'uefi_esp', 'memory_map'):
+        for key in ('installer_image', 'disk', 'payload', 'esp_files', 'stage0', 'uefi_esp',
+                    *(('memory_map',) if args.memory_map else ())):
             command += ['-v', f'{getattr(args, key).resolve()}:/input/{key}:ro']
             native_args += ['--' + key.replace('_', '-'), '/input/' + key]
         subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
@@ -157,10 +158,11 @@ def main():
     if 'linux' in LAYOUT_SYSTEMS[args.layout]:
         add('ext4_dxe', args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi')
     store_bytes = macos_bytes(args.layout, **sizes)
-    # The installer refuses a tablet whose memory map differs, and an update over a system of other code or inputs.
+    # Dynamic bundles adapt to the live ABL FDT at boot; static bundles pin their memory_sha256.
+    mem_sha = memory_identity(json.loads(args.memory_map.read_text())) if args.memory_map else 'dynamic'
     version = dict(version=args.version, disk_bytes=disk_bytes, root_code_sha256=args.root_code_sha256 or root_code(args.disk),
                    root_inputs_sha256=args.root_inputs_sha256 or recorded_inputs(args.disk.parent / STAMP, args.disk),
-                   memory_sha256=memory_identity(json.loads(args.memory_map.read_text())))
+                   memory_sha256=mem_sha)
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
     disks = payload_disks(args.payload)
     if len(disks) == 2:
