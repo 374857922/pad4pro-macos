@@ -4,7 +4,7 @@
 // the actions; docs/policy.md is the page (signals, the table, what each driver adds).
 //
 // Inputs: the cover's hall sensor and attach bit (ErhaiKeyboard), the power source (Sm8750Power's AppleSmartBattery), the display
-// power (NativeGopDisplay, a message per change: no polling), macOS Low Power Mode (machdep.sm8750_policy_lpm, which a userland agent mirrors), whether system sleep
+// power (NativeGopDisplay, a message per change: no polling), macOS Low Power Mode (machdep.sm8750_policy_lpm, which erhai-thermald mirrors), whether system sleep
 // exists (k27 0062: machdep.sm8750_sleep "on") with its wake mask, Sm8750Thermal's protection state.
 // Outputs: IOPMrootDomain power notifications (the clamshell, clamshell sleep allowed or not, the AC adaptor), user-active
 // requests (display wake), sleep now (the power key), Sm8750Thermal's profile, Sm8750Gpu's GPU ceiling (client 1 of its slots).

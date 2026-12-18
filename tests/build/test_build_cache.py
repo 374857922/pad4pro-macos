@@ -792,7 +792,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/torch/erhai-torch.c',
             'userland/usb-shell/sm8750-usb-shell.c',
             'userland/osk/erhai-osk.m',
-            'userland/thermald/erhai-thermald.c',
+            'userland/thermald/erhai-thermald.m',
             'userland/thermald/build.py',
             'userland/menubar/main.m',
             'userland/menubar/build.py',
