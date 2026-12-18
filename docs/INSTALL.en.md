@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Installation, upgrades and recovery
 
+> [!IMPORTANT]
+> This is upstream reference material for the OnePlus Pad 2 Pro (`OPD2413`). For the OPPO Pad 4 Pro (`OPD2409`), start at [Build and Install in this repository's README](../README.en.md#build-and-install). Do not use upstream OnePlus release bundles or device commands.
+
 [中文](INSTALL.md)
 
 This page covers the first installation, moving to a new version, and getting back when something goes wrong. Other questions are in the [FAQ](FAQ.en.md).
@@ -27,7 +30,7 @@ If slot B is active (`fastboot getvar current-slot` shows `b`, common after the 
 | Apple developer files | The iPhoneOS SDK from Xcode 26.5, the macOS SDK from Xcode 26.1 and Kernel Debug Kit 26.5.2, downloaded from the Apple Developer website, which requires signing in; where to put them is in [build inputs](BUILD.en.md#inputs) |
 | Installing | A Linux or macOS computer with Python 3.11 or later, fastboot and permission to access USB serial devices. The same computer can build and install the bundle |
 | Connection | A USB-C data cable |
-| Source | The [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) tag of this repository (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing |
+| OnePlus OPD2413 source | The [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) tag of the upstream OnePlus repository (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing |
 
 On Linux, install the udev rule once. It lets the installer access the tablet's serial port and keeps ModemManager away from that port; without it, or with an older copy, the installer stops before booting the tablet.
 

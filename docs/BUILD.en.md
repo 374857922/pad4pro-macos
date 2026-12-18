@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Building on Linux or Apple Silicon Macs
 
+> [!IMPORTANT]
+> This is upstream reference material for the OnePlus Pad 2 Pro (`OPD2413`). For the OPPO Pad 4 Pro (`OPD2409`), start at [Build and Install in this repository's README](../README.en.md#build-and-install). Do not use upstream OnePlus release bundles or device commands.
+
 [中文](BUILD.md)
 
 Installation, upgrades and recovery are in [installation](INSTALL.en.md). SDK `settings_sha256` checks only `SDKSettings.json`, not the entire SDK; acquisition sources are the Apple Developer Downloads pages in the lockfile.

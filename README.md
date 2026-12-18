@@ -105,7 +105,9 @@
 
 ## 构建与安装
 
-完整依赖环境与 Apple SDK/KDK 准备方法见 [docs/BUILD.md](docs/BUILD.md) 与 [docs/INSTALL.md](docs/INSTALL.md)。构建主机需 x86_64 Linux（或 Windows + WSL2 原生 `ext4` 虚拟盘，至少预留 100 GiB 空间与 12 GB+ 内存/Swap），以及你本地从 Apple Developer Downloads 获取的 `Xcode 26.5`、`Xcode 26.1` 与 `KDK 26.5.2 (25F84)`。
+**国行 OPPO Pad 4 Pro（`OPD2409`，Project ID `24924`）请按本节安装。** 本节记录的是 ColorOS 17、16 GB / 512 GB 实机验证过的 `android-macos` 双系统。请使用本仓源码为 `opd2409` 构建，不要下载或刷入一加 `OPD2413` 的安装包，也不要套用其升级或恢复命令。
+
+构建主机需 x86_64 Linux（或 Windows + WSL2 原生 `ext4` 虚拟盘，至少预留 100 GiB 空间与 12 GB+ 内存/Swap），以及你本地从 Apple Developer Downloads 获取的 `Xcode 26.5`、`Xcode 26.1` 与 `KDK 26.5.2 (25F84)`。仅准备 Apple SDK/KDK 时，可参考[上游 SDK 提取说明](docs/BUILD.md#在-linux-上取得-apple-sdk)；设备相关步骤以本节为准。先按 [OPPO 恢复计划](RECOVERY_PLAN.md)备份，再做只读预览。
 
 ### 1. 构建 RAM Installer 并零写入提取本机内存表
 > **重要**：必须使用 RAM installer 实机导出的内存表作为 `erhai-memory.json`，不可直接拿 Android 下 `/sys/firmware/fdt` 的转换文件替代，否则安装时 `check_memory()` 会因低位保留区差异拒绝写入。
@@ -174,7 +176,7 @@ python3 -m unittest tests/installer/test_install.py
 - [HARDWARE_DIFF.md](HARDWARE_DIFF.md)：OPD2409 与 OPD2413 硬件差异及上游 GPU/WindowServer 修复核查
 - [PORTING_PLAN.md](PORTING_PLAN.md)：阶段一至阶段四全周期移植与实机验证记录
 - [RECOVERY_PLAN.md](RECOVERY_PLAN.md)：安全红线、冷备份清单与救砖/恢复原厂 Android 方案
-- [docs/BUILD.md](docs/BUILD.md) · [docs/INSTALL.md](docs/INSTALL.md) · [docs/FAQ.md](docs/FAQ.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 上游一加 `OPD2413` 资料（仅供参考，不是 OPPO 操作指南）：[构建](docs/BUILD.md) · [安装与恢复](docs/INSTALL.md) · [FAQ](docs/FAQ.md) · [架构](docs/ARCHITECTURE.md)
 
 ---
 
