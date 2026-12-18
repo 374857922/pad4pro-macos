@@ -68,7 +68,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `MacOSX26.1.sdk/` | 仅源码构建需要。Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展和桌面程序使用。在 Linux 上用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录内容并保留内部符号链接。 |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | 仅源码构建需要。Apple Developer Downloads 的同版 KDK（需要登录）。`.dmg` 原样放在此处：构建在 Linux 上直接读取它并核对 SHA-256。 |
 | `erhai-memory.json` | 可选，仅显式传 `--memory-map` 时使用，见[上文](#目标平板的内存表)。 |
-| `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
+| `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26C62/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C62 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `ubuntu-pad2pro-v1.0.1-setup-boot.img` | 可选，锁定的一加 Ubuntu 发布版 setup boot 镜像。RAM 安装器用其中的 Linux Image 和设备树，macOS 启动镜像用其中的设备树作 ABL 设备树；两者都核对 SHA-256。 |
 
 离线构建可以把其余锁定文件按 `filename` 放入输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`mesa` 和 `metal2vulkan`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。`ld64-957.1`、`apple-libtapi`、`mig`、`rcodesign`、`openstep_parser`、`dtc`、`liblzfse` 与 `rustup-init` 均已固化在本地 Docker 构建镜像内。
