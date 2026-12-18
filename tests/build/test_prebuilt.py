@@ -220,7 +220,6 @@ class PrebuiltTests(unittest.TestCase):
             ('kernel', 'driver-inputs/desktop_collection.bin', b'APPLE'),
             ('boot', 'erhai-sensors.pack', b'CAL'),
             ('boot', 'IDENTITY.BIN', b'ID'),
-            ('boot', 'erhai-memory.json', b'{}'),
             ('kernel', 'MacOSX26.1.sdk/SDKSettings.json', b'{}'),
             ('kernel', 'Kernel_Debug_Kit_26.5.2.dmg', b'DMG'),
             ('boot', '../escape.bin', b'BAD'),
@@ -272,7 +271,7 @@ class PrebuiltTests(unittest.TestCase):
                  patch('subprocess.run', side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout='GNU tar\nstatically linked\n/var/lib/docker\n', stderr='')), \
                  patch('os.access', return_value=True), \
                  patch('os.statvfs', return_value=os.statvfs_result((4096, 4096, 100 << 20, 50 << 20, 50 << 20, 0, 0, 0, 0, 255))):
-                problems = preflight['check'](out, inputs, None, None, self.build['PIN'], self.build['digest'], prebuilt=True)
+                problems = preflight['check'](out, inputs, self.build['PIN'], self.build['digest'], prebuilt=True)
             joined = '\n'.join(problems)
             for forbidden in ('Xcode', 'Kernel_Debug_Kit', 'gcc-13', 'libelf', 'make', 'libc6-dev'):
                 self.assertNotIn(forbidden, joined)

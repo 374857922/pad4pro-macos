@@ -12,6 +12,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 MEMORY = runpy.run_path(str(REPO / 'tools/erhai-memory.py'))
+ORACLE = runpy.run_path(str(REPO / 'tests/boot/memory_oracle.py'))
 LIVE_16G = REPO / 'tests/linux_uefi/fixtures/android-live-sanitized.dtb'
 ROW_RE = re.compile(r'\s*\{"([^"]+)",\s*(0x[0-9a-fA-F]+)\w*,\s*(0x[0-9a-fA-F]+)\w*,\s*(.+?)\},?\s*$')
 
@@ -162,7 +163,7 @@ class DynamicMemoryTest(unittest.TestCase):
     def assert_matches_python_oracle(self, dtb_path):
         extracted = MEMORY['extract'](dtb_path)
         py_layout = MEMORY['physical_layout'](extracted['banks'], extracted['granted'], extracted['reserved'])
-        py_fd_text, py_eligible = MEMORY['fd_map'](py_layout, self.base_text)
+        py_fd_text, py_eligible = ORACLE['fd_map'](py_layout, self.base_text)
         py_fd_rows = sorted(
             (int(m[2], 16), int(m[2], 16) + int(m[3], 16))
             for line in py_fd_text.splitlines()
@@ -340,7 +341,7 @@ class DynamicMemoryTest(unittest.TestCase):
 
         extracted = MEMORY['extract'](LIVE_16G)
         py_layout = MEMORY['physical_layout'](extracted['banks'], extracted['granted'], extracted['reserved'])
-        py_adt = MEMORY['update_adt'](placeholder_adt, py_layout)
+        py_adt = ORACLE['update_adt'](placeholder_adt, py_layout)
 
         c_chosen = parse_adt_chosen(adt_out.read_bytes())
         py_chosen = parse_adt_chosen(py_adt)

@@ -64,7 +64,6 @@ FORBIDDEN_SUBSTRINGS = (
     'erhai-abi-probe',
     'erhai-sensors.pack',
     'identity.bin',
-    'erhai-memory.json',
 )
 FORBIDDEN_SUFFIXES = ('.dmg', '.ipsw', '.xip', '.pkg', '.aea', '.fcs.pem', '.mbn', '.mdt')
 FORBIDDEN_KERNEL_MARKERS = (

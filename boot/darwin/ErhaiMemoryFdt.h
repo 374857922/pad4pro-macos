@@ -94,7 +94,7 @@ int em_parse_fdt(
     em_u32 board_reserved_count,
     struct em_memory_layout *out);
 
-// Apply the tools/erhai-memory.py fd_map() policy to a base UEFI descriptor table,
+// Apply the fd_map() policy (tests/boot/memory_oracle.py) to a base UEFI descriptor table,
 // returning the dynamic UEFI regions and the EFI-reclaimable outside RAM runs.
 // Returns 1 on success.
 int em_build_fd_plan(

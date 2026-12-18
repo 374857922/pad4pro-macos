@@ -15,6 +15,7 @@ import re
 import runpy
 import shlex
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -99,15 +100,6 @@ def save_json(path, obj):
         stream.write('\n')
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def memory_identity(record):
-    """SHA-256 of the RAM layout that tools/erhai-memory.py derives from a memory map (the record its extract()
-    returns for a live device tree, or the erhai-memory.json saved from one): the DDR banks, the main range, the
-    holes in it and the low runs outside it, which a build compiles into its firmware and device tree."""
-    layout = runpy.run_path(str(MEMORY_RULES))['physical_layout'](record['banks'], record['granted'], record['reserved'])
-    fields = {name: layout[name] for name in ('banks', 'main', 'excluded', 'outside')}
-    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 UPDATE_FORMAT = 'update-1'
@@ -197,28 +189,19 @@ class Installer:
         print('Returned to fastboot without issuing storage write commands.')
 
     def inspect(self):
-        if self.args.memory_output:
-            save_json(self.args.memory_output, self.live_memory())
-            print('Saved board memory grant: ' + str(self.args.memory_output))
+        self.check_memory()
 
-    def live_memory(self):
-        """This tablet's memory map, extracted from its live device tree."""
+    def check_memory(self):
+        """Refuse a tablet whose live device tree the boot firmware could not turn into a memory map: SEC and
+        DarwinLoader apply the same rules at every boot."""
         with tempfile.TemporaryDirectory() as temporary:
             fdt = Path(temporary) / 'live.dtb'
             self.channel.download('/sys/firmware/fdt', fdt)
-            return runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
-
-    def check_memory(self):
-        """Verify the target tablet's live FDT memory map before anything is written.
-        Dynamic bundles (memory_sha256 == 'dynamic') adapt at boot time; static bundles must match."""
-        expected = self.manifest.get('memory_sha256')
-        need(expected, 'This bundle does not record the memory map it was built for; rebuild it')
-        live_id = memory_identity(self.live_memory())
-        if expected == 'dynamic':
-            return
-        need(live_id == expected,
-             'This bundle was built for a different memory map than this tablet\'s (memory_sha256); nothing was '
-             'written. Remove erhai-memory.json from the build\'s inputs directory and build the bundle again')
+            try:
+                runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
+            except (ValueError, KeyError, IndexError, struct.error) as error:
+                raise ValueError(f'The boot firmware cannot build a memory map from this tablet\'s device tree ({error}); '
+                                 'nothing was written') from error
 
     def preview(self, command):
         print('PLAN ' + command, flush=True)
@@ -317,7 +300,7 @@ class Installer:
         version = json.loads(self.file('version').read_text())
         need(isinstance(version, dict), 'Invalid VERSION')
         need(type(manifest.get('store_bytes')) is int and manifest['store_bytes'] > 0, 'Invalid store size')
-        hashes = ['root_code_sha256', 'root_inputs_sha256', 'memory_sha256']
+        hashes = ['root_code_sha256', 'root_inputs_sha256']
         if 'project_sha256' in manifest or 'project_sha256' in version:
             hashes.append('project_sha256')
         for record in (manifest, version):
@@ -325,10 +308,7 @@ class Installer:
             need(type(record.get('disk_bytes')) is int and record['disk_bytes'] > 0, 'Invalid disk_bytes')
             for key in hashes:
                 val = record.get(key)
-                valid = isinstance(val, str) and (
-                    (key == 'memory_sha256' and val == 'dynamic') or bool(re.fullmatch('[0-9a-fA-F]{64}', val))
-                )
-                need(valid, f'Invalid {key}')
+                need(isinstance(val, str) and re.fullmatch('[0-9a-fA-F]{64}', val), f'Invalid {key}')
         for key in ('version', 'disk_bytes', *hashes):
             need(version[key] == manifest[key], f'VERSION differs from install.json for {key}')
 
@@ -1194,7 +1174,6 @@ def cli(argv=None):
     p.add_argument('--backup', type=Path, help='Saved backup directory for restore-android')
     p.add_argument('--android-backup', type=Path, help='Original full boot_a.img/init_boot_a.img/vendor_boot_a.img')
     p.add_argument('--installer-image', type=Path, help='RAM image, required for restore without a bundle')
-    p.add_argument('--memory-output', type=Path, help='inspect: export this tablet memory map for the build')
     p.add_argument('--port', help='Override the USB ACM path selected by the tablet serial number')
     p.add_argument('--fastboot', default='fastboot', help='Fastboot executable')
     p.add_argument('--erase-android', action='store_true', help='Execute the printed transaction (install/restore destroy data)')

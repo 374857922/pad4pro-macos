@@ -14,16 +14,7 @@
 
 ## 目标平板的内存表
 
-板级 UEFI 与 `DarwinLoader` 默认在启动时直接解析 ABL 传入的实时设备树（FDT），动态生成 UEFI 内存映射与 Apple 设备树的 `/chosen` 内存属性，同一份动态安装包（`memory_sha256: "dynamic"`）同时适配 12 GB 与 16 GB 机型，常规构建无需预先提取内存表。安装器在写入前仍会读取平板实时 FDT 并核验其格式合法性。
-
-如需为排查或固定配置显式指定静态内存表，可从 Ubuntu 或 RAM 安装器提取 JSON（只含物理 DDR 区间、ABL 授权区及其与固定保留区的交集，不含设备身份与校准信息），再通过 `--memory-map /path/to/map.json` 传入：
-
-```sh
-ssh user@tablet 'sudo -n cat /sys/firmware/fdt' | \
-  python3 tools/erhai-memory.py --fdt /dev/stdin --output /path/to/inputs/erhai-memory.json
-```
-
-平板没装 Ubuntu 时，也可使用 `tools/build bundle --memory-map /path/to/map.json --serial DEVICE_SERIAL` 通过 RAM 安装器只读取出静态内存表。传入 `--memory-map` 打出的静态安装包会记录内存表摘要，安装和升级前比对不符即拒绝。
+板级 UEFI 与 `DarwinLoader` 每次启动时解析 ABL 传入的实时设备树（FDT），生成 UEFI 内存映射和 Apple 设备树 `/chosen` 的内存属性，同一份安装包适配 12 GB 与 16 GB 机型，构建不需要平板的内存表。安装器写盘前读取平板的实时设备树，按启动固件的同一套规则检查，解析不了就拒绝安装。
 
 ## 完整桌面构建
 
@@ -67,7 +58,6 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `iPhoneOS26.5.sdk/` | 仅源码构建需要。Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。在 Linux 上用 `tools/apple-sdk` 从 `.xip` 取出（见[下文](#在-linux-上取得-apple-sdk)）。 |
 | `MacOSX26.1.sdk/` | 仅源码构建需要。Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展和桌面程序使用。在 Linux 上用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录内容并保留内部符号链接。 |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | 仅源码构建需要。Apple Developer Downloads 的同版 KDK（需要登录）。`.dmg` 原样放在此处：构建在 Linux 上直接读取它并核对 SHA-256。 |
-| `erhai-memory.json` | 可选，仅显式传 `--memory-map` 时使用，见[上文](#目标平板的内存表)。 |
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26C62/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C62 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `ubuntu-pad2pro-v1.0.1-setup-boot.img` | 可选，锁定的一加 Ubuntu 发布版 setup boot 镜像。RAM 安装器用其中的 Linux Image 和设备树，macOS 启动镜像用其中的设备树作 ABL 设备树；两者都核对 SHA-256。 |
 
@@ -253,11 +243,9 @@ tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/bu
   --layout linux-macos
 ```
 
-`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、Docker、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间，以及当前模式所需的输入和校验值，一次列出全部问题后退出，不开始构建。随后在 `--prebuilt` 模式下核对 `PREBUILT-SHA256SUMS` 与 `prebuilt-manifest.json` 并展开预构建产物（本地合并随仓 WCN7860 固件，并由本地 `collection.py`、`volumes.py` 和 `trust_gate.py` 完成 Apple 系统组装与校验）；在 `--from-source` 模式下则按序构建 XNU、驱动、固件、图形库与工具。最终将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算。默认生成的动态安装包同时适配 12 GB 与 16 GB 机型；每台平板的 ECID、Wi‑Fi 地址、序列号与 MLB 在安装时按机生成。
+`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、Docker、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间，以及当前模式所需的输入和校验值，一次列出全部问题后退出，不开始构建。随后在 `--prebuilt` 模式下核对 `PREBUILT-SHA256SUMS` 与 `prebuilt-manifest.json` 并展开预构建产物（本地合并随仓 WCN7860 固件，并由本地 `collection.py`、`volumes.py` 和 `trust_gate.py` 完成 Apple 系统组装与校验）；在 `--from-source` 模式下则按序构建 XNU、驱动、固件、图形库与工具。最终将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算。安装包同时适配 12 GB 与 16 GB 机型；每台平板的 ECID、Wi‑Fi 地址、序列号与 MLB 在安装时按机生成。
 
 维护者可在完成全量源码构建后使用 `tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/dist` 生成四份发布用预构建归档（`erhai-prebuilt-{boot,userland,kernel,host-tools}.tar.zst`）、`prebuilt-manifest.json` 和 `PREBUILT-SHA256SUMS`。打包结束前自动运行合规门禁，拒绝任何 Apple 专有文件、链接后的 `kernelcollection.bin`/`BOOT.BIN`/`disk.*`、原厂固件包、`--development` 探针或设备校准文件进入归档。`--prebuilt` 不能与 `--development` 同时使用。
-
-仅在显式传入 `--memory-map /path/to/erhai-memory.json` 且文件尚不存在时，才需要附带 `--serial DEVICE_SERIAL` 让命令在 RAM 安装器构建好之后临时启动平板只读提取静态内存表；默认动态构建不触碰平板。
 
 在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统盘按各自的输入核对后复用，系统盘大小与布局不符时重建，随后重打 BOOT.BIN。RAM 安装器、启动镜像和安装包每次重新生成。同一输出目录先后打两种布局时，系统盘和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN 和系统盘存储，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及系统盘会复用还是重建。
 
@@ -284,15 +272,14 @@ python3 tests/installer/test_transport.py -v
 python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-installer
 ```
 
-输出 `installer.img`、`initramfs.cpio.gz`、`initramfs.list`、`root/init` 和 `build.json`。RAM 环境通过 ACM 串口通信，不自动挂载内部文件系统；磁盘先设为只读。主机 900 秒没有发来命令，或一条命令运行满 900 秒时，它普通复位回到 fastboot（可用 `--session-seconds` 调整）；它还带 Gunyah 看门狗喂狗和明确的 `RESTART2("bootloader")` 回程工具。短时维护启动禁用深 idle，避免 hypervisor 在全机 idle 时冻结看门狗。首次用只读检查入口，必要时同时提取本机内存授权图：
+输出 `installer.img`、`initramfs.cpio.gz`、`initramfs.list`、`root/init` 和 `build.json`。RAM 环境通过 ACM 串口通信，不自动挂载内部文件系统；磁盘先设为只读。主机 900 秒没有发来命令，或一条命令运行满 900 秒时，它普通复位回到 fastboot（可用 `--session-seconds` 调整）；它还带 Gunyah 看门狗喂狗和明确的 `RESTART2("bootloader")` 回程工具。短时维护启动禁用深 idle，避免 hypervisor 在全机 idle 时冻结看门狗。首次用只读检查入口，它打印分区表，并按启动固件的规则检查本机设备树：
 
 ```sh
 python3 tools/install inspect --serial DEVICE_SERIAL \
-  --installer-image /path/to/ram-installer/installer.img \
-  --memory-output /path/to/memory.json
+  --installer-image /path/to/ram-installer/installer.img
 ```
 
-将它作为桌面构建的 `--memory-map`；不再需要先从已装 Ubuntu 读取。准备匹配的 `disk.img`、`BOOT.BIN`、`stage0.bin`、生产配置 `boot-esp-persistent.img` 以及含 `EFI/UniXNU/UniXNU.efi`（Linux 布局另含 `Ext4Dxe.efi`）的 ESP 固件目录后，安装时由主机上的 `tools/boot-hook.py` 生成最终 `boot_a`（含 Android 布局用 `--android` 保留原厂 Android v4 内核，不含 Android 布局用 `--no-android`），并先经 `fastboot boot` 临时启动核验默认系统健康后才写入 `boot_a`：
+准备匹配的 `disk.img`、`BOOT.BIN`、`stage0.bin`、生产配置 `boot-esp-persistent.img` 以及含 `EFI/UniXNU/UniXNU.efi`（Linux 布局另含 `Ext4Dxe.efi`）的 ESP 固件目录后，安装时由主机上的 `tools/boot-hook.py` 生成最终 `boot_a`（含 Android 布局用 `--android` 保留原厂 Android v4 内核，不含 Android 布局用 `--no-android`），并先经 `fastboot boot` 临时启动核验默认系统健康后才写入 `boot_a`：
 
 ```sh
 tools/build stage0 --inputs /path/to/inputs --output /path/to/build

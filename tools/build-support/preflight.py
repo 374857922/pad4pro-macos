@@ -81,7 +81,7 @@ def apple_members(output, inputs, pin):
             if not (inputs / 'apple' / build / name).is_file() and not (cache / build / name).is_file()]
 
 
-def check(output, inputs, memory_map, serial, pin, digest, *, prebuilt=False):
+def check(output, inputs, pin, digest, *, prebuilt=False):
     problems = []
     if sys.platform != 'linux' or platform.machine() != 'x86_64':
         problems.append(f'host: x86_64 Linux is required; this is {sys.platform} {platform.machine()}')
@@ -113,12 +113,6 @@ def check(output, inputs, memory_map, serial, pin, digest, *, prebuilt=False):
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         problems.append('host: /dev/kvm is missing or not readable and writable by this user (APFS helper VM; '
                         'enable virtualization and add the user to the kvm group)')
-    if memory_map is not None and not memory_map.is_file():
-        if not serial:
-            problems.append(f'input: no memory map at {memory_map}: omit --memory-map for a dynamic bundle, or '
-                            'add --serial SERIAL to read a static map from the tablet')
-        elif not shutil.which('fastboot'):
-            problems.append('host: fastboot not found (reads the memory map from the tablet; Debian/Ubuntu package fastboot)')
 
     downloads = apple_members(output, inputs, pin)
     if downloads:

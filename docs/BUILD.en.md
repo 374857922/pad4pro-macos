@@ -14,16 +14,7 @@ The build container (`erhai-macos-build`) runs as an ordinary unprivileged Docke
 
 ## Target memory map
 
-Board UEFI and `DarwinLoader` parse the live ABL device tree (FDT) at boot time to construct both the UEFI memory map and the Apple Device Tree `/chosen` memory properties dynamically. A single dynamic bundle (`memory_sha256: "dynamic"`) works across both 12 GB and 16 GB models without capturing a memory map beforehand. Before any storage write, the installer still reads and validates the tablet's live FDT.
-
-To pin a static memory map explicitly for debugging, capture a JSON map from Ubuntu or the RAM installer (containing only physical DDR banks, HLOS grants and reserved intersections, with no serial number, calibration data or boot identity) and pass `--memory-map /path/to/map.json`:
-
-```sh
-ssh user@tablet 'sudo -n cat /sys/firmware/fdt' | \
-  python3 tools/erhai-memory.py --fdt /dev/stdin --output /path/to/inputs/erhai-memory.json
-```
-
-Without Ubuntu on the tablet, `tools/build bundle --memory-map /path/to/map.json --serial DEVICE_SERIAL` reads it read-only through the RAM installer. A static bundle built with `--memory-map` pins that digest and refuses installation or updates on tablets with a different memory map.
+Board UEFI and `DarwinLoader` parse the live ABL device tree (FDT) at every boot to build the UEFI memory map and the memory properties of the Apple device tree's `/chosen`, so one bundle works on 12 GB and 16 GB models and the build needs no memory map from the tablet. Before writing, the installer reads the tablet's live device tree and checks it with the boot firmware's rules; it refuses to install when they cannot parse it.
 
 ## Complete desktop build
 
@@ -67,7 +58,6 @@ Put the local files in the directory passed to `--inputs`. The build downloads t
 | `iPhoneOS26.5.sdk/` | Source builds only. The iPhoneOS SDK in Xcode 26.5, under `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`. Needed for XNU. On Linux, extract it from the `.xip` with `tools/apple-sdk` ([below](#apple-sdks-on-linux)). |
 | `MacOSX26.1.sdk/` | Source builds only. The macOS SDK in Xcode 26.1, under `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`. Needed for kernel extensions and desktop programs. On Linux, extract it with `tools/apple-sdk`; when copying from a Mac, copy the SDK contents and preserve internal symbolic links. |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Source builds only. Matching KDK from Apple Developer Downloads (sign-in required). Put the `.dmg` here unchanged: the build reads it on Linux itself and checks its SHA-256. |
-| `erhai-memory.json` | Optional, used only when `--memory-map` is passed explicitly; see [above](#target-memory-map). |
 | `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26C62/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C62 if Apple's URLs expire. |
 | `ubuntu-pad2pro-v1.0.1-setup-boot.img` | Optional copy of the locked setup boot image of the OnePlus Ubuntu release. The RAM installer uses its Linux Image and device tree, and the macOS boot images use its device tree as the ABL device tree; both are checked against their SHA-256. |
 
@@ -253,11 +243,9 @@ tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/bu
   --layout linux-macos
 ```
 
-`--layout` accepts four layouts: `macos` (single boot), `android-macos`, `linux-macos` and `android-linux-macos`, with optional `--disk-gib 256|512` (default `512`), `--disk-sectors`, `--android-gib`, and `--linux-gib` to tailor storage sizing. Before the first step the command checks host tools, Docker, `/dev/kvm`, output and Docker filesystem free space, and the inputs required for the chosen mode, listing every problem at once before exiting. In `--prebuilt` mode it verifies `PREBUILT-SHA256SUMS` and `prebuilt-manifest.json`, unpacks the prebuilt intermediates (merging the bundled WCN7860 firmware locally from the git clone), and runs local `collection.py`, `volumes.py` and `trust_gate.py` assembly against Apple's system files; in `--from-source` mode it compiles XNU, drivers, firmware, graphics and utilities from scratch. Finally it packs `UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), `unixnu.toml`, `stage0.bin`, `boot-esp-persistent.img` and the system images into `bundle-<layout>/` and prints the installation preview command. The system disk's size follows from the layout and storage options. Default dynamic bundles work across both 12 GB and 16 GB models; per-tablet ECID, Wi‑Fi address, serial and MLB are generated at installation time.
+`--layout` accepts four layouts: `macos` (single boot), `android-macos`, `linux-macos` and `android-linux-macos`, with optional `--disk-gib 256|512` (default `512`), `--disk-sectors`, `--android-gib`, and `--linux-gib` to tailor storage sizing. Before the first step the command checks host tools, Docker, `/dev/kvm`, output and Docker filesystem free space, and the inputs required for the chosen mode, listing every problem at once before exiting. In `--prebuilt` mode it verifies `PREBUILT-SHA256SUMS` and `prebuilt-manifest.json`, unpacks the prebuilt intermediates (merging the bundled WCN7860 firmware locally from the git clone), and runs local `collection.py`, `volumes.py` and `trust_gate.py` assembly against Apple's system files; in `--from-source` mode it compiles XNU, drivers, firmware, graphics and utilities from scratch. Finally it packs `UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), `unixnu.toml`, `stage0.bin`, `boot-esp-persistent.img` and the system images into `bundle-<layout>/` and prints the installation preview command. The system disk's size follows from the layout and storage options. Bundles work across both 12 GB and 16 GB models; per-tablet ECID, Wi‑Fi address, serial and MLB are generated at installation time.
 
 Maintainers can produce the four prebuilt release archives (`erhai-prebuilt-{boot,userland,kernel,host-tools}.tar.zst`), `prebuilt-manifest.json` and `PREBUILT-SHA256SUMS` after a full source build with `tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/dist`. Packaging automatically runs a compliance gate rejecting any Apple proprietary files, linked `kernelcollection.bin`/`BOOT.BIN`/`disk.*`, vendor firmware blobs, `--development` probes or per-device calibration data. `--prebuilt` cannot be combined with `--development`.
-
-`--serial DEVICE_SERIAL` is only needed when explicitly passing `--memory-map /path/to/erhai-memory.json` for a file that does not exist yet; default dynamic builds never touch the tablet.
 
 In an output directory where `desktop` has already run, the kernel, drivers, firmware, graphics libraries and the system disk are reused once their own inputs check out; the system disk is rebuilt when its size does not match the layout, followed by a new BOOT.BIN. The RAM installer, boot images and bundle are regenerated each time. Building both layouts in turn in one output directory rebuilds the system disk and BOOT.BIN for the later one; the bundle built first carries its own BOOT.BIN and system disk store and stays valid. `--dry-run` runs the checks, then only lists the commands it would run and whether the system disk would be reused or rebuilt.
 
@@ -284,15 +272,14 @@ The first command also accepts `--recorded-gpt /path/to/private-gpt-capture.txt`
 python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-installer
 ```
 
-Outputs include `installer.img`, `initramfs.cpio.gz`, `initramfs.list`, `root/init` and `build.json`. RAM userspace communicates over ACM serial, mounts no internal filesystem automatically and initially sets the disk read-only. It returns to fastboot with a normal reset once the host has sent no command for 900 seconds, or one command has run that long (adjust with `--session-seconds`); it also has Gunyah watchdog feeding and an explicit `RESTART2("bootloader")` return helper. Deep idle is disabled for this short maintenance boot so the hypervisor does not freeze the watchdog when all CPUs idle. Start with read-only inspection, optionally extracting this tablet's authorized memory map:
+Outputs include `installer.img`, `initramfs.cpio.gz`, `initramfs.list`, `root/init` and `build.json`. RAM userspace communicates over ACM serial, mounts no internal filesystem automatically and initially sets the disk read-only. It returns to fastboot with a normal reset once the host has sent no command for 900 seconds, or one command has run that long (adjust with `--session-seconds`); it also has Gunyah watchdog feeding and an explicit `RESTART2("bootloader")` return helper. Deep idle is disabled for this short maintenance boot so the hypervisor does not freeze the watchdog when all CPUs idle. Start with read-only inspection; it prints the partition table and checks this tablet's device tree with the boot firmware's rules:
 
 ```sh
 python3 tools/install inspect --serial DEVICE_SERIAL \
-  --installer-image /path/to/ram-installer/installer.img \
-  --memory-output /path/to/memory.json
+  --installer-image /path/to/ram-installer/installer.img
 ```
 
-Pass that JSON as `--memory-map` to the desktop build; installed Ubuntu is no longer needed to collect it. After preparing matching `disk.img`, `BOOT.BIN`, `stage0.bin`, production `boot-esp-persistent.img` and the ESP firmware directory carrying `EFI/UniXNU/UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), the installer composes the final `boot_a` on the host with `tools/boot-hook.py` (`--android` preserves the stock Android v4 kernel on layouts with Android; `--no-android` builds a standalone Stage 0 image) and verifies a healthy default boot via `fastboot boot` before writing `boot_a`:
+After preparing matching `disk.img`, `BOOT.BIN`, `stage0.bin`, production `boot-esp-persistent.img` and the ESP firmware directory carrying `EFI/UniXNU/UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), the installer composes the final `boot_a` on the host with `tools/boot-hook.py` (`--android` preserves the stock Android v4 kernel on layouts with Android; `--no-android` builds a standalone Stage 0 image) and verifies a healthy default boot via `fastboot boot` before writing `boot_a`:
 
 ```sh
 tools/build stage0 --inputs /path/to/inputs --output /path/to/build

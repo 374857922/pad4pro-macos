@@ -981,7 +981,7 @@ run = "python3 tests/boot/test_boot_compose.py"
 
 [[test]]
 name = "memory-map"
-paths = ["tests/boot/test_memory_map.py", "firmware/erhai/uefi-erhai.patch", "tools/erhai-memory.py", "boards/erhai/board.toml", "boards/erhai/erhai.dts", "tests/linux_uefi/fixtures/android-live-sanitized.dtb"]
+paths = ["tests/boot/test_memory_map.py", "tests/boot/memory_oracle.py", "firmware/erhai/uefi-erhai.patch", "tools/erhai-memory.py", "boards/erhai/board.toml", "boards/erhai/erhai.dts", "tests/linux_uefi/fixtures/android-live-sanitized.dtb"]
 run = "python3 tests/boot/test_memory_map.py"
 
 [[test]]
@@ -2474,6 +2474,7 @@ paths = [
   "boards/erhai/erhai.dts",
   "tests/boot/test_dynamic_memory.c",
   "tests/boot/test_dynamic_memory.py",
+  "tests/boot/memory_oracle.py",
   "tests/linux_uefi/fixtures/android-live-sanitized.dtb",
 ]
 run = "python3 -m unittest tests/boot/test_dynamic_memory.py"

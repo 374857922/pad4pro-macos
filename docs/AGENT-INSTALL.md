@@ -58,7 +58,7 @@ test -f /etc/udev/rules.d/70-onepluspad-2pro-macos-installer.rules || {
 python3 tools/install inspect --serial "$DEVICE_SERIAL" --installer-image /path/to/installer.img
 ```
 
-- 默认构建生成动态内存表安装包（适配 12 GB 与 16 GB 机型），构建阶段无需连接平板；仅显式使用 `--memory-map` 时才需要从平板提取静态内存表。
+- 安装包适配 12 GB 与 16 GB 机型，构建阶段无需连接平板。
 - 如果在 256 GB 或非标准分区磁盘上运行，先用只读预检模式检查所需大小，不要手动修改 GPT。
 
 ---

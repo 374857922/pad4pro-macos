@@ -14,7 +14,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
-from main import UPDATE_FORMAT, digest, memory_identity, update_files
+from main import UPDATE_FORMAT, digest, update_files
 from layout import DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, need, disk_capacity_mib, macos_bytes
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config
@@ -72,7 +72,6 @@ def main():
     p.add_argument('--esp-files', type=Path, help="Additional ESP file tree shared by every tablet (EFI/UniXNU/UniXNU.efi and optional Ext4Dxe.efi)")
     p.add_argument('--stage0', type=Path, help='Stage 0 flat binary (stage0.bin)')
     p.add_argument('--uefi-esp', type=Path, help='ESP-loader v2 image carrying BootShim, erhai-esp.fd and splash DTB')
-    p.add_argument('--memory-map', type=Path, help='The memory map BOOT.BIN and the boot images were built with')
     p.add_argument('--version')
     p.add_argument('--output', type=Path)
     p.add_argument('--layout', choices=LAYOUTS, required=True,
@@ -128,8 +127,7 @@ def main():
             native_args += ['--android-gib', str(args.android_gib)]
         if args.linux_gib is not None:
             native_args += ['--linux-gib', str(args.linux_gib)]
-        for key in ('installer_image', 'disk', 'payload', 'esp_files', 'stage0', 'uefi_esp',
-                    *(('memory_map',) if args.memory_map else ())):
+        for key in ('installer_image', 'disk', 'payload', 'esp_files', 'stage0', 'uefi_esp'):
             command += ['-v', f'{getattr(args, key).resolve()}:/input/{key}:ro']
             native_args += ['--' + key.replace('_', '-'), '/input/' + key]
         subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
@@ -158,11 +156,8 @@ def main():
     if 'linux' in LAYOUT_SYSTEMS[args.layout]:
         add('ext4_dxe', args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi')
     store_bytes = macos_bytes(args.layout, **sizes)
-    # Dynamic bundles adapt to the live ABL FDT at boot; static bundles pin their memory_sha256.
-    mem_sha = memory_identity(json.loads(args.memory_map.read_text())) if args.memory_map else 'dynamic'
     version = dict(version=args.version, disk_bytes=disk_bytes, root_code_sha256=args.root_code_sha256 or root_code(args.disk),
-                   root_inputs_sha256=args.root_inputs_sha256 or recorded_inputs(args.disk.parent / STAMP, args.disk),
-                   memory_sha256=mem_sha)
+                   root_inputs_sha256=args.root_inputs_sha256 or recorded_inputs(args.disk.parent / STAMP, args.disk))
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
     disks = payload_disks(args.payload)
     if len(disks) == 2:

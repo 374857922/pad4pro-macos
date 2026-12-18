@@ -80,7 +80,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 | `linux-macos` | `userdata` 16 GiB 占位；Linux 系统 60 GiB + 数据约 162 GiB；ESP 1 GiB、NVRAM 8 MiB、macOS 系统盘约 221 GiB | 统一菜单切换 macOS 与 Ubuntu（UEFI 直启） |
 | `android-linux-macos` | Android `userdata` 16 GiB；Linux 系统 60 GiB + 数据约 162 GiB；ESP 1 GiB、NVRAM 8 MiB、macOS 系统盘约 221 GiB | 统一菜单切换 macOS、Ubuntu 与原厂 Android |
 
-每台平板的身份在安装时生成：安装器在电脑上随机生成 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）、本地管理的 Wi‑Fi 地址（同时作为 NVRAM ROM）、10 位序列号和 17 位 MLB，以 v2 格式写进 ESP 的 `EFI/DARWIN/IDENTITY.BIN`，开机时由加载器填进设备树和 NVRAM；`--work/identity/` 留一份。因此动态安装包可同时适配 12 GB 与 16 GB 平板且各台硬件标识与网络地址均不同；显式指定 `--memory-map` 打出的静态安装包仅限同内存表机型使用，见[目标平板的内存表](BUILD.md#目标平板的内存表)。重新安装会生成新的身份。
+每台平板的身份在安装时生成：安装器在电脑上随机生成 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）、本地管理的 Wi‑Fi 地址（同时作为 NVRAM ROM）、10 位序列号和 17 位 MLB，以 v2 格式写进 ESP 的 `EFI/DARWIN/IDENTITY.BIN`，开机时由加载器填进设备树和 NVRAM；`--work/identity/` 留一份。因此同一份安装包适配 12 GB 与 16 GB 平板（见[目标平板的内存表](BUILD.md#目标平板的内存表)），各台硬件标识与网络地址均不同。重新安装会生成新的身份。
 
 自动亮度和自动旋转要用这台平板的传感器校准包：安装器在只读的 RAM 环境里读取 `persist` 里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成，写进 ESP。读不到时给出警告、继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包[升级](#升级)会再试一次。
 

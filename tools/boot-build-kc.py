@@ -33,6 +33,18 @@ def abl_dtb(path, work, splash_region):
     hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
     return hook["ensure_splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
+def board_dts():
+    """The board DTS with a placeholder memory node: DarwinLoader sets the RAM properties of /chosen from ABL's live
+    device tree at boot."""
+    template = (BOARD / "erhai.dts").read_text()
+    marker = "/* XNU_RAM_REG */"
+    node = re.search(r'\bmemory@([\da-fA-F]+)\s*\{[^}]*?' + re.escape(marker), template)
+    if node is None or template.count(marker) != 1:
+        raise ValueError("Expected one XNU_RAM_REG marker in the board memory node")
+    return template.replace('memory@' + node[1], 'memory@80000000').replace(
+        marker, 'reg = <0x0 0x80000000 0x0 0x80000000>;')
+
+
 def stage_adt_sources(work):
     """Expose the in-tree ADT generator modules under UniXNU/scripts/unixnu."""
     modules = work / "UniXNU/scripts"
@@ -162,8 +174,6 @@ def main():
     parser.add_argument("--trust-cache", type=Path)
     parser.add_argument("--root-image", type=Path)
     parser.add_argument("--trust-inventory", type=Path)
-    parser.add_argument("--memory-map", type=Path,
-                        help="optional static ABL/DDR map (default: dynamic from live ABL FDT at boot)")
     parser.add_argument("--unique-chip-id", default=PLACEHOLDER_ECID, metavar="HEX",
                         help="ECID in the device tree (default: a placeholder the loader replaces from the ESP)")
     args = parser.parse_args()
@@ -173,10 +183,6 @@ def main():
         parser.error("--project-image follows the Data seed in the bundle; supply --data-seed")
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
-    board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
-    memory = runpy.run_path(str(ROOT / "tools/erhai-memory.py"))
-    layout = memory['load'](args.memory_map) if args.memory_map else None
-    _, _, dts = board_memory(board, layout)
     if args.root_volume_uuid is None:
         args.root_volume_uuid = board["payload"]["adt"]["root_match_volume_uuid"]
     if args.boot_args is None:
@@ -211,7 +217,7 @@ def main():
         persistent = any(a.startswith("data-persist=") and a != "data-persist=0" for a in args.boot_args.split())
         write_identity_with_tail(config_path, identity_path, boot_args_tail, persistent)
         (device / "board.toml").symlink_to(identity_path)
-        (device / "dts/erhai.dts").write_text(dts)
+        (device / "dts/erhai.dts").write_text(board_dts())
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
         stage_adt_sources(work)
         common = work / "UniXNU-sm8750-common"
@@ -223,8 +229,6 @@ def main():
                         "--unique-chip-id", args.unique_chip_id, "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
-        if layout is not None:
-            tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
         fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
         if args.project_image:
             # The loader hands the seed field to the block driver whole; the driver finds the second packed disk behind the first.

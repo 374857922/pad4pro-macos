@@ -64,7 +64,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path)
     parser.add_argument("--board-config", type=Path, default=repo / "boards/erhai/board.toml")
-    parser.add_argument("--memory-map", type=Path, help="unused; memory map is computed dynamically from live ABL FDT")
     parser.add_argument("--esp-name", required=True, help="GPT name of the ESP that holds UniXNU.efi")
     args = parser.parse_args()
     if not re.fullmatch("[A-Za-z0-9_-]{1,35}", args.esp_name):
