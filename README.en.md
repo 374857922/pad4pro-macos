@@ -7,7 +7,7 @@
 
 The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive stylus and the magnetic keyboard; the CPU performance of its Snapdragon 8 Elite sits between Apple M2 and M3.
 
-[![release](https://img.shields.io/badge/release-v0.10.3_preview-orange)](CHANGELOG.en.md) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![release](https://img.shields.io/github/v/release/yzddmr6/onepluspad-2pro-macos?include_prereleases&label=release&color=orange)](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [Highlights](#highlights) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Sponsor](#sponsor) · [中文](README.md)
 
@@ -76,13 +76,13 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 If you work with an AI coding assistant, paste the prompt below (full Chinese contract in [AI agent install and upgrade guide](docs/AGENT-INSTALL.md)):
 
 ```text
-请先完整阅读 https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/v0.10.3/docs/AGENT-INSTALL.md，逐项向我确认机型容量（256/512 GB、12/16 GB）、安装还是无损升级、目标系统布局与自定义分区大小，确认后再帮我在当前主机构建并刷入一加平板 2 Pro 原生 macOS。
+Please read https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/main/docs/AGENT-INSTALL.md in full, confirm my tablet SKU (256/512 GB, 12/16 GB), fresh install vs in-place update, target OS layout and custom partition sizes, then build and install the latest native macOS on my OnePlus Pad 2 Pro.
 ```
 
 **Requirements**
 
 - A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader
-- An x86_64 Linux host (an Apple Silicon Mac cannot build the system disk yet) with Docker configured for at least 8 CPUs and 75 GiB of free working space; full requirements in [Build](docs/BUILD.en.md)
+- An x86_64 Linux host with Docker and KVM; full requirements in [Build](docs/BUILD.en.md)
 - An Apple Account (a free one suffices) to download the Xcode SDKs and the Kernel Debug Kit (KDK) from Apple's developer site; where to place them is described in [Build](docs/BUILD.en.md)
 - A USB-C data cable
 - The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing

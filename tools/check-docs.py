@@ -31,6 +31,8 @@ RULES = {'CONTRIBUTING.en.md': ('Purpose and method', 'Before writing code', 'De
                                  'Self-review before opening a pull request', 'Hard rules', 'Sources, data and storage'),
          'CONTRIBUTING.md': ('目的与方法', '动手之前', '设计规则', '提交前自审', '硬性规则', '来源、数据与存储')}
 TABLE_RULE = re.compile(r'^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$')
+# Non-changelog docs should point to the latest release rather than freezing a v0.x.y tag.
+PINNED_RELEASE = re.compile(r'(?<![A-Za-z0-9])v0\.\d+\.\d+(?![0-9])')
 
 
 def slug(text):
@@ -168,6 +170,11 @@ def main():
                     errors.append(f'{where}: no heading for #{anchor} in {path}')
         for line, text in doc.markers:
             pending.append(f'{doc.rel}:{line}: review marker: {text}')
+        if not doc.path.name.startswith('CHANGELOG'):
+            for number, text in enumerate(doc.path.read_text(encoding='utf-8').splitlines(), 1):
+                match = PINNED_RELEASE.search(text)
+                if match:
+                    errors.append(f'{doc.rel}:{number}: pinned release tag {match[0]} in non-changelog doc (reference latest release instead)')
     pairs = 0
     for path, doc in docs.items():
         if not path.name.endswith('.md') or path.name.endswith('.en.md'):
