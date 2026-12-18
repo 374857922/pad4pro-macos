@@ -378,16 +378,16 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         items = [('linked', artifact)]
         image = 'sha256:' + '1' * 64
         initial = build['graphics_versions'](image=image)
-        with patch.dict(build['PIN']['cltools'], sha256='a' * 64):
+        with patch.dict(build['PIN']['container'], image='erhai-macos-build:' + 'a' * 16):
             upgraded = build['graphics_versions'](image=image)
-        for name in ('turnip', 'graphics'):
+        for name in ('metal', 'turnip', 'graphics'):
             self.assertNotEqual(initial[name], upgraded[name])
             stamp = out / f'{name}.inputs.sha256'
             inputs = self.root / f'inputs-{name}'
             stamp.write_text(f'{initial[name]}\n{image}')
             product_cache.store_tree(product_cache.resolve(inputs), name, initial[name], items)
             rebuilt = []
-            with patch.dict(build['PIN']['cltools'], sha256='a' * 64):
+            with patch.dict(build['PIN']['container'], image='erhai-macos-build:' + 'a' * 16):
                 build['graphics_product'](out, inputs, name, items, None, image, rebuilt.append)
             self.assertEqual(rebuilt, [image])
             self.assertEqual(stamp.read_text(), f'{upgraded[name]}\n{image}')
@@ -602,14 +602,13 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         build_mod['PIN']['kdk']['sha256'] = '0' * 64
         self.assertFalse(build_mod['has_local_kernel_tree'](out))
 
-    def test_ensure_mac_sdk_and_rcodesign_restage_on_pin_change(self):
+    def test_ensure_mac_sdk_verifies_pin_and_links_without_copying(self):
         build_mod = runpy.run_path(str(REPO / 'tools/build'))
         inputs = self.root / 'inputs'
         out = self.root / 'out'
         inputs.mkdir()
         out.mkdir()
 
-        # 1. ensure_mac_sdk restages when settings_sha256 changes even if directory name stays the same.
         sdk_in = inputs / 'MacOSX26.1.sdk'
         sdk_in.mkdir()
         (sdk_in / 'SDKSettings.json').write_bytes(b'v1')
@@ -619,33 +618,16 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'settings_sha256': hashlib.sha256(b'v1').hexdigest(),
         }
         staged_sdk = build_mod['ensure_mac_sdk'](out, inputs)
+        self.assertEqual(staged_sdk, sdk_in.resolve())
+        self.assertTrue((out / 'driver-inputs/MacOSX26.1.sdk').is_symlink())
         self.assertEqual((staged_sdk / 'marker.txt').read_text(), 'v1')
-        # Now update SDK in inputs and bump pin: ensure_mac_sdk must replace the staged SDK.
+        # Wrong settings_sha256 is rejected immediately.
         (sdk_in / 'SDKSettings.json').write_bytes(b'v2')
-        (sdk_in / 'marker.txt').write_text('v2')
+        with self.assertRaises(SystemExit):
+            build_mod['ensure_mac_sdk'](out, inputs)
         build_mod['PIN']['mac_sdk']['settings_sha256'] = hashlib.sha256(b'v2').hexdigest()
         staged_sdk2 = build_mod['ensure_mac_sdk'](out, inputs)
-        self.assertEqual((staged_sdk2 / 'marker.txt').read_text(), 'v2')
-
-        # 2. ensure_rcodesign restages when signer pin sha256 changes.
-        def make_tar(filename, body):
-            path = inputs / filename
-            with tarfile.open(path, 'w:gz') as tar:
-                info = tarfile.TarInfo('apple-codesign/rcodesign')
-                info.size = len(body)
-                info.mode = 0o755
-                tar.addfile(info, io.BytesIO(body))
-            return hashlib.sha256(path.read_bytes()).hexdigest()
-
-        sha1 = make_tar('signer-v1.tar.gz', b'rcodesign-v1')
-        build_mod['PIN']['signer'] = {'filename': 'signer-v1.tar.gz', 'sha256': sha1, 'url': 'file:///unused'}
-        tool = build_mod['ensure_rcodesign'](out, inputs)
-        self.assertEqual(tool.read_bytes(), b'rcodesign-v1')
-
-        sha2 = make_tar('signer-v2.tar.gz', b'rcodesign-v2')
-        build_mod['PIN']['signer'] = {'filename': 'signer-v2.tar.gz', 'sha256': sha2, 'url': 'file:///unused'}
-        tool2 = build_mod['ensure_rcodesign'](out, inputs)
-        self.assertEqual(tool2.read_bytes(), b'rcodesign-v2')
+        self.assertEqual(staged_sdk2, sdk_in.resolve())
 
     def test_checkout_failed_fetch_leaves_nothing_at_destination(self):
         build_mod = runpy.run_path(str(REPO / 'tools/build'))
@@ -1064,24 +1046,20 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertEqual((fresh_out / name).read_bytes(), name.encode())
         self.assertEqual((fresh_out / 'erhai-esp.inputs.sha256').read_text(), fw0_esp)
 
-    def test_kernel_tools_kdk_keys_and_reset_checkout(self):
+    def test_kernel_kdk_key_and_reset_checkout(self):
         repo = cloned_repo(self.root, ['tools', 'pins', 'kernel'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
-        t0 = build_mod['kernel_tools_version']()
         k0 = build_mod['kernel_kdk_version']()
 
-        # Editing an XNU patch must NOT invalidate kernel-tools or kernel-kdk keys.
+        # Editing an XNU patch or kernel.py must NOT invalidate kernel-kdk key.
         patch_file = sorted((repo / 'kernel/patches/xnu-12377.121.6').rglob('*.patch'))[0]
         orig_patch = patch_file.read_bytes()
         patch_file.write_bytes(orig_patch + b'\n')
-        self.assertEqual(build_mod['kernel_tools_version'](), t0)
         self.assertEqual(build_mod['kernel_kdk_version'](), k0)
         patch_file.write_bytes(orig_patch)
 
-        # Editing kernel.py invalidates kernel-tools; editing kdk-headers.py invalidates kernel-kdk.
         kp = repo / 'tools/build-support/kernel.py'
         kp.write_bytes(kp.read_bytes() + b'\n')
-        self.assertNotEqual(build_mod['kernel_tools_version'](), t0)
         self.assertEqual(build_mod['kernel_kdk_version'](), k0)
         kh = repo / 'tools/build-support/kdk-headers.py'
         kh.write_bytes(kh.read_bytes() + b'\n')

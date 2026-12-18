@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check, before `tools/build bundle` starts, everything the build would otherwise discover one step at a
-time: host programs and libraries, Docker and the privileges of the linker container, KVM, disk space and
-the Apple inputs that only the user can download. Every problem is listed at once."""
+time: host programs and libraries, Docker, KVM, disk space and the Apple inputs that only the user
+can download. Every problem is listed at once."""
 import ctypes
 import ctypes.util
 import hashlib
-import io
 import os
 from pathlib import Path
 import platform
@@ -14,7 +13,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-import tarfile
 import tomllib
 
 REPO = Path(__file__).resolve().parents[2]
@@ -22,8 +20,8 @@ GIB = 1 << 30
 # A complete layout output measured 71 GiB; a rebuilt bundle on a finished output about 23 GiB.
 FRESH_OUTPUT_GIB = 75
 BUNDLE_OUTPUT_GIB = 25
-# The two build images (kit, Apple linker) take about 4 GB, plus their build layers.
-DOCKER_GIB = 10
+# The pinned build container image takes about 3 GB, plus its build layers.
+DOCKER_GIB = 8
 
 # (program, Debian/Ubuntu package, what calls it on the host)
 PROGRAMS = [
@@ -31,7 +29,7 @@ PROGRAMS = [
     ('patch', 'patch', 'source patch series'),
     ('dpkg-deb', 'dpkg', 'pinned Ubuntu packages'),
     ('tar', 'tar', 'source archives and the APFS helper VM'),
-    ('cpio', 'cpio', 'Apple linker extraction and the APFS helper VM'),
+    ('cpio', 'cpio', 'the APFS helper VM'),
     ('make', 'make', 'APFS tools and module'),
     ('cc', 'gcc', 'APFS tools (mkapfs, apfsck)'),
     # The pinned guest kernel headers (pins/image-tools.lock.toml) set CC = gcc-13 for the APFS module.
@@ -42,9 +40,6 @@ PROGRAMS = [
     ('mmd', 'mtools', 'install bundle ESP image'),
     ('mcopy', 'mtools', 'install bundle ESP image'),
 ]
-# Capability bits in /proc/self/status CapEff.
-CAP_SYS_PTRACE = 19
-CAP_SYS_ADMIN = 21
 
 
 def library(name):
@@ -71,50 +66,12 @@ def static_busybox():
     return None
 
 
-def linker_container(busybox):
-    """Start a container with the Apple linker container's privileges (tools/build-support/darling.py) and
-    read back what it got. The image holds only the host's static busybox, so no registry is needed."""
-    tag = 'erhai-build-preflight:busybox'
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode='w') as tar:
-        tar.add(busybox, arcname='busybox')
-    imported = subprocess.run(['docker', 'import', '-', tag], input=archive.getvalue(), capture_output=True)
-    if imported.returncode:
-        return f'docker import failed: {imported.stderr.decode(errors="replace").strip()}'
-    script = ('/busybox grep -E "^(CapEff|Seccomp):" /proc/self/status && /busybox mkdir -p /mnt && '
-              '/busybox mount -t tmpfs none /mnt && echo mount-ok')
-    try:
-        result = subprocess.run([
-            'docker', 'run', '--rm', '--network', 'none', '--memory', '4g', '--memory-swap', '6g', '--cpus', '3',
-            '--cap-add', 'SYS_ADMIN', '--cap-add', 'SYS_PTRACE', '--security-opt', 'seccomp=unconfined',
-            '--security-opt', 'apparmor=unconfined', '--ulimit', 'nofile=524288:524288',
-            '--tmpfs', f'/home/builder:rw,uid={os.getuid()},size=768m', tag, '/busybox', 'sh', '-c', script],
-            capture_output=True, text=True)
-    finally:
-        subprocess.run(['docker', 'image', 'rm', '-f', tag], capture_output=True)
-    if result.returncode and 'CapEff' not in result.stdout:
-        return f'the container did not start: {(result.stderr or result.stdout).strip()}'
-    status = dict(line.split(':', 1) for line in result.stdout.splitlines() if ':' in line)
-    caps = int(status.get('CapEff', '0').strip(), 16)
-    missing = [name for name, bit in (('SYS_ADMIN', CAP_SYS_ADMIN), ('SYS_PTRACE', CAP_SYS_PTRACE))
-               if not caps >> bit & 1]
-    if missing:
-        return 'the container lacks ' + ', '.join(missing)
-    if status.get('Seccomp', '').strip() != '0':
-        return 'seccomp=unconfined did not take effect'
-    if 'mount-ok' not in result.stdout:
-        return f'a mount inside the container failed: {result.stderr.strip()}'
-    return None
-
-
 def apple_members(output, inputs, pin):
     """The pinned Apple members this build still has to download, and whether any needs AEA decryption."""
     lock = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
     components = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))['COMPONENTS']
     version = pin['desktop_collection']['build']
-    wanted = []
-    for reference in (pin['display_reference'], pin['desktop_collection']):
-        wanted.append((reference['build'], reference['member'], output / 'driver-inputs/apple', False))
+    wanted = [(version, pin['desktop_collection']['member'], output / 'driver-inputs/apple', False)]
     for member in lock['member']:
         if member['source'] == version and member['component'] in components:
             wanted.append((version, member.get('plain', member['file']), output / 'desktop/volumes/apple',
@@ -215,14 +172,8 @@ def check(output, inputs, memory_map, serial, pin, digest):
             if not images and root.is_dir():
                 space, where = free_gib(root)
                 if space < DOCKER_GIB:
-                    problems.append(f'disk: {where} (Docker) has {space:.0f} GiB free; the build images need '
+                    problems.append(f'disk: {where} (Docker) has {space:.0f} GiB free; the build image needs '
                                     f'about {DOCKER_GIB} GiB')
-            if busybox:
-                failure = linker_container(busybox)
-                if failure:
-                    problems.append('host: Docker cannot run the Apple linker container with SYS_ADMIN, '
-                                    f'SYS_PTRACE and seccomp=unconfined: {failure} (rootless Docker and Podman '
-                                    'may refuse these; use the system Docker daemon)')
 
     needed = BUNDLE_OUTPUT_GIB if (output / 'desktop/volumes/disk.img').is_file() else FRESH_OUTPUT_GIB
     space, where = free_gib(output)

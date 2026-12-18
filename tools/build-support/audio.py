@@ -15,8 +15,8 @@ AUDIO = PROJECT / 'drivers/soc/audio'
 ADSP = PROJECT / 'drivers/soc/adsp'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
 LOCK = PROJECT / 'pins/audio.lock.toml'
-KERNEL_BUILD_KEYS = ('builder', 'container', 'cltools', 'kdk', 'sdk', 'mac_sdk',
-                     'display_reference', 'desktop_collection', 'mac17j_segments')
+KERNEL_BUILD_KEYS = ('builder', 'container', 'kdk', 'sdk', 'mac_sdk',
+                     'desktop_collection', 'mac17j_segments')
 DRIVER_GROUP_FUNCTIONS = {
     'display-abi': ('display_abi',),
     'gpu': ('graphics', 'compile_graphics'),
@@ -103,7 +103,7 @@ def hash_kernel_abi_patches(digest, project=None):
 
 def compiler_inputs(group=None):
     # Every native kext compiles against the XNU kernel ABI/recipes, the pinned native glue,
-    # the macOS/iOS SDK headers, the display reference ABI, and shared driver headers.
+    # the macOS/iOS SDK headers, the desktop collection display ABI, and shared driver headers.
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
     meta = {k: pin[k] for k in KERNEL_BUILD_KEYS}
     digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
@@ -111,7 +111,6 @@ def compiler_inputs(group=None):
         PROJECT / 'pins/kernel.lock.toml',
         PROJECT / 'tools/build-support/kernel.py',
         PROJECT / 'tools/build-support/kdk-headers.py',
-        PROJECT / 'tools/build-support/openstep_parser-2.0.3-py3-none-any.whl',
         PROJECT / 'tools/xnu-tree',
         *sorted((PROJECT / 'drivers/common/include').glob('*.h')),
         *sorted((PROJECT / 'drivers/common/irq').glob('*.h')),

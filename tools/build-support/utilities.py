@@ -56,12 +56,8 @@ def version():
     board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
-        'builder': pin['builder'],
         'container': pin['container'],
         'mac_sdk': pin['mac_sdk'],
-        'signer': pin['signer'],
-        'cltools': pin['cltools'],
-        'darling': pin['darling'],
         'boot_switch': {
             'sdam_offset': board['boot']['stage0']['sdam_offset'],
             'sdam_stage_offset': board['boot']['stage0']['sdam_stage_offset'],
@@ -76,8 +72,6 @@ def version():
         PROJECT / 'VERSION',
         PROJECT / 'tools/project_identity.py',
         PROJECT / 'tools/build-support/utilities.py',
-        PROJECT / 'tools/build-support/darwin-ld',
-        PROJECT / 'tools/build-support/darling.py',
         PROJECT / 'boot/stage0/handoff.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
@@ -99,8 +93,8 @@ def _container_compile():
     (root / 'usr/local/bin').mkdir(parents=True, exist_ok=True)
     sdk = os.environ['MACOS_SDK']
     cc = '/usr/lib/ccache/clang'
-    ld = str(PROJECT / 'tools/build-support/darwin-ld')
-    signer = '/build/graphics-tools/rcodesign'
+    ld = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
+    signer = '/usr/local/bin/rcodesign'
     for name, folder, src_file, frameworks in [
         ('gop-shot', 'gop-shot', 'gop-shot.c', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
         ('erhai-torch', 'torch', 'erhai-torch.c', ('CoreFoundation', 'IOKit')),
@@ -166,7 +160,6 @@ def artifacts(output, inputs, build):
             return root
         pc['evict'](cache_root, 'utilities', key)
     shutil.rmtree(root, ignore_errors=True)
-    build['ensure_rcodesign'](output, inputs)
     build['graphics_compile'](output, inputs, 'utilities.py', build['container_image'](inputs, output))
     tar_tmp = work / 'install.tar.tmp'
     with tarfile.open(tar_tmp, 'w') as tar:

@@ -247,7 +247,7 @@ class BuiltinShaderPackTest(unittest.TestCase):
             with (mock.patch.dict(os.environ, {'TU_BUILTIN_PACK': str(pack_path)}),
                   mock.patch.object(BUILD, 'read_builtin_pack', wraps=BUILD.read_builtin_pack) as read,
                   mock.patch.multiple(BUILD, product_cache_tools=mock.Mock(return_value=cache), metal=mock.Mock(),
-                                      turnip_sources=mock.Mock(), ensure_rcodesign=mock.Mock(),
+                                      turnip_sources=mock.Mock(),
                                       graphics_image=mock.Mock(return_value=IMAGE_ID),
                                       graphics_compile=mock.Mock(side_effect=compile_graphics))):
                 BUILD.graphics(output, output)
@@ -374,7 +374,7 @@ class BuiltinShaderPackTest(unittest.TestCase):
                   mock.patch.multiple(BUILD, container_image=mock.Mock(return_value='fixed:tag'),
                                       graphics_compile=mock.Mock(side_effect=compile_product),
                                       compile_metal=mock.Mock(side_effect=compile_metal),
-                                      turnip_sources=mock.Mock(), ensure_rcodesign=mock.Mock(),
+                                      turnip_sources=mock.Mock(),
                                       read_builtin_pack=mock.Mock(return_value=None))):
                 standalone = root / 'standalone-metal'
                 run_target('metal', standalone, inputs)
@@ -382,7 +382,7 @@ class BuiltinShaderPackTest(unittest.TestCase):
                 BUILD.compile_metal.assert_called_once_with(standalone, inputs, IMAGE_ID)
                 self.assertEqual((original / 'metal.inputs.sha256').read_text(),
                                  (standalone / 'metal.inputs.sha256').read_text())
-                archive = 'metal/builder/out/metal/bridge/libnative_metal_bridge.a'
+                archive = 'metal/bridge/libnative_metal_bridge.a'
                 self.assertTrue((original / archive).samefile(standalone / archive))
                 BUILD.graphics_compile.reset_mock()
 
@@ -430,11 +430,8 @@ class BuiltinShaderPackTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             pack = with_digest(pack_body())
-            service = {'linker': lambda *_: contextlib.nullcontext(output / 'link-service')}
-            with (mock.patch.object(BUILD.runpy, 'run_path', return_value=service),
-                  mock.patch.multiple(BUILD, checkout=mock.Mock(),
-                                      ensure_mac_sdk=mock.Mock(return_value=output / 'sdk'),
-                                      compile_cache_args=mock.Mock(return_value=[]), run=mock.DEFAULT) as patched):
+            with mock.patch.multiple(BUILD, ensure_mac_sdk=mock.Mock(return_value=output / 'sdk'),
+                                     compile_cache_args=mock.Mock(return_value=[]), run=mock.DEFAULT) as patched:
                 BUILD.graphics_compile(output, output, 'turnip.py', IMAGE_ID, builtin_pack=pack)
             args, kwargs = patched['run'].call_args
             name = f'builtin-pack.{hashlib.sha256(pack).hexdigest()}.bin'
