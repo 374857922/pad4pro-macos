@@ -10,7 +10,7 @@ tests, then the objects); it is in configs/k27-native-kexts.txt.
 |---|---|
 | `Sm8750Policy.cpp` | the IOService on IOPlatformExpertDevice: inputs, the thread, actions, platform functions, `machdep.sm8750_policy*` |
 | `Policy.h` | portable: the rules, the order of the root domain's notifications, the GPU ceiling: client 1 of Sm8750Gpu's slots, or the slot shared with Sm8750Thermal when Sm8750Gpu has none |
-| `tests/policy_host.cpp` | host tests (every cover x power x display x Low Power Mode x sleep combination, the sequences, the profile through Sm8750Thermal's `Governor.h` to its CPU caps) |
+| `tests/policy_host.cpp` | host tests (every cover x power x display x Low Power Mode x sleep combination, the sequences, the profile Sm8750Thermal is left with) |
 
 macOS Low Power Mode reaches it through `erhai-thermald` (`userland/thermald/`), which writes `machdep.sm8750_policy_lpm`.
 
