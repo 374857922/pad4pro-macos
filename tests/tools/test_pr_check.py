@@ -828,57 +828,67 @@ class PrCheckTests(unittest.TestCase):
             res = self.run_check(repo, '--base', 'main', '--no-tests')
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-    def test_test_inputs_are_described_used_and_fetched_from_their_pins(self):
+    def test_test_inputs_are_the_checkers_and_their_commits_each_tested_commits(self):
         with tempfile.TemporaryDirectory() as tmp:
             upstream = Path(tmp) / 'upstream'
             upstream.mkdir()
             run_git(upstream, 'init', '-q', '-b', 'main')
-            (upstream / 'value').write_text('42\n', encoding='utf-8')
-            run_git(upstream, 'add', '.')
-            run_git(upstream, '-c', 'user.name=U', '-c', 'user.email=u@example.invalid', 'commit', '-q', '-m', 'v')
-            commit = subprocess.run(['git', '-C', upstream, 'rev-parse', 'HEAD'], capture_output=True,
-                                    text=True).stdout.strip()
+            commits = []
+            for value in ('42', '43'):
+                (upstream / 'value').write_text(value + '\n', encoding='utf-8')
+                run_git(upstream, 'add', '.')
+                run_git(upstream, '-c', 'user.name=U', '-c', 'user.email=u@example.invalid', 'commit', '-q', '-m', value)
+                commits.append(subprocess.run(['git', '-C', upstream, 'rev-parse', 'HEAD'], capture_output=True,
+                                              text=True).stdout.strip())
             repo = init_sample_repo(Path(tmp) / 'repo')
             run_git(repo, 'checkout', '-q', '-b', 'feat')
-            (repo / 'pins/upstream.toml').write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n[source]\n'
-                                                     f'url = "{upstream.as_uri()}"\ncommit = "{commit}"\n',
-                                                     encoding='utf-8')
+            lock = repo / 'pins/metal2vulkan.lock.toml'
+
+            def pin(commit, value):
+                lock.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n[source]\n'
+                                f'url = "{upstream.as_uri()}"\ncommit = "{commit}"\n', encoding='utf-8')
+                (repo / 'pins/expected').write_text(f'# SPDX-License-Identifier: BSD-2-Clause-Patent\n{value}\n',
+                                                    encoding='utf-8')
+
             (repo / 'tests').mkdir()
-            table = repo / 'tests/host-tests.toml'
-            reader = 'commit=$(sed -n \'s/^commit = \\"\\\\(.*\\\\)\\"/\\\\1/p\' pins/upstream.toml)\\n' \
-                     'test \\"$(git -C \\"$SOURCE\\" show $commit:value)\\" = 42'
-            table.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
-                             '[input.SOURCE]\npin = ["pins/upstream.toml", "source"]\n'
-                             '[input.APPLE]\nabout = "built from an Apple SDK"\n'
-                             '[input.MAC]\nmacos = true\nabout = "a macOS host"\n'
-                             f'[[test]]\nname = "pinned"\npaths = ["pins/"]\nneeds = ["SOURCE"]\nrun = "{reader}"\n'
-                             '[[test]]\nname = "apple"\npaths = ["pins/"]\nneeds = ["APPLE"]\nrun = "ls $APPLE"\n'
-                             '[[test]]\nname = "mac"\npaths = ["pins/"]\nneeds = ["MAC"]\nrun = "ls $MAC"\n'
-                             '[[test]]\nname = "unused"\npaths = ["x/"]\nneeds = ["MAC"]\nrun = "true"\n'
-                             '[[test]]\nname = "undescribed"\npaths = ["x/"]\nneeds = ["NONE"]\nrun = "ls $NONE"\n',
-                             encoding='utf-8')
+            reader = 'commit=$(sed -n \'s/^commit = \\"\\\\(.*\\\\)\\"/\\\\1/p\' pins/metal2vulkan.lock.toml)\\n' \
+                     'test \\"$(git -C \\"$METAL2VULKAN_SOURCE\\" show $commit:value)\\" = \\"$(tail -1 pins/expected)\\"'
+            # No [input] here: how an input is obtained is the checker's, which commit to fetch the tested commit's.
+            (repo / 'tests/host-tests.toml').write_text(
+                '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+                f'[[test]]\nname = "pinned"\npaths = ["pins/"]\nneeds = ["METAL2VULKAN_SOURCE"]\nrun = "{reader}"\n'
+                '[[test]]\nname = "apple"\npaths = ["pins/"]\nneeds = ["BUILD"]\nrun = "ls $BUILD"\n'
+                '[[test]]\nname = "mac"\npaths = ["pins/"]\nneeds = ["METAL_SDK"]\nrun = "ls $METAL_SDK"\n'
+                '[[test]]\nname = "unused"\npaths = ["x/"]\nneeds = ["METAL_SDK"]\nrun = "true"\n'
+                '[[test]]\nname = "undescribed"\npaths = ["x/"]\nneeds = ["NONE"]\nrun = "ls $NONE"\n',
+                encoding='utf-8')
+            pin(commits[0], '42')
             run_git(repo, 'add', '.')
-            run_git(repo, 'commit', '-q', '-m', 'tests: read the pinned value')
+            run_git(repo, 'commit', '-q', '-m', 'tests: read the value of the source')
+            pin(commits[1], '43')
+            run_git(repo, 'commit', '-q', '-a', '-m', 'pins: move to the next value')
             env = {**os.environ, 'XDG_CACHE_HOME': str(Path(tmp) / 'cache')}
-            for name in ('SOURCE', 'APPLE', 'MAC'):
+            for name in ('METAL2VULKAN_SOURCE', 'BUILD', 'METAL_SDK'):
                 env.pop(name, None)
             res = self.run_check(repo, '--base', 'main', env=env)
-            self.assertTrue((Path(tmp) / 'cache/onepluspad-2pro-macos/SOURCE.git').is_dir())
+            self.assertTrue((Path(tmp) / 'cache/onepluspad-2pro-macos/METAL2VULKAN_SOURCE.git').is_dir())
             self.assertNotIn('pinned', res.stdout)
+            self.assertIn('(2 host test runs)', res.stdout)
             self.assertIn('NOTE tests apple: skipped at', res.stdout)
             self.assertIn('NOTE tests mac: skipped at', res.stdout)
-            self.assertIn('FAIL tests unused: needs MAC, but neither its run nor a script it names reads', res.stdout)
-            self.assertIn('FAIL tests undescribed: needs NONE, which no [input.NONE]', res.stdout)
+            self.assertIn('FAIL tests unused: needs METAL_SDK, but neither its run nor a script it names reads',
+                          res.stdout)
+            self.assertIn('FAIL tests undescribed: needs NONE, which tools/pr-check does not describe', res.stdout)
 
             res = self.run_check(repo, '--base', 'main', '--release', env=env)
             self.assertIn('FAIL tests apple: skipped at', res.stdout)
             self.assertIn('NOTE tests mac: skipped at', res.stdout)
 
-            (repo / 'pins/upstream.toml').write_text((repo / 'pins/upstream.toml').read_text(encoding='utf-8')
-                                                     .replace(commit, 'f' * 40), encoding='utf-8')
+            pin('f' * 40, '43')
             run_git(repo, 'commit', '-q', '-a', '--amend', '--no-edit')
             res = self.run_check(repo, '--base', 'main', env=env)
-            self.assertIn(f'FAIL tests {self.head(repo)}:SOURCE: cannot fetch the pinned input', res.stdout)
+            self.assertIn(f'FAIL tests {self.head(repo)}:METAL2VULKAN_SOURCE: cannot fetch the pinned input',
+                          res.stdout)
 
     def head(self, repo):
         return subprocess.run(['git', '-C', repo, 'rev-parse', '--short=7', 'HEAD'], capture_output=True,

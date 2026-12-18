@@ -1,29 +1,14 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # The host tests: tools/pr-check runs, at each commit of a pull request, every test whose paths (repository-relative
 # prefixes) the commit changes. "run" is a shell command run from the repository root with bash -e -o pipefail;
-# $OUT is a fresh empty directory. A test with "needs" gets those environment variables, each an [input] below:
-# tools/pr-check fetches one with a "pin" (a pins/ file and its table with url and commit) into a git object store it
-# keeps under ~/.cache/onepluspad-2pro-macos; one without is set by a host that has it, and elsewhere the test is
-# skipped with a NOTE. Only an input marked "macos" may be missing on the host of a release.
+# $OUT is a fresh empty directory. "needs" names environment variables the test reads, each one of the inputs
+# INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it keeps under
+# ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is set by a host
+# that has it, and elsewhere the test is skipped with a NOTE.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # llvm mesa-vulkan-drivers, Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml
 # python3-packaging zlib1g-dev pkgconf) and rustup with a stable default.
-
-[input.MESA_SOURCE]
-pin = ["pins/kernel-build.lock.toml", "mesa"]
-about = "a git object store with the pinned Mesa commit"
-
-[input.METAL2VULKAN_SOURCE]
-pin = ["pins/metal2vulkan.lock.toml", "source"]
-about = "a git object store with the pinned metal2vulkan commit"
-
-[input.BUILD]
-about = "tools/build output: its driver inputs hold the Metal headers of the macOS SDK, which Apple serves only after a sign-in"
-
-[input.METAL_SDK]
-macos = true
-about = "macOS SDK for xcrun: the test builds and runs against AppKit or Metal, which only macOS has"
 
 [[test]]
 name = "read-only-syscfg"

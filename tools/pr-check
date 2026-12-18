@@ -1136,11 +1136,24 @@ def check_ai_disclosure(body_path, commits):
 
 
 HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
+# What a host test can name in "needs": how to obtain each input is the checker's, so a commit from before an input
+# was described is tested like a new one; which commit to fetch is the tested commit's, from its own pins/. An input
+# with a pin is a git object store fetched with that commit; one without is set by a host that has it, and only one
+# marked macos may be missing on the host of a release.
+INPUTS = {
+    'MESA_SOURCE': {'pin': ('pins/kernel-build.lock.toml', 'mesa'), 'about': 'a git store of the pinned Mesa commit'},
+    'METAL2VULKAN_SOURCE': {'pin': ('pins/metal2vulkan.lock.toml', 'source'),
+                            'about': 'a git store of the pinned metal2vulkan commit'},
+    'BUILD': {'about': 'tools/build output: its driver inputs hold the Metal headers of the macOS SDK, which Apple '
+                       'serves only after a sign-in'},
+    'METAL_SDK': {'macos': True,
+                  'about': 'macOS SDK for xcrun: the test builds and runs against AppKit or Metal, which only macOS has'},
+}
 
 
 def check_test_table(head):
     """bash -e ignores the status of a negated command (`! cmd`), so such a line asserts nothing; a test needs only
-    inputs the table describes and its run uses, so none is skipped for an input it does not read."""
+    inputs INPUTS describes and its run uses, so none is skipped for an input it does not read."""
     text = git('show', f'{head}:tests/host-tests.toml', check=False)
     table = tomllib.loads(text) if text else {}
     for test in table.get('test', []):
@@ -1158,9 +1171,9 @@ def check_test_table(head):
         used = '\n'.join([test['run'], *(git('show', f'{head}:{name}', check=False) or ''
                                           for name in set(re.findall(r'[\w./-]+\.(?:py|sh)\b', test['run'])))])
         for need in test.get('needs', []):
-            if need not in table.get('input', {}):
-                report('FAIL', 'tests', test['name'], f'needs {need}, which no [input.{need}] of tests/host-tests.toml '
-                       'describes; describe it there')
+            if need not in INPUTS:
+                report('FAIL', 'tests', test['name'], f'needs {need}, which tools/pr-check does not describe; add it '
+                       'to INPUTS there first')
             elif not re.search(r'\b' + re.escape(need) + r'\b', used):
                 report('FAIL', 'tests', test['name'], f'needs {need}, but neither its run nor a script it names reads '
                        'it; remove it from needs so that the test runs on every host')
@@ -1197,14 +1210,13 @@ def check_tests(commits, diffs, release):
         if text is None:
             continue
         table = tomllib.loads(text)
-        inputs = table.get('input', {})
         changed = {p for f in diffs[rev] for p in (f.old, f.new)}
         for test in table.get('test', []):
             if not any(p.startswith(tuple(test['paths'])) for p in changed):
                 continue
             env, missing = {}, []
             for need in test.get('needs', []):
-                spec = inputs.get(need, {})
+                spec = INPUTS.get(need, {})
                 if os.environ.get(need):
                     continue
                 if 'pin' not in spec:
@@ -1221,8 +1233,8 @@ def check_tests(commits, diffs, release):
             if None in env.values():
                 continue
             if missing:
-                why = '; '.join(f'{n}: {inputs.get(n, {}).get("about", "not described")}' for n in missing)
-                fatal = release and not all(inputs.get(n, {}).get('macos') for n in missing)
+                why = '; '.join(f'{n}: {INPUTS.get(n, {}).get("about", "not described")}' for n in missing)
+                fatal = release and not all(INPUTS.get(n, {}).get('macos') for n in missing)
                 skipped[test['name'], ', '.join(missing), why, fatal].append(short)
             else:
                 jobs.append((rev, short, test, env))
