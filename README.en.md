@@ -83,21 +83,19 @@ Please read https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/main
 
 - A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader
 - An x86_64 Linux host with Docker and KVM; full requirements in [Build](docs/BUILD.en.md)
-- An Apple Account (a free one suffices) to download the Xcode SDKs and the Kernel Debug Kit (KDK) from Apple's developer site; where to place them is described in [Build](docs/BUILD.en.md)
+- With `--prebuilt auto` (recommended), **no** Apple Developer account, Xcode SDKs, KDK or pre-build memory map capture is needed; Xcode SDKs and KDK are only required for a full source build (`--from-source`), see [Build](docs/BUILD.en.md)
 - A USB-C data cable
 - The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing
 
 > Installing **erases all data on the tablet** (Android, Linux and macOS). Back it up first.
 
-Put the tablet in fastboot mode and connect it to the host with the cable. `DEVICE_SERIAL` is the serial number shown by `fastboot devices`.
-
-1. **Build the bundle**: `--layout` accepts `macos` (macOS only), `android-macos`, `linux-macos` or `android-linux-macos`.
+1. **Build the bundle**: `--layout` accepts `macos` (macOS only), `android-macos`, `linux-macos` or `android-linux-macos`. Using prebuilt release artifacts skips Xcode/KDK and roughly an hour of compilation (pass `--from-source` to compile everything locally from source):
 
    ```sh
-   tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+   tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
    ```
 
-2. **Install**: without `--erase-android` the installer only previews its actions and writes nothing; once they look right, add the flag to execute. Before writing, the installer backs up the partition table and boot partitions to the host.
+2. **Install**: put the tablet in bootloader fastboot and connect it over USB (`DEVICE_SERIAL` is the serial shown by `fastboot devices`). Without `--erase-android` the installer only previews its actions and writes nothing; once they look right, add the flag to execute. Before writing, the installer backs up the partition table and boot partitions to the host.
 
    ```sh
    python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
@@ -112,7 +110,7 @@ Multi-boot installation, upgrades and restoring Android are covered in [Install,
 
 - [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM; supports custom Android / Linux partition sizes)
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; host backups restore stock Android via `tools/install restore-android`)
-- [Why do I have to build it myself instead of downloading it](docs/FAQ.en.md#why-do-i-have-to-build-it-myself-instead-of-downloading-it) (contains Apple files and GPL/APSL-linked code, so build outputs cannot be distributed)
+- [Why do I have to build it myself instead of downloading a full image](docs/FAQ.en.md#why-do-i-have-to-build-it-myself-instead-of-downloading-it) (contains Apple files and GPL/APSL-linked code, so final images must be assembled locally; Releases publish Apple-free prebuilt intermediates so `--prebuilt auto` assembles a bundle in minutes)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
 - [How to upgrade](docs/INSTALL.en.md#upgrade) (build a new bundle and run `tools/install update` while keeping user files and settings; `boot_a` is losslessly re-hooked automatically when Stage 0 or board UEFI changes)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact for fastboot, with automatic fallback and resume support)
@@ -149,7 +147,7 @@ This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro,
 
 ## License
 
-Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linux GPL-2.0-only, Mesa/Turnip patches MIT, project images CC-BY-4.0. The SPDX identifier in each file is authoritative; full texts are in [LICENSES/](LICENSES/), and third-party sources and the bundled stock firmware are described in [NOTICE](NOTICE). This repository publishes source only; build output must not be distributed, see the [FAQ](docs/FAQ.en.md) for why.
+Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linux GPL-2.0-only, Mesa/Turnip patches MIT, project images CC-BY-4.0. The SPDX identifier in each file is authoritative; full texts are in [LICENSES/](LICENSES/), and third-party sources and the bundled stock firmware are described in [NOTICE](NOTICE). Final assembled images containing Apple files or GPL/APSL-linked outputs (`kernelcollection.bin`, `BOOT.BIN`, system disks and bundles) must not be distributed; see the [FAQ](docs/FAQ.en.md) for why.
 
 ## Disclaimer
 

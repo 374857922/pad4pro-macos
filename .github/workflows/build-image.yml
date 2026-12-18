@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Build and publish the pinned build container image to GHCR whenever the Dockerfile changes.
+name: build-image
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - tools/build-support/Dockerfile
+      - pins/kernel-build.lock.toml
+      - .github/workflows/build-image.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify Dockerfile digest matches lockfile
+        id: tag
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, tomllib
+          from pathlib import Path
+          digest = hashlib.sha256(Path('tools/build-support/Dockerfile').read_bytes()).hexdigest()[:16]
+          pin = tomllib.loads(Path('pins/kernel-build.lock.toml').read_text())['container']
+          expected = f"erhai-macos-build:{digest}"
+          if pin['image'] != expected:
+              raise SystemExit(f"Lockfile image {pin['image']!r} != {expected!r}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"registry={pin['registry']}\n")
+              out.write(f"digest={digest}\n")
+          PY
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push container image
+        env:
+          IMAGE: ${{ steps.tag.outputs.registry }}:${{ steps.tag.outputs.digest }}
+        run: |
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Image $IMAGE already published; skipping rebuild."
+            exit 0
+          fi
+          docker build --platform linux/amd64 -t "$IMAGE" - < tools/build-support/Dockerfile
+          docker push "$IMAGE"

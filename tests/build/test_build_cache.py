@@ -67,7 +67,7 @@ class BundleTest(unittest.TestCase):
                 (output / name).touch()
 
             def invoke(argv, fail=False):
-                def run(*cmd):
+                def run(*cmd, **_kw):
                     if cmd[1] == REPO / 'tools/installer-pack':
                         self.assertIn('--update-only', cmd)
                         self.assertEqual(cmd[cmd.index('--linux-gib') + 1], '128')
@@ -77,7 +77,7 @@ class BundleTest(unittest.TestCase):
                         cmd[cmd.index('--output') + 1].mkdir()
                 real = runpy.run_path
                 def load(path):
-                    return {'check': lambda *a: []} if str(path).endswith('/preflight.py') else real(path)
+                    return {'check': lambda *a, **kw: []} if str(path).endswith('/preflight.py') else real(path)
                 with patch.object(sys, 'platform', 'linux'), patch.object(sys, 'argv', argv), \
                         patch.object(runpy, 'run_path', load), patch.dict(build['main'].__globals__, run=run), \
                         patch.object(sys, 'stdout', io.StringIO()) as log, patch.object(sys, 'stderr', io.StringIO()):

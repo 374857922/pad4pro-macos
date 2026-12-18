@@ -2467,3 +2467,19 @@ paths = [
 ]
 run = "python3 -m unittest tests/boot/test_dynamic_memory.py"
 
+[[test]]
+name = "prebuilt-release"
+paths = [
+  "tools/build-support/prebuilt.py",
+  "tools/build-support/preflight.py",
+  "tools/build-support/volumes.py",
+  "tools/build-support/utilities.py",
+  "tools/build-support/desktop.py",
+  "tools/build",
+  "image/apfs_vm.py",
+  "image/trust_gate.py",
+  "tests/build/test_prebuilt.py",
+]
+run = "python3 -m unittest tests/build/test_prebuilt.py"
+
+

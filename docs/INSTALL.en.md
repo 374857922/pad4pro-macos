@@ -24,7 +24,7 @@ If slot B is active (`fastboot getvar current-slot` shows `b`, common after the 
 | Purpose | Requirements |
 | --- | --- |
 | Building the bundle | An x86_64 Linux computer with KVM. See the [build requirements](BUILD.en.md) for tools, inputs and disk space |
-| Apple developer files | The iPhoneOS SDK from Xcode 26.5, the macOS SDK from Xcode 26.1 and Kernel Debug Kit 26.5.2, downloaded from the Apple Developer website, which requires signing in; where to put them is in [build inputs](BUILD.en.md#inputs) |
+| Apple developer files | **Not required** when using `--prebuilt auto` (recommended); only full source builds (`--from-source`) require the Xcode 26.5 iPhoneOS SDK, Xcode 26.1 macOS SDK and KDK 26.5.2, see [build inputs](BUILD.en.md#inputs) |
 | Installing | A Linux or macOS computer with Python 3.11 or later, fastboot and permission to access USB serial devices. The same computer can build and install the bundle |
 | Connection | A USB-C data cable |
 | Source | The [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) tag of this repository (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing |
@@ -38,13 +38,13 @@ sudo udevadm control --reload
 
 **Entering fastboot**: installation, upgrades and recovery all start from bootloader fastboot, not fastbootd. Use the same method you used to enter fastboot when unlocking the bootloader; with Ubuntu installed you can also run `sudo reboot bootloader` in Ubuntu. If the tablet does not respond at all, hold the power key to force a restart.
 
-**Building the bundle**: the bundle contains Apple files and outputs tied to a memory map and cannot be distributed; tablets with the same memory map can share one bundle (identity is generated per tablet at installation), while a different memory map requires rebuilding, see [Target memory map](BUILD.en.md#target-memory-map). Prepare the inputs directory as [build inputs](BUILD.en.md#inputs) describes, put the tablet in fastboot connected to the computer, then run (`--layout` accepts `macos`, `android-macos`, `linux-macos` or `android-linux-macos`):
+**Building the bundle**: the bundle locally assembles Apple system files and must not be distributed; by default it builds a dynamic-memory bundle that works across both 12 GB and 16 GB tablets without connecting the tablet during the build. Run (`--layout` accepts `macos`, `android-macos`, `linux-macos` or `android-linux-macos`; pass `--from-source` for a full source build):
 
 ```sh
-tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
 ```
 
-Midway the command starts the tablet once to read its memory map, and does not touch it again; with a memory map already in the inputs directory, `--serial` can be left out. The bundle is in `/path/to/build/bundle-<layout>`. On a 12-core computer with 32 GB of memory it takes about an hour, not counting downloads; the inputs take about 40 GB and the build directory about 70 GB. The step-by-step commands are in [building](BUILD.en.md#step-by-step-developers).
+The bundle is written to `/path/to/build/bundle-<layout>`. `--prebuilt auto` needs no Xcode/KDK and about 35 GB of build space; a full source build takes about an hour on a 12-core, 32 GB computer (excluding downloads), using about 40 GB of inputs and 70 GB of build space. Step-by-step commands are in [building](BUILD.en.md#step-by-step-developers).
 
 **What gets erased and what is never written**:
 
@@ -80,7 +80,7 @@ The installer supports both 256 GB and 512 GB UFS geometries (`--disk-gib 256|51
 | `linux-macos` | 16 GiB `userdata` placeholder; 60 GiB Linux system + about 162 GiB Linux data; 1 GiB ESP, 8 MiB NVRAM, about 221 GiB macOS system disk | Unified menu switches between macOS and Ubuntu (UEFI direct) |
 | `android-linux-macos` | 16 GiB Android `userdata`; 60 GiB Linux system + about 162 GiB Linux data; 1 GiB ESP, 8 MiB NVRAM, about 221 GiB macOS system disk | Unified menu switches across macOS, Ubuntu and stock Android |
 
-Each tablet's identity is generated at installation: on the computer the installer generates a random ECID (XNU derives the hardware UUID from it, and the Bluetooth address follows from it), a locally administered Wi‑Fi address (also used as NVRAM ROM), a 10-character serial number and a 17-character MLB, writes them in v2 format to `EFI/DARWIN/IDENTITY.BIN` on the ESP, and at startup the loader puts them into the device tree and NVRAM; a copy stays in `--work/identity/`. Tablets with the same memory map can therefore share one bundle with distinct hardware identities and network addresses, while a different memory map requires rebuilding; see [Target memory map](BUILD.en.md#target-memory-map). A reinstallation generates a new identity.
+Each tablet's identity is generated at installation: on the computer the installer generates a random ECID (XNU derives the hardware UUID from it, and the Bluetooth address follows from it), a locally administered Wi‑Fi address (also used as NVRAM ROM), a 10-character serial number and a 17-character MLB, writes them in v2 format to `EFI/DARWIN/IDENTITY.BIN` on the ESP, and at startup the loader puts them into the device tree and NVRAM; a copy stays in `--work/identity/`. A dynamic bundle therefore works across 12 GB and 16 GB tablets with distinct hardware identities and network addresses generated per tablet; a static bundle built with `--memory-map` applies only to tablets with that memory map, see [Target memory map](BUILD.en.md#target-memory-map). A reinstallation generates a new identity.
 
 Auto-brightness and auto-rotation use this tablet's sensor calibration pack: in the read-only RAM environment the installer reads the sensor registry from `persist` and the SoC identity, combines them with the bundled stock sensor configuration and writes the pack to the ESP. If they cannot be read, it warns and carries on without auto-brightness and auto-rotation; a later [upgrade](#upgrade) with the same bundle tries again.
 

@@ -96,18 +96,23 @@ def verify_apple_file(path, want, message):
         stamp.write_text(seen)
 
 
-def prepare_guest(work, inputs, guest):
+def prepare_guest(work, inputs, guest, *, need_headers=True):
     base = work / 'tools'
     base.mkdir(exist_ok=True)
     root = base / ('guest-' + guest['release'])
-    expected = hashlib.sha256(json.dumps([guest['release'], *(d['sha256'] for d in guest['debs'])]).encode()).hexdigest()
+    full_debs = guest['debs']
+    kernel_debs = [d for d in full_debs if d['filename'].startswith('linux-image-')]
+    debs = full_debs if need_headers else kernel_debs
+    expected_full = hashlib.sha256(json.dumps([guest['release'], *(d['sha256'] for d in full_debs)]).encode()).hexdigest()
+    expected = hashlib.sha256(json.dumps([guest['release'], *(d['sha256'] for d in debs)]).encode()).hexdigest()
     stamp = root / '.debs.sha256'
-    if root.is_dir() and stamp.is_file() and stamp.read_text() == expected:
+    valid = {expected_full} if need_headers else {expected_full, expected}
+    if root.is_dir() and stamp.is_file() and stamp.read_text() in valid:
         return root
     stage_file = runpy.run_path(str(REPO / 'tools/build'))['stage_file']
     with tempfile.TemporaryDirectory(dir=base) as temp:
         extracted = Path(temp) / 'root'
-        for pin in guest['debs']:
+        for pin in debs:
             deb = Path(temp) / pin['filename']
             try:
                 stage_file(pin, inputs, deb)
@@ -123,7 +128,9 @@ def prepare_guest(work, inputs, guest):
         try:
             extracted.rename(root)
         except OSError as error:
-            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not (root / '.debs.sha256').is_file():
+            if (error.errno not in (errno.EEXIST, errno.ENOTEMPTY)
+                    or not (root / '.debs.sha256').is_file()
+                    or (root / '.debs.sha256').read_text() not in valid):
                 raise
     return root
 
@@ -171,6 +178,7 @@ def build(output, inputs, recipe, size, *, digests=None, root_identity=None, cry
             images[comp] = path
 
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    need_headers = not os.environ.get('APFS_PREBUILT_DIR')
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
     for name in ('apfsprogs', 'linux-apfs-rw'):
         pin = tools[name]
@@ -179,7 +187,7 @@ def build(output, inputs, recipe, size, *, digests=None, root_identity=None, cry
             env[pin['archive_env']] = str(archive)
 
     def run_volume(volume, extra_args=()):
-        env['APFS_GUEST_ROOT'] = str(prepare_guest(work, inputs, tools['guest']))
+        env['APFS_GUEST_ROOT'] = str(prepare_guest(work, inputs, tools['guest'], need_headers=need_headers))
         command = [sys.executable, IMAGE / 'build_volumes.py', volume, cache, work]
         if recipe:
             command += ['--recipe', recipe.resolve()]

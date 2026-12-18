@@ -130,8 +130,12 @@ def reset_checkout(name, pin, inputs, destination, *, clean_excludes=()):
 
 
 def build_jobs(requested=None):
+    avail = os.cpu_count() or 1
     if requested is None:
-        requested = max(1, int(os.environ.get('ERHAI_BUILD_JOBS') or os.cpu_count() or 8))
+        raw = int(os.environ.get('ERHAI_BUILD_JOBS') or avail)
+        requested = max(1, min(raw, avail))
+    else:
+        requested = max(1, min(int(requested), avail))
     return str(requested)
 
 
@@ -609,7 +613,6 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
 
 def collection(output, inputs, persistent):
     versions = driver_versions()
-    image = PIN['container']['image']
     mode = ['--persistent-data'] if persistent else []
     suffix = '-persistent' if persistent else ''
     kernel_sha = digest(output / 'builder/out/k27/kernel.macho')
@@ -630,6 +633,7 @@ def collection(output, inputs, persistent):
     ensure_driver_groups(output, inputs, DRIVER_GROUPS, versions, persistent)
 
     ensure_collection_env(output, inputs)
+    image = container_image(inputs, output)
     in_container(output, inputs, image, 'collection.py', *mode)
     if driver_versions() != versions or collection_link_version(persistent, kernel_sha, versions) != link_ver:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
@@ -1137,7 +1141,9 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
               project=None, boot_args=()):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
-    (directory / 'erhai-abl.dtb').write_bytes(linux_release(inputs, directory)['dtb'])
+    abl_dtb = directory / 'erhai-abl.dtb'
+    if not (abl_dtb.is_file() and digest(abl_dtb) == PIN['linux_boot']['dtb_sha256']):
+        abl_dtb.write_bytes(linux_release(inputs, directory)['dtb'])
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     suffix = '-persistent' if persistent else ''
     variant = '-esp' if esp else ''
@@ -1171,6 +1177,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             tools = output / 'desktop/volumes/tools'
             if tools.is_dir() and not (inventory_dir / 'tools').exists():
                 (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
+            if not os.environ.get('APFS_PREBUILT_DIR'):
+                container_image(inputs, inventory_dir)
             scanner = trust_gate.prepare_scanner(inventory_dir)
             root_inv = output / 'desktop/volumes/root-inventory.json'
             same_root = root_inv.is_file() and trust_gate.root_matches(json.loads(root_inv.read_text()), root_image)
@@ -1407,6 +1415,11 @@ def graphics_versions(builtin_pack=None, *, image=''):
 def graphics_product(output, inputs, name, items, builtin_pack, image, build, *, hardlink_items=()):
     stamp = output / f'{name}.inputs.sha256'
     saved = stamp.read_text() if stamp.is_file() else ''
+    base_key = graphics_versions(builtin_pack)[name]
+    if (saved == f'{base_key}\nprebuilt'
+            and all(p.is_dir() if rel == 'frameworks' or rel.endswith('.bundle') else p.is_file()
+                    for rel, p in items)):
+        return
     if image is None:
         image = graphics_image(PIN['container']['image'])
     pc = product_cache_tools()
@@ -1541,7 +1554,8 @@ def disk_capacity(layout, disk_sectors=None, android_gib=None, linux_gib=None):
 
 
 def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_files=None, dry_run=False, development=False,
-           disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False, update_only=False):
+           disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False, update_only=False,
+           prebuilt=None):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
@@ -1551,30 +1565,45 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     volumes = output / 'desktop/volumes'
     final = output / (f'update-{layout}' if update_only else f'bundle-{layout}')
     python = sys.executable
+    child_env = dict(os.environ)
 
     def step(title, *command):
         print(f'==> {title}', flush=True)
         if dry_run:
             print('    ' + shlex.join(str(a) for a in command), flush=True)
         else:
-            run(*command)
+            run(*command, env=child_env)
 
     # Everything a later step would fail on is checked before the first one runs.
     problems = runpy.run_path(str(REPO / 'tools/build-support/preflight.py'))['check'](
-        output, inputs, memory_map, serial, PIN, digest)
+        output, inputs, memory_map, serial, PIN, digest, prebuilt=prebuilt is not None)
     if problems:
         print(f'Preflight found {len(problems)} problem(s); nothing was built:', file=sys.stderr)
         for problem in problems:
             print('  - ' + problem, file=sys.stderr)
         sys.exit(1)
-    print('==> Preflight: host tools, Docker, KVM, disk space and Apple inputs are in place', flush=True)
+    mode_note = 'prebuilt release mode (no Xcode/KDK required)' if prebuilt is not None else 'source build mode'
+    print(f'==> Preflight: host tools, Docker, KVM, disk space and inputs are in place ({mode_note})', flush=True)
+    if prebuilt is not None:
+        child_env['ERHAI_PULL_IMAGE'] = '1'
+        if dry_run:
+            print(f'==> Prebuilt release hydration ({prebuilt})', flush=True)
+            print(f'    hydrate {prebuilt} -> {output}', flush=True)
+        else:
+            prebuilt_mod = runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))
+            host_tools = prebuilt_mod['hydrate'](prebuilt, inputs, output, globals())
+            child_env['APFS_PREBUILT_DIR'] = str(host_tools)
+    else:
+        child_env.pop('APFS_PREBUILT_DIR', None)
     if not dry_run:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
-    # The XNU kernel comes first: it is the step that consumes the iPhoneOS SDK and the KDK.
+    # The XNU kernel comes first: in source mode it consumes the iPhoneOS SDK and the KDK.
     kernel = output / 'builder/out/k27/kernel.macho'
     stamp = kernel.parent / 'kernel.inputs.sha256'
-    if not kernel.is_file():
+    if prebuilt is not None and dry_run:
+        print('==> XNU kernel (from prebuilt)', flush=True)
+    elif not kernel.is_file():
         step('XNU kernel', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
     elif stamp.is_file() and stamp.read_text() == kernel_version():
         step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
@@ -1637,7 +1666,7 @@ def main():
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1671,6 +1700,11 @@ def main():
     parser.add_argument('--serial', help='bundle: read a missing memory map from this tablet in bootloader fastboot')
     parser.add_argument('--esp-files', type=Path, help='bundle: extra shared ESP file tree')
     parser.add_argument('--update-only', action='store_true', help='bundle: package only the files for tools/install update')
+    parser.add_argument('--prebuilt', metavar='DIR|URL|auto',
+                        help='bundle: use verified prebuilt release archives instead of compiling XNU/drivers/graphics (no Xcode/KDK needed)')
+    parser.add_argument('--from-source', action='store_true',
+                        help='bundle: compile every component locally from source (default when --prebuilt is omitted)')
+    parser.add_argument('--dist', type=Path, help='prebuilt: output directory for prebuilt release archives and manifest')
     parser.add_argument('--dry-run', action='store_true', help='bundle: print the steps without running them')
     args = parser.parse_args()
     if sys.platform != 'linux':
@@ -1712,6 +1746,18 @@ def main():
         parser.error('--cryptex-in-system requires desktop, volumes or bundle')
     if args.update_only and (args.target != 'bundle' or args.esp_files):
         parser.error('--update-only requires bundle without --esp-files')
+    if args.prebuilt is not None and args.from_source:
+        parser.error('--prebuilt and --from-source are mutually exclusive')
+    if (args.prebuilt is not None or args.from_source) and args.target != 'bundle':
+        parser.error('--prebuilt and --from-source require bundle')
+    if args.prebuilt is not None and args.development:
+        parser.error('--prebuilt cannot be combined with --development (prebuilt archives exclude development probes; use --from-source --development)')
+    if (args.prebuilt is not None or args.target == 'prebuilt') and os.environ.get('TU_BUILTIN_PACK'):
+        parser.error('TU_BUILTIN_PACK cannot be combined with prebuilt releases; unset it or use --from-source')
+    if args.dist is not None and args.target != 'prebuilt':
+        parser.error('--dist requires prebuilt')
+    if args.target == 'prebuilt' and args.dist is None:
+        parser.error('prebuilt requires --dist DIR')
     if args.target != 'bundle' and (args.serial or args.esp_files or args.dry_run):
         parser.error('--serial, --esp-files and --dry-run require bundle')
     sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
@@ -1733,11 +1779,20 @@ def main():
 
 
 def _dispatch(args, output, inputs, mode, data_size, memory_map):
+    if args.target == 'prebuilt':
+        dist = args.dist.resolve()
+        if dist.is_relative_to(REPO):
+            sys.exit('Write prebuilt archives outside the source repository')
+        prebuilt_mod = runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))
+        prebuilt_mod['pack'](output, inputs, dist, globals())
+        print(dist / prebuilt_mod['MANIFEST_NAME'])
+        return
     if args.target == 'bundle':
         bundle(output, inputs, args.layout, memory_map, args.serial, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development, update_only=args.update_only,
                disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
-               android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system)
+               android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system,
+               prebuilt=args.prebuilt)
         return
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':
@@ -1749,7 +1804,8 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         return
     if args.target in ('utilities', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
-        runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](output, inputs, globals())
+        runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](
+            output, inputs, globals(), development=(args.target == 'utilities' or args.development))
         if args.target == 'utilities':
             print(output / 'utilities/install.tar')
             return

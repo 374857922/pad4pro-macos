@@ -5,18 +5,25 @@
 
 安装、升级和恢复见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
 
-在 x86_64 Linux 上于本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、GNU tar、cpio、dpkg-deb、make、C 编译器和 gcc-13、静态 busybox、x86_64 QEMU 及可读写的 `/dev/kvm`、mtools、libelf 运行库，以及本用户可用的 Docker 守护进程，且它能以 SYS_ADMIN、SYS_PTRACE 和 `seccomp=unconfined` 启动容器（Apple 链接器容器；rootless Docker 和 Podman 可能拒绝）。Docker 拒绝超过主机核数的 CPU 配额，而有几个构建容器要 8 个，所以主机至少需要 8 个 CPU。Ubuntu 24.04 上：`sudo apt install git patch tar cpio dpkg make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`。`tools/build bundle` 在第一步之前查完这些、磁盘空间和 Apple 输入，一次列出全部问题。`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统盘另外需要 Apple 输入和系统盘映像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。构建产物（内核、驱动、内核集合、系统盘、空种子、项目映像、信任缓存等）按内容哈希缓存在输入目录的 `products/` 下，各输出目录共用，每类保留最近两份；更换源码或锁文件后使用新的输出目录，没有变化的部分直接从缓存取回。
+在 x86_64 Linux 上于本仓目录运行 `tools/build`。支持两种方式：
+
+- **预构建加速模式（推荐，`--prebuilt auto`）**：下载同版本 Release 的预构建中间产物（启动固件、用户态图形与工具、自编无 Apple 运行库的 XNU 内核与未链接驱动目标文件、以及静态主机 APFS 工具），仅在本地从 Apple 公开 CDN 获取系统卷并完成本地链接、签名清单扫描与打包。**不需要** Apple 开发者账号、Xcode SDK、KDK、`gcc-13`、`make` 或 `libelf`，也无需提前连接平板提取内存表；工作空间约 35 GiB。Ubuntu 24.04 主机仅需：`sudo apt install tar cpio dpkg busybox-static qemu-system-x86 mtools python3-cryptography liblzfse1 docker.io fastboot`。
+- **完整源码构建模式（`--from-source`，不传 `--prebuilt` 时的默认行为）**：在本地从源码编译全部组件。主机除上述包外另需 `git`、`patch`、`make`、`gcc`、`libc6-dev`、`gcc-13`、`libelf1t64`（Ubuntu 24.04：`sudo apt install git patch tar cpio dpkg make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`）。`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。
+
+构建容器（`erhai-macos-build`）采用普通非特权 Docker 运行，**不再需要** Darling、`SYS_ADMIN`、`SYS_PTRACE` 或 `seccomp=unconfined`，容器 CPU 限额自动按宿主可用核数缩放，支持 `--prebuilt` 时自动从 GHCR 拉取（也可设置 `ERHAI_PULL_IMAGE=1` 或离线自动由 `tools/build-support/Dockerfile` 本地构建）。`tools/build bundle` 在第一步之前一次性列出全部环境、空间与输入问题。输入和输出目录均放在仓外。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。构建产物按内容哈希缓存在输入目录的 `products/` 下，各输出目录共用，每类保留最近两份。
 
 ## 目标平板的内存表
 
-在目标平板上运行 Ubuntu，将 ABL 设备树直接传给构建主机上的提取器。输出 JSON 只含物理 DDR 区间、ABL 授权区及其与固定保留区的交集，省去设备身份与校准信息。
+板级 UEFI 与 `DarwinLoader` 默认在启动时直接解析 ABL 传入的实时设备树（FDT），动态生成 UEFI 内存映射与 Apple 设备树的 `/chosen` 内存属性，同一份动态安装包（`memory_sha256: "dynamic"`）同时适配 12 GB 与 16 GB 机型，常规构建无需预先提取内存表。安装器在写入前仍会读取平板实时 FDT 并核验其格式合法性。
+
+如需为排查或固定配置显式指定静态内存表，可从 Ubuntu 或 RAM 安装器提取 JSON（只含物理 DDR 区间、ABL 授权区及其与固定保留区的交集，不含设备身份与校准信息），再通过 `--memory-map /path/to/map.json` 传入：
 
 ```sh
 ssh user@tablet 'sudo -n cat /sys/firmware/fdt' | \
   python3 tools/erhai-memory.py --fdt /dev/stdin --output /path/to/inputs/erhai-memory.json
 ```
 
-平板没装 Ubuntu 时，由 `tools/build bundle --serial DEVICE_SERIAL` 通过 RAM 安装器只读取出，见[独立安装器与安装包](#独立安装器与安装包)。`firmware`、`boot`、`desktop` 和 `bundle` 目标默认读取此文件。可用 `--memory-map /path/to/map.json` 指定同一目标机的另一份内存表。不同内存容量的机型分别取图。固件和 XNU 将内核集合放在首段高位授权区，跳过跨度内的洞，并在 EFI 交接后回收可用低页。最终 EFI 图保留 Runtime 与仍在使用的设备缓冲，内核按实际接管的低页计入 VM。安装包记下构建所用内存表的摘要；安装和升级在写入之前与平板实际的内存表比对，不符即拒绝。内存表相同的平板可共用同一安装包（安装时按机生成身份）；内存表不同时须重新构建。
+平板没装 Ubuntu 时，也可使用 `tools/build bundle --memory-map /path/to/map.json --serial DEVICE_SERIAL` 通过 RAM 安装器只读取出静态内存表。传入 `--memory-map` 打出的静态安装包会记录内存表摘要，安装和升级前比对不符即拒绝。
 
 ## 完整桌面构建
 
@@ -40,8 +47,6 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --per
 
 此次构建生成 `boot-esp-persistent.img` 和独立的 `BOOT.BIN`。前者包含 shim、板级 UEFI 和 ABL 设备树，后者包含 KC、Apple 设备树、系统盘的空种子、项目映像和信任缓存。`tools/build boot` 同样接受 `--esp`，可传入已有的空种子、项目映像与信任缓存。
 
-在 macOS 上，启动镜像和 `BOOT.BIN` 成对发布到输出目录下的 `boot-esp-persistent/` 或 `boot-esp/`。同时读取两个文件时，请先解析一次该目录引用。每次成功重建会在构建目录中保留上一代产物。
-
 ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统盘可继续使用。UFS 读盘源码随仓在 `firmware/ufs-loader/`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
 
 需要生成本地 FAT32 分区镜像时，安装 mtools，从目标设备现有 GPT 取 ESP 的首块及块数（均为 4096 字节块），代入以下命令。工具从生成的镜像读回载荷并校验 SHA-256。
@@ -59,15 +64,14 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 | 输入目录内的路径 | 来源和用途 |
 |---|---|
-| `iPhoneOS26.5.sdk/` | Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。在 Linux 上用 `tools/apple-sdk` 从 `.xip` 取出（见[下文](#在-linux-上取得-apple-sdk)）。 |
-| `MacOSX26.1.sdk/` | Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展和桌面程序使用。在 Linux 上用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录内容并保留内部符号链接。 |
-| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Apple Developer Downloads 的同版 KDK（需要登录）。`.dmg` 原样放在此处：构建在 Linux 上直接读取它并核对 SHA-256。 |
-| `erhai-memory.json` | 本机内存表，见[上文](#目标平板的内存表)。 |
-| `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
-| `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
+| `iPhoneOS26.5.sdk/` | 仅源码构建需要。Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。在 Linux 上用 `tools/apple-sdk` 从 `.xip` 取出（见[下文](#在-linux-上取得-apple-sdk)）。 |
+| `MacOSX26.1.sdk/` | 仅源码构建需要。Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展和桌面程序使用。在 Linux 上用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录内容并保留内部符号链接。 |
+| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | 仅源码构建需要。Apple Developer Downloads 的同版 KDK（需要登录）。`.dmg` 原样放在此处：构建在 Linux 上直接读取它并核对 SHA-256。 |
+| `erhai-memory.json` | 可选，仅显式传 `--memory-map` 时使用，见[上文](#目标平板的内存表)。 |
+| `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `ubuntu-pad2pro-v1.0.1-setup-boot.img` | 可选，锁定的一加 Ubuntu 发布版 setup boot 镜像。RAM 安装器用其中的 Linux Image 和设备树，macOS 启动镜像用其中的设备树作 ABL 设备树；两者都核对 SHA-256。 |
 
-离线构建可以把其余锁定文件按 `filename` 放入输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native` 和 `lzfse`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
+离线构建可以把其余锁定文件按 `filename` 放入输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`mesa` 和 `metal2vulkan`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。`ld64-957.1`、`apple-libtapi`、`mig`、`rcodesign`、`openstep_parser`、`dtc`、`liblzfse` 与 `rustup-init` 均已固化在本地 Docker 构建镜像内。
 
 ### 在 Linux 上取得 Apple SDK
 
@@ -125,7 +129,7 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 
 `metal` 编译仓内的 Metal 前端与桥接源码（`userland/metal/NativeMetal`）和插件入口（`userland/metal/macOS-DroidVM`），按 `userland/metal/patches/series` 给固定的 metal2vulkan 打补丁，生成支持单平面 IOSurface 的前端、插件入口、错误报告模块和 arm64e Rust 静态桥接库。前三个对象位于 `metal/`，桥接库位于 `metal/builder/out/metal/bridge/target/arm64e-apple-darwin/release/`。在线构建从 Rust 官方源取得固定日期的 nightly，通过 Cargo.lock 获取 crates。离线可提供 `git/metal2vulkan`、标准 `rustup/` 和 `cargo/` 缓存（含 rust-src 和 crates 注册表）。
 
-`turnip-source` 取锁定的上游 Mesa，按顺序打上 `userland/turnip/patches` 里的补丁（每个文件写明来源），再准备原生驱动 ABI 头文件，输出位于 `turnip/mesa` 和 `turnip/abi`。可提供 `git/mesa` 作为本地镜像。`turnip` 使用 Darling 内的 Apple ld-classic 编译链接 arm64e 动态库。`graphics` 另外链接原生 Metal bundle，用固定版本的 rcodesign 完成封装签名，并构建固件加载器和 Metal 探测工具，输出位于 `graphics/`。本段可选的本地下载缓存为 `debs_20260608.zip` 和 `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz`。Darling 在独立本地 Docker 容器中使用 SYS_ADMIN 和 SYS_PTRACE 运行。Linux 交叉编译器通过本地链接请求套接字调用 ld-classic。
+`turnip-source` 取锁定的上游 Mesa，按 `userland/turnip/patches/series` 顺序打补丁（每个文件写明来源），再准备原生驱动 ABI 头文件，输出位于 `turnip/mesa` 和 `turnip/abi`。可提供 `git/mesa` 作为本地镜像。`turnip`、`graphics`、`utilities` 与 `rotate` 均在构建容器内直接用原生 Linux `ld64-957.1` + `apple-libtapi` 链接 arm64e Mach-O 并由固化版 `rcodesign` 签名，无需 Darling 或特权容器。
 
 ### 导出 A830 内置着色器包
 
@@ -242,16 +246,18 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 
 ## 独立安装器与安装包
 
-安装主机仅需 Python 和 fastboot。安装包在构建主机上用一条命令生成：
+安装主机仅需 Python 和 fastboot。安装包在构建主机上用一条命令生成（推荐使用 `--prebuilt auto` 复用同版本 Release 预构建产物，也可传本地目录、镜像 URL 或改用 `--from-source` 全量编译）：
 
 ```sh
-tools/build bundle --inputs /path/to/inputs --output /path/to/build \
-  --layout linux-macos --serial DEVICE_SERIAL
+tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build \
+  --layout linux-macos
 ```
 
-`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、Docker 和平台专用工具（Linux 还检查 Apple 链接器容器的权限和 `/dev/kvm`）、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后构建 `stage0.bin` 和带发布的 Linux 内核的 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；最后将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算，取 `macos` 分区容得下的最大值：同一次构建组装这个大小的系统盘，再生成它的空种子。安装包不带任何一台平板的身份：设备树里的 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和 Wi‑Fi 地址是占位值，安装时由安装器为每台平板生成，见[安装](INSTALL.md#安装)；同内存表的平板可共用同一安装包，内存表不符须重编，见[目标平板的内存表](#目标平板的内存表)。
+`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、Docker、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间，以及当前模式所需的输入和校验值，一次列出全部问题后退出，不开始构建。随后在 `--prebuilt` 模式下核对 `PREBUILT-SHA256SUMS` 与 `prebuilt-manifest.json` 并展开预构建产物（本地合并随仓 WCN7860 固件，并由本地 `collection.py`、`volumes.py` 和 `trust_gate.py` 完成 Apple 系统组装与校验）；在 `--from-source` 模式下则按序构建 XNU、驱动、固件、图形库与工具。最终将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算。默认生成的动态安装包同时适配 12 GB 与 16 GB 机型；每台平板的 ECID、Wi‑Fi 地址、序列号与 MLB 在安装时按机生成。
 
-`--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按[准备](INSTALL.md#准备)装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
+维护者可在完成全量源码构建后使用 `tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/dist` 生成四份发布用预构建归档（`erhai-prebuilt-{boot,userland,kernel,host-tools}.tar.zst`）、`prebuilt-manifest.json` 和 `PREBUILT-SHA256SUMS`。打包结束前自动运行合规门禁，拒绝任何 Apple 专有文件、链接后的 `kernelcollection.bin`/`BOOT.BIN`/`disk.*`、原厂固件包、`--development` 探针或设备校准文件进入归档。`--prebuilt` 不能与 `--development` 同时使用。
+
+仅在显式传入 `--memory-map /path/to/erhai-memory.json` 且文件尚不存在时，才需要附带 `--serial DEVICE_SERIAL` 让命令在 RAM 安装器构建好之后临时启动平板只读提取静态内存表；默认动态构建不触碰平板。
 
 在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统盘按各自的输入核对后复用，系统盘大小与布局不符时重建，随后重打 BOOT.BIN。RAM 安装器、启动镜像和安装包每次重新生成。同一输出目录先后打两种布局时，系统盘和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN 和系统盘存储，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及系统盘会复用还是重建。
 
@@ -311,7 +317,7 @@ python3 tools/installer-pack --inputs /path/to/inputs \
   --disk /path/to/build/desktop/volumes/disk.img --payload /path/to/build/BOOT.BIN \
   --stage0 /path/to/build/stage0.bin --uefi-esp /path/to/build/boot-esp-persistent.img \
   --esp-files /path/to/esp-files \
-  --layout linux-macos --memory-map /path/to/erhai-memory.json --version <version> --output /path/to/bundle
+  --layout linux-macos --version <version> --output /path/to/bundle
 ```
 
 单系统或含 Android 的布局改传对应 `--layout` 分别查询和打包；`disk.img` 的大小和 BOOT.BIN 里空种子的大小都必须是这个值，打包器逐项核对。用 `--esp-files /path/to/esp-files` 传入 `EFI/UniXNU/` 及其他各机共用的 ESP 文件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成系统盘存储 `disk.sparse`（覆盖整个 `macos` 分区的 Android sparse 镜像：存储头和完整位图，以及每个有数据的页）、1 GiB FAT ESP、BOOT.BIN、VERSION、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（Linux 布局另含 `Ext4Dxe.efi`）与格式版本 2 的 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、系统盘大小、系统的程序标识（`root_code_sha256`）和输入标识（`root_inputs_sha256`），升级据此确认兼容性。

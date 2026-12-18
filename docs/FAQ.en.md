@@ -13,7 +13,7 @@ Versions of the OnePlus Pad 2 Pro (OPD2413):
 | 12 GB + 512 GB / 256 GB | Yes |
 | 8 GB + 256 GB | Not yet |
 
-RAM and storage handling: the bundle is built from this tablet's own memory layout, and the installer checks it again before writing. Both 256 GB and 512 GB UFS disks are supported (`--disk-gib 256|512`, `--disk-sectors`, `--android-gib`, and `--linux-gib` customize partitioning); 12 GB and 16 GB RAM variants are supported, while 8 GB variants are not supported yet. An OPD2413 flashed with the global OxygenOS (project ID 24976) also installs; an original international OnePlus Pad 3 has not been tested.
+RAM and storage handling: UEFI and `DarwinLoader` parse the tablet's live ABL device tree (FDT) dynamically at boot, so a single dynamic bundle covers both 12 GB and 16 GB models while the installer still validates the live FDT before writing. Both 256 GB and 512 GB UFS disks are supported (`--disk-gib 256|512`, `--disk-sectors`, `--android-gib`, and `--linux-gib` customize partitioning); 12 GB and 16 GB RAM variants are supported, while 8 GB variants are not supported yet. An OPD2413 flashed with the global OxygenOS (project ID 24976) also installs; an original international OnePlus Pad 3 has not been tested.
 
 The bootloader must be unlocked. The installer checks the model and project ID and refuses other devices. Do not run it on other devices.
 
@@ -27,13 +27,12 @@ You can go back. Before writing, the installer saves the partition table from be
 
 ## Why do I have to build it myself instead of downloading it
 
-The build outputs (`BOOT.BIN`, the kernel collection, the system disk and the bundles) must not be distributed:
+Final assembled outputs (`BOOT.BIN`, the kernel collection, the system disk and the bundles) must not be distributed:
 
-- They contain Apple files. You obtain the macOS system files, the SDKs and the Kernel Debug Kit from Apple yourself, under Apple's software license agreements; this repository neither contains nor distributes Apple files, and whether your use complies with Apple's licenses is for you to confirm.
+- They contain Apple files. You obtain the macOS system files from Apple yourself, under Apple's software license agreements; this repository neither contains nor distributes Apple files, and whether your use complies with Apple's licenses is for you to confirm.
 - They link together code under incompatible licenses. Several drivers taken from Linux are GPL-2.0-only; compiled into the kernel collection, they are linked with the APSL-2.0 XNU kernel and Apple's own kernel extensions, and such a combination cannot be redistributed. The files are listed in [NOTICE](../NOTICE).
-- A bundle is built for a target memory map, and installation and upgrades compare it with the tablet's actual memory map and refuse a mismatch; tablets with the same memory map can share one bundle (identity is generated per tablet at installation), while a different memory map requires rebuilding, see [Target memory map](BUILD.en.md#target-memory-map).
 
-So this repository distributes only source code and model-wide stock firmware; everyone builds on their own computer for their own tablet; the requirements are under [preparation](INSTALL.en.md#preparation).
+To lower the build barrier, Releases publish prebuilt intermediates containing no Apple proprietary files and kept unlinked from Apple's kernel collection (boot firmware, userspace graphics and utilities, self-built XNU plus separate unlinked driver objects, and static host APFS tools). `tools/build bundle --prebuilt auto` finishes local linking, volume assembly and bundling without Xcode or the KDK, while `--from-source` remains available for a full source build; requirements are under [preparation](INSTALL.en.md#preparation).
 
 ## Can I use the App Store and iCloud
 

@@ -24,7 +24,7 @@
 | 用途 | 要求 |
 | --- | --- |
 | 构建安装包 | 支持 KVM 的 x86_64 Linux 电脑。工具、输入和磁盘空间见[构建要求](BUILD.md) |
-| Apple 开发者文件 | Xcode 26.5 的 iPhoneOS SDK、Xcode 26.1 的 macOS SDK 和 Kernel Debug Kit 26.5.2，从 Apple Developer 网站下载，需要登录，放法见[构建的输入](BUILD.md#输入) |
+| Apple 开发者文件 | 使用 `--prebuilt auto`（推荐）时**不需要**；仅全量从源码编译（`--from-source`）时需要 Xcode 26.5 iPhoneOS SDK、Xcode 26.1 macOS SDK 与 KDK 26.5.2，见[构建的输入](BUILD.md#输入) |
 | 安装 | Linux 或 macOS 电脑，Python 3.11 以上、fastboot，有权限访问 USB 串口。构建和安装可使用同一台电脑 |
 | 连接 | 一根 USB-C 数据线 |
 | 源码 | 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的版本标签（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装 |
@@ -38,13 +38,13 @@ sudo udevadm control --reload
 
 **进 fastboot**：安装、升级和恢复都从 bootloader fastboot 开始，不要用 fastbootd。用解锁 Bootloader 时进 fastboot 的方法；已装 Ubuntu 时，也可以在 Ubuntu 里运行 `sudo reboot bootloader`。平板完全没有反应时，长按电源键强制重启。
 
-**构建安装包**：安装包含 Apple 的文件和按内存表构建的产物，不可分发；同内存表的平板可共用（安装时按机生成身份），内存表不符须重编，见[目标平板的内存表](BUILD.md#目标平板的内存表)。按[构建的输入](BUILD.md#输入)准备好输入目录，让平板停在 fastboot 并连上电脑，然后运行（`--layout` 可选 `macos`、`android-macos`、`linux-macos`、`android-linux-macos`）：
+**构建安装包**：安装包在本地组装 Apple 系统文件，不可分发；默认生成动态内存表安装包，同时适配 12 GB 与 16 GB 机型且无需提前连接平板。在电脑上运行（`--layout` 可选 `macos`、`android-macos`、`linux-macos`、`android-linux-macos`；全量从源码构建改用 `--from-source`）：
 
 ```sh
-tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
 ```
 
-命令中途临时启动平板一次，只读取它的内存表，之后不再碰平板；输入目录里已有内存表时可以省略 `--serial`。安装包在 `/path/to/build/bundle-<layout>`。在 12 核、32 GB 内存的电脑上，不算下载约 1 小时；输入目录约 40 GB，构建目录约 70 GB。分步命令见[构建](BUILD.md#分步构建开发者)。
+安装包输出在 `/path/to/build/bundle-<layout>`。使用 `--prebuilt auto` 时无需 Xcode/KDK，构建目录约 35 GB；全量从源码构建时在 12 核、32 GB 内存电脑上不算下载约 1 小时，输入目录约 40 GB，构建目录约 70 GB。分步命令见[构建](BUILD.md#分步构建开发者)。
 
 **会清空什么、不写什么**：
 
@@ -80,7 +80,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 | `linux-macos` | `userdata` 16 GiB 占位；Linux 系统 60 GiB + 数据约 162 GiB；ESP 1 GiB、NVRAM 8 MiB、macOS 系统盘约 221 GiB | 统一菜单切换 macOS 与 Ubuntu（UEFI 直启） |
 | `android-linux-macos` | Android `userdata` 16 GiB；Linux 系统 60 GiB + 数据约 162 GiB；ESP 1 GiB、NVRAM 8 MiB、macOS 系统盘约 221 GiB | 统一菜单切换 macOS、Ubuntu 与原厂 Android |
 
-每台平板的身份在安装时生成：安装器在电脑上随机生成 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）、本地管理的 Wi‑Fi 地址（同时作为 NVRAM ROM）、10 位序列号和 17 位 MLB，以 v2 格式写进 ESP 的 `EFI/DARWIN/IDENTITY.BIN`，开机时由加载器填进设备树和 NVRAM；`--work/identity/` 留一份。因此同内存表的平板可共用同一安装包且各台硬件标识与网络地址均不同；内存表不符须重编，见[目标平板的内存表](BUILD.md#目标平板的内存表)。重新安装会生成新的身份。
+每台平板的身份在安装时生成：安装器在电脑上随机生成 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）、本地管理的 Wi‑Fi 地址（同时作为 NVRAM ROM）、10 位序列号和 17 位 MLB，以 v2 格式写进 ESP 的 `EFI/DARWIN/IDENTITY.BIN`，开机时由加载器填进设备树和 NVRAM；`--work/identity/` 留一份。因此动态安装包可同时适配 12 GB 与 16 GB 平板且各台硬件标识与网络地址均不同；显式指定 `--memory-map` 打出的静态安装包仅限同内存表机型使用，见[目标平板的内存表](BUILD.md#目标平板的内存表)。重新安装会生成新的身份。
 
 自动亮度和自动旋转要用这台平板的传感器校准包：安装器在只读的 RAM 环境里读取 `persist` 里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成，写进 ESP。读不到时给出警告、继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包[升级](#升级)会再试一次。
 

@@ -21,20 +21,21 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
-REQUIRED = (*BINARIES, *DEV_BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
-            'Applications/ErhaiStatus.app/Contents/Info.plist',
-            'Applications/ErhaiStatus.app/Contents/Resources/AppIcon.icns',
-            'Applications/ErhaiStatus.app/Contents/Resources/en.lproj/Localizable.strings',
-            'Applications/ErhaiStatus.app/Contents/Resources/zh-Hans.lproj/Localizable.strings',
-            'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
-            'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
-            'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
-            'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/_CodeSignature/CodeResources',
-            'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
-            'Library/LaunchDaemons/org.erhai.thermald.plist',
-            'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-            'Library/LaunchAgents/org.erhai.osk.plist',
-            'Library/LaunchAgents/org.erhai.status.plist')
+REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
+                    'Applications/ErhaiStatus.app/Contents/Info.plist',
+                    'Applications/ErhaiStatus.app/Contents/Resources/AppIcon.icns',
+                    'Applications/ErhaiStatus.app/Contents/Resources/en.lproj/Localizable.strings',
+                    'Applications/ErhaiStatus.app/Contents/Resources/zh-Hans.lproj/Localizable.strings',
+                    'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
+                    'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
+                    'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
+                    'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/_CodeSignature/CodeResources',
+                    'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
+                    'Library/LaunchDaemons/org.erhai.thermald.plist',
+                    'Library/LaunchDaemons/org.erhai.camera.extension.plist',
+                    'Library/LaunchAgents/org.erhai.osk.plist',
+                    'Library/LaunchAgents/org.erhai.status.plist')
+REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
 def install_entries(directory, development=False):
@@ -142,20 +143,21 @@ def _container_compile():
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
 
 
-def artifacts(output, inputs, build):
+def artifacts(output, inputs, build, development=False):
     work = output / 'utilities'
     work.mkdir(exist_ok=True)
     root = work / 'install'
     stamp = work / '.utilities-version'
     key = version()
+    needed = REQUIRED if development else REQUIRED_RELEASE
     if (stamp.is_file() and stamp.read_text() == key and (work / 'install.tar').is_file()
-            and all((root / rel).is_file() for rel in REQUIRED)):
+            and all((root / rel).is_file() for rel in needed)):
         return root
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     cache_root = pc['resolve'](inputs)
     if pc['restore_tree'](cache_root, 'utilities', key,
                           [('install', root), ('install.tar', work / 'install.tar')]) is not None:
-        if all((root / rel).is_file() for rel in REQUIRED):
+        if all((root / rel).is_file() for rel in needed):
             stamp.write_text(key)
             return root
         pc['evict'](cache_root, 'utilities', key)

@@ -28,10 +28,10 @@
 4. **自定义分区大小（仅 `fresh` 全新安装可选；`keep` 时必须与当初安装用的值相同）**
    - 是否保留默认值：默认 Android `userdata` 为 `16 GiB`；含 Linux 时剩余空间与 macOS 对半平分（Linux 系统固定 `60 GiB` + 其余作 `linux_data`）。
    - 如需调整：询问用户 `--android-gib <GiB>`（>= `16`）和/或 `--linux-gib <GiB>`（>= `68`，其中 `60 GiB` 固定给 `linux_rootfs`），剩余空间自动分配给 `macos`（仍须保留足够空间，过小会被安装器拒绝）。
-5. **主机与路径**
-   - 构建与安装主机（构建需 x86_64 Linux，>=8 核 CPU、Docker、`/dev/kvm`、支持稀疏文件且约 70 GiB 空闲空间；安装本身只需 Linux/macOS + Python >= 3.11 + `fastboot`）
-   - Apple 输入目录 `--inputs`（含 `iPhoneOS26.5.sdk/`、`MacOSX26.1.sdk/`、`Kernel_Debug_Kit_26.5.2_build_25F84.dmg`，可选 `erhai-memory.json`）
-   - 构建输出目录 `--output` 与私有工作/备份目录 `--work`（**必须放在仓库之外，且每次安装/升级不要复用旧全新安装的 `--work` 覆盖原有 `backup/`**）
+5. **主机、模式与路径**
+   - 构建模式：默认优先询问是否使用 `--prebuilt auto` 预构建加速模式（推荐：无需 Xcode SDK、KDK、`gcc-13` 或提前取内存表，约 35 GiB 空闲空间）；若用户要求从源码全量编译则改用 `--from-source`（需额外准备 `iPhoneOS26.5.sdk/`、`MacOSX26.1.sdk/`、`Kernel_Debug_Kit_26.5.2_build_25F84.dmg` 与约 70 GiB 空闲空间）
+   - 构建与安装主机（构建需 x86_64 Linux、Docker、`/dev/kvm` 与支持稀疏文件的本地文件系统；安装本身只需 Linux/macOS + Python >= 3.11 + `fastboot`）
+   - 输入目录 `--inputs`、构建输出目录 `--output` 与私有工作/备份目录 `--work`（**必须放在仓库之外，且每次安装/升级不要复用旧全新安装的 `--work` 覆盖原有 `backup/`**）
    - 若为 `update` 且此前曾装过本仓库版本，是否还保留原有旧安装包目录（供万一需要用旧包回退）
 6. **破坏性二次确认**
    - 若操作为 `fresh` 或 `restore-android`，**必须显式列出将擦除全部用户数据**，等待用户明确回复“确认清空并继续”后才可传入 `--erase-android`。
@@ -58,21 +58,21 @@ test -f /etc/udev/rules.d/70-onepluspad-2pro-macos-installer.rules || {
 python3 tools/install inspect --serial "$DEVICE_SERIAL" --installer-image /path/to/installer.img
 ```
 
-- 如果构建主机还没拿到 `erhai-memory.json`，`tools/build bundle --serial "$DEVICE_SERIAL"` 会在构建早期自动用 RAM 安装器读取一次并存入 `--inputs/erhai-memory.json`，随后自动回到 fastboot。
+- 默认构建生成动态内存表安装包（适配 12 GB 与 16 GB 机型），构建阶段无需连接平板；仅显式使用 `--memory-map` 时才需要从平板提取静态内存表。
 - 如果在 256 GB 或非标准分区磁盘上运行，先用只读预检模式检查所需大小，不要手动修改 GPT。
 
 ---
 
 ## 状态 2：构建安装包（`tools/build bundle`）
 
-先加上 `--dry-run` 检查主机工具、Docker 权限、磁盘剩余空间与 Apple 输入校验值（不满足会一次性全部列出）：
+先加上 `--dry-run` 检查主机工具、Docker、磁盘剩余空间与所需输入（不满足会一次性全部列出；全量从源码编译时将 `--prebuilt auto` 换为 `--from-source`）：
 
 ```sh
 tools/build bundle \
+  --prebuilt auto \
   --inputs /path/to/inputs \
   --output /path/to/build \
   --layout <LAYOUT> \
-  --serial "$DEVICE_SERIAL" \
   [--disk-gib 256|512 | --disk-sectors <LBA_COUNT>] \
   [--android-gib <GIB>] \
   [--linux-gib <GIB>] \

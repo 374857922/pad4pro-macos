@@ -83,21 +83,19 @@
 
 - 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader
 - x86_64 Linux 主机，已安装 Docker 与 KVM，完整要求见[构建](docs/BUILD.md)
-- Apple 账户（免费账户即可），用于从 Apple 开发者网站下载 Xcode SDK 与内核调试套件（KDK），存放位置见[构建](docs/BUILD.md)
+- 使用 `--prebuilt auto`（推荐）时**无需** Apple 开发者账号、Xcode SDK 或 KDK，也无需在构建阶段连接平板读取内存表；从源码全量构建（`--from-source`）时才需要 Xcode SDK 与 KDK，见[构建](docs/BUILD.md)
 - USB-C 数据线
 - 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的源码（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装
 
 > 安装将**清除平板上的全部数据**（Android、Linux、macOS），请提前备份。
 
-将平板置于 fastboot 模式，并通过数据线连接主机。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
-
-1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`。
+1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`。推荐使用预构建产物（省去 Xcode/KDK 和约一小时编译；全量从源码编译改用 `--from-source`）：
 
    ```sh
-   tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+   tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
    ```
 
-2. **安装**：不带 `--erase-android` 时仅预览操作，不写入；确认无误后加上该参数执行。安装器在写入前会将分区表与启动分区备份到主机。
+2. **安装**：将平板置于 bootloader fastboot 并连接主机（`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号）。不带 `--erase-android` 时仅预览操作，不写入；确认无误后加上该参数执行。安装器在写入前会将分区表与启动分区备份到主机。
 
    ```sh
    python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
@@ -112,7 +110,7 @@
 
 - [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存；支持自定义 Android / Linux 分区大小）
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可用主机备份运行 `tools/install restore-android` 恢复）
-- [为什么要自己构建，不提供下载](docs/FAQ.md#为什么要自己构建不提供下载)（含 Apple 文件与 GPL/APSL 链接限制，构建产物不可分发）
+- [为什么要自己构建，不提供完整镜像下载](docs/FAQ.md#为什么要自己构建不提供下载)（含 Apple 文件与 GPL/APSL 链接限制，最终镜像必须本地组装；Release 提供不含 Apple 专有文件的预构建中间产物，用 `--prebuilt auto` 几分钟即可本地完成组装）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）
 - [如何升级到新版本](docs/INSTALL.md#升级)（构建新安装包后运行 `tools/install update`，保留用户文件与设置；`stage0` 或 UEFI 有更新时会自动无损重挂 `boot_a`）
 - [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot，并有自动回退与续跑恢复）
@@ -149,7 +147,7 @@
 
 ## 许可
 
-原创代码采用 BSD-2-Clause-Patent，XNU 补丁采用 APSL-2.0，取自 Linux 的代码采用 GPL-2.0-only，Mesa/Turnip 补丁采用 MIT，项目图片采用 CC-BY-4.0。以各文件的 SPDX 标识为准，全文见 [LICENSES/](LICENSES/)，第三方来源与随仓原厂固件的说明见 [NOTICE](NOTICE)。本仓库仅发布源码，构建产物不可分发，原因见 [FAQ](docs/FAQ.md)。
+原创代码采用 BSD-2-Clause-Patent，XNU 补丁采用 APSL-2.0，取自 Linux 的代码采用 GPL-2.0-only，Mesa/Turnip 补丁采用 MIT，项目图片采用 CC-BY-4.0。以各文件的 SPDX 标识为准，全文见 [LICENSES/](LICENSES/)，第三方来源与随仓原厂固件的说明见 [NOTICE](NOTICE)。含 Apple 文件或 GPL/APSL 链接结果的最终镜像（`kernelcollection.bin`、`BOOT.BIN`、系统盘与安装包）不得分发，原因见 [FAQ](docs/FAQ.md)。
 
 ## 免责声明
 

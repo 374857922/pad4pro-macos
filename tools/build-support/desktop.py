@@ -316,7 +316,11 @@ def _final_trustcache(work, inputs, cache_stage):
                 if inputs is not None:
                     tools_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
                     volumes_mod = runpy.run_path(str(SUPPORT / 'volumes.py'))
-                    os.environ['APFS_GUEST_ROOT'] = str(volumes_mod['prepare_guest'](work, inputs, tools_lock['guest']))
+                    need_headers = not os.environ.get('APFS_PREBUILT_DIR')
+                    if need_headers:
+                        runpy.run_path(str(PROJECT / 'tools/build'))['container_image'](inputs, work)
+                    os.environ['APFS_GUEST_ROOT'] = str(volumes_mod['prepare_guest'](
+                        work, inputs, tools_lock['guest'], need_headers=need_headers))
                     for name in ('apfsprogs', 'linux-apfs-rw'):
                         pin = tools_lock[name]
                         archive = inputs / (name + '-' + pin['commit'][:8] + '.tar.gz')

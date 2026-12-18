@@ -157,6 +157,7 @@ def sdk_headers():
 
 
 def display_abi():
+    INCLUDE.mkdir(parents=True, exist_ok=True)
     pin = PIN['desktop_collection']
     base = INPUTS / 'desktop_collection.bin'
     base.unlink(missing_ok=True)
