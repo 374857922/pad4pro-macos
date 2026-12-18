@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Tests for tools/pr-check --plan, template design-issue line and oversized-change gate."""
+"""Tests for tools/pr-check."""
+import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,6 +69,7 @@ def run_git(repo, *args):
 
 def init_sample_repo(tmp):
     repo = Path(tmp)
+    repo.mkdir(exist_ok=True)
     run_git(repo, 'init', '-q', '-b', 'main')
     run_git(repo, 'config', 'user.name', 'Test User')
     run_git(repo, 'config', 'user.email', 'test@example.invalid')
@@ -104,8 +107,8 @@ def make_pr_body(design_line):
 
 
 class PrCheckTests(unittest.TestCase):
-    def run_check(self, cwd, *args):
-        return subprocess.run([sys.executable, str(PR_CHECK), *args], cwd=cwd,
+    def run_check(self, cwd, *args, env=None):
+        return subprocess.run([sys.executable, str(PR_CHECK), *args], cwd=cwd, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def test_plan_passes_when_four_questions_answered(self):
@@ -767,6 +770,119 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('swept_one.c', res.stdout)
             self.assertIn('named.c', res.stdout)
             self.assertNotIn('orphan.c', res.stdout)
+
+    def test_docs_gate_reports_what_the_range_breaks_and_release_what_is_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            (repo / 'VERSION').write_text('0.2.0\n', encoding='utf-8')
+            for name in ('CHANGELOG.md', 'CHANGELOG.en.md'):
+                (repo / name).write_text('<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->\n# Log\n\n## 0.1.0\n',
+                                         encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: a version')
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            spdx = '<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->\n'
+            (repo / 'docs/guide.md').write_text(spdx + '# 指南\n\n## 步骤\n\n[构建](BUILD.md)\n', encoding='utf-8')
+            (repo / 'docs/guide.en.md').write_text(spdx + '# Guide\n\n[Build](BUILD.md)\n<!-- Check: the step -->\n'
+                                                   'See v0.1.0.\n', encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'docs: a guide')
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL docs docs/guide.md:6: missing link target BUILD.md', res.stdout)
+            self.assertIn('FAIL docs docs/guide.md / docs/guide.en.md: heading levels differ', res.stdout)
+            # What the base already had (CONTRIBUTING's links into files the fixture lacks) is not this range's.
+            self.assertNotIn('CONTRIBUTING.en.md', res.stdout)
+            self.assertNotIn('FAIL release', res.stdout)
+
+            res = self.run_check(repo, '--base', 'main', '--no-tests', '--release')
+            self.assertIn('FAIL release docs/guide.en.md:5: review marker "Check: the step"', res.stdout)
+            self.assertIn('FAIL release docs/guide.en.md:6: pinned release tag v0.1.0', res.stdout)
+            self.assertIn('FAIL release CHANGELOG.md: newest entry is 0.1.0, but VERSION is 0.2.0', res.stdout)
+            self.assertIn('FAIL release CHANGELOG.en.md: newest entry is 0.1.0', res.stdout)
+
+    def test_container_tag_follows_its_recipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            recipe = repo / 'tools/build-support/Dockerfile'
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\nFROM scratch\n', encoding='utf-8')
+            lock = repo / 'pins/kernel-build.lock.toml'
+
+            def pin(text):
+                tag = hashlib.sha256(text.encode()).hexdigest()[:16]
+                lock.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n[container]\n'
+                                f'image = "erhai-macos-build:{tag}"\n', encoding='utf-8')
+
+            pin(recipe.read_text(encoding='utf-8'))
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: a build container')
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            recipe.write_text(recipe.read_text(encoding='utf-8') + 'ENV LANG=C.UTF-8\n', encoding='utf-8')
+            run_git(repo, 'commit', '-q', '-a', '-m', 'build: run the container in a UTF-8 locale')
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL pins ', res.stdout)
+            self.assertIn('pins/kernel-build.lock.toml: [container] image', res.stdout)
+
+            pin(recipe.read_text(encoding='utf-8'))
+            run_git(repo, 'commit', '-q', '-a', '--amend', '--no-edit')
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_test_inputs_are_described_used_and_fetched_from_their_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            upstream = Path(tmp) / 'upstream'
+            upstream.mkdir()
+            run_git(upstream, 'init', '-q', '-b', 'main')
+            (upstream / 'value').write_text('42\n', encoding='utf-8')
+            run_git(upstream, 'add', '.')
+            run_git(upstream, '-c', 'user.name=U', '-c', 'user.email=u@example.invalid', 'commit', '-q', '-m', 'v')
+            commit = subprocess.run(['git', '-C', upstream, 'rev-parse', 'HEAD'], capture_output=True,
+                                    text=True).stdout.strip()
+            repo = init_sample_repo(Path(tmp) / 'repo')
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            (repo / 'pins/upstream.toml').write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n[source]\n'
+                                                     f'url = "{upstream.as_uri()}"\ncommit = "{commit}"\n',
+                                                     encoding='utf-8')
+            (repo / 'tests').mkdir()
+            table = repo / 'tests/host-tests.toml'
+            reader = 'commit=$(sed -n \'s/^commit = \\"\\\\(.*\\\\)\\"/\\\\1/p\' pins/upstream.toml)\\n' \
+                     'test \\"$(git -C \\"$SOURCE\\" show $commit:value)\\" = 42'
+            table.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+                             '[input.SOURCE]\npin = ["pins/upstream.toml", "source"]\n'
+                             '[input.APPLE]\nabout = "built from an Apple SDK"\n'
+                             '[input.MAC]\nmacos = true\nabout = "a macOS host"\n'
+                             f'[[test]]\nname = "pinned"\npaths = ["pins/"]\nneeds = ["SOURCE"]\nrun = "{reader}"\n'
+                             '[[test]]\nname = "apple"\npaths = ["pins/"]\nneeds = ["APPLE"]\nrun = "ls $APPLE"\n'
+                             '[[test]]\nname = "mac"\npaths = ["pins/"]\nneeds = ["MAC"]\nrun = "ls $MAC"\n'
+                             '[[test]]\nname = "unused"\npaths = ["x/"]\nneeds = ["MAC"]\nrun = "true"\n'
+                             '[[test]]\nname = "undescribed"\npaths = ["x/"]\nneeds = ["NONE"]\nrun = "ls $NONE"\n',
+                             encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'tests: read the pinned value')
+            env = {**os.environ, 'XDG_CACHE_HOME': str(Path(tmp) / 'cache')}
+            for name in ('SOURCE', 'APPLE', 'MAC'):
+                env.pop(name, None)
+            res = self.run_check(repo, '--base', 'main', env=env)
+            self.assertTrue((Path(tmp) / 'cache/onepluspad-2pro-macos/SOURCE.git').is_dir())
+            self.assertNotIn('pinned', res.stdout)
+            self.assertIn('NOTE tests apple: skipped at', res.stdout)
+            self.assertIn('NOTE tests mac: skipped at', res.stdout)
+            self.assertIn('FAIL tests unused: needs MAC, but neither its run nor a script it names reads', res.stdout)
+            self.assertIn('FAIL tests undescribed: needs NONE, which no [input.NONE]', res.stdout)
+
+            res = self.run_check(repo, '--base', 'main', '--release', env=env)
+            self.assertIn('FAIL tests apple: skipped at', res.stdout)
+            self.assertIn('NOTE tests mac: skipped at', res.stdout)
+
+            (repo / 'pins/upstream.toml').write_text((repo / 'pins/upstream.toml').read_text(encoding='utf-8')
+                                                     .replace(commit, 'f' * 40), encoding='utf-8')
+            run_git(repo, 'commit', '-q', '-a', '--amend', '--no-edit')
+            res = self.run_check(repo, '--base', 'main', env=env)
+            self.assertIn(f'FAIL tests {self.head(repo)}:SOURCE: cannot fetch the pinned input', res.stdout)
+
+    def head(self, repo):
+        return subprocess.run(['git', '-C', repo, 'rev-parse', '--short=7', 'HEAD'], capture_output=True,
+                              text=True).stdout.strip()
 
 
 if __name__ == '__main__':

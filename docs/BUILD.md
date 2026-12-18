@@ -396,7 +396,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## 检查
 
-`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。
+`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install rustup llvm mesa-vulkan-drivers libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf`，再运行 `rustup default stable`）；`pins/` 中锁定的输入由它自行取得。
 
 离线回归不触碰设备：
 

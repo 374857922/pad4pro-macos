@@ -396,7 +396,7 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 
 ## Checks
 
-The host tests `tools/pr-check` runs also need `rustc` (`sudo apt install rustc`).
+`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install rustup llvm mesa-vulkan-drivers libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf`, then `rustup default stable`); the inputs pinned in `pins/` it fetches itself.
 
 Offline regressions do not touch devices:
 
