@@ -10,11 +10,13 @@
 //     by UEFI DarwinLoader once per boot.
 //
 // Actions via IORegistryEntrySetCFProperties:
-//   - "request-next" = "macos" | "linux" | "android" | "menu" | "none"
+//   - "request-next" = "macos" | "linux" | "android" | "menu" | "fastboot" | "none"
 //     (root or the console user, CallerPrivilege.h): rejects OS targets not
 //     present in installed-os, writes the Stage 0 one-shot request to PMIC
 //     SDAM2 via serialized kernel SPMI helpers and clears the guard, or clears
-//     the one-shot request when given "none".
+//     the one-shot request when given "none". A pending "fastboot" request is
+//     cleared on kIOMessageSystemWillPowerOff so powering off never enters
+//     fastboot on the next cold boot.
 //   - "clear-attempts" = true (root or the console user, for the
 //     LoginWindow/Aqua LaunchAgent): clears the boot guard counters once
 //     macOS reaches the login window or desktop.
@@ -23,10 +25,11 @@
 //   - "have-android" (boolean): STAGE0_ID_ANDROID bit from installed-os.
 //   - "have-linux" (boolean): STAGE0_ID_LINUX bit from installed-os.
 //   - "pending-next" (string, present only while a valid SDAM2 request exists):
-//     "macos" | "linux" | "android" | "menu".
+//     "macos" | "linux" | "android" | "menu" | "fastboot".
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSBoolean.h>
@@ -38,6 +41,7 @@
 #include "../../../boot/stage0/handoff.h"
 #include "../../../boot/guard/boot_guard.h"
 #include "BootInventory.h"
+#include <Sm8750PowerContract.h>
 #include "../privilege/CallerPrivilege.h"
 
 extern "C" {
@@ -56,6 +60,7 @@ unsigned parseTargetName(const char *s)
     if (strcasecmp(s, "macos") == 0) return STAGE0_ID_MACOS;
     if (strcasecmp(s, "linux") == 0 || strcasecmp(s, "ubuntu") == 0) return STAGE0_ID_LINUX;
     if (strcasecmp(s, "menu") == 0) return STAGE0_ID_MENU;
+    if (strcasecmp(s, "fastboot") == 0) return STAGE0_ID_FASTBOOT;
     return STAGE0_ID_NONE;
 }
 
@@ -74,11 +79,12 @@ const struct boot_guard_io kGuardIo = { guardRead, guardWrite, nullptr };
 const char *targetName(unsigned id)
 {
     switch (id) {
-    case STAGE0_ID_ANDROID: return "android";
-    case STAGE0_ID_MACOS:   return "macos";
-    case STAGE0_ID_LINUX:   return "linux";
-    case STAGE0_ID_MENU:    return "menu";
-    default:                return nullptr;
+    case STAGE0_ID_ANDROID:  return "android";
+    case STAGE0_ID_MACOS:    return "macos";
+    case STAGE0_ID_LINUX:    return "linux";
+    case STAGE0_ID_MENU:     return "menu";
+    case STAGE0_ID_FASTBOOT: return "fastboot";
+    default:                 return nullptr;
     }
 }
 
@@ -114,6 +120,7 @@ private:
     uint16_t  fSdamPpid;
     uint8_t   fSdamOffset;
     uint32_t  fInstalledOs;
+    bool      fPmJoined;
 
     static int sdamRead8(void *ctx, stage0_u8 reg, stage0_u8 *val);
     static int sdamWrite8(void *ctx, stage0_u8 reg, stage0_u8 val);
@@ -124,7 +131,10 @@ private:
 public:
     IOService *probe(IOService *provider, SInt32 *score) override;
     bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
     void free() override;
+    IOReturn setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) override;
+    void systemWillShutdown(IOOptionBits specifier) override;
     IOReturn setProperties(OSObject *properties) override;
 };
 
@@ -202,8 +212,42 @@ bool ErhaiBootMailbox::start(IOService *provider)
     }
     publishPendingLocked();
     IOLockUnlock(fLock);
+    fPmJoined = true;
+    const IOReturn pmStatus = sm8750power::join(this);
+    if (pmStatus != kIOReturnSuccess) {
+        IOLog("ErhaiBootMailbox: power tree join failed: 0x%x\n", pmStatus);
+    }
     registerService();
     return true;
+}
+
+void ErhaiBootMailbox::stop(IOService *provider)
+{
+    if (fPmJoined) {
+        fPmJoined = false;
+        PMstop();
+    }
+    IOService::stop(provider);
+}
+
+IOReturn ErhaiBootMailbox::setPowerState(unsigned long, IOService *)
+{
+    return sm8750power::kAckNow;
+}
+
+void ErhaiBootMailbox::systemWillShutdown(IOOptionBits specifier)
+{
+    if (specifier == kIOMessageSystemWillPowerOff && fLock && fSdamPpid != 0 && fSdamOffset != 0) {
+        IOLockLock(fLock);
+        const struct stage0_sdam_io io = sdamIo();
+        unsigned pending = STAGE0_ID_NONE;
+        if (stage0_sdam_request_read(&io, &pending) && erhai_boot_clear_on_poweroff(pending)) {
+            (void)stage0_sdam_request_clear(&io);
+            publishPendingLocked();
+        }
+        IOLockUnlock(fLock);
+    }
+    IOService::systemWillShutdown(specifier);
 }
 
 void ErhaiBootMailbox::publishPendingLocked()

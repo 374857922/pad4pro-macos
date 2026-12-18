@@ -372,11 +372,7 @@ STATIC VOID FilterUninstalledEntries(UNIXNU_CONFIG *Config, stage0_u32 Installed
 
 VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
 {
-    if (Config == NULL || Config->EntryCount == 0) {
-        return;
-    }
-
-    mConfiguredTimeout   = Config->Timeout;
+    mConfiguredTimeout   = (Config != NULL) ? Config->Timeout : 0;
     mFailedMask          = 0;
     mCountedCurrentEntry = FALSE;
     mHandoffSeen         = FALSE;
@@ -401,9 +397,17 @@ VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
         AsciiSPrint(Line, sizeof(Line), "Menu handoff target=%u request=%u keys=%02x flags=%02x mode=%u\n",
                     Handoff.target, Handoff.request_target, Handoff.keys, Handoff.flags, Handoff.boot_mode);
         MenuCheckpoint(Line);
+        if (boot_handoff_wants_fastboot(&Handoff)) {
+            MenuCheckpoint("Menu one-shot fastboot\n");
+            (VOID)ErhaiEnterFastboot(GetEntryMailbox(), "OneShot");
+        }
     } else {
         // Temporary RAM boots enter UEFI without Stage 0.
         MenuCheckpoint("Menu handoff absent\n");
+    }
+
+    if (Config == NULL || Config->EntryCount == 0) {
+        return;
     }
 
     struct boot_guard_io Guard;

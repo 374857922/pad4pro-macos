@@ -166,6 +166,7 @@ class BootSwitchTests(unittest.TestCase):
         single = self.work / "single.toml"
         single.write_text(menu_config.generate_unixnu_toml(("macos",), title="Pad"), encoding="utf-8")
         self.assertNotEqual(self.run_switch("default", "android", "--config", str(single), check=False).returncode, 0)
+        self.assertNotEqual(self.run_switch("default", "fastboot", "--config", str(cfg), check=False).returncode, 0)
 
     @staticmethod
     def _make_sdam_blob(periph_type=SDAM_HEADER_VALUE):
@@ -183,7 +184,7 @@ class BootSwitchTests(unittest.TestCase):
             "req=0:0 guard=1/1/2/3",
         )
 
-        for name, expected_id in (("android", 1), ("ubuntu", 3), ("macos", 2), ("menu", 4)):
+        for name, expected_id in (("android", 1), ("ubuntu", 3), ("macos", 2), ("menu", 4), ("fastboot", 5)):
             self.run_switch("next", name, "--no-reboot", "--mailbox-file", str(mb))
             self.assertEqual(
                 subprocess.check_output([str(self.helper), "read", str(mb), str(self.nv)], text=True).strip(),
@@ -192,7 +193,7 @@ class BootSwitchTests(unittest.TestCase):
 
         dumped = self.run_switch("dump", "--mailbox-file", str(mb)).stdout
         self.assertIn(f"offset=0x{SDAM_OFFSET:02x}\n", dumped)
-        self.assertIn("mailbox=04fb\n", dumped)
+        self.assertIn("mailbox=05fa\n", dumped)
         self.assertIn("guard=launcher:0 boot_bin:0 macos:0 linux:0 slot:1 sequence:2\n", dumped)
         self.assertRegex(dumped, r"(?m)^sdam=[0-9a-f]{128}$")
 
@@ -200,7 +201,7 @@ class BootSwitchTests(unittest.TestCase):
         self.run_switch("clear-attempts", "--mailbox-file", str(mb))
         self.assertEqual(
             subprocess.check_output([str(self.helper), "read", str(mb), str(self.nv)], text=True).strip(),
-            "req=1:4 guard=0/0/0/0",
+            "req=1:5 guard=0/0/0/0",
         )
 
         bad_type = self.work / "not-sdam.bin"

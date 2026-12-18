@@ -16,7 +16,7 @@
 #define PICKER_FONT_ASCENT 52U
 #define PICKER_FONT_HEIGHT 65U
 #define PICKER_GLYPH_COUNT 178U
-#define PICKER_NOTICE_COUNT 7U
+#define PICKER_NOTICE_COUNT 8U
 
 typedef enum {
   PickerIconMacos = 0,
@@ -113,6 +113,7 @@ STATIC CONST PICKER_NOTICE_TR gPickerNotices[PICKER_NOTICE_COUNT] = {
   { L"Boot failed twice in a row; automatic boot paused", L"\x7CFB\x7EDF\x8FDE\x7EED\x542F\x52A8\x5931\x8D25\x4E24\x6B21\xFF0C\x5DF2\x6682\x505C\x81EA\x52A8\x542F\x52A8" },
   { L"BOOT.BIN failed twice; loading previous BOOT.BIN", L"BOOT.BIN \x8FDE\x7EED\x5931\x8D25\x4E24\x6B21\xFF0C\x6B63\x5728\x56DE\x9000\x4E0A\x4E00\x7248\x672C BOOT.BIN" },
   { L"macOS failed twice in a row; Install and update selected", L"macOS \x8FDE\x7EED\x542F\x52A8\x5931\x8D25\x4E24\x6B21\xFF0C\x5DF2\x9009\x4E2D\x201C\x5B89\x88C5\x4E0E\x66F4\x65B0\x201D" },
+  { L"Fastboot request failed", L"Fastboot \x8BF7\x6C42\x5931\x8D25" },
 };
 
 STATIC CONST UINT8 gPickerCornerMask[16][16] = {

@@ -66,6 +66,7 @@ NOTICE_MAP = [
     ("Boot failed twice in a row; automatic boot paused", "系统连续启动失败两次，已暂停自动启动"),
     ("BOOT.BIN failed twice; loading previous BOOT.BIN", "BOOT.BIN 连续失败两次，正在回退上一版本 BOOT.BIN"),
     ("macOS failed twice in a row; Install and update selected", "macOS 连续启动失败两次，已选中“安装与更新”"),
+    ("Fastboot request failed", "Fastboot 请求失败"),
 ]
 
 
