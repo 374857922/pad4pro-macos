@@ -7,10 +7,10 @@
 
 在 x86_64 Linux 上于本仓目录运行 `tools/build`。支持两种方式：
 
-- **预构建加速模式（推荐，`--prebuilt auto`）**：下载同版本 Release 的预构建中间产物（启动固件、用户态图形与工具、自编无 Apple 运行库的 XNU 内核与未链接驱动目标文件、以及静态主机 APFS 工具），仅在本地从 Apple 公开 CDN 获取系统卷并完成本地链接、签名清单扫描与打包。**不需要** Apple 开发者账号、Xcode SDK、KDK、`gcc-13`、`make` 或 `libelf`，也无需提前连接平板提取内存表；工作空间约 35 GiB。Ubuntu 24.04 主机仅需：`sudo apt install tar cpio dpkg busybox-static qemu-system-x86 mtools python3-cryptography liblzfse1 docker.io fastboot`。
-- **完整源码构建模式（`--from-source`，不传 `--prebuilt` 时的默认行为）**：在本地从源码编译全部组件。主机除上述包外另需 `git`、`patch`、`make`、`gcc`、`libc6-dev`、`gcc-13`、`libelf1t64`（Ubuntu 24.04：`sudo apt install git patch tar cpio dpkg make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`）。`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。
+- **预构建加速模式（推荐，`--prebuilt auto`）**：下载同版本 Release 的预构建中间产物（启动固件、用户态图形与工具、自编无 Apple 运行库的 XNU 内核与未链接驱动目标文件、以及静态主机 APFS 工具），仅在本地从 Apple 公开 CDN 获取系统卷并完成本地链接、签名清单扫描与打包。**不需要** Apple 开发者账号、Xcode SDK、KDK、Docker、编译器、`make` 或 `libelf`；链接内核集合、组装启动镜像和打包安装包都由主机上的 Python 完成，工作空间约 35 GiB。Ubuntu 24.04 主机仅需：`sudo apt install tar cpio dpkg zstd file busybox-static qemu-system-x86 mtools python3-cryptography liblzfse1 fastboot`（`busybox-static`、`file` 与 `qemu-system-x86` 供 APFS 辅助虚拟机使用）。
+- **完整源码构建模式（`--from-source`，不传 `--prebuilt` 时的默认行为）**：在本地从源码编译全部组件。主机除上述包外另需 Docker、`git`、`patch`、`make`、`gcc`、`libc6-dev`、`gcc-13`、`libelf1t64`（Ubuntu 24.04：`sudo apt install git patch tar cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`）。`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。
 
-构建容器（`erhai-macos-build`）采用普通非特权 Docker 运行，**不再需要** Darling、`SYS_ADMIN`、`SYS_PTRACE` 或 `seccomp=unconfined`，容器 CPU 限额自动按宿主可用核数缩放，支持 `--prebuilt` 时自动从 GHCR 拉取（也可设置 `ERHAI_PULL_IMAGE=1` 或离线自动由 `tools/build-support/Dockerfile` 本地构建）。`tools/build bundle` 在第一步之前一次性列出全部环境、空间与输入问题。输入和输出目录均放在仓外。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。构建产物按内容哈希缓存在输入目录的 `products/` 下，各输出目录共用，每类保留最近两份。
+源码构建的编译器都在构建容器（`erhai-macos-build`）里运行。它是普通非特权 Docker 容器，**不需要** Darling、`SYS_ADMIN`、`SYS_PTRACE` 或 `seccomp=unconfined`，CPU 限额按宿主可用核数缩放；设置 `ERHAI_PULL_IMAGE=1` 时从 GHCR 拉取锁定的镜像，否则由 `tools/build-support/Dockerfile` 在本地构建。`tools/build bundle` 在第一步之前一次性列出全部环境、空间与输入问题。输入和输出目录均放在仓外。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。构建产物按内容哈希缓存在输入目录的 `products/` 下，各输出目录共用，每类保留最近两份。
 
 ## 目标平板的内存表
 
@@ -243,7 +243,7 @@ tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/bu
   --layout linux-macos
 ```
 
-`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、Docker、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间，以及当前模式所需的输入和校验值，一次列出全部问题后退出，不开始构建。随后在 `--prebuilt` 模式下核对 `PREBUILT-SHA256SUMS` 与 `prebuilt-manifest.json` 并展开预构建产物（本地合并随仓 WCN7860 固件，并由本地 `collection.py`、`volumes.py` 和 `trust_gate.py` 完成 Apple 系统组装与校验）；在 `--from-source` 模式下则按序构建 XNU、驱动、固件、图形库与工具。最终将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算。安装包同时适配 12 GB 与 16 GB 机型；每台平板的 ECID、Wi‑Fi 地址、序列号与 MLB 在安装时按机生成。
+`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`；另支持 `--disk-gib 256|512`（默认 `512`）、`--disk-sectors`、`--android-gib` 与 `--linux-gib` 自定义各系统容量。命令在第一步之前检查主机程序和库、`/dev/kvm`、输出目录的剩余空间（源码构建还检查 Docker 及其所在文件系统的剩余空间），以及当前模式所需的输入和校验值，一次列出全部问题后退出，不开始构建。随后在 `--prebuilt` 模式下核对 `PREBUILT-SHA256SUMS` 与 `prebuilt-manifest.json` 并展开预构建产物（本地合并随仓 WCN7860 固件，并由本地 `collection.py`、`volumes.py` 和 `trust_gate.py` 完成 Apple 系统组装与校验）；在 `--from-source` 模式下则按序构建 XNU、驱动、固件、图形库与工具。最终将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。系统盘大小按布局和磁盘与分区参数自动计算。安装包同时适配 12 GB 与 16 GB 机型；每台平板的 ECID、Wi‑Fi 地址、序列号与 MLB 在安装时按机生成。
 
 维护者可在完成全量源码构建后使用 `tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/dist` 生成四份发布用预构建归档（`erhai-prebuilt-{boot,userland,kernel,host-tools}.tar.zst`）、`prebuilt-manifest.json` 和 `PREBUILT-SHA256SUMS`。打包结束前自动运行合规门禁，拒绝任何 Apple 专有文件、链接后的 `kernelcollection.bin`/`BOOT.BIN`/`disk.*`、原厂固件包、`--development` 探针或设备校准文件进入归档。`--prebuilt` 不能与 `--development` 同时使用。
 

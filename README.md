@@ -82,7 +82,7 @@
 **准备**
 
 - 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader
-- x86_64 Linux 主机，已安装 Docker 与 KVM，完整要求见[构建](docs/BUILD.md)
+- x86_64 Linux 主机，已启用 KVM；从源码构建另需 Docker，完整要求见[构建](docs/BUILD.md)
 - 使用 `--prebuilt auto`（推荐）时**无需** Apple 开发者账号、Xcode SDK 或 KDK，也无需在构建阶段连接平板读取内存表；从源码全量构建（`--from-source`）时才需要 Xcode SDK 与 KDK，见[构建](docs/BUILD.md)
 - USB-C 数据线
 - 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的源码（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check, before `tools/build bundle` starts, everything the build would otherwise discover one step at a
-time: host programs and libraries, Docker, KVM, disk space and the Apple inputs that only the user
-can download. Every problem is listed at once."""
+time: host programs and libraries, Docker for a source build, KVM, disk space and the Apple inputs that only
+the user can download. Every problem is listed at once."""
 import ctypes
 import ctypes.util
 import hashlib
@@ -29,6 +29,7 @@ PROGRAMS = [
     ('git', 'git', 'pinned source checkouts', False),
     ('patch', 'patch', 'source patch series', False),
     ('dpkg-deb', 'dpkg', 'pinned Ubuntu packages', True),
+    ('zstd', 'zstd', 'prebuilt release archives', True),
     ('tar', 'tar', 'source archives and the APFS helper VM', True),
     ('cpio', 'cpio', 'the APFS helper VM', True),
     ('make', 'make', 'APFS tools and module', False),
@@ -67,17 +68,33 @@ def static_busybox():
     return None
 
 
+def docker_problems(pin):
+    if not shutil.which('docker'):
+        return ['host: docker not found (every compiler of a source build runs in a pinned local container)']
+    info = subprocess.run(['docker', 'info', '--format', '{{.DockerRootDir}}'], capture_output=True, text=True)
+    if info.returncode:
+        reason = (info.stderr.strip().splitlines() or ['no answer'])[-1]
+        return [f'host: the Docker daemon is not usable by this user: {reason} '
+                '(start it, or add the user to the docker group and log in again)']
+    root = Path(info.stdout.strip().splitlines()[0]) if info.stdout.strip() else Path('/')
+    image = subprocess.run(['docker', 'image', 'inspect', pin['container']['image']], capture_output=True).returncode == 0
+    if not image and root.is_dir():
+        space, where = free_gib(root)
+        if space < DOCKER_GIB:
+            return [f'disk: {where} (Docker) has {space:.0f} GiB free; the build image needs about {DOCKER_GIB} GiB']
+    return []
+
+
 def apple_members(output, inputs, pin):
-    """The pinned Apple members this build still has to download, and whether any needs AEA decryption."""
+    """The pinned Apple members this build still has to download."""
     lock = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
     components = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))['COMPONENTS']
     version = pin['desktop_collection']['build']
-    wanted = [(version, pin['desktop_collection']['member'], output / 'driver-inputs/apple', False)]
+    wanted = [(version, pin['desktop_collection']['member'], output / 'driver-inputs/apple')]
     for member in lock['member']:
         if member['source'] == version and member['component'] in components:
-            wanted.append((version, member.get('plain', member['file']), output / 'desktop/volumes/apple',
-                           'plain' in member))
-    return [(name, aea) for build, name, cache, aea in wanted
+            wanted.append((version, member.get('plain', member['file']), output / 'desktop/volumes/apple'))
+    return [name for build, name, cache in wanted
             if not (inputs / 'apple' / build / name).is_file() and not (cache / build / name).is_file()]
 
 
@@ -110,6 +127,9 @@ def check(output, inputs, pin, digest, *, prebuilt=False):
     if not prebuilt and not library('elf'):
         problems.append('host: libelf.so.1 not found (objtool of the pinned helper kernel headers; '
                         'Debian/Ubuntu package libelf1t64 or libelf1)')
+    if not library('lzfse'):
+        problems.append('host: liblzfse not found (decompresses Apple\'s kernel collection for linking and decrypts '
+                        'AEA members; Debian/Ubuntu package liblzfse1)')
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         problems.append('host: /dev/kvm is missing or not readable and writable by this user (APFS helper VM; '
                         'enable virtualization and add the user to the kvm group)')
@@ -120,11 +140,7 @@ def check(output, inputs, pin, digest, *, prebuilt=False):
             import cryptography  # noqa: F401  tools/fetch-inputs.py imports it before any Apple download
         except ImportError:
             problems.append(f'host: Python package cryptography not found (downloads {len(downloads)} Apple '
-                            f'members such as {downloads[0][0]}; Debian/Ubuntu package python3-cryptography)')
-        encrypted = [name for name, aea in downloads if aea]
-        if encrypted and not library('lzfse'):
-            problems.append('host: liblzfse not found (decrypts ' + ', '.join(encrypted) +
-                            '; Debian/Ubuntu package liblzfse1)')
+                            f'members such as {downloads[0]}; Debian/Ubuntu package python3-cryptography)')
 
     if not prebuilt:
         sdk_tool = f'tools/apple-sdk --inputs {inputs} XCODE.xip'
@@ -147,29 +163,12 @@ def check(output, inputs, pin, digest, *, prebuilt=False):
             elif digest(path) != kdk['sha256']:
                 problems.append(f'input: {path} differs from the pinned SHA-256 {kdk["sha256"]}; download it again')
 
-    docker = shutil.which('docker')
     recipe = hashlib.sha256((REPO / 'tools/build-support/Dockerfile').read_bytes()).hexdigest()[:16]
     if not pin['container']['image'].endswith(':' + recipe):
         problems.append(f'project: pins/kernel-build.lock.toml [container] image must end in :{recipe}, '
                         'the start of the SHA-256 of tools/build-support/Dockerfile')
-    if not docker:
-        problems.append('host: docker not found (every compiler runs in a pinned local container)')
-    else:
-        info = subprocess.run(['docker', 'info', '--format', '{{.DockerRootDir}}'],
-                              capture_output=True, text=True)
-        if info.returncode:
-            reason = (info.stderr.strip().splitlines() or ['no answer'])[-1]
-            problems.append(f'host: the Docker daemon is not usable by this user: {reason} '
-                            '(start it, or add the user to the docker group and log in again)')
-        else:
-            root = Path(info.stdout.strip().splitlines()[0]) if info.stdout.strip() else Path('/')
-            images = subprocess.run(['docker', 'image', 'inspect', pin['container']['image']],
-                                    capture_output=True).returncode == 0
-            if not images and root.is_dir():
-                space, where = free_gib(root)
-                if space < DOCKER_GIB:
-                    problems.append(f'disk: {where} (Docker) has {space:.0f} GiB free; the build image needs '
-                                    f'about {DOCKER_GIB} GiB')
+    if not prebuilt:
+        problems += docker_problems(pin)
 
     fresh_gib = PREBUILT_OUTPUT_GIB if prebuilt else FRESH_OUTPUT_GIB
     needed = BUNDLE_OUTPUT_GIB if (output / 'desktop/volumes/disk.img').is_file() else fresh_gib

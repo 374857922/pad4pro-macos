@@ -45,6 +45,9 @@ def _populate_synthetic_output(output, build):
         ('ram-installer/installer.img', b'INST' * 16 + b'AVBf' + b'\0' * 60),
         ('ram-installer/build.json', b'{"ok": true}\n'),
         ('boot-inputs/erhai-abl.dtb', b'FDT' * 16),
+        ('boot-inputs/esp-shim.bin', b'SHIM' * 16),
+        ('boot-inputs/erhai-hw.dtb', b'FDT' * 16),
+        ('boot-inputs/.parts-version', build['boot_parts_version']().encode()),
     ):
         p = output / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -160,6 +163,9 @@ class PrebuiltTests(unittest.TestCase):
             self.assertEqual((hydrated / 'builder/out/k27/kernel.inputs.sha256').read_text(), self.build['kernel_version']())
             self.assertEqual((hydrated / 'erhai-esp.inputs.sha256').read_text(), self.build['firmware_version'](True))
             self.assertEqual((hydrated / '.stage0-version').read_text(), self.build['stage0_version']())
+            self.assertEqual((hydrated / 'boot-inputs/.parts-version').read_text(), self.build['boot_parts_version']())
+            self.assertEqual(self.build['boot_parts'](hydrated, inputs),
+                             [hydrated / 'boot-inputs/esp-shim.bin', hydrated / 'boot-inputs/erhai-hw.dtb'])
             self.assertEqual((hydrated / 'graphics.inputs.sha256').read_text(),
                              f"{self.build['graphics_versions']()['graphics']}\nprebuilt")
 
@@ -187,7 +193,7 @@ class PrebuiltTests(unittest.TestCase):
             t = Path(tmp)
             tar_in = t / 'in.tar'
             tar_out = t / 'out.tar'
-            self.prebuilt['_decompress_zst'](zst_path, tar_in)
+            self.prebuilt['_zstd']('-d', '-f', zst_path, '-o', tar_in)
             with tarfile.open(tar_in, 'r') as src, tarfile.open(tar_out, 'w') as dst:
                 for member in src.getmembers():
                     if member.name == extra_name:
@@ -198,7 +204,7 @@ class PrebuiltTests(unittest.TestCase):
                 info.size = len(extra_bytes)
                 info.mode = 0o644
                 dst.addfile(info, __import__('io').BytesIO(extra_bytes))
-            self.prebuilt['_zstd_run'](['-q', '-1', '-f', str(tar_out), '-o', str(zst_path)], work_dir=t)
+            self.prebuilt['_zstd']('-1', '-f', tar_out, '-o', zst_path)
         manifest = json.loads((dist / self.prebuilt['MANIFEST_NAME']).read_text())
         manifest['archives'][role]['bytes'] = zst_path.stat().st_size
         manifest['archives'][role]['sha256'] = self.prebuilt['sha256_file'](zst_path)
@@ -259,21 +265,22 @@ class PrebuiltTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'does not match this repository checkout'):
                 self.prebuilt['hydrate'](str(dist), inputs, root / 'out', self.build)
 
-    def test_preflight_prebuilt_mode_skips_xcode_kdk_and_compilers(self):
+    def test_preflight_prebuilt_mode_skips_xcode_kdk_compilers_and_docker(self):
         preflight = runpy.run_path(str(REPO / 'tools/build-support/preflight.py'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out, inputs = root / 'out', root / 'inputs'
             out.mkdir()
             inputs.mkdir()
-            # Prebuilt preflight must NOT ask for Xcode, KDK, gcc-13, make, cc, git, patch, or libelf.
-            with patch.object(shutil, 'which', side_effect=lambda cmd: None if cmd in ('git', 'patch', 'make', 'cc', 'gcc-13') else f'/usr/bin/{cmd}'), \
+            # Prebuilt preflight must NOT ask for Xcode, KDK, gcc-13, make, cc, git, patch, libelf or Docker.
+            absent = ('git', 'patch', 'make', 'cc', 'gcc-13', 'docker')
+            with patch.object(shutil, 'which', side_effect=lambda cmd: None if cmd in absent else f'/usr/bin/{cmd}'), \
                  patch('subprocess.run', side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout='GNU tar\nstatically linked\n/var/lib/docker\n', stderr='')), \
                  patch('os.access', return_value=True), \
                  patch('os.statvfs', return_value=os.statvfs_result((4096, 4096, 100 << 20, 50 << 20, 50 << 20, 0, 0, 0, 0, 255))):
                 problems = preflight['check'](out, inputs, self.build['PIN'], self.build['digest'], prebuilt=True)
             joined = '\n'.join(problems)
-            for forbidden in ('Xcode', 'Kernel_Debug_Kit', 'gcc-13', 'libelf', 'make', 'libc6-dev'):
+            for forbidden in ('Xcode', 'Kernel_Debug_Kit', 'gcc-13', 'libelf', 'make', 'libc6-dev', 'docker', 'Docker'):
                 self.assertNotIn(forbidden, joined)
 
     def test_cli_rejects_prebuilt_with_development_or_from_source(self):

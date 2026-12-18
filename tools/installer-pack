@@ -61,11 +61,7 @@ def recorded_inputs(stamp, disk):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--inputs', type=Path, help='Pinned tool download cache')
     p.add_argument('--update-only', action='store_true', help='Package for tools/install update')
-    p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--root-code-sha256', help=argparse.SUPPRESS)
-    p.add_argument('--root-inputs-sha256', help=argparse.SUPPRESS)
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--disk', type=Path, help='The system disk (disk.img) the desktop build made for this layout')
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
@@ -93,7 +89,7 @@ def main():
     if args.print_disk_size_mib:
         print(capacity)
         return
-    for key in ('inputs', 'installer_image', 'disk', 'payload', 'stage0', 'uefi_esp', 'esp_files', 'version', 'output'):
+    for key in ('installer_image', 'disk', 'payload', 'stage0', 'uefi_esp', 'esp_files', 'version', 'output'):
         if getattr(args, key) is None:
             p.error('--' + key.replace('_', '-') + ' is required for packaging')
     need((args.esp_files / 'EFI/UniXNU/UniXNU.efi').is_file(), 'Missing EFI/UniXNU/UniXNU.efi in --esp-files')
@@ -107,32 +103,7 @@ def main():
          'BOOT.BIN does not carry the empty seed of this system disk; build BOOT.BIN with this disk')
     os.umask(0o077)
     out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=args.native)
-    if not args.native:
-        build = runpy.run_path(str(REPO / 'tools/build'))
-        container = build['container_image'](args.inputs.resolve(), out)
-        cpus = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
-        command = ['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
-                   '--memory=14g', '--memory-swap=20g', '--cpus', cpus, '--user', f'{os.getuid()}:{os.getgid()}',
-                   '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
-        # The inventory and the recorded identity name disk.img by device, inode, size and mtime: check them here,
-        # outside the container, and hand their values in.
-        disk = args.disk.resolve()
-        native_args = ['--root-code-sha256', root_code(disk), '--root-inputs-sha256', recorded_inputs(disk.parent / STAMP, disk),
-                       '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
-                       '--layout', args.layout, '--disk-sectors', str(sizes['disk_sectors'])]
-        if args.update_only:
-            native_args.append('--update-only')
-        if args.android_gib is not None:
-            native_args += ['--android-gib', str(args.android_gib)]
-        if args.linux_gib is not None:
-            native_args += ['--linux-gib', str(args.linux_gib)]
-        for key in ('installer_image', 'disk', 'payload', 'esp_files', 'stage0', 'uefi_esp'):
-            command += ['-v', f'{getattr(args, key).resolve()}:/input/{key}:ro']
-            native_args += ['--' + key.replace('_', '-'), '/input/' + key]
-        subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
-        print(out / 'install.json')
-        return
+    out.mkdir(parents=True, exist_ok=True)
     files = {}
     names = update_files(args.layout)
     def add(role, path):
@@ -156,8 +127,8 @@ def main():
     if 'linux' in LAYOUT_SYSTEMS[args.layout]:
         add('ext4_dxe', args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi')
     store_bytes = macos_bytes(args.layout, **sizes)
-    version = dict(version=args.version, disk_bytes=disk_bytes, root_code_sha256=args.root_code_sha256 or root_code(args.disk),
-                   root_inputs_sha256=args.root_inputs_sha256 or recorded_inputs(args.disk.parent / STAMP, args.disk))
+    version = dict(version=args.version, disk_bytes=disk_bytes, root_code_sha256=root_code(args.disk),
+                   root_inputs_sha256=recorded_inputs(args.disk.parent / STAMP, args.disk))
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
     disks = payload_disks(args.payload)
     if len(disks) == 2:

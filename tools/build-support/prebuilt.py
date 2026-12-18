@@ -79,27 +79,8 @@ def sha256_file(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def _zstd_run(args, *, image=None, work_dir=None):
-    zstd = shutil.which('zstd')
-    if zstd:
-        subprocess.run([zstd, *args], check=True)
-        return
-    if not image:
-        image = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['container']['image']
-    mount_dir = Path(work_dir).resolve()
-    mapped = []
-    for arg in args:
-        s = str(arg)
-        try:
-            rel = Path(s).resolve().relative_to(mount_dir)
-            mapped.append('/work/' + rel.as_posix())
-        except ValueError:
-            mapped.append(s)
-    subprocess.run([
-        'docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
-        '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{mount_dir}:/work',
-        image, 'zstd', *mapped,
-    ], check=True)
+def _zstd(*args):
+    subprocess.run(['zstd', '-q', *map(str, args)], check=True)
 
 
 def _write_deterministic_tar(tar_path, items):
@@ -133,7 +114,7 @@ def _write_deterministic_tar(tar_path, items):
                     tar.addfile(info, stream)
 
 
-def _pack_tar_zst(items, dest_zst, *, image=None):
+def _pack_tar_zst(items, dest_zst):
     dest_zst = Path(dest_zst).resolve()
     dest_zst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest_zst.parent, prefix='.pack-zst-') as tmp:
@@ -141,24 +122,8 @@ def _pack_tar_zst(items, dest_zst, *, image=None):
         tar_path = tmp_dir / 'archive.tar'
         out_zst = tmp_dir / dest_zst.name
         _write_deterministic_tar(tar_path, items)
-        _zstd_run(['-q', '-15', '--threads=0', '-f', str(tar_path), '-o', str(out_zst)],
-                  image=image, work_dir=tmp_dir)
+        _zstd('-15', '--threads=0', '-f', tar_path, '-o', out_zst)
         out_zst.replace(dest_zst)
-
-
-def _decompress_zst(src_zst, dest_tar, *, image=None):
-    src_zst, dest_tar = Path(src_zst).resolve(), Path(dest_tar).resolve()
-    if shutil.which('zstd'):
-        subprocess.run(['zstd', '-q', '-d', '-f', str(src_zst), '-o', str(dest_tar)], check=True)
-        return
-    if not image:
-        image = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['container']['image']
-    subprocess.run([
-        'docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
-        '--user', f'{os.getuid()}:{os.getgid()}',
-        '-v', f'{src_zst.parent}:/in:ro', '-v', f'{dest_tar.parent}:/out',
-        image, 'zstd', '-q', '-d', '-f', f'/in/{src_zst.name}', '-o', f'/out/{dest_tar.name}',
-    ], check=True)
 
 
 def _safe_extract_tar(tar_path, dest_root):
@@ -228,6 +193,7 @@ def expected_components(build):
         'kernel': build['kernel_version'](),
         'drivers': build['driver_versions'](),
         'firmware_esp': build['firmware_version'](True),
+        'boot_parts': build['boot_parts_version'](),
         'stage0': build['stage0_version'](),
         'installer': installer_mod['installer_version'](900),
         'abl_dtb_sha256': pin['linux_boot']['dtb_sha256'],
@@ -396,10 +362,11 @@ def pack(output, inputs, dist, build, *, build_missing=True):
     if build_missing:
         _ensure_source_products(output, inputs, build)
     dist.mkdir(parents=True, exist_ok=True)
-    image = build['PIN']['container']['image']
     components = expected_components(build)
 
-    # 1. Boot archive: stage0, dynamic UEFI ESP firmware, boot manager, ext4 driver, RAM installer, ABL splash DTB.
+    # 1. Boot archive: stage0, UEFI ESP firmware, boot manager, ext4 driver, RAM installer, ABL splash DTB, and the
+    # ESP loader and board DTB that assembling the boot image would otherwise compile.
+    parts = build['boot_parts'](output, inputs)
     boot_items = [
         ('stage0.bin', output / 'stage0.bin', 0o644),
         ('erhai-esp.fd', output / 'erhai-esp.fd', 0o644),
@@ -408,6 +375,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         ('ram-installer/installer.img', output / 'ram-installer/installer.img', 0o644),
         ('ram-installer/build.json', output / 'ram-installer/build.json', 0o644),
         ('boot-inputs/erhai-abl.dtb', output / 'boot-inputs/erhai-abl.dtb', 0o644),
+        *(('boot-inputs/' + part.name, part, 0o644) for part in parts),
     ]
 
     # 2. Userland archive: graphics, release-only utilities (no DEV_BINARIES), wifi binaries/plists (no WCN7860 blobs), rotate.
@@ -459,7 +427,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
                         ('kernel', kernel_items), ('host_tools', host_items)):
         filename = ARCHIVE_NAMES[role]
         dest_zst = dist / filename
-        _pack_tar_zst(items, dest_zst, image=image)
+        _pack_tar_zst(items, dest_zst)
         archives_meta[role] = {
             'filename': filename,
             'bytes': dest_zst.stat().st_size,
@@ -483,7 +451,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         sums_lines.append(f'{sha256_file(dist / name)}  {name}\n')
     (dist / SUMS_NAME).write_text(''.join(sums_lines))
 
-    verify_clean_prebuilt(dist, image=image)
+    verify_clean_prebuilt(dist)
     return dist
 
 
@@ -558,7 +526,7 @@ def _verify_clean_kernel_macho(data, violations):
             violations.append(f'kernel.macho: contains forbidden Apple runtime marker {marker.decode()!r}')
 
 
-def verify_clean_prebuilt(dist, *, image=None):
+def verify_clean_prebuilt(dist):
     """Mandatory compliance & integrity gate for prebuilt release archives."""
     dist = Path(dist).resolve()
     violations = []
@@ -618,7 +586,7 @@ def verify_clean_prebuilt(dist, *, image=None):
         tmp_dir = Path(tmp)
         for role, filename in ARCHIVE_NAMES.items():
             tar_path = tmp_dir / f'{role}.tar'
-            _decompress_zst(dist / filename, tar_path, image=image)
+            _zstd('-d', '-f', dist / filename, '-o', tar_path)
             with tarfile.open(tar_path, 'r') as tar:
                 members = {}
                 for member in tar.getmembers():
@@ -639,8 +607,10 @@ def verify_clean_prebuilt(dist, *, image=None):
                     members[member.name] = member
 
                 if role == 'boot':
+                    kc = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
                     required = {'stage0.bin', 'erhai-esp.fd', 'UniXNU.efi', 'Ext4Dxe.efi',
-                                'ram-installer/installer.img', 'ram-installer/build.json', 'boot-inputs/erhai-abl.dtb'}
+                                'ram-installer/installer.img', 'ram-installer/build.json', 'boot-inputs/erhai-abl.dtb',
+                                'boot-inputs/' + kc['ESP_SHIM'], 'boot-inputs/' + kc['BOARD_DTB']}
                     missing = sorted(required - set(members))
                     if missing:
                         violations.append(f'{filename}: missing required boot files: {missing}')
@@ -824,10 +794,7 @@ def hydrate(source, inputs, output, build):
     output, inputs = Path(output).resolve(), Path(inputs).resolve()
     output.mkdir(parents=True, exist_ok=True)
     dist = resolve_source(source, inputs)
-    image = build['PIN']['container']['image']
-    if not shutil.which('zstd'):
-        image = build['container_image'](inputs, output, allow_pull=True)
-    manifest = verify_clean_prebuilt(dist, image=image)
+    manifest = verify_clean_prebuilt(dist)
     _check_manifest_compatibility(manifest, build)
 
     comp = manifest['components']
@@ -839,7 +806,7 @@ def hydrate(source, inputs, output, build):
         tmp_dir = Path(tmp)
         for role, filename in ARCHIVE_NAMES.items():
             tar_path = tmp_dir / f'{role}.tar'
-            _decompress_zst(dist / filename, tar_path, image=image)
+            _zstd('-d', '-f', dist / filename, '-o', tar_path)
             target = (output / 'prebuilt-host-tools') if role == 'host_tools' else output
             _safe_extract_tar(tar_path, target)
 
@@ -877,6 +844,7 @@ def hydrate(source, inputs, output, build):
         stamp.write_text(comp['drivers'][group])
     (output / 'erhai-esp.inputs.sha256').write_text(comp['firmware_esp'])
     (output / '.stage0-version').write_text(comp['stage0'])
+    (output / 'boot-inputs/.parts-version').write_text(comp['boot_parts'])
     (output / 'ram-installer/.installer-version').write_text(comp['installer'])
     (output / 'graphics.inputs.sha256').write_text(f"{comp['graphics']}\nprebuilt")
     (output / 'utilities/.utilities-version').write_text(comp['utilities'])

@@ -30,7 +30,7 @@
    - 如需调整：询问用户 `--android-gib <GiB>`（>= `16`）和/或 `--linux-gib <GiB>`（>= `68`，其中 `60 GiB` 固定给 `linux_rootfs`），剩余空间自动分配给 `macos`（仍须保留足够空间，过小会被安装器拒绝）。
 5. **主机、模式与路径**
    - 构建模式：默认优先询问是否使用 `--prebuilt auto` 预构建加速模式（推荐：无需 Xcode SDK、KDK、`gcc-13` 或提前取内存表，约 35 GiB 空闲空间）；若用户要求从源码全量编译则改用 `--from-source`（需额外准备 `iPhoneOS26.5.sdk/`、`MacOSX26.1.sdk/`、`Kernel_Debug_Kit_26.5.2_build_25F84.dmg` 与约 70 GiB 空闲空间）
-   - 构建与安装主机（构建需 x86_64 Linux、Docker、`/dev/kvm` 与支持稀疏文件的本地文件系统；安装本身只需 Linux/macOS + Python >= 3.11 + `fastboot`）
+   - 构建与安装主机（构建需 x86_64 Linux、`/dev/kvm` 与支持稀疏文件的本地文件系统，从源码编译另需 Docker；安装本身只需 Linux/macOS + Python >= 3.11 + `fastboot`）
    - 输入目录 `--inputs`、构建输出目录 `--output` 与私有工作/备份目录 `--work`（**必须放在仓库之外，且每次安装/升级不要复用旧全新安装的 `--work` 覆盖原有 `backup/`**）
    - 若为 `update` 且此前曾装过本仓库版本，是否还保留原有旧安装包目录（供万一需要用旧包回退）
 6. **破坏性二次确认**
@@ -65,7 +65,7 @@ python3 tools/install inspect --serial "$DEVICE_SERIAL" --installer-image /path/
 
 ## 状态 2：构建安装包（`tools/build bundle`）
 
-先加上 `--dry-run` 检查主机工具、Docker、磁盘剩余空间与所需输入（不满足会一次性全部列出；全量从源码编译时将 `--prebuilt auto` 换为 `--from-source`）：
+先加上 `--dry-run` 检查主机工具、磁盘剩余空间与所需输入（从源码编译时还检查 Docker）（不满足会一次性全部列出；全量从源码编译时将 `--prebuilt auto` 换为 `--from-source`）：
 
 ```sh
 tools/build bundle \

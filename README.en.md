@@ -82,7 +82,7 @@ Please read https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/main
 **Requirements**
 
 - A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader
-- An x86_64 Linux host with Docker and KVM; full requirements in [Build](docs/BUILD.en.md)
+- An x86_64 Linux host with KVM; a source build also needs Docker; full requirements in [Build](docs/BUILD.en.md)
 - With `--prebuilt auto` (recommended), **no** Apple Developer account, Xcode SDKs, KDK or pre-build memory map capture is needed; Xcode SDKs and KDK are only required for a full source build (`--from-source`), see [Build](docs/BUILD.en.md)
 - A USB-C data cable
 - The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing

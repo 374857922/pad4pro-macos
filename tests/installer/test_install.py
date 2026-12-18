@@ -51,6 +51,8 @@ from layout import (  # noqa: E402
     validate,
 )
 from sparse import MAGIC, logical_size, zero_image  # noqa: E402
+sys.path.insert(0, str(REPO / 'image'))
+import root_inputs  # noqa: E402
 
 SERIAL = 'FIXTURE'
 GUID = '00000000-0000-0000-0000-000000000001'
@@ -2029,11 +2031,12 @@ class Acceptance(unittest.TestCase):
             seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
             payload = out_dir / 'BOOT.BIN'
             payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
+            # What the desktop build records beside disk.img: its code inventory and its input identity.
+            (out_dir / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            root_inputs.record(out_dir, 'a' * 64)
             subprocess.run([
-                sys.executable, str(REPO / 'tools/installer-pack'),
-                '--native', '--inputs', str(pack_dir), '--output', str(out_dir),
+                sys.executable, str(REPO / 'tools/installer-pack'), '--output', str(out_dir),
                 '--layout', layout, '--version', '0.4.0-test', '--disk', str(disk),
-                '--root-code-sha256', 'c' * 64, '--root-inputs-sha256', 'a' * 64,
                 '--payload', str(payload), '--esp-files', str(esp_dir),
                 '--stage0', str(stage0), '--uefi-esp', str(uefi_esp),
                 '--installer-image', str(installer_img),
@@ -2056,16 +2059,16 @@ class Acceptance(unittest.TestCase):
             self.assertEqual((flags, present), (5, 1))
             version = json.loads((out_dir / 'VERSION').read_text())
             self.assertEqual(version['disk_bytes'], disk.stat().st_size)
-            self.assertEqual((version['root_code_sha256'], version['root_inputs_sha256']), ('c' * 64, 'a' * 64))
+            self.assertEqual((version['root_code_sha256'], version['root_inputs_sha256']),
+                             (hashlib.sha256(b'[]').hexdigest(), 'a' * 64))
             self.assertNotIn('project_sha256', version)
             listing = subprocess.check_output(['mdir', '-b', '-i', str(out_dir / 'esp.fat'), '::/EFI/UniXNU'], text=True)
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
             # A disk built for another allocation, or a BOOT.BIN built for another disk, is not packed.
-            command = [sys.executable, str(REPO / 'tools/installer-pack'), '--native', '--inputs', str(pack_dir),
-                       '--layout', layout, '--version', '0.4.0-test', '--root-code-sha256', 'c' * 64,
-                       '--root-inputs-sha256', 'a' * 64, '--esp-files', str(esp_dir), '--stage0', str(stage0),
+            command = [sys.executable, str(REPO / 'tools/installer-pack'),
+                       '--layout', layout, '--version', '0.4.0-test', '--esp-files', str(esp_dir), '--stage0', str(stage0),
                        '--uefi-esp', str(uefi_esp), '--installer-image', str(installer_img)]
             light = self.root / f'update-{layout}'
             pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
@@ -2088,16 +2091,14 @@ class Acceptance(unittest.TestCase):
                 main.cli(['update', '--serial', SERIAL, '--bundle', str(light), '--work', str(app.work)])
             self.assertFalse(self.writes(app))
             self.assertIn('reboot-bootloader', app.channel.commands)
+            # Packing runs on this host: mtools makes the ESP image and nothing else is started.
             for flag in ([], ['--update-only']):
-                docker = [a for a in argv if a != '--native'] + flag
-                docker[docker.index('--output') + 1] = str(self.root / f'docker-{layout}-{len(flag)}')
-                with patch.object(sys, 'argv', docker), patch.object(subprocess, 'run') as run, \
-                        patch.dict(pack['main'].__globals__, root_code=lambda _: 'c' * 64, recorded_inputs=lambda *_: 'a' * 64):
-                    run.return_value.returncode = 0
+                again = [*argv, *flag]
+                again[again.index('--output') + 1] = str(self.root / f'host-{layout}-{len(flag)}')
+                with patch.object(sys, 'argv', again), patch.object(subprocess, 'run', wraps=subprocess.run) as run:
                     pack['main']()
-                native = run.call_args.args[0]
-                self.assertIn('--native', native)
-                self.assertEqual('--update-only' in native, bool(flag))
+                self.assertEqual({call.args[0][0] for call in run.call_args_list}, set() if flag else {'mformat', 'mmd', 'mcopy'})
+                self.assertTrue((self.root / f'host-{layout}-{len(flag)}' / 'install.json').is_file())
             other = out_dir / 'other.img'
             with other.open('wb') as stream:
                 stream.truncate(disk.stat().st_size + 1024 ** 2)

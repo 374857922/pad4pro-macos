@@ -23,6 +23,9 @@ BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000"
 # /chosen/unique-chip-id: the loader replaces this placeholder, and board.toml's mac-address-wifi0, with the values the
 # installer wrote to EFI/DARWIN/IDENTITY.BIN on the ESP. A boot without that file keeps both placeholders.
 PLACEHOLDER_ECID = "0000000000000001"
+# The parts of an ESP boot that need a compiler (compile_esp_parts), in tools/build's boot-inputs directory.
+ESP_SHIM = "esp-shim.bin"
+BOARD_DTB = "erhai-hw.dtb"
 
 def abl_dtb(path, work, splash_region):
     if not splash_region:
@@ -43,6 +46,32 @@ def board_dts():
         raise ValueError("Expected one XNU_RAM_REG marker in the board memory node")
     return template.replace('memory@' + node[1], 'memory@80000000').replace(
         marker, 'reg = <0x0 0x80000000 0x0 0x80000000>;')
+
+
+def board_dtb(work, output):
+    """Compile the board DTS, with the SM8750 resources it includes, into the DTB the ADT generator reads."""
+    dts = work / "erhai.dts"
+    dts.write_text(board_dts())
+    subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-i", str(ADT / "dts"), "-o", str(output), str(dts)], check=True)
+    return output
+
+
+def loader_shim(work, fd_size, appended_bytes):
+    """The loader that starts the FD; it encodes the FD's size and that of a payload appended to it."""
+    tools = runpy.run_path(str(ROOT / "tools/boot-build-diagnostics.py"))
+    config = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())["erhai"]
+    watchdog = SimpleNamespace(ramoops_base=config["ramoops_base"], bark=30000, bite=32000,
+                               sequence="bark,bite,control,ping")
+    return tools["shim"](work, fd_size, config, watchdog, main=ROOT / "boot/darwin/shim.c", appended_bytes=appended_bytes)
+
+
+def compile_esp_parts(fd, directory):
+    """Compile what an ESP boot image needs a compiler for: the loader for FD, with no payload appended (BOOT.BIN
+    is read from the ESP), and the board DTB. Assembling the image and BOOT.BIN from them needs only Python."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (directory / ESP_SHIM).write_bytes(loader_shim(work, fd.stat().st_size, 0))
+        board_dtb(work, directory / BOARD_DTB)
 
 
 def stage_adt_sources(work):
@@ -167,6 +196,8 @@ def main():
                         help="Restore the stock splash reservation in the ABL DTB")
     parser.add_argument("--esp-bundle", type=Path,
                         help="write the payload separately for EFI/DARWIN/BOOT.BIN and package only shim + FD")
+    parser.add_argument("--shim", type=Path, help=f"the {ESP_SHIM} compile_esp_parts made for --fd (with --esp-bundle)")
+    parser.add_argument("--board-dtb", type=Path, help=f"the {BOARD_DTB} compile_esp_parts made")
     parser.add_argument("--boot-args")
     parser.add_argument("--data-seed", type=Path)
     parser.add_argument("--project-image", type=Path,
@@ -181,6 +212,8 @@ def main():
         parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
     if args.project_image and not args.data_seed:
         parser.error("--project-image follows the Data seed in the bundle; supply --data-seed")
+    if args.shim and not args.esp_bundle:
+        parser.error("--shim is the loader of an ESP bundle: an embedded payload changes its size")
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
     if args.root_volume_uuid is None:
@@ -194,7 +227,6 @@ def main():
     if args.project_image and "project-image=1" not in args.boot_args.split():
         args.boot_args += " project-image=1"
     tools = runpy.run_path(str(ROOT / "tools/boot-build-diagnostics.py"))
-    config = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())["erhai"]
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     if args.esp_bundle and args.esp_bundle.resolve() == output:
@@ -202,7 +234,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
         device = work / "board"
-        for sub in ("tooling/adt", "dts", "configs"):
+        for sub in ("tooling/adt", "configs"):
             (device / sub).mkdir(parents=True)
         generator = device / "tooling/adt/make-erhai-adt.py"
         src_gen = args.adt_tools / "make-erhai-adt.py"
@@ -217,14 +249,11 @@ def main():
         persistent = any(a.startswith("data-persist=") and a != "data-persist=0" for a in args.boot_args.split())
         write_identity_with_tail(config_path, identity_path, boot_args_tail, persistent)
         (device / "board.toml").symlink_to(identity_path)
-        (device / "dts/erhai.dts").write_text(board_dts())
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
         stage_adt_sources(work)
-        common = work / "UniXNU-sm8750-common"
-        common.mkdir()
-        (common / "dts").symlink_to(ADT / "dts")
         tree = work / "erhai.adt"
-        subprocess.run([sys.executable, generator, tree, "--identity", identity_path,
+        hardware = args.board_dtb or board_dtb(work, work / BOARD_DTB)
+        subprocess.run([sys.executable, generator, tree, "--dtb-in", hardware, "--identity", identity_path,
                         "--root-volume-uuid", args.root_volume_uuid,
                         "--unique-chip-id", args.unique_chip_id, "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
@@ -238,11 +267,8 @@ def main():
         bundle = struct.pack("<4I1024s", *map(len, fields), command) + b"".join(fields)
         fd = args.fd.read_bytes()
         dtb = abl_dtb(args.dtb, work, args.abl_splash_region)
-        watchdog = SimpleNamespace(ramoops_base=config["ramoops_base"], bark=30000, bite=32000,
-                                   sequence="bark,bite,control,ping")
         embedded = b"" if args.esp_bundle else bundle
-        prefix = tools["shim"](work, len(fd), config, watchdog, main=ROOT / "boot/darwin/shim.c",
-                               appended_bytes=len(embedded))
+        prefix = args.shim.read_bytes() if args.shim else loader_shim(work, len(fd), len(embedded))
         kernel_size = len(prefix) + len(fd) + len(embedded)
         total = 4096 + (kernel_size + 4095 & ~4095) + (len(dtb) + 4095 & ~4095)
         if total > 240 * 1024 * 1024:

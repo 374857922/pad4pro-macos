@@ -211,6 +211,11 @@ def ensure_display_abi(output, inputs, *, need_header=True):
             '--source', member['source'], '--only', member['file'])
     if digest(target) != member['sha256']:
         sys.exit(f'Wrong {member["file"]} digest. Supply the pinned input at {local}')
+    if not need_header:
+        # Linking takes only the decompressed collection; the header needs the container's LLVM demangler.
+        run(sys.executable, REPO / 'tools/build-support/decompress-kernelcache.py', target, base_bin, '--sha256', pin['sha256'])
+        stamp.write_text(key)
+        return
     image = container_image(inputs, output)
     in_container(output, inputs, image, 'drivers.py', '--prepare-only')
     stamp.write_text(key)
@@ -633,8 +638,8 @@ def collection(output, inputs, persistent):
     ensure_driver_groups(output, inputs, DRIVER_GROUPS, versions, persistent)
 
     ensure_collection_env(output, inputs)
-    image = container_image(inputs, output)
-    in_container(output, inputs, image, 'collection.py', *mode)
+    run(sys.executable, REPO / 'tools/build-support/collection.py', output, *mode,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
     if driver_versions() != versions or collection_link_version(persistent, kernel_sha, versions) != link_ver:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     pc['store_tree'](cache_root, 'collection', link_ver, coll_items,
@@ -935,12 +940,12 @@ def update_kernel(output, inputs):
     print(output / 'builder/out/k27/kernel.macho')
 
 
-def container_image(inputs, directory, *, allow_pull=False):
+def container_image(inputs, directory):
     tag = PIN['container']['image']
     if subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         registry = PIN['container'].get('registry')
-        if registry and (allow_pull or os.environ.get('ERHAI_PULL_IMAGE') == '1'):
+        if registry and os.environ.get('ERHAI_PULL_IMAGE') == '1':
             remote = f"{registry}:{tag.split(':', 1)[1]}"
             if subprocess.run(['docker', 'pull', '--platform', 'linux/amd64', remote]).returncode == 0:
                 run('docker', 'tag', remote, tag)
@@ -1136,6 +1141,39 @@ def merge_boot_args(args, extra):
     return ' '.join(tokens)
 
 
+def boot_parts_version():
+    """What the ESP loader and the board DTB are compiled from, including the ESP firmware the loader is sized for."""
+    state = hashlib.sha256(json.dumps([PIN['container']['image'], firmware_version(True)]).encode())
+    product_cache_tools()['hash_paths'](state, REPO, [
+        REPO / 'tools/boot-build-kc.py', REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c',
+        REPO / 'boot/diagnostic', REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml',
+        REPO / 'boards/erhai/erhai.dts', REPO / 'boot/adt/dts'])
+    return state.hexdigest()
+
+
+def boot_parts(output, inputs):
+    """The ESP loader and the board DTB (tools/boot-build-kc.py compile_esp_parts) for the ESP firmware in OUTPUT:
+    with them an ESP boot image and BOOT.BIN are assembled without a compiler."""
+    names = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
+    directory = output / 'boot-inputs'
+    directory.mkdir(exist_ok=True)
+    parts = [directory / names['ESP_SHIM'], directory / names['BOARD_DTB']]
+    stamp = directory / '.parts-version'
+    key = boot_parts_version()
+    if stamp.is_file() and stamp.read_text() == key and all(path.is_file() for path in parts):
+        return parts
+    stamp.unlink(missing_ok=True)
+    run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
+        '-v', f'{output / "erhai-esp.fd"}:/firmware.fd:ro', '-v', f'{directory}:/parts', '-v', f'{REPO}:/project:ro',
+        '-e', 'HOME=/parts', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', 'PYTHONDONTWRITEBYTECODE=1',
+        container_image(inputs, directory), 'python3', '-c',
+        'import runpy, sys; from pathlib import Path; '
+        'runpy.run_path("/project/tools/boot-build-kc.py")["compile_esp_parts"](Path(sys.argv[1]), Path(sys.argv[2]))',
+        '/firmware.fd', '/parts')
+    stamp.write_text(key)
+    return parts
+
+
 def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, development=False, root_image=None,
               project=None, boot_args=()):
     directory = output / 'boot-inputs'
@@ -1147,12 +1185,13 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     suffix = '-persistent' if persistent else ''
     variant = '-esp' if esp else ''
     filename = f'boot{variant}{suffix}.img'
-    command = ['python3', '/project/tools/boot-build-kc.py', '--kc', f'/build/kernelcollection{suffix}.bin',
-               '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
-               '--abl-splash-region', '--output', f'/boot-output/{filename}']
+    command = [REPO / 'tools/boot-build-kc.py', '--kc', output / f'kernelcollection{suffix}.bin',
+               '--fd', output / f'erhai{variant}.fd', '--dtb', abl_dtb, '--abl-splash-region']
     if esp:
-        command += ['--esp-bundle', '/boot-output/BOOT.BIN']
-    mounts = []
+        shim, board_dtb = boot_parts(output, inputs)
+        command += ['--shim', shim, '--board-dtb', board_dtb]
+    # Files outside the build directory, mounted where they are when a container assembles the image.
+    sources = []
     if data:
         for name, path in [('data-seed', data), ('trust-cache', trust)]:
             if not path or not path.is_file():
@@ -1182,12 +1221,11 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 root_image, data, inventory_dir, scanner,
                 root_inventory=root_inv if same_root else None,
                 project_image=project)
-        mounts += ['-v', f'{root_image.resolve()}:/trust-root.img:ro',
-                   '-v', f'{inventory_dir.resolve()}:/trust-inventory:ro']
-        command += ['--root-image', '/trust-root.img', '--trust-inventory', '/trust-inventory/inventory.json']
+        command += ['--root-image', root_image.resolve(), '--trust-inventory', inventory_dir.resolve() / 'inventory.json']
+        sources += [root_image.resolve(), inventory_dir.resolve()]
         for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
-            mounts += ['-v', f'{path.resolve()}:/{name}:ro']
-            command += ['--' + name, '/' + name]
+            command += ['--' + name, path.resolve()]
+            sources.append(path.resolve())
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
         # User GPU buffers use wired VM backing, avoiding a lifetime kernel mapping
         # for each desktop texture and render buffer.
@@ -1255,17 +1293,20 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     if boot_args:
         args = merge_boot_args(args, boot_args)
     command += ['--boot-args', args]
-    jobs = build_jobs()
-    image = container_image(inputs, directory)
-    revision = runpy.run_path(str(REPO / 'tools/project_identity.py'))['revision']()
     with tempfile.TemporaryDirectory(dir=output, prefix='.pack-boot-') as folder:
         stage = Path(folder)
-        run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
-            '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build:ro',
-            '-v', f'{stage}:/boot-output',
-            '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
-            '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', f'PROJECT_REVISION={revision}',
-            '-e', 'PYTHONDONTWRITEBYTECODE=1', image, *command)
+        command += ['--output', stage / filename, *(['--esp-bundle', stage / 'BOOT.BIN'] if esp else [])]
+        if esp:
+            run(sys.executable, *command, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        else:
+            # A RAM boot image carries the payload behind the FD, so its loader is compiled for this payload's size.
+            revision = runpy.run_path(str(REPO / 'tools/project_identity.py'))['revision']()
+            mounts = [a for path in sources for a in ('-v', f'{path}:{path}:ro')]
+            run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
+                '--memory', '14g', '--memory-swap', '20g', '--cpus', build_jobs(), '-v', f'{output}:{output}:ro',
+                '-v', f'{stage}:{stage}', '-v', f'{REPO}:{REPO}:ro', *mounts, '-w', output, '-e', f'HOME={stage}',
+                '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', f'PROJECT_REVISION={revision}',
+                '-e', 'PYTHONDONTWRITEBYTECODE=1', container_image(inputs, directory), 'python3', *command)
         published = publish_boot(stage, output, filename, esp)
     print(published)
 
@@ -1578,10 +1619,9 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         for problem in problems:
             print('  - ' + problem, file=sys.stderr)
         sys.exit(1)
-    mode_note = 'prebuilt release mode (no Xcode/KDK required)' if prebuilt is not None else 'source build mode'
-    print(f'==> Preflight: host tools, Docker, KVM, disk space and inputs are in place ({mode_note})', flush=True)
+    mode_note = 'prebuilt release mode: no Xcode, KDK or Docker' if prebuilt is not None else 'source build mode'
+    print(f'==> Preflight: host tools, KVM, disk space and inputs are in place ({mode_note})', flush=True)
     if prebuilt is not None:
-        child_env['ERHAI_PULL_IMAGE'] = '1'
         if dry_run:
             print(f'==> Prebuilt release hydration ({prebuilt})', flush=True)
             print(f'    hydrate {prebuilt} -> {output}', flush=True)
@@ -1631,7 +1671,7 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         for name in efi_names:
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
     title = 'Update bundle (skip disk.sparse, disk-header.sparse, esp.fat and unixnu.toml)' if update_only else 'Install bundle'
-    step(title, python, REPO / 'tools/installer-pack', '--inputs', inputs, *(['--update-only'] if update_only else []),
+    step(title, python, REPO / 'tools/installer-pack', *(['--update-only'] if update_only else []),
          '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,
          '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout,
          *size_args,
