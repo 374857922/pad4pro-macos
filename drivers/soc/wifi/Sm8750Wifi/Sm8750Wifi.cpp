@@ -89,7 +89,10 @@
 #include <sys/kpi_mbuf.h>
 #include "Sm8750WifiNet.h"
 #include "Sm8750WifiRadio.h"
-#include "SmmuStream.h"
+#include "Sm8750SmmuStream.h"
+using sm8750smmu::SmmuPlan;
+using sm8750smmu::applySmmuStream;
+using sm8750smmu::planSmmuStream;
 #include "WifiAwdlBridge.h"
 #include "WifiBa.h"
 #include "WifiBringup.h"

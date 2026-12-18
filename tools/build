@@ -453,8 +453,7 @@ def extra_version(name):
     if name == 'camera':
         cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
         state.update(json.dumps(cam_cfg, sort_keys=True).encode())
-        files += [REPO / 'drivers/soc/power/Sm8750Power/SpmiObserver.h',
-                  REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
+        files += [REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
     else:
         pass
     for root in (REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu'):
