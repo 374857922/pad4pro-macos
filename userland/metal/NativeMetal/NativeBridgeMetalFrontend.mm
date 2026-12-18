@@ -4415,8 +4415,10 @@ static uint64_t encodeCommandOf(id object) {
 }
 - (void)setLineWidth:(float)width {ENCODE([self check:nmb_render_set_line_width(self.handle,width) what:"setLineWidth"]);}
 - (void)setDepthClipMode:(MTLDepthClipMode)mode {
- static std::atomic<bool> told{false};
- if(mode!=MTLDepthClipModeClip && !told.exchange(true))NBLOG(@"native-metal: depth clamp requested; drawn with depth clipping");
+ if(gDrawStats)[self noteState:kDSOther key:UINT32_MAX object:nullptr value:(uint64_t)mode];
+ const uint64_t v=(uint64_t)mode;
+ if(!_stateCache.updateDepthClipMode(v))return;
+ ENCODE([self check:nmb_render_set_depth_clip_mode(self.handle,v) what:"setDepthClipMode"]);
 }
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
  ENCODE([self check:nmb_render_set_visibility_mode(self.handle,mode,offset) what:"setVisibilityResultMode"]);
