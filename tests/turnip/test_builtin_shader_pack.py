@@ -8,6 +8,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -325,10 +326,13 @@ class BuiltinShaderPackTest(unittest.TestCase):
                                           graphics_compile=mock.Mock(side_effect=compile_turnip))):
                     BUILD.main()
                 self.assertEqual((original / 'turnip/libvulkan_freedreno.dylib').read_bytes(), payload)
-            # A new process has neither the staged source nor Docker. Switch a reused output
+            # A new process has neither the staged source nor Docker, only git. Switch a reused output
             # between packed and JIT to catch missing pack keys and missing source-id sidecars.
+            path = root / 'bin'
+            path.mkdir()
+            (path / 'git').symlink_to(shutil.which('git'))
             for filename, payload in ((str(pack_path), pack), ('', b'JIT')):
-                env = dict(os.environ, TU_BUILTIN_PACK=filename, PATH='')
+                env = dict(os.environ, TU_BUILTIN_PACK=filename, PATH=str(path))
                 subprocess.run([sys.executable, *cmd, str(restored)], env=env, check=True, capture_output=True)
                 self.assertEqual((restored / 'turnip/libvulkan_freedreno.dylib').read_bytes(), payload)
                 self.assertEqual((restored / 'turnip/tu-builtin-source-id').read_text(), SOURCE_ID + '\n')

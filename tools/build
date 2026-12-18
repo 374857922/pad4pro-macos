@@ -27,6 +27,9 @@ def product_cache_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
 
 
+sources = product_cache_tools()['sources']
+
+
 def compile_cache_args(inputs):
     return runpy.run_path(str(REPO / 'tools/build-support/compile_cache.py'))['docker_args'](inputs)
 
@@ -256,8 +259,8 @@ def storage_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']('storage'))
     files = [REPO / 'boot/stage0/handoff.h']
     for folder in ('drivers/common', 'drivers/soc/ufs'):
-        files += sorted(f for f in (REPO / folder).rglob('*')
-                        if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json', '.py'))
+        files += [f for f in sources(REPO / folder)
+                  if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json', '.py')]
     for f in files:
         state.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
     return state.hexdigest()
@@ -269,7 +272,7 @@ def gpu_version():
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('gpu'))
     state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
-    for path in sorted(p for p in root.rglob('*') if p.is_file() and 'tests' not in p.relative_to(root).parts):
+    for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -281,7 +284,7 @@ def usb_version():
     # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
     # and the shared WCN rails header generated from [wifi].
     for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power'):
-        for path in sorted(p for p in root.rglob('*') if p.is_file() and 'tests' not in p.relative_to(root).parts):
+        for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/wifi/board-header.py'):
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -294,7 +297,7 @@ def keyboard_version():
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('keyboard'))
     directory = REPO / 'drivers/board/erhai/keyboard'
-    files = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json'))
+    files = [p for p in sources(directory, recursive=False) if p.suffix in ('.cpp', '.h', '.py', '.json')]
     for path in [REPO / 'pins/keyboard.lock.toml', REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -306,9 +309,9 @@ def backlight_version():
     state.update(audio_tools()['compiler_inputs']('backlight'))
     state.update(display_abi_version().encode())
     folder = REPO / 'drivers/board/erhai/backlight'
-    files = sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
+    files = [p for p in sources(folder) if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json')]
     display_root = REPO / 'drivers/soc/display'
-    files += sorted(p for p in display_root.rglob('*') if p.is_file() and 'tests' not in p.relative_to(display_root).parts)
+    files += [p for p in sources(display_root) if 'tests' not in p.relative_to(display_root).parts]
     files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
               REPO / 'drivers/soc/frametrace/FrameTrace.h']
     for path in files:
@@ -321,7 +324,7 @@ def touch_version():
     state = hashlib.sha256(json.dumps(panel, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('touch'))
     folder = REPO / 'drivers/board/erhai/touch'
-    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.json', '.py'))
+    files = [p for p in sources(folder, recursive=False) if p.suffix in ('.cpp', '.h', '.json', '.py')]
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -336,7 +339,7 @@ def input_version():
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('input'))
     for tree in (REPO / 'drivers/board/erhai/input',):
-        for path in sorted(p for p in tree.rglob('*') if p.is_file() and 'tests' not in p.relative_to(tree).parts):
+        for path in (p for p in sources(tree) if 'tests' not in p.relative_to(tree).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -354,9 +357,8 @@ def power_version():
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     files = []
     for root in (REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger'):
-        files += sorted(p for p in root.rglob('*')
-                        if p.is_file() and 'tests' not in p.relative_to(root).parts
-                        and p.suffix in ('.cpp', '.c', '.h', '.json', '.py'))
+        files += [p for p in sources(root)
+                  if 'tests' not in p.relative_to(root).parts and p.suffix in ('.cpp', '.c', '.h', '.json', '.py')]
     files.append(REPO / 'drivers/common/tlmm/Sm8750TlmmIrq.h')
     state.update(audio_tools()['compiler_inputs']('power'))
     for path in files:
@@ -376,8 +378,8 @@ def thermal_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']('thermal'))
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
     state.update(json.dumps(board, sort_keys=True).encode())
-    for path in sorted((REPO / 'drivers/soc/thermal').rglob('*')):
-        if path.is_file() and path.suffix in ('.cpp', '.h', '.json', '.py'):
+    for path in sources(REPO / 'drivers/soc/thermal'):
+        if path.suffix in ('.cpp', '.h', '.json', '.py'):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -385,7 +387,7 @@ def thermal_version():
 def policy_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']('policy'))
     tree = REPO / 'drivers/common/policy'
-    for path in sorted(p for p in tree.rglob('*') if p.is_file() and 'tests' not in p.relative_to(tree).parts):
+    for path in (p for p in sources(tree) if 'tests' not in p.relative_to(tree).parts):
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -397,8 +399,7 @@ def video_version():
     state = hashlib.sha256(json.dumps([board, fw_pin], sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('video'))
     video = REPO / 'drivers/soc/video'
-    files = sorted(p for p in video.rglob('*')
-                   if p.is_file() and 'tests' not in p.relative_to(video).parts and p.suffix != '.license')
+    files = [p for p in sources(video) if 'tests' not in p.relative_to(video).parts and p.suffix != '.license']
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -410,7 +411,7 @@ def sensors_version():
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('sensors'))
     for folder in (REPO / 'drivers/soc/sensors',):
-        for path in sorted(p for p in folder.rglob('*') if p.is_file() and 'tests' not in p.relative_to(folder).parts):
+        for path in (p for p in sources(folder) if 'tests' not in p.relative_to(folder).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -420,8 +421,7 @@ def bluetooth_version():
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']('bluetooth'))
     bt_dir = REPO / 'drivers/soc/bluetooth'
-    files = sorted(p for p in bt_dir.rglob('*')
-                   if p.is_file() and 'tests' not in p.relative_to(bt_dir).parts and p.suffix != '.license')
+    files = [p for p in sources(bt_dir) if 'tests' not in p.relative_to(bt_dir).parts and p.suffix != '.license']
     for path in [REPO / 'pins/kernel.lock.toml', REPO / 'drivers/soc/wifi/board-header.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -439,7 +439,7 @@ def extra_version(name):
     else:
         pass
     for root in (REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu'):
-        files += sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json', '.tbl'))
+        files += [p for p in sources(root) if p.suffix in ('.cpp', '.h', '.py', '.json', '.tbl')]
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -605,11 +605,11 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
         REPO / 'tools/build-support/collection.py',
         REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
         REPO / 'tools/build-support/compact-kc-linkedit.py',
-        *sorted((REPO / 'tools/build-support/kc').glob('*.py')),
+        *sources(REPO / 'tools/build-support/kc', '*.py', recursive=False),
         REPO / 'kernel/config/desktop-kc-keep.txt',
         REPO / 'VERSION',
         REPO / 'tools/project_identity.py',
-        *sorted((REPO / 'drivers').rglob('*.json')),
+        *sources(REPO / 'drivers', '*.json'),
     ]
     for f in files:
         state.update(f.relative_to(REPO).as_posix().encode() + b'\0' + f.read_bytes() + b'\0')
@@ -655,7 +655,7 @@ def kernel_version():
     paths = [
         REPO / 'pins/kernel.lock.toml',
         root / 'series',
-        *sorted(root.rglob('*.patch')),
+        *sources(root, '*.patch'),
         REPO / 'tools/build-support/kernel.py',
         REPO / 'tools/build-support/kdk-headers.py',
         REPO / 'tools/xnu-tree',
@@ -976,19 +976,19 @@ def firmware_version(esp, board_config=None):
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
              'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'tools/erhai-memory.py']
-    files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/erhai').iterdir()
-                    if p.is_file() and p.suffix in ('.c', '.h', '.inc', '.inf', '.patch'))
+    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/erhai', recursive=False)
+              if p.suffix in ('.c', '.h', '.inc', '.inf', '.patch')]
     files += ['boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
                                                  'DarwinBundle.c', 'DarwinBundle.h',
                                                  'ErhaiMemoryFdt.h', 'ErhaiMemoryFdt.c')]
-    files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/boot-manager').iterdir()
-                    if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch'))
+    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/boot-manager', recursive=False)
+              if p.suffix in ('.c', '.h', '.inf', '.patch')]
     files += ['firmware/boot-manager/generated/PickerAssets.h']
     files += ['boot/darwin/DarwinBoot/' + name for name in ('Entry.S', 'BootArgs.h', 'WindowSize.h', 'DarwinBoot.c')]
     if esp:
         files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
-        files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/ufs-loader').iterdir()
-                        if p.is_file() and p.suffix in ('.c', '.cpp', '.h', '.inf'))
+        files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/ufs-loader', recursive=False)
+                  if p.suffix in ('.c', '.cpp', '.h', '.inf')]
     for name in files:
         version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
     return version.hexdigest()
@@ -1429,7 +1429,7 @@ def graphics_versions(builtin_pack=None, *, image=''):
     whose stamp differs is rebuilt; an existing file alone does not make it current."""
     def update(state, paths):
         for path in paths:
-            for file in sorted([path] if path.is_file() else (p for p in path.rglob('*') if p.is_file())):
+            for file in [path] if path.is_file() else sources(path):
                 state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
     common = json.dumps([PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
     metal = hashlib.sha256(common)

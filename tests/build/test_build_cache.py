@@ -30,21 +30,20 @@ import system_disk
 
 
 def cloned_repo(base, copy_dirs):
-    """Create a lightweight repository copy where only copy_dirs are real copies and siblings are symlinks."""
+    """Create a lightweight repository copy where copy_dirs and the top-level files are real copies and the other
+    directories, .git included, are symlinks: the build keys list the sources through git, which reads no
+    .gitignore through a symlink."""
     dest = Path(base) / 'repo'
     dest.mkdir()
     copy_set = set(copy_dirs)
     for entry in REPO.iterdir():
-        if entry.name == '.git':
-            continue
         target = dest / entry.name
-        if entry.name in copy_set:
-            if entry.is_dir():
-                shutil.copytree(entry, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-            else:
-                shutil.copyfile(entry, target)
+        if entry.is_file():
+            shutil.copyfile(entry, target)
+        elif entry.name in copy_set:
+            shutil.copytree(entry, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         else:
-            target.symlink_to(entry, target_is_directory=entry.is_dir())
+            target.symlink_to(entry, target_is_directory=True)
     return dest
 
 
@@ -664,6 +663,34 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         for removed in ('--gpu-only', '--storage-only', '--sdk-headers-only', '--persistent-data',
                         'def main(', "'sdk-headers'", "'display-abi'"):
             self.assertNotIn(removed, source, f'drivers.py still contains removed code {removed!r}')
+
+    def test_keys_count_sources_not_ignored_files(self):
+        # A clone that ran the host tests holds their ignored outputs and must still match a prebuilt release.
+        repo = cloned_repo(self.root, ['tools', 'drivers'])
+
+        def keys():
+            build = runpy.run_path(str(repo / 'tools/build'))
+            prebuilt = runpy.run_path(str(repo / 'tools/build-support/prebuilt.py'))
+            return {**prebuilt['expected_components'](build),
+                    'collection': build['collection_link_version'](False, '0' * 64, build['driver_versions']())}
+
+        before = keys()
+        ignored = [repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/build/Sm8750Gpu.json',
+                   repo / 'drivers/soc/usb/host/tooling/k27/__pycache__/xhci-abi.cpython-312.pyc',
+                   repo / 'drivers/common/include/__pycache__/stale.h']
+        for path in ignored:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text('{}')
+        self.assertEqual(keys(), before)
+
+        source = repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/A830Cp.cpp'
+        source.write_text(source.read_text() + '\n')
+        edited = keys()
+        self.assertNotEqual(edited['drivers']['gpu'], before['drivers']['gpu'])
+        self.assertNotEqual(edited['collection'], before['collection'])
+        # A new file is a source before it is committed.
+        (repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/A830New.h').write_text('#pragma once\n')
+        self.assertNotEqual(keys()['drivers']['gpu'], edited['drivers']['gpu'])
 
     def test_usb_key_tracks_the_device_and_host_trees_and_ignores_tests(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])

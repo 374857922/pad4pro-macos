@@ -69,6 +69,7 @@ def version():
         },
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     paths = [
         PROJECT / 'VERSION',
         PROJECT / 'tools/project_identity.py',
@@ -78,12 +79,10 @@ def version():
         PROJECT / 'tools/boot-switch/build.py',
         *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
-        *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
+        *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
-        *sorted(p for p in (PROJECT / 'drivers/soc/video').rglob('*')
-                if p.is_file() and 'tests' not in p.relative_to(PROJECT).parts),
+        *(p for p in pc['sources'](PROJECT / 'drivers/soc/video') if 'tests' not in p.relative_to(PROJECT).parts),
     ]
-    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     pc['hash_paths'](state, PROJECT, paths)
     return state.hexdigest()
 

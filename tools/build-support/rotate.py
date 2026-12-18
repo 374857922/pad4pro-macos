@@ -38,14 +38,14 @@ def version():
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['sensors']
     state.update(json.dumps(board, sort_keys=True).encode())
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     paths = [
         PROJECT / 'tools/build-support/rotate.py',
         SENSORS / 'board-header.py',
         AUTO / 'daemon' / JOB,
         *SOURCES,
-        *(p for d in INCLUDES for p in sorted(d.glob('*.h'))),
+        *(p for d in INCLUDES for p in pc['sources'](d, '*.h', recursive=False)),
     ]
-    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     pc['hash_paths'](state, PROJECT, paths)
     return state.hexdigest()
 
