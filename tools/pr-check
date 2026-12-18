@@ -846,6 +846,30 @@ def check_hygiene(base, head, files_added):
             report('FAIL', 'hygiene', where, f'{what}; fix the Markdown until tools/check-docs.py passes')
 
 
+def _check_series_dir(head, prefix, files):
+    series_path = f'{prefix}/series'
+    raw = git('show', f'{head}:{series_path}', check=False)
+    if raw is None:
+        if files:
+            report('FAIL', 'series', series_path, f'missing series file for {len(files)} patch(es); add {series_path}')
+        return
+    entries, seen = [], set()
+    for line in raw.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith('#'):
+            continue
+        if entry in seen:
+            report('FAIL', 'series', series_path, f'duplicate entry "{entry}"; list each patch once in series')
+        else:
+            seen.add(entry)
+            entries.append(entry)
+    for entry in entries:
+        if entry not in files:
+            report('FAIL', 'series', series_path, f'lists missing patch "{entry}"; add the file or remove it from series')
+    for rel in sorted(files - seen):
+        report('FAIL', 'series', f'{prefix}/{rel}', f'not listed in {series_path}; add it to series or remove the file')
+
+
 def check_patch_series(head):
     listed = (git('ls-tree', '-r', '--name-only', head, 'kernel/patches', check=False) or '').splitlines()
     by_version = defaultdict(set)
@@ -860,29 +884,12 @@ def check_patch_series(head):
         if rel.endswith('.patch') and not rel.startswith('platform/'):
             by_version[version].add(rel)
     for version in sorted(versions):
-        prefix = f'kernel/patches/{version}'
-        series_path = f'{prefix}/series'
-        raw = git('show', f'{head}:{series_path}', check=False)
-        files = by_version[version]
-        if raw is None:
-            if files:
-                report('FAIL', 'series', series_path, f'missing series file for {len(files)} patch(es); add {series_path}')
-            continue
-        entries, seen = [], set()
-        for line in raw.splitlines():
-            entry = line.strip()
-            if not entry or entry.startswith('#'):
-                continue
-            if entry in seen:
-                report('FAIL', 'series', series_path, f'duplicate entry "{entry}"; list each patch once in series')
-            else:
-                seen.add(entry)
-                entries.append(entry)
-        for entry in entries:
-            if entry not in files:
-                report('FAIL', 'series', series_path, f'lists missing patch "{entry}"; add the file or remove it from series')
-        for rel in sorted(files - seen):
-            report('FAIL', 'series', f'{prefix}/{rel}', f'not listed in {series_path}; add it to series or remove the file')
+        _check_series_dir(head, f'kernel/patches/{version}', by_version[version])
+    for prefix in ('userland/metal/patches', 'userland/turnip/patches'):
+        items = (git('ls-tree', '-r', '--name-only', head, prefix, check=False) or '').splitlines()
+        files = {p[len(prefix) + 1:] for p in items if p.startswith(prefix + '/') and p.endswith('.patch')}
+        if files or git('cat-file', '-e', f'{head}:{prefix}/series', check=False) is not None:
+            _check_series_dir(head, prefix, files)
 
 
 def design_issue_value(text):

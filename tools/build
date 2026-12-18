@@ -1379,7 +1379,9 @@ def turnip_sources(output, inputs):
     builder = directory / 'builder'
     reset_checkout('builder', PIN['builder'], inputs, builder)
     # One series against the pinned Mesa: the imported darwin backend and its fixes, then this project's own. Each file names its origin.
-    patches = sorted((REPO / 'userland/turnip/patches').glob('*.patch'))
+    patch_dir = REPO / 'userland/turnip/patches'
+    patches = [patch_dir / line.strip() for line in (patch_dir / 'series').read_text().splitlines()
+               if line.strip() and not line.strip().startswith('#')]
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
     # Turnip keys its pipeline cache on the build id: derive it from what is compiled, so another driver never takes this one's cache.
