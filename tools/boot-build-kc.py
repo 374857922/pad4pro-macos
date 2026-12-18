@@ -34,15 +34,10 @@ def abl_dtb(path, work, splash_region):
     return hook["ensure_splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
 def stage_adt_sources(work):
-    """Patch temporary copies of the imported generator modules (boot/adt/unixnu)."""
-    target = work / "UniXNU"
-    modules = target / "scripts/unixnu"
+    """Expose the in-tree ADT generator modules under UniXNU/scripts/unixnu."""
+    modules = work / "UniXNU/scripts"
     modules.mkdir(parents=True)
-    for name in ("__init__.py", "config.py", "devicetree.py", "profiles.py", "util.py"):
-        shutil.copyfile(ADT / "unixnu" / name, modules / name)
-    for patch in ("unixnu-chosen-children.patch", "adt-memory-banks.patch"):
-        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", ROOT / "boot/patches" / patch],
-                       cwd=target, check=True)
+    (modules / "unixnu").symlink_to(ADT / "unixnu")
 
 
 USERLAND_BOOT_PREFIXES = (

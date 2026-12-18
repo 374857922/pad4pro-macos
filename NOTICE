@@ -94,14 +94,10 @@ UniXNU contributors, revision 8542980, BSD-2-Clause-Patent
 UniXNU contributors, revision c1ecc5b74c9dc4ced13bcfbd81a2c3998025a5e5,
 BSD-2-Clause-Patent
   boot/adt/unixnu holds __init__.py, config.py, devicetree.py, profiles.py
-  and util.py of scripts/unixnu at that revision, unchanged; the Apple device
-  tree generator imports them. The revision is no longer on the upstream
-  main branch.
-  boot/patches/unixnu-chosen-children.patch extracts the /chosen child-node
-  serialization in scripts/unixnu/devicetree.py of UniXNU/UniXNU
-  8542980d02b4d2cc5c32ee3542de1760b2562aac and adapts its context to
-  c1ecc5b. The build applies it and adt-memory-banks.patch to temporary
-  copies of the modules.
+  and util.py of scripts/unixnu at that revision, with /chosen child-node
+  serialization (from UniXNU/UniXNU 8542980d02b4d2cc5c32ee3542de1760b2562aac)
+  and multi-bank DRAM handling applied directly to devicetree.py. The
+  revision is no longer on the upstream main branch.
 
 zenkernelsam/UniXNU_elden, revision 689e6e6e657423b869511c095f7f3ecf9be8a0eb,
 BSD-3-Clause per its SPDX tag
