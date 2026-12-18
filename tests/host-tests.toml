@@ -935,8 +935,8 @@ python3 userland/usb-shell/test_relay.py --sanitize userland/usb-shell/sm8750-us
 '''
 
 [[test]]
-name = "image-macos-host"
-paths = ["tests/image/test_macos_host.py", "image/", "tools/build-support/darling_macos.py", "tools/build-support/deb_extract.py", "tools/build-support/darwin-ld", "tools/apple_aea.py"]
+name = "image-host-boundaries"
+paths = ["tests/image/test_macos_host.py", "image/seed_settings.py", "tools/build-support/deb_extract.py", "tools/build"]
 run = "python3 tests/image/test_macos_host.py"
 
 [[test]]

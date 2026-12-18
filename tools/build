@@ -129,15 +129,10 @@ def reset_checkout(name, pin, inputs, destination, *, clean_excludes=()):
     checkout(name, pin, inputs, destination)
 
 
-@functools.cache
-def docker_ncpu():
-    return int(subprocess.check_output(['docker', 'info', '--format', '{{.NCPU}}'], text=True))
-
-
 def build_jobs(requested=None):
     if requested is None:
         requested = max(1, int(os.environ.get('ERHAI_BUILD_JOBS') or os.cpu_count() or 8))
-    return str(min(requested, docker_ncpu()) if sys.platform == 'darwin' else requested)
+    return str(requested)
 
 
 def in_container(output, inputs, image, script, *args):
@@ -1151,17 +1146,6 @@ def publish_boot(stage, output, filename, esp):
     if not esp:
         (stage / filename).replace(output / filename)
         return output / filename
-    if sys.platform == 'darwin':
-        # Complete the immutable pair before changing the public reference.
-        # Consumers resolve this directory once before opening either file.
-        generation = Path(tempfile.mkdtemp(prefix='.esp-', dir=output / 'boot-inputs'))
-        (stage / filename).replace(generation / filename)
-        (stage / 'BOOT.BIN').replace(generation / 'BOOT.BIN')
-        pointer = stage / 'esp-generation'
-        pointer.symlink_to(generation.relative_to(output), target_is_directory=True)
-        current = output / Path(filename).stem
-        pointer.replace(current)
-        return current / filename
     # Keep both public filenames for existing callers. Serialize writers and save the old
     # payload inode so a failure replacing the second file can restore the first.
     with (output / 'boot-inputs/.publish.lock').open('a') as lock:
@@ -1240,8 +1224,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         if project and not project.is_file():
             sys.exit(f'Missing local project image: {project}')
         if (not inventory or not trust_gate.root_matches(inventory, root_image)
-                or (sys.platform == 'darwin' and (inventory.get('root_platform') != 'darwin'
-                                                  or not inventory.get('root_sha256')))
                 or inventory['seed_sha256'] != digest(data)
                 or inventory.get('project_sha256') != (digest(project) if project else None)):
             inventory_dir = output / 'boot-trust-inventory'
@@ -1256,9 +1238,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 root_image, data, inventory_dir, scanner,
                 root_inventory=root_inv if same_root else None,
                 project_image=project)
-        mounts += ['-v', f'{root_image.resolve()}:/trust-root.img:ro']
-        if sys.platform != 'darwin':
-            mounts += ['-v', f'{inventory_dir.resolve()}:/trust-inventory:ro']
+        mounts += ['-v', f'{root_image.resolve()}:/trust-root.img:ro',
+                   '-v', f'{inventory_dir.resolve()}:/trust-inventory:ro']
         command += ['--root-image', '/trust-root.img', '--trust-inventory', '/trust-inventory/inventory.json']
         for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
             mounts += ['-v', f'{path.resolve()}:/{name}:ro']
@@ -1334,10 +1315,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     revision = runpy.run_path(str(REPO / 'tools/project_identity.py'))['revision']()
     with tempfile.TemporaryDirectory(dir=output, prefix='.pack-boot-') as folder:
         stage = Path(folder)
-        if data and sys.platform == 'darwin':
-            # Both checks consume the same selected inventory, even if a cache is refreshed.
-            trust_gate.write_inventory(stage / 'inventory.json', inventory)
-            mounts += ['-v', f'{stage / "inventory.json"}:/trust-inventory/inventory.json:ro']
         run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
             '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build:ro',
             '-v', f'{stage}:/boot-output',
@@ -1345,12 +1322,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             '-e', 'PATH=/build/boot-inputs/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',
             '-e', 'LD_LIBRARY_PATH=/build/boot-inputs/tools/usr/lib/x86_64-linux-gnu', '-e', f'PROJECT_REVISION={revision}',
             '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
-        if data and sys.platform == 'darwin':
-            # Re-verify the gate natively on macOS so exact host (st_dev, st_ino, st_size, st_mtime_ns)
-            # is checked alongside the in-container VirtioFS check.
-            payload_path = stage / ('BOOT.BIN' if esp else filename)
-            if not trust_gate.gate(inventory, root_image, data, [payload_path], project):
-                sys.exit('Final Mach-O trust coverage failed on host')
         published = publish_boot(stage, output, filename, esp)
     print(published)
 
@@ -1466,20 +1437,8 @@ def graphics_compile(output, inputs, script, image, *, builtin_pack=None):
         partial.write_bytes(builtin_pack)
         partial.replace(staged)
         command.append('--builtin-pack=/build/turnip/' + name)
-    if sys.platform == 'darwin':
-        native = runpy.run_path(str(REPO / 'tools/build-support/darling_macos.py'))
-        pin = PIN['cltools']
-        work = output / 'graphics-tools'
-        package = inputs / pin['filename']
-        if not package.is_file():
-            work.mkdir(exist_ok=True)
-            package = work / pin['filename']
-            stage_file(pin, inputs, package)
-        ld = native['pinned_linker'](package, pin['sha256'], work)
-        native['compile'](docker, image, command, output, REPO, ld)
-    else:
-        with service['linker'](output, inputs, stage_file) as link_service:
-            run(*docker, '-v', f'{link_service}:/link-service', image, *command)
+    with service['linker'](output, inputs, stage_file) as link_service:
+        run(*docker, '-v', f'{link_service}:/link-service', image, *command)
 
 
 def read_builtin_pack():
@@ -1495,9 +1454,6 @@ def graphics_versions(builtin_pack=None, *, image=''):
                 state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
     common = json.dumps([PIN['builder'], PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
     linker = json.dumps([PIN['cltools'], PIN['darling']], sort_keys=True).encode()
-    if sys.platform == 'darwin':
-        linker = (b'darwin\0' + PIN['cltools']['sha256'].encode()
-                  + (REPO / 'tools/build-support/darling_macos.py').read_bytes())
     metal = hashlib.sha256(common)
     if image:
         metal.update(image.encode())
@@ -1664,8 +1620,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         for problem in problems:
             print('  - ' + problem, file=sys.stderr)
         sys.exit(1)
-    apfs_backend = 'native APFS' if sys.platform == 'darwin' else 'KVM'
-    print(f'==> Preflight: host tools, Docker, {apfs_backend}, disk space and Apple inputs are in place', flush=True)
+    print('==> Preflight: host tools, Docker, KVM, disk space and Apple inputs are in place', flush=True)
     if not dry_run:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
@@ -1708,11 +1663,6 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         efi_names = ('UniXNU.efi', 'Ext4Dxe.efi') if has_linux else ('UniXNU.efi',)
         for name in efi_names:
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
-    if sys.platform == 'darwin':
-        generation = output / loader.stem
-        if not dry_run:
-            generation = generation.resolve(strict=True)
-        loader, payload = generation / loader.name, generation / payload.name
     title = 'Update bundle (skip disk.sparse, disk-header.sparse, esp.fat and unixnu.toml)' if update_only else 'Install bundle'
     step(title, python, REPO / 'tools/installer-pack', '--inputs', inputs, *(['--update-only'] if update_only else []),
          '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,
@@ -1777,8 +1727,8 @@ def main():
     parser.add_argument('--update-only', action='store_true', help='bundle: package only the files for tools/install update')
     parser.add_argument('--dry-run', action='store_true', help='bundle: print the steps without running them')
     args = parser.parse_args()
-    if sys.platform == 'darwin' and args.target in ('volumes', 'desktop', 'bundle'):
-        parser.error('macOS hosts do not support the single-container system disk yet; build volumes, desktop and bundle on Linux')
+    if sys.platform != 'linux':
+        parser.error(f'tools/build requires an x86_64 Linux host (got {sys.platform})')
     if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi', 'rotate') or
                                  (args.target == 'boot' and not args.data_seed)):
         parser.error('--persistent-data requires desktop, collection, wifi, or boot with a matching seed and trust cache')

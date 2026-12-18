@@ -1,19 +1,11 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# 在 Linux 或 Apple Silicon Mac 上构建
+# 在 x86_64 Linux 上构建
 
 [English](BUILD.en.md)
 
 安装、升级和恢复见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
 
 在 x86_64 Linux 上于本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、GNU tar、cpio、dpkg-deb、make、C 编译器和 gcc-13、静态 busybox、x86_64 QEMU 及可读写的 `/dev/kvm`、mtools、libelf 运行库，以及本用户可用的 Docker 守护进程，且它能以 SYS_ADMIN、SYS_PTRACE 和 `seccomp=unconfined` 启动容器（Apple 链接器容器；rootless Docker 和 Podman 可能拒绝）。Docker 拒绝超过主机核数的 CPU 配额，而有几个构建容器要 8 个，所以主机至少需要 8 个 CPU。Ubuntu 24.04 上：`sudo apt install git patch tar cpio dpkg make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`。`tools/build bundle` 在第一步之前查完这些、磁盘空间和 Apple 输入，一次列出全部问题。`tools/pr-check` 运行的主机测试另需 `rustc`（`sudo apt install rustc`）。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统盘另外需要 Apple 输入和系统盘映像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。构建产物（内核、驱动、内核集合、系统盘、空种子、项目映像、信任缓存等）按内容哈希缓存在输入目录的 `products/` 下，各输出目录共用，每类保留最近两份；更换源码或锁文件后使用新的输出目录，没有变化的部分直接从缓存取回。
-
-## Apple Silicon 构建主机
-
-在 Mac 上构建是社区贡献的第二种方式。维护者的发布和回归都在 x86_64 Linux 主机上进行，Mac 上的构建路径依靠社区测试。
-
-安装 Python 3.12 或更新版本、Xcode 命令行工具和可运行 `linux/amd64` 镜像的 Docker Desktop。为 Docker 虚拟机分配至少 8 个 CPU 和 14 GiB 内存。在仓外本地 APFS 卷为新输出预留 75 GiB，输入和 Docker 镜像另计。两种主机使用同一套锁定 SDK。下载 IPSW 成员需要 Python 的 `cryptography` 包，LZFSE 解码由 macOS Compression 库提供。
-
-编译器仍运行在锁定的 Linux 镜像中。在 Mac 上，离线图形编译容器经 Docker 标准输入输出请求沙箱中的 `ld-classic`，链接器从锁定的 CLTools 包提取。macOS 主机暂不支持单容器的系统盘：`volumes`、`desktop`、`bundle` 和带 Data 种子的 `boot` 请在 Linux 主机上构建，在 Mac 上运行会直接报错退出。Mac 上可以构建内核、内核集合、固件、不带种子的启动镜像、图形组件以及 Wi-Fi、旋转等工具。
 
 ## 目标平板的内存表
 
@@ -118,8 +110,6 @@ tools/build boot --inputs /path/to/inputs --output /path/to/build
 ## APFS 系统卷
 
 Linux 构建主机需要 x86_64 QEMU、可访问的 `/dev/kvm`、busybox-static、GNU tar、cpio、make、gcc-13、dpkg-deb，以及内核工具使用的 libelf 运行库。`desktop` 和 `volumes` 从固定 Ubuntu 快照取得辅助虚拟机的内核镜像、通用头文件及 amd64 generic 头文件，将三份包（约 31.5 MiB）解到输出目录，再编译 APFS 模块。构建主机可以继续使用自己的内核。离线构建时，将 `pins/image-tools.lock.toml` 中三项 `guest.debs` 的文件按原名放在 `--inputs` 目录。APFS 读写在一次性 Linux 辅助虚拟机内对本地镜像执行。
-
-macOS 主机暂不能组装或扫描系统盘，见 [Apple Silicon 构建主机](#apple-silicon-构建主机)。
 
 ```sh
 tools/build volumes --inputs /path/to/inputs --output /path/to/build

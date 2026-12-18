@@ -88,8 +88,6 @@ def version():
         *sorted(p for p in (PROJECT / 'drivers/soc/video').rglob('*')
                 if p.is_file() and 'tests' not in p.relative_to(PROJECT).parts),
     ]
-    if sys.platform == 'darwin':
-        paths.append(PROJECT / 'tools/build-support/darling_macos.py')
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     pc['hash_paths'](state, PROJECT, paths)
     return state.hexdigest()

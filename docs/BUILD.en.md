@@ -1,19 +1,11 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# Building on Linux or Apple Silicon Macs
+# Building on x86_64 Linux
 
 [中文](BUILD.md)
 
 Installation, upgrades and recovery are in [installation](INSTALL.en.md). SDK `settings_sha256` checks only `SDKSettings.json`, not the entire SDK; acquisition sources are the Apple Developer Downloads pages in the lockfile.
 
 Run `tools/build` from the clone on x86_64 Linux. The host needs Python 3.12+, Git, GNU patch, GNU tar, cpio, dpkg-deb, make, a C compiler and gcc-13, a static busybox, x86_64 QEMU with read and write access to `/dev/kvm`, mtools, the libelf runtime, and a Docker daemon this user can reach that starts containers with SYS_ADMIN, SYS_PTRACE and `seccomp=unconfined` (the Apple linker container; rootless Docker and Podman may refuse). Docker refuses more CPUs than the host has, and several build containers request 8, so the host needs at least 8 CPUs. On Ubuntu 24.04: `sudo apt install git patch tar cpio dpkg make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`. `tools/build bundle` checks all of this, the disk space and the Apple inputs before its first step and lists every problem at once. The host tests `tools/pr-check` runs also need `rustc` (`sudo apt install rustc`). Keep the input and output directories outside the repository. The kernel, drivers and board firmware compile in a local x86_64 container built from a fixed Ubuntu snapshot. Allow about 8 GiB of working space for a boot image with cached sources. The system disk requires additional space for the Apple inputs and its image. Install the Python cryptography package for IPSW downloads and liblzfse when decrypting AEA members. Build products (kernel, drivers, kernel collection, system disk, empty seed, project image, trust caches and similar) are cached by content hash under `products/` in the input directory, shared across output directories, keeping the two most recent entries per kind; use a fresh output directory after changing a source or pin, and unchanged parts are restored from the cache.
-
-## Apple Silicon build host
-
-Building on a Mac is a second, community-contributed method. The maintainers build releases and run regression tests on x86_64 Linux hosts; the Mac path relies on community testing.
-
-Install Python 3.12 or newer, Xcode Command Line Tools, and Docker Desktop with `linux/amd64` execution enabled. Allocate at least 8 CPUs and 14 GiB of RAM to its VM. Reserve 75 GiB for a fresh output on a local APFS volume outside the repository, plus space for inputs and Docker images. The same SDK pins apply on both hosts. For IPSW downloads install Python `cryptography`; macOS supplies the LZFSE decoder through its Compression library.
-
-Compilers still run in the pinned Linux image. For graphics links on Mac, the offline compiler sends requests over Docker stdio to a sandboxed `ld-classic` extracted from the pinned CLTools package. macOS hosts do not support the single-container system disk yet: build `volumes`, `desktop`, `bundle` and `boot` with a Data seed on a Linux host; on a Mac they stop with an error. A Mac builds the kernel, the kernel collection, firmware, boot images without a seed, the graphics components and tools such as Wi-Fi and rotation.
 
 ## Target memory map
 
@@ -118,8 +110,6 @@ The desktop build finishes bundle metadata, signing and all file overlays before
 ## APFS volumes
 
 A Linux build host needs x86_64 QEMU with access to `/dev/kvm`, busybox-static, GNU tar, cpio, make, gcc-13, dpkg-deb, and the libelf runtime used by the kernel tools. The `desktop` and `volumes` targets fetch the guest kernel image, common headers and amd64 generic headers from a fixed Ubuntu snapshot, extract the three packages (about 31.5 MiB) into the output directory, and build the APFS module there. The host keeps its own kernel. For offline builds, place the three files named under `guest.debs` in `pins/image-tools.lock.toml` directly in `--inputs`. A disposable Linux guest reads and writes the local APFS images.
-
-macOS hosts cannot assemble or scan the system disk yet; see [Apple Silicon build host](#apple-silicon-build-host).
 
 ```sh
 tools/build volumes --inputs /path/to/inputs --output /path/to/build

@@ -23,7 +23,7 @@ If slot B is active (`fastboot getvar current-slot` shows `b`, common after the 
 
 | Purpose | Requirements |
 | --- | --- |
-| Building the bundle | An x86_64 Linux computer with KVM (an Apple Silicon Mac cannot build the system disk yet). See the [build requirements](BUILD.en.md) for tools, inputs and disk space |
+| Building the bundle | An x86_64 Linux computer with KVM. See the [build requirements](BUILD.en.md) for tools, inputs and disk space |
 | Apple developer files | The iPhoneOS SDK from Xcode 26.5, the macOS SDK from Xcode 26.1 and Kernel Debug Kit 26.5.2, downloaded from the Apple Developer website, which requires signing in; where to put them is in [build inputs](BUILD.en.md#inputs) |
 | Installing | A Linux or macOS computer with Python 3.11 or later, fastboot and permission to access USB serial devices. The same computer can build and install the bundle |
 | Connection | A USB-C data cable |

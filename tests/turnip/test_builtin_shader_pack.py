@@ -446,27 +446,5 @@ class BuiltinShaderPackTest(unittest.TestCase):
             self.assertEqual((output / 'turnip' / name).read_bytes(), pack)
 
 
-    def test_apple_host_compile_passes_the_staged_pack(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp)
-            pack = with_digest(pack_body())
-            native = {'pinned_linker': mock.Mock(return_value=output / 'ld'), 'compile': mock.Mock()}
-            with (mock.patch.object(BUILD.sys, 'platform', 'darwin'),
-                  mock.patch.object(BUILD.runpy, 'run_path',
-                                    side_effect=lambda path: native if path.endswith('darling_macos.py') else {}),
-                  mock.patch.multiple(BUILD, checkout=mock.Mock(), stage_file=mock.Mock(),
-                                      build_jobs=mock.Mock(return_value='4'),
-                                      ensure_mac_sdk=mock.Mock(return_value=output / 'sdk'),
-                                      compile_cache_args=mock.Mock(return_value=[]), run=mock.DEFAULT) as patched):
-                BUILD.graphics_compile(output, output, 'turnip.py', IMAGE_ID, builtin_pack=pack)
-            patched['run'].assert_not_called()
-            docker, image, command, out, _, ld = native['compile'].call_args.args
-            name = f'builtin-pack.{hashlib.sha256(pack).hexdigest()}.bin'
-            self.assertEqual((image, out, ld), (IMAGE_ID, output, output / 'ld'))
-            self.assertIn(f'TU_BUILTIN_IMAGE_ID={IMAGE_ID}', docker)
-            self.assertEqual(command[-1], f'--builtin-pack=/build/turnip/{name}')
-            self.assertEqual((output / 'turnip' / name).read_bytes(), pack)
-
-
 if __name__ == '__main__':
     unittest.main()

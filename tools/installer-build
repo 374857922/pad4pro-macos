@@ -153,18 +153,13 @@ def main():
                                                        boot_bytes=build['boot_board']()['boot_bytes'])))
     image = build['container_image'](args.inputs.resolve(), work)
     cpus = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
-    # GNU tar under amd64 emulation on Docker Desktop cannot create nested package directories.
     script = ('import runpy; from pathlib import Path; work = Path("/work"); '
-              'build = runpy.run_path("/project/tools/installer-build"); ')
-    if sys.platform == 'darwin':
-        extract_sysroot(work)
-    else:
-        script += 'build["extract_sysroot"](work); '
+              'build = runpy.run_path("/project/tools/installer-build"); '
+              'build["extract_sysroot"](work); build["native"](work)')
     subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
                     '--memory=14g', '--memory-swap=20g', '--cpus', cpus, '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{REPO}:/project:ro', '-v', f'{work}:/work', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-                    '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', image, 'python3', '-c',
-                    script + 'build["native"](work)'],
+                    '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', image, 'python3', '-c', script],
                    check=True)
     print(work / 'installer.img')
 

@@ -392,12 +392,5 @@ def hash_paths(state, repo, paths):
         )
         for item in items:
             relative = item.relative_to(repo).as_posix()
-            data = item.read_bytes()
-            if sys.platform == 'linux' and relative in ('tools/build-support/rotate.py',
-                                                        'tools/build-support/utilities.py'):
-                # These recipes hash their own source. Keep the upstream Linux
-                # keys by excluding only the two lines adding a Darwin input.
-                data = data.replace(b"    if sys.platform == 'darwin':\n"
-                                    b"        paths.append(PROJECT / 'tools/build-support/darling_macos.py')\n", b'', 1)
-            state.update(relative.encode() + b'\0' + data + b'\0')
+            state.update(relative.encode() + b'\0' + item.read_bytes() + b'\0')
     return state

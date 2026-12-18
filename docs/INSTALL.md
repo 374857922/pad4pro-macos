@@ -23,7 +23,7 @@
 
 | 用途 | 要求 |
 | --- | --- |
-| 构建安装包 | 支持 KVM 的 x86_64 Linux 电脑（Apple Silicon Mac 暂不能构建系统盘）。工具、输入和磁盘空间见[构建要求](BUILD.md) |
+| 构建安装包 | 支持 KVM 的 x86_64 Linux 电脑。工具、输入和磁盘空间见[构建要求](BUILD.md) |
 | Apple 开发者文件 | Xcode 26.5 的 iPhoneOS SDK、Xcode 26.1 的 macOS SDK 和 Kernel Debug Kit 26.5.2，从 Apple Developer 网站下载，需要登录，放法见[构建的输入](BUILD.md#输入) |
 | 安装 | Linux 或 macOS 电脑，Python 3.11 以上、fastboot，有权限访问 USB 串口。构建和安装可使用同一台电脑 |
 | 连接 | 一根 USB-C 数据线 |
