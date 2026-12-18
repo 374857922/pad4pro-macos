@@ -1221,7 +1221,11 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 root_image, data, inventory_dir, scanner,
                 root_inventory=root_inv if same_root else None,
                 project_image=project)
-        command += ['--root-image', root_image.resolve(), '--trust-inventory', inventory_dir.resolve() / 'inventory.json']
+        # The kernel mounts as root the volume with this UUID; Apple's System volume UUID changes with every macOS build.
+        layout = json.loads((root_image.parent / 'disk.json').read_text())
+        system = next(v for v in layout['main']['volumes'] if v['role'] == 1)
+        command += ['--root-image', root_image.resolve(), '--trust-inventory', inventory_dir.resolve() / 'inventory.json',
+                    '--root-volume-uuid', system['uuid']]
         sources += [root_image.resolve(), inventory_dir.resolve()]
         for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
             command += ['--' + name, path.resolve()]

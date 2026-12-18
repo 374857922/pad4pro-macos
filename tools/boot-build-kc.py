@@ -208,6 +208,8 @@ def main():
     parser.add_argument("--unique-chip-id", default=PLACEHOLDER_ECID, metavar="HEX",
                         help="ECID in the device tree (default: a placeholder the loader replaces from the ESP)")
     args = parser.parse_args()
+    if args.root_image and not args.root_volume_uuid:
+        parser.error("--root-image needs --root-volume-uuid: the kernel mounts that volume as root")
     if args.data_seed and not (args.trust_inventory and args.root_image):
         parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
     if args.project_image and not args.data_seed:
@@ -216,8 +218,6 @@ def main():
         parser.error("--shim is the loader of an ESP bundle: an embedded payload changes its size")
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
-    if args.root_volume_uuid is None:
-        args.root_volume_uuid = board["payload"]["adt"]["root_match_volume_uuid"]
     if args.boot_args is None:
         if args.data_seed and args.trust_cache:
             args.boot_args = (BASE_ARGS + " sheng-smp=1 erhai-reset-after=300 erhai-fbdump=1 droidvm-timebase-hz=24000000 native-ufs-root=1"
@@ -254,7 +254,7 @@ def main():
         tree = work / "erhai.adt"
         hardware = args.board_dtb or board_dtb(work, work / BOARD_DTB)
         subprocess.run([sys.executable, generator, tree, "--dtb-in", hardware, "--identity", identity_path,
-                        "--root-volume-uuid", args.root_volume_uuid,
+                        *(["--root-volume-uuid", args.root_volume_uuid] if args.root_volume_uuid else []),
                         "--unique-chip-id", args.unique_chip_id, "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
