@@ -35,7 +35,7 @@ import sys
 import tempfile
 import tomllib
 
-GATES = ('merge', 'message', 'hygiene', 'series', 'dead', 'template', 'tests', 'arch', 'source', 'history', 'pins', 'board', 'size', 'plan')
+GATES = ('merge', 'message', 'hygiene', 'series', 'dead', 'template', 'ai', 'tests', 'arch', 'source', 'history', 'pins', 'board', 'size', 'plan')
 LEVELS = ('FAIL', 'NOTE', 'CHECK')
 CODE = {'.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm', '.py', '.sh', '.S', '.swift'}
 C_FAMILY = {'.c', '.cc', '.cpp', '.h', '.hpp'}
@@ -921,6 +921,55 @@ def check_template(base, body_path):
                    '"N/A" with the reason')
 
 
+AI_HEADING = '## AI 协助 / AI assistance'
+AI_NONE = re.compile(r'(?:无|none|n/?a)(?:\s*/\s*(?:无|none|n/?a))?[\s.。]*', re.I)
+AI_TRAILER = re.compile(r'^Co-Authored-By:\s*(.+?)\s*<([^>]*)>\s*$', re.M | re.I)
+AI_VENDOR = re.compile(r'anthropic|openai|google|claude|gpt|codex|gemini|copilot|cursor|deepseek|qwen|kimi|glm|grok|'
+                       r'llama|mistral|doubao|ernie|hunyuan|trae', re.I)
+# A model named with its version: a vendor or family word, then a digit before the end of the name.
+AI_VERSIONED = re.compile(r'(?:claude|gpt|codex|gemini|copilot|deepseek|qwen|kimi|glm|grok|llama|mistral|doubao|ernie|'
+                          r'hunyuan|o\d)[\w .+-]*?\d', re.I)
+SELF_REVIEW_ROW = re.compile(r'^\|\s*T[1-6]\b', re.M)
+
+
+def check_ai_disclosure(body_path, commits):
+    """The AI section names, by model and version, every model the commits' trailers name, and is not "None" when
+    the commits or the pasted self-review (which CONTRIBUTING has a model run) show a model took part."""
+    body = Path(body_path).read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
+    parts = re.split(r'^(#{1,2} .*?)[ \t]*$', body, flags=re.M)
+    given = {parts[i].strip(): COMMENT_BLOCK.sub('', parts[i + 1]).strip() for i in range(1, len(parts) - 1, 2)}
+    if AI_HEADING not in given:
+        return  # check_template reports the missing section
+    value = given[AI_HEADING]
+    said_none = bool(AI_NONE.fullmatch(value))
+    models = {}
+    for rev in commits:
+        for name, mail in AI_TRAILER.findall(git('log', '-1', '--format=%b', rev)):
+            if AI_VENDOR.search(name) or AI_VENDOR.search(mail):
+                models.setdefault(' '.join(name.split()), rev[:7])
+    where = AI_HEADING.lstrip('# ')
+    if said_none and models:
+        report('FAIL', 'ai', where, f'says no AI was used, but commits carry Co-Authored-By trailers for '
+               f'{", ".join(sorted(models))}; name every tool and model that took part')
+    elif said_none and SELF_REVIEW_ROW.search(body):
+        report('FAIL', 'ai', where, 'says no AI was used, but the description carries the T1-T6 self-review that '
+               'CONTRIBUTING has a model run; name the tool and model (with its version) of that review and of any '
+               'other help')
+    if said_none:
+        return
+    if not AI_VERSIONED.search(value):
+        report('FAIL', 'ai', where, 'name each model with its exact version as the tool reports it (for example '
+               '"Claude Sonnet 4.5", "GPT-5.2", "Gemini 3 Pro"), not a product or vendor name alone')
+    flat = ' '.join(value.lower().split())
+    for name, short in sorted(models.items()):
+        if name.lower() not in flat:
+            report('FAIL', 'ai', where, f'does not name {name}, which the Co-Authored-By trailer of {short} names; '
+                   'the section and the trailers must agree')
+    if not models:
+        report('CHECK', 'ai', where, 'names AI help but no commit carries a Co-Authored-By trailer for a model; add '
+               'one to every commit a model helped write')
+
+
 HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 
 
@@ -1030,6 +1079,7 @@ def check(base, head, merge_base, body_path, tests):
     check_test_table(head)
     if body_path:
         check_template(base, body_path)
+        check_ai_disclosure(body_path, commits)
     design_val = design_issue_value(Path(body_path).read_text(encoding='utf-8', errors='replace')) if body_path else None
     has_design = bool(design_val) and not BARE_NA.fullmatch(design_val)
     oversized = []

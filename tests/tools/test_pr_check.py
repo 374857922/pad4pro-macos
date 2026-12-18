@@ -134,6 +134,34 @@ class PrCheckTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn('FAIL plan Q2 (origin & layer)', res.stdout)
 
+    def test_ai_section_names_the_models_that_took_part(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            d = repo / 'mod/a'
+            d.mkdir(parents=True)
+            (d / 'item.txt').write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\nok\n', encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'mod: add a fixture file', '-m', 'Exercise the AI disclosure gate.',
+                    '-m', 'Co-Authored-By: Claude Sonnet 4.5 <noreply@anthropic.com>')
+            body = Path(tmp) / 'body.md'
+
+            def check(ai, review=''):
+                text = make_pr_body('设计 issue / Design issue: not needed, one file').replace(
+                    '## AI 协助 / AI assistance\n\nnone\n', f'## AI 协助 / AI assistance\n\n{ai}\n')
+                body.write_text(text.replace('ACCEPT in a fresh session.', review or 'ACCEPT in a fresh session.'),
+                                encoding='utf-8')
+                return self.run_check(repo, '--base', 'main', '--pr-body', str(body), '--no-tests').stdout
+
+            self.assertIn('FAIL ai AI 协助 / AI assistance: says no AI was used, but commits carry', check('无 / None'))
+            self.assertIn('FAIL ai AI 协助 / AI assistance: name each model with its exact version', check('Claude'))
+            self.assertIn('does not name Claude Sonnet 4.5', check('GPT-5.2 for the review'))
+            self.assertNotIn('FAIL ai', check('Claude Sonnet 4.5 wrote the change and ran the self-review'))
+
+            run_git(repo, 'commit', '-q', '--amend', '-m', 'mod: add a fixture file', '-m', 'No trailer.')
+            self.assertIn('the T1-T6 self-review', check('None', '| T1. Numbers | `OK` | from board.toml |'))
+            self.assertNotIn('FAIL ai', check('None'))
+
     def test_template_design_line_and_oversized_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_sample_repo(tmp)
