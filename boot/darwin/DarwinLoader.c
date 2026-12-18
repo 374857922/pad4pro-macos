@@ -39,7 +39,7 @@ STATIC UINT64 mExpectedWindowSize;
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
 extern UINT32 ErhaiGetInstalledOs(VOID);
-VOID EFIAPI DarwinEnter(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64);
+VOID EFIAPI DarwinEnter(UINT64, UINT64, UINT64, UINT64);
 
 STATIC EFI_HANDLE       mLoaderImage;
 STATIC EFI_HANDLE       mLoaderHandle;
@@ -435,8 +435,7 @@ TryBundle:
     if (!finalize_outside(outside, fdPlan.outside_eligible, fdPlan.eligible_count, map, size, stride))
         post_exit_failure(box, "outside memory map full or invalid\n");
     checkpoint(box, "DarwinBoot XNU entry\n");
-    DarwinEnter(args_pa, address + kernel.Entry - kernel.Base, address, top - address,
-                args->Video[0], args->Video[2] * args->Video[4]);
+    DarwinEnter(args_pa, address + kernel.Entry - kernel.Base, address, top - address);
     system_reset();
 
 FailBeforeExit:
