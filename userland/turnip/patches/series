@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Mesa Turnip patch series applied in order by tools/build turnip-source.
 0001-freedreno-tools-nir.patch
-0002-ir3-darwin-build-id.patch
 0003-ir3-portable-asm-roundtrip.patch
 0004-offline-adreno-compiler-probe.patch
 0005-turnip-darwin-kmd.patch
@@ -55,4 +54,4 @@
 0054-mesa-disk-cache-process-dir.patch
 0055-turnip-darwin-va-segregate-small-bos.patch
 0056-turnip-darwin-va-no-32b-rollover.patch
-0057-turnip-a830-degenerate-prims-quirk.patch
+0057-turnip-darwin-degenerate-prims-quirk.patch

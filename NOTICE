@@ -231,7 +231,7 @@ Native build inputs
   b077ca6e4ea58119f12c3a5ace4075f52132b988. The Metal patch
   metal-device-query-abi ports EnglandLobster's UniXNU/AdrenoMetal change
   c50c839a17cfb0c6a003210a14772f7d54c27a14 (MIT). The native Turnip tree is
-  Mesa (MIT) 6faf5977d56fb4d7b859a6047590e30b2573f811 from
+  Mesa (MIT) 5595ee94083734fd7d065b17fe5495110f9cbfe1 from
   https://gitlab.freedesktop.org/mesa/mesa with the series in
   userland/turnip/patches (MIT, as the Mesa files). The series imports the
   Turnip darwin backend and its fixes from Droid-VM/UniXNU
@@ -256,8 +256,6 @@ Native build inputs
   Thxsry/unixnu-elden f1609a8417ad34aabbedb9244040832be232663d
   (turnip-r41-p4-tile-cull-load-store-pred; MIT; Thxsry) as a reference
   for reusing Mesa's geometric visibility test.
-  Patch 0057 backports Mesa e9532f4a (Danylo Piliaiev; MIT), the A830
-  degenerate-primitive quirk.
 
   Graphics and userland arm64e linking runs natively on Linux inside the
   container using cctools-port ld64-957.1 and apple-libtapi 1600.0.11.8.

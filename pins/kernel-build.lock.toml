@@ -63,4 +63,4 @@ __LINKINFO = 0x5d3c000
 
 [mesa]
 url = "https://gitlab.freedesktop.org/mesa/mesa.git"
-commit = "6faf5977d56fb4d7b859a6047590e30b2573f811"
+commit = "5595ee94083734fd7d065b17fe5495110f9cbfe1"

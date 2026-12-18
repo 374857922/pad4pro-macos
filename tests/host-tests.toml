@@ -2000,14 +2000,15 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "turnip-cs-reset"
-paths = ["userland/turnip/patches/", "tests/turnip/test_cs_reset.cpp"]
+paths = ["userland/turnip/patches/", "tests/turnip/test_cs_reset.cpp", "pins/kernel-build.lock.toml"]
 needs = ["MESA_SOURCE"]
 run = '''
+mesa=$(python3 -c 'import tomllib; print(tomllib.load(open("pins/kernel-build.lock.toml", "rb"))["mesa"]["commit"])')
 cs=src/freedreno/vulkan/tu_cs
 git init -q "$OUT"
 mkdir -p "$OUT/$(dirname "$cs")"
 for file in "$cs.cc" "$cs.h"; do
-  git -C "$MESA_SOURCE" show "6faf5977d56fb4d7b859a6047590e30b2573f811:$file" > "$OUT/$file"
+  git -C "$MESA_SOURCE" show "$mesa:$file" > "$OUT/$file"
 done
 for patch in userland/turnip/patches/00*.patch; do
   git -C "$OUT" apply --include="$cs.cc" --include="$cs.h" "$PWD/$patch"
@@ -2021,11 +2022,12 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "turnip-autotune-mode"
-paths = ["userland/turnip/patches/", "tests/turnip/test_autotune_mode.py"]
+paths = ["userland/turnip/patches/", "tests/turnip/test_autotune_mode.py", "pins/kernel-build.lock.toml"]
 needs = ["MESA_SOURCE"]
 run = '''
+mesa=$(python3 -c 'import tomllib; print(tomllib.load(open("pins/kernel-build.lock.toml", "rb"))["mesa"]["commit"])')
 mkdir "$OUT/mesa"
-git -C "$MESA_SOURCE" archive 6faf5977d56fb4d7b859a6047590e30b2573f811 | tar -x -C "$OUT/mesa"
+git -C "$MESA_SOURCE" archive "$mesa" | tar -x -C "$OUT/mesa"
 for p in userland/turnip/patches/00*.patch; do
   patch --batch --forward -s -p1 -d "$OUT/mesa" -i "$PWD/$p" || exit 1
 done
@@ -2034,11 +2036,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/turnip/test_autotune_mode.py "$OUT/mesa/
 
 [[test]]
 name = "turnip-disk-cache-process-dir"
-paths = ["userland/turnip/patches/", "tests/turnip/disk_cache_process_dir.py", "tests/turnip/test_disk_cache_process_dir.c"]
+paths = ["userland/turnip/patches/", "tests/turnip/disk_cache_process_dir.py", "tests/turnip/test_disk_cache_process_dir.c", "pins/kernel-build.lock.toml"]
 needs = ["MESA_SOURCE"]
 run = '''
+mesa=$(python3 -c 'import tomllib; print(tomllib.load(open("pins/kernel-build.lock.toml", "rb"))["mesa"]["commit"])')
 mkdir "$OUT/mesa"
-git -C "$MESA_SOURCE" archive 6faf5977d56fb4d7b859a6047590e30b2573f811 | tar -x -C "$OUT/mesa"
+git -C "$MESA_SOURCE" archive "$mesa" | tar -x -C "$OUT/mesa"
 for p in userland/turnip/patches/00*.patch; do
   patch --batch --forward -s -p1 -d "$OUT/mesa" -i "$PWD/$p" || exit 1
 done
@@ -2050,12 +2053,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 
 [[test]]
 name = "turnip-tile-cull-render-area"
-paths = ["userland/turnip/patches/", "tests/turnip/test_tile_cull_render_area.cpp"]
+paths = ["userland/turnip/patches/", "tests/turnip/test_tile_cull_render_area.cpp", "pins/kernel-build.lock.toml"]
 needs = ["MESA_SOURCE"]
 run = '''
+mesa=$(python3 -c 'import tomllib; print(tomllib.load(open("pins/kernel-build.lock.toml", "rb"))["mesa"]["commit"])')
 export LC_ALL=C
 mkdir "$OUT/mesa"
-git -C "$MESA_SOURCE" archive 6faf5977d56fb4d7b859a6047590e30b2573f811 | tar -x -C "$OUT/mesa"
+git -C "$MESA_SOURCE" archive "$mesa" | tar -x -C "$OUT/mesa"
 for p in userland/turnip/patches/00*.patch; do
   patch --batch --forward --fuzz=0 -p1 -d "$OUT/mesa" -i "$PWD/$p" > "$OUT/patch.log" ||
     { cat "$OUT/patch.log"; exit 1; }
@@ -2092,6 +2096,7 @@ template <chip CHIP>
 static void replay_tiles(tu_cmd_buffer *cmd, const tu_vsc_config *vsc)
 {
    const bool has_fdm = false;
+   const tu_image_view *fdm = nullptr;
    tu_tile_config *tiles = nullptr;
    const VkOffset2D *fdm_offsets = nullptr;
    const auto rp_ctx = nullptr;

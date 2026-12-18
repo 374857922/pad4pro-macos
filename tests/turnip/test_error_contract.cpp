@@ -333,6 +333,35 @@ static inline uint64_t os_time_get_nano(void) {
    }
    return __atomic_load_n(&g_fake_now_ns, __ATOMIC_RELAXED);
 }
+
+enum { thrd_success, thrd_timedout, thrd_error };
+struct u_cnd_monotonic {
+   pthread_cond_t cond;
+};
+static inline void timespec_from_nsec(struct timespec *a, uint64_t b) {
+   a->tv_sec = b / 1000000000ull;
+   a->tv_nsec = b % 1000000000ull;
+}
+static inline int u_cnd_monotonic_broadcast(struct u_cnd_monotonic *c) {
+   return pthread_cond_broadcast(&c->cond) ? thrd_error : thrd_success;
+}
+static inline int u_cnd_monotonic_wait(struct u_cnd_monotonic *c, mtx_t *m) {
+   return pthread_cond_wait(&c->cond, m) ? thrd_error : thrd_success;
+}
+/* As Mesa's on Darwin: the monotonic deadline (here os_time_get_nano's clock) becomes a relative wait. */
+static inline int u_cnd_monotonic_timedwait(struct u_cnd_monotonic *c, mtx_t *m, const struct timespec *abs) {
+   const uint64_t deadline = (uint64_t)abs->tv_sec * 1000000000ull + (uint64_t)abs->tv_nsec;
+   const uint64_t now = os_time_get_nano();
+   const uint64_t rel = deadline > now ? deadline - now : 0;
+   struct timespec ts;
+   clock_gettime(CLOCK_REALTIME, &ts);
+   const uint64_t nsec = (uint64_t)ts.tv_nsec + rel % 1000000000ull;
+   ts.tv_sec += (time_t)(rel / 1000000000ull + nsec / 1000000000ull);
+   ts.tv_nsec = (long)(nsec % 1000000000ull);
+   const int r = pthread_cond_timedwait(&c->cond, m, &ts);
+   return r == ETIMEDOUT ? thrd_timedout : r ? thrd_error : thrd_success;
+}
+
 static inline void advance_fake_now_ns(uint64_t delta) {
    __atomic_add_fetch(&g_fake_now_ns, delta, __ATOMIC_RELAXED);
 }
@@ -485,8 +514,8 @@ struct tu_device {
    uint64_t fault_count;
    bool bo_sizes;
    struct u_rwlock dma_bo_lock;
-   pthread_mutex_t submit_mutex = PTHREAD_MUTEX_INITIALIZER;
-   pthread_cond_t timeline_cond = PTHREAD_COND_INITIALIZER;
+   mtx_t submit_mutex = PTHREAD_MUTEX_INITIALIZER;
+   struct u_cnd_monotonic timeline_cond = {PTHREAD_COND_INITIALIZER};
 };
 
 struct tu_queue {
