@@ -62,7 +62,7 @@ Installation, upgrades and recovery all start from bootloader fastboot; fastboot
 - from Android: enable USB debugging and run `adb reboot bootloader` on the computer, or use the method you used to enter fastboot when unlocking the bootloader;
 - from Ubuntu: run `sudo reboot bootloader`;
 - with this project's macOS installed: hold a volume key while powering on to open the boot menu, then choose `Fastboot`;
-- if the tablet does not respond at all: hold the power key to force a restart, then use one of the above.
+- from any state, including a boot loop or no response: hold the power key and volume down together for about 10 seconds and release them when the fastboot screen appears.
 
 Once it is connected, check it (`fastboot getvar` prints its result on standard error):
 

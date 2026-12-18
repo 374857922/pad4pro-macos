@@ -62,7 +62,7 @@ sudo udevadm control --reload
 - 平板在 Android 里：打开 USB 调试后在电脑上运行 `adb reboot bootloader`，或者用解锁 Bootloader 时进入 fastboot 的方法；
 - 平板在 Ubuntu 里：运行 `sudo reboot bootloader`；
 - 已装本项目的 macOS：开机时按住音量键打开启动菜单，选 `Fastboot`；
-- 平板完全没有反应：长按电源键强制重启，再用上面的方法。
+- 任何状态下（包括开机循环、没有反应）：同时按住电源键和音量下键约 10 秒，屏幕出现 fastboot 界面后松开。
 
 连上电脑后核对（`fastboot getvar` 的结果打印在标准错误上）：
 
