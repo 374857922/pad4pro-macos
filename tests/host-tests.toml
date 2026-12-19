@@ -2404,6 +2404,9 @@ run = '''
 pin() { python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); print(d[sys.argv[2]][sys.argv[3]])' "$@"; }
 toolchain=$(pin pins/metal2vulkan.lock.toml rust toolchain)
 rustup -q toolchain install --profile minimal "$toolchain"
+# metal2vulkan assembles its fixtures with llvm-as of LLVM 21 or newer; the toolchain's own matches its rustc.
+rustup -q component add llvm-tools --toolchain "$toolchain"
+PATH="$(rustup run "$toolchain" rustc --print target-libdir)/../bin:$PATH"
 git init -q "$OUT/metal2vulkan"
 git -C "$METAL2VULKAN_SOURCE" archive "$(pin pins/metal2vulkan.lock.toml source commit)" | tar -x -C "$OUT/metal2vulkan"
 for p in $(grep -v '^#' userland/metal/patches/series); do git -C "$OUT/metal2vulkan" apply "$PWD/userland/metal/patches/$p"; done
