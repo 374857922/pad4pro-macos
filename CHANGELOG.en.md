@@ -3,6 +3,21 @@
 
 [中文](CHANGELOG.md)
 
+## 0.13.1
+
+2026-12-19
+
+This is a fix release: a build with a newer Python no longer rejects the prebuilt archives and stops (#396), and seven community improvements are merged. `tools/install update` upgrades from `0.13.0` directly.
+
+- **Prebuilt archive check**: the driver fingerprints depended on the Python version, so a build with any Python other than 3.12.3 rejected the prebuilt archives with `drivers: mismatch in ['input']`. The fingerprints now come from the source text and agree under every Python version, and each release is checked under the newest Python before it is published. Thanks to @lester2pastm for the report.
+- **Keyboard cover over Bluetooth**: detached and used over Bluetooth, the cover keeps the key layout it has when attached (the magnifier key as fn, and the Command, Option and Esc positions). Thanks to @nadelacruz-00.
+- **Touch**: the touch controller's SPI receive and transmit paths are handled separately; reading a frame takes about 823 µs instead of 1040 µs, and the touch thread uses about 40 % less CPU. Thanks to @wuyi-levard.
+- **Wi‑Fi**: 802.11 power save is on by default. Thanks to @snwct.
+- **Clocks**: the fixed boost hold is gone, and background work no longer raises the interactive frequency floor. Thanks to @snwct.
+- **Metal**: infinite varyings become the largest finite value of the same sign before interpolation, as on Apple GPUs. Thanks to @minjeg.
+- **Menu bar**: the popover resizes with its content when details are expanded. Thanks to @skyworldp.
+- **Benchmark tool**: display latency is attributed to the GPU fence that was actually waited on. Thanks to @chinghoi.
+
 ## 0.13.0
 
 2026-12-19
