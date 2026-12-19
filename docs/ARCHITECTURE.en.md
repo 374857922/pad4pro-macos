@@ -204,4 +204,4 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 
 ## Names
 
-The OnePlus Pad 2 Pro's codename is `erhai`. Code common to the SM8750 / Adreno 830 uses the `Sm8750` / `sm8750-` (or `Adreno830`) prefix, and modules and tools specific to this tablet use `Erhai` / `erhai-`; the full rules are in the [layered naming standard](../CONTRIBUTING.en.md#layered-naming-standard). Some drivers first came from the Xiaomi Pad 8 Pro port [UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) (codename `piano`, also SM8750); sources and licences are in [NOTICE](../NOTICE).
+The OnePlus Pad 2 Pro's codename is `erhai`. Code common to the SM8750 / Adreno 830 uses the `Sm8750` / `sm8750-` (or `Adreno830`) prefix, and modules and tools specific to this tablet use `Erhai` / `erhai-`; the full rules are in the [layered naming standard](../CONTRIBUTING.en.md#layered-naming-standard).
