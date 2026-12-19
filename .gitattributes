@@ -5,3 +5,5 @@
 kernel/patches/*/series merge=union
 # Ensure shell/initramfs scripts and patches never acquire CRLF on Windows/WSL checkouts.
 * text=auto eol=lf
+# Release source archives record their commit in tools/project_identity.py.
+tools/project_identity.py export-subst

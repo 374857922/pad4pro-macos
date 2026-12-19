@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The USB stream (SID 0x40) through a bypass context bank of the apps SMMU (ARM SMMUv2 / MMU-500 programming model): a bank
-// with translation off (SCTLR.M = 0) and VA64 (CBA2R bit 0, so DMA above 4 GiB passes), the stream's S2CR pointing at it.
-// Modelled on UniXNU-sm8750-common kits/Sm8750Platform/SmmuTakeover.h (BSD-2-Clause-Patent), which NativeUfs uses for SID
-// 0x60 on piano: same bank shape, same global TLB sync with a non-zero value (Qualcomm's trapped MMIO). Differences: an exact
-// entry the firmware left for the stream is redirected (or kept, when it already bypasses with VA64), the search starts one
-// bank below the top (NativeUfs's first choice), and nothing here panics. Portable: Read(offset) / Write(offset, value) work
-// on offsets from the SMMU base; a Write must not store from the zero register (the caller's asm guarantees it).
+// Route a device stream through a bypass context bank (SCTLR.M = 0, VA64) of the SM8750 apps SMMU.
 #pragma once
 #include <stdint.h>
 
-namespace sm8750usb {
+namespace sm8750smmu {
 
 struct SmmuPlan {
   unsigned groups = 0, banks = 0, pages = 0, slot = ~0u, bank = ~0u;
-  bool reuse = false;      // the stream already has its own exact stream-match entry (slot)
-  bool keep = false;       // that entry already bypasses (S2CR bypass, or a bank with M = 0 and VA64): nothing to write
-  uint32_t smr = 0, s2cr = 0, sctlr = 0, cbar = 0, cba2r = 0;   // what the existing entry / its bank held
+  bool reuse = false;
+  bool keep = false;
+  uint32_t smr = 0, s2cr = 0, sctlr = 0, cbar = 0, cba2r = 0;
   const char *error = nullptr;
 };
 
@@ -69,9 +63,9 @@ SmmuPlan planSmmuStream(uint16_t stream, uint64_t windowBytes, Read rd)
     if (freeSlot == ~0u) { p.error = "no free stream-match group"; return p; }
     p.slot = freeSlot;
   }
-  for (unsigned b = p.banks - 1; b-- > 0;) {   // banks - 2 down to 0
+  for (unsigned b = p.banks - 1; b-- > 0;) {
     if ((used[b / 64] >> (b % 64)) & 1u) continue;
-    if (rd((p.pages + b) * 4096) & 1u) continue;   // translation enabled by someone
+    if (rd((p.pages + b) * 4096) & 1u) continue;
     p.bank = b;
     return p;
   }
@@ -79,7 +73,6 @@ SmmuPlan planSmmuStream(uint16_t stream, uint64_t windowBytes, Read rd)
   return p;
 }
 
-// Returns nullptr on success, else what failed. Expired() bounds the TLB sync wait.
 template <class Read, class Write, class Expired>
 const char *applySmmuStream(const SmmuPlan &p, uint16_t stream, Read rd, Write wr, Expired expired)
 {
@@ -101,4 +94,4 @@ const char *applySmmuStream(const SmmuPlan &p, uint16_t stream, Read rd, Write w
   return nullptr;
 }
 
-}  // namespace sm8750usb
+}  // namespace sm8750smmu

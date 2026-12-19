@@ -5,7 +5,7 @@
 
 **Independent port for OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**
 
-[![base](https://img.shields.io/badge/base-v0.12.2-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v0.13.1-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3%20(26C62)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [Important Notice](#important-notice-not-interchangeable-with-oneplus-pad-2-pro) · [Hardware Verification](#hardware-verification-status) · [Build & Install](#build-and-install) · [Documentation](#documentation) · [Credits & License](#credits-and-license) · [简体中文](README.md)
 
@@ -15,15 +15,15 @@
 
 ## Important Notice: Not Interchangeable with OnePlus Pad 2 Pro
 
-This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.12.2` (`eb01b55`)**, targeting **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**. **Bundles built for OnePlus Pad 2 Pro (`OPD2413`) and OPPO Pad 4 Pro (`OPD2409`) are NOT interchangeable:**
+This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.13.1` (`9cf8c02`)**, targeting **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**. **Bundles built for OnePlus Pad 2 Pro (`OPD2413`) and OPPO Pad 4 Pro (`OPD2409`) are NOT interchangeable:**
 
 - **Different UFS GPT geometry**: OPD2409 partition `#14 super` ends at LBA **`3643623`** and `#15 userdata` starts at LBA **`3643624`** (~`101.7 MiB` larger than OPD2413's `3617585` / `3617586`). The exact 512 GB `android-macos` / `macos` system disk size is **`453474 MiB`** (vs `453578 MiB` on OPD2413).
 - **Strict cross-SKU guards**: [`tools/boards.py`](tools/boards.py) enforces strict `Project ID (24924) ↔ board profile (boards/opd2409) ↔ 14 protected GPT partitions` validation and refuses cross-SKU flashing without writing to disk.
-- **Per-device memory map**: Always extract `erhai-memory.json` from the RAM installer (`tools/install inspect --board opd2409 --memory-output ...`) rather than converting Android's live FDT.
+- **Boot-time dynamic memory map (`v0.13.0+`)**: Firmware computes the physical memory map from ABL's live FDT at every boot, so one `OPD2409` bundle supports both 12 GB and 16 GB RAM variants (the installer still runs read-only memory-rule validation before writing).
 
-## Differences vs Upstream `v0.12.2` (`eb01b55`)
+## Differences vs Upstream `v0.13.1` (`9cf8c02`)
 
-| Area | Upstream `onepluspad-2pro-macos (v0.12.2)` | This Port `pad4pro-macos (OPD2409)` |
+| Area | Upstream `onepluspad-2pro-macos (v0.13.1)` | This Port `pad4pro-macos (OPD2409)` |
 | --- | --- | --- |
 | **Target Device** | OnePlus Pad 2 Pro (`OPD2413` / `erhai`) | **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`)** (upstream `erhai` kept intact) |
 | **Project ID Binding** | Hardcoded `24926` / `24976` | Disjoint registry in `tools/boards.py`: `opd2409` -> **`24924`**, `erhai` -> `24926`/`24976` |
@@ -33,7 +33,7 @@ This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-ma
 | **ColorOS 17 ABL Trial Boot** | `fastboot boot` on Android v4 `boot-target.img` fails (`Invalid Parameter`) on ColorOS 17 ABL | Automatic fallback in `tools/installer/main.py` to matching v2 Stage 0 + UEFI trial image with full PMIC SDAM2 `(0,0,0,0)` verification |
 | **Large Partition Serial Backup** | Single-stream `gzip \| base64` (can overflow Windows `usbser.sys` RX ring on 96 MiB `boot_a`) | 512 KiB chunked download with per-chunk SHA-256 verification and automatic retry (`tools/installer/transport.py`) |
 | **Windows Checkout Safety** | CRLF checkout breaks Linux initramfs `#!/bin/sh` (`panic=10`) | `.gitattributes` LF rule + `tools/installer-build` LF normalization & CRLF shebang rejection |
-| **XNU Kernel & Drivers** | XNU 27.3 patches + SM8750 native drivers | **Unchanged from upstream `v0.10.0`** (13/15 board firmware blobs byte-identical; identical I2C peripherals) |
+| **XNU Kernel & Drivers** | XNU 27.3 (`26C62`) patches + SM8750 native drivers | **Unchanged from upstream `v0.13.1`** (13/15 board firmware blobs byte-identical; identical I2C peripherals) |
 
 ### Module-by-Module Changes
 1. **Board profile**: Added `boards/opd2409/{board.toml,opd2409.dts,gop.toml,PanelReset.h}` with hardware-verified 6-LUN GPT geometry and `OPPO Pad 4 Pro` ADT/menu branding.
