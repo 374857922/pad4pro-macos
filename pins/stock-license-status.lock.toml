@@ -1386,3 +1386,11 @@ member = "/etc/sensors/sns_reg_config"
 sha256 = "475c964bc19126f88696c2917cc5ea1924f1e210deb9c21aab8edced6a79b989"
 license = "LicenseRef-OnePlus-C34-Stock"
 redistribution_note = "Taken unchanged from OnePlus OTA C.34; no separate redistribution license was found."
+
+[[file]]
+path = "drivers/soc/display/Sm8750Dpu/DpuScaleLut.h"
+image = "vendor.img"
+member = "/lib64/libqseed3.so"
+sha256 = "edf56556ef878c24cfc16d04a57e0cea50bfba2015a1aca85d510f870ecbac39"
+license = "LicenseRef-OnePlus-C34-Stock"
+redistribution_note = "The sep1DLUTs table (1320 bytes from 0x54014) taken unchanged from OnePlus OTA C.34; no separate redistribution license was found."

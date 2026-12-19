@@ -417,6 +417,9 @@ OnePlus stock firmware and configuration
   the same way in pins/sensors.lock.toml; the installer combines them with
   each tablet's own persist registry into its sensor pack. Original vendor
   terms apply to the stock files.
+  drivers/soc/display/Sm8750Dpu/DpuScaleLut.h holds the scaler coefficient
+  table sep1DLUTs of vendor.img /lib64/libqseed3.so from the same update,
+  recorded in pins/stock-license-status.lock.toml.
   No separate license text was identified for members labeled
   LicenseRef-OnePlus-C34-Stock. The byte-identical linux-firmware GMU image
   is also distributed under LICENSE.qcom, accompanied by NOTICE.qcom.
