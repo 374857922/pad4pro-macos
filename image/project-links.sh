@@ -44,20 +44,39 @@ targets() {
     *) printf 'system/%s\n' "$1" ;;
     esac
 }
+# An account's session reads its overrides from disabled.<uid>.plist when launchd creates the session, and launchctl can only
+# change the overrides of a session that exists. So a gui/ entry is written into that file (as a new install's seed writes
+# it), and given to launchd as well when the session is already up.
+db=/private/var/db/com.apple.xpc.launchd
+override() {
+    target=$1 state=$2 domain=${1%/*} label=${1##*/}
+    case $(/bin/launchctl print-disabled "$domain" 2>/dev/null) in
+    *"\"$label\" => $state"*) return 1 ;;
+    esac
+    case $domain in
+    gui/*)
+        file=$db/disabled.${domain#gui/}.plist
+        value=true; [ "$state" = disabled ] || value=false
+        case $(/usr/libexec/PlistBuddy -c "Print :$label" "$file" 2>/dev/null) in
+        "$value") /bin/launchctl print "$domain" >/dev/null 2>&1 || return 1 ;;
+        true | false) /usr/libexec/PlistBuddy -c "Set :$label $value" "$file" ;;
+        *) /usr/libexec/PlistBuddy -c "Add :$label bool $value" "$file" >/dev/null ;;
+        esac
+        /bin/launchctl print "$domain" >/dev/null 2>&1 || return 0
+        ;;
+    esac
+    /bin/launchctl "${state%d}" "$target"
+}
 # Only jobs that this list disabled: launchd's overrides also hold the user's choices (Remote Login, Screen Sharing, ...).
 [ -f "$applied" ] && for job in $(/bin/cat "$applied"); do
     case $listed in *" $job "*) continue ;; esac
     for target in $(targets "$job"); do
-        /bin/launchctl enable "$target" && printf 'project-links: enabled %s\n' "$target"
+        override "$target" enabled && printf 'project-links: enabled %s\n' "$target"
     done
 done
 for job in $listed; do
     for target in $(targets "$job"); do
-        domain=${target%/*}
-        case $(/bin/launchctl print-disabled "$domain" 2>/dev/null) in
-        *"\"${target##*/}\" => disabled"*) ;;
-        *) /bin/launchctl disable "$target" && printf 'project-links: disabled %s\n' "$target" ;;
-        esac
+        override "$target" disabled && printf 'project-links: disabled %s\n' "$target"
         # A running one goes at the next boot: stopping watchdogd panics the kernel.
         state=$(/bin/launchctl print "$target" 2>/dev/null) || continue
         case $state in
