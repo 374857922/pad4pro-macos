@@ -37,7 +37,7 @@ def prepare(out, inputs):
     key = '\n'.join(p['sha256'] for p in pins)
     if not stamp.is_file() or stamp.read_text() != key:
         shutil.rmtree(src, ignore_errors=True)
-        src.mkdir()
+        src.mkdir(parents=True)
         with zipfile.ZipFile(inputs / LOCK['lvgl']['filename']) as z:
             z.extractall(src)
         (src / 'cjson').mkdir()
