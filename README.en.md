@@ -26,7 +26,7 @@ Technical background (in Chinese): [安卓平板移植 macOS：你的下一台 M
 | ✅ | System | macOS 27.3 (26C62), boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
 | ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on 16 GB models |
 | ✅ | Storage | Installed on the internal storage; data persists across restarts |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz, hardware cursor and [five HiDPI scales](docs/hidpi.en.md) |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native automatic brightness and automatic rotation in all four orientations, with touch input following; orientation lock in the menu bar menu |
 | ✅ | Touchscreen | Native multi-touch: direct finger input, momentum scrolling, pinch zoom and multi-finger gestures; the on-screen keyboard appears when the keyboard cover is detached and no external keyboard is connected, and hides when it is reattached, also at the lock screen and login window |
 | ✅ | Stylus | Writing, pressure and tilt; charges while attached to the tablet |
