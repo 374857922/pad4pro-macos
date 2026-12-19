@@ -567,7 +567,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `… transfer mismatch`, `… readback mismatch`, `Incomplete … backup` | A USB transfer failed its check | Try another cable or USB port. Run again (with a new `--work`) while the partition table is unchanged, otherwise `resume` |
 | `Fastboot has stale geometry for …` | fastboot still uses the old partition sizes | `fastboot -s SERIAL reboot bootloader`, then `resume` |
 | `Trial boot did not return to the RAM installer within 300 s` | The trial boot did not come back to the installer environment; `boot_a` was not written | Hold the power key to force a restart, enter fastboot and run the `resume` command in the message |
-| `Temporary boot of hooked boot_a did not clear the PMIC SDAM2 guard counters; boot_a was not written` | The trial boot did not reach the desktop; `boot_a` was not written | Run `resume` once; if it fails again, restore Android and open an issue |
+| `Temporary boot of hooked boot_a did not clear the boot guard counters; boot_a was not written` | The trial boot did not reach the desktop; `boot_a` was not written | Run `resume` once; if it fails again, restore Android and open an issue |
 | `boot_a readback differed from the written image` | `boot_a` read back differently after writing; the installer environment was put back into `boot_a` | Run `resume` as the `NEXT` lines say |
 | `GPT verification failed`, `Written GPT differs from plan`, `Active slot changed` | The partition table or active slot is not as expected | Stop, keep `--work` and open an issue with the full output |
 | `Resume requires the original tablet and bundle`, `Live GPT differs from saved plan` | `resume` got another bundle, `--work` or tablet | Use the original bundle and `--work` |
@@ -585,7 +585,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Linux presence differs from bundle layout` | The layout differs from the installed one | Build again with the installed layout |
 | `The ESP has no readable VERSION`, `Missing typed macOS partitions` | No recognisable installation of this project on the tablet | Install afresh |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | A very early version is installed | Install afresh |
-| `Temporary boot of updated boot_a did not clear the PMIC SDAM2 guard counters; original boot_a and ESP updates were rolled back` | The new boot image did not reach the desktop; everything was restored | Nothing changed. Open an issue |
+| `Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a and ESP updates were rolled back` | The new boot image did not reach the desktop; everything was restored | Nothing changed. Open an issue |
 | `Trial boot of updated boot_a did not return to the RAM installer within 300 s` | The trial boot did not come back | Force a restart into fastboot and flash back the saved `boot_a` named in the message, or run `update` again |
 | `Updated boot_a readback mismatch; restored original boot_a and ESP files` | `boot_a` read back differently and was restored | Check the cable and run `update` again |
 

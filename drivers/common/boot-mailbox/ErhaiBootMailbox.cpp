@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// ErhaiBootMailbox: PMIC SDAM2 boot mailbox service for macOS at EL1.
+// ErhaiBootMailbox: the boot mailbox service for macOS at EL1: the one-shot request in PMIC SDAM2 and the boot guard
+// counters in macos_nvram (boot/guard/boot_guard.h, through NativeUfs).
 //
 // Reads board parameters from /chosen/erhai-boot in gIODTPlane:
 //   - sdam-ppid (u64, required, 0x001..0xFFF)
@@ -15,8 +16,8 @@
 //     SDAM2 via serialized kernel SPMI helpers and clears the guard, or clears
 //     the one-shot request when given "none".
 //   - "clear-attempts" = true (root or the console user, for the
-//     LoginWindow/Aqua LaunchAgent): clears the
-//     SDAM2 attempt counters once macOS reaches the login window or desktop.
+//     LoginWindow/Aqua LaunchAgent): clears the boot guard counters once
+//     macOS reaches the login window or desktop.
 //
 // Read-only IORegistry properties:
 //   - "have-android" (boolean): STAGE0_ID_ANDROID bit from installed-os.
@@ -35,12 +36,15 @@
 #include <libkern/libkern.h>
 
 #include "../../../boot/stage0/handoff.h"
+#include "../../../boot/guard/boot_guard.h"
 #include "BootInventory.h"
 #include "../privilege/CallerPrivilege.h"
 
 extern "C" {
 int sm8750_sdam_read8(uint16_t ppid, uint8_t reg, uint8_t *val);
 int sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val);
+int native_ufs_nvram_read(uint32_t slot, void *record);
+int native_ufs_nvram_write(uint32_t slot, const void *record);
 }
 
 namespace {
@@ -54,6 +58,18 @@ unsigned parseTargetName(const char *s)
     if (strcasecmp(s, "menu") == 0) return STAGE0_ID_MENU;
     return STAGE0_ID_NONE;
 }
+
+int guardRead(void *, unsigned slot, boot_guard_u8 record[BOOT_GUARD_RECORD_BYTES])
+{
+    return native_ufs_nvram_read(slot, record) ? 0 : -1;
+}
+
+int guardWrite(void *, unsigned slot, const boot_guard_u8 record[BOOT_GUARD_RECORD_BYTES])
+{
+    return native_ufs_nvram_write(slot, record) ? 0 : -1;
+}
+
+const struct boot_guard_io kGuardIo = { guardRead, guardWrite, nullptr };
 
 const char *targetName(unsigned id)
 {
@@ -244,7 +260,7 @@ IOReturn ErhaiBootMailbox::setProperties(OSObject *properties)
         IOLockLock(fLock);
         const struct stage0_sdam_io io = sdamIo();
         const int wrote = stage0_sdam_request_write(&io, target);
-        if (wrote == 0) (void)stage0_sdam_guard_clear(&io);
+        if (wrote == 0) (void)boot_guard_clear(&kGuardIo);
         publishPendingLocked();
         IOLockUnlock(fLock);
         return wrote == 0 ? kIOReturnSuccess : kIOReturnIOError;
@@ -256,8 +272,7 @@ IOReturn ErhaiBootMailbox::setProperties(OSObject *properties)
         if (!b || !b->isTrue()) return kIOReturnBadArgument;
 
         IOLockLock(fLock);
-        const struct stage0_sdam_io io = sdamIo();
-        const int rc = stage0_sdam_guard_clear(&io);
+        const int rc = boot_guard_clear(&kGuardIo);
         IOLockUnlock(fLock);
         if (rc == 0) {
             IOLog("ErhaiBootMailbox: clear-attempts ok\n");

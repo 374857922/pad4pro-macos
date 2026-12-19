@@ -567,7 +567,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `… transfer mismatch`、`… readback mismatch`、`Incomplete … backup` | USB 传输核对失败 | 换数据线或 USB 口。分区表没改时重新运行（换新的 `--work`），改了就 `resume` |
 | `Fastboot has stale geometry for …` | fastboot 还在用旧的分区大小 | `fastboot -s SERIAL reboot bootloader` 后运行 `resume` |
 | `Trial boot did not return to the RAM installer within 300 s` | 试启动后没有回到安装环境，`boot_a` 没写 | 长按电源键强制重启，进 fastboot，运行错误信息里给出的 `resume` 命令 |
-| `Temporary boot of hooked boot_a did not clear the PMIC SDAM2 guard counters; boot_a was not written` | 试启动没有进到桌面，`boot_a` 没写 | 运行一次 `resume`；再失败就恢复 Android 并提 Issue |
+| `Temporary boot of hooked boot_a did not clear the boot guard counters; boot_a was not written` | 试启动没有进到桌面，`boot_a` 没写 | 运行一次 `resume`；再失败就恢复 Android 并提 Issue |
 | `boot_a readback differed from the written image` | 写入 `boot_a` 后读回不一致，安装环境已放回 `boot_a` | 按 `NEXT` 行运行 `resume` |
 | `GPT verification failed`、`Written GPT differs from plan`、`Active slot changed` | 分区表或活动槽和预期不符 | 停止操作，保留 `--work`，带完整输出提 Issue |
 | `Resume requires the original tablet and bundle`、`Live GPT differs from saved plan` | `resume` 用错了安装包、`--work` 或平板 | 用原来的安装包和 `--work` |
@@ -585,7 +585,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `Linux presence differs from bundle layout` | 布局与已装的不同 | 用已装的布局重新构建 |
 | `The ESP has no readable VERSION`、`Missing typed macOS partitions` | 平板上没有可识别的本项目安装 | 全新安装 |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | 已装的是很早的版本 | 全新安装 |
-| `Temporary boot of updated boot_a did not clear the PMIC SDAM2 guard counters; original boot_a and ESP updates were rolled back` | 新的启动镜像没能进到桌面，已全部还原 | 什么都没变。提 Issue |
+| `Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a and ESP updates were rolled back` | 新的启动镜像没能进到桌面，已全部还原 | 什么都没变。提 Issue |
 | `Trial boot of updated boot_a did not return to the RAM installer within 300 s` | 试启动没有回来 | 强制重启进 fastboot，按错误信息刷回备份的 `boot_a`，或重新运行 `update` |
 | `Updated boot_a readback mismatch; restored original boot_a and ESP files` | 写入后读回不一致，已还原 | 检查数据线后重新运行 `update` |
 

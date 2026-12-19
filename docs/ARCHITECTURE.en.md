@@ -36,7 +36,7 @@ The stock ABL only boots an Android boot image from `boot_a`. Stage 0 is a small
 
 - layouts with Android: the installer uses `tools/boot-hook.py --android` to attach Stage 0 and the board UEFI to the stock Android v4 kernel, which stays unchanged behind them. When the device tree's boot mode is charging or recovery, Stage 0 jumps straight back to the stock kernel;
 - layouts without Android: `tools/boot-hook.py --no-android` builds an image with only Stage 0 and the board UEFI;
-- otherwise, Stage 0 reads the one-time boot request and the boot guard counters kept across resets in the PMIC's SDAM2, reads the volume keys, leaves the result in a block of retained memory for UEFI and starts the board UEFI. A request for Android makes Stage 0 jump back to the stock kernel.
+- otherwise, Stage 0 reads the one-time boot request kept across resets in the PMIC's SDAM2, reads the volume keys, leaves the result in a block of retained memory for UEFI and starts the board UEFI. A request for Android makes Stage 0 jump back to the stock kernel.
 
 The image is sealed with an AVB footer to the size of `boot_a`. This tablet's ABL refuses `fastboot boot` when `boot_a` has no AVB footer, so `boot_a` must never be erased. Stage 0's board addresses are filled into its parameter block by `tools/boot-hook.py` from `boards/erhai/board.toml`, not hard-coded.
 
@@ -72,8 +72,10 @@ The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1
 The system in a bundle is built with `--reset-after 0`, which turns the boot guard on:
 
 - during boot the kernel keeps the Gunyah watchdog armed and resets if WindowServer has not started within 180 seconds, returning to Stage 0;
-- once the desktop is up, `org.erhai.boot-healthy` runs `boot-switch clear-attempts`, which clears the attempt counters in the PMIC's SDAM2;
+- once the desktop is up, `org.erhai.boot-healthy` runs `boot-switch clear-attempts`, which clears the attempt counters;
 - UniXNU and DarwinLoader fall back by these counters: after two boots in a row that did not clear them, `BOOT.BIN` is replaced by `BOOT.PREV.BIN` (the previous version); if that fails too, automatic boot pauses in the menu.
+
+The attempt counters are kept in two 4 KiB slots at the start of the `macos_nvram` partition. Each slot holds one record with a sequence number and a CRC32; writes alternate between the slots and use forced unit access (FUA). A read takes the valid record with the newer sequence, and all counters are zero when neither is valid, so a power loss loses at most the last update. The board UEFI, the macOS driver and `boot-switch` on Ubuntu recognise the partition by its GPT type and name and write only that partition. The PMIC's SDAM2 keeps only what may be lost without harm: a lost one-time boot request just boots the default entry, and the other bytes are diagnostics.
 
 The installer's trial boot uses the same counters: a new boot image is written to `boot_a` only once the counters were cleared, that is, once the default system really reached the desktop.
 
@@ -116,7 +118,7 @@ Partitions:
 | Partition | Type | Content |
 | --- | --- | --- |
 | `macos_esp` | EFI System, FAT32, 1 GiB | `EFI/DARWIN/BOOT.BIN`, `VERSION`, the tablet's identity, the sensor calibration pack, and the boot menu with its configuration under `EFI/UniXNU/` |
-| `macos_nvram` | A fixed project-defined type GUID, 8 MiB | Reserved for NVRAM, zeroed at installation |
+| `macos_nvram` | A fixed project-defined type GUID, 8 MiB | The first 8 KiB hold the boot guard counters, the rest is reserved for NVRAM; zeroed at installation |
 | `macos` | Apple APFS type, at least 64 GiB | The system disk's store |
 
 The storage safety rules are in [Contributing: sources, data and storage](../CONTRIBUTING.en.md#sources-data-and-storage).
@@ -156,7 +158,7 @@ The installer assumes any step can be interrupted, so after every step the table
 
 **Writing the system disk**: sparse images are written with `fastboot flash`; the store's header goes last.
 
-**Trial boot before writing `boot_a`**: the final boot image is started with `fastboot boot`; the tablet enters the default system and resets itself within 180 seconds back into the RAM installer environment in `boot_a`. The installer reads the boot guard counters in the PMIC's SDAM2 and writes `boot_a` only when they were cleared, which shows that the default system really reached the desktop; then it reads back the whole partition.
+**Trial boot before writing `boot_a`**: the final boot image is started with `fastboot boot`; the tablet enters the default system and resets itself within 180 seconds back into the RAM installer environment in `boot_a`. The installer reads the boot guard counters in `macos_nvram` and writes `boot_a` only when they were cleared, which shows that the default system really reached the desktop; then it reads back the whole partition.
 
 **Resumable**: every finished step is recorded in `--work/install-state.json`. `resume` requires the tablet's partition table to match the saved plan exactly and does only the unfinished steps.
 

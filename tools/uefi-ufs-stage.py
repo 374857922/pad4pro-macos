@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Stage the read-only UFS driver (ESP + optional Linux rootfs window) and upstream Ext4Dxe in a firmware tree."""
+"""Stage the UFS driver (read-only ESP and Linux rootfs windows, writable macos_nvram window) and upstream Ext4Dxe in a firmware tree."""
 import argparse
 import re
 import shutil
@@ -38,6 +38,7 @@ def stage(tree, esp_name, linux_rootfs_name):
     for name in ("SmmuTakeover.h", "Erhai.h"):
         shutil.copyfile(SOC / name, dest / name)
     shutil.copyfile(ROOT / "firmware/diagnostic/Checkpoint.h", dest / "Checkpoint.h")
+    shutil.copyfile(ROOT / "boot/guard/boot_guard.h", dest / "boot_guard.h")
     registers = (SOC / "Erhai.h").read_text().splitlines()
     (dest / "BoardRegisters.h").write_text("/* SPDX-License-Identifier: BSD-2-Clause-Patent */\n" +
         "\n".join(line for line in registers if re.match(r"#define (?:GCC_|UFS_).+\s+0x", line)) + "\n")

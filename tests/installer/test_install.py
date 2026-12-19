@@ -55,6 +55,16 @@ sys.path.insert(0, str(REPO / 'image'))
 import root_inputs  # noqa: E402
 
 SERIAL = 'FIXTURE'
+
+
+def guard_record(sequence, launcher=0, boot_bin=0, macos=0, linux_os=0):
+    """The first 64 bytes of a macos_nvram guard slot (boot/guard/boot_guard.h)."""
+    body = struct.pack('<4sII4B', b'BGRD', 1, sequence, launcher, boot_bin, macos, linux_os).ljust(60, b'\0')
+    return body + struct.pack('<I', zlib.crc32(body))
+
+
+# What clear-boot-state leaves: Linux at 1, which only a confirmed desktop clears.
+TRIAL_SENTINEL = guard_record(1, linux_os=1) + bytes(64)
 GUID = '00000000-0000-0000-0000-000000000001'
 RECORDED = None
 LOG_DIR = None
@@ -250,6 +260,7 @@ class FakeSerial:
         self.files['/sys/firmware/fdt'] = FDT_12
         self.sensors_fail = False
         self.sdam = bytearray(8)
+        self.guard = bytes(128)
         self.pstore_console = ''
         self.trial_boot_mode = 'healthy'
         self.project_id = '24926'
@@ -277,11 +288,12 @@ class FakeSerial:
             self.files['/run/sensors/persist.tar'] = registry_tar()
             return SOCINFO
         if command == 'installer-device clear-boot-state':
-            self.sdam = bytearray(b'\x00\x00\x00\x00\x00\x00\x01\xfe')
+            self.sdam[0:2] = b'\x00\x00'
+            self.guard = TRIAL_SENTINEL
             self.pstore_console = ''
             return ''
-        if command == 'installer-device clear-sdam-guard':
-            self.sdam = bytearray(8)
+        if command == 'installer-device clear-guard':
+            self.guard = bytes(128)
             return ''
         if command.startswith('installer-device set-next-boot '):
             target = command.split()[2]
@@ -290,8 +302,8 @@ class FakeSerial:
             self.sdam[1] = (~target_id) & 0xFF
             return ''
         if command == 'installer-device check-default-boot':
-            b64 = base64.b64encode(self.sdam).decode('ascii') if self.sdam is not None else 'bad!'
-            return f'SDAM_B64={b64}\nCONSOLE\n{self.pstore_console}'
+            b64 = base64.b64encode(self.guard).decode('ascii') if self.guard is not None else 'bad!'
+            return f'GUARD_B64={b64}\nCONSOLE\n{self.pstore_console}'
         test = re.fullmatch(r'if \[ -f (\S+) \]; then echo present; fi', command)
         if test:
             return 'present' if test[1] in self.files else ''
@@ -380,22 +392,22 @@ class FakeFastboot:
                     f'[0.100] DarwinBoot XNU entry\n'
                     f'[0.500] erhai-reset-after: reset at {main.TRIAL_RESET_SECONDS} s\n'
                 )
+                sentinel = self.channel.guard[:64]
                 if mode == 'healthy':
-                    self.channel.sdam = bytearray(8)
+                    self.channel.guard = sentinel + guard_record(2)
                     self.channel.pstore_console = xnu_logs + '[48.200] ErhaiBootMailbox: clear-attempts ok\n'
                 elif mode == 'early_crash':
-                    self.channel.sdam = bytearray(b'\x00\x00\x00\x00\x00\x00\x01\xfe')
                     self.channel.pstore_console = ''
                 elif mode == 'launcher_hang':
-                    self.channel.sdam = bytearray(b'\x00\x00\x01\xfe\x00\x00\x01\xfe')
+                    self.channel.guard = sentinel + guard_record(2, launcher=1, linux_os=1)
                     self.channel.pstore_console = '[0.020] UniXNU halted before DarwinLoader\n'
                 elif mode == 'xnu_hang':
-                    self.channel.sdam = bytearray(b'\x00\x00\x00\x00\x11\xee\x01\xfe')
+                    self.channel.guard = sentinel + guard_record(2, boot_bin=1, macos=1, linux_os=1)
                     self.channel.pstore_console = xnu_logs
-                elif mode == 'missing_sdam':
-                    self.channel.sdam = None
-                elif mode == 'short_sdam':
-                    self.channel.sdam = bytearray(4)
+                elif mode == 'missing_guard':
+                    self.channel.guard = None
+                elif mode == 'short_guard':
+                    self.channel.guard = bytes(4)
         if args == ('erase', 'boot_a'):
             self.channel.live['boot_a'] = bytes(4096)
         if 'flash' in args and args[-2] in self.channel.live:
@@ -443,7 +455,26 @@ class MailboxReport(unittest.TestCase):
                 'SDAM_HEADER_OFFSET=68\n'
                 'SDAM_HEADER_B64=BA==\n'
                 'SDAM_OFFSET=80\n'
+                'DISK=disk\n'
             )
+            # macos_nvram is partition 7 of `disk`; sgdisk and blockdev are stand-ins.
+            nvram = root / 'disk7'
+            nvram.write_bytes(guard_record(5, macos=2) + bytes(4096 - 64) + guard_record(4, macos=1) + bytes(4096 - 64 + 8192))
+            fakebin = root / 'fakebin'
+            fakebin.mkdir()
+            nvram_type = root / 'nvram-type'
+            nvram_type.write_text('7E0056A9-C6BC-4A77-BDBA-D5535F1C827B')
+            (fakebin / 'sgdisk').write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '--print) printf "   6  1  2  1.0 KiB  EF00  macos_esp\\n   7  3  4  8.0 MiB  FFFF  macos_nvram\\n" ;;\n'
+                f'--info=7) printf "Partition GUID code: %s (Unknown)\\n" "$(cat {shlex.quote(str(nvram_type))})" ;;\n'
+                'esac\n'
+            )
+            (fakebin / 'blockdev').write_text('#!/bin/sh\nexit 0\n')
+            for tool in ('sgdisk', 'blockdev'):
+                (fakebin / tool).chmod(0o755)
+            fake_env = {**os.environ, 'PATH': f'{fakebin}:{os.environ["PATH"]}'}
             (root / 'pstore').mkdir()
             console = root / 'pstore/console-ramoops-0'
             console.write_text('trial boot\n')
@@ -452,34 +483,50 @@ class MailboxReport(unittest.TestCase):
                 script.replace('/etc/installer-board', './board')
                 .replace('/sys/fs/pstore', 'pstore')
                 .replace('/sys/bus/nvmem/devices', 'nvmem')
+                .replace('/run/guard.img', 'guard.img')
             )
 
-            def run(*args, env=None):
+            def run(*args, env=fake_env):
                 return subprocess.run(['sh', '-c', script, 'installer-device', *args], cwd=root,
                                       capture_output=True, env=env)
 
             report = run('check-default-boot')
             self.assertEqual(report.returncode, 0, report.stderr)
             text = report.stdout.decode()
-            self.assertIn('SDAM_B64=' + base64.b64encode(bytes(blob[0x50:0x58])).decode('ascii') + '\n', text)
+            guard_b64 = base64.b64encode(nvram.read_bytes()[:64] + nvram.read_bytes()[4096:4160]).decode('ascii')
+            self.assertIn('GUARD_B64=' + guard_b64 + '\n', text)
+            self.assertEqual(main.decode_guard(base64.b64decode(guard_b64)), (0, 0, 2, 0))
             self.assertEqual(text.partition('\nCONSOLE\n')[2], 'trial boot\n')
             self.assertEqual(bytes(wrong_blob), (wrong_hdr / 'nvmem').read_bytes())
 
+            # Only a partition named macos_nvram with the NVRAM type GUID is read or written.
+            nvram_type.write_text('0FC63DAF-8483-4772-8E79-3D69D8477DE4')
+            before = nvram.read_bytes()
+            for args in (('check-default-boot',), ('clear-guard',), ('clear-boot-state',)):
+                wrong = run(*args)
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertIn(b'macos_nvram partition not found', wrong.stderr)
+            self.assertEqual(nvram.read_bytes(), before)
+            nvram_type.write_text('7E0056A9-C6BC-4A77-BDBA-D5535F1C827B')
+
             good.rename(root / 'spmi_sdam1.hidden')
-            failed = run('check-default-boot')
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn(b'PMIC SDAM2 nvmem not found', failed.stderr)
             self.assertNotEqual(run('clear-boot-state').returncode, 0)
             self.assertTrue(console.exists())
+            self.assertEqual(nvram.read_bytes(), before)
 
             (root / 'spmi_sdam1.hidden').rename(good)
             self.assertEqual(run('clear-boot-state').returncode, 0)
-            self.assertEqual(nvmem_file.read_bytes()[0x50:0x58], b'\x00\x00\x00\x00\x00\x00\x01\xfe')
+            self.assertEqual(nvmem_file.read_bytes()[0x50:0x58], b'\x00\x00\x01\xfe\x00\x00\x01\xfe')
+            # The sentinel the device script writes is the record the shared encoder makes.
+            self.assertEqual(nvram.read_bytes()[:8192], TRIAL_SENTINEL[:64] + bytes(8192 - 64))
+            self.assertEqual(nvram.read_bytes()[8192:], bytes(8192))
+            self.assertEqual(main.decode_guard(TRIAL_SENTINEL), (0, 0, 0, 1))
             self.assertFalse(console.exists())
-            self.assertEqual(run('clear-sdam-guard').returncode, 0)
-            self.assertEqual(nvmem_file.read_bytes()[0x50:0x58], b'\x00' * 8)
+            self.assertEqual(run('clear-guard').returncode, 0)
+            self.assertEqual(nvram.read_bytes(), bytes(16384))
+            self.assertFalse((root / 'guard.img').exists())
 
-            # Seed non-zero guard counters (0x52..0x57) and boot-stage bytes (0x70..0x71).
+            # Seed the bytes after the request (0x52..0x57) and the boot-stage bytes (0x70..0x71).
             seeded = bytearray(nvmem_file.read_bytes())
             seeded[0x50:0x58] = b'\x00\x00\x01\xfe\x12\xed\x03\xfc'
             seeded[0x70:0x72] = b'\xb1\xb4'
@@ -505,8 +552,6 @@ class MailboxReport(unittest.TestCase):
             self.assertIn(b'PMIC SDAM2 nvmem not found', missing.stderr)
             (root / 'spmi_sdam1.hidden').rename(good)
 
-            fakebin = root / 'fakebin'
-            fakebin.mkdir()
             real_dd = shutil.which('dd')
             dd_shim = fakebin / 'dd'
             dd_shim.write_text(
@@ -1112,18 +1157,18 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(sha(resumed.channel.live['boot_a']), new_sha)
 
     def test_trial_boot_failure_and_readback_mismatch_protect_boot_a(self):
-        for mode in ('early_crash', 'launcher_hang', 'xnu_hang', 'missing_sdam', 'short_sdam'):
+        for mode in ('early_crash', 'launcher_hang', 'xnu_hang', 'missing_guard', 'short_guard'):
             with self.subTest(mode=mode):
                 app = self.app(apply=True, layout='android-macos', table=stock_table())
                 app.args.work = app.work = self.root / f'trial-fail-{mode}'
                 app.channel.trial_boot_mode = mode
-                with self.assertRaisesRegex(ValueError, 'Temporary boot of hooked boot_a did not clear the PMIC SDAM2 guard counters'):
+                with self.assertRaisesRegex(ValueError, 'Temporary boot of hooked boot_a did not clear the boot guard counters'):
                     self.run_app(app)
                 # boot_a was NEVER flashed with boot-target.img; it still holds the parked RAM installer!
                 self.assertEqual(app.channel.live['boot_a'], self.installer_bytes)
                 self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c and c[-2] == 'boot_a'], ['boot_a'])
-                self.assertIn('installer-device clear-sdam-guard', app.channel.commands)
-                self.assertEqual(app.channel.sdam, bytearray(8))
+                self.assertIn('installer-device clear-guard', app.channel.commands)
+                self.assertEqual(app.channel.guard, bytes(128))
                 self.assertNotIn(main.TRIAL_BOOT_ARGS,
                                  app.channel.files['/run/esp/EFI/UniXNU/unixnu.toml'].decode('utf-8'))
 

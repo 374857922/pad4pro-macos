@@ -36,7 +36,7 @@ Mac 上，iBoot 负责把内核、设备树、内存信息和信任缓存交给 
 
 - 含 Android 的布局：安装器用 `tools/boot-hook.py --android` 把 Stage 0 和板级 UEFI 挂在原厂 Android v4 内核上，原厂内核原样保留在后面。设备树里的启动模式是充电或 recovery 时，Stage 0 直接跳回原厂内核；
 - 不含 Android 的布局：`tools/boot-hook.py --no-android` 生成只有 Stage 0 和板级 UEFI 的镜像；
-- 其他情况下，Stage 0 读 PMIC SDAM2 里跨复位保留的一次性启动请求和启动守卫计数，读音量键，把结果写进一块保留内存交给 UEFI，然后启动板级 UEFI。选了 Android 的请求由 Stage 0 跳回原厂内核。
+- 其他情况下，Stage 0 读 PMIC SDAM2 里跨复位保留的一次性启动请求，读音量键，把结果写进一块保留内存交给 UEFI，然后启动板级 UEFI。选了 Android 的请求由 Stage 0 跳回原厂内核。
 
 镜像按 `boot_a` 的大小封上 AVB 尾部。这台平板的 ABL 在 `boot_a` 没有 AVB 尾部时拒绝 `fastboot boot`，所以 `boot_a` 不能擦空。Stage 0 的板级地址都由 `tools/boot-hook.py` 从 `boards/erhai/board.toml` 填进它的参数块，代码里不写死。
 
@@ -72,8 +72,10 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 安装包里的系统用 `--reset-after 0` 构建，打开启动守卫：
 
 - 开机时内核让 Gunyah 看门狗一直上膛，180 秒内没有启动 WindowServer 就复位，回到 Stage 0；
-- 桌面就绪后，`org.erhai.boot-healthy` 运行 `boot-switch clear-attempts`，清零 PMIC SDAM2 里的尝试计数；
+- 桌面就绪后，`org.erhai.boot-healthy` 运行 `boot-switch clear-attempts`，清零尝试计数；
 - UniXNU 和 DarwinLoader 按计数回退：`BOOT.BIN` 连续两次没有清零就改用 `BOOT.PREV.BIN`（上一个版本），仍然失败就暂停自动启动，停在菜单。
+
+尝试计数存在 `macos_nvram` 分区开头的两个 4 KiB 槽里，每个槽一条带序号和 CRC32 的记录，两个槽轮流写，写盘用强制写入（FUA）；读的时候取有效且序号较新的一条，两条都无效就当作全零。所以断电最多丢掉最后一次更新。板级 UEFI、macOS 的驱动和 Ubuntu 的 `boot-switch` 都按 GPT 类型和名字认出这个分区，只写这一个分区。PMIC SDAM2 只放丢了也没有害处的东西：一次性启动请求丢了只是按默认项开机，其余是诊断字节。
 
 安装器的试启动也用这套计数：新的启动镜像只有在计数被清零（默认系统确实到了桌面）后才写进 `boot_a`。
 
@@ -116,7 +118,7 @@ macOS 要一块像 Mac 内置磁盘那样的系统盘。`image/system_disk.py` �
 | 分区 | 类型 | 内容 |
 | --- | --- | --- |
 | `macos_esp` | EFI System，FAT32，1 GiB | `EFI/DARWIN/BOOT.BIN`、`VERSION`、本机身份、传感器校准包，`EFI/UniXNU/` 下的启动菜单和配置 |
-| `macos_nvram` | 本项目自定的固定类型 GUID，8 MiB | 预留给 NVRAM，安装时清零 |
+| `macos_nvram` | 本项目自定的固定类型 GUID，8 MiB | 开头 8 KiB 是启动守卫计数，其余预留给 NVRAM；安装时清零 |
 | `macos` | Apple APFS 类型，至少 64 GiB | 系统盘的存储 |
 
 写盘的安全边界见[参与贡献：来源、数据与存储](../CONTRIBUTING.md#来源数据与存储)。
@@ -156,7 +158,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 **写系统盘**：用 `fastboot flash` 写 sparse 镜像，存储的头块最后写。
 
-**写 `boot_a` 之前试启动**：用 `fastboot boot` 临时启动最终的启动镜像，平板进默认系统，最长 180 秒后自动复位回到 `boot_a` 里的 RAM 安装环境。安装器读 PMIC SDAM2 的启动守卫计数，只有计数被清零，说明默认系统确实到了桌面，才写入 `boot_a`，然后整分区读回核对。
+**写 `boot_a` 之前试启动**：用 `fastboot boot` 临时启动最终的启动镜像，平板进默认系统，最长 180 秒后自动复位回到 `boot_a` 里的 RAM 安装环境。安装器读 `macos_nvram` 里的启动守卫计数，只有计数被清零，说明默认系统确实到了桌面，才写入 `boot_a`，然后整分区读回核对。
 
 **可以续跑**：做完的每一步记在 `--work/install-state.json`。`resume` 要求平板的分区表和保存的计划完全一致，只做没做完的步骤。
 

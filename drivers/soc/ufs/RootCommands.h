@@ -73,7 +73,7 @@ static uint32_t loadBe32 (const uint8_t *at)
 
 // Issue the UPIU already placed in the slot's command descriptor through its request list entry. `direction` is
 // the UTRD data direction (0 none, 1 from host, 2 to host). Direction 1 is reachable only through hostWrite4k, which
-// confines it to the persistent store window. Returns the overall command status
+// confines it to the persistent store window and the macos_nvram partition. Returns the overall command status
 // (0 = completed) in *ocs. Commands of different slots run concurrently:
 // each touches only its own entry, descriptor and data area, and rings only its own doorbell bit (writing 0 bits has no effect).
 // hostSubmit's halves: hostIssue rings the doorbell (*deadline: when the command times out); hostAwait polls for its completion.
@@ -100,6 +100,8 @@ struct PartitionRange {
 
 // Published only after the complete LUN 0 GPT has been validated and its macos partition found.
 static PartitionRange gAllowedData;
+// The macos_nvram partition (the boot guard counters), found with it; zero without one.
+static PartitionRange gAllowedNvram;
 static uint64_t gStoreRegionFirst, gStoreRegionBlocks;
 // The first window block UNMAP may touch (the store's page area; native_ufs_store_unmap_open), 0 while unmap is off.
 static uint64_t gStoreUnmapFloor;
@@ -111,13 +113,14 @@ static IOReturn hostPrepareTransfer (const UfsSlot &slot, uint32_t direction, ui
 {
   *ocs = 15;
   // Check the final UPIU before filling the transfer descriptor or ringing the doorbell. WRITE(10) and UNMAP are the only commands
-  // that change the medium, and both only inside the open store window.
+  // that change the medium: UNMAP only inside the open store window, WRITE(10) there or inside macos_nvram.
   if (direction == 1 || (slot.ucd[0] == 1 && (slot.ucd[16] == 0x2a || slot.ucd[16] == 0x42))) {
 #if NATIVE_UFS_DATA_WRITES
     const uint8_t *cdb = slot.ucd + 16;
-    if (slot.ucd[0] != 1 || slot.ucd[1] != 0x20 || slot.ucd[2] != 0 || direction != 1 || storeMode () != 2)
+    if (slot.ucd[0] != 1 || slot.ucd[1] != 0x20 || slot.ucd[2] != 0 || direction != 1)
       return kIOReturnNotWritable;
     if (cdb[0] == 0x42) {
+      if (storeMode () != 2) return kIOReturnNotWritable;
       // UNMAP (RootUnmap.h): its blocks are named in the parameter list, which is sent from the slot's data area (never a caller's
       // pages: what is checked here is what the controller sends), and they must lie in the window's page area.
       uint64_t lba = 0;
@@ -130,10 +133,11 @@ static IOReturn hostPrepareTransfer (const UfsSlot &slot, uint32_t direction, ui
       const uint64_t lba = (uint32_t (cdb[2]) << 24) | (uint32_t (cdb[3]) << 16) |
                            (uint32_t (cdb[4]) << 8) | cdb[5];
       const uint32_t blocks = (uint32_t (cdb[7]) << 8) | cdb[8];
-      if (cdb[0] != 0x2a || dataBytes != blocks * 4096U ||
-          !gAllowedData.contains (lba, blocks) || lba < gStoreRegionFirst ||
-          lba - gStoreRegionFirst >= gStoreRegionBlocks ||
-          blocks > gStoreRegionBlocks - (lba - gStoreRegionFirst)) return kIOReturnNotWritable;
+      const bool store = storeMode () == 2 && gAllowedData.contains (lba, blocks) && lba >= gStoreRegionFirst &&
+                         lba - gStoreRegionFirst < gStoreRegionBlocks &&
+                         blocks <= gStoreRegionBlocks - (lba - gStoreRegionFirst);
+      if (cdb[0] != 0x2a || dataBytes != blocks * 4096U || (!store && !gAllowedNvram.contains (lba, blocks)))
+        return kIOReturnNotWritable;
     }
 #else
     return kIOReturnNotWritable;
@@ -715,7 +719,7 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
   return kIOReturnNotWritable;
 #else
   if (!gHost.ready || !src || !ufsRangeFitsRead10 (lba, blocks) || blocks > kXferMax / 4096 || lun != 0 ||
-      !gAllowedData.contains (lba, blocks)) {
+      (!gAllowedData.contains (lba, blocks) && !gAllowedNvram.contains (lba, blocks))) {
     return kIOReturnBadArgument;
   }
   bool pooled;

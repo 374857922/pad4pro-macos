@@ -58,7 +58,7 @@ AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 BOARD_TOML = REPO / 'boards/erhai/board.toml'
 GOP_TOML = REPO / 'boards/erhai/gop.toml'
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
-STAGE0_SDAM_BYTES = 8
+GUARD_RECORD_BYTES = 64
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
 # 26,879 Data seed pages): WindowServer exec at 41 s, loginwindow at 51-53 s, full desktop at 96-99 s
 # (resumed boots reach desktop in 31-39 s). 180 s leaves ~80 s idle desktop headroom after boot-healthy.
@@ -69,24 +69,20 @@ TRIAL_BOOT_ARGS = f'erhai-reset-after={TRIAL_RESET_SECONDS}'
 TRIAL_RECONNECT_SECONDS = TRIAL_RESET_SECONDS + 120
 
 
-def decode_sdam_pair(val, inv):
-    return val if (val ^ inv) == 0xFF else 0
-
-
-def decode_sdam_guard(raw):
-    """Decode the 3 boot-guard pairs from an 8-byte SDAM2 snapshot: (launcher, boot_bin, macos, linux_os)."""
-    if len(raw) != STAGE0_SDAM_BYTES:
-        raise ValueError(f'Expected {STAGE0_SDAM_BYTES} SDAM2 bytes, got {len(raw)}')
-    launcher = decode_sdam_pair(raw[2], raw[3])
-    if launcher > 15:
-        launcher = 0
-    packed = decode_sdam_pair(raw[4], raw[5])
-    boot_bin = (packed >> 4) & 0x0F
-    macos = packed & 0x0F
-    linux_os = decode_sdam_pair(raw[6], raw[7])
-    if linux_os > 15:
-        linux_os = 0
-    return (launcher, boot_bin, macos, linux_os)
+def decode_guard(raw):
+    """The newest valid boot guard record (boot/guard/boot_guard.h) from the first 64 bytes of both macos_nvram
+    slots: (launcher, boot_bin, macos, linux_os), all zero when neither slot is valid."""
+    if len(raw) != 2 * GUARD_RECORD_BYTES:
+        raise ValueError(f'Expected {2 * GUARD_RECORD_BYTES} boot guard bytes, got {len(raw)}')
+    best = None
+    for start in (0, GUARD_RECORD_BYTES):
+        record = raw[start:start + GUARD_RECORD_BYTES]
+        magic, version, sequence = struct.unpack_from('<4sII', record)
+        if magic != b'BGRD' or version != 1 or struct.unpack_from('<I', record, 60)[0] != zlib.crc32(record[:60]):
+            continue
+        if best is None or 0 < (sequence - best[0]) % 2**32 < 2**31:
+            best = (sequence, tuple(record[12:16]))
+    return best[1] if best else (0, 0, 0, 0)
 
 
 def digest(path):
@@ -454,7 +450,7 @@ class Installer:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
         self.preview_device_files(new)
         self.preview(when + shlex.join([*self.fb.base, 'boot', str(self.work / 'boot-target.img')]) +
-                     ' (verify default system boot clears PMIC SDAM2 guard counters before flashing boot_a)')
+                     ' (verify default system boot clears the boot guard counters before flashing boot_a)')
         self.preview(when + shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.work / 'boot-target.img')]) +
                      '; fastboot boot installer.img; sha256sum /dev/disk/by-partlabel/boot_a')
         if self.args.next_boot:
@@ -741,7 +737,7 @@ class Installer:
             self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
 
     def verify_boot_target(self, table, boot_target):
-        """Boot the hooked boot_a image via `fastboot boot` first and require positive evidence in PMIC SDAM2
+        """Boot the hooked boot_a image via `fastboot boot` first and require positive evidence in macos_nvram
         that the linux=1 trial sentinel was cleared by ErhaiBootMailbox before flashing boot_a."""
         esp = CFG['disk'] + str(table.part('macos_esp').number)
         boot_sha = digest(boot_target)
@@ -774,22 +770,22 @@ class Installer:
                 f'time out into fastboot) and run:\n  {resume_cmd}'
             ) from None
         report = self.channel.run('installer-device check-default-boot')
-        sdam_match = re.search(r'^SDAM_B64=(\S*)$', report, re.M)
+        guard_match = re.search(r'^GUARD_B64=(\S*)$', report, re.M)
         try:
-            sdam = base64.b64decode(sdam_match[1]) if sdam_match and sdam_match[1] else b''
+            guard = base64.b64decode(guard_match[1]) if guard_match and guard_match[1] else b''
         except binascii.Error:
-            sdam = b''
-        healthy = len(sdam) == STAGE0_SDAM_BYTES and decode_sdam_guard(sdam) == (0, 0, 0, 0)
+            guard = b''
+        healthy = len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
         try:
             self.install_files([(self.kept_menu() or self.file('unixnu_toml'), MENU)], esp)
             if not healthy:
-                self.channel.run('installer-device clear-sdam-guard')
+                self.channel.run('installer-device clear-guard')
         finally:
             self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
 
         need(healthy,
-             'Temporary boot of hooked boot_a did not clear the PMIC SDAM2 guard counters; boot_a was not written')
+             'Temporary boot of hooked boot_a did not clear the boot guard counters; boot_a was not written')
         need(digest(boot_target) == boot_sha, 'boot-target.img changed during temporary boot')
         return boot_sha
 
@@ -946,7 +942,7 @@ class Installer:
             self.preview(f'cp /run/{name}.NEW /run/esp/{rel}.NEW && sync && mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
         self.preview('when boot_a Stage 0 or board UEFI differs: re-hook boot_a, park installer.img (with the boot '
                      'version properties of the re-hooked image) in boot_a, '
-                     f'trial-boot with "{TRIAL_BOOT_ARGS}", verify PMIC SDAM2 guard counters clear, '
+                     f'trial-boot with "{TRIAL_BOOT_ARGS}", verify the boot guard counters clear, '
                      'then flash boot_a and readback; otherwise reboot via fastboot (boot_a untouched)')
         self.verify_files([role for role, _, _ in managed] + ['stage0', 'uefi_esp'])
 
@@ -1061,12 +1057,12 @@ class Installer:
                     'fastboot and either restore boot_a from backup or rerun update.'
                 ) from None
             report = self.channel.run('installer-device check-default-boot')
-            sdam_match = re.search(r'^SDAM_B64=(\S*)$', report, re.M)
+            guard_match = re.search(r'^GUARD_B64=(\S*)$', report, re.M)
             try:
-                sdam = base64.b64decode(sdam_match[1]) if sdam_match and sdam_match[1] else b''
+                guard = base64.b64decode(guard_match[1]) if guard_match and guard_match[1] else b''
             except binascii.Error:
-                sdam = b''
-            healthy = len(sdam) == STAGE0_SDAM_BYTES and decode_sdam_guard(sdam) == (0, 0, 0, 0)
+                guard = b''
+            healthy = len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
             if has_toml:
                 self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
             else:
@@ -1077,7 +1073,7 @@ class Installer:
             if not healthy:
                 if backed_up:
                     self.install_files(backed_up, esp_device)
-                self.channel.run('installer-device clear-sdam-guard')
+                self.channel.run('installer-device clear-guard')
                 self.channel.reboot_bootloader()
                 need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
                 self.fb.flash('boot_a', backup / 'boot_a.img')
@@ -1086,7 +1082,7 @@ class Installer:
                      'Failed to restore original boot_a after unhealthy trial boot')
                 self.channel.reboot_bootloader()
                 need(False,
-                     'Temporary boot of updated boot_a did not clear the PMIC SDAM2 guard counters; '
+                     'Temporary boot of updated boot_a did not clear the boot guard counters; '
                      'original boot_a and ESP updates were rolled back')
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')

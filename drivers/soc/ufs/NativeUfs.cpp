@@ -37,6 +37,7 @@
 #include <LogLine.h>
 #include <Sm8750PowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
 #include "Erhai.h"
+#include "../../../boot/guard/boot_guard.h"
 #include "UfsSleepClocks.h"
 #include "RootDiagnostics.h"
 #include "RootUnmap.h"
@@ -1482,6 +1483,39 @@ extern "C" void native_ufs_slot_stats (uint32_t *slots, uint32_t *peak, uint64_t
 
 extern "C" int native_ufs_log_sync (void) { return 0; }
 
+// The boot guard slots (boot/guard/boot_guard.h) in macos_nvram: 4096-byte LBAs on LUN 0, one per slot. Each returns 1 on success, 0
+// without the partition or on a transport error. A write stores the 64-byte record, then zeros, with forced unit access.
+static bool nvramSlot (uint32_t slot, uint64_t *lba)
+{
+  if (!layoutReady () || !gHost.ready || slot >= BOOT_GUARD_SLOTS || !gAllowedNvram.fits (BOOT_GUARD_SLOTS)) return false;
+  *lba = gAllowedNvram.first + slot;
+  return true;
+}
+
+extern "C" int native_ufs_nvram_read (uint32_t slot, void *record)
+{
+  uint64_t lba;
+  if (!record || !nvramSlot (slot, &lba)) return 0;
+  uint8_t *block = static_cast<uint8_t *> (IOMalloc (BOOT_GUARD_SLOT_BYTES));
+  if (!block) return 0;
+  const int ok = hostRead4k (0, lba, 1, block) == kIOReturnSuccess;
+  if (ok) memcpy (record, block, BOOT_GUARD_RECORD_BYTES);
+  IOFree (block, BOOT_GUARD_SLOT_BYTES);
+  return ok;
+}
+
+extern "C" int native_ufs_nvram_write (uint32_t slot, const void *record)
+{
+  uint64_t lba;
+  if (!record || !nvramSlot (slot, &lba)) return 0;
+  uint8_t *block = static_cast<uint8_t *> (IOMallocZero (BOOT_GUARD_SLOT_BYTES));
+  if (!block) return 0;
+  memcpy (block, record, BOOT_GUARD_RECORD_BYTES);
+  const int ok = hostWrite4k (0, lba, 1, block, true) == kIOReturnSuccess;
+  IOFree (block, BOOT_GUARD_SLOT_BYTES);
+  return ok;
+}
+
 // Re-read the GPT header and entry array and compare their CRCs with what was recorded at root start. 0 = unchanged.
 extern "C" unsigned native_ufs_store_gpt_check (void)
 {
@@ -1812,6 +1846,7 @@ bool NativeUfs::startRoot (IOService *provider)
   }
   native_ufs_root_step = 3;
   gAllowedData = layout.macos;
+  gAllowedNvram = layout.nvram;
   gStoreGeometry = { layout.gptEntriesLba, layout.gptHeaderCrc, layout.gptEntriesCrc, layout.gptEntryCount };
   if (!IOService::start (provider)) {
     rootDiagnosticFailure ("IOService start failed");
@@ -1819,6 +1854,7 @@ bool NativeUfs::startRoot (IOService *provider)
   }
   __atomic_store_n (&gLayoutReady, true, __ATOMIC_RELEASE);
   IOLog ("NativeUfs: system disk partition %s: LBA %llu..%llu\n", kMacosName, layout.macos.first, layout.macos.last);
+  IOLog ("NativeUfs: boot guard partition %s: LBA %llu..%llu\n", BOOT_GUARD_PART_NAME, layout.nvram.first, layout.nvram.last);
   if (gPowerArg) joinPower ();   // UniXNU-piano: native-ufs-suspend=1
   return true;
 }
