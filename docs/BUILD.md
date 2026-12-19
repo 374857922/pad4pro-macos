@@ -81,6 +81,7 @@ skip_setup = true
 | `user`、`password` | 本地管理员账户的短名（小写字母开头，只含小写字母、数字和下划线）和密码，UID 501 |
 | `auto_login` | 开机自动登录这个账户 |
 | `accessibility_keyboard` | 打开辅助功能键盘，取下键盘盖时可以在屏幕上打字 |
+| `reduce_transparency`、`reduce_motion` | 打开账户的“降低透明度”和“减弱动态效果”（辅助功能 > 显示）；默认和 macOS 一样不开 |
 | `skip_setup` | 跳过设置助理；有 `user` 时默认为是 |
 | `language`、`locale` | 系统语言和区域，默认 `zh-Hans` 和 `zh_CN`；`language = "en"` 时区域默认 `en_US`，其他语言要同时写 `locale` |
 | `time_zone` | 时区，例如 `Europe/Berlin`；区域是 `CN` 时默认 `Asia/Shanghai`，否则不设 |

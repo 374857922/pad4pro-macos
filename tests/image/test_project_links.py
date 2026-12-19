@@ -18,7 +18,7 @@ esac
 '''
 
 
-def run(listed, applied=None, overrides=()):
+def run(listed, applied=None, overrides=(), uids=()):
     """launchctl calls and the record left after one boot with the image listing LISTED."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -29,6 +29,8 @@ def run(listed, applied=None, overrides=()):
         (tmp / 'defaults').write_text('#!/bin/sh\nexit 1\n')
         (tmp / 'defaults').chmod(0o755)
         (tmp / 'relocated').write_text('')
+        for uid in uids:
+            (tmp / 'Users' / str(uid)).mkdir(parents=True)
         (tmp / 'disabled-jobs').write_text(''.join(f'{job}\n' for job in listed))
         if applied is not None:
             (tmp / 'applied').write_text(''.join(f'{job}\n' for job in applied))
@@ -36,10 +38,11 @@ def run(listed, applied=None, overrides=()):
         for old, new in [('/bin/launchctl', tmp / 'launchctl'), ('/usr/bin/defaults', tmp / 'defaults'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                         ('"$root"/usr/local/bin/* "$root"/Applications/*', '')]:
+                         ('"$root"/usr/local/bin/* "$root"/Applications/*', ''),
+                         ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
             assert str(old) in text, old
             text = text.replace(str(old), str(new))
-        for tool in ('/usr/bin/grep', '/bin/cp', '/bin/mv'):
+        for tool in ('/usr/bin/grep', '/usr/bin/sed', '/usr/bin/tr', '/bin/cat', '/bin/mv'):
             text = text.replace(tool, shutil.which(Path(tool).name))
         subprocess.run(['sh', '-c', text, 'project-links', str(tmp / 'relocated')],
                        env={'PATH': '/usr/bin:/bin', 'STATE': str(tmp / 'state')}, capture_output=True)
@@ -56,6 +59,19 @@ class DisabledJobs(unittest.TestCase):
     def test_jobs_disabled_by_others_stay_disabled(self):
         calls, _ = run(['a.job'], applied=['a.job'], overrides=['a.job', 'com.openssh.sshd'])
         self.assertFalse([c for c in calls if c.startswith('enable ')])
+
+    def test_comments_are_not_jobs(self):
+        calls, record = run(['# why', 'a.job  # reason'])
+        self.assertEqual([c for c in calls if c.startswith('disable ')], ['disable system/a.job'])
+        self.assertEqual(record, ['a.job'])
+
+    def test_gui_jobs_apply_to_each_account(self):
+        calls, record = run(['gui/a.agent'], applied=['gui/b.agent'], uids=[0, 501, 502])
+        self.assertIn('disable gui/501/a.agent', calls)
+        self.assertIn('disable gui/502/a.agent', calls)
+        self.assertIn('enable gui/501/b.agent', calls)
+        self.assertFalse([c for c in calls if '/0/' in c])
+        self.assertEqual(record, ['gui/a.agent'])
 
     def test_first_boot_records_the_list(self):
         calls, record = run(['a.job', 'b.job'], overrides=['a.job'])

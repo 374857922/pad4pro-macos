@@ -84,9 +84,9 @@ Only what had to change:
 | SecureToken for the account | Not enabled | The default account logs in with the password check only; accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)) |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
-| Background services watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, AppSSODaemon, msrpc.* | Off | The hardware (such as a Secure Enclave) or services they need are not on this tablet; left on they keep restarting and keep the programs that call them waiting. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
+| Background services: Apple Intelligence (Neural Engine, Private Cloud Compute), Touch ID, NFC and Apple Pay's secure element, cellular, and watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd | Off | The hardware they need (such as a Neural Engine, fingerprint sensor, modem or Secure Enclave) is not on this tablet; left on they take memory, keep restarting and keep the programs that call them waiting. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
 
-The wallpaper, screen saver, password on wake and Spotlight are the same as on native macOS. Security differences are described in [security](../SECURITY.en.md).
+A new account's wallpaper is the built-in still picture Mac Blue: the animated wallpaper keeps about 164 MB of memory resident, about 100 MB of it graphics memory. The animated wallpapers are all still there and can be chosen in System Settings. The screen saver, password on wake and Spotlight are the same as on native macOS. Security differences are described in [security](../SECURITY.en.md).
 
 ## How to check the version
 

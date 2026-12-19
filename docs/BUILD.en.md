@@ -81,6 +81,7 @@ skip_setup = true
 | `user`, `password` | Short name (starts with a lowercase letter; lowercase letters, digits and underscores only) and password of the local administrator account, UID 501 |
 | `auto_login` | Log in to this account automatically at startup |
 | `accessibility_keyboard` | Turn on the Accessibility Keyboard, for typing on the screen with the keyboard cover detached |
+| `reduce_transparency`, `reduce_motion` | Turn on the account's Reduce transparency and Reduce motion (Accessibility > Display); off by default, as on macOS |
 | `skip_setup` | Skip Setup Assistant; defaults to true when `user` is set |
 | `language`, `locale` | System language and region, default `zh-Hans` and `zh_CN`; with `language = "en"` the region defaults to `en_US`, other languages need `locale` too |
 | `time_zone` | Time zone, such as `Europe/Berlin`; defaults to `Asia/Shanghai` when the region is `CN` and is otherwise left unset |

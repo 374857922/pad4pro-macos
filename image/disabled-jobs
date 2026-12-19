@@ -1,12 +1,29 @@
-com.apple.watchdogd
-com.apple.mobileactivationd
-com.apple.prngseedd
-com.apple.AppSSODaemon
-com.apple.msrpc.wkssvc
-com.apple.msrpc.netlogon
-com.apple.msrpc.srvsvc
-com.apple.msrpc.echosvc
-com.apple.msrpc.lsarpc
-com.apple.msrpc.mdssvc
-com.apple.security.xprotectd
-com.apple.endpointsecurity.endpointsecurityd
+# launchd jobs whose function this tablet's hardware cannot provide. A job runs in the system domain, or with gui/ in front
+# in each account's session. Disabled, a job is never loaded: a client's lookup of its services fails at once instead of
+# waiting on a job that cannot start. A job used rarely does not belong here.
+
+com.apple.watchdogd  # pets Apple's IOWatchdog, which this board does not have (the hypervisor's watchdog resets it)
+com.apple.mobileactivationd  # activation validates the factory device identity (UIK, UCRT) only Apple hardware carries
+com.apple.prngseedd  # seputil reseeds the kernel's random generator from the Secure Enclave
+com.apple.security.xprotectd  # opens the EndpointSecurity driver, which Apple builds for its own kernel layout
+com.apple.endpointsecurity.endpointsecurityd  # same driver
+
+# The Apple Neural Engine runs Apple Intelligence's models; the Snapdragon NPU is not one.
+com.apple.aned  # Neural Engine compiler and loader
+com.apple.aneuserd  # same, for unprivileged clients
+com.apple.modelmanagerd  # schedules inference of Apple Intelligence's foundation models on the Neural Engine
+com.apple.modelcatalogd  # downloads and tracks those models
+gui/com.apple.ModelCatalogAgent  # same, per account
+gui/com.apple.campo  # the Apple Intelligence Siri ("Siri AI"), kept running
+gui/com.apple.intelligenceflowd  # its planner
+gui/com.apple.intelligencecontextd  # its screen and app context
+gui/com.apple.generativeexperiencesd  # Writing Tools and summaries
+gui/com.apple.imageplaygroundd  # Image Playground and Genmoji
+gui/com.apple.visualintelligenced  # visual intelligence
+# Private Cloud Compute admits only devices whose Secure Enclave attests them.
+gui/com.apple.privatecloudcomputed
+
+com.apple.biometrickitd  # Touch ID: the tablet has no fingerprint sensor
+com.apple.nfcd  # no NFC controller
+com.apple.seld  # Apple Pay's embedded secure element, not on this tablet
+gui/com.apple.CommCenter  # cellular: no modem

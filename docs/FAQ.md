@@ -84,9 +84,9 @@ Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预�
 | 账户的 SecureToken | 不启用 | 默认账户只用密码校验登录；在“用户与群组”里新建的账户使用纯软件的 SecureToken（没有安全芯片保护，见 [SECURITY](../SECURITY.md)） |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
-| 后台服务 watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd、AppSSODaemon、msrpc.* | 关闭 | 这台平板上没有它们要用的硬件（如安全隔区）或服务；开着只会反复重启，还会让调用它们的程序一直等待。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
+| 后台服务：Apple 智能（神经网络引擎、私有云计算）、触控 ID、NFC 与 Apple Pay 安全元件、蜂窝网络，以及 watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd | 关闭 | 这台平板上没有它们要用的硬件（如神经网络引擎、指纹传感器、调制解调器、安全隔区）；开着只会占内存、反复重启，还会让调用它们的程序一直等待。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
 
-壁纸、屏幕保护程序、唤醒时要不要密码和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
+新账户的默认壁纸是系统自带的静态壁纸 Mac Blue：动态壁纸常驻约 164 MB 内存，其中约 100 MB 是显存。动态壁纸都还在，可以在系统设置里换回。屏幕保护程序、唤醒时要不要密码和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
 
 ## 怎么看版本
 

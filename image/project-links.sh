@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Shared Data directories (/usr/local/bin, /Applications, ...) hold only links to the project image, which a new boot bundle
 # replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash). On the running system, the
-# system jobs this tablet cannot run (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
+# jobs this tablet cannot run (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
 # seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups. The
 # list as last applied is kept on the Data volume, so that a job a later image no longer lists is enabled again. And
 # bluetoothd's scan enhancements stay on: with them off (as 0.11.0 seeded) Classic inquiry and pairing fail. Its GATT MTU is
@@ -30,27 +30,41 @@ for entry in "$root"/usr/local/bin/* "$root"/Applications/*; do
     esac
 done
 [ -z "$root" ] || exit 0
+# The list's labels without its comments; gui/ ones apply to every account's session.
+listed=" $(/usr/bin/sed -e 's/#.*//' "$jobs" | /usr/bin/tr -s '[:space:]' ' ') "
+uids=
+for home in /Users/*; do
+    uid=$(/usr/bin/stat -f %u "$home" 2>/dev/null) && [ "$uid" -ge 501 ] && uids="$uids $uid"
+done
+targets() {
+    case $1 in
+    gui/*) for uid in $uids; do printf 'gui/%s/%s\n' "$uid" "${1#gui/}"; done ;;
+    *) printf 'system/%s\n' "$1" ;;
+    esac
+}
 # Only jobs that this list disabled: launchd's overrides also hold the user's choices (Remote Login, Screen Sharing, ...).
-[ -f "$applied" ] && while read -r job; do
-    [ -n "$job" ] || continue
-    /usr/bin/grep -qxF "$job" "$jobs" ||
-        { /bin/launchctl enable "system/$job" && printf 'project-links: enabled %s\n' "$job"; }
-done < "$applied"
-disabled=$(/bin/launchctl print-disabled system)
-while read -r job; do
-    [ -n "$job" ] || continue
-    case $disabled in
-    *"\"$job\" => disabled"*) ;;
-    *) /bin/launchctl disable "system/$job" && printf 'project-links: disabled %s\n' "$job" ;;
-    esac
-    # A running one goes at the next boot: stopping watchdogd panics the kernel.
-    state=$(/bin/launchctl print "system/$job" 2>/dev/null) || continue
-    case $state in
-    *"state = running"*) ;;
-    *) /bin/launchctl bootout "system/$job" && printf 'project-links: removed %s\n' "$job" ;;
-    esac
-done < "$jobs"
-/bin/cp "$jobs" "$applied.new" && /bin/mv -f "$applied.new" "$applied"
+[ -f "$applied" ] && for job in $(/bin/cat "$applied"); do
+    case $listed in *" $job "*) continue ;; esac
+    for target in $(targets "$job"); do
+        /bin/launchctl enable "$target" && printf 'project-links: enabled %s\n' "$target"
+    done
+done
+for job in $listed; do
+    for target in $(targets "$job"); do
+        domain=${target%/*}
+        case $(/bin/launchctl print-disabled "$domain" 2>/dev/null) in
+        *"\"${target##*/}\" => disabled"*) ;;
+        *) /bin/launchctl disable "$target" && printf 'project-links: disabled %s\n' "$target" ;;
+        esac
+        # A running one goes at the next boot: stopping watchdogd panics the kernel.
+        state=$(/bin/launchctl print "$target" 2>/dev/null) || continue
+        case $state in
+        *"state = running"*) ;;
+        *) /bin/launchctl bootout "$target" && printf 'project-links: removed %s\n' "$target" ;;
+        esac
+    done
+done
+echo $listed > "$applied.new" && /bin/mv -f "$applied.new" "$applied"
 bt=/Library/Preferences/com.apple.MobileBluetooth.debug
 /usr/bin/defaults read "$bt" ScanEnhancements 2>/dev/null | /usr/bin/grep -q DisableScanEnhancements &&
     /usr/bin/defaults delete "$bt" ScanEnhancements && printf 'project-links: %s ScanEnhancements removed\n' "$bt"
