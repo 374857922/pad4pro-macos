@@ -26,7 +26,7 @@ def run(listed, applied=None, overrides=(), uids=()):
         (tmp / 'state/overrides').write_text(''.join(f'{job}\n' for job in overrides))
         (tmp / 'launchctl').write_text(LAUNCHCTL)
         (tmp / 'launchctl').chmod(0o755)
-        (tmp / 'defaults').write_text('#!/bin/sh\nexit 1\n')
+        (tmp / 'defaults').write_text('#!/bin/sh\nprintf \'defaults %s\\n\' "$*" >> "$STATE/calls"\nexit 1\n')
         (tmp / 'defaults').chmod(0o755)
         (tmp / 'relocated').write_text('')
         for uid in uids:
@@ -50,6 +50,11 @@ def run(listed, applied=None, overrides=(), uids=()):
 
 
 class DisabledJobs(unittest.TestCase):
+    def test_screen_sharing_offers_no_high_performance_mode(self):
+        calls, _ = run([])
+        self.assertIn('defaults write /Library/Preferences/com.apple.ScreenSharingServer hostSettings -dict-add '
+                      'preventHighPerformanceConnections -bool true', calls)
+
     def test_a_job_the_list_no_longer_has_is_enabled(self):
         calls, record = run(['a.job'], applied=['a.job', 'dropped.job'], overrides=['a.job', 'dropped.job'])
         self.assertIn('enable system/dropped.job', calls)

@@ -7,7 +7,9 @@
 # list as last applied is kept on the Data volume, so that a job a later image no longer lists is enabled again. And
 # bluetoothd's scan enhancements stay on: with them off (as 0.11.0 seeded) Classic inquiry and pairing fail. Its GATT MTU is
 # 512: the detached keyboard cover's HID report map is 567 bytes, over ATT's 512-byte attribute limit, and at an MTU of 517
-# bluetoothd hands HID only the first 516 bytes, while at 512 it reads the whole map.
+# bluetoothd hands HID only the first 516 bytes, while at 512 it reads the whole map. Screen Sharing's High Performance mode
+# needs an HEVC 4:4:4 encoder and the video encoder does Main and Main 10 only; with preventHighPerformanceConnections set,
+# screensharingd leaves High Performance out of what it offers viewers, which then connect in Standard mode.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -70,3 +72,7 @@ bt=/Library/Preferences/com.apple.MobileBluetooth.debug
     /usr/bin/defaults delete "$bt" ScanEnhancements && printf 'project-links: %s ScanEnhancements removed\n' "$bt"
 /usr/bin/defaults read "$bt" GATT 2>/dev/null | /usr/bin/grep -q 'MTU = 512;' ||
     { /usr/bin/defaults write "$bt" GATT -dict-add MTU -int 512 && printf 'project-links: %s GATT MTU 512\n' "$bt"; }
+ss=/Library/Preferences/com.apple.ScreenSharingServer
+/usr/bin/defaults read "$ss" hostSettings 2>/dev/null | /usr/bin/grep -q 'preventHighPerformanceConnections = 1;' ||
+    { /usr/bin/defaults write "$ss" hostSettings -dict-add preventHighPerformanceConnections -bool true &&
+        printf 'project-links: %s preventHighPerformanceConnections\n' "$ss"; }
