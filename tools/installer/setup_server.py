@@ -225,15 +225,15 @@ class Server(tablet.Events):
 
     def online(self):
         try:
-            return json.loads(self.erhai_net('status')).get('connected', False)
+            status = json.loads(self.erhai_net('status'))
+            return status.get('state') == 'COMPLETED' and bool(status.get('ip'))
         except (RuntimeError, ValueError, AttributeError):
             return False
 
     def erhai_net(self, *args):
         env = dict(os.environ)
-        country = tablet.wifi_country(self.region)
-        if country:
-            env['ERHAI_WIFI_COUNTRY'] = country
+        if self.region:
+            env['ERHAI_REGION'] = self.region
         result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                                 timeout=120)
         self.report(f'erhai-net {args[0]}: exit {result.returncode}')

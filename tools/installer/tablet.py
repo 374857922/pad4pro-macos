@@ -65,10 +65,6 @@ def recipe(region):
             f'language = "{language}"\nlocale = "{locale}"\ntime_zone = "{zone}"\n')
 
 
-def wifi_country(region):
-    return REGIONS[region][1].rsplit('_', 1)[1] if region in REGIONS else None
-
-
 def menu_entry():
     """The boot menu entry that starts the installer from the ESP."""
     return (f'\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\npath = "/{DIR}/Image"\n'

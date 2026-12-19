@@ -458,7 +458,7 @@ class TabletFlows(unittest.TestCase):
                 format_event = next(e for e in t.events if e[0] == 'format')
                 self.assertEqual(format_event[2], str(t.table.part('macos_esp').first))
 
-    def test_region_sets_language_time_zone_and_wifi_country(self):
+    def test_region_sets_language_and_time_zone(self):
         t, _ = self.install('android-macos', self.tablet(), events=None)
         self.assertIn('language = "zh-Hans"', t.assembly.recipes[0])
         self.assertIn('time_zone = "Asia/Shanghai"', t.assembly.recipes[0])
@@ -466,7 +466,6 @@ class TabletFlows(unittest.TestCase):
         for region, (language, locale, zone) in tablet.REGIONS.items():
             text = tablet.recipe(region)
             self.assertIn(f'locale = "{locale}"', text)
-            self.assertEqual(tablet.wifi_country(region), locale[-2:])
             self.assertEqual(seed_settings.localization(tomllib.loads(text)['settings'])[1], locale)
 
     def test_a_stop_after_every_write_resumes(self):
@@ -738,7 +737,7 @@ class Protocol(unittest.TestCase):
         net = flows.dir / 'erhai-net'
         net.write_text('#!/bin/sh\ncase "$1" in\n'
                        'scan) echo \'{"ssid":"home","signal":3,"secure":true}\';;\n'
-                       'status) echo \'{"connected":false}\';;\n'
+                       'status) echo \'{"state":"DISCONNECTED","ssid":"","ip":""}\';;\n'
                        'connect) [ "$3" = right ] || { echo auth; exit 1; };;\nesac\n')
         net.chmod(0o755)
         sent = []
