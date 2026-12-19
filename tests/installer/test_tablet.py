@@ -549,6 +549,14 @@ class TabletFlows(unittest.TestCase):
         self.assertNotIn('format', [e[0] for e in t.events])
         self.assertIn('locale = "en_GB"', t.assembly.recipes[-1])
 
+    def test_update_is_offered_only_with_the_install_time_scan(self):
+        app = tablet.TabletInstaller.__new__(tablet.TabletInstaller)
+        app.installed_layout = lambda: 'android-macos'
+        from_computer = dict(version={'version': '0.13.1'}, identity=True, scan=False)
+        self.assertNotIn('update', app.modes(esp=from_computer))
+        self.assertIn('reinstall-macos', app.modes(esp=from_computer))
+        self.assertIn('update', app.modes(esp=dict(from_computer, scan=True)))
+
     def test_update_writes_the_esp_files_and_keeps_boot_a_and_the_system(self):
         t, _ = self.install('android-macos')
         boot = self.boot_a(t)

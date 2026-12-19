@@ -198,6 +198,9 @@ class TabletInstaller(main.Installer):
                         except json.JSONDecodeError:
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
+                # What an update rebuilds BOOT.BIN from without reading the system disk; an installation from a
+                # computer before 0.14.0 did not record it.
+                found['scan'] = (root / 'EFI/DARWIN/scan/disk.json').is_file()
                 if 'backup' in found:
                     android = root / BACKUP / 'android'
                     found['android'] = all((android / (name + '.img')).is_file() for name in main.TRIPLET)
@@ -220,7 +223,7 @@ class TabletInstaller(main.Installer):
         esp = self.read_esp() if esp is None else esp
         installed = self.installed_layout()
         found = []
-        if installed and esp.get('version') and esp.get('identity'):
+        if installed and esp.get('version') and esp.get('identity') and esp.get('scan'):
             found.append('update')
         if installed and esp.get('identity'):
             found.append('reinstall-macos')
