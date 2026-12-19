@@ -5,11 +5,11 @@
 
 ## 支持哪些机型
 
-一加平板 2 Pro（OPD2413）的 12 GB 和 16 GB 内存版本，256 GB 和 512 GB 存储都可以装；8 GB 内存的版本不支持。刷了海外版 OxygenOS 的 OPD2413（项目号 24976）也能装。同一个安装包适用于 12 GB 和 16 GB 机型；256 GB 机型构建时要加 `--disk-gib 256`。要求的完整清单见[准备](INSTALL.md#准备)。
+一加平板 2 Pro（OPD2413）的 12 GB 和 16 GB 内存版本，256 GB 和 512 GB 存储都可以装；8 GB 内存的版本不支持。刷了海外版 OxygenOS 的 OPD2413（项目号 24976）也能装。安装器从平板读出容量和内存，不用另外选择。要求的完整清单见[准备](INSTALL.md#准备)。
 
-OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）是社区适配的型号，维护者没有实机验证。它们和一加平板 2 Pro 是同一块主板，构建时分别加 `--model opd2409`、`--model opd2415`。
+OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）是社区适配的型号，维护者没有实机验证。它们和一加平板 2 Pro 是同一块主板，平板上的安装器自动认出型号；电脑路线构建时分别加 `--model opd2409`、`--model opd2415`。
 
-安装器怎么认型号：项目号跟着刷入的 Android 版本走（刷了海外版 OxygenOS 的 OPD2413 也报 24976），不能用来区分型号；原厂分区表里 `super` 分区的结束位置各型号不同，刷系统也不会改，安装器按它认型号，再核对项目号是不是这个型号的。预览开头的 `Model: …` 一行就是认出的型号。安装包按型号构建，型号不符时安装器拒绝并提示该加的 `--model`。
+安装器怎么认型号：项目号跟着刷入的 Android 版本走（刷了海外版 OxygenOS 的 OPD2413 也报 24976），不能用来区分型号；原厂分区表里 `super` 分区的结束位置各型号不同，刷系统也不会改，安装器按它认型号，再核对项目号是不是这个型号的。平板上安装时，欢迎屏的“型号”一行就是认出的型号。电脑路线的安装包按型号构建，型号不符时安装器拒绝并提示该加的 `--model`。
 
 | 型号 | 项目号 | `super` 结束扇区 |
 | --- | --- | --- |
@@ -23,22 +23,30 @@ OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）是社区适配的型�
 
 全新安装会清空 Android、Linux 和 macOS 的全部用户数据，安装器只备份分区表和启动分区，见[安装](INSTALL.md#安装)。
 
-能装回原厂 Android：用安装时存在电脑上的备份运行 `tools/install restore-android`，会再擦一次 Android 数据，见[恢复 Android](INSTALL.md#恢复-android)。为此要保留整个 `--work` 目录和安装包，Bootloader 保持解锁。
+能装回原厂 Android：安装器把备份存在 ESP 上，在安装环境里选“恢复 Android”，会再擦一次 Android 数据，见[恢复 Android](INSTALL.md#恢复-android)。Bootloader 保持解锁。从电脑安装的平板用电脑上 `--work` 里的备份运行 `tools/install restore-android`。
 
-## 为什么要自己构建，不提供下载
+## 为什么不提供系统镜像下载
 
-最终的安装包（以及其中的 `BOOT.BIN`、内核集合和系统盘）不能分发：
+本项目只发布源码、安装环境 `installer.img` 和不含 Apple 文件的预构建包。Apple 的文件由平板在安装时自己从 Apple 的服务器下载，内核集合、系统盘和启动载荷在平板上就地组装，所以没有可供下载的系统镜像。
+
+组装出的系统（`BOOT.BIN`、内核集合和系统盘）不能分发：
 
 - 它们含 Apple 的文件。macOS 的系统文件由你在本地从 Apple 获取，受 Apple 的软件许可协议约束；本仓库不包含、也不分发 Apple 的文件，是否符合 Apple 的许可由你自己确认。
 - 它们把许可互不兼容的代码链在了一起。几个取自 Linux 的驱动是 GPL-2.0-only，编进内核集合后和 APSL-2.0 的 XNU、Apple 自己的内核扩展链接在一起，这样的组合不能再分发；具体文件列在 [NOTICE](../NOTICE)。
 
-Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预构建包，用 `--prebuilt auto` 构建时不需要 Xcode、KDK 和 Docker，但仍要从 Apple 下载系统文件并在本地组装，见[构建安装包](INSTALL.md#构建安装包)。预构建包里有什么、怎样核对，见[架构](ARCHITECTURE.md#预构建包)。
+Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链接过；平板上的安装器和电脑路线的 `--prebuilt auto` 都用它。预构建包里有什么、怎样核对，见[架构](ARCHITECTURE.md#预构建包)。
+
+## 没有 Linux 电脑能装吗
+
+能。安装在平板上完成，电脑只运行一次 `fastboot boot installer.img`，Windows、macOS 和 Linux 上 Google 的 platform-tools 都可以，之后下载、组装和写盘都由平板自己做，见[安装](INSTALL.md#安装)。平板要连能上网的 Wi‑Fi。
+
+只有电脑路线（自定账户和分区、换 macOS 版本并保留数据、源码构建）要 x86_64 Linux，见[构建](BUILD.md)。
 
 ## 能用 App Store 和 iCloud 吗
 
 可以。Apple 账户、App Store 和基础 iCloud 服务（推送、日历、查找、iCloud 云盘等）都能用。平板没有 Apple 的安全芯片，依赖它的 iCloud 高级数据保护和 FileVault 不支持。
 
-系统在线更新不能用：系统是在你的电脑上按固定的 macOS 版本组装的。本项目换 macOS 版本时要重装 macOS，例如 0.13.0 换成了 26C62，从更早的版本升级要只重装 macOS 或全新安装，见[升级](INSTALL.md#升级)。
+系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，用电脑路线的 `tools/install update` 换系统并保留数据，或者只重装 macOS，见[升级](INSTALL.md#升级)。
 
 应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
 
@@ -46,11 +54,11 @@ Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预�
 
 账户 `erhai`，密码 `yzddmr6`，是管理员。开机跳过设置助理，自动登录进桌面。
 
-装好以后请在“终端”里运行 `passwd` 改掉密码。也可以在构建时用 `--recipe` 换成自己的账户设置，见[构建说明](BUILD.md#自定义账户与文件)。构建输出和安装包里有账户数据，请留在自己的电脑上。
+装好以后请在“终端”里运行 `passwd` 改掉密码。电脑路线可以在构建时用 `--recipe` 换成自己的账户设置，见[构建说明](BUILD.md#自定义账户与文件)。构建输出和安装包里有账户数据，请留在自己的电脑上。
 
 ## 装坏了怎么救
 
-安装器出错就停下，不重试写盘，并且写盘之前已经把分区表和启动分区备份到电脑上的 `--work`。原厂引导程序不会被改动，平板总能进 fastboot。按平板现在的状态，在[恢复](INSTALL.md#恢复)里找对应的一节；工具打印的错误信息在[出错信息](INSTALL.md#出错信息)里查。自己解决不了时，保留整个 `--work` 目录，带上安装器的完整输出提 Issue，见[怎么取日志](#怎么取日志)。
+安装器出错就停下，写盘之前已经把分区表和启动分区备份到 ESP 上。原厂引导程序不会被改动，平板总能进 fastboot，总能再运行一次 `fastboot boot installer.img`，中断的安装从停下的地方接着做。按平板现在的状态，在[恢复](INSTALL.md#恢复)里找对应的一节；出错屏怎么看见[出错时](INSTALL.md#出错时)。自己解决不了时，带上出错屏的原因和 `EFI/erhai-installer/install.log` 提 Issue，见[怎么取日志](#怎么取日志)。
 
 ## 哪些不能用，有哪些限制
 
@@ -80,7 +88,7 @@ Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预�
 | 开机设置向导、键盘设置助理 | 跳过 | 装完开机就能直接用 |
 | 界面语言、输入法 | 简体中文，另开简体拼音（默认仍是 ABC） | 跳过了本该选语言的设置助理，所以默认用中文；可在“系统设置 → 通用 → 语言与地区”和“键盘 → 输入法”里改 |
 | 自动登录 `erhai`，管理员 | 开 | 同上 |
-| Wi‑Fi 监管国家码 | 中国（CN） | 由构建时的语言区域决定，装好后在系统设置里改地区不影响它。在别的国家使用时，构建时用 `--recipe` 设 `locale`，见[构建说明](BUILD.md#自定义账户与文件) |
+| Wi‑Fi 监管国家码 | 中国（CN） | 由安装时选的语言与地区决定（电脑路线由 recipe 的 `locale` 决定，见[构建说明](BUILD.md#自定义账户与文件)），装好后在系统设置里改地区不影响它。在别的国家使用时，安装时选对应的地区 |
 | 账户的 SecureToken | 不启用 | 默认账户只用密码校验登录；在“用户与群组”里新建的账户使用纯软件的 SecureToken（没有安全芯片保护，见 [SECURITY](../SECURITY.md)） |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
@@ -106,7 +114,7 @@ Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预�
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
 - **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、看门狗或启动守卫的复位），后者是重启前的内核日志。
 - **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
-- **安装或升级出错**：附上 `tools/install` 在终端里的完整输出。不要附上 `--work` 里的备份文件。
+- **安装或升级出错**：附上出错屏的“停在”和原因，以及 ESP 上的 `EFI/erhai-installer/install.log`（取法见[提 Issue](INSTALL.md#提-issue)）；电脑路线附上 `tools/install` 在终端里的完整输出。不要附上备份文件。
 
 附上之前去掉序列号、Wi‑Fi 名称、账户等个人信息。安全问题不要公开提 Issue，见[安全说明](../SECURITY.md)。
 

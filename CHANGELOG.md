@@ -7,19 +7,26 @@
 
 2026-12-19
 
-本版是功能更新：`tools/install update` 换系统时保留数据；修好默认系统起不来时反复重启的问题；U 盘等 USB 外设、80 W 快充；新增 OPPO Pad 4 Pro 与 OnePlus Pad 3 两个社区适配的型号。从 `0.13.x` 可以直接用 `tools/install update` 升级，用户文件和设置保留。
+本版是功能更新：安装改在平板上完成，电脑只运行一条 `fastboot boot`，含 Ubuntu 的布局一并装好 Ubuntu；`tools/install update` 换系统时保留数据；修好默认系统起不来时反复重启的问题；U 盘等 USB 外设、80 W 快充；Blender 和 Telegram 的 Metal 兼容修复；新增 OPPO Pad 4 Pro 与 OnePlus Pad 3 两个社区适配的型号。从 `0.13.x` 升级见文末的“升级”。
 
+- **在平板上安装**：从 Release 下载 `installer.img`，在任意系统的电脑上运行 `fastboot boot installer.img`，之后在平板的触控界面上选布局和语言地区、连 Wi‑Fi、按住确认，平板自己从 Apple 下载系统文件、在 `macos` 分区上就地组装系统盘并写盘。不再需要 x86_64 Linux 电脑、KVM 和本地构建；电量低于 30% 且没接充电器时不开始。中途断电或复位后，再运行同一条命令即可从停下的地方接着装。出错时屏幕写明停在哪一步和原因，日志在 ESP 的 `EFI/erhai-installer/install.log`。见[安装](docs/INSTALL.md#安装)。
+- **开机菜单“安装与更新”**：从 ESP 启动同一个安装环境，不用电脑就能更新到新版本（数据保留）、重装 macOS 或恢复 Android。安装器的备份存在 ESP 上，不再下载到电脑。macOS 连续两次起不来时，菜单默认选中这一项。
+- **自动安装 Ubuntu**：含 Ubuntu 的布局，安装器下载 Ubuntu 项目的 v1.0.2（Ubuntu Desktop 26.04，约 4.5 GB）并装好，连同启动切换组件，不再需要手工准备镜像和刷写。
+- **电脑路线**：`tools/build bundle` 和 `tools/install` 照旧可用，说明移到[构建](docs/BUILD.md)，供开发者构建自己的版本、自定账户和分区大小。
 - **换系统保留数据**：macOS 版本或系统卷内容变了时，`tools/install update` 在原容器里换掉系统卷和 Preboot 卷，Data 卷（账户、文件、设置）不动。写入分四步，任何一步中断，系统都保持升级前的状态。`--reinstall-system` 用同一版本重装系统并保留数据，可用于修复。不支持换回更老的 macOS 版本。
 - **启动失败不再反复重启**：失败次数改存到 `macos_nvram` 分区。默认系统连续两次起不来时，先试上一版启动文件，再停在开机菜单，空闲 15 秒后进入另一个系统。原因是原厂固件每次开机会清掉原先存放计数的 PMIC 字节中的一位。装了 Ubuntu 的，升级后在 Ubuntu 里重新执行一次 `tools/boot-switch/linux/install`。
 - **USB 外设**：USB 控制器的传输完成事件改走接了中断线的 0 号中断器，U 盘、外接硬盘等不再每次等待超时（#378）。感谢 @kevin808 定位。
 - **80 W 快充**：接 80 W 及以上的 SUPERVOOC 充电器时最高 80 W，充电曲线和过流门限与海外版原厂一致；67 W 充电器的行为不变。
-- **型号**：OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）作为社区适配的型号加入，维护者未实机验证。安装器按分区表认出型号，构建时加 `--model`。感谢 @cescqh-cloud、@nadelacruz-00 的适配。
-- **后台服务**：这台硬件做不到的服务不再启动：Apple 智能（需要神经网络引擎）、触控 ID、NFC 与 Apple Pay、蜂窝网络。新装系统默认使用静态壁纸。
+- **型号**：OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）作为社区适配的型号加入，维护者未实机验证。安装器按分区表认出型号；电脑路线构建时加 `--model`。感谢 @cescqh-cloud、@nadelacruz-00 的适配。
+- **后台服务**：Apple 智能的基础模型不再下载，相关功能显示模型不可用：模型是为神经网络引擎构建的，这台平板上能否运行没有依据。SMB 文件共享用到的 RPC 服务和企业单点登录服务不再被停用，升级后自动恢复。新装系统默认使用静态壁纸。
+- **Metal**：Blender 的 EEVEE 渲染和界面文字、Telegram 不再因着色器编译失败而无法显示或退出：3.0 以下的 Metal 着色语言按 macOS 平台编译，按引用传入的结构体数组按元素大小校验，并能读取格式 2.2 的 metallib（#407、#406）。
 - **屏幕共享**：不再提供需要 HEVC 4:4:4 编码的高性能模式，连接走标准模式，不再黑屏（#210）。
 - **缩放显示**：非 200% 缩放下，四条显示管线各取自己那段像素，交界处不再出现接缝；缩放滤波改用原厂的系数表（#289）。感谢 @BapiGso。
 - **ADSP 内存**：启动时完整预留 ADSP 固件区，修复部分机器上磁吸键盘和电池读数不可用。感谢 @treant5612（#398）。
 - **色彩**：屏幕按 Display P3 的标称原色描述，广色域内容不再被压成 sRGB。感谢 @Jack4A（#397）。
 - **开机菜单**：右上角显示作者 ID。
+
+**升级**：从 `0.13.x` 升级，在电脑上用本版源码构建安装包后运行 `tools/install update`，用户文件和设置保留，见[构建：从电脑升级](docs/BUILD.md#从电脑升级)；装了 Ubuntu 的，升级后在 Ubuntu 里再执行一次 `tools/boot-switch/linux/install`。也可以 `fastboot boot` 本版的 `installer.img`，在欢迎屏选“重装 macOS”（清空 macOS 上的数据，Android 和 Ubuntu 保留）或“全新安装”。0.13.x 是从电脑安装的，ESP 上没有平板更新要用的系统扫描结果，所以平板上的“更新”从本版装好的系统开始可用。
 
 ## 0.13.1
 

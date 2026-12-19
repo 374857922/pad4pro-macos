@@ -83,52 +83,50 @@
 
 **准备**
 
-- 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader；OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415）为社区适配，构建时加 `--model`
-- x86_64 Linux 主机（可用 KVM，Python 3.12 或更新），预留 35 GiB 构建空间；首次构建从 Apple 服务器下载约 13 GiB 系统文件。使用 Release 的预构建包，无需 Docker、Xcode 与 Apple 账户，完整要求见[准备](docs/INSTALL.md#准备)
-- USB-C 数据线
-- 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的源码（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装
+- 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader；OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415）为社区适配，安装器自动识别型号
+- 一台装有 Google [Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（`fastboot`）的电脑，Windows、macOS 或 Linux 均可，无需 Linux 主机；一根 USB-C 数据线
+- 可以上网的 Wi‑Fi：平板从 Apple 服务器下载约 13 GiB 系统文件，含 Ubuntu 的布局另下载约 4.5 GB 的 Ubuntu
+- 充电器；电量低于 30% 且未接充电器时不能开始，完整要求见[准备](docs/INSTALL.md#准备)
+- 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的附件 `installer.img`
 
-> 安装将**清除平板上的全部数据**（Android、Linux、macOS），请提前备份。[用 update 升级](docs/INSTALL.md#用-update-升级)保留 macOS 上的文件和设置。
+> 安装将**清除平板上的全部数据**（Android、Linux、macOS），请提前备份。[在平板上更新](docs/INSTALL.md#升级)保留 macOS 上的文件和设置。
 
-将平板置于 fastboot 模式，并通过数据线连接主机。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
+将平板置于 fastboot 模式，并通过数据线连接电脑。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
 
-1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`；256 GB 机型须加 `--disk-gib 256`，OPD2409 与 OPD2415 须加 `--model opd2409` 或 `--model opd2415`。
-
-   ```sh
-   tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
-   ```
-
-2. **安装**：不带 `--erase-android` 时仅预览操作，不写入；确认无误后加上该参数执行。安装器在写入前会将分区表与启动分区备份到主机。
+1. **启动安装环境**：安装环境只在内存中运行，这一步不写入平板。
 
    ```sh
-   python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
-     --layout macos --work /path/to/private-install --erase-android
+   fastboot -s DEVICE_SERIAL boot installer.img
    ```
 
-3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。默认账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。
+2. **在平板上安装**：在触控界面上依次选择布局（仅 macOS、Android + macOS、Ubuntu + macOS 或 Android + Ubuntu + macOS）与语言地区、连接 Wi‑Fi，确认屏按住 2 秒开始。平板自行下载、组装并写入；含 Ubuntu 的布局同时装好 Ubuntu。写入前，安装器将分区表与启动分区备份到 ESP。
 
-多系统安装、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)。
+3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。默认账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于更新、重装 macOS 与恢复 Android。
+
+多系统、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)；在电脑上构建与安装，见[构建](docs/BUILD.md)。
 
 ## 常见问题
 
 - [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存，OPD2409 与 OPD2415 为社区适配；支持自定义 Android / Linux 分区大小）
-- [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可用主机备份运行 `tools/install restore-android` 恢复）
-- [为什么要自己构建，不提供下载](docs/FAQ.md#为什么要自己构建不提供下载)（含 Apple 文件与 GPL/APSL 链接限制，安装包不可分发；Release 提供不含 Apple 文件的预构建包）
+- [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可在“安装与更新”中选择“恢复 Android”）
+- [为什么不提供系统镜像下载](docs/FAQ.md#为什么不提供系统镜像下载)（Apple 的文件由平板在安装时自行下载并本机组装；组装结果含 Apple 文件与 GPL/APSL 链接限制，不可分发；Release 提供不含 Apple 文件的安装环境与预构建包）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）
-- [如何升级到新版本](docs/INSTALL.md#升级)（构建新安装包后运行 `tools/install update`，保留用户文件与设置；`stage0` 或 UEFI 有更新时会自动无损重挂 `boot_a`；更换 macOS 版本时需只重装 macOS）
-- [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot，并有自动回退与续跑恢复）
+- [如何升级到新版本](docs/INSTALL.md#升级)（在“安装与更新”中选择“更新”，保留用户文件与设置；0.13.x 与更换 macOS 版本时用电脑上的 `tools/install update`）
+- [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot 重新启动安装环境，并有自动回退与续跑恢复）
 
 完整问答见 [FAQ](docs/FAQ.md)。遇到问题请提交 [Issue](../../issues)；参与开发请阅读 [CONTRIBUTING](CONTRIBUTING.md)；安全问题请见 [SECURITY](SECURITY.md)。
 
 ## 工作原理
 
 ```text
-电脑（x86_64 Linux）
-│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；
-│        预构建模式下加 Release 的预构建包，源码构建时加 SDK、KDK 和本仓源码
-│
-├─▶ tools/build    在本地组装安装包（只供自用，不可分发）
-└─▶ tools/install  经 USB 写入平板
+电脑（任意系统，Google platform-tools）
+└─▶ fastboot boot installer.img（只运行一次）
+                       │
+                       ▼
+安装环境（installer.img，在平板的内存里运行）
+│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；Release 的预构建包；
+│        含 Linux 的布局另加 Ubuntu 项目 Release 的根文件系统
+└─▶ 在 macos 分区上就地组装系统盘，写 ESP 和 Ubuntu，最后写 boot_a
                        │
                        ▼
 一加平板 2 Pro

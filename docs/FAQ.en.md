@@ -5,11 +5,11 @@
 
 ## Which devices are supported
 
-The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. One bundle serves both 12 GB and 16 GB models; on the 256 GB model the build needs `--disk-gib 256`. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
+The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The installer reads the capacity and memory from the tablet; there is nothing to choose. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
 
-The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; build for them with `--model opd2409` or `--model opd2415`.
+The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; the installer on the tablet recognises the model by itself, and on the computer route the build takes `--model opd2409` or `--model opd2415`.
 
-How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and flashing a system does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. The `Model: …` line at the start of the preview is the model it recognized. A bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
+How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and flashing a system does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
 | Model | Project ID | Last sector of `super` |
 | --- | --- | --- |
@@ -23,22 +23,30 @@ The installer accepts only these models with their stock partition tables and re
 
 A fresh installation erases all user data of Android, Linux and macOS; the installer backs up only the partition table and the boot partitions. See [Installation](INSTALL.en.md#installation).
 
-You can go back to stock Android: `tools/install restore-android` uses the backups the installation left on the computer and erases the Android data once more; see [Restoring Android](INSTALL.en.md#restoring-android). Keep the whole `--work` directory and the bundle for this, and keep the bootloader unlocked.
+You can go back to stock Android: the installer keeps its backup on the ESP; choose "Restore Android" in the installation environment, which erases the Android data once more; see [Restoring Android](INSTALL.en.md#restoring-android). The bootloader stays unlocked. A tablet installed from a computer uses the backup in the computer's `--work` with `tools/install restore-android`.
 
-## Why do I have to build it myself instead of downloading it
+## Why is there no system image to download
 
-The final bundle (and the `BOOT.BIN`, kernel collection and system disk in it) cannot be distributed:
+This project publishes only the source, the installation environment `installer.img` and prebuilt archives without Apple files. The tablet downloads Apple's files from Apple's servers itself during installation and assembles the kernel collection, the system disk and the boot payload in place, so there is no system image to download.
+
+The assembled system (`BOOT.BIN`, the kernel collection and the system disk) cannot be distributed:
 
 - It contains Apple's files. You obtain macOS's system files from Apple on your own computer, under Apple's software license agreements; this repository neither contains nor distributes Apple's files, and confirming that your use complies with Apple's license is up to you.
 - It links code under incompatible licenses. A few drivers taken from Linux are GPL-2.0-only; in the kernel collection they are linked with the APSL-2.0 XNU and Apple's own kernel extensions, and such a combination cannot be redistributed. The files are listed in [NOTICE](../NOTICE).
 
-The Release provides prebuilt archives that contain no Apple files and were never linked with Apple's kernel extensions. Building with `--prebuilt auto` needs no Xcode, KDK or Docker, but still downloads the system files from Apple and assembles them locally; see [Building the bundle](INSTALL.en.md#building-the-bundle). What the prebuilt archives hold and how they are checked is in [Architecture](ARCHITECTURE.en.md#prebuilt-archives).
+The Release's prebuilt archives contain no Apple files and were never linked with Apple's kernel extensions; the installer on the tablet and the computer route's `--prebuilt auto` both use them. What the prebuilt archives hold and how they are checked is in [Architecture](ARCHITECTURE.en.md#prebuilt-archives).
+
+## Can I install without a Linux computer
+
+Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
+
+Only the computer route (a custom account and partitions, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
 
 ## Can I use the App Store and iCloud
 
 Yes. The Apple Account, the App Store and core iCloud services (push, Calendar, Find My, iCloud Drive and others) work. The tablet has no Apple security chip, so iCloud Advanced Data Protection and FileVault, which depend on it, are not supported.
 
-Over-the-air system updates do not work: the system is assembled on your computer for one fixed macOS version. When this project moves to another macOS version, macOS has to be reinstalled; for example 0.13.0 moved to 26C62, and upgrading from an earlier version means reinstalling macOS only or installing afresh. See [Upgrade](INSTALL.en.md#upgrade).
+Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, the computer route's `tools/install update` replaces the system and keeps the data, or macOS is reinstalled; see [Upgrade](INSTALL.en.md#upgrade).
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
@@ -46,11 +54,11 @@ Apps can be installed as arm64 downloads from their developers' websites, includ
 
 Account `erhai`, password `yzddmr6`, an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
 
-After installation, change the password by running `passwd` in Terminal. You can also replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
+After installation, change the password by running `passwd` in Terminal. On the computer route you can replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
 
 ## How do I rescue a broken installation
 
-The installer stops at the first error without retrying writes, and it has backed up the partition table and the boot partitions to `--work` on the computer before writing. The stock bootloaders are never changed, so the tablet can always enter fastboot. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); look up the messages the tools print under [Messages](INSTALL.en.md#messages). If you cannot solve it, keep the whole `--work` directory and open an issue with the installer's full output; see [How to collect logs](#how-to-collect-logs).
+The installer stops at an error, and it has backed up the partition table and the boot partitions to the ESP before writing. The stock bootloaders are never changed, so the tablet can always enter fastboot and run `fastboot boot installer.img` again, and a stopped installation carries on where it stopped. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); how to read the error screen is under [When something goes wrong](INSTALL.en.md#when-something-goes-wrong). If you cannot solve it, open an issue with the error screen's reason and `EFI/erhai-installer/install.log`; see [How to collect logs](#how-to-collect-logs).
 
 ## What does not work, and what are the limitations
 
@@ -80,7 +88,7 @@ Only what had to change:
 | Setup Assistant, Keyboard Setup Assistant | Skipped | So the tablet is usable straight after installation |
 | Language, input sources | Simplified Chinese, with Pinyin – Simplified added (ABC stays selected) | Setup Assistant, where you would pick a language, is skipped, so Chinese is the default; change it in System Settings → General → Language & Region and Keyboard → Text Input |
 | Automatic login as `erhai`, administrator | On | Same as above |
-| Wi‑Fi regulatory country | China (CN) | Set from the build's language region; changing the region in System Settings later does not affect it. To use the tablet in another country, set `locale` with `--recipe` at build time; see the [build guide](BUILD.en.md#custom-account-and-files) |
+| Wi‑Fi regulatory country | China (CN) | Set from the language and region chosen at installation (on the computer route, from the recipe's `locale`; see the [build guide](BUILD.en.md#custom-account-and-files)); changing the region in System Settings later does not affect it. To use the tablet in another country, choose that region at installation |
 | SecureToken for the account | Not enabled | The default account logs in with the password check only; accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)) |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
@@ -106,7 +114,7 @@ When you open an issue, include the version, the installation layout (`--layout`
 - **Kernel log**: `sudo dmesg > ~/Desktop/kernel-log.txt`.
 - **The tablet restarted by itself**: soon after the restart, run `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` and `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt` and attach both files: the first says how the last session ended (an orderly restart, a kernel panic, a watchdog or boot-guard reset), the second is the kernel log from before the restart.
 - **The desktop suddenly returns to the login window**: WindowServer exited; it is not a restart. Attach the `WindowServer` report from `/Library/Logs/DiagnosticReports` with the matching time and the system log for that period.
-- **Installation or upgrade errors**: attach the complete terminal output of `tools/install`. Do not attach the backup files in `--work`.
+- **Installation or upgrade errors**: attach the error screen's "Stopped at" and reason, and `EFI/erhai-installer/install.log` from the ESP (see [Opening an issue](INSTALL.en.md#opening-an-issue)); on the computer route, the complete terminal output of `tools/install`. Do not attach backup files.
 
 Remove personal information such as serial numbers, Wi‑Fi network names and account names before attaching. Do not report security problems in public issues; see [security](../SECURITY.en.md).
 
