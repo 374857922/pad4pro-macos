@@ -2537,4 +2537,8 @@ paths = [
 ]
 run = "python3 -m unittest tests/build/test_prebuilt.py"
 
-
+[[test]]
+name = "installer-ui-protocol"
+paths = ["boot/installer/ui/", "pins/installer-ui.lock.toml"]
+run = 'boot/installer/ui/test-protocol "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}/onepluspad-2pro-macos/installer-ui"'
+timeout = 900
