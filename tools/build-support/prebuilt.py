@@ -789,15 +789,9 @@ def _write_install_tar(root, entries, dest_tar):
     tmp.replace(dest_tar)
 
 
-def hydrate(source, inputs, output, build):
-    """Download (if needed), verify, and unpack prebuilt archives into output with valid build stamps."""
-    output, inputs = Path(output).resolve(), Path(inputs).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    dist = resolve_source(source, inputs)
-    manifest = verify_clean_prebuilt(dist)
-    _check_manifest_compatibility(manifest, build)
-
-    comp = manifest['components']
+def unpack(dist, output):
+    """Unpack the verified archives in DIST into OUTPUT, with the stock Wi-Fi firmware and the install tars beside them."""
+    output = Path(output)
     for rel in ('graphics', 'utilities/install', 'wifi/install', 'rotate/install',
                 'native-kexts', 'persistent-kexts', 'prebuilt-host-tools'):
         shutil.rmtree(output / rel, ignore_errors=True)
@@ -825,6 +819,18 @@ def hydrate(source, inputs, output, build):
     _write_install_tar(output / 'rotate/install',
                        rotate_mod['install_entries'](output / 'rotate/install'),
                        output / 'rotate/install.tar')
+
+
+def hydrate(source, inputs, output, build):
+    """Download (if needed), verify, and unpack prebuilt archives into output with valid build stamps."""
+    output, inputs = Path(output).resolve(), Path(inputs).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    dist = resolve_source(source, inputs)
+    manifest = verify_clean_prebuilt(dist)
+    _check_manifest_compatibility(manifest, build)
+
+    comp = manifest['components']
+    unpack(dist, output)
 
     # Write build stamps matching the verified manifest components.
     kdir = output / 'builder/out/k27'

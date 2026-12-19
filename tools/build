@@ -1176,62 +1176,10 @@ def boot_parts(output, inputs):
     return parts
 
 
-def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, development=False, root_image=None,
-              project=None, boot_args=()):
-    directory = output / 'boot-inputs'
-    directory.mkdir(exist_ok=True)
-    abl_dtb = directory / 'erhai-abl.dtb'
-    if not (abl_dtb.is_file() and digest(abl_dtb) == PIN['linux_boot']['dtb_sha256']):
-        abl_dtb.write_bytes(linux_release(inputs, directory)['dtb'])
+def boot_arguments(output, data, development=False, reset_after=300, boot_args=()):
+    """The kernel's boot arguments: of the desktop on the system disk (DATA), or of a RAM boot without one."""
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
-    suffix = '-persistent' if persistent else ''
-    variant = '-esp' if esp else ''
-    filename = f'boot{variant}{suffix}.img'
-    command = [REPO / 'tools/boot-build-kc.py', '--kc', output / f'kernelcollection{suffix}.bin',
-               '--fd', output / f'erhai{variant}.fd', '--dtb', abl_dtb, '--abl-splash-region']
-    if esp:
-        shim, board_dtb = boot_parts(output, inputs)
-        command += ['--shim', shim, '--board-dtb', board_dtb]
-    # Files outside the build directory, mounted where they are when a container assembles the image.
-    sources = []
     if data:
-        for name, path in [('data-seed', data), ('trust-cache', trust)]:
-            if not path or not path.is_file():
-                sys.exit(f'Missing local {name}: {path}')
-        root_image = root_image or output / 'desktop/volumes/disk.img'
-        sys.path.insert(0, str(REPO / 'image'))
-        import trust_gate
-        inventory_dir = output / 'desktop/volumes'
-        previous = inventory_dir / 'inventory.json'
-        inventory = json.loads(previous.read_text()) if previous.is_file() else None
-        if project and not project.is_file():
-            sys.exit(f'Missing local project image: {project}')
-        if (not inventory or not trust_gate.root_matches(inventory, root_image)
-                or inventory['seed_sha256'] != digest(data)
-                or inventory.get('project_sha256') != (digest(project) if project else None)):
-            inventory_dir = output / 'boot-trust-inventory'
-            inventory_dir.mkdir(exist_ok=True)
-            tools = output / 'desktop/volumes/tools'
-            if tools.is_dir() and not (inventory_dir / 'tools').exists():
-                (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
-            if not os.environ.get('APFS_PREBUILT_DIR'):
-                container_image(inputs, inventory_dir)
-            scanner = trust_gate.prepare_scanner(inventory_dir)
-            root_inv = output / 'desktop/volumes/root-inventory.json'
-            same_root = root_inv.is_file() and trust_gate.root_matches(json.loads(root_inv.read_text()), root_image)
-            inventory = trust_gate.scan(
-                root_image, data, inventory_dir, scanner,
-                root_inventory=root_inv if same_root else None,
-                project_image=project)
-        # The kernel mounts as root the volume with this UUID; Apple's System volume UUID changes with every macOS build.
-        layout = json.loads((root_image.parent / 'disk.json').read_text())
-        system = next(v for v in layout['main']['volumes'] if v['role'] == 1)
-        command += ['--root-image', root_image.resolve(), '--trust-inventory', inventory_dir.resolve() / 'inventory.json',
-                    '--root-volume-uuid', system['uuid']]
-        sources += [root_image.resolve(), inventory_dir.resolve()]
-        for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
-            command += ['--' + name, path.resolve()]
-            sources.append(path.resolve())
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
         # User GPU buffers use wired VM backing, avoiding a lifetime kernel mapping
         # for each desktop texture and render buffer.
@@ -1298,6 +1246,67 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += ' erhai-boot-guard=180 erhai-boot-guard-exec=WindowServer erhai-reset-to=normal'
     if boot_args:
         args = merge_boot_args(args, boot_args)
+    return args
+
+
+def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, development=False, root_image=None,
+              project=None, boot_args=()):
+    directory = output / 'boot-inputs'
+    directory.mkdir(exist_ok=True)
+    abl_dtb = directory / 'erhai-abl.dtb'
+    if not (abl_dtb.is_file() and digest(abl_dtb) == PIN['linux_boot']['dtb_sha256']):
+        abl_dtb.write_bytes(linux_release(inputs, directory)['dtb'])
+    suffix = '-persistent' if persistent else ''
+    variant = '-esp' if esp else ''
+    filename = f'boot{variant}{suffix}.img'
+    command = [REPO / 'tools/boot-build-kc.py', '--kc', output / f'kernelcollection{suffix}.bin',
+               '--fd', output / f'erhai{variant}.fd', '--dtb', abl_dtb, '--abl-splash-region']
+    if esp:
+        shim, board_dtb = boot_parts(output, inputs)
+        command += ['--shim', shim, '--board-dtb', board_dtb]
+    # Files outside the build directory, mounted where they are when a container assembles the image.
+    sources = []
+    if data:
+        for name, path in [('data-seed', data), ('trust-cache', trust)]:
+            if not path or not path.is_file():
+                sys.exit(f'Missing local {name}: {path}')
+        root_image = root_image or output / 'desktop/volumes/disk.img'
+        sys.path.insert(0, str(REPO / 'image'))
+        import trust_gate
+        inventory_dir = output / 'desktop/volumes'
+        previous = inventory_dir / 'inventory.json'
+        inventory = json.loads(previous.read_text()) if previous.is_file() else None
+        if project and not project.is_file():
+            sys.exit(f'Missing local project image: {project}')
+        if (not inventory or not trust_gate.root_matches(inventory, root_image)
+                or inventory['seed_sha256'] != digest(data)
+                or inventory.get('project_sha256') != (digest(project) if project else None)):
+            inventory_dir = output / 'boot-trust-inventory'
+            inventory_dir.mkdir(exist_ok=True)
+            tools = output / 'desktop/volumes/tools'
+            if tools.is_dir() and not (inventory_dir / 'tools').exists():
+                (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
+            if not os.environ.get('APFS_PREBUILT_DIR'):
+                container_image(inputs, inventory_dir)
+            scanner = trust_gate.prepare_scanner(inventory_dir)
+            root_inv = output / 'desktop/volumes/root-inventory.json'
+            same_root = root_inv.is_file() and trust_gate.root_matches(json.loads(root_inv.read_text()), root_image)
+            inventory = trust_gate.scan(
+                root_image, data, inventory_dir, scanner,
+                root_inventory=root_inv if same_root else None,
+                project_image=project)
+        # The kernel mounts as root the volume with this UUID; Apple's System volume UUID changes with every macOS build.
+        layout = json.loads((root_image.parent / 'disk.json').read_text())
+        system = next(v for v in layout['main']['volumes'] if v['role'] == 1)
+        command += ['--root-image', root_image.resolve(), '--trust-inventory', inventory_dir.resolve() / 'inventory.json',
+                    '--root-volume-uuid', system['uuid']]
+        sources += [root_image.resolve(), inventory_dir.resolve()]
+        for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
+            command += ['--' + name, path.resolve()]
+            sources.append(path.resolve())
+        args = boot_arguments(output, True, development, reset_after, boot_args)
+    else:
+        args = boot_arguments(output, False, development, reset_after, boot_args)
     command += ['--boot-args', args]
     with tempfile.TemporaryDirectory(dir=output, prefix='.pack-boot-') as folder:
         stage = Path(folder)
