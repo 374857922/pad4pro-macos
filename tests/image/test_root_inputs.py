@@ -102,6 +102,11 @@ class RootInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'describes another file'):
             self.pack['recorded_inputs'](work / root_inputs.STAMP, disk)
 
+    def test_the_layout_is_read_from_source_text(self):
+        # ast.unparse output differs between Python releases: the identity takes each value as written in the file.
+        with patch.object(root_inputs.ast, 'unparse', side_effect=AssertionError('ast.unparse')):
+            root_inputs.identity(False)
+
 
 if __name__ == '__main__':
     unittest.main()

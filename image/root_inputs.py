@@ -29,8 +29,9 @@ def identity(cryptex_in_system):
     files += ['image/' + patch for patch in tools['apfsprogs'].get('patches', [])]
     # Of build_volumes.py only what the system volumes take (the volume UUIDs and the archive options): the rest of that file
     # fills the Data volume and builds the project image, and a change there must not make an upgrade demand a new system.
+    # Source text, not ast.unparse: unparse output differs between Python releases, and the key must not.
     source = (REPO / 'image/build_volumes.py').read_text()
-    layout = {node.targets[0].id: ast.unparse(node.value) for node in ast.parse(source).body
+    layout = {node.targets[0].id: ast.get_source_segment(source, node.value) for node in ast.parse(source).body
               if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ('UUID', 'VOLUME', 'ARCHIVE_OPTIONS')}
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
