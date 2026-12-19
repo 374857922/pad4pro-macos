@@ -2561,3 +2561,8 @@ name = "installer-ui-protocol"
 paths = ["boot/installer/ui/", "pins/installer-ui.lock.toml"]
 run = 'boot/installer/ui/test-protocol "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}/onepluspad-2pro-macos/installer-ui"'
 timeout = 900
+
+[[test]]
+name = "installer-tablet"
+paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
+run = "python3 tests/installer/test_tablet.py"
