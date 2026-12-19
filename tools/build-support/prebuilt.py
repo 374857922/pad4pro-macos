@@ -813,14 +813,7 @@ def hydrate(source, inputs, output, build):
     # Merge pinned stock WCN7860 Wi-Fi firmware locally from the git clone (never carried in release tarballs).
     wifi_mod = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     wifi_root = output / 'wifi/install'
-    fw_dir = wifi_root / 'Library/Firmware/WCN7860'
-    fw_dir.mkdir(parents=True, exist_ok=True)
-    for f in wifi_mod['board']()['firmware']:
-        src = REPO / 'firmware/vendor/erhai/WCN7860' / f['name']
-        data = src.read_bytes()
-        if len(data) != f['size'] or hashlib.sha256(data).hexdigest() != f['sha256']:
-            raise ValueError(f'Bundled Wi-Fi firmware differs from board manifest: {src}')
-        (fw_dir / f['name']).write_bytes(data)
+    wifi_mod['place_firmware'](wifi_root)
 
     # Rebuild local install.tar archives for wifi, utilities, and rotate.
     utilities_mod = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))

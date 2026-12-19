@@ -34,20 +34,24 @@ import sensors  # noqa: E402
 from layout import (  # noqa: E402
     ALIGN,
     CFG,
+    DEFAULT_MODEL,
     GIB,
     LAYOUT_SYSTEMS,
     LAYOUTS,
     SECTOR,
     TYPES,
+    VARIANTS,
     MACOS_NAME,
     Partition,
     Table,
     commands,
     disk_capacity_mib,
+    identify,
     keep_partitions,
     macos_bytes,
     parse,
     plan,
+    protected,
     validate,
 )
 from sparse import MAGIC, logical_size, zero_image  # noqa: E402
@@ -93,7 +97,7 @@ def original_table():
         return parse(RECORDED.read_text())
     # Public fixture retains only model-wide geometry; identities are synthetic. An Android, Linux and macOS install.
     parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], GUID)
-             for p in CFG['protected']]
+             for p in protected(DEFAULT_MODEL)]
     for n, first, last, name in [(15, 3617586, 56046385, 'userdata'),
                                 (16, 56047616, 71776255, 'linux_rootfs'),
                                 (17, 71776256, 97990655, 'linux_data'),
@@ -102,6 +106,25 @@ def original_table():
                                 (20, 98254848, 124196858, MACOS_NAME)]:
         parts.append(Partition(n, first, last, name, TYPES[name], GUID))
     return Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, parts)
+
+
+# Where super ends on each model, as the community ports read it on their tablets: OPD2409 from its GPT
+# (github.com/cescqh-cloud/pad4pro-macos DEVICE_AUDIT.md 3.2, every other partition before userdata as on the OPD2413),
+# OPD2415 from OPD2415_EDL.zip rawprogram0.xml and its GPT, the vbmeta pairs in the order fastboot --set-active=a left
+# them (github.com/nadelacruz-00/oneplus-pad3-macos boards/erhai/board.toml and PORT-OPD2415.md).
+MODEL_SUPER_LAST = {'opd2413': 3617585, 'opd2409': 3643623, 'opd2415': 3228633}
+
+
+def model_stock_table(super_last, swapped=()):
+    """A stock GPT with super ending at SUPER_LAST, read back from sgdisk output; the A/B pairs starting at the numbers
+    in SWAPPED carry their type GUIDs the other way round."""
+    fixed = [dict(p, last=super_last) if p['name'] == 'super' else dict(p) for p in CFG['protected']]
+    for number in swapped:
+        a, b = fixed[number - 1], fixed[number]
+        a['type'], b['type'] = b['type'], a['type']
+    parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], GUID) for p in fixed]
+    parts.append(Partition(15, super_last + 1, CFG['last_usable_lba'], 'userdata', TYPES['userdata'], GUID))
+    return parse(captured(Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, parts)))
 
 
 def installed_table(layout='android-linux-macos', **sizes):
@@ -676,6 +699,7 @@ class Acceptance(unittest.TestCase):
         manifest = dict(
             format=2,
             layout=layout,
+            model=sizes.get('model', DEFAULT_MODEL),
             version='test-new',
             disk_bytes=disk_capacity_mib(layout, **sizes) * 1024 ** 2,
             store_bytes=macos_bytes(layout, **sizes),
@@ -2422,6 +2446,72 @@ class Acceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Wrong board project ID'):
             self.run_app(bad)
         self.assertFalse(self.writes(bad))
+
+
+    def test_model_from_gpt_checked_against_project_id_and_bundle(self):
+        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'), ('opd2409', '24924'), ('opd2415', '24976'), ('opd2415', '24926')):
+            with self.subTest(model=model, project_id=pid):
+                self.log = io.StringIO()
+                bundle, _ = self.make_bundle('macos', self.root / f'bundle-{model}', model=model)
+                app = self.app(action='install', table=model_stock_table(MODEL_SUPER_LAST[model]), bundle=bundle)
+                app.channel.project_id = pid
+                self.run_app(app)
+                self.assertIn(f'Model: {VARIANTS[model]["product"]} ({model.upper()}), project ID {pid}',
+                              self.log.getvalue())
+                self.assertEqual(app.table.part('userdata').first, MODEL_SUPER_LAST[model] + 1)
+                self.assertFalse(self.writes(app))
+        # The project ID must be one of the model's, the GPT tells which; a bundle is for one model.
+        for model, pid, error in (('opd2409', '24926', 'not one of the OPPO Pad 4 Pro'),
+                                  ('opd2415', '24924', 'not one of the OnePlus Pad 3'),
+                                  ('opd2413', '24924', 'not one of the OnePlus Pad 2 Pro')):
+            with self.subTest(model=model, project_id=pid):
+                app = self.app(action='inspect', table=model_stock_table(MODEL_SUPER_LAST[model]),
+                               bundle=self.root / f'bundle-{model}')
+                app.channel.project_id = pid
+                with self.assertRaisesRegex(ValueError, error):
+                    self.run_app(app)
+                self.assertFalse(self.writes(app))
+        app = self.app(action='install', table=model_stock_table(MODEL_SUPER_LAST['opd2409']))
+        app.channel.project_id = '24924'
+        with self.assertRaisesRegex(ValueError, 'This bundle is for the OnePlus Pad 2 Pro; .* --model opd2409'):
+            self.run_app(app)
+        self.assertFalse(self.writes(app))
+
+
+class Models(unittest.TestCase):
+    def test_gpt_geometry_names_the_model(self):
+        for model, super_last in MODEL_SUPER_LAST.items():
+            with self.subTest(model=model):
+                table = model_stock_table(super_last)
+                self.assertEqual(identify(table)['name'], model)
+                self.assertEqual(validate(table), 'stock')
+                for layout in LAYOUTS:
+                    self.assertEqual(plan(table, layout, 0).part(MACOS_NAME).size, macos_bytes(layout, model=model))
+        self.assertEqual(len({macos_bytes('macos', model=m) for m in MODEL_SUPER_LAST}), 3)
+
+    def test_unknown_geometry_is_refused(self):
+        for super_last in (3617584, 3617586, 3500000):
+            with self.subTest(super_last=super_last):
+                with self.assertRaisesRegex(ValueError, f'matches no supported model: super ends at sector {super_last}'):
+                    validate(model_stock_table(super_last))
+        table = model_stock_table(MODEL_SUPER_LAST['opd2409'])
+        moved = replace(table, parts=table.parts[:12] + [replace(table.parts[12], last=table.parts[12].last - 1)] +
+                        table.parts[13:])
+        with self.assertRaisesRegex(ValueError, 'Protected partition 13 differs'):
+            validate(moved)
+
+    def test_vbmeta_pairs_in_either_order(self):
+        for model, super_last in MODEL_SUPER_LAST.items():
+            for swapped in ((), (6,), (8,), (6, 8)):
+                with self.subTest(model=model, swapped=swapped):
+                    self.assertEqual(identify(model_stock_table(super_last, swapped))['name'], model)
+        # Both partitions of a pair with one type, or a type from another pair, is not a stock table.
+        table = model_stock_table(MODEL_SUPER_LAST['opd2413'])
+        for number, kind in ((6, table.parts[6].kind), (7, table.parts[5].kind), (8, table.parts[5].kind)):
+            with self.subTest(number=number):
+                bad = replace(table, parts=[replace(p, kind=kind) if p.number == number else p for p in table.parts])
+                with self.assertRaisesRegex(ValueError, f'Protected partition {number} differs'):
+                    validate(bad)
 
 
 class ZeroImage(unittest.TestCase):

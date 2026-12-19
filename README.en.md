@@ -15,7 +15,7 @@ The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive styl
 
 > **Preview release**: some features are still in development. Installing erases all data on the tablet; back it up first and read the [disclaimer](#disclaimer) at the end.
 
-Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 GB or 16 GB of RAM.
+Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 GB or 16 GB of RAM. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device.
 
 ## Highlights
 
@@ -83,7 +83,7 @@ If you work with an AI coding assistant, paste the prompt below (full Chinese co
 
 **Requirements**
 
-- A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader
+- A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader; the OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports and are built with `--model`
 - An x86_64 Linux host (with KVM, Python 3.12 or later) and 35 GiB of free working space; the first build downloads about 13 GiB of system files from Apple. With the Release's prebuilt archives, no Docker, Xcode or Apple Account is needed; full requirements in [Preparation](docs/INSTALL.en.md#preparation)
 - A USB-C data cable
 - The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing
@@ -92,7 +92,7 @@ If you work with an AI coding assistant, paste the prompt below (full Chinese co
 
 Put the tablet in fastboot mode and connect it to the host with the cable. `DEVICE_SERIAL` is the serial number shown by `fastboot devices`.
 
-1. **Build the bundle**: `--layout` accepts `macos` (macOS only), `android-macos`, `linux-macos` or `android-linux-macos`; the 256 GB model needs `--disk-gib 256`.
+1. **Build the bundle**: `--layout` accepts `macos` (macOS only), `android-macos`, `linux-macos` or `android-linux-macos`; the 256 GB model needs `--disk-gib 256`, and the OPD2409 and OPD2415 need `--model opd2409` or `--model opd2415`.
 
    ```sh
    tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
@@ -111,7 +111,7 @@ Multi-boot installation, upgrades and restoring Android are covered in [Install,
 
 ## FAQ
 
-- [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM; supports custom Android / Linux partition sizes)
+- [Which devices are supported](docs/FAQ.en.md#which-devices-are-supported) (OPD2413 256 GB / 512 GB with 12 GB or 16 GB RAM, OPD2409 and OPD2415 as community ports; supports custom Android / Linux partition sizes)
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; host backups restore stock Android via `tools/install restore-android`)
 - [Why do I have to build it myself instead of downloading it](docs/FAQ.en.md#why-do-i-have-to-build-it-myself-instead-of-downloading-it) (contains Apple files and GPL/APSL-linked code, so the install bundle cannot be distributed; the Release provides prebuilt archives without Apple files)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)

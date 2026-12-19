@@ -14,7 +14,7 @@ This page goes in order: preparation, getting the source, building the bundle, i
 
 | Item | Requirement |
 | --- | --- |
-| Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works |
+| Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device; build for them with `--model`, see the build options below |
 | Memory and storage | 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage. The 8 GB RAM version is not supported |
 | Bootloader | Unlocked |
 | Active slot | A: `fastboot getvar current-slot` shows `a` |
@@ -129,6 +129,7 @@ tools/build bundle --prebuilt auto --layout macos \
 | --- | --- |
 | `--prebuilt auto` | Downloads the prebuilt archives from the Release whose number is in `VERSION`. Without this option the build is a full source build, and the check reports missing SDKs, KDK and Docker |
 | `--layout` | One of the four above. The installation must use the same layout |
+| `--model` | The tablet model: `opd2413` (default, OnePlus Pad 2 Pro), `opd2409` (OPPO Pad 4 Pro), `opd2415` (OnePlus Pad 3). The stock partition tables give `super` a different size on each, and so the macOS partition, and the OnePlus Pad 3 has Wi‑Fi board data of its own: a bundle serves only the model it was built for |
 | `--disk-gib 256` | **Required on the 256 GB model.** Without it the bundle is built for 512 GB, and the installer refuses it |
 | `--android-gib N`, `--linux-gib N` | Optional sizes in GiB for Android's `userdata` (at least 16) and for Linux in total (at least 68, of which the system takes a fixed 60). If you use them, pass the same values to the installer |
 | `--inputs` | May be a new, empty directory. Downloaded prebuilt archives go to its `prebuilt/v<version>/`, cached build products to `products/` |
@@ -175,6 +176,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 The preview writes nothing. The installer starts a read-only RAM installer environment with `fastboot boot`, checks the model, project ID, serial number and partition table over USB serial, checks that the boot firmware can compute a memory map from this tablet's device tree, and then prints:
 
+- `Model: …`, the model and project ID it recognized;
 - the current partition table;
 - `Proposed layout (all Android, Linux and macOS user data will be lost):` and the table after installation;
 - a series of `PLAN` lines, each a step the execution will take;
@@ -544,6 +546,9 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Installer USB serial did not appear` | The USB serial port of the installer environment did not appear within 120 seconds | Try another cable or USB port and make sure the udev rule is installed; otherwise name the port with `--port` (Linux `/dev/ttyACM0`, macOS `/dev/cu.usbmodem…`) |
 | `Multiple serial devices; select one with --port` | The computer has more than one candidate port | Name it with `--port` |
 | `Wrong tablet model`, `Wrong board project ID`, `Serial port belongs to a different tablet` | Not a supported model, or `--serial` is not this tablet | Check the model and the serial number in `fastboot devices` |
+| `The GPT matches no supported model: super ends at sector N …` | `super` does not end where the stock table of any supported model ends it, so the model is not known | Nothing was written. Open an issue with the full output |
+| `Project ID … is not one of the …'s` | The model the partition table shows and the project ID do not agree | Nothing was written. Open an issue with the full output |
+| `This bundle is for the …; build one for this tablet with --model …` | The bundle was built for another model | Rebuild with the `--model` given |
 | `The boot firmware cannot build a memory map from this tablet's device tree` | The boot firmware cannot handle this tablet's device tree | Nothing was written. Open an issue |
 | `Only supported UFS disk geometries …`, `Protected partition N differs …`, `Unrecognized partition layout`, `Unrecognized Android allocation` and the other partition table checks | Another tool changed the partition table into one the installer does not know | Stop, do not edit the partition table yourself, and open an issue with the full output |
 | `Bundle was built for a different layout` | `--layout` differs from the build | Use the layout of the build |

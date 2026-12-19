@@ -5,9 +5,19 @@
 
 ## 支持哪些机型
 
-一加平板 2 Pro（OPD2413）的 12 GB 和 16 GB 内存版本，256 GB 和 512 GB 存储都可以装；8 GB 内存的版本不支持。刷了海外版 OxygenOS 的 OPD2413（项目号 24976）也能装；海外版 OnePlus Pad 3 原机没有实测。同一个安装包适用于 12 GB 和 16 GB 机型；256 GB 机型构建时要加 `--disk-gib 256`。要求的完整清单见[准备](INSTALL.md#准备)。
+一加平板 2 Pro（OPD2413）的 12 GB 和 16 GB 内存版本，256 GB 和 512 GB 存储都可以装；8 GB 内存的版本不支持。刷了海外版 OxygenOS 的 OPD2413（项目号 24976）也能装。同一个安装包适用于 12 GB 和 16 GB 机型；256 GB 机型构建时要加 `--disk-gib 256`。要求的完整清单见[准备](INSTALL.md#准备)。
 
-安装器核对机型和项目号，别的设备都会被拒绝。别的 SM8750 设备也不能直接装：代码把芯片通用的部分和每块板子的部分分开了，移植到别的设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
+OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）是社区适配的型号，维护者没有实机验证。它们和一加平板 2 Pro 是同一块主板，构建时分别加 `--model opd2409`、`--model opd2415`。
+
+安装器怎么认型号：项目号跟着刷入的 Android 版本走（刷了海外版 OxygenOS 的 OPD2413 也报 24976），不能用来区分型号；原厂分区表里 `super` 分区的结束位置各型号不同，刷系统也不会改，安装器按它认型号，再核对项目号是不是这个型号的。预览开头的 `Model: …` 一行就是认出的型号。安装包按型号构建，型号不符时安装器拒绝并提示该加的 `--model`。
+
+| 型号 | 项目号 | `super` 结束扇区 |
+| --- | --- | --- |
+| 一加平板 2 Pro（OPD2413） | 24926、24976 | 3617585 |
+| OPPO Pad 4 Pro（OPD2409） | 24924 | 3643623 |
+| OnePlus Pad 3（OPD2415） | 24976、24926 | 3228633 |
+
+安装器只认这几种机型和它们的原厂分区表，别的设备都会被拒绝。别的 SM8750 设备也不能直接装：代码把芯片通用的部分和每块板子的部分分开了，移植到别的设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
 
 ## 会清空数据吗，能装回 Android 吗
 
@@ -102,7 +112,7 @@ Release 提供不含 Apple 文件、没有和 Apple 内核扩展链接过的预�
 
 ## 随仓的原厂固件从哪来，有什么权利
 
-仓库的 `firmware/vendor/erhai/` 等处带有一些原厂文件：UEFI 配置、Adreno GPU 固件、Iris 视频解码固件、WCN7860 Wi‑Fi 固件、触控固件、功放和传感器配置、屏幕亮度配置。它们原样取自一加平板 2 Pro 的官方完整更新包 `OPD2413_11.C.34_1340_202607031844`，每个文件的来源分区、成员路径和 SHA-256 记在 [pins/stock-license-status.lock.toml](../pins/stock-license-status.lock.toml)，更新包的 SHA-256 记在同一文件的 `archive_sha256`。
+仓库的 `firmware/vendor/erhai/` 等处带有一些原厂文件：UEFI 配置、Adreno GPU 固件、Iris 视频解码固件、WCN7860 Wi‑Fi 固件、触控固件、功放和传感器配置、屏幕亮度配置。它们原样取自一加平板 2 Pro 的官方完整更新包 `OPD2413_11.C.34_1340_202607031844`；OnePlus Pad 3 用的 Wi‑Fi 板级数据 `WCN7860/opd2415/bdwlan.elf` 取自 OnePlus Pad 3 的官方更新 `OPD2415_16.0.1.302(EX01)`。每个文件的来源分区、成员路径和 SHA-256 记在 [pins/stock-license-status.lock.toml](../pins/stock-license-status.lock.toml)，更新包的 SHA-256 记在同一文件的 `archive_sha256`。
 
 这些文件标为 `LicenseRef-OnePlus-C34-Stock`。它只记录来源，不是许可，不授予任何权利：文件仍归一加、高通和它们的许可方所有，原来的条款照旧适用。我们没有找到允许再分发的许可；知道来源和哈希也不等于有权再分发。其中 Adreno 的 `gen80000_gmu.bin` 另适用高通随 linux-firmware 发布的许可 `LicenseRef-LICENSE.qcom`。
 

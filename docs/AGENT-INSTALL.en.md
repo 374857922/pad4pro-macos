@@ -38,7 +38,7 @@ Before touching the tablet, ask the user each of these and wait for the answers:
    - `update`: upgrade between versions with the same system disk, keeps everything;
    - reinstall macOS only: keeps Android and Linux, erases macOS;
    - recovery: inspect the state, resume an interrupted installation, restore stock Android.
-2. **Storage**: 256 GB or 512 GB. On 256 GB the build needs `--disk-gib 256`.
+2. **Model and storage**: OnePlus Pad 2 Pro (OPD2413), OPPO Pad 4 Pro (OPD2409) or OnePlus Pad 3 (OPD2415), 256 GB or 512 GB. For the OPD2409 and OPD2415 the build needs `--model opd2409` or `--model opd2415`; on 256 GB it needs `--disk-gib 256`.
 3. **Memory**: 12 GB or 16 GB works; 8 GB is not supported.
 4. **Layout**: one of four, see the table in [Building the bundle](INSTALL.en.md#building-the-bundle). `update` and a macOS-only reinstallation must use the installed layout.
 5. **Partition sizes**: for a fresh installation, whether to keep the defaults; for `update` and a macOS-only reinstallation, whether the installation used `--android-gib` or `--linux-gib`, and the values.

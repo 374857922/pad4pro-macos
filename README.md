@@ -15,7 +15,7 @@
 
 > **预览版**：部分功能仍在开发中。安装会清除平板上的全部数据，请提前备份，并阅读文末的[免责声明](#免责声明)。
 
-目前支持一加平板 2 Pro（OPD2413）256 GB 与 512 GB 版本（内存 12 GB 或 16 GB）。
+目前支持一加平板 2 Pro（OPD2413）256 GB 与 512 GB 版本（内存 12 GB 或 16 GB）。OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415）为社区适配，维护者未实机验证。
 
 ## 亮点
 
@@ -83,7 +83,7 @@
 
 **准备**
 
-- 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader
+- 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader；OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415）为社区适配，构建时加 `--model`
 - x86_64 Linux 主机（可用 KVM，Python 3.12 或更新），预留 35 GiB 构建空间；首次构建从 Apple 服务器下载约 13 GiB 系统文件。使用 Release 的预构建包，无需 Docker、Xcode 与 Apple 账户，完整要求见[准备](docs/INSTALL.md#准备)
 - USB-C 数据线
 - 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的源码（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装
@@ -92,7 +92,7 @@
 
 将平板置于 fastboot 模式，并通过数据线连接主机。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
 
-1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`；256 GB 机型须加 `--disk-gib 256`。
+1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`；256 GB 机型须加 `--disk-gib 256`，OPD2409 与 OPD2415 须加 `--model opd2409` 或 `--model opd2415`。
 
    ```sh
    tools/build bundle --prebuilt auto --inputs /path/to/inputs --output /path/to/build --layout macos
@@ -111,7 +111,7 @@
 
 ## 常见问题
 
-- [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存；支持自定义 Android / Linux 分区大小）
+- [支持哪些机型](docs/FAQ.md#支持哪些机型)（支持 OPD2413 256 GB / 512 GB 与 12 GB / 16 GB 内存，OPD2409 与 OPD2415 为社区适配；支持自定义 Android / Linux 分区大小）
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可用主机备份运行 `tools/install restore-android` 恢复）
 - [为什么要自己构建，不提供下载](docs/FAQ.md#为什么要自己构建不提供下载)（含 Apple 文件与 GPL/APSL 链接限制，安装包不可分发；Release 提供不含 Apple 文件的预构建包）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）

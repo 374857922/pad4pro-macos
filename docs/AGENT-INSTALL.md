@@ -38,7 +38,7 @@
    - `update`：系统盘相同的版本之间升级，保留一切；
    - 只重装 macOS：保留 Android 和 Linux，清空 macOS；
    - 恢复：查看状态、续跑中断的安装、恢复原厂 Android。
-2. **存储容量**：256 GB 还是 512 GB。256 GB 构建时要加 `--disk-gib 256`。
+2. **型号和存储容量**：一加平板 2 Pro（OPD2413）、OPPO Pad 4 Pro（OPD2409）还是 OnePlus Pad 3（OPD2415），256 GB 还是 512 GB。OPD2409、OPD2415 构建时要加 `--model opd2409` 或 `--model opd2415`；256 GB 构建时要加 `--disk-gib 256`。
 3. **内存**：12 GB 或 16 GB 可以装，8 GB 不支持。
 4. **布局**：四种之一，见[构建安装包](INSTALL.md#构建安装包)的表。`update` 和只重装 macOS 必须用已装的布局。
 5. **分区大小**：全新安装时是否用默认值；只重装 macOS 和 `update` 时，当初安装是否用过 `--android-gib`、`--linux-gib`，值是多少。

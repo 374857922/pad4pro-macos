@@ -31,9 +31,11 @@ from layout import (
     MACOS_NAME,
     SECTOR,
     TYPES,
+    VARIANTS,
     Partition,
     Table,
     commands,
+    identify,
     keep_partitions,
     need,
     parse,
@@ -167,8 +169,8 @@ class Installer:
         need(model and (model[1] == 'OnePlus Pad 2 Pro' or ',erhai-' in model[1]), 'Wrong tablet model')
         need(cmdline is not None, 'Missing bootloader identity')
         words = cmdline[1].split()
-        project_ids = CFG.get('project_ids') or [CFG['project_id']]
-        need(any('oplusboot.prjname=' + pid in words for pid in project_ids), 'Wrong board project ID')
+        projects = [w.removeprefix('oplusboot.prjname=') for w in words if w.startswith('oplusboot.prjname=')]
+        need(any(pid in v['project_ids'] for v in VARIANTS.values() for pid in projects), 'Wrong board project ID')
         need(any(s in words for s in ('oplusboot.serialno=' + self.args.serial, 'androidboot.serialno=' + self.args.serial)),
              'Serial port belongs to a different tablet')
         need('rdinit=/init' in words and 'erhai.installer=1' in words, 'Not running the RAM installer')
@@ -177,6 +179,15 @@ class Installer:
         self.raw = raw
         self.table = parse(raw)
         self.existing = validate(self.table)
+        tablet = identify(self.table)
+        need(any(pid in tablet['project_ids'] for pid in projects),
+             f'Project ID {", ".join(projects)} is not one of the {tablet["product"]}\'s '
+             f'({", ".join(tablet["project_ids"])}), the model its GPT is from; nothing was written')
+        print(f'Model: {tablet["product"]} ({tablet["name"].upper()}), project ID {", ".join(projects)}')
+        if self.manifest is not None:
+            built = VARIANTS.get(self.manifest.get('model'), {}).get('product', 'another model')
+            need(self.manifest.get('model') == tablet['name'],
+                 f'This bundle is for the {built}; build one for this tablet with --model {tablet["name"]}')
         show(self.table)
 
     def finish_preview(self):

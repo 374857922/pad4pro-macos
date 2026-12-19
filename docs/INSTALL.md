@@ -14,7 +14,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 型号 | 一加平板 2 Pro，型号 OPD2413。刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以 |
+| 型号 | 一加平板 2 Pro，型号 OPD2413。刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以。OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）由社区适配，维护者没有实机验证；它们构建时要加 `--model`，见下面的构建参数 |
 | 内存与存储 | 12 GB 或 16 GB 内存，256 GB 或 512 GB 存储。8 GB 内存的版本不支持 |
 | Bootloader | 已解锁 |
 | 活动槽 | A。`fastboot getvar current-slot` 显示 `a` |
@@ -129,6 +129,7 @@ tools/build bundle --prebuilt auto --layout macos \
 | --- | --- |
 | `--prebuilt auto` | 从与 `VERSION` 同号的 Release 下载预构建包。不加这个参数就是完整源码构建，检查会报缺少 SDK、KDK 和 Docker |
 | `--layout` | 上表四种之一。安装时要用同一个布局 |
+| `--model` | 平板型号：`opd2413`（默认，一加平板 2 Pro）、`opd2409`（OPPO Pad 4 Pro）、`opd2415`（OnePlus Pad 3）。各型号原厂分区表里 `super` 的大小不同，macOS 分区的大小也就不同，OnePlus Pad 3 还用自己的 Wi‑Fi 板级数据，所以安装包只适用于构建时的型号 |
 | `--disk-gib 256` | **256 GB 机型必须加。** 不加时按 512 GB 构建，安装器会拒绝这个安装包 |
 | `--android-gib N`、`--linux-gib N` | 可选，自定 Android `userdata`（至少 16）和 Linux 总大小（至少 68，其中系统固定 60）的 GiB 数。用了的话，安装时要传同样的值 |
 | `--inputs` | 可以是新建的空目录。下载的预构建包放在其中的 `prebuilt/v<版本>/`，构建产物缓存放在 `products/` |
@@ -175,6 +176,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 预览不写盘。安装器用 `fastboot boot` 临时启动一个只读的 RAM 安装环境，经 USB 串口核对型号、项目号、序列号和分区表，检查启动固件能否从这台平板的设备树算出内存表，然后打印：
 
+- `Model: …`，认出的型号和项目号；
 - 现在的分区表；
 - `Proposed layout (all Android, Linux and macOS user data will be lost):` 和安装后的分区表；
 - 一串 `PLAN` 行，是执行时会做的每一步；
@@ -544,6 +546,9 @@ python3 tools/install restore-android --serial SERIAL \
 | `Installer USB serial did not appear` | 120 秒内没有出现安装环境的 USB 串口 | 换数据线或 USB 口，确认 udev 规则已装；仍不行用 `--port` 指定（Linux `/dev/ttyACM0`，macOS `/dev/cu.usbmodem…`） |
 | `Multiple serial devices; select one with --port` | 电脑上有多个可能的串口 | 用 `--port` 指定 |
 | `Wrong tablet model`、`Wrong board project ID`、`Serial port belongs to a different tablet` | 不是受支持的机型，或 `--serial` 不是这台平板 | 核对型号和 `fastboot devices` 的序列号 |
+| `The GPT matches no supported model: super ends at sector N …` | 分区表里 `super` 的结束位置不是任何受支持型号的原厂值，认不出型号 | 什么都没写。带完整输出提 Issue |
+| `Project ID … is not one of the …'s` | 分区表认出的型号和项目号对不上 | 什么都没写。带完整输出提 Issue |
+| `This bundle is for the …; build one for this tablet with --model …` | 安装包是为别的型号构建的 | 按提示加 `--model` 重新构建 |
 | `The boot firmware cannot build a memory map from this tablet's device tree` | 启动固件无法处理这台平板的设备树 | 什么都没写。提 Issue |
 | `Only supported UFS disk geometries …`、`Protected partition N differs …`、`Unrecognized partition layout`、`Unrecognized Android allocation` 等分区表检查 | 分区表被别的工具改过，安装器不认识 | 停止操作，不要自己改分区表，带完整输出提 Issue |
 | `Bundle was built for a different layout` | `--layout` 和构建时不同 | 用构建时的布局 |

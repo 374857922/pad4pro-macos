@@ -5,9 +5,19 @@
 
 ## Which devices are supported
 
-The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works; an original global OnePlus Pad 3 has not been tested. One bundle serves both 12 GB and 16 GB models; on the 256 GB model the build needs `--disk-gib 256`. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
+The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. One bundle serves both 12 GB and 16 GB models; on the 256 GB model the build needs `--disk-gib 256`. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
 
-The installer checks the model and project ID and refuses any other device. Other SM8750 devices cannot be installed directly either: the code keeps the chip-wide parts apart from each board's, and a port to another device needs that board's parameters and drivers; see [Architecture](ARCHITECTURE.en.md) and [Contributing](../CONTRIBUTING.en.md).
+The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; build for them with `--model opd2409` or `--model opd2415`.
+
+How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and flashing a system does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. The `Model: …` line at the start of the preview is the model it recognized. A bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
+
+| Model | Project ID | Last sector of `super` |
+| --- | --- | --- |
+| OnePlus Pad 2 Pro (OPD2413) | 24926, 24976 | 3617585 |
+| OPPO Pad 4 Pro (OPD2409) | 24924 | 3643623 |
+| OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
+
+The installer accepts only these models with their stock partition tables and refuses any other device. Other SM8750 devices cannot be installed directly either: the code keeps the chip-wide parts apart from each board's, and a port to another device needs that board's parameters and drivers; see [Architecture](ARCHITECTURE.en.md) and [Contributing](../CONTRIBUTING.en.md).
 
 ## Will it erase my data, and can I go back to Android
 
@@ -102,7 +112,7 @@ Remove personal information such as serial numbers, Wi‑Fi network names and ac
 
 ## Where the bundled stock firmware comes from and what rights apply
 
-The repository carries some stock files, in `firmware/vendor/erhai/` and elsewhere: the UEFI configuration, Adreno GPU firmware, Iris VPU video firmware, WCN7860 Wi‑Fi firmware, touch firmware, amplifier and sensor configuration, and the panel brightness configuration. They are taken unchanged from the official OnePlus Pad 2 Pro full update `OPD2413_11.C.34_1340_202607031844`; the source partition, member path and SHA-256 of every file are in [pins/stock-license-status.lock.toml](../pins/stock-license-status.lock.toml), together with the update's SHA-256 as `archive_sha256`.
+The repository carries some stock files, in `firmware/vendor/erhai/` and elsewhere: the UEFI configuration, Adreno GPU firmware, Iris VPU video firmware, WCN7860 Wi‑Fi firmware, touch firmware, amplifier and sensor configuration, and the panel brightness configuration. They are taken unchanged from the official OnePlus Pad 2 Pro full update `OPD2413_11.C.34_1340_202607031844`; the Wi‑Fi board data the OnePlus Pad 3 uses, `WCN7860/opd2415/bdwlan.elf`, from the official OnePlus Pad 3 update `OPD2415_16.0.1.302(EX01)`. The source partition, member path and SHA-256 of every file are in [pins/stock-license-status.lock.toml](../pins/stock-license-status.lock.toml), together with the update's SHA-256 as `archive_sha256`.
 
 These files are marked `LicenseRef-OnePlus-C34-Stock`. It records provenance only; it is not a license and grants no rights: the files remain the property of OnePlus, Qualcomm and their licensors, and their original terms apply. We found no license permitting redistribution, and knowing the source and hashes does not establish permission to redistribute. Adreno's `gen80000_gmu.bin` is additionally covered by Qualcomm's license distributed with linux-firmware, `LicenseRef-LICENSE.qcom`.
 

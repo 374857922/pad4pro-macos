@@ -1590,15 +1590,15 @@ def stage0(output, inputs):
     print(target)
 
 
-def disk_capacity(layout, disk_sectors=None, android_gib=None, linux_gib=None):
-    """The size in MiB of the system disk whose store fills the macos partition of an install layout."""
+def disk_capacity(layout, model, disk_sectors=None, android_gib=None, linux_gib=None):
+    """The size in MiB of the system disk whose store fills the macos partition of an install layout on MODEL."""
     return runpy.run_path(str(REPO / 'tools/installer/layout.py'))['disk_capacity_mib'](
-        layout, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib)
+        layout, model=model, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib)
 
 
 def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, development=False,
-           disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False, update_only=False,
-           prebuilt=None):
+           model=None, disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False,
+           update_only=False, prebuilt=None):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
@@ -1653,7 +1653,8 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
     step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
     sectors = disk_sectors or _layout_names()['DISK_PRESETS'][disk_gib]
-    size_args = (['--disk-sectors', str(sectors)] +
+    model = model or _layout_names()['DEFAULT_MODEL']
+    size_args = (['--model', model, '--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +
                  (['--linux-gib', str(linux_gib)] if linux_gib is not None else []))
     step(f'Desktop with the system disk sized for the {layout} layout; up-to-date products are reused',
@@ -1662,7 +1663,7 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
          *(['--recipe', recipe] if recipe else []), *(['--development'] if development else []),
          *(['--cryptex-in-system'] if cryptex_in_system else []))
     disk = volumes / 'disk.img'
-    size = disk_capacity(layout, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib)
+    size = disk_capacity(layout, model, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib)
     if dry_run:
         built = disk.stat().st_size >> 20 if disk.is_file() else None
         print(f'    System disk {size} MiB; the current one is {built} MiB: ' + ('reused' if built == size else 'rebuilt'), flush=True)
@@ -1725,6 +1726,9 @@ def main():
     parser.add_argument('--disk-size-mib', type=int, help='the system disk\'s size in MiB (default: 102400)')
     parser.add_argument('--layout', choices=layouts,
                         help='size the system disk to fill the macos partition of this install layout (desktop, volumes); bundle for it')
+    parser.add_argument('--model', choices=layout_mod['VARIANTS'], default=layout_mod['DEFAULT_MODEL'],
+                        help='the tablet model (desktop, volumes, wifi, bundle; default: %(default)s): '
+                             'the partition sizes and board files that differ between models')
     parser.add_argument('--disk-gib', type=int, choices=presets, default=512,
                         help='target UFS SKU in GB for layout Data sizing (256 or 512, default: 512)')
     parser.add_argument('--disk-sectors', type=int,
@@ -1796,7 +1800,7 @@ def main():
     if args.target != 'bundle' and (args.esp_files or args.dry_run):
         parser.error('--esp-files and --dry-run require bundle')
     sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
-    data_size = (disk_capacity(args.layout, disk_sectors=sectors, android_gib=args.android_gib,
+    data_size = (disk_capacity(args.layout, args.model, disk_sectors=sectors, android_gib=args.android_gib,
                                linux_gib=args.linux_gib) if args.layout else args.disk_size_mib or 102400)
     output = args.output.resolve()
     if output.is_relative_to(REPO):
@@ -1822,7 +1826,7 @@ def _dispatch(args, output, inputs, mode, data_size):
     if args.target == 'bundle':
         bundle(output, inputs, args.layout, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development, update_only=args.update_only,
-               disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
+               model=args.model, disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
                android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system,
                prebuilt=args.prebuilt)
         return
@@ -1845,7 +1849,7 @@ def _dispatch(args, output, inputs, mode, data_size):
         output.mkdir(parents=True, exist_ok=True)
     if args.target in ('wifi', 'desktop'):
         wifi = wifi_tools()
-        wifi['artifacts'](output, inputs, globals())
+        wifi['artifacts'](output, inputs, globals(), model=args.model)
         if args.target == 'wifi':
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'wifi/wifi.trustcache'

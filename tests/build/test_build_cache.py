@@ -852,6 +852,22 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         source.write_text(source.read_text() + '\n')
         self.assertNotEqual(rot['version'](), r0)
 
+    def test_wifi_firmware_of_each_model(self):
+        wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
+        base = {f['name']: f for f in wifi['firmware']()}
+        self.assertEqual(wifi['firmware']('opd2409'), wifi['firmware']())
+        own = {f['name']: f for f in wifi['firmware']('opd2415')}
+        self.assertEqual(own['bdwlan.elf']['path'], 'opd2415/bdwlan.elf')
+        self.assertNotEqual(own['bdwlan.elf']['sha256'], base['bdwlan.elf']['sha256'])
+        self.assertEqual({n: f for n, f in own.items() if n != 'bdwlan.elf'},
+                         {n: f for n, f in base.items() if n != 'bdwlan.elf'})
+        for model in (None, 'opd2415'):
+            root = self.root / f'wifi-{model}'
+            wifi['place_firmware'](root, model)
+            for f in wifi['firmware'](model):
+                data = (root / 'Library/Firmware/WCN7860' / f['name']).read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), f['sha256'])
+
     def test_project_identity_version_is_date_stable(self):
         identity = runpy.run_path(str(REPO / 'tools/project_identity.py'))
         d1 = self.root / 'id1'
