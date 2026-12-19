@@ -89,7 +89,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 macOS 的内核和内核扩展装在一个内核集合（kernel collection）里。这里的内核集合以 Apple 26C62 的 `kernelcache.release.mac17j` 为底本：
 
-- 保留 APFS、AMFI、sandbox、IOHIDFamily、IOUSBHostFamily 等闭源的 Apple 内核扩展，原样留在原来的位置，清单在 `kernel/config/desktop-kc-keep.txt`；
+- 保留 APFS、AMFI、sandbox、IOHIDFamily、IOUSBHostFamily 等闭源的 Apple 内核扩展，留在原来的位置，清单在 `kernel/config/desktop-kc-keep.txt`；代码只改一处：`AppleUSBXHCI` 让传输完成事件走 1、2 号中断器，SM8750 只把 0 号中断器接到中断控制器，构建时把这些中断器号改成 0（`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`）；
 - Apple 的内核换成自编的 XNU，底本里的其余部分丢掉；
 - 本项目的驱动由 `tools/build-support/kc/` 的链接器在主机上链接进去，模块清单在 `tools/build-support/collection.py` 的 `MODULES`。
 
