@@ -1095,6 +1095,20 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "linux-fdt-bootargs"
+paths = ["firmware/boot-manager/LinuxFdtTransplant.h", "firmware/boot-manager/tests/test_fdt_bootargs.c"]
+run = '''
+[ -f "$(cc -print-file-name=libfdt.so)" ] || ln -sf "$(cc -print-file-name=libfdt.so.1)" "$OUT/libfdt.so"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iboot/darwin -Ifirmware/diagnostic -Ifirmware/boot-manager firmware/boot-manager/tests/test_fdt_bootargs.c -L"$OUT" -lfdt -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "installer-ubuntu"
+paths = ["tests/installer/test_ubuntu.py", "tools/installer/ubuntu.py", "tools/boot-switch/linux/", "tests/linux_uefi/test_linux_uefi.py"]
+run = "python3 tests/installer/test_ubuntu.py"
+
+[[test]]
 name = "linux-uefi-staging"
 paths = ["tools/boot-switch/linux/", "boot/menu/config.py", "tests/linux_uefi/test_linux_uefi.py", "tests/linux_uefi/fixtures/"]
 run = "python3 tests/linux_uefi/test_linux_uefi.py"
