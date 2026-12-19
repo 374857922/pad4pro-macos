@@ -261,7 +261,7 @@ class FakeAssembly:
         (out / 'uefi-esp.img').write_bytes(self.fixtures.uefi_esp_bytes)
         return out, esp
 
-    def assemble(self, device, layout, recipe, downloads, progress, model):
+    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None):
         assert model == 'opd2413', model
         self.recipes.append(Path(recipe).read_text())
         progress('download', 1 << 20, 2 << 20)
@@ -276,7 +276,7 @@ class FakeAssembly:
         out, esp = self.outputs(layout)
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'))
 
-    def update(self, esp, layout, downloads, progress, model):
+    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None):
         assert model == 'opd2413', model
         progress('download', 1 << 20, 1 << 20)
         out, tree = self.outputs(layout, 'test-update')

@@ -288,8 +288,10 @@ def native(work):
     (root / 'etc/resolv.conf').symlink_to('/run/resolv.conf')
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['desktop_collection']['build']
     product = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())['source'][pin]['product']
+    release = (REPO / 'VERSION').read_text().strip()
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
-        version=(REPO / 'VERSION').read_text().strip(), macos=f'{product.removeprefix("macOS ")} ({pin})')) + '\n')
+        version=release, macos=f'{product.removeprefix("macOS ")} ({pin})',
+        assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
     board = REPO / 'boards/erhai/board.toml'
@@ -347,7 +349,7 @@ def revision():
     return subprocess.check_output(['git', '-C', REPO, 'rev-parse', 'HEAD'], text=True).strip()
 
 
-def installer_version(session_seconds, prebuilt_sums=None):
+def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
     """Content key covering every pin, board field and file that shapes installer.img."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
@@ -364,6 +366,7 @@ def installer_version(session_seconds, prebuilt_sums=None):
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
         'revision': revision(),
         'apfsprogs': tools['apfsprogs'],
+        'release_base': release_base,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', REPO / 'tools/boot-switch',
@@ -381,13 +384,15 @@ def main():
                    help='return to fastboot after this long without a host command or a mark from the on-screen '
                         'installer, or with one host command still running')
     p.add_argument('--prebuilt-sums', type=Path, help="this release's PREBUILT-SHA256SUMS, for /opt/erhai/prebuilt.sha256")
+    p.add_argument('--release-base', metavar='URL', help='where the environment fetches this version\'s release assets '
+                   '(URL/vVERSION/NAME) instead of the GitHub release, to try an unpublished version')
     args = p.parse_args()
     if args.session_seconds <= 0:
         p.error('RAM installer needs a finite positive recovery deadline')
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=True)
     inputs_dir = args.inputs.resolve()
-    key = installer_version(args.session_seconds, args.prebuilt_sums)
+    key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base)
     stamp = work / '.installer-version'
     sealed = work / 'installer.img'
     esp_items = [f'esp/{n}' for n in ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')]
@@ -444,7 +449,8 @@ def main():
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
             boot_bytes=build['boot_board']()['boot_bytes'], jobs=int(jobs), revision=revision(),
-            release_base=runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))
+            release_base=args.release_base or
+            runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))
         image = build['container_image'](inputs_dir, stage)
         script = ('import runpy; from pathlib import Path; work = Path("/work"); '
                   'build = runpy.run_path("/project/tools/installer-build"); '

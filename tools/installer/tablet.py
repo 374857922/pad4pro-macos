@@ -52,6 +52,7 @@ REGIONS = {
     'ko_KR': ('ko', 'ko_KR', 'Asia/Seoul'),
 }
 ASSEMBLY = REPO / 'tools/build-support/tablet.py'
+RELEASE = Path('/opt/erhai/release.json')
 BOOT_SWITCH = '/opt/erhai/boot-switch'
 
 
@@ -73,6 +74,11 @@ def menu_entry():
     return (f'\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\npath = "/{DIR}/Image"\n'
             f'initrd = "/{DIR}/initramfs.img"\ndtb = "/{DIR}/erhai.dtb"\nargs_file = "/{DIR}/cmdline"\n')
 
+
+
+def assets():
+    """Where this version's release assets are, as the environment records it; None leaves the published release."""
+    return json.loads(RELEASE.read_text()).get('assets') if RELEASE.is_file() else None
 
 class Events:
     """What the setup server shows; the transactions call it as they go."""
@@ -444,7 +450,8 @@ class TabletInstaller(main.Installer):
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.assembled = self.assembly()['assemble'](
             device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
-            downloads=downloads, progress=self.events.transferred, model=self.model['name'])
+            downloads=downloads, progress=self.events.transferred, model=self.model['name'],
+            prebuilt_source=assets())
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
         self.outputs.update(self.assembled['files'])
 
@@ -546,7 +553,8 @@ class TabletInstaller(main.Installer):
         downloads.mkdir(exist_ok=True)
         with self.esp() as root:
             result = self.assembly()['update'](esp=root, layout=layout, downloads=downloads,
-                                               progress=self.events.transferred, model=self.model['name'])
+                                               progress=self.events.transferred, model=self.model['name'],
+                                               prebuilt_source=assets())
         self.outputs.update(result['files'])
         version = json.loads(self.file('version').read_text())
         files = {}
