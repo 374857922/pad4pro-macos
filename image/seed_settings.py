@@ -27,8 +27,8 @@ SKIP_PANES = (
     'TouchIDPrompt UnlockWithWatch Wallpaper Welcome'
 ).split()
 
-# Jobs whose hardware this tablet lacks (the image applies the same list at every boot): system-domain labels, and
-# labels after gui/ for each account's session.
+# Jobs that do harm when they run on this tablet (the image applies the same list at every boot): system-domain labels,
+# and labels after gui/ for each account's session.
 JOBS = [line.split('#', 1)[0].strip() for line in Path(__file__).with_name('disabled-jobs').read_text().splitlines()]
 DESKTOP_DISABLED = tuple(job for job in JOBS if job and not job.startswith('gui/'))
 USER_DISABLED = tuple(job.removeprefix('gui/') for job in JOBS if job.startswith('gui/'))

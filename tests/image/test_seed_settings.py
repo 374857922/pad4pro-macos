@@ -80,7 +80,9 @@ class NativeDefaults(unittest.TestCase):
             list(seed.files({'reduce_motion': True}, {}))
 
     def test_account_agents_are_disabled_in_its_overrides(self):
-        self.assertIn('com.apple.visualintelligenced', seed.USER_DISABLED)
+        self.assertIn('com.apple.ModelCatalogAgent', seed.USER_DISABLED)
+        # Spotlight's interface is Siri AI (com.apple.campo) on this macOS: the account's session must load it.
+        self.assertNotIn('com.apple.campo', seed.USER_DISABLED)
         self.assertFalse([job for job in seed.DESKTOP_DISABLED + seed.USER_DISABLED if '/' in job or '#' in job])
         overrides, *owner = seeded()[f'{seed.DISABLED_DIR}/disabled.501.plist']
         self.assertEqual(owner, [0o644, 0, 0])

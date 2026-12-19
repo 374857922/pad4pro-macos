@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Shared Data directories (/usr/local/bin, /Applications, ...) hold only links to the project image, which a new boot bundle
 # replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash). On the running system, the
-# jobs this tablet cannot run (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
+# jobs that do harm on this tablet (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
 # seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups. The
 # list as last applied is kept on the Data volume, so that a job a later image no longer lists is enabled again. And
 # bluetoothd's scan enhancements stay on: with them off (as 0.11.0 seeded) Classic inquiry and pairing fail. Its GATT MTU is
