@@ -47,7 +47,8 @@ typedef enum {
   PICKER_STR_ACT_FASTBOOT = 11,
   PICKER_STR_LANG_LABEL = 12,
   PICKER_STR_CANCEL = 13,
-  PICKER_STR_COUNT = 14
+  PICKER_STR_AUTHOR = 14,
+  PICKER_STR_COUNT = 15
 } PICKER_STR_ID;
 
 typedef struct {
@@ -81,6 +82,7 @@ STATIC CONST PICKER_CHAR16 * CONST gPickerStr[2][PICKER_STR_COUNT] = {
     L"Fastboot",
     L"\x4E2D\x6587",
     L"Cancel",
+    L"yzddmr6",
   }, {
     L"\x9009\x62E9\x8981\x542F\x52A8\x7684\x7CFB\x7EDF",
     L"",
@@ -96,6 +98,7 @@ STATIC CONST PICKER_CHAR16 * CONST gPickerStr[2][PICKER_STR_COUNT] = {
     L"Fastboot",
     L"EN",
     L"\x53D6\x6D88",
+    L"yzddmr6",
   }
 };
 

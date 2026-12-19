@@ -53,6 +53,7 @@ UI_STRINGS = [
     ("PICKER_STR_ACT_FASTBOOT", "Fastboot", "Fastboot"),
     ("PICKER_STR_LANG_LABEL", "中文", "EN"),
     ("PICKER_STR_CANCEL", "Cancel", "取消"),
+    ("PICKER_STR_AUTHOR", "yzddmr6", "yzddmr6"),
 ]
 
 # Exact BootHandoff.h English notice strings -> Simplified Chinese translations.

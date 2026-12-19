@@ -234,7 +234,12 @@ VOID UniXNUUiPickerDrawFrame (IN UNIXNU_UI *Ui, IN UNIXNU_CONFIG *Config)
   if (!UniXNUUiPickerIsActive (Ui))
     return;
   FillRect (Ui->Gop, 0, 0, mLay.w, mLay.h, mPal[C_BG]);
-  DrawText (Ui->Gop, 72, (mLay.top_h - PICKER_FONT_HEIGHT) / 2, mLay.w - 72, Config->Title, mPal[C_FG], mPal[C_BG]);
+  CONST CHAR16  *Author = gPickerStr[0][PICKER_STR_AUTHOR];
+  UINTN         Aw      = 0;
+  for (CONST CHAR16 *p = Author; *p != 0; ++p)
+    Aw += FindGlyph (*p)->Adv;
+  DrawText (Ui->Gop, 72, (mLay.top_h - PICKER_FONT_HEIGHT) / 2, mLay.w - 72 - Aw - 48, Config->Title, mPal[C_FG], mPal[C_BG]);
+  DrawText (Ui->Gop, mLay.w - 72 - Aw, (mLay.top_h - PICKER_FONT_HEIGHT) / 2, mLay.w - 72, Author, mPal[C_MUTED], mPal[C_BG]);
   FillRect (Ui->Gop, 0, mLay.top_h - 1, mLay.w, 1, mPal[C_BDR]);
   DrawBanner (Ui, Config);
 }
