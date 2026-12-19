@@ -88,7 +88,7 @@
 - USB-C 数据线
 - 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的源码（`git clone --branch <版本标签>`）；`dev` 分支是开发中的版本，不用于安装
 
-> 安装将**清除平板上的全部数据**（Android、Linux、macOS），请提前备份。从 0.12.x 或更早版本升级到 0.13.0 需要[只重装 macOS](docs/INSTALL.md#只重装-macos)或全新安装，见[升级到 0.13.0](docs/INSTALL.md#从-012x-或更早版本升级到-0130)。
+> 安装将**清除平板上的全部数据**（Android、Linux、macOS），请提前备份。[用 update 升级](docs/INSTALL.md#用-update-升级)保留 macOS 上的文件和设置。
 
 将平板置于 fastboot 模式，并通过数据线连接主机。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
 

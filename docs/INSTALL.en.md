@@ -274,34 +274,18 @@ Every upgrade starts with these three steps:
 
 Then, as the new version's changelog says, [upgrade with update](#upgrading-with-update) or [reinstall macOS only](#reinstalling-macos-only).
 
-### Upgrading to 0.13.0 from 0.12.x or earlier
-
-0.13.0 changes the system to the macOS 27.3 release (26C62), so `update` refuses with one of:
-
-```text
-The programs on the installed system volume differ from this bundle's (root_code_sha256); install anew
-The installed system was built from other inputs than this bundle's (root_inputs_sha256: ...); install anew
-```
-
-macOS has to be installed once more, in one of two ways:
-
-- [Reinstall macOS only](#reinstalling-macos-only): keeps Android, Linux and their data, erases the files and settings on macOS;
-- a fresh [installation](#installation): erases the whole tablet.
-
-Both need `--android-backup`, pointing to `backup/android/` in the `--work` of the earlier installation; see [Preview first](#preview-first). Once 0.13.0 is installed, `update` cannot take you back to 0.12.x.
-
 ### Upgrading with update
 
-`update` replaces only boot components: `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. It does not change the partition table, does not erase Android and does not write the system disk on the `macos` partition; your files and settings stay. It requires the new version's system disk to be the same as the installed one (same macOS version, same assembly, same size); each version's changelog says whether `update` applies.
+`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition table or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
 
-For an upgrade only, `--update-only` on `tools/build bundle` writes `update-<layout>`, which has no system disk and works only with `update`. Put the tablet in fastboot and preview:
+Replacing the system needs the installation bundle `bundle-<layout>`, which carries the system disk, and as much free space in the container as the new system takes (about 20 GiB), and on the host as much as the bundle's `disk.sparse`. `--update-only` on `tools/build bundle` writes `update-<layout>`, without the system disk: it updates the boot components of the same system only. Put the tablet in fastboot and preview:
 
 ```sh
 python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos \
   --work ~/erhai-macos/update
 ```
 
-The preview prints `Installed VERSION: …`, `Candidate VERSION: …`, `Project image: … -> …` and `boot_a: unchanged` or `boot_a: re-hook required`, and ends with `Read-only update plan. Add --execute to apply updates; the Android and macos partitions are untouched.`. An upgrade that cannot be done is refused here, with nothing written. Then execute:
+The preview prints `Installed VERSION: …`, `Candidate VERSION: …`, `Project image: … -> …`, a `System: …` line (`System: OLD -> NEW: the System and Preboot volumes are replaced …` with how much it writes, or that the macos partition is not written), `boot_a: unchanged` or `boot_a: re-hook required`, and ends with `Read-only update plan. Add --execute to apply updates; the Android partitions and the Data volume are untouched.`. Then execute:
 
 ```sh
 python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos \
@@ -310,17 +294,20 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 | Content | During an upgrade |
 | --- | --- |
-| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written |
+| System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, read back, and takes over in one step at the end; stopped before that step, the old system is still there and starts |
+| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
 | `VERSION`, `Ext4Dxe.efi` on the ESP | Replaced |
 | `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored |
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
-| NVRAM, the system disk (with your files and settings), Android, Linux, the partition table | Not touched |
+| Data volume (your files and settings), NVRAM, Android, Linux, the partition table | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
-The files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a, Root and Data were not written.` and restarts the tablet into the new version.
+The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops after replacing the system but before the ESP, run the same command again: it finds the new system in place and finishes the ESP.
+
+`--reinstall-system` replaces the System and Preboot volumes even when they are the bundle's, keeping the Data volume: a repair.
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command-line tools, peripheral firmware) are all inside `BOOT.BIN`, so `update` replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image).
 
-**Going back**: when a new version fails to start twice in a row, the boot firmware switches to `BOOT.PREV.BIN`, the previous version, by itself. You can also run `update` again with the old bundle, but only between versions with the same system disk.
+**Going back**: when a new version fails to start twice in a row, the boot firmware switches to `BOOT.PREV.BIN`, the previous version, by itself, unless the update replaced the system. To go back to an earlier version with the same macOS, run `update` with its installation bundle: it keeps the Data volume. Going back to an earlier macOS is not supported, as the Data volume the newer one has used may not suit the older one: install afresh.
 
 ### Reinstalling macOS only
 
@@ -584,11 +571,12 @@ When the installer fails after starting the RAM installer environment (a preview
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| `The installed system was built from other inputs than this bundle's (root_inputs_sha256 …); install anew` | The new version changed the system disk (as 0.12.x to 0.13.0 does) | [Reinstall macOS only](#reinstalling-macos-only) or install afresh |
-| `The programs on the installed system volume differ from this bundle's (root_code_sha256); install anew` | As above | As above |
-| `The installed system disk has another size than this bundle's; install anew`, `macos partition size differs from bundle` | The bundle's size options differ from the installation's | Build again with the `--disk-gib`, `--android-gib` and `--linux-gib` of the installation |
+| `the installed system disk is laid out otherwise than this one …: install anew`, `the installed system disk has … pages …: install anew` | The new version's system disk is laid out otherwise than the installed one | [Reinstall macOS only](#reinstalling-macos-only) or install afresh |
+| `The installed system is not this bundle's and an update bundle carries none` | The new version brings another system, and `update-<layout>` has no system disk | Use the installation bundle `bundle-<layout>` |
+| `not enough free space in the container` | The Data volume leaves less free space than the new system takes | Free space in macOS, or reinstall macOS only |
+| `macos partition size differs from bundle` | The bundle's size options differ from the installation's | Build again with the `--disk-gib`, `--android-gib` and `--linux-gib` of the installation |
 | `Linux presence differs from bundle layout` | The layout differs from the installed one | Build again with the installed layout |
-| `The ESP has no readable VERSION`, `Missing typed macOS partitions` | No recognisable installation of this project on the tablet | Install afresh |
+| `Missing typed macOS partitions` | No recognisable installation of this project on the tablet | Install afresh |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | A very early version is installed | Install afresh |
 | `Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a and ESP updates were rolled back` | The new boot image did not reach the desktop; everything was restored | Nothing changed. Open an issue |
 | `Trial boot of updated boot_a did not return to the RAM installer within 300 s` | The trial boot did not come back | Force a restart into fastboot and flash back the saved `boot_a` named in the message, or run `update` again |

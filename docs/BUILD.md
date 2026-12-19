@@ -354,7 +354,7 @@ python3 tools/installer-pack \
 - `BOOT.BIN`、`VERSION`、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（含 Linux 时还有 `Ext4Dxe.efi`）、`installer.img`；
 - `install.json`：格式版本 2，记录每个文件的大小和 SHA-256。
 
-`VERSION` 记录版本、系统盘大小、系统的程序标识（`root_code_sha256`）和输入标识（`root_inputs_sha256`），`update` 据此判断能不能升级。
+`VERSION` 记录版本、系统盘大小和系统的程序标识（`root_code_sha256`）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。
 
 ### 通过 USB NCM 向平板传文件
 

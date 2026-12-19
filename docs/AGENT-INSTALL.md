@@ -42,7 +42,7 @@
 3. **内存**：12 GB 或 16 GB 可以装，8 GB 不支持。
 4. **布局**：四种之一，见[构建安装包](INSTALL.md#构建安装包)的表。`update` 和只重装 macOS 必须用已装的布局。
 5. **分区大小**：全新安装时是否用默认值；只重装 macOS 和 `update` 时，当初安装是否用过 `--android-gib`、`--linux-gib`，值是多少。
-6. **已装的版本、布局和备份**：平板上是否装过本项目，版本号多少，装的是哪种布局，当初安装的 `--work` 目录在哪。版本可以请用户在平板的“终端”里运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` 查看；布局看开机菜单里列出了哪些系统（`macos` 布局开机时按住音量键才显示菜单）。已装版本低于 0.13.0 时只能全新安装或只重装 macOS，见[升级到 0.13.0](INSTALL.md#从-012x-或更早版本升级到-0130)。装过本项目的，执行时都要加 `--android-backup <上次的 --work>/backup/android`；那个目录丢了，见[先预览](INSTALL.md#先预览)。
+6. **已装的版本、布局和备份**：平板上是否装过本项目，版本号多少，装的是哪种布局，当初安装的 `--work` 目录在哪。版本可以请用户在平板的“终端”里运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` 查看；布局看开机菜单里列出了哪些系统（`macos` 布局开机时按住音量键才显示菜单）。`update` 读已装的系统盘，在预览里说明能否保留 macOS 上的文件升级，见[用 update 升级](INSTALL.md#用-update-升级)。装过本项目的，执行时都要加 `--android-backup <上次的 --work>/backup/android`；那个目录丢了，见[先预览](INSTALL.md#先预览)。
 7. **所在地区**：装好的系统默认简体中文，Wi‑Fi 按中国（CN）的规定工作。用户不在中国，或不想用默认账户时，构建前按[构建说明](BUILD.md#自定义账户与文件)写一个 recipe，第 2 步加 `--recipe`。
 8. **确认清盘**：全新安装和恢复 Android 之前，明确告诉用户哪些数据会被清空，等用户明确回答同意后才加 `--erase-android`；只重装 macOS 之前，告诉用户 macOS 上的文件会清空，同意后才加 `--execute`。
 
@@ -131,7 +131,7 @@ python3 -u tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bun
   --work ~/erhai-macos/update 2>&1 | tee ~/erhai-macos/update-preview.log
 ```
 
-预览打印 `Installed VERSION`、`Candidate VERSION`，最后是 `Read-only update plan. Add --execute …`。报 `install anew` 时不能升级，回到第 0 步改选只重装 macOS 或全新安装（0.12.x 及更早升到 0.13.0 就是这样）。能升级时执行：
+预览打印 `Installed VERSION`、`Candidate VERSION`，最后是 `Read-only update plan. Add --execute …`。报 `install anew` 时不能升级，回到第 0 步改选只重装 macOS 或全新安装。能升级时执行：
 
 ```sh
 python3 -u tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos \

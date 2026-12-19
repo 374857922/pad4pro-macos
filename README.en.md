@@ -88,7 +88,7 @@ If you work with an AI coding assistant, paste the prompt below (full Chinese co
 - A USB-C data cable
 - The source of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) (`git clone --branch <release tag>`); the `dev` branch is work in progress, not for installing
 
-> Installing **erases all data on the tablet** (Android, Linux and macOS). Back it up first. Upgrading to 0.13.0 from 0.12.x or earlier needs [reinstalling macOS only](docs/INSTALL.en.md#reinstalling-macos-only) or a fresh installation; see [Upgrading to 0.13.0](docs/INSTALL.en.md#upgrading-to-0130-from-012x-or-earlier).
+> Installing **erases all data on the tablet** (Android, Linux and macOS). Back it up first. [Upgrading with update](docs/INSTALL.en.md#upgrading-with-update) keeps the files and settings on macOS.
 
 Put the tablet in fastboot mode and connect it to the host with the cable. `DEVICE_SERIAL` is the serial number shown by `fastboot devices`.
 

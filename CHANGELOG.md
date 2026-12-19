@@ -22,7 +22,7 @@
 
 2026-12-19
 
-本版是大版本更新：系统换成 macOS 27.3 正式版（26C62）；Release 附带预构建包，自己构建安装包不再需要 Apple 开发者账号、Xcode、KDK 或 Docker；同一个安装包适用于 12 GB 和 16 GB 机型；接入系统的低电量模式。系统盘变了，从 `0.12.x` 及更早的版本升级要只重装 macOS 或全新安装，`tools/install update` 会拒绝，见[从 0.12.x 或更早版本升级到 0.13.0](docs/INSTALL.md#从-012x-或更早版本升级到-0130)。
+本版是大版本更新：系统换成 macOS 27.3 正式版（26C62）；Release 附带预构建包，自己构建安装包不再需要 Apple 开发者账号、Xcode、KDK 或 Docker；同一个安装包适用于 12 GB 和 16 GB 机型；接入系统的低电量模式。系统盘变了，从 `0.12.x` 及更早的版本升级要只重装 macOS 或全新安装，`tools/install update` 会拒绝，见[只重装 macOS](docs/INSTALL.md#只重装-macos)。
 
 - **macOS 27.3 正式版（26C62）**：此前是 27.3 测试版（26C5035r）。正式版的启动约束多读三个字段，内核已补上；Wi‑Fi、触控板、加密、钥匙串、诊断和 Metal 用到的私有结构逐个对照过新版本，只有地址变化。
 - **构建不再需要 Apple 开发者账号和 Docker**：Release 附带四个预构建包（启动固件、用户态、内核、主机工具），`tools/build bundle --prebuilt auto` 下载它们，只从 Apple 的公开服务器取系统文件，在本地链接内核集合、组装系统盘。构建工具链改为原生 Linux 上的 ld64，不再使用 Darling 和 Xcode 命令行工具；从源码构建时用普通的非特权 Docker 容器。

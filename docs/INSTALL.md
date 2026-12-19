@@ -274,34 +274,18 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 然后按新版本的更新记录选择[用 update 升级](#用-update-升级)或[只重装 macOS](#只重装-macos)。
 
-### 从 0.12.x 或更早版本升级到 0.13.0
-
-0.13.0 把系统换成了 macOS 27.3 正式版（26C62），`update` 会拒绝，报下面两条之一：
-
-```text
-The programs on the installed system volume differ from this bundle's (root_code_sha256); install anew
-The installed system was built from other inputs than this bundle's (root_inputs_sha256: ...); install anew
-```
-
-必须重装一次 macOS，二选一：
-
-- [只重装 macOS](#只重装-macos)：保留 Android、Linux 和它们的数据，清空 macOS 上的文件和设置；
-- 按[安装](#安装)全新安装：清空整台平板。
-
-两种方式都要加 `--android-backup`，指向上次安装时 `--work` 里的 `backup/android/`，见[先预览](#先预览)。装上 0.13.0 以后，不能再用 `update` 换回 0.12.x。
-
 ### 用 update 升级
 
-`update` 只换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`），必要时还有 `boot_a`。它不改分区表，不擦 Android，不写 `macos` 分区上的系统盘，你的文件和设置都保留。前提是新版本的系统盘和已装的一样（同一个 macOS 版本、同样的组装方式、同样大小）；每个版本的更新记录写明能否 `update`。
+`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区表、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`），必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同、卷不同）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
 
-只用来升级时可以在 `tools/build bundle` 上加 `--update-only`，输出 `update-<布局>`，不含系统盘，只能用于 `update`。平板进 fastboot，先预览：
+换系统要用带系统盘的安装包 `bundle-<布局>`，容器里要有新系统那么大的空闲空间（约 20 GiB），主机上要有安装包里 `disk.sparse` 那么大的空间。`tools/build bundle` 加 `--update-only` 输出的 `update-<布局>` 不含系统盘，只能更新同一个系统的启动组件。平板进 fastboot，先预览：
 
 ```sh
 python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos \
   --work ~/erhai-macos/update
 ```
 
-预览打印 `Installed VERSION: …`、`Candidate VERSION: …`、`Project image: … -> …`，以及 `boot_a: unchanged` 或 `boot_a: re-hook required`，最后是 `Read-only update plan. Add --execute to apply updates; the Android and macos partitions are untouched.`。不能升级时在这一步拒绝，什么都不写。再执行：
+预览打印 `Installed VERSION: …`、`Candidate VERSION: …`、`Project image: … -> …`、一行 `System: …`（换系统时是 `System: 旧 -> 新: the System and Preboot volumes are replaced …` 和要写多少，不换时写明不写 macos 分区），以及 `boot_a: unchanged` 或 `boot_a: re-hook required`，最后是 `Read-only update plan. Add --execute to apply updates; the Android partitions and the Data volume are untouched.`。再执行：
 
 ```sh
 python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos \
@@ -310,17 +294,20 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 | 内容 | 升级时 |
 | --- | --- |
-| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的 |
+| System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间并读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
+| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
 | ESP 上的 `VERSION`、`Ext4Dxe.efi` | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件 |
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
-| NVRAM、系统盘（含你的文件和设置）、Android、Linux、分区表 | 不动 |
+| Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区表 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
-被替换的文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a, Root and Data were not written.`，平板重启进入新版本。
+被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。如果在换完系统、写 ESP 之前中断，再运行一次同样的命令：它发现新系统已就位，接着写完 ESP。
+
+`--reinstall-system` 即使系统与安装包相同也换掉 System 卷和 Preboot 卷，保留 Data 卷，用于修复。
 
 项目自己的组件（图形驱动、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）都在 `BOOT.BIN` 里，所以 `update` 会一起更新它们，见[架构](ARCHITECTURE.md#项目映像)。
 
-**回退**：新版本连续启动失败时，启动固件自动改用 `BOOT.PREV.BIN`，也就是上一个版本。也可以用旧安装包再运行一次 `update`，但只限系统盘相同的版本之间。
+**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到 macOS 版本相同的旧版本，用它的安装包再运行一次 `update`，保留 Data 卷。不支持换回更老的 macOS 版本：新系统用过的 Data 卷可能与旧系统不兼容，要全新安装。
 
 ### 只重装 macOS
 
@@ -584,11 +571,12 @@ python3 tools/install restore-android --serial SERIAL \
 
 | 信息 | 含义 | 怎么办 |
 | --- | --- | --- |
-| `The installed system was built from other inputs than this bundle's (root_inputs_sha256 …); install anew` | 新版本换了系统盘（从 0.12.x 到 0.13.0 就是这样） | [只重装 macOS](#只重装-macos)或全新安装 |
-| `The programs on the installed system volume differ from this bundle's (root_code_sha256); install anew` | 同上 | 同上 |
-| `The installed system disk has another size than this bundle's; install anew`、`macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建 |
+| `the installed system disk is laid out otherwise than this one …: install anew`、`the installed system disk has … pages …: install anew` | 新版本的系统盘布局与已装的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
+| `The installed system is not this bundle's and an update bundle carries none` | 新版本带来另一个系统，而 `update-<布局>` 不含系统盘 | 改用安装包 `bundle-<布局>` |
+| `not enough free space in the container` | Data 卷剩下的空闲空间不够放新系统 | 在 macOS 里腾出空间，或只重装 macOS |
+| `macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建 |
 | `Linux presence differs from bundle layout` | 布局与已装的不同 | 用已装的布局重新构建 |
-| `The ESP has no readable VERSION`、`Missing typed macOS partitions` | 平板上没有可识别的本项目安装 | 全新安装 |
+| `Missing typed macOS partitions` | 平板上没有可识别的本项目安装 | 全新安装 |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | 已装的是很早的版本 | 全新安装 |
 | `Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a and ESP updates were rolled back` | 新的启动镜像没能进到桌面，已全部还原 | 什么都没变。提 Issue |
 | `Trial boot of updated boot_a did not return to the RAM installer within 300 s` | 试启动没有回来 | 强制重启进 fastboot，按错误信息刷回备份的 `boot_a`，或重新运行 `update` |

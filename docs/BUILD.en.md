@@ -354,7 +354,7 @@ python3 tools/installer-pack \
 - `BOOT.BIN`, `VERSION`, `stage0.bin`, `uefi-esp.img`, `UniXNU.efi`, `unixnu.toml` (and `Ext4Dxe.efi` with Linux), `installer.img`;
 - `install.json`: format version 2, with each file's size and SHA-256.
 
-`VERSION` records the version, the system disk size, the system's program identity (`root_code_sha256`) and input identity (`root_inputs_sha256`), from which `update` decides whether an upgrade is possible.
+`VERSION` records the version, the system disk size and the system's program identity (`root_code_sha256`). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system.
 
 ### Transfer files to the tablet over USB NCM
 
