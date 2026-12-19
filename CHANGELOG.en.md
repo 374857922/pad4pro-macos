@@ -3,6 +3,24 @@
 
 [中文](CHANGELOG.md)
 
+## 0.14.0
+
+2026-12-19
+
+This is a feature release: `tools/install update` keeps your data when it replaces the system; a default system that cannot start no longer makes the tablet restart over and over; USB peripherals such as flash drives work, and charging reaches 80 W; and the OPPO Pad 4 Pro and OnePlus Pad 3 join as community-adapted models. `tools/install update` upgrades from `0.13.x` directly and keeps your files and settings.
+
+- **Replacing the system keeps your data**: when the macOS version or the system volume's contents change, `tools/install update` replaces the system and Preboot volumes inside the existing container and leaves the Data volume (accounts, files, settings) untouched. It writes in four steps, and an interruption at any step leaves the system as it was before the upgrade. `--reinstall-system` reinstalls the same version and keeps your data, as a repair. Going back to an older macOS version is not supported.
+- **No more restart loop when a system fails to start**: the failure counts now live in the `macos_nvram` partition. When the default system fails to start twice in a row, the previous boot files are tried, then the boot menu waits and starts the other system after 15 s idle. The cause was that the stock firmware clears one bit of the PMIC byte that held the count at every boot. With Ubuntu installed, run `tools/boot-switch/linux/install` in Ubuntu once more after the upgrade.
+- **USB peripherals**: the USB controller's transfer completion events go to interrupter 0, the one wired to an interrupt line, so flash drives, external disks and the like no longer wait for a timeout on every transfer (#378). Thanks to @kevin808 for tracing it.
+- **80 W charging**: with a SUPERVOOC charger of 80 W or more, charging reaches 80 W, with the charge curve and overcurrent limits of the global stock firmware; a 67 W charger behaves as before.
+- **Models**: the OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) join as community-adapted models, not verified by the maintainer on a device. The installer identifies the model from the partition table; build with `--model`. Thanks to @cescqh-cloud and @nadelacruz-00 for the ports.
+- **Background services**: services this hardware cannot provide no longer start: Apple Intelligence (it needs the Neural Engine), Touch ID, NFC and Apple Pay, and cellular. A new installation uses a still wallpaper by default.
+- **Screen Sharing**: the High Performance mode, which needs HEVC 4:4:4 encoding, is no longer offered; connections use Standard mode and no longer stay black (#210).
+- **Scaled display**: at scales other than 200 %, each of the four display pipes fetches only its own pixels, so no seam shows where they meet; scaling uses the stock coefficient tables (#289). Thanks to @BapiGso.
+- **ADSP memory**: the whole ADSP firmware region is reserved at boot, which fixes the keyboard cover and battery readings on some tablets. Thanks to @treant5612 (#398).
+- **Color**: the display is described with the nominal Display P3 primaries, so wide-gamut content is no longer squeezed into sRGB. Thanks to @Jack4A (#397).
+- **Boot menu**: the author's ID shows at the top right.
+
 ## 0.13.1
 
 2026-12-19
