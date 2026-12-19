@@ -852,9 +852,51 @@ static void test_picker_layout_touch_and_assets(void)
     }
 }
 
+/* A paused macOS hands the menu to "Install and update", which the idle fallback then boots; Linux pausing does
+ * not, and without an installer entry macOS pausing keeps the old notice. */
+static void test_paused_macos_selects_installer(void)
+{
+    const char *ids[]    = { "macos", "linux", "installer", "reset", "shutdown", "fastboot" };
+    const char *no_ids[] = { "macos", "linux", "reset", "shutdown", "fastboot" };
+    struct boot_guard g;
+    boot_guard_zero(&g);
+    stage0_u32 both = STAGE0_OS_MACOS | STAGE0_OS_LINUX;
+
+    struct boot_menu_decision d = boot_apply_handoff_policy_ex(ids, 6, 0, 3, NULL, &g, 0);
+    assert(d.default_index == 0 && d.menu_countdown_sec == 3 && d.notice == NULL);
+
+    g.macos = BOOT_GUARD_PAUSE_ATTEMPTS;
+    d = boot_apply_handoff_policy_ex(ids, 6, 0, 3, NULL, &g, 0);
+    assert(d.default_index == 2 && d.menu_countdown_sec == -1);
+    assert(strcmp(d.notice, "macOS failed twice in a row; Install and update selected") == 0);
+    struct boot_auto_target t = boot_select_auto_target(ids, 6, d.default_index, 0, &g, 0, both);
+    assert(t.kind == BOOT_AUTO_ENTRY && t.entry_index == 2);
+    /* The installer failed to start this boot: the next bootable system, then terminal recovery. */
+    t = boot_select_auto_target(ids, 6, d.default_index, 1ULL << 2, &g, 0, both);
+    assert(t.kind == BOOT_AUTO_ENTRY && t.entry_index == 1);
+    g.linux_os = BOOT_GUARD_PAUSE_ATTEMPTS;
+    t = boot_select_auto_target(ids, 6, d.default_index, 1ULL << 2, &g, 0, both);
+    assert(t.kind == BOOT_AUTO_TERMINAL);
+
+    d = boot_apply_handoff_policy_ex(no_ids, 5, 0, 3, NULL, &g, 0);
+    assert(d.default_index == 0 && d.menu_countdown_sec == -1);
+    assert(strcmp(d.notice, "macOS failed twice in a row; automatic boot paused") == 0);
+
+    boot_guard_zero(&g);
+    g.linux_os = BOOT_GUARD_PAUSE_ATTEMPTS;
+    d = boot_apply_handoff_policy_ex(ids, 6, 1, 3, NULL, &g, 0);
+    assert(d.default_index == 1 && d.menu_countdown_sec == -1);
+
+    /* Never an installed system: kept by the filter, never counted or paused, no cold reset on failure. */
+    unsigned def = 0, keep[6];
+    assert(boot_filter_installed_indices(ids, 6, STAGE0_OS_MACOS, &def, keep) == 5 && keep[1] == 2);
+    assert(boot_decide_after_failure(BOOT_INSTALLER_ENTRY, 2, 2, 0, 0) == BOOT_FAIL_MENU_FALLBACK);
+}
+
 int main(int argc, char **argv)
 {
     test_handoff_menu_policy();
+    test_paused_macos_selects_installer();
     test_incident_replay_and_failure_fallback();
     test_launcher_and_darwin_fallback_guard();
     test_macos_loop_reaches_threshold();

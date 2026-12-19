@@ -2,6 +2,7 @@
 /* Dark minimalist EN/ZH graphical boot picker renderer for UniXNU. */
 #include "Internal.h"
 #include "PickerLogic.h"
+#include "BootHandoff.h"
 #include "PickerAssets.h"
 
 #define PIX(r, g, b)  { (b), (g), (r), 0 }
@@ -160,6 +161,10 @@ STATIC CONST CHAR16 *SlotLabel (CONST UNIXNU_CONFIG *Cfg, UINTN Idx, UINTN *Icon
     return gPickerStr[mLang][PICKER_STR_LANG_LABEL];
   }
   CONST UNIXNU_ENTRY  *E = &Cfg->Entries[Idx];
+  if (E->Id != NULL && AsciiStriCmp (E->Id, BOOT_INSTALLER_ENTRY) == 0) {
+    *IconOut = PickerIconGeneric;
+    return gPickerStr[mLang][PICKER_STR_ENTRY_INSTALLER];
+  }
   if (IsUtil (E)) {
     *IconOut = (E->Action == UniXNUActionReset) ? PickerUIconReset :
                (E->Action == UniXNUActionShutdown) ? PickerUIconShutdown : PickerUIconFastboot;
