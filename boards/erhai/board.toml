@@ -496,7 +496,7 @@ hall_active_low = true
 # Off until the open reading is confirmed on the device; then on by default.
 lid_enabled = true
 kbd_gpio = 96
-# pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x57 boot mailbox ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x75 USB host trace ([usb.host]).
+# pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x75 USB host trace ([usb.host]).
 sdam_poll_offset = 0x68
 
 [video]
@@ -765,9 +765,9 @@ sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
 # First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
 # mapped uncached in UEFI PIL_Reserved: +0x40 same-boot Stage 0 -> UEFI handoff only.
 mailbox_base = 0x9cb00000
-# PMIC SDAM2 (pmk8550 nvram@7100, SID 0, PPID 0x071): cross-reset one-shot request (+0..+1)
-# and boot-guard attempt counters (+2..+7), 8 bytes total inside Linux nvmem range 0x40..0x7f.
-# Placed at 0x50..0x57 (all-zero on hardware); avoids 0x40..0x44 (header), 0x48 (restart_reason),
+# PMIC SDAM2 (pmk8550 nvram@7100, SID 0, PPID 0x071): the cross-reset one-shot request, 2 bytes at 0x50..0x51 inside
+# Linux nvmem range 0x40..0x7f; losing it only boots the default entry. The boot guard counters are in macos_nvram: the
+# stock firmware clears bit 0 of 0x55 at every boot. Avoids 0x40..0x44 (header), 0x48 (restart_reason),
 # 0x49/0x4e (non-zero), 0x58 (wr_thermal_flag), 0x5a..0x5f & 0x67 (rewritten across boots),
 # 0x68..0x6f (sleep telemetry), 0x72..0x75 (USB host trace), 0x76..0x7b (alarm_log), 0x7c (non-zero) and 0x7d (cleared at every boot).
 sdam_ppid = 0x071

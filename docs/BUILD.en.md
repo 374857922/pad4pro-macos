@@ -49,6 +49,7 @@ A bundle can be large and contains Apple files and the account data of the build
 
 The system disk's size follows from the layout and the target tablet's partitions, so the build needs to know the tablet's capacity:
 
+- `--model`: `opd2413` (default, OnePlus Pad 2 Pro), `opd2409` (OPPO Pad 4 Pro) or `opd2415` (OnePlus Pad 3). The model decides the size of the macOS partition and the model's own stock files; the installer identifies the model from the tablet's partition table and refuses a bundle for another;
 - `--disk-gib 256` or `512` (default 512) picks a standard capacity; for a non-standard one, `--disk-sectors` gives the total sector count of the tablet's GPT (4096-byte sectors) and takes precedence over `--disk-gib`;
 - `--android-gib`: the size of Android's `userdata`, at least 16, default 16;
 - `--linux-gib`: the total size of the two Linux partitions, at least 68, of which `linux_rootfs` takes a fixed 60; by default the space after `userdata` is split evenly between Linux and macOS (within 8 MiB).

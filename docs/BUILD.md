@@ -49,6 +49,7 @@ tools/build bundle --prebuilt auto --layout linux-macos \
 
 系统盘的大小由布局和目标平板的分区算出，所以构建时要知道平板的容量：
 
+- `--model`：`opd2413`（默认，OnePlus Pad 2 Pro）、`opd2409`（OPPO Pad 4 Pro）或 `opd2415`（OnePlus Pad 3）。型号决定 macOS 分区的大小和型号专用的原厂文件，安装器从平板的分区表认出型号，和安装包不符时拒绝；
 - `--disk-gib 256` 或 `512`（默认 512）选标准容量；容量不标准时用 `--disk-sectors` 给出平板 GPT 的总扇区数（4096 字节一扇区），它优先于 `--disk-gib`；
 - `--android-gib`：Android `userdata` 的大小，至少 16，默认 16；
 - `--linux-gib`：Linux 两个分区的总大小，至少 68，其中 `linux_rootfs` 固定 60；默认把 `userdata` 之后的空间在 Linux 和 macOS 之间对半分（相差不超过 8 MiB）。
