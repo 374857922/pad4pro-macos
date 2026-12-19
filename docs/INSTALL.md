@@ -307,6 +307,8 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 项目自己的组件（图形驱动、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）都在 `BOOT.BIN` 里，所以 `update` 会一起更新它们，见[架构](ARCHITECTURE.md#项目映像)。
 
+**含 Linux 的布局**：启动守卫的计数从 0.14.0 起存在 `macos_nvram` 分区，Ubuntu 里的 `boot-switch` 要跟着更新，否则 Ubuntu 连续开两次后会停在启动菜单。升级后在平板的 Ubuntu 里取得同一版本的源码，执行 `sudo apt install gcc python3`，再在源码目录执行 `sudo tools/boot-switch/linux/install`。
+
 **回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到 macOS 版本相同的旧版本，用它的安装包再运行一次 `update`，保留 Data 卷。不支持换回更老的 macOS 版本：新系统用过的 Data 卷可能与旧系统不兼容，要全新安装。
 
 ### 只重装 macOS

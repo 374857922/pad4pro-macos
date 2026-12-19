@@ -307,6 +307,8 @@ The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so 
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command-line tools, peripheral firmware) are all inside `BOOT.BIN`, so `update` replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image).
 
+**Layouts with Linux**: from 0.14.0 the boot guard counts live in the `macos_nvram` partition, and `boot-switch` in Ubuntu has to follow, or Ubuntu stops at the boot menu after starting twice. After the upgrade, get the same version's source in the tablet's Ubuntu, run `sudo apt install gcc python3`, then `sudo tools/boot-switch/linux/install` in the source directory.
+
 **Going back**: when a new version fails to start twice in a row, the boot firmware switches to `BOOT.PREV.BIN`, the previous version, by itself, unless the update replaced the system. To go back to an earlier version with the same macOS, run `update` with its installation bundle: it keeps the Data volume. Going back to an earlier macOS is not supported, as the Data volume the newer one has used may not suit the older one: install afresh.
 
 ### Reinstalling macOS only
