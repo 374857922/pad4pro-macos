@@ -700,7 +700,7 @@ class Protocol(unittest.TestCase):
               'unlocked': bool, 'systems': list}
     IDS = dict(erase={'android_data', 'android_system', 'macos_data', 'linux_data', 'all'},
                step={'check', 'partition', 'download', 'assemble', 'boot'}, reserved={'linux'},
-               state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'timeout', None},
+               state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'dns', 'proxy', 'timeout', None},
                mode={'update', 'reinstall-macos', 'install', 'restore-android'})
 
     def check(self, line):

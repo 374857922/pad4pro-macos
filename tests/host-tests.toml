@@ -2673,6 +2673,11 @@ paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "t
 run = "python3 tests/installer/test_tablet.py"
 
 [[test]]
+name = "installer-network"
+paths = ["tests/installer/test_network.py", "tools/installer/setup_server.py", "boot/installer/erhai-net", "boot/installer/erhai-self-image", "tools/build-support/tablet.py", "tools/fetch-inputs.py", "tools/apple_aea.py"]
+run = "python3 tests/installer/test_network.py"
+
+[[test]]
 name = "adt-cpu-topology"
 paths = [
   "boot/adt/unixnu/devicetree.py",

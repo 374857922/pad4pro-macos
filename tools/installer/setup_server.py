@@ -2,16 +2,21 @@
 """The main process of the installer on the tablet. It starts the touch interface, drives it with one JSON
 message a line (the interface holds every text; this side sends identifiers and numbers), joins Wi-Fi with erhai-net and
 runs the transaction chosen (tablet.TabletInstaller). The log is kept in memory and copied to
-EFI/erhai-installer/install.log once the ESP can be written."""
+EFI/erhai-installer/install.log once the ESP can be written. An HTTP proxy typed on the Wi-Fi screen carries
+every request of the session."""
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import re
+import socket
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.request
 
 import tablet
 from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, plan
@@ -36,6 +41,10 @@ RATE_WINDOW = 10
 # Under 2 s a step's span is mostly its first request's setup (name, TCP, TLS, then again after the redirect).
 RATE_MIN_SPAN = 2
 REBOOT_SECONDS = 10
+# host:port, the host a name, an IPv4 address or a bracketed IPv6 one.
+PROXY = re.compile(r'(?:http://)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})')
+# Linux sends a SYN at 0, 1 and 3 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): three tries.
+PROXY_TIMEOUT = 5
 
 
 class Log(io.TextIOBase):
@@ -266,20 +275,43 @@ class Server(tablet.Events):
             self.report(f'Wi-Fi scan failed: {error}')
         return networks
 
-    def connect(self, ssid, psk):
+    def connect(self, ssid, psk, proxy):
+        typed, proxy = proxy.strip(), PROXY.fullmatch(proxy.strip())
+        if typed and not (proxy and 1 <= int(proxy[2]) <= 65535):
+            self.send(self.wifi(error='proxy'))
+            return
+        self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
         self.send(self.wifi(connecting=ssid))
         try:
             self.erhai_net('connect', ssid, psk)
         except RuntimeError as error:
             reason = str(error).split()[0] if str(error).split() else 'timeout'
-            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'timeout') else 'timeout'))
+            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
             return
         except subprocess.TimeoutExpired:
             self.send(self.wifi(error='timeout'))
             return
+        if typed:
+            try:
+                socket.create_connection((proxy[1].strip('[]'), int(proxy[2])), timeout=PROXY_TIMEOUT).close()
+            except OSError as error:
+                self.report(f'HTTP proxy: {error}')
+                self.send(self.wifi(error='proxy'))
+                return
         # Back from the next screen shows the list, not the connection that has finished.
         self.history[-1] = self.wifi()
         self.send(self.confirm())
+
+    def use_proxy(self, url):
+        """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
+        for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+            if url:
+                os.environ[name] = url
+            else:
+                os.environ.pop(name, None)
+        # urlopen keeps the opener, and with it the proxies, it built at its first call.
+        urllib.request.install_opener(None)
+        self.report(f'HTTP proxy: {url or "none"}')
 
     def confirm(self):
         probe = self.probe
@@ -430,7 +462,7 @@ class Server(tablet.Events):
         elif kind == 'wifi_scan':
             self.send(self.wifi(networks=self.scan()))
         elif kind == 'wifi_connect':
-            self.connect(action['ssid'], action.get('psk', ''))
+            self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
