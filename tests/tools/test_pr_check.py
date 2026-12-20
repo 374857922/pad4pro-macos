@@ -859,6 +859,25 @@ class PrCheckTests(unittest.TestCase):
             res = self.run_check(repo, '--base', 'main', '--no-tests')
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_a_pull_request_tests_each_commit_and_a_release_every_test_once_at_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            (repo / 'tests').mkdir()
+            (repo / 'tests/host-tests.toml').write_text(
+                '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+                '[[test]]\nname = "touched"\npaths = ["drivers/"]\nrun = "test -f drivers/a.c"\n'
+                '[[test]]\nname = "untouched"\npaths = ["x/"]\nrun = "test -f tests/host-tests.toml"\n',
+                encoding='utf-8')
+            (repo / 'drivers').mkdir()
+            for n in range(3):
+                (repo / 'drivers/a.c').write_text(f'// SPDX-License-Identifier: BSD-2-Clause-Patent\nint a{n};\n',
+                                                  encoding='utf-8')
+                run_git(repo, 'add', '.')
+                run_git(repo, 'commit', '-q', '-m', f'drivers: value {n}')
+            self.assertIn('(3 host test runs)', self.run_check(repo, '--base', 'main').stdout)
+            self.assertIn('(2 host test runs)', self.run_check(repo, '--base', 'main', '--release').stdout)
+
     def test_test_inputs_are_the_checkers_and_their_commits_each_tested_commits(self):
         with tempfile.TemporaryDirectory() as tmp:
             upstream = Path(tmp) / 'upstream'
