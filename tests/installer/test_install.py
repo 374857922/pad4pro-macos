@@ -291,6 +291,7 @@ class FakeSerial:
         self.files['/run/esp/' + identity.FILE] = INSTALLED_IDENTITY
         self.files['/sys/firmware/fdt'] = FDT_12
         self.sensors_fail = False
+        self.android_archive_fail = False
         self.sdam = bytearray(8)
         self.guard = bytes(128)
         self.pstore_console = ''
@@ -314,6 +315,10 @@ class FakeSerial:
             return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
             return json.dumps(self.version)
+        if command == 'installer-device android-archive':
+            if self.android_archive_fail:
+                raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
+            return ''
         if command == 'installer-device sensors':
             if self.sensors_fail:
                 raise RuntimeError('SOC0 soc_id 639\nSensor read did not finish within 60 seconds\n')
@@ -1555,6 +1560,14 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('installer-device android-archive', app.channel.commands)
         for name in main.TRIPLET:
             self.assertEqual((app.args.work / 'backup/android' / (name + '.img')).read_bytes(), (backup / (name + '.img')).read_bytes())
+
+    def test_backup_falls_back_when_linux_rootfs_has_no_switch_archive(self):
+        app = self.app(apply=True, layout='linux-macos')
+        app.channel.android_archive_fail = True
+        with self.assertRaisesRegex(ValueError, 'Reinstallation needs the original --android-backup triplet'):
+            self.run_app(app)
+        self.assertIn('installer-device android-archive', app.channel.commands)
+        self.assertFalse(self.writes(app))
 
     def test_backup_failure_stops_all_writes(self):
         app = self.app(apply=True, fail=True)

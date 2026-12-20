@@ -149,6 +149,8 @@ class FakeShell(LocalSerial):
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}'
                              for n in main.TRIPLET)
+        if command == 'installer-device android-archive':
+            raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
         if command == 'installer-device sensors':
             (self.root / 'run/sensors').mkdir(parents=True, exist_ok=True)
             (self.root / 'run/sensors/persist.tar').write_bytes(host.registry_tar())
@@ -569,6 +571,25 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
         self.assertNotIn('format', [e[0] for e in t.events])
         self.assertIn('locale = "en_GB"', t.assembly.recipes[-1])
+
+    def test_reinstall_macos_from_computer_linux_layout_without_esp_backup(self):
+        t, _ = self.install('android-linux-macos')
+        identity_before = self.esp_files(t)[main.identity.FILE]
+        store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
+        shutil.rmtree(store / tablet.DIR)
+        table_before = t.table
+        t.events.clear()
+        app = self.installer(t, 'reinstall-macos', None, region='zh_CN')
+        app.put = lambda root, rel, source, put=app.put: (
+            t.events.append(('esp-files',)) if not rel.startswith(tablet.DIR) else None, put(root, rel, source))[1]
+        self.run_installer(app)
+        self.assertEqual(t.table, table_before)
+        files = self.esp_files(t)
+        self.assertEqual(files[main.identity.FILE], identity_before)
+        self.assertIsNone(json.loads(files[tablet.BACKUP + '/backup.json'])['android_source'])
+        self.assertNotIn('restore-android', app.modes())
+        self.assertTrue(HOOK['inspect_hooked_boot'](self.boot_a(t))['have_android'])
+        self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
 
     def test_update_is_offered_only_with_the_install_time_scan(self):
         app = tablet.TabletInstaller.__new__(tablet.TabletInstaller)
