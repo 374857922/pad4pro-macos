@@ -392,6 +392,9 @@ class TabletInstaller(main.Installer):
         actions.append(('partition', 'format', 'macos_esp'))
         if not keep:
             actions += [('partition', 'erase', 'userdata'), ('partition', 'erase', 'metadata')]
+            # Reserved for Ubuntu and left empty: no earlier system at the same place shows in the boot menu.
+            if 'linux' in LAYOUT_SYSTEMS[self.args.layout]:
+                actions += [('partition', 'erase', 'linux_rootfs'), ('partition', 'erase', 'linux_data')]
         actions += [('partition', 'flash', 'macos_nvram'), ('download', 'assemble', MACOS_NAME),
                     ('boot', 'files', 'macos_esp')]
         actions.append(('boot', 'boot', 'boot_a'))

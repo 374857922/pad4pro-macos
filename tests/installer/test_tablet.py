@@ -449,12 +449,15 @@ class TabletFlows(unittest.TestCase):
                 hosted = self.host_writes(layout)
                 # INST1: no parked installer before the GPT changes and no trial boot (its menu writes go with it);
                 # the ESP is formatted right after the GPT, for the backup and the resume state; its files follow the
-                # in-place assembly that makes them. The Linux partitions are left as the GPT made them.
+                # in-place assembly that makes them. The Linux partitions are erased and left empty for Ubuntu.
                 expected = [w for w in hosted[1:] if w != 'trial']
                 expected = collapse([w for w in expected if w != 'macos_esp'][:1] + ['macos_esp'] +
                                     [w for w in expected[1:] if w != 'macos_esp'])
                 at = expected.index(MACOS_NAME) + 1
                 expected[at:at] = ['macos_esp']
+                if 'linux' in LAYOUT_SYSTEMS[layout]:
+                    at = expected.index('macos_nvram')
+                    expected[at:at] = ['linux_rootfs', 'linux_data']
                 self.assertEqual(hosted[0], 'boot_a')
                 self.assertEqual(self.tablet_writes(t), expected)
                 self.assertEqual(t.events[-1], ('reboot',))
@@ -483,8 +486,9 @@ class TabletFlows(unittest.TestCase):
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
         keys = order
-        self.assertEqual(keys, ['table:gpt', 'format:macos_esp', 'erase:userdata', 'erase:metadata', 'flash:macos_nvram',
-                                'assemble:macos', 'files:macos_esp', 'boot:boot_a'])
+        self.assertEqual(keys, ['table:gpt', 'format:macos_esp', 'erase:userdata', 'erase:metadata'] +
+                         (['erase:linux_rootfs', 'erase:linux_data'] if 'linux' in LAYOUT_SYSTEMS[layout] else []) +
+                         ['flash:macos_nvram', 'assemble:macos', 'files:macos_esp', 'boot:boot_a'])
         for index, key in enumerate(keys):
             with self.subTest(stop_after=key):
                 t = self.tablet(name=f'stop-{index}')
