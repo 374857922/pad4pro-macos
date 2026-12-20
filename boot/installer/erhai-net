@@ -44,10 +44,9 @@ class Supplicant:
                 if (CTRL / ifname).exists():
                     break
                 time.sleep(0.1)
-        local = f'/run/erhai-net-{os.getpid()}'
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self.sock.bind(local)
-        os.unlink(local)
+        # wpa_supplicant replies to the sender's address: an abstract one needs no file and leaves none behind.
+        self.sock.bind(f'\0erhai-net-{os.getpid()}')
         self.sock.connect(str(CTRL / ifname))
         self.sock.settimeout(10)
         if self.request('SET country ' + country) != 'OK':
