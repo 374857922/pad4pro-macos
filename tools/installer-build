@@ -97,7 +97,7 @@ def elf_files(root):
 
 def runnable(root):
     """Refuse an image whose programs the kernel could not start: every program executable, every ELF's loader
-    present and executable, every library it needs present."""
+    present and executable, every library it needs present, every script's interpreter (and env's program) present."""
     libs = root / 'lib/aarch64-linux-gnu'
     for path in sorted((root / 'bin').iterdir()):
         if not path.resolve().stat().st_mode & 0o111:
@@ -113,6 +113,20 @@ def runnable(root):
         for needed in re.findall(r'\(NEEDED\)\s+Shared library: \[([^]]+)\]', report):
             if not (libs / needed).exists():
                 raise ValueError(f'{path.relative_to(root)}: library {needed} missing')
+    for path in sorted(root.rglob('*')):
+        if not path.is_file() or path.is_symlink() or not path.stat().st_mode & 0o111:
+            continue
+        with path.open('rb') as f:
+            line = f.readline(256)
+        if not line.startswith(b'#!'):
+            continue
+        interp, *args = line[2:].decode().split()
+        programs = [[interp.lstrip('/')]]
+        if interp == '/usr/bin/env' and args:
+            programs.append([f'{d}/{args[0]}' for d in ('bin', 'usr/bin')])
+        for choices in programs:
+            if not any((root / c).exists() and (root / c).resolve().stat().st_mode & 0o111 for c in choices):
+                raise ValueError(f'{path.relative_to(root)}: interpreter {" or ".join(choices)} missing')
 
 
 def extract_sysroot(work):
@@ -231,6 +245,7 @@ def native(work):
     for name, target in LINKS.items():
         (root / 'bin' / name).symlink_to(target)
     python(sysroot, root)
+    (root / 'usr/bin/env').symlink_to('../../bin/busybox')
     # Every shared library of the packages; the image check below proves each needed one is here.
     for directory in ('lib/aarch64-linux-gnu', 'usr/lib/aarch64-linux-gnu'):
         for library in sorted((sysroot / directory).glob('*.so*')):
