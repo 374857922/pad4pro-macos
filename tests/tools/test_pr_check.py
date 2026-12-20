@@ -740,6 +740,37 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('run-kept.sh', res.stdout)
             self.assertNotIn('sim.c', res.stdout)
 
+    def test_removing_a_python_test_with_the_module_it_imports_is_not_a_deleted_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            (repo / 'tools/a').mkdir(parents=True)
+            (repo / 'tests/a').mkdir(parents=True)
+            for name in ('gone', 'kept'):
+                (repo / f'tools/a/{name}.py').write_text(spdx + f'def {name}():\n    return 0\n', encoding='utf-8')
+                (repo / f'tests/a/test_{name}.py').write_text(
+                    spdx + 'from pathlib import Path\nimport sys\n'
+                    "sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/a'))\n"
+                    f'import {name}  # noqa: E402\nassert {name}.{name}() == 0\n', encoding='utf-8')
+            run_entry(repo, 'python3 tests/a/test_gone.py', 'python3 tests/a/test_kept.py')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: two modules and their tests')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            run_git(repo, 'rm', '-q', 'tools/a/gone.py', 'tests/a/test_gone.py')
+            run_entry(repo, 'python3 tests/a/test_kept.py')
+            message = ['-m', 'a: remove gone', '-m', 'Nothing imports gone.']
+            run_git(repo, 'commit', '-q', '-a', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertNotIn('FAIL dead ', res.stdout)
+
+            # The test of a module that stays is still a deleted test.
+            run_git(repo, 'rm', '-q', 'tests/a/test_kept.py')
+            run_git(repo, 'commit', '-q', '--amend', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL dead ', res.stdout)
+            self.assertIn('test_kept.py', res.stdout)
+            self.assertNotIn('test_gone.py', res.stdout)
+
     def test_removing_a_test_nothing_runs_is_not_a_deleted_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_sample_repo(tmp)

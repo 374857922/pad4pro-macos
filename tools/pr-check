@@ -528,13 +528,16 @@ def _in_tree(rev, path):
 
 NAMED_SOURCE = re.compile(r'[\w.-]+\.(?:c|cc|cpp|h|hpp|m|mm)\b')
 SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm')
+PY_IMPORT = re.compile(r'^\s*(?:from\s+(\w+)\s+import|import\s+(\w+))', re.M)
+QUOTED_PATH = re.compile(r'''['"]([\w.-]+(?:/[\w.-]+)+)['"]''')
 RUNNER_SUFFIXES = ('', '.sh', '.py')
 GLOB = re.compile(r'[^\s"\'()\[\],=;|&<>`]*\*[^\s"\'()\[\],=;|&<>`]*')
 
 
 def _subjects(rev, path, seen):
     """The non-test files a test builds at rev: those it includes, also through its test headers, or, for a runner
-    script, the sources it names."""
+    script, the sources it names; for a Python test, also the modules it imports from its own directory or from a
+    directory it names."""
     here = os.path.dirname(path)
     script = not path.endswith(SOURCE_SUFFIXES)
     found = []
@@ -551,6 +554,14 @@ def _subjects(rev, path, seen):
                         seen.add(candidate)
                         found += _subjects(rev, candidate, seen)
                     break
+    if path.endswith('.py'):
+        text = '\n'.join(show(rev, path))
+        modules = {a or b for a, b in PY_IMPORT.findall(text)}
+        for directory in {here, *QUOTED_PATH.findall(text)}:
+            for module in modules:
+                candidate = os.path.normpath(os.path.join(directory, module + '.py'))
+                if _in_tree(rev, candidate) and not is_test(candidate):
+                    found.append(candidate)
     return found
 
 
