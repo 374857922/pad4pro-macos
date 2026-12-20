@@ -1873,8 +1873,8 @@ run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "ufs-coherent-dma"
-paths = ["drivers/soc/ufs/"]
-run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/ufs drivers/soc/ufs/tests/coherent_dma.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/ufs/", "drivers/common/smmu/SmmuAsid.h"]
+run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/ufs -Idrivers/common/smmu drivers/soc/ufs/tests/coherent_dma.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "video-irq"

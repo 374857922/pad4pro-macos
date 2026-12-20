@@ -107,6 +107,7 @@ void hostRequeueLater (unsigned) {}
 void hostCpuQosBegin () {}
 void hostCpuQosEnd () {}
 void hostAccountStoreOp (bool, uint64_t) {}
+uint32_t hostFatalStatusMask () { return ufsFatalStatusMask (false, false); }
 uint64_t hostDmaAddress (const void *va)
 {
   const auto addr = reinterpret_cast<uintptr_t> (va);
