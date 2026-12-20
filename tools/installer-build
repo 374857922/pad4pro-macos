@@ -53,6 +53,10 @@ APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty wa
            'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free').split()
 # Kernel modules this environment loads, built from the released kernel's source and configuration.
 MODULES = ('drivers/soc/qcom/socinfo.ko',)
+# Kconfig symbols that record a capability of the build host, not of the kernel, and may differ in the module tree:
+# CC_CAN_LINK (the cross compiler links a user program; only samples and user programs depend on it) and
+# OPENSSL_SUPPORTS_ML_DSA (the host's openssl makes ML-DSA keys; only module signing, which the kernel has off).
+HOST_SYMBOLS = ('CONFIG_CC_CAN_LINK', 'CONFIG_OPENSSL_SUPPORTS_ML_DSA')
 # The image check runs every program of the environment: the arguments that make it print its version or usage, and a
 # text of that output. A program missing here fails the check.
 PROBES = {
@@ -235,6 +239,39 @@ def extract_sysroot(work):
         extract(work / 'inputs' / deb['filename'], work / 'build-sysroot')
     for tool in lock['tool']:
         extract(work / 'inputs' / tool['filename'], work / 'tools')
+    for tool in lock['kernel_tool']:
+        path = work / 'inputs' / tool['filename']
+        if path.suffix == '.deb':
+            extract(path, work / 'kernel-tools')
+        else:
+            rust_archive(path, work / 'kernel-tools/rust')
+
+
+def rust_archive(archive, prefix):
+    """Merge a Rust release archive into PREFIX: its rust-installer components, or else its programs into bin."""
+    (prefix / 'bin').mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=prefix.parent) as tmp:
+        subprocess.run(['tar', '-xJf', archive, '-C', tmp], check=True)
+        (top,) = Path(tmp).iterdir()
+        if (top / 'components').is_file():
+            for component in (top / 'components').read_text().split():
+                shutil.copytree(top / component, prefix, symlinks=True, dirs_exist_ok=True)
+        else:
+            for program in top.iterdir():
+                if program.is_file() and program.stat().st_mode & 0o111:
+                    shutil.copy2(program, prefix / 'bin')
+
+
+def same_config(kernel, tree):
+    """Refuse a module tree configured unlike the kernel: Kconfig re-probes the toolchain, and a symbol it turns
+    off can change the layout of struct module or another structure the modules share with the kernel."""
+    def symbols(text):
+        return {k: v for k, v in re.findall(r'^(CONFIG_\w+)=(.*)$', text, re.M) if k not in HOST_SYMBOLS}
+    built, ours = symbols(kernel), symbols(tree)
+    differ = [f'{k}: kernel {built.get(k, "unset")}, modules {ours.get(k, "unset")}'
+              for k in sorted(built.keys() | ours.keys()) if built.get(k) != ours.get(k)]
+    if differ:
+        raise ValueError('the module tree is configured unlike the kernel (IKCONFIG):\n  ' + '\n  '.join(differ))
 
 
 def modules(work):
@@ -250,25 +287,34 @@ def modules(work):
     obj = work / 'kobj'
     obj.mkdir(exist_ok=True)
     (obj / '.config').write_bytes(config)
-    make = ['make', '-s', '-C', work / 'linux', f'O={obj}', 'ARCH=arm64', 'CROSS_COMPILE=aarch64-linux-gnu-',
-            f'LOCALVERSION={release[len(base) + len(local):]}', f'-j{options["jobs"]}']
     os.environ['PATH'] = f'{work}/tools/usr/bin:' + os.environ['PATH']
-    subprocess.run([*make, 'olddefconfig'], check=True)
-    subprocess.run([*make, 'modules_prepare'], check=True)
+    tools = work / 'kernel-tools'
+    host = f'{tools}/usr/lib/x86_64-linux-gnu'
+    # pkg-config and HOSTCFLAGS lead resolve_btfids and its libbpf to the pinned libelf; bindgen loads the build
+    # container's libclang.
+    env = dict(os.environ, PATH=f'{tools}/rust/bin:{tools}/usr/bin:' + os.environ['PATH'], LD_LIBRARY_PATH=host,
+               PKG_CONFIG_PATH=f'{host}/pkgconfig', PKG_CONFIG_SYSROOT_DIR=str(tools),
+               LIBCLANG_PATH='/usr/lib/llvm-21/lib', KBUILD_MODPOST_WARN='1')
+    make = ['make', '-s', '-C', work / 'linux', f'O={obj}', 'ARCH=arm64', 'CROSS_COMPILE=aarch64-linux-gnu-',
+            f'LOCALVERSION={release[len(base) + len(local):]}', f'HOSTCFLAGS=-I{tools}/usr/include',
+            f'-j{options["jobs"]}']
+    subprocess.run([*make, 'olddefconfig'], check=True, env=env)
+    subprocess.run([*make, 'modules_prepare'], check=True, env=env)
+    same_config(config.decode(), (obj / '.config').read_text())
     built = (obj / 'include/config/kernel.release').read_text().strip()
     if built != release:
         raise ValueError(f'module tree release {built} differs from the kernel {release}')
     out = work / 'modules'
     out.mkdir(exist_ok=True)
-    env = dict(os.environ, KBUILD_MODPOST_WARN='1')
-    subprocess.run([*make, *MODULES], check=True, env=env)
+    # Without vmlinux here, an in-tree .ko built as part of the kernel would wait for it to add BTF.
+    subprocess.run([*make, 'KBUILD_BUILTIN=', *MODULES], check=True, env=env)
     for module in MODULES:
         shutil.copyfile(obj / module, out / Path(module).name)
     apfs = work / 'linux-apfs-rw'
     subprocess.run([*make, f'M={apfs}', 'modules'], check=True, env=env)
     shutil.copyfile(apfs / 'apfs.ko', out / 'apfs.ko')
     for ko in out.glob('*.ko'):
-        subprocess.run(['aarch64-linux-gnu-strip', '--strip-debug', ko], check=True)
+        subprocess.run(['aarch64-linux-gnu-strip', '--strip-debug', ko], check=True, env=env)
     (out / 'release').write_text(release + '\n')
 
 
@@ -480,7 +526,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'session_seconds': session_seconds,
         'container': pin['container']['image'],
         'linux_boot': pin['linux_boot'],
-        'installer_debs': lock['deb'] + lock['build'] + lock['tool'],
+        'installer_debs': lock['deb'] + lock['build'] + lock['tool'] + lock['kernel_tool'],
         'apfs': tools['linux-apfs-rw'],
         'installer': board['installer'],
         'stage0': board['boot']['stage0'],
@@ -546,7 +592,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=work, prefix='.installer-') as tmp:
         stage = Path(tmp)
         (stage / 'inputs').mkdir()
-        for pin in lock['deb'] + lock['build'] + lock['tool']:
+        for pin in lock['deb'] + lock['build'] + lock['tool'] + lock['kernel_tool']:
             build['stage_file'](pin, inputs_dir, stage / 'inputs' / pin['filename'])
         linux = build['linux_release'](inputs_dir, stage / 'inputs')
         (stage / 'Image').write_bytes(linux['kernel'])
