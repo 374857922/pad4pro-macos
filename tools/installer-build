@@ -219,7 +219,7 @@ def smoke(root, qemu, cache, jobs):
     scripts = [p for p in sorted(root.rglob('*')) if p.is_file() and not p.is_symlink() and p.stat().st_mode & 0o111
                and p.relative_to(root).parts[0] not in ('usr', 'opt') and starts_with(p, b'#!')]
     programs = [p for d in ('bin', 'opt/erhai/bin', 'opt/erhai/ui') for p in sorted((root / d).iterdir())
-                if p.is_file() and not p.is_symlink() and starts_with(p, b'\x7fELF')]
+                if p.is_file() and not p.is_symlink() and starts_with(p, b'\x7fELF')] + [root / s for s in PROGRAMS]
     with ThreadPoolExecutor(jobs) as pool:
         runs = [pool.submit(loads, None), *(pool.submit(script, p) for p in scripts),
                 *(pool.submit(program, p) for p in programs)]
@@ -337,7 +337,7 @@ def apfs_tools(work, root):
 
 def python(sysroot, root):
     usr = root / 'usr'
-    (usr / 'bin').mkdir(parents=True)
+    (usr / 'bin').mkdir(parents=True, exist_ok=True)
     shutil.copy2(sysroot / 'usr/bin/python3.12', usr / 'bin/python3.12')
     shutil.copytree(sysroot / 'usr/lib/python3.12', usr / 'lib/python3.12', symlinks=True,
                     ignore=shutil.ignore_patterns('__pycache__', *STDLIB_DROP))
@@ -365,8 +365,13 @@ def native(work):
     shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
     for name in APPLETS:
         (root / 'bin' / name).symlink_to('busybox')
+    # At their Ubuntu paths: scripts run under BusyBox's sh, which takes its own applet for a bare name, so they name
+    # GNU tools by path (/usr/bin/tar). /bin links put them on PATH.
     for source, name in PROGRAMS.items():
-        shutil.copy2(sysroot / source, root / 'bin' / name)
+        (root / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sysroot / source, root / source)
+        if Path(source).parent != Path('bin'):
+            (root / 'bin' / name).symlink_to(os.path.relpath(root / source, root / 'bin'))
     for name, target in LINKS.items():
         (root / 'bin' / name).symlink_to(target)
     python(sysroot, root)
