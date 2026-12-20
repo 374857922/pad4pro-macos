@@ -9,8 +9,8 @@ differently:
 - boot_a is not parked and nothing is trial-booted: boot_a is written once, last, sealed with the AVB boot version of
   the boot_a ABL accepts now; a reset before then starts what boot_a held, and the installer, started again, carries
   on from the state on the ESP;
-- the system disk is assembled in place in the macos partition, the ESP files come from that assembly, Ubuntu is
-  installed for the layouts that have Linux, and the ESP carries the installer and its boot menu entry.
+- the system disk is assembled in place in the macos partition, the ESP files come from that assembly, and the ESP
+  carries the installer and its boot menu entry.
 """
 import argparse
 from contextlib import contextmanager
@@ -53,7 +53,6 @@ REGIONS = {
 }
 ASSEMBLY = REPO / 'tools/build-support/tablet.py'
 RELEASE = Path('/opt/erhai/release.json')
-BOOT_SWITCH = '/opt/erhai/boot-switch'
 
 
 def recipe(region):
@@ -88,7 +87,7 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, ubuntu=None, board_toml=main.BOARD_TOML, gop_toml=main.GOP_TOML):
+                 assembly=None, board_toml=main.BOARD_TOML, gop_toml=main.GOP_TOML):
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
@@ -96,7 +95,6 @@ class TabletInstaller(main.Installer):
         self.region = region
         self.events = events or Events()
         self.assembly_module = assembly
-        self.ubuntu_module = ubuntu
         self.outputs = {}
         self.assembled = None
         self.resumed = False
@@ -136,12 +134,6 @@ class TabletInstaller(main.Installer):
 
     def assembly(self):
         return self.assembly_module or runpy.run_path(str(ASSEMBLY))
-
-    def ubuntu(self):
-        if self.ubuntu_module is None:
-            import ubuntu
-            self.ubuntu_module = ubuntu
-        return self.ubuntu_module
 
     # What the tablet holds now.
 
@@ -396,15 +388,12 @@ class TabletInstaller(main.Installer):
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
                               table=asdict(new), completed=[], esp=False, keep_android_linux=keep)
-        systems = LAYOUT_SYSTEMS[self.args.layout]
         actions = [('partition', 'table', 'gpt')] if cmd else []
         actions.append(('partition', 'format', 'macos_esp'))
         if not keep:
             actions += [('partition', 'erase', 'userdata'), ('partition', 'erase', 'metadata')]
         actions += [('partition', 'flash', 'macos_nvram'), ('download', 'assemble', MACOS_NAME),
                     ('boot', 'files', 'macos_esp')]
-        if 'linux' in systems and not keep:
-            actions.append(('ubuntu', 'ubuntu', 'linux_rootfs'))
         actions.append(('boot', 'boot', 'boot_a'))
         original = self.table
         handlers = dict(
@@ -414,7 +403,6 @@ class TabletInstaller(main.Installer):
             flash=lambda name: self.flash_nvram(new),
             assemble=lambda name: self.assemble(new),
             files=lambda name: self.write_esp_files(new, keep),
-            ubuntu=lambda name: self.install_ubuntu(new),
             boot=lambda name: self.write_boot(keep),
         )
         self.table = new
@@ -481,20 +469,6 @@ class TabletInstaller(main.Installer):
                 self.put(root, f'{DIR}/{role}', self.file(role))
             self.installer_env(root)
             self.write_menu(root, self.kept_menu())
-
-    def install_ubuntu(self, table):
-        scratch = self.work / 'ubuntu'
-        scratch.mkdir(exist_ok=True)
-        # Ubuntu's sensors read the same registry and SoC identity as the sensor pack: read again after a reset.
-        stage = self.work / 'sensors'
-        if not (stage / 'soc0').is_dir():
-            self.sensor_pack()
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.ubuntu().install_ubuntu(CFG['disk'] + str(table.part('linux_rootfs').number),
-                                     CFG['disk'] + str(table.part('linux_data').number), scratch,
-                                     lambda stage_, done, total: self.events.transferred('ubuntu', done, total),
-                                     sensors=stage if (stage / 'soc0').is_dir() else None,
-                                     boot_switch=BOOT_SWITCH)
 
     def boot_inputs(self):
         """Stage 0 and the board UEFI this installation put on the ESP, for a resumed boot step."""

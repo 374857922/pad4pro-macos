@@ -25,6 +25,7 @@
 #define C_PRESSED 0xC9CED8
 
 #define REPO_URL "github.com/yzddmr6/onepluspad-2pro-macos"
+#define LINUX_URL "github.com/yzddmr6/onepluspad-2pro-mainline"
 
 /* ---- text ---- */
 
@@ -34,7 +35,7 @@ enum {
     S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_TIMEOUT, S_CONFIRM_TITLE, S_ERASE, S_KEEP,
-    S_SIZES, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_ETA_MIN, S_ETA_LESS, S_CHARGER,
+    S_SIZES, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_ETA_MIN, S_ETA_LESS, S_CHARGER,
     S_DONE, S_REBOOT, S_REBOOT_IN, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
     S_POWEROFF, S_COUNT
 };
@@ -84,6 +85,8 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
+    [S_LINUX_LATER] = { "Ubuntu：预留分区，之后用一加 Linux 项目安装\n" LINUX_URL,
+                        "Ubuntu: partitions reserved; install it later with the OnePlus Linux project\n" LINUX_URL },
     [S_MINUTES] = { "预计约 %d 分钟", "About %d minutes" },
     [S_HOLD] = { "按住 2 秒开始", "Hold 2 s to start" },
     [S_STARTING] = { "正在开始…", "Starting…" },
@@ -108,7 +111,7 @@ static const char *const STR[S_COUNT][2] = {
 struct name { const char *id, *zh, *en; };
 
 static const struct name SYSTEM_NAMES[] = {
-    { "android", "Android", "Android" }, { "linux", "Ubuntu", "Ubuntu" }, { "ubuntu", "Ubuntu", "Ubuntu" },
+    { "android", "Android", "Android" }, { "linux", "Ubuntu", "Ubuntu" },
     { "macos", "macOS", "macOS" }, { NULL, NULL, NULL },
 };
 static const struct name DATA_NAMES[] = {
@@ -122,7 +125,7 @@ static const struct name DATA_NAMES[] = {
 static const struct name STEP_NAMES[] = {
     { "check", "检查设备", "Check the tablet" }, { "partition", "分区", "Partition storage" },
     { "download", "下载", "Download" }, { "assemble", "组装系统盘", "Assemble the system disk" },
-    { "ubuntu", "安装 Ubuntu", "Install Ubuntu" }, { "boot", "写入启动", "Install the boot files" },
+    { "boot", "写入启动", "Install the boot files" },
     { NULL, NULL, NULL },
 };
 static const struct name MODE_NAMES[] = {
@@ -436,7 +439,7 @@ static uint32_t part_color(const char *id)
         return C_BDR_SEL;
     if (id && !strcmp(id, "android"))
         return C_MUTED;
-    if (id && (!strcmp(id, "linux") || !strcmp(id, "ubuntu")))
+    if (id && !strcmp(id, "linux"))
         return 0x545A66;
     return 0x3A3F4A;
 }
@@ -780,6 +783,16 @@ static void on_hold(lv_event_t *e)
     }
 }
 
+/* The Linux partitions this installation creates and leaves for the Linux project's own installer. */
+static int reserves_linux(const cJSON *m)
+{
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(m, "reserved"))
+        if (cJSON_IsString(it) && !strcmp(it->valuestring, "linux"))
+            return 1;
+    return 0;
+}
+
 static void list_items(lv_obj_t *p, const cJSON *arr, uint32_t color)
 {
     const cJSON *it;
@@ -822,6 +835,8 @@ static void build_confirm(const cJSON *m)
     }
     snprintf(a, sizeof a, T(S_SIZES), sizes);
     text(card, a, F44, C_MUTED, 0);
+    if (reserves_linux(m))
+        text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
     text(card, a, F44, C_MUTED, 0);
     box(card, 0, 0, 1, 60, -1, -1, 0, 0);
@@ -957,7 +972,6 @@ static void on_reboot(lv_event_t *e)
 
 static void build_done(const cJSON *m)
 {
-    (void)m;
     char a[128];
     lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
     lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -968,6 +982,10 @@ static void build_done(const cJSON *m)
     text(col, T(S_DONE), F128, C_FG, 0);
     snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
     text(col, a, F52, C_MUTED, 0);
+    if (reserves_linux(m)) {
+        lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, 2400);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
     button(col, 720, 150, T(S_REBOOT), 1, on_reboot, NULL);
 }

@@ -1109,11 +1109,6 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
-name = "installer-ubuntu"
-paths = ["tests/installer/test_ubuntu.py", "tools/installer/ubuntu.py", "tools/boot-switch/linux/", "tests/linux_uefi/test_linux_uefi.py"]
-run = "python3 tests/installer/test_ubuntu.py"
-
-[[test]]
 name = "linux-uefi-staging"
 paths = ["tools/boot-switch/linux/", "boot/menu/config.py", "tests/linux_uefi/test_linux_uefi.py", "tests/linux_uefi/fixtures/"]
 run = "python3 tests/linux_uefi/test_linux_uefi.py"

@@ -797,17 +797,9 @@ Installer and installation environment
   adapts initramfs/init and initramfs/usb-acm. These adaptations are GPL-2.0-only;
   the standalone transport, sparse encoder and packaging helpers are original
   BSD-2-Clause-Patent code.
-  tools/installer/ubuntu.py (GPL-2.0-only) adapts tools/lib/install-images.sh
-  of yzddmr6/onepluspad-2pro-mainline c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a
-  (tag v1.0.2): the ext4 parameters, fstab, hostname, hosts, installation
-  record and sensor registry import after unpacking, with the partition
-  minimum of its tools/install.py. The root filesystem it installs is
-  downloaded at installation from that project's v1.0.2 release, at the
-  URLs and hashes of [linux_rootfs] in pins/kernel-build.lock.toml; it is
-  not included in this repository.
   The generated installation environment includes unmodified Ubuntu arm64
-  packages (BusyBox, GPT fdisk, e2fsprogs, dosfstools, mtools, squashfs-tools,
-  util-linux, GNU tar, wpa_supplicant, CA certificates, Python 3.12,
+  packages (BusyBox, GPT fdisk, e2fsprogs, dosfstools, mtools, util-linux,
+  GNU tar, wpa_supplicant, CA certificates, Python 3.12,
   python3-cryptography, liblzfse and their runtime libraries), downloaded
   from the URLs and hashes in pins/installer.lock.toml.
   It preserves each distribution package's copyright/license notices under
@@ -820,7 +812,7 @@ Installer and installation environment
   boot/installer/patches/linux-apfs-rw-linux-7.4.patch, which adapts it to
   the 7.4 kernel; its b_folio change follows upstream linux-apfs-rw ddaa3d8.
   It also carries static mkapfs and apfsck from the pinned apfsprogs (see
-  Disk image tools) and an arm64 build of tools/boot-switch.
+  Disk image tools).
   The touch interface boot/installer/ui (original, BSD-2-Clause-Patent) is
   linked with, and the environment carries, inputs pinned in
   pins/installer-ui.lock.toml and downloaded at build time, unmodified:

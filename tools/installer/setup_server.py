@@ -11,19 +11,17 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 import traceback
 
 import tablet
 from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, plan
 
-REPO = tablet.REPO
 RELEASE = Path('/opt/erhai/release.json')
 UI = '/bin/erhai-installer-ui'
 # Init returns the tablet to fastboot after a while without a mark: each user action and progress update makes one.
 MARK = '/bin/installer-mark'
 STEPS = {
-    'install': ('check', 'partition', 'download', 'assemble', 'ubuntu', 'boot'),
+    'install': ('check', 'partition', 'download', 'assemble', 'boot'),
     'reinstall-macos': ('check', 'partition', 'download', 'assemble', 'boot'),
     'update': ('check', 'download', 'boot'),
     'restore-android': ('check', 'boot', 'partition'),
@@ -34,11 +32,6 @@ UPDATE_DOWNLOAD_BYTES = 2 * GIB
 WRITE_RATE = 300e6
 DOWNLOAD_RATE = 20e6
 REBOOT_SECONDS = 10
-
-
-def ubuntu_bytes():
-    lock = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
-    return lock['linux_rootfs']['bytes']
 
 
 class Log(io.TextIOBase):
@@ -100,7 +93,7 @@ class Progress:
             elapsed = time.monotonic() - start
             if elapsed > 2 and self.done[name] > base:
                 return (self.done[name] - base) / elapsed
-        return DOWNLOAD_RATE if name in ('download', 'ubuntu') else WRITE_RATE
+        return DOWNLOAD_RATE if name == 'download' else WRITE_RATE
 
     def message(self):
         total = sum(self.total.values())
@@ -110,7 +103,7 @@ class Progress:
         steps = []
         for name in self.steps:
             step = dict(id=name, state=self.state[name])
-            if name in ('download', 'ubuntu') and self.state[name] == 'active':
+            if name == 'download' and self.state[name] == 'active':
                 step.update(done_bytes=self.done[name], total_bytes=self.total[name], rate_bps=int(self.rate(name)))
             steps.append(step)
         return dict(screen='progress', percent=percent, eta_s=int(eta), steps=steps)
@@ -210,12 +203,7 @@ class Server(tablet.Events):
                     region=self.region, regions=list(tablet.REGIONS))
 
     def download_bytes(self):
-        if self.mode == 'update':
-            return UPDATE_DOWNLOAD_BYTES
-        total = NOMINAL_BYTES['download']
-        if self.mode == 'install' and 'linux' in LAYOUT_SYSTEMS[self.layout]:
-            total += ubuntu_bytes()
-        return total
+        return UPDATE_DOWNLOAD_BYTES if self.mode == 'update' else NOMINAL_BYTES['download']
 
     def wifi(self, networks=None, connecting=None, error=None):
         previous = self.current() if self.current() and self.current()['screen'] == 'wifi' else {}
@@ -292,16 +280,18 @@ class Server(tablet.Events):
                     sizes.append([system, size // GIB])
         progress = self.new_progress()
         seconds = sum(progress.total[n] / progress.rate(n) for n in progress.steps)
-        return dict(screen='confirm', erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)))
+        return dict(screen='confirm', erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
+                    reserved=self.reserved(layout))
+
+    def reserved(self, layout):
+        """The systems whose partitions an installation creates empty, for their own projects to install."""
+        return ['linux'] if self.mode == 'install' and 'linux' in LAYOUT_SYSTEMS[layout] else []
 
     def new_progress(self):
-        steps = [s for s in STEPS[self.mode] if s != 'ubuntu' or 'linux' in LAYOUT_SYSTEMS.get(self.layout or '', ())]
-        totals = dict(download=self.download_bytes() - (ubuntu_bytes() if 'ubuntu' in steps else 0))
-        if 'ubuntu' in steps:
-            totals['ubuntu'] = 2 * ubuntu_bytes()
+        totals = dict(download=self.download_bytes())
         if self.mode == 'restore-android':
             totals['boot'] = 200 << 20
-        return Progress(steps, totals)
+        return Progress(STEPS[self.mode], totals)
 
     # Events from the transaction (tablet.Events).
 
@@ -313,7 +303,7 @@ class Server(tablet.Events):
         self.send(self.progress.message())
 
     def transferred(self, name, done, total):
-        name = name if name in ('download', 'ubuntu') else ('assemble' if self.mode != 'update' else 'download')
+        name = name if name == 'download' else ('assemble' if self.mode != 'update' else 'download')
         if name == 'assemble' and total:
             # The assembly counts its stages, not bytes: weigh them as the step's nominal bytes.
             done, total = NOMINAL_BYTES['assemble'] * done // total, NOMINAL_BYTES['assemble']
@@ -359,7 +349,7 @@ class Server(tablet.Events):
         self.send(self.progress.message())
         self.flush_log()
         # The interface sends reboot when its countdown ends or the button is pressed.
-        self.send(dict(screen='done', reboot_in=REBOOT_SECONDS))
+        self.send(dict(screen='done', reboot_in=REBOOT_SECONDS, reserved=self.reserved(self.installer.args.layout)))
 
     def active_step(self):
         if self.progress is None:

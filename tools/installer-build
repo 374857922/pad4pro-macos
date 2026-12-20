@@ -38,8 +38,8 @@ STDLIB_DROP = ('test', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'lib2to3
 PROGRAMS = {
     'sbin/sgdisk': 'sgdisk', 'usr/sbin/mke2fs': 'mke2fs', 'usr/sbin/e2fsck': 'e2fsck', 'usr/sbin/resize2fs': 'resize2fs',
     'usr/sbin/tune2fs': 'tune2fs', 'usr/sbin/dumpe2fs': 'dumpe2fs', 'usr/sbin/mkfs.fat': 'mkfs.fat',
-    'usr/sbin/fsck.fat': 'fsck.fat', 'usr/sbin/fatlabel': 'fatlabel', 'usr/bin/mksquashfs': 'mksquashfs',
-    'usr/bin/unsquashfs': 'unsquashfs', 'usr/sbin/losetup': 'losetup', 'usr/sbin/blkdiscard': 'blkdiscard',
+    'usr/sbin/fsck.fat': 'fsck.fat', 'usr/sbin/fatlabel': 'fatlabel',
+    'usr/sbin/losetup': 'losetup', 'usr/sbin/blkdiscard': 'blkdiscard',
     'usr/sbin/blkid': 'blkid', 'usr/sbin/wipefs': 'wipefs', 'usr/bin/lsblk': 'lsblk', 'usr/bin/mountpoint': 'mountpoint',
     'usr/bin/zstd': 'zstd', 'usr/bin/cpio': 'cpio',
     'usr/sbin/wpa_supplicant': 'wpa_supplicant', 'usr/bin/mtools': 'mtools', 'usr/bin/tar': 'tar',
@@ -63,8 +63,7 @@ PROBES = {
     'busybox': (['--help'], 'BusyBox v'), 'sgdisk': (['--version'], 'GPT fdisk'), 'mke2fs': (['-V'], 'mke2fs 1.'),
     'e2fsck': (['-V'], 'e2fsck 1.'), 'resize2fs': ([], 'resize2fs 1.'), 'tune2fs': ([], 'tune2fs 1.'),
     'dumpe2fs': (['-V'], 'dumpe2fs 1.'), 'mkfs.fat': (['--help'], 'Usage:'), 'fsck.fat': (['--help'], 'Usage:'),
-    'fatlabel': (['--version'], 'fatlabel 4'), 'mksquashfs': (['-version'], 'mksquashfs version'),
-    'unsquashfs': (['-version'], 'unsquashfs version'), 'losetup': (['--version'], 'util-linux'),
+    'fatlabel': (['--version'], 'fatlabel 4'), 'losetup': (['--version'], 'util-linux'),
     'blkdiscard': (['--version'], 'util-linux'), 'blkid': (['--version'], 'util-linux'),
     'wipefs': (['--version'], 'util-linux'), 'lsblk': (['--version'], 'util-linux'),
     'mountpoint': (['--version'], 'util-linux'), 'unshare': (['--version'], 'util-linux'),
@@ -74,12 +73,12 @@ PROBES = {
     'macho-inventory': (['/tmp'], 'inventory: 0 files'), 'erhai-installer-ui': (['--help'], 'usage: erhai-installer-ui'),
     'reboot-bootloader': None,   # it only restarts the machine it runs on
 }
-# What the backend loads before its first write, as Python on the tablet starts it: the server, the installation, the
-# Ubuntu step and the assembly's preflight, then one AES-GCM operation (cryptography needs OpenSSL's legacy provider).
+# What the backend loads before its first write, as Python on the tablet starts it: the server, the installation and the
+# assembly's preflight, then one AES-GCM operation (cryptography needs OpenSSL's legacy provider).
 PYTHON_CHECK = '''
 import runpy, sys
 sys.path.insert(0, '/opt/erhai/src/tools/installer')
-import setup_server, tablet, ubuntu
+import setup_server, tablet
 runpy.run_path('/opt/erhai/src/tools/build-support/tablet.py')['preflight']()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
@@ -318,23 +317,6 @@ def modules(work):
     (out / 'release').write_text(release + '\n')
 
 
-def boot_switch(work, root):
-    """The arm64 Linux boot-switch installed with its Ubuntu files under DESTDIR, for the Ubuntu install."""
-    defines = runpy.run_path(str(REPO / 'tools/boot-switch/build.py'))['board_defines'](REPO / 'boards/erhai/board.toml')
-    binary = work / 'boot-switch'
-    sysroot = work / 'build-sysroot'
-    shutil.copytree(work / 'sysroot', sysroot, symlinks=True, dirs_exist_ok=True)
-    # The merged /usr of an installed Ubuntu, where libc's linker script finds /lib/aarch64-linux-gnu/libc.so.6.
-    for library in (sysroot / 'lib/aarch64-linux-gnu').iterdir():
-        library.replace(sysroot / 'usr/lib/aarch64-linux-gnu' / library.name)
-    shutil.rmtree(sysroot / 'lib')
-    (sysroot / 'lib').symlink_to('usr/lib')
-    subprocess.run(['aarch64-linux-gnu-gcc', f'--sysroot={sysroot}', '-std=c11', '-D_GNU_SOURCE', '-O2', '-Wall', '-Wextra', '-Werror',
-                    *defines, REPO / 'tools/boot-switch/boot-switch.c', '-o', binary], check=True)
-    env = dict(os.environ, DESTDIR=str(root / 'opt/erhai/boot-switch'), BOOT_SWITCH_BIN=str(binary))
-    subprocess.run(['sh', REPO / 'tools/boot-switch/linux/install'], check=True, env=env)
-
-
 def apfs_tools(work, root):
     """Static arm64 mkapfs, apfsck (the pinned apfsprogs with apfs_vm.py's patches) and macho-inventory, for the
     on-tablet assembly in /opt/erhai/bin."""
@@ -428,7 +410,6 @@ def native(work):
         shutil.copy2(work / 'ui' / name, root / 'opt/erhai/ui' / name)
     shutil.copytree(work / 'ui/licenses', root / 'usr/share/doc/erhai-installer-ui')
     (root / 'bin/erhai-installer-ui').symlink_to('../opt/erhai/ui/erhai-installer-ui')
-    boot_switch(work, root)
     installer = REPO / 'boot/installer'
     for source, target in [('init', 'init'), ('server', 'bin/installer-server'), ('device', 'bin/installer-device'),
                            ('erhai-net', 'bin/erhai-net'), ('erhai-self-image', 'bin/erhai-self-image'),
@@ -536,8 +517,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'release_base': release_base,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', REPO / 'tools/boot-switch',
-             *source_files()]
+    paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', *source_files()]
     PRODUCT_CACHE['hash_paths'](state, REPO, paths)
     return state.hexdigest()
 

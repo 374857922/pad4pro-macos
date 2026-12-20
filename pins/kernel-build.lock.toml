@@ -66,16 +66,3 @@ __LINKINFO = 0x5d48000
 [mesa]
 url = "https://gitlab.freedesktop.org/mesa/mesa.git"
 commit = "5595ee94083734fd7d065b17fe5495110f9cbfe1"
-
-# Ubuntu root filesystem the on-tablet installer writes for layouts with Linux, from the same project's release.
-[linux_rootfs]
-release = "v1.0.2"
-base_url = "https://github.com/yzddmr6/onepluspad-2pro-mainline/releases/download/v1.0.2/"
-sha256 = "161317c82f76e303eb10fe606e1aac55b8ec8d7670a9488c0bc93d35a58300d7"
-bytes = 4454993920
-kernel_commit = "e87020348141086978e542fcd9661fbf4359e82a"
-parts = [
-  { filename = "ubuntu-pad2pro-v1.0.2-rootfs.squashfs.part0", sha256 = "eb65751633fb0caa40cb93b5e315f735dd5bc239ad291d0376c1c29c58d9e8dd" },
-  { filename = "ubuntu-pad2pro-v1.0.2-rootfs.squashfs.part1", sha256 = "3726f9b8d627b46a66ddd1e776031c007a22e9fe1cd5cc67938750976ec84f91" },
-  { filename = "ubuntu-pad2pro-v1.0.2-rootfs.squashfs.part2", sha256 = "edd6f096db44de8846898506591baf47a705c9006e9691822b37fc8870ccc7bd" },
-]

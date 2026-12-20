@@ -309,17 +309,6 @@ class FakeAssembly:
         return getattr(self, name)
 
 
-class FakeUbuntu:
-    def __init__(self, tablet_):
-        self.tablet = tablet_
-
-    def install_ubuntu(self, rootfs_dev, data_dev, scratch, progress, sensors, boot_switch):
-        assert (Path(sensors) / 'soc0/soc_id').is_file() and (Path(sensors) / 'persist/sensors').is_dir(), sensors
-        assert boot_switch == '/opt/erhai/boot-switch'
-        progress('download', 1, 1)
-        self.tablet.events.append(('ubuntu', self.tablet.name(rootfs_dev), self.tablet.name(data_dev)))
-
-
 class TabletFlows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -347,7 +336,6 @@ class TabletFlows(unittest.TestCase):
     def tablet(self, table=None, boot=None, name='tablet'):
         t = Tablet(self.dir / name, table or host.stock_table(), boot or self.android_boot, self.aux)
         t.assembly = FakeAssembly(self.dir / (name + '-assembly'), self.fx, t)
-        t.ubuntu = FakeUbuntu(t)
         return t
 
     def installer(self, t, mode, layout=None, region='zh_CN', events=None, run=0):
@@ -355,7 +343,7 @@ class TabletFlows(unittest.TestCase):
         app = tablet.TabletInstaller(mode, layout=layout, region=region, shell=shell,
                                      fastboot=RecordingFastboot(shell, CFG['disk']),
                                      work=self.dir / f'work-{t.root.name}-{mode}-{run}', events=events,
-                                     assembly=t.assembly, ubuntu=t.ubuntu, board_toml=self.fx.board_toml,
+                                     assembly=t.assembly, board_toml=self.fx.board_toml,
                                      gop_toml=self.fx.gop_toml)
         return app
 
@@ -438,8 +426,6 @@ class TabletFlows(unittest.TestCase):
                 timeline.append(names[event[:2]])
             elif event[0] == 'esp-files':
                 timeline.append('macos_esp')
-            elif event[0] == 'ubuntu':
-                timeline += [event[1], event[2]]
         return collapse(timeline)
 
     def install(self, layout, t=None, events=None):
@@ -463,14 +449,12 @@ class TabletFlows(unittest.TestCase):
                 hosted = self.host_writes(layout)
                 # INST1: no parked installer before the GPT changes and no trial boot (its menu writes go with it);
                 # the ESP is formatted right after the GPT, for the backup and the resume state; its files follow the
-                # in-place assembly that makes them; Ubuntu is installed for the layouts with Linux.
+                # in-place assembly that makes them. The Linux partitions are left as the GPT made them.
                 expected = [w for w in hosted[1:] if w != 'trial']
                 expected = collapse([w for w in expected if w != 'macos_esp'][:1] + ['macos_esp'] +
                                     [w for w in expected[1:] if w != 'macos_esp'])
                 at = expected.index(MACOS_NAME) + 1
                 expected[at:at] = ['macos_esp']
-                if 'linux' in LAYOUT_SYSTEMS[layout]:
-                    expected[-1:-1] = ['linux_rootfs', 'linux_data']
                 self.assertEqual(hosted[0], 'boot_a')
                 self.assertEqual(self.tablet_writes(t), expected)
                 self.assertEqual(t.events[-1], ('reboot',))
@@ -500,7 +484,7 @@ class TabletFlows(unittest.TestCase):
             app.run()
         keys = order
         self.assertEqual(keys, ['table:gpt', 'format:macos_esp', 'erase:userdata', 'erase:metadata', 'flash:macos_nvram',
-                                'assemble:macos', 'files:macos_esp', 'ubuntu:linux_rootfs', 'boot:boot_a'])
+                                'assemble:macos', 'files:macos_esp', 'boot:boot_a'])
         for index, key in enumerate(keys):
             with self.subTest(stop_after=key):
                 t = self.tablet(name=f'stop-{index}')
@@ -701,15 +685,15 @@ class Protocol(unittest.TestCase):
         'layouts': {'disk_gb': int, 'options': list, 'selected': str, 'region': str, 'regions': list},
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
                  'download_gib': (int, float)},
-        'confirm': {'erase': list, 'keep': list, 'sizes': list, 'minutes': int},
+        'confirm': {'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list},
         'progress': {'percent': int, 'eta_s': int, 'steps': list},
-        'done': {'reboot_in': int},
+        'done': {'reboot_in': int, 'reserved': list},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
               'unlocked': bool, 'systems': list}
     IDS = dict(erase={'android_data', 'android_system', 'macos_data', 'linux_data', 'all'},
-               step={'check', 'partition', 'download', 'assemble', 'ubuntu', 'boot'},
+               step={'check', 'partition', 'download', 'assemble', 'boot'}, reserved={'linux'},
                state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'timeout', None},
                mode={'update', 'reinstall-macos', 'install', 'restore-android'})
 
@@ -737,6 +721,9 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(set(network), {'ssid', 'signal', 'secure'})
         elif screen == 'confirm':
             self.assertLessEqual(set(message['erase']) | set(message['keep']), self.IDS['erase'])
+            self.assertLessEqual(set(message['reserved']), self.IDS['reserved'])
+        elif screen == 'done':
+            self.assertLessEqual(set(message['reserved']), self.IDS['reserved'])
         elif screen == 'progress':
             self.assertTrue(0 <= message['percent'] <= 100)
             for step in message['steps']:
@@ -772,7 +759,7 @@ class Protocol(unittest.TestCase):
         net.chmod(0o755)
         sent = []
         runs = iter(range(100))
-        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly, ubuntu=t.ubuntu,
+        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly,
                        board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml)
 
         def make(mode, **kwargs):
@@ -804,7 +791,9 @@ class Protocol(unittest.TestCase):
         self.assertEqual((back['screen'], back['connecting'], back['error']), ('wifi', None, None))
         progress = [m for m in messages if m['screen'] == 'progress']
         self.assertEqual([s['id'] for s in progress[0]['steps']],
-                         ['check', 'partition', 'download', 'assemble', 'ubuntu', 'boot'])
+                         ['check', 'partition', 'download', 'assemble', 'boot'])
+        # The layout has Linux: its partitions are made and left for the Linux project's installer.
+        self.assertEqual([m['reserved'] for m in messages if m['screen'] in ('confirm', 'done')], [['linux']] * 3)
         self.assertEqual(progress[-1]['percent'], 100)
         # The assembly downloads first: the download step shows active, and the share done is the bytes'.
         downloading = [m for m in progress if dict((s['id'], s['state']) for s in m['steps'])['download'] == 'active']
@@ -852,7 +841,7 @@ class Protocol(unittest.TestCase):
         def make(mode, **kwargs):
             kwargs['work'] = flows.dir / f'server-work-{next(runs)}'
             return tablet.TabletInstaller(mode, **kwargs)
-        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly, ubuntu=t.ubuntu,
+        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly,
                        board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml)
         server = setup.Server(sent.append, installer=make, net='true', release={}, reboot=lambda a: None,
                               installer_options=options, mark=lambda: None)
@@ -870,7 +859,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual(json.loads(sent[-1])['screen'], 'confirm')
         server.handle(dict(action='confirm'))
         server.worker.join()
-        self.assertEqual(json.loads(sent[-1])['screen'], 'done')
+        self.assertEqual((json.loads(sent[-1])['screen'], json.loads(sent[-1])['reserved']), ('done', []))
         # The retry carried on from the ESP: the GPT and the ESP format were not done twice.
         self.assertEqual([e for e in t.events if e[0] in ('table', 'format')], [('table', 'gpt'), ('format', 'macos_esp',
                                                                                     str(t.table.part('macos_esp').first))])

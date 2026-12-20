@@ -24,6 +24,6 @@ kernel-build.lock.toml 固定的 builder 通过自身锁文件固定 XNU 宿主�
 
 stock-license-status.lock.toml 逐个列出随仓的原厂成员（包括屏幕亮度配置）及其再分发状态。许可未知不等于获得授权。
 
-kernel-build.lock.toml 的 `[linux_boot]` 固定一加 Ubuntu 发布版的 setup 镜像和它的内核源码提交：安装环境用镜像里的内核、设备树和固件，`socinfo` 和 `apfs.ko` 按 `source`、`commit` 从源码编译，换版本时两者一起换。`[linux_rootfs]` 固定安装器装入的 Ubuntu 根文件系统（版本、分段文件和 SHA-256）。
+kernel-build.lock.toml 的 `[linux_boot]` 固定一加 Ubuntu 发布版的 setup 镜像和它的内核源码提交：安装环境用镜像里的内核、设备树和固件，`socinfo` 和 `apfs.ko` 按 `source`、`commit` 从源码编译，换版本时两者一起换。
 
 installer.lock.toml 固定安装环境里的 Ubuntu arm64 包，`[[kernel_tool]]` 固定编译安装环境内核模块用的、发布内核自己的工具链（交叉 GCC、binutils、pahole、Rust、bindgen）；installer-ui.lock.toml 固定触控界面用的 LVGL、cJSON、Noto Sans CJK SC 字体和静态链接用的 Ubuntu arm64 包。

@@ -178,13 +178,6 @@ filename = "liblzma5_5.6.1+really5.4.5-1_arm64.deb"
 sha256 = "649856baf5e43a011c46b0fd3a2a1bad574f4663e0b90c39a3ac609f297d60b7"
 
 [[deb]]
-name = "liblzo2-2"
-version = "2.10-2build4"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/l/lzo2/liblzo2-2_2.10-2build4_arm64.deb"
-filename = "liblzo2-2_2.10-2build4_arm64.deb"
-sha256 = "f7ab7f7248e47d20535cec8321c03df0b76a7c19f5f3151b01b1d42d363592df"
-
-[[deb]]
 name = "libmount1"
 version = "2.39.3-9ubuntu6"
 url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6_arm64.deb"
@@ -367,13 +360,6 @@ filename = "python3.12-minimal_3.12.3-1_arm64.deb"
 sha256 = "c5ce70a0cc04dbe9e7e6a1bdf21c0989f7d7c69ef2fd53ff98a6d3ac00d02d5f"
 
 [[deb]]
-name = "squashfs-tools"
-version = "1:4.6.1-1build1"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/s/squashfs-tools/squashfs-tools_4.6.1-1build1_arm64.deb"
-filename = "squashfs-tools_4.6.1-1build1_arm64.deb"
-sha256 = "fb7ff99193b91b334065b4f3b0ed19288f4bd149669376fe0404fc008fa9642b"
-
-[[deb]]
 name = "tar"
 version = "1.35+dfsg-3build1"
 url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/t/tar/tar_1.35+dfsg-3build1_arm64.deb"
@@ -424,7 +410,7 @@ url = "https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8
 filename = "qemu-user-static_8.2.2+ds-0ubuntu1_amd64.deb"
 sha256 = "83ad62bfe0e28a5645cb6a40d8b99e7a629fdac9e1a9cea9949d1c59a01322c7"
 
-# arm64 C library headers and static libraries for compiling boot-switch and the APFS tools against the packages above; not part of the environment.
+# arm64 C library headers and static libraries for compiling the APFS tools against the packages above; not part of the environment.
 [[build]]
 name = "libc6-dev"
 version = "2.39-0ubuntu8"
