@@ -367,6 +367,7 @@ class TabletInstaller(main.Installer):
         self.events.step('check')
         self.check_power()
         self.check_memory()
+        self.assembly()['preflight']()
         esp = self.read_esp()
         self.state = self.start(esp)
         resumed = self.resumed = self.state is not None
@@ -544,6 +545,7 @@ class TabletInstaller(main.Installer):
     def update(self):
         self.events.step('check')
         self.check_power()
+        self.assembly()['preflight']()
         layout = self.installed_layout()
         need(layout is not None, 'macOS is not installed here')
         self.args.layout = layout

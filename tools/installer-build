@@ -256,6 +256,8 @@ def native(work):
                 shutil.copyfile(library, target)
                 # The kernel execs the loader itself, so it needs execute permission.
                 target.chmod(0o755 if library.name.startswith('ld-linux') else 0o644)
+    # OpenSSL loads its providers at run time, and cryptography will not start without the legacy one.
+    shutil.copytree(sysroot / 'usr/lib/aarch64-linux-gnu/ossl-modules', root / 'lib/aarch64-linux-gnu/ossl-modules')
     (root / 'lib/ld-linux-aarch64.so.1').symlink_to('aarch64-linux-gnu/ld-linux-aarch64.so.1')
     (root / 'lib/firmware').symlink_to('/usr/lib/firmware')
     shutil.copytree(work / 'firmware', root / 'usr/lib/firmware')

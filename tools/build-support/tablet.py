@@ -64,6 +64,13 @@ def _fetch_inputs():
     return runpy.run_path(str(REPO / 'tools/fetch-inputs.py'))
 
 
+def preflight():
+    """Load every module the assembly runs, its cryptography among them: a broken environment stops at the check, before
+    the first write."""
+    _build()
+    _fetch_inputs()
+
+
 class Progress:
     """Bytes done of a step's total, reported through CALLBACK(step, done, total)."""
 

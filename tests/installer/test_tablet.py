@@ -286,6 +286,9 @@ class FakeAssembly:
             files['ext4_dxe'] = tree / 'EFI/UniXNU/Ext4Dxe.efi'
         return dict(files=files)
 
+    def preflight(self):
+        pass
+
     def __getitem__(self, name):
         return getattr(self, name)
 
