@@ -11,6 +11,8 @@ rasterization-order access is read after every earlier fragment's color write of
 (VK_EXT_rasterization_order_attachment_access), the storage form runs inside the interlock
 whether or not a group is named, and a device with neither keeps its between-draws order and
 note. So such a group no longer interlocks the function; a group on other memory still does.
+The fixture inventory's SwiftShader cells of those functions (rasterization-order access, no
+interlock) move from that refusal to ok.
 The rule upstream metal2vulkan's rog.rs holds since 4aee2fa9f. Bumps
 cache::SEMANTICS_VERSION so a refusal kept under the old version misses.
 
@@ -219,7 +221,7 @@ index c28733558..df92ad92b 100644
          }
      }
 diff --git a/crates/metal2vulkan/src/tests/engine_fragment.rs b/crates/metal2vulkan/src/tests/engine_fragment.rs
-index 14f1fddf6..eebbd8a71 100644
+index 14f1fddf6..ba061661f 100644
 --- a/crates/metal2vulkan/src/tests/engine_fragment.rs
 +++ b/crates/metal2vulkan/src/tests/engine_fragment.rs
 @@ -476,8 +476,9 @@ fn fetch_state(read: &[u32], formats: &[PixelFormat], blending: bool) -> Lowerin
@@ -265,7 +267,7 @@ index 14f1fddf6..eebbd8a71 100644
  #[test]
  fn a_group_of_color_outputs_alone_needs_no_interlock() {
      let Some(bc) = fixture("fragment_rog") else {
-@@ -4843,6 +4829,82 @@ fn a_group_of_color_outputs_alone_needs_no_interlock() {
+@@ -4843,6 +4829,89 @@ fn a_group_of_color_outputs_alone_needs_no_interlock() {
      assert!(without > 0, "no profile without pixel interlock");
  }
  
@@ -299,7 +301,8 @@ index 14f1fddf6..eebbd8a71 100644
 +    ] {
 +        let f = p.fields().fragment;
 +        assert!(f.rasterization_order_color_access, "{stem}");
-+        let (_, m) = typed_module(&fetch, "fetch_ordered", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        let (_, m) =
++            typed_module(&fetch, "fetch_ordered", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
 +        let entry = m.entry();
 +        assert!(
 +            !entry.modes.iter().any(|mode| matches!(
@@ -322,12 +325,14 @@ index 14f1fddf6..eebbd8a71 100644
 +        let a = compile(&fetch, "fetch_ordered", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
 +        assert_eq!(attachments(&a), [0], "{stem}");
 +        assert!(
-+            a.facts.contains(&RuntimeFact::FramebufferFetch { color: 0 }),
++            a.facts
++                .contains(&RuntimeFact::FramebufferFetch { color: 0 }),
 +            "{stem}: {:?}",
 +            a.facts
 +        );
 +        assert!(
-+            !a.precision.contains(&PrecisionNote::UnorderedFetchWithinDraw),
++            !a.precision
++                .contains(&PrecisionNote::UnorderedFetchWithinDraw),
 +            "{stem}"
 +        );
 +        if !f.pixel_interlock {
@@ -342,9 +347,48 @@ index 14f1fddf6..eebbd8a71 100644
 +    assert!(!p.fields().fragment.rasterization_order_color_access);
 +    let inputs = fetch_state(&[0], &[PixelFormat::RGBA16Float], false);
 +    let (_, m) = typed_module_with(&fetch, "fetch_ordered", &p, &inputs).expect("moltenvk-m3");
-+    check_interlocked(&m, ExecMode::PixelInterlockOrdered, "fetch_ordered on moltenvk-m3");
++    check_interlocked(
++        &m,
++        ExecMode::PixelInterlockOrdered,
++        "fetch_ordered on moltenvk-m3",
++    );
 +}
 +
  /// With only sample interlock, a function that runs at sample rate is ordered per sample (Metal's
  /// own ordering at sample rate), and a pixel-rate one is refused.
  #[test]
+diff --git a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
+index 579b0756c..318cdfd8a 100644
+--- a/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
++++ b/crates/metal2vulkan/tests/public_fixture_expectations_engine.tsv
+@@ -658,13 +658,13 @@ engine/dfk_dead_group.air.ll	dfg_branch	NeedsInput{FramebufferFetch}	NeedsInput{
+ engine/dfk_dead_group.air.ll	dfg_gated	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+ engine/dfk_dead_group.ll	dfg_branch	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+ engine/dfk_dead_group.ll	dfg_gated	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+-engine/dfk_dead_rog.air.ll	dfr_color	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
++engine/dfk_dead_rog.air.ll	dfr_color	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+ engine/dfk_dead_rog.air.ll	dfr_buffer	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok	ok	ok	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+-engine/dfk_dead_rog.air.ll	dfr_output	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok
++engine/dfk_dead_rog.air.ll	dfr_output	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/dfk_dead_rog.air.ll	dfr_lacks	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+-engine/dfk_dead_rog.ll	dfr_color	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
++engine/dfk_dead_rog.ll	dfr_color	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+ engine/dfk_dead_rog.ll	dfr_buffer	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok	ok	ok	ok	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{InterfaceComponents; AnyOf[[Limit { limit: MaxFragmentOutputAttachments, required: 5, available: 4 }]]}
+-engine/dfk_dead_rog.ll	dfr_output	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok
++engine/dfk_dead_rog.ll	dfr_output	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/dfk_dead_rog.ll	dfr_lacks	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/dfl_float_denormals.air.ll	dfl_float_denormals	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+ engine/dfl_float_denormals.ll	dfl_float_denormals	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+@@ -1096,10 +1096,10 @@ engine/fragment_discard_msl22.ll	discard_loop	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	o
+ engine/fragment_discard_msl22.ll	discard_simd	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{Lowering(Fragment); AnyOf[[Feature(ShaderDemoteToHelperInvocation)]]}	ok	Unsupported{SubgroupOperations; AnyOf[[Feature(ShaderQuadControl)]]}	ok	ok	Unsupported{SubgroupOperations; AnyOf[[Feature(ShaderQuadControl)]]}	Unsupported{SubgroupOperations; AnyOf[[Feature(ShaderQuadControl)]]}	Unsupported{Lowering(Fragment); AnyOf[[Feature(ShaderDemoteToHelperInvocation)]]}
+ engine/fragment_fetch.air.ll	fetch_blend	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/fragment_fetch.air.ll	fetch_scalar	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+-engine/fragment_fetch.air.ll	fetch_ordered	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok
++engine/fragment_fetch.air.ll	fetch_ordered	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/fragment_fetch.ll	fetch_blend	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/fragment_fetch.ll	fetch_scalar	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+-engine/fragment_fetch.ll	fetch_ordered	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	Unsupported{RasterOrderGroups; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok
++engine/fragment_fetch.ll	fetch_ordered	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	NeedsInput{FramebufferFetch}	ok	ok	ok
+ engine/fragment_imageblock_views.air.ll	imageblock_vertex	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+ engine/fragment_imageblock_views.air.ll	imageblock_transition	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok	ok	ok	ok	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock), Feature(FragmentStoresAndAtomics)]]}
+ engine/fragment_imageblock_views.air.ll	imageblock_accumulate	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	ok	ok	ok	ok	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock)]]}	Unsupported{Imageblocks; AnyOf[[Feature(FragmentShaderPixelInterlock), Feature(FragmentStoresAndAtomics)]]}
