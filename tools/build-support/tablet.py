@@ -8,7 +8,8 @@ at block 1 + bitmap blocks + i. Its page area is a loop device here, and the bui
 disk.img on a host (apfs_vm.Local runs the jobs on this kernel), with two differences that keep the store's pages the host's:
 
 - pages [0, WORKSPACE) of the disk are zeroed first and the main container grows only to them while it is filled; the downloads
-  live in a scratch ext4 on the rest of the partition, which the container does not reach;
+  live in a scratch ext4 on the rest of the partition, which the container does not reach. A later attempt on the same
+  geometry for the same macOS build mounts it again (MARKER), so a failed installation does not download again;
 - when the scratch filesystem is gone, system_disk.finish grows the container to the whole partition and writes the end of the
   partition table, and the bitmap marks [0, WORKSPACE) and the pages finish wrote. A clear bit reads as zero, as a hole of
   disk.img does. The bitmap is written before the header, which comes last, as store_image and store_header_image write them.
@@ -52,6 +53,7 @@ PROGRAMS = Path('/opt/erhai/bin')         # mkapfs, apfsck and macho-inventory b
 SUMS = Path('/opt/erhai/prebuilt.sha256')  # the release's prebuilt archives: SHA-256, two spaces, file name
 APPLE = ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache')
 SCAN = 'EFI/DARWIN/scan'   # on the ESP: what an update needs of the installed system's trust (root-inventory.json, ...)
+MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS build it was made for
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 
@@ -109,6 +111,47 @@ def detach(device):
     subprocess.run(['losetup', '--detach', device], check=False)
 
 
+def _have(path, size, sha256):
+    """PATH holds SIZE bytes (None: any) of SHA256; a file that does not is removed."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    if (size is None or path.stat().st_size == size) and _sha256(path) == sha256:
+        return True
+    path.unlink()
+    return False
+
+
+def _sha256(path):
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _fresh(*directories):
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+
+
+def mount_scratch(device, directory, key):
+    """Mount the scratch filesystem DEVICE on DIRECTORY: the one a previous attempt made for KEY when it checks clean,
+    a new one otherwise. Returns 'reused' or 'new'."""
+    marker = Path(directory) / MARKER
+    if subprocess.run(['e2fsck', '-p', device], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode in (0, 1) \
+            and subprocess.run(['mount', '-t', 'ext4', device, directory], stderr=subprocess.DEVNULL).returncode == 0:
+        try:
+            if json.loads(marker.read_text()) == key:
+                return 'reused'
+        except (OSError, ValueError):
+            pass
+        subprocess.run(['umount', directory], check=True)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^has_journal', '-E', 'nodiscard,lazy_itable_init=1', '-m', '0', device],
+                   check=True)
+    subprocess.run(['mount', '-t', 'ext4', device, directory], check=True)
+    marker.write_text(json.dumps(key) + '\n')
+    return 'new'
+
+
 def _get(url, destination, progress, sha256=None):
     """URL (or a local path) into DESTINATION, checked against SHA256."""
     digest = hashlib.sha256()
@@ -143,6 +186,9 @@ def prebuilt(source, sums, cache, output, progress=None):
     progress = progress or Progress(None, 'download', sum(s or 0 for s in sizes.values()))
     cache.mkdir(parents=True, exist_ok=True)
     for name in names:
+        if _have(cache / name, None, want[name]):
+            progress.add((cache / name).stat().st_size)
+            continue
         url = f'{str(source).rstrip("/")}/{name}' if re.match(r'https?://', str(source)) else Path(source) / name
         _get(url, cache / name, progress, want[name])
     module['unpack'](cache, output)
@@ -159,8 +205,12 @@ def apple_members(build):
 
 def download_member(source, member, directory, progress, mirror=None):
     """One IPSW member into DIRECTORY (its stored bytes, then the inflated or checked content), from Apple's server or, for a
-    test, from MIRROR (a directory holding the members by their file names)."""
+    test, from MIRROR (a directory holding the members by their file names). A member already there is kept when it
+    hashes to its pin; a partial download resumes."""
     final = directory / member['file']
+    if _have(final, member['bytes'], member['sha256']):
+        progress.add(member['compressed'])
+        return final
     if mirror:
         _get(Path(mirror) / member['file'], final, progress, member['sha256'])
         return final
@@ -371,20 +421,22 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
     scratch = loop(partition, (first + workspace) * PAGE, tail)
     mounted = False
     try:
-        subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^has_journal', '-E', 'nodiscard,lazy_itable_init=1', '-m', '0', scratch],
-                       check=True)
         downloads.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['mount', '-t', 'ext4', scratch, downloads], check=True)
+        ipsw_build = build['PIN']['desktop_collection']['build']
+        stats['scratch'] = mount_scratch(scratch, downloads, dict(offset=(first + workspace) * PAGE, bytes=tail,
+                                                                  macos=ipsw_build))
         mounted = True
         steps.add(1)
         work, output, cache = downloads / 'work', downloads / 'build', downloads / 'apple'
-        for directory in (work, output, cache):
-            directory.mkdir()
+        _fresh(work, output)
+        cache.mkdir(exist_ok=True)
         tools = apfs_vm.Local(work, module, programs)
         # 2. Downloads: the prebuilt archives, Apple's OS image (decrypted straight into the main container's place), the rest.
+        # What a previous attempt finished is kept: the OS image (decrypted again, the zeroing cleared its place) and the
+        # other members as their plain images.
         version = (REPO / 'VERSION').read_text().strip()
         source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
-        ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
+        ipsw, members = apple_members(ipsw_build)
         prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
                              ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else 50 * MIB
         fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
@@ -394,15 +446,19 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         for component in ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache',
                           'Cryptex1,AppTrustCache', 'KernelCache'):
             member = members[component]
+            plain = cache / member['plain'] if member.get('plain') and component != 'OS' else None
+            if plain and _have(plain, member['plain_bytes'], member['plain_sha256']):
+                fetched.add(member['compressed'])
+                images[component] = plain
+                continue
             archive = download_member(ipsw, member, cache, fetched, apple_mirror)
             if component == 'OS':
                 decrypt(member, archive, disk, main[0], apple_mirror)
-                archive.unlink()
                 images[component] = None
-            elif member.get('plain'):
-                decrypt(member, archive, cache / member['plain'], 0, apple_mirror)
+            elif plain:
+                decrypt(member, archive, plain, 0, apple_mirror)
                 archive.unlink()
-                images[component] = cache / member['plain']
+                images[component] = plain
             else:
                 images[component] = archive
         stats['downloaded'] = fetched.done
@@ -487,8 +543,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     out = Path(out or tempfile.mkdtemp(prefix='erhai-update-'))
     out.mkdir(parents=True, exist_ok=True)
     work, output = downloads / 'work', downloads / 'build'
-    work.mkdir(parents=True, exist_ok=True)
-    output.mkdir(parents=True, exist_ok=True)
+    _fresh(work, output)
     tools = apfs_vm.Local(work, module, programs)
     installed = json.loads((esp / 'EFI/DARWIN/VERSION').read_text())
     version = (REPO / 'VERSION').read_text().strip()
