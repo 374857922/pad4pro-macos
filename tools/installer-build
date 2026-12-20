@@ -503,7 +503,8 @@ def source_files():
 
 
 def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
-    """Content key covering every pin, board field and file that shapes installer.img."""
+    """Content key covering every pin, board field and file that shapes installer.img. The commit the image records is
+    left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
@@ -517,7 +518,6 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'installer': board['installer'],
         'stage0': board['boot']['stage0'],
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
-        'revision': revision(),
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,
     }
