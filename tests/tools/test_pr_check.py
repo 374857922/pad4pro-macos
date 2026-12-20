@@ -876,7 +876,9 @@ class PrCheckTests(unittest.TestCase):
                 run_git(repo, 'add', '.')
                 run_git(repo, 'commit', '-q', '-m', f'drivers: value {n}')
             self.assertIn('(3 host test runs)', self.run_check(repo, '--base', 'main').stdout)
-            self.assertIn('(2 host test runs)', self.run_check(repo, '--base', 'main', '--release').stdout)
+            res = self.run_check(repo, '--base', 'main', '--release')
+            self.assertIn('(2 host test runs)', res.stdout)
+            self.assertRegex(res.stdout, r'NOTE tests slowest: (un)?touched \d+ s, (un)?touched \d+ s')
 
     def test_test_inputs_are_the_checkers_and_their_commits_each_tested_commits(self):
         with tempfile.TemporaryDirectory() as tmp:

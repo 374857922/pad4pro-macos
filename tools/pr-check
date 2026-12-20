@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 GATES = ('merge', 'message', 'hygiene', 'docs', 'series', 'dead', 'template', 'ai', 'tests', 'arch', 'pins', 'source',
@@ -1268,24 +1269,29 @@ def check_tests(commits, diffs, release):
         def run(job):
             rev, short, test, env = job
             out = Path(tempfile.mkdtemp(prefix='out.', dir=temp))
+            start = time.monotonic()
             try:
                 done = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', test['run']], cwd=trees[rev],
                                       env={**os.environ, **env, 'OUT': str(out)}, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True, errors='replace',
                                       timeout=test.get('timeout', 1800))
-                return job, done.returncode, done.stdout
+                return job, done.returncode, done.stdout, time.monotonic() - start
             except subprocess.TimeoutExpired as expired:
                 return job, 'timeout', (expired.stdout or b'').decode(errors='replace') if isinstance(
-                    expired.stdout, bytes) else (expired.stdout or '')
+                    expired.stdout, bytes) else (expired.stdout or ''), time.monotonic() - start
             finally:
                 shutil.rmtree(out, ignore_errors=True)
 
+        took = []
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-            for (rev, short, test, _), code, output in pool.map(run, jobs):
+            for (rev, short, test, _), code, output, seconds in pool.map(run, jobs):
+                took.append((seconds, test['name']))
                 if code:
                     tail = '\n    '.join(output.rstrip().splitlines()[-20:])
                     report('FAIL', 'tests', f'{short}:{test["name"]}', f'exited with {code}; fix the code (not the test) '
                            f'until it passes. Last lines:\n    {tail}')
+        if release:
+            report('NOTE', 'tests', 'slowest', ', '.join(f'{name} {seconds:.0f} s' for seconds, name in sorted(took)[-5:][::-1]))
     finally:
         for tree in trees.values():
             git('worktree', 'remove', '--force', tree, check=False)
