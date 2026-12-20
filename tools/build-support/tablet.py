@@ -408,7 +408,6 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
     tail = partition_bytes - (first + workspace) * PAGE
     if tail < SCRATCH:
         raise ValueError(f'the macos partition of {partition_bytes} bytes leaves {tail} for the downloads, {SCRATCH} needed')
-    steps = Progress(progress, 'assemble', 9)
     stats = dict(partition_bytes=partition_bytes, logical=logical, workspace=workspace * PAGE, grown=grown)
     # 1. No header (a store stopped from here on does not open), [0, WORKSPACE) zeros, the scratch filesystem on the rest.
     subprocess.run(['blockdev', '--setrw', partition], check=True)   # the installation environment starts disks read-only
@@ -428,7 +427,6 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         stats['scratch'] = mount_scratch(scratch, downloads, dict(offset=(first + workspace) * PAGE, bytes=tail,
                                                                   macos=ipsw_build))
         mounted = True
-        steps.add(1)
         work, output, cache = downloads / 'work', downloads / 'build', downloads / 'apple'
         _fresh(work, output)
         cache.mkdir(exist_ok=True)
@@ -465,6 +463,8 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
                 images[component] = archive
         stats['downloaded'] = fetched.done
         stats['download_s'] = round(time.monotonic() - began)
+        # The assembly's stages begin once the downloads are in: the step shown moves on only now.
+        steps = Progress(progress, 'assemble', 8)
         steps.add(1)
         # 3. The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
         assembling = time.monotonic()
