@@ -430,6 +430,14 @@ url = "https://archive.ubuntu.com/ubuntu/pool/main/b/bc/bc_1.07.1-3ubuntu4_amd64
 filename = "bc_1.07.1-3ubuntu4_amd64.deb"
 sha256 = "cb85d5929476088533b3c5e1db2de5ab4593a69fa54243710f762197dbaea60d"
 
+# qemu-user runs the image's arm64 programs in the build's image check, with the image as their root.
+[[tool]]
+name = "qemu-user-static"
+version = "1:8.2.2+ds-0ubuntu1"
+url = "https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1_amd64.deb"
+filename = "qemu-user-static_8.2.2+ds-0ubuntu1_amd64.deb"
+sha256 = "83ad62bfe0e28a5645cb6a40d8b99e7a629fdac9e1a9cea9949d1c59a01322c7"
+
 # arm64 C library headers and static libraries for compiling boot-switch and the APFS tools against the packages above; not part of the environment.
 [[build]]
 name = "libc6-dev"

@@ -5,6 +5,7 @@ installer.img sealed to fill boot_a for `fastboot boot`, and the same kernel, in
 EFI/erhai-installer/ on the ESP."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import gzip
 import hashlib
@@ -52,6 +53,33 @@ APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty wa
            'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free').split()
 # Kernel modules this environment loads, built from the released kernel's source and configuration.
 MODULES = ('drivers/md/dm-mod.ko', 'drivers/soc/qcom/socinfo.ko')
+# The image check runs every program of the environment: the arguments that make it print its version or usage, and a
+# text of that output. A program missing here fails the check.
+PROBES = {
+    'busybox': (['--help'], 'BusyBox v'), 'sgdisk': (['--version'], 'GPT fdisk'), 'mke2fs': (['-V'], 'mke2fs 1.'),
+    'e2fsck': (['-V'], 'e2fsck 1.'), 'resize2fs': ([], 'resize2fs 1.'), 'tune2fs': ([], 'tune2fs 1.'),
+    'dumpe2fs': (['-V'], 'dumpe2fs 1.'), 'mkfs.fat': (['--help'], 'Usage:'), 'fsck.fat': (['--help'], 'Usage:'),
+    'fatlabel': (['--version'], 'fatlabel 4'), 'mksquashfs': (['-version'], 'mksquashfs version'),
+    'unsquashfs': (['-version'], 'unsquashfs version'), 'losetup': (['--version'], 'util-linux'),
+    'blkdiscard': (['--version'], 'util-linux'), 'blkid': (['--version'], 'util-linux'),
+    'wipefs': (['--version'], 'util-linux'), 'lsblk': (['--version'], 'util-linux'),
+    'mountpoint': (['--version'], 'util-linux'), 'unshare': (['--version'], 'util-linux'),
+    'dmsetup': (['--version'], 'Library version'), 'zstd': (['--version'], 'Zstandard'), 'cpio': (['--version'], 'GNU cpio'),
+    'wpa_supplicant': (['-v'], 'wpa_supplicant v2'), 'mtools': (['--version'], 'GNU mtools'),
+    'tar': (['--version'], 'GNU tar'), 'mkapfs': (['-v'], 'mkapfs '), 'apfsck': (['-v'], 'apfsck '),
+    'macho-inventory': (['/tmp'], 'inventory: 0 files'), 'erhai-installer-ui': (['--help'], 'usage: erhai-installer-ui'),
+    'reboot-bootloader': None,   # it only restarts the machine it runs on
+}
+# What the backend loads before its first write, as Python on the tablet starts it: the server, the installation, the
+# Ubuntu step and the assembly's preflight, then one AES-GCM operation (cryptography needs OpenSSL's legacy provider).
+PYTHON_CHECK = '''
+import runpy, sys
+sys.path.insert(0, '/opt/erhai/src/tools/installer')
+import setup_server, tablet, ubuntu
+runpy.run_path('/opt/erhai/src/tools/build-support/tablet.py')['preflight']()
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
+'''
 
 
 def newc(root, target):
@@ -127,6 +155,75 @@ def runnable(root):
         for choices in programs:
             if not any((root / c).exists() and (root / c).resolve().stat().st_mode & 0o111 for c in choices):
                 raise ValueError(f'{path.relative_to(root)}: interpreter {" or ".join(choices)} missing')
+
+
+def smoke(root, qemu, cache, jobs):
+    """Run the image's arm64 user space on this host under qemu-user, ROOT standing for /: Python loads the installer
+    (PYTHON_CHECK), every script of the environment starts through its own interpreter line (Python ones print --help,
+    shell ones parse with -n), every program prints its version or usage (PROBES). qemu-user does not follow an exec
+    into another arm64 program, so env's lookup of its program is done here, as env does it on PATH. CACHE holds
+    Python's compiled modules across the runs, outside the image."""
+    env = {'PATH': '/bin:/usr/bin', 'LC_ALL': 'C', 'HOME': '/tmp', 'PYTHONPYCACHEPREFIX': str(cache)}
+
+    def run(program, *args):
+        result = subprocess.run([qemu, '-L', root, root / program, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors='replace', timeout=1800)
+        return result.returncode, result.stdout + result.stderr
+
+    def script(path):
+        name = '/' + path.relative_to(root).as_posix()
+        with path.open('rb') as f:
+            interp, *arg = f.readline(256)[2:].decode().split(None, 1)
+        arg = [a.strip() for a in arg]
+        if interp == '/usr/bin/env':
+            if not (root / 'usr/bin/env').exists():
+                return f'{name}: /usr/bin/env missing'
+            code, out = run('usr/bin/env')
+            if code:
+                return f'{name}: /usr/bin/env exits {code}: {out.strip()[-300:]}'
+            found = [f'{d}/{arg[0]}' for d in ('bin', 'usr/bin') if (root / d / arg[0]).exists()]
+            if not found:
+                return f'{name}: env finds no {arg[0]} on /bin:/usr/bin'
+            interp, arg = found[0], []
+        interp = interp.lstrip('/')
+        if not (root / interp).exists():
+            return f'{name}: interpreter /{interp} missing'
+        python = Path(os.path.realpath(root / interp)).name.startswith('python')
+        code, out = run(interp, *arg, *([name, '--help'] if python else ['-n', name]))
+        if code:
+            return f'{name}: {"--help" if python else "-n"} exits {code}: {out.strip()[-300:]}'
+
+    def program(path):
+        name = path.relative_to(root).as_posix()
+        if path.name not in PROBES:
+            return f'{name}: no probe in PROBES'
+        if PROBES[path.name] is None:
+            return None
+        args, text = PROBES[path.name]
+        code, out = run(name, *args)
+        if text not in out:
+            return f'{name} {" ".join(args)}: exits {code} without "{text}": {out.strip()[-300:]}'
+
+    def loads(_):
+        code, out = run('usr/bin/python3.12', '-c', PYTHON_CHECK)
+        if code:
+            return f'python3: the installer does not load: {out.strip()[-1500:]}'
+
+    def starts_with(path, magic):
+        with path.open('rb') as f:
+            return f.read(len(magic)) == magic
+    # The environment's own scripts; those under /usr and /opt are libraries and sources Python runs, not programs.
+    scripts = [p for p in sorted(root.rglob('*')) if p.is_file() and not p.is_symlink() and p.stat().st_mode & 0o111
+               and p.relative_to(root).parts[0] not in ('usr', 'opt') and starts_with(p, b'#!')]
+    programs = [p for d in ('bin', 'opt/erhai/bin', 'opt/erhai/ui') for p in sorted((root / d).iterdir())
+                if p.is_file() and not p.is_symlink() and starts_with(p, b'\x7fELF')]
+    with ThreadPoolExecutor(jobs) as pool:
+        runs = [pool.submit(loads, None), *(pool.submit(script, p) for p in scripts),
+                *(pool.submit(program, p) for p in programs)]
+        problems = [p for p in (r.result() for r in runs) if p]
+    if problems:
+        raise ValueError('the image does not run on this host under qemu-user:\n  - ' + '\n  - '.join(problems))
+    print(f'image check: Python loads the installer; {len(scripts)} scripts and {len(programs)} programs start', flush=True)
 
 
 def extract_sysroot(work):
@@ -327,6 +424,7 @@ def native(work):
         dtb_sha256=hashlib.sha256(dtb).hexdigest(), kernel_release=(work / 'modules/release').read_text().strip()),
         indent=2) + '\n')
     runnable(root)
+    smoke(root, work / 'tools/usr/bin/qemu-aarch64-static', work / 'smoke-pycache', options['jobs'])
     newc(root, work / 'initramfs.cpio')
     initramfs = lzma.compress((work / 'initramfs.cpio').read_bytes(), format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
                               preset=9 | lzma.PRESET_EXTREME)
