@@ -41,7 +41,7 @@ enum {
 
 static const char *const STR[S_COUNT][2] = {
     [S_HEADER] = { "一加平板 2 Pro · macOS 安装", "OnePlus Pad 2 Pro · macOS Installer" },
-    [S_FOOTER] = { "© 2026 yzddmr6 · " REPO_URL, "© 2026 yzddmr6 · " REPO_URL },
+    [S_FOOTER] = { "© yzddmr6 · " REPO_URL, "© yzddmr6 · " REPO_URL },
     [S_HERO] = { "在这台平板上安装 macOS", "Install macOS on this tablet" },
     [S_PROJECT_VERSION] = { "项目版本 %s", "Project version %s" },
     [S_START] = { "开始", "Start" },
@@ -279,10 +279,8 @@ static void frame(void)
 {
     lv_obj_t *l = text(root, T(S_HEADER), F44, C_MUTED, 0);
     lv_obj_set_pos(l, M, 38);
-    l = text(root, "yzddmr6", F44, C_MUTED, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -M, 38);
     box(root, 0, 138, W, 2, C_BDR, -1, 0, 0);
-    l = text(root, T(S_FOOTER), F36, C_MUTED, 0);
+    l = text(root, T(S_FOOTER), F44, C_MUTED, 0);
     lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -48);
 }
 
