@@ -705,6 +705,25 @@ class PrCheckTests(unittest.TestCase):
             res = self.run_check(repo, '--base', 'main', '--no-tests')
             self.assertIn('FAIL dead ', res.stdout)
             self.assertIn('removes 1 assertion', res.stdout)
+    def test_removing_the_check_of_a_removed_module_function_keeps_the_test_despite_a_namesake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            (repo / 'tools').mkdir()
+            (repo / 'tests').mkdir()
+            (repo / 'tools/build.py').write_text(spdx + 'def country():\n    return "CN"\n', encoding='utf-8')
+            (repo / 'tools/tablet.py').write_text(spdx + 'def country():\n    return "US"\n\n\ndef kept():\n    return 1\n',
+                                                  encoding='utf-8')
+            test = spdx + 'import tablet\n\n\ndef test():\n    assert tablet.kept() == 1\n'
+            (repo / 'tests/test_tablet.py').write_text(test + '    assert tablet.country() == "US"\n', encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: a tablet module and its test')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            (repo / 'tools/tablet.py').write_text(spdx + 'def kept():\n    return 1\n', encoding='utf-8')
+            (repo / 'tests/test_tablet.py').write_text(test, encoding='utf-8')
+            run_git(repo, 'commit', '-q', '-a', '-m', 'tablet: drop country', '-m', 'Nothing calls it.')
+            self.assertNotIn('FAIL dead ', self.run_check(repo, '--base', 'main', '--no-tests').stdout)
+
     def test_removing_a_test_through_its_helpers_or_runner_with_the_code_is_not_a_deleted_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_sample_repo(tmp)

@@ -627,8 +627,20 @@ def _named_outside_tests(rev, name):
     return any(not is_test(line.split(':', 1)[1]) for line in found.splitlines())
 
 
+QUALIFIED = re.compile(r'\b([A-Za-z_]\w*)\.([A-Za-z_]\w{2,})\b')
+
+
+@functools.lru_cache(maxsize=None)
+def _module_names(rev, module, name):
+    found = git('grep', '-l', '-w', '-F', '-e', name, rev, '--', f'{module}.py', f'*/{module}.py', check=False) or ''
+    return any(not is_test(line.split(':', 1)[1]) for line in found.splitlines())
+
+
 def _names_removed_code(rev, text):
-    """Names something code named before rev and only tests name at rev."""
+    """Names something code named before rev and only tests name at rev. module.name is looked up in module.py, so a
+    same-named function elsewhere does not keep it alive."""
+    if any(_module_names(f'{rev}^', m, n) and not _module_names(rev, m, n) for m, n in set(QUALIFIED.findall(text))):
+        return True
     return any(_named_outside_tests(f'{rev}^', n) and not _named_outside_tests(rev, n) for n in set(IDENTIFIER.findall(text)))
 
 
