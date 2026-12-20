@@ -26,4 +26,4 @@ stock-license-status.lock.toml lists every bundled stock member, including the p
 
 `[linux_boot]` in kernel-build.lock.toml pins the OnePlus Ubuntu release's setup image and the commit of its kernel source: the installation environment uses the image's kernel, device tree and firmware, and builds `socinfo` and `apfs.ko` from the source at `source` and `commit`; change both together. `[linux_rootfs]` pins the Ubuntu root filesystem the installer installs (release, part files and SHA-256).
 
-installer.lock.toml pins the Ubuntu arm64 packages of the installation environment; installer-ui.lock.toml pins the touch interface's LVGL, cJSON, Noto Sans CJK SC font and the Ubuntu arm64 packages of its static link.
+installer.lock.toml pins the Ubuntu arm64 packages of the installation environment, and in `[[kernel_tool]]` the released kernel's own toolchain (cross GCC, binutils, pahole, Rust, bindgen) its kernel modules are built with; installer-ui.lock.toml pins the touch interface's LVGL, cJSON, Noto Sans CJK SC font and the Ubuntu arm64 packages of its static link.
