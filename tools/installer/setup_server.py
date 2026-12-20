@@ -6,7 +6,6 @@ EFI/erhai-installer/install.log once the ESP can be written."""
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -231,11 +230,7 @@ class Server(tablet.Events):
             return False
 
     def erhai_net(self, *args):
-        env = dict(os.environ)
-        if self.region:
-            env['ERHAI_REGION'] = self.region
-        result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                                timeout=120)
+        result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
         self.report(f'erhai-net {args[0]}: exit {result.returncode}')
         if result.returncode:
             raise RuntimeError(result.stdout.strip())

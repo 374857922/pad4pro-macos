@@ -27,7 +27,7 @@ class ControlSocket(unittest.TestCase):
             net.CTRL = Path(tmp)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             server.bind(str(net.CTRL / 'wlan0'))
-            replies = {'SET country CN': 'OK', 'STATUS': 'wpa_state=COMPLETED\nssid=home\nip_address=10.0.0.2\n'}
+            replies = {'STATUS': 'wpa_state=COMPLETED\nssid=home\nip_address=10.0.0.2\n'}
 
             def answer():
                 for _ in replies:
@@ -35,7 +35,7 @@ class ControlSocket(unittest.TestCase):
                     server.sendto(replies[request.decode()].encode(), sender)
             thread = threading.Thread(target=answer, daemon=True)
             thread.start()
-            wpa = net.Supplicant('wlan0', 'CN')
+            wpa = net.Supplicant('wlan0')
             self.assertEqual(wpa.status(), {'wpa_state': 'COMPLETED', 'ssid': 'home', 'ip_address': '10.0.0.2'})
             thread.join(5)
             server.close()
