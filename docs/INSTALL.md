@@ -34,7 +34,7 @@
 | 电脑 | Windows、macOS 或 Linux 都可以，只用来运行一次 `fastboot boot` |
 | 程序 | Google 的 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)，其中的 `fastboot` |
 | 连接 | 一根 USB-C 数据线 |
-| 网络 | 一个能上网的 Wi‑Fi（开放、WPA2 或 WPA3 个人网络）。安装要下载约 13 GiB；含 Linux 的布局另下载约 4.5 GB 的 Ubuntu。Wi‑Fi 屏上会写明这次要下载多少 |
+| 网络 | 一个能上网的 Wi‑Fi（开放、WPA2 或 WPA3 个人网络）。安装要下载约 13 GiB。Wi‑Fi 屏上会写明这次要下载多少 |
 | 充电器 | 安装过程中一直接着 |
 
 ### 进入 fastboot
@@ -78,9 +78,9 @@ fastboot -s SERIAL boot installer.img
 1. **欢迎**：右边列出这台平板的型号、内存与存储、现有系统、电量和 Bootloader 状态，左边是“项目版本”。平板上还没装过本项目时，点“开始”；装过时，这里是几张选项卡，见[装好以后](#装好以后)。
 2. **选择布局**：四种布局各一张卡片，条上按比例画出各系统的大小，见下面的[布局](#布局)。下面一行是“语言与地区”：简体中文 · 中国大陆、繁體中文 · 台灣、English · US、English · UK、日本語 · 日本、한국어 · 대한민국。它决定装好的系统的语言、区域和时区，也决定 Wi‑Fi 按哪个国家的规定工作。选好后点“继续”。
 3. **连接 Wi‑Fi**：左边是扫描到的网络，选一个，用屏幕键盘输入密码，点“连接”。连不上时显示“密码不对，请重新输入。”、“已连上，但没有拿到网络地址。”或“连接超时。”。
-4. **确认安装**：琥珀色的“将清空”列出要清空的内容，“保留”列出不动的内容，下面是各系统分到的大小和“预计约 N 分钟”。看清楚后**按住“按住 2 秒开始”两秒**，安装才开始；点“返回”可以回去改。
-5. **安装中**：左边是百分比、剩余时间和进度条，右边是各步骤：检查设备、分区、下载（带已下载、总量和速度）、组装系统盘、安装 Ubuntu（只在含 Linux 的布局）、写入启动。安装期间请一直接着充电器，不要关机。
-6. **安装完成**：点“重启进入 macOS”，或等 10 秒自动重启。
+4. **确认安装**：琥珀色的“将清空”列出要清空的内容，“保留”列出不动的内容，下面是各系统分到的大小和“预计约 N 分钟”；含 Linux 的布局另有一行，写明 Ubuntu 只预留分区，之后用一加 Linux 项目安装。看清楚后**按住“按住 2 秒开始”两秒**，安装才开始；点“返回”可以回去改。
+5. **安装中**：左边是百分比、剩余时间和进度条，右边是各步骤：检查设备、分区、下载（带已下载、总量和速度）、组装系统盘、写入启动。安装期间请一直接着充电器，不要关机。
+6. **安装完成**：点“重启进入 macOS”，或等 10 秒自动重启。含 Linux 的布局在这里再提示一次 Ubuntu 之后用一加 Linux 项目安装。
 
 装好的系统账户是 `erhai`，密码 `yzddmr6`，自动登录，界面语言按第 2 步选的地区。在“确认安装”之前什么都没写；停在某一屏 15 分钟不操作，平板会正常重启，回到原来的系统。
 
@@ -92,10 +92,10 @@ fastboot -s SERIAL boot installer.img
 | --- | --- | --- | --- |
 | macOS | 只有 macOS（`userdata` 留 16 GiB 占位） | macOS 约 443 GiB | macOS 约 201 GiB |
 | Android + macOS | 原厂 Android 和 macOS | Android 16 GiB，macOS 约 443 GiB | Android 16 GiB，macOS 约 201 GiB |
-| Ubuntu + macOS | Ubuntu 和 macOS | Linux 系统 60 GiB、数据约 162 GiB，macOS 约 221 GiB | Linux 系统 60 GiB、数据约 41 GiB，macOS 约 100 GiB |
-| Android + Ubuntu + macOS | 原厂 Android、Ubuntu 和 macOS | Android 16 GiB，Linux 同上一行，macOS 约 221 GiB | Android 16 GiB，Linux 同上一行，macOS 约 100 GiB |
+| Ubuntu + macOS | macOS，为 Ubuntu 预留分区 | Linux 系统 60 GiB、数据约 162 GiB，macOS 约 221 GiB | Linux 系统 60 GiB、数据约 41 GiB，macOS 约 100 GiB |
+| Android + Ubuntu + macOS | 原厂 Android 和 macOS，为 Ubuntu 预留分区 | Android 16 GiB，Linux 同上一行，macOS 约 221 GiB | Android 16 GiB，Linux 同上一行，macOS 约 100 GiB |
 
-macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `macos_nvram`。含 Ubuntu 的布局由安装器直接装好 Ubuntu，见[含 Linux 的布局：Ubuntu](#含-linux-的布局ubuntu)。自定分区大小、自定账户只在电脑路线上提供，见[构建](BUILD.md#自定义账户与文件)。
+macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `macos_nvram`。含 Ubuntu 的布局只留出 Ubuntu 的分区，见[含 Linux 的布局：Ubuntu](#含-linux-的布局ubuntu)。自定分区大小、自定账户只在电脑路线上提供，见[构建](BUILD.md#自定义账户与文件)。
 
 ### 会写哪些分区
 
@@ -106,7 +106,7 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | `macos_esp` | 格式化为 FAT32，写入启动文件、本机身份、传感器校准包、安装环境和安装器的备份（见[恢复](#恢复)） |
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
-| `linux_rootfs`、`linux_data` | 含 Linux 的布局：装入 Ubuntu |
+| `linux_rootfs`、`linux_data` | 含 Linux 的布局：只建分区，不写内容 |
 | `boot_a` | 最后写入，写完整分区读回核对 |
 | `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
@@ -191,7 +191,9 @@ sudo boot-switch next linux
 
 ### 含 Linux 的布局：Ubuntu
 
-含 Ubuntu 的布局，安装器在同一次安装里装好 Ubuntu：从[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)的 Release 下载锁定版本 v1.0.2（Ubuntu Desktop 26.04）的根文件系统，约 4.5 GB，逐段核对 SHA-256，在 `linux_rootfs` 上建文件系统并解包，装好本项目的启动切换组件 `boot-switch`，再格式化 `linux_data`。原来的 Ubuntu 和数据不会保留。装好后从启动菜单选 Ubuntu 即可进入，Ubuntu 的账户和设置按那个项目的说明。
+含 Ubuntu 的布局，安装器只按布局建好 `linux_rootfs`（60 GiB）和 `linux_data`，不往里写内容。Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装进这两个分区；在电脑上手工装入的做法见[构建：装入 Ubuntu](BUILD.md#含-linux-的布局装入-ubuntu)。装入时不要写 `boot_a`，那里是本项目的启动程序。
+
+`linux_rootfs` 的 `/boot/erhai/` 里有内核、initrd、设备树和命令行时，启动菜单才列出 Ubuntu。分区还空着时菜单里没有这一项，自动启动和启动失败后的回退也不会选它。重装 macOS 不动这两个分区。
 
 ### 不要接收 Android 的系统更新
 
@@ -223,7 +225,7 @@ sudo boot-switch next linux
 
 安装器出错就停下，显示“安装没有完成”：
 
-- **停在**：出错的那一步（检查设备、分区、下载、组装系统盘、安装 Ubuntu 或写入启动）；
+- **停在**：出错的那一步（检查设备、分区、下载、组装系统盘或写入启动）；
 - 一行原因，例如电量不够时的 `Battery at 20% and not charging: connect a charger (at least 30% without one)`，下载失败时的 `HTTP 404 …`；
 - 去哪里提 Issue，ESP 已经建好时还写明日志文件 `EFI/erhai-installer/install.log`；
 - “重试”回到确认屏，再按住开始就从停下的地方接着做（需要联网而网络断了时回到 Wi‑Fi 屏）；“关机”关掉平板。

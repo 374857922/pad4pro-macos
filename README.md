@@ -85,7 +85,7 @@
 
 - 一加平板 2 Pro（OPD2413）256 GB 或 512 GB 版本（内存 12 GB 或 16 GB），已解锁 Bootloader；OPPO Pad 4 Pro（OPD2409）与 OnePlus Pad 3（OPD2415）为社区适配，安装器自动识别型号
 - 一台装有 Google [Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（`fastboot`）的电脑，Windows、macOS 或 Linux 均可，无需 Linux 主机；一根 USB-C 数据线
-- 可以上网的 Wi‑Fi：平板从 Apple 服务器下载约 13 GiB 系统文件，含 Ubuntu 的布局另下载约 4.5 GB 的 Ubuntu
+- 可以上网的 Wi‑Fi：平板从 Apple 服务器下载约 13 GiB 系统文件
 - 充电器；电量低于 30% 且未接充电器时不能开始，完整要求见[准备](docs/INSTALL.md#准备)
 - 本仓库[最新 Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest) 的附件 `installer.img`
 
@@ -99,7 +99,7 @@
    fastboot -s DEVICE_SERIAL boot installer.img
    ```
 
-2. **在平板上安装**：在触控界面上依次选择布局（仅 macOS、Android + macOS、Ubuntu + macOS 或 Android + Ubuntu + macOS）与语言地区、连接 Wi‑Fi，确认屏按住 2 秒开始。平板自行下载、组装并写入；含 Ubuntu 的布局同时装好 Ubuntu。写入前，安装器将分区表与启动分区备份到 ESP。
+2. **在平板上安装**：在触控界面上依次选择布局（仅 macOS、Android + macOS、Ubuntu + macOS 或 Android + Ubuntu + macOS）与语言地区、连接 Wi‑Fi，确认屏按住 2 秒开始。平板自行下载、组装并写入；含 Ubuntu 的布局只预留 Ubuntu 的分区，Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。写入前，安装器将分区表与启动分区备份到 ESP。
 
 3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。默认账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于更新、重装 macOS 与恢复 Android。
 
@@ -124,9 +124,8 @@
                        │
                        ▼
 安装环境（installer.img，在平板的内存里运行）
-│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；Release 的预构建包；
-│        含 Linux 的布局另加 Ubuntu 项目 Release 的根文件系统
-└─▶ 在 macos 分区上就地组装系统盘，写 ESP 和 Ubuntu，最后写 boot_a
+│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；Release 的预构建包
+└─▶ 在 macos 分区上就地组装系统盘，写 ESP，最后写 boot_a；含 Linux 的布局只建 Linux 分区
                        │
                        ▼
 一加平板 2 Pro

@@ -11,9 +11,8 @@
                        │
                        ▼
 安装环境（installer.img，在平板的内存里运行）
-│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；Release 的预构建包；
-│        含 Linux 的布局另加 Ubuntu 项目 Release 的根文件系统
-└─▶ 在 macos 分区上就地组装系统盘，写 ESP 和 Ubuntu，最后写 boot_a
+│  输入：Apple 服务器上 macOS 27.3（26C62）恢复镜像的成员；Release 的预构建包
+└─▶ 在 macos 分区上就地组装系统盘，写 ESP，最后写 boot_a；含 Linux 的布局只建 Linux 分区
                        │
                        ▼
 一加平板 2 Pro
@@ -49,7 +48,7 @@ Mac 上，iBoot 负责把内核、设备树、内存信息和信任缓存交给 
 UniXNU 是触控和按键都能用的中英双语启动菜单，读 `EFI/UniXNU/unixnu.toml` 里的系统、默认项和倒计时：
 
 - macOS：交给 DarwinLoader，载荷是 `EFI/DARWIN/BOOT.BIN`；
-- Ubuntu：用 `Ext4Dxe.efi` 从 `linux_rootfs` 读 `/boot/erhai/` 里的内核、initrd、设备树和命令行，把 ABL 实时设备树里的校准数据和内存信息移植过去，按 EFI stub 启动；
+- Ubuntu：用 `Ext4Dxe.efi` 从 `linux_rootfs` 读 `/boot/erhai/` 里的内核、initrd、设备树和命令行，把 ABL 实时设备树里的校准数据和内存信息移植过去，按 EFI stub 启动；这四个文件读不全时，菜单不列出 Ubuntu，自动启动也不选它；
 - Android：写一次性请求后复位，由 Stage 0 进原厂内核。
 
 系统里的 `boot-switch next` 也是写这个一次性请求，所以日常切换不写 `boot_a`。
@@ -178,8 +177,8 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 `installer.img` 是 Release 的单独附件，不含 Apple 文件，一段放进 96 MiB 的 `boot_a`（`fastboot boot` 也按 `boot_a` 的大小封装）。由 `tools/installer-build` 生成：
 
 - 内核、设备树和固件取自锁定的一加 Ubuntu 发布版 setup 镜像，显示、触控和 Wi‑Fi 驱动编在内核里；`socinfo` 和 `apfs.ko` 按同一提交的内核源码编译；
-- 用户态是锁定的 Ubuntu arm64 包：BusyBox、分区和文件系统工具（含 mtools、squashfs）、GNU tar、wpa_supplicant、CA 证书、Python 3.12 和 cryptography、liblzfse；
-- 触控界面 `erhai-installer-ui`（LVGL，自带屏幕键盘，配色和字体与启动菜单相同）、静态链接的 `mkapfs`、`apfsck`、`macho-inventory`，arm64 的 `boot-switch`；
+- 用户态是锁定的 Ubuntu arm64 包：BusyBox、分区和文件系统工具（含 mtools）、GNU tar、wpa_supplicant、CA 证书、Python 3.12 和 cryptography、liblzfse；
+- 触控界面 `erhai-installer-ui`（LVGL，自带屏幕键盘，配色和字体与启动菜单相同）、静态链接的 `mkapfs`、`apfsck`、`macho-inventory`；
 - 安装器要用的本仓源码，放在 `/opt/erhai/src`，路径和仓库相同；本版预构建包的 SHA-256 清单（`/opt/erhai/prebuilt.sha256`）。
 
 后端 `erhai-setup` 和界面之间一行一个 JSON：界面里有全部中英文字，后端只发编号和数字。`erhai-net` 连 Wi‑Fi，国家码取所选地区。

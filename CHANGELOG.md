@@ -7,11 +7,11 @@
 
 2026-12-19
 
-本版是功能更新：安装改在平板上完成，电脑只运行一条 `fastboot boot`，含 Ubuntu 的布局一并装好 Ubuntu；`tools/install update` 换系统时保留数据；修好默认系统起不来时反复重启的问题；U 盘等 USB 外设、80 W 快充；Blender 和 Telegram 的 Metal 兼容修复；新增 OPPO Pad 4 Pro 与 OnePlus Pad 3 两个社区适配的型号。从 `0.13.x` 升级见文末的“升级”。
+本版是功能更新：安装改在平板上完成，电脑只运行一条 `fastboot boot`；`tools/install update` 换系统时保留数据；修好默认系统起不来时反复重启的问题；U 盘等 USB 外设、80 W 快充；Blender 和 Telegram 的 Metal 兼容修复；新增 OPPO Pad 4 Pro 与 OnePlus Pad 3 两个社区适配的型号。从 `0.13.x` 升级见文末的“升级”。
 
 - **在平板上安装**：从 Release 下载 `installer.img`，在任意系统的电脑上运行 `fastboot boot installer.img`，之后在平板的触控界面上选布局和语言地区、连 Wi‑Fi、按住确认，平板自己从 Apple 下载系统文件、在 `macos` 分区上就地组装系统盘并写盘。不再需要 x86_64 Linux 电脑、KVM 和本地构建；电量低于 30% 且没接充电器时不开始。中途断电或复位后，再运行同一条命令即可从停下的地方接着装。出错时屏幕写明停在哪一步和原因，日志在 ESP 的 `EFI/erhai-installer/install.log`。见[安装](docs/INSTALL.md#安装)。
 - **开机菜单“安装与更新”**：从 ESP 启动同一个安装环境，不用电脑就能更新到新版本（数据保留）、重装 macOS 或恢复 Android。安装器的备份存在 ESP 上，不再下载到电脑。macOS 连续两次起不来时，菜单默认选中这一项。
-- **自动安装 Ubuntu**：含 Ubuntu 的布局，安装器下载 Ubuntu 项目的 v1.0.2（Ubuntu Desktop 26.04，约 4.5 GB）并装好，连同启动切换组件，不再需要手工准备镜像和刷写。
+- **含 Ubuntu 的布局**：安装器只按布局建好 Ubuntu 的分区，不往里写内容；Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。分区空着时，启动菜单不列出 Ubuntu。
 - **电脑路线**：`tools/build bundle` 和 `tools/install` 照旧可用，说明移到[构建](docs/BUILD.md)，供开发者构建自己的版本、自定账户和分区大小。
 - **换系统保留数据**：macOS 版本或系统卷内容变了时，`tools/install update` 在原容器里换掉系统卷和 Preboot 卷，Data 卷（账户、文件、设置）不动。写入分四步，任何一步中断，系统都保持升级前的状态。`--reinstall-system` 用同一版本重装系统并保留数据，可用于修复。不支持换回更老的 macOS 版本。
 - **启动失败不再反复重启**：失败次数改存到 `macos_nvram` 分区。默认系统连续两次起不来时，先试上一版启动文件，再停在开机菜单，空闲 15 秒后进入另一个系统。原因是原厂固件每次开机会清掉原先存放计数的 PMIC 字节中的一位。装了 Ubuntu 的，升级后在 Ubuntu 里重新执行一次 `tools/boot-switch/linux/install`。

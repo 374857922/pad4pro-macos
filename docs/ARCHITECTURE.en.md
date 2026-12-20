@@ -11,9 +11,8 @@ Computer (any system, Google platform-tools)
                        │
                        ▼
 Installation environment (installer.img, running in the tablet's memory)
-│  Inputs: members of Apple's macOS 27.3 (26C62) restore image from Apple's servers; the Release's prebuilt archives;
-│          for layouts with Linux, the root filesystem from the Ubuntu project's Release
-└─▶ assembles the system disk in place on the macos partition, writes the ESP and Ubuntu, then boot_a last
+│  Inputs: members of Apple's macOS 27.3 (26C62) restore image from Apple's servers; the Release's prebuilt archives
+└─▶ assembles the system disk in place on the macos partition, writes the ESP, then boot_a last; layouts with Linux only get the Linux partitions
                        │
                        ▼
 OnePlus Pad 2 Pro
@@ -49,7 +48,7 @@ The board UEFI gives the boot menu and DarwinLoader a standard environment: UFS 
 UniXNU is a bilingual (Chinese/English) boot menu that works by touch and with the keys. It reads the systems, the default and the countdown from `EFI/UniXNU/unixnu.toml`:
 
 - macOS: hands over to DarwinLoader with the payload `EFI/DARWIN/BOOT.BIN`;
-- Ubuntu: reads the kernel, initrd, device tree and command line in `/boot/erhai/` on `linux_rootfs` through `Ext4Dxe.efi`, carries the calibration data and memory information over from ABL's live device tree, and starts the kernel through its EFI stub;
+- Ubuntu: reads the kernel, initrd, device tree and command line in `/boot/erhai/` on `linux_rootfs` through `Ext4Dxe.efi`, carries the calibration data and memory information over from ABL's live device tree, and starts the kernel through its EFI stub; when any of the four files cannot be read, the menu does not list Ubuntu and the automatic boot does not pick it;
 - Android: records a one-time request and resets, and Stage 0 enters the stock kernel.
 
 `boot-switch next` in a running system records the same one-time request, so everyday switching never writes `boot_a`.
@@ -178,8 +177,8 @@ A clear page reads as zeros, as a hole in the host route's image file does, so t
 `installer.img` is an asset of its own in the Release, holds no Apple files and fits in one piece into the 96 MiB `boot_a` (`fastboot boot` takes it sealed to `boot_a`'s size). `tools/installer-build` makes it from:
 
 - the kernel, device tree and firmware of the pinned OnePlus Ubuntu release's setup image, with the display, touch and Wi‑Fi drivers built into the kernel; `socinfo` and `apfs.ko` compiled from the kernel source at the same commit;
-- pinned Ubuntu arm64 packages for the userland: BusyBox, partitioning and filesystem tools (with mtools and squashfs), GNU tar, wpa_supplicant, CA certificates, Python 3.12 with cryptography, liblzfse;
-- the touch interface `erhai-installer-ui` (LVGL, with its own on-screen keyboard, in the boot menu's colours and font), statically linked `mkapfs`, `apfsck` and `macho-inventory`, and an arm64 `boot-switch`;
+- pinned Ubuntu arm64 packages for the userland: BusyBox, partitioning and filesystem tools (with mtools), GNU tar, wpa_supplicant, CA certificates, Python 3.12 with cryptography, liblzfse;
+- the touch interface `erhai-installer-ui` (LVGL, with its own on-screen keyboard, in the boot menu's colours and font), statically linked `mkapfs`, `apfsck` and `macho-inventory`;
 - the repository sources the installer runs, under `/opt/erhai/src` at their repository paths, and the SHA-256 list of this version's prebuilt archives (`/opt/erhai/prebuilt.sha256`).
 
 The backend `erhai-setup` and the interface exchange one JSON message a line: the interface holds every text in both languages, the backend sends identifiers and numbers. `erhai-net` joins Wi‑Fi with the country code of the chosen region.

@@ -85,7 +85,7 @@ If you work with an AI coding assistant, paste the prompt below (full Chinese co
 
 - A OnePlus Pad 2 Pro (OPD2413), 256 GB or 512 GB (12 GB or 16 GB of RAM), with an unlocked bootloader; the OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, recognised by the installer automatically
 - A computer with Google's [Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`fastboot`), running Windows, macOS or Linux, with no Linux host required; a USB-C data cable
-- Wi‑Fi with internet access: the tablet downloads about 13 GiB of system files from Apple, and layouts with Ubuntu about 4.5 GB of Ubuntu on top
+- Wi‑Fi with internet access: the tablet downloads about 13 GiB of system files from Apple
 - A charger; installation does not start below 30% battery without one. Full requirements in [Preparation](docs/INSTALL.en.md#preparation)
 - The asset `installer.img` of this repository's [latest release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/latest)
 
@@ -99,7 +99,7 @@ Put the tablet in fastboot mode and connect it to the computer with the cable. `
    fastboot -s DEVICE_SERIAL boot installer.img
    ```
 
-2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu get Ubuntu installed too. Before writing, the installer backs up the partition table and boot partitions to the ESP.
+2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
 
 3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password, and change it after first login. "Install and update" in the boot menu updates, reinstalls macOS and restores Android.
 
@@ -124,9 +124,8 @@ Computer (any system, Google platform-tools)
                        │
                        ▼
 Installation environment (installer.img, running in the tablet's memory)
-│  Inputs: members of Apple's macOS 27.3 (26C62) restore image from Apple's servers; the Release's prebuilt archives;
-│          for layouts with Linux, the root filesystem from the Ubuntu project's Release
-└─▶ assembles the system disk in place on the macos partition, writes the ESP and Ubuntu, then boot_a last
+│  Inputs: members of Apple's macOS 27.3 (26C62) restore image from Apple's servers; the Release's prebuilt archives
+└─▶ assembles the system disk in place on the macos partition, writes the ESP, then boot_a last; layouts with Linux only get the Linux partitions
                        │
                        ▼
 OnePlus Pad 2 Pro

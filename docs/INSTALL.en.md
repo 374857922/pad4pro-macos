@@ -34,7 +34,7 @@ If slot B is active (common on a tablet that has taken a system update), do not 
 | Computer | Windows, macOS or Linux; it only runs `fastboot boot` once |
 | Programs | `fastboot` from Google's [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) |
 | Connection | A USB-C data cable |
-| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). Installation downloads about 13 GiB; layouts with Linux download about 4.5 GB of Ubuntu on top. The Wi‑Fi screen states how much this installation downloads |
+| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). Installation downloads about 13 GiB. The Wi‑Fi screen states how much this installation downloads |
 | Charger | Connected throughout the installation |
 
 ### Entering fastboot
@@ -78,9 +78,9 @@ The interface is touch-driven; the "English" or "中文" button on the welcome s
 1. **Welcome**: on the right, the tablet's model, memory and storage, installed systems, battery and bootloader state; on the left, the "Project version". On a tablet without this project, tap "Start"; with it installed, this screen has option cards instead, see [After installation](#after-installation).
 2. **Choose a layout**: a card for each of the four layouts, its bar drawn to the systems' sizes; see [Layouts](#layouts) below. The row underneath is "Language and region": 简体中文 · 中国大陆, 繁體中文 · 台灣, English · US, English · UK, 日本語 · 日本 and 한국어 · 대한민국. It sets the installed system's language, region and time zone, and the country whose rules Wi‑Fi follows. Then tap "Continue".
 3. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
-4. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes". Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
-5. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk, Install Ubuntu (layouts with Linux only) and Install the boot files. Keep the charger connected and do not power off.
-6. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart.
+4. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
+5. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
+6. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
 
 The installed system's account is `erhai` with the password `yzddmr6`, logged in automatically, in the language of the region chosen in step 2. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
 
@@ -92,10 +92,10 @@ The installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split t
 | --- | --- | --- | --- |
 | macOS | macOS only (`userdata` kept as a 16 GiB placeholder) | macOS about 443 GiB | macOS about 201 GiB |
 | Android + macOS | Stock Android and macOS | Android 16 GiB, macOS about 443 GiB | Android 16 GiB, macOS about 201 GiB |
-| Ubuntu + macOS | Ubuntu and macOS | Linux system 60 GiB, data about 162 GiB, macOS about 221 GiB | Linux system 60 GiB, data about 41 GiB, macOS about 100 GiB |
-| Android + Ubuntu + macOS | Stock Android, Ubuntu and macOS | Android 16 GiB, Linux as above, macOS about 221 GiB | Android 16 GiB, Linux as above, macOS about 100 GiB |
+| Ubuntu + macOS | macOS, with partitions reserved for Ubuntu | Linux system 60 GiB, data about 162 GiB, macOS about 221 GiB | Linux system 60 GiB, data about 41 GiB, macOS about 100 GiB |
+| Android + Ubuntu + macOS | Stock Android and macOS, with partitions reserved for Ubuntu | Android 16 GiB, Linux as above, macOS about 221 GiB | Android 16 GiB, Linux as above, macOS about 100 GiB |
 
-The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. For the layouts with Ubuntu the installer installs Ubuntu as well, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes and a custom account are offered on the computer route only, see [Building](BUILD.en.md#custom-account-and-files).
+The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes and a custom account are offered on the computer route only, see [Building](BUILD.en.md#custom-account-and-files).
 
 ### Partitions written
 
@@ -106,7 +106,7 @@ The macOS column is the size of the system disk; there is also a 1 GiB `macos_es
 | `macos_esp` | Formatted FAT32; receives the boot files, the device identity, the sensor calibration pack, the installation environment and the installer's backup (see [Recovery](#recovery)) |
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
-| `linux_rootfs`, `linux_data` | Layouts with Linux: Ubuntu is installed |
+| `linux_rootfs`, `linux_data` | Layouts with Linux: created, nothing written into them |
 | `boot_a` | Written last, then the whole partition is read back and compared |
 | `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock, or the installation is refused |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
@@ -191,7 +191,9 @@ Replace `linux` with `macos`, `android` or `menu` (stop at the menu). The comman
 
 ### Layouts with Linux: Ubuntu
 
-For the layouts with Ubuntu, the installer installs Ubuntu in the same run: it downloads the root filesystem of the pinned release v1.0.2 (Ubuntu Desktop 26.04) of the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline) from its Release, about 4.5 GB, checks the SHA-256 of each part, creates the filesystem on `linux_rootfs` and unpacks it, installs this project's boot switcher `boot-switch`, and formats `linux_data`. An earlier Ubuntu and its data are not kept. Afterwards choose Ubuntu in the boot menu; its account and settings are as that project describes.
+For the layouts with Ubuntu, the installer creates `linux_rootfs` (60 GiB) and `linux_data` for the layout and writes nothing into them. Install Ubuntu into them later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline); adding it by hand from a computer is described in [Building: adding Ubuntu](BUILD.en.md#layouts-with-linux-adding-ubuntu). Do not write `boot_a` while installing it: it holds this project's boot program.
+
+The boot menu lists Ubuntu only when `/boot/erhai/` on `linux_rootfs` holds the kernel, initrd, device tree and command line. While the partitions are empty the menu has no such entry, and neither the automatic boot nor the fallback after a failed start picks it. Reinstalling macOS leaves both partitions alone.
 
 ### Do not take Android system updates
 
@@ -223,7 +225,7 @@ This option appears only when the ESP holds the installer's backup. A tablet ins
 
 The installer stops at an error and shows "Installation did not finish":
 
-- **Stopped at**: the step that failed (Check the tablet, Partition storage, Download, Assemble the system disk, Install Ubuntu or Install the boot files);
+- **Stopped at**: the step that failed (Check the tablet, Partition storage, Download, Assemble the system disk or Install the boot files);
 - a line with the reason, such as `Battery at 20% and not charging: connect a charger (at least 30% without one)` for a low battery or `HTTP 404 …` for a failed download;
 - where to open an issue and, once the ESP exists, the log file `EFI/erhai-installer/install.log`;
 - "Try again" returns to the confirmation, and holding to start again carries on from where it stopped (to the Wi‑Fi screen when the network is needed and gone); "Power off" turns the tablet off.
