@@ -289,7 +289,7 @@ static void frame(void)
 static cJSON *cur;
 static char cur_screen[32];
 static char sel_layout[64], sel_region[16];
-static char sel_ssid[128], psk[128];
+static char sel_ssid[128], tried_ssid[128], psk[128];
 static int psk_shown, kb_mode;
 static lv_obj_t *ta, *kb;
 static int countdown;
@@ -620,8 +620,10 @@ static void on_show(lv_event_t *e)
 static void on_connect(lv_event_t *e)
 {
     (void)e;
-    if (sel_ssid[0])
-        send_action("wifi_connect", "ssid", sel_ssid, "psk", psk);
+    if (!sel_ssid[0])
+        return;
+    snprintf(tried_ssid, sizeof tried_ssid, "%s", sel_ssid);
+    send_action("wifi_connect", "ssid", sel_ssid, "psk", psk);
 }
 
 static void signal_bars(lv_obj_t *p, int level)
@@ -715,7 +717,7 @@ static void build_wifi(const cJSON *m)
         lv_obj_set_style_bg_opa(go, LV_OPA_40, 0);
     if (connecting)
         snprintf(a, sizeof a, T(S_CONNECTING), connecting);
-    else if (error)
+    else if (error && !strcmp(sel_ssid, tried_ssid))
         snprintf(a, sizeof a, "%s", !strcmp(error, "auth") ? T(S_ERR_AUTH) : !strcmp(error, "dhcp") ? T(S_ERR_DHCP) :
                                      !strcmp(error, "timeout") ? T(S_ERR_TIMEOUT) : error);
     else
