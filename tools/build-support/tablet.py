@@ -240,7 +240,9 @@ def download_member(source, member, directory, progress, mirror=None):
     progress.add(member['compressed'] - reported)
     content, digest = fetch['finish'](member, result['part'], final)
     if digest != member['sha256']:
-        content.unlink()
+        # A chunk that resumed wrong would fail every later attempt the same way: the next one starts the member afresh.
+        for path in (content, result['part'], part):
+            path.unlink(missing_ok=True)
         raise ValueError(f'{member["file"]}: SHA-256 {digest}, pinned {member["sha256"]}')
     os.replace(content, final)
     result['part'].unlink(missing_ok=True)
@@ -504,6 +506,8 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         esp_tree(out / 'esp', layout, output, payload, record, scan)
         files = boot_a(output, boot, out)
         stats['assemble_s'] = round(time.monotonic() - assembling)
+        # The container takes the scratch region next: nothing there is a download any more.
+        (downloads / MARKER).unlink()
         subprocess.run(['umount', downloads], check=True)
         mounted = False
         detach(scratch)

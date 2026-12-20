@@ -217,5 +217,20 @@ class MemberDownload(unittest.TestCase):
         self.assertEqual(sorted(self.requested), list(range(self.CHUNKS)))
 
 
+    def test_a_resumed_member_that_fails_its_pin_starts_afresh(self):
+        self.fail_from = 6
+        with self.assertRaises(FETCH['Failed']):
+            self.download()
+        data = next(p for p in self.directory.iterdir() if not p.name.endswith('.json'))
+        raw = bytearray(data.read_bytes())
+        raw[self.data_at] ^= 0xff
+        data.write_bytes(bytes(raw))
+        self.fail_from = None
+        with self.assertRaises((FETCH['Failed'], ValueError)):   # the ZIP's CRC-32 catches it first, the pin otherwise
+            self.download()
+        self.requested = []
+        self.assertEqual(self.download().read_bytes(), self.content)
+        self.assertEqual(sorted(self.requested), list(range(self.CHUNKS)))
+
 if __name__ == '__main__':
     unittest.main()
