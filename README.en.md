@@ -15,7 +15,7 @@ The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive styl
 
 > **Preview release**: some features are still in development. Installing erases all data on the tablet; back it up first and read the [disclaimer](#disclaimer) at the end.
 
-Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 GB or 16 GB of RAM. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device.
+Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 GB or 16 GB of RAM. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are also supported as community ports, not verified by the maintainer on a device; the installer recognises the model by itself. See the [installation guide](docs/INSTALL.en.md#tablet).
 
 ## Highlights
 
