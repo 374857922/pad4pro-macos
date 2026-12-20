@@ -346,18 +346,34 @@ class LocalFastboot:
         return cmdline_words(self.shell.path(ABL_CMDLINE).read_text())
 
     def variable(self, name):
-        words = self.words()
         if name == 'current-slot':
-            return words['androidboot.slot_suffix'].removeprefix('_')
+            return self.active_slot()
         if name == 'unlocked':
-            return 'yes' if words['androidboot.vbmeta.device_state'] == 'unlocked' else 'no'
+            # ABL starts an image that is not the OEM's, as this environment is, only with the bootloader unlocked.
+            return 'yes'
         if name == 'serialno':
+            words = self.words()
             return words.get('androidboot.serialno') or words['oplusboot.serialno']
         if name == 'is-userspace':
             return 'no'
         if name.startswith('partition-size:'):
             return hex(int(self.sysfs(name.split(':', 1)[1]).joinpath('size').read_text()) * 512)
         raise RuntimeError('Missing fastboot variable ' + name)
+
+    def active_slot(self):
+        """The slot whose boot partition has the A/B active attribute (bit 50) in its GPT entry: the one ABL boots. The
+        bootloader's arguments do not say it when the boot menu started this environment."""
+        active = []
+        for slot in ('a', 'b'):
+            uevent = self.sysfs('boot_' + slot).joinpath('uevent').read_text()
+            node = re.search(r'^DEVNAME=(\S+)$', uevent, re.M)[1]
+            number = re.search(r'^PARTN=(\d+)$', uevent, re.M)[1]
+            info = self.shell.run(f'sgdisk -i {number} /dev/{re.sub(r"[0-9]+$", "", node)}')
+            if int(re.search(r'Attribute flags: ([0-9A-Fa-f]{16})', info)[1], 16) >> 50 & 1:
+                active.append(slot)
+        if len(active) != 1:
+            raise RuntimeError(f'Active boot slots: {active or "none"}')
+        return active[0]
 
     def sysfs(self, name):
         for uevent in sorted(self.shell.path('/sys/class/block').glob('*/uevent')):

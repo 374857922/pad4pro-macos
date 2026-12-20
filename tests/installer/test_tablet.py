@@ -33,6 +33,12 @@ HOOK = host.HOOK
 ABL = ('rdinit=/init erhai.installer=1 oplusboot.prjname=24926 oplusboot.serialno=FIXTURE androidboot.serialno=FIXTURE '
        'androidboot.slot_suffix=_a androidboot.vbmeta.device_state=unlocked')
 UEFI = 'rdinit=/init erhai.installer=1 console=tty0'
+# The menu's copy of ABL's arguments (12-20, the tablet): oplusboot ones only, no androidboot.
+MENU_ABL = ('oplusboot.mode=normal oplusboot.prjname=24926 oplusboot.rpmb_enabled=1 oplusboot.secure_type=0 '
+            'oplusboot.serialno=FIXTURE oplusboot.verifiedbootstate=orange')
+# boot_a and boot_b on the tablet: sde12 and sde48, GPT attributes as read there (boot_a active, boot_b unbootable).
+BOOT_PARTN = {'boot_a': 12, 'boot_b': 48}
+BOOT_FLAGS = {12: '003F000000000000', 48: '0082000000000000'}
 VERSION_PROPS = {'com.android.build.boot.os_version': '15.0.0', 'com.android.build.boot.security_patch': '2026-11-01'}
 RECORDING = os.environ.get('ERHAI_PROTOCOL_RECORDING')
 
@@ -90,8 +96,15 @@ class Tablet:
         for name in main.TRIPLET:
             node = block / name
             node.mkdir()
-            (node / 'uevent').write_text(f'DEVNAME=disk/by-partlabel/{name}\nPARTNAME={name}\n')
+            number = BOOT_PARTN.get(name)
+            dev = f'sde{number}' if number else f'disk/by-partlabel/{name}'
+            (node / 'uevent').write_text(f'DEVNAME={dev}\n' + (f'PARTN={number}\n' if number else '') + f'PARTNAME={name}\n')
             (node / 'size').write_text(f'{(self.root / "dev/disk/by-partlabel" / name).stat().st_size // 512}\n')
+            if number and not (self.root / 'dev' / dev).exists():
+                (self.root / 'dev' / dev).symlink_to(f'disk/by-partlabel/{name}')
+        node = block / 'boot_b'
+        node.mkdir()
+        (node / 'uevent').write_text(f'DEVNAME=sde{BOOT_PARTN["boot_b"]}\nPARTN={BOOT_PARTN["boot_b"]}\nPARTNAME=boot_b\n')
 
     def name(self, device):
         number = int(re.fullmatch(r'/dev/sda(\d+)', device)[1])
@@ -174,6 +187,8 @@ class FakeShell(LocalSerial):
             store.mkdir()
             t.events.append(('format', t.name(words[3]), words[words.index('-H') + 1]))
             return ''
+        if words[0] == 'sgdisk' and words[1] == '-i' and words[3] == '/dev/sde':
+            return f"Partition GUID code: X\nAttribute flags: {BOOT_FLAGS[int(words[2])]}\n"
         if words[0] == 'sgdisk':
             if words[1].startswith('--backup='):
                 self.path(words[1].split('=', 1)[1]).write_bytes(host.captured(t.table).encode())
@@ -626,8 +641,11 @@ class TabletFlows(unittest.TestCase):
         self.run_installer(self.installer(t, 'install', 'macos', run=1))
 
     def test_started_from_the_boot_menu_reads_abl_identity_from_init(self):
+        # The menu's copy of ABL's arguments has no androidboot ones: the slot comes from the GPT, and a running
+        # environment that is not the OEM's means the bootloader is unlocked (12-20: the update stopped at the check).
         t, _ = self.install('macos')
         (t.root / 'proc/cmdline').write_text(UEFI + '\n')
+        (t.root / 'run/erhai/abl-cmdline').write_text(MENU_ABL + '\n')
         shell = FakeShell(t)
         fb = LocalFastboot(shell, CFG['disk'])
         self.assertEqual([fb.variable(n) for n in ('current-slot', 'unlocked', 'serialno')], ['a', 'yes', 'FIXTURE'])
@@ -635,9 +653,9 @@ class TabletFlows(unittest.TestCase):
         app = self.installer(t, 'update')
         self.run_installer(app)
         self.assertEqual(app.model['name'], 'opd2413')
+        # ABL's word on the unlock is not asked: this environment starts only on an unlocked bootloader.
         (t.root / 'run/erhai/abl-cmdline').write_text(ABL.replace('unlocked', 'locked') + '\n')
-        with self.assertRaisesRegex(ValueError, 'Unlock'), contextlib.redirect_stdout(self.log):
-            self.installer(t, 'update', run=1).run()
+        self.assertEqual(fb.variable('unlocked'), 'yes')
 
 
 def collapse(items):
