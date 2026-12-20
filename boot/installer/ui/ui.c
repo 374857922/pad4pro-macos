@@ -890,10 +890,13 @@ static void fill_steps(const cJSON *m)
         lv_obj_t *l = text(row, name_of(STEP_NAMES, jstr(s, "id")), F52, pending ? C_MUTED : C_FG, 0);
         double total = jnum(s, "total_bytes", -1);
         if (!strcmp(state, "active") && total > 0) {
-            char a[128];
-            double gib = 1024.0 * 1024 * 1024;
-            snprintf(a, sizeof a, "%.1f / %.1f GiB  ·  %.0f MB/s", jnum(s, "done_bytes", 0) / gib, total / gib,
-                     jnum(s, "rate_bps", 0) / 1e6);
+            char a[128], r[48] = "";
+            double gib = 1024.0 * 1024 * 1024, rate = jnum(s, "rate_bps", -1);
+            if (rate >= 1e6)
+                snprintf(r, sizeof r, "  ·  %.0f MB/s", rate / 1e6);
+            else if (rate >= 0)
+                snprintf(r, sizeof r, "  ·  %.0f KB/s", rate / 1e3);
+            snprintf(a, sizeof a, "%.1f / %.1f GiB%s", jnum(s, "done_bytes", 0) / gib, total / gib, r);
             lv_obj_align(l, LV_ALIGN_LEFT_MID, 120, -30);
             lv_obj_align(text(row, a, F44, C_MUTED, 0), LV_ALIGN_LEFT_MID, 120, 36);
         } else {

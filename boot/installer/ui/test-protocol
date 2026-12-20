@@ -48,6 +48,8 @@ def main():
         {'screen': 'progress', 'percent': 10, 'eta_s': 60, 'steps': [
             {'id': 'check', 'state': 'done'}, {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2,
                                                'rate_bps': 3}, {'id': 'boot', 'state': 'pending'}]},
+        {'screen': 'progress', 'percent': 10, 'eta_s': None, 'steps': [
+            {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
         {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'wait': 2500},
         {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
         errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
