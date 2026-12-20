@@ -5,6 +5,7 @@ installer.img sealed to fill boot_a for `fastboot boot`, and the same kernel, in
 EFI/erhai-installer/ on the ESP."""
 import argparse
 import base64
+import fnmatch
 import gzip
 import hashlib
 import json
@@ -27,9 +28,9 @@ SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/m
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
            'drivers/soc/gpu/erhai/StockFirmware.h', 'drivers/board/erhai/touch/ErhaiBoard.h',
            'drivers/soc/usb/host/tooling/k27')
-# Driver metadata and notices the on-tablet assembly reads, as glob patterns under the repository.
-SOURCE_GLOBS = ('drivers/**/*.json', 'drivers/**/ORIGIN.toml', 'drivers/**/LICENSE', 'drivers/**/NOTICE',
-                'drivers/**/NOTICE.md')
+# Driver metadata and notices the on-tablet assembly reads, as file name patterns under drivers/.
+DRIVER_FILES = ('*.json', 'ORIGIN.toml', 'LICENSE', 'NOTICE', 'NOTICE.md')
+PRODUCT_CACHE = runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
 # Python stdlib parts an installer never imports.
 STDLIB_DROP = ('test', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'lib2to3', 'pydoc_data', 'unittest',
                'config-3.12-aarch64-linux-gnu', 'venv', 'distutils')
@@ -250,19 +251,10 @@ def native(work):
         destination = root / 'usr/share/doc' / notice.parent.name
         destination.mkdir(exist_ok=True)
         shutil.copyfile(notice, destination / 'copyright')
-    for source in SOURCES:
-        path = REPO / source
-        if path.is_dir():
-            shutil.copytree(path, root / 'opt/erhai/src' / source,
-                            ignore=shutil.ignore_patterns('__pycache__', 'tests', 'test_*.py'))
-        else:
-            (root / 'opt/erhai/src' / source).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, root / 'opt/erhai/src' / source)
-    for pattern in SOURCE_GLOBS:
-        for path in sorted(REPO.glob(pattern)):
-            target = root / 'opt/erhai/src' / path.relative_to(REPO)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
+    for name in options['sources']:
+        target = root / 'opt/erhai/src' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / name, target)
     # The commit, as a release's source archive records it (.gitattributes export-subst): there is no .git here.
     identity = root / 'opt/erhai/src/tools/project_identity.py'
     marker = "ARCHIVED = '$Format:%H$'"
@@ -349,6 +341,20 @@ def revision():
     return subprocess.check_output(['git', '-C', REPO, 'rev-parse', 'HEAD'], text=True).strip()
 
 
+def source_files():
+    """The P files under /opt/erhai/src: those git tracks (or would) in SOURCES without tests, and DRIVER_FILES.
+    Listed on the host, where git is: the container that copies them has the tree without its .git."""
+    files = []
+    for source in SOURCES:
+        path = REPO / source
+        files += [path] if path.is_file() else [
+            f for f in PRODUCT_CACHE['sources'](path) if not {'__pycache__', 'tests'} & set(f.relative_to(path).parts)
+            and not fnmatch.fnmatchcase(f.name, 'test_*.py')]
+    for pattern in DRIVER_FILES:
+        files += PRODUCT_CACHE['sources'](REPO / 'drivers', pattern)
+    return sorted(set(files))
+
+
 def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
     """Content key covering every pin, board field and file that shapes installer.img."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
@@ -370,9 +376,8 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', REPO / 'tools/boot-switch',
-             *(REPO / s for s in SOURCES), *(p for g in SOURCE_GLOBS for p in sorted(REPO.glob(g)))]
-    pc = runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
-    pc['hash_paths'](state, REPO, paths)
+             *source_files()]
+    PRODUCT_CACHE['hash_paths'](state, REPO, paths)
     return state.hexdigest()
 
 
@@ -449,6 +454,7 @@ def main():
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
             boot_bytes=build['boot_board']()['boot_bytes'], jobs=int(jobs), revision=revision(),
+            sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or
             runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))
         image = build['container_image'](inputs_dir, stage)
