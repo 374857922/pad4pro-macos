@@ -266,7 +266,8 @@ class FakeAssembly:
         self.recipes.append(Path(recipe).read_text())
         progress('download', 1 << 20, 2 << 20)
         progress('download', 2 << 20, 2 << 20)
-        progress('assemble', 1 << 20, 1 << 20)
+        progress('assemble', 0, 9)
+        progress('assemble', 9, 9)
         with (self.tablet.root / device.lstrip('/')).open('r+b') as disk:
             disk.seek(BLOCK)
             disk.write(b'system disk pages')
@@ -787,6 +788,10 @@ class Protocol(unittest.TestCase):
         self.assertEqual([s['id'] for s in progress[0]['steps']],
                          ['check', 'partition', 'download', 'assemble', 'ubuntu', 'boot'])
         self.assertEqual(progress[-1]['percent'], 100)
+        # The assembly downloads first: the download step shows active, and the share done is the bytes'.
+        downloading = [m for m in progress if dict((s['id'], s['state']) for s in m['steps'])['download'] == 'active']
+        self.assertTrue(downloading)
+        self.assertLess(downloading[0]['percent'], 50)
         self.assertTrue(all(a['percent'] <= b['percent'] for a, b in zip(progress, progress[1:])))
         self.assertEqual(reboots, ['reboot'])
         self.assertGreater(len(marks), len(actions))
@@ -841,7 +846,7 @@ class Protocol(unittest.TestCase):
             if server.worker:
                 server.worker.join()
         error = json.loads(sent[-1])
-        self.assertEqual((error['screen'], error['step'], error['log']), ('error', 'assemble', tablet.LOG))
+        self.assertEqual((error['screen'], error['step'], error['log']), ('error', 'download', tablet.LOG))
         self.assertIn('HTTP 404', error['detail'])
         server.handle(dict(action='back'))
         self.assertEqual(json.loads(sent[-1])['screen'], 'confirm')

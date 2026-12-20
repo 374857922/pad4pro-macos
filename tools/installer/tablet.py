@@ -401,7 +401,7 @@ class TabletInstaller(main.Installer):
         actions.append(('partition', 'format', 'macos_esp'))
         if not keep:
             actions += [('partition', 'erase', 'userdata'), ('partition', 'erase', 'metadata')]
-        actions += [('partition', 'flash', 'macos_nvram'), ('assemble', 'assemble', MACOS_NAME),
+        actions += [('partition', 'flash', 'macos_nvram'), ('download', 'assemble', MACOS_NAME),
                     ('boot', 'files', 'macos_esp')]
         if 'linux' in systems and not keep:
             actions.append(('ubuntu', 'ubuntu', 'linux_rootfs'))
@@ -458,7 +458,7 @@ class TabletInstaller(main.Installer):
     def write_esp_files(self, table, keep):
         if self.assembled is None:
             # The assembly's ESP files were in RAM when the tablet reset: assemble again.
-            self.events.step('assemble')
+            self.events.step('download')
             self.assemble(table)
             self.events.step('boot')
         tree = Path(self.assembled['esp'])

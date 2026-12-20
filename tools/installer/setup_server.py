@@ -319,6 +319,9 @@ class Server(tablet.Events):
 
     def transferred(self, name, done, total):
         name = name if name in ('download', 'ubuntu') else ('assemble' if self.mode != 'update' else 'download')
+        if name == 'assemble' and total:
+            # The assembly counts its stages, not bytes: weigh them as the step's nominal bytes.
+            done, total = NOMINAL_BYTES['assemble'] * done // total, NOMINAL_BYTES['assemble']
         self.progress.update(name, done, total)
         now = time.monotonic()
         if now - self.last_sent >= 0.5:
