@@ -48,8 +48,9 @@ CODE = {'.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm', '.py', '.sh', '.S', '.sw
 C_FAMILY = {'.c', '.cc', '.cpp', '.h', '.hpp'}
 HASH_COMMENT = {'.py', '.sh'}
 HOST_TEST_CODE_THRESHOLD = 40
-REVIEW_SECTIONS = ('Purpose and method', 'Design rules', 'What is not merged', 'Process')
-PLAN_SECTIONS = ('Purpose and method', 'Before writing code', 'Design rules', 'What is not merged')
+REVIEW_SECTIONS = ('Purpose and method', 'Design rules', 'What is not merged', 'Regression and performance', 'Process')
+PLAN_SECTIONS = ('Purpose and method', 'Before writing code', 'Design rules', 'What is not merged',
+                 'Regression and performance')
 EXAMPLES = 'docs/contributing-examples.en.md'
 TEST_DIRS = {'tests', 'Test', 'test'}
 
@@ -843,9 +844,10 @@ REVIEW_MARKER = re.compile(r'^\s*(?:核对|Check:)|^\s*/?[A-Za-z]+-?\d+\s*$')
 TABLE_RULE = re.compile(r'^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$')
 PINNED_RELEASE = re.compile(r'(?<![A-Za-z0-9])v0\.\d+\.\d+(?![0-9])')
 NUMBERED_RULES = {'CONTRIBUTING.en.md': ('Purpose and method', 'Before writing code', 'Design rules',
-                                         'Self-review before opening a pull request', 'Hard rules',
-                                         'Sources, data and storage'),
-                  'CONTRIBUTING.md': ('目的与方法', '动手之前', '设计规则', '提交前自审', '硬性规则', '来源、数据与存储')}
+                                         'Regression and performance', 'Self-review before opening a pull request',
+                                         'Hard rules', 'Sources, data and storage'),
+                  'CONTRIBUTING.md': ('目的与方法', '动手之前', '设计规则', '回归与性能', '提交前自审', '硬性规则',
+                                      '来源、数据与存储')}
 
 
 def slug(text):
