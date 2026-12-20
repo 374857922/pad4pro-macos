@@ -258,6 +258,15 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def esp_stat(path):
+    """The file and its last write; a hard link changes only the ctime."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 class FakeSerial:
     def __init__(self, table, android_boot, version=None, fail_backup=False):
         self.table = table
@@ -683,6 +692,18 @@ class Acceptance(unittest.TestCase):
         )
         cls.hooked_android_boot = hooked_android_path.read_bytes()
         cls.installer_bytes = sealed_boot(b'installer rdinit=/init erhai.installer=1', BOOT_BYTES)
+        # Every bundle links this one 1 GiB ESP, whose digest is taken once and reused while the inode is unchanged.
+        cls.esp_image = cls_dir / 'esp.img'
+        with cls.esp_image.open('wb') as stream:
+            boot = bytearray(4096)
+            struct.pack_into('<H', boot, 11, 4096)
+            struct.pack_into('<H', boot, 50, 6)
+            boot[82:90] = b'FAT32   '
+            stream.write(boot)
+            stream.seek(6 * 4096)
+            stream.write(boot)
+            stream.truncate(GIB)
+        cls.esp_digest = (esp_stat(cls.esp_image), main.digest(cls.esp_image))
 
     @classmethod
     def tearDownClass(cls):
@@ -696,6 +717,11 @@ class Acceptance(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        stat, esp_sha256 = self.esp_digest
+        digest = main.digest
+        digest_patch = patch.object(main, 'digest', lambda path: esp_sha256 if esp_stat(path) == stat else digest(path))
+        digest_patch.start()
+        self.addCleanup(digest_patch.stop)
         self.bundle, self.manifest = self.make_bundle('macos', self.root / 'bundle')
         self.log = io.StringIO()
         system_patch = patch.object(main.Installer, 'installed_system', lambda installer: FakeSystem(installer))
@@ -715,15 +741,8 @@ class Acceptance(unittest.TestCase):
         for role in roles:
             path = bundle / role
             if role == 'esp':
-                with path.open('wb') as stream:
-                    boot = bytearray(4096)
-                    struct.pack_into('<H', boot, 11, 4096)
-                    struct.pack_into('<H', boot, 50, 6)
-                    boot[82:90] = b'FAT32   '
-                    stream.write(boot)
-                    stream.seek(6 * 4096)
-                    stream.write(boot)
-                    stream.truncate(GIB)
+                path.unlink(missing_ok=True)
+                os.link(self.esp_image, path)
             elif role in ('disk', 'disk_header'):
                 path.write_bytes(sparse_fill_zero(macos_bytes(layout, **sizes)))
             elif role == 'installer':
