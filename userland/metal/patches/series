@@ -27,3 +27,4 @@ adreno-830-dont-care-store.patch
 metal-varyings-map-infinities.patch
 metallib-format-2-2.patch
 struct-array-reference.patch
+color-raster-order-groups-take-the-fetch-order.patch

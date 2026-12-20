@@ -2549,6 +2549,7 @@ name = "metal-library-compat"
 paths = [
   "userland/metal/patches/metallib-format-2-2.patch",
   "userland/metal/patches/struct-array-reference.patch",
+  "userland/metal/patches/color-raster-order-groups-take-the-fetch-order.patch",
   "userland/metal/patches/series",
   "pins/metal2vulkan.lock.toml",
 ]
@@ -2564,7 +2565,8 @@ git -C "$METAL2VULKAN_SOURCE" archive "$(pin pins/metal2vulkan.lock.toml source 
 for p in $(grep -v '^#' userland/metal/patches/series); do git -C "$OUT/metal2vulkan" apply "$PWD/userland/metal/patches/$p"; done
 cd "$OUT/metal2vulkan"
 RUSTC_WRAPPER= CARGO_TARGET_DIR="$OUT/target" cargo "+$toolchain" test -q -p metal2vulkan-air -p metal2vulkan --lib -- \
-  format_2_2 a_reference_to_an_array_of_structs engine_struct_array_reference | tee "$OUT/log"
+  format_2_2 a_reference_to_an_array_of_structs engine_struct_array_reference \
+  a_group_on_a_color_input_takes_the_fetch_s_order | tee "$OUT/log"
 # Both crates ran tests: a filter that matches none passes.
 [ "$(grep -c '^test result: ok\. [1-9]' "$OUT/log")" -eq 2 ] || exit 1
 '''
