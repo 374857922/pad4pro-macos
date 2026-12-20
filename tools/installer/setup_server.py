@@ -378,6 +378,13 @@ class Server(tablet.Events):
     # Actions from the interface.
 
     def handle(self, action):
+        # A fault in any action ends on the error screen, not a frozen one with the interface gone.
+        try:
+            self.dispatch(action)
+        except Exception as error:
+            self.fail(self.active_step(), error)
+
+    def dispatch(self, action):
         self.mark()
         kind = action.get('action')
         self.report('ACTION ' + kind)

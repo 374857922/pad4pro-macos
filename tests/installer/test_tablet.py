@@ -793,6 +793,17 @@ class Protocol(unittest.TestCase):
         if RECORDING:
             Path(RECORDING).write_text('\n'.join(sent) + '\n')
 
+    def test_a_fault_outside_the_transaction_shows_the_error_screen(self):
+        # The first image on a tablet: erhai-net could not start, and the screen froze on the layouts.
+        sent = []
+        server = setup.Server(sent.append, net='/nonexistent/erhai-net', release={}, reboot=lambda a: None,
+                              installer_options={}, mark=lambda: None)
+        server.probe = type('Probe', (), {'installed_layout': lambda self: 'macos'})()
+        server.handle(dict(action='mode', value='update'))
+        error = self.check(sent[-1])
+        self.assertEqual((error['screen'], error['step']), ('error', 'check'))
+        self.assertIn('erhai-net', error['detail'])
+
     def test_an_error_shows_the_step_and_retry_carries_on(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
