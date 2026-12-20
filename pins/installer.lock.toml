@@ -24,13 +24,6 @@ filename = "cpio_2.15+dfsg-1ubuntu2_arm64.deb"
 sha256 = "2acc611d795dbc4e8e25fb91d5fc2e491517da20cd901758ee916a46b3f2ee02"
 
 [[deb]]
-name = "dmsetup"
-version = "2:1.02.185-3ubuntu3"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/l/lvm2/dmsetup_1.02.185-3ubuntu3_arm64.deb"
-filename = "dmsetup_1.02.185-3ubuntu3_arm64.deb"
-sha256 = "50dc964a5639d16e15222ae64f9028f7abfd22cb58192ae7e0ffedacc30b0675"
-
-[[deb]]
 name = "dosfstools"
 version = "4.2-1.1build1"
 url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/d/dosfstools/dosfstools_4.2-1.1build1_arm64.deb"
@@ -120,13 +113,6 @@ version = "1.14.10-4ubuntu4"
 url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/d/dbus/libdbus-1-3_1.14.10-4ubuntu4_arm64.deb"
 filename = "libdbus-1-3_1.14.10-4ubuntu4_arm64.deb"
 sha256 = "c269be28a2ed45d08f85ca2e7eb8a333f7ef5b01a052f4ad561e6834fe4c8964"
-
-[[deb]]
-name = "libdevmapper1.02.1"
-version = "2:1.02.185-3ubuntu3"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/l/lvm2/libdevmapper1.02.1_1.02.185-3ubuntu3_arm64.deb"
-filename = "libdevmapper1.02.1_1.02.185-3ubuntu3_arm64.deb"
-sha256 = "e53f4ef00e591c05a5a59e7c004a77132a82de1fa9ccf29c3fe52a6667e240bc"
 
 [[deb]]
 name = "libexpat1"

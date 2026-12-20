@@ -41,7 +41,7 @@ PROGRAMS = {
     'usr/sbin/fsck.fat': 'fsck.fat', 'usr/sbin/fatlabel': 'fatlabel', 'usr/bin/mksquashfs': 'mksquashfs',
     'usr/bin/unsquashfs': 'unsquashfs', 'usr/sbin/losetup': 'losetup', 'usr/sbin/blkdiscard': 'blkdiscard',
     'usr/sbin/blkid': 'blkid', 'usr/sbin/wipefs': 'wipefs', 'usr/bin/lsblk': 'lsblk', 'usr/bin/mountpoint': 'mountpoint',
-    'usr/sbin/dmsetup': 'dmsetup', 'usr/bin/zstd': 'zstd', 'usr/bin/cpio': 'cpio',
+    'usr/bin/zstd': 'zstd', 'usr/bin/cpio': 'cpio',
     'usr/sbin/wpa_supplicant': 'wpa_supplicant', 'usr/bin/mtools': 'mtools', 'usr/bin/tar': 'tar',
     'usr/bin/unshare': 'unshare',
 }
@@ -52,7 +52,7 @@ APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty wa
            'sha256sum stat cp mv rm printf reboot poweroff insmod rmmod lsmod readlink ls ip udhcpc date chown du '
            'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free').split()
 # Kernel modules this environment loads, built from the released kernel's source and configuration.
-MODULES = ('drivers/md/dm-mod.ko', 'drivers/soc/qcom/socinfo.ko')
+MODULES = ('drivers/soc/qcom/socinfo.ko',)
 # The image check runs every program of the environment: the arguments that make it print its version or usage, and a
 # text of that output. A program missing here fails the check.
 PROBES = {
@@ -64,7 +64,7 @@ PROBES = {
     'blkdiscard': (['--version'], 'util-linux'), 'blkid': (['--version'], 'util-linux'),
     'wipefs': (['--version'], 'util-linux'), 'lsblk': (['--version'], 'util-linux'),
     'mountpoint': (['--version'], 'util-linux'), 'unshare': (['--version'], 'util-linux'),
-    'dmsetup': (['--version'], 'Library version'), 'zstd': (['--version'], 'Zstandard'), 'cpio': (['--version'], 'GNU cpio'),
+    'zstd': (['--version'], 'Zstandard'), 'cpio': (['--version'], 'GNU cpio'),
     'wpa_supplicant': (['-v'], 'wpa_supplicant v2'), 'mtools': (['--version'], 'GNU mtools'),
     'tar': (['--version'], 'GNU tar'), 'mkapfs': (['-v'], 'mkapfs '), 'apfsck': (['-v'], 'apfsck '),
     'macho-inventory': (['/tmp'], 'inventory: 0 files'), 'erhai-installer-ui': (['--help'], 'usage: erhai-installer-ui'),
@@ -238,7 +238,7 @@ def extract_sysroot(work):
 
 
 def modules(work):
-    """dm-mod, socinfo and linux-apfs-rw built against the released kernel: its source at the pinned commit, the
+    """socinfo and linux-apfs-rw built against the released kernel: its source at the pinned commit, the
     configuration the Image carries (IKCONFIG) and its release string."""
     options = json.loads((work / 'options.json').read_text())
     image = (work / 'Image').read_bytes()

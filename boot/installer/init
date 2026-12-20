@@ -46,7 +46,6 @@ if grep -q 'androidboot\.' /proc/cmdline; then
 else
     tr -d '\000' </proc/device-tree/chosen/erhai,abl-bootargs >/run/erhai/abl-cmdline 2>/dev/null || :
 fi
-insmod /lib/modules/dm-mod.ko
 # Storage and the USB controller probe asynchronously. There is no installed
 # root, filesystem repair, swap activation or automatic storage mount.
 i=0

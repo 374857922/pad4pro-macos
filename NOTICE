@@ -384,8 +384,8 @@ Ubuntu kernel
   GPL-2.0-only), and the macOS boot images use that device tree as their
   bootloader device tree. The build downloads the image from the URL and
   hash in pins/kernel-build.lock.toml ([linux_boot]) and does not modify
-  the kernel or the firmware. The environment's kernel modules (dm-mod,
-  socinfo and linux-apfs-rw) are built from the source of that same
+  the kernel or the firmware. The environment's kernel modules (socinfo
+  and linux-apfs-rw) are built from the source of that same
   commit; the macOS boot
   images name the device tree's splash framebuffer reservation
   splash_region. Multi-boot entries are launched by UniXNU.efi from
@@ -812,7 +812,7 @@ Installer and installation environment
   from the URLs and hashes in pins/installer.lock.toml.
   It preserves each distribution package's copyright/license notices under
   usr/share/doc. Binaries are generated build outputs, not source-tree files.
-  Its kernel modules dm-mod and socinfo (GPL-2.0-only) are built unmodified
+  Its kernel module socinfo (GPL-2.0-only) is built unmodified
   from yzddmr6/linux-sm8750 e87020348141086978e542fcd9661fbf4359e82a; socinfo
   reads the SoC identity for the sensor pack. Its apfs.ko is
   linux-apfs/linux-apfs-rw 03187127cd2e62cf78321cdb942eb3a7b17981f9

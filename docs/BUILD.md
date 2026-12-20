@@ -885,7 +885,7 @@ RAM 安装环境：
 python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-installer
 ```
 
-输出 `installer.img`、`build.json`、`initramfs.list`，以及 ESP 上“安装与更新”要用的 `esp/`（`Image`、`initramfs.img`、`erhai.dtb`、`cmdline`）。它用锁定的一加 Ubuntu 发布版（`pins/kernel-build.lock.toml` 的 `[linux_boot]`）setup 镜像里的 Linux 内核、设备树和固件；`dm-mod`、`socinfo` 和 `apfs.ko` 在构建容器里按同一提交的内核源码编译，`apfs.ko` 另打 `boot/installer/patches/` 的兼容补丁。用户态是 `pins/installer.lock.toml` 锁定的 Ubuntu arm64 包（BusyBox、分区和文件系统工具、Wi‑Fi、Python 3.12），加上触控界面（`boot/installer/ui/`，输入见 `pins/installer-ui.lock.toml`）、静态链接的 APFS 工具、arm64 的 `boot-switch` 和安装器要用的本仓源码。需要 Docker。`--session-seconds` 调整空闲退出的时间（默认 900 秒），`--prebuilt-sums` 和 `--release-base` 见[预构建包](#预构建包)和[在平板上试装未发布的版本](#在平板上试装未发布的版本)。
+输出 `installer.img`、`build.json`、`initramfs.list`，以及 ESP 上“安装与更新”要用的 `esp/`（`Image`、`initramfs.img`、`erhai.dtb`、`cmdline`）。它用锁定的一加 Ubuntu 发布版（`pins/kernel-build.lock.toml` 的 `[linux_boot]`）setup 镜像里的 Linux 内核、设备树和固件；`socinfo` 和 `apfs.ko` 在构建容器里按同一提交的内核源码编译，`apfs.ko` 另打 `boot/installer/patches/` 的兼容补丁。用户态是 `pins/installer.lock.toml` 锁定的 Ubuntu arm64 包（BusyBox、分区和文件系统工具、Wi‑Fi、Python 3.12），加上触控界面（`boot/installer/ui/`，输入见 `pins/installer-ui.lock.toml`）、静态链接的 APFS 工具、arm64 的 `boot-switch` 和安装器要用的本仓源码。需要 Docker。`--session-seconds` 调整空闲退出的时间（默认 900 秒），`--prebuilt-sums` 和 `--release-base` 见[预构建包](#预构建包)和[在平板上试装未发布的版本](#在平板上试装未发布的版本)。
 
 安装包：
 

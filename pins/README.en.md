@@ -24,6 +24,6 @@ The builder pinned in kernel-build.lock.toml supplies its own locks for the XNU 
 
 stock-license-status.lock.toml lists every bundled stock member, including the panel brightness XML, with its redistribution status. Unknown permission is not a license grant.
 
-`[linux_boot]` in kernel-build.lock.toml pins the OnePlus Ubuntu release's setup image and the commit of its kernel source: the installation environment uses the image's kernel, device tree and firmware, and builds `dm-mod`, `socinfo` and `apfs.ko` from the source at `source` and `commit`; change both together. `[linux_rootfs]` pins the Ubuntu root filesystem the installer installs (release, part files and SHA-256).
+`[linux_boot]` in kernel-build.lock.toml pins the OnePlus Ubuntu release's setup image and the commit of its kernel source: the installation environment uses the image's kernel, device tree and firmware, and builds `socinfo` and `apfs.ko` from the source at `source` and `commit`; change both together. `[linux_rootfs]` pins the Ubuntu root filesystem the installer installs (release, part files and SHA-256).
 
 installer.lock.toml pins the Ubuntu arm64 packages of the installation environment; installer-ui.lock.toml pins the touch interface's LVGL, cJSON, Noto Sans CJK SC font and the Ubuntu arm64 packages of its static link.
