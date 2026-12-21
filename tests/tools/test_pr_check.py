@@ -675,6 +675,34 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('kept.c', res.stdout)
             self.assertNotIn('gone.c', res.stdout)
 
+    def test_removing_a_test_with_the_header_it_imports_is_not_a_deleted_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            (repo / 'drivers/soc/a/tests').mkdir(parents=True)
+            for name in ('Gone', 'Kept'):
+                (repo / f'drivers/soc/a/{name}.h').write_text(spdx + f'static inline int {name.lower()}(void) {{ return 0; }}\n',
+                                                             encoding='utf-8')
+                (repo / f'drivers/soc/a/tests/{name.lower()}.m').write_text(
+                    spdx + f'#import "{name}.h"\nint main(void) {{ return {name.lower()}(); }}\n', encoding='utf-8')
+            run_entry(repo, 'cc drivers/soc/a/tests/gone.m', 'cc drivers/soc/a/tests/kept.m')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: two headers and their Objective-C tests')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            run_git(repo, 'rm', '-q', 'drivers/soc/a/Gone.h', 'drivers/soc/a/tests/gone.m')
+            message = ['-m', 'a: remove gone', '-m', 'Nothing imports Gone.h.']
+            run_git(repo, 'commit', '-q', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertNotIn('FAIL dead ', res.stdout)
+
+            # The test of a header that stays is still a deleted test.
+            run_git(repo, 'rm', '-q', 'drivers/soc/a/tests/kept.m')
+            run_git(repo, 'commit', '-q', '--amend', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL dead ', res.stdout)
+            self.assertIn('kept.m', res.stdout)
+            self.assertNotIn('gone.m', res.stdout)
+
     def test_removing_the_checks_of_removed_code_keeps_the_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_sample_repo(tmp)
@@ -789,6 +817,39 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('FAIL dead ', res.stdout)
             self.assertIn('test_kept.py', res.stdout)
             self.assertNotIn('test_gone.py', res.stdout)
+
+    def test_removing_a_module_with_its_tests_is_not_a_deleted_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            for name in ('gone', 'kept'):
+                (repo / f'drivers/soc/{name}/tests').mkdir(parents=True)
+                (repo / f'drivers/soc/{name}/View.m').write_text(spdx + 'int view(void) { return 0; }\n', encoding='utf-8')
+                # Neither test names what it checks in a form the checker follows.
+                (repo / f'drivers/soc/{name}/tests/view_test.m').write_text(
+                    spdx + '#import "View.h"\nint main(void) { return view(); }\n', encoding='utf-8')
+                (repo / f'drivers/soc/{name}/tests/strings_test.py').write_text(
+                    '# SPDX-License-Identifier: BSD-2-Clause-Patent\nfrom pathlib import Path\n'
+                    "assert list(Path(__file__).resolve().parents[1].glob('*.m'))\n", encoding='utf-8')
+            run_entry(repo, *(f'cc drivers/soc/{name}/tests/view_test.m && python3 drivers/soc/{name}/tests/strings_test.py'
+                              for name in ('gone', 'kept')))
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: two modules and their tests')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            run_git(repo, 'rm', '-q', '-r', 'drivers/soc/gone')
+            message = ['-m', 'gone: remove the module', '-m', 'It moved to its own repository.']
+            run_git(repo, 'commit', '-q', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertNotIn('FAIL dead ', res.stdout)
+
+            # The tests of a module that stays are still deleted tests.
+            run_git(repo, 'rm', '-q', '-r', 'drivers/soc/kept/tests')
+            run_git(repo, 'commit', '-q', '--amend', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL dead ', res.stdout)
+            self.assertIn('kept/tests/view_test.m', res.stdout)
+            self.assertIn('kept/tests/strings_test.py', res.stdout)
+            self.assertNotIn('gone/tests', res.stdout)
 
     def test_removing_a_test_nothing_runs_is_not_a_deleted_test(self):
         with tempfile.TemporaryDirectory() as tmp:
