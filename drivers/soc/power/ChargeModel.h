@@ -18,7 +18,18 @@
 #include "ChargeSupply.h"
 
 namespace erhaipower {
+struct ChargeSummary {
+    Supply::Path path = Supply::Base;
+    Supply::Reason reason = Supply::InUse;
+    unsigned pdos = 0;
+    decltype(Facts::port.pdo) pdo = {};
+    uint16_t ppsMinMv = 0, ppsMaxMv = 0, ppsLimitMa = 0, ppsMv = 0, ppsMa = 0;
+    uint64_t peakMw = 0, durationMs = 0;
+};
+
 struct ChargeModel {
+    ChargeSummary charging, lastCharge;
+    uint64_t chargeStarted = 0;
     uint32_t fixedMv = 9000, maxInputUA = 3000000, pumpSourceUA = 2000000, otgBoostMa = 0; // board values (otgBoostMa == 0: no OTG source)
     Cell cell;
     Supply supply;
@@ -113,7 +124,11 @@ struct ChargeModel {
         otgRequest = otgReady = otgVbus = otgMaTried = false;
     }
     // After a system sleep the firmware may have changed anything.
-    void wake() { levers.forget(); }
+    void wake(uint64_t slept) {
+        levers.forget();
+        // The policy clock excludes sleep, but a connected source spans it.
+        if (online) charging.durationMs += slept;
+    }
 
     void ack(int result, uint64_t now) {
         if (!levers.inFlight) return;
@@ -135,7 +150,10 @@ struct ChargeModel {
         // Detection is asked once per 30 s, answered or not.
         if (w.lever == QcDetect) { supply.qcProbed = true; supply.qcProbedAt = now; }
         if (w.lever == OtgMa) otgMaTried = true;
-        if (levers.scripted) levers.script.answered(!result);
+        if (levers.scripted) {
+            levers.script.answered(!result);
+            if (!levers.script.active()) recordPpsPair();
+        }
         // Offline, the input votes are restored once and then forgotten; the
         // pump path's votes only once released (a suspension that outlived
         // the removal would stop the next charge).
@@ -174,7 +192,10 @@ struct ChargeModel {
         // until the session is stopped).
         PumpRoute &r = supply.pump;
         pumpFirst = false;
-        if (online && f.usb.known) pumpRoute(f, s, now);
+        if (online && f.usb.known) {
+            observeInput(f, s);
+            pumpRoute(f, s, now);
+        }
         else if (!online && ppsRevert(f, now)) supply.leave();   // offline the revert needs no VBUS
         const bool session = online && (r.open || r.closing);
         if (online && !session) supervise(f, now);
@@ -208,6 +229,8 @@ struct ChargeModel {
             p.qcDetect = qcDetect(f, s, allowed, now);
             pumpReason(f, s);
             ppsReason(f, s);
+            if (online && supply.reason != Supply::InUse && supply.reason != Supply::Offline)
+                charging.reason = supply.reason;
         }
         if (releasing && levers.cellDone(p)) { cell = {}; releasing = false; }
         ppsWrites(f, p, now);
@@ -231,6 +254,18 @@ struct ChargeModel {
     }
 
 private:
+    void recordPpsPair() {
+        if (ppsScript != PpsScript::Entry && ppsScript != PpsScript::Request) return;
+        const PumpRoute &r = supply.pump;
+        const Script &sc = levers.script;
+        if (!online || !r.open || r.kind != PumpWant::Pps || sc.refused) return;
+        for (unsigned i = 0; i < sc.count; ++i) {
+            const Write &w = sc.steps[i];
+            if (w.lever == PpsMv) charging.ppsMv = uint16_t(w.value);
+            if (w.lever == PpsMa) charging.ppsMa = uint16_t(w.value);
+        }
+    }
+
     // qcom_battmgr_otg_init and qcom_battmgr_otg_worker. First (before any
     // charging write): the boost off as soon as the sink is gone. Last: source
     // detection enabled once per service generation; the boost on only after
@@ -273,6 +308,29 @@ private:
         pumpWant.ppsRefused = pps && r.pps.refused;
         pumpWant.buckSampled = false;
         pumpWant.buckUA = 0;
+    }
+    // The readings belong to the path before this decision can withdraw it.
+    void observeInput(const Facts &f, const Source &s) {
+        if (s.listed) {
+            charging.pdos = f.port.pdos;
+            for (unsigned i = 0; i < f.port.pdos; ++i) charging.pdo[i] = f.port.pdo[i];
+        }
+        if (ppsApdo) {
+            charging.ppsMinMv = ppsMinMv; charging.ppsMaxMv = ppsMaxMv; charging.ppsLimitMa = ppsLimitMa;
+        }
+        const bool pump = supply.path == Supply::Pump || supply.path == Supply::Pps;
+        const bool delivering = f.pump.seen == pumpWant.sequence && f.pump.delivering;
+        if ((pump ? delivering : raised(f)) && Supply::better(supply.path, charging.path))
+            charging.path = supply.path;
+
+        // Measured input, never the adapter rating. Round mV x mA or uV x uA to mW.
+        uint64_t mw = 0;
+        if (pump) {
+            if (delivering && f.pumpInput.seen == f.pump.seen)
+                mw = (uint64_t(f.pumpInput.mv) * f.pumpInput.ma + 500) / 1000;
+        } else if (f.usb.ibusKnown && f.usb.ibusUA > 0 && int32_t(f.usb.vbusUV) > 0)
+            mw = (uint64_t(f.usb.vbusUV) * f.usb.ibusUA + 500000000) / 1000000000;
+        if (mw > charging.peakMw) charging.peakMw = mw;
     }
     // The model ends an attachment for the pump session: it detaches.
     void nextAttachment(uint64_t now) {
@@ -640,6 +698,9 @@ private:
         PumpRoute &r = supply.pump;
         const Script &sc = levers.script;
         const bool mine = online && r.open && r.kind == PumpWant::Pps;
+        // A transport reset keeps an unfinished script. The final acknowledgement records an
+        // accepted PPS pair immediately, before a firmware reset can discard the script state.
+        recordPpsPair();
         switch (ppsScript) {
         case PpsScript::Entry:
             if (!mine) break;
@@ -775,12 +836,16 @@ private:
         online = s.online;
         detaching = false;
         if (online) {
+            charging = {};
+            chargeStarted = now;
             attachmentEnded = false;
             if (releasing) { cell = {}; releasing = false; }
             return false;
         }
         // Removal (qcom_battmgr_pd_update): withdraw the cell decisions
         // (buck_release) and restore the input votes.
+        lastCharge = charging;
+        lastCharge.durationMs += now - chargeStarted;
         if (!attachmentEnded) nextAttachment(now);
         attachmentEnded = true;
         supply.unplug();

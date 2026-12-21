@@ -133,6 +133,83 @@ struct Sim {
 };
 
 int main() {
+    { // Fixed PD, then PPS. The computer plugged in to read the result must not replace it until unplugged.
+        Sim s; s.pps(3000); s.f.pump.exhausted = true;
+        const uint64_t start = s.now;
+        s.f.usb.ibusUA = 1500000; s.raise();
+        assert(s.m.supply.path == Supply::Fixed9 && s.m.supply.reason == Supply::PpsExhausted);
+        s.f.pump.exhausted = false; s.run(32000);
+        assert(s.m.supply.reason == Supply::PumpBackoff);
+        s.f.usb.vbusUV = 5000000; s.run(3000, 1000);
+        assert(s.m.supply.path == Supply::Pps && s.m.pumpWant.ppsEntered);
+        s.f.pump.delivering = s.f.pump.buckReady = true;
+        s.f.usb.ibusUA = 0; s.f.pump.ppsWantMv = 8800; s.f.pump.ppsWantMa = 2000;
+        s.f.pumpInput = {s.f.pump.seen, 8800, 2000}; s.tick(1000);
+        // A previous session's measurement and a half-accepted request cannot supersede the good samples.
+        s.f.pumpInput = {s.f.pump.seen - 1, 11000, 4000};
+        s.f.pump.ppsWantMv = 9000; s.f.pump.ppsWantMa = 2500; s.results = {0, 7}; s.tick(1000);
+        assert(s.m.pumpWant.ppsRefused);
+        s.f.usb.online = false; s.f.usb.vbusUV = 0; s.f.port = {}; s.tick(1000);
+        assert(s.m.online && s.m.lastCharge.durationMs == 0);
+        const uint64_t end = s.now;
+        s.tick(1000);
+        const auto &last = s.m.lastCharge;
+        auto checkPd = [&] {
+            assert(last.durationMs == end - start && last.path == Supply::Pps && last.reason == Supply::PumpBackoff);
+            assert(last.pdos == 3 && last.pdo[0] == fixed(5000, 3000) && last.pdo[1] == fixed(9000, 5000));
+            assert(last.pdo[2] == apdo(3300, 11000, 3000) && last.peakMw == 17600);
+            assert(last.ppsMinMv == 3300 && last.ppsMaxMv == 11000 && last.ppsLimitMa == 3000);
+            assert(last.ppsMv == 8800 && last.ppsMa == 2000);
+        };
+        checkPd();
+        s.f = Facts(); s.f.usb.known = s.f.usb.online = s.f.usb.ibusKnown = true;
+        s.f.usb.adapterType = 1; s.f.usb.vbusUV = 5000000; s.f.usb.ibusUA = 500000;
+        s.f.port.known = s.f.port.connected = s.f.port.sink = true;
+        const uint64_t pc = s.now;
+        s.tick(); checkPd();
+        s.m.wake(60000);
+        s.f.usb.ibusUA = -1; s.tick();
+        s.f.usb.vbusUV = uint32_t(-1); s.f.usb.ibusUA = 1000000; s.tick();
+        s.f.usb.vbusUV = 5000000; s.f.usb.ibusKnown = false; s.tick(); checkPd();
+        const uint64_t duration = s.now - pc + 60000;
+        s.f.usb.online = s.f.port.connected = false; s.tick(); s.tick();
+        assert(last.durationMs == duration && last.path == Supply::Base && last.peakMw == 2500);
+        assert(!last.pdos && !last.ppsLimitMa && !last.ppsMv && !last.ppsMa);
+    }
+    { // A transport reset forgets applied writes between the two acknowledgements, but the request survives.
+        Sim s; s.pps(3000); s.run(2000, 1000);
+        assert(s.m.pumpWant.ppsEntered);
+        s.f.pump.buckReady = true;
+        s.f.pump.ppsWantMv = 8800; s.f.pump.ppsWantMa = 2000;
+        assert(s.step() && s.log.back().lever == PpsMv);
+        s.m.transportReset();
+        assert(s.step() && s.log.back().lever == PpsMa);
+        s.f.usb.online = s.f.port.connected = false; s.run(3000, 1000);
+        assert(!s.m.online && s.m.lastCharge.ppsMv == 8800 && s.m.lastCharge.ppsMa == 2000);
+    }
+    { // A firmware restart after the last acknowledgement must not erase the accepted PPS request.
+        Sim s; s.pps(3000); s.run(2000, 1000);
+        assert(s.m.pumpWant.ppsEntered);
+        s.f.pump.buckReady = true;
+        s.f.pump.ppsWantMv = 8800; s.f.pump.ppsWantMa = 2000;
+        assert(s.step() && s.log.back().lever == PpsMv);
+        assert(s.step() && s.log.back().lever == PpsMa);
+        assert(!s.m.levers.script.active());
+        s.m.firmwareReset();
+        s.f.usb.online = s.f.port.connected = false; s.run(3000, 1000);
+        assert(!s.m.online && s.m.lastCharge.ppsMv == 8800 && s.m.lastCharge.ppsMa == 2000);
+    }
+    { // The requested 9 V must actually arrive. Keep the measured buck peak across a missing USB reading.
+        Sim s; s.f.usb.ibusUA = 1250000; s.tick();
+        assert(s.m.supply.path == Supply::Fixed9);
+        s.f.usb.known = false; s.f.usb.online = false; s.tick();
+        assert(s.m.online && !s.m.lastCharge.durationMs);
+        s.f.usb.known = true; s.tick();
+        assert(s.m.lastCharge.path == Supply::Base && s.m.lastCharge.peakMw == 6250);
+        Sim t; t.f.usb.ibusUA = 2100000; t.raise();
+        t.f.port = {}; t.f.usb.online = false; t.tick();
+        assert(t.m.lastCharge.path == Supply::Fixed9 && t.m.lastCharge.peakMw == 18900);
+    }
     { // Property 6 may report SDP; property 7 says PD_SDP and UCSI has a fixed 9 V object.
         Sim s; s.tick();
         const int fv = s.find(Fv, 4490), limit = s.find(Icl, 500000), pdo = s.find(Pdo, 9000);
@@ -402,7 +479,9 @@ int main() {
         assert(s.m.pumpWant.attachment == attachment);
         at = s.mark(); s.f.usb.cid = 0; s.f.usb.online = false; s.f.usb.vbusUV = 200000; s.run(2800, 400);
         assert(s.mark() == at && s.m.online && s.m.pumpWant.attachment == attachment + 1 && !s.m.supply.pump.tail);
+        assert(!s.m.lastCharge.durationMs);
         s.run(1200, 400);
+        assert(s.m.lastCharge.path == Supply::Pump && s.m.lastCharge.durationMs > 0);
         assert(!s.m.online && s.find(Fv, 4490, at) >= 0 && s.find(Icl, 0xffffffffu, at) >= 0 && !s.m.supply.pump.evidence);
         assert(s.m.pumpWant.attachment == attachment + 1 && !s.m.pumpWant.online);
         Sim c; c.brick(); c.tail(); c.f.usb.online = false; c.f.usb.vbusUV = 0; c.f.usb.cidKnown = true; c.f.usb.cid = 1;
@@ -709,7 +788,7 @@ int main() {
         s.f.usb.online = false; s.tick();
         assert(s.m.supply.suspended && s.find(Icl, Supply::releaseUA, at) < 0);
         // After a system sleep (wake() forgets acks), Icl=0 is reasserted while held.
-        s.m.wake(); at = s.mark(); s.tick();
+        s.m.wake(1000); at = s.mark(); s.tick();
         assert(s.find(Icl, Supply::suspendUA, at) >= 0 && s.m.supply.suspended);
         // Clearing inputSuspend restores normal charging/raising decisions via releaseUA.
         s.f.inputSuspend = false; s.f.usb.online = true;

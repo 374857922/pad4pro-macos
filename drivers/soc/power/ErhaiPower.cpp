@@ -66,6 +66,7 @@ struct PumpLinkState {
     PumpFeed feed;                 // what the pump gets back
     uint64_t gaugeAt;              // when the oldest of the feed's gauge values was read
     PumpPower power;
+    uint32_t powerSeen;             // status and power arrive separately on the same pump thread
 };
 static PumpLinkState pumpLink;
 // The pen charger driver's side (PenLink.h). Wake callback uses lock-free atomics like pumpLink;
@@ -193,6 +194,7 @@ extern "C" void erhai_power_pump_power(const PumpPower *power) {
     if (!lock) return;
     IOLockLock(lock);
     pumpLink.power = *power;
+    pumpLink.powerSeen = pumpLink.status.seen;
     IOLockUnlock(lock);
 }
 extern "C" uint32_t erhai_power_pen_hboost_request(uint8_t code) {
@@ -495,6 +497,7 @@ static Facts facts(uint64_t now) {
     f.usb.ppsMaxMa = v[PbmUsbPpsMax] > 0 ? uint32_t(v[PbmUsbPpsMax]) : 0;
     IOLockLock(runtime.lock);
     f.pump = pumpLink.status;
+    f.pumpInput = {pumpLink.powerSeen, pumpLink.power.vbusMv, pumpLink.power.ibusMa};
     IOLockUnlock(runtime.lock);
     f.port.known = sm8750_contract_status_fresh(&c, now);
     if (f.port.known) {
@@ -512,6 +515,35 @@ static void applied(OSDictionary *d, const char *key, Lever lever) {
     const Levers::Applied &a = session.model.levers.applied[lever];
     if (!a.known) return;
     if (OSNumber *n = OSNumber::withNumber(a.value, 32)) { d->setObject(key, n); n->release(); }
+}
+static void publishLastCharge(const ChargeSummary &c) {
+    // Eight hex digits and a separator per PDO, within one serial console line.
+    constexpr unsigned width = sizeof("00000000,") - 1;
+    char pdos[sizeof(c.pdo) / sizeof(c.pdo[0]) * width + 1] = {};
+    for (unsigned i = 0; i < c.pdos; ++i)
+        snprintf(pdos + i * width, width + 1, "%08x%s", c.pdo[i], i + 1 < c.pdos ? "," : "");
+    IOLog("ErhaiPower: LastCharge Path=%u PathReason=%u PeakMW=%llu DurationMS=%llu "
+          "PPSMinMV=%u PPSMaxMV=%u PPSLimitMA=%u PPSMV=%u PPSMA=%u SourcePDOs=[%s]\n",
+          unsigned(c.path), unsigned(c.reason), (unsigned long long)c.peakMw, (unsigned long long)c.durationMs,
+          c.ppsMinMv, c.ppsMaxMv, c.ppsLimitMa, c.ppsMv, c.ppsMa, pdos);
+
+    OSDictionary *d = OSDictionary::withCapacity(10);
+    if (!d) return;
+    auto put = [&](const char *key, uint64_t value) {
+        OSNumber *n = OSNumber::withNumber(value, 64);
+        if (!n) return false;
+        const bool ok = d->setObject(key, n);
+        n->release();
+        return ok;
+    };
+    OSData *data = OSData::withBytes(c.pdo, c.pdos * sizeof(c.pdo[0]));
+    if (data && d->setObject("SourcePDOs", data) &&
+        put("Path", c.path) && put("PathReason", c.reason) && put("PeakMW", c.peakMw) &&
+        put("DurationMS", c.durationMs) && put("PPSMinMV", c.ppsMinMv) && put("PPSMaxMV", c.ppsMaxMv) &&
+        put("PPSLimitMA", c.ppsLimitMa) && put("PPSMV", c.ppsMv) && put("PPSMA", c.ppsMa))
+        runtime.service->setProperty("LastCharge", d);
+    if (data) data->release();
+    d->release();
 }
 static void telemetry(uint64_t clock) {
     const ChargeModel &m = session.model;
@@ -589,6 +621,7 @@ static void charge(uint64_t now) {
         b.cycles_done == s.decided || b.cycles_done < s.decideAfter) return;
     s.decided = b.cycles_done;
     const Facts f = facts(now);
+    const bool wasOnline = m.online;
     const Write w = m.decide(f, clock);
     if (f.usb.known) usbDecided = true;
     if (w.valid) {
@@ -596,6 +629,7 @@ static void charge(uint64_t now) {
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
     }
     keepAwake(!f.stop && !f.inputSuspend && m.online && !m.unpowered(clock) && !m.computerPort(f) && !m.full() && !m.held);
+    if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
     telemetry(clock);
 }
 
@@ -853,7 +887,7 @@ static void worker(void *, wait_result_t) {
                 uint64_t slept = wokeAt - sleepStart;
                 if (session.deadline) session.deadline += slept;
                 asleep += slept;
-                session.model.wake();
+                session.model.wake(slept);
                 Sm8750ChargeContract &c = session.contract;
                 if (c.sent_ms) c.sent_ms += slept;
                 if (c.command_ms) c.command_ms += slept;
