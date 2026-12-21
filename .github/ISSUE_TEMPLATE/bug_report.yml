@@ -100,6 +100,7 @@ body:
         • 显示/GPU：`ioreg -rn Sm8750Dpu -w0`、`sysctl machdep.sm8750_gpu_paged`
         • 充电/待机：`ioreg -rc ErhaiPower -w0`、`ioreg -rc ErhaiPump -w0`、`sysctl machdep.sm8750_sleep`
         • 触控/输入：`sysctl machdep.erhai_touch_native`
+        • USB 外设与复位：`ioreg -rc Sm8750UsbHost -w0`
       render: text
     validations:
       required: true

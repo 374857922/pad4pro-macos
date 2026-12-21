@@ -187,7 +187,7 @@ macOS 版本不变的新版本，在平板上更新：在电脑上对新版本�
 sudo boot-switch next linux
 ```
 
-把 `linux` 换成 `macos`、`android` 或 `menu`（停在菜单）。这条命令在 PMIC 里记下一次性的启动请求后立即重启，加 `--no-reboot` 则等你自己重启。它不写 `boot_a`。macOS 的状态栏菜单里也有重启到 Ubuntu 或 Android 的按钮。
+把 `linux` 换成 `macos`、`android` 或 `menu`（停在菜单）。这条命令在 PMIC 里记下一次性的启动请求后立即重启，加 `--no-reboot` 则等你自己重启。它不写 `boot_a`。macOS 的状态栏面板里也有重启到 Ubuntu 或 Android 的按钮。
 
 ### 含 Linux 的布局：Ubuntu
 

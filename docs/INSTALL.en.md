@@ -187,7 +187,7 @@ In macOS or Ubuntu, run:
 sudo boot-switch next linux
 ```
 
-Replace `linux` with `macos`, `android` or `menu` (stop at the menu). The command records a one-time boot request in the PMIC and restarts at once; with `--no-reboot` it waits for you to restart. It does not write `boot_a`. The macOS status bar menu also has buttons to restart into Ubuntu or Android.
+Replace `linux` with `macos`, `android` or `menu` (stop at the menu). The command records a one-time boot request in the PMIC and restarts at once; with `--no-reboot` it waits for you to restart. It does not write `boot_a`. The macOS menu bar panel also has buttons to restart into Ubuntu or Android.
 
 ### Layouts with Linux: Ubuntu
 
