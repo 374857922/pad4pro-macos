@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Read-only OS presence checks, ErhaiBootMailbox one-shot request writes, and
-// loginwindow kAERestart for ErhaiStatus (shared by menu actions and --switch).
+// Restarting into another operating system: the profile's IOKit service takes a one-shot request, then loginwindow
+// restarts macOS normally.
 #import <Foundation/Foundation.h>
+#import "Profile.h"
 
-BOOL erhaiHaveLinux(void);
-BOOL erhaiHaveAndroid(void);
-NSString * _Nullable erhaiPendingNext(void);
+NS_ASSUME_NONNULL_BEGIN
 
-// target: "linux", "ubuntu", "android", "fastboot", or "none".
-// When restart is YES and target is not "none", sends kAERestart to loginwindow.
-BOOL erhaiPerformSwitch(NSString * _Nonnull target, BOOL restart, NSString * _Nullable * _Nullable errorOut);
+// The targets whose presence property is true or that have none.
+NSArray<ErhaiBootTarget *> *ErhaiBootTargetsPresent(ErhaiBootSwitchSpec *spec);
+NSString *_Nullable ErhaiBootPending(ErhaiBootSwitchSpec *spec);
+// Writes the request; with restart, then asks loginwindow to restart.
+BOOL ErhaiBootRequest(ErhaiBootSwitchSpec *spec, NSString *value, BOOL restart, NSString *_Nullable *_Nullable error);
+
+NS_ASSUME_NONNULL_END

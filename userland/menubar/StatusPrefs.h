@@ -18,6 +18,15 @@ static NSString *const kPrefShowPanelBootSwitch = @"ShowPanelBootSwitch";
 static NSString *const kPrefExpandAllDetails    = @"ExpandAllDetails";
 static NSString *const kPrefRefreshIntervalSec  = @"RefreshIntervalSec";
 
+// Per control: shown in the panel (default on) and as its own menu bar item (default off).
+static inline NSString *ErhaiPrefControlInPanel(NSString *identifier) {
+    return [@"ShowControl." stringByAppendingString:identifier];
+}
+
+static inline NSString *ErhaiPrefControlInBar(NSString *identifier) {
+    return [@"BarControl." stringByAppendingString:identifier];
+}
+
 typedef struct {
     BOOL showCpu;
     BOOL showMemory;

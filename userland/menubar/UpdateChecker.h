@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Privacy-preserving GitHub Releases update checker and changelog panel for ErhaiStatus.
+// Privacy-preserving GitHub Releases update checker and release notes panel, one per project.
 #import <AppKit/AppKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -26,7 +26,12 @@ typedef NS_ENUM(NSInteger, ErhaiUpdateState) {
 @property (nonatomic, readonly, copy, nullable) NSString *latestAvailableVersion;
 @property (nonatomic, copy, nullable) void (^onStateChange)(void);
 
-- (instancetype)initWithCurrentVersion:(NSString *)currentVersion;
+// repository is "owner/repo"; a nil version (a development build) never reports an update.
+- (instancetype)initWithRepository:(NSString *)repository
+                    currentVersion:(nullable NSString *)currentVersion
+                             title:(NSString *)title
+                              hint:(NSString *)hint
+                        upgradeURL:(nullable NSString *)upgradeURL;
 - (void)checkIfDue;
 - (void)checkNow;
 - (void)showChangelogPanel;

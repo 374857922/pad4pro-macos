@@ -40,11 +40,10 @@ static NSString *formatBarPowerString(ErhaiPowerSample power) {
     return [NSString stringWithFormat:@"%d W", (deciwatts + 5) / 10];
 }
 
-static BOOL isFastPowerSample(ErhaiPowerSample power) {
-    if (!power.online) return NO;
+static BOOL isFastPowerSample(ErhaiPowerSample power, const char *marker) {
+    if (!power.online || !power.batteryInstalled) return NO;
     if (power.systemPowerInMw >= 18000ULL || power.adapterWatts >= 18) return YES;
-    return power.adapterDescription[0] != '\0' &&
-           strcasestr(power.adapterDescription, "VOOC") != NULL;
+    return marker && marker[0] && strcasestr(power.adapterDescription, marker) != NULL;
 }
 
 static NSImage *makeBarSymbol(NSString *name, CGFloat ptSize, NSFontWeight weight, NSImageSymbolScale scale) {
@@ -57,6 +56,7 @@ static NSImage *makeBarSymbol(NSString *name, CGFloat ptSize, NSFontWeight weigh
 }
 
 @implementation ErhaiMenuBarRenderer {
+    char _fastMarker[32];
     NSFont *_barFont;
     NSFont *_netDualFont;
     NSImage *_cpuIcon;
@@ -68,9 +68,10 @@ static NSImage *makeBarSymbol(NSString *name, CGFloat ptSize, NSFontWeight weigh
     NSImage *_fallbackGaugeIcon;
 }
 
-- (instancetype)init {
+- (instancetype)initWithFastChargeMarker:(NSString *)marker {
     self = [super init];
     if (!self) return nil;
+    snprintf(_fastMarker, sizeof(_fastMarker), "%s", marker.UTF8String ?: "");
 
     CGFloat barSize = [NSFont menuBarFontOfSize:0].pointSize;
     if (barSize <= 0.0) barSize = 13.0;
@@ -108,7 +109,7 @@ static NSImage *makeBarSymbol(NSString *name, CGFloat ptSize, NSFontWeight weigh
     int cpuPct = (prefs.showCpu && cpu.valid) ? (int)llround(erhai_clamp_percent(cpu.totalPercent)) : -1;
     int memPct = (prefs.showMemory && mem.valid) ? (int)llround(erhai_clamp_percent(mem.usedPercent)) : -1;
     BOOL showPwr = [self shouldShowPowerForPrefs:prefs power:power];
-    BOOL fastPwr = showPwr && isFastPowerSample(power);
+    BOOL fastPwr = showPwr && isFastPowerSample(power, _fastMarker);
     NSString *pwrVal = showPwr ? formatBarPowerString(power) : @"";
 
     return [NSString stringWithFormat:@"ND%d|C%d:%d|M%d:%d|N%d:%d:%s:%s|P%d:%d:%@",
@@ -224,7 +225,7 @@ static CGImageRef _Nullable createOffscreenBarImage(
         ? [NSString stringWithFormat:@"%d%%", (int)llround(erhai_clamp_percent(mem.usedPercent))]
         : @"--";
     NSString *pwrStr = formatBarPowerString(power);
-    NSImage *pwrIcon = isFastPowerSample(power) ? (_boltFastIcon ?: _boltIcon) : _boltIcon;
+    NSImage *pwrIcon = isFastPowerSample(power, _fastMarker) ? (_boltFastIcon ?: _boltIcon) : _boltIcon;
 
     NSDictionary<NSAttributedStringKey, id> *valAttrs = @{
         NSFontAttributeName: _barFont,

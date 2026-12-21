@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// System metrics reader for ErhaiStatus: lightweight Mach CPU/VM counters,
-// 64-bit NET_RT_IFLIST2 live network throughput + packet/IPv4 telemetry,
-// sorted CPU cluster frequency domains, GPU/display/storage/uptime state,
-// and AppleSmartBattery power telemetry.
+// System metrics for ErhaiStatus: Mach CPU and VM counters, NET_RT_IFLIST2 throughput, AppleSmartBattery power, and
+// the details the panel shows, from the system or from the device profile's sources.
 #import <Foundation/Foundation.h>
+#import "Profile.h"
 
 typedef struct {
     BOOL valid;
@@ -27,6 +26,7 @@ typedef NS_ENUM(NSInteger, ErhaiNetLinkKind) {
     ErhaiNetLinkNone = 0,
     ErhaiNetLinkWiFi,
     ErhaiNetLinkEthernet,
+    ErhaiNetLinkUSB,
     ErhaiNetLinkCellular,
 };
 
@@ -44,67 +44,78 @@ typedef struct {
     uint64_t totalErrors;
 } ErhaiNetSample;
 
-typedef struct {
-    unsigned cores;
-    uint32_t currentKhz;
-    uint32_t maxKhz;
-    uint32_t ceilingKhz;
-    double tempC;
-    BOOL tempValid;
-    BOOL valid;
-} ErhaiClusterInfo;
-
 enum { kErhaiMaxClusters = 4 };
 
 typedef struct {
+    unsigned cores;
+    unsigned nameIndex;
+    BOOL freqValid;
+    double mhz;
+    double limitMhz;
+} ErhaiClusterInfo;
+
+// What a details sample reads; the panel asks only for what it shows.
+typedef NS_OPTIONS(uint32_t, ErhaiDetail) {
+    ErhaiDetailClusters = 1u << 0,
+    ErhaiDetailCpuTemp = 1u << 1,
+    ErhaiDetailMemory = 1u << 2,
+    ErhaiDetailLoad = 1u << 3,
+    ErhaiDetailAddresses = 1u << 4,
+    ErhaiDetailSpeedLimit = 1u << 5,
+    ErhaiDetailHardware = 1u << 6,
+};
+
+// Profile sources found on this machine; a configured source that is not found hides its row.
+typedef NS_OPTIONS(uint32_t, ErhaiAvailable) {
+    ErhaiAvailableClusterFreq = 1u << 0,
+    ErhaiAvailableCpuTemp = 1u << 1,
+    ErhaiAvailableSpeedLimit = 1u << 2,
+    ErhaiAvailableGpuFreq = 1u << 3,
+    ErhaiAvailableBrightness = 1u << 4,
+};
+
+typedef struct {
+    ErhaiAvailable available;
     unsigned clusterCount;
     ErhaiClusterInfo clusters[kErhaiMaxClusters];
-    BOOL cpuModeValid;
-    int cpuMode;          // kern.erhai_cpu.mode: 0 boot, 1 fixed, 2 load governor
     BOOL cpuTempValid;
-    double cpuTempC;      // Sm8750Thermal hottest-cpu-deci-c / 10.0
+    double cpuTempC;
     BOOL speedLimitValid;
-    uint32_t cpuSpeedLimitPct;
+    double speedLimitPct;
     BOOL loadValid;
-    double load1m;
-    double load5m;
-    double load15m;
+    double load[3];
     BOOL swapValid;
     uint64_t swapUsedBytes;
-    uint64_t swapTotalBytes;
     BOOL pressureValid;
     int pressureLevel;    // kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
 
     char primaryIpv4[24];
     char activeIfList[64];
 
-    BOOL gpuValid;
-    uint32_t gpuMaxMhz;
-    uint32_t gpuCeilingMhz;
-    BOOL gpuIrqActive;
+    BOOL gpuFreqValid;
+    double gpuMaxMhz;
+    double gpuLimitMhz;
 
     BOOL displayValid;
     uint32_t displayWidthPx;
     uint32_t displayHeightPx;
-    uint32_t displayRefreshHz;
-    BOOL backlightValid;
-    int backlightPct;
+    double displayRefreshHz;
+    BOOL brightnessValid;
+    double brightnessPct;
 
     BOOL storageValid;
     uint64_t storageTotalBytes;
     uint64_t storageUsedBytes;
-    uint64_t storageAvailBytes;
 
     BOOL uptimeValid;
     uint64_t uptimeSeconds;
-    uint32_t lastResetUsbStep;   // Sm8750UsbHost sm8750-usbhost-last-step: the previous boot reset during a USB host loan (0: none)
     char kernelRelease[32];
 } ErhaiMenuDetails;
 
 typedef struct {
     BOOL valid;
+    BOOL batteryInstalled;
     BOOL online;          // AppleRawExternalConnected (fallback: ExternalConnected)
-    BOOL externalConnected;
     BOOL charging;
     BOOL fullyCharged;
     int percent;
@@ -128,11 +139,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface ErhaiMetricsCollector : NSObject
 
-- (instancetype)init;
+- (instancetype)initWithProfile:(ErhaiProfile *)profile;
+
+@property (nonatomic, readonly, copy) NSString *machineName;
+// Names of the CPU clusters, fastest first; ErhaiClusterInfo.nameIndex indexes this list.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *clusterNames;
+@property (nonatomic, readonly, copy, nullable) NSString *gpuName;
+@property (nonatomic, readonly) BOOL hasClusterFreq;
+@property (nonatomic, readonly) BOOL hasCpuTemp;
+@property (nonatomic, readonly) BOOL hasSpeedLimit;
+
 - (ErhaiCpuSample)sampleCpu;
 - (ErhaiMemSample)sampleMemory;
 - (ErhaiNetSample)sampleNetwork;
-- (ErhaiMenuDetails)sampleMenuDetailsForPrimaryInterface:(nullable const char *)primaryIf;
+- (ErhaiMenuDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(nullable const char *)primaryIf;
 - (ErhaiPowerSample)readPowerFull:(BOOL)full;
 
 @end

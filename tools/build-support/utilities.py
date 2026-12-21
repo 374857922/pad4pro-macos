@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import shutil
 import subprocess
@@ -33,8 +34,7 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-                    'Library/LaunchAgents/org.erhai.osk.plist',
-                    'Library/LaunchAgents/org.erhai.status.plist')
+                    'Library/LaunchAgents/org.erhai.osk.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -67,6 +67,8 @@ def version():
             'sdam_header_value': board['boot']['stage0']['sdam_header_value'],
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
+        # ErhaiStatus records the commit that last changed it, and its version when tagged.
+        'menubar': runpy.run_path(str(PROJECT / 'userland/menubar/build.py'))['revision'](),
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -122,8 +124,16 @@ def _container_compile():
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/thermald/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    app_version, app_commit = (work / 'menubar-revision').read_text().split('\n')[:2]
     subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work], check=True,
-                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer,
+                            ERHAI_STATUS_VERSION=app_version, ERHAI_STATUS_COMMIT=app_commit))
+    # Accessibility for the scroll-direction event tap, granted by the signature as userland/bt-probe gets Bluetooth.
+    status_ent = work / 'ErhaiStatus.entitlements.plist'
+    status_ent.write_bytes(plistlib.dumps({'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']}))
+    subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier', 'org.erhai.status',
+                    '--entitlements-xml-file', status_ent,
+                    root / 'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus'], check=True)
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/video-service/build.py', work], check=True,
@@ -162,6 +172,9 @@ def artifacts(output, inputs, build, development=False):
             return root
         pc['evict'](cache_root, 'utilities', key)
     shutil.rmtree(root, ignore_errors=True)
+    # The container has no git for a worktree checkout: the app's revision is read here.
+    app_version, app_commit = runpy.run_path(str(PROJECT / 'userland/menubar/build.py'))['revision']()
+    (work / 'menubar-revision').write_text(f'{app_version}\n{app_commit}\n')
     build['graphics_compile'](output, inputs, 'utilities.py', build['container_image'](inputs, output))
     tar_tmp = work / 'install.tar.tmp'
     with tarfile.open(tar_tmp, 'w') as tar:

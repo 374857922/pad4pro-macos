@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // System metrics collector for ErhaiStatus.
-// Closed-popover sampling uses Mach host counters, 64-bit NET_RT_IFLIST2 byte
-// counters, and lightweight IORegistry power telemetry. Detailed CPU clusters,
-// thermal/speed limits, swap, pressure, IPv4 addresses, GPU/display/backlight,
-// UFS storage, and uptime are sampled only while the popover is open.
+// The menu bar reads Mach host counters, 64-bit NET_RT_IFLIST2 byte counters and AppleSmartBattery; the panel's
+// details are read only while it shows them.
 #import "SystemMetrics.h"
 #import "StatusFormat.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPM.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -36,6 +35,12 @@ typedef struct {
     uint64_t obytes;
 } ErhaiIfCounter;
 
+typedef struct {
+    uint16_t index;
+    char name[16];
+    ErhaiNetLinkKind kind;
+} ErhaiIfKind;
+
 static BOOL readSysctlU64(const char *name, uint64_t *out) {
     size_t sz = sizeof(*out);
     return sysctlbyname(name, out, &sz, NULL, 0) == 0 && sz == sizeof(*out);
@@ -46,12 +51,11 @@ static BOOL readSysctlInt(const char *name, int *out) {
     return sysctlbyname(name, out, &sz, NULL, 0) == 0 && sz == sizeof(*out);
 }
 
-static BOOL readSysctlStr(const char *name, char *buf, size_t cap) {
-    if (!buf || cap == 0) return NO;
-    size_t sz = cap;
-    if (sysctlbyname(name, buf, &sz, NULL, 0) != 0) return NO;
-    buf[cap - 1] = '\0';
-    return buf[0] != '\0';
+static NSString *readSysctlString(const char *name) {
+    char buf[64] = "";
+    size_t sz = sizeof(buf) - 1;
+    if (sysctlbyname(name, buf, &sz, NULL, 0) != 0 || buf[0] == '\0') return nil;
+    return [NSString stringWithUTF8String:buf];
 }
 
 static BOOL cfReadInt64(CFDictionaryRef dict, CFStringRef key, int64_t *out) {
@@ -104,11 +108,54 @@ static int64_t signExtend32IfNeeded(int64_t v) {
     return v;
 }
 
-static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
-    return c->maxKhz > 0 ? c->maxKhz : c->currentKhz;
+static NSString *readMachineName(void) {
+    io_registry_entry_t product = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product");
+    NSString *name = nil;
+    if (product) {
+        CFTypeRef v = IORegistryEntryCreateCFProperty(product, CFSTR("product-name"), kCFAllocatorDefault, 0);
+        if (v && CFGetTypeID(v) == CFDataGetTypeID()) {
+            NSString *s = [[NSString alloc] initWithData:(__bridge NSData *)v encoding:NSUTF8StringEncoding];
+            name = [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\0"]];
+        }
+        if (v) CFRelease(v);
+        IOObjectRelease(product);
+    }
+    return name.length > 0 ? name : (readSysctlString("hw.model") ?: @"Mac");
+}
+
+static NSString *readAcceleratorModel(void) {
+    io_service_t accel = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
+    if (!accel) return nil;
+    CFTypeRef v = IORegistryEntryCreateCFProperty(accel, CFSTR("model"), kCFAllocatorDefault, 0);
+    IOObjectRelease(accel);
+    NSString *model = nil;
+    if (v && CFGetTypeID(v) == CFStringGetTypeID()) model = [(__bridge NSString *)v copy];
+    if (v) CFRelease(v);
+    return model.length > 0 ? model : nil;
+}
+
+static NSString *localizedClusterName(NSString *raw) {
+    return [[NSBundle mainBundle] localizedStringForKey:[@"cluster." stringByAppendingString:raw] value:raw table:nil];
+}
+
+static BOOL serviceConformsUpward(io_service_t start, const char *className) {
+    io_registry_entry_t entry = start;
+    IOObjectRetain(entry);
+    while (entry) {
+        if (IOObjectConformsTo(entry, className)) {
+            IOObjectRelease(entry);
+            return YES;
+        }
+        io_registry_entry_t parent = 0;
+        kern_return_t kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent);
+        IOObjectRelease(entry);
+        entry = kr == KERN_SUCCESS ? parent : 0;
+    }
+    return NO;
 }
 
 @implementation ErhaiMetricsCollector {
+    ErhaiProfile *_profile;
     host_t _host;
     vm_size_t _pageSize;
     uint64_t _totalMemBytes;
@@ -129,36 +176,35 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
     unsigned _prevIfCount;
     ErhaiIfCounter _prevIfs[kErhaiMaxTrackedIfs];
     ErhaiNetSample _lastNetSample;
-    char _wifiBsdName[16];
+    unsigned _ifKindCount;
+    ErhaiIfKind _ifKinds[kErhaiMaxTrackedIfs];
 
     unsigned _perfLevelCount;
     unsigned _perfLevelCores[kErhaiMaxClusters];
-    unsigned _totalPhysicalCores;
 
-    // Looked up lazily: services may finish matching after LaunchAgent startup.
+    ErhaiSource *_clusterFreq;
+    ErhaiSource *_clusterMaxFreq;
+    ErhaiSource *_clusterLimitFreq;
+    ErhaiSource *_cpuTemp;
+    ErhaiSource *_speedLimit;
+    ErhaiSource *_gpuMaxFreq;
+    ErhaiSource *_gpuLimitFreq;
+    ErhaiSource *_refreshRate;
+    ErhaiSource *_brightness;
+
     io_service_t _battery;
-    io_service_t _thermal;
-    io_service_t _dpu;
-    io_service_t _backlight;
 }
 
-- (instancetype)init {
+- (instancetype)initWithProfile:(ErhaiProfile *)profile {
     self = [super init];
     if (!self) return nil;
+    _profile = profile;
     _host = mach_host_self();
     _pageSize = 4096;
     (void)host_page_size(_host, &_pageSize);
     (void)readSysctlU64("hw.memsize", &_totalMemBytes);
-    _battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
-    _thermal = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Thermal"));
-    _dpu = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Dpu"));
-    _backlight = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiBacklight"));
-    [self resolveWifiInterfaceName];
 
-    int total = 0;
-    if (readSysctlInt("hw.physicalcpu", &total) && total > 0) {
-        _totalPhysicalCores = (unsigned)total;
-    }
+    NSMutableArray *names = [NSMutableArray array];
     int levels = 0;
     if (readSysctlInt("hw.nperflevels", &levels) && levels > 0) {
         if (levels > kErhaiMaxClusters) levels = kErhaiMaxClusters;
@@ -166,50 +212,86 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
             char key[64];
             snprintf(key, sizeof(key), "hw.perflevel%d.physicalcpu", i);
             int cores = 0;
-            if (readSysctlInt(key, &cores) && cores > 0) {
-                _perfLevelCores[_perfLevelCount++] = (unsigned)cores;
-            }
+            if (!readSysctlInt(key, &cores) || cores <= 0) break;
+            snprintf(key, sizeof(key), "hw.perflevel%d.name", i);
+            NSString *name = readSysctlString(key);
+            [names addObject:name ? localizedClusterName(name) : @""];
+            _perfLevelCores[_perfLevelCount++] = (unsigned)cores;
         }
     }
+    _clusterNames = profile.clusterNames.count > 0 ? profile.clusterNames : [names copy];
+    _machineName = readMachineName();
+    _gpuName = [[profile source:kErhaiSlotGpuName] string] ?: readAcceleratorModel();
+
+    _clusterFreq = [profile source:kErhaiSlotClusterFreq];
+    _clusterMaxFreq = [profile source:kErhaiSlotClusterMaxFreq];
+    _clusterLimitFreq = [profile source:kErhaiSlotClusterLimitFreq];
+    _cpuTemp = [profile source:kErhaiSlotCpuTemp];
+    _speedLimit = [profile source:kErhaiSlotCpuSpeedLimit];
+    _gpuMaxFreq = [profile source:kErhaiSlotGpuMaxFreq];
+    _gpuLimitFreq = [profile source:kErhaiSlotGpuLimitFreq];
+    _refreshRate = [profile source:kErhaiSlotRefreshRate];
+    _brightness = [profile source:kErhaiSlotBrightness];
     return self;
 }
 
 - (void)dealloc {
     if (_battery) IOObjectRelease(_battery);
-    if (_thermal) IOObjectRelease(_thermal);
-    if (_dpu) IOObjectRelease(_dpu);
-    if (_backlight) IOObjectRelease(_backlight);
     if (_host) mach_port_deallocate(mach_task_self(), _host);
     free(_netBuf);
 }
 
-- (void)resolveWifiInterfaceName {
-    if (_wifiBsdName[0] != '\0') return;
-    static const char *const kWifiServices[2] = { "Sm8750WifiEthernet", "Sm8750Wifi80211" };
-    for (size_t i = 0; i < 2 && _wifiBsdName[0] == '\0'; ++i) {
-        io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kWifiServices[i]));
-        if (!svc) continue;
-        CFTypeRef nameRef = IORegistryEntrySearchCFProperty(svc, kIOServicePlane, CFSTR("BSD Name"),
-                                                            kCFAllocatorDefault, kIORegistryIterateRecursively);
-        IOObjectRelease(svc);
-        if (nameRef) {
-            if (CFGetTypeID(nameRef) == CFStringGetTypeID()) {
-                CFStringGetCString((CFStringRef)nameRef, _wifiBsdName, sizeof(_wifiBsdName), kCFStringEncodingUTF8);
+- (BOOL)hasClusterFreq { return _clusterFreq != nil; }
+- (BOOL)hasCpuTemp { return _cpuTemp != nil; }
+- (BOOL)hasSpeedLimit { return _speedLimit != nil; }
+
+// The profile's controller classes first, then the System Configuration type; an Ethernet below a USB host is USB.
+- (ErhaiNetLinkKind)classifyInterface:(const char *)name {
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, name));
+    __block ErhaiNetLinkKind kind = ErhaiNetLinkNone;
+    if (svc) {
+        static NSDictionary<NSString *, NSNumber *> *kinds;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            kinds = @{ @"wifi": @(ErhaiNetLinkWiFi), @"ethernet": @(ErhaiNetLinkEthernet),
+                       @"usb": @(ErhaiNetLinkUSB), @"cellular": @(ErhaiNetLinkCellular) };
+        });
+        [_profile.networkClasses enumerateKeysAndObjectsUsingBlock:^(NSString *cls, NSString *k, BOOL *stop) {
+            if (kinds[k] && serviceConformsUpward(svc, cls.UTF8String)) {
+                kind = (ErhaiNetLinkKind)kinds[k].integerValue;
+                *stop = YES;
             }
-            CFRelease(nameRef);
+        }];
+    }
+    if (kind == ErhaiNetLinkNone) {
+        NSString *bsd = [NSString stringWithUTF8String:name];
+        NSArray *all = CFBridgingRelease(SCNetworkInterfaceCopyAll());
+        for (id obj in all) {
+            SCNetworkInterfaceRef iface = (__bridge SCNetworkInterfaceRef)obj;
+            if (![bsd isEqualToString:(__bridge NSString *)SCNetworkInterfaceGetBSDName(iface)]) continue;
+            CFStringRef type = SCNetworkInterfaceGetInterfaceType(iface);
+            if (CFEqual(type, kSCNetworkInterfaceTypeIEEE80211)) kind = ErhaiNetLinkWiFi;
+            else if (CFEqual(type, kSCNetworkInterfaceTypeWWAN)) kind = ErhaiNetLinkCellular;
+            break;
         }
     }
+    if (kind == ErhaiNetLinkNone) {
+        kind = svc && serviceConformsUpward(svc, "IOUSBHostDevice") ? ErhaiNetLinkUSB : ErhaiNetLinkEthernet;
+    }
+    if (svc) IOObjectRelease(svc);
+    return kind;
 }
 
-- (ErhaiNetLinkKind)classifyInterfaceName:(const char *)name {
-    if (!name || name[0] == '\0') return ErhaiNetLinkNone;
-    if (_wifiBsdName[0] != '\0') {
-        if (strcmp(name, _wifiBsdName) == 0) return ErhaiNetLinkWiFi;
-    } else if (strcmp(name, "en0") == 0 || strcmp(name, "en1") == 0) {
-        return ErhaiNetLinkWiFi;
+- (ErhaiNetLinkKind)kindOfInterface:(const char *)name index:(uint16_t)index {
+    for (unsigned i = 0; i < _ifKindCount; ++i) {
+        if (_ifKinds[i].index == index && strcmp(_ifKinds[i].name, name) == 0) return _ifKinds[i].kind;
     }
-    if (strncmp(name, "pdp_ip", 6) == 0) return ErhaiNetLinkCellular;
-    return ErhaiNetLinkEthernet;
+    ErhaiNetLinkKind kind = [self classifyInterface:name];
+    ErhaiIfKind *slot = &_ifKinds[_ifKindCount < kErhaiMaxTrackedIfs ? _ifKindCount++ : kErhaiMaxTrackedIfs - 1];
+    slot->index = index;
+    snprintf(slot->name, sizeof(slot->name), "%s", name);
+    slot->kind = kind;
+    return kind;
 }
 
 - (ErhaiCpuSample)sampleCpu {
@@ -285,7 +367,6 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
     }
 
     ErhaiNetSample out = {0};
-    [self resolveWifiInterfaceName];
 
     int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
     size_t len = 0;
@@ -377,7 +458,7 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
                         slot->obytes = ob;
                     }
 
-                    ErhaiNetLinkKind kind = [self classifyInterfaceName:ifname];
+                    ErhaiNetLinkKind kind = [self kindOfInterface:ifname index:ifm2.ifm_index];
                     // Prefer an interface carrying live packets or real received frames over an empty stub en0.
                     int rank = (ifDelta > 0) ? 4 : ((ib > 0) ? (kind == ErhaiNetLinkWiFi ? 3 : 2) : 1);
                     if (rank > bestRank || (rank == bestRank && ifDelta > bestTraffic)) {
@@ -463,214 +544,119 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
     freeifaddrs(ifap);
 }
 
-- (ErhaiMenuDetails)sampleMenuDetailsForPrimaryInterface:(const char *)primaryIf {
+- (void)sampleClustersInto:(ErhaiMenuDetails *)out {
+    if (!(out->available & ErhaiAvailableClusterFreq)) {
+        out->clusterCount = _perfLevelCount;
+        for (unsigned i = 0; i < _perfLevelCount; ++i) {
+            out->clusters[i].cores = _perfLevelCores[i];
+            out->clusters[i].nameIndex = i;
+        }
+        return;
+    }
+    NSUInteger n = MIN([_clusterFreq count], (NSUInteger)kErhaiMaxClusters);
+    double order[kErhaiMaxClusters];
+    for (NSUInteger d = 0; d < n; ++d) {
+        ErhaiClusterInfo *c = &out->clusters[d];
+        double max = 0;
+        c->freqValid = [_clusterFreq read:&c->mhz at:d];
+        BOOL hasMax = [_clusterMaxFreq read:&max at:d];
+        if (![_clusterLimitFreq read:&c->limitMhz at:d]) c->limitMhz = max;
+        order[d] = hasMax ? max : c->mhz;
+    }
+    // Fastest first, the order of hw.perflevelN and of the profile's names.
+    for (NSUInteger i = 0; i < n; ++i) {
+        for (NSUInteger j = i + 1; j < n; ++j) {
+            if (order[j] > order[i]) {
+                double o = order[i]; order[i] = order[j]; order[j] = o;
+                ErhaiClusterInfo t = out->clusters[i]; out->clusters[i] = out->clusters[j]; out->clusters[j] = t;
+            }
+        }
+    }
+    out->clusterCount = (unsigned)n;
+    for (unsigned i = 0; i < n; ++i) {
+        out->clusters[i].nameIndex = i;
+        out->clusters[i].cores = _perfLevelCount == n ? _perfLevelCores[i] : 0;
+    }
+}
+
+- (ErhaiMenuDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(const char *)primaryIf {
     ErhaiMenuDetails out = {0};
+    if ([_clusterFreq count]) out.available |= ErhaiAvailableClusterFreq;
+    if ([_cpuTemp count]) out.available |= ErhaiAvailableCpuTemp;
+    if ([_speedLimit count]) out.available |= ErhaiAvailableSpeedLimit;
+    if ([_gpuMaxFreq count]) out.available |= ErhaiAvailableGpuFreq;
+    if ([_brightness count]) out.available |= ErhaiAvailableBrightness;
 
-    if (!_thermal) {
-        _thermal = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Thermal"));
+    if (what & ErhaiDetailClusters) [self sampleClustersInto:&out];
+    if (what & ErhaiDetailCpuTemp) out.cpuTempValid = [_cpuTemp read:&out.cpuTempC];
+    if (what & ErhaiDetailSpeedLimit) out.speedLimitValid = [_speedLimit read:&out.speedLimitPct];
+
+    if (what & ErhaiDetailLoad) {
+        out.loadValid = getloadavg(out.load, 3) >= 3;
     }
-    io_service_t thermal = _thermal;
-    if (thermal) {
-        for (unsigned d = 0; d < kErhaiMaxClusters; ++d) {
-            char curKey[32], maxKey[32], ceilKey[32], hotKey[32];
-            snprintf(curKey, sizeof(curKey), "cpu%u-current-khz", d);
-            snprintf(maxKey, sizeof(maxKey), "cpu%u-max-khz", d);
-            snprintf(ceilKey, sizeof(ceilKey), "cpu%u-ceiling-khz", d);
-            snprintf(hotKey, sizeof(hotKey), "cpu%u-hottest-deci-c", d);
-            CFStringRef cfCur = CFStringCreateWithCString(kCFAllocatorDefault, curKey, kCFStringEncodingUTF8);
-            CFStringRef cfMax = CFStringCreateWithCString(kCFAllocatorDefault, maxKey, kCFStringEncodingUTF8);
-            CFStringRef cfCeil = CFStringCreateWithCString(kCFAllocatorDefault, ceilKey, kCFStringEncodingUTF8);
-            CFStringRef cfHot = CFStringCreateWithCString(kCFAllocatorDefault, hotKey, kCFStringEncodingUTF8);
-            int64_t cur = 0, mx = 0, cl = 0, hot = 0;
-            BOOL hasCur = cfCur && regReadInt64(thermal, cfCur, &cur);
-            BOOL hasMax = cfMax && regReadInt64(thermal, cfMax, &mx);
-            BOOL hasCeil = cfCeil && regReadInt64(thermal, cfCeil, &cl);
-            BOOL hasHot = cfHot && regReadInt64(thermal, cfHot, &hot);
-            if (cfCur) CFRelease(cfCur);
-            if (cfMax) CFRelease(cfMax);
-            if (cfCeil) CFRelease(cfCeil);
-            if (cfHot) CFRelease(cfHot);
-            if (hasCur || hasMax) {
-                ErhaiClusterInfo *c = &out.clusters[out.clusterCount++];
-                c->currentKhz = hasCur && cur > 0 ? (uint32_t)cur : 0;
-                c->maxKhz = hasMax && mx > 0 ? (uint32_t)mx : 0;
-                c->ceilingKhz = hasCeil && cl > 0 ? (uint32_t)cl : c->maxKhz;
-                if (hasHot) {
-                    int64_t deciC = signExtend32IfNeeded(hot);
-                    if (deciC > -200 && deciC < 1500) {
-                        c->tempValid = YES;
-                        c->tempC = (double)deciC / 10.0;
-                    }
-                }
-                c->valid = hasCur && cur > 0;
+
+    if (what & ErhaiDetailMemory) {
+        struct xsw_usage xsw = {0};
+        size_t xswSize = sizeof(xsw);
+        if (sysctlbyname("vm.swapusage", &xsw, &xswSize, NULL, 0) == 0 && xswSize >= sizeof(xsw)) {
+            out.swapValid = YES;
+            out.swapUsedBytes = xsw.xsu_used;
+        }
+        int pressure = 0;
+        if (readSysctlInt("kern.memorystatus_vm_pressure_level", &pressure)) {
+            out.pressureValid = YES;
+            out.pressureLevel = pressure;
+        }
+    }
+
+    if (what & ErhaiDetailAddresses) [self sampleIPv4AddressesInto:&out primaryInterface:primaryIf];
+
+    if (what & ErhaiDetailHardware) {
+        if ([_gpuMaxFreq read:&out.gpuMaxMhz]) {
+            out.gpuFreqValid = YES;
+            if (![_gpuLimitFreq read:&out.gpuLimitMhz]) out.gpuLimitMhz = out.gpuMaxMhz;
+        }
+
+        CGDisplayModeRef dmode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+        if (dmode) {
+            size_t pw = CGDisplayModeGetPixelWidth(dmode);
+            size_t ph = CGDisplayModeGetPixelHeight(dmode);
+            if (pw > 0 && ph > 0) {
+                out.displayValid = YES;
+                out.displayWidthPx = (uint32_t)pw;
+                out.displayHeightPx = (uint32_t)ph;
+                out.displayRefreshHz = CGDisplayModeGetRefreshRate(dmode);
+            }
+            CGDisplayModeRelease(dmode);
+        }
+        double hz = 0;
+        if ([_refreshRate read:&hz] && hz > 0) out.displayRefreshHz = hz;
+        out.brightnessValid = [_brightness read:&out.brightnessPct];
+
+        struct statfs fs;
+        if (statfs("/System/Volumes/Data", &fs) == 0 || statfs("/", &fs) == 0) {
+            uint64_t bsize = (uint64_t)fs.f_bsize;
+            uint64_t total = (uint64_t)fs.f_blocks * bsize;
+            uint64_t avail = (uint64_t)fs.f_bavail * bsize;
+            if (total > 0) {
+                out.storageValid = YES;
+                out.storageTotalBytes = total;
+                out.storageUsedBytes = total > avail ? (total - avail) : 0;
             }
         }
 
-        int64_t rawDeciC = 0;
-        if (regReadInt64(thermal, CFSTR("hottest-cpu-deci-c"), &rawDeciC)) {
-            int64_t deciC = signExtend32IfNeeded(rawDeciC);
-            if (deciC > -200 && deciC < 1500) {
-                out.cpuTempValid = YES;
-                out.cpuTempC = (double)deciC / 10.0;
+        struct timeval bt = {0};
+        size_t btSize = sizeof(bt);
+        if (sysctlbyname("kern.boottime", &bt, &btSize, NULL, 0) == 0 && bt.tv_sec > 0) {
+            time_t nowSec = time(NULL);
+            if (nowSec > bt.tv_sec) {
+                out.uptimeValid = YES;
+                out.uptimeSeconds = (uint64_t)(nowSec - bt.tv_sec);
             }
         }
-
-        int64_t limitPct = 0;
-        if (regReadInt64(thermal, CFSTR("cpu-speed-limit"), &limitPct) && limitPct >= 0 && limitPct <= 100) {
-            out.speedLimitValid = YES;
-            out.cpuSpeedLimitPct = (uint32_t)limitPct;
-        }
+        size_t relSize = sizeof(out.kernelRelease) - 1;
+        (void)sysctlbyname("kern.osrelease", out.kernelRelease, &relSize, NULL, 0);
     }
-
-    // Sort domains descending by maxKhz (fallback currentKhz) so Prime comes first (e.g. 3.51 / 1.56 GHz).
-    if (out.clusterCount > 1) {
-        for (unsigned i = 0; i < out.clusterCount; ++i) {
-            for (unsigned j = i + 1; j < out.clusterCount; ++j) {
-                uint32_t ki = clusterSortKey(&out.clusters[i]);
-                uint32_t kj = clusterSortKey(&out.clusters[j]);
-                if (kj > ki || (kj == ki && out.clusters[j].currentKhz > out.clusters[i].currentKhz)) {
-                    ErhaiClusterInfo tmp = out.clusters[i];
-                    out.clusters[i] = out.clusters[j];
-                    out.clusters[j] = tmp;
-                }
-            }
-        }
-    }
-    if (out.clusterCount > 0) {
-        if (_perfLevelCount == out.clusterCount) {
-            for (unsigned p = 0; p < _perfLevelCount; ++p) {
-                out.clusters[p].cores = _perfLevelCores[p];
-            }
-        } else if (out.clusterCount == 1 && _totalPhysicalCores > 0) {
-            out.clusters[0].cores = _totalPhysicalCores;
-        }
-    }
-
-    int mode = 0;
-    if (readSysctlInt("kern.erhai_cpu.mode", &mode)) {
-        out.cpuModeValid = YES;
-        out.cpuMode = mode;
-    }
-
-    double loads[3] = {0};
-    if (getloadavg(loads, 3) >= 3) {
-        out.loadValid = YES;
-        out.load1m = loads[0];
-        out.load5m = loads[1];
-        out.load15m = loads[2];
-    }
-
-    struct xsw_usage xsw = {0};
-    size_t xswSize = sizeof(xsw);
-    if (sysctlbyname("vm.swapusage", &xsw, &xswSize, NULL, 0) == 0 && xswSize >= sizeof(xsw)) {
-        out.swapValid = YES;
-        out.swapUsedBytes = xsw.xsu_used;
-        out.swapTotalBytes = xsw.xsu_total;
-    }
-
-    int pressure = 0;
-    if (readSysctlInt("kern.memorystatus_vm_pressure_level", &pressure)) {
-        out.pressureValid = YES;
-        out.pressureLevel = pressure;
-    }
-
-    [self sampleIPv4AddressesInto:&out primaryInterface:primaryIf];
-
-    int gpuAvail = 0, gpuUser = 0, gpuIrq = 0;
-    if (readSysctlInt("machdep.sm8750_gpu_max_available_mhz", &gpuAvail) && gpuAvail > 0) {
-        out.gpuValid = YES;
-        out.gpuMaxMhz = (uint32_t)gpuAvail;
-        if (readSysctlInt("machdep.sm8750_gpu_max_mhz", &gpuUser) && gpuUser > 0) {
-            out.gpuCeilingMhz = (uint32_t)gpuUser;
-        } else {
-            out.gpuCeilingMhz = out.gpuMaxMhz;
-        }
-        if (readSysctlInt("machdep.sm8750_gpu_irq_active", &gpuIrq)) {
-            out.gpuIrqActive = (gpuIrq != 0);
-        }
-    }
-
-    CGDisplayModeRef dmode = CGDisplayCopyDisplayMode(CGMainDisplayID());
-    if (dmode) {
-        size_t pw = CGDisplayModeGetPixelWidth(dmode);
-        size_t ph = CGDisplayModeGetPixelHeight(dmode);
-        double hz = CGDisplayModeGetRefreshRate(dmode);
-        if (pw > 0 && ph > 0) {
-            out.displayValid = YES;
-            out.displayWidthPx = (uint32_t)pw;
-            out.displayHeightPx = (uint32_t)ph;
-            out.displayRefreshHz = hz > 1.0 ? (uint32_t)llround(hz) : 0;
-        }
-        CGDisplayModeRelease(dmode);
-    }
-    if (!_dpu) {
-        _dpu = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Dpu"));
-    }
-    if (_dpu) {
-        int64_t dpuHz = 0;
-        if (regReadInt64(_dpu, CFSTR("sm8750-dpu-refresh-hz"), &dpuHz) && dpuHz > 0) {
-            out.displayValid = YES;
-            out.displayRefreshHz = (uint32_t)dpuHz;
-        }
-    }
-
-    if (!_backlight) {
-        _backlight = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiBacklight"));
-    }
-    if (_backlight) {
-        CFTypeRef dpRef = IORegistryEntryCreateCFProperty(_backlight, CFSTR("IODisplayParameters"),
-                                                          kCFAllocatorDefault, 0);
-        if (dpRef && CFGetTypeID(dpRef) == CFDictionaryGetTypeID()) {
-            CFTypeRef bRef = CFDictionaryGetValue((CFDictionaryRef)dpRef, CFSTR("brightness"));
-            if (bRef && CFGetTypeID(bRef) == CFDictionaryGetTypeID()) {
-                CFDictionaryRef bDict = (CFDictionaryRef)bRef;
-                int64_t val = 0, bmax = 0;
-                if (cfReadInt64(bDict, CFSTR("value"), &val) &&
-                    cfReadInt64(bDict, CFSTR("max"), &bmax) && bmax > 0) {
-                    int pct = (int)llround(100.0 * (double)val / (double)bmax);
-                    if (pct < 0) pct = 0;
-                    if (pct > 100) pct = 100;
-                    out.backlightValid = YES;
-                    out.backlightPct = pct;
-                }
-            }
-        }
-        if (dpRef) CFRelease(dpRef);
-    }
-
-    struct statfs fs;
-    if (statfs("/System/Volumes/Data", &fs) == 0 || statfs("/", &fs) == 0) {
-        uint64_t bsize = (uint64_t)fs.f_bsize;
-        uint64_t total = (uint64_t)fs.f_blocks * bsize;
-        uint64_t avail = (uint64_t)fs.f_bavail * bsize;
-        if (total > 0) {
-            out.storageValid = YES;
-            out.storageTotalBytes = total;
-            out.storageAvailBytes = avail;
-            out.storageUsedBytes = total > avail ? (total - avail) : 0;
-        }
-    }
-
-    struct timeval bt = {0};
-    size_t btSize = sizeof(bt);
-    if (sysctlbyname("kern.boottime", &bt, &btSize, NULL, 0) == 0 && bt.tv_sec > 0) {
-        time_t nowSec = time(NULL);
-        if (nowSec > bt.tv_sec) {
-            out.uptimeValid = YES;
-            out.uptimeSeconds = (uint64_t)(nowSec - bt.tv_sec);
-        }
-    }
-    (void)readSysctlStr("kern.osrelease", out.kernelRelease, sizeof(out.kernelRelease));
-
-    io_service_t usbHost = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750UsbHost"));
-    if (usbHost) {
-        int64_t step = 0;
-        if (regReadInt64(usbHost, CFSTR("sm8750-usbhost-last-step"), &step) && step > 0 && step < 256) {
-            out.lastResetUsbStep = (uint32_t)step;
-        }
-        IOObjectRelease(usbHost);
-    }
-
     return out;
 }
 
@@ -688,7 +674,6 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
     BOOL rawExt = NO, ext = NO;
     BOOL hasRawExt = regReadBool(batt, CFSTR("AppleRawExternalConnected"), &rawExt);
     BOOL hasExt = regReadBool(batt, CFSTR(kIOPMPSExternalConnectedKey), &ext);
-    out.externalConnected = hasExt ? ext : rawExt;
     out.online = hasRawExt ? rawExt : ext;
     (void)regReadBool(batt, CFSTR(kIOPMPSIsChargingKey), &out.charging);
     (void)regReadBool(batt, CFSTR("FullyCharged"), &out.fullyCharged);
@@ -709,11 +694,13 @@ static uint32_t clusterSortKey(const ErhaiClusterInfo *c) {
     }
     if (telRef) CFRelease(telRef);
 
+    BOOL installed = YES;
+    out.batteryInstalled = regReadBool(batt, CFSTR(kIOPMPSBatteryInstalledKey), &installed) ? installed : YES;
     out.valid = hasRawExt || hasExt || out.telemetryValid;
 
     if (full) {
         int64_t curCap = 0, maxCap = 100, volt = 0, amp = 0, temp = 0, ttf = 65535, tte = 65535;
-        if (regReadInt64(batt, CFSTR(kIOPMPSCurrentCapacityKey), &curCap)) {
+        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSCurrentCapacityKey), &curCap)) {
             if (regReadInt64(batt, CFSTR(kIOPMPSMaxCapacityKey), &maxCap) && maxCap > 0 && maxCap != 100) {
                 out.percent = (int)((curCap * 100 + maxCap / 2) / maxCap);
             } else {

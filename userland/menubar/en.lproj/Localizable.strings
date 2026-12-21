@@ -2,7 +2,7 @@
 "header.expand.tip" = "Expand / Collapse All Hardware & System Parameters";
 "header.customize.tip" = "Customize Menu Bar & Panel";
 "header.more.tip" = "More Options";
-"panel.empty.hint" = "All modules hidden — click sliders above to enable";
+"panel.empty.hint" = "All modules hidden — click to choose what to show";
 "panel.expand.more" = "Show All Parameters";
 "panel.expand.less" = "Hide Parameters";
 
@@ -10,11 +10,6 @@
 "panel.cpu.userSys" = "User %d%% · Sys %d%%";
 "panel.cpu.kv.load" = "Load";
 "panel.cpu.kv.split" = "Split";
-"panel.cpu.kv.prime" = "2P Prime";
-"panel.cpu.kv.perf" = "6E Perf";
-"panel.cpu.gov.boot" = "Boot";
-"panel.cpu.gov.fixed" = "Fixed";
-"panel.cpu.gov.load" = "Schedutil";
 
 "panel.mem.title" = "Memory";
 "panel.mem.kv.app" = "App";
@@ -51,15 +46,10 @@
 "panel.power.kv.battSys" = "Batt / Sys";
 "panel.power.kv.thermal" = "Thermal";
 "panel.power.val.battSys" = "Batt %@%.1f W · Sys %.1f W";
-"panel.power.val.therm" = "CPU %.0f°C · Cap %u%% · %@";
 
 "panel.hw.title" = "Hardware & System";
-"panel.hw.kv.gfx" = "GPU & Display";
-"panel.hw.kv.ufs" = "Backlight / Data";
 "panel.hw.kv.sys" = "Uptime";
 "panel.hw.uptimeFmt" = "Up %@ · XNU %@";
-"panel.hw.usbResetFmt" = "last reset at USB step %u";
-"panel.hw.usbResetPanicFmt" = "last reset at USB step %u (panic)";
 
 "power.timeToFullMin" = "~%u min to full";
 "power.timeToFullHr" = "~%uh %um to full";
@@ -77,15 +67,7 @@
 
 "panel.switch.pending" = "Next Boot: %@";
 "panel.switch.cancel" = "Cancel";
-"panel.switch.ubuntu" = "Restart to Ubuntu";
-"panel.switch.android" = "Restart to Android";
-"panel.switch.fastboot" = "Restart to Fastboot";
 
-"switch.target.linux" = "Ubuntu";
-"switch.target.android" = "Android";
-"switch.target.macos" = "macOS";
-"switch.target.menu" = "Boot Menu";
-"switch.target.fastboot" = "Fastboot";
 "switch.confirmTitle" = "Restart to %@?";
 "switch.confirmBody" = "macOS will restart normally; apps with unsaved work will prompt you to save.";
 "switch.confirmButton" = "Restart";
@@ -118,7 +100,6 @@
 "cust.done" = "Done";
 
 "admin.customize" = "Customize Display…";
-"admin.lockRotation" = "Lock Rotation";
 
 "update.check" = "Check for Updates";
 "update.checking" = "Checking for Updates…";
@@ -127,19 +108,56 @@
 "update.failed" = "Update Check Failed — Retry";
 "update.changelog" = "Release Notes…";
 
-"changelog.title" = "Release Notes";
+"changelog.title" = "%@ Release Notes";
 "changelog.loading" = "Loading release notes…";
 "changelog.emptyBody" = "No release notes provided.";
 "changelog.fetchFailed" = "Unable to reach GitHub Releases. Check your network connection and try again.";
 "changelog.notFoundForVersion" = "No release entry found for version %@.";
-"changelog.upgradeHint" = "To upgrade, run `tools/install update` on your computer.";
 "changelog.upgradeGuide" = "Upgrade Guide…";
 "changelog.releasesPage" = "Releases Page…";
 
-"about.menu" = "About onepluspad-2pro-macos";
-"about.author" = "Author: yzddmr6";
+"about.menu" = "About ErhaiStatus";
+"about.author" = "Author: %@";
 "about.license" = "License: BSD-2-Clause-Patent";
 "about.project" = "Project: ";
 "about.notices" = "Third-party notices: ";
 
 "app.quit" = "Quit";
+
+"header.platformVersion" = "Port v%@";
+"control.on" = "On";
+"control.off" = "Off";
+"control.needsAuth" = "Needs Permission";
+"control.needsAuth.tip" = "Allow ErhaiStatus in System Settings > Privacy & Security > Accessibility. After an update, turn it off and on again there.";
+"control.keepAwake" = "Keep Awake";
+"control.reverseMouse" = "Reverse Mouse";
+"control.reverseTrackpad" = "Reverse Trackpad";
+"panel.cpu.cluster" = "Cluster %u";
+"panel.cpu.cores" = "%u cores";
+"cluster.Super" = "Super";
+"cluster.Performance" = "Perf";
+"cluster.Efficiency" = "Eff";
+"panel.net.ethernet" = "Ethernet";
+"panel.power.externalOnly" = "External Power";
+"panel.power.systemBadge" = "System %@";
+"panel.power.val.cpuTemp" = "CPU %.0f°C";
+"panel.power.val.cap" = "Cap %.0f%%";
+"panel.hw.kv.gpu" = "GPU";
+"panel.hw.kv.display" = "Display";
+"panel.hw.kv.storage" = "Storage";
+"panel.hw.brightness" = "Brightness %.0f%%";
+"panel.hw.storageFmt" = "%@ used of %@";
+"panel.switch.restartTo" = "Restart to %@";
+"cust.controls.section" = "Quick Controls";
+"cust.controls.panel" = "Panel";
+"cust.controls.bar" = "Menu Bar";
+"cust.launchAtLogin" = "Open at Login";
+"cust.profile.device" = "Profile: %@ (from %@)";
+"cust.profile.generic" = "Generic Mac defaults";
+"version.dev" = "Development";
+"version.devCommit" = "Development · %@";
+"changelog.toolHint" = "To update, download the new version from the releases page.";
+"changelog.platformHint" = "To update, follow the upgrade guide.";
+"changelog.development" = "This is a development build; see the releases page for published versions.";
+"about.profile" = "Device profile";
+"about.noticesLink" = "Third-party notices";

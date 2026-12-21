@@ -298,48 +298,6 @@ static void test_bar_layer_commit_plan(void) {
     assert(st.width == 210.0);
 }
 
-static void test_switch_card_layout(void) {
-    /* 1. Single macOS (no Ubuntu, no Android): full-width Fastboot button. */
-    ErhaiSwitchCardLayout l = erhai_compute_switch_layout(false, false, false);
-    assert(l.show_card && !l.show_linux && !l.show_android && l.show_fastboot);
-    assert(l.card_height == 48.0 && l.fastboot_x == 12.0 && l.fastboot_y == 9.0 && l.fastboot_w == 312.0);
-    l = erhai_compute_switch_layout(false, false, true);
-    assert(l.show_card && !l.show_linux && !l.show_android && l.show_fastboot);
-    assert(l.card_height == 80.0 && l.fastboot_x == 12.0 && l.fastboot_y == 41.0 && l.fastboot_w == 312.0);
-
-    /* 2. Ubuntu + macOS: side-by-side Ubuntu and Fastboot buttons. */
-    l = erhai_compute_switch_layout(true, false, false);
-    assert(l.show_card && l.show_linux && !l.show_android && l.show_fastboot);
-    assert(l.card_height == 48.0 && l.linux_x == 12.0 && l.linux_y == 9.0 && l.linux_w == 152.0);
-    assert(l.fastboot_x == 172.0 && l.fastboot_y == 9.0 && l.fastboot_w == 152.0);
-    l = erhai_compute_switch_layout(true, false, true);
-    assert(l.show_card && l.show_linux && !l.show_android && l.show_fastboot);
-    assert(l.card_height == 80.0 && l.linux_x == 12.0 && l.linux_y == 41.0 && l.linux_w == 152.0);
-    assert(l.fastboot_x == 172.0 && l.fastboot_y == 41.0 && l.fastboot_w == 152.0);
-
-    /* 3. Android + macOS: side-by-side Android and Fastboot buttons. */
-    l = erhai_compute_switch_layout(false, true, false);
-    assert(l.show_card && !l.show_linux && l.show_android && l.show_fastboot);
-    assert(l.card_height == 48.0 && l.android_x == 12.0 && l.android_y == 9.0 && l.android_w == 152.0);
-    assert(l.fastboot_x == 172.0 && l.fastboot_y == 9.0 && l.fastboot_w == 152.0);
-    l = erhai_compute_switch_layout(false, true, true);
-    assert(l.show_card && !l.show_linux && l.show_android && l.show_fastboot);
-    assert(l.card_height == 80.0 && l.android_x == 12.0 && l.android_y == 41.0 && l.android_w == 152.0);
-    assert(l.fastboot_x == 172.0 && l.fastboot_y == 41.0 && l.fastboot_w == 152.0);
-
-    /* 4. Triple-OS: Ubuntu & Android on row 1, full-width Fastboot on row 2. */
-    l = erhai_compute_switch_layout(true, true, false);
-    assert(l.show_card && l.show_linux && l.show_android && l.show_fastboot);
-    assert(l.card_height == 86.0 && l.linux_x == 12.0 && l.linux_y == 9.0 && l.linux_w == 152.0);
-    assert(l.android_x == 172.0 && l.android_y == 9.0 && l.android_w == 152.0);
-    assert(l.fastboot_x == 12.0 && l.fastboot_y == 47.0 && l.fastboot_w == 312.0);
-    l = erhai_compute_switch_layout(true, true, true);
-    assert(l.show_card && l.show_linux && l.show_android && l.show_fastboot);
-    assert(l.card_height == 118.0 && l.linux_x == 12.0 && l.linux_y == 41.0 && l.linux_w == 152.0);
-    assert(l.android_x == 172.0 && l.android_y == 41.0 && l.android_w == 152.0);
-    assert(l.fastboot_x == 12.0 && l.fastboot_y == 79.0 && l.fastboot_w == 312.0);
-}
-
 int main(void) {
     test_net_rate_computation();
     test_net_rate_formatting();
@@ -347,7 +305,6 @@ int main(void) {
     test_sparkline_ring_and_helpers();
     test_rt_iflist2_heterogeneous_records();
     test_bar_layer_commit_plan();
-    test_switch_card_layout();
     puts("format_test: passed");
     return 0;
 }

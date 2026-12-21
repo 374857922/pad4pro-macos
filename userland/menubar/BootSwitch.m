@@ -1,54 +1,33 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// OS switch support for ErhaiStatus: reads OS presence without touching any
-// block device write path, sets ErhaiBootMailbox "request-next", and triggers
-// a normal macOS restart via loginwindow kAERestart.
 #import "BootSwitch.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreServices/CoreServices.h>
-#include <IOKit/IOKitKeys.h>
-#include <IOKit/IOKitLib.h>
-#include <string.h>
 
-static NSString *canonicalSwitchTarget(NSString *target) {
-    NSString *lower = [target lowercaseString];
-    if ([lower isEqualToString:@"linux"] || [lower isEqualToString:@"ubuntu"]) return @"linux";
-    if ([lower isEqualToString:@"android"]) return @"android";
-    if ([lower isEqualToString:@"fastboot"]) return @"fastboot";
-    if ([lower isEqualToString:@"none"]) return @"none";
-    return nil;
+static CFTypeRef copyProperty(ErhaiBootSwitchSpec *spec, NSString *key) {
+    io_service_t svc = spec.service.service;
+    return svc ? IORegistryEntryCreateCFProperty(svc, (__bridge CFStringRef)key, kCFAllocatorDefault, 0) : NULL;
 }
 
-static BOOL readMailboxBool(CFStringRef key) {
-    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiBootMailbox"));
-    if (!svc) return NO;
-    CFTypeRef prop = IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0);
-    IOObjectRelease(svc);
-    if (!prop) return NO;
-    BOOL have = CFGetTypeID(prop) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)prop);
-    CFRelease(prop);
-    return have;
-}
-
-BOOL erhaiHaveLinux(void) {
-    return readMailboxBool(CFSTR("have-linux"));
-}
-
-BOOL erhaiHaveAndroid(void) {
-    return readMailboxBool(CFSTR("have-android"));
-}
-
-NSString *erhaiPendingNext(void) {
-    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiBootMailbox"));
-    if (!svc) return nil;
-    CFTypeRef prop = IORegistryEntryCreateCFProperty(svc, CFSTR("pending-next"), kCFAllocatorDefault, 0);
-    IOObjectRelease(svc);
-    if (!prop) return nil;
-    NSString *result = nil;
-    if (CFGetTypeID(prop) == CFStringGetTypeID()) {
-        result = [(__bridge NSString *)prop copy];
+NSArray<ErhaiBootTarget *> *ErhaiBootTargetsPresent(ErhaiBootSwitchSpec *spec) {
+    if (!spec.service.service) return @[];
+    NSMutableArray *present = [NSMutableArray array];
+    for (ErhaiBootTarget *target in spec.targets) {
+        if (target.presentKey) {
+            CFTypeRef v = copyProperty(spec, target.presentKey);
+            BOOL have = v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue(v);
+            if (v) CFRelease(v);
+            if (!have) continue;
+        }
+        [present addObject:target];
     }
-    CFRelease(prop);
-    return result.length > 0 ? result : nil;
+    return present;
+}
+
+NSString *ErhaiBootPending(ErhaiBootSwitchSpec *spec) {
+    CFTypeRef v = copyProperty(spec, spec.pendingKey);
+    NSString *pending = v && CFGetTypeID(v) == CFStringGetTypeID() ? [(__bridge NSString *)v copy] : nil;
+    if (v) CFRelease(v);
+    return pending.length > 0 ? pending : nil;
 }
 
 static OSStatus sendLoginWindowRestart(void) {
@@ -68,35 +47,24 @@ static OSStatus sendLoginWindowRestart(void) {
     return err;
 }
 
-BOOL erhaiPerformSwitch(NSString *target, BOOL restart, NSString **errorOut) {
-    NSString *canonical = canonicalSwitchTarget(target);
-    if (!canonical) {
-        if (errorOut) *errorOut = [NSString stringWithFormat:@"Unknown boot target '%@'", target];
-        return NO;
-    }
-
-    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiBootMailbox"));
+BOOL ErhaiBootRequest(ErhaiBootSwitchSpec *spec, NSString *value, BOOL restart, NSString **error) {
+    io_service_t svc = spec.service.service;
     if (!svc) {
-        if (errorOut) *errorOut = @"ErhaiBootMailbox kernel service is not available";
+        if (error) *error = [NSString stringWithFormat:@"%@ is not available", spec.service.className];
         return NO;
     }
-
-    NSDictionary *props = @{ @"request-next": canonical };
-    kern_return_t kr = IORegistryEntrySetCFProperties(svc, (__bridge CFDictionaryRef)props);
-    IOObjectRelease(svc);
+    kern_return_t kr = IORegistryEntrySetCFProperties(svc, (__bridge CFDictionaryRef)@{ spec.requestKey: value });
     if (kr != KERN_SUCCESS) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"ErhaiBootMailbox rejected request-next=%@ (0x%x)", canonical, kr];
+        if (error) {
+            *error = [NSString stringWithFormat:@"%@ rejected %@=%@ (0x%x)", spec.service.className, spec.requestKey,
+                      value, kr];
         }
         return NO;
     }
-
-    if (restart && ![canonical isEqualToString:@"none"]) {
+    if (restart) {
         OSStatus err = sendLoginWindowRestart();
         if (err != noErr) {
-            if (errorOut) {
-                *errorOut = [NSString stringWithFormat:@"Failed to send restart event to loginwindow (%d)", (int)err];
-            }
+            if (error) *error = [NSString stringWithFormat:@"Failed to send restart event to loginwindow (%d)", (int)err];
             return NO;
         }
     }

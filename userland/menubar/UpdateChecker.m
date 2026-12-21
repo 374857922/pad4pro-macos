@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// GitHub Releases update checker and Markdown changelog NSPanel.
+// GitHub Releases update checker and Markdown release notes NSPanel.
 // Uses an ephemeral NSURLSession with fixed, non-identifying headers and no cookies or disk cache.
 #import "UpdateChecker.h"
 #import "ErhaiVersion.h"
 
-static NSString *const kReleasesEndpoint =
-    @"https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases?per_page=10";
-static NSString *const kReleasesWebURL =
-    @"https://github.com/yzddmr6/onepluspad-2pro-macos/releases";
-static NSString *const kLastCheckDefaultsKey = @"LastUpdateCheckTimestamp";
 static const NSTimeInterval kAutoCheckIntervalSec = 86400.0;
 
 static NSString *L(NSString *key) {
     return NSLocalizedString(key, nil);
-}
-
-static BOOL isChineseLocalization(void) {
-    NSString *lang = [[NSBundle mainBundle] preferredLocalizations].firstObject;
-    return [lang hasPrefix:@"zh"];
 }
 
 static NSString *stripLeadingV(NSString *tag) {
@@ -127,6 +117,12 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 
 @implementation ErhaiUpdateController {
     NSString *_currentVersion;
+    NSString *_title;
+    NSString *_hint;
+    NSString *_upgradeURL;
+    NSString *_releasesURL;
+    NSString *_endpoint;
+    NSString *_lastCheckKey;
     NSURLSession *_session;
     NSURLSessionDataTask *_task;
     NSArray<ErhaiReleaseEntry *> *_newerReleases;
@@ -138,10 +134,20 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     NSTextView *_textView;
 }
 
-- (instancetype)initWithCurrentVersion:(NSString *)currentVersion {
+- (instancetype)initWithRepository:(NSString *)repository
+                    currentVersion:(NSString *)currentVersion
+                             title:(NSString *)title
+                              hint:(NSString *)hint
+                        upgradeURL:(NSString *)upgradeURL {
     self = [super init];
     if (!self) return nil;
-    _currentVersion = [currentVersion copy] ?: @"0.0.0";
+    _currentVersion = [currentVersion copy];
+    _title = [title copy];
+    _hint = [hint copy];
+    _upgradeURL = [upgradeURL copy];
+    _releasesURL = [NSString stringWithFormat:@"https://github.com/%@/releases", repository];
+    _endpoint = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=10", repository];
+    _lastCheckKey = [@"LastUpdateCheck." stringByAppendingString:repository];
     _state = ErhaiUpdateStateIdle;
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -153,7 +159,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     cfg.HTTPAdditionalHeaders = @{
         @"Accept": @"application/vnd.github+json",
-        @"User-Agent": @"onepluspad-2pro-macos",
+        @"User-Agent": @"ErhaiStatus",
         @"Accept-Language": @"en",
     };
     _session = [NSURLSession sessionWithConfiguration:cfg];
@@ -175,8 +181,8 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 }
 
 - (void)checkIfDue {
-    if (_state == ErhaiUpdateStateChecking) return;
-    double last = [[NSUserDefaults standardUserDefaults] doubleForKey:kLastCheckDefaultsKey];
+    if (_state == ErhaiUpdateStateChecking || !_currentVersion) return;
+    double last = [[NSUserDefaults standardUserDefaults] doubleForKey:_lastCheckKey];
     double now = [[NSDate date] timeIntervalSince1970];
     if (last > 0 && (now - last) < kAutoCheckIntervalSec) return;
     [self checkNow];
@@ -186,7 +192,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     if (_state == ErhaiUpdateStateChecking) return;
     [self setState:ErhaiUpdateStateChecking];
 
-    NSURL *url = [NSURL URLWithString:kReleasesEndpoint];
+    NSURL *url = [NSURL URLWithString:_endpoint];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"GET";
     req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
@@ -216,7 +222,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
         return;
     }
 
-    const char *curCStr = _currentVersion.UTF8String;
+    const char *curCStr = _currentVersion.UTF8String ?: "";
     NSMutableArray<ErhaiReleaseEntry *> *newer = [NSMutableArray array];
     ErhaiReleaseEntry *currentMatch = nil;
 
@@ -232,7 +238,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
         entry.displayVersion = stripLeadingV(tag);
         entry.name = [dict[@"name"] isKindOfClass:[NSString class]] ? dict[@"name"] : tag;
         entry.body = [dict[@"body"] isKindOfClass:[NSString class]] ? dict[@"body"] : @"";
-        entry.htmlURL = [dict[@"html_url"] isKindOfClass:[NSString class]] ? dict[@"html_url"] : kReleasesWebURL;
+        entry.htmlURL = [dict[@"html_url"] isKindOfClass:[NSString class]] ? dict[@"html_url"] : _releasesURL;
 
         bool ok = false;
         int cmp = erhai_version_compare_strings(tag.UTF8String, curCStr, &ok);
@@ -253,10 +259,10 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 
     _newerReleases = newer;
     _currentRelease = currentMatch;
-    _latestReleaseURL = newer.firstObject.htmlURL ?: currentMatch.htmlURL ?: kReleasesWebURL;
+    _latestReleaseURL = newer.firstObject.htmlURL ?: currentMatch.htmlURL ?: _releasesURL;
     _hasFetched = YES;
     [[NSUserDefaults standardUserDefaults] setDouble:[[NSDate date] timeIntervalSince1970]
-                                              forKey:kLastCheckDefaultsKey];
+                                              forKey:_lastCheckKey];
 
     [self setState:newer.count > 0 ? ErhaiUpdateStateAvailable : ErhaiUpdateStateUpToDate];
 }
@@ -269,7 +275,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
                                                    NSWindowStyleMaskResizable)
                                           backing:NSBackingStoreBuffered
                                             defer:NO];
-    _panel.title = L(@"changelog.title");
+    _panel.title = [NSString stringWithFormat:L(@"changelog.title"), _title];
     _panel.minSize = NSMakeSize(420, 320);
     _panel.releasedWhenClosed = NO;
 
@@ -306,28 +312,32 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     sep.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
     [root addSubview:sep];
 
-    NSTextField *hint = [NSTextField labelWithString:L(@"changelog.upgradeHint")];
+    NSTextField *hint = [NSTextField labelWithString:_hint];
     hint.font = [NSFont systemFontOfSize:12.0];
     hint.textColor = [NSColor secondaryLabelColor];
     hint.frame = NSMakeRect(16, 40, frame.size.width - 32, 18);
     hint.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
     [root addSubview:hint];
 
-    NSButton *guideBtn = [NSButton buttonWithTitle:L(@"changelog.upgradeGuide")
-                                            target:self
-                                            action:@selector(openUpgradeGuide:)];
-    guideBtn.bezelStyle = NSBezelStyleRounded;
-    [guideBtn sizeToFit];
-    guideBtn.frame = NSMakeRect(16, 10, guideBtn.frame.size.width + 8, 24);
-    guideBtn.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
-    [root addSubview:guideBtn];
+    CGFloat buttonX = 16;
+    if (_upgradeURL) {
+        NSButton *guideBtn = [NSButton buttonWithTitle:L(@"changelog.upgradeGuide")
+                                                target:self
+                                                action:@selector(openUpgradeGuide:)];
+        guideBtn.bezelStyle = NSBezelStyleRounded;
+        [guideBtn sizeToFit];
+        guideBtn.frame = NSMakeRect(buttonX, 10, guideBtn.frame.size.width + 8, 24);
+        guideBtn.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
+        [root addSubview:guideBtn];
+        buttonX = NSMaxX(guideBtn.frame) + 8;
+    }
 
     NSButton *releasesBtn = [NSButton buttonWithTitle:L(@"changelog.releasesPage")
                                                target:self
                                                action:@selector(openReleasesPage:)];
     releasesBtn.bezelStyle = NSBezelStyleRounded;
     [releasesBtn sizeToFit];
-    releasesBtn.frame = NSMakeRect(NSMaxX(guideBtn.frame) + 8, 10, releasesBtn.frame.size.width + 8, 24);
+    releasesBtn.frame = NSMakeRect(buttonX, 10, releasesBtn.frame.size.width + 8, 24);
     releasesBtn.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
     [root addSubview:releasesBtn];
 
@@ -355,7 +365,8 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     } else if (_state == ErhaiUpdateStateFailed) {
         markdown = L(@"changelog.fetchFailed");
     } else {
-        markdown = [NSString stringWithFormat:L(@"changelog.notFoundForVersion"), _currentVersion];
+        markdown = _currentVersion ? [NSString stringWithFormat:L(@"changelog.notFoundForVersion"), _currentVersion]
+                                   : L(@"changelog.development");
     }
 
     [_textView.textStorage setAttributedString:renderMarkdownDocument(markdown)];
@@ -374,22 +385,13 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 
 - (void)openUpgradeGuide:(id)sender {
     (void)sender;
-    NSURLComponents *comp = [[NSURLComponents alloc] init];
-    comp.scheme = @"https";
-    comp.host = @"github.com";
-    if (isChineseLocalization()) {
-        comp.path = @"/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md";
-        comp.fragment = @"升级";
-    } else {
-        comp.path = @"/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.en.md";
-        comp.fragment = @"upgrade";
-    }
-    if (comp.URL) [[NSWorkspace sharedWorkspace] openURL:comp.URL];
+    NSURL *url = [NSURL URLWithString:_upgradeURL];
+    if (url) [[NSWorkspace sharedWorkspace] openURL:url];
 }
 
 - (void)openReleasesPage:(id)sender {
     (void)sender;
-    NSURL *url = [NSURL URLWithString:_latestReleaseURL ?: kReleasesWebURL];
+    NSURL *url = [NSURL URLWithString:_latestReleaseURL ?: _releasesURL];
     if (url) [[NSWorkspace sharedWorkspace] openURL:url];
 }
 

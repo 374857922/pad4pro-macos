@@ -9,7 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface ErhaiMenuBarRenderer : NSObject
 
-- (instancetype)init;
+// marker: text in the adapter description that marks a fast charger, from the device profile.
+- (instancetype)initWithFastChargeMarker:(nullable NSString *)marker;
 
 // Computes a deduplication key for the current bar state; if unchanged from
 // lastSignature (along with appearance and backing scale), callers can skip
