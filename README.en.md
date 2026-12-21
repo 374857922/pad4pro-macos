@@ -58,7 +58,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | 🟡 | Camera | The front camera is a system camera that FaceTime, Photo Booth, browsers and other apps can use; the rear camera takes photos only through the ErhaiCamera app; fixed focus |
 | ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal |
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
-| ✅ | Menu bar | Clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; quick controls for auto-rotation, keeping awake and reversing mouse and trackpad scrolling separately; restarts into Ubuntu or Android in one click; checks for updates |
+| ✅ | Menu bar | [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus): clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; quick controls for auto-rotation, keeping awake and reversing mouse and trackpad scrolling separately; restarts into Ubuntu or Android in one click; checks for updates |
 | 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, flash drives), including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
 | 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones; requires signing out of the Apple Account on the tablet, and connects only in Everyone mode with a 6-digit code |

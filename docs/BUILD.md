@@ -846,7 +846,7 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 
 `metal` 编译仓内的 Metal 前端和桥接源码（`userland/metal/NativeMetal`）及插件入口（`userland/metal/macOS-DroidVM`），按 `userland/metal/patches/series` 给锁定的 metal2vulkan 打补丁，生成前端、插件入口、错误报告模块和 arm64e Rust 静态桥接库。在线构建从 Rust 官方源取得固定日期的 nightly，按 Cargo.lock 获取 crates；离线时提供 `git/metal2vulkan`、标准的 `rustup/` 和 `cargo/` 缓存。
 
-`turnip-source` 取锁定的上游 Mesa（`pins/kernel-build.lock.toml` 的 `[mesa]`），按 `userland/turnip/patches/series` 的顺序打补丁，再准备原生驱动的 ABI 头文件，输出在 `turnip/mesa` 和 `turnip/abi`；可以提供 `git/mesa` 作本地镜像。`turnip`、`graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O（`utilities` 里的 ErhaiStatus 是 arm64，和普通 Mac 用同一种包），用 `rcodesign` 签名。
+`turnip-source` 取锁定的上游 Mesa（`pins/kernel-build.lock.toml` 的 `[mesa]`），按 `userland/turnip/patches/series` 的顺序打补丁，再准备原生驱动的 ABI 头文件，输出在 `turnip/mesa` 和 `turnip/abi`；可以提供 `git/mesa` 作本地镜像。`turnip`、`graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O（`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签），用 `rcodesign` 签名。
 
 #### 导出 A830 内置着色器包
 

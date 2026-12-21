@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-pen',
@@ -51,6 +52,25 @@ def install_entries(directory, development=False):
     return entries
 
 
+def erhaistatus_pin():
+    """The pinned ErhaiStatus release: url, filename, sha256 and version."""
+    return tomllib.loads((PROJECT / 'pins/erhaistatus.lock.toml').read_text())['erhaistatus']
+
+
+def stage_erhaistatus(work, root, signer):
+    """The pinned release, unpacked into Applications and re-signed with Accessibility for the scroll-direction event
+    tap, granted by the signature as userland/bt-probe gets Bluetooth."""
+    app = root / 'Applications/ErhaiStatus.app'
+    shutil.rmtree(app, ignore_errors=True)
+    with zipfile.ZipFile(work / erhaistatus_pin()['filename']) as archive:
+        archive.extractall(root / 'Applications')
+    entitlements = work / 'ErhaiStatus.entitlements.plist'
+    entitlements.write_bytes(plistlib.dumps({'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']}))
+    (app / 'Contents/MacOS/ErhaiStatus').chmod(0o755)
+    subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--entitlements-xml-file', entitlements, app],
+                   check=True)
+
+
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
@@ -67,8 +87,7 @@ def version():
             'sdam_header_value': board['boot']['stage0']['sdam_header_value'],
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
-        # ErhaiStatus records the commit that last changed it, and its version when tagged.
-        'menubar': runpy.run_path(str(PROJECT / 'userland/menubar/build.py'))['revision'](),
+        'erhaistatus': erhaistatus_pin(),
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -80,7 +99,7 @@ def version():
         PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar', 'video-service')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
@@ -124,13 +143,7 @@ def _container_compile():
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/thermald/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
-    app_version, app_commit = (work / 'menubar-revision').read_text().split('\n')[:2]
-    # Accessibility for the scroll-direction event tap, granted by the signature as userland/bt-probe gets Bluetooth.
-    status_ent = work / 'ErhaiStatus.entitlements.plist'
-    status_ent.write_bytes(plistlib.dumps({'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']}))
-    subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work, '--entitlements', status_ent],
-                   check=True, env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer,
-                                        ERHAI_STATUS_VERSION=app_version, ERHAI_STATUS_COMMIT=app_commit))
+    stage_erhaistatus(work, root, signer)
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/video-service/build.py', work], check=True,
@@ -169,9 +182,9 @@ def artifacts(output, inputs, build, development=False):
             return root
         pc['evict'](cache_root, 'utilities', key)
     shutil.rmtree(root, ignore_errors=True)
-    # The container has no git for a worktree checkout: the app's revision is read here.
-    app_version, app_commit = runpy.run_path(str(PROJECT / 'userland/menubar/build.py'))['revision']()
-    (work / 'menubar-revision').write_text(f'{app_version}\n{app_commit}\n')
+    # The container has no network: the pinned release is staged here.
+    pin = erhaistatus_pin()
+    build['stage_file'](pin, inputs, work / pin['filename'])
     build['graphics_compile'](output, inputs, 'utilities.py', build['container_image'](inputs, output))
     tar_tmp = work / 'install.tar.tmp'
     with tarfile.open(tar_tmp, 'w') as tar:

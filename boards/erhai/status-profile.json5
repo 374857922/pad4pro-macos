@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // ErhaiStatus device profile, staged to /Library/Application Support/ErhaiStatus/profile.json5. A driver that renames a
-// property or sysctl named here changes this file in the same commit.
+// property or sysctl named here changes this file in the same commit. The format is described in docs/PROFILE.md of
+// https://github.com/yzddmr6/ErhaiStatus.
 {
   schema: 1,
   // The device name is the device tree's /product product-name (boards/erhai/board.toml).

@@ -820,8 +820,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/osk/erhai-osk.m',
             'userland/thermald/erhai-thermald.m',
             'userland/thermald/build.py',
-            'userland/menubar/main.m',
-            'userland/menubar/build.py',
             'userland/bt-probe/erhai-bt-probe.m',
             'userland/bt-probe/build.py',
             'userland/abi-probe/erhai-abi-probe.c',
