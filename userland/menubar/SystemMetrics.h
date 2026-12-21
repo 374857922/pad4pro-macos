@@ -93,6 +93,10 @@ typedef struct {
     char activeIfList[64];
 
     BOOL gpuIrqActive;
+    BOOL gpuTempValid;
+    double gpuTempC;
+    BOOL skinTempValid;
+    double skinTempC;
     BOOL gpuFreqValid;
     double gpuMaxMhz;
     double gpuLimitMhz;
@@ -128,6 +132,10 @@ typedef struct {
     unsigned timeToEmptyMin;
     uint32_t adapterWatts;
     char adapterDescription[64];
+    BOOL healthValid;
+    double healthPct;     // full charge capacity over design capacity
+    BOOL cyclesValid;
+    unsigned cycleCount;
     BOOL telemetryValid;
     uint32_t systemVoltageInMv;
     uint32_t systemCurrentInMa;

@@ -12,6 +12,8 @@ NSString *const kErhaiSlotGpuName = @"gpu_name";
 NSString *const kErhaiSlotGpuMaxFreq = @"gpu_max_freq";
 NSString *const kErhaiSlotGpuLimitFreq = @"gpu_limit_freq";
 NSString *const kErhaiSlotGpuIrq = @"gpu_irq";
+NSString *const kErhaiSlotGpuTemp = @"gpu_temp";
+NSString *const kErhaiSlotSkinTemp = @"skin_temp";
 NSString *const kErhaiSlotRefreshRate = @"refresh_rate";
 NSString *const kErhaiSlotBrightness = @"brightness";
 
@@ -354,6 +356,7 @@ static NSArray<NSString *> *profileCandidates(void) {
     NSDictionary *hardware = [root[@"hardware"] isKindOfClass:[NSDictionary class]] ? root[@"hardware"] : @{};
     NSArray *slots = @[kErhaiSlotClusterFreq, kErhaiSlotClusterMaxFreq, kErhaiSlotClusterLimitFreq, kErhaiSlotCpuTemp,
                        kErhaiSlotCpuSpeedLimit, kErhaiSlotGpuName, kErhaiSlotGpuMaxFreq, kErhaiSlotGpuLimitFreq, kErhaiSlotGpuIrq,
+                       kErhaiSlotGpuTemp, kErhaiSlotSkinTemp,
                        kErhaiSlotRefreshRate, kErhaiSlotBrightness];
     warnUnknown(hardware, [slots arrayByAddingObjectsFromArray:@[@"cluster_names", @"network_classes",
                                                                   @"fast_charge"]], @"hardware");

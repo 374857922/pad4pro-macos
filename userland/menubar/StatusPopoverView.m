@@ -15,8 +15,6 @@ static const CGFloat kInnerWidth   = 336.0;
 static const CGFloat kTileWidth    = 164.0;
 static const CGFloat kTileGap      = 8.0;
 static const CGFloat kCardRadius   = 12.0;
-// Between the memory row's used text and its pressure text: the pressure dot and a gap on each side.
-static const CGFloat kMemRowGap    = 10.5;
 // Quick controls: Control Center's round buttons with a caption, four to a row.
 static const CGFloat kControlDiameter = 38.0;
 static const CGFloat kControlHeight   = 56.0;
@@ -74,9 +72,16 @@ static NSString *formatBytesCompact(uint64_t bytes) {
     return [NSString stringWithFormat:@"%llu B", (unsigned long long)bytes];
 }
 
+// The pills of the header and the power card: one size and shape, colored by what they mean.
+static NSFont *kPillFont(void) {
+    return [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+}
+
+// GiB without a unit: whole numbers and values from 100 up without a decimal, so 127.9 of 128 reads "128 / 128".
 static NSString *formatGiBValue(uint64_t bytes) {
     double gb = (double)bytes / (1024.0 * 1024.0 * 1024.0);
-    return [NSString stringWithFormat:@"%.1f", gb];
+    BOOL whole = gb >= 99.95 || fabs(gb - round(gb)) < 0.05;
+    return [NSString stringWithFormat:whole ? @"%.0f" : @"%.1f", gb];
 }
 
 // The width a label needs to show text untruncated (the cell insets its text by 2 points on each side).
@@ -465,6 +470,7 @@ typedef NS_ENUM(NSInteger, ErhaiPillStyle) {
     ErhaiPillStyleAccentSubtle,
     ErhaiPillStyleAccentSolid,
     ErhaiPillStyleFastCharge,
+    ErhaiPillStylePlain,
 };
 
 @interface ErhaiPillView : NSView
@@ -476,6 +482,8 @@ typedef NS_ENUM(NSInteger, ErhaiPillStyle) {
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, copy, nullable) NSString *symbolName;
 @property (nonatomic, copy, nullable) void (^onAction)(void);
+// Plain style only: the accent color for the text.
+@property (nonatomic, assign) BOOL accentText;
 - (CGFloat)fittedWidth;
 @end
 
@@ -603,6 +611,10 @@ typedef NS_ENUM(NSInteger, ErhaiPillStyle) {
             fg = fastBase;
             break;
         }
+        case ErhaiPillStylePlain:
+            fill = [[NSColor labelColor] colorWithAlphaComponent:(_pressed ? 0.14 : (hi ? 0.11 : 0.08))];
+            fg = _accentText ? [NSColor controlAccentColor] : [NSColor labelColor];
+            break;
         case ErhaiPillStyleNeutral:
         default:
             fill = [[NSColor labelColor] colorWithAlphaComponent:(_pressed ? 0.14 : (hi ? 0.10 : 0.065))];
@@ -1076,8 +1088,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     ErhaiPillView *_versionPill;
     NSTextField *_macOSField;
     ErhaiPillView *_authorPill;
-    ErhaiCircleIconButton *_expandHeaderBtn;
-    ErhaiCircleIconButton *_customizeBtn;
     ErhaiCircleIconButton *_moreBtn;
 
     // Dashboard Mode views
@@ -1110,7 +1120,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     ErhaiBentoCardView *_netCard;
     NSImageView *_netSymbolView;
     NSTextField *_netTitleLabel;
-    ErhaiPillView *_netKindPill;
     NSTextField *_netSessionLabel;
     NSTextField *_netDownValueLabel;
     NSTextField *_netUpValueLabel;
@@ -1133,6 +1142,9 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     NSTextField *_powerKvBattSysKey;
     NSTextField *_powerKvBattSysVal;
     NSTextField *_powerKvThermKey;
+    NSTextField *_powerKvHealthKey;
+    NSTextField *_powerKvHealthVal;
+    BOOL _batteryHealth;
     NSTextField *_powerKvThermVal;
 
     // Hardware & System Card (revealed when expandAllDetails == YES)
@@ -1234,7 +1246,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     __weak typeof(self) weakSelf = self;
 
     _versionPill = [[ErhaiPillView alloc] initWithFrame:NSMakeRect(0, 0, 50.0, 16.0)];
-    _versionPill.font = [NSFont monospacedSystemFontOfSize:10.0 weight:NSFontWeightMedium];
+    _versionPill.font = kPillFont();
     _versionPill.cornerRadius = 5.5;
     _versionPill.horizontalPadding = 6.0;
     _versionPill.onAction = ^{
@@ -1252,8 +1264,9 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
 
     _authorPill = [[ErhaiPillView alloc] initWithFrame:NSMakeRect(0, 0, 74.0, 16.0)];
     _authorPill.text = @"@yzddmr6";
-    _authorPill.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
-    _authorPill.pillStyle = ErhaiPillStyleAccentSubtle;
+    _authorPill.font = kPillFont();
+    _authorPill.pillStyle = ErhaiPillStylePlain;
+    _authorPill.accentText = YES;
     _authorPill.cornerRadius = 5.5;
     _authorPill.horizontalPadding = 6.0;
     _authorPill.onAction = ^{
@@ -1261,30 +1274,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         if (s) [s.delegate popoverRequestOpenProjectURL];
     };
     [_headerRow addSubview:_authorPill];
-
-    _expandHeaderBtn = [[ErhaiCircleIconButton alloc] initWithFrame:NSMakeRect(kInnerWidth - 86.0, 6.0, 26.0, 26.0)
-                                                          symbolName:@"arrow.up.left.and.arrow.down.right"
-                                                           pointSize:11.5];
-    _expandHeaderBtn.toolTip = LPop(@"header.expand.tip");
-    _expandHeaderBtn.activeHighlight = _expandAllDetails;
-    _expandHeaderBtn.onAction = ^(NSView *sender) {
-        (void)sender;
-        __strong typeof(weakSelf) s = weakSelf;
-        if (s) s.expandAllDetails = !s.expandAllDetails;
-    };
-    [_headerRow addSubview:_expandHeaderBtn];
-
-    _customizeBtn = [[ErhaiCircleIconButton alloc] initWithFrame:NSMakeRect(kInnerWidth - 56.0, 6.0, 26.0, 26.0)
-                                                      symbolName:@"slider.horizontal.3"
-                                                       pointSize:12.5];
-    _customizeBtn.toolTip = LPop(@"header.customize.tip");
-    _customizeBtn.activeHighlight = _customizeMode;
-    _customizeBtn.onAction = ^(NSView *sender) {
-        (void)sender;
-        __strong typeof(weakSelf) s = weakSelf;
-        if (s) s.customizeMode = !s.customizeMode;
-    };
-    [_headerRow addSubview:_customizeBtn];
 
     _moreBtn = [[ErhaiCircleIconButton alloc] initWithFrame:NSMakeRect(kInnerWidth - 26.0, 6.0, 26.0, 26.0)
                                                  symbolName:@"ellipsis.circle"
@@ -1418,11 +1407,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     _netTitleLabel.frame = NSMakeRect(30.0, 10.0, _netTitleLabel.frame.size.width + 2.0, 16.0);
     [_netCard addSubview:_netTitleLabel];
 
-    _netKindPill = [[ErhaiPillView alloc] initWithFrame:NSMakeRect(NSMaxX(_netTitleLabel.frame) + 6.0, 10.0, 42.0, 15.0)];
-    _netKindPill.font = [NSFont systemFontOfSize:9.5 weight:NSFontWeightMedium];
-    _netKindPill.cornerRadius = 4.5;
-    _netKindPill.horizontalPadding = 5.5;
-    [_netCard addSubview:_netKindPill];
 
     _netSessionLabel = makeLabel([NSFont monospacedDigitSystemFontOfSize:10.0 weight:NSFontWeightRegular],
                                  [NSColor tertiaryLabelColor], NSTextAlignmentRight);
@@ -1479,9 +1463,9 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     [_powerCard addSubview:_powerStateLabel];
 
     _powerBadgePill = [[ErhaiPillView alloc] initWithFrame:NSMakeRect(184.0, 10.0, 140.0, 18.0)];
-    _powerBadgePill.font = [NSFont monospacedDigitSystemFontOfSize:10.0 weight:NSFontWeightSemibold];
-    _powerBadgePill.cornerRadius = 6.0;
-    _powerBadgePill.horizontalPadding = 6.5;
+    _powerBadgePill.font = kPillFont();
+    _powerBadgePill.cornerRadius = 5.5;
+    _powerBadgePill.horizontalPadding = 6.0;
     [_powerCard addSubview:_powerBadgePill];
 
     _powerBarView = [[ErhaiCapsuleBarView alloc] initWithFrame:NSMakeRect(12.0, 38.0, kInnerWidth - 24.0, 6.0)];
@@ -1520,6 +1504,8 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
 
     _powerKvBattSysKey = addKvRow(_powerDetailGroup, 23.0, 12.0, 74.0, kInnerWidth - 24.0, 10.5,
                                   LPop(@"panel.power.kv.battSys"), &_powerKvBattSysVal);
+    _powerKvHealthKey = addKvRow(_powerDetailGroup, 40.0, 12.0, 74.0, kInnerWidth - 24.0, 10.5,
+                                 LPop(@"panel.power.kv.battery"), &_powerKvHealthVal);
     _powerKvThermKey = addKvRow(_powerDetailGroup, 40.0, 12.0, 74.0, kInnerWidth - 24.0, 10.5,
                                 LPop(@"panel.power.kv.thermal"), &_powerKvThermVal);
     [_powerCard addSubview:_powerDetailGroup];
@@ -1808,7 +1794,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
 - (void)setCustomizeMode:(BOOL)customizeMode {
     if (_customizeMode == customizeMode) return;
     _customizeMode = customizeMode;
-    _customizeBtn.activeHighlight = customizeMode;
     [self syncCustomizeControlsFromPrefs];
     [self relayoutPopover];
 }
@@ -1817,7 +1802,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     if (_expandAllDetails == expandAllDetails) return;
     _expandAllDetails = expandAllDetails;
     if (self.isViewLoaded) {
-        _expandHeaderBtn.activeHighlight = expandAllDetails;
         [self relayoutPopover];
     }
 }
@@ -1826,7 +1810,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     _prefs = prefs;
     _expandAllDetails = prefs.expandAllDetails;
     if (!self.isViewLoaded) return;
-    _expandHeaderBtn.activeHighlight = _expandAllDetails;
     [self syncCustomizeControlsFromPrefs];
     [self refreshHeaderLayout];
     [self relayoutPopover];
@@ -1895,7 +1878,6 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     if (_prefs.expandAllDetails != newExpand) {
         _prefs.expandAllDetails = newExpand;
         _expandAllDetails = newExpand;
-        _expandHeaderBtn.activeHighlight = newExpand;
     }
 
     static const double kRefreshChoices[4] = { 1.0, 2.0, 5.0, 10.0 };
@@ -1914,7 +1896,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     _titleLabel.frame = NSMakeRect(44.0, 1.0, _titleLabel.frame.size.width, 18.0);
 
     CGFloat pillX = NSMaxX(_titleLabel.frame) + 6.0;
-    CGFloat maxRight = kInnerWidth - 94.0;
+    CGFloat maxRight = kInnerWidth - 34.0;
     CGFloat maxVW = MAX(28.0, maxRight - pillX);
     CGFloat vW = MIN([_versionPill fittedWidth], maxVW);
     _versionPill.frame = NSMakeRect(pillX, 2.0, vW, 16.0);
@@ -1936,7 +1918,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         _versionPill.pillStyle = ErhaiPillStyleAccentSolid;
     } else {
         _versionPill.text = [NSString stringWithFormat:@"v%@", _model.platformVersion ?: @""];
-        _versionPill.pillStyle = ErhaiPillStyleNeutral;
+        _versionPill.pillStyle = ErhaiPillStylePlain;
     }
     [self refreshHeaderLayout];
 }
@@ -2070,12 +2052,19 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     _thermalDot.frame = NSMakeRect(NSMinX(_thermalDot.frame), rowY + 4.5, 6.5, 6.5);
     _powerDetailGroup.hidden = !_expandAllDetails;
     _powerKvBattSysKey.hidden = _powerKvBattSysVal.hidden = !_batteryInstalled;
-    CGFloat thermY = _batteryInstalled ? 40.0 : 23.0;
-    _powerKvThermKey.frame = NSMakeRect(12.0, thermY, NSWidth(_powerKvThermKey.frame), 14.0);
-    _powerKvThermVal.frame = NSMakeRect(NSMinX(_powerKvThermVal.frame), thermY, NSWidth(_powerKvThermVal.frame), 14.0);
+    _powerKvHealthKey.hidden = _powerKvHealthVal.hidden = !_batteryHealth;
+    // Rows 17 points apart below the input row: battery and system power, battery health, thermal.
+    CGFloat detailY = 23.0;
+    for (NSArray<NSTextField *> *row in @[@[_powerKvBattSysKey, _powerKvBattSysVal],
+                                          @[_powerKvHealthKey, _powerKvHealthVal],
+                                          @[_powerKvThermKey, _powerKvThermVal]]) {
+        if (row[0].hidden) continue;
+        for (NSTextField *f in row) f.frame = NSMakeRect(NSMinX(f.frame), detailY, NSWidth(f.frame), 14.0);
+        detailY += 17.0;
+    }
     CGFloat collapsed = _batteryInstalled ? 80.0 : 63.0;
     if (!_expandAllDetails) return collapsed;
-    CGFloat detailH = _batteryInstalled ? 58.0 : 41.0;
+    CGFloat detailH = detailY + 1.0;
     _powerDetailGroup.frame = NSMakeRect(0, collapsed - 2.0, kInnerWidth, detailH);
     return collapsed - 2.0 + detailH;
 }
@@ -2217,10 +2206,13 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
 
     // What decides the cards' shape comes first, so the values below land in the new layout.
     BOOL battery = power.valid ? power.batteryInstalled : _batteryInstalled;
+    BOOL health = power.valid ? (power.healthValid || power.cyclesValid) : _batteryHealth;
     unsigned clusterRows = _expandAllDetails && _prefs.showPanelCompute ? details.clusterCount : _clusterRows;
-    if (details.available != _available || battery != _batteryInstalled || clusterRows != _clusterRows) {
+    if (details.available != _available || battery != _batteryInstalled || clusterRows != _clusterRows ||
+        health != _batteryHealth) {
         _available = details.available;
         _batteryInstalled = battery;
+        _batteryHealth = health;
         _clusterRows = clusterRows;
         [self relayoutPopover];
     }
@@ -2316,11 +2308,11 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     setSymbol(_netSymbolView, symName, 12.0);
     _netSymbolView.contentTintColor = net.activeLink ? [NSColor controlAccentColor] : [NSColor tertiaryLabelColor];
 
-    _netKindPill.text = kindText;
-    _netKindPill.pillStyle = net.activeLink ? ErhaiPillStyleAccentSubtle : ErhaiPillStyleNeutral;
-    CGFloat kindW = [_netKindPill fittedWidth];
-    _netKindPill.frame = NSMakeRect(NSMaxX(_netTitleLabel.frame) + 6.0, 10.0, kindW, 15.0);
-    [_netKindPill setNeedsDisplay:YES];
+    if (![_netTitleLabel.stringValue isEqualToString:kindText]) {
+        _netTitleLabel.stringValue = kindText;
+        [_netTitleLabel sizeToFit];
+        _netTitleLabel.frame = NSMakeRect(30.0, 10.0, _netTitleLabel.frame.size.width + 2.0, 16.0);
+    }
 
     _netSessionLabel.stringValue = [NSString stringWithFormat:LPop(@"panel.net.session"),
                                     formatBytesCompact(net.sessionRxBytes),
@@ -2356,7 +2348,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     [self refreshHardwareCardWithDetails:details];
 }
 
-// The used / total and the pressure, with swap when there is some, in the roomiest wording that fits the row.
+// Used / total and the pressure; swap is in the expanded "Free / Swap" row.
 - (void)refreshMemory:(ErhaiMemSample)mem details:(ErhaiMenuDetails)details {
     int pLevel = details.pressureValid ? details.pressureLevel : 1;
     NSColor *pColor = pressureColorForLevel(pLevel);
@@ -2364,9 +2356,8 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
     _memPressureDot.dotColor = pColor;
     _memBarView.barColor = pColor;
 
-    BOOL showSwap = details.swapValid && details.swapUsedBytes >= (64ULL * 1024ULL * 1024ULL);
-    NSString *pText = localizedPressureShort(pLevel);
-    NSString *usedText = @"--", *pressureText = pText;
+    NSString *pressureText = localizedPressureShort(pLevel);
+    NSString *usedText = @"--";
     if (mem.valid && mem.totalBytes > 0) {
         _memPctLabel.stringValue = [NSString stringWithFormat:@"%d%%",
                                     (int)llround(erhai_clamp_percent(mem.usedPercent))];
@@ -2375,29 +2366,8 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         _memBarView.secondaryFraction = (double)mem.compressedBytes / (double)mem.totalBytes;
         [_memBarView setNeedsDisplay:YES];
 
-        NSString *used = formatGiBValue(mem.usedBytes), *total = formatGiBValue(mem.totalBytes);
-        NSArray<NSString *> *usedTexts = @[[NSString stringWithFormat:@"%@ / %@ GB", used, total],
-                                           [NSString stringWithFormat:@"%@/%@ GB", used, total],
-                                           [NSString stringWithFormat:@"%@/%@G", used, total]];
-        NSString *swap = formatBytesCompact(details.swapUsedBytes);
-        // Without room for swap at all, it stays in the expanded "Free / Swap" row.
-        NSArray<NSString *> *pressureTexts = showSwap
-            ? @[[NSString stringWithFormat:@"%@ · %@", pText, swap],
-                [NSString stringWithFormat:@"%@ · %@G", pText, formatGiBValue(details.swapUsedBytes)], pText]
-            : @[pText];
-        usedText = usedTexts.lastObject;
-        pressureText = pressureTexts.lastObject;
-        BOOL fits = NO;
-        for (NSUInteger i = 0; i < pressureTexts.count && !fits; ++i) {
-            for (NSUInteger j = 0; j < usedTexts.count && !fits; ++j) {
-                fits = labelWidth(_memPressureLabel, pressureTexts[i]) + kMemRowGap +
-                       labelWidth(_memUsedLabel, usedTexts[j]) <= kTileWidth - 22.0;
-                if (fits) {
-                    pressureText = pressureTexts[i];
-                    usedText = usedTexts[j];
-                }
-            }
-        }
+        usedText = [NSString stringWithFormat:@"%@ / %@ GB", formatGiBValue(mem.usedBytes),
+                    formatGiBValue(mem.totalBytes)];
 
         _memKvAppVal.stringValue = formatBytesCompact(mem.appBytes);
         _memKvWiredVal.stringValue = formatBytesCompact(mem.wiredBytes);
@@ -2436,6 +2406,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
             ? [NSString stringWithFormat:@"%.0f/%.0f MHz", details.gpuLimitMhz, details.gpuMaxMhz]
             : [NSString stringWithFormat:@"%.0f MHz", details.gpuLimitMhz > 0 ? details.gpuLimitMhz : details.gpuMaxMhz]];
     }
+    if (details.gpuTempValid) [gfx addObject:[NSString stringWithFormat:@"%.0f°C", details.gpuTempC]];
     if (details.gpuIrqActive) [gfx addObject:@"IRQ"];
     _hwKvGfxVal.stringValue = gfx.count > 0 ? [gfx componentsJoinedByString:@" · "] : @"--";
 
@@ -2490,12 +2461,18 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
                      thermalState:(NSProcessInfoThermalState)thermalState {
     _thermalDot.dotColor = thermalDotColor(thermalState);
     NSString *thStateText = localizedThermalLabel(thermalState);
-    if (power.temperatureValid) {
-        _thermalLabel.stringValue = [NSString stringWithFormat:LPop(@"panel.thermal.withTemp"),
-                                     thStateText, power.temperatureC];
+    NSString *thermal;
+    if (_expandAllDetails && details.skinTempValid) {
+        thermal = power.temperatureValid
+            ? [NSString stringWithFormat:LPop(@"panel.thermal.withTempSkin"), thStateText, power.temperatureC,
+               details.skinTempC]
+            : [NSString stringWithFormat:LPop(@"panel.thermal.onlySkin"), thStateText, details.skinTempC];
     } else {
-        _thermalLabel.stringValue = [NSString stringWithFormat:LPop(@"panel.thermal.only"), thStateText];
+        thermal = power.temperatureValid
+            ? [NSString stringWithFormat:LPop(@"panel.thermal.withTemp"), thStateText, power.temperatureC]
+            : [NSString stringWithFormat:LPop(@"panel.thermal.only"), thStateText];
     }
+    _thermalLabel.stringValue = thermal;
     CGFloat rowY = _batteryInstalled ? 53.0 : 36.0;
     CGFloat rightEdge = kInnerWidth - 12.0;
     CGFloat thW = MIN(184.0, ceil([_thermalLabel sizeThatFits:NSMakeSize(CGFLOAT_MAX, 20.0)].width) + 2.0);
@@ -2580,7 +2557,7 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         _powerBadgePill.symbolName = nil;
         _powerBadgePill.text = [NSString stringWithFormat:LPop(@"panel.power.systemBadge"),
                                 formatWatts(loadW > 0.05 ? loadW : inW)];
-        _powerBadgePill.pillStyle = ErhaiPillStyleNeutral;
+        _powerBadgePill.pillStyle = ErhaiPillStylePlain;
     } else if (power.online) {
         NSString *tag = rawDesc.length > 0
             ? rawDesc
@@ -2589,14 +2566,14 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         double displayW = inW > 0.05 ? inW : (double)power.adapterWatts;
         _powerBadgePill.symbolName = @"bolt.fill";
         _powerBadgePill.text = [NSString stringWithFormat:@"%@ · %@", tag, formatWatts(displayW)];
-        _powerBadgePill.pillStyle = isFast ? ErhaiPillStyleFastCharge : ErhaiPillStyleNeutral;
+        _powerBadgePill.pillStyle = isFast ? ErhaiPillStyleFastCharge : ErhaiPillStylePlain;
     } else {
         _powerBadgePill.symbolName = nil;
         _powerBadgePill.text = [NSString stringWithFormat:LPop(@"panel.power.drawBadge"), formatWatts(loadW)];
-        _powerBadgePill.pillStyle = ErhaiPillStyleNeutral;
+        _powerBadgePill.pillStyle = ErhaiPillStylePlain;
     }
     CGFloat badgeW = MIN(148.0, [_powerBadgePill fittedWidth]);
-    _powerBadgePill.frame = NSMakeRect(rightEdge - badgeW, 10.0, badgeW, 18.0);
+    _powerBadgePill.frame = NSMakeRect(rightEdge - badgeW, 11.0, badgeW, 16.0);
     [_powerBadgePill setNeedsDisplay:YES];
     _powerStateLabel.frame = NSMakeRect(34.0, 10.0, MAX(108.0, NSMinX(_powerBadgePill.frame) - 38.0), 18.0);
 
@@ -2626,6 +2603,10 @@ static CGFloat flowLayout(NSArray<NSView *> *views, CGFloat width, CGFloat itemH
         _powerKvInKey.stringValue = LPop(@"panel.power.kv.cell");
         _powerKvInVal.stringValue = [NSString stringWithFormat:@"%.2f V · %.2f A", v, a];
     }
+    NSMutableArray<NSString *> *health = [NSMutableArray arrayWithCapacity:2];
+    if (power.healthValid) [health addObject:[NSString stringWithFormat:LPop(@"panel.power.val.health"), power.healthPct]];
+    if (power.cyclesValid) [health addObject:[NSString stringWithFormat:LPop(@"panel.power.val.cycles"), power.cycleCount]];
+    _powerKvHealthVal.stringValue = health.count ? [health componentsJoinedByString:@" · "] : @"--";
     double battW = (double)power.batteryPowerMw / 1000.0;
     NSString *sign = battW > 0.05 ? @"+" : (battW < -0.05 ? @"-" : @"");
     _powerKvBattSysVal.stringValue = [NSString stringWithFormat:LPop(@"panel.power.val.battSys"),

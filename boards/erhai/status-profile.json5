@@ -32,6 +32,8 @@
     gpu_limit_freq: { sysctl: "machdep.sm8750_gpu_max_mhz" },
     // Non-zero while the GPU runs on its interrupt rather than polled.
     gpu_irq: { sysctl: "machdep.sm8750_gpu_irq_active" },
+    gpu_temp: { iokit: "Sm8750Thermal", key: "gpu-temp-deci-c", scale: 0.1 },
+    skin_temp: { iokit: "Sm8750Thermal", key: "skin-mC", scale: 0.001 },
     refresh_rate: { iokit: "Sm8750Dpu", key: "sm8750-dpu-refresh-hz" },
     brightness: { iokit: "ErhaiBacklight", key: "IODisplayParameters/brightness" },
     // The Wi-Fi driver is an Ethernet controller to macOS; the USB network is the device-mode NCM function.

@@ -1,6 +1,4 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-"header.expand.tip" = "展开 / 收起全部硬件与系统参数";
-"header.customize.tip" = "自定义菜单栏与详情面板";
 "header.more.tip" = "更多选项";
 "panel.empty.hint" = "已隐藏全部模块，点击右上角滑块开启";
 "panel.expand.more" = "展开全部参数";
@@ -20,7 +18,6 @@
 "mem.pressure.warn" = "警告";
 "mem.pressure.critical" = "严重";
 
-"panel.net.title" = "实时网速";
 "panel.net.wifi" = "Wi-Fi";
 "panel.net.usb" = "USB";
 "panel.net.cellular" = "蜂窝";
@@ -99,14 +96,11 @@
 "cust.reset" = "恢复默认";
 "cust.done" = "完成";
 
-"admin.customize" = "自定义显示…";
-
 "update.check" = "检查更新";
 "update.checking" = "正在检查更新…";
 "update.upToDate" = "已是最新";
 "update.available" = "有新版本 %@…";
 "update.failed" = "检查更新失败 — 重试";
-"update.changelog" = "更新日志…";
 
 "changelog.title" = "%@ 更新日志";
 "changelog.loading" = "正在加载更新日志…";
@@ -154,3 +148,13 @@
 "panel.hw.kv.gfx" = "图形显示";
 "panel.hw.kv.ufs" = "屏幕 / 存储";
 "update.to" = "更新到 v%@";
+
+"menu.customize" = "自定义…";
+"menu.changelog" = "更新日志";
+"panel.power.kv.battery" = "电池";
+"panel.power.val.health" = "健康 %.0f%%";
+"panel.power.val.cycles" = "循环 %u 次";
+"panel.net.title" = "网络";
+
+"panel.thermal.withTempSkin" = "温控%@ · 电池 %.0f°C · 机身 %.0f°C";
+"panel.thermal.onlySkin" = "温控%@ · 机身 %.0f°C";

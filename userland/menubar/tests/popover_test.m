@@ -45,7 +45,8 @@ static void feed(ErhaiStatusPopoverController *c, double totalGiB, double swapGi
                            .clusterCount = 2, .cpuTempValid = YES, .cpuTempC = 45, .speedLimitValid = YES,
                            .speedLimitPct = 100, .loadValid = YES, .load = { 1.5, 1.2, 0.9 }, .swapValid = YES,
                            .swapUsedBytes = (uint64_t)(swapGiB * gib), .pressureValid = YES,
-                           .pressureLevel = pressure, .gpuIrqActive = YES, .gpuFreqValid = YES, .gpuMaxMhz = 1100,
+                           .pressureLevel = pressure, .gpuIrqActive = YES, .gpuTempValid = YES, .gpuTempC = 105,
+                           .skinTempValid = YES, .skinTempC = 55, .gpuFreqValid = YES, .gpuMaxMhz = 1100,
                            .gpuLimitMhz = 900, .displayValid = YES, .displayWidthPx = 2800,
                            .displayHeightPx = 2000, .displayRefreshHz = 144, .brightnessValid = YES,
                            .brightnessPct = 50, .storageValid = YES, .storageTotalBytes = 476 * gib,
@@ -58,6 +59,7 @@ static void feed(ErhaiStatusPopoverController *c, double totalGiB, double swapGi
     ErhaiPowerSample p = { .valid = YES, .batteryInstalled = YES, .online = YES, .charging = YES, .percent = 76,
                            .temperatureC = 32, .temperatureValid = YES, .timeToFullMin = 25,
                            .timeToEmptyMin = 65535, .adapterWatts = 80, .adapterDescription = "PD 3.0",
+                           .healthValid = YES, .healthPct = 100, .cyclesValid = YES, .cycleCount = 1500,
                            .telemetryValid = YES, .systemVoltageInMv = 11000, .systemCurrentInMa = 5900,
                            .systemPowerInMw = 65000, .batteryPowerMw = 50000, .systemLoadMw = 15000 };
     [c updateWithCpu:cpu cpuSparkline:history cpuCount:6 memory:mem details:d network:net rxSparkline:history
@@ -104,15 +106,16 @@ static void testNothingTruncated(ErhaiProfile *profile) {
     assert(failures == 0);
 }
 
-// With a profile like the tablet's, the cards stand where the panel before device profiles put them
-// (that layout's frames for the same data), the quick controls' card between the expand button and the boot switch.
+// With a profile like the tablet's, the cards stand where the panel before device profiles put them (that layout's
+// frames for the same data), the power card 17 points taller for its battery health row and the cards below it
+// lower by as much, the quick controls' card between the expand button and the boot switch.
 static void testTabletFrames(ErhaiProfile *profile) {
     static const struct { const char *card; BOOL expanded; NSRect frame; } expected[] = {
         { "computeRow", YES, { { 0, 0 }, { 336, 162 } } },
         { "netCard", YES, { { 0, 170 }, { 336, 120 } } },
-        { "powerCard", YES, { { 0, 298 }, { 336, 136 } } },
-        { "hwCard", YES, { { 0, 442 }, { 336, 94 } } },
-        { "expandToggleBtn", YES, { { 0, 544 }, { 336, 28 } } },
+        { "powerCard", YES, { { 0, 298 }, { 336, 136 + 17 } } },
+        { "hwCard", YES, { { 0, 442 + 17 }, { 336, 94 } } },
+        { "expandToggleBtn", YES, { { 0, 544 + 17 }, { 336, 28 } } },
         { "computeRow", NO, { { 0, 0 }, { 336, 88 } } },
         { "netCard", NO, { { 0, 96 }, { 336, 78 } } },
         { "powerCard", NO, { { 0, 182 }, { 336, 80 } } },

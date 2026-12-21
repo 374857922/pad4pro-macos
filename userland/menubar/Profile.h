@@ -58,6 +58,8 @@ extern NSString *const kErhaiSlotGpuName;
 extern NSString *const kErhaiSlotGpuMaxFreq;
 extern NSString *const kErhaiSlotGpuLimitFreq;
 extern NSString *const kErhaiSlotGpuIrq;
+extern NSString *const kErhaiSlotGpuTemp;
+extern NSString *const kErhaiSlotSkinTemp;
 extern NSString *const kErhaiSlotRefreshRate;
 extern NSString *const kErhaiSlotBrightness;
 

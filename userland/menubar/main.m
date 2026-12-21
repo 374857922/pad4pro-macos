@@ -382,43 +382,30 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     _popoverController.owningPopover = self.popover;
 }
 
-// The platform's update check and release notes as before; the app's own update only when it has one.
+// The one More menu, grouped as an app menu: about, updates, customizing, quit.
 - (void)buildAdminMenu {
     self.adminMenu = [[NSMenu alloc] initWithTitle:@""];
     self.adminMenu.autoenablesItems = NO;
-
+    NSMenuItem *(^add)(NSString *, SEL, NSString *) = ^NSMenuItem *(NSString *title, SEL action, NSString *key) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
+        item.target = self;
+        [self.adminMenu addItem:item];
+        return item;
+    };
+    add(L(@"about.menu"), @selector(showAbout:), @"");
+    [self.adminMenu addItem:[NSMenuItem separatorItem]];
     if (_platformUpdater) {
-        _updateMenuItem = [[NSMenuItem alloc] initWithTitle:L(@"update.check")
-                                                     action:@selector(handleUpdateAction:)
-                                              keyEquivalent:@""];
-        _updateMenuItem.target = self;
-        [self.adminMenu addItem:_updateMenuItem];
-        NSMenuItem *changelog = [[NSMenuItem alloc] initWithTitle:L(@"update.changelog")
-                                                           action:@selector(showChangelog:)
-                                                    keyEquivalent:@""];
-        changelog.target = self;
-        [self.adminMenu addItem:changelog];
+        _updateMenuItem = add(L(@"update.check"), @selector(handleUpdateAction:), @"");
+        add(L(@"menu.changelog"), @selector(showChangelog:), @"");
     }
     if (_toolUpdater) {
-        _toolUpdateMenuItem = [[NSMenuItem alloc] initWithTitle:@""
-                                                         action:@selector(showToolUpdate:)
-                                                  keyEquivalent:@""];
-        _toolUpdateMenuItem.target = self;
+        _toolUpdateMenuItem = add(@"", @selector(showToolUpdate:), @"");
         _toolUpdateMenuItem.hidden = YES;
-        [self.adminMenu addItem:_toolUpdateMenuItem];
     }
-    NSMenuItem *customize = [[NSMenuItem alloc] initWithTitle:L(@"admin.customize")
-                                                       action:@selector(openCustomizeFromMenu:)
-                                                keyEquivalent:@""];
-    customize.target = self;
-    [self.adminMenu addItem:customize];
-    NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:L(@"about.menu") action:@selector(showAbout:) keyEquivalent:@""];
-    about.target = self;
-    [self.adminMenu addItem:about];
+    if (_platformUpdater) [self.adminMenu addItem:[NSMenuItem separatorItem]];
+    add(L(@"menu.customize"), @selector(openCustomizeFromMenu:), @",");
     [self.adminMenu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:L(@"app.quit") action:@selector(quitApp:) keyEquivalent:@"q"];
-    quit.target = self;
-    [self.adminMenu addItem:quit];
+    add(L(@"app.quit"), @selector(quitApp:), @"q");
 }
 
 - (void)rebuildControlItems {

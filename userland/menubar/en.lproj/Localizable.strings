@@ -1,6 +1,4 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-"header.expand.tip" = "Expand / Collapse All Hardware & System Parameters";
-"header.customize.tip" = "Customize Menu Bar & Panel";
 "header.more.tip" = "More Options";
 "panel.empty.hint" = "All modules hidden — click sliders above to enable";
 "panel.expand.more" = "Show All Parameters";
@@ -20,7 +18,6 @@
 "mem.pressure.warn" = "Warn";
 "mem.pressure.critical" = "Critical";
 
-"panel.net.title" = "Network";
 "panel.net.wifi" = "Wi-Fi";
 "panel.net.usb" = "USB";
 "panel.net.cellular" = "Cellular";
@@ -99,14 +96,11 @@
 "cust.reset" = "Reset Defaults";
 "cust.done" = "Done";
 
-"admin.customize" = "Customize Display…";
-
 "update.check" = "Check for Updates";
 "update.checking" = "Checking for Updates…";
 "update.upToDate" = "Up to Date";
 "update.available" = "New Version %@…";
 "update.failed" = "Update Check Failed — Retry";
-"update.changelog" = "Release Notes…";
 
 "changelog.title" = "%@ Release Notes";
 "changelog.loading" = "Loading release notes…";
@@ -154,3 +148,13 @@
 "panel.hw.kv.gfx" = "GPU & Display";
 "panel.hw.kv.ufs" = "Backlight / Data";
 "update.to" = "Update to v%@";
+
+"menu.customize" = "Customize…";
+"menu.changelog" = "Release Notes";
+"panel.power.kv.battery" = "Battery";
+"panel.power.val.health" = "Health %.0f%%";
+"panel.power.val.cycles" = "%u cycles";
+"panel.net.title" = "Network";
+
+"panel.thermal.withTempSkin" = "%@ · Batt %.0f°C · Body %.0f°C";
+"panel.thermal.onlySkin" = "Thermal %@ · Body %.0f°C";

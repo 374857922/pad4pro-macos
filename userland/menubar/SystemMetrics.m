@@ -190,6 +190,8 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     ErhaiSource *_gpuMaxFreq;
     ErhaiSource *_gpuLimitFreq;
     ErhaiSource *_gpuIrq;
+    ErhaiSource *_gpuTemp;
+    ErhaiSource *_skinTemp;
     ErhaiSource *_refreshRate;
     ErhaiSource *_brightness;
 
@@ -232,6 +234,8 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     _gpuMaxFreq = [profile source:kErhaiSlotGpuMaxFreq];
     _gpuLimitFreq = [profile source:kErhaiSlotGpuLimitFreq];
     _gpuIrq = [profile source:kErhaiSlotGpuIrq];
+    _gpuTemp = [profile source:kErhaiSlotGpuTemp];
+    _skinTemp = [profile source:kErhaiSlotSkinTemp];
     _refreshRate = [profile source:kErhaiSlotRefreshRate];
     _brightness = [profile source:kErhaiSlotBrightness];
     return self;
@@ -620,6 +624,8 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         }
         double irq = 0;
         out.gpuIrqActive = [_gpuIrq read:&irq] && irq != 0;
+        out.gpuTempValid = [_gpuTemp read:&out.gpuTempC];
+        out.skinTempValid = [_skinTemp read:&out.skinTempC];
 
         CGDisplayModeRef dmode = CGDisplayCopyDisplayMode(CGMainDisplayID());
         if (dmode) {
@@ -732,6 +738,20 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         }
         if (regReadInt64(batt, CFSTR("AvgTimeToEmpty"), &tte) && tte > 0 && tte < 65535) {
             out.timeToEmptyMin = (unsigned)tte;
+        }
+        // Health: the full charge capacity over the design capacity, in mAh. Apple silicon publishes MaxCapacity as
+        // a percentage, so the mAh is NominalChargeCapacity or AppleRawMaxCapacity there.
+        int64_t design = 0, full = 0, cycles = 0;
+        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSDesignCapacityKey), &design) && design > 0 &&
+            (regReadInt64(batt, CFSTR("NominalChargeCapacity"), &full) ||
+             regReadInt64(batt, CFSTR("AppleRawMaxCapacity"), &full) ||
+             (regReadInt64(batt, CFSTR(kIOPMPSMaxCapacityKey), &full) && full > 100)) && full > 0) {
+            out.healthValid = YES;
+            out.healthPct = MIN(100.0, 100.0 * (double)full / (double)design);
+        }
+        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSCycleCountKey), &cycles) && cycles >= 0) {
+            out.cyclesValid = YES;
+            out.cycleCount = (unsigned)cycles;
         }
         CFTypeRef adRef = IORegistryEntryCreateCFProperty(batt, CFSTR(kIOPMPSAdapterDetailsKey), kCFAllocatorDefault, 0);
         if (adRef && CFGetTypeID(adRef) == CFDictionaryGetTypeID()) {
