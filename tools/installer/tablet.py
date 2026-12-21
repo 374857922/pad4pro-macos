@@ -25,7 +25,7 @@ import tempfile
 import uuid
 
 import main
-from layout import CFG, GIB, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, need, parse, plan, validate
+from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, need, parse, plan, validate
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 
@@ -417,13 +417,14 @@ class TabletInstaller(main.Installer):
         self.finish()
 
     def format_esp(self, table, keep):
-        """A fresh ESP formatted as the host bundle's (tools/installer-pack), or the installed one, with the backup, what
+        """A fresh FAT32 ESP, or the installed one, with the backup, what
         a resumed installation needs and the state in EFI/erhai-installer/."""
         if not keep and not self.resumed:
             first = table.part('macos_esp').first
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-            self.channel.run(f'MTOOLS_SKIP_CHECK=1 mformat -i {self.esp_device(table)} -F -S 5 -M 4096 '
-                             f'-T {GIB // CFG["sector_bytes"]} -h 1 -s 1 -c 1 -H {first} -v MACOS_ESP ::')
+            # dosfstools has a built-in CP850 table for the installer userspace.
+            self.channel.run(f'mkfs.fat -F 32 -S {CFG["sector_bytes"]} -s 1 -g 1/1 '
+                             f'-h {first} -n MACOS_ESP {self.esp_device(table)}')
         with self.esp(write=True, table=table) as root:
             for directory in ('EFI/DARWIN', 'EFI/UniXNU', DIR):
                 (root / directory).mkdir(parents=True, exist_ok=True)

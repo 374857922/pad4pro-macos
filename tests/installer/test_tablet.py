@@ -183,11 +183,12 @@ class FakeShell(LocalSerial):
             if point.is_symlink():
                 point.unlink()
             return ''
-        if words[0].startswith('MTOOLS_SKIP_CHECK') and words[1] == 'mformat':
-            store = self.esp_store(words[3])
+        if words[0] == 'mkfs.fat':
+            store = self.esp_store(words[-1])
             shutil.rmtree(store, ignore_errors=True)
             store.mkdir()
-            t.events.append(('format', t.name(words[3]), words[words.index('-H') + 1]))
+            t.format_command = words
+            t.events.append(('format', t.name(words[-1]), words[words.index('-h') + 1]))
             return ''
         if words[0] == 'sgdisk' and words[1] == '-i' and words[3] == '/dev/sde':
             return f"Partition GUID code: X\nAttribute flags: {BOOT_FLAGS[int(words[2])]}\n"
@@ -463,8 +464,11 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(hosted[0], 'boot_a')
                 self.assertEqual(self.tablet_writes(t), expected)
                 self.assertEqual(t.events[-1], ('reboot',))
-                format_event = next(e for e in t.events if e[0] == 'format')
-                self.assertEqual(format_event[2], str(t.table.part('macos_esp').first))
+                esp = t.table.part('macos_esp')
+                self.assertEqual(t.format_command, [
+                    'mkfs.fat', '-F', '32', '-S', '4096', '-s', '1', '-g', '1/1',
+                    '-h', str(esp.first), '-n', 'MACOS_ESP', f'/dev/sda{esp.number}',
+                ])
 
     def test_region_sets_language_and_time_zone(self):
         t, _ = self.install('android-macos', self.tablet(), events=None)
