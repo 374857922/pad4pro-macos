@@ -189,6 +189,7 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     ErhaiSource *_speedLimit;
     ErhaiSource *_gpuMaxFreq;
     ErhaiSource *_gpuLimitFreq;
+    ErhaiSource *_gpuIrq;
     ErhaiSource *_refreshRate;
     ErhaiSource *_brightness;
 
@@ -230,6 +231,7 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     _speedLimit = [profile source:kErhaiSlotCpuSpeedLimit];
     _gpuMaxFreq = [profile source:kErhaiSlotGpuMaxFreq];
     _gpuLimitFreq = [profile source:kErhaiSlotGpuLimitFreq];
+    _gpuIrq = [profile source:kErhaiSlotGpuIrq];
     _refreshRate = [profile source:kErhaiSlotRefreshRate];
     _brightness = [profile source:kErhaiSlotBrightness];
     return self;
@@ -616,6 +618,8 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
             out.gpuFreqValid = YES;
             if (![_gpuLimitFreq read:&out.gpuLimitMhz]) out.gpuLimitMhz = out.gpuMaxMhz;
         }
+        double irq = 0;
+        out.gpuIrqActive = [_gpuIrq read:&irq] && irq != 0;
 
         CGDisplayModeRef dmode = CGDisplayCopyDisplayMode(CGMainDisplayID());
         if (dmode) {

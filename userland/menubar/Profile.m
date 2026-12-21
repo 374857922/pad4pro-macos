@@ -11,6 +11,7 @@ NSString *const kErhaiSlotCpuSpeedLimit = @"cpu_speed_limit";
 NSString *const kErhaiSlotGpuName = @"gpu_name";
 NSString *const kErhaiSlotGpuMaxFreq = @"gpu_max_freq";
 NSString *const kErhaiSlotGpuLimitFreq = @"gpu_limit_freq";
+NSString *const kErhaiSlotGpuIrq = @"gpu_irq";
 NSString *const kErhaiSlotRefreshRate = @"refresh_rate";
 NSString *const kErhaiSlotBrightness = @"brightness";
 
@@ -279,6 +280,8 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
 @interface ErhaiBootTarget ()
 @property (nonatomic, copy) NSString *identifier, *label;
 @property (nonatomic, copy, nullable) NSString *presentKey;
+@property (nonatomic, copy) NSString *symbol;
+@property (nonatomic) BOOL button;
 @end
 
 @implementation ErhaiBootTarget
@@ -350,7 +353,7 @@ static NSArray<NSString *> *profileCandidates(void) {
     NSMutableDictionary<NSString *, ErhaiService *> *services = [NSMutableDictionary dictionary];
     NSDictionary *hardware = [root[@"hardware"] isKindOfClass:[NSDictionary class]] ? root[@"hardware"] : @{};
     NSArray *slots = @[kErhaiSlotClusterFreq, kErhaiSlotClusterMaxFreq, kErhaiSlotClusterLimitFreq, kErhaiSlotCpuTemp,
-                       kErhaiSlotCpuSpeedLimit, kErhaiSlotGpuName, kErhaiSlotGpuMaxFreq, kErhaiSlotGpuLimitFreq,
+                       kErhaiSlotCpuSpeedLimit, kErhaiSlotGpuName, kErhaiSlotGpuMaxFreq, kErhaiSlotGpuLimitFreq, kErhaiSlotGpuIrq,
                        kErhaiSlotRefreshRate, kErhaiSlotBrightness];
     warnUnknown(hardware, [slots arrayByAddingObjectsFromArray:@[@"cluster_names", @"network_classes",
                                                                   @"fast_charge"]], @"hardware");
@@ -411,11 +414,13 @@ static NSArray<NSString *> *profileCandidates(void) {
         NSMutableArray *targets = [NSMutableArray array];
         for (NSDictionary *t in [boot[@"targets"] isKindOfClass:[NSArray class]] ? boot[@"targets"] : @[]) {
             if (![t isKindOfClass:[NSDictionary class]] || !stringValue(t[@"id"])) continue;
-            warnUnknown(t, @[@"id", @"label", @"present"], @"a boot target");
+            warnUnknown(t, @[@"id", @"label", @"present", @"symbol", @"button"], @"a boot target");
             ErhaiBootTarget *target = [[ErhaiBootTarget alloc] init];
             target.identifier = t[@"id"];
             target.label = ErhaiLocalized(t[@"label"]) ?: t[@"id"];
             target.presentKey = stringValue(t[@"present"]);
+            target.symbol = stringValue(t[@"symbol"]) ?: @"arrow.clockwise.circle";
+            target.button = ![t[@"button"] isEqual:@NO];
             [targets addObject:target];
         }
         NSString *cls = stringValue(boot[@"iokit"]);

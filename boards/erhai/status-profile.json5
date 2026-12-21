@@ -20,7 +20,7 @@
     manages_app: true,
   },
   hardware: {
-    cluster_names: { en: ["Prime", "Perf"], "zh-Hans": ["超大核", "性能核"] },
+    cluster_names: { en: ["2P Prime", "6E Perf"], "zh-Hans": ["2P 超大", "6E 性能"] },
     // Sm8750Thermal publishes each CPU frequency domain's levels in kHz.
     cluster_freq: { iokit: "Sm8750Thermal", key: "cpu{i}-current-khz", scale: 0.001 },
     cluster_max_freq: { iokit: "Sm8750Thermal", key: "cpu{i}-max-khz", scale: 0.001 },
@@ -30,6 +30,8 @@
     gpu_name: "Adreno 830",
     gpu_max_freq: { sysctl: "machdep.sm8750_gpu_max_available_mhz" },
     gpu_limit_freq: { sysctl: "machdep.sm8750_gpu_max_mhz" },
+    // Non-zero while the GPU runs on its interrupt rather than polled.
+    gpu_irq: { sysctl: "machdep.sm8750_gpu_irq_active" },
     refresh_rate: { iokit: "Sm8750Dpu", key: "sm8750-dpu-refresh-hz" },
     brightness: { iokit: "ErhaiBacklight", key: "IODisplayParameters/brightness" },
     // The Wi-Fi driver is an Ethernet controller to macOS; the USB network is the device-mode NCM function.
@@ -55,9 +57,12 @@
     pending: "pending-next",
     cancel_value: "none",
     targets: [
-      { id: "linux", label: "Ubuntu", present: "have-linux" },
-      { id: "android", label: "Android", present: "have-android" },
-      { id: "fastboot", label: "Fastboot" },
+      { id: "linux", label: "Ubuntu", present: "have-linux", symbol: "arrow.clockwise.circle" },
+      { id: "android", label: "Android", present: "have-android", symbol: "power.circle" },
+      { id: "fastboot", label: "Fastboot", symbol: "wrench.and.screwdriver" },
+      // Requests boot-switch can make; named when pending.
+      { id: "macos", label: "macOS", button: false },
+      { id: "menu", label: { en: "Boot Menu", "zh-Hans": "启动菜单" }, button: false },
     ],
   },
   default_prefs: {},

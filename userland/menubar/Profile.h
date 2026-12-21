@@ -35,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, copy) NSString *identifier;
 @property (nonatomic, readonly, copy) NSString *label;
 @property (nonatomic, readonly, copy, nullable) NSString *presentKey;
+@property (nonatomic, readonly, copy) NSString *symbol;
+// NO for a target that only names a pending request made elsewhere, such as the boot menu.
+@property (nonatomic, readonly) BOOL button;
 @end
 
 @interface ErhaiBootSwitchSpec : NSObject
@@ -54,6 +57,7 @@ extern NSString *const kErhaiSlotCpuSpeedLimit;
 extern NSString *const kErhaiSlotGpuName;
 extern NSString *const kErhaiSlotGpuMaxFreq;
 extern NSString *const kErhaiSlotGpuLimitFreq;
+extern NSString *const kErhaiSlotGpuIrq;
 extern NSString *const kErhaiSlotRefreshRate;
 extern NSString *const kErhaiSlotBrightness;
 

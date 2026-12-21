@@ -155,6 +155,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     CFRunLoopSourceRef _limitedPowerSource;
 
     NSMenuItem *_updateMenuItem;
+    NSMenuItem *_toolUpdateMenuItem;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -268,10 +269,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
                                                                                         : @"desktopcomputer");
     m.macOSLabel = shortMacOSVersion();
     m.platformVersion = _platformVersion;
-    m.toolVersionLabel = [self toolVersionLabel];
-    m.profileLabel = _profile.path
-        ? [NSString stringWithFormat:L(@"cust.profile.device"), _metrics.machineName, _profile.platformName ?: _profile.path]
-        : L(@"cust.profile.generic");
+    m.platformCommit = _platformCommit.length > 7 ? [_platformCommit substringToIndex:7] : _platformCommit;
     m.clusterNames = _metrics.clusterNames;
     m.gpuName = _metrics.gpuName;
     m.fastChargeMarker = _profile.fastChargeMarker;
@@ -384,24 +382,30 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     _popoverController.owningPopover = self.popover;
 }
 
+// The platform's update check and release notes as before; the app's own update only when it has one.
 - (void)buildAdminMenu {
     self.adminMenu = [[NSMenu alloc] initWithTitle:@""];
     self.adminMenu.autoenablesItems = NO;
 
-    if (_toolUpdater) {
-        // A development build has no version to compare with a release.
-        if (_toolVersion) {
-            _updateMenuItem = [[NSMenuItem alloc] initWithTitle:L(@"update.check")
-                                                         action:@selector(handleUpdateAction:)
-                                                  keyEquivalent:@""];
-            _updateMenuItem.target = self;
-            [self.adminMenu addItem:_updateMenuItem];
-        }
+    if (_platformUpdater) {
+        _updateMenuItem = [[NSMenuItem alloc] initWithTitle:L(@"update.check")
+                                                     action:@selector(handleUpdateAction:)
+                                              keyEquivalent:@""];
+        _updateMenuItem.target = self;
+        [self.adminMenu addItem:_updateMenuItem];
         NSMenuItem *changelog = [[NSMenuItem alloc] initWithTitle:L(@"update.changelog")
                                                            action:@selector(showChangelog:)
                                                     keyEquivalent:@""];
         changelog.target = self;
         [self.adminMenu addItem:changelog];
+    }
+    if (_toolUpdater) {
+        _toolUpdateMenuItem = [[NSMenuItem alloc] initWithTitle:@""
+                                                         action:@selector(showToolUpdate:)
+                                                  keyEquivalent:@""];
+        _toolUpdateMenuItem.target = self;
+        _toolUpdateMenuItem.hidden = YES;
+        [self.adminMenu addItem:_toolUpdateMenuItem];
     }
     NSMenuItem *customize = [[NSMenuItem alloc] initWithTitle:L(@"admin.customize")
                                                        action:@selector(openCustomizeFromMenu:)
@@ -440,14 +444,12 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     [self refreshControlItems];
 }
 
-// A control's own menu bar item is dimmed while the control is off.
+// A control's own menu bar item is dimmed while the control is off, or not yet allowed.
 - (void)refreshControlItems {
     for (ErhaiControl *control in _controls) {
         NSStatusItem *item = _controlItems[control.identifier];
         if (!item) continue;
         item.button.alphaValue = control.state == ErhaiControlOn ? 1.0 : 0.4;
-        item.button.toolTip = control.state == ErhaiControlNeedsAuthorization
-            ? [NSString stringWithFormat:@"%@ — %@", control.label, L(@"control.needsAuth")] : control.label;
     }
 }
 
@@ -564,7 +566,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 }
 
 - (void)refreshUpdateState {
-    switch (_toolUpdater.state) {
+    switch (_platformUpdater.state) {
         case ErhaiUpdateStateIdle:
             _updateMenuItem.title = L(@"update.check");
             _updateMenuItem.enabled = YES;
@@ -579,7 +581,7 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
             break;
         case ErhaiUpdateStateAvailable:
             _updateMenuItem.title = [NSString stringWithFormat:L(@"update.available"),
-                                     _toolUpdater.latestAvailableVersion ?: @""];
+                                     _platformUpdater.latestAvailableVersion ?: @""];
             _updateMenuItem.enabled = YES;
             break;
         case ErhaiUpdateStateFailed:
@@ -587,9 +589,14 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
             _updateMenuItem.enabled = YES;
             break;
     }
-    [_popoverController updateToolRelease:_toolUpdater.state latestVersion:_toolUpdater.latestAvailableVersion];
     [_popoverController updatePlatformRelease:_platformUpdater.state
                                 latestVersion:_platformUpdater.latestAvailableVersion];
+    BOOL toolUpdate = _toolUpdater.state == ErhaiUpdateStateAvailable;
+    _toolUpdateMenuItem.hidden = !toolUpdate;
+    if (toolUpdate) {
+        _toolUpdateMenuItem.title = [NSString stringWithFormat:L(@"update.to"), _toolUpdater.latestAvailableVersion];
+    }
+    [_popoverController setToolUpdateAvailable:toolUpdate];
 }
 
 #pragma mark - Timers, Power Sources, and Zero-Wakeup Sleep Lifecycle
@@ -904,18 +911,13 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     _popoverController.launchAtLogin = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
 }
 
-- (void)popoverRequestOpenToolProject {
-    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:kToolURL]];
+// The author pill opens the platform's project when there is one, as it always has on the tablet.
+- (void)popoverRequestOpenProjectURL {
+    NSURL *url = [NSURL URLWithString:_profile.platformURL ?: kToolURL];
+    if (url) [[NSWorkspace sharedWorkspace] openURL:url];
 }
 
-- (void)popoverRequestShowToolChangelog {
-    if (self.popover.shown) [self.popover performClose:nil];
-    // A platform that manages the app updates it; the project page still has its release notes.
-    if (_toolUpdater) [_toolUpdater showChangelogPanel];
-    else [self popoverRequestOpenToolProject];
-}
-
-- (void)popoverRequestShowPlatformChangelog {
+- (void)popoverRequestShowChangelog {
     if (!_platformUpdater) return;
     if (self.popover.shown) [self.popover performClose:nil];
     [_platformUpdater showChangelogPanel];
@@ -973,17 +975,22 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
 
 - (void)handleUpdateAction:(id)sender {
     (void)sender;
-    if (_toolUpdater.state == ErhaiUpdateStateAvailable) {
-        if (self.popover.shown) [self.popover performClose:nil];
-        [_toolUpdater showChangelogPanel];
+    if (_platformUpdater.state == ErhaiUpdateStateAvailable) {
+        [self popoverRequestShowChangelog];
     } else {
-        [_toolUpdater checkNow];
+        [_platformUpdater checkNow];
     }
 }
 
 - (void)showChangelog:(id)sender {
     (void)sender;
-    [self popoverRequestShowToolChangelog];
+    [self popoverRequestShowChangelog];
+}
+
+- (void)showToolUpdate:(id)sender {
+    (void)sender;
+    if (self.popover.shown) [self.popover performClose:nil];
+    [_toolUpdater showChangelogPanel];
 }
 
 - (void)showAbout:(id)sender {
@@ -1020,6 +1027,8 @@ static void *kAppearanceKVOContext = &kAppearanceKVOContext;
     if (!_profile.path) {
         text(L(@"cust.profile.generic"));
     } else {
+        text([[NSString stringWithFormat:L(@"cust.profile.device"), _metrics.machineName,
+               _profile.platformName ?: _profile.path] stringByAppendingString:@"\n"]);
         NSString *name = _profile.platformName ?: _profile.path;
         NSMutableArray *parts = [NSMutableArray arrayWithObject:name];
         if (_platformVersion) [parts addObject:_platformVersion];

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Apple Control Center–style Bento popover view controller for ErhaiStatus: quick controls, Dashboard Mode with
-// Progressive Disclosure ("Expand All Parameters"), the boot switch and inline Customize Mode, stacked vertically.
+// Apple Control Center–style Bento popover view controller for ErhaiStatus: Dashboard Mode with Progressive
+// Disclosure ("Expand All Parameters"), quick controls, the boot switch and inline Customize Mode.
 #import <AppKit/AppKit.h>
 #import "Controls.h"
 #import "Profile.h"
@@ -17,8 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *deviceSymbol;
 @property (nonatomic, copy) NSString *macOSLabel;
 @property (nonatomic, copy, nullable) NSString *platformVersion;
-@property (nonatomic, copy) NSString *toolVersionLabel;
-@property (nonatomic, copy) NSString *profileLabel;
+@property (nonatomic, copy, nullable) NSString *platformCommit;
 @property (nonatomic, copy) NSArray<NSString *> *clusterNames;
 @property (nonatomic, copy, nullable) NSString *gpuName;
 @property (nonatomic, copy, nullable) NSString *fastChargeMarker;
@@ -35,9 +34,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)popoverDidResetDefaultPrefs;
 - (void)popoverDidChangeControlPlacement;
 - (void)popoverRequestLaunchAtLogin:(BOOL)enabled;
-- (void)popoverRequestOpenToolProject;
-- (void)popoverRequestShowToolChangelog;
-- (void)popoverRequestShowPlatformChangelog;
+- (void)popoverRequestOpenProjectURL;
+- (void)popoverRequestShowChangelog;
 - (void)popoverRequestShowAdminMenuFromView:(NSView *)anchorView;
 - (void)popoverRequestBoot:(ErhaiBootTarget *)target;
 - (void)popoverRequestCancelPendingBoot;
@@ -74,8 +72,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)updateBootTargets:(NSArray<ErhaiBootTarget *> *)targets pendingLabel:(nullable NSString *)pendingLabel;
 
-- (void)updateToolRelease:(ErhaiUpdateState)state latestVersion:(nullable NSString *)latestVersion;
+// A newer release of the platform shows on the version pill; of the app, as a dot on the More button.
 - (void)updatePlatformRelease:(ErhaiUpdateState)state latestVersion:(nullable NSString *)latestVersion;
+- (void)setToolUpdateAvailable:(BOOL)available;
 
 @end
 

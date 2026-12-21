@@ -92,6 +92,7 @@ typedef struct {
     char primaryIpv4[24];
     char activeIfList[64];
 
+    BOOL gpuIrqActive;
     BOOL gpuFreqValid;
     double gpuMaxMhz;
     double gpuLimitMhz;

@@ -2,7 +2,7 @@
 "header.expand.tip" = "Expand / Collapse All Hardware & System Parameters";
 "header.customize.tip" = "Customize Menu Bar & Panel";
 "header.more.tip" = "More Options";
-"panel.empty.hint" = "All modules hidden — click to choose what to show";
+"panel.empty.hint" = "All modules hidden — click sliders above to enable";
 "panel.expand.more" = "Show All Parameters";
 "panel.expand.less" = "Hide Parameters";
 
@@ -124,14 +124,9 @@
 
 "app.quit" = "Quit";
 
-"header.platformVersion" = "Port v%@";
-"control.on" = "On";
-"control.off" = "Off";
-"control.needsAuth" = "Needs Permission";
-"control.needsAuth.tip" = "Allow ErhaiStatus in System Settings > Privacy & Security > Accessibility. After an update, turn it off and on again there.";
 "control.keepAwake" = "Keep Awake";
-"control.reverseMouse" = "Reverse Mouse";
-"control.reverseTrackpad" = "Reverse Trackpad";
+"control.reverseMouse" = "Flip Mouse";
+"control.reverseTrackpad" = "Flip Trackpad";
 "panel.cpu.cluster" = "Cluster %u";
 "panel.cpu.cores" = "%u cores";
 "cluster.Super" = "Super";
@@ -140,13 +135,6 @@
 "panel.net.ethernet" = "Ethernet";
 "panel.power.externalOnly" = "External Power";
 "panel.power.systemBadge" = "System %@";
-"panel.power.val.cpuTemp" = "CPU %.0f°C";
-"panel.power.val.cap" = "Cap %.0f%%";
-"panel.hw.kv.gpu" = "GPU";
-"panel.hw.kv.display" = "Display";
-"panel.hw.kv.storage" = "Storage";
-"panel.hw.brightness" = "Brightness %.0f%%";
-"panel.hw.storageFmt" = "%@ used of %@";
 "panel.switch.restartTo" = "Restart to %@";
 "cust.controls.section" = "Quick Controls";
 "cust.controls.panel" = "Panel";
@@ -161,3 +149,8 @@
 "changelog.development" = "This is a development build; see the releases page for published versions.";
 "about.profile" = "Device profile";
 "about.noticesLink" = "Third-party notices";
+
+"panel.power.val.therm" = "CPU %.0f°C · Cap %u%% · %@";
+"panel.hw.kv.gfx" = "GPU & Display";
+"panel.hw.kv.ufs" = "Backlight / Data";
+"update.to" = "Update to v%@";

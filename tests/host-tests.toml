@@ -918,7 +918,7 @@ run = "python3 userland/menubar/tests/localization_test.py"
 
 [[test]]
 name = "menubar-popover"
-paths = ["userland/menubar/"]
+paths = ["userland/menubar/", "boards/erhai/status-profile.json5"]
 needs = ["METAL_SDK"]
 run = '''
 cd userland/menubar
@@ -926,8 +926,8 @@ xcrun clang -isysroot "$METAL_SDK" -Wall -Wextra -Werror -fobjc-arc -mmacosx-ver
     tests/popover_test.m StatusPopoverView.m Controls.m Profile.m -framework AppKit -framework Foundation \
     -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ApplicationServices -o "$OUT/t"
 cp -R en.lproj zh-Hans.lproj "$OUT/"
-"$OUT/t" -AppleLanguages '(en)'
-"$OUT/t" -AppleLanguages '(zh-Hans)'
+"$OUT/t" -AppleLanguages '(en)' -ProfilePath ../../boards/erhai/status-profile.json5
+"$OUT/t" -AppleLanguages '(zh-Hans)' -ProfilePath ../../boards/erhai/status-profile.json5
 '''
 
 [[test]]

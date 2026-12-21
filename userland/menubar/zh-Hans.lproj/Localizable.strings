@@ -2,7 +2,7 @@
 "header.expand.tip" = "展开 / 收起全部硬件与系统参数";
 "header.customize.tip" = "自定义菜单栏与详情面板";
 "header.more.tip" = "更多选项";
-"panel.empty.hint" = "所有模块都已隐藏，点这里选择要显示的内容";
+"panel.empty.hint" = "已隐藏全部模块，点击右上角滑块开启";
 "panel.expand.more" = "展开全部参数";
 "panel.expand.less" = "收起详细参数";
 
@@ -124,14 +124,9 @@
 
 "app.quit" = "退出";
 
-"header.platformVersion" = "移植 v%@";
-"control.on" = "开";
-"control.off" = "关";
-"control.needsAuth" = "需要授权";
-"control.needsAuth.tip" = "在“系统设置 > 隐私与安全性 > 辅助功能”里允许 ErhaiStatus。更新后需要在那里关掉再打开一次。";
 "control.keepAwake" = "保持唤醒";
-"control.reverseMouse" = "反转鼠标";
-"control.reverseTrackpad" = "反转触控板";
+"control.reverseMouse" = "鼠标反向";
+"control.reverseTrackpad" = "触控板反向";
 "panel.cpu.cluster" = "簇 %u";
 "panel.cpu.cores" = "%u 核";
 "cluster.Super" = "超大核";
@@ -140,13 +135,6 @@
 "panel.net.ethernet" = "以太网";
 "panel.power.externalOnly" = "外部供电";
 "panel.power.systemBadge" = "整机 %@";
-"panel.power.val.cpuTemp" = "CPU %.0f°C";
-"panel.power.val.cap" = "限速 %.0f%%";
-"panel.hw.kv.gpu" = "GPU";
-"panel.hw.kv.display" = "显示";
-"panel.hw.kv.storage" = "存储";
-"panel.hw.brightness" = "亮度 %.0f%%";
-"panel.hw.storageFmt" = "已用 %@ / %@";
 "panel.switch.restartTo" = "重启到 %@";
 "cust.controls.section" = "快捷开关";
 "cust.controls.panel" = "面板";
@@ -161,3 +149,8 @@
 "changelog.development" = "这是开发版，已发布的版本见发布页。";
 "about.profile" = "设备配置";
 "about.noticesLink" = "第三方声明";
+
+"panel.power.val.therm" = "CPU %.0f°C · 限幅 %u%% · %@";
+"panel.hw.kv.gfx" = "图形显示";
+"panel.hw.kv.ufs" = "屏幕 / 存储";
+"update.to" = "更新到 v%@";
