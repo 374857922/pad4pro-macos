@@ -32,6 +32,8 @@ struct Frame {
 };
 } }
 extern "C" {
+// True at the bring-up levels (sm8750-video=1..5), whose log is the ladder's output; false at 6, the running system.
+bool sm8750_video_ladder(void);
 bool sm8750_video_native_ready(void);
 // Reserve the exclusive core without powering it. Native session IDs are fresh.
 int sm8750_video_native_open(uint32_t *session);
