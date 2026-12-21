@@ -54,7 +54,7 @@ def install_entries(directory, development=False):
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    board = tomllib.loads((PROJECT / f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
         'container': pin['container'],
@@ -75,6 +75,7 @@ def version():
         PROJECT / 'tools/project_identity.py',
         PROJECT / 'tools/build-support/utilities.py',
         PROJECT / 'boot/stage0/handoff.h',
+        PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
         *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar', 'video-service')),

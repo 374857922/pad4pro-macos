@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the remote processor service and its audio client against this kernel."""
-import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -15,8 +14,8 @@ audio = local / 'audio/Sm8750Audio'
 power = local / 'power'
 adsp = power / 'Sm8750Power'
 drivers = runpy.run_path(str(repo / 'tools/build-support/drivers.py'))
-subprocess.run([sys.executable, local/'audio/board-header.py', repo/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml", work/'ErhaiAudioBoard.h'], check=True)
-subprocess.run([sys.executable, local/'audio-input/board-header.py', repo/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml", work/'ErhaiMicBoard.h'], check=True)
+subprocess.run([sys.executable, local/'audio/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiAudioBoard.h'], check=True)
+subprocess.run([sys.executable, local/'audio-input/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiMicBoard.h'], check=True)
 deps = [work, drivers['INCLUDE']]
 targets = sys.argv[1:] or ['ErhaiAdsp', 'ErhaiAudio']
 if 'ErhaiAdsp' in targets:

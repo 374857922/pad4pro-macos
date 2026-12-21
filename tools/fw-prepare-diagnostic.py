@@ -11,8 +11,6 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-import boards as board_registry  # noqa: E402
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

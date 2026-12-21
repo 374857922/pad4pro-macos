@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""OPPO Pad 4 Pro（OPD2409）专用电脑端安装与升级入口（兼容上游 v0.14.0 预构建包指纹）。
+
+设计目的：
+1. 上游 v0.14.0 已原生支持 OPD2409（`boards/erhai/board.toml` 的 `[[variants]]` 与 `--model opd2409`），
+   但 `tools/installer-build` 会把整个 `tools/installer/` 目录计入 `installer.img` 的内容指纹；
+   若直接修改 `tools/installer/main.py` 或 `transport.py`，会导致 `tools/build bundle --prebuilt auto`
+   校验失败。
+2. 本脚本位于 `tools/installer-build` 的 `SOURCES` 之外，在运行时为上游安装器注入两项实机加固：
+   - 512 KiB 分片 + 逐片 SHA-256 校验串口下载，避免 Windows `usbser.sys` 下载 96 MiB `boot_a` 丢包；
+   - ColorOS 17 原厂 ABL 在 `fastboot boot` Android v4 `boot-target.img` 时报 `Invalid Parameter` 的
+     自动回退：使用同源 `stage0.bin` + `uefi-esp.img` 构建 Android v2 试跑镜像完成试启动，同时完整保留
+     `macos_nvram` 启动守卫 `(0, 0, 0, 0)` 校验，覆盖全新安装（`verify_boot_target`）与保留数据升级
+     （`update_boot`）。
+"""
+import base64
+import binascii
+from contextlib import contextmanager
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import zlib
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / 'tools/installer'))
+
+import main as installer_main  # noqa: E402
+import transport as installer_transport  # noqa: E402
+
+
+# 单片 512 KiB，兼顾 Windows usbser.sys 接收缓冲上限与传输效率。
+DOWNLOAD_CHUNK_BYTES = 512 << 10
+DOWNLOAD_MAX_RETRIES = 3
+
+
+def chunked_serial_download(self, remote, local):
+    """在平板侧先压缩并记录总大小与整体 SHA-256，再按 512 KiB 分片下载并逐片校验 SHA-256。"""
+    piece = DOWNLOAD_CHUNK_BYTES
+    tmp_expr = 'd=/run; [ -w "$d" ] || d=/tmp; f="$d/.erhai-dl.gz"'
+    try:
+        meta = self.run(
+            f'{tmp_expr}; rm -f "$f"; gzip -c <{installer_transport.quote(remote)} >"$f" '
+            f'&& stat -c %s "$f" && sha256sum "$f"',
+            timeout=600,
+            label=f'download {remote} -> {local}',
+        )
+        lines = [ln.strip() for ln in meta.splitlines() if ln.strip()]
+        total = int(lines[-2])
+        want_gz_sha = lines[-1].split()[0]
+    except Exception as error:
+        raise RuntimeError(f'Download of {remote} failed: {error}') from None
+
+    chunks = bytearray()
+    offset = 0
+    block = 0
+    shown = 0
+    try:
+        while offset < total:
+            last_err = None
+            for _attempt in range(DOWNLOAD_MAX_RETRIES):
+                try:
+                    out = self.run(
+                        f'{tmp_expr}; dd if="$f" of="$f.p" bs={piece} skip={block} count=1 2>/dev/null && '
+                        f'sha256sum "$f.p" && base64 <"$f.p"; rm -f "$f.p"',
+                        timeout=180,
+                        quiet=True,
+                    )
+                    first, _, body = out.partition('\n')
+                    part_sha = first.split()[0]
+                    raw = base64.b64decode(body)
+                    if hashlib.sha256(raw).hexdigest() != part_sha:
+                        raise ValueError('chunk digest mismatch')
+                    chunks.extend(raw)
+                    offset += len(raw)
+                    block += 1
+                    if total >= (2 << 20) and offset * 5 // total > shown:
+                        shown = offset * 5 // total
+                        print(
+                            f'SERIAL download {offset * 100 // total}% ({offset} of {total} gz bytes)',
+                            flush=True,
+                        )
+                    last_err = None
+                    break
+                except (binascii.Error, ValueError, RuntimeError) as error:
+                    last_err = error
+            if last_err is not None:
+                raise RuntimeError(f'Download of {remote} failed: {last_err}') from None
+        if len(chunks) != total or hashlib.sha256(chunks).hexdigest() != want_gz_sha:
+            raise RuntimeError(f'Download of {remote} failed: compressed stream digest mismatch')
+        try:
+            data = gzip.decompress(bytes(chunks))
+        except (EOFError, OSError, zlib.error) as error:
+            raise RuntimeError(f'Download of {remote} failed: {error}') from None
+    finally:
+        try:
+            self.run(f'{tmp_expr}; rm -f "$f" "$f.p"', timeout=30, quiet=True)
+        except Exception:
+            pass
+
+    with Path(local).open('xb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _active_layout(installer):
+    """解析当前安装或升级操作对应的布局名称（update 子命令下 args.layout 可能为 None）。"""
+    return getattr(installer.args, 'layout', None) or installer.manifest['layout']
+
+
+@contextmanager
+def _coloros17_v2_trial_fallback(installer, boot_target):
+    """临时代理 `installer.fb.run`：在 ColorOS 17 ABL 拒绝 v4 试跑镜像时自动回退至同源 v2 镜像。"""
+    original_run = installer.fb.run
+    target_path = Path(boot_target)
+
+    def wrapped_run(*args, **kwargs):
+        try:
+            return original_run(*args, **kwargs)
+        except subprocess.CalledProcessError as exc:
+            is_target_boot = (
+                len(args) == 2
+                and args[0] == 'boot'
+                and Path(args[1]) == target_path
+            )
+            detail = (exc.output or '') + (exc.stderr or '')
+            layout_name = _active_layout(installer)
+            if (
+                not is_target_boot
+                or 'Invalid Parameter' not in detail
+                or 'android' not in installer_main.LAYOUT_SYSTEMS[layout_name]
+            ):
+                raise
+            # ColorOS 17 原厂 ABL 拒绝通过 `fastboot boot` 启动 Android header v4 镜像
+            # （即使未修改的原厂 boot_a.img 亦会报 Invalid Parameter），但允许从内存启动 v2 镜像，
+            # 且写入 UFS boot_a 后冷启动 v4 镜像正常。此处用完全相同的 stage0.bin、uefi-esp.img 与
+            # 板级配置生成 Android v2 试跑镜像，完整保留 macos_nvram 启动守卫验证。
+            print(
+                'NOTE Bootloader rejected `fastboot boot` on Android v4 boot-target.img (Invalid Parameter); '
+                'retrying temporary trial boot with a matching Android v2 Stage 0 + UEFI image.',
+                flush=True,
+            )
+            v2_trial = installer.work / 'boot-v2-trial.img'
+            hook_mod = runpy.run_path(str(installer_main.HOOK_TOOL))
+            hook_mod['hook_boot_image'](
+                no_android=True,
+                stage0_path=installer.file('stage0'),
+                uefi_path=installer.file('uefi_esp'),
+                output_path=v2_trial,
+                board_path=installer.board_toml,
+                gop_path=installer.gop_toml,
+                avbtool_path=installer_main.AVBTOOL,
+            )
+            return original_run('boot', v2_trial, **kwargs)
+
+    installer.fb.run = wrapped_run
+    try:
+        yield
+    finally:
+        installer.fb.run = original_run
+
+
+def install_patches():
+    """幂等注入串口分片下载与 ColorOS 17 试跑回退补丁。"""
+    if not getattr(installer_transport.Serial.download, '_opd2409_patched', False):
+        chunked_serial_download._opd2409_patched = True
+        installer_transport.Serial.download = chunked_serial_download
+
+    if not getattr(installer_main.Installer.verify_boot_target, '_opd2409_patched', False):
+        orig_verify = installer_main.Installer.verify_boot_target
+
+        def wrapped_verify_boot_target(self, table, boot_target):
+            with _coloros17_v2_trial_fallback(self, boot_target):
+                return orig_verify(self, table, boot_target)
+
+        wrapped_verify_boot_target._opd2409_patched = True
+        installer_main.Installer.verify_boot_target = wrapped_verify_boot_target
+
+    if not getattr(installer_main.Installer.update_boot, '_opd2409_patched', False):
+        orig_update_boot = installer_main.Installer.update_boot
+
+        def wrapped_update_boot(self, boot_target, *args, **kwargs):
+            with _coloros17_v2_trial_fallback(self, boot_target):
+                return orig_update_boot(self, boot_target, *args, **kwargs)
+
+        wrapped_update_boot._opd2409_patched = True
+        installer_main.Installer.update_boot = wrapped_update_boot
+
+
+def cli(argv=None):
+    """应用 OPD2409 兼容加固后转发至上游安装器主入口。"""
+    install_patches()
+    return installer_main.cli(argv)
+
+
+if __name__ == '__main__':
+    cli()

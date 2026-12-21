@@ -3,80 +3,81 @@
 
 # Native macOS on OPPO Pad 4 Pro (OPD2409)
 
-**Independent port for OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**
+**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) hardware-verified companion repo synced to upstream `v0.14.0`**
 
-[![base](https://img.shields.io/badge/base-v0.13.1-orange)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3%20(26C62)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v0.14.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3%20(26C62)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[Important Notice](#important-notice-not-interchangeable-with-oneplus-pad-2-pro) · [Hardware Verification](#hardware-verification-status) · [Build & Install](#build-and-install) · [Documentation](#documentation) · [Credits & License](#credits-and-license) · [简体中文](README.md)
+[Upstream Merge](#upstream-v0140-native-opd2409-support) · [In-Place Upgrade from 0.13.x](#in-place-upgrade-from-013x-to-v0140-no-data-loss) · [Fresh Install](#fresh-install-on-tablet-touch-installer) · [Hardware Verification](#hardware-verification-status) · [Repo Additions](#opd2409-additions-kept-here) · [Docs](#documentation) · [简体中文](README.md)
 
 </div>
 
-> **Preview & Data Warning**: Installing repartitions storage and **erases all user data** (Android, Linux, macOS). Back up personal files and stock partitions before proceeding (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
+> **Preview & Data Warning**: A clean install repartitions storage and **erases all user data** (Android, Linux, macOS). To upgrade from `v0.13.x` without wiping macOS data, follow the [In-Place Upgrade](#in-place-upgrade-from-013x-to-v0140-no-data-loss) section below. Back up your files and stock partitions first (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
 
-## Important Notice: Not Interchangeable with OnePlus Pad 2 Pro
+## Upstream `v0.14.0` Native OPD2409 Support
 
-This repository is an independent port derived from [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.13.1` (`9cf8c02`)**, targeting **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`)**. **Bundles built for OnePlus Pad 2 Pro (`OPD2413`) and OPPO Pad 4 Pro (`OPD2409`) are NOT interchangeable:**
+Upstream [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) **`v0.14.0` (`190aa67f`)** has merged native support for **OPPO Pad 4 Pro (`OPD2409`, Project ID `24924`, `super_last_lba = 3643623`)** as a board variant under `boards/erhai/board.toml` (`[[variants]]`), based on this repository's hardware audit ([DEVICE_AUDIT.md](DEVICE_AUDIT.md) and [HARDWARE_DIFF.md](HARDWARE_DIFF.md)):
 
-- **Different UFS GPT geometry**: OPD2409 partition `#14 super` ends at LBA **`3643623`** and `#15 userdata` starts at LBA **`3643624`** (~`101.7 MiB` larger than OPD2413's `3617585` / `3617586`). The exact 512 GB `android-macos` / `macos` system disk size is **`453474 MiB`** (vs `453578 MiB` on OPD2413).
-- **Strict cross-SKU guards**: [`tools/boards.py`](tools/boards.py) enforces strict `Project ID (24924) ↔ board profile (boards/opd2409) ↔ 14 protected GPT partitions` validation and refuses cross-SKU flashing without writing to disk.
-- **Boot-time dynamic memory map (`v0.13.0+`)**: Firmware computes the physical memory map from ABL's live FDT at every boot, so one `OPD2409` bundle supports both 12 GB and 16 GB RAM variants (the installer still runs read-only memory-rule validation before writing).
+- **100% upstream prebuilt compatibility**: Starting with `v0.14.0`, this repository drops the old divergent `boards/opd2409/` and `tools/boards.py` fork so that all upstream core sources stay byte-identical to `v0.14.0`. `tools/build bundle --model opd2409 --prebuilt auto` reuses upstream's signed prebuilt archives directly with zero compilation.
+- **Automatic model detection on tablet**: Upstream's `v0.14.0` `installer.img` identifies `OPD2409` automatically from the GPT (`#14 super` ending at LBA `3643623`) and `project_ids = ["24924"]`.
+- **ColorOS 17 & Windows serial hardening preserved**: [`tools/install-opd2409`](tools/install-opd2409) stays outside `tools/installer-build`'s `SOURCES` (preserving prebuilt fingerprints) while injecting ColorOS 17 ABL Android v2 trial-boot fallback and 512 KiB chunked SHA-256 serial downloads.
 
-## Differences vs Upstream `v0.13.1` (`9cf8c02`)
+## In-Place Upgrade from `0.13.x` to `v0.14.0` (No Data Loss)
 
-| Area | Upstream `onepluspad-2pro-macos (v0.13.1)` | This Port `pad4pro-macos (OPD2409)` |
-| --- | --- | --- |
-| **Target Device** | OnePlus Pad 2 Pro (`OPD2413` / `erhai`) | **OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`)** (upstream `erhai` kept intact) |
-| **Project ID Binding** | Hardcoded `24926` / `24976` | Disjoint registry in `tools/boards.py`: `opd2409` -> **`24924`**, `erhai` -> `24926`/`24976` |
-| **Partition `#14 super` End / `#15 userdata` Start** | `3617585` / `3617586` | **`3643623`** / **`3643624`** (`super` is ~`101.7 MiB` larger) |
-| **512 GB `macos` System Disk Size** | `453578 MiB` (`macos`/`android-macos`)<br>`226273 MiB` (`*linux-macos`) | **`453474 MiB`** (`macos`/`android-macos`)<br>**`226225 MiB`** (`*linux-macos`) |
-| **Multi-board Build & Packaging** | 20+ hardcoded `boards/erhai/board.toml` paths; `install.json` has no `board` field | Decoupled via `--board` / `ERHAI_BOARD` across 23 scripts; `install.json` records `board` & `project_ids` |
-| **ColorOS 17 ABL Trial Boot** | `fastboot boot` on Android v4 `boot-target.img` fails (`Invalid Parameter`) on ColorOS 17 ABL | Automatic fallback in `tools/installer/main.py` to matching v2 Stage 0 + UEFI trial image with full PMIC SDAM2 `(0,0,0,0)` verification |
-| **Large Partition Serial Backup** | Single-stream `gzip \| base64` (can overflow Windows `usbser.sys` RX ring on 96 MiB `boot_a`) | 512 KiB chunked download with per-chunk SHA-256 verification and automatic retry (`tools/installer/transport.py`) |
-| **Windows Checkout Safety** | CRLF checkout breaks Linux initramfs `#!/bin/sh` (`panic=10`) | `.gitattributes` LF rule + `tools/installer-build` LF normalization & CRLF shebang rejection |
-| **XNU Kernel & Drivers** | XNU 27.3 (`26C62`) patches + SM8750 native drivers | **Unchanged from upstream `v0.13.1`** (13/15 board firmware blobs byte-identical; identical I2C peripherals) |
+You can upgrade from `v0.13.x` to `v0.14.0` **without reinstalling macOS or losing personal files/settings** via the computer route (`update`). Because `v0.14.0` updates the system volume's disabled-jobs/template configuration, build a **full bundle** (do **not** pass `--update-only`) and ensure ~20 GiB free space inside the APFS container so `update` can safely replace the System and Preboot volumes while leaving the Data volume, Android, and partitions untouched:
 
-### Module-by-Module Changes
-1. **Board profile**: Added `boards/opd2409/{board.toml,opd2409.dts,gop.toml,PanelReset.h}` with hardware-verified 6-LUN GPT geometry and `OPPO Pad 4 Pro` ADT/menu branding.
-2. **Board registry & guards**: Added `tools/boards.py`; updated `tools/installer/{layout.py,main.py}` and `tools/installer-pack` for strict `Project ID ↔ board ↔ protected GPT` binding and legacy OPD2413 bundle rejection.
-3. **Build/driver script decoupling**: Updated `tools/build`, `tools/boot-build-kc.py`, `tools/erhai-memory.py`, `tools/fw-prepare-diagnostic.py`, `boot/menu/config.py`, 10 `tools/build-support/*.py`, 3 `image/*.py`, and 5 `drivers/*/compile.py` scripts to resolve board paths via `tools/boards.py`.
-4. **Installer hardening**: Added ColorOS 17 v2 trial-boot fallback (`tools/installer/main.py`), chunked SHA-256 serial downloads (`tools/installer/transport.py`), and LF initramfs enforcement (`.gitattributes`, `tools/installer-build`).
-5. **Tests & docs**: Added 13 offline tests in `tests/installer/test_opd2409_port.py` plus `DEVICE_AUDIT.md`, `HARDWARE_DIFF.md`, `PORTING_PLAN.md`, and `RECOVERY_PLAN.md`; removed upstream sponsor files.
+```sh
+# 1. Build full OPD2409 bundle using upstream v0.14.0 prebuilt archives
+python3 tools/build bundle \
+  --model opd2409 \
+  --layout android-macos \
+  --prebuilt auto \
+  --inputs ~/erhai-macos/inputs \
+  --output ~/erhai-macos/build
+
+# 2. Read-only preview first (use tools/install-opd2409 on ColorOS 17 or Windows hosts)
+python3 tools/install-opd2409 update \
+  --serial <DEVICE_SERIAL> \
+  --bundle ~/erhai-macos/build/bundle-android-macos \
+  --work ~/erhai-macos/update
+
+# 3. Execute in-place upgrade (Data volume & Android untouched)
+python3 tools/install-opd2409 update \
+  --serial <DEVICE_SERIAL> \
+  --bundle ~/erhai-macos/build/bundle-android-macos \
+  --work ~/erhai-macos/update \
+  --execute
+```
+
+> **Note**: Do **not** use the on-tablet `installer.img` "Reinstall macOS" option if you want to keep your macOS data (0.13.x lacks the `EFI/DARWIN/scan/` data required for on-tablet updates). If Ubuntu is installed, re-run `sudo tools/boot-switch/linux/install` inside Ubuntu after upgrading because boot-guard counters moved to `macos_nvram` in `v0.14.0`.
+
+## Fresh Install (On-Tablet Touch Installer)
+
+For a clean install, download `installer.img` from the upstream [`v0.14.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v0.14.0) and run one command from Windows, macOS, or Linux:
+
+```sh
+fastboot -s <DEVICE_SERIAL> boot installer.img
+```
+
+Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, choose layout and region, join Wi-Fi, and hold to start. Future updates can then be applied directly from the boot menu's **"Install and update"** entry. See [docs/INSTALL.en.md](docs/INSTALL.en.md).
 
 ## Hardware Verification Status
 
-- **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL (no downgrade or `abl_a` replacement required).
-- **Verified layout**: `android-macos` dual-boot (`16 GiB` `userdata` + `1 GiB` `macos_esp` + `8 MiB` `macos_nvram` + `442.86 GiB` `macos`).
-- **Key port additions**:
-  - Independent `boards/opd2409/` profile and `--board opd2409` support across build, menu, and installer tooling (keeping upstream `boards/erhai/` untouched).
-  - Automatic ColorOS 17 ABL `fastboot boot` v4 fallback in [`tools/installer/main.py`](tools/installer/main.py) using a matching Android v2 Stage 0 + UEFI trial image while retaining full PMIC SDAM2 `(0,0,0,0)` boot-health enforcement.
-  - Pure `LF` initramfs script enforcement (`.gitattributes` + [`tools/installer-build`](tools/installer-build)) and 512 KiB chunked SHA-256 verified serial downloads in [`tools/installer/transport.py`](tools/installer/transport.py).
+- **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL.
+- **Verified geometry**: `#14 super` ends at LBA `3643623`, `#15 userdata` starts at LBA `3643624`; 512 GB `android-macos`/`macos` system disk size is `453474 MiB`.
+- **v0.14.0 highlights**: On-tablet installer & boot-menu updater, in-place System/Preboot replacement preserving Data, `macos_nvram` boot guard, USB peripheral interrupt fix, 80 W SUPERVOOC charging, UFS Auto-Hibern8 & coherent DMA (1.6–2.2× faster), Display P3 & seam-free scaling, Spotlight & Apps restored, Blender EEVEE & Telegram Metal fixes, and Restart to Fastboot menu item.
 
-## Build and Install
+## OPD2409 Additions Kept Here
 
-**Use this section for the China-market OPPO Pad 4 Pro (`OPD2409`, Project ID `24924`).** The verified configuration is the `android-macos` dual-boot layout on a 16 GB / 512 GB tablet running ColorOS 17. Build for `opd2409` from this repository. Do not use OnePlus `OPD2413` bundles or follow its upgrade and recovery commands.
-
-Use an x86_64 Linux host (or Windows with WSL2 on its native ext4 filesystem). For Apple SDK/KDK preparation only, see the [upstream SDK extraction instructions](docs/BUILD.en.md#apple-sdks-on-linux). Back up first using the [OPPO recovery plan](RECOVERY_PLAN.md), then run the read-only preview.
-
-```sh
-# 1. Build RAM installer and extract this tablet's memory grant (zero writes)
-python3 tools/installer-build --board opd2409 --inputs /path/to/inputs --output /path/to/ram-installer
-python3 tools/install inspect --board opd2409 --serial <DEVICE_SERIAL> \
-  --installer-image /path/to/ram-installer/installer.img \
-  --memory-output /path/to/inputs/erhai-memory.json
-
-# 2. Build OPD2409 bundle
-python3 tools/build bundle --board opd2409 --inputs /path/to/inputs --output /path/to/build --layout android-macos
-
-# 3. Read-only preview first, then add --erase-android after reviewing the plan
-python3 tools/install --board opd2409 --serial <DEVICE_SERIAL> \
-  --bundle /path/to/build/bundle-android-macos --layout android-macos --work /path/to/private-install
-```
+1. **[`tools/install-opd2409`](tools/install-opd2409)**: Drop-in wrapper over `tools/install` adding ColorOS 17 ABL Android v4 → v2 trial-boot fallback (covering both `verify_boot_target` and `update_boot`) and 512 KiB chunked SHA-256 serial downloads without modifying any file hashed by `tools/installer-build`.
+2. **[`.gitattributes`](.gitattributes)**: Enforces `eol=lf` on Windows/WSL checkouts so prebuilt component hashes and Linux scripts stay intact.
+3. **[`tests/installer/test_opd2409_port.py`](tests/installer/test_opd2409_port.py)**: Offline regression tests verifying upstream `opd2409` variant geometry, cross-model guards, `tools/install-opd2409` hardening, and prebuilt compatibility.
+4. **Hardware audit docs**: [DEVICE_AUDIT.md](DEVICE_AUDIT.md), [HARDWARE_DIFF.md](HARDWARE_DIFF.md), [PORTING_PLAN.md](PORTING_PLAN.md), and [RECOVERY_PLAN.md](RECOVERY_PLAN.md).
 
 ## Documentation
 
 - [DEVICE_AUDIT.md](DEVICE_AUDIT.md) · [HARDWARE_DIFF.md](HARDWARE_DIFF.md) · [PORTING_PLAN.md](PORTING_PLAN.md) · [RECOVERY_PLAN.md](RECOVERY_PLAN.md)
-- Upstream OnePlus `OPD2413` reference only: [Build](docs/BUILD.en.md) · [Install and recover](docs/INSTALL.en.md) · [FAQ](docs/FAQ.en.md) · [Architecture](docs/ARCHITECTURE.en.md)
+- Upstream docs (covering OPD2409 since `v0.14.0`): [Install & recover](docs/INSTALL.en.md) · [Build & upgrade](docs/BUILD.en.md) · [FAQ](docs/FAQ.en.md) · [Architecture](docs/ARCHITECTURE.en.md)
 
 ## Credits and License
 
-Built on top of [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.10.0`) and its upstream credits (UniXNU, UniXNU-xiaomipad8pro, Droid-VM, Mesa/Turnip, SunUEFI, etc.; see [NOTICE](NOTICE)). All original licenses and SPDX identifiers under [LICENSES/](LICENSES/) apply. This repository contains source code only and distributes no Apple binaries or build artifacts.
+Synced with [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.14.0`) and its upstream credits (UniXNU, UniXNU-xiaomipad8pro, Droid-VM, Mesa/Turnip, SunUEFI, etc.; see [NOTICE](NOTICE)). All original licenses and SPDX identifiers under [LICENSES/](LICENSES/) apply. This repository contains source code only and distributes no Apple binaries or build artifacts.

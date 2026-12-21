@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build keys of the Qualcomm audio processor and the board playback transport."""
-import os
 import ast
 import hashlib
 import json
@@ -136,7 +135,7 @@ def compiler_inputs(group=None):
 
 
 def version():
-    board = tomllib.loads((PROJECT/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())
+    board = tomllib.loads((PROJECT/'boards/erhai/board.toml').read_text())
     digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
     digest.update(compiler_inputs('audio'))
     files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',

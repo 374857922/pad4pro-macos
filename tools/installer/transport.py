@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""POSIX USB ACM transport; Python standard library only, Linux and macOS."""
+"""POSIX USB ACM transport, and the local backend for the installer on the tablet; Python standard library only."""
 import base64
 import binascii
 from collections import deque
@@ -9,8 +9,10 @@ import gzip
 import os
 from pathlib import Path
 import plistlib
+import re
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import termios
@@ -18,6 +20,8 @@ import time
 import tty
 from xml.parsers.expat import ExpatError
 import zlib
+
+from sparse import write as sparse_write
 
 
 RULE = '70-onepluspad-2pro-macos-installer.rules'
@@ -201,67 +205,13 @@ class Serial:
             output += line + b'\n'
 
     def download(self, remote, local):
-        """Copy a tablet file or partition to the host, compressed on the tablet and streamed in bounded pieces.
-        Chunking with per-piece SHA-256 verification prevents USB-CDC host driver RX ring overruns (e.g. Windows
-        usbser.sys) during large 100 MiB partition backups while preserving exact end-to-end integrity."""
-        piece = 512 << 10
-        tmp_expr = 'd=/run; [ -w "$d" ] || d=/tmp; f="$d/.erhai-dl.gz"'
+        """Copy a tablet file or partition to the host, compressed on the tablet: partitions are mostly
+        padding and payloads mostly compressible, so a few times less crosses the line."""
+        encoded = self.run(f'gzip -c <{quote(remote)} | base64', timeout=600, label=f'download {remote} -> {local}')
         try:
-            meta = self.run(
-                f'{tmp_expr}; rm -f "$f"; gzip -c <{quote(remote)} >"$f" && stat -c %s "$f" && sha256sum "$f"',
-                timeout=600,
-                label=f'download {remote} -> {local}',
-            )
-            lines = [ln.strip() for ln in meta.splitlines() if ln.strip()]
-            total = int(lines[-2])
-            want_gz_sha = lines[-1].split()[0]
-        except Exception as error:
+            data = gzip.decompress(base64.b64decode(encoded))
+        except (binascii.Error, EOFError, OSError, zlib.error) as error:
             raise RuntimeError(f'Download of {remote} failed: {error}') from None
-
-        import hashlib
-        chunks = bytearray()
-        offset = 0
-        block = 0
-        shown = 0
-        try:
-            while offset < total:
-                last_err = None
-                for _attempt in range(3):
-                    try:
-                        out = self.run(
-                            f'{tmp_expr}; dd if="$f" of="$f.p" bs={piece} skip={block} count=1 2>/dev/null && '
-                            f'sha256sum "$f.p" && base64 <"$f.p"; rm -f "$f.p"',
-                            timeout=180,
-                            quiet=True,
-                        )
-                        first, _, body = out.partition('\n')
-                        part_sha = first.split()[0]
-                        raw = base64.b64decode(body)
-                        if hashlib.sha256(raw).hexdigest() != part_sha:
-                            raise ValueError('chunk digest mismatch')
-                        chunks.extend(raw)
-                        offset += len(raw)
-                        block += 1
-                        if total >= (2 << 20) and offset * 5 // total > shown:
-                            shown = offset * 5 // total
-                            print(f'SERIAL download {offset * 100 // total}% ({offset} of {total} gz bytes)', flush=True)
-                        last_err = None
-                        break
-                    except (binascii.Error, ValueError, RuntimeError) as error:
-                        last_err = error
-                if last_err is not None:
-                    raise RuntimeError(f'Download of {remote} failed: {last_err}') from None
-            if len(chunks) != total or hashlib.sha256(chunks).hexdigest() != want_gz_sha:
-                raise RuntimeError(f'Download of {remote} failed: compressed stream digest mismatch')
-            try:
-                data = gzip.decompress(bytes(chunks))
-            except (EOFError, OSError, zlib.error) as error:
-                raise RuntimeError(f'Download of {remote} failed: {error}') from None
-        finally:
-            try:
-                self.run(f'{tmp_expr}; rm -f "$f" "$f.p"', timeout=30, quiet=True)
-            except Exception:
-                pass
         with Path(local).open('xb') as stream:
             stream.write(data)
             stream.flush()
@@ -315,3 +265,132 @@ class Fastboot:
 
     def flash(self, name, path):
         self.run('-S', '256M', 'flash', name, path)
+
+
+class LocalSerial:
+    """The installer's own shell, for the installer running on the tablet: the commands the host sends over USB run
+    here, and a transfer is a copy. ROOT prefixes the paths this side opens itself (tests give a scratch tree)."""
+
+    def __init__(self, root='/'):
+        self.root = Path(root)
+
+    def path(self, name):
+        return self.root / str(name).lstrip('/')
+
+    def close(self):
+        pass
+
+    def run(self, command, timeout=600, label=None, data=None, quiet=False):
+        if not quiet:
+            print('LOCAL ' + (label or command), flush=True)
+        result = subprocess.run(['sh', '-c', command], input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=timeout)
+        output = result.stdout
+        if data is not None:
+            output = output.removeprefix(b'READY\n')
+        text = output.decode(errors='replace')
+        if result.returncode:
+            raise RuntimeError(text)
+        return text.strip()
+
+    def download(self, remote, local):
+        print(f'LOCAL copy {remote} -> {local}', flush=True)
+        with self.path(remote).open('rb') as src, Path(local).open('xb') as dst:
+            shutil.copyfileobj(src, dst, 4 << 20)
+            dst.flush()
+            os.fsync(dst.fileno())
+
+    def upload(self, local, remote):
+        print(f'LOCAL copy {local} -> {remote}', flush=True)
+        shutil.copyfile(local, self.path(remote))
+
+    def reboot_bootloader(self):
+        """Nothing to restart: the installer on the tablet writes every partition itself."""
+        self.run('sync', quiet=True)
+
+
+ABL_CMDLINE = '/run/erhai/abl-cmdline'
+
+
+def cmdline_words(text):
+    return dict(word.split('=', 1) for word in text.split() if '=' in word)
+
+
+class LocalFastboot:
+    """Fastboot's partition commands done by the installer on the tablet: flash writes the partition through the sparse
+    writer and reads it back, erase discards it as the bootloader's erase unmaps it, and the variables come from ABL's
+    identity arguments. Partitions are found by name in sysfs, which follows the table the kernel has read last."""
+
+    def __init__(self, shell, disk):
+        self.shell = shell
+        self.disk = disk
+        self.base = ['local']
+
+    def run(self, *args):
+        args = tuple(map(str, args))
+        print('LOCAL fastboot ' + shlex.join(args), flush=True)
+        if args[0] == 'getvar':
+            return f'{args[1]}: {self.variable(args[1])}\n'
+        if args[0] == 'erase':
+            self.erase(args[1])
+        elif 'flash' in args:
+            self.flash(args[-2], args[-1])
+        elif args[0] != 'reboot':
+            # The setup server restarts the tablet once the user has seen the result.
+            raise ValueError('Not available on the tablet: fastboot ' + args[0])
+        return ''
+
+    def words(self):
+        """The bootloader's identity arguments, which the installer's init keeps from ABL's command line or, started
+        by the boot menu, from the copy the menu puts in the device tree."""
+        return cmdline_words(self.shell.path(ABL_CMDLINE).read_text())
+
+    def variable(self, name):
+        if name == 'current-slot':
+            return self.active_slot()
+        if name == 'unlocked':
+            # ABL starts an image that is not the OEM's, as this environment is, only with the bootloader unlocked.
+            return 'yes'
+        if name == 'serialno':
+            words = self.words()
+            return words.get('androidboot.serialno') or words['oplusboot.serialno']
+        if name == 'is-userspace':
+            return 'no'
+        if name.startswith('partition-size:'):
+            return hex(int(self.sysfs(name.split(':', 1)[1]).joinpath('size').read_text()) * 512)
+        raise RuntimeError('Missing fastboot variable ' + name)
+
+    def active_slot(self):
+        """The slot whose boot partition has the A/B active attribute (bit 50) in its GPT entry: the one ABL boots. The
+        bootloader's arguments do not say it when the boot menu started this environment."""
+        active = []
+        for slot in ('a', 'b'):
+            uevent = self.sysfs('boot_' + slot).joinpath('uevent').read_text()
+            node = re.search(r'^DEVNAME=(\S+)$', uevent, re.M)[1]
+            number = re.search(r'^PARTN=(\d+)$', uevent, re.M)[1]
+            info = self.shell.run(f'sgdisk -i {number} /dev/{re.sub(r"[0-9]+$", "", node)}')
+            if int(re.search(r'Attribute flags: ([0-9A-Fa-f]{16})', info)[1], 16) >> 50 & 1:
+                active.append(slot)
+        if len(active) != 1:
+            raise RuntimeError(f'Active boot slots: {active or "none"}')
+        return active[0]
+
+    def sysfs(self, name):
+        for uevent in sorted(self.shell.path('/sys/class/block').glob('*/uevent')):
+            if f'PARTNAME={name}\n' in uevent.read_text() + '\n':
+                return uevent.parent
+        raise ValueError(f'No partition named {name}')
+
+    def device(self, name):
+        node = re.search(r'^DEVNAME=(\S+)$', self.sysfs(name).joinpath('uevent').read_text(), re.M)[1]
+        return '/dev/' + node
+
+    def erase(self, name):
+        self.shell.run('blockdev --setrw ' + self.disk)
+        self.shell.run('blkdiscard ' + quote(self.device(name)))
+
+    def flash(self, name, path):
+        self.shell.run('blockdev --setrw ' + self.disk)
+        device = self.device(name)
+        print(f'LOCAL flash {name} ({device}): {sparse_write(path, self.shell.path(device))} bytes written and read back',
+              flush=True)

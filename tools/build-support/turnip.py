@@ -14,7 +14,7 @@ import tomllib
 ROOT = Path('/build/turnip')
 LLVM = Path('/usr/lib/llvm-21/bin')
 LINKER = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
-BOARD = Path('/project') / f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml"
+BOARD = Path('/project/boards/erhai/board.toml')
 BUILD = ROOT / 'compile'
 
 # Matches tu_builtin_cache.cc: the source id is followed by the GPU/compiler identity.

@@ -12,10 +12,7 @@ import tomllib
 from typing import Sequence
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "tools"))
-import boards as board_registry  # noqa: E402
-
-DEFAULT_BOARD_CONFIG = board_registry.resolve_board().board_toml
+DEFAULT_BOARD_CONFIG = REPO / "boards/erhai/board.toml"
 SCHEMA_VERSION = 1
 # Default multi-OS menu countdown in seconds (UniXNU unixnu.toml specification): long enough to reach a Volume key
 # and pick another entry before the default boots.

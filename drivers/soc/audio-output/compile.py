@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the native frontend after the board's audio transport."""
-import os
 from pathlib import Path
 import runpy
 import tomllib
@@ -12,7 +11,7 @@ work = Path('/build/audio')
 source = repo / 'drivers/soc/audio/Sm8750Audio'
 stage = work / 'output-frontend'
 stage.mkdir(exist_ok=True)
-channels = tomllib.loads((repo/f"boards/{os.environ.get('ERHAI_BOARD') or 'erhai'}/board.toml").read_text())['audio']['capture']['channels']
+channels = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['audio']['capture']['channels']
 if channels != 2:
     raise SystemExit('The Erhai capture transport exposes interleaved stereo')
 (stage/'ErhaiAudioFrontend.h').write_text('// SPDX-License-Identifier: BSD-2-Clause-Patent\n'

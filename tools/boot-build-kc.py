@@ -16,10 +16,7 @@ import tomllib
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-import boards as board_registry  # noqa: E402
-_BOARD_SPEC = board_registry.resolve_board()
-BOARD = _BOARD_SPEC.board_dir
+BOARD = ROOT / "boards/erhai"
 ADT = ROOT / "boot/adt"
 BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000"
 # The build carries no tablet's identity. XNU derives the hardware UUID (and the Bluetooth address) from
@@ -35,7 +32,7 @@ def abl_dtb(path, work, splash_region):
         return path.read_bytes()
     # The stock display driver looks up /reserved-memory/splash_region. Preserve the overlay
     # sink and the rest of the released ABL tree; boot-hook names or adds that node.
-    gop = tomllib.loads(_BOARD_SPEC.gop_toml.read_text())["arm-io"]["gop-display"]["u64"]
+    gop = tomllib.loads((BOARD / "gop.toml").read_text())["arm-io"]["gop-display"]["u64"]
     hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
     return hook["ensure_splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
@@ -193,7 +190,7 @@ def main():
     for name in ("kc", "fd", "dtb", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--adt-tools", type=Path, default=ADT)
-    parser.add_argument("--board-config", type=Path, default=_BOARD_SPEC.board_toml)
+    parser.add_argument("--board-config", type=Path, default=BOARD / "board.toml")
     parser.add_argument("--root-volume-uuid")
     parser.add_argument("--abl-splash-region", action="store_true",
                         help="Restore the stock splash reservation in the ABL DTB")
@@ -252,7 +249,7 @@ def main():
         persistent = any(a.startswith("data-persist=") and a != "data-persist=0" for a in args.boot_args.split())
         write_identity_with_tail(config_path, identity_path, boot_args_tail, persistent)
         (device / "board.toml").symlink_to(identity_path)
-        (device / "configs/k27-gop-display.toml").symlink_to(_BOARD_SPEC.gop_toml)
+        (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
         stage_adt_sources(work)
         tree = work / "erhai.adt"
         hardware = args.board_dtb or board_dtb(work, work / BOARD_DTB)
