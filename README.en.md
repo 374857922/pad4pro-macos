@@ -23,32 +23,69 @@ Upstream [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad
 
 ## In-Place Upgrade from `0.13.x` to `v0.14.0` (No Data Loss)
 
-You can upgrade from `v0.13.x` to `v0.14.0` **without reinstalling macOS or losing personal files/settings** via the computer route (`update`). Because `v0.14.0` updates the system volume's disabled-jobs/template configuration, build a **full bundle** (do **not** pass `--update-only`) and ensure ~20 GiB free space inside the APFS container so `update` can safely replace the System and Preboot volumes while leaving the Data volume, Android, and partitions untouched:
+You can upgrade from `v0.13.x` to `v0.14.0` **without reinstalling macOS or losing personal files/settings** via the computer route (`update`).
+
+### 1. Match Existing Layout & Build the Full `v0.14.0` Bundle
+
+Check your previous `--work/install-state.json` (or `install.log`) to confirm the exact `--layout`, `--disk-gib`, and any custom `--android-gib` / `--linux-gib` flags used when installing (for example, add `--android-gib 50` if your Android `userdata` is 50 GiB). Build a **full bundle** (do **not** pass `--update-only`) into a fresh output directory while keeping your old bundle for rollback:
 
 ```sh
-# 1. Build full OPD2409 bundle using upstream v0.14.0 prebuilt archives
+# Optional preflight dry-run (add --android-gib 50 / --disk-gib 256 if used originally)
 python3 tools/build bundle \
   --model opd2409 \
   --layout android-macos \
   --prebuilt auto \
-  --inputs ~/erhai-macos/inputs \
-  --output ~/erhai-macos/build
+  --inputs /path/to/inputs \
+  --output /path/to/build/v0.14.0-android-macos \
+  --dry-run
 
-# 2. Read-only preview first (use tools/install-opd2409 on ColorOS 17 or Windows hosts)
+# Build full OPD2409 bundle reusing upstream v0.14.0 prebuilt archives
+python3 tools/build bundle \
+  --model opd2409 \
+  --layout android-macos \
+  --prebuilt auto \
+  --inputs /path/to/inputs \
+  --output /path/to/build/v0.14.0-android-macos
+```
+
+### 2. Windows + WSL2 USB Passthrough (Skip on Native Linux)
+
+During `update`, the tablet switches between **Fastboot (`18d1:d00d`)** and the **RAM Installer serial gadget (`1d6b:0104`)**. Keep an auto-attach PowerShell loop running while upgrading from WSL2 (bind once in an elevated PowerShell with `usbipd bind --force -b <BUSID>` if needed):
+
+```powershell
+while ($true) {
+    $out = usbipd list 2>&1 | Out-String
+    foreach ($line in ($out -split "`r?`n")) {
+        if ($line -match '^(\d+-\d+)\s+(18d1:d00d|1d6b:0104)\s+.*?\s+(Shared(?:\s+\(forced\))?|Not shared)\s*$') {
+            $bus = $matches[1]
+            if ($matches[3] -eq 'Not shared') { usbipd bind --force -b $bus 2>&1 | Out-Null }
+            usbipd attach --wsl -b $bus 2>&1 | Out-Null
+        }
+    }
+    Start-Sleep -Seconds 2
+}
+```
+
+### 3. Read-Only Preview & Execute In-Place Upgrade
+
+```sh
+# 1. Read-only preview (use tools/install-opd2409 on ColorOS 17 or Windows hosts)
 python3 tools/install-opd2409 update \
   --serial <DEVICE_SERIAL> \
-  --bundle ~/erhai-macos/build/bundle-android-macos \
-  --work ~/erhai-macos/update
+  --bundle /path/to/build/v0.14.0-android-macos/bundle-android-macos \
+  --work /path/to/work/update-v0.14.0
 
-# 3. Execute in-place upgrade (Data volume & Android untouched)
+# 2. Execute in-place upgrade (~5-8 min, includes automatic trial boot & boot_a readback; Data & Android untouched)
 python3 tools/install-opd2409 update \
   --serial <DEVICE_SERIAL> \
-  --bundle ~/erhai-macos/build/bundle-android-macos \
-  --work ~/erhai-macos/update \
+  --bundle /path/to/build/v0.14.0-android-macos/bundle-android-macos \
+  --work /path/to/work/update-v0.14.0 \
   --execute
 ```
 
-> **Note**: Do **not** use the on-tablet `installer.img` "Reinstall macOS" option if you want to keep your macOS data (0.13.x lacks the `EFI/DARWIN/scan/` data required for on-tablet updates). If Ubuntu is installed, re-run `sudo tools/boot-switch/linux/install` inside Ubuntu after upgrading because boot-guard counters moved to `macos_nvram` in `v0.14.0`.
+After rebooting into macOS, verify the firmware version with `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`.
+
+> **Notes**: Do **not** use the on-tablet `installer.img` "Reinstall macOS" option if you want to keep your macOS data (`0.13.x` lacks `EFI/DARWIN/scan/`). If Ubuntu is installed, re-run `sudo tools/boot-switch/linux/install` inside Ubuntu after upgrading because boot-guard counters moved to `macos_nvram` in `v0.14.0`. Keep your original `--work/backup/` (stock Android/GPT backup) permanently; old Xcode/KDK/Docker build caches and `erhai-memory.json` are no longer required in `--prebuilt auto` mode.
 
 ## Fresh Install (On-Tablet Touch Installer)
 
@@ -63,7 +100,8 @@ Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, ch
 ## Hardware Verification Status
 
 - **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL.
-- **Verified geometry**: `#14 super` ends at LBA `3643623`, `#15 userdata` starts at LBA `3643624`; 512 GB `android-macos`/`macos` system disk size is `453474 MiB`.
+- **Verified geometry**: `#14 super` ends at LBA `3643623`, `#15 userdata` starts at LBA `3643624`; 512 GB `android-macos`/`macos` system disk size is `453474 MiB` (`418659 MiB` with `--android-gib 50`).
+- **Verified `v0.14.0` in-place upgrade**: Confirmed end-to-end `v0.13.1` → `v0.14.0` data-preserving upgrade on `android-macos` (`--android-gib 50`) via Windows + WSL2 (`usbipd-win`) with `--prebuilt auto` and `tools/install-opd2409 update --execute` (~7m49s, Data volume & Android untouched, full ESP and `boot_a` readback verification).
 - **v0.14.0 highlights**: On-tablet installer & boot-menu updater, in-place System/Preboot replacement preserving Data, `macos_nvram` boot guard, USB peripheral interrupt fix, 80 W SUPERVOOC charging, UFS Auto-Hibern8 & coherent DMA (1.6–2.2× faster), Display P3 & seam-free scaling, Spotlight & Apps restored, Blender EEVEE & Telegram Metal fixes, and Restart to Fastboot menu item.
 
 ## OPD2409 Additions Kept Here
