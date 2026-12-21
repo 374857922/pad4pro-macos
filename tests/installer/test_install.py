@@ -863,6 +863,31 @@ class Acceptance(unittest.TestCase):
         linux_only = replace(table, parts=table.parts[:16] + [replace(table.part('linux_data'), last=table.last)])
         self.assertEqual(validate(linux_only), 'linux')
 
+    def test_existing_linux_root_uses_partition_boundaries(self):
+        table = installed_table()
+        root, data = table.parts[15:17]
+        for boundary in (root.first + ALIGN, data.first + ALIGN):
+            parts = [replace(root, last=boundary - 1), replace(data, first=boundary)]
+            self.assertEqual(validate(replace(table, parts=table.parts[:15] + parts + table.parts[17:])), 'linux-macos')
+            parts[-1] = replace(parts[-1], last=table.last)
+            self.assertEqual(validate(replace(table, parts=table.parts[:15] + parts)), 'linux')
+        for changed, adjacent, reason in (
+                (replace(root, kind=TYPES['macos_esp']), data, 'Wrong type for linux_rootfs'),
+                (replace(root, last=data.first), data, 'Overlapping or out-of-order partitions'),
+                (replace(root, last=root.first - 1), replace(data, first=root.first), 'Overlapping or out-of-order'),
+                (replace(root, last=data.first), replace(data, first=data.first + 1), 'Unaligned linux_data')):
+            parts = table.parts[:15] + [changed, adjacent] + table.parts[17:]
+            with self.assertRaisesRegex(ValueError, reason):
+                validate(replace(table, parts=parts))
+
+    def test_existing_linux_layout_rejects_reversed_final_extent(self):
+        table = installed_table()
+        root, data = table.parts[15:17]
+        first = (table.last // ALIGN + 1) * ALIGN
+        parts = table.parts[:15] + [replace(root, last=first - 1), replace(data, first=first, last=table.last)]
+        with self.assertRaisesRegex(ValueError, 'Overlapping or out-of-order partitions'):
+            validate(replace(table, parts=parts))
+
     def test_every_layout_installs_into_one_macos_partition(self):
         installed = installed_table()
         self.assertEqual(validate(installed), 'linux-macos')

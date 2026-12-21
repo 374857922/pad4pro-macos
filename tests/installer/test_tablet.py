@@ -591,6 +591,25 @@ class TabletFlows(unittest.TestCase):
         self.assertTrue(HOOK['inspect_hooked_boot'](self.boot_a(t))['have_android'])
         self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
 
+    def test_custom_linux_root_size_preserves_the_installed_layout(self):
+        t, _ = self.install('android-linux-macos')
+        # OPD2413 custom allocation read from GPT, with synthetic GUIDs from the fixture.
+        bounds = [(3617586, 37172017), (37173248, 45561855), (45561856, 66002943),
+                  (66002944, 66265087), (66265088, 66267135), (66267136, 124196858)]
+        table = replace(t.table, parts=t.table.parts[:14] + [
+            replace(part, first=first, last=last)
+            for part, (first, last) in zip(t.table.parts[14:], bounds, strict=True)])
+        t.table = table
+        for mode in ('update', 'reinstall-macos'):
+            with self.subTest(mode=mode):
+                t.events.clear()
+                app = self.installer(t, mode)
+                self.run_installer(app)
+                self.assertEqual(t.table, table)
+                writes = [event for event in t.events if event[0] in ('flash', 'erase', 'assemble', 'format', 'table')]
+                expected = [] if mode == 'update' else [('flash', 'macos_nvram'), ('assemble', MACOS_NAME)]
+                self.assertEqual(writes, expected)
+
     def test_update_is_offered_only_with_the_install_time_scan(self):
         app = tablet.TabletInstaller.__new__(tablet.TabletInstaller)
         app.installed_layout = lambda: 'android-macos'

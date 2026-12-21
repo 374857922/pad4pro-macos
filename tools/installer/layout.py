@@ -150,7 +150,9 @@ def validate(table):
          'userdata identity or start differs')
     for a, b in zip(table.parts, table.parts[1:]):
         need(a.first <= a.last < b.first, 'Overlapping or out-of-order partitions')
-    need(table.parts[-1].last <= table.last, 'Partition exceeds the disk')
+    last = table.parts[-1]
+    need(last.first <= last.last, 'Overlapping or out-of-order partitions')
+    need(last.last <= table.last, 'Partition exceeds the disk')
     tail = table.parts[15:]
     names = [p.name for p in tail]
     if not tail:
@@ -168,8 +170,6 @@ def validate(table):
         need(part.first % ALIGN == 0, f'Unaligned {part.name}')
         if i:
             need(part.first == tail[i-1].last + 1, 'Gaps in system allocation')
-    if names[0] == 'linux_rootfs':
-        need(tail[0].size == CFG['linux_root_gib'] * GIB, 'Unexpected Linux root size')
     if 'macos_esp' in names:
         need(table.part('macos_esp').size == GIB, 'Unexpected ESP size')
         need(table.part(NVRAM_NAME).size == CFG['macos_nvram_mib'] * MIB, 'Unexpected NVRAM size')
