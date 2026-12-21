@@ -23,7 +23,7 @@ The rules govern what we merge, not your tools or method. Where judgement is nee
 
 ## Before writing code
 
-**Choosing a problem.** Maintainers file the defects they have located and the work they plan as issues ([maintainer issues](https://github.com/yzddmr6/onepluspad-2pro-macos/issues?q=is%3Aissue+is%3Aopen+author%3Ayzddmr6)), each stating the root cause or gap, references, a proposed fix and acceptance criteria. Choose from these first: they answer most of the four questions, and your plan can build on the issue. Several contributors may work on the same issue; open a draft pull request linked to it early so that others can see the progress.
+**Choosing a problem.** Maintainers file the defects they have located and the work they plan as issues whose titles begin with `[Task]` ([maintainer issues](https://github.com/yzddmr6/onepluspad-2pro-macos/issues?q=is%3Aissue+is%3Aopen+author%3Ayzddmr6)), each stating the root cause or gap, references, a proposed fix and acceptance criteria. Choose from these first: they answer most of the four questions, and your plan can build on the issue. Anyone may take one: leave a comment on the issue and start, with no need to wait for assignment. An issue someone has already taken stays open to others; read its progress first, and you may work together. Open a draft pull request linked to the issue early so that others can see the progress.
 
 Most rework on past pull requests came from code written before its reference was found. Do three things first and record the results in your plan.
 

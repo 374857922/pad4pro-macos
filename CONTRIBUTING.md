@@ -23,7 +23,7 @@
 
 ## 动手之前
 
-**选题。** 维护者把已定位的缺陷和计划中的工作发成 issue（[维护者发布的 issue](https://github.com/yzddmr6/onepluspad-2pro-macos/issues?q=is%3Aissue+is%3Aopen+author%3Ayzddmr6)），每个都写明根因或差距、参照、修复方案和验收标准。请优先从这里选题：它们已经回答了四个问题的大部分，计划可以在 issue 的基础上写。同一个 issue 可以有多人着手；开工后尽早开草稿 PR 并关联 issue，方便他人看到进展。
+**选题。** 维护者把已定位的缺陷和计划中的工作发成标题以 `[Task]` 开头的 issue（[维护者发布的 issue](https://github.com/yzddmr6/onepluspad-2pro-macos/issues?q=is%3Aissue+is%3Aopen+author%3Ayzddmr6)），每个都写明根因或差距、参照、修复方案和验收标准。请优先从这里选题：它们已经回答了四个问题的大部分，计划可以在 issue 的基础上写。任何人都可以认领：在 issue 下留言说一声就可以开始，不需要等分配；已有人认领的，先看那里的进展，也可以一起做。开工后尽早开草稿 PR 并关联 issue，方便他人看到进展。
 
 以往 PR 的返工，大多源于参照还没找到就写了代码。先做三件事，把结果写进计划。
 
