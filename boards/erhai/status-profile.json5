@@ -6,16 +6,11 @@
   // The device name is the device tree's /product product-name (boards/erhai/board.toml).
   device: { symbol: "ipad.landscape" },
   platform: {
-    name: "onepluspad-2pro-macos",
-    author: "yzddmr6",
-    url: "https://github.com/yzddmr6/onepluspad-2pro-macos",
     github: "yzddmr6/onepluspad-2pro-macos",
-    version_file: "/Library/Application Support/onepluspad-2pro-macos/VERSION",
-    notices_url: "file:///Library/Application%20Support/onepluspad-2pro-macos/NOTICE",
-    upgrade_url: {
-      en: "https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.en.md#upgrade",
-      "zh-Hans": "https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/INSTALL.md#升级",
-    },
+    // The installed release's VERSION and NOTICE.
+    directory: "/Library/Application Support/onepluspad-2pro-macos",
+    // In the repository.
+    upgrade: { en: "docs/INSTALL.en.md#upgrade", "zh-Hans": "docs/INSTALL.md#升级" },
     // The image's LaunchAgent starts the app and upgrades replace it.
     manages_app: true,
   },

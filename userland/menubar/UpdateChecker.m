@@ -3,12 +3,17 @@
 // Uses an ephemeral NSURLSession with fixed, non-identifying headers and no cookies or disk cache.
 #import "UpdateChecker.h"
 #import "ErhaiVersion.h"
+#import "StatusFormat.h"
 
 static const NSTimeInterval kAutoCheckIntervalSec = 86400.0;
 
-static NSString *L(NSString *key) {
-    return NSLocalizedString(key, nil);
-}
+@interface ErhaiReleaseEntry : NSObject
+@property (nonatomic, copy) NSString *tagName;
+@property (nonatomic, copy) NSString *displayVersion;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *body;
+@property (nonatomic, copy) NSString *htmlURL;
+@end
 
 static NSString *stripLeadingV(NSString *tag) {
     if (tag.length > 1 && ([tag hasPrefix:@"v"] || [tag hasPrefix:@"V"])) {
@@ -119,7 +124,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     NSString *_currentVersion;
     NSString *_title;
     NSString *_hint;
-    NSString *_upgradeURL;
+    NSURL *_upgradeURL;
     NSString *_releasesURL;
     NSString *_endpoint;
     NSString *_lastCheckKey;
@@ -138,7 +143,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
                     currentVersion:(NSString *)currentVersion
                              title:(NSString *)title
                               hint:(NSString *)hint
-                        upgradeURL:(NSString *)upgradeURL {
+                        upgradeURL:(NSURL *)upgradeURL {
     self = [super init];
     if (!self) return nil;
     _currentVersion = [currentVersion copy];
@@ -159,7 +164,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     cfg.HTTPAdditionalHeaders = @{
         @"Accept": @"application/vnd.github+json",
-        @"User-Agent": @"ErhaiStatus",
+        @"User-Agent": NSProcessInfo.processInfo.processName,
         @"Accept-Language": @"en",
     };
     _session = [NSURLSession sessionWithConfiguration:cfg];
@@ -181,7 +186,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 }
 
 - (void)checkIfDue {
-    if (_state == ErhaiUpdateStateChecking || !_currentVersion) return;
+    if (_state == ErhaiUpdateStateChecking) return;
     double last = [[NSUserDefaults standardUserDefaults] doubleForKey:_lastCheckKey];
     double now = [[NSDate date] timeIntervalSince1970];
     if (last > 0 && (now - last) < kAutoCheckIntervalSec) return;
@@ -222,7 +227,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
         return;
     }
 
-    const char *curCStr = _currentVersion.UTF8String ?: "";
+    const char *curCStr = _currentVersion.UTF8String;
     NSMutableArray<ErhaiReleaseEntry *> *newer = [NSMutableArray array];
     ErhaiReleaseEntry *currentMatch = nil;
 
@@ -365,8 +370,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
     } else if (_state == ErhaiUpdateStateFailed) {
         markdown = L(@"changelog.fetchFailed");
     } else {
-        markdown = _currentVersion ? [NSString stringWithFormat:L(@"changelog.notFoundForVersion"), _currentVersion]
-                                   : L(@"changelog.development");
+        markdown = [NSString stringWithFormat:L(@"changelog.notFoundForVersion"), _currentVersion];
     }
 
     [_textView.textStorage setAttributedString:renderMarkdownDocument(markdown)];
@@ -385,8 +389,7 @@ static NSAttributedString *renderMarkdownDocument(NSString *markdown) {
 
 - (void)openUpgradeGuide:(id)sender {
     (void)sender;
-    NSURL *url = [NSURL URLWithString:_upgradeURL];
-    if (url) [[NSWorkspace sharedWorkspace] openURL:url];
+    [[NSWorkspace sharedWorkspace] openURL:_upgradeURL];
 }
 
 - (void)openReleasesPage:(id)sender {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Quick controls: one-click switches shown at the top of the panel or as their own menu bar items.
 #import <Foundation/Foundation.h>
+#import "Prefs.h"
 #import "Profile.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -23,7 +24,7 @@ typedef NS_ENUM(NSInteger, ErhaiControlState) {
 @end
 
 // The controls of this Mac: the profile's preference toggles, then keeping the display awake and reversing the
-// scroll direction of mice and of trackpads. Interactive NO (snapshots) never installs the event tap.
-NSArray<ErhaiControl *> *ErhaiMakeControls(ErhaiProfile *profile, BOOL interactive);
+// scroll direction of mice and of trackpads, which the store keeps. The scroll tap is installed by the first refresh.
+NSArray<ErhaiControl *> *ErhaiMakeControls(ErhaiProfile *profile, ErhaiPrefStore *store);
 
 NS_ASSUME_NONNULL_END

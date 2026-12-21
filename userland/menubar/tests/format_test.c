@@ -74,25 +74,14 @@ static void test_net_rate_formatting(void) {
     assert(strcmp(erhai_format_net_rate((uint64_t)(2.45 * (double)gib + 0.5), buf, sizeof(buf)), "2.45 GB/s") == 0);
 }
 
-static void test_refresh_interval_clamping(void) {
-    assert(erhai_clamp_refresh_interval(0.0) == 2.0);
-    assert(erhai_clamp_refresh_interval(-3.0) == 2.0);
-    assert(erhai_clamp_refresh_interval(NAN) == 2.0);
-    assert(erhai_clamp_refresh_interval(-INFINITY) == 2.0);
-    assert(erhai_clamp_refresh_interval(INFINITY) == 10.0);
-
-    assert(erhai_clamp_refresh_interval(0.3) == 1.0);
-    assert(erhai_clamp_refresh_interval(1.0) == 1.0);
-    assert(erhai_clamp_refresh_interval(1.4) == 1.0);
-    assert(erhai_clamp_refresh_interval(1.6) == 2.0);
-    assert(erhai_clamp_refresh_interval(2.0) == 2.0);
-    assert(erhai_clamp_refresh_interval(3.4) == 2.0);
-    assert(erhai_clamp_refresh_interval(3.6) == 5.0);
-    assert(erhai_clamp_refresh_interval(5.0) == 5.0);
-    assert(erhai_clamp_refresh_interval(7.4) == 5.0);
-    assert(erhai_clamp_refresh_interval(7.6) == 10.0);
-    assert(erhai_clamp_refresh_interval(10.0) == 10.0);
-    assert(erhai_clamp_refresh_interval(60.0) == 10.0);
+/* The menu bar and the panel round alike: 9.97 W is 10 W in both. */
+static void test_watts(void) {
+    char buf[16];
+    assert(strcmp(erhai_format_watts(0.0, buf, sizeof(buf)), "0.0 W") == 0);
+    assert(strcmp(erhai_format_watts(9.94, buf, sizeof(buf)), "9.9 W") == 0);
+    assert(strcmp(erhai_format_watts(9.97, buf, sizeof(buf)), "10 W") == 0);
+    assert(strcmp(erhai_format_watts(64.6, buf, sizeof(buf)), "65 W") == 0);
+    assert(strcmp(erhai_format_watts(NAN, buf, sizeof(buf)), "0.0 W") == 0);
 }
 
 static void test_sparkline_ring_and_helpers(void) {
@@ -238,16 +227,6 @@ static void test_rt_iflist2_heterogeneous_records(void) {
     assert(rx_sum == 123456789ULL);
     assert(tx_sum == 9876543ULL);
 
-    /* Uptime formatters (minutes, hours, days, zero-safety). */
-    char up[32];
-    assert(strcmp(erhai_format_uptime_en(0, NULL, 0), "") == 0);
-    assert(strcmp(erhai_format_uptime_en(15, up, sizeof(up)), "1m") == 0);
-    assert(strcmp(erhai_format_uptime_en(3720, up, sizeof(up)), "1h 2m") == 0);
-    assert(strcmp(erhai_format_uptime_en(90000, up, sizeof(up)), "1d 1h") == 0);
-    assert(strcmp(erhai_format_uptime_zh(15, up, sizeof(up)), "1 分钟") == 0);
-    assert(strcmp(erhai_format_uptime_zh(3720, up, sizeof(up)), "1 小时 2 分") == 0);
-    assert(strcmp(erhai_format_uptime_zh(90000, up, sizeof(up)), "1 天 1 小时") == 0);
-
     /* Malformed msglen < 4 or truncated tail terminates cleanly without over-read. */
     uint8_t bad_zero[8] = { 0, 0, 5, kFakeIfInfo2, 0, 0, 0, 0 };
     size_t bad_off = 0;
@@ -301,7 +280,7 @@ static void test_bar_layer_commit_plan(void) {
 int main(void) {
     test_net_rate_computation();
     test_net_rate_formatting();
-    test_refresh_interval_clamping();
+    test_watts();
     test_sparkline_ring_and_helpers();
     test_rt_iflist2_heterogeneous_records();
     test_bar_layer_commit_plan();

@@ -125,15 +125,12 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/thermald/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     app_version, app_commit = (work / 'menubar-revision').read_text().split('\n')[:2]
-    subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work], check=True,
-                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer,
-                            ERHAI_STATUS_VERSION=app_version, ERHAI_STATUS_COMMIT=app_commit))
     # Accessibility for the scroll-direction event tap, granted by the signature as userland/bt-probe gets Bluetooth.
     status_ent = work / 'ErhaiStatus.entitlements.plist'
     status_ent.write_bytes(plistlib.dumps({'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']}))
-    subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier', 'org.erhai.status',
-                    '--entitlements-xml-file', status_ent,
-                    root / 'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus'], check=True)
+    subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work, '--entitlements', status_ent],
+                   check=True, env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer,
+                                        ERHAI_STATUS_VERSION=app_version, ERHAI_STATUS_COMMIT=app_commit))
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/video-service/build.py', work], check=True,

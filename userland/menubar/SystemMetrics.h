@@ -22,14 +22,6 @@ typedef struct {
     double usedPercent;
 } ErhaiMemSample;
 
-typedef NS_ENUM(NSInteger, ErhaiNetLinkKind) {
-    ErhaiNetLinkNone = 0,
-    ErhaiNetLinkWiFi,
-    ErhaiNetLinkEthernet,
-    ErhaiNetLinkUSB,
-    ErhaiNetLinkCellular,
-};
-
 typedef struct {
     BOOL valid;
     BOOL activeLink;
@@ -46,12 +38,12 @@ typedef struct {
 
 enum { kErhaiMaxClusters = 4 };
 
+// Cluster i is named by the panel model's clusterNames[i].
 typedef struct {
     unsigned cores;
-    unsigned nameIndex;
     BOOL freqValid;
     double mhz;
-    double limitMhz;
+    double limitMhz;      // the ceiling, else the maximum; 0 when neither is set
 } ErhaiClusterInfo;
 
 // What a details sample reads; the panel asks only for what it shows.
@@ -65,15 +57,15 @@ typedef NS_OPTIONS(uint32_t, ErhaiDetail) {
     ErhaiDetailHardware = 1u << 6,
 };
 
-// Profile sources found on this machine; a configured source that is not found hides its row.
+// Profile sources found on this machine; a configured source that is not found hides what it feeds.
 typedef NS_OPTIONS(uint32_t, ErhaiAvailable) {
     ErhaiAvailableClusterFreq = 1u << 0,
     ErhaiAvailableCpuTemp = 1u << 1,
     ErhaiAvailableSpeedLimit = 1u << 2,
     ErhaiAvailableGpuFreq = 1u << 3,
-    ErhaiAvailableBrightness = 1u << 4,
 };
 
+// The panel's details, sampled while it shows them.
 typedef struct {
     ErhaiAvailable available;
     unsigned clusterCount;
@@ -89,8 +81,9 @@ typedef struct {
     BOOL pressureValid;
     int pressureLevel;    // kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
 
-    char primaryIpv4[24];
-    char activeIfList[64];
+    // The primary interface's IPv4 address, else the first routable one.
+    char addressInterface[16];
+    char address[16];
 
     BOOL gpuIrqActive;
     BOOL gpuTempValid;
@@ -99,7 +92,7 @@ typedef struct {
     double skinTempC;
     BOOL gpuFreqValid;
     double gpuMaxMhz;
-    double gpuLimitMhz;
+    double gpuLimitMhz;   // the clock the GPU may run at now; 0 when not limited
 
     BOOL displayValid;
     uint32_t displayWidthPx;
@@ -112,10 +105,8 @@ typedef struct {
     uint64_t storageTotalBytes;
     uint64_t storageUsedBytes;
 
-    BOOL uptimeValid;
     uint64_t uptimeSeconds;
-    char kernelRelease[32];
-} ErhaiMenuDetails;
+} ErhaiPanelDetails;
 
 typedef struct {
     BOOL valid;
@@ -124,24 +115,26 @@ typedef struct {
     BOOL charging;
     BOOL fullyCharged;
     int percent;
-    int voltageMv;
+    int voltageMv;        // the cell
     int amperageMa;
-    double temperatureC;
     BOOL temperatureValid;
-    unsigned timeToFullMin;
+    double temperatureC;
+    unsigned timeToFullMin;   // 0: unknown
     unsigned timeToEmptyMin;
-    uint32_t adapterWatts;
     char adapterDescription[64];
     BOOL healthValid;
     double healthPct;     // full charge capacity over design capacity
     BOOL cyclesValid;
     unsigned cycleCount;
-    BOOL telemetryValid;
-    uint32_t systemVoltageInMv;
-    uint32_t systemCurrentInMa;
-    uint64_t systemPowerInMw;
-    int64_t batteryPowerMw;
-    uint64_t systemLoadMw;
+    uint32_t inputMv;
+    uint32_t inputMa;
+    // Watts: from the charger (its rating where nothing measures it), drawn by the system and into the battery
+    // (negative while it discharges); 0 when unknown.
+    double inputW;
+    double loadW;
+    double batteryW;
+    // Charging at 18 W or more, or from an adapter the profile names fast.
+    BOOL fastCharging;
 } ErhaiPowerSample;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -150,19 +143,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)initWithProfile:(ErhaiProfile *)profile;
 
+// What does not change while the app runs.
 @property (nonatomic, readonly, copy) NSString *machineName;
-// Names of the CPU clusters, fastest first; ErhaiClusterInfo.nameIndex indexes this list.
+// Names of the CPU clusters, fastest first: the profile's, else the system's.
 @property (nonatomic, readonly, copy) NSArray<NSString *> *clusterNames;
 @property (nonatomic, readonly, copy, nullable) NSString *gpuName;
-@property (nonatomic, readonly) BOOL hasClusterFreq;
-@property (nonatomic, readonly) BOOL hasCpuTemp;
-@property (nonatomic, readonly) BOOL hasSpeedLimit;
+@property (nonatomic, readonly, copy, nullable) NSString *kernelRelease;
 
 - (ErhaiCpuSample)sampleCpu;
 - (ErhaiMemSample)sampleMemory;
 - (ErhaiNetSample)sampleNetwork;
-- (ErhaiMenuDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(nullable const char *)primaryIf;
+- (ErhaiPanelDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(nullable const char *)primaryIf;
 - (ErhaiPowerSample)readPowerFull:(BOOL)full;
+// The display mode is read again after the screen parameters change.
+- (void)displayChanged;
 
 @end
 

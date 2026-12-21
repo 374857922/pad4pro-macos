@@ -923,8 +923,9 @@ needs = ["METAL_SDK"]
 run = '''
 cd userland/menubar
 xcrun clang -isysroot "$METAL_SDK" -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=14.0 -I. \
-    tests/popover_test.m StatusPopoverView.m Controls.m Profile.m -framework AppKit -framework Foundation \
-    -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ApplicationServices -o "$OUT/t"
+    tests/popover_test.m StatusPopoverView.m Controls.m Prefs.m Profile.m Registry.m SystemMetrics.m \
+    -framework AppKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework IOKit \
+    -framework ApplicationServices -framework SystemConfiguration -o "$OUT/t"
 cp -R en.lproj zh-Hans.lproj "$OUT/"
 "$OUT/t" -AppleLanguages '(en)' -ProfilePath ../../boards/erhai/status-profile.json5
 "$OUT/t" -AppleLanguages '(zh-Hans)' -ProfilePath ../../boards/erhai/status-profile.json5

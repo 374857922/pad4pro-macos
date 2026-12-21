@@ -12,26 +12,18 @@ typedef NS_ENUM(NSInteger, ErhaiUpdateState) {
     ErhaiUpdateStateFailed,
 };
 
-@interface ErhaiReleaseEntry : NSObject
-@property (nonatomic, copy) NSString *tagName;
-@property (nonatomic, copy) NSString *displayVersion;
-@property (nonatomic, copy) NSString *name;
-@property (nonatomic, copy) NSString *body;
-@property (nonatomic, copy) NSString *htmlURL;
-@end
-
 @interface ErhaiUpdateController : NSObject
 
 @property (nonatomic, readonly) ErhaiUpdateState state;
 @property (nonatomic, readonly, copy, nullable) NSString *latestAvailableVersion;
 @property (nonatomic, copy, nullable) void (^onStateChange)(void);
 
-// repository is "owner/repo"; a nil version (a development build) never reports an update.
+// repository is "owner/repo"; a development build, without a version, has no updater.
 - (instancetype)initWithRepository:(NSString *)repository
-                    currentVersion:(nullable NSString *)currentVersion
+                    currentVersion:(NSString *)currentVersion
                              title:(NSString *)title
                               hint:(NSString *)hint
-                        upgradeURL:(nullable NSString *)upgradeURL;
+                        upgradeURL:(nullable NSURL *)upgradeURL;
 - (void)checkIfDue;
 - (void)checkNow;
 - (void)showChangelogPanel;

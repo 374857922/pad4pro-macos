@@ -2,20 +2,17 @@
 // Retina offscreen CGImage renderer for the ErhaiStatus menu bar item.
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
-#import "StatusPrefs.h"
+#import "Prefs.h"
 #import "SystemMetrics.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface ErhaiMenuBarRenderer : NSObject
 
-// marker: text in the adapter description that marks a fast charger, from the device profile.
-- (instancetype)initWithFastChargeMarker:(nullable NSString *)marker;
-
 // Computes a deduplication key for the current bar state; if unchanged from
 // lastSignature (along with appearance and backing scale), callers can skip
 // regenerating the menu bar image.
-- (NSString *)signatureForPrefs:(ErhaiStatusPrefs)prefs
+- (NSString *)signatureForPrefs:(ErhaiPrefs)prefs
                             cpu:(ErhaiCpuSample)cpu
                          memory:(ErhaiMemSample)mem
                         network:(ErhaiNetSample)net
@@ -23,7 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Rasterizes the menu bar content directly to a Retina CGImageRef for the given
 // NSAppearance and backing scale factor, returning the logical width in points.
-- (nullable CGImageRef)createBarCGImageForPrefs:(ErhaiStatusPrefs)prefs
+- (nullable CGImageRef)createBarCGImageForPrefs:(ErhaiPrefs)prefs
                                             cpu:(ErhaiCpuSample)cpu
                                          memory:(ErhaiMemSample)mem
                                         network:(ErhaiNetSample)net

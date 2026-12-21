@@ -22,20 +22,16 @@ enum { kMaxExpanded = 16 };
 static os_log_t profileLog(void) {
     static os_log_t log;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ log = os_log_create("org.erhai.status", "profile"); });
+    dispatch_once(&once, ^{ log = os_log_create(NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "", "profile"); });
     return log;
 }
 
-NSString *ErhaiLocalized(id value) {
-    if ([value isKindOfClass:[NSString class]]) return value;
-    if (![value isKindOfClass:[NSDictionary class]]) return nil;
+id ErhaiLocalized(id value) {
+    if (![value isKindOfClass:[NSDictionary class]]) return value;
     NSDictionary *byLanguage = value;
-    NSArray *keys = [byLanguage.allKeys filteredArrayUsingPredicate:
-                     [NSPredicate predicateWithBlock:^BOOL(id key, NSDictionary *b) {
-        (void)b;
-        return [key isKindOfClass:[NSString class]] && [byLanguage[key] isKindOfClass:[NSString class]];
-    }]];
-    NSString *best = [NSBundle preferredLocalizationsFromArray:keys forPreferences:nil].firstObject;
+    NSArray *languages = [byLanguage.allKeys filteredArrayUsingPredicate:
+                          [NSPredicate predicateWithFormat:@"self isKindOfClass: %@", [NSString class]]];
+    NSString *best = [NSBundle preferredLocalizationsFromArray:languages forPreferences:nil].firstObject;
     return byLanguage[best ?: @"en"] ?: byLanguage[@"en"];
 }
 
@@ -51,68 +47,16 @@ static NSString *stringValue(id v) {
     return [v isKindOfClass:[NSString class]] && [v length] > 0 ? v : nil;
 }
 
-// A 32-bit OSNumber holding a negative value arrives zero-extended.
-static BOOL numberFromCF(CFTypeRef v, double *out) {
-    if (!v) return NO;
-    CFTypeID type = CFGetTypeID(v);
-    if (type == CFNumberGetTypeID()) {
-        if (CFNumberIsFloatType(v)) return CFNumberGetValue(v, kCFNumberDoubleType, out);
-        int64_t n = 0;
-        if (!CFNumberGetValue(v, kCFNumberSInt64Type, &n)) return NO;
-        if (n > INT32_MAX && n <= UINT32_MAX) n = (int32_t)(uint32_t)n;
-        *out = (double)n;
-        return YES;
-    }
-    if (type == CFBooleanGetTypeID()) {
-        *out = CFBooleanGetValue(v) ? 1.0 : 0.0;
-        return YES;
-    }
-    // A display parameter (IODisplayParameters member): min, max and value, read as a percentage.
-    if (type == CFDictionaryGetTypeID()) {
-        double value = 0, max = 0, min = 0;
-        if (!numberFromCF(CFDictionaryGetValue(v, CFSTR("value")), &value) ||
-            !numberFromCF(CFDictionaryGetValue(v, CFSTR("max")), &max)) return NO;
-        numberFromCF(CFDictionaryGetValue(v, CFSTR("min")), &min);
-        if (max <= min) return NO;
-        *out = 100.0 * (value - min) / (max - min);
-        return YES;
-    }
-    return NO;
+// A display parameter (an IODisplayParameters member) holds min, max and value: read as a percentage.
+static BOOL numberFromRegistry(id v, double *out) {
+    if (![v isKindOfClass:[NSDictionary class]]) return ErhaiRegDouble(v, out);
+    double value = 0, max = 0, min = 0;
+    if (!ErhaiRegDouble(v[@"value"], &value) || !ErhaiRegDouble(v[@"max"], &max)) return NO;
+    ErhaiRegDouble(v[@"min"], &min);
+    if (max <= min) return NO;
+    *out = 100.0 * (value - min) / (max - min);
+    return YES;
 }
-
-static NSString *stringFromCF(CFTypeRef v) {
-    if (!v) return nil;
-    if (CFGetTypeID(v) == CFStringGetTypeID()) return [(__bridge NSString *)v copy];
-    if (CFGetTypeID(v) == CFDataGetTypeID()) {
-        NSData *data = (__bridge NSData *)v;
-        NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        return [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\0"]];
-    }
-    return nil;
-}
-
-@implementation ErhaiService {
-    io_service_t _service;
-}
-
-- (instancetype)initWithClass:(NSString *)className {
-    self = [super init];
-    if (self) _className = [className copy];
-    return self;
-}
-
-- (void)dealloc {
-    if (_service) IOObjectRelease(_service);
-}
-
-- (io_service_t)service {
-    if (!_service) {
-        _service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(_className.UTF8String));
-    }
-    return _service;
-}
-
-@end
 
 typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
     ErhaiSourceLiteral,
@@ -191,12 +135,7 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
                 for (NSString *part in _template) {
                     [path addObject:[part stringByReplacingOccurrencesOfString:@"{i}" withString:index]];
                 }
-                if (indexed) {
-                    CFTypeRef probe = IORegistryEntryCreateCFProperty(svc, (__bridge CFStringRef)path[0],
-                                                                      kCFAllocatorDefault, 0);
-                    if (!probe) break;
-                    CFRelease(probe);
-                }
+                if (indexed && !ErhaiRegProperty(svc, path[0])) break;
                 [paths addObject:[path copy]];
             }
             _paths = [paths copy];
@@ -214,17 +153,12 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
     return [self read:value at:0];
 }
 
-- (CFTypeRef)copyLeafAt:(NSUInteger)index CF_RETURNS_RETAINED {
+- (id)leafAt:(NSUInteger)index {
     NSArray<NSString *> *path = _paths[index];
-    CFTypeRef root = IORegistryEntryCreateCFProperty(_service.service, (__bridge CFStringRef)path[0],
-                                                     kCFAllocatorDefault, 0);
-    CFTypeRef leaf = root;
+    id leaf = ErhaiRegProperty(_service.service, path[0]);
     for (NSUInteger i = 1; leaf && i < path.count; ++i) {
-        leaf = CFGetTypeID(leaf) == CFDictionaryGetTypeID()
-            ? CFDictionaryGetValue(leaf, (__bridge CFStringRef)path[i]) : NULL;
+        leaf = [leaf isKindOfClass:[NSDictionary class]] ? leaf[path[i]] : nil;
     }
-    if (leaf) CFRetain(leaf);
-    if (root) CFRelease(root);
     return leaf;
 }
 
@@ -247,11 +181,7 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
             break;
         }
         case ErhaiSourceIOKit: {
-            if (index >= _paths.count) return NO;
-            CFTypeRef leaf = [self copyLeafAt:index];
-            BOOL ok = numberFromCF(leaf, &v);
-            if (leaf) CFRelease(leaf);
-            if (!ok) return NO;
+            if (index >= _paths.count || !numberFromRegistry([self leafAt:index], &v)) return NO;
             break;
         }
     }
@@ -262,10 +192,7 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
 - (NSString *)string {
     if (_kind == ErhaiSourceLiteral) return stringValue(_literal);
     if (_kind != ErhaiSourceIOKit || ![self resolve] || _paths.count == 0) return nil;
-    CFTypeRef leaf = [self copyLeafAt:0];
-    NSString *s = stringFromCF(leaf);
-    if (leaf) CFRelease(leaf);
-    return s.length > 0 ? s : nil;
+    return ErhaiRegString([self leafAt:0]);
 }
 
 @end
@@ -302,7 +229,8 @@ typedef NS_ENUM(uint8_t, ErhaiSourceKind) {
     NSDictionary<NSString *, ErhaiSource *> *_sources;
 }
 
-// -ProfilePath alone when given, so a profile can be tried, or the generic path taken with /dev/null.
+// -ProfilePath alone when given, so a profile can be tried, or the generic path taken with /dev/null. An image stages
+// its profile at the second path (tools/build-support/desktop.py).
 static NSArray<NSString *> *profileCandidates(void) {
     NSString *argument = [[NSUserDefaults standardUserDefaults] stringForKey:@"ProfilePath"];
     if (argument) return @[argument.stringByExpandingTildeInPath];
@@ -341,15 +269,21 @@ static NSArray<NSString *> *profileCandidates(void) {
     _deviceSymbol = stringValue(device[@"symbol"]);
 
     NSDictionary *platform = [root[@"platform"] isKindOfClass:[NSDictionary class]] ? root[@"platform"] : @{};
-    warnUnknown(platform, @[@"name", @"author", @"url", @"github", @"version_file", @"notices_url", @"upgrade_url",
-                            @"manages_app"], @"platform");
-    _platformName = stringValue(platform[@"name"]);
-    _platformAuthor = stringValue(platform[@"author"]);
-    _platformURL = stringValue(platform[@"url"]);
-    _platformGithub = stringValue(platform[@"github"]);
-    _platformVersionFile = stringValue(platform[@"version_file"]);
-    _noticesURL = ErhaiLocalized(platform[@"notices_url"]);
-    _upgradeURL = ErhaiLocalized(platform[@"upgrade_url"]);
+    warnUnknown(platform, @[@"github", @"directory", @"upgrade", @"manages_app"], @"platform");
+    NSArray<NSString *> *repository = [stringValue(platform[@"github"]) componentsSeparatedByString:@"/"];
+    if (repository.count == 2) {
+        _platformGithub = platform[@"github"];
+        _platformAuthor = repository[0];
+        _platformName = repository[1];
+        _platformURL = [NSURL URLWithString:[@"https://github.com/" stringByAppendingString:_platformGithub]];
+        NSString *upgrade = stringValue(ErhaiLocalized(platform[@"upgrade"]));
+        if (upgrade) _upgradeURL = [NSURL URLWithString:[NSString stringWithFormat:@"%@/blob/main/%@", _platformURL, upgrade]];
+    }
+    NSString *directory = stringValue(platform[@"directory"]);
+    if (directory) {
+        [self readVersion:[directory stringByAppendingPathComponent:@"VERSION"]];
+        _noticesURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"NOTICE"]];
+    }
     _managesApp = [platform[@"manages_app"] isEqual:@YES];
 
     NSMutableDictionary<NSString *, ErhaiService *> *services = [NSMutableDictionary dictionary];
@@ -368,21 +302,19 @@ static NSArray<NSString *> *profileCandidates(void) {
     }
     _sources = [sources copy];
 
-    id names = hardware[@"cluster_names"];
-    if ([names isKindOfClass:[NSDictionary class]]) {
-        NSMutableDictionary *lists = [NSMutableDictionary dictionary];
-        for (NSString *lang in names) {
-            if ([names[lang] isKindOfClass:[NSArray class]]) lists[lang] = [names[lang] componentsJoinedByString:@"\n"];
-        }
-        names = [ErhaiLocalized(lists) componentsSeparatedByString:@"\n"];
-    }
+    id names = ErhaiLocalized(hardware[@"cluster_names"]);
     _clusterNames = [names isKindOfClass:[NSArray class]] ? [names copy] : @[];
+    NSDictionary *kinds = @{ @"wifi": @(ErhaiNetLinkWiFi), @"ethernet": @(ErhaiNetLinkEthernet),
+                             @"usb": @(ErhaiNetLinkUSB), @"cellular": @(ErhaiNetLinkCellular) };
     NSMutableDictionary *classes = [NSMutableDictionary dictionary];
-    if ([hardware[@"network_classes"] isKindOfClass:[NSDictionary class]]) {
-        [hardware[@"network_classes"] enumerateKeysAndObjectsUsingBlock:^(id cls, id kind, BOOL *stop) {
-            (void)stop;
-            if ([cls isKindOfClass:[NSString class]] && stringValue(kind)) classes[cls] = kind;
-        }];
+    NSDictionary *networkClasses = hardware[@"network_classes"];
+    for (id cls in [networkClasses isKindOfClass:[NSDictionary class]] ? networkClasses : @{}) {
+        NSNumber *kind = kinds[networkClasses[cls]];
+        if ([cls isKindOfClass:[NSString class]] && kind) {
+            classes[cls] = kind;
+        } else {
+            os_log(profileLog(), "ignoring network class %{public}@: not wifi, ethernet, usb or cellular", [cls description]);
+        }
     }
     _networkClasses = [classes copy];
     _fastChargeMarker = stringValue(hardware[@"fast_charge"]);
@@ -393,7 +325,7 @@ static NSArray<NSString *> *profileCandidates(void) {
         warnUnknown(c, @[@"id", @"kind", @"label", @"symbol", @"domain", @"key", @"invert", @"notify"], @"a control");
         ErhaiControlSpec *spec = [[ErhaiControlSpec alloc] init];
         NSString *identifier = stringValue(c[@"id"]);
-        NSString *label = ErhaiLocalized(c[@"label"]);
+        NSString *label = stringValue(ErhaiLocalized(c[@"label"]));
         NSString *domain = stringValue(c[@"domain"]);
         NSString *key = stringValue(c[@"key"]);
         if (![c[@"kind"] isEqual:@"preference-toggle"] || !identifier || !label || !domain || !key) {
@@ -420,7 +352,7 @@ static NSArray<NSString *> *profileCandidates(void) {
             warnUnknown(t, @[@"id", @"label", @"present", @"symbol", @"button"], @"a boot target");
             ErhaiBootTarget *target = [[ErhaiBootTarget alloc] init];
             target.identifier = t[@"id"];
-            target.label = ErhaiLocalized(t[@"label"]) ?: t[@"id"];
+            target.label = stringValue(ErhaiLocalized(t[@"label"])) ?: t[@"id"];
             target.presentKey = stringValue(t[@"present"]);
             target.symbol = stringValue(t[@"symbol"]) ?: @"arrow.clockwise.circle";
             target.button = ![t[@"button"] isEqual:@NO];
@@ -445,6 +377,16 @@ static NSArray<NSString *> *profileCandidates(void) {
 
     _defaultPrefs = [root[@"default_prefs"] isKindOfClass:[NSDictionary class]] ? [root[@"default_prefs"] copy] : @{};
     return self;
+}
+
+- (void)readVersion:(NSString *)path {
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length == 0) continue;
+        if (!_platformVersion) _platformVersion = line;
+        else if ([line hasPrefix:@"commit="]) _platformCommit = [line substringFromIndex:7];
+    }
 }
 
 - (ErhaiSource *)source:(NSString *)slot {

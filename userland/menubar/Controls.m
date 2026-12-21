@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Controls.h"
+#import "StatusFormat.h"
 #import <AppKit/AppKit.h>
 #include <ApplicationServices/ApplicationServices.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -15,10 +16,6 @@ extern void IOHIDEventSetFloatValue(ErhaiHIDEventRef event, uint32_t field, doub
 // kIOHIDEventFieldScrollX and Y: IOHIDEventFieldBase(kIOHIDEventTypeScroll = 6) | 0 and | 1.
 #define HID_FIELD_SCROLL_X ((6u << 16) | 0u)
 #define HID_FIELD_SCROLL_Y ((6u << 16) | 1u)
-
-static NSString *L(NSString *key) {
-    return NSLocalizedString(key, nil);
-}
 
 @interface ErhaiControl ()
 @property (nonatomic, copy) NSString *identifier;
@@ -139,7 +136,7 @@ static NSString *L(NSString *key) {
         IOPMAssertionRelease(_assertion);
         _assertion = 0;
     } else if (IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
-                                           CFSTR("ErhaiStatus: Keep Awake"), &_assertion) != kIOReturnSuccess) {
+                                           (__bridge CFStringRef)NSProcessInfo.processInfo.processName, &_assertion) != kIOReturnSuccess) {
         _assertion = 0;
     }
     [self changed];
@@ -174,21 +171,6 @@ enum { kSenderCacheSize = 16 };
 static ErhaiSenderKind gSenders[kSenderCacheSize];
 static unsigned gSenderNext;
 
-static BOOL conformsSelfOrAbove(io_registry_entry_t entry, const char *className) {
-    IOObjectRetain(entry);
-    while (entry) {
-        if (IOObjectConformsTo(entry, className)) {
-            IOObjectRelease(entry);
-            return YES;
-        }
-        io_registry_entry_t parent = 0;
-        kern_return_t kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent);
-        IOObjectRelease(entry);
-        entry = kr == KERN_SUCCESS ? parent : 0;
-    }
-    return NO;
-}
-
 // The sender is the registry entry ID of the HID event service. Multitouch trackpads send from a child of their
 // AppleMultitouchTrackpadHIDEventDriver; a service user space created is not in the registry.
 static ErhaiScrollDevice deviceOfSender(uint64_t sender) {
@@ -198,10 +180,8 @@ static ErhaiScrollDevice deviceOfSender(uint64_t sender) {
     ErhaiScrollDevice device = ErhaiScrollUnknown;
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(sender));
     if (svc) {
-        CFTypeRef accel = IORegistryEntryCreateCFProperty(svc, CFSTR("HIDScrollAccelerationType"), kCFAllocatorDefault, 0);
-        BOOL trackpad = (accel && CFEqual(accel, CFSTR("HIDTrackpadScrollAcceleration"))) ||
-                        conformsSelfOrAbove(svc, "AppleMultitouchTrackpadHIDEventDriver");
-        if (accel) CFRelease(accel);
+        BOOL trackpad = [ErhaiRegProperty(svc, @"HIDScrollAccelerationType") isEqual:@"HIDTrackpadScrollAcceleration"] ||
+                        ErhaiRegConformsUpward(svc, "AppleMultitouchTrackpadHIDEventDriver");
         IOObjectRelease(svc);
         device = trackpad ? ErhaiScrollTrackpad : ErhaiScrollMouse;
     }
@@ -291,21 +271,21 @@ static NSString *const kTrustChanged = @"com.apple.accessibility.api";
 
 @implementation ErhaiScrollControl {
     uint32_t _bit;
-    NSString *_prefKey;
-    BOOL _interactive;
+    ErhaiFlag _flag;
+    ErhaiPrefStore *_store;
     NSArray<ErhaiScrollControl *> *_siblings;
 }
 
-- (instancetype)initWithBit:(uint32_t)bit interactive:(BOOL)interactive {
+- (instancetype)initWithBit:(uint32_t)bit store:(ErhaiPrefStore *)store {
     self = [super init];
     if (!self) return nil;
     _bit = bit;
-    _interactive = interactive;
+    _store = store;
     BOOL mouse = bit == kReverseMouse;
+    _flag = mouse ? ErhaiFlagReverseMouse : ErhaiFlagReverseTrackpad;
     self.identifier = mouse ? @"reverse-mouse" : @"reverse-trackpad";
     self.label = L(mouse ? @"control.reverseMouse" : @"control.reverseTrackpad");
     self.symbol = mouse ? @"computermouse" : @"rectangle.and.hand.point.up.left";
-    _prefKey = mouse ? @"ReverseMouseScroll" : @"ReverseTrackpadScroll";
     return self;
 }
 
@@ -314,17 +294,26 @@ static NSString *const kTrustChanged = @"com.apple.accessibility.api";
 }
 
 - (BOOL)wanted {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:_prefKey];
+    return _store.prefs.flags[_flag];
 }
 
-// Installs the tap only while a direction is reversed; reports whether it is in place.
+// Installs the tap only while a direction is reversed. An app allowed or denied Accessibility posts kTrustChanged;
+// the tap may then install.
 - (void)apply {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray<ErhaiScrollControl *> *siblings = self->_siblings;
+        [[NSDistributedNotificationCenter defaultCenter] addObserverForName:kTrustChanged object:nil queue:nil
+                                                                 usingBlock:^(NSNotification *note) {
+            (void)note;
+            for (ErhaiScrollControl *c in siblings) [c refresh];
+        }];
+    });
     uint32_t reverse = 0;
     for (ErhaiScrollControl *c in _siblings) {
         if ([c wanted]) reverse |= c->_bit;
     }
     atomic_store(&gReverse, reverse);
-    if (!_interactive) return;
     if (reverse) installScrollTap();
     else removeScrollTap();
 }
@@ -341,7 +330,9 @@ static NSString *const kTrustChanged = @"com.apple.accessibility.api";
         [[NSWorkspace sharedWorkspace] openURL:url];
         return;
     }
-    [[NSUserDefaults standardUserDefaults] setBool:!wanted forKey:_prefKey];
+    ErhaiPrefs prefs = _store.prefs;
+    prefs.flags[_flag] = !wanted;
+    [_store save:prefs];
     [self apply];
     if (!wanted && !gTap) {
         AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES });
@@ -356,27 +347,17 @@ static NSString *const kTrustChanged = @"com.apple.accessibility.api";
 
 @end
 
-NSArray<ErhaiControl *> *ErhaiMakeControls(ErhaiProfile *profile, BOOL interactive) {
+NSArray<ErhaiControl *> *ErhaiMakeControls(ErhaiProfile *profile, ErhaiPrefStore *store) {
     NSMutableArray<ErhaiControl *> *controls = [NSMutableArray array];
     for (ErhaiControlSpec *spec in profile.controls) {
         [controls addObject:[[ErhaiPreferenceControl alloc] initWithSpec:spec]];
     }
     [controls addObject:[[ErhaiKeepAwakeControl alloc] init]];
-    ErhaiScrollControl *mouse = [[ErhaiScrollControl alloc] initWithBit:kReverseMouse interactive:interactive];
-    ErhaiScrollControl *trackpad = [[ErhaiScrollControl alloc] initWithBit:kReverseTrackpad interactive:interactive];
+    ErhaiScrollControl *mouse = [[ErhaiScrollControl alloc] initWithBit:kReverseMouse store:store];
+    ErhaiScrollControl *trackpad = [[ErhaiScrollControl alloc] initWithBit:kReverseTrackpad store:store];
     NSArray *scroll = @[mouse, trackpad];
     [mouse setSiblings:scroll];
     [trackpad setSiblings:scroll];
     [controls addObjectsFromArray:scroll];
-    [mouse apply];
-    if (interactive) {
-        // Posted when an app is allowed or denied Accessibility; the tap may now install.
-        [[NSDistributedNotificationCenter defaultCenter] addObserverForName:kTrustChanged object:nil queue:nil
-                                                                 usingBlock:^(NSNotification *note) {
-            (void)note;
-            [mouse refresh];
-            [trackpad changed];
-        }];
-    }
     return controls;
 }

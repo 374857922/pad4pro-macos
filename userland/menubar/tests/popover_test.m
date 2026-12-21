@@ -1,35 +1,42 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "StatusPopoverView.h"
+#import "StatusFormat.h"
 #include <assert.h>
 
-static ErhaiPanelModel *model(void) {
-    ErhaiPanelModel *m = [[ErhaiPanelModel alloc] init];
-    m.deviceName = @"Mac";
-    m.deviceSymbol = @"desktopcomputer";
-    m.macOSLabel = @"macOS";
-    m.clusterNames = @[];
-    m.controls = @[];
+// Preferences come from the registration domain only, so a run writes nothing to the user's defaults.
+static ErhaiPrefStore *store(BOOL expanded, BOOL compute) {
+    return [[ErhaiPrefStore alloc] initWithProfileDefaults:@{
+        @"ShowPanelCompute": @(compute),
+        @"ShowPanelNetwork": @YES,
+        @"ShowPanelPower": @YES,
+        @"ShowPanelBootSwitch": @YES,
+        @"ExpandAllDetails": @(expanded),
+    }];
+}
+
+// The panel as the profile given with -ProfilePath configures it, with the tablet's facts in place of this Mac's.
+static ErhaiPanelModel *model(ErhaiProfile *profile, ErhaiPrefStore *prefs) {
+    ErhaiMetricsCollector *metrics = [[ErhaiMetricsCollector alloc] initWithProfile:profile];
+    ErhaiPanelModel *m = [ErhaiPanelModel modelWithProfile:profile metrics:metrics
+                                                  controls:ErhaiMakeControls(profile, prefs)];
+    m.deviceName = @"Tablet Pro";
+    m.macOSLabel = @"macOS 27.2.1";
+    m.platformVersion = @"0.14.0";
+    m.platformCommit = @"abc1234def";
+    m.author = @"author";
+    m.kernelRelease = @"25.0.0";
     return m;
 }
 
-// The panel as the profile given with -ProfilePath configures it, every control shown.
-static ErhaiPanelModel *profileModel(ErhaiProfile *profile) {
-    ErhaiPanelModel *m = model();
-    m.deviceName = @"Tablet Pro";
-    m.deviceSymbol = profile.deviceSymbol ?: @"desktopcomputer";
-    m.macOSLabel = @"macOS 27.2.1";
-    m.platformVersion = @"0.14.0";
-    m.platformCommit = @"abc1234";
-    m.clusterNames = profile.clusterNames;
-    m.gpuName = [[profile source:kErhaiSlotGpuName] string];
-    m.fastChargeMarker = profile.fastChargeMarker;
-    m.hasClusterFreq = m.hasCpuTemp = m.hasSpeedLimit = YES;
-    m.hasBootSwitch = profile.bootSwitch != nil;
-    m.controls = ErhaiMakeControls(profile, NO);
-    NSMutableDictionary *shown = [NSMutableDictionary dictionary];
-    for (ErhaiControl *c in m.controls) shown[ErhaiPrefControlInPanel(c.identifier)] = @YES;
-    [[NSUserDefaults standardUserDefaults] registerDefaults:shown];
-    return m;
+static ErhaiStatusPopoverController *panel(ErhaiProfile *profile, BOOL expanded) {
+    ErhaiPrefStore *prefs = store(expanded, YES);
+    ErhaiStatusPopoverController *c = [[ErhaiStatusPopoverController alloc] initWithModel:model(profile, prefs)
+                                                                                    store:prefs];
+    (void)c.view;
+    NSMutableArray *targets = [NSMutableArray array];
+    for (ErhaiBootTarget *t in profile.bootSwitch.targets) if (t.button) [targets addObject:t];
+    [c updateBootTargets:targets pendingLabel:nil];
+    return c;
 }
 
 static void feed(ErhaiStatusPopoverController *c, double totalGiB, double swapGiB, int pressure) {
@@ -39,29 +46,29 @@ static void feed(ErhaiStatusPopoverController *c, double totalGiB, double swapGi
     uint64_t total = (uint64_t)(totalGiB * gib);
     ErhaiMemSample mem = { .valid = YES, .totalBytes = total, .usedBytes = total / 1000 * 999,
                            .appBytes = total / 10 * 7, .wiredBytes = total / 10 * 2, .compressedBytes = total / 10,
-                           .availableBytes = total / 1000, .usedPercent = 99.9 };
-    ErhaiMenuDetails d = { .available = ErhaiAvailableClusterFreq | ErhaiAvailableCpuTemp | ErhaiAvailableSpeedLimit |
-                                        ErhaiAvailableGpuFreq | ErhaiAvailableBrightness,
-                           .clusterCount = 2, .cpuTempValid = YES, .cpuTempC = 45, .speedLimitValid = YES,
-                           .speedLimitPct = 100, .loadValid = YES, .load = { 1.5, 1.2, 0.9 }, .swapValid = YES,
-                           .swapUsedBytes = (uint64_t)(swapGiB * gib), .pressureValid = YES,
-                           .pressureLevel = pressure, .gpuIrqActive = YES, .gpuTempValid = YES, .gpuTempC = 105,
-                           .skinTempValid = YES, .skinTempC = 55, .gpuFreqValid = YES, .gpuMaxMhz = 1100,
-                           .gpuLimitMhz = 900, .displayValid = YES, .displayWidthPx = 2800,
-                           .displayHeightPx = 2000, .displayRefreshHz = 144, .brightnessValid = YES,
-                           .brightnessPct = 50, .storageValid = YES, .storageTotalBytes = 476 * gib,
-                           .storageUsedBytes = 100 * gib, .uptimeValid = YES, .uptimeSeconds = 11520 };
-    d.clusters[0] = (ErhaiClusterInfo){ .cores = 2, .nameIndex = 0, .freqValid = YES, .mhz = 4320, .limitMhz = 4320 };
-    d.clusters[1] = (ErhaiClusterInfo){ .cores = 6, .nameIndex = 1, .freqValid = YES, .mhz = 3532.8,
-                                        .limitMhz = 3532.8 };
+                           .usedPercent = 99.9 };
+    ErhaiPanelDetails d = { .available = ErhaiAvailableClusterFreq | ErhaiAvailableCpuTemp | ErhaiAvailableSpeedLimit |
+                                         ErhaiAvailableGpuFreq,
+                            .clusterCount = 2, .cpuTempValid = YES, .cpuTempC = 45, .speedLimitValid = YES,
+                            .speedLimitPct = 100, .loadValid = YES, .load = { 11.5, 1.2, 0.9 }, .swapValid = YES,
+                            .swapUsedBytes = (uint64_t)(swapGiB * gib), .pressureValid = YES,
+                            .pressureLevel = pressure, .addressInterface = "en10", .address = "192.168.177.200",
+                            .gpuIrqActive = YES, .gpuTempValid = YES, .gpuTempC = 105, .skinTempValid = YES,
+                            .skinTempC = 55, .gpuFreqValid = YES, .gpuMaxMhz = 1100, .gpuLimitMhz = 900,
+                            .displayValid = YES, .displayWidthPx = 2800, .displayHeightPx = 2000,
+                            .displayRefreshHz = 144, .brightnessValid = YES, .brightnessPct = 100,
+                            .storageValid = YES, .storageTotalBytes = 1907 * gib, .storageUsedBytes = 1000 * gib,
+                            .uptimeSeconds = 99 * 86400 + 23 * 3600 };
+    d.clusters[0] = (ErhaiClusterInfo){ .cores = 2, .freqValid = YES, .mhz = 4320, .limitMhz = 4320 };
+    d.clusters[1] = (ErhaiClusterInfo){ .cores = 6, .freqValid = YES, .mhz = 3532.8, .limitMhz = 3532.8 };
     ErhaiNetSample net = { .valid = YES, .activeLink = YES, .primaryKind = ErhaiNetLinkWiFi, .primaryInterface = "en0",
-                           .rxBytesPerSec = 1258291, .txBytesPerSec = 30720 };
+                           .rxBytesPerSec = 1258291, .txBytesPerSec = 30720, .totalRxPackets = 123456789,
+                           .totalTxPackets = 98765432, .totalErrors = 12345 };
     ErhaiPowerSample p = { .valid = YES, .batteryInstalled = YES, .online = YES, .charging = YES, .percent = 76,
-                           .temperatureC = 32, .temperatureValid = YES, .timeToFullMin = 25,
-                           .timeToEmptyMin = 65535, .adapterWatts = 80, .adapterDescription = "PD 3.0",
-                           .healthValid = YES, .healthPct = 100, .cyclesValid = YES, .cycleCount = 1500,
-                           .telemetryValid = YES, .systemVoltageInMv = 11000, .systemCurrentInMa = 5900,
-                           .systemPowerInMw = 65000, .batteryPowerMw = 50000, .systemLoadMw = 15000 };
+                           .temperatureC = 32, .temperatureValid = YES, .timeToFullMin = 125,
+                           .adapterDescription = "PD 3.0 USB-C Power Adapter", .healthValid = YES, .healthPct = 100,
+                           .cyclesValid = YES, .cycleCount = 1500, .inputMv = 11000, .inputMa = 5900,
+                           .inputW = 65, .loadW = 15, .batteryW = 50, .fastCharging = YES };
     [c updateWithCpu:cpu cpuSparkline:history cpuCount:6 memory:mem details:d network:net rxSparkline:history
          txSparkline:history netCount:6 power:p thermalState:NSProcessInfoThermalStateCritical];
 }
@@ -86,11 +93,7 @@ static unsigned truncated(NSView *view) {
 
 // Memory of 8 to 128 GiB nearly full, swap up to tens of GiB, every pressure level: no text may be cut off.
 static void testNothingTruncated(ErhaiProfile *profile) {
-    ErhaiStatusPrefs prefs = { .showCpu = YES, .showPanelCompute = YES, .showPanelNetwork = YES,
-                               .showPanelPower = YES, .showPanelBootSwitch = YES, .expandAllDetails = YES };
-    ErhaiStatusPopoverController *c = [[ErhaiStatusPopoverController alloc] initWithModel:profileModel(profile)
-                                                                                    prefs:prefs];
-    NSView *root = c.view;
+    ErhaiStatusPopoverController *c = panel(profile, YES);
     const double totals[] = { 8, 16, 24, 64, 128 };
     const double swaps[] = { 0, 0.1, 9.96, 45.5, 99.4 };
     const int pressures[] = { 1, 2, 4 };
@@ -99,57 +102,92 @@ static void testNothingTruncated(ErhaiProfile *profile) {
         for (unsigned w = 0; w < 5; ++w) {
             for (unsigned p = 0; p < 3; ++p) {
                 feed(c, totals[t], swaps[w], pressures[p]);
-                failures += truncated(root);
+                failures += truncated(c.view);
             }
         }
     }
     assert(failures == 0);
 }
 
-// With a profile like the tablet's, the cards stand where the panel before device profiles put them (that layout's
-// frames for the same data), the power card 17 points taller for its battery health row and the cards below it
-// lower by as much, the quick controls' card between the expand button and the boot switch.
-static void testTabletFrames(ErhaiProfile *profile) {
-    static const struct { const char *card; BOOL expanded; NSRect frame; } expected[] = {
-        { "computeRow", YES, { { 0, 0 }, { 336, 162 } } },
-        { "netCard", YES, { { 0, 170 }, { 336, 120 } } },
-        { "powerCard", YES, { { 0, 298 }, { 336, 136 + 17 } } },
-        { "hwCard", YES, { { 0, 442 + 17 }, { 336, 94 } } },
-        { "expandToggleBtn", YES, { { 0, 544 + 17 }, { 336, 28 } } },
-        { "computeRow", NO, { { 0, 0 }, { 336, 88 } } },
-        { "netCard", NO, { { 0, 96 }, { 336, 78 } } },
-        { "powerCard", NO, { { 0, 182 }, { 336, 80 } } },
-        { "expandToggleBtn", NO, { { 0, 270 }, { 336, 28 } } },
-    };
-    for (int expanded = 0; expanded < 2; ++expanded) {
-        ErhaiStatusPrefs prefs = { .showCpu = YES, .showPanelCompute = YES, .showPanelNetwork = YES,
-                                   .showPanelPower = YES, .showPanelBootSwitch = YES, .expandAllDetails = expanded };
-        ErhaiStatusPopoverController *c = [[ErhaiStatusPopoverController alloc] initWithModel:profileModel(profile)
-                                                                                        prefs:prefs];
-        (void)c.view;
-        NSMutableArray *targets = [NSMutableArray array];
-        for (ErhaiBootTarget *t in profile.bootSwitch.targets) if (t.button) [targets addObject:t];
-        [c updateBootTargets:targets pendingLabel:nil];
-        feed(c, 16, 0, 1);
-        for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
-            if (expected[i].expanded != expanded) continue;
-            NSView *v = [c valueForKey:[NSString stringWithUTF8String:expected[i].card]];
-            assert(!v.hidden && NSEqualRects(v.frame, expected[i].frame));
+static void assertInside(NSView *view, NSView *parent) {
+    assert(NSContainsRect(parent.bounds, view.frame));
+}
+
+// The visible rows of a card's details stack 17 points apart inside the card.
+static void assertRows(NSView *list, NSView *card) {
+    if (list.hidden) return;
+    assert(NSMaxY(list.frame) <= NSHeight(card.frame));
+    NSRect previous = NSZeroRect;
+    for (NSView *row in list.subviews) {
+        if (row.hidden || ![row isKindOfClass:[NSTextField class]]) continue;
+        assertInside(row, list);
+        if (!NSIsEmptyRect(previous) && NSMinY(row.frame) != NSMinY(previous)) {
+            assert(NSMinY(row.frame) == NSMinY(previous) + 17.0);
         }
-        NSView *controls = [c valueForKey:@"controlsCard"];
-        NSView *boot = [c valueForKey:@"switchCard"];
-        NSView *expand = [c valueForKey:@"expandToggleBtn"];
-        assert(NSMinY(controls.frame) == NSMaxY(expand.frame) + 8.0);
-        assert(NSMinY(boot.frame) == NSMaxY(controls.frame) + 8.0 && NSEqualSizes(boot.frame.size, NSMakeSize(336, 86)));
+        previous = row.frame;
+    }
+}
+
+// The cards stack 8 points apart across the full width in the order of the panel, the popover fits them, every row
+// and button stays inside its card, and the header's pills follow its labels.
+static void testLayout(ErhaiProfile *profile) {
+    CGFloat collapsedPower = 0;
+    for (int expanded = 0; expanded < 2; ++expanded) {
+        ErhaiStatusPopoverController *c = panel(profile, expanded);
+        feed(c, 16, 0, 1);
+        NSMutableArray<NSString *> *order = [@[@"computeRow", @"netCard", @"powerCard", @"hwCard", @"expandToggleBtn",
+                                               @"controlsCard", @"switchCard"] mutableCopy];
+        if (!expanded) [order removeObject:@"hwCard"];
+        CGFloat y = 0.0;
+        for (NSString *name in order) {
+            NSView *card = [c valueForKey:name];
+            assert(!card.hidden && NSMinX(card.frame) == 0.0 && NSWidth(card.frame) == 336.0);
+            assert(NSMinY(card.frame) == (y > 0.0 ? y + 8.0 : 0.0));
+            y = NSMaxY(card.frame);
+        }
+        assert(((NSView *)[c valueForKey:@"hwCard"]).hidden == !expanded);
+        assert(NSHeight(((NSView *)[c valueForKey:@"dashboardGroup"]).frame) == y);
+        assert(c.preferredContentSize.height == 60.0 + y + 12.0);
+
+        NSView *cpu = [c valueForKey:@"cpuCard"], *mem = [c valueForKey:@"memCard"];
+        assert(NSEqualSizes(cpu.frame.size, mem.frame.size) && NSMinX(mem.frame) == NSMaxX(cpu.frame) + 8.0);
+        assert(NSHeight(cpu.frame) == NSHeight(((NSView *)[c valueForKey:@"computeRow"]).frame));
+        NSView *power = [c valueForKey:@"powerCard"];
+        if (!expanded) collapsedPower = NSHeight(power.frame);
+        else assert(NSHeight(power.frame) > collapsedPower);
+        for (NSArray *pair in @[@[@"cpuDetail", @"cpuCard"], @[@"memDetail", @"memCard"], @[@"netDetail", @"netCard"],
+                                @[@"powerDetail", @"powerCard"], @[@"hwDetail", @"hwCard"]]) {
+            NSView *list = [c valueForKey:pair[0]], *card = [c valueForKey:pair[1]];
+            if (card.hidden) continue;
+            assert(list.hidden == !expanded);
+            assertRows(list, card);
+        }
+        for (NSString *name in @[@"controlsCard", @"switchCard"]) {
+            NSView *card = [c valueForKey:name];
+            for (NSView *button in card.subviews) {
+                if (!button.hidden) assertInside(button, card);
+            }
+        }
+
+        NSView *title = [c valueForKey:@"titleLabel"], *version = [c valueForKey:@"versionPill"];
+        NSView *os = [c valueForKey:@"macOSField"], *author = [c valueForKey:@"authorPill"];
+        NSView *more = [c valueForKey:@"moreBtn"];
+        assert(NSMinX(version.frame) > NSMaxX(title.frame) && NSMaxX(version.frame) < NSMinX(more.frame));
+        assert(NSMinX(author.frame) > NSMaxX(os.frame) && NSMaxX(author.frame) < NSMinX(more.frame));
     }
 }
 
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        ErhaiStatusPrefs prefs = { .showCpu = YES, .showPanelCompute = YES };
-        ErhaiStatusPopoverController *controller = [[ErhaiStatusPopoverController alloc] initWithModel:model()
-                                                                                                 prefs:prefs];
+        // Run with -ProfilePath naming the tablet's profile and the localizations beside the binary.
+        assert(![NSLocalizedString(@"panel.cpu.title", nil) isEqualToString:@"panel.cpu.title"]);
+        ErhaiProfile *profile = [ErhaiProfile load];
+        assert(profile.bootSwitch && profile.controls.count > 0);
+
+        ErhaiPrefStore *prefs = store(NO, YES);
+        ErhaiStatusPopoverController *controller = [[ErhaiStatusPopoverController alloc]
+            initWithModel:model(profile, prefs) store:prefs];
         NSView *root = controller.view;
         NSView *container = root.subviews.firstObject;
         NSSize dashboard = root.frame.size;
@@ -159,8 +197,7 @@ int main(void) {
         [root setFrameOrigin:NSMakePoint(13, 9)];
         NSRect customize = root.frame;
         assert(!NSEqualSizes(customize.size, dashboard));
-        prefs.showCpu = NO;
-        [controller setPrefs:prefs];
+        [controller prefsChanged];
         assert(NSEqualRects(root.frame, customize));
         assert(NSEqualRects(container.frame, root.bounds));
 
@@ -173,7 +210,8 @@ int main(void) {
         // mutating the content view frame directly (which prevents NSPopover from growing
         // its window when expanding details and clips the top).
         NSPopover *popover = [[NSPopover alloc] init];
-        ErhaiStatusPopoverController *hosted = [[ErhaiStatusPopoverController alloc] initWithModel:model() prefs:prefs];
+        ErhaiStatusPopoverController *hosted = [[ErhaiStatusPopoverController alloc] initWithModel:model(profile, prefs)
+                                                                                             store:prefs];
         popover.contentViewController = hosted;
         hosted.owningPopover = popover;
         NSView *hostedRoot = hosted.view;
@@ -181,18 +219,14 @@ int main(void) {
         assert(NSEqualSizes(popover.contentSize, collapsed));
         [hostedRoot setFrameOrigin:NSMakePoint(13, 9)];
         NSRect beforeExpand = hostedRoot.frame;
-        hosted.expandAllDetails = YES;
+        hosted.expanded = YES;
         assert(hosted.preferredContentSize.height > collapsed.height);
         assert(NSEqualSizes(popover.contentSize, hosted.preferredContentSize));
         assert(NSEqualPoints(hostedRoot.frame.origin, beforeExpand.origin));
         assert(NSEqualSizes(hostedRoot.frame.size, beforeExpand.size));
 
-        // Run with -ProfilePath naming the tablet's profile and the localizations beside the binary.
-        assert(![NSLocalizedString(@"panel.cpu.title", nil) isEqualToString:@"panel.cpu.title"]);
-        ErhaiProfile *profile = [ErhaiProfile load];
-        assert(profile.bootSwitch && profile.controls.count > 0);
         testNothingTruncated(profile);
-        testTabletFrames(profile);
+        testLayout(profile);
     }
     return 0;
 }

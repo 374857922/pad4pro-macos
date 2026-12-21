@@ -2,15 +2,17 @@
 // The device profile: an optional JSON5 file, parsed once at launch, that adds device names, data sources,
 // controls and a boot switch to what every Mac has.
 #import <Foundation/Foundation.h>
-#include <IOKit/IOKitLib.h>
+#import "Registry.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
-// The first service of an IOKit class, looked up until it is found and then kept.
-@interface ErhaiService : NSObject
-@property (nonatomic, readonly, copy) NSString *className;
-- (io_service_t)service;
-@end
+typedef NS_ENUM(NSInteger, ErhaiNetLinkKind) {
+    ErhaiNetLinkNone = 0,
+    ErhaiNetLinkWiFi,
+    ErhaiNetLinkEthernet,
+    ErhaiNetLinkUSB,
+    ErhaiNetLinkCellular,
+};
 
 // A number or string from a sysctl, an IORegistry property or a literal. An IORegistry key may name nested dictionary
 // members with "/" and may hold "{i}", which expands to every index from 0 that the service has.
@@ -72,18 +74,21 @@ extern NSString *const kErhaiSlotBrightness;
 @property (nonatomic, readonly, copy, nullable) NSString *path;
 @property (nonatomic, readonly, copy, nullable) NSString *deviceSymbol;
 
+// The platform is a GitHub repository, "owner/name": its name, author and page follow from it.
+@property (nonatomic, readonly, copy, nullable) NSString *platformGithub;
 @property (nonatomic, readonly, copy, nullable) NSString *platformName;
 @property (nonatomic, readonly, copy, nullable) NSString *platformAuthor;
-@property (nonatomic, readonly, copy, nullable) NSString *platformURL;
-@property (nonatomic, readonly, copy, nullable) NSString *platformGithub;
-@property (nonatomic, readonly, copy, nullable) NSString *platformVersionFile;
-@property (nonatomic, readonly, copy, nullable) NSString *noticesURL;
-@property (nonatomic, readonly, copy, nullable) NSString *upgradeURL;
+@property (nonatomic, readonly, copy, nullable) NSURL *platformURL;
+// The installed release, from VERSION in the platform's directory: the version, then key=value lines such as commit=.
+@property (nonatomic, readonly, copy, nullable) NSString *platformVersion;
+@property (nonatomic, readonly, copy, nullable) NSString *platformCommit;
+@property (nonatomic, readonly, copy, nullable) NSURL *noticesURL;
+@property (nonatomic, readonly, copy, nullable) NSURL *upgradeURL;
 @property (nonatomic, readonly) BOOL managesApp;
 
 @property (nonatomic, readonly, copy) NSArray<NSString *> *clusterNames;
-// IOKit class of a network controller -> "wifi", "ethernet", "usb" or "cellular".
-@property (nonatomic, readonly, copy) NSDictionary<NSString *, NSString *> *networkClasses;
+// IOKit class of a network controller -> its ErhaiNetLinkKind.
+@property (nonatomic, readonly, copy) NSDictionary<NSString *, NSNumber *> *networkClasses;
 @property (nonatomic, readonly, copy, nullable) NSString *fastChargeMarker;
 @property (nonatomic, readonly, copy) NSArray<ErhaiControlSpec *> *controls;
 @property (nonatomic, readonly, nullable) ErhaiBootSwitchSpec *bootSwitch;
@@ -93,7 +98,7 @@ extern NSString *const kErhaiSlotBrightness;
 
 @end
 
-// A string, or a dictionary of strings by language, in the user's preferred language with "en" as the fallback.
-NSString *_Nullable ErhaiLocalized(id _Nullable value);
+// A value, or a dictionary of values by language: the one for the app's language, with "en" as the fallback.
+id _Nullable ErhaiLocalized(id _Nullable value);
 
 NS_ASSUME_NONNULL_END

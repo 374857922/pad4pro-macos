@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Pure-C11 formatting, rate calculation, interval clamping, routing message
- * buffer iteration, interface filtering, and sparkline ring-buffer helpers. */
+/* Every number the menu bar and the panel show is formatted here: the C11 part (rates, routing message iteration,
+ * interface filtering, sparklines) is tested on any host, the Objective-C part builds the localized strings. */
 #ifndef ERHAI_MENUBAR_STATUS_FORMAT_H
 #define ERHAI_MENUBAR_STATUS_FORMAT_H
 
@@ -174,26 +174,6 @@ static inline const char *erhai_format_net_rate(uint64_t bytes_per_sec, char *bu
     return buf;
 }
 
-static inline double erhai_clamp_refresh_interval(double sec) {
-    if (isnan(sec) || sec <= 0.0) {
-        return 2.0;
-    }
-    if (sec >= 10.0) {
-        return 10.0;
-    }
-    static const double choices[4] = { 1.0, 2.0, 5.0, 10.0 };
-    double best = choices[0];
-    double best_dist = fabs(sec - choices[0]);
-    for (size_t i = 1; i < 4; ++i) {
-        double dist = fabs(sec - choices[i]);
-        if (dist < best_dist) {
-            best_dist = dist;
-            best = choices[i];
-        }
-    }
-    return best;
-}
-
 static inline double erhai_clamp_percent(double pct) {
     if (isnan(pct) || pct <= 0.0) {
         return 0.0;
@@ -253,34 +233,141 @@ static inline bool erhai_is_counted_net_interface(const char *name) {
     return true;
 }
 
-static inline const char *erhai_format_uptime_en(uint64_t seconds, char *buf, size_t cap) {
+/* Tenths of a watt below 10 W, whole watts from there, so the width stays the same. */
+static inline const char *erhai_format_watts(double watts, char *buf, size_t cap) {
     if (!buf || cap == 0) return "";
-    uint64_t mins = seconds / 60ULL;
-    uint64_t hours = mins / 60ULL;
-    uint64_t days = hours / 24ULL;
-    if (days > 0) {
-        snprintf(buf, cap, "%llud %lluh", (unsigned long long)days, (unsigned long long)(hours % 24ULL));
-    } else if (hours > 0) {
-        snprintf(buf, cap, "%lluh %llum", (unsigned long long)hours, (unsigned long long)(mins % 60ULL));
+    long long tenths = isfinite(watts) && watts > 0.0 ? llround(watts * 10.0) : 0;
+    if (tenths < 100) {
+        snprintf(buf, cap, "%lld.%lld W", tenths / 10, tenths % 10);
     } else {
-        snprintf(buf, cap, "%llum", (unsigned long long)(mins > 0 ? mins : 1ULL));
+        snprintf(buf, cap, "%lld W", (tenths + 5) / 10);
     }
     return buf;
 }
 
-static inline const char *erhai_format_uptime_zh(uint64_t seconds, char *buf, size_t cap) {
-    if (!buf || cap == 0) return "";
-    uint64_t mins = seconds / 60ULL;
-    uint64_t hours = mins / 60ULL;
-    uint64_t days = hours / 24ULL;
-    if (days > 0) {
-        snprintf(buf, cap, "%llu 天 %llu 小时", (unsigned long long)days, (unsigned long long)(hours % 24ULL));
-    } else if (hours > 0) {
-        snprintf(buf, cap, "%llu 小时 %llu 分", (unsigned long long)hours, (unsigned long long)(mins % 60ULL));
-    } else {
-        snprintf(buf, cap, "%llu 分钟", (unsigned long long)(mins > 0 ? mins : 1ULL));
-    }
-    return buf;
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+
+static inline NSString *L(NSString *key) {
+    return NSLocalizedString(key, nil);
 }
+
+/* The one separator between the values of a row. */
+static inline NSString *ErhaiJoin(NSArray<NSString *> *parts) {
+    return [parts componentsJoinedByString:@" · "];
+}
+
+/* A reading over its limit or total, in one unit. */
+static inline NSString *ErhaiRatio(NSString *value, NSString *limit, NSString *unit) {
+    return [NSString stringWithFormat:@"%@ / %@ %@", value, limit, unit];
+}
+
+static inline NSString *ErhaiPercent(double pct) {
+    return [NSString stringWithFormat:@"%lld%%", llround(erhai_clamp_percent(pct))];
+}
+
+static inline NSString *ErhaiWatts(double watts) {
+    char buf[24];
+    return @(erhai_format_watts(watts, buf, sizeof(buf)));
+}
+
+/* A detail row's power, to a tenth; signed for power into (+) or out of (-) the battery. */
+static inline NSString *ErhaiWattsPrecise(double watts, BOOL sign) {
+    return [NSString stringWithFormat:sign ? @"%+.1f W" : @"%.1f W", fabs(watts) < 0.05 ? 0.0 : watts];
+}
+
+static inline NSString *ErhaiTemp(double celsius) {
+    return [NSString stringWithFormat:@"%.0f°C", celsius];
+}
+
+static inline NSString *ErhaiGHz(double mhz) {
+    return [NSString stringWithFormat:@"%.2f", mhz / 1000.0];
+}
+
+static inline NSString *ErhaiMHz(double mhz) {
+    return [NSString stringWithFormat:@"%.0f", mhz];
+}
+
+/* GiB without a unit: whole numbers and values from 100 up without a decimal, so 127.9 of 128 reads "128 / 128". */
+static inline NSString *ErhaiGiB(uint64_t bytes) {
+    double gb = (double)bytes / (1024.0 * 1024.0 * 1024.0);
+    BOOL whole = gb >= 99.95 || fabs(gb - round(gb)) < 0.05;
+    return [NSString stringWithFormat:whole ? @"%.0f" : @"%.1f", gb];
+}
+
+static inline NSString *ErhaiBytes(uint64_t bytes) {
+    const double kib = 1024.0, mib = kib * 1024.0, gib = mib * 1024.0;
+    double b = (double)bytes;
+    if (b >= gib) return [NSString stringWithFormat:b >= 100.0 * gib ? @"%.0f GB" : @"%.1f GB", b / gib];
+    if (b >= mib) return [NSString stringWithFormat:b >= 10.0 * mib ? @"%.0f MB" : @"%.1f MB", b / mib];
+    if (b >= kib) return [NSString stringWithFormat:@"%.0f KB", b / kib];
+    return bytes ? [NSString stringWithFormat:@"%llu B", (unsigned long long)bytes] : @"0 MB";
+}
+
+static inline NSString *ErhaiRate(uint64_t bytesPerSec) {
+    char buf[24];
+    return @(erhai_format_net_rate(bytesPerSec, buf, sizeof(buf)));
+}
+
+static inline NSString *ErhaiCount(uint64_t n) {
+    return [NSNumberFormatter localizedStringFromNumber:@(n) numberStyle:NSNumberFormatterDecimalStyle];
+}
+
+/* Days and hours, or hours and minutes, in the app's language. */
+static inline NSString *ErhaiDuration(uint64_t seconds) {
+    static NSDateComponentsFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateComponentsFormatter alloc] init];
+        formatter.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
+        formatter.allowedUnits = NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute;
+        formatter.maximumUnitCount = 2;
+        NSCalendar *calendar = [NSCalendar autoupdatingCurrentCalendar].copy;
+        calendar.locale = [NSLocale localeWithLocaleIdentifier:NSBundle.mainBundle.preferredLocalizations.firstObject ?: @"en"];
+        formatter.calendar = calendar;
+    });
+    return [formatter stringFromTimeInterval:(NSTimeInterval)(seconds < 60 ? 60 : seconds)];
+}
+
+static inline NSString *ErhaiVolts(uint32_t millivolts) {
+    return [NSString stringWithFormat:@"%.2f V", millivolts / 1000.0];
+}
+
+static inline NSString *ErhaiAmps(int milliamps) {
+    return [NSString stringWithFormat:@"%.2f A", fabs(milliamps / 1000.0)];
+}
+
+static inline NSString *ErhaiHz(double hz) {
+    return [NSString stringWithFormat:@"%.0f Hz", hz];
+}
+
+static inline NSString *ErhaiResolution(uint32_t width, uint32_t height) {
+    return [NSString stringWithFormat:@"%u×%u", width, height];
+}
+
+static inline NSString *ErhaiLoad(const double load[3]) {
+    BOOL high = load[0] >= 10.0 || load[1] >= 10.0 || load[2] >= 10.0;
+    return [NSString stringWithFormat:high ? @"%.1f / %.1f / %.1f" : @"%.2f / %.2f / %.2f", load[0], load[1], load[2]];
+}
+
+/* Minutes until the battery is full or empty; nil when not known. */
+static inline NSString *ErhaiTimeLeft(unsigned minutes, BOOL toFull) {
+    if (minutes == 0) return nil;
+    unsigned h = minutes / 60, m = minutes % 60;
+    if (h == 0) return [NSString stringWithFormat:L(toFull ? @"power.timeToFullMin" : @"power.timeToEmptyMin"), m];
+    if (m == 0) return [NSString stringWithFormat:L(toFull ? @"power.timeToFullHrExact" : @"power.timeToEmptyHrExact"), h];
+    return [NSString stringWithFormat:L(toFull ? @"power.timeToFullHr" : @"power.timeToEmptyHr"), h, m];
+}
+
+/* A release's version, with its commit when known; a build without a version is a development build. */
+static inline NSString *ErhaiVersionLabel(NSString *version, NSString *commit) {
+    NSString *shortCommit = commit.length > 7 ? [commit substringToIndex:7] : commit;
+    if (version) {
+        NSString *v = [@"v" stringByAppendingString:version];
+        return shortCommit.length ? ErhaiJoin(@[v, shortCommit]) : v;
+    }
+    return shortCommit.length ? [NSString stringWithFormat:L(@"version.devCommit"), shortCommit] : L(@"version.dev");
+}
+#endif
 
 #endif /* ERHAI_MENUBAR_STATUS_FORMAT_H */

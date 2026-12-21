@@ -13,7 +13,6 @@
 "panel.mem.kv.app" = "App";
 "panel.mem.kv.wired" = "Wired";
 "panel.mem.kv.comp" = "Compressed";
-"panel.mem.kv.availSwap" = "Free / Swap";
 "mem.pressure.normal" = "Normal";
 "mem.pressure.warn" = "Warn";
 "mem.pressure.critical" = "Critical";
@@ -40,13 +39,9 @@
 "panel.power.batterySub" = "Battery Power";
 "panel.power.kv.input" = "Input";
 "panel.power.kv.cell" = "Cell";
-"panel.power.kv.battSys" = "Batt / Sys";
 "panel.power.kv.thermal" = "Thermal";
-"panel.power.val.battSys" = "Batt %@%.1f W · Sys %.1f W";
 
 "panel.hw.title" = "Hardware & System";
-"panel.hw.kv.sys" = "Uptime";
-"panel.hw.uptimeFmt" = "Up %@ · XNU %@";
 
 "power.timeToFullMin" = "~%u min to full";
 "power.timeToFullHr" = "~%uh %um to full";
@@ -55,7 +50,7 @@
 "power.timeToEmptyHr" = "~%uh %um left";
 "power.timeToEmptyHrExact" = "~%uh left";
 
-"panel.thermal.withTemp" = "Thermal %@ · Batt %.0f°C";
+"panel.thermal.withTemp" = "Thermal %@ · Batt %@";
 "panel.thermal.only" = "Thermal %@";
 "thermal.nominal" = "Normal";
 "thermal.fair" = "Fair";
@@ -89,10 +84,6 @@
 "cust.panel.expandDefault" = "Expand All Parameters";
 
 "cust.refresh.section" = "Refresh Interval";
-"cust.refresh.1s" = "1s";
-"cust.refresh.2s" = "2s";
-"cust.refresh.5s" = "5s";
-"cust.refresh.10s" = "10s";
 "cust.reset" = "Reset Defaults";
 "cust.done" = "Done";
 
@@ -110,7 +101,7 @@
 "changelog.upgradeGuide" = "Upgrade Guide…";
 "changelog.releasesPage" = "Releases Page…";
 
-"about.menu" = "About ErhaiStatus";
+"about.menu" = "About %@";
 "about.author" = "Author: %@";
 "about.license" = "License: BSD-2-Clause-Patent";
 "about.project" = "Project: ";
@@ -134,27 +125,38 @@
 "cust.controls.panel" = "Panel";
 "cust.controls.bar" = "Menu Bar";
 "cust.launchAtLogin" = "Open at Login";
-"cust.profile.device" = "Profile: %@ (from %@)";
-"cust.profile.generic" = "Generic Mac defaults";
 "version.dev" = "Development";
 "version.devCommit" = "Development · %@";
 "changelog.toolHint" = "To update, download the new version from the releases page.";
 "changelog.platformHint" = "To update, follow the upgrade guide.";
-"changelog.development" = "This is a development build; see the releases page for published versions.";
 "about.profile" = "Device profile";
 "about.noticesLink" = "Third-party notices";
 
-"panel.power.val.therm" = "CPU %.0f°C · Cap %u%% · %@";
-"panel.hw.kv.gfx" = "GPU & Display";
-"panel.hw.kv.ufs" = "Backlight / Data";
 "update.to" = "Update to v%@";
 
 "menu.customize" = "Customize…";
 "menu.changelog" = "Release Notes";
 "panel.power.kv.battery" = "Battery";
-"panel.power.val.health" = "Health %.0f%%";
+"panel.power.val.health" = "Health %@";
 "panel.power.val.cycles" = "%u cycles";
 "panel.net.title" = "Network";
 
-"panel.thermal.withTempSkin" = "%@ · Batt %.0f°C · Body %.0f°C";
-"panel.thermal.onlySkin" = "Thermal %@ · Body %.0f°C";
+"panel.mem.kv.swap" = "Swap";
+"panel.power.kv.power" = "Power";
+"panel.power.val.batt" = "Batt %@";
+"panel.power.val.sys" = "Sys %@";
+"panel.power.val.limit" = "Cap %@";
+"panel.power.val.body" = "Body %@";
+"panel.hw.kv.gpu" = "GPU";
+"panel.hw.kv.display" = "Display";
+"panel.hw.kv.storage" = "Storage";
+"panel.hw.kv.uptime" = "Uptime";
+"panel.hw.kv.system" = "System";
+"panel.hw.val.brightness" = "Brightness %@";
+"cust.refresh.seconds" = "%gs";
+"switch.error.unavailable" = "The %@ service that switches operating systems is not available.";
+"switch.error.rejected" = "The device did not accept the boot request (0x%x).";
+"switch.error.restart" = "Could not ask macOS to restart (%d).";
+"login.errorTitle" = "Unable to Change Open at Login";
+"about.profile.device" = "Profile: %@ (from %@)";
+"about.profile.generic" = "Generic Mac defaults";

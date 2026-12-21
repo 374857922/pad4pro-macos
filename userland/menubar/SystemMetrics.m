@@ -58,100 +58,34 @@ static NSString *readSysctlString(const char *name) {
     return [NSString stringWithUTF8String:buf];
 }
 
-static BOOL cfReadInt64(CFDictionaryRef dict, CFStringRef key, int64_t *out) {
-    if (!dict) return NO;
-    CFTypeRef v = CFDictionaryGetValue(dict, key);
-    if (!v || CFGetTypeID(v) != CFNumberGetTypeID()) return NO;
-    return CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, out) ? YES : NO;
-}
-
-static BOOL cfReadBool(CFTypeRef v, BOOL *out) {
-    if (!v) return NO;
-    if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
-        *out = CFBooleanGetValue((CFBooleanRef)v) ? YES : NO;
-        return YES;
-    }
-    if (CFGetTypeID(v) == CFNumberGetTypeID()) {
-        int64_t n = 0;
-        if (CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &n)) {
-            *out = n != 0;
-            return YES;
-        }
-    }
-    return NO;
-}
-
-static BOOL regReadInt64(io_service_t svc, CFStringRef key, int64_t *out) {
-    CFTypeRef v = IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0);
-    if (!v) return NO;
-    BOOL ok = NO;
-    if (CFGetTypeID(v) == CFNumberGetTypeID()) {
-        ok = CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, out) ? YES : NO;
-    }
-    CFRelease(v);
-    return ok;
-}
-
-static BOOL regReadBool(io_service_t svc, CFStringRef key, BOOL *out) {
-    CFTypeRef v = IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0);
-    if (!v) return NO;
-    BOOL ok = cfReadBool(v, out);
-    CFRelease(v);
-    return ok;
-}
-
-static int64_t signExtend32IfNeeded(int64_t v) {
-    // 32-bit OSNumber signed values may arrive zero-extended in [2^31, 2^32 - 1].
-    if (v > (int64_t)INT32_MAX && v <= (int64_t)UINT32_MAX) {
-        return (int64_t)(int32_t)(uint32_t)v;
-    }
-    return v;
-}
-
 static NSString *readMachineName(void) {
     io_registry_entry_t product = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product");
-    NSString *name = nil;
-    if (product) {
-        CFTypeRef v = IORegistryEntryCreateCFProperty(product, CFSTR("product-name"), kCFAllocatorDefault, 0);
-        if (v && CFGetTypeID(v) == CFDataGetTypeID()) {
-            NSString *s = [[NSString alloc] initWithData:(__bridge NSData *)v encoding:NSUTF8StringEncoding];
-            name = [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\0"]];
-        }
-        if (v) CFRelease(v);
-        IOObjectRelease(product);
-    }
-    return name.length > 0 ? name : (readSysctlString("hw.model") ?: @"Mac");
+    NSString *name = ErhaiRegString(ErhaiRegProperty(product, @"product-name"));
+    if (product) IOObjectRelease(product);
+    return name ?: readSysctlString("hw.model") ?: @"Mac";
 }
 
 static NSString *readAcceleratorModel(void) {
     io_service_t accel = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
-    if (!accel) return nil;
-    CFTypeRef v = IORegistryEntryCreateCFProperty(accel, CFSTR("model"), kCFAllocatorDefault, 0);
-    IOObjectRelease(accel);
-    NSString *model = nil;
-    if (v && CFGetTypeID(v) == CFStringGetTypeID()) model = [(__bridge NSString *)v copy];
-    if (v) CFRelease(v);
-    return model.length > 0 ? model : nil;
+    NSString *model = ErhaiRegString(ErhaiRegProperty(accel, @"model"));
+    if (accel) IOObjectRelease(accel);
+    return model;
 }
 
-static NSString *localizedClusterName(NSString *raw) {
-    return [[NSBundle mainBundle] localizedStringForKey:[@"cluster." stringByAppendingString:raw] value:raw table:nil];
+static BOOL regInt(io_service_t svc, NSString *key, int64_t *out) {
+    return ErhaiRegInt(ErhaiRegProperty(svc, key), out);
 }
 
-static BOOL serviceConformsUpward(io_service_t start, const char *className) {
-    io_registry_entry_t entry = start;
-    IOObjectRetain(entry);
-    while (entry) {
-        if (IOObjectConformsTo(entry, className)) {
-            IOObjectRelease(entry);
-            return YES;
-        }
-        io_registry_entry_t parent = 0;
-        kern_return_t kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent);
-        IOObjectRelease(entry);
-        entry = kr == KERN_SUCCESS ? parent : 0;
-    }
-    return NO;
+static BOOL regBool(io_service_t svc, NSString *key, BOOL *out) {
+    int64_t v = 0;
+    if (!regInt(svc, key, &v)) return NO;
+    *out = v != 0;
+    return YES;
+}
+
+// A maximum or limit of 0 or less means none is set.
+static BOOL readLimit(ErhaiSource *source, double *value, NSUInteger index) {
+    return [source read:value at:index] && *value > 0.0;
 }
 
 @implementation ErhaiMetricsCollector {
@@ -181,6 +115,13 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
 
     unsigned _perfLevelCount;
     unsigned _perfLevelCores[kErhaiMaxClusters];
+    time_t _bootTime;
+    BOOL _displayRead;
+    BOOL _displayValid;
+    uint32_t _displayWidthPx;
+    uint32_t _displayHeightPx;
+    double _displayRefreshHz;
+    int64_t _designCapacity;
 
     ErhaiSource *_clusterFreq;
     ErhaiSource *_clusterMaxFreq;
@@ -195,7 +136,7 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     ErhaiSource *_refreshRate;
     ErhaiSource *_brightness;
 
-    io_service_t _battery;
+    ErhaiService *_battery;
 }
 
 - (instancetype)initWithProfile:(ErhaiProfile *)profile {
@@ -217,8 +158,7 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
             int cores = 0;
             if (!readSysctlInt(key, &cores) || cores <= 0) break;
             snprintf(key, sizeof(key), "hw.perflevel%d.name", i);
-            NSString *name = readSysctlString(key);
-            [names addObject:name ? localizedClusterName(name) : @""];
+            [names addObject:readSysctlString(key) ?: @""];
             _perfLevelCores[_perfLevelCount++] = (unsigned)cores;
         }
     }
@@ -238,33 +178,27 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     _skinTemp = [profile source:kErhaiSlotSkinTemp];
     _refreshRate = [profile source:kErhaiSlotRefreshRate];
     _brightness = [profile source:kErhaiSlotBrightness];
+    _battery = [[ErhaiService alloc] initWithClass:@"AppleSmartBattery"];
+    _kernelRelease = readSysctlString("kern.osrelease");
+    struct timeval bt = {0};
+    size_t btSize = sizeof(bt);
+    if (sysctlbyname("kern.boottime", &bt, &btSize, NULL, 0) == 0) _bootTime = bt.tv_sec;
     return self;
 }
 
 - (void)dealloc {
-    if (_battery) IOObjectRelease(_battery);
     if (_host) mach_port_deallocate(mach_task_self(), _host);
     free(_netBuf);
 }
-
-- (BOOL)hasClusterFreq { return _clusterFreq != nil; }
-- (BOOL)hasCpuTemp { return _cpuTemp != nil; }
-- (BOOL)hasSpeedLimit { return _speedLimit != nil; }
 
 // The profile's controller classes first, then the System Configuration type; an Ethernet below a USB host is USB.
 - (ErhaiNetLinkKind)classifyInterface:(const char *)name {
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, name));
     __block ErhaiNetLinkKind kind = ErhaiNetLinkNone;
     if (svc) {
-        static NSDictionary<NSString *, NSNumber *> *kinds;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            kinds = @{ @"wifi": @(ErhaiNetLinkWiFi), @"ethernet": @(ErhaiNetLinkEthernet),
-                       @"usb": @(ErhaiNetLinkUSB), @"cellular": @(ErhaiNetLinkCellular) };
-        });
-        [_profile.networkClasses enumerateKeysAndObjectsUsingBlock:^(NSString *cls, NSString *k, BOOL *stop) {
-            if (kinds[k] && serviceConformsUpward(svc, cls.UTF8String)) {
-                kind = (ErhaiNetLinkKind)kinds[k].integerValue;
+        [_profile.networkClasses enumerateKeysAndObjectsUsingBlock:^(NSString *cls, NSNumber *k, BOOL *stop) {
+            if (ErhaiRegConformsUpward(svc, cls.UTF8String)) {
+                kind = (ErhaiNetLinkKind)k.integerValue;
                 *stop = YES;
             }
         }];
@@ -282,7 +216,7 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         }
     }
     if (kind == ErhaiNetLinkNone) {
-        kind = svc && serviceConformsUpward(svc, "IOUSBHostDevice") ? ErhaiNetLinkUSB : ErhaiNetLinkEthernet;
+        kind = svc && ErhaiRegConformsUpward(svc, "IOUSBHostDevice") ? ErhaiNetLinkUSB : ErhaiNetLinkEthernet;
     }
     if (svc) IOObjectRelease(svc);
     return kind;
@@ -357,7 +291,6 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     out.wiredBytes = wiredPages * (uint64_t)_pageSize;
     out.compressedBytes = compPages * (uint64_t)_pageSize;
     out.usedBytes = (appPages + wiredPages + compPages) * (uint64_t)_pageSize;
-    out.availableBytes = out.totalBytes > out.usedBytes ? (out.totalBytes - out.usedBytes) : 0;
     if (out.totalBytes > 0) {
         double pct = 100.0 * (double)out.usedBytes / (double)out.totalBytes;
         out.usedPercent = erhai_clamp_percent(pct);
@@ -511,52 +444,31 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
     return out;
 }
 
-- (void)sampleIPv4AddressesInto:(ErhaiMenuDetails *)out primaryInterface:(const char *)primaryIf {
+- (void)sampleAddressInto:(ErhaiPanelDetails *)out primaryInterface:(const char *)primaryIf {
     struct ifaddrs *ifap = NULL;
     if (getifaddrs(&ifap) != 0 || !ifap) return;
-
-    size_t listUsed = 0;
-    BOOL primaryRoutable = NO;
+    int bestRank = 0;
     for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
-        if (ifa->ifa_addr->sa_family != AF_INET) continue;
-        if ((ifa->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
-        if (ifa->ifa_flags & IFF_LOOPBACK) continue;
+        if (!ifa->ifa_name || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        if ((ifa->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
         if (!erhai_is_counted_net_interface(ifa->ifa_name)) continue;
-
-        char ipBuf[INET_ADDRSTRLEN] = {0};
-        const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
-        if (!inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) continue;
-        BOOL routable = (strncmp(ipBuf, "169.254.", 8) != 0);
-
-        BOOL isPrimaryIf = (primaryIf && primaryIf[0] != '\0' && strcmp(ifa->ifa_name, primaryIf) == 0);
-        if (isPrimaryIf) {
-            if (out->primaryIpv4[0] == '\0' || (!primaryRoutable && routable)) {
-                snprintf(out->primaryIpv4, sizeof(out->primaryIpv4), "%s", ipBuf);
-                primaryRoutable = routable;
-            }
-        }
-
-        if (listUsed < sizeof(out->activeIfList) - 4) {
-            int wrote = snprintf(out->activeIfList + listUsed,
-                                 sizeof(out->activeIfList) - listUsed,
-                                 "%s%s:%s", listUsed ? " · " : "", ifa->ifa_name, ipBuf);
-            if (wrote > 0) {
-                size_t adv = (size_t)wrote;
-                listUsed += (adv < sizeof(out->activeIfList) - listUsed) ? adv : (sizeof(out->activeIfList) - 1 - listUsed);
-            }
-        }
+        char ip[INET_ADDRSTRLEN] = {0};
+        if (!inet_ntop(AF_INET, &((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr, ip, sizeof(ip))) continue;
+        BOOL routable = strncmp(ip, "169.254.", 8) != 0;
+        BOOL primary = primaryIf && strcmp(ifa->ifa_name, primaryIf) == 0;
+        int rank = (primary ? 2 : 0) + (routable ? 1 : 0) + 1;
+        if (rank <= bestRank) continue;
+        bestRank = rank;
+        snprintf(out->addressInterface, sizeof(out->addressInterface), "%s", ifa->ifa_name);
+        snprintf(out->address, sizeof(out->address), "%s", ip);
     }
     freeifaddrs(ifap);
 }
 
-- (void)sampleClustersInto:(ErhaiMenuDetails *)out {
+- (void)sampleClustersInto:(ErhaiPanelDetails *)out {
     if (!(out->available & ErhaiAvailableClusterFreq)) {
         out->clusterCount = _perfLevelCount;
-        for (unsigned i = 0; i < _perfLevelCount; ++i) {
-            out->clusters[i].cores = _perfLevelCores[i];
-            out->clusters[i].nameIndex = i;
-        }
+        for (unsigned i = 0; i < _perfLevelCount; ++i) out->clusters[i].cores = _perfLevelCores[i];
         return;
     }
     NSUInteger n = MIN([_clusterFreq count], (NSUInteger)kErhaiMaxClusters);
@@ -565,8 +477,8 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         ErhaiClusterInfo *c = &out->clusters[d];
         double max = 0;
         c->freqValid = [_clusterFreq read:&c->mhz at:d];
-        BOOL hasMax = [_clusterMaxFreq read:&max at:d];
-        if (![_clusterLimitFreq read:&c->limitMhz at:d]) c->limitMhz = max;
+        BOOL hasMax = readLimit(_clusterMaxFreq, &max, d);
+        if (!readLimit(_clusterLimitFreq, &c->limitMhz, d)) c->limitMhz = hasMax ? max : 0.0;
         order[d] = hasMax ? max : c->mhz;
     }
     // Fastest first, the order of hw.perflevelN and of the profile's names.
@@ -579,23 +491,35 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         }
     }
     out->clusterCount = (unsigned)n;
-    for (unsigned i = 0; i < n; ++i) {
-        out->clusters[i].nameIndex = i;
-        out->clusters[i].cores = _perfLevelCount == n ? _perfLevelCores[i] : 0;
-    }
+    for (unsigned i = 0; i < n; ++i) out->clusters[i].cores = _perfLevelCount == n ? _perfLevelCores[i] : 0;
 }
 
-- (ErhaiMenuDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(const char *)primaryIf {
-    ErhaiMenuDetails out = {0};
+- (void)displayChanged {
+    _displayRead = NO;
+}
+
+- (void)readDisplay {
+    _displayRead = YES;
+    _displayValid = NO;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    if (!mode) return;
+    _displayWidthPx = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+    _displayHeightPx = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+    _displayRefreshHz = CGDisplayModeGetRefreshRate(mode);
+    _displayValid = _displayWidthPx > 0 && _displayHeightPx > 0;
+    CGDisplayModeRelease(mode);
+}
+
+- (ErhaiPanelDetails)sampleDetails:(ErhaiDetail)what primaryInterface:(const char *)primaryIf {
+    ErhaiPanelDetails out = {0};
     if ([_clusterFreq count]) out.available |= ErhaiAvailableClusterFreq;
     if ([_cpuTemp count]) out.available |= ErhaiAvailableCpuTemp;
     if ([_speedLimit count]) out.available |= ErhaiAvailableSpeedLimit;
     if ([_gpuMaxFreq count]) out.available |= ErhaiAvailableGpuFreq;
-    if ([_brightness count]) out.available |= ErhaiAvailableBrightness;
 
     if (what & ErhaiDetailClusters) [self sampleClustersInto:&out];
     if (what & ErhaiDetailCpuTemp) out.cpuTempValid = [_cpuTemp read:&out.cpuTempC];
-    if (what & ErhaiDetailSpeedLimit) out.speedLimitValid = [_speedLimit read:&out.speedLimitPct];
+    if (what & ErhaiDetailSpeedLimit) out.speedLimitValid = readLimit(_speedLimit, &out.speedLimitPct, 0);
 
     if (what & ErhaiDetailLoad) {
         out.loadValid = getloadavg(out.load, 3) >= 3;
@@ -615,160 +539,113 @@ static BOOL serviceConformsUpward(io_service_t start, const char *className) {
         }
     }
 
-    if (what & ErhaiDetailAddresses) [self sampleIPv4AddressesInto:&out primaryInterface:primaryIf];
+    if (what & ErhaiDetailAddresses) [self sampleAddressInto:&out primaryInterface:primaryIf];
 
     if (what & ErhaiDetailHardware) {
-        if ([_gpuMaxFreq read:&out.gpuMaxMhz]) {
-            out.gpuFreqValid = YES;
-            if (![_gpuLimitFreq read:&out.gpuLimitMhz]) out.gpuLimitMhz = out.gpuMaxMhz;
-        }
+        out.gpuFreqValid = readLimit(_gpuMaxFreq, &out.gpuMaxMhz, 0);
+        if (!readLimit(_gpuLimitFreq, &out.gpuLimitMhz, 0)) out.gpuLimitMhz = 0.0;
         double irq = 0;
         out.gpuIrqActive = [_gpuIrq read:&irq] && irq != 0;
         out.gpuTempValid = [_gpuTemp read:&out.gpuTempC];
         out.skinTempValid = [_skinTemp read:&out.skinTempC];
 
-        CGDisplayModeRef dmode = CGDisplayCopyDisplayMode(CGMainDisplayID());
-        if (dmode) {
-            size_t pw = CGDisplayModeGetPixelWidth(dmode);
-            size_t ph = CGDisplayModeGetPixelHeight(dmode);
-            if (pw > 0 && ph > 0) {
-                out.displayValid = YES;
-                out.displayWidthPx = (uint32_t)pw;
-                out.displayHeightPx = (uint32_t)ph;
-                out.displayRefreshHz = CGDisplayModeGetRefreshRate(dmode);
-            }
-            CGDisplayModeRelease(dmode);
-        }
+        if (!_displayRead) [self readDisplay];
+        out.displayValid = _displayValid;
+        out.displayWidthPx = _displayWidthPx;
+        out.displayHeightPx = _displayHeightPx;
+        out.displayRefreshHz = _displayRefreshHz;
         double hz = 0;
         if ([_refreshRate read:&hz] && hz > 0) out.displayRefreshHz = hz;
         out.brightnessValid = [_brightness read:&out.brightnessPct];
 
         struct statfs fs;
         if (statfs("/System/Volumes/Data", &fs) == 0 || statfs("/", &fs) == 0) {
-            uint64_t bsize = (uint64_t)fs.f_bsize;
-            uint64_t total = (uint64_t)fs.f_blocks * bsize;
-            uint64_t avail = (uint64_t)fs.f_bavail * bsize;
-            if (total > 0) {
-                out.storageValid = YES;
-                out.storageTotalBytes = total;
-                out.storageUsedBytes = total > avail ? (total - avail) : 0;
-            }
+            uint64_t total = (uint64_t)fs.f_blocks * fs.f_bsize;
+            uint64_t avail = (uint64_t)fs.f_bavail * fs.f_bsize;
+            out.storageValid = total > 0;
+            out.storageTotalBytes = total;
+            out.storageUsedBytes = total > avail ? total - avail : 0;
         }
-
-        struct timeval bt = {0};
-        size_t btSize = sizeof(bt);
-        if (sysctlbyname("kern.boottime", &bt, &btSize, NULL, 0) == 0 && bt.tv_sec > 0) {
-            time_t nowSec = time(NULL);
-            if (nowSec > bt.tv_sec) {
-                out.uptimeValid = YES;
-                out.uptimeSeconds = (uint64_t)(nowSec - bt.tv_sec);
-            }
-        }
-        size_t relSize = sizeof(out.kernelRelease) - 1;
-        (void)sysctlbyname("kern.osrelease", out.kernelRelease, &relSize, NULL, 0);
+        time_t now = time(NULL);
+        if (_bootTime > 0 && now > _bootTime) out.uptimeSeconds = (uint64_t)(now - _bootTime);
     }
     return out;
 }
 
 - (ErhaiPowerSample)readPowerFull:(BOOL)full {
     ErhaiPowerSample out = {0};
-    out.timeToFullMin = 65535;
-    out.timeToEmptyMin = 65535;
-
-    if (!_battery) {
-        _battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
-    }
-    io_service_t batt = _battery;
+    io_service_t batt = _battery.service;
     if (!batt) return out;
 
     BOOL rawExt = NO, ext = NO;
-    BOOL hasRawExt = regReadBool(batt, CFSTR("AppleRawExternalConnected"), &rawExt);
-    BOOL hasExt = regReadBool(batt, CFSTR(kIOPMPSExternalConnectedKey), &ext);
+    BOOL hasRawExt = regBool(batt, @"AppleRawExternalConnected", &rawExt);
+    BOOL hasExt = regBool(batt, @kIOPMPSExternalConnectedKey, &ext);
     out.online = hasRawExt ? rawExt : ext;
-    (void)regReadBool(batt, CFSTR(kIOPMPSIsChargingKey), &out.charging);
-    (void)regReadBool(batt, CFSTR("FullyCharged"), &out.fullyCharged);
-
-    CFTypeRef telRef = IORegistryEntryCreateCFProperty(batt, CFSTR("PowerTelemetryData"), kCFAllocatorDefault, 0);
-    if (telRef && CFGetTypeID(telRef) == CFDictionaryGetTypeID()) {
-        CFDictionaryRef tel = (CFDictionaryRef)telRef;
-        int64_t vin = 0, iin = 0, pin = 0, pbatt = 0, load = 0;
-        BOOL hasPin = cfReadInt64(tel, CFSTR("SystemPowerIn"), &pin);
-        BOOL hasBatt = cfReadInt64(tel, CFSTR("BatteryPower"), &pbatt);
-        BOOL hasLoad = cfReadInt64(tel, CFSTR("SystemLoad"), &load);
-        if (cfReadInt64(tel, CFSTR("SystemVoltageIn"), &vin) && vin > 0) out.systemVoltageInMv = (uint32_t)vin;
-        if (cfReadInt64(tel, CFSTR("SystemCurrentIn"), &iin) && iin > 0) out.systemCurrentInMa = (uint32_t)iin;
-        if (hasPin && pin > 0) out.systemPowerInMw = (uint64_t)pin;
-        if (hasBatt) out.batteryPowerMw = pbatt;
-        if (hasLoad && load > 0) out.systemLoadMw = (uint64_t)load;
-        out.telemetryValid = hasPin || hasBatt || hasLoad;
-    }
-    if (telRef) CFRelease(telRef);
-
+    regBool(batt, @kIOPMPSIsChargingKey, &out.charging);
+    regBool(batt, @"FullyCharged", &out.fullyCharged);
     BOOL installed = YES;
-    out.batteryInstalled = regReadBool(batt, CFSTR(kIOPMPSBatteryInstalledKey), &installed) ? installed : YES;
-    out.valid = hasRawExt || hasExt || out.telemetryValid;
+    out.batteryInstalled = regBool(batt, @kIOPMPSBatteryInstalledKey, &installed) ? installed : YES;
 
+    NSDictionary *tel = ErhaiRegProperty(batt, @"PowerTelemetryData");
+    int64_t vin = 0, iin = 0, pin = 0, pbatt = 0, load = 0;
+    BOOL telemetry = NO;
+    if ([tel isKindOfClass:[NSDictionary class]]) {
+        if (ErhaiRegInt(tel[@"SystemVoltageIn"], &vin) && vin > 0) out.inputMv = (uint32_t)vin;
+        if (ErhaiRegInt(tel[@"SystemCurrentIn"], &iin) && iin > 0) out.inputMa = (uint32_t)iin;
+        BOOL hasPin = ErhaiRegInt(tel[@"SystemPowerIn"], &pin);
+        BOOL hasBatt = ErhaiRegInt(tel[@"BatteryPower"], &pbatt);
+        BOOL hasLoad = ErhaiRegInt(tel[@"SystemLoad"], &load);
+        telemetry = hasPin || hasBatt || hasLoad;
+    }
+    out.valid = hasRawExt || hasExt || telemetry;
+
+    int64_t adapterWatts = 0;
     if (full) {
-        int64_t curCap = 0, maxCap = 100, volt = 0, amp = 0, temp = 0, ttf = 65535, tte = 65535;
-        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSCurrentCapacityKey), &curCap)) {
-            if (regReadInt64(batt, CFSTR(kIOPMPSMaxCapacityKey), &maxCap) && maxCap > 0 && maxCap != 100) {
-                out.percent = (int)((curCap * 100 + maxCap / 2) / maxCap);
-            } else {
-                out.percent = (int)curCap;
-            }
-            if (out.percent < 0) out.percent = 0;
-            if (out.percent > 100) out.percent = 100;
+        int64_t cur = 0, max = 100, volt = 0, amp = 0, temp = 0, ttf = 0, tte = 0, fullCap = 0, cycles = 0;
+        if (out.batteryInstalled && regInt(batt, @kIOPMPSCurrentCapacityKey, &cur)) {
+            out.percent = (int)(regInt(batt, @kIOPMPSMaxCapacityKey, &max) && max > 0 && max != 100
+                                ? (cur * 100 + max / 2) / max : cur);
+            out.percent = MAX(0, MIN(100, out.percent));
             out.valid = YES;
         }
-        if (regReadInt64(batt, CFSTR(kIOPMPSVoltageKey), &volt) && volt > 0) {
-            out.voltageMv = (int)volt;
+        if (regInt(batt, @kIOPMPSVoltageKey, &volt) && volt > 0) out.voltageMv = (int)volt;
+        if (regInt(batt, @"InstantAmperage", &amp) || regInt(batt, @kIOPMPSAmperageKey, &amp)) out.amperageMa = (int)amp;
+        if (regInt(batt, @"Temperature", &temp)) {
+            out.temperatureC = (double)temp / 100.0;
+            out.temperatureValid = out.temperatureC > -40.0 && out.temperatureC < 120.0;
         }
-        if (regReadInt64(batt, CFSTR("InstantAmperage"), &amp) ||
-            regReadInt64(batt, CFSTR(kIOPMPSAmperageKey), &amp)) {
-            out.amperageMa = (int)signExtend32IfNeeded(amp);
-        }
-        if (regReadInt64(batt, CFSTR("Temperature"), &temp)) {
-            out.temperatureC = (double)signExtend32IfNeeded(temp) / 100.0;
-            if (out.temperatureC > -40.0 && out.temperatureC < 120.0) {
-                out.temperatureValid = YES;
-            }
-        }
-        if (regReadInt64(batt, CFSTR("AvgTimeToFull"), &ttf) && ttf > 0 && ttf < 65535) {
-            out.timeToFullMin = (unsigned)ttf;
-        }
-        if (regReadInt64(batt, CFSTR("AvgTimeToEmpty"), &tte) && tte > 0 && tte < 65535) {
-            out.timeToEmptyMin = (unsigned)tte;
-        }
+        // 65535 is the gauge's "not known".
+        if (regInt(batt, @"AvgTimeToFull", &ttf) && ttf > 0 && ttf < 65535) out.timeToFullMin = (unsigned)ttf;
+        if (regInt(batt, @"AvgTimeToEmpty", &tte) && tte > 0 && tte < 65535) out.timeToEmptyMin = (unsigned)tte;
         // Health: the full charge capacity over the design capacity, in mAh. Apple silicon publishes MaxCapacity as
         // a percentage, so the mAh is NominalChargeCapacity or AppleRawMaxCapacity there.
-        int64_t design = 0, full = 0, cycles = 0;
-        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSDesignCapacityKey), &design) && design > 0 &&
-            (regReadInt64(batt, CFSTR("NominalChargeCapacity"), &full) ||
-             regReadInt64(batt, CFSTR("AppleRawMaxCapacity"), &full) ||
-             (regReadInt64(batt, CFSTR(kIOPMPSMaxCapacityKey), &full) && full > 100)) && full > 0) {
+        if (out.batteryInstalled && !_designCapacity) regInt(batt, @kIOPMPSDesignCapacityKey, &_designCapacity);
+        if (_designCapacity > 0 &&
+            (regInt(batt, @"NominalChargeCapacity", &fullCap) || regInt(batt, @"AppleRawMaxCapacity", &fullCap) ||
+             (regInt(batt, @kIOPMPSMaxCapacityKey, &fullCap) && fullCap > 100)) && fullCap > 0) {
             out.healthValid = YES;
-            out.healthPct = MIN(100.0, 100.0 * (double)full / (double)design);
+            out.healthPct = MIN(100.0, 100.0 * (double)fullCap / (double)_designCapacity);
         }
-        if (out.batteryInstalled && regReadInt64(batt, CFSTR(kIOPMPSCycleCountKey), &cycles) && cycles >= 0) {
+        if (out.batteryInstalled && regInt(batt, @kIOPMPSCycleCountKey, &cycles) && cycles >= 0) {
             out.cyclesValid = YES;
             out.cycleCount = (unsigned)cycles;
         }
-        CFTypeRef adRef = IORegistryEntryCreateCFProperty(batt, CFSTR(kIOPMPSAdapterDetailsKey), kCFAllocatorDefault, 0);
-        if (adRef && CFGetTypeID(adRef) == CFDictionaryGetTypeID()) {
-            CFDictionaryRef ad = (CFDictionaryRef)adRef;
-            int64_t watts = 0;
-            if (cfReadInt64(ad, CFSTR(kIOPMPSAdapterDetailsWattsKey), &watts) && watts > 0) {
-                out.adapterWatts = (uint32_t)watts;
-            }
-            CFTypeRef descRef = CFDictionaryGetValue(ad, CFSTR(kIOPMPSAdapterDetailsDescriptionKey));
-            if (descRef && CFGetTypeID(descRef) == CFStringGetTypeID()) {
-                CFStringGetCString((CFStringRef)descRef, out.adapterDescription,
-                                   sizeof(out.adapterDescription), kCFStringEncodingUTF8);
-            }
-        }
-        if (adRef) CFRelease(adRef);
+    }
+    // Every read, so the menu bar and the panel judge fast charging alike.
+    NSDictionary *adapter = out.online ? ErhaiRegProperty(batt, @kIOPMPSAdapterDetailsKey) : nil;
+    if ([adapter isKindOfClass:[NSDictionary class]]) {
+        ErhaiRegInt(adapter[@kIOPMPSAdapterDetailsWattsKey], &adapterWatts);
+        NSString *desc = ErhaiRegString(adapter[@kIOPMPSAdapterDetailsDescriptionKey]);
+        if (desc) snprintf(out.adapterDescription, sizeof(out.adapterDescription), "%s", desc.UTF8String);
     }
 
+    out.batteryW = pbatt ? (double)pbatt / 1000.0 : (double)out.voltageMv * out.amperageMa / 1e6;
+    if (out.online) out.inputW = pin > 0 ? (double)pin / 1000.0 : (double)MAX(adapterWatts, 0);
+    out.loadW = load > 0 ? (double)load / 1000.0 : (!out.online && out.batteryW < 0 ? -out.batteryW : 0.0);
+    NSString *marker = _profile.fastChargeMarker;
+    out.fastCharging = out.online && out.batteryInstalled &&
+                       (out.inputW >= 18.0 || adapterWatts >= 18 ||
+                        (marker.length > 0 && strcasestr(out.adapterDescription, marker.UTF8String)));
     return out;
 }
 
