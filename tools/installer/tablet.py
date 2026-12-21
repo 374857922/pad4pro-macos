@@ -176,8 +176,8 @@ class TabletInstaller(main.Installer):
             self.channel.run(f'sync; umount {ESP_MOUNT}')
 
     def read_esp(self):
-        """The installer's state and backup record, the installed VERSION and identity on the ESP: {} without an ESP or
-        one that does not mount."""
+        """The installer's state and backup record, the installed VERSION and identity, and whether the boot menu turns
+        the USB debug channel on, from the ESP: {} without an ESP or one that does not mount."""
         if not self.has_esp():
             return {}
         try:
@@ -190,6 +190,8 @@ class TabletInstaller(main.Installer):
                         except json.JSONDecodeError:
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
+                menu = root / main.MENU
+                found['debug'] = menu.is_file() and main.menu_config.debug_channel(menu.read_text())
                 # What an update rebuilds BOOT.BIN from without reading the system disk; an installation from a
                 # computer before 0.14.0 did not record it.
                 found['scan'] = (root / 'EFI/DARWIN/scan/disk.json').is_file()
@@ -300,9 +302,10 @@ class TabletInstaller(main.Installer):
             self.put(root, f'{DIR}/{name}', env / name)
 
     def write_menu(self, root, kept=None):
-        """unixnu.toml: the user's kept one or the layout's, with the installer's entry."""
-        text = kept.read_text() if kept else main.menu_config.generate_unixnu_toml(
-            LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml)
+        """unixnu.toml: the user's kept one or the layout's, with the USB debug channel as the tablet had it and the
+        installer's entry."""
+        text = main.menu_config.set_debug_channel(kept.read_text() if kept else main.menu_config.generate_unixnu_toml(
+            LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml), self.state.get('debug_channel', False))
         if 'id = "installer"' not in text:
             text += menu_entry()
         self.put_bytes(root, main.MENU, text.encode())
@@ -387,7 +390,8 @@ class TabletInstaller(main.Installer):
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
-                              table=asdict(new), completed=[], esp=False, keep_android_linux=keep)
+                              table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
+                              debug_channel=bool(esp.get('debug')))
         actions = [('partition', 'table', 'gpt')] if cmd else []
         actions.append(('partition', 'format', 'macos_esp'))
         if not keep:

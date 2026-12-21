@@ -533,6 +533,14 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(t.table.parts[14:], [replace(p, guid=q.guid) for p, q in
                                                       zip(reference.table.parts[14:], t.table.parts[14:])])
 
+    def test_a_full_install_keeps_the_tablets_debug_channel(self):
+        t, _ = self.install('android-linux-macos')
+        self.assertFalse(main.menu_config.debug_channel(self.esp_files(t)[main.MENU].decode()))
+        store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
+        (store / main.MENU).write_text(main.menu_config.set_debug_channel((store / main.MENU).read_text(), True))
+        self.run_installer(self.installer(t, 'install', 'android-linux-macos', run=1))
+        self.assertTrue(main.menu_config.debug_channel(self.esp_files(t)[main.MENU].decode()))
+
     def test_reinstall_macos_keeps_android_linux_identity_and_backup(self):
         t, _ = self.install('android-linux-macos')
         identity_before = self.esp_files(t)[main.identity.FILE]
