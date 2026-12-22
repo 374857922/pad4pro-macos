@@ -781,6 +781,7 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
 | `metal`, `turnip-source`, `turnip`, `graphics` | Graphics userland |
 | `metal-backend` | The native Metal driver's static libraries from Mesa |
+| `metal-compiler` | The native Metal driver's shader compiler |
 | `utilities`, `wifi`, `rotate`, `torch`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
@@ -850,6 +851,8 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 `turnip-source` takes the pinned upstream Mesa (`[mesa]` in `pins/kernel-build.lock.toml`), applies `userland/turnip/patches/series` in order and prepares the native driver's ABI headers, writing `turnip/mesa` and `turnip/abi`; `git/mesa` can serve as a local mirror. `turnip`, `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` ([ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement) and sign it with `rcodesign`.
 
 `metal-backend` takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two arm64e static libraries in the build container: `metal-backend/driver/libadreno.a` (the driver's side, without the shader compiler) and `metal-backend/compiler/libturnip.a` (the shader compiler). `flags` in each directory holds the include paths and definitions to compile against it. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler. Both libraries must come from one build, because a compiled shader is Turnip's structures as they lie in memory.
+
+`metal-compiler` builds `metal-backend`, then `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`). Metal's compiler service loads it from the driver's bundle.
 
 #### Export an A830 builtin shader pack
 

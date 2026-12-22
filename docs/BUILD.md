@@ -781,6 +781,7 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 | `desktop` | 完整桌面：图形、工具、系统盘、内核集合和启动载荷 |
 | `metal`、`turnip-source`、`turnip`、`graphics` | 图形用户态 |
 | `metal-backend` | 原生 Metal 驱动取自 Mesa 的静态库 |
+| `metal-compiler` | 原生 Metal 驱动的着色器编译器 |
 | `utilities`、`wifi`、`rotate`、`torch`、`dp`、`camera` | 单独的用户态组件或驱动组，用于调试 |
 | `prebuilt` | 预构建包，见[预构建包](#预构建包) |
 
@@ -850,6 +851,8 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 `turnip-source` 取锁定的上游 Mesa（`pins/kernel-build.lock.toml` 的 `[mesa]`），按 `userland/turnip/patches/series` 的顺序打补丁，再准备原生驱动的 ABI 头文件，输出在 `turnip/mesa` 和 `turnip/abi`；可以提供 `git/mesa` 作本地镜像。`turnip`、`graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O（`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签），用 `rcodesign` 签名。
 
 `metal-backend` 取 `pins/mesa.lock.toml` 锁定的上游 Mesa，按 `userland/metal/mesa/series` 打补丁，把 `userland/metal/backend` 放进 Turnip 的源码树，在构建容器里编出两个 arm64e 静态库：`metal-backend/driver/libadreno.a`（驱动侧，不含着色器编译器）和 `metal-backend/compiler/libturnip.a`（着色器编译器）。各自目录里的 `flags` 是链接方编译时要用的头文件路径和宏定义。Turnip 自用的内置着色器在同一次构建里先由宿主机版编译器编好。两个库必须出自同一次构建，因为编译好的着色器就是 Turnip 内存里的结构体。
+
+`metal-compiler` 先编 `metal-backend`，再用 `userland/metal/compiler`、`libturnip.a` 和 LLVM 读位码的部分（`pins/metal-compiler.lock.toml`）编出 `metal-compiler/libMetalCompiler.dylib`。系统的 Metal 编译服务从驱动的 bundle 里加载它。
 
 #### 导出 A830 内置着色器包
 

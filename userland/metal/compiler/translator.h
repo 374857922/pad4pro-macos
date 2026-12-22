@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// LLVM IR as Metal's compiler service hands it over, into NIR. LLVM's blocks become NIR gotos, pointers become derefs, and Mesa
+// restructures and lowers both. Functions are inlined where they are called.
+#pragma once
+#include "air.h"
+
+#include <llvm/IR/DataLayout.h>
+#include <llvm/IR/InstrTypes.h>
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
+#include <map>
+#include <unordered_map>
+
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+
+namespace compiler {
+
+// A scalar, vector or pointer in def, an aggregate's members in members. A pointer to memory of the shader itself is a 32-bit
+// deref or offset, one to a buffer a 64-bit deref or address; a texture or sampler is its heap slot, widened to 64 bits.
+struct Value {
+    nir_def *def = nullptr;
+    std::vector<Value> members;
+};
+
+enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4 };
+
+// So many words of a stage's argument record.
+nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words);
+
+// What precedes a post-tessellation vertex function, in tessellation.cpp: Vulkan's vertex and control stages. They hand it the patch
+// and the instance it belongs to at patchLocation.
+std::vector<nir_shader *> patchStages(const shader::Tessellation &, const shader::Arguments &, const nir_shader_compiler_options *);
+constexpr unsigned patchLocation = VARYING_SLOT_PATCH0;
+
+struct Translation {
+    std::vector<nir_shader *> stages;                  // the caller frees them with ralloc_free
+    shader::CompiledStage stage;                       // all but codeBytes and threadExecutionWidth
+};
+
+class Translator {
+public:
+    Translator(const EntryPoint &, const llvm::Module &, const shader::CompileKey &, const nir_shader_compiler_options *);
+    ~Translator();
+    Translation run();
+
+    // What builtin emitters use.
+    nir_builder b{};
+    const EntryPoint &entry;
+    const shader::CompileKey &key;
+    const llvm::DataLayout &layout;
+    shader::CompiledStage stage{};
+
+    Value get(const llvm::Value *);
+    nir_def *def(const llvm::Value *value) { return get(value).def; }
+    Value zero(llvm::Type *type) { return filled(type, true); }
+    nir_def *fit(nir_def *, llvm::Type *, bool isSigned = false);        // to the type's width, and the number of its components
+
+    // memory.cpp
+    const glsl_type *type(llvm::Type *);
+    static unsigned pointerBits(const llvm::Type *t) { return t->getPointerAddressSpace() == Device || t->getPointerAddressSpace() == Constant ? 64 : 32; }
+    nir_deref_instr *deref(const llvm::Value *pointer, llvm::Type *pointee, unsigned align = 0);
+    unsigned access(const llvm::Value *pointer, uint64_t bytes);          // what is known of all memory it leads to
+    Value load(nir_deref_instr *, llvm::Type *, unsigned access);
+    void store(nir_deref_instr *, llvm::Type *, const Value &, unsigned access);
+    void copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign);
+    void fill(const llvm::Value *to, uint8_t byte, uint64_t bytes, unsigned align);
+
+    // stage_io.cpp
+    nir_def *heapSlot(const llvm::Value *resource) { return nir_u2u32(&b, def(resource)); }
+    nir_def *recordWords(uint32_t offset, unsigned words) { return loadRecord(&b, entry.stage, offset, words); }
+    nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
+    nir_def *attachment(unsigned index, llvm::Type *);
+    std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
+    nir_def *linearSampler() { return constantSampler(stage.constantSamplers - 1); }
+    nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
+
+private:
+    using Frame = std::unordered_map<const llvm::Value *, Value>;
+    using Leaves = std::vector<nir_variable *>;
+
+    // translator.cpp
+    Value filled(llvm::Type *, bool zero);
+    Value constant(const llvm::Constant *);
+    Value call(const llvm::Function &, std::vector<Value> arguments);
+    Value callLinked(const llvm::CallInst &);
+    Value invoke(const llvm::CallInst &);
+    Value instruction(const llvm::Instruction &);
+    void branch(const llvm::Instruction *terminator, std::unordered_map<const llvm::BasicBlock *, nir_block *> &, nir_block *after);
+    nir_def *compare(const llvm::CmpInst &);
+    Value select(nir_def *condition, const Value &, const Value &);
+    nir_block *block();
+    void addLeaves(llvm::Type *, bool inShader, Leaves &);
+    void put(const Value &, const Leaves &, unsigned &at);
+    Value take(llvm::Type *, const Leaves &, unsigned &at);
+    void finish();
+
+    // memory.cpp
+    nir_def *global(const llvm::GlobalVariable *);
+    nir_def *address(const llvm::GEPOperator &);
+    bool inShader(const llvm::Value *pointer);         // whether it leads to the shader's own memory
+    nir_variable_mode mode(const llvm::Value *pointer);
+    nir_constant *initializer(const llvm::Constant *);
+    void lowerMemory();
+
+    // stage_io.cpp
+    void assignArguments();
+    Value argument(const Input &);
+    nir_def *patchInput(unsigned lane);
+    Value slots(const Input &, llvm::Type *, unsigned index);
+    nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
+    void output(const Item &, const Value &, llvm::Type *);
+    void outputVariable(unsigned location, glsl_base_type, nir_def *, unsigned index = 0);
+    nir_def *constantSampler(unsigned n) { return recordWords(stage.arguments.samplerOffset(16 + n), 1); }
+
+    const llvm::Module &module;
+    nir_shader *shader = nullptr;
+    nir_variable *patch = nullptr;
+    nir_function_impl *impl = nullptr;
+    Frame *frame = nullptr;
+    std::vector<const llvm::Function *> calls;         // the functions being inlined
+    std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
+    std::unordered_map<const llvm::Type *, const glsl_type *> types;
+    std::unordered_map<const nir_def *, unsigned> codedSlots;             // of the coded textures, by the value that holds the slot
+};
+
+}  // namespace compiler

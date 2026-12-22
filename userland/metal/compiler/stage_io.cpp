@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// How a stage finds its arguments and hands on its results: the argument record of shader_abi.h, varyings, system values,
+// attachments.
+#include "translator.h"
+
+namespace compiler {
+
+using llvm::cast, llvm::dyn_cast;
+
+namespace {
+
+const glsl_type *vector(glsl_base_type base, unsigned lanes) { return glsl_vector_type(base, lanes); }
+
+bool isResource(llvm::StringRef kind) {
+    return kind == "buffer" || kind == "indirect_buffer" || kind == "visible_function_table" || kind == "texture" || kind == "sampler";
+}
+
+// BGR10_XR, see shader::ColorCode.
+constexpr double codesPerUnit = 510.0 / 1023, codeOfZero = 384.0 / 1023;
+
+nir_def *encode(nir_builder *b, nir_def *x, shader::ColorCode code) {
+    x = nir_f2f32(b, x);
+    nir_def *alpha = x->num_components == 4 ? nir_channel(b, x, 3) : nir_imm_float(b, 1);
+    nir_def *codes = nir_fmul_imm(b, nir_trim_vector(b, x, std::min<unsigned>(x->num_components, 3)), codesPerUnit);
+    if (code == shader::ColorCode::Coded) codes = nir_fadd_imm(b, codes, codeOfZero);
+    if (code == shader::ColorCode::CodedTimesAlpha) codes = nir_fadd(b, codes, nir_fmul_imm(b, alpha, codeOfZero));
+    return x->num_components == 4 ? nir_vector_insert_imm(b, nir_pad_vec4(b, codes), alpha, 3) : codes;
+}
+
+nir_def *groups(nir_builder *b, unsigned threads) {          // of so many threads that a threadgroup has
+    nir_def *size = nir_load_workgroup_size(b), *total = nir_imul(b, nir_imul(b, nir_channel(b, size, 0), nir_channel(b, size, 1)), nir_channel(b, size, 2));
+    return nir_udiv_imm(b, nir_iadd_imm(b, total, threads - 1), threads);
+}
+
+}  // namespace
+
+// ---- the argument record
+
+// Every index has to be known before the first argument is read, because each one's place depends on the others.
+void Translator::assignArguments() {
+    auto &a = stage.arguments;
+    for (auto &input : entry.inputs) {
+        if (input.argument->use_empty() || !isResource(input.kind())) continue;
+        if (input.has("raster_order_group"))
+            throw Refusal("The raster order group of " + input.name() + " is not supported: only colour attachments have one");
+        const bool written = input.has("write") || input.has("read_write");
+        const unsigned first = input.location(), end = first + input.count();
+        const unsigned limit = input.kind() == "texture" ? 128 : input.kind() == "sampler" ? 16 : 31;
+        if (end > limit) throw Refusal("The argument " + input.name() + " has an index above Metal's limit");
+        for (unsigned n = first; n < end; ++n) {
+            if (input.kind() == "texture") {
+                a.textures[n / 64] |= uint64_t(1) << n % 64;
+                if (written) a.writtenTextures[n / 64] |= uint64_t(1) << n % 64;
+            } else if (input.kind() == "sampler") a.samplers |= 1u << n;
+            else if (input.argument->getType()->isPointerTy() && input.argument->getType()->getPointerAddressSpace() == Threadgroup) a.threadgroupBuffers |= 1u << n;
+            else {
+                a.buffers |= 1u << n;
+                if (written) a.writtenBuffers |= 1u << n;
+            }
+        }
+    }
+    a.codedTextures = key.codedTextures & a.textures[0];
+    std::vector<shader::SamplerState> samplers;
+    for (auto &[_, state] : entry.samplers) samplers.push_back(state);
+    if (a.codedTextures) samplers.push_back({.minFilter = VK_FILTER_LINEAR, .magFilter = VK_FILTER_LINEAR, .addressU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                             .addressV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxAnisotropy = 1});
+    if (samplers.size() > 16) throw Refusal("The function has more than 16 constexpr samplers");
+    llvm::copy(samplers, stage.constantSampler);
+    stage.constantSamplers = samplers.size();
+    a.samplers |= ((1u << samplers.size()) - 1) << 16;
+}
+
+nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsigned words) {
+    nir_def *address = nir_pack_64_2x32(b, nir_load_push_constant(b, 2, 32, nir_imm_int(b, shader::recordAddressOffset(stage)), .base = 0, .range = shader::pushConstantBytes));
+    auto *g = vector(GLSL_TYPE_UINT, words);
+    auto *record = nir_build_deref_cast_with_alignment(b, address, nir_var_mem_global, glsl_array_type(g, 0, 4), 0, 16, 0);
+    return nir_load_deref_with_access(b, nir_build_deref_array_imm(b, record, offset / 4), gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE));
+}
+
+Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
+    if (t->isArrayTy()) {
+        Value v;
+        for (unsigned i = 0; i < t->getArrayNumElements(); ++i) v.members.push_back(slots(input, t->getArrayElementType(), index + i));
+        return v;
+    }
+    if (t->isStructTy() && t->getStructNumElements() == 1) return {nullptr, {slots(input, t->getStructElementType(0), index)}};
+    if (!t->isPointerTy()) throw Refusal("The argument " + input.name() + " has a form that is not supported");
+    auto &a = stage.arguments;
+    if (input.kind() == "texture") {
+        nir_def *slot = nir_u2u64(&b, recordWords(a.textureOffset(index), 1));
+        if (index < 64 && a.codedTextures >> index & 1) codedSlots[slot] = index;
+        return {slot};
+    }
+    if (input.kind() == "sampler") return {nir_u2u64(&b, recordWords(a.samplerOffset(index), 1))};
+    if (t->getPointerAddressSpace() == Threadgroup) return {recordWords(a.threadgroupOffset(index), 1)};
+    return {nir_pack_64_2x32(&b, recordWords(a.bufferOffset(index), 2))};
+}
+
+// A slot is the record's, a buffer's, which holds no coded texture, or one that the function picks among several.
+std::optional<unsigned> Translator::codedTexture(const llvm::Value *texture) {
+    if (!stage.arguments.codedTextures) return std::nullopt;
+    nir_def *slot = def(texture);
+    if (auto it = codedSlots.find(slot); it != codedSlots.end()) return it->second;
+    auto *from = nir_def_instr(slot);
+    while (from->type == nir_instr_type_alu && nir_op_infos[nir_instr_as_alu(from)->op].num_inputs == 1) from = nir_def_instr(nir_instr_as_alu(from)->src[0].src.ssa);
+    const bool loaded = from->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(from)->intrinsic == nir_intrinsic_load_deref &&
+                        nir_deref_mode_is(nir_src_as_deref(nir_instr_as_intrinsic(from)->src[0]), nir_var_mem_global);
+    if (!loaded && from->type != nir_instr_type_load_const) throw Refusal("A texture of video or BGR10_XR that the function chooses among others is not supported");
+    return std::nullopt;
+}
+
+// ---- system values
+
+nir_def *Translator::patchInput(unsigned lane) {
+    if (!patch) {
+        patch = nir_variable_create(shader, nir_var_shader_in, vector(GLSL_TYPE_UINT, 2), "patch");
+        patch->data.location = patchLocation;
+        patch->data.interpolation = INTERP_MODE_FLAT;
+        patch->data.patch = true;
+    }
+    return nir_channel(&b, nir_load_var(&b, patch), lane);
+}
+
+nir_def *Translator::systemValue(llvm::StringRef kind) {
+    auto is = [&](const char *name) { return kind == name; };
+    auto grid = [&] {                                  // zero for a dispatch of whole threadgroups
+        stage.arguments.readsGrid = 1;
+        return recordWords(stage.arguments.gridOffset(), 3);
+    };
+    if (is("thread_index_in_simdgroup")) return nir_load_subgroup_invocation(&b);
+    if (is("threads_per_simdgroup")) return nir_load_subgroup_size(&b);
+    if (is("thread_index_in_quadgroup")) return nir_iand_imm(&b, nir_load_subgroup_invocation(&b), 3);
+    if (is("amplification_id")) return key.amplification > 1 ? nir_load_view_index(&b) : nir_imm_int(&b, 0);
+    if (is("amplification_count")) return nir_imm_int(&b, std::max<unsigned>(key.amplification, 1));
+    if (entry.stage == shader::Stage::Vertex && key.tessellation.vertices) {
+        if (is("position_in_patch")) return nir_trim_vector(&b, nir_load_tess_coord(&b), key.tessellation.vertices == 3 ? 3 : 2);
+        if (is("patch_id")) return patchInput(0);
+        if (is("instance_id")) return patchInput(1);
+    } else if (entry.stage == shader::Stage::Vertex) {
+        if (is("vertex_id")) return nir_load_vertex_id(&b);
+        if (is("instance_id")) return nir_iadd(&b, nir_load_instance_id(&b), nir_load_base_instance(&b));
+        if (is("base_vertex")) return nir_load_base_vertex(&b);
+        if (is("base_instance")) return nir_load_base_instance(&b);
+    } else if (entry.stage == shader::Stage::Fragment) {
+        if (is("position")) return nir_load_frag_coord(&b);
+        if (is("front_facing")) return nir_load_front_face(&b, 1);
+        if (is("point_coord")) return nir_load_point_coord(&b);
+        if (is("sample_id")) return nir_load_sample_id(&b);
+        if (is("sample_mask_in")) return nir_load_sample_mask_in(&b);
+        if (is("primitive_id")) return nir_load_primitive_id(&b);
+        if (is("render_target_array_index")) return nir_load_layer_id(&b);
+        if (is("viewport_array_index")) return shaderInput(VARYING_SLOT_VIEWPORT, llvm::Type::getInt32Ty(module.getContext()), nullptr);
+    } else {
+        if (is("thread_position_in_grid")) return nir_load_global_invocation_id(&b, 32);
+        if (is("thread_position_in_threadgroup")) return nir_load_local_invocation_id(&b);
+        if (is("thread_index_in_threadgroup")) return nir_load_local_invocation_index(&b);
+        if (is("threadgroup_position_in_grid")) return nir_load_workgroup_id(&b);
+        if (is("threadgroups_per_grid")) return nir_load_num_workgroups(&b);
+        if (is("dispatch_threads_per_threadgroup")) return nir_load_workgroup_size(&b);
+        if (is("threads_per_grid")) {
+            nir_def *threads = grid(), *whole = nir_imul(&b, nir_load_num_workgroups(&b), nir_load_workgroup_size(&b));
+            return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), whole, threads);
+        }
+        if (is("threads_per_threadgroup")) {           // fewer at the far edges of a grid that is not whole threadgroups
+            nir_def *threads = grid(), *size = nir_load_workgroup_size(&b);
+            nir_def *left = nir_isub(&b, threads, nir_imul(&b, nir_load_workgroup_id(&b), size));
+            return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), size, nir_umin(&b, size, left));
+        }
+        if (is("simdgroup_index_in_threadgroup")) return nir_load_subgroup_id(&b);
+        if (is("simdgroups_per_threadgroup") || is("dispatch_simdgroups_per_threadgroup")) return nir_load_num_subgroups(&b);
+        if (is("quadgroup_index_in_threadgroup"))
+            return nir_iadd(&b, nir_imul(&b, nir_load_subgroup_id(&b), nir_ushr_imm(&b, nir_load_subgroup_size(&b), 2)), nir_ushr_imm(&b, nir_load_subgroup_invocation(&b), 2));
+        if (is("quadgroups_per_threadgroup") || is("dispatch_quadgroups_per_threadgroup")) return groups(&b, 4);
+    }
+    return nullptr;
+}
+
+// ---- inputs
+
+// Interpolated and fetched values are 32 bits wide between the stages, whatever the function declares.
+nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *item) {
+    auto *g = type(t);
+    const bool isFloat = t->isFPOrFPVectorTy();
+    auto *v = nir_variable_create(shader, nir_var_shader_in, vector(isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, glsl_get_vector_elements(g)), "in");
+    v->data.location = location;
+    if (entry.stage == shader::Stage::Fragment) {
+        v->data.interpolation = !isFloat || !item || item->has("flat") ? INTERP_MODE_FLAT : item->has("no_perspective") ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH;
+        v->data.centroid = item && item->has("centroid");
+        v->data.sample = item && item->has("sample");
+    }
+    return fit(nir_load_var(&b, v), t);
+}
+
+nir_def *Translator::attachment(unsigned index, llvm::Type *t) {
+    if (index > 7) throw Refusal("The function reads colour attachment " + std::to_string(index) + ", above Metal's limit");
+    const bool multisampled = key.samples > 1, isFloat = t->isFPOrFPVectorTy();
+    const auto dim = multisampled ? GLSL_SAMPLER_DIM_SUBPASS_MS : GLSL_SAMPLER_DIM_SUBPASS;
+    auto *v = nir_variable_create(shader, nir_var_image, glsl_image_type(dim, false, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT), "attachment");
+    v->data.index = index;
+    v->data.access = ACCESS_NON_WRITEABLE;
+    nir_def *none = nir_imm_int(&b, 0);
+    nir_def *texel = nir_image_deref_input_attachment_load(&b, 4, 32, &nir_build_deref_var(&b, v)->def, nir_imm_ivec2(&b, 0, 0), multisampled ? nir_load_sample_id(&b) : none, none,
+                                                          .image_dim = dim, .access = ACCESS_NON_WRITEABLE, .dest_type = isFloat ? nir_type_float32 : nir_type_uint32, .base = int(index), .range = 1);
+    if (key.colorCode(index) != shader::ColorCode::Plain) {
+        nir_def *colour = nir_fdiv_imm(&b, nir_fadd_imm(&b, nir_trim_vector(&b, texel, 3), -codeOfZero), codesPerUnit);
+        texel = nir_vector_insert_imm(&b, nir_pad_vec4(&b, colour), nir_imm_float(&b, 1), 3);
+    }
+    return fit(texel, t);
+}
+
+Value Translator::argument(const Input &input) {
+    auto kind = input.kind();
+    auto *t = input.argument->getType();
+    if (isResource(kind)) return slots(input, t, input.location());
+    if (kind == "vertex_input" && entry.stage == shader::Stage::Vertex) {
+        if (input.location() > 30) throw Refusal("The vertex attribute " + input.name() + " has an index above Metal's limit");
+        stage.vertexAttributes |= 1u << input.location();
+        return {shaderInput(VERT_ATTRIB_GENERIC0 + input.location(), t, &input)};
+    }
+    if (kind == "fragment_input") {
+        auto slot = input.value("location");           // the service numbers what connects the two stages
+        if (!slot || *slot < 0) throw Refusal("The fragment input " + input.name() + " has no location");
+        return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
+    }
+    if (kind == "render_target") return {attachment(input.integer(0), t)};
+    if (kind == "barycentric_coord") {
+        nir_def *ij = input.has("no_perspective") ? nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_NOPERSPECTIVE) : nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_SMOOTH);
+        nir_def *i = nir_channel(&b, ij, 0), *j = nir_channel(&b, ij, 1);
+        return {fit(nir_vec3(&b, nir_fsub(&b, nir_fsub_imm(&b, 1.0, i), j), i, j), t)};
+    }
+    if (kind == "stage_in" || kind == "patch_input" || kind == "patch_control_point_input")
+        throw Refusal("The stage_in arguments of kernels and patches have to be turned into buffer reads first");
+    if (nir_def *value = t->isIntOrIntVectorTy() || t->isFPOrFPVectorTy() ? systemValue(kind) : nullptr) return {fit(value, t)};
+    throw Refusal("The argument attribute " + kind.str() + " is not supported");
+}
+
+// ---- outputs
+
+void Translator::outputVariable(unsigned location, glsl_base_type base, nir_def *x, unsigned index) {
+    auto *v = nir_variable_create(shader, nir_var_shader_out, vector(base, x->num_components), "out");
+    v->data.location = location;
+    v->data.index = index;
+    nir_store_var(&b, v, x, nir_component_mask(x->num_components));
+}
+
+void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
+    auto kind = item.kind();
+    const bool isFloat = t->isFPOrFPVectorTy();
+    auto number = [&](nir_def *x) { return x->bit_size == 32 ? x : nir_f2f32(&b, x); };
+    auto index = [&](nir_def *x) { return x->bit_size == 1 ? nir_b2i32(&b, x) : nir_u2u32(&b, x); };
+    if (kind == "clip_distance") {
+        std::vector<nir_def *> distances;
+        for (auto &member : value.members) distances.push_back(number(member.def));
+        if (value.def) for (unsigned i = 0; i < value.def->num_components; ++i) distances.push_back(number(nir_channel(&b, value.def, i)));
+        auto *v = nir_variable_create(shader, nir_var_shader_out, glsl_array_type(glsl_float_type(), distances.size(), 0), "clip distances");
+        v->data.location = VARYING_SLOT_CLIP_DIST0;
+        v->data.compact = true;
+        shader->info.clip_distance_array_size = distances.size();
+        for (unsigned i = 0; i < distances.size(); ++i) nir_store_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, v), i), distances[i], 1);
+        return;
+    }
+    nir_def *x = value.def;
+    if (!x) throw Refusal("The output attribute " + kind.str() + " is not supported");
+    if (kind == "vertex_output") {                     // without a location, no fragment function reads it
+        if (auto slot = item.value("location").value_or(-1); slot >= 0)
+            outputVariable(VARYING_SLOT_VAR0 + slot, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? number(x) : index(x));
+    } else if (kind == "position") {
+        auto *v = nir_variable_create(shader, nir_var_shader_out, glsl_vec4_type(), "position");
+        v->data.location = VARYING_SLOT_POS;
+        v->data.invariant = item.has("invariant");
+        nir_store_var(&b, v, number(x), 15);
+    } else if (kind == "point_size") outputVariable(VARYING_SLOT_PSIZ, GLSL_TYPE_FLOAT, number(x));
+    else if (kind == "render_target_array_index") outputVariable(VARYING_SLOT_LAYER, GLSL_TYPE_INT, index(x));
+    else if (kind == "viewport_array_index") outputVariable(VARYING_SLOT_VIEWPORT, GLSL_TYPE_INT, index(x));
+    else if (kind == "depth") {
+        shader->info.fs.depth_layout = item.has("greater") ? FRAG_DEPTH_LAYOUT_GREATER : item.has("less") ? FRAG_DEPTH_LAYOUT_LESS : FRAG_DEPTH_LAYOUT_ANY;
+        outputVariable(FRAG_RESULT_DEPTH, GLSL_TYPE_FLOAT, number(x));
+    } else if (kind == "stencil") outputVariable(FRAG_RESULT_STENCIL, GLSL_TYPE_INT, index(x));
+    else if (kind == "sample_mask") outputVariable(FRAG_RESULT_SAMPLE_MASK, GLSL_TYPE_INT, index(x));
+    else if (kind == "render_target") {
+        const unsigned target = item.integer(0);
+        if (target > 7) throw Refusal("The function writes colour attachment " + std::to_string(target) + ", above Metal's limit");
+        stage.writesAttachments |= 1u << target;
+        if (auto code = key.colorCode(target); isFloat && code != shader::ColorCode::Plain) x = encode(&b, x, code);
+        outputVariable(FRAG_RESULT_DATA0 + target, isFloat ? x->bit_size == 16 ? GLSL_TYPE_FLOAT16 : GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? x : index(x), item.integer(1));
+    } else throw Refusal("The output attribute " + kind.str() + " is not supported");
+}
+
+}  // namespace compiler

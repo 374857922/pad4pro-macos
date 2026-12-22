@@ -1444,6 +1444,25 @@ def metal_backend(output, inputs):
     graphics_compile(output, inputs, 'metal_backend.py', container_image(inputs, output))
 
 
+def metal_compiler(output, inputs):
+    """The native Metal driver's shader compiler, metal-compiler/libMetalCompiler.dylib, from metal-backend and LLVM."""
+    metal_backend(output, inputs)
+    llvm = tomllib.loads((REPO / 'pins/metal-compiler.lock.toml').read_text())['llvm']
+    directory = output / 'metal-compiler'
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, sha256 in llvm['sha256'].items():
+        url, tree = llvm['url'].format(name=name), directory / 'llvm' / name
+        archive = directory / url.rsplit('/', 1)[1]
+        stage_file({'filename': archive.name, 'url': url, 'sha256': sha256}, inputs, archive)
+        stamp = directory / 'llvm' / (name + '.sha256')
+        if not stamp.is_file() or stamp.read_text() != sha256:
+            shutil.rmtree(tree, ignore_errors=True)
+            tree.mkdir(parents=True)
+            run('tar', '-xJf', archive, '-C', tree, '--strip-components=1')
+            stamp.write_text(sha256)
+    graphics_compile(output, inputs, 'metal_compiler.py', container_image(inputs, output))
+
+
 def graphics_versions(builtin_pack=None, *, image=''):
     """What the Metal bridge, Turnip and the signed graphics products are built from. A product
     whose stamp differs is rebuilt; an existing file alone does not make it current."""
@@ -1722,7 +1741,7 @@ def main():
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'metal-backend', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'metal-backend', 'metal-compiler', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1917,6 +1936,9 @@ def _dispatch(args, output, inputs, mode, data_size):
         return
     if args.target == 'metal-backend':
         metal_backend(output, inputs)
+        return
+    if args.target == 'metal-compiler':
+        metal_compiler(output, inputs)
         return
     if args.target == 'volumes':
         builder = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))
