@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The HTTP proxy typed on the Wi-Fi screen: the server's checks of it, and every request of the session through it
-(erhai-net's clock, the release's archives, Apple's members and FCS key, the installer's own image)."""
+(erhai-net's clock, the release's archives, Apple's members and FCS key, the installer's own image). A network that
+fails while Apple's FCS key is fetched."""
+import http.client
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,6 +36,9 @@ pathlib.Path.read_text = lambda self, *a, **k: read(pathlib.Path(files.get(str(s
 sys.argv = sys.argv[3:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
+
+
+FCS_METADATA = {'com.apple.wkms.fcs-key-url': b'https://wkms-public.apple.com/fcs-keys/key'}
 
 
 class Proxy(threading.Thread):
@@ -75,6 +82,51 @@ def erhai_net():
     return module
 
 
+class DecryptionKey(unittest.TestCase):
+    """fcs_key_pem over a network that ANSWERS as listed: an exception, or the key's bytes."""
+
+    def setUp(self):
+        self.get = runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem']
+        sleep = mock.patch.object(self.get.__globals__['time'], 'sleep')
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def opener(self, answers):
+        self.asked = []
+
+        def open_(request, timeout):
+            self.asked.append(request.full_url)
+            answer = answers[min(len(self.asked), len(answers)) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            reply = io.BytesIO(answer)
+            reply.geturl = lambda: request.full_url
+            return reply
+        return open_
+
+    def test_a_lost_connection_is_tried_again(self):
+        lost = [http.client.RemoteDisconnected('Remote end closed connection without response'),
+                urllib.error.URLError(ConnectionResetError(104, 'Connection reset by peer')),
+                http.client.IncompleteRead(b'-----')]
+        self.assertEqual(self.get(FCS_METADATA, self.opener([*lost, b'PEM'])), b'PEM')
+        self.assertEqual((len(self.asked), self.sleep.call_count), (4, 3))
+
+    def test_the_error_names_the_server_and_what_is_missing(self):
+        lost = http.client.RemoteDisconnected('Remote end closed connection without response')
+        with self.assertRaises(OSError) as caught:
+            self.get(FCS_METADATA, self.opener([lost]))
+        self.assertGreater(len(self.asked), 1)
+        # setup_server.fail shows the first 300 characters.
+        for part in ('decryption key', 'wkms-public.apple.com', 'closed connection', 'image itself is kept', 'try again'):
+            self.assertIn(part, str(caught.exception)[:300])
+
+    def test_a_refusal_is_not_repeated(self):
+        refused = urllib.error.HTTPError('https://wkms-public.apple.com/', 404, 'Not Found', {}, None)
+        with self.assertRaises(OSError):
+            self.get(FCS_METADATA, self.opener([refused]))
+        self.assertEqual(len(self.asked), 1)
+
+
 class SessionProxy(unittest.TestCase):
     def setUp(self):
         environment = mock.patch.dict(os.environ)
@@ -116,9 +168,9 @@ class SessionProxy(unittest.TestCase):
                              assembly['Progress'](None, 'download', 1))
         with self.assertRaises(OSError):
             runpy.run_path(str(REPO / 'tools/fetch-inputs.py'))['request']('https://updates.cdn-apple.com/r.ipsw', 0, 1)
-        with self.assertRaises(OSError):
-            runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem'](
-                {'com.apple.wkms.fcs-key-url': b'https://wkms-public.apple.com/fcs-keys/key'})
+        fcs_key_pem = runpy.run_path(str(REPO / 'tools/apple_aea.py'))['fcs_key_pem']
+        with mock.patch.dict(fcs_key_pem.__globals__, RETRIES=1), self.assertRaises(OSError):
+            fcs_key_pem(FCS_METADATA)
         meta, cmdline = self.dir / 'meta.json', self.dir / 'cmdline'
         meta.write_text(json.dumps(dict(url='https://release.example/installer.img')))
         cmdline.write_text('erhai.initrd_sha256=00\n')
