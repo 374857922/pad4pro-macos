@@ -26,6 +26,10 @@ Sm8750Thermal 的 `kern.erhai_cpu.mode`：0 恢复启动档，1 固定档，2 �
 
 比较时固定分辨率、刷新率、供电、温度起点、线程数、工具版本和操作脚本；每种配置至少三次，保留每次结果并报告中位数。先测 mode=0，再测 mode=2，最后用相同二进制工作负载测 Ubuntu；另记温度及频率读回。帧数在相同操作时间窗内独立测，不与 CPU 压力测试同时跑。
 
+同一次构建也生成下面的 Metal 工具。它们只用公开的 Metal API，默认测系统的设备；加 `--driver 某驱动.bundle` 时在本进程内装载那个驱动来测，不影响系统正在用的：
+
+- `erhai-metal-conformance [用例或组…]`（源码在 `tests/metal/conformance/`）：检查设备的行为是否与 Metal 的文档一致。每个用例自己算出期望值，在单独的进程里运行，崩溃或超时只算它自己失败；每个用例输出一行 `PASS` 或 `FAIL` 和原因，任何一项失败则退出码为 1。`--list` 列出用例。`fault` 组故意让 GPU 挂起或访问非法地址，点名才运行。设备答不支持的功能，要求创建时返回带原因的错误。
+
 同一次构建也生成 [Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 的测量工具，原样放在 `snapdragon-hackintosh/`（见其 `ORIGIN.toml`），结果可与它公布的 Snapdragon X Elite 数据对比：
 
 - `erhai-mem-bw-macos` 与 `erhai-mem-bw-linux`（`cpu_mem_bw.c`，两端均 `-O3`）：在三个各 `--mb` MiB（默认 256）的数组上测 Read、Write、Copy、Triad 内存带宽，对 `--threads` 中每个线程数（默认 1,4,8,12；本 SoC 八核，请用 `--threads=1,2,8`）取 `--reps` 次的最佳值与中位数。

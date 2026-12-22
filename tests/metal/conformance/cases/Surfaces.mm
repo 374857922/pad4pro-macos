@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// IOSurfaces as textures: what the GPU, the CPU and other processes see of each other's work.
+#import "../Gpu.h"
+#import <IOSurface/IOSurface.h>
+#include <unistd.h>
+
+namespace {
+
+IOSurfaceRef surface(NSUInteger width, NSUInteger height, uint32_t format, NSUInteger bytesPerTexel) {
+    NSDictionary *properties = @{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(format),
+        (id)kIOSurfaceBytesPerElement: @(bytesPerTexel),
+    };
+    IOSurfaceRef made = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    require(made, @"no surface");
+    return made;
+}
+
+IOSurfaceRef wordSurface(NSUInteger width, NSUInteger height) { return surface(width, height, 'BGRA', 4); }
+
+id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger plane = 0) {
+    MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane));
+    descriptor.storageMode = MTLStorageModeShared;
+    id<MTLTexture> made = [device newTextureWithDescriptor:descriptor iosurface:surface plane:plane];
+    require(made, @"no texture of the surface");
+    expect(made.iosurface == surface && made.iosurfacePlane == plane, @"the texture forgot its surface");
+    return made;
+}
+
+struct Locked {
+    IOSurfaceRef surface;
+    IOSurfaceLockOptions options;
+    explicit Locked(IOSurfaceRef surface, bool writes = false) : surface(surface), options(writes ? 0 : kIOSurfaceLockReadOnly) {
+        IOReturn result = IOSurfaceLock(surface, options, nullptr);
+        require(!result, @"the surface cannot be locked: %#x", result);
+    }
+    ~Locked() { IOSurfaceUnlock(surface, options, nullptr); }
+    template <class T> T &at(size_t x, size_t y, size_t plane = 0) const {
+        char *base = static_cast<char *>(IOSurfaceGetBaseAddressOfPlane(surface, plane));
+        return reinterpret_cast<T *>(base + y * IOSurfaceGetBytesPerRowOfPlane(surface, plane))[x];
+    }
+};
+
+// Fills an image with one number, slowly when asked to, so that whoever does not wait sees the number before.
+void paint(id<MTLCommandBuffer> commands, id<MTLTexture> image, uint32_t number, uint32_t rounds) {
+    static id<MTLRenderPipelineState> state = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(constant uint2 &given [[buffer(0)]], float4 position [[position]]) {
+    float spun = position.x;
+    for (uint i = 0; i < given.y; i++) spun = fract(spun * 1.37 + 0.1);
+    return unpack_unorm4x8_to_float(given.x).bgra + (spun > 2 ? 1 : 0);
+}
+)metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm; });
+    MTLRenderPassDescriptor *pass = passTo(image);
+    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    uint32_t given[] = {number, rounds};
+    [encoder setRenderPipelineState:state];
+    [encoder setFragmentBytes:given length:8 atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+}
+
+// Copies one texel out by the GPU.
+void take(id<MTLCommandBuffer> commands, id<MTLTexture> image, NSUInteger x, NSUInteger y, id<MTLBuffer> out, NSUInteger offset = 0) {
+    id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
+    [encoder copyFromTexture:image sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, y, 0) sourceSize:MTLSizeMake(1, 1, 1) toBuffer:out
+           destinationOffset:offset destinationBytesPerRow:256 destinationBytesPerImage:256];
+    [encoder endEncoding];
+}
+
+constexpr uint32_t slow = 400;
+uint32_t numbered(uint32_t i) { return 0xff000000 | (i * 2654435761u >> 8); }
+
+}  // namespace
+
+CASE("surface.formats") {
+    struct {
+        MTLPixelFormat pixels;
+        uint32_t code;
+    } formats[] = {{MTLPixelFormatBGRA8Unorm, 'BGRA'}, {MTLPixelFormatRGBA16Float, 'RGhA'}, {MTLPixelFormatBGR10A2Unorm, 'l10r'},
+                   {MTLPixelFormatR8Unorm, 'L008'}};
+    for (auto &tested : formats) {
+        const expect::Format &format = formatOf(tested.pixels);
+        for (NSUInteger width : {1, 33, 500}) {
+            IOSurfaceRef made = surface(width, 19, tested.code, format.bytes);
+            id<MTLTexture> image = textureOf(made, tested.pixels);
+            expect(image.bufferBytesPerRow == 0 || image.bufferBytesPerRow == IOSurfaceGetBytesPerRow(made), @"the texture has another row length");
+            render(passTo(image, MTLClearColorMake(0.25, 0.5, 0.75, 1)), ^(id<MTLRenderCommandEncoder>) {});
+            std::array<uint8_t, 16> want{};
+            encode(format, {0.25, 0.5, 0.75, 1}, want.data());
+            {
+                Locked bytes(made, true);
+                for (size_t y = 0; y < 19; y++)
+                    for (size_t x = 0; x < width; x++) {
+                        expect::Texel got = decode(format, &bytes.at<uint8_t>(x * format.bytes, y)), wanted = decode(format, want.data());
+                        bool same = true;
+                        for (size_t c = 0; c < 4; c++) same &= fabs(got[c] - wanted[c]) < 0.005;
+                        require(same, @"%s, %lu wide: the CPU sees (%g, %g, %g, %g) at (%zu, %zu)", format.name, width, got[0], got[1], got[2],
+                                got[3], x, y);
+                    }
+                memset(&bytes.at<uint8_t>(0, 18), 0, width * format.bytes);
+            }
+            std::vector<Color> seen = colors(image);
+            expect(seen[17 * width][0] > 0.2f && seen[18 * width + width - 1][0] == 0, @"%s, %lu wide: the GPU does not see what the CPU wrote",
+                   format.name, width);
+            CFRelease(made);
+        }
+    }
+}
+
+CASE("surface.video-planes") {
+    // Luma and chroma of one surface, each drawn as a texture of its own and read by the CPU; then sampled together.
+    constexpr NSUInteger width = 66, height = 34;
+    NSUInteger lumaRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width), chromaRow = lumaRow;
+    NSUInteger chromaAt = IOSurfaceAlignProperty(kIOSurfacePlaneOffset, lumaRow * height);
+    NSDictionary *properties = @{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('420v')),
+        (id)kIOSurfaceAllocSize: @(chromaAt + chromaRow * height / 2),
+        (id)kIOSurfacePlaneInfo: @[
+            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @1,
+              (id)kIOSurfacePlaneBytesPerRow: @(lumaRow), (id)kIOSurfacePlaneOffset: @0, (id)kIOSurfacePlaneSize: @(lumaRow * height)},
+            @{(id)kIOSurfacePlaneWidth: @(width / 2), (id)kIOSurfacePlaneHeight: @(height / 2), (id)kIOSurfacePlaneBytesPerElement: @2,
+              (id)kIOSurfacePlaneBytesPerRow: @(chromaRow), (id)kIOSurfacePlaneOffset: @(chromaAt),
+              (id)kIOSurfacePlaneSize: @(chromaRow * height / 2)},
+        ],
+    };
+    IOSurfaceRef video = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    require(video, @"no surface of two planes");
+    id<MTLTexture> luma = textureOf(video, MTLPixelFormatR8Unorm, 0), chroma = textureOf(video, MTLPixelFormatRG8Unorm, 1);
+    submit(^(id<MTLCommandBuffer> commands) {
+        [[commands renderCommandEncoderWithDescriptor:passTo(luma, MTLClearColorMake(64 / 255., 0, 0, 1))] endEncoding];
+        [[commands renderCommandEncoderWithDescriptor:passTo(chroma, MTLClearColorMake(100 / 255., 200 / 255., 0, 1))] endEncoding];
+    });
+    {
+        Locked bytes(video);
+        expect(bytes.at<uint8_t>(0, 0) == 64 && bytes.at<uint8_t>(width - 1, height - 1) == 64, @"luma is %u and %u, not 64",
+               bytes.at<uint8_t>(0, 0), bytes.at<uint8_t>(width - 1, height - 1));
+        uint16_t last = bytes.at<uint16_t>(width / 2 - 1, height / 2 - 1, 1);
+        expect(last == (100 | 200 << 8), @"chroma is %u and %u, not 100 and 200", last & 255, last >> 8);
+    }
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]], texture2d<float> luma [[texture(0)]], texture2d<float> chroma [[texture(1)]]) {
+    constexpr sampler smooth(filter::linear);
+    float2 at = position.xy / float2(luma.get_width(), luma.get_height());
+    return float4(luma.sample(smooth, at).x, chroma.sample(smooth, at).xy, 1);
+}
+)metal");
+    id<MTLTexture> image = target(width, height);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setFragmentTexture:luma atIndex:0];
+        [encoder setFragmentTexture:chroma atIndex:1];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    expectPixels(image, @"both planes", ^Color(int, int) { return {64 / 255.f, 100 / 255.f, 200 / 255.f, 1}; }, 0.002f);
+    CFRelease(video);
+}
+
+CASE("surface.two-textures-one-surface") {
+    // Hazards are tracked by the surface: what one texture drew, another one of the same surface sees, in the next pass and buffer.
+    IOSurfaceRef shared = wordSurface(256, 256);
+    id<MTLTexture> drawn = textureOf(shared, MTLPixelFormatBGRA8Unorm), seen = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    id<MTLBuffer> out = buffer(256 * 200);
+    id<MTLCommandBuffer> last;
+    for (uint32_t i = 0; i < 100; i++) {
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        paint(commands, drawn, numbered(i), slow);
+        take(commands, seen, 255, 255, out, i * 512);
+        [commands commit];
+        last = [queue commandBuffer];
+        take(last, seen, 0, 0, out, i * 512 + 256);
+        [last commit];
+    }
+    [last waitUntilCompleted];
+    for (uint32_t i = 0; i < 200; i++) {
+        uint32_t got = contents<uint32_t>(out)[i * 64];
+        require(got == numbered(i / 2), @"round %u, %s: %#x, not %#x", i / 2, i % 2 ? "the next buffer" : "the same buffer", got, numbered(i / 2));
+    }
+    CFRelease(shared);
+}
+
+CASE("surface.locking-waits-for-the-gpu", 60) {
+    // A CPU lock right after the commit shows the finished drawing.
+    IOSurfaceRef shared = wordSurface(512, 512);
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    int old = 0;
+    constexpr int rounds = 1000;
+    for (uint32_t i = 0; i < rounds; i++) {
+        @autoreleasepool {
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            paint(commands, image, numbered(i), slow);
+            [commands commit];
+            [commands waitUntilScheduled];
+            Locked bytes(shared);
+            old += bytes.at<uint32_t>(0, 0) != numbered(i) || bytes.at<uint32_t>(511, 511) != numbered(i);
+        }
+    }
+    expect(!old, @"%d of %d locks saw old pixels", old, rounds);
+    CFRelease(shared);
+}
+
+CASE("surface.in-use-while-the-gpu-works") {
+    // From the commit to the end of the work, and not for as long as a texture of the surface exists: a video pool reuses by this.
+    IOSurfaceRef shared = wordSurface(64, 64);
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    expect(!IOSurfaceIsInUse(shared), @"a texture alone keeps the surface in use");
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    [commands encodeWaitForEvent:gate value:1];
+    paint(commands, image, numbered(1), slow);
+    [commands commit];
+    usleep(20000);
+    expect(IOSurfaceIsInUse(shared), @"the surface is free while the GPU has yet to draw it");
+    gate.signaledValue = 1;
+    [commands waitUntilCompleted];
+    expect(!IOSurfaceIsInUse(shared), @"the surface stays in use after the work, with %d uses", IOSurfaceGetUseCount(shared));
+    CFRelease(shared);
+}
+
+CASE("surface.cpu-writes-then-gpu-reads") {
+    IOSurfaceRef shared = wordSurface(64, 64);
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    id<MTLBuffer> out = buffer(256);
+    for (uint32_t i = 0; i < 1000; i++) {
+        @autoreleasepool {
+            {
+                Locked bytes(shared, true);
+                bytes.at<uint32_t>(i % 64, i / 64 % 64) = numbered(i);
+            }
+            submit(^(id<MTLCommandBuffer> commands) { take(commands, image, i % 64, i / 64 % 64, out); });
+            uint32_t got = *contents<uint32_t>(out);
+            require(got == numbered(i), @"round %u: the GPU read %#x, not %#x", i, got, numbered(i));
+        }
+    }
+    CFRelease(shared);
+}
+
+PARTNER(surfacePartner) {
+    // Reads the surface on its own queue as soon as it hears the drawing is scheduled.
+    IOSurfaceRef shared = IOSurfaceLookupFromMachPort(ports[0]);
+    require(shared, @"the other process cannot open the surface");
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    id<MTLBuffer> out = buffer(512);
+    channel.send(1);
+    int old = 0, rounds = int(channel.receive());
+    for (int i = 0; i < rounds; i++) {
+        @autoreleasepool {
+            uint32_t want = uint32_t(channel.receive());
+            submit(^(id<MTLCommandBuffer> commands) {
+                take(commands, image, 0, 0, out);
+                take(commands, image, 255, 255, out, 256);
+            });
+            old += contents<uint32_t>(out)[0] != want || contents<uint32_t>(out)[64] != want;
+            channel.send(1);
+        }
+    }
+    expect(!old, @"%d of %d reads in the other process saw old pixels", old, rounds);
+}
+
+CASE("surface.between-processes", 90) {
+    IOSurfaceRef shared = wordSurface(256, 256);
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    Partner partner("surfacePartner", {IOSurfaceCreateMachPort(shared)});
+    partner.channel.receive();
+    constexpr uint32_t rounds = 10000;
+    partner.channel.send(rounds);
+    for (uint32_t i = 0; i < rounds; i++) {
+        @autoreleasepool {
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            paint(commands, image, numbered(i), slow);
+            [commands commit];
+            [commands waitUntilScheduled];
+            partner.channel.send(numbered(i));
+            partner.channel.receive();
+        }
+    }
+    partner.finish();
+}

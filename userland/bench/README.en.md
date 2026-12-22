@@ -26,6 +26,10 @@ Additional cross-platform subcommands (same source and compiler on both OSes):
 
 Keep resolution, refresh rate, power, initial temperature, thread count, tool version and interaction script identical. Run each configuration at least three times, retain individual results and report the median. Compare mode=0, mode=2 and Ubuntu with the same compiled workload; record temperatures and frequency readback. Measure frames separately over identical interaction windows, without concurrent CPU stress.
 
+The same build makes the Metal tools below. They use the public Metal API only and test the system's device; with `--driver SOME.bundle` they load that driver into their own process and test it, without touching the one the system uses:
+
+- `erhai-metal-conformance [CASE or GROUP...]` (sources in `tests/metal/conformance/`): whether the device does what Metal documents. Each case works out what to expect by itself and runs in a process of its own, so a crash or a hang fails only that case. Each prints one line, `PASS` or `FAIL` and why; the exit status is 1 when any failed. `--list` names them. The group `fault` hangs the GPU and sends it to bad addresses on purpose, and runs only when named. A feature the device does not claim has to be refused with a reason.
+
 The same build makes the measuring tools of [Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh), kept unchanged under `snapdragon-hackintosh/` (its `ORIGIN.toml`), so that results compare with those it publishes for the Snapdragon X Elite:
 
 - `erhai-mem-bw-macos` and `erhai-mem-bw-linux` (`cpu_mem_bw.c`, both at `-O3`): Read, Write, Copy and Triad DRAM bandwidth over three arrays of `--mb` MiB each (default 256), best and median of `--reps`, for each count in `--threads` (default 1,4,8,12; this SoC has eight cores, so pass `--threads=1,2,8`).

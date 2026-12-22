@@ -1324,6 +1324,20 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 "$OUT/t"
 '''
 
+# What the conformance program expects of a GPU, and how it runs its cases. Its shaders need clang; the build checks them as well.
+[[test]]
+name = "metal-conformance"
+paths = ["tests/metal/conformance/", "userland/bench/metal/"]
+run = '''
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/conformance/host/test_expect.cpp -o "$OUT/expect"
+"$OUT/expect"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/conformance/host/test_runner.cpp tests/metal/conformance/Runner.cpp -o "$OUT/runner"
+"$OUT/runner"
+if command -v clang++ >/dev/null 2>&1; then
+  PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/conformance/host/check_shaders.py clang++
+fi
+'''
+
 [[test]]
 name = "metal-hazards"
 paths = ["userland/metal/driver/Hazards.h", "tests/metal/hazards.cpp"]
