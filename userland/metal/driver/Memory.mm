@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#import "Memory.h"
+#import "Heap.h"
+
+namespace {
+
+adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &limits) {
+    switch (storageMode(options)) {
+    case MTLStorageModePrivate: return adreno::Storage::Private;
+    case MTLStorageModeMemoryless: return adreno::Storage::Memoryless;
+    // Synchronizing a managed resource is how a client says that the CPU will read what the GPU wrote.
+    case MTLStorageModeManaged: return limits.cachedMemory ? adreno::Storage::Cached : adreno::Storage::Shared;
+    case MTLStorageModeShared: return adreno::Storage::Shared;
+    }
+}
+
+}  // namespace
+
+@implementation AdrenoMemory {
+    void (^_deallocator)(void *, NSUInteger);
+    void *_pages;
+    NSUInteger _length;
+    MTLPurgeableState _purgeable;
+}
+
+- (instancetype)initWithDevice:(AdrenoDevice *)device tracked:(bool)tracked {
+    if ((self = [super init])) {
+        _device = device;
+        _tracked = tracked;
+        _purgeable = MTLPurgeableStateNonVolatile;
+    }
+    return self;
+}
+
++ (instancetype)allocate:(NSUInteger)bytes
+               alignment:(NSUInteger)alignment
+                 options:(MTLResourceOptions)options
+                 tracked:(bool)tracked
+                  device:(AdrenoDevice *)device {
+    AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:tracked];
+    if (!adreno::allocate(device->_gpu, bytes, alignment, storageFor(options, device->_gpu->limits), &memory->_allocation)) return nil;
+    device->_allocatedBytes += memory->_allocation.bytes;
+    return memory;
+}
+
++ (instancetype)importSurface:(IOSurfaceRef)surface device:(AdrenoDevice *)device {
+    AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:true];
+    if (!adreno::importSurface(device->_gpu, IOSurfaceGetID(surface), &memory->_allocation)) return nil;
+    memory->_allocation.contents = IOSurfaceGetBaseAddress(surface);
+    memory->_surface = IOSurfaceRef(CFRetain(surface));
+    return memory;
+}
+
++ (instancetype)importPages:(void *)pages
+                     length:(NSUInteger)length
+                    tracked:(bool)tracked
+                deallocator:(void (^)(void *, NSUInteger))deallocator
+                     device:(AdrenoDevice *)device {
+    AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:tracked];
+    if (!adreno::importPages(device->_gpu, pages, length, &memory->_allocation)) return nil;
+    memory->_allocation.contents = pages;
+    memory->_pages = pages;
+    memory->_length = length;
+    memory->_deallocator = [deallocator copy];
+    return memory;
+}
+
+- (void)dealloc {
+    if (!_allocation.memory) return;
+    adreno::free(_device->_gpu, _allocation);
+    if (_surface) CFRelease(_surface);
+    else if (!_pages) _device->_allocatedBytes -= _allocation.bytes;
+    if (_deallocator) _deallocator(_pages, _length);
+}
+
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
+    static_assert(MTLPurgeableStateVolatile - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Volatile) &&
+                  MTLPurgeableStateEmpty - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Empty));
+    // Pages that are not the driver's are never taken away.
+    if (_surface || _pages) return MTLPurgeableStateNonVolatile;
+    if (state == MTLPurgeableStateKeepCurrent) {
+        if (_purgeable != MTLPurgeableStateVolatile) return _purgeable;     // only what is volatile changes by itself
+        state = MTLPurgeableStateVolatile;
+    }
+    _purgeable = state;
+    const auto before = adreno::setPurgeable(_device->_gpu, _allocation, adreno::Purgeable(state - MTLPurgeableStateNonVolatile));
+    return MTLPurgeableState(MTLPurgeableStateNonVolatile + int(before));
+}
+
+@end
+
+@implementation AdrenoResource
+
+- (instancetype)initWithDevice:(AdrenoDevice *)device memory:(AdrenoMemory *)memory options:(MTLResourceOptions)options {
+    if ((self = [super init])) {
+        _device = device;
+        _memory = memory;
+        _options = options;
+    }
+    return self;
+}
+
+- (id<MTLDevice>)device { return _device; }
+- (MTLStorageMode)storageMode { return storageMode(_options); }
+- (MTLCPUCacheMode)cpuCacheMode {
+    return MTLCPUCacheMode((_options & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift);
+}
+- (MTLResourceOptions)resourceOptions { return _options; }
+- (MTLResourceOptions)unfilteredResourceOptions { return _options; }
+- (MTLHazardTrackingMode)hazardTrackingMode {
+    return _memory->_tracked ? MTLHazardTrackingModeTracked : MTLHazardTrackingModeUntracked;
+}
+- (NSUInteger)allocatedSize { return _memory->_allocation.bytes; }
+- (IOSurfaceRef)iosurface { return _memory->_surface; }
+
+- (id<MTLHeap>)heap { return _heap; }
+- (NSUInteger)heapOffset { return _heapOffset; }
+- (void)makeAliasable {
+    _aliasable = _heap != nil;
+    [(AdrenoHeap *)_heap vacate:self];
+}
+- (BOOL)isAliasable { return _aliasable; }
+- (BOOL)doesAliasResource:(id<MTLResource>)resource {
+    AdrenoResource *other = (AdrenoResource *)resource;
+    return _heap && other->_heap == _heap && _heapOffset < other->_heapOffset + other->_heapBytes &&
+           other->_heapOffset < _heapOffset + _heapBytes;
+}
+- (BOOL)doesAliasAllResources:(const id<MTLResource> __unsafe_unretained [])others count:(NSUInteger)count {
+    for (NSUInteger i = 0; i < count; i++)
+        if (![self doesAliasResource:others[i]]) return NO;
+    return YES;
+}
+- (BOOL)doesAliasAnyResources:(const id<MTLResource> __unsafe_unretained [])others count:(NSUInteger)count {
+    for (NSUInteger i = 0; i < count; i++)
+        if ([self doesAliasResource:others[i]]) return YES;
+    return NO;
+}
+
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
+    return _heap ? MTLPurgeableStateNonVolatile : [_memory setPurgeableState:state];
+}
+- (BOOL)isPurgeable { return [self setPurgeableState:MTLPurgeableStateKeepCurrent] == MTLPurgeableStateVolatile; }
+
+// Memory is charged to the process that allocates it.
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return KERN_NOT_SUPPORTED; }
+- (int)responsibleProcess { return getpid(); }
+- (void)setResponsibleProcess:(int)process {}
+- (NSUInteger)protectionOptions { return 0; }
+
+- (BOOL)isComplete { return ![_device isUsing:_memory]; }
+- (BOOL)isWriteComplete { return self.isComplete; }
+- (void)waitUntilComplete { [_device waitForUseOf:_memory]; }
+
+@end
