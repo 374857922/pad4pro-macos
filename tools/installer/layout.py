@@ -264,6 +264,12 @@ def show(table):
         print(f'{p.number:6}  {p.first:13}  {p.last:13}  {p.size:14}  {p.name}')
 
 
+def mkfs_esp(first, device):
+    """The command that makes a fresh macos_esp on DEVICE, the partition starting at sector FIRST."""
+    return ['mkfs.fat', '-F', '32', '-S', str(SECTOR), '-s', '1', '-g', '1/1', '-h', str(first), '-n', 'MACOS_ESP',
+            str(device)]
+
+
 def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_lba=None, android_gib=None, linux_gib=None):
     """The size of the macos partition an install layout gives MODEL with a disk of DISK_SECTORS, in bytes."""
     need(model in VARIANTS, f'Unknown model {model}; known: {", ".join(VARIANTS)}')

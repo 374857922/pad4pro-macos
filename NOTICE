@@ -804,7 +804,7 @@ Installer and installation environment
   the standalone transport, sparse encoder and packaging helpers are original
   BSD-2-Clause-Patent code.
   The generated installation environment includes unmodified Ubuntu arm64
-  packages (BusyBox, GPT fdisk, e2fsprogs, dosfstools, mtools, util-linux,
+  packages (BusyBox, GPT fdisk, e2fsprogs, dosfstools, util-linux,
   GNU tar, wpa_supplicant, CA certificates, Python 3.12,
   python3-cryptography, liblzfse and their runtime libraries), downloaded
   from the URLs and hashes in pins/installer.lock.toml.

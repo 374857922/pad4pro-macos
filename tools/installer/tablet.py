@@ -20,12 +20,14 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import shutil
 import tempfile
 import uuid
 
 import main
-from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, need, parse, plan, validate
+from layout import (CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, parse, plan,
+                    validate)
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 
@@ -422,9 +424,7 @@ class TabletInstaller(main.Installer):
         if not keep and not self.resumed:
             first = table.part('macos_esp').first
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-            # dosfstools has a built-in CP850 table for the installer userspace.
-            self.channel.run(f'mkfs.fat -F 32 -S {CFG["sector_bytes"]} -s 1 -g 1/1 '
-                             f'-h {first} -n MACOS_ESP {self.esp_device(table)}')
+            self.channel.run(shlex.join(mkfs_esp(first, self.esp_device(table))))
         with self.esp(write=True, table=table) as root:
             for directory in ('EFI/DARWIN', 'EFI/UniXNU', DIR):
                 (root / directory).mkdir(parents=True, exist_ok=True)
