@@ -1408,6 +1408,28 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 '''
 
 [[test]]
+name = "metal-hazards"
+paths = ["userland/metal/driver/Hazards.h", "tests/metal/hazards.cpp"]
+run = '''
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/hazards.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "metal-retirement"
+paths = ["userland/metal/driver/Retirement.h", "tests/metal/retirement.cpp"]
+run = '''
+c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/retirement.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "metal-driver-contract"
+paths = ["userland/metal/driver/", "tools/build-support/metal_driver.py", "tests/metal/driver_contract.py", "tests/metal/objc_images.py"]
+needs = ["MACOS_SHARED_CACHE", "METAL_DRIVER"]
+run = 'PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/driver_contract.py "$MACOS_SHARED_CACHE" "$METAL_DRIVER"'
+
+[[test]]
 name = "metal-cache-dir"
 paths = ["userland/metal/macOS-DroidVM/", "tests/metal/test_cache_dir.cpp"]
 run = '''
