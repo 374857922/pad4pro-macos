@@ -36,7 +36,8 @@ IOReturn NativeAdrenoTimer::detach()
 }
 IOReturn NativeAdrenoTimer::read(uint64_t *ticks) const
 {
-    if(!ticks)return kIOReturnBadArgument;*ticks=0;
+    if(!ticks)return kIOReturnBadArgument;
+    *ticks=0;
     if(!attached_)return kIOReturnNotReady;
     const uint32_t low=source_==NativeAdrenoTimeGmu?TimerGmuLow:TimerCpLow;
     const uint32_t high=source_==NativeAdrenoTimeGmu?TimerGmuHigh:TimerCpHigh;
