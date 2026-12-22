@@ -3,18 +3,6 @@
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <machine/machine_routines.h>
-int NativeAdrenoKernelTime::now_us(void *cookie,uint64_t *value)
-{
-    if(cookie || !value)return 1;
-    *value=monotonic_us();
-    return 0;
-}
-int NativeAdrenoKernelTime::wait_us(void *cookie,unsigned microseconds)
-{
-    if(cookie)return 1;
-    IODelay(microseconds);
-    return 0;
-}
 void NativeAdrenoKernelTime::sleep_us(unsigned microseconds)
 {
     /* delay_for_interval blocks the thread on a timer when the interval is long enough and preemption is enabled, and

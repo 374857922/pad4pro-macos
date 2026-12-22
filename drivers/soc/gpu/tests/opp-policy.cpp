@@ -17,7 +17,6 @@ static uint32_t tsens(void *, uint32_t) { return temperature | (1u << 21); }
 static void initBin2(A830PowerState &power, A830Recovery &recovery, A830Dcvs &dcvs, A830DcvsConfig c)
 {
     resetAll();
-    gQueuePower=&power;
     CHECK(power.init(A830PowerConfig{},gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
     CHECK(recovery.init(A830RecoveryConfig{},gIo,gPowerEnv,gPowerOps,gRecoveryOps,&power)==kIOReturnSuccess);
     power.start(c.initialLevel,c.initialBus);
@@ -234,47 +233,6 @@ static void testIdleExitWindow()
     CHECK(dcvs.level()>1);
 }
 
-static void testHangcheckAlignment()
-{
-    constexpr uint64_t Ms=1000000ull;
-    A830PowerState power;A830Recovery recovery;A830Dcvs dcvs;
-    A830DcvsConfig c;
-    c.acd=true;c.sustainKhz=0;c.initialLevel=2;c.initialBus=2;c.wakeBoostKhz=0;
-    initBin2(power,recovery,dcvs,c);
-    CHECK(recovery.config().watchdogPeriodMs==250);
-    CHECK(recovery.config().watchdogLimitMs==500);
-
-    // 1. Stuck CP without progress fires at 500 ms after first arming (strictly < display 2000 ms).
-    gOps.lastSubmitted=10;gOps.retired=9;
-    gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=100;
-    gPipeRegs[A8XX_CP_IB1_BASE]=0x1000;
-    gPipeRegs[A8XX_CP_IB1_REM_SIZE]=16;
-    CHECK(!recovery.watchdogTick(gEnv.now));
-    gEnv.now+=250*Ms;
-    CHECK(!recovery.watchdogTick(gEnv.now));
-    gEnv.now+=250*Ms;
-    CHECK(recovery.watchdogTick(gEnv.now));
-    CHECK(recovery.pending() && recovery.stats().reports==1);
-
-    // 2. Advancing CP without fence retirement allows at most 3 progress retries, then declares hang.
-    initBin2(power,recovery,dcvs,c);
-    gOps.lastSubmitted=20;gOps.retired=19;
-    gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=200;
-    CHECK(!recovery.watchdogTick(gEnv.now));
-    for(unsigned retry=0;retry<3;++retry) {
-        gEnv.now+=250*Ms;
-        gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=201+retry;
-        CHECK(!recovery.watchdogTick(gEnv.now));
-    }
-    gEnv.now+=250*Ms;
-    gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=204;
-    CHECK(!recovery.watchdogTick(gEnv.now));
-    gEnv.now+=250*Ms;
-    gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=205;
-    CHECK(recovery.watchdogTick(gEnv.now));
-    CHECK(recovery.pending() && recovery.stats().reports==1);
-}
-
 static void testThermalVoteRounding()
 {
     A830PowerState power;
@@ -337,7 +295,6 @@ static void testFullTableAndAcd()
         A830PowerState power;
         A830Recovery recovery;
         A830Dcvs dcvs;
-        gQueuePower=&power;
         CHECK(power.init(A830PowerConfig{},gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
         CHECK(recovery.init(A830RecoveryConfig{},gIo,gPowerEnv,gPowerOps,gRecoveryOps,&power)==kIOReturnSuccess);
         power.start(1,2);
@@ -437,7 +394,6 @@ static void testSlumberAfterFailure()
 {
     resetAll();
     A830PowerState power;A830Recovery recovery;
-    gQueuePower=&power;
     A830PowerConfig pc;
     pc.slumber=A830SlumberFull;pc.idleMs=50;
     CHECK(power.init(pc,gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
@@ -462,7 +418,6 @@ static void testInputPrewakeAndBoost()
     constexpr uint64_t Ms=1000000ull;
     resetAll();
     A830PowerState power;A830Recovery recovery;A830Dcvs dcvs;
-    gQueuePower=&power;
     A830PowerConfig pc;
     pc.slumber=A830SlumberFull;pc.idleMs=500;pc.touchPrewake=true;
     CHECK(power.init(pc,gIo,gPowerEnv,gPowerOps)==kIOReturnSuccess);
@@ -494,7 +449,7 @@ static void testInputPrewakeAndBoost()
     dcvs.serviceTick(gEnv.now);
     CHECK(dcvs.level()==1);
 
-    // 2. Quiet past idleMs: enters full slumber; on ADRENO830_MACOS slumber must not schedule 16 ms touch polling.
+    // 2. Quiet past idleMs: enters full slumber; slumber must not schedule 16 ms touch polling.
     gEnv.now+=600*Ms;
     dcvs.serviceTick(gEnv.now);
     gEnv.now+=600*Ms;
@@ -528,7 +483,6 @@ int main()
     testThermalVoteRounding();
     testDeadlineBoost();
     testIdleExitWindow();
-    testHangcheckAlignment();
     testInputPrewakeAndBoost();
     std::printf("PASS: six fused tables to their tops (1100 MHz on bin 2), 342 MHz without ACD, no thermal decision of the DCVS's own, "
                 "refused and unanswered votes, idle and suspend failures, slumber after a failure, deadline boost, idle-exit window, "

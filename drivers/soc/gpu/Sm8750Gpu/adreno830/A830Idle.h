@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* UniXNU-piano (macOS 27, compiled with ADRENO830_MACOS): the GPU's idle power policy, sm8750-gpu-idle (docs/drivers/gpu.md §6).
+/* UniXNU-piano: the GPU's idle power policy, sm8750-gpu-idle (docs/drivers/gpu.md §6).
  *
  * What the driver held all day before: P0 (no slumber), the DCVS's wake boost to the ceiling for 50 ms on every submission after 64 ms
  * of quiet (a login screen at ~10 frames a second spent 47 % of its time at 342 MHz for 2.5 ms of work a frame), the DCVS service

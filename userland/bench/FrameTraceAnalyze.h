@@ -283,7 +283,6 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
             if (e->kind == kErhaiTraceFenceDone && c && !c->has_fence_done && e->t >= c->program_t) {
                 c->fence_done_t = e->t;
                 c->has_fence_done = 1;
-                // A merged DisplayHold can cover the programmed fence with a later one (HoldFenceCover).
                 if (e->b != 0 && (e->c & 5u) == 5u) c->fence = e->b;
             } else if (e->kind == kErhaiTraceFlipRequest && c) {
                 c->flip_req_t = e->t;
@@ -340,7 +339,7 @@ static inline int erhaiTraceAnalyzeEntries(const ErhaiTraceEntry *gpu, size_t n_
                                     continue;
                                 erhaiVecPush(&v_gpu, erhaiTicksToMs(ret->t - gsub_t, numer, denom));
                                 // Only an isolated retirement with an observed predecessor has a split point.
-                                // NativeAdrenoFenceSeq.h reserves fence zero at rollover.
+                                // The ring's numbers skip zero at rollover.
                                 uint32_t next = ret->prev == UINT32_MAX ? 1 : ret->prev + 1;
                                 if (r && rets[r - 1].done == ret->prev && ret->done == next) {
                                     uint64_t prior = rets[r - 1].t;

@@ -5,16 +5,12 @@
 /* The DRV-2 lock word (ARCHITECTURE 4.3.4). Every DRV-2 user defines it weak with this exact
  * name and type; the static kernel link coalesces the definitions into one word. */
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
-#ifndef ADRENO830_MACOS
-__attribute__((weak)) volatile uint32_t sm8750_rpmh_drv2_owner;
-#else
 struct sm8750_rpmh_cmd {
     uint32_t addr;
     uint32_t data;
     uint32_t wait;
 };
 int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count);
-#endif
 
 /* DRV-2 registers outside the TCSes */
 enum {
@@ -656,7 +652,6 @@ static int run_active(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsig
     for (unsigned i = 0; i < n; i++)
         if (!command_ok(&cmds[i]))
             return Sm8750RpmhArgument;
-#ifdef ADRENO830_MACOS
     if (!response) {
         struct sm8750_rpmh_cmd batch[Sm8750RpmhMaxCommands];
         for (unsigned i = 0; i < n; i++) {
@@ -676,7 +671,6 @@ static int run_active(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsig
             return Sm8750RpmhBusy;
         return Sm8750RpmhIoError;
     }
-#endif
     result->step = Sm8750RpmhStepLock;
     int rc = Sm8750RpmhDrv2Acquire(drv2, Sm8750RpmhLockOwnerGpu, &result->lock_waits);
     if (rc)
@@ -808,7 +802,6 @@ int Sm8750RpmhHostDdr(Sm8750RpmhHost *host, uint32_t kbps)
     return Sm8750RpmhOk;
 }
 
-#ifdef ADRENO830_MACOS
 /* UniXNU-piano: the idle rails (A830Idle.h). */
 static uint32_t idle_level(const Sm8750RpmhArc *arc, uint32_t held, uint32_t vlvl)
 {
@@ -857,4 +850,3 @@ int Sm8750RpmhHostRailsSet(Sm8750RpmhHost *host, uint32_t mx_hlvl, uint32_t cx_h
     host->cx_hlvl = cx_hlvl;
     return Sm8750RpmhOk;
 }
-#endif

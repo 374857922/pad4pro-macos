@@ -119,7 +119,6 @@ IOReturn A830SelfTest::fenced(const uint32_t *words,size_t count,uint32_t *seq,A
         return submitted!=kIOReturnSuccess?submitted:kIOReturnIOError;
     }
     *seq=fence;
-    env_.fence->submitted(fence);
     return env_.fence->waitNs(fence,uint64_t(timeoutUs())*1000,stats);
 }
 
@@ -190,12 +189,12 @@ void A830SelfTest::timestamps(uint64_t *cp,uint64_t *ao)
     if(env_.ao_counter)*ao=env_.ao_counter(env_.timer);
 }
 
-/* V4: a new leaf written through the table page's cacheable view, published with dsb ishst only; the CP copies 16 dwords
- * through it. The data itself was cleaned first, so only the table walk is under test. */
-uint8_t A830SelfTest::checkV4(A830CoherenceResult *result,A830SelfTestFailure *failure,bool *hung)
+/* V4: a new leaf, published with dsb ishst only; the CP copies 16 dwords through it. The data itself was cleaned first, so only the
+ * table walk is under test. */
+uint8_t A830SelfTest::checkV4(A830CoherenceResult *result,A830SelfTestFailure *failure)
 {
     A830SelfTestPage page;
-    if(!mapped(&page,A830SelfTestMapCachedTable))return A830CohFail;
+    if(!mapped(&page,A830SelfTestMapUncached))return A830CohFail;
     for(unsigned i=0;i<kPageWords;++i)page.cpu[i]=i<A830SelfTestV4Words?v4Pattern(i):0;
     barrier();
     env_.vm.maintain(env_.vm.cookie,&page,A830SelfTestClean);
@@ -212,8 +211,7 @@ uint8_t A830SelfTest::checkV4(A830CoherenceResult *result,A830SelfTestFailure *f
     uint32_t seq=0;
     const IOReturn waited=fenced(words,count,&seq,nullptr,failure,A830S8StepV4);
     uint8_t verdict=A830CohFail;
-    if(waited==kIOReturnTimeout) *hung=true;
-    else if(waited==kIOReturnSuccess) {
+    if(waited==kIOReturnSuccess) {
         barrier();
         result->v4_fsr=env_.vm.faults?env_.vm.faults(env_.vm.cookie,&far):0;
         result->v4_far=far;
@@ -225,7 +223,7 @@ uint8_t A830SelfTest::checkV4(A830CoherenceResult *result,A830SelfTestFailure *f
 }
 
 /* V9a: CPU writes 64 lines through the cacheable view (no clean); the GPU reads them through WB+IS; 8 rounds. */
-uint8_t A830SelfTest::checkV9a(A830CoherenceResult *result,A830SelfTestFailure *failure,bool *hung)
+uint8_t A830SelfTest::checkV9a(A830CoherenceResult *result,A830SelfTestFailure *failure)
 {
     A830SelfTestPage page;
     if(!mapped(&page,A830SelfTestMapCoherentRo))return A830CohFail;
@@ -245,7 +243,7 @@ uint8_t A830SelfTest::checkV9a(A830CoherenceResult *result,A830SelfTestFailure *
         barrier();
         uint32_t seq=0;
         const IOReturn waited=fenced(words,count,&seq,nullptr,failure,A830S8StepV9a);
-        if(waited!=kIOReturnSuccess) {if(waited==kIOReturnTimeout)*hung=true;verdict=A830CohFail;break;}
+        if(waited!=kIOReturnSuccess) {verdict=A830CohFail;break;}
         barrier();
         uint32_t mismatches=0;
         for(unsigned line=0;line<A830SelfTestV9Lines;++line)if(out[line]!=v9aPattern(round,line,0))++mismatches;
@@ -259,7 +257,7 @@ uint8_t A830SelfTest::checkV9a(A830CoherenceResult *result,A830SelfTestFailure *
 
 /* V9b: the CPU holds clean lines of the page; the GPU writes new values through WB+IS; the CPU reads them without any
  * invalidate. */
-uint8_t A830SelfTest::checkV9b(A830CoherenceResult *result,A830SelfTestFailure *failure,bool *hung)
+uint8_t A830SelfTest::checkV9b(A830CoherenceResult *result,A830SelfTestFailure *failure)
 {
     A830SelfTestPage page;
     if(!mapped(&page,A830SelfTestMapCoherentRw))return A830CohFail;
@@ -278,8 +276,7 @@ uint8_t A830SelfTest::checkV9b(A830CoherenceResult *result,A830SelfTestFailure *
     uint32_t seq=0;
     const IOReturn waited=fenced(words,count,&seq,nullptr,failure,A830S8StepV9b);
     uint8_t verdict=A830CohFail;
-    if(waited==kIOReturnTimeout) *hung=true;
-    else if(waited==kIOReturnSuccess) {
+    if(waited==kIOReturnSuccess) {
         barrier();
         for(unsigned line=0;line<A830SelfTestV9Lines;++line)if(page.cpu[line*stride]!=v9bNew(line))++result->v9b_mismatch;
         verdict=result->v9b_mismatch?A830CohFail:A830CohPass;
@@ -290,7 +287,7 @@ uint8_t A830SelfTest::checkV9b(A830CoherenceResult *result,A830SelfTestFailure *
 
 /* V9c: the 2D-engine pass into a WB+IS target, then the CACHE_CLEAN fence. The fill must have landed (after an invalidate)
  * for the pass to count: a blit that wrote nothing proves nothing. */
-uint8_t A830SelfTest::checkV9c(A830CoherenceResult *result,A830SelfTestFailure *failure,bool *hung)
+uint8_t A830SelfTest::checkV9c(A830CoherenceResult *result,A830SelfTestFailure *failure)
 {
     A830SelfTestPage page;
     if(!mapped(&page,A830SelfTestMapCoherentRw))return A830CohFail;
@@ -302,8 +299,7 @@ uint8_t A830SelfTest::checkV9c(A830CoherenceResult *result,A830SelfTestFailure *
     uint32_t seq=0;
     const IOReturn waited=fenced(words,count,&seq,nullptr,failure,A830S8StepV9c);
     uint8_t verdict=A830CohFail;
-    if(waited==kIOReturnTimeout) *hung=true;
-    else if(waited==kIOReturnSuccess) {
+    if(waited==kIOReturnSuccess) {
         env_.vm.maintain(env_.vm.cookie,&page,A830SelfTestInvalidate);
         barrier();
         for(unsigned i=0;i<kPageWords;++i)if(page.cpu[i]!=kV9cValue)++result->v9c_mismatch;
@@ -313,63 +309,20 @@ uint8_t A830SelfTest::checkV9c(A830CoherenceResult *result,A830SelfTestFailure *
     return verdict;
 }
 
-uint8_t A830SelfTest::limitOf(const A830CoherenceResult &result)
+IOReturn A830SelfTest::coherence(A830CoherenceResult *result,A830SelfTestFailure *failure)
 {
-    if(result.v9a!=A830CohPass)return A830CoherenceOff;
-    return result.v9b==A830CohPass && result.v9c==A830CohPass && !result.timed_out?A830CoherenceFull:A830CoherenceReadOnly;
-}
-
-uint8_t A830SelfTest::levelOf(const A830CoherenceResult &result,uint32_t coherent,bool coherent_given)
-{
-    const uint8_t limit=limitOf(result);
-    return coherent_given && coherent<limit?uint8_t(coherent):limit;
-}
-
-IOReturn A830SelfTest::coherence(bool cohtest,A830CoherenceResult *result,A830SelfTestFailure *failure,bool *recovered)
-{
-    A830CoherenceResult local{};
-    A830CoherenceResult &r=result?*result:local;
-    A830SelfTestFailure none{};
-    A830SelfTestFailure &f=failure?*failure:none;
-    r={};
-    if(recovered)*recovered=false;
-    const A830SelfTestVm &vm=env_.vm;
-    const bool usable=vm.allocate && vm.release && vm.map && vm.unmap && vm.maintain && env_.scratch && env_.submit &&
-                      env_.fence && env_.irq;
-    IOReturn outcome=kIOReturnSuccess;
-    if(usable) {
-        /* Each probe in order; a probe that hangs the GPU ends the series: recovered (M10) or S8 stops with reason 18. */
-        struct Probe {uint8_t A830CoherenceResult::*field;uint16_t step;bool cohtest_only;
-                      uint8_t (A830SelfTest::*check)(A830CoherenceResult *,A830SelfTestFailure *,bool *);};
-        static const Probe probes[]={
-            {&A830CoherenceResult::v4,A830S8StepV4,false,&A830SelfTest::checkV4},
-            {&A830CoherenceResult::v9a,A830S8StepV9a,false,&A830SelfTest::checkV9a},
-            {&A830CoherenceResult::v9b,A830S8StepV9b,true,&A830SelfTest::checkV9b},
-            {&A830CoherenceResult::v9c,A830S8StepV9c,true,&A830SelfTest::checkV9c}};
-        for(const Probe &probe:probes) {
-            if(probe.cohtest_only && !cohtest)continue;
-            bool hung=false;
-            r.*probe.field=(this->*probe.check)(&r,&f,&hung);
-            if(!hung)continue;
-            r.*probe.field=A830CohFail;
-            r.timed_out=true;
-            /* The GPU did not finish the probe within 100 ms: the watchdog must not report it again later. */
-            env_.fence->stopWatchdog();
-            if(env_.recover && env_.recover(env_.recovery,A830ReasonHang)==kIOReturnSuccess) {
-                if(recovered)*recovered=true;
-                env_.fence->startWatchdog();
-            } else {
-                f={probe.step,A830ReasonHang,env_.scratch_iova,env_.fence->completed(),env_.fence->lastSubmitted()};
-                outcome=kIOReturnTimeout;
-            }
-            break;
+    struct Probe {uint8_t A830CoherenceResult::*field;uint16_t step;uint8_t (A830SelfTest::*check)(A830CoherenceResult *,A830SelfTestFailure *);};
+    static const Probe probes[]={
+        {&A830CoherenceResult::v4,A830S8StepV4,&A830SelfTest::checkV4},{&A830CoherenceResult::v9a,A830S8StepV9a,&A830SelfTest::checkV9a},
+        {&A830CoherenceResult::v9b,A830S8StepV9b,&A830SelfTest::checkV9b},{&A830CoherenceResult::v9c,A830S8StepV9c,&A830SelfTest::checkV9c}};
+    *result={};
+    for(const Probe &probe:probes)
+        if((result->*probe.field=(this->*probe.check)(result,failure))!=A830CohPass) {
+            *failure={probe.step,A830ReasonReadback,env_.scratch_iova,
+                      uint64_t(result->v4_mismatch)+result->v9a_mismatch+result->v9b_mismatch+result->v9c_mismatch,0};
+            return kIOReturnIOError;
         }
-    }
-    r.tables_cacheable=r.v4==A830CohPass;
-    r.limit=limitOf(r);
-    r.level=levelOf(r,env_.coherent,env_.coherent_given);
-    if(outcome==kIOReturnSuccess && vm.policy)vm.policy(vm.cookie,&r);
-    return outcome;
+    return kIOReturnSuccess;
 }
 
 void A830SelfTest::record(const A830SelfTestReport &report)
@@ -382,7 +335,6 @@ void A830SelfTest::record(const A830SelfTestReport &report)
     s.aux[3]=report.cp_counter;
     s.aux[4]=report.ao_counter;
     s.aux[5]=report.scratch|uint64_t(report.fence)<<32;
-    s.coh_limit=c.limit;
 }
 
 IOReturn A830SelfTest::run(uint32_t gpu_intid,A830SelfTestReport *report,A830SelfTestFailure *failure)
@@ -410,9 +362,7 @@ IOReturn A830SelfTest::run(uint32_t gpu_intid,A830SelfTestReport *report,A830Sel
                         A830SelfTestScratchValue,&rep,&f);
     /* 3. both always-on counters, record only (ARCHITECTURE 1.3 item 5, 9.2 item 5). */
     if(env_.irq)timestamps(&rep.cp_counter,&rep.ao_counter);
-    /* 4, 5. coherence: record only, unless a probe hung the GPU. */
-    if(result==kIOReturnSuccess)result=coherence(env_.cohtest,&rep.coherence,&f,&rep.recovered);
-    else {rep.coherence.limit=A830CoherenceOff;rep.coherence.level=A830CoherenceOff;}
+    if(result==kIOReturnSuccess)result=coherence(&rep.coherence,&f);
     if(env_.irq)rep.irq_count=env_.irq->count();
     record(rep);
     a830_selftest_last=rep;

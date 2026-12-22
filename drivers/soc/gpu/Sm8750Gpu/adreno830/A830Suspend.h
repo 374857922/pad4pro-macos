@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* UniXNU-piano (macOS 27, compiled with ADRENO830_MACOS): the GPU's part of a system suspend, sm8750-gpu-suspend=1 (UniXNU-piano
+/* UniXNU-piano: the GPU's part of a system suspend, sm8750-gpu-suspend=1 (UniXNU-piano
  * docs/drivers/gpu.md "System suspend", docs/power.md §4, package/include/Sm8750PowerContract.h). Four steps, each on the thread
  * the system runs it on, in this order:
  *   1. kOff (setPowerState, the power tree's thread): the submission gate shut, the GPU quiet (no holder, everything retired; a
@@ -187,9 +187,6 @@ extern "C" {
 #endif
 /* The orchestrator's steps (Adreno830Start.cpp; thread context; NotReady before S10 bound the power state). */
 int32_t adreno830_suspend_gpu(A830SuspendReport *report);
-/* Blocks (thread context) until GPU fence `fence` retires (kIOReturnSuccess), the GPU is lost (kIOReturnNotResponding), mach absolute
- * time deadline_abs passes (kIOReturnTimeout; 0 none) or the fence is not running yet (kIOReturnNotReady). */
-IOReturn adreno830_fence_wait(uint32_t fence,uint64_t deadline_abs);
 int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
 int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);

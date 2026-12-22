@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef GPU_SCHEDULER_H
+#define GPU_SCHEDULER_H
+#include "GpuTimeline.h"
+#include "NativeAdrenoRing.h"
+struct GpuConnection;
+struct GpuSurface;
+
+/* A submission, from the call until its fence passed and its references went. */
+struct GpuJob {
+    GpuJob *next=nullptr;                              /* on the list it is on */
+    GpuConnection *owner=nullptr;
+    GpuJob *earlier=nullptr,*later=nullptr;            /* its connection's unfinished jobs */
+    uint64_t serial=0;                                 /* its place among its connection's jobs */
+    GpuTimeline *queue=nullptr;
+    uint64_t value=0;                                  /* the queue's value once it is done */
+    uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
+    int pid=0;
+    bool skipped=false;                                /* it runs nothing and waits for nothing, and still signals */
+    bool stood=false;                                  /* the GPU was in it when a recovery that blamed nobody began */
+    uint16_t ibs=0,surfaces=0,waits=0,signals=0;       /* waits: the caller's and one per write of a surface it follows */
+
+    GpuMoment *wait() {return reinterpret_cast<GpuMoment *>(this+1);}
+    GpuMoment *signal() {return wait()+waits;}
+    GpuSurface **surface() {return reinterpret_cast<GpuSurface **>(signal()+signals);}
+    GpuIb *ib() {return reinterpret_cast<GpuIb *>(surface()+surfaces);}
+    static size_t bytes(size_t ibs,size_t surfaces,size_t waits,size_t signals)
+    {return sizeof(GpuJob)+(waits+signals)*sizeof(GpuMoment)+surfaces*sizeof(GpuSurface *)+ibs*sizeof(GpuIb);}
+};
+struct GpuJobList {
+    GpuJob *first=nullptr,**last=&first;
+    void add(GpuJob *job) {job->next=nullptr;*last=job;last=&job->next;}
+    GpuJob *take() {GpuJob *all=first;first=nullptr;last=&first;return all;}
+};
+
+/* Which job goes on the ring next, and what is done. The ring runs jobs one after another with the caches flushed between them, so a job
+ * whose turn waits for work already on the ring may follow it there. */
+class GpuScheduler final {
+public:
+    enum : size_t {MaxIbs=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)};
+    /* A queue's next job waits in software while two of its jobs are on the ring: one runs, one is ready behind it, and a process that
+     * submits many stands in front of everyone else's work with no more than that. */
+    enum : unsigned {RingDepth=2};
+    /* The caller's lock serializes everything but complete() and takeDone(). */
+    bool init(NativeAdrenoRing *);
+    void add(GpuJob *job) {pending_.add(job);}
+    bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
+    /* Puts every job that can run on the ring. The GPU is held awake. */
+    IOReturn place();
+    void halt(bool halted) {halted_=halted;}
+    /* Any context, the fence interrupt's included: publishes what the ring finished; whether that was anything. */
+    bool complete();
+    bool running() const {return __atomic_load_n(&running_.first,__ATOMIC_RELAXED)!=nullptr;}
+    GpuJob *takeDone();
+    /* The GPU stopped for a recovery. The job it stood in is skipped when the hang can be a job's fault (or it stood there twice); the rest
+     * go back to the front of the line. */
+    GpuJob *rewind(bool blame,uint32_t *replayed);
+    template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
+    GpuSpin &completion() {return completion_;}
+
+private:
+    NativeAdrenoRing *ring_=nullptr;
+    GpuSpin completion_;
+    GpuJobList pending_;                               /* in the order of submission */
+    GpuJobList running_,done_;                         /* under completion_; running_ in ring order */
+    bool halted_=false;
+    uint32_t seen_=0;                                  /* the ring's fence at the last look, for the trace */
+    uint32_t words_[MaxIbs*4]{};
+    bool runnable(GpuJob *);
+    IOReturn emit(GpuJob *);
+    void finish(GpuJob *);
+};
+#endif

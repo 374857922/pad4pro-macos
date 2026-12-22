@@ -16,7 +16,8 @@ enum GpuMethod {               /* input -> output */
     GpuMethodEventExport,      /* GpuHandle -> GpuPort */
     GpuMethodEventSignal,      /* GpuPoint -> none */
     GpuMethodSubmit,           /* GpuSubmit and its arrays -> GpuSubmitted */
-    GpuMethodWait,             /* GpuWait and its points -> none; Success, Timeout, or Aborted when the connection closes */
+    GpuMethodWait,             /* GpuWait and its points -> none; Success, Timeout (also early, when a signal interrupts the thread), or
+                                * Aborted when the connection closes or the GPU is lost */
     GpuMethodClose,            /* GpuHandle -> none */
     GpuMethodCount
 };
@@ -43,23 +44,26 @@ struct GpuInfo {
     uint32_t ubwc_swizzle, ubwc_version, macrotile_mode, zero;
     uint64_t max_bo_bytes, budget_bytes;             /* budget: recommendedMaxWorkingSetSize */
 };
-enum { GpuInfoCached = 1 };                          /* GpuBoCached is available */
+enum { GpuInfoCached = 1 };                          /* GpuBoCached is available: always, on this GPU */
 
 enum GpuBoSource {
     GpuBoNew,                                        /* zeroed pages; object is zero */
-    GpuBoSurface,                                    /* object is an IOSurfaceID the task may look up, bytes is zero. The pages are wired
-                                                      * only while an unfinished job names it, once for every task */
-    GpuBoPages                                       /* object is a page-aligned address in the task; these very pages, whatever the
-                                                      * task later maps there */
+    GpuBoSurface,                                    /* object is an IOSurfaceID the task may look up, bytes and flags are zero. The
+                                                      * pages are wired once for every task, from the first job that names it until no
+                                                      * job has for a second or two */
+    GpuBoPages                                       /* object is a page-aligned address in the task, bytes whole pages; these very
+                                                      * pages, whatever the task later maps there */
 };
 enum {
     GpuBoCached = 1,                                 /* New: CPU write-back and the GPU snoops. Otherwise CPU write-combined */
     GpuBoNoCpu = 2,                                  /* New: no CPU mapping */
-    GpuBoGpuReadOnly = 4,
-    GpuBoUnbacked = 8                                /* New: an address only, in state Empty (memoryless, purgeable) */
+    GpuBoGpuReadOnly = 4,                            /* New, Pages */
+    GpuBoUnbacked = 8                                /* New: an address only, in state Empty (memoryless, purgeable). Its CPU mapping,
+                                                      * unless NoCpu, may be used once it is backed */
 };
 struct GpuBoCreate { uint64_t object, bytes; uint32_t source, flags; };
-/* cpu is zero for NoCpu, Surface and Pages. After Close the memory goes once the jobs this connection had submitted are done. */
+/* cpu is zero for NoCpu, Surface and Pages. iova is 64 KiB aligned, except that a surface keeps its offset within a page, and no object
+ * crosses a 4 GiB line. After Close the memory goes once the jobs this connection had submitted are done. */
 struct GpuBoCreated { uint64_t handle, iova, cpu, bytes; };
 
 enum GpuBoStateValue { GpuBoKeep, GpuBoVolatile, GpuBoEmpty };   /* MTLPurgeableState; leaving Empty backs the object again */
@@ -69,12 +73,12 @@ struct GpuBoState { uint64_t handle; uint32_t state, zero; };
  * passes it. A skipped job still signals. */
 struct GpuQueueCreated { uint64_t handle; uint32_t value_slot, fault_slot; };
 
-struct GpuEventCreate { uint64_t initial; uint32_t port, zero; };    /* port: an event exported by another task, or zero */
+struct GpuEventCreate { uint64_t initial; uint32_t port, zero; };    /* port: an event exported by another task, and initial zero; or zero */
 struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
 
 /* Followed by GpuIb[ibs], GpuSurfaceUse[surfaces], GpuPoint[waits], GpuPoint[signals]; the input is exactly that long. The job runs in
  * queue order, once its waits are reached and once earlier jobs of any process that write a surface it names are done. It names every
- * surface it touches. A wait may name a value nobody has promised yet. */
+ * surface it touches. A wait may name a value nobody has promised yet. A job without IBs is a point in the queue. */
 struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
 struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
 enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };

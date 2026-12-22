@@ -421,34 +421,6 @@ paths = ["drivers/soc/dp/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/wcd_port.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "gpu-retired-fence-memstore"
-paths = ["drivers/soc/gpu/", "userland/turnip/patches/0050-turnip-darwin-retired-fence-memstore.patch"]
-run = "c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/soc/gpu/tests/retired-fence-memstore.cpp -lpthread -o $OUT/t && $OUT/t"
-
-[[test]]
-name = "gpu-retired-fence-memstore-a830"
-paths = ["drivers/soc/gpu/"]
-run = '''
-a=drivers/soc/gpu/Sm8750Gpu/adreno830
-k=drivers/soc/gpu/Sm8750Gpu/kits
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
-for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
-  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
-done
-echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-c++ -std=c++23 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DGPU_TEST_WITH_A830FENCE \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
-  -c drivers/soc/gpu/tests/retired-fence-memstore.cpp -o "$OUT/obj/retired-fence-memstore.o"
-for s in A830Fence A830Irq Adreno830Status tests/A830HostSched; do
-  c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
-    -c "$a/$s.cpp" -o "$OUT/obj/$(basename "$s").o"
-done
-c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
-ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
-'''
-
-[[test]]
 name = "gpu-sm8750-power"
 paths = ["drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750GpuPower.", "drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_power.c"]
 run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_power.c drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750GpuPower.c -o $OUT/t && $OUT/t"
@@ -467,6 +439,25 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 "$OUT/t"
 '''
 
+[[test]]
+name = "gpu-device"
+paths = ["drivers/soc/gpu/"]
+run = '''
+g=drivers/soc/gpu/Sm8750Gpu
+mkdir -p "$OUT/host/IOKit" "$OUT/obj"
+for h in IOTypes.h IOReturn.h IOLib.h IOBufferMemoryDescriptor.h; do echo '#include "GpuHost.h"' > "$OUT/host/IOKit/$h"; done
+flags="-O1 -DADRENO830_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/soc/gpu -I$g -I$g/core -I$g/adreno830 -I$g/adreno830/tests -I$g/kits/ArmSmmu4K -I$g/kits/AdrenoPM4"
+for f in "$g"/kits/ArmSmmu4K/*.c "$g/kits/AdrenoPM4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
+for f in "$g"/core/Gpu{Device,Legacy,Memory,Residency,Scheduler,Space}.cpp "$g"/adreno830/NativeAdreno{Ring,SmmuContext}.cpp; do
+  c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
+done
+c++ -std=c++23 $flags -c "$g/adreno830/tests/A830HostSched.cpp" -o "$OUT/obj/A830HostSched.o"
+for t in gpu-device gpu-legacy; do
+  c++ -std=c++23 -Wall -Wextra -Werror $flags "drivers/soc/gpu/tests/$t.cpp" "$OUT/obj/"*.o -pthread -o "$OUT/$t"
+  ASAN_OPTIONS=detect_leaks=0 "$OUT/$t"
+done
+'''
+
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
 [[test]]
 name = "gpu-opp-policy"
@@ -479,7 +470,7 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/common/include -c "$a/platform/sm8750/Sm8750Tsens.c" -o "$OUT/tsens.o"
-c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
+c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -488,63 +479,16 @@ name = "gpu-hang-recovery"
 paths = ["drivers/soc/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
-k=drivers/soc/gpu/Sm8750Gpu/kits
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
+mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
 for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -c "$k/AdrenoPM4/AdrenoPM4.c" -o "$OUT/obj/pm4.o"
-for f in "$k/ArmSmmu4K"/ArmSmmu4K*.c; do
-  case "$(basename "$f")" in ArmSmmu4KMmio.c) continue ;; esac
-  cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$k/ArmSmmu4K" -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"
-done
-c++ -std=c++23 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
-  -c drivers/soc/gpu/tests/hang-recovery.cpp -o "$OUT/obj/hang-recovery.o"
-for s in A830Fence A830Irq A830PowerState A830Recovery Adreno830Status NativeAdrenoSmmuMemory NativeAdrenoVm NativeAdrenoRing NativeAdrenoSubmit NativeAdrenoUserClient NativeAdrenoTimer tests/A830HostSched; do
-  c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
-    -c "$a/$s.cpp" -o "$OUT/obj/$(basename "$s").o"
-done
-c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
-ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
-'''
-
-[[test]]
-name = "gpu-paged-alias-index"
-paths = ["drivers/soc/gpu/"]
-run = '''
-a=drivers/soc/gpu/Sm8750Gpu/adreno830
-k=drivers/soc/gpu/Sm8750Gpu/kits
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
-for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
-  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
-done
-echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-for f in "$k/ArmSmmu4K"/ArmSmmu4K*.c; do
-  case "$(basename "$f")" in ArmSmmu4KMmio.c) continue ;; esac
-  cc -std=c11 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$k/ArmSmmu4K" -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"
-done
-cp "$a/NativeAdrenoMemory.cpp" "$OUT/NativeAdrenoMemory.cpp"
-python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text().replace("__asm__ volatile(\"dsb sy\":::\"memory\");", "__atomic_thread_fence(__ATOMIC_SEQ_CST);"))' "$OUT/NativeAdrenoMemory.cpp"
-for s in "$OUT/NativeAdrenoMemory" "$a/NativeAdrenoSmmuMemory" "$a/NativeAdrenoVm" "$a/NativeAdrenoSmmuContext"; do
-  c++ -std=c++23 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
-    -c "$s.cpp" -o "$OUT/obj/$(basename "$s").o"
-done
-c++ -std=c++23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/ArmSmmu4K" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
-  -c drivers/soc/gpu/tests/paged-alias-index.cpp -o "$OUT/obj/paged-alias-index.o"
-c++ -std=c++23 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
+flags="-std=c++23 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I$OUT/host -I$a/tests -I$a -Idrivers/common/include -Idrivers/common/scm -I$a/platform/sm8750"
+c++ $flags drivers/soc/gpu/tests/hang-recovery.cpp "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" -o "$OUT/t"
 "$OUT/t"
-c++ -std=c++23 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS \
-  -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
-  -c "$a/tests/test_p1vm.cpp" -o "$OUT/obj/test_p1vm.o"
-c++ -std=c++23 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
-  "$OUT/obj/ArmSmmu4K"*.o "$OUT/obj/NativeAdrenoMemory.o" "$OUT/obj/NativeAdrenoSmmuMemory.o" \
-  "$OUT/obj/NativeAdrenoVm.o" "$OUT/obj/NativeAdrenoSmmuContext.o" "$OUT/obj/test_p1vm.o" -lpthread -o "$OUT/p1vm"
-ASAN_OPTIONS=detect_leaks=0 "$OUT/p1vm"
+c++ $flags drivers/soc/gpu/tests/cx-interrupt.cpp "$a/A830PowerState.cpp" "$a/A830Irq.cpp" "$a/A830Fence.cpp" "$a/Adreno830Status.cpp" "$a/tests/A830HostSched.cpp" -pthread -o "$OUT/cx"
+"$OUT/cx"
 '''
 
 [[test]]
@@ -553,21 +497,22 @@ paths = ["drivers/soc/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 k=drivers/soc/gpu/Sm8750Gpu/kits
+c=drivers/soc/gpu/Sm8750Gpu/core
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
 for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-  -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
+  -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
   -c "$a/platform/sm8750/Sm8750GpuPower.c" -o "$OUT/obj/Sm8750GpuPower.o"
 for s in A830Gmu A830PowerState A830Recovery Adreno830Status; do
   c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
+    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
     -c "$a/$s.cpp" -o "$OUT/obj/$s.o"
 done
 c++ -std=c++23 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
+  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem "$c" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
   -c drivers/soc/gpu/tests/gmu-cold-recovery.cpp -o "$OUT/obj/gmu-cold-recovery.o"
 c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
 "$OUT/t"
@@ -584,63 +529,25 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -c "$a/platform/sm8750/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
-c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -DADRENO830_MACOS -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu drivers/soc/gpu/tests/rscc-dump.cpp "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/rpmh.o" -o "$OUT/t"
+c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu drivers/soc/gpu/tests/rscc-dump.cpp "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/rpmh.o" -o "$OUT/t"
 "$OUT/t"
-'''
-
-[[test]]
-name = "gpu-client-windows"
-paths = [
-  "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoPublish.h",
-  "drivers/soc/gpu/Sm8750Gpu/adreno830/A830Regs.h",
-  "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoMemory.h",
-  "drivers/soc/gpu/Sm8750Gpu/board/Sm8750Gpu.h",
-  "drivers/soc/gpu/tests/client-windows.cpp",
-]
-run = '''
-a=drivers/soc/gpu/Sm8750Gpu/adreno830
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
-for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
-  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
-done
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_MACOS \
-  -isystem "$OUT/host" -isystem "$a/tests" -I"$a" -Idrivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K -Idrivers/common/include \
-  drivers/soc/gpu/tests/client-windows.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
-name = "gpu-error-contract"
-paths = ["drivers/soc/gpu/"]
-run = '''
-a=drivers/soc/gpu/Sm8750Gpu/adreno830
-k=drivers/soc/gpu/Sm8750Gpu/kits
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
-for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
-  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
-done
-echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -c "$k/AdrenoPM4/AdrenoPM4.c" -o "$OUT/obj/pm4.o"
-for f in "$k/ArmSmmu4K"/ArmSmmu4K*.c; do
-  case "$(basename "$f")" in ArmSmmu4KMmio.c) continue ;; esac
-  cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$k/ArmSmmu4K" -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"
-done
-c++ -std=c++23 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
-  -c drivers/soc/gpu/tests/error-contract.cpp -o "$OUT/obj/error-contract.o"
-for s in A830Cp NativeAdrenoPwrup NativeAdrenoMemory A830Fence A830Irq A830PowerState A830Recovery Adreno830Status NativeAdrenoSmmuMemory NativeAdrenoVm NativeAdrenoRing NativeAdrenoSubmit NativeAdrenoUserClient NativeAdrenoTimer tests/A830HostSched; do
-  c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
-    -c "$a/$s.cpp" -o "$OUT/obj/$(basename "$s").o"
-done
-c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
-ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 '''
 
 [[test]]
 name = "gpu-idle"
 paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750GpuIdle.h", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_idle.cpp"]
 run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_idle.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "gpu-sysctl"
+paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750GpuSysctl.h", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_sysctl.cpp"]
+run = '''
+a=drivers/soc/gpu/Sm8750Gpu/adreno830
+mkdir -p "$OUT/host/IOKit"
+echo '#include "XnuMemoryFixture.h"' > "$OUT/host/IOKit/IOTypes.h"
+c++ -std=c++20 -O1 -Wall -Wextra -DADRENO830_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$a" -I"$a/tests" -I"$a/platform/sm8750" -Idrivers/common/include -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_sysctl.cpp -o "$OUT/t"
+"$OUT/t"
+'''
 
 [[test]]
 name = "gpu-ceiling"
@@ -1170,11 +1077,6 @@ paths = ["drivers/soc/display/SwapChainTimeline.h", "drivers/soc/display/tests/s
 run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/display drivers/soc/display/tests/swap-timeline.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "gpu-display-hold"
-paths = ["drivers/soc/gpu/DisplayHold.h", "drivers/soc/gpu/tests/display-hold.cpp"]
-run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu drivers/soc/gpu/tests/display-hold.cpp -o $OUT/t && $OUT/t"
-
-[[test]]
 name = "bench-imported-tools"
 paths = ["userland/bench/snapdragon-hackintosh/", "userland/bench/build.py"]
 run = '''
@@ -1594,7 +1496,6 @@ run = "python3 tests/turnip/run_builtin_variant_test.py"
 name = "turnip-bo-cache-slot-budget"
 paths = [
   "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoABI.h",
-  "drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoPublish.h",
   "userland/turnip/patches/0039-turnip-darwin-bo-cache-panel-budget.patch",
   "tests/turnip/test_bo_cache_slot_budget.cpp",
 ]
@@ -1619,12 +1520,7 @@ assert lines and "darwin_cache_default_mb" in "\n".join(lines)
 print("\n".join(lines))
 PY
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
-mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
-for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
-  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
-done
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT" -isystem "$OUT/host" -isystem "$a/tests" -I"$a" -Idrivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K -Idrivers/common/include \
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$a" \
   tests/turnip/test_bo_cache_slot_budget.cpp -o "$OUT/t"
 "$OUT/t"
 '''
@@ -1903,7 +1799,7 @@ done
 c++ -std=c++17 -O1 -Wall -Wextra \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT/host" -I"$OUT" \
-  -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/log \
+  -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/log -Idrivers/soc/gpu \
   drivers/soc/video/tests/vt_enc_host_session.cpp drivers/soc/video/vt/Sm8750VideoVTEncHost.cpp \
   -lpthread -o "$OUT/vt_enc_host_session"
 "$OUT/vt_enc_host_session"

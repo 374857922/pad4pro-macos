@@ -20,16 +20,16 @@ static void testPlanPolicy()
     swap.surface[0] = &image;
     swap.geometry = geometry;
     LayerChange change;
-    Job frame = pipe.swapJob(swap, true, 42, true, &change);
+    Job frame = pipe.swapJob(swap, {0, 42}, true, &change);
     PanelState panel;
 
     // 1. GPU fence timeout -> Unfinished -> retryJob recovers onto QSEED hardware scanout.
-    CHECK(verdict(frame, false, kRefreshUncovered, false, false) == Verdict::Unfinished);
+    CHECK(verdict(frame, false, kRefreshUncovered, false) == Verdict::Unfinished);
     pipe.swapDone(false);
     Job retry;
     CHECK(pipe.retryJob(true, &retry) && retry.refresh && !retry.flip);
-    CHECK(verdict(retry, true, kRefreshUncovered, false, false) == Verdict::Unfinished);
-    CHECK(verdict(retry, true, kRefreshUncovered, false, true) == Verdict::Draw);
+    CHECK(verdict(retry, false, kRefreshUncovered, false) == Verdict::Unfinished);
+    CHECK(verdict(retry, true, kRefreshUncovered, false) == Verdict::Draw);
     Plan recover = gopscale::plan(panel, retry, geometry, Rect{}, whole, true, true, true, false);
     CHECK(recover.tryFlip && recover.full && recover.count == 1 && recover.bootBack);
     commitJob(panel, recover, true, Rect{});
@@ -67,7 +67,7 @@ static void testPlanPolicy()
     moveSwap.surface[1] = &cursorImg;
     moveSwap.x1 = 108;
     moveSwap.y1 = 124;
-    Job cursorJob = pipe.swapJob(moveSwap, false, 0, true, &change);
+    Job cursorJob = pipe.swapJob(moveSwap, {}, true, &change);
     const Rect cursorMoved{108, 124, 64, 64};
     Plan cursorOnly = gopscale::plan(fallbackPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false);
     CHECK(!cursorOnly.tryFlip && !cursorOnly.full && cursorOnly.count == 1);
@@ -101,8 +101,8 @@ static void testPlanPolicy()
     nativeSwap.dirty = {true, {200, 300, 400, 500}};
     Pipeline pipeMain, pipeScale;
     pipeMain.damage = pipeScale.damage = true;
-    Job jMain = pipeMain.swapJob(nativeSwap, true, 1, true, &change);
-    Job jScale = pipeScale.swapJob(nativeSwap, true, 1, true, &change);
+    Job jMain = pipeMain.swapJob(nativeSwap, {0, 1}, true, &change);
+    Job jScale = pipeScale.swapJob(nativeSwap, {0, 1}, true, &change);
     for (const Rect &c : {Rect{}, cursorRect, cursorMoved}) {
         for (bool dmg : {false, true}) {
             Plan a = planJob(pMain, jMain, c, whole, dmg);

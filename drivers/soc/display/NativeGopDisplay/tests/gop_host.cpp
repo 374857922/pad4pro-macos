@@ -36,7 +36,6 @@
 #include <vector>
 #include "../CopyRows.h"
 #include "GopCompose.h"
-#include "GopFence.h"
 #include "GopFrameInfo.h"
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
@@ -515,8 +514,7 @@ static void testJobs()
   j1.kind = Job::kFull;
   j1.base = A;
   j1.serial = 1;
-  j1.fenced = true;
-  j1.fence = 10;
+  j1.gpu.value = 10;
   CHECK(offer(slot, j1, &displaced) == Offer::Taken && slot.busy);
   r.kind = Job::kFull;
   r.refresh = true;
@@ -528,7 +526,7 @@ static void testJobs()
   j2.overlay = K;
   j2.serial = 3;
   CHECK(offer(slot, j2, &displaced) == Offer::Merged && displaced.serial == 1);
-  CHECK(slot.job.kind == Job::kFull && slot.job.overlay == K && slot.job.serial == 3 && slot.job.fenced && slot.job.fence == 10 && !slot.job.refresh);
+  CHECK(slot.job.kind == Job::kFull && slot.job.overlay == K && slot.job.serial == 3 && slot.job.gpu.value == 10 && !slot.job.refresh);
   Slot refreshSlot;
   offer(refreshSlot, r, &displaced);
   Job r2 = r;
@@ -731,44 +729,41 @@ static void testRefresh()
   CHECK(!refreshNeeded(kRefreshOff, false, true));
   CHECK(refreshNeeded(kRefreshUncovered, false, false) && !refreshNeeded(kRefreshUncovered, true, false) && refreshNeeded(kRefreshUncovered, true, true));
   CHECK(refreshNeeded(kRefreshAlways, true, false));
-  // the fence rule: never a frame the GPU has not finished
+  // never a frame the GPU has not finished
   Job frame;
   frame.kind = Job::kFull;
-  frame.fenced = true;
-  CHECK(verdict(frame, true, kRefreshUncovered, true, true) == Verdict::Draw);
-  CHECK(verdict(frame, false, kRefreshUncovered, false, false) == Verdict::Unfinished);
-  frame.fenced = false;   // no GPU fences (no Sm8750Gpu): drawn at once, as before
-  CHECK(verdict(frame, false, kRefreshUncovered, false, true) == Verdict::Draw);
+  CHECK(verdict(frame, true, kRefreshUncovered, true) == Verdict::Draw);
+  CHECK(verdict(frame, false, kRefreshUncovered, false) == Verdict::Unfinished);
   Job again;
   again.kind = Job::kFull;
   again.refresh = true;
-  CHECK(verdict(again, true, kRefreshUncovered, true, true) == Verdict::NotNeeded);
-  CHECK(verdict(again, true, kRefreshUncovered, false, true) == Verdict::Draw);
-  CHECK(verdict(again, true, kRefreshUncovered, false, false) == Verdict::Unfinished);   // the frame on screen still drawn
+  CHECK(verdict(again, true, kRefreshUncovered, true) == Verdict::NotNeeded);
+  CHECK(verdict(again, true, kRefreshUncovered, false) == Verdict::Draw);
+  CHECK(verdict(again, false, kRefreshUncovered, false) == Verdict::Unfinished);   // the frame on screen still drawn
   again.last = true;
-  CHECK(verdict(again, true, kRefreshUncovered, true, true) == Verdict::Draw);
+  CHECK(verdict(again, true, kRefreshUncovered, true) == Verdict::Draw);
   int a, k;
   Pipeline pipe;
   SwapLayers w;
   w.mask = 1;
   w.surface[0] = &a;
   LayerChange ch;
-  Job job = pipe.swapJob(w, true, 5, false, &ch);
-  CHECK(job.kind == Job::kFull && job.serial == 1 && job.fenced && job.fence == 5 && job.base == &a && pipe.refreshLeft == kRefreshTicks);
+  Job job = pipe.swapJob(w, {0, 5}, false, &ch);
+  CHECK(job.kind == Job::kFull && job.serial == 1 && job.gpu.value == 5 && job.base == &a && pipe.refreshLeft == kRefreshTicks);
   pipe.pending = true;
   Job r;
   CHECK(!pipe.refreshJob(&r) && pipe.refreshLeft == kRefreshTicks && !pipe.forcedRefreshJob(&r));   // nothing while a swap waits
   pipe.swapDone(false);
-  CHECK(pipe.refreshJob(&r) && r.refresh && !r.last && r.kind == Job::kFull && r.serial == 2 && !r.fenced && !r.flip);
+  CHECK(pipe.refreshJob(&r) && r.refresh && !r.last && r.kind == Job::kFull && r.serial == 2 && !r.gpu.value && !r.flip);
   w = {};
   w.mask = 2;
   w.surface[1] = &k;
   w.x1 = 5;
-  job = pipe.swapJob(w, false, 0, false, &ch);
+  job = pipe.swapJob(w, {}, false, &ch);
   CHECK(job.kind == Job::kCursor && job.overlay == &k && job.base == &a && job.x1 == 5 && pipe.refreshLeft == kRefreshTicks - 1);
   w = {};
   w.mask = 4;   // layer 2 only: no job
-  job = pipe.swapJob(w, false, 0, false, &ch);
+  job = pipe.swapJob(w, {}, false, &ch);
   CHECK(job.kind == Job::kNone && job.serial == 0 && ch.other);
   pipe.swapDone(true);   // a flipped frame: no refresh copies
   CHECK(pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && pipe.forcedRefreshJob(&r) && r.last);
@@ -776,7 +771,7 @@ static void testRefresh()
   w = {};
   w.mask = 1;   // layer 0 off: a full job (black), the countdown ends
   pipe.refreshLeft = 7;
-  job = pipe.swapJob(w, false, 0, false, &ch);
+  job = pipe.swapJob(w, {}, false, &ch);
   CHECK(job.kind == Job::kFull && !job.base && pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && !pipe.forcedRefreshJob(&r));
 }
 
@@ -827,29 +822,29 @@ static void testDamage()
   w.surface[0] = &a;
   w.dirty = dirtyRegion(true, ok, 3392, 2400);
   LayerChange ch;
-  Job j = pipe.swapJob(w, true, 1, false, &ch);
+  Job j = pipe.swapJob(w, {0, 1}, false, &ch);
   CHECK(j.kind == Job::kFull && !j.frameAll && (j.frameDamage == Rect{100, 200, 300, 40}));
   w.surface[0] = &b;
   w.dirty = DirtyRegion();
-  j = pipe.swapJob(w, true, 2, false, &ch);
+  j = pipe.swapJob(w, {0, 2}, false, &ch);
   CHECK(j.kind == Job::kFull && j.frameAll && j.frameDamage.empty());
   pipe.damage = false;
   w.surface[0] = &a;
   w.dirty = dirtyRegion(true, ok, 3392, 2400);
-  CHECK(pipe.swapJob(w, true, 3, false, &ch).frameAll);
+  CHECK(pipe.swapJob(w, {0, 3}, false, &ch).frameAll);
   pipe.damage = true;
   SwapLayers c;
   c.mask = 2;
   c.surface[1] = &k;
-  j = pipe.swapJob(c, false, 0, false, &ch);
+  j = pipe.swapJob(c, {}, false, &ch);
   CHECK(j.kind == Job::kCursor && !j.frameAll && j.frameDamage.empty());
   SwapLayers off;
   off.mask = 1;
   off.dirty = dirtyRegion(true, ok, 3392, 2400);
-  CHECK(pipe.swapJob(off, false, 0, false, &ch).frameAll);   // layer 0 off: black everywhere
+  CHECK(pipe.swapJob(off, {}, false, &ch).frameAll);   // layer 0 off: black everywhere
   w.surface[0] = &b;
-  CHECK(pipe.swapJob(w, true, 4, false, &ch).frameAll);      // the first frame after it: the panel is black, not the frame before
-  CHECK(!pipe.swapJob(w, true, 5, false, &ch).frameAll);     // the next one is from its region again
+  CHECK(pipe.swapJob(w, {0, 4}, false, &ch).frameAll);      // the first frame after it: the panel is black, not the frame before
+  CHECK(!pipe.swapJob(w, {0, 5}, false, &ch).frameAll);     // the next one is from its region again
   Job r;
   CHECK(pipe.refreshJob(&r) && r.refresh && !r.frameAll && r.frameDamage.empty());
   CHECK(pipe.forcedRefreshJob(&r) && r.frameAll);
@@ -1337,7 +1332,7 @@ private:
       result.gaps++;
     }
     LayerChange change;
-    const Job job = pipe.swapJob(current.layers, true, submitted, cfg.flipMode, &change);
+    const Job job = pipe.swapJob(current.layers, {0, submitted}, cfg.flipMode, &change);
     const uint64_t ownJob = job.kind != Job::kNone ? job.serial : 0;
     if (change.base) framesThisCall++;
     const Admission a = admitSwap(slot, busy, job, change, cfg.flipMode ? uint32_t(kDeferAlways) : cfg.defer);
@@ -1375,8 +1370,7 @@ private:
   uint32_t fenceWanted = 0;
   Job job;
   bool unfinished = false;     // a swap's job was left undrawn (its fence had not passed): the ticks retry
-  bool needFenced = false;     // the fence the panel's state needs: the newest swap job's
-  uint32_t needFence = 0;
+  uint64_t panelNeeds = 0;     // the fence the panel's state needs: the newest swap job's
   bool refreshRunning = false, refreshAborted = false;   // a refresh being drawn: composed when it ends, as far as it got
   int64_t refreshStart = 0, refreshCost = 0;
   Plan refreshPlan;
@@ -1388,9 +1382,10 @@ private:
     if (copyBusy) return;
     if (!takeJob(slot, busy, &job)) return;
     copyBusy = true;
-    if (job.fenced && retired < job.fence) {   // waitGpuFence: until retired, at most the hang guard
+    if (!job.refresh) panelNeeds = job.gpu.value;
+    if (!job.refresh && retired < panelNeeds) {   // until retired, at most the hang guard
       waitingFence = true;
-      fenceWanted = job.fence;
+      fenceWanted = uint32_t(panelNeeds);
       const uint64_t generation = ++fenceGeneration;
       at(now + cfg.fenceTimeout, [this, generation] {
         if (waitingFence && generation == fenceGeneration) {
@@ -1401,7 +1396,7 @@ private:
       });
       return;
     }
-    draw(true);
+    draw(retired >= panelNeeds);
   }
   void wakeFence()
   {
@@ -1462,13 +1457,8 @@ private:
   }
   void draw(bool retiredNow)
   {
-    const bool covered = job.fenced && retiredNow;
-    if (job.kind == Job::kFull && !job.refresh) frameCovered = covered;
-    if (!job.refresh) {
-      needFenced = job.fenced;
-      needFence = job.fence;
-    }
-    const Verdict v = verdict(job, retiredNow, cfg.policy, frameCovered, !needFenced || retired >= needFence);
+    if (job.kind == Job::kFull && !job.refresh) frameCovered = retiredNow;
+    const Verdict v = verdict(job, retiredNow, cfg.policy, frameCovered);
     int64_t cost = 0;
     bool flipped = false;
     if (v == Verdict::NotNeeded) result.skippedRefresh++;
@@ -1484,7 +1474,7 @@ private:
       const Overlay o = overlayFor(job, &cursor);
       const Rect on = overlayOnPanel(o, kW, kH);
       const bool fullDue = cfg.fullPeriod && lastFull && now - lastFull >= cfg.fullPeriod;
-      const bool damageOk = damageAllowed(cfg.damageMode && !damageOff, job.refresh ? frameCovered : covered, fullDue);
+      const bool damageOk = damageAllowed(cfg.damageMode && !damageOff, job.refresh ? frameCovered : retiredNow, fullDue);
       Plan plan = planJob(panelState, job, on, panelRect(kW, kH), damageOk);
       if (plan.full && fullDue && !job.refresh && cfg.damageMode && !damageOff && !job.frameAll) result.periodic++;
       if (plan.tryFlip) {
@@ -2036,42 +2026,6 @@ static void testRefreshContract()
     CHECK(prev == P * 1200 && due == P * 1201);
 }
 
-static void testFencePoll()
-{
-    using namespace gopfence;
-    // A fake sm8750-gpu-fence-wait: what it was asked, and the status it answers.
-    uint32_t askedFence = 0;
-    uint64_t askedDeadline = 1;
-    int32_t answer = kSuccess, callResult = kSuccess;
-    auto call = [&](uint32_t fence, uint64_t deadline, int32_t *status) {
-        askedFence = fence;
-        askedDeadline = deadline;
-        *status = answer;
-        return callResult;
-    };
-    CHECK(wait(7, 0, call) == Outcome::Retired && askedFence == 7 && askedDeadline == 0);   // no deadline: the GPU decides
-    answer = kNotResponding;
-    CHECK(wait(8, 0, call) == Outcome::Lost && askedFence == 8);
-    answer = kTimeout;
-    CHECK(wait(9, 123, call) == Outcome::Timeout && askedDeadline == 123);
-    answer = kNotReady;
-    CHECK(wait(10, 0, call) == Outcome::NotReady);
-    answer = int32_t(0xe00002bc);   // any other status
-    CHECK(wait(10, 0, call) == Outcome::NotReady);
-    answer = kSuccess;
-    callResult = int32_t(0xe00002c7);   // a GPU driver without the function (kIOReturnUnsupported): no answer, never "retired"
-    CHECK(wait(11, 0, call) == Outcome::NotReady);
-    callResult = kSuccess;
-    CHECK(wait(UINT32_MAX, 0, call) == Outcome::Retired && askedFence == UINT32_MAX);
-    // Only a retired fence draws its frame: a lost GPU, a timeout or no GPU leave the previous frame.
-    CHECK(drawable(Outcome::Retired));
-    CHECK(!drawable(Outcome::Lost));
-    CHECK(!drawable(Outcome::Timeout));
-    CHECK(!drawable(Outcome::NotReady));
-    CHECK(!std::strcmp(name(Outcome::Lost), "the GPU is lost") && !std::strcmp(name(Outcome::Retired), "retired"));
-    CHECK(!std::strcmp(name(Outcome::Timeout), "timed out") && !std::strcmp(name(Outcome::NotReady), "no GPU"));
-}
-
 // The Night Shift observer's helpers (GopColorLog.h): two's-complement S31.32 as QuartzCore sends set_matrix's words, 16.16 corrections.
 #include "../GopColorLog.h"
 static void testColorLog()
@@ -2184,13 +2138,13 @@ static void testPresentationContent()
     SwapLayers s{};
     s.mask=1;s.surface[0]=reinterpret_cast<const void *>(0x1000);
     LayerChange c;
-    const Job first=p.swapJob(s,true,1,true,&c);
+    const Job first=p.swapJob(s, {0, 1}, true,&c);
     CHECK(first.content==1);
     Job refresh;
     CHECK(p.forcedRefreshJob(&refresh) && refresh.content==first.content);
     CHECK(p.retryJob(true,&refresh) && refresh.content==first.content);
     s.surface[0]=reinterpret_cast<const void *>(0x2000);
-    const Job second=p.swapJob(s,true,2,true,&c);
+    const Job second=p.swapJob(s, {0, 2}, true,&c);
     CHECK(second.content==2);
     CHECK(p.forcedRefreshJob(&refresh) && refresh.content==second.content);
 }
@@ -2367,7 +2321,6 @@ int main()
     testVsyncPacing();
     testPeriodTracker();
     testTimedPresent();
-    testFencePoll();
     testColorLog();
     testFrameInfo();
   testGeometry();

@@ -328,7 +328,6 @@ int Sm8750RpmhHostDdr(Sm8750RpmhHost *host, uint32_t kbps);
  * (rpmh trace: gfx.lvl 1, gmxc.lvl 2 at resume) and takes them back with it. Sends nothing when the state is already held; a
  * failed send leaves `held` as it was. */
 int Sm8750RpmhHostGx(Sm8750RpmhHost *host, int on);
-#ifdef ADRENO830_MACOS
 /* UniXNU-piano (A830Idle.h, sm8750-gpu-idle=2): the idle rails. Each of mx and cx at the first level of its table whose vlvl reaches
  * `vlvl`, but never above the level held (this only lowers: cx first, then mx, waits on both, one TCS, the DRV-2 lock as for every
  * vote); Sm8750RpmhHostRails puts them back. Sends nothing while the rails are not held, at vlvl 0, or when nothing changes; a table
@@ -339,7 +338,6 @@ int Sm8750RpmhHostRailsIdle(Sm8750RpmhHost *host, uint32_t vlvl);
  * for every vote. The system suspend lowers them with it and puts back the levels it found. Sends nothing while the rails are not
  * held or when nothing changes; a failed send leaves the held levels as they were; a level past its table is Argument. */
 int Sm8750RpmhHostRailsSet(Sm8750RpmhHost *host, uint32_t mx_hlvl, uint32_t cx_hlvl);
-#endif
 
 #ifdef __cplusplus
 }

@@ -1182,14 +1182,12 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     if data:
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
-        # User GPU buffers use wired VM backing, avoiding a lifetime kernel mapping
-        # for each desktop texture and render buffer.
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
-                'rootauth=0 sm8750-gpu=2 sm8750-gpu-user-vm=1 '
+                'rootauth=0 sm8750-gpu=2 '
                 'panic_on_crash_disabled=1')
         # There is no Secure Enclave. acm_fastsim=1 makes AppleCredentialManager (in the collection's keep list) run
         # its built-in software command dispatcher instead of waiting for AppleSEPManager, so LocalAuthentication can
@@ -1202,7 +1200,6 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         args += ' data-persist=2 stdio-log=apfs_boot_util'
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
         gpu = board['gpu']
-        args += f' sm8750-gpu-mem={gpu["memory"]}'
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
         args += (f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
@@ -1214,8 +1211,6 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         if board['reset']['cause_record']:
             args += f' erhai-reset-cause-sdam={board["sleep"]["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
         args += f' erhai-panic-record={config["ramoops_base"] + board["reset"]["panic_record_offset"]:#x}'
-        # sm8750-gpu-cohtest=1: the GPU self-test proves cached IO coherence (the Adreno SMMU is dma-coherent in Linux's
-        # sm8750.dtsi) and then maps GPU-writable shared buffers cached and coherent instead of uncached.
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
         # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep sm8750-llcc-island=0
         # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
@@ -1225,7 +1220,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
                  f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
                  f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1'
                  f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
-                 f' sm8750-gpu-suspend=1 sm8750-gpu-cohtest=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
+                 f' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
                  f' bt_pcie_srs=2 bt-transport-override=3')
         args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU

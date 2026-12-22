@@ -1,0 +1,212 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef GPU_DEVICE_H
+#define GPU_DEVICE_H
+#include "GpuMemory.h"
+#include "GpuScheduler.h"
+#include "GpuSpace.h"
+#include "A830Regs.h"
+class IOMemoryMap;
+
+/* What the core asks of the rest of the kernel. */
+struct GpuServices {
+    void *context;
+    /* Held while jobs go on the ring; acquire wakes the GPU and fails while it is lost or the system sleeps. */
+    IOReturn (*acquire)(void *);
+    void (*release)(void *);
+    void (*submitted)(void *);                         /* a job was submitted: the governor's sign of work */
+    bool (*polled)(void *);                            /* no fence interrupt comes */
+    void (*ring_failed)(void *);                       /* the ring takes nothing until a recovery */
+    void (*wanted)(void *,uint32_t seq,uint64_t by);   /* somebody needs the ring's job seq by then: the governor's hint */
+    void (*log)(const char *line);
+    /* An IOSurface the task may look up (retained), with its memory. */
+    bool (*surface)(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes);
+    void (*surface_done)(void *surface);
+    /* A descriptor's memory in a task: write-back, or write-combined; null when refused. address receives where. */
+    IOMemoryMap *(*map)(IOMemoryDescriptor *,void *task,bool cached,uint64_t *address);
+    void (*unmap)(IOMemoryMap *);
+    void (*page_done)(void *page_owner);               /* nothing writes a connection's shared page any more */
+};
+struct GpuDeviceConfig {
+    NativeAdrenoRing *ring;
+    GpuSpace *space;
+    GpuServices services;
+    GpuInfo info;                                      /* page is the connection's */
+    unsigned output_bits;
+    uint64_t render_reserve;                           /* what of the budget only the render server may take */
+};
+
+struct GpuBuffer {
+    GpuConnection *owner=nullptr;
+    GpuMemory memory;
+    GpuRange range;
+    GpuAccess access{};
+    IOMemoryMap *cpu=nullptr;
+    bool made=false;                                   /* the driver's pages, not a task's */
+    GpuPurge wanted=GpuPurge::Keep,applied=GpuPurge::Keep;
+    bool closed=false,queued=false;                    /* queued: on its connection's idle list */
+    uint64_t after=0;                                  /* idle once the jobs up to this one are done */
+    GpuBuffer *next=nullptr;
+};
+struct GpuSurface {
+    void *surface=nullptr;
+    GpuMemory memory;
+    GpuRange range;
+    uint32_t handles=0,jobs=0;                         /* unfinished jobs that name it; the sweeper counts as one while it unwires */
+    bool wired=false;
+    uint32_t idle_since=0;                             /* the tick its last job ended in */
+    GpuMoment written;                                 /* the newest write submitted, by any process */
+    GpuJob *writer=nullptr;                            /* that job while it is unfinished */
+    GpuSurface *next=nullptr;
+};
+struct GpuHandleEntry {
+    enum Kind : uint8_t {None,Buffer,Surface,Queue,Event} kind=None;
+    uint32_t generation=0;
+    union {GpuBuffer *buffer;GpuSurface *surface;GpuTimeline *timeline;};
+    GpuView view{};                                    /* a Queue's or an Event's value in the shared page */
+    GpuHandleEntry():buffer(nullptr) {}
+};
+/* One client. It outlives its close until its last job and its last page are done. */
+struct GpuConnection {
+    uint32_t id=0,references=1;
+    int pid=0;
+    char name[20]={};
+    bool render_server=false,closed=false;
+    GpuSlots slots;
+    void *page_owner=nullptr;
+    GpuHandleEntry *handles=nullptr;
+    size_t capacity=0,free_from=0;                     /* no free entry below free_from */
+    GpuJob *first=nullptr,*last=nullptr;               /* unfinished, in the order of submission */
+    uint64_t submitted=0;
+    GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
+    uint64_t bytes=0;                                  /* of wired buffers */
+    uint32_t skipped=0;                                /* jobs that hung or faulted the GPU */
+    uint32_t window=0;                                 /* GpuLegacy's */
+    GpuConnection *next=nullptr;
+};
+
+class GpuDevice final {
+public:
+    IOReturn start(const GpuDeviceConfig &);
+
+    /* page: GpuPageBytes of zeroed kernel memory, page_owner's until page_done. */
+    GpuConnection *open(GpuPage *page,void *page_owner,int pid,const char *name,bool render_server);
+    /* The client is gone: every wait ends and every handle goes. What it submitted finishes, except that jobs not on the ring yet run
+     * nothing: what they still wait for may never come. */
+    void close(GpuConnection *);
+    /* After close, once no call uses the connection. */
+    void forget(GpuConnection *);
+
+    void info(GpuInfo *out) const {*out=config_.info;}
+    IOReturn createBo(GpuConnection *,void *task,const GpuBoCreate &,GpuBoCreated *);
+    IOReturn setBoState(GpuConnection *,const GpuBoState &,uint32_t *before);
+    IOReturn createQueue(GpuConnection *,GpuQueueCreated *);
+    IOReturn createEvent(GpuConnection *,GpuTimeline *shared,uint64_t initial,GpuEventCreated *);
+    GpuTimeline *copyEvent(GpuConnection *,uint64_t handle);                  /* retained; null unless it is an Event */
+    IOReturn signal(GpuConnection *,const GpuPoint &);
+    IOReturn submit(GpuConnection *,const void *input,size_t bytes,uint64_t *value);
+    IOReturn wait(GpuConnection *,const void *input,size_t bytes);
+    IOReturn closeHandle(GpuConnection *,uint64_t handle);
+
+    /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. wanted: when the
+     * caller needs it, 0 for no wish. seq: the ring's number of that job for the trace, untouched when there is none to wait for. */
+    IOReturn waitSurface(const void *surface,uint64_t deadline,uint64_t wanted,uint32_t *seq);
+
+    /* The fence interrupt. */
+    void completed() {if(started_)scheduler_.complete();}
+    /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+    void retired();
+    /* About once a second: surfaces nothing used since the last tick give their pages back, and a lost interrupt is made good. */
+    void tick();
+
+    /* A recovery, in this order; the GPU stops between halt and rewind. */
+    void halt(bool halted);                            /* false: retired() then puts the jobs back on the ring */
+    uint32_t rewind(bool blame,uint32_t *replayed);
+    void lose();
+    bool lost() const {return __atomic_load_n(&lost_,__ATOMIC_ACQUIRE);}
+    void faulted(uint64_t iova);
+    /* The GPU's counter and mach_absolute_time at one instant; again after either was set. */
+    void setClock(uint64_t gpu,uint64_t cpu);
+
+    size_t describe(char *out,size_t size);
+    uint64_t wiredBytes() const {return __atomic_load_n(&wired_,__ATOMIC_RELAXED);}
+    GpuSpace &space() {return *config_.space;}
+
+private:
+    friend class GpuLegacy;
+    enum : uint32_t {MaxHandles=65536,MaxIbDwords=0xfffff};   /* CP_INDIRECT_BUFFER's IB_SIZE, bits 0..19 (adreno_pm4.xml) */
+    GpuDeviceConfig config_{};
+    /* pages_ serializes what wires and unwires; lock_ everything else. pages_ comes first, then lock_, the scheduler's and the space's. */
+    GpuMutex pages_,lock_;
+    GpuScheduler scheduler_;
+    A830Call *sweeper_=nullptr;
+    GpuConnection *connections_=nullptr;
+    GpuSurface *surfaces_=nullptr;
+    uint32_t next_id_=1,ticks_=0,faults_=0;
+    uint64_t wired_=0,surface_bytes_=0;                /* all pages the GPU holds, and the surfaces' part */
+    uint64_t gpu_epoch_=0,cpu_epoch_=0;
+    bool started_=false,lost_=false;
+
+    GpuConnection *buried_=nullptr;                    /* unreferenced, to be freed outside lock_ */
+
+    /* Suffix Locked: under lock_. */
+    void dropLocked(GpuConnection *);
+    void bury();
+    IOReturn charge(uint64_t bytes,bool render_server);
+    void refund(GpuConnection *,uint64_t bytes);
+    GpuHandleEntry *entryLocked(GpuConnection *,uint64_t handle,unsigned kinds);
+    uint64_t addHandleLocked(GpuConnection *,GpuHandleEntry::Kind,void *object);
+    IOReturn addTimelineLocked(GpuConnection *,GpuTimeline *,GpuHandleEntry::Kind,uint64_t *handle,uint32_t *slot);
+    void dropHandleLocked(GpuConnection *,GpuHandleEntry &);
+    void whenIdleLocked(GpuBuffer *);
+    uint64_t doneUpTo(const GpuConnection *c) const {return c->first?c->first->serial-1:c->submitted;}
+    GpuBuffer *newBuffer(GpuConnection *);
+    IOReturn back(GpuBuffer *);                        /* wires and maps; the bytes are charged */
+    void unback(GpuBuffer *);
+    void destroy(GpuBuffer *);
+    IOReturn importSurface(GpuConnection *,void *task,uint32_t id,GpuBoCreated *);
+    IOReturn pin(GpuSurface *);
+    void unpin(GpuSurface *);
+    void destroy(GpuSurface *);
+    static GpuJob *newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals);
+    static void deleteJob(GpuJob *);
+    IOReturn resolveLocked(GpuConnection *,GpuJob *,const GpuSubmit &,const uint8_t *arrays,uint32_t *access);
+    uint64_t enqueueLocked(GpuConnection *,GpuJob *,const uint32_t *access);
+    void letGoLocked(GpuJob *);
+    void retireLocked(GpuJob *);
+    void drive();
+    void sweep();
+    static void sweepCall(void *self,void *);
+    /* deadline: mach_absolute_time, UINT64_MAX for none. ready() is looked at once the thread is counted and about to sleep, so a wake in
+     * between is not lost. Aborted when *closed or the GPU is gone. */
+    template<class Ready> IOReturn sleep(uint32_t *waiting,const bool *closed,uint64_t deadline,Ready ready);
+};
+
+/* A wait also publishes what the ring finished itself, in case the fence interrupt is off or got lost. With an idle GPU it looks at nothing
+ * but its deadline: tick() finds a completion no interrupt told of. */
+template<class Ready> IOReturn GpuDevice::sleep(uint32_t *waiting,const bool *closed,uint64_t deadline,Ready ready)
+{
+    if(ready())return kIOReturnSuccess;
+    const GpuServices &services=config_.services;
+    __atomic_fetch_add(waiting,1,__ATOMIC_SEQ_CST);
+    IOReturn status=kIOReturnTimeout;
+    for(bool interrupted=false;!interrupted;) {
+        const bool polled=services.polled(services.context);
+        if(polled)retired();
+        const uint64_t now=a830Now();
+        const uint64_t slice=!polled && !scheduler_.running()?UINT64_MAX:
+            now+a830NsToAbs(uint64_t(polled?A830_FENCE_POLL_SLICE_US:A830_FENCE_WAIT_SLICE_US)*1000);
+        int result=a830AssertWait(waiting,slice<deadline?slice:deadline);
+        scheduler_.complete();
+        const bool left=closed && __atomic_load_n(closed,__ATOMIC_ACQUIRE),done=ready();
+        if(left || done || lost() || now>=deadline) {
+            if(result==A830WaitWaiting)a830ClearWait();
+            status=left?kIOReturnAborted:done?kIOReturnSuccess:lost()?kIOReturnAborted:kIOReturnTimeout;
+            break;
+        }
+        if(result==A830WaitWaiting)result=a830Block();
+        interrupted=result==A830WaitInterrupted;
+    }
+    __atomic_fetch_sub(waiting,1,__ATOMIC_SEQ_CST);
+    return status;
+}
+#endif

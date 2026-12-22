@@ -90,11 +90,9 @@ struct A830DcvsConfig {
     uint16_t sustainWindows=12;         /* saturated windows in a row at that level or above for one level more */
     uint32_t underrunHoldMs=10000;      /* bus-max and the raised host floor end after this long without growth */
     uint32_t statusMs=1000;             /* status rows, fault poll, memory row, underrun check */
-#if defined(ADRENO830_MACOS) || defined(ADRENO830_HOST_TEST)
     /* UniXNU-piano (A830Idle.h, sm8750-gpu-idle >= 1): the window while the governor idles at the floor (0: windowMs); a submission wakes
      * the thread anyway (noteSubmit). */
     uint32_t idleWindowMs=0;
-#endif
     uint32_t residencyMs=10000;         /* residency window of the DCVS row */
 };
 
@@ -103,15 +101,10 @@ struct A830DcvsOps {
     IOReturn (*perfVote)(void *context,uint8_t level,uint32_t bw);   /* A830Hfi::perfVote: GX_BW_PERF_VOTE {1, level, bw} */
     IOReturn (*hostDdr)(void *context,uint32_t kbps);                /* Sm8750RpmhHostDdr on the S1-S5 host (may be null) */
     void (*pollFaults)(void *context);                               /* A830Gmu/A830Smmu poll of unwired lines (may be null) */
-    void (*memoryRow)(void *context,uint32_t *poolMib,uint32_t *usedMib,uint32_t *imports,uint32_t *coherent); /* may be null */
-    /* The ring's queue period into the status block (A830Fence::takeQueue + adreno830_status_queue, ARCHITECTURE 4.13.5),
-     * once a second after the memory row, awake or asleep, before the DCVS row publishes; may be null. */
-    void (*queueRow)(void *context);
-#ifdef ADRENO830_MACOS
+    void (*everySecond)(void *context);                              /* awake or asleep (may be null) */
     /* UniXNU-piano (A830Idle.h): every service tick, after the slumber step: the idle votes. quiet: the GPU up or asleep with nothing
      * in flight and no holder; lastSubmitNs: the newest submission. Returns the next time it needs a look (ns), 0 for none. May be null. */
     uint64_t (*idleTick)(void *context,uint64_t now,bool quiet,uint64_t lastSubmitNs);
-#endif
 };
 
 struct A830DcvsStats {
@@ -167,11 +160,9 @@ public:
     void noteUnderruns(uint32_t total); /* MDP INTF1 underrun count (cumulative) */
     void park();                        /* a reset is coming: hold the lowest level and its bus from the next tick on */
     void setAcd(bool running);          /* ACD came up or went away: the knob ceiling and its reason (stats().ceilingWhy) */
-#ifdef ADRENO830_MACOS
     /* UniXNU-piano: the external ceiling (adreno830_dcvs_set_ceiling) changed: apply it at the next tick, which this wakes. */
     void noteCeiling();
     uint8_t externalCeiling() const {return externalCeiling_;}
-#endif
 
     /* Pure helpers (tested directly). */
     uint8_t levelAtLeast(uint32_t khz) const;   /* lowest level >= khz, the top when none */
@@ -246,9 +237,7 @@ private:
     uint32_t seenSeqno_=0,hookedSubmits_=0;   /* ring seqno seen, hook count at that time (submissions without the hook) */
     uint32_t touchSeen_=0,inputEvents_=0,inputSeen_=0,parked_=0;
     bool touchPrimed_=false;
-#ifdef ADRENO830_MACOS
     uint8_t externalCeiling_=0;         /* UniXNU-piano: the level of adreno830_dcvs_set_ceiling's kHz, 0 = none */
-#endif
     /* periodic */
     uint64_t nextStatus_=0,nextWatchdog_=0,residencyStart_=0,statusStart_=0,statusBusyNs_=0,statusNs_=0,lastAccount_=0;
     uint64_t residencyNs_[Adreno830LevelMax + 1]={};
@@ -288,7 +277,7 @@ uint32_t adreno830_dcvs_boost_requests(void);
  * inside a burst at the lowest level. 0 before the DCVS runs (out zeroed). */
 int adreno830_dcvs_busy(uint64_t out[5]);  /* a swap that missed its target TE by late_us */
 void adreno830_dcvs_underruns(uint32_t total);     /* cumulative MDP INTF1 underruns (INTR_STATUS bit 26) */
-/* The submit path (NativeAdrenoUserClient/Submit): one call per submission, lock-free. */
+/* The submit path: one call per submission, lock-free. */
 void adreno830_dcvs_submit(void);
 /* Input kexts (ErhaiTouch/ErhaiKeyboard): event-driven boost and slumber pre-wake, lock-free. */
 void sm8750_gpu_input_boost(void);
@@ -296,14 +285,12 @@ void sm8750_gpu_input_boost(void);
  * so the SoC and the DRAM stacked on it cool down before the reset (a hot DRAM loses more of the log across it). Interrupt
  * safe; BootProgress carries a weak empty default. */
 void adreno830_dcvs_park(void);
-#ifdef ADRENO830_MACOS
 /* UniXNU-piano (docs/drivers/thermal.md §10.5): a reversible ceiling, kHz (the highest level at or below it, the lowest level when
  * none is), 0 clears it; the GPU's only temperature limit (Sm8750Thermal through Sm8750Gpu's "sm8750-gpu-ceiling" platform function)
  * and the power profile's slots. It applies below the knob ceiling and to every boost, in fixed mode too, from the next service tick (which it
  * wakes); one set before S10 applies when the DCVS starts. Lock-free, any thread. */
 void adreno830_dcvs_set_ceiling(uint32_t khz);
 void adreno830_dcvs_park_if_above(uint32_t requiredKhz);
-#endif
 /* PaganiInput's touch frame counter; this driver carries a weak zero definition so it links without the input driver. */
 extern volatile uint32_t pagani_input_touch_events;
 /* PaganiPanel's display power word (bit 0: the system turned the display off; the count of changes above it), read every

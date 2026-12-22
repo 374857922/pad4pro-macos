@@ -25,6 +25,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "GpuFrame.h"
 
 namespace gopcompose {
 
@@ -449,8 +450,7 @@ struct Job {
   Kind kind = kNone;
   bool refresh = false;   // a refresh copy (no swap waits for it)
   bool last = false;      // the countdown's last refresh (tick 30): it runs even after a fence-covered frame
-  bool fenced = false;    // wait for the GPU's fence first
-  uint32_t fence = 0;
+  GpuSwap gpu{};          // besides the GPU's writes of its surfaces, what the GPU must have done first
   bool flip = false;      // flip mode: a full job may be shown by the DPU itself
   // What of layer 0 the job must compose (damage, 2026-11-12): frameAll, the whole panel (a frame without a dirty region, layer 0
   // off, a forced refresh); else only frameDamage (a frame's dirty region, possibly empty; a cursor job's is empty). A refresh of the
@@ -463,86 +463,45 @@ struct Job {
   int32_t x1 = 0, y1 = 0;
   uint64_t serial = 0;    // the order of the jobs: they run in increasing serials
   uint64_t content = 0;   // unchanged by refresh/retry; one presentation per new swap state
-  uint64_t holdWatermark = 0;   // active GPU display-hold watermark at swap admission (0: none)
 };
-// Per-swap GPU sync state captured at swap_submit() admission time, before IOMobileFramebufferLegacy queues the swap behind an
-// earlier frame's VSync/flip. program_hardware_gated() consumes it by swapID so a delayed program step never captures a later
-// frame's DisplayHold watermark or fence.
-struct SwapSync {
-  uint32_t swapID = 0;
-  bool valid = false;
-  uint64_t holdWatermark = 0;
-  bool fenced = false;
-  uint32_t fence = 0;
-};
-struct SwapSyncTable {
+// Each swap's GpuSwap, taken at swap_submit(), before IOMobileFramebufferLegacy queues the swap behind an earlier frame's VSync: a
+// delayed program step never waits for a later frame's work.
+struct SwapPoints {
   static constexpr unsigned kSlots = 16;   // matches NativeGopDisplay::fSubmitTime[16]
-  SwapSync slots[kSlots]{};
+  struct {uint32_t swapID; GpuSwap gpu;} slots[kSlots]{};
 
-  void reset()
+  void reset() { *this = SwapPoints{}; }
+  void record(uint32_t swapID, const GpuSwap &gpu)
   {
-    for (unsigned i = 0; i < kSlots; ++i) slots[i] = SwapSync{};
+    if (swapID) slots[swapID % kSlots] = {swapID, gpu};
   }
-  void record(uint32_t swapID, uint64_t holdWatermark, bool fenced, uint32_t fence)
+  bool take(uint32_t swapID, GpuSwap *gpu)
   {
-    if (!swapID || (!holdWatermark && !fenced)) return;
-    SwapSync &s = slots[swapID & (kSlots - 1)];
-    s.swapID = swapID;
-    s.valid = true;
-    s.holdWatermark = holdWatermark;
-    s.fenced = fenced;
-    s.fence = fence;
+    auto &s = slots[swapID % kSlots];
+    if (!swapID || s.swapID != swapID) return false;
+    *gpu = s.gpu;
+    s = {};
+    return true;
   }
   void cancel(uint32_t swapID)
   {
-    if (!swapID) return;
-    SwapSync &s = slots[swapID & (kSlots - 1)];
-    if (s.valid && s.swapID == swapID) s = SwapSync{};
-  }
-  bool take(uint32_t swapID, SwapSync *out)
-  {
-    if (!swapID || !out) return false;
-    SwapSync &s = slots[swapID & (kSlots - 1)];
-    if (!s.valid || s.swapID != swapID) return false;
-    *out = s;
-    s = SwapSync{};
-    return true;
+    GpuSwap gone;
+    take(swapID, &gone);
   }
 };
-// Tracks the newest ring-0 GPU fence already waited while draining job.holdWatermark so a merged job carrying both
-// holdWatermark and fenced waits on job.fence iff the hold retired cleanly and ring 0 has not already covered job.fence.
-struct HoldFenceCover {
-  uint32_t waitedRing0 = 0;
-  bool hasRing0 = false;
-
-  void noteWaited(uint32_t ring, uint32_t seqno)
-  {
-    if (ring == 0 && (!hasRing0 || static_cast<int32_t>(seqno - waitedRing0) > 0)) {
-      waitedRing0 = seqno;
-      hasRing0 = true;
-    }
-  }
-  bool needsFence(const Job &job, bool holdRetired) const
-  {
-    return holdRetired && job.fenced && (!hasRing0 || static_cast<int32_t>(job.fence - waitedRing0) > 0);
-  }
-};
-// A waiting job and a newer one: the newer state, the larger kind, a refresh only if both were, the fence of whichever has one, the
-// union of what both had to compose of layer 0 (the frames merged were never drawn, so each one's change is still to show).
+// A waiting job and a newer one: the newer state, the larger kind, a refresh only if both were, the later of what each
+// waited for, the union of what both had to compose of layer 0 (the frames merged were never drawn, so each one's change is still to show).
 inline Job mergeJobs(const Job &older, const Job &newer)
 {
   Job j = newer;
   if (older.kind > j.kind) j.kind = older.kind;
   j.refresh = older.refresh && newer.refresh;
   j.last = j.refresh && (older.last || newer.last);
-  if (!newer.fenced && older.fenced) {
-    j.fenced = true;
-    j.fence = older.fence;
-  }
+  if (older.gpu.ticket > j.gpu.ticket) j.gpu.ticket = older.gpu.ticket;
+  if (older.gpu.value > j.gpu.value) j.gpu.value = older.gpu.value;
   j.overlayChanged = older.overlayChanged || newer.overlayChanged;
   j.frameAll = older.frameAll || newer.frameAll;
   j.frameDamage = j.frameAll ? Rect() : unite(older.frameDamage, newer.frameDamage);
-  if (older.holdWatermark > j.holdWatermark) j.holdWatermark = older.holdWatermark;
   return j;
 }
 struct Slot {   // the copy thread's one waiting job (under the caller's lock)
@@ -825,18 +784,13 @@ inline bool refreshNeeded(uint32_t policy, bool covered, bool last)
   return true;
 }
 
-// What the copy thread does with a job (after the fence wait of a fenced one). retired: the job's fence passed (true without one, or
-// when the GPU does not answer). panelFinished: the fence the panel's state needs (the newest drawn or refused swap job's) passed.
-// A frame the GPU is still drawing is never read: the previous composition stays, and the work loop retries on the next ticks.
+// What the copy thread does with a job. finished: the GPU wrote what the job reads (true without a GPU). A frame the GPU is still
+// drawing is never read: the previous composition stays, and the work loop retries on the next ticks.
 enum class Verdict : uint8_t {Draw, NotNeeded, Unfinished};
-inline Verdict verdict(const Job &job, bool retired, uint32_t policy, bool covered, bool panelFinished)
+inline Verdict verdict(const Job &job, bool finished, uint32_t policy, bool covered)
 {
-  if (job.refresh) {
-    if (!panelFinished) return Verdict::Unfinished;
-    return refreshNeeded(policy, covered, job.last) ? Verdict::Draw : Verdict::NotNeeded;
-  }
-  if (job.fenced && !retired) return Verdict::Unfinished;
-  return Verdict::Draw;
+  if (!finished) return Verdict::Unfinished;
+  return job.refresh && !refreshNeeded(policy, covered, job.last) ? Verdict::NotNeeded : Verdict::Draw;
 }
 
 // Flip mode returning to the boot framebuffer on Verdict::Unfinished: pure flip mode never composes into the boot framebuffer, so
@@ -890,7 +844,7 @@ struct Pipeline {
   // countdown; layer 0 off ends it. A new frame with a dirty region (and damage on) names what of layer 0 changed; one without, the
   // first after layer 0 was off (the panel is black then, not the frame before), or layer 0 turned off, needs the whole panel; a cursor
   // change alone, nothing of layer 0.
-  Job swapJob(const SwapLayers &swap, bool fenced, uint32_t fence, bool flip, LayerChange *change)
+  Job swapJob(const SwapLayers &swap, const GpuSwap &gpu, bool flip, LayerChange *change)
   {
     *change = applySwap(layers, swap);
     Job job;
@@ -910,8 +864,7 @@ struct Pipeline {
     if (job.kind == Job::kNone) return job;
     ++content;
     job.overlayChanged = change->overlay;
-    job.fenced = fenced;
-    job.fence = fence;
+    job.gpu = gpu;
     job.flip = flip;
     snapshot(job);
     job.serial = ++serial;
@@ -946,7 +899,7 @@ struct Pipeline {
     job->serial = ++serial;
     return true;
   }
-  // A tick while the copy thread left a swap's job undrawn (its fence had not passed): the whole panel again from the current state,
+  // A tick while the copy thread left a swap's job undrawn (the GPU had not finished it): the whole panel again from the current state,
   // drawn once the GPU is done.
   bool retryJob(bool unfinished, Job *job)
   {

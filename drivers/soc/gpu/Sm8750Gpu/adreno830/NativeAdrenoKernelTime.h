@@ -6,12 +6,8 @@
 
 /* Real kernel time and CPU services for the GMU sequences (A830GmuKernelOs): monotonic microseconds from
  * mach_absolute_time, waits, the CPU generic counter and interrupt masking. This is the only production implementation of
- * these callbacks; host tests inject their own. Every function ignores the cookie except the int-returning pair, which
- * keeps the older callback contract (nonzero cookie or null output → 1). */
+ * these callbacks; host tests inject their own. */
 struct NativeAdrenoKernelTime {
-    static int now_us(void *,uint64_t *);
-    /* IODelay: spins with interrupts or preemption off, and blocks the thread (timer wakeup) for long intervals otherwise. */
-    static int wait_us(void *,unsigned);
     /* Thread context only: gives the CPU away for about `microseconds` (delay_for_interval). */
     static void sleep_us(unsigned microseconds);
     /* Busy wait, any context (machine-level delay; no blocking). */

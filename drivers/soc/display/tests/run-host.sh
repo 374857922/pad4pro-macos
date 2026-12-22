@@ -6,7 +6,7 @@ CC_BIN="${CC:-cc}"
 CXX_BIN="${CXX:-c++}"
 WARN="-Wall -Wextra -Werror"
 SAN="${SAN_FLAGS--fsanitize=address,undefined -fno-sanitize-recover=all}"
-FLAGS="$WARN $SAN"
+FLAGS="$WARN $SAN -Idrivers/soc/gpu"
 
 python3 drivers/soc/display/dpu/board-header.py boards/erhai/board.toml "$OUT/ErhaiDpuBoard.h"
 
@@ -130,9 +130,9 @@ $CXX_BIN -std=c++20 -O1 -pthread $FLAGS -Idrivers/soc/display \
   drivers/soc/display/tests/swap-timeline.cpp -o "$OUT/swap-timeline"
 "$OUT/swap-timeline"
 
-$CXX_BIN -std=c++20 -O1 $FLAGS -Idrivers/soc/gpu -I"drivers/soc/display/NativeGopDisplay" \
-  drivers/soc/display/tests/display-hold.cpp -o "$OUT/display-hold"
-"$OUT/display-hold"
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/NativeGopDisplay" \
+  drivers/soc/display/tests/swap-points.cpp -o "$OUT/swap-points"
+"$OUT/swap-points"
 
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_clean_host.cpp" -o "$OUT/dpu_clean_host"
