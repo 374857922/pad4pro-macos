@@ -1435,6 +1435,17 @@ def read_builtin_pack():
     return runpy.run_path(str(REPO / 'tools/build-support/turnip.py'))['read_builtin_pack']()
 
 
+def metal_backend(output, inputs):
+    """The static libraries of the native Metal driver that come from Mesa: metal-backend/driver and metal-backend/compiler."""
+    backend = runpy.run_path(str(REPO / 'tools/build-support/metal_backend.py'))
+    directory = output / 'metal-backend'
+    directory.mkdir(parents=True, exist_ok=True)
+    store = directory / 'store'
+    checkout('mesa', backend['PIN'], inputs, store)
+    backend['prepare'](store, directory / 'mesa')
+    graphics_compile(output, inputs, 'metal_backend.py', container_image(inputs, output))
+
+
 def graphics_versions(builtin_pack=None, *, image=''):
     """What the Metal bridge, Turnip and the signed graphics products are built from. A product
     whose stamp differs is rebuilt; an existing file alone does not make it current."""
@@ -1713,7 +1724,7 @@ def main():
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'metal-backend', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1905,6 +1916,9 @@ def _dispatch(args, output, inputs, mode, data_size):
         return
     if args.target == 'metal':
         metal(output, inputs)
+        return
+    if args.target == 'metal-backend':
+        metal_backend(output, inputs)
         return
     if args.target == 'volumes':
         builder = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))
