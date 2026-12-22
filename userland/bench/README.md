@@ -29,6 +29,7 @@ Sm8750Thermal 的 `kern.erhai_cpu.mode`：0 恢复启动档，1 固定档，2 �
 同一次构建也生成下面的 Metal 工具。它们只用公开的 Metal API，默认测系统的设备；加 `--driver 某驱动.bundle` 时在本进程内装载那个驱动来测，不影响系统正在用的：
 
 - `erhai-metal-conformance [用例或组…]`（源码在 `tests/metal/conformance/`）：检查设备的行为是否与 Metal 的文档一致。每个用例自己算出期望值，在单独的进程里运行，崩溃或超时只算它自己失败；每个用例输出一行 `PASS` 或 `FAIL` 和原因，任何一项失败则退出码为 1。`--list` 列出用例。`fault` 组故意让 GPU 挂起或访问非法地址，点名才运行。设备答不支持的功能，要求创建时返回带原因的错误。
+- `erhai-metal-bench [submits|encoding|passes|pipelines]`（源码在 `metal/`）：一次同步提交在录制、提交、GPU、唤醒各段用的时间；多一次绘制或派发的 CPU 与 GPU 时间；多一个渲染通道的 GPU 时间；管线第一次编译、同一进程再建、另一进程再建各用多久。每行是中位数、5% 与 95% 分位和样本数。比较前先固定 GPU 频率，`clock` 行计时一段固定的运算，频率变了它就变。没有阶段计数器的设备不能直接问单个通道的时间，`passes` 用五个相同通道与一个通道的差来算。
 
 同一次构建也生成 [Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 的测量工具，原样放在 `snapdragon-hackintosh/`（见其 `ORIGIN.toml`），结果可与它公布的 Snapdragon X Elite 数据对比：
 

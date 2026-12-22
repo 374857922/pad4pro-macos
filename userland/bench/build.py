@@ -40,6 +40,7 @@ conformance=root.parents[1]/'tests/metal/conformance'
 run(sys.executable,conformance/'host/check_shaders.py',cc+'++')
 device=root/'metal/MetalDevice.mm'
 programs={
+    'erhai-metal-bench':[device,root/'metal/Benchmark.mm'],
     'erhai-metal-conformance':[device,*sorted(f for d in (conformance,conformance/'cases') for f in d.iterdir() if f.suffix in ('.mm','.cpp'))],
 }
 def compile_metal(source):
