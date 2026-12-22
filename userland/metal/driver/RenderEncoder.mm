@@ -398,6 +398,7 @@ STAGE(Fragment, _fragment)
             factors.patchStride = perPatch ? bytes : 0;
             if (!perInstance) factors.instanceStride = 0;
             if (!_pipeline->_scalesFactors) factors.scale = 1;
+            factors.most = _pipeline->_mostFactor;
             if (_factorMemory) [self use:_factorMemory by:UnitVertex written:false];
         }
         [self bindVertexBuffers];

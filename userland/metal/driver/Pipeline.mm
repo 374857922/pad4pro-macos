@@ -216,6 +216,7 @@ private:
     }
     _factorStep = descriptor.tessellationFactorStepFunction;
     _scalesFactors = descriptor.tessellationFactorScaleEnabled;
+    _mostFactor = float(descriptor.maxTessellationFactor);
     return self;
 }
 

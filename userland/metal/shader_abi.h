@@ -63,7 +63,7 @@ struct TessellationFactors {
     uint64_t address;
     uint32_t instanceStride, patchStride;
     float scale;
-    uint32_t zero;
+    float most;                    // where Metal clamps the scaled factors: maxTessellationFactor
 };
 
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the

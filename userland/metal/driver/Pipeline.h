@@ -27,6 +27,7 @@ struct VertexBuffers {
     shader::Tessellation _tessellation;
     MTLTessellationFactorStepFunction _factorStep;
     bool _scalesFactors;
+    float _mostFactor;
     uint8_t _usedColors;                               // the colour attachments its fragments read or may write
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
