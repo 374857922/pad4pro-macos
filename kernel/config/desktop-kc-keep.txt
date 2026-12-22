@@ -25,6 +25,9 @@ com.apple.driver.DiskImages.ReadWriteDiskImage
 com.apple.driver.DiskImages.UDIFDiskImage
 com.apple.iokit.IOUSBHostFamily
 com.apple.driver.usb.AppleUSBXHCI
+com.apple.driver.usb.AppleUSBHostiOSDevice
+com.apple.driver.usb.cdc.acm
+com.apple.driver.AppleUSBAudio
 com.apple.driver.driverkit.serial
 com.apple.UVCService
 com.apple.iokit.IOSCSIBlockCommandsDevice
