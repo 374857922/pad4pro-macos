@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The GPU as the Metal driver sees it. Recording is plain Vulkan, called straight into Turnip in this image; this header has the
+// parts Vulkan has no word for. Nothing here takes a lock the caller can see, and every function may be called on any thread.
+#pragma once
+#include <IOKit/IOKitLib.h>
+#include <mach/mach_time.h>
+#include <span>
+#include "../shader_abi.h"
+
+namespace adreno {
+
+struct Limits {
+    uint64_t workingSetBytes, maxBufferBytes;
+    uint32_t linearTextureAlignment;                   // bytes, of address and row
+    bool cachedMemory;                                 // Storage::Cached exists
+};
+
+struct Device {
+    VkPhysicalDevice physical;
+    VkDevice handle;
+    VkPipelineLayout layout;                           // of every pipeline: the heap and the push constants of shader_abi.h
+    Limits limits;
+};
+
+// The process's device, opened on the first call; null when the kernel has none.
+Device *open(io_service_t accelerator);
+
+// ---- memory
+
+enum class Storage : uint8_t { Private, Shared, Cached, Memoryless };   // Shared is write-combined for the CPU, Cached is not
+
+struct Allocation {
+    VkDeviceMemory memory;
+    VkDeviceSize offset, bytes;
+    uint64_t address;
+    void *contents;                                    // null for Private and Memoryless
+};
+
+// Small requests share memory; large ones have their own. free may be called while the GPU still uses the memory.
+bool allocate(Device *, VkDeviceSize bytes, VkDeviceSize alignment, Storage, Allocation *);
+bool importSurface(Device *, uint32_t surfaceID, Allocation *);
+bool importPages(Device *, void *pages, VkDeviceSize bytes, Allocation *);
+void free(Device *, const Allocation &);
+enum class Purgeable : uint8_t { Keep, Volatile, Empty };
+Purgeable setPurgeable(Device *, const Allocation &, Purgeable);        // the state it was in; own allocations only
+
+// ---- the heap of shader_abi.h
+
+uint32_t reserveTexture(Device *);
+uint32_t reserveSampler(Device *, const shader::SamplerState &);        // equal samplers share a slot
+void writeTexture(Device *, uint32_t slot, VkImageView sampled, VkImageView writable);
+void writeTexelBuffer(Device *, uint32_t slot, uint64_t address, VkDeviceSize bytes, VkFormat);
+void releaseSlot(Device *, uint32_t slot);
+
+// ---- shaders
+
+struct ShaderCode;
+ShaderCode *loadShader(Device *, std::span<const uint8_t> code);        // one hardware stage of a CompiledStage
+void freeShader(Device *, ShaderCode *);
+// Chain it to a VkPipelineShaderStageCreateInfo whose module is null.
+struct ShaderLink { VkStructureType sType; const void *pNext; void *shader; };
+ShaderLink link(ShaderCode *);
+
+// ---- recording
+
+// A command buffer with the heap bound, ready for vkCmd calls; it returns to the pool of the thread that ends up freeing it.
+VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *);
+void recycle(Device *, VkCommandBuffer);               // once its submission is done or abandoned
+
+struct Dispatch {
+    uint32_t threadsPerThreadgroup[3];
+    uint32_t threadgroups[3];                          // or, when indirect is set, read from there
+    uint32_t threadsPerGrid[3];                        // when not zero: a grid that need not be whole threadgroups
+    uint64_t indirect;
+    uint32_t threadgroupBytes;                         // all threadgroup memory, the function's own included
+};
+void dispatch(VkCommandBuffer, const Dispatch &);
+
+// ---- running
+
+struct Queue;
+Queue *makeQueue(Device *);
+void freeQueue(Device *, Queue *);
+
+struct Event;                                          // a timeline; other processes may share it
+Event *makeEvent(Device *, uint64_t value);
+Event *openEvent(Device *, mach_port_t);
+mach_port_t exportEvent(Device *, Event *);
+uint64_t value(const Event *);
+void signal(Device *, Event *, uint64_t value);
+void freeEvent(Device *, Event *);
+
+struct EventPoint { Event *event; uint64_t value; };
+struct SurfaceUse { VkDeviceMemory surface; bool written; };
+
+// Submits on the calling thread and returns the queue's value once this work is done, or zero when the kernel refused it.
+uint64_t submit(Device *, Queue *, std::span<const VkCommandBuffer>, std::span<const SurfaceUse>, std::span<const EventPoint> waits,
+                std::span<const EventPoint> signals);
+
+uint64_t completed(const Queue *);                     // read from memory, no system call
+uint64_t newestFault(const Queue *);                   // the newest value whose work hung or faulted
+bool wait(Device *, const Queue *, uint64_t value, uint64_t deadline);  // mach_absolute_time; false when it passes
+bool lost(const Device *);
+
+}  // namespace adreno

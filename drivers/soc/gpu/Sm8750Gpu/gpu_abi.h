@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef GPU_ABI_H
+#define GPU_ABI_H
+#include <stdint.h>
+
+/* The GPU driver's interface to user space. Three objects: memory (Bo), a timeline (Event) and a stream of jobs (Queue, which is
+ * itself a timeline). A handle names one of them within one connection. A field documented as zero is refused when it is not. */
+enum { GpuOpenType = 0x4133 };
+
+enum GpuMethod {               /* input -> output */
+    GpuMethodInfo,             /* none -> GpuInfo */
+    GpuMethodBoCreate,         /* GpuBoCreate -> GpuBoCreated */
+    GpuMethodBoState,          /* GpuBoState -> GpuBoState, the state it was in */
+    GpuMethodQueueCreate,      /* none -> GpuQueueCreated */
+    GpuMethodEventCreate,      /* GpuEventCreate -> GpuEventCreated */
+    GpuMethodEventExport,      /* GpuHandle -> GpuPort */
+    GpuMethodEventSignal,      /* GpuPoint -> none */
+    GpuMethodSubmit,           /* GpuSubmit and its arrays -> GpuSubmitted */
+    GpuMethodWait,             /* GpuWait and its points -> none; Success, Timeout, or Aborted when the connection closes */
+    GpuMethodClose,            /* GpuHandle -> none */
+    GpuMethodCount
+};
+enum { GpuMaxInput = 4096 };   /* what IOKit copies inline */
+
+struct GpuHandle { uint64_t handle; };
+struct GpuPort { uint32_t name, zero; };             /* a Mach send right in the caller's task */
+struct GpuPoint { uint64_t handle, value; };         /* of an Event or a Queue: reached once its value is at least this */
+
+/* Mapped read only into the task at open: everything a client polls. */
+enum { GpuPageBytes = 16384, GpuPageSlots = (GpuPageBytes - 64) / 8 };
+struct GpuPage {
+    uint32_t lost;                                   /* nonzero: the GPU is gone for good and every wait ends */
+    uint32_t zero;
+    uint64_t gpu_ticks, cpu_ticks;                   /* one instant on the GPU's counter and on mach_absolute_time, both 19.2 MHz */
+    uint64_t reserved[5];
+    uint64_t slots[GpuPageSlots];                    /* release-stored before anyone is woken */
+};
+struct GpuInfo {
+    uint32_t chip_id, flags;                         /* GpuInfoCached */
+    uint64_t page;                                   /* GpuPage in the caller's address space */
+    uint64_t gmem_base, uche_trap_base;
+    uint32_t gmem_bytes, highest_bank_bit;
+    uint32_t ubwc_swizzle, ubwc_version, macrotile_mode, zero;
+    uint64_t max_bo_bytes, budget_bytes;             /* budget: recommendedMaxWorkingSetSize */
+};
+enum { GpuInfoCached = 1 };                          /* GpuBoCached is available */
+
+enum GpuBoSource {
+    GpuBoNew,                                        /* zeroed pages; object is zero */
+    GpuBoSurface,                                    /* object is an IOSurfaceID the task may look up, bytes is zero. The pages are wired
+                                                      * only while an unfinished job names it, once for every task */
+    GpuBoPages                                       /* object is a page-aligned address in the task; these very pages, whatever the
+                                                      * task later maps there */
+};
+enum {
+    GpuBoCached = 1,                                 /* New: CPU write-back and the GPU snoops. Otherwise CPU write-combined */
+    GpuBoNoCpu = 2,                                  /* New: no CPU mapping */
+    GpuBoGpuReadOnly = 4,
+    GpuBoUnbacked = 8                                /* New: an address only, in state Empty (memoryless, purgeable) */
+};
+struct GpuBoCreate { uint64_t object, bytes; uint32_t source, flags; };
+/* cpu is zero for NoCpu, Surface and Pages. After Close the memory goes once the jobs this connection had submitted are done. */
+struct GpuBoCreated { uint64_t handle, iova, cpu, bytes; };
+
+enum GpuBoStateValue { GpuBoKeep, GpuBoVolatile, GpuBoEmpty };   /* MTLPurgeableState; leaving Empty backs the object again */
+struct GpuBoState { uint64_t handle; uint32_t state, zero; };
+
+/* value_slot: the newest job done. fault_slot: the newest job skipped because it hung or faulted the GPU, stored before value_slot
+ * passes it. A skipped job still signals. */
+struct GpuQueueCreated { uint64_t handle; uint32_t value_slot, fault_slot; };
+
+struct GpuEventCreate { uint64_t initial; uint32_t port, zero; };    /* port: an event exported by another task, or zero */
+struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
+
+/* Followed by GpuIb[ibs], GpuSurfaceUse[surfaces], GpuPoint[waits], GpuPoint[signals]; the input is exactly that long. The job runs in
+ * queue order, once its waits are reached and once earlier jobs of any process that write a surface it names are done. It names every
+ * surface it touches. A wait may name a value nobody has promised yet. */
+struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
+struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
+enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };
+struct GpuSurfaceUse { uint64_t bo; uint32_t access, zero; };
+struct GpuSubmitted { uint64_t value; };             /* the queue's value once this job is done: 1, 2, 3, ... */
+
+enum { GpuWaitAny = 1 };
+struct GpuWait { uint64_t deadline; uint32_t count, flags; };        /* mach_absolute_time, UINT64_MAX for none; then GpuPoint[count] */
+
+#ifdef __cplusplus
+static_assert(sizeof(GpuPage) == GpuPageBytes);
+static_assert(sizeof(GpuInfo) == 72 && sizeof(GpuBoCreate) == 24 && sizeof(GpuBoCreated) == 32 && sizeof(GpuBoState) == 16);
+static_assert(sizeof(GpuQueueCreated) == 16 && sizeof(GpuEventCreate) == 16 && sizeof(GpuEventCreated) == 16);
+static_assert(sizeof(GpuSubmit) == 16 && sizeof(GpuIb) == 16 && sizeof(GpuSurfaceUse) == 16 && sizeof(GpuWait) == 16);
+#endif
+#endif
