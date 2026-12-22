@@ -8,7 +8,7 @@
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # llvm mesa-vulkan-drivers, Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml
-# python3-packaging zlib1g-dev pkgconf) and rustup with a stable default.
+# python3-packaging zlib1g-dev pkgconf glslang-tools) and rustup with a stable default.
 
 [[test]]
 name = "read-only-syscfg"
@@ -1559,6 +1559,12 @@ paths = [
 run = '''
 PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/test_heap_allocated_size.py "$OUT"
 '''
+
+[[test]]
+name = "metal-backend"
+paths = ["userland/metal/backend/", "userland/metal/mesa/", "userland/metal/shader_abi.h", "drivers/soc/gpu/Sm8750Gpu/gpu_abi.h", "tests/metal/backend/", "tools/build-support/metal_backend.py", "pins/mesa.lock.toml"]
+needs = ["METAL_MESA_SOURCE"]
+run = "python3 tests/metal/backend/run.py"
 
 [[test]]
 name = "turnip-builtin-shader-pack"

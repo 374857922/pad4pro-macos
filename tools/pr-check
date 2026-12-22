@@ -1182,6 +1182,7 @@ HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 # marked macos may be missing on the host of a release.
 INPUTS = {
     'MESA_SOURCE': {'pin': ('pins/kernel-build.lock.toml', 'mesa'), 'about': 'a git store of the pinned Mesa commit'},
+    'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of the native Metal driver's Mesa commit"},
     'METAL2VULKAN_SOURCE': {'pin': ('pins/metal2vulkan.lock.toml', 'source'),
                             'about': 'a git store of the pinned metal2vulkan commit'},
     'BUILD': {'about': 'tools/build output: its driver inputs hold the Metal headers of the macOS SDK, which Apple '
