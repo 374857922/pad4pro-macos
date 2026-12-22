@@ -259,6 +259,10 @@ Native build inputs
   Thxsry/unixnu-elden f1609a8417ad34aabbedb9244040832be232663d
   (turnip-r41-p4-tile-cull-load-store-pred; MIT; Thxsry) as a reference
   for reusing Mesa's geometric visibility test.
+  The native Metal driver's backend builds Mesa (MIT)
+  410402205e4a54f6b596f30afbfa48903b2a574b with the series in
+  userland/metal/mesa (MIT). Three of its patches take changes from the
+  series above, by Leo Zhang, HuJK and Thxsry, and name them.
 
   Graphics and userland arm64e linking runs natively on Linux inside the
   container using cctools-port ld64-957.1 and apple-libtapi 1600.0.11.8.

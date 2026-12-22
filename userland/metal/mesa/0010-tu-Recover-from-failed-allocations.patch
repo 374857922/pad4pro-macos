@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:01:18 +0800
+Subject: [PATCH] tu: Recover from failed allocations
+
+- A command stream that failed left its cursor in the fail sink: another
+  stream took entries from there, and a reset kept recording into it.
+- The private memory and visibility stream BOs were freed before their
+  replacements were allocated, and stayed in the device when that failed.
+
+The first is after HuJK.
+Origin: https://github.com/Droid-VM/UniXNU 527b8b7a31192df14b96d10a70c339845ed2cd12
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cs.cc     | 11 +++++++++++
+ src/freedreno/vulkan/tu_queue.cc  |  4 ++++
+ src/freedreno/vulkan/tu_shader.cc |  2 ++
+ 3 files changed, 17 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 57508f8..0387c7c 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -275,6 +275,12 @@ tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target)
+    assert(cs->mode == TU_CS_MODE_GROW);
+    assert(target->mode == TU_CS_MODE_GROW);
+ 
++   /* A failed stream's cursor is in the fail sink, not in its own BO. */
++   if (cs->status == VK_SUCCESS && target->status != VK_SUCCESS)
++      tu_cs_fail(cs, target->status);
++   if (cs->status != VK_SUCCESS)
++      return cs->status;
++
+    if (!tu_cs_is_empty(cs))
+       tu_cs_add_entry(cs);
+ 
+@@ -548,6 +554,11 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
+ void
+ tu_cs_reset(struct tu_cs *cs)
+ {
++   if (cs->status != VK_SUCCESS) {
++      /* Out of the fail sink; tu_cs_set_writeable() did nothing since. */
++      cs->start = cs->cur = cs->reserved_end = cs->end = NULL;
++      cs->writeable = false;
++   }
+    cs->status = VK_SUCCESS;
+ 
+    if (cs->mode == TU_CS_MODE_EXTERNAL) {
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 87f9195..c7757ce 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -201,6 +201,10 @@ resolve_vis_stream_patchpoints(struct tu_queue *queue,
+                               dev->vis_stream_size * dev->vis_stream_count, 
+                               TU_BO_ALLOC_INTERNAL_RESOURCE,
+                               "visibility stream");
++      if (result != VK_SUCCESS) {
++         dev->vis_stream_bo = NULL;
++         dev->vis_stream_size = 0;
++      }
+    }
+ 
+    bo = dev->vis_stream_bo;
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 5346bb6..853f02d 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3240,6 +3240,8 @@ tu_setup_pvtmem(struct tu_device *dev,
+       VkResult result = tu_bo_init_new(dev, NULL, &pvtmem_bo->bo, total_size,
+                                        TU_BO_ALLOC_INTERNAL_RESOURCE, "pvtmem");
+       if (result != VK_SUCCESS) {
++         pvtmem_bo->bo = NULL;
++         pvtmem_bo->per_fiber_size = 0;
+          mtx_unlock(&pvtmem_bo->mtx);
+          return result;
+       }

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Applied in this order to the Mesa of pins/mesa.lock.toml by tools/build-support/metal_backend.py.
+0001-tu-Compile-shaders-without-a-device.patch
+0002-tu-Build-without-the-shader-compiler.patch
+0003-tu-Add-a-Darwin-kernel-backend-that-lives-out-of-tre.patch
+0004-tu-Take-a-workgroup-s-size-and-shared-memory-at-disp.patch
+0005-tu-Keep-where-descriptor-set-0-s-base-was-recorded.patch
+0006-tu-Order-draws-whose-shader-reads-its-attachments.patch
+0007-tu-autotune-Tune-a-compositor-s-passes.patch
+0008-tu-Skip-tiles-outside-of-the-render-area.patch
+0009-fdl-Do-not-swap-linear-mutable-images-twice.patch
+0010-tu-Recover-from-failed-allocations.patch
