@@ -1239,6 +1239,9 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         args += f' erhai-reset-after={reset_after}'
     else:
         args += ' erhai-boot-guard=180 erhai-boot-guard-exec=WindowServer erhai-reset-to=normal'
+    # dmesg reaches back to the start of the boot; the 128 KiB default loses it within minutes. 1 MiB is XNU's largest
+    # (bsd/sys/msgbuf.h MAX_MSG_BSIZE).
+    args += ' msgbuf=1048576'
     if boot_args:
         args = merge_boot_args(args, boot_args)
     return args
