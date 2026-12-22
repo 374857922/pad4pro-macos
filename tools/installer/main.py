@@ -310,7 +310,8 @@ class Installer:
         Returns False when linux_rootfs holds no valid switch archive."""
         try:
             self.channel.run('installer-device android-archive')
-        except RuntimeError:
+        except RuntimeError as error:
+            print(f'linux_rootfs has no Android switch archive: {error}'.strip(), flush=True)
             return False
         try:
             for name in TRIPLET:

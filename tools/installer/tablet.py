@@ -37,7 +37,8 @@ STATE = DIR + '/state.json'
 BACKUP = DIR + '/backup'
 SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
-ESP_MOUNT = '/run/esp'
+# Not the /run/esp a host's tools/install mounts through installer-server in the same session.
+ESP_MOUNT = '/run/setup-esp'
 # The installer environment the boot menu entry starts (erhai-self-image --esp).
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
@@ -76,6 +77,19 @@ def menu_entry():
 def assets():
     """Where this version's release assets are, as the environment records it; None leaves the published release."""
     return json.loads(RELEASE.read_text()).get('assets') if RELEASE.is_file() else None
+
+def attribute(path):
+    """A sysfs attribute's text, '' where it cannot be read: qcom_battmgr's reads fail with EAGAIN while the ADSP is
+    down, which Python's buffered reader turns into a TypeError."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            return os.read(fd, 4096).decode().strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return ''
+
 
 class Events:
     """What the setup server shows; the transactions call it as they go."""
@@ -144,12 +158,11 @@ class TabletInstaller(main.Installer):
         battery, charging = None, False
         root = self.path('/sys/class/power_supply')
         for supply in sorted(root.iterdir()) if root.is_dir() else ():
-            kind = (supply / 'type').read_text().strip() if (supply / 'type').is_file() else ''
-            if kind == 'Battery' and (supply / 'capacity').is_file():
-                battery = int((supply / 'capacity').read_text())
-                status = (supply / 'status').read_text().strip() if (supply / 'status').is_file() else ''
-                charging = charging or status in ('Charging', 'Full')
-            elif (supply / 'online').is_file() and (supply / 'online').read_text().strip() == '1':
+            if attribute(supply / 'type') == 'Battery':
+                capacity = attribute(supply / 'capacity')
+                battery = int(capacity) if capacity else battery
+                charging = charging or attribute(supply / 'status') in ('Charging', 'Full')
+            elif attribute(supply / 'online') == '1':
                 charging = True
         return battery, charging
 
@@ -167,7 +180,7 @@ class TabletInstaller(main.Installer):
 
     @contextmanager
     def esp(self, write=False, table=None):
-        """The ESP mounted at /run/esp for the duration."""
+        """The ESP mounted at ESP_MOUNT for the duration."""
         if write:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat -o {"rw" if write else "ro"} '

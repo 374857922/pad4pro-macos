@@ -19,12 +19,14 @@ import traceback
 import urllib.request
 
 import tablet
-from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, plan
+from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
 
 RELEASE = Path('/opt/erhai/release.json')
 UI = '/bin/erhai-installer-ui'
 # Init returns the tablet to fastboot after a while without a mark: each user action and progress update makes one.
 MARK = '/bin/installer-mark'
+# installer-server leaves this once a computer has run a command in this session.
+HOST = '/run/installer-host'
 STEPS = {
     'install': ('check', 'partition', 'download', 'assemble', 'boot'),
     'reinstall-macos': ('check', 'partition', 'download', 'assemble', 'boot'),
@@ -399,6 +401,8 @@ class Server(tablet.Events):
         self.progress = self.new_progress()
         self.send(self.progress.message())
         try:
+            need(not self.probe.path(HOST).exists(), 'A computer is working on this tablet over USB (tools/install). '
+                 'Finish there, or restart the tablet to install here')
             with contextlib.redirect_stdout(self.log):
                 options = dict(self.options, events=self)
                 options['layout'] = self.layout

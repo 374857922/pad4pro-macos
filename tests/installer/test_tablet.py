@@ -51,7 +51,7 @@ class Stop(Exception):
 
 class Tablet:
     """A tablet's storage and kernel interfaces as files under ROOT: partitions in dev/, their names in
-    sys/class/block, each ESP's files in espfs/<device>, mounted by a symlink at run/esp."""
+    sys/class/block, each ESP's files in espfs/<device>, mounted by a symlink at tablet.ESP_MOUNT."""
 
     def __init__(self, root, table, boot, aux):
         self.root = Path(root)
@@ -143,7 +143,7 @@ class FakeShell(LocalSerial):
             command = shlex.join(words)
         if command == 'installer-device inspect':
             words_ = t.root.joinpath('proc/cmdline').read_text().strip()
-            mounted = '/dev/sda1 /run/esp vfat rw 0 0\n' if (self.root / 'run/esp').is_symlink() else ''
+            mounted = f'/dev/sda1 {tablet.ESP_MOUNT} vfat rw 0 0\n' if self.path(tablet.ESP_MOUNT).is_symlink() else ''
             return (f'MODEL=OnePlus Pad 2 Pro\nCMDLINE={words_}\nSECTOR=4096\nTABLE\n' + host.captured(t.table) +
                     '\nMOUNTS\nproc /proc proc rw 0 0\n' + mounted)
         if command == 'installer-device boot-info':
@@ -162,7 +162,8 @@ class FakeShell(LocalSerial):
             t.events.append(('next-boot', words[2]))
             return ''
         if words[0] in ('sync', 'mkdir') and words[-1] == tablet.ESP_MOUNT:
-            (self.root / 'run/esp').mkdir(parents=True, exist_ok=True) if not (self.root / 'run/esp').is_symlink() else None
+            if not self.path(tablet.ESP_MOUNT).is_symlink():
+                self.path(tablet.ESP_MOUNT).mkdir(parents=True, exist_ok=True)
             return ''
         if words[0] == 'sync':
             return ''
@@ -700,6 +701,20 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(fb.variable('unlocked'), 'yes')
 
 
+    def test_unreadable_battery_attributes_leave_the_charge_unknown(self):
+        t = self.tablet()
+        battery = t.root / 'sys/class/power_supply/battery'
+        for name in ('capacity', 'status'):
+            # A read that fails, as battmgr's do while the ADSP is down: the file is there.
+            (battery / name).unlink()
+            (battery / name).mkdir()
+        app = self.installer(t, 'install', 'macos')
+        self.assertEqual(app.power(), (None, False))
+        app.check_power()
+        (t.root / 'sys/class/power_supply/usb/online').write_text('1\n')
+        self.assertEqual(app.power(), (None, True))
+
+
 def collapse(items):
     out = []
     for item in items:
@@ -917,6 +932,16 @@ class Protocol(unittest.TestCase):
         self.assertIn('HTTP 404', error['detail'])
         server.handle(dict(action='back'))
         self.assertEqual(json.loads(sent[-1])['screen'], 'confirm')
+        # A computer that drives the tablet over USB keeps this side from writing.
+        driven = shell.path(setup.HOST)
+        driven.touch()
+        before = list(t.events)
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual((json.loads(sent[-1])['screen'], t.events), ('error', before))
+        self.assertIn('over USB', json.loads(sent[-1])['detail'])
+        server.handle(dict(action='back'))
+        driven.unlink()
         server.handle(dict(action='confirm'))
         server.worker.join()
         self.assertEqual((json.loads(sent[-1])['screen'], json.loads(sent[-1])['reserved']), ('done', []))
