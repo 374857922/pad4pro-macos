@@ -102,7 +102,7 @@
 | 状&#8288;态 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;功&#8288;能&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | 说明 |
 | :---: | --- | --- |
 | ✅ | 音频 | 六扬声器播放；内置双麦克风录音，48 kHz 双声道 |
-| 🟡 | 相机 | 前摄是系统摄像头，FaceTime、Photo Booth、浏览器等应用均可调用；后摄只能通过 ErhaiCamera 应用拍照；固定焦点 |
+| 🟡 | 相机 | 前后摄像头都是系统摄像头，FaceTime、Photo Booth、浏览器等应用均可选择，默认用前摄；同一时间只能使用其中一颗；固定焦点 |
 | ✅ | 手电筒 | 在终端运行 `erhai-torch on` 开启，`erhai-torch off` 关闭，无需管理员权限 |
 | ✅ | 视频播放 | H.264、HEVC（8 位、10 位）、VP9 与 AV1 硬件解码，含 4K，经 VideoToolbox 提供给应用；Safari 默认使用，Chrome 159 及以上的 H.264 视频也走硬件解码；Chrome 158 及更早版本使用软件解码 |
 | ✅ | 视频编码 | H.264（avc1）、HEVC 8 位（hvc1）与 HEVC 10 位 Main 10（P010）硬件编码，支持 640×480 至 4K，经 VideoToolbox 提供给系统与应用 |
