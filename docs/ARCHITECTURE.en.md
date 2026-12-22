@@ -247,7 +247,7 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | Video codecs | macOS: VideoToolbox; Linux: `qcom/iris` | Iris VPU 3.5 driver attached to VideoToolbox by default: hardware decode for H.264, HEVC (8/10-bit), VP9 and AV1 plus hardware encode for H.264 and HEVC (8/10-bit); Chrome 158 or earlier decodes in software | `drivers/soc/video/`, `userland/video-service/` |
 | External displays | Linux: `drm/msm/dp`, `phy-qcom-qmp-combo` | USB-C port state is available; actual DP link training and external scanout remain unimplemented | `drivers/soc/dp/` |
 | Cameras | macOS: CoreMediaIO, AVFoundation; Linux: `qcom/camss`, `sc1300cs`, `sc820cs` | The front camera is registered as a system camera through a CoreMediaIO extension (`ErhaiCameraExtension`) that any app can use, at 30 fps with 50/60 Hz anti-banding; fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; the rear camera is not in the system and there is no autofocus | `drivers/soc/camera/`, `userland/camera/`, `userland/camera-extension/` |
-| Torch | Linux: `leds-qcom-flash` | First rear LED pair lit steady at its rated 500 mA (second LED pair is open on this board), derated by the module temperature at turn-on; controlled with `erhai-torch` | `drivers/soc/torch/`, `userland/torch/` |
+| Torch | Linux: `leds-qcom-flash` | Both rear LED pairs lit steady at their rated 500 mA each (the second pair reads open on the maintainer's tablet, where only the first lights), derated by the module temperature at turn-on; controlled from the status panel and with `erhai-torch`, by root and the console user | `drivers/soc/torch/`, `userland/torch/` |
 
 ## Names
 
