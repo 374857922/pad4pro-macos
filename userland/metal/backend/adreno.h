@@ -29,23 +29,28 @@ Device *open(io_service_t accelerator);
 
 enum class Storage : uint8_t { Private, Shared, Cached, Memoryless };   // Shared is write-combined for the CPU, Cached is not
 
+struct Block;                                          // memory that small allocations share
+
 struct Allocation {
     VkDeviceMemory memory;
     VkDeviceSize offset, bytes;
     uint64_t address;
-    void *contents;                                    // null for Private and Memoryless
+    void *contents;                                    // null for Private, Memoryless and surfaces
+    Block *block;                                      // null for an allocation with its own memory
 };
 
-// Small requests share memory; large ones have their own. free may be called while the GPU still uses the memory.
+// Zeroed. Small requests share memory; large ones have their own. free may be called while the GPU still uses the memory.
 bool allocate(Device *, VkDeviceSize bytes, VkDeviceSize alignment, Storage, Allocation *);
 bool importSurface(Device *, uint32_t surfaceID, Allocation *);
 bool importPages(Device *, void *pages, VkDeviceSize bytes, Allocation *);
 void free(Device *, const Allocation &);
 enum class Purgeable : uint8_t { Keep, Volatile, Empty };
-Purgeable setPurgeable(Device *, const Allocation &, Purgeable);        // the state it was in; own allocations only
+// The state it was in: always Keep for an allocation that shares its memory. Not for imports.
+Purgeable setPurgeable(Device *, const Allocation &, Purgeable);
 
 // ---- the heap of shader_abi.h
 
+// No slot is ever zero: it reads as an unbound texture, and is the answer when there is no memory.
 uint32_t reserveTexture(Device *);
 uint32_t reserveSampler(Device *, const shader::SamplerState &);        // equal samplers share a slot
 void writeTexture(Device *, uint32_t slot, VkImageView sampled, VkImageView writable);
@@ -63,7 +68,7 @@ ShaderLink link(ShaderCode *);
 
 // ---- recording
 
-// A command buffer with the heap bound, ready for vkCmd calls; it returns to the pool of the thread that ends up freeing it.
+// A command buffer with the heap bound, ready for vkCmd calls, or null without memory. It is submitted once.
 VkCommandBuffer begin(Device *, VkCommandBufferLevel, const VkCommandBufferInheritanceInfo *);
 void recycle(Device *, VkCommandBuffer);               // once its submission is done or abandoned
 
@@ -93,13 +98,16 @@ void freeEvent(Device *, Event *);
 struct EventPoint { Event *event; uint64_t value; };
 struct SurfaceUse { VkDeviceMemory surface; bool written; };
 
-// Submits on the calling thread and returns the queue's value once this work is done, or zero when the kernel refused it.
+// Submits on the calling thread and returns the queue's value once this work is done, or zero when the kernel refused it. Without
+// command buffers the work is done as soon as its waits are.
 uint64_t submit(Device *, Queue *, std::span<const VkCommandBuffer>, std::span<const SurfaceUse>, std::span<const EventPoint> waits,
                 std::span<const EventPoint> signals);
 
 uint64_t completed(const Queue *);                     // read from memory, no system call
 uint64_t newestFault(const Queue *);                   // the newest value whose work hung or faulted
-bool wait(Device *, const Queue *, uint64_t value, uint64_t deadline);  // mach_absolute_time; false when it passes
+bool wait(Device *, const Queue *, uint64_t value, uint64_t deadline);  // mach_absolute_time; false when it passes or the GPU is lost
+bool wait(Device *, const Event *, uint64_t value, uint64_t deadline);  // the same
+uint64_t hostTime(const Device *, uint64_t timestamp);                  // of what vkCmdWriteTimestamp2 wrote, as mach_absolute_time
 bool lost(const Device *);
 
 }  // namespace adreno

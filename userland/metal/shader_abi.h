@@ -9,6 +9,16 @@
 
 namespace shader {
 
+// The GPU that shaders are compiled for. The backend opens no other.
+constexpr uint32_t chipID = 0x44050001;                // SM8750's Adreno 830
+constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
+
+// What Metal's compiler service hands the plug-in: serialized bitcode (bit 8) of this version, in which it has already written the
+// fetch of tessellation control points (3 and 4) and of a compute function's stage-in (6) as buffer reads. The hardware fetches vertex
+// attributes, so bit 2 is off; so is bit 5, for vertex outputs that the fragment function does not read to be left out.
+constexpr int bitcodeVersion = 32023;
+constexpr uint64_t serviceFlags = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 8;
+
 enum class Stage : uint8_t { Vertex, Fragment, Compute };
 
 struct Tessellation {
@@ -16,7 +26,12 @@ struct Tessellation {
     uint8_t partition;             // MTLTessellationPartitionMode
     uint8_t clockwise;
     uint8_t controlPoints;
+    bool operator==(const Tessellation &) const = default;
 };
+
+// How a colour attachment holds what the fragment function writes. Coded is BGR10_XR: r * 510 / 1023 + 384 / 1023, and its inverse where
+// the function reads the attachment. The hardware blends the codes, so blending decides what becomes of the added constant.
+enum class ColorCode : uint8_t { Plain, Coded, CodedTimesAlpha, CodedWithoutConstant };
 
 // Everything outside the function itself that its machine code depends on.
 struct CompileKey {
@@ -26,20 +41,43 @@ struct CompileKey {
     uint8_t zero;
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
-    uint16_t zeroes;
+    uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment
+    uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
+
+    constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 2 * attachment & 3); }
+    bool operator==(const CompileKey &) const = default;
 };
 static_assert(std::has_unique_object_representations_v<CompileKey>);
 
+// A texture that holds codes, not colours: a video frame or an extended range. The function samples or reads it as it lies and then
+// makes colour = matrix * (codes, 1). Codes are the texture's red, green and blue; with a second plane they are its red and then the
+// red and green of that plane, sampled at the same normalized coordinates through a linear filter. Alpha is one.
+struct TextureCodes {
+    float matrix[3][4];
+    uint32_t chroma;               // the heap slot of the second plane, or zero
+};
+
+// The half precision factors MTL{Triangle,Quad}TessellationFactorsHalf of patch p of instance i, to be multiplied by scale, are at
+// address + i * instanceStride + p * patchStride. A patch is drawn as one vertex whose index is p.
+struct TessellationFactors {
+    uint64_t address;
+    uint32_t instanceStride, patchStride;
+    float scale;
+    uint32_t zero;
+};
+
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the
 // Metal index n. The record holds, for used indices only and in this order, a GPU address per buffer (uint64_t), then a heap slot
-// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the grid.
+// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the grid, the coded textures and the
+// tessellation factors.
 struct Arguments {
     uint32_t buffers, writtenBuffers;
     uint64_t textures[2], writtenTextures[2];
     uint32_t samplers;             // bits 0-15 the API's, bits 16-31 the function's own constant samplers
     uint32_t threadgroupBuffers;
-    uint32_t readsGrid;            // three uint32_t: threads per grid
-    uint32_t zero;
+    uint32_t readsGrid;            // three uint32_t: threads per grid, or zero for a grid of whole threadgroups
+    uint32_t tessellated;          // vertex: the record has TessellationFactors
+    uint64_t codedTextures;        // a TextureCodes each
 
     constexpr uint32_t bufferOffset(unsigned n) const { return 8 * below(buffers, n); }
     constexpr uint32_t textureOffset(unsigned n) const {
@@ -48,7 +86,9 @@ struct Arguments {
     constexpr uint32_t samplerOffset(unsigned n) const { return textureOffset(128) + 4 * below(samplers, n); }
     constexpr uint32_t threadgroupOffset(unsigned n) const { return samplerOffset(32) + 4 * below(threadgroupBuffers, n); }
     constexpr uint32_t gridOffset() const { return threadgroupOffset(32); }
-    constexpr uint32_t bytes() const { return gridOffset() + (readsGrid ? 12 : 0); }
+    constexpr uint32_t codesOffset(unsigned n) const { return gridOffset() + (readsGrid ? 12 : 0) + sizeof(TextureCodes) * below(codedTextures, n); }
+    constexpr uint32_t factorsOffset() const { return (codesOffset(64) + 7) & ~7u; }
+    constexpr uint32_t bytes() const { return tessellated ? factorsOffset() + sizeof(TessellationFactors) : codesOffset(64); }
 
 private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }
@@ -59,7 +99,7 @@ constexpr uint32_t pushConstantBytes = 16;
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
 
 // One heap of 64-byte descriptors holds every texture and sampler of the process; MTLResourceID is the slot. A texture takes two
-// slots: the first to sample or read, the second to write.
+// slots: the first to sample or read, the second to write. The second shows a cube as an array of its faces.
 constexpr uint32_t heapSlotBytes = 64;
 constexpr uint32_t writableSlot(uint32_t texture) { return texture + 1; }
 
@@ -80,6 +120,7 @@ struct SamplerState {
 
 // What the compiler returns for a function: this, then the code of each hardware stage in turn.
 struct CompiledStage {
+    CompileKey key;                                    // the one it was compiled for
     Arguments arguments;
     uint32_t constantSamplers;
     SamplerState constantSampler[16];
