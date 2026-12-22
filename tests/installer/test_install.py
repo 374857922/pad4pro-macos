@@ -880,6 +880,18 @@ class Acceptance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, reason):
                 validate(replace(table, parts=parts))
 
+    def test_a_bundle_fits_an_installed_linux_area_of_another_split(self):
+        # 0.13 laid Linux out as 64 + 1 GiB: a bundle for the same total has the installed macos partition's size.
+        table = plan(original_table(), 'android-linux-macos', 0, linux_gib=65)
+        root, data = table.parts[15:17]
+        split = root.first + 64 * GIB // SECTOR
+        old = replace(table, parts=table.parts[:15] + [replace(root, last=split - 1), replace(data, first=split)] +
+                      table.parts[17:])
+        self.assertEqual(validate(old), 'linux-macos')
+        self.assertEqual(macos_bytes('android-linux-macos', linux_gib=65), old.part(MACOS_NAME).size)
+        with self.assertRaisesRegex(ValueError, 'more than the 60 GiB'):
+            plan(original_table(), 'android-linux-macos', 0, linux_gib=60)
+
     def test_existing_linux_layout_rejects_reversed_final_extent(self):
         table = installed_table()
         root, data = table.parts[15:17]
