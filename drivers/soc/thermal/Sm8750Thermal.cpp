@@ -105,17 +105,17 @@ struct MmioMap {
     }
     void close() { OSSafeReleaseNULL(map); addr = nullptr; }
 };
-// The connector thermistors' last good readings, for the charge pump driver (sm8750_thermal_connector). The lock lives
-// as long as the kernel: a reader may come at any time.
-struct ConnectorReading { int32_t milliC; uint64_t atMs; bool valid; };
-constexpr unsigned kConnectors = sizeof(adc::connectors) / sizeof(adc::connectors[0]);
-IOSimpleLock *connectorLock;
-ConnectorReading connectorReadings[kConnectors];
-void storeConnector(unsigned i, const ConnectorReading &r) {
-    IOSimpleLock *lock = __atomic_load_n(&connectorLock, __ATOMIC_ACQUIRE);
+// The connector and skin thermistors' last readings, for the charge pump driver (sm8750_thermal_thermistor). The lock
+// lives as long as the kernel: a reader may come at any time.
+struct ThermistorReading { int32_t milliC; uint64_t atMs; bool valid; };
+constexpr unsigned kConnectors = sizeof(adc::connectors) / sizeof(adc::connectors[0]), kSkin = kConnectors;
+IOSimpleLock *thermistorLock;
+ThermistorReading thermistorReadings[kConnectors + 1];
+void storeThermistor(unsigned i, const ThermistorReading &r) {
+    IOSimpleLock *lock = __atomic_load_n(&thermistorLock, __ATOMIC_ACQUIRE);
     if (!lock) return;
     IOSimpleLockLock(lock);
-    connectorReadings[i] = r;
+    thermistorReadings[i] = r;
     IOSimpleLockUnlock(lock);
 }
 void halt(thread_call_param_t, thread_call_param_t) {
@@ -154,15 +154,15 @@ bool gpuCeiling(unsigned khz) {
     return ret == kIOReturnSuccess;
 }
 }
-// The last good reading of the connector thermistor `name` (board.toml [thermal]) and its uptime in ms: 0, or -61 for
-// a channel without one (not read yet, or failed for the boot), -2 for a name that is not a connector.
-extern "C" int sm8750_thermal_connector(const char *name, int32_t *milliC, uint64_t *atMs) {
-    IOSimpleLock *lock = __atomic_load_n(&connectorLock, __ATOMIC_ACQUIRE);
-    for (unsigned i = 0; name && i < kConnectors; ++i) {
-        if (strcmp(adc::connectors[i].name, name)) continue;
+// The last reading of the skin thermistor or of the connector thermistor `name` (board.toml [thermal]) and its uptime in
+// ms: 0, or -61 for a channel without a good one, -2 for another name.
+extern "C" int sm8750_thermal_thermistor(const char *name, int32_t *milliC, uint64_t *atMs) {
+    IOSimpleLock *lock = __atomic_load_n(&thermistorLock, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; name && i <= kSkin; ++i) {
+        if (strcmp(i == kSkin ? adc::skin.name : adc::connectors[i].name, name)) continue;
         if (!lock) return -61;
         IOSimpleLockLock(lock);
-        const ConnectorReading r = connectorReadings[i];
+        const ThermistorReading r = thermistorReadings[i];
         IOSimpleLockUnlock(lock);
         if (!r.valid) return -61;
         *milliC = r.milliC;
@@ -356,7 +356,7 @@ void Sm8750Thermal::readConnectors() {
         snprintf(key, sizeof(key), "%s-status", c.name);
         setProperty(key, adc::errName(connectorErr[i]));
         snprintf(key, sizeof(key), "%s-mC", c.name);
-        storeConnector(i, {reading.milliC, nowUs(nullptr) / 1000, connectorErr[i] == adc::Err::none});
+        storeThermistor(i, {reading.milliC, nowUs(nullptr) / 1000, connectorErr[i] == adc::Err::none});
         if (connectorErr[i] == adc::Err::none) setProperty(key, uint64_t(uint32_t(reading.milliC)), 32);
         else {
             removeProperty(key);
@@ -612,8 +612,12 @@ void Sm8750Thermal::poll() {
         }
         if (adcReady) {
             err = adc.convert(adc::skin, reading);
-            if (err == adc::Err::none) setProperty("skin-mC", uint64_t(uint32_t(reading.milliC)), 32);
-            else removeProperty("skin-mC");
+            if (err == adc::Err::none) {
+                storeThermistor(kSkin, {reading.milliC, nowMs, true});
+                setProperty("skin-mC", uint64_t(uint32_t(reading.milliC)), 32);
+            } else {
+                removeProperty("skin-mC");
+            }
             if (adc.stopped != adc::Err::none) adcReady = false;
         }
         readConnectors();
@@ -678,7 +682,7 @@ void Sm8750Thermal::cleanup() {
 }
 
 bool Sm8750Thermal::prepareHardware() {
-    if (!connectorLock) __atomic_store_n(&connectorLock, IOSimpleLockAlloc(), __ATOMIC_RELEASE);
+    if (!thermistorLock) __atomic_store_n(&thermistorLock, IOSimpleLockAlloc(), __ATOMIC_RELEASE);
     for (unsigned c = 0; c < 4; ++c) {
         if (!tm[c].open(erhai::tsens[c].tm, 4096))
             IOLog("Sm8750Thermal: cannot map TSENS%u\n", c);

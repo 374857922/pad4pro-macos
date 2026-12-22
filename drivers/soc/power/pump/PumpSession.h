@@ -58,6 +58,8 @@ struct Hardware {
     int (*routeDpdm)(void *ctx, bool pump);
     // A connector NTC in milli-degrees C: 0 the battery connector, 1 the USB connector. 0 or negative.
     int (*connectorTemp)(void *ctx, unsigned which, int *mc);
+    // The thermistor under the shell in milli-degrees C. 0 or negative.
+    int (*skinTemp)(void *ctx, int *mc);
     uint64_t (*nowMs)(void *ctx);
     uint16_t (*random)(void *ctx);
 };
@@ -441,6 +443,7 @@ private:
     erhaipower::envelope::SvoocLcf lcf_;
     int curveTempBounds_[6] = {};
     unsigned thermalMa_ = 0, curveMa_ = 0;
+    unsigned shellRow_ = 0;       // of svoocShell or ppsShell
     unsigned curveIdx_ = 0;
     bool protection_ = false, responded_ = false, quiesced_ = false;
     unsigned adcOverCount_ = 0, legOverCount_ = 0;
@@ -1222,6 +1225,14 @@ private:
         high = region < 6 ? bounds[region] - 1 : 509;
         return imin(imax(temp, low), high);
     }
+    // The bus current the shell temperature allows; without a reading the cell's temperature stands in, as the vendor's does.
+    template <unsigned N>
+    unsigned shellMa(const erhaipower::envelope::ShellRow (&rows)[N], int cell, bool entering) {
+        if (entering) shellRow_ = 0;
+        int mc = 0;
+        const bool failed = hw_.skinTemp(hw_.ctx, &mc) != 0;
+        return shellLimit(rows, shellRow_, failed ? cell : erhaipower::envelope::shellTemp(cell, mc / 100));
+    }
     // Below 90 % the low-temperature transitions renegotiate; crossing warm renegotiates at any SOC.
     static bool newTemperatureSession(int old, int next, int soc) {
         if (next == old || next < 0 || next >= 510) return false;
@@ -1269,6 +1280,7 @@ private:
         curveMa_ = entering ? limit : umin(curveMa_, limit);
         thermalMa_ = thermal->steps != curve->steps ? thermal->steps[start(thermal, mv)].ma : curve->steps[0].ma;
         if (raw->steps != curve->steps) thermalMa_ = umin(thermalMa_, raw->steps[start(raw, mv)].ma);
+        thermalMa_ = umin(thermalMa_, shellMa(svoocShell, temp, entering));
         limit = umin(umin(curveMa_, thermalMa_) / 100, adapterCap_);
         // A source can keep the first ASK_CURRENT as the session ceiling.
         if (firstRequest_ && !entering) limit = umin(limit, firstRequest_);
@@ -1733,13 +1745,18 @@ private:
         pps_.sourceMa = umin(w.ppsLimitMa, kPpsMaxMa);
         pps_.cellMa = cell;
         pps_.pumpLimitMa = kPpsLegMa;
-        pps_.targetMa = umin(umin(pps_.sourceMa, cell), pps_.pumpLimitMa);
+        pps_.targetMa = ppsTarget(true);
         pps_.setMv = kPpsTargetMv;
         pps_.setMa = umin(kPpsStartMa, pps_.targetMa);
         pps_.buckOff = true;
         state_ = PpsWait;
         started_ = true;
         return PumpStatus::Idle;
+    }
+
+    unsigned ppsTarget(bool entering) {
+        return umin(umin(umin(pps_.sourceMa, pps_.cellMa), pps_.pumpLimitMa),
+                    shellMa(erhaipower::envelope::ppsShell, pps_.temp, entering));
     }
 
     // The model's side of the session on every step: a changed source (erhai_pps_update with caps_changed), a
@@ -1831,7 +1848,7 @@ private:
             pps_.ibatOverSince = 0;
         }
         pps_.cellMa = cell;
-        pps_.targetMa = umin(umin(pps_.sourceMa, cell), pps_.pumpLimitMa);
+        pps_.targetMa = ppsTarget(false);
         if (pps_.setMa > pps_.targetMa && request(int(pps_.setMv), pps_.targetMa)) {
             ppsExit("request-range", Done);
             return;

@@ -206,6 +206,7 @@ struct World {
                 return 0;
             },
             [](void *c, unsigned which, int *mc) { *mc = of(c)->temps[which]; return 0; },
+            [](void *, int *mc) { *mc = 30000; return 0; },
             [](void *c) { return of(c)->now; },
             [](void *) { return uint16_t(0x2a55); }};
     }
