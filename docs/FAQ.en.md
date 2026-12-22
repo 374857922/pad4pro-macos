@@ -14,7 +14,7 @@ How the installer tells the models apart: the project ID follows the Android bui
 | Model | Project ID | Last sector of `super` |
 | --- | --- | --- |
 | OnePlus Pad 2 Pro (OPD2413) | 24926, 24976 | 3617585 |
-| OPPO Pad 4 Pro (OPD2409) | 24924 | 3643623 |
+| OPPO Pad 4 Pro (OPD2409) | 24924, 24926, 24976 | 3643623 |
 | OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
 
 A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal.

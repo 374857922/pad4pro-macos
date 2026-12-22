@@ -2639,7 +2639,9 @@ class Acceptance(unittest.TestCase):
 
 
     def test_model_from_gpt_checked_against_project_id_and_bundle(self):
-        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'), ('opd2409', '24924'), ('opd2415', '24976'), ('opd2415', '24926')):
+        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'),
+                           ('opd2409', '24924'), ('opd2409', '24926'), ('opd2409', '24976'),
+                           ('opd2415', '24976'), ('opd2415', '24926')):
             with self.subTest(model=model, project_id=pid):
                 self.log = io.StringIO()
                 bundle, _ = self.make_bundle('macos', self.root / f'bundle-{model}', model=model)
@@ -2651,8 +2653,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.table.part('userdata').first, MODEL_SUPER_LAST[model] + 1)
                 self.assertFalse(self.writes(app))
         # The project ID must be one of the model's, the GPT tells which; a bundle is for one model.
-        for model, pid, error in (('opd2409', '24926', 'not one of the OPPO Pad 4 Pro'),
-                                  ('opd2415', '24924', 'not one of the OnePlus Pad 3'),
+        for model, pid, error in (('opd2415', '24924', 'not one of the OnePlus Pad 3'),
                                   ('opd2413', '24924', 'not one of the OnePlus Pad 2 Pro')):
             with self.subTest(model=model, project_id=pid):
                 app = self.app(action='inspect', table=model_stock_table(MODEL_SUPER_LAST[model]),

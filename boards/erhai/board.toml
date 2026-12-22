@@ -744,7 +744,7 @@ super_last_lba = 3617585
 [[variants]]
 name = "opd2409"
 product = "OPPO Pad 4 Pro"
-project_ids = ["24924"]
+project_ids = ["24924", "24926", "24976"]
 super_last_lba = 3643623
 
 # Community port, not verified by the maintainer: super from OPD2415_EDL.zip IMAGES/rawprogram0.xml, confirmed on the
