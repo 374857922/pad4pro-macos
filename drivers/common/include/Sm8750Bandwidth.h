@@ -8,11 +8,11 @@
 enum { SM8750_BANDWIDTH_DISPLAY, SM8750_BANDWIDTH_CPU0, SM8750_BANDWIDTH_CPU1, SM8750_BANDWIDTH_USERS };
 
 extern "C" {
-// average: kB/s over all channels together; peak: kB/s of each one. More is voted at once, less after 64 ms without more. From
-// any context that may wake a thread, so from a scheduler callback too unless it says PERFCONTROL_CALLOUT_WAKE_UNSAFE. The calls for
-// one user do not overlap.
+// average: kB/s over all channels together; peak: kB/s of each one. More for the display is voted at once, more for a cluster once it
+// lasted 8 ms, less after 64 ms without more. From any context that may wake a thread, so from a scheduler callback too unless it says
+// PERFCONTROL_CALLOUT_WAKE_UNSAFE. The calls for one user do not overlap.
 void sm8750_bandwidth(unsigned user, uint32_t average_kbps, uint32_t peak_kbps);
-// Returns once the DRAM has what was asked for before the call: 0, or an Sm8750Rpmh status. Thread context.
+// Returns once the DRAM has what the display asked for before the call: 0, or an Sm8750Rpmh status. Thread context.
 int sm8750_bandwidth_settle(void);
 }
 #endif

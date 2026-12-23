@@ -8,7 +8,7 @@
 static int failures;
 #define CHECK(x) do {if(!(x)) {std::printf("%s:%d: %s\n",__FILE__,__LINE__,#x);++failures;}} while(0)
 using Rate=Sm8750BandwidthRate;
-enum : uint32_t {Lowest=Sm8750BandwidthVotes::LowestPeak,Hold=Sm8750BandwidthVotes::HoldMs};
+enum : uint32_t {Lowest=Sm8750BandwidthVotes::LowestPeak,Window=Sm8750BandwidthVotes::WindowMs,Hold=Sm8750BandwidthVotes::HoldMs};
 
 /* ---- the kernel */
 
@@ -16,14 +16,16 @@ static std::atomic<uint64_t> clock_ns=1000000000;
 struct A830Call {A830CallFn function;void *self;std::atomic<bool> pending=false;std::atomic<uint64_t> deadline=0;std::atomic<unsigned> entered=0;};
 static A830Call *calls[2];                             /* at once, later */
 static unsigned made;
+static std::atomic<unsigned> woken;                    /* times a thread ran */
 uint64_t a830Now(void) {return clock_ns;}
 uint64_t a830NsToAbs(uint64_t ns) {return ns;}
 A830Call *a830CallAllocate(A830CallFn function,void *self) {return calls[made++%2]=new A830Call{function,self};}
 bool a830CallEnter(A830Call *c) {c->deadline=0;++c->entered;return c->pending.exchange(true);}
 bool a830CallEnterDelayed(A830Call *c,uint64_t deadline) {c->deadline=deadline;++c->entered;return c->pending.exchange(true);}
+bool a830CallCancel(A830Call *c) {return c->pending.exchange(false);}
 static void run()
 {
-    for(A830Call *c:calls)if(c->pending && c->deadline<=clock_ns) {c->pending=false;c->function(c->self,nullptr);}
+    for(A830Call *c:calls)if(c->pending && c->deadline<=clock_ns) {c->pending=false;++woken;c->function(c->self,nullptr);}
 }
 static void pass(unsigned ms) {for(;ms;--ms) {clock_ns+=1000000;run();}}
 
@@ -62,7 +64,7 @@ struct Quiet {
         votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});votes.need(SM8750_BANDWIDTH_CPU1,{0,Lowest});
         run();pass(Hold);
         CHECK((votes.report().sent==Rate{Panel.average,Lowest}));
-        sent.clear();calls[0]->entered=calls[1]->entered=0;
+        sent.clear();calls[0]->entered=calls[1]->entered=0;woken=0;
     }
 };
 
@@ -86,32 +88,53 @@ static void boot()
     pass(10*Hold);
     CHECK(sent.size()==2);
 }
-static void moreAtOnce()
+static void moreOnceItLasts()
 {
     Quiet q;
     q.votes.need(SM8750_BANDWIDTH_CPU1,{0,3187*4000});
-    CHECK(calls[0]->entered==1);
-    run();
+    pass(Window-1);
+    CHECK(sent.empty() && !q.votes.settle() && sent.empty());
+    pass(1);
     CHECK(sent.size()==1 && (q.votes.report().sent==Rate{Panel.average,3187*4000}) && q.votes.report().raised==1);
     /* Dips shorter than the wait, and the same step again, wake and send nothing. */
+    woken=0;
     for(unsigned i=0;i<50;++i) {
         q.votes.need(SM8750_BANDWIDTH_CPU1,{0,Lowest});pass(8);
         q.votes.need(SM8750_BANDWIDTH_CPU1,{0,3187*4000});q.votes.need(SM8750_BANDWIDTH_CPU1,{0,3187*4000});pass(8);
     }
-    CHECK(sent.size()==1 && calls[0]->entered==1 && calls[1]->entered==50);
-    /* Less, by the most that was needed while waiting; then the rest. */
+    CHECK(sent.size()==1 && !woken);
+    /* Less, by the most that lasted while waiting; then the rest. */
     q.votes.need(SM8750_BANDWIDTH_CPU1,{0,Lowest});pass(Hold/2);
-    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,2092*4000});pass(1);
+    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,2092*4000});pass(Window);
+    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3686*4000});pass(1);
     q.votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});pass(Hold/2);
     CHECK(sent.size()==2 && q.votes.report().sent.peak==2092*4000);
     pass(Hold+1);
     CHECK(sent.size()==3 && q.votes.report().sent.peak==Lowest && q.votes.report().lowered>=2);
 }
-/* A drop right after a rise does not put the rise off. */
+/* An idle desktop: a cluster is fast for 2 ms at a time. */
+static void bursts()
+{
+    Quiet q;
+    for(unsigned i=0;i<100;++i) {
+        q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3187*4000});pass(2);
+        q.votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});pass(98);
+    }
+    CHECK(sent.empty() && !woken);
+    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3187*4000});pass(20);
+    CHECK(sent.size()==1 && q.votes.report().sent.peak==3187*4000 && woken==1);
+    /* Nor do they keep a vote up. */
+    for(unsigned i=0;i<Hold/10+1;++i) {
+        q.votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});pass(8);
+        q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3187*4000});pass(2);
+    }
+    CHECK(sent.size()==2 && q.votes.report().sent.peak==Lowest);
+}
+/* A drop right after a rise that lasted does not put the rise off. */
 static void riseThenDrop()
 {
     Quiet q;
-    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3686*4000});q.votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});
+    q.votes.need(SM8750_BANDWIDTH_CPU0,{0,3686*4000});clock_ns+=Window*1000000;q.votes.need(SM8750_BANDWIDTH_CPU0,{0,Lowest});
     run();
     CHECK(sent.size()==1 && q.votes.report().sent.peak==3686*4000);
     pass(Hold);
@@ -121,7 +144,7 @@ static void sums()
 {
     Quiet q;
     q.votes.need(SM8750_BANDWIDTH_CPU0,{1000000,1353*4000});q.votes.need(SM8750_BANDWIDTH_CPU1,{2000000,1555*4000});
-    run();
+    pass(Window);
     CHECK((q.votes.report().sent==Rate{Panel.average+3000000,1555*4000}));
     /* A faster mode has its bandwidth before the switch, without waiting for the thread. */
     q.votes.need(SM8750_BANDWIDTH_DISPLAY,{6232000,800000});
@@ -134,9 +157,10 @@ static void refused()
     Quiet q;
     refusal=49;                                        /* KERN_OPERATION_TIMED_OUT */
     q.votes.need(SM8750_BANDWIDTH_CPU0,{0,2092*4000});
-    run();
+    pass(Window);
     CHECK(sent.empty() && q.votes.report().failed==1 && q.votes.settle()==Sm8750RpmhTimeout);
     refusal=0;
+    q.votes.need(SM8750_BANDWIDTH_CPU1,{0,1353*4000});     /* a word that changes nothing leaves that to come */
     pass(Hold);
     CHECK(sent.size()==1 && q.votes.report().sent.peak==2092*4000);
 }
@@ -156,7 +180,7 @@ static void sleep()
     q.votes.need(SM8750_BANDWIDTH_DISPLAY,Panel);
     CHECK(!q.votes.settle() && (q.votes.report().sent==Rate{Panel.average,1353*4000}));
 }
-/* However the reports and the sender meet, the last vote is the last need. */
+/* However the reports and the sender meet, the vote covers the last need once it lasted, and is that need in the end. */
 static void together()
 {
     Quiet q;
@@ -169,6 +193,7 @@ static void together()
         });
         for(auto &t:cluster)t.join();
         const uint32_t a=q.votes.needOf(SM8750_BANDWIDTH_CPU0).peak,b=q.votes.needOf(SM8750_BANDWIDTH_CPU1).peak;
+        clock_ns+=Window*1000000;
         CHECK(!q.votes.settle() && q.votes.report().sent.peak>=std::max(a,b));
         clock_ns+=uint64_t(Hold)*2000000;
         CHECK(!q.votes.settle() && q.votes.report().sent.peak>=std::max(a,b));
@@ -180,7 +205,7 @@ static void together()
 
 int main()
 {
-    boot();moreAtOnce();riseThenDrop();sums();refused();sleep();together();
+    boot();moreOnceItLasts();bursts();riseThenDrop();sums();refused();sleep();together();
     if(!failures)std::puts("bandwidth votes: ok");
     return failures!=0;
 }
