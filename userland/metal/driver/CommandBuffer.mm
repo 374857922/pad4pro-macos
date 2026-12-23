@@ -98,6 +98,11 @@ Timestamps &timestamps() {
 
 - (void)refuse:(SEL)method { [self fail:NSStringFromSelector(method)]; }
 
+- (NSUInteger)protectionOptions { return 0; }
+- (void)setProtectionOptions:(NSUInteger)options {
+    if (options) [self refuse:_cmd];
+}
+
 - (void)close {
     VkCommandBuffer last = VK_NULL_HANDLE;
     for (const Segment &segment : _segments)
