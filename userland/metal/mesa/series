@@ -13,4 +13,4 @@
 0011-nir-builder-Take-intrinsic-indices-from-C-20.patch
 0012-ir3-Do-not-track-the-last-use-of-special-registers.patch
 0013-ir3-tu-Fail-the-compile-instead-of-ending-the-proces.patch
-0014-ir3-Give-each-thread-of-a-compute-shader-its-own-gra.patch
+0015-tu-Keep-GMEM-blits-inside-images-without-padding.patch
