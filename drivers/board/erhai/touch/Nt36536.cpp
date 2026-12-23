@@ -1199,6 +1199,7 @@ void ErhaiTouchHID::releaseBus() {
         irqPin.mask();
         // The shared dispatcher retains its slot storage for the life of the kernel.
         __atomic_store_n(&irqPin.s->gpio1[irqPin.slot], 0u, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&irqPin.s->claimed, ~(1u << irqPin.slot), __ATOMIC_RELEASE);
         irqPin.ok = false;
     }
     ackPendingSleep();
@@ -1227,9 +1228,9 @@ void ErhaiTouchHID::releaseBus() {
     if (injectPlay) { IOFreeData(injectPlay, sizeof(InjectScript)); injectPlay = nullptr; }
     if(pen){releasePen();pen->terminate(kIOServiceSynchronous);pen->release();pen=nullptr;}
     if (configured) {
-        interrupt.regs[2]=interrupt.intr;
+        // INTR_CFG stays masked: an enabled pin without a slot would hold the line that the other drivers share.
         interrupt.regs[0]=interrupt.control;
-        for (auto &pin : bus) { pin.regs[2]=pin.intr; pin.regs[1]=pin.output; pin.regs[0]=pin.control; }
+        for (auto &pin : bus) { pin.regs[1]=pin.output; pin.regs[0]=pin.control; }
         configured=false;
     }
     OSSafeReleaseNULL(interrupt.map);
@@ -1246,8 +1247,8 @@ bool ErhaiTouchHID::start(IOService *provider) {
     penReportBuf = IOBufferMemoryDescriptor::withCapacity(sizeof(penReport), kIODirectionNone);
     if (penReportBuf) penReportBuf->setLength(sizeof(penReport));
 
-    firmware = loadImage();
-    if (!firmware) { IOLog("ErhaiTouch: missing or invalid %s\n",firmwarePath); return false; }
+    char why[160]{};
+    bool irqOk=false;
     bool ready=interrupt.open(irq);
     for (unsigned i=0; ready && i<4; ++i) ready=bus[i].open(miso+i);
     if (ready) {
@@ -1265,13 +1266,20 @@ bool ErhaiTouchHID::start(IOService *provider) {
         bus[mosi-miso].configure(1,true);
         interrupt.configure(3,false);
         __builtin_arm_dsb(0xf);
+        // This publishes the interrupt table that the keyboard, the charge pump and the pen charger match on. They must not go
+        // without because the controller or its firmware file fails below.
+        irqOk = irqPin.open("ErhaiTouch", irq, reinterpret_cast<uintptr_t>(interrupt.regs),
+                            sm8750irq::tlmm::Trigger::falling, why, sizeof why, false);
         ready = interrupt.hasDirection(false);
         for (unsigned i=0; i<4; ++i) ready &= bus[i].hasDirection(i!=0);
-        if (ready) ready=download(static_cast<const uint8_t *>(firmware->getBytesNoCopy()));
-        else IOLog("ErhaiTouch: GPIO mux/direction readback failed\n");
+        if (!ready) IOLog("ErhaiTouch: GPIO mux/direction readback failed\n");
+    }
+    if (ready) {
+        firmware = loadImage();
+        if (!firmware) IOLog("ErhaiTouch: missing or invalid %s\n", firmwarePath);
+        ready = firmware && download(static_cast<const uint8_t *>(firmware->getBytesNoCopy()));
     }
     if (!ready) { dumpPins(); releaseBus(); IOLog("ErhaiTouch: controller startup failed\n"); return false; }
-    interrupt.regs[2]=(interrupt.intr & ~0x1fu) | 0x1a;
     interrupt.regs[3]=0;
     nativeReset(nativeRouter);
     setProperty(PAT_PROPERTY, 0ULL, 32);
@@ -1301,9 +1309,6 @@ bool ErhaiTouchHID::start(IOService *provider) {
         }
     }
 
-    char why[160]{};
-    const bool irqOk = irqPin.open("ErhaiTouch", irq, reinterpret_cast<uintptr_t>(interrupt.regs),
-                                   sm8750irq::tlmm::Trigger::falling, why, sizeof why, false);
     registerTouchSysctls(this, irqOk && injectEnabled);
     const bool watchingDisplay = displayFollow.start(&ErhaiTouchHID::displayPowerChanged, this, &ErhaiTouchHID::displayPublished);
     if (!watchingDisplay) {
