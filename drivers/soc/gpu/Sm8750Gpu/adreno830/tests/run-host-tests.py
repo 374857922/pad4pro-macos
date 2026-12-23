@@ -30,8 +30,7 @@ TESTS = ROOT / 'tests'
 FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 TIER_FLAGS = ['-O1', '-g', *FLAGS[1:]]
 TIER_TESTS = {'test_a830gputier', 'test_tier_boalloc'}
-# ArmSmmu4K (the static builder) and ArmSmmu4KPaged (the on-demand tables, GPU-PAGED P0a): test_pagedvm compares them.
-SMMU_HOST = ['ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KLive', 'ArmSmmu4KStreams', 'ArmSmmu4K', 'ArmSmmu4KPaged']
+SMMU_HOST = ['ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KPaged']
 CORE = ['NativeAdrenoMemory.cpp', 'NativeAdrenoSmmuMemory.cpp']
 SUBMIT = CORE + ['NativeAdrenoVm.cpp', 'NativeAdrenoRing.cpp', 'NativeAdrenoSubmit.cpp']
 # name: (repository sources, extra host objects, pinned PASS line or None, note). Every other test_*.c/.cpp is discovered

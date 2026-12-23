@@ -330,7 +330,7 @@ unsigned adreno830_status_format(const Adreno830Status *status,char rows[Adreno8
     if(!status)return 0;
     row0(status,Row(rows[0]));
     page(status,rows);
-    return mode==0?0:mode==1?1:Adreno830StatusRows;
+    return mode==0?0:mode==1?1:unsigned(Adreno830StatusRows);
 }
 
 void adreno830_status_mode(unsigned mode) {__atomic_store_n(&overlayMode,mode>2?2:mode,__ATOMIC_RELAXED);}
