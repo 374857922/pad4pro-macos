@@ -15,6 +15,7 @@ com.apple.filesystems.hfs.kext
 com.apple.driver.AppleMultitouchDriver
 com.apple.driver.AppleTopCaseHIDEventDriver
 com.apple.driver.AppleUSBTopCaseDriver
+com.apple.driver.AppleHIDKeyboard
 com.apple.driver.AppleBluetoothMultitouch
 com.apple.filesystems.lifs
 com.apple.driver.DiskImages
