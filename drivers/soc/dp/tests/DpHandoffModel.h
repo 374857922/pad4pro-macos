@@ -187,6 +187,7 @@ struct Model {
       case DpBlock::DispCc:
         if (o == kCcDpAuxRcg || o == kCcDpLinkRcg || o == kCcDpPixel0Rcg) v &= ~kRcgUpdate;
         if (o == kCcDpPixel0 && !(v & 1)) CHECK(!scanning);
+        if (o == kCcDpLink && !(v & 1)) CHECK(!(reg(DpBlock::Dp, kLink + kLinkMainlinkCtrl) & kMainlinkEnable));
         // A branch with no clock at its root stays off.
         if ((o == kCcDpLink || o == kCcDpLinkIntf || o == kCcDpPixel0) && (v & 1) && !pll) v |= kClkOff;
         break;

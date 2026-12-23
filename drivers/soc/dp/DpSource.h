@@ -106,6 +106,7 @@ class DpSource {
       return true;
     }
     if (linkOn_) {   // msm_dp_ctrl_reinitialize_mainlink
+      mainlinkOff();
       linkClocksOff();
       phyOff();
       hw_.sleepMs(20);
@@ -188,7 +189,7 @@ class DpSource {
   {
     videoOff();
     if (!linkOn_) return;
-    wr(DpBlock::Dp, kLink + kLinkMainlinkCtrl, rd(DpBlock::Dp, kLink + kLinkMainlinkCtrl) & ~kMainlinkEnable);
+    mainlinkOff();
     controllerReset();
     linkClocksOff();
     phyOff();
@@ -236,6 +237,7 @@ class DpSource {
     linkOn_ = true;
     return (rcgUpdate(kCcDpLinkRcg) && clockOn(DpBlock::DispCc, kCcDpLink) && clockOn(DpBlock::DispCc, kCcDpLinkIntf)) || fail("link clock");
   }
+  void mainlinkOff() { wr(DpBlock::Dp, kLink + kLinkMainlinkCtrl, rd(DpBlock::Dp, kLink + kLinkMainlinkCtrl) & ~kMainlinkEnable); }
   void linkClocksOff()
   {
     clockOff(kCcDpLinkIntf);
