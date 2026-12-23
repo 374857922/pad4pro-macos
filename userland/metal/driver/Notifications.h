@@ -37,7 +37,7 @@ public:
         const bool lowest = wanted->notices.empty() || value < wanted->notices.begin()->first;
         wanted->notices.emplace(value, std::move(notice));
         if (!lowest) return true;
-        if (sleeper->inKernel) _kernel.ring(sleeper->alarm, ++sleeper->rung);
+        if (sleeper->away) _kernel.ring(sleeper->alarm, ++sleeper->rung);
         else sleeper->someone.notify_one();
         return true;
     }
@@ -50,7 +50,7 @@ private:
     struct Sleeper {
         typename Kernel::Alarm alarm;                  // an event of its own, to wake it for a new point
         uint64_t rung = 0;                             // the alarm's value
-        bool inKernel = false;                         // or about to be, with the points it had
+        bool away = false;                             // telling, then in the kernel with the points it had
         std::condition_variable someone;
         std::vector<Wanted> wanted;
     };
@@ -76,24 +76,27 @@ private:
     void run(Sleeper &sleeper) {
         std::unique_lock lock(_lock);
         for (;;) {
+            std::vector<Notice> due;
             std::vector<Point> points;
             for (Wanted &one : sleeper.wanted) {
-                const auto due = one.notices.upper_bound(_kernel.value(one.event));
-                for (auto notice = one.notices.begin(); notice != due; ++notice) notice->second();
-                one.notices.erase(one.notices.begin(), due);
+                const auto later = one.notices.upper_bound(_kernel.value(one.event));
+                for (auto notice = one.notices.begin(); notice != later; ++notice) due.push_back(std::move(notice->second));
+                one.notices.erase(one.notices.begin(), later);
                 if (!one.notices.empty()) points.push_back({one.event, one.notices.begin()->first});
             }
             std::erase_if(sleeper.wanted, [](const Wanted &one) { return one.notices.empty(); });
-            if (points.empty()) {
+            if (due.empty() && points.empty()) {
                 sleeper.someone.wait(lock, [&] { return !sleeper.wanted.empty(); });
                 continue;
             }
             const uint64_t ring = sleeper.rung + 1;
-            sleeper.inKernel = true;
+            sleeper.away = true;
             lock.unlock();
-            const bool going = _kernel.sleep(points, sleeper.alarm, ring);
+            for (const Notice &notice : due) notice();
+            due.clear();                               // what a client's notice holds may take the client's locks as it goes
+            const bool going = points.empty() || _kernel.sleep(points, sleeper.alarm, ring);
             lock.lock();
-            sleeper.inKernel = false;
+            sleeper.away = false;
             if (!going) return;
         }
     }

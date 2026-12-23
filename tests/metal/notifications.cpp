@@ -134,6 +134,21 @@ void nobodyListens() {
     all.wait(2);
 }
 
+// As it is released, a client's object may take a lock that the client holds while it asks for a notification.
+void whatANoticeHoldsMayListenAsItGoes() {
+    auto &all = *new Listeners(1);
+    auto &released = *new std::atomic<bool>;
+    std::shared_ptr<Listeners> held(&all, [&released](Listeners *all) {
+        all->tell(0, 2);
+        released = true;
+    });
+    all.notifications.add(all.events[0], 1, [&all, held = std::move(held)] { all.told++; });
+    all.kernel.signal(all.events[0], 1);
+    while (!released) std::this_thread::yield();
+    all.kernel.signal(all.events[0], 2);
+    all.wait(2);
+}
+
 void everyoneOnce() {
     constexpr int rounds = 2000;
     auto &all = *new Listeners(6);
@@ -162,6 +177,7 @@ int main() {
     aLowerValueWakesTheThread();
     moreEventsThanACallCanName();
     nobodyListens();
+    whatANoticeHoldsMayListenAsItGoes();
     everyoneOnce();
     fflush(stderr);
     _exit(failures != 0);                              // with the threads still asleep
