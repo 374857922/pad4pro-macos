@@ -183,7 +183,7 @@ erhai-pen on 3
 
 ## 怎么看版本
 
-- 终端运行 `ioreg -p IODeviceTree -n chosen -r -l`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
+- 终端运行 `ioreg -p IODeviceTree -n chosen -r -l | grep firmware-version`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
 - `uname -v` 显示内核的项目版本和作者。项目的 kext 和相机应用的 Info.plist 也带项目版本和版权。
 - `/Library/Application Support/onepluspad-2pro-macos/` 里的 `VERSION` 记着项目版本、提交号和 UTC 构建日期；同一目录还有项目和各组件的声明与许可（`NOTICE`、`LICENSE`、`LICENSES`、`components`）。这个目录和项目的应用、工具一样在 `BOOT.BIN` 里，随升级一起换；要确认当前载入的内核，看上面两条。
 
@@ -193,7 +193,7 @@ erhai-pen on 3
 
 提 Issue 时请附上版本、安装形态（`--layout`）、复现步骤和相关的日志：
 
-- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
+- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，复制输出；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
 - **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。

@@ -183,7 +183,7 @@ erhai-pen on 3
 
 ## How to check the version
 
-- In Terminal, run `ioreg -p IODeviceTree -n chosen -r -l`: `system-firmware-version` is the project version and 12-character commit, `firmware-version` the pinned DarwinBoot and UEFI commits.
+- In Terminal, run `ioreg -p IODeviceTree -n chosen -r -l | grep firmware-version`: `system-firmware-version` is the project version and 12-character commit, `firmware-version` the pinned DarwinBoot and UEFI commits.
 - `uname -v` shows the kernel's project version and author. The project's kexts and the camera app also carry the project version and copyright in their Info.plist.
 - `VERSION` in `/Library/Application Support/onepluspad-2pro-macos/` records the project version, commit and UTC build date; the same directory holds the notices and licenses of the project and its components (`NOTICE`, `LICENSE`, `LICENSES`, `components`). Like the project's apps and tools, this directory is in `BOOT.BIN` and is replaced by upgrades; to check the kernel actually loaded, use the two items above.
 
@@ -193,7 +193,7 @@ The project version has a single source, `VERSION` at the source root; the commi
 
 When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs:
 
-- **Version**: run `ioreg -p IODeviceTree -n chosen -r -l` in Terminal and copy the `system-firmware-version` line, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
+- **Version**: run `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` in Terminal and copy the output, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.
 - **App crashes**: crash reports are in `/Library/Logs/DiagnosticReports` and `~/Library/Logs/DiagnosticReports`.
 - **Kernel log**: `sudo dmesg > ~/Desktop/kernel-log.txt`.
