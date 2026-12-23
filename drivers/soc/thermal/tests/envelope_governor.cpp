@@ -668,5 +668,6 @@ int main()
     testDelayedSecondDomainWrite();
     testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp();
     registered_callbacks::testShortBurstIdleDropWithoutStuckClock();
+    registered_callbacks::testEstimateFallsPerSleepNotPerPreemption();
     return 0;
 }
