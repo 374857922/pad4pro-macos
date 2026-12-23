@@ -5,7 +5,6 @@
 
 #include <atomic>
 #include <cstdio>
-#include <functional>
 #include <memory>
 #include <random>
 #include <thread>
@@ -25,7 +24,6 @@ struct Counter {
 
 struct Kernel {
     using Event = std::shared_ptr<Counter>;
-    using Notice = std::function<void()>;
     using Alarm = std::shared_ptr<Counter>;
     static constexpr size_t mostPoints = 4;
     Machine *machine;

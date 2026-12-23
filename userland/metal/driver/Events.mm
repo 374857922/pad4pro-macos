@@ -15,7 +15,6 @@ uint64_t deadlineAfter(uint64_t milliseconds) {
 
 struct NotificationKernel {
     using Event = AdrenoEvent *;
-    using Notice = std::function<void()>;              // not a block, which would be moved off the caller's stack without a copy
     using Alarm = adreno::Event *;
     static constexpr size_t mostPoints = adreno::mostWaitPoints - 1;        // and the alarm
 
@@ -74,9 +73,8 @@ Notifications<NotificationKernel> &notifications(adreno::Device *gpu) {
 
 - (void)notifyListener:(MTLSharedEventListener *)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block {
     dispatch_queue_t queue = listener.dispatchQueue;
-    MTLSharedEventNotificationBlock told = [block copy];
-    const auto tell = [self, queue, told] { dispatch_async(queue, ^{ told(self, self.signaledValue); }); };
-    if (!notifications(_device->_gpu).add(self, value, tell)) logRefusal(@"a notification of a shared event: out of memory");
+    if (!notifications(_device->_gpu).add(self, value, [=] { dispatch_async(queue, ^{ block(self, self.signaledValue); }); }))
+        logRefusal(@"a notification of a shared event: out of memory");
 }
 
 - (mach_port_t)eventPort {

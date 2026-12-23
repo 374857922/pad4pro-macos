@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <stdint.h>
@@ -15,7 +16,8 @@
 template <typename Kernel> class Notifications {
 public:
     using Event = typename Kernel::Event;              // kept for as long as someone wants to hear of it
-    using Notice = typename Kernel::Notice;            // called once, on a thread that must go on at once
+    // Called once, on a thread that must go on at once. Not a block: a caller's is on its stack, and moving it here would not copy it.
+    using Notice = std::function<void()>;
     struct Point {
         Event event;
         uint64_t value;
