@@ -40,6 +40,12 @@ struct Access {
     Units reads = 0, writes = 0;
 };
 
+// Tables of any State share the place in Memory, so no two tables may have the same serial.
+inline uint64_t nextSerial() {
+    static std::atomic<uint64_t> serial;
+    return ++serial;
+}
+
 // The memory one owner has come across, with a State for each. Memory remembers where it is in the last table to have seen it, so
 // finding it again takes no search; the index is for when another thread's table has seen it since.
 template <typename Memory, typename State> class HazardTable {
@@ -65,10 +71,6 @@ public:
 private:
     static constexpr unsigned indexBits = 24;          // which leaves the serial enough to never come round
     static constexpr uint64_t maxIndex = (uint64_t(1) << indexBits) - 1;
-    static uint64_t nextSerial() {
-        static std::atomic<uint64_t> serial;
-        return ++serial;
-    }
     size_t home(const Memory *memory) const {
         return (uintptr_t(&memory->_place) >> 4) * 0x9e3779b97f4a7c15 >> 32 & (_index.size() - 1);
     }

@@ -153,6 +153,20 @@ void whatAPassGathered() {
     expect("a pass whose accesses come at its end", tracker.take(), waiting(UnitAttachment, vertex | fragment));
 }
 
+// Memory remembers its place in one table; no other may take that for its own.
+void tablesOfBothKinds() {
+    Memory memory;
+    AccessTable<Memory> passes[100];
+    AccessTable<Memory> &pass = passes[99];
+    for (int i = 0; i < 200; i++) {
+        pass[&memory].writes |= attachment;
+        Tracker tracker;
+        tracker.beginScope();
+        tracker.access(pass);
+        if (!tracker.accessed(&memory)) failures++;
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -165,5 +179,6 @@ int main() {
     whatWasAccessed();
     manyResourcesAndTwoThreads();
     whatAPassGathered();
+    tablesOfBothKinds();
     return failures != 0;
 }
