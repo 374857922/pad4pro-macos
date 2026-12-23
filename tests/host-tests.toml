@@ -807,7 +807,7 @@ run = "c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "usb-sleep"
-paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/Sm8750UsbHost/", "drivers/soc/usb/common/", "drivers/soc/usb/tests/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/tests/", "boards/erhai/board.toml"]
 run = '''
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_sleep_host.cpp -o "$OUT/t_sleep"
 "$OUT/t_sleep"
