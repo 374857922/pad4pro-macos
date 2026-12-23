@@ -381,6 +381,63 @@ store ptr addrspace(8) %images, ptr %place
         self.assertEqual([0.5, 1.5, 2.5], [v[0] for v in air.unpack('<4 x float>', out[1].bytes())])
         self.assertEqual((10,) * 3, struct.unpack('<3I', out[2].bytes()))
 
+    def test_pointers_from_private_memory_reach_an_array(self):
+        """One kept there, which the thread's number finds, and one of two that the function chooses."""
+        source = air.kernel("""%kept = alloca [3 x { ptr, i32 }]
+%second = getelementptr [3 x ptr addrspace(1)], ptr %pictures, i64 0, i64 1
+%third = getelementptr [3 x ptr addrspace(1)], ptr %pictures, i64 0, i64 2
+%k0 = getelementptr [3 x { ptr, i32 }], ptr %kept, i32 0, i32 0, i32 0
+%k1 = getelementptr [3 x { ptr, i32 }], ptr %kept, i32 0, i32 1, i32 0
+%k2 = getelementptr [3 x { ptr, i32 }], ptr %kept, i32 0, i32 2, i32 0
+store ptr %pictures, ptr %k2
+store ptr %second, ptr %k1
+store ptr %third, ptr %k0
+%k = getelementptr [3 x { ptr, i32 }], ptr %kept, i32 0, i32 %i, i32 0
+%place = load ptr, ptr %k
+%image = load ptr addrspace(1), ptr %place
+%r0 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %image, <2 x i32> zeroinitializer, i32 0, i32 1)
+%odd = trunc i32 %i to i1
+%either = select i1 %odd, ptr %third, ptr %pictures
+%other = load ptr addrspace(1), ptr %either
+%r1 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %other, <2 x i32> zeroinitializer, i32 0, i32 1)""", [], ['<4 x float>'] * 2,
+                            'declare <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                            extra=[('ptr byval([3 x ptr addrspace(1)]) %pictures', '!"air.texture", !"air.location_index", i32 7, i32 3, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        heap = lab.Heap()
+        images = [heap.texture(1, RGBA32F, 16, 1, 1) for _ in range(3)]
+        for n, image in enumerate(images):
+            lab.upload(image, struct.pack('<4f', n + 0.5, 0, 0, 0))
+        out = [lab.Buffer(bytes(48)) for _ in range(2)]
+        lab.dispatch(nir, header, lab.record(header, heap, {n: b.address for n, b in enumerate(out)}, {7 + n: image for n, image in enumerate(images)}), (1, 1, 1), (3, 1, 1))
+        self.assertEqual([[2.5, 1.5, 0.5], [0.5, 2.5, 0.5]], [[v[0] for v in air.unpack('<4 x float>', o.bytes())] for o in out])
+
+    def test_a_kept_pointer_reaches_an_array_the_function_made(self):
+        source = air.kernel("""%own = alloca [2 x ptr addrspace(1)]
+%first = getelementptr [3 x ptr addrspace(1)], ptr %many, i64 0, i64 2
+%a = load ptr addrspace(1), ptr %first
+%b = load ptr addrspace(1), ptr %many
+store ptr addrspace(1) %a, ptr %own
+%o1 = getelementptr [2 x ptr addrspace(1)], ptr %own, i64 0, i64 1
+store ptr addrspace(1) %b, ptr %o1
+%kept = alloca [2 x ptr addrspace(8)]
+%list = addrspacecast ptr %own to ptr addrspace(8)
+%whole = addrspacecast ptr %many to ptr addrspace(8)
+store ptr addrspace(8) %list, ptr %kept
+%k1 = getelementptr [2 x ptr addrspace(8)], ptr %kept, i32 0, i32 1
+store ptr addrspace(8) %whole, ptr %k1
+%which = and i32 %i, 1
+%k = getelementptr [2 x ptr addrspace(8)], ptr %kept, i32 0, i32 %which
+%found = load ptr addrspace(8), ptr %k
+%half = lshr i32 %i, 1
+%n = zext i32 %half to i64
+%p = getelementptr ptr addrspace(1), ptr addrspace(8) %found, i64 %n
+%one = load ptr addrspace(1), ptr addrspace(8) %p
+%r0 = load i32, ptr addrspace(1) %one""", [], ['i32'], extra=[('ptr byval([3 x ptr addrspace(1)]) %many', '!"air.buffer", !"air.location_index", i32 4, i32 3, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        held, out = [lab.Buffer(struct.pack('<I', 10 * n)) for n in range(3)], lab.Buffer(bytes(16))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: out.address, **{4 + n: b.address for n, b in enumerate(held)}}), (1, 1, 1), (4, 1, 1))
+        self.assertEqual((20, 0, 0, 10), struct.unpack('<4I', out.bytes()))
+
 
 class Threads(unittest.TestCase):
     def test_the_threadgroups_at_the_edge_are_smaller(self):

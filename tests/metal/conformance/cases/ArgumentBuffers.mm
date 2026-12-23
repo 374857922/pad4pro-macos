@@ -198,6 +198,48 @@ CASE("arguments.every-slot") {
     }
 }
 
+CASE("arguments.pointers-to-an-array-of-textures") {
+    // As WebGL's shaders are translated: sampler2D images[3], read in a loop.
+    id<MTLComputePipelineState> state = kernel(@R"metal(
+struct Image {
+    thread texture2d<float> *image;
+    thread sampler *reader;
+};
+struct Images {
+    array<Image, 3> all;
+};
+float4 total(thread Images &images, int count) {
+    float4 sum = 0;
+    for (int i = 1; i <= count; ++i) {
+        if (sum.x > 255) break;
+        sum += images.all[i - 1].image->sample(*images.all[i - 1].reader, float2(1.5), level(0)) * i;
+    }
+    return sum;
+}
+kernel void run(array<texture2d<float>, 3> images [[texture(4)]], array<sampler, 3> readers [[sampler(2)]], device float4 *out [[buffer(0)]],
+                uint at [[thread_position_in_grid]]) {
+    Images pointers;
+    pointers.all[0].image = &images[0];
+    pointers.all[0].reader = &readers[0];
+    pointers.all[1].image = &images[1];
+    pointers.all[1].reader = &readers[1];
+    pointers.all[2].image = &images[2];
+    pointers.all[2].reader = &readers[2];
+    out[at] = total(pointers, at);
+}
+)metal");
+    NSArray<id<MTLTexture>> *images = @[solid(3), solid(5), solid(7)];
+    id<MTLSamplerState> edge = argumentSampler(MTLSamplerAddressModeClampToEdge), zero = argumentSampler(MTLSamplerAddressModeClampToZero);
+    id<MTLBuffer> out = buffer(4 * sizeof(Color));
+    dispatch(state, MTLSizeMake(4, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:out offset:0 atIndex:0];
+        for (NSUInteger i = 0; i < 3; i++) [encoder setTexture:images[i] atIndex:4 + i];
+        for (NSUInteger i = 0; i < 3; i++) [encoder setSamplerState:i == 1 ? zero : edge atIndex:2 + i];
+    });
+    const float want[] = {0, 3, 3, 3 + 7 * 3};             // outside the second image its sampler gives zero
+    for (int i = 0; i < 4; i++) require(contents<Color>(out)[i][0] == want[i], @"%d images give %g, not %g", i, contents<Color>(out)[i][0], want[i]);
+}
+
 CASE("arguments.large-constants") {
     // setBytes up to its documented 4 KB, changed for every dispatch while the earlier ones still wait.
     id<MTLComputePipelineState> state = kernel(@R"metal(

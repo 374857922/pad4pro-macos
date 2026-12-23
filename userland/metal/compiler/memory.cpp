@@ -245,7 +245,7 @@ void Translator::store(nir_deref_instr *d, llvm::Type *t, const Value &v, unsign
         return;
     }
     if (t->isPointerTy() && t->getPointerAddressSpace() == Constant && v.def->bit_size == 32) throw Refusal("A pointer to a constant table that is kept in memory is not supported");
-    nir_def *x = t->isPointerTy() ? tableOf(v.def) ? tableAddress(v.def) : nir_u2u64(&b, v.def) : t->isIntegerTy(1) ? nir_b2i8(&b, v.def) : v.def;
+    nir_def *x = t->isPointerTy() ? nir_u2u64(&b, kept(v.def, t)) : t->isIntegerTy(1) ? nir_b2i8(&b, v.def) : v.def;
     nir_store_deref_with_access(&b, d, x, nir_component_mask(x->num_components), gl_access_qualifier(access));
 }
 
@@ -429,9 +429,7 @@ bool Translator::readTable(nir_builder *b, nir_intrinsic_instr *load) {
     auto *table = tableOf(place);
     if (!table) throw Refusal("An array of resources that the function chooses among others is not supported");
     b->cursor = nir_before_instr(&load->instr);
-    nir_def *at = nir_build_deref_offset(b, place, glsl_get_natural_size_align_bytes);              // of an element of 64 bits; a slot takes half of that
-    nir_def_replace(&load->def, table->addresses ? nir_pack_64_2x32(b, loadRecord(b, entry.stage, table->offset, 2, at))
-                                              : nir_u2u64(b, loadRecord(b, entry.stage, table->offset, 1, nir_ushr_imm(b, at, 1))));
+    nir_def_replace(&load->def, tableEntry(b, *table, nir_build_deref_offset(b, place, glsl_get_natural_size_align_bytes)));
     return true;
 }
 

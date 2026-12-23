@@ -3,6 +3,9 @@
 // attachments.
 #include "translator.h"
 
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+
 #include "compiler/nir/nir_deref.h"
 
 namespace compiler {
@@ -70,8 +73,18 @@ nir_def *Translator::samplerSlot(const llvm::Value *sampler, bool integers) {
     return integers && constant != entry.samplers.end() ? constantSampler(unfiltered(constant->second)) : heapSlot(sampler);
 }
 
+// Whether the function points at arrays of resources that it made itself.
+static bool keepsPrivateResources(const llvm::Module &module) {
+    for (auto &function : module)
+        for (auto &i : llvm::instructions(function))
+            if (auto *cast = dyn_cast<llvm::AddrSpaceCastInst>(&i); cast && cast->getDestAddressSpace() == Resources && isa<llvm::AllocaInst>(cast->getPointerOperand()->stripInBoundsOffsets()))
+                return true;
+    return false;
+}
+
 // Every index has to be known before the first argument is read, because each one's place depends on the others.
 void Translator::assignArguments() {
+    privateResources = keepsPrivateResources(module);
     auto &a = stage.arguments;
     for (auto &input : entry.inputs) {
         if (input.argument->use_empty() || !isResource(input.kind())) continue;
@@ -131,6 +144,20 @@ uint32_t Translator::recordOffset(const Input &input, unsigned index) {
     return input.argument->getType()->isPointerTy() && input.argument->getType()->getPointerAddressSpace() == Threadgroup ? a.threadgroupOffset(index) : a.bufferOffset(index);
 }
 
+// Whether the function only loads from an array of resources. Pointers to resources lead into the record, but others to private memory.
+static bool onlyLoaded(const llvm::Value *array) {
+    return llvm::all_of(array->uses(), [](const llvm::Use &use) {
+        auto *user = use.getUser();
+        if (isa<llvm::LoadInst>(user)) return true;
+        if (auto *cast = dyn_cast<llvm::AddrSpaceCastInst>(user)) return cast->getDestAddressSpace() == Resources;
+        if (isa<llvm::GEPOperator, llvm::BitCastOperator, llvm::FreezeInst>(user)) return onlyLoaded(user);
+        if (auto *copy = dyn_cast<llvm::MemTransferInst>(user)) return &use == &copy->getRawSourceUse();
+        auto *call = dyn_cast<llvm::CallInst>(user);
+        auto *f = call ? call->getCalledFunction() : nullptr;
+        return f && !f->isDeclaration() && call->isArgOperand(&use) && onlyLoaded(f->getArg(call->getArgOperandNo(&use)));
+    });
+}
+
 Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     if (t->isArrayTy()) {
         Value v;
@@ -143,9 +170,16 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     const uint32_t offset = recordOffset(input, index);
     const bool isTexture = input.kind() == "texture", isSampler = input.kind() == "sampler";
     if (t->getPointerAddressSpace() == Private) {      // an array, whose elements may be chosen while the function runs
-        auto *table = nir_variable_create(shader, nir_var_uniform, glsl_array_type(glsl_uint64_t_type(), input.count(), 8), "resources");
-        tables[table] = {offset, isTexture ? index : 0, !isTexture && !isSampler};
-        return {&nir_build_deref_var(&b, table)->def};
+        auto *type = glsl_array_type(glsl_uint64_t_type(), input.count(), 8);
+        const Table table{offset, isTexture ? index : 0, !isTexture && !isSampler};
+        if (onlyLoaded(input.argument)) {
+            auto *variable = nir_variable_create(shader, nir_var_uniform, type, "resources");
+            tables[variable] = table;
+            return {&nir_build_deref_var(&b, variable)->def};
+        }
+        auto *copy = nir_local_variable_create(impl, type, "resources");
+        for (unsigned i = 0; i < input.count(); ++i) nir_store_array_var_imm(&b, copy, i, tableEntry(&b, table, nir_imm_int(&b, 8 * i)), 1);
+        return {&nir_build_deref_var(&b, copy)->def};
     }
     if (isTexture) {
         nir_def *slot = nir_u2u64(&b, recordWords(offset, 1));
@@ -165,7 +199,8 @@ const Translator::Table *Translator::tableOf(nir_deref_instr *place) {
 
 // The address of a place in a resource array, for a function that keeps it in memory or picks one of several. The function moves on by
 // 64 bits for each element, as the record does for buffers. Slots are half as long, so theirs is twice the address, marked by its top bit.
-constexpr uint64_t ofSlots = 1ull << 63;
+// The next bit marks a place in private memory.
+constexpr uint64_t ofSlots = 1ull << 63, ofPrivate = 1ull << 62;
 
 nir_def *Translator::tableAddress(nir_def *place) {
     auto *table = tableOf(place);
@@ -174,10 +209,30 @@ nir_def *Translator::tableAddress(nir_def *place) {
     return table->addresses ? nir_iadd(&b, start, offset) : nir_ior_imm(&b, nir_iadd(&b, nir_ishl_imm(&b, start, 1), offset), ofSlots);
 }
 
+nir_def *Translator::kept(nir_def *pointer, llvm::Type *t) {
+    if (!t->isPointerTy() || t->getPointerAddressSpace() != Resources) return pointer;
+    if (tableOf(pointer)) return tableAddress(pointer);
+    if (pointer->bit_size == 64 || nir_def_is_const(pointer)) return pointer;
+    if (!privateResources) throw Refusal("A pointer to resources in this memory is not supported");
+    return nir_ior_imm(&b, nir_u2u64(&b, pointer), ofPrivate);
+}
+
+// The element of 64 bits at that place. A slot takes half of that in the record.
+nir_def *Translator::tableEntry(nir_builder *b, const Table &table, nir_def *at) {
+    return table.addresses ? nir_pack_64_2x32(b, loadRecord(b, entry.stage, table.offset, 2, at)) : nir_u2u64(b, loadRecord(b, entry.stage, table.offset, 1, nir_ushr_imm(b, at, 1)));
+}
+
 nir_def *Translator::readResource(nir_def *address) {
-    nir_def *slots = nir_ilt_imm(&b, address, 0), *at = nir_bcsel(&b, slots, nir_ushr_imm(&b, nir_iand_imm(&b, address, ~ofSlots), 1), address);
+    nir_def *slots = nir_ilt_imm(&b, address, 0), *at = nir_bcsel(&b, slots, nir_ushr_imm(&b, nir_iand_imm(&b, address, ~ofSlots), 1), address), *own = nullptr;
+    if (privateResources) {
+        own = nir_test_mask(&b, address, ofPrivate);
+        at = nir_bcsel(&b, own, recordAddress(&b, entry.stage), at);
+    }
     nir_def *words = nir_load_global(&b, 2, 32, at, .access = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER), .align_mul = 4);
-    return nir_pack_64_2x32_split(&b, nir_channel(&b, words, 0), nir_bcsel(&b, slots, nir_imm_int(&b, 0), nir_channel(&b, words, 1)));
+    nir_def *resource = nir_pack_64_2x32_split(&b, nir_channel(&b, words, 0), nir_bcsel(&b, slots, nir_imm_int(&b, 0), nir_channel(&b, words, 1)));
+    if (!own) return resource;
+    nir_def *place = nir_bcsel(&b, own, nir_u2u32(&b, address), nir_imm_int(&b, 0));
+    return nir_bcsel(&b, own, nir_load_deref(&b, nir_build_deref_cast(&b, place, nir_var_function_temp, glsl_uint64_t_type(), 8)), resource);
 }
 
 // The index of a texture that was read from an array at a constant place.

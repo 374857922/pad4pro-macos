@@ -97,7 +97,7 @@ private:
     Value instruction(const llvm::Instruction &);
     void branch(const llvm::Instruction *terminator, std::unordered_map<const llvm::BasicBlock *, nir_block *> &, nir_block *after);
     nir_def *compare(const llvm::CmpInst &);
-    Value select(nir_def *condition, const Value &, const Value &);
+    Value select(nir_def *condition, const Value &, const Value &, llvm::Type *);
     nir_block *block();
     void addLeaves(llvm::Type *, bool inShader, Leaves &);
     void put(const Value &, const Leaves &, unsigned &at);
@@ -137,9 +137,12 @@ private:
     std::unordered_map<const nir_def *, unsigned> codedSlots;             // of the coded textures, by the value that holds the slot
     struct Table { uint32_t offset; unsigned first; bool addresses; };
     std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
+    bool privateResources = false;                     // whether pointers to resources may lead to the function's own memory
     const Table *tableOf(nir_deref_instr *);
     const Table *tableOf(nir_def *place) { return nir_def_instr(place)->type == nir_instr_type_deref ? tableOf(nir_def_as_deref(place)) : nullptr; }
+    nir_def *tableEntry(nir_builder *, const Table &, nir_def *at);
     nir_def *tableAddress(nir_def *place);
+    nir_def *kept(nir_def *pointer, llvm::Type *);     // a pointer as memory holds it
     nir_def *readResource(nir_def *address);
 };
 

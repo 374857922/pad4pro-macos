@@ -325,10 +325,10 @@ Value Translator::invoke(const llvm::CallInst &c) {
 
 // ---- instructions
 
-Value Translator::select(nir_def *condition, const Value &x, const Value &y) {
+Value Translator::select(nir_def *condition, const Value &x, const Value &y, llvm::Type *t) {
     Value v;
     if (x.def) {
-        nir_def *l = tableOf(x.def) ? tableAddress(x.def) : x.def, *r = tableOf(y.def) ? tableAddress(y.def) : y.def;
+        nir_def *l = kept(x.def, t), *r = kept(y.def, t);
         if (l->bit_size != r->bit_size) {
             if (nir_def_is_const(l)) l = nir_u2uN(&b, l, r->bit_size);
             else if (nir_def_is_const(r)) r = nir_u2uN(&b, r, l->bit_size);
@@ -336,7 +336,7 @@ Value Translator::select(nir_def *condition, const Value &x, const Value &y) {
         }
         v.def = nir_bcsel(&b, condition, l, r);
     }
-    for (unsigned i = 0; i < x.members.size(); ++i) v.members.push_back(select(condition, x.members[i], y.members[i]));
+    for (unsigned i = 0; i < x.members.size(); ++i) v.members.push_back(select(condition, x.members[i], y.members[i], memberType(t, i)));
     return v;
 }
 
@@ -410,7 +410,7 @@ Value Translator::instruction(const llvm::Instruction &i) {
     case I::Or: return {nir_ior(&b, x(0), x(1))};
     case I::Xor: return {nir_ixor(&b, x(0), x(1))};
     case I::ICmp: case I::FCmp: return {compare(cast<llvm::CmpInst>(i))};
-    case I::Select: return select(x(0), get(i.getOperand(1)), get(i.getOperand(2)));
+    case I::Select: return select(x(0), get(i.getOperand(1)), get(i.getOperand(2)), i.getType());
     case I::Trunc:
         if (bits == 1) return {nir_ine_imm(&b, nir_iand_imm(&b, x(0), 1), 0)};
         return {odd ? nir_iand_imm(&b, nir_u2uN(&b, x(0), bits), llvm::maskTrailingOnes<uint64_t>(t->getScalarSizeInBits())) : nir_u2uN(&b, x(0), bits)};
