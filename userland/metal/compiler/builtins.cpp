@@ -291,10 +291,7 @@ template <Arithmetic function> Value arithmetic(const Call &c) {
 nir_def *lane(nir_builder *b) { return nir_load_subgroup_invocation(b); }
 nir_def *isHelper(nir_builder *b) { return b->shader->info.stage == MESA_SHADER_FRAGMENT ? nir_is_helper_invocation(b, 1) : nir_imm_false(b); }
 nir_def *quadStart(nir_builder *b) { return nir_iand_imm(b, lane(b), ~3); }
-nir_def *ballot(nir_builder *b, nir_def *x) {
-    nir_def *mask = nir_ballot(b, 4, 32, x);
-    return nir_pack_64_2x32(b, nir_trim_vector(b, mask, 2));
-}
+nir_def *ballot(nir_builder *b, nir_def *x) { return nir_u2u64(b, nir_channel(b, nir_ballot(b, 4, 32, x), 0)); }
 nir_def *quadBallot(nir_builder *b, nir_def *x) { return nir_iand_imm(b, nir_u2u32(b, nir_ushr(b, ballot(b, x), quadStart(b))), 15); }
 
 template <nir_op op, unsigned cluster> nir_def *reduce(nir_builder *b, nir_def **x) { return nir_reduce(b, x[0], .reduction_op = op, .cluster_size = cluster); }
@@ -624,6 +621,7 @@ Value emitBuiltin(Translator &t, const llvm::CallInst &call, StringRef name) {
     if (!bare.consume_front("air.") && !bare.consume_front("llvm.")) throw Refusal("The function " + name.str() + " is not linked in");
     auto emit = find(bare);
     if (!emit) throw Refusal("The function " + name.str() + " is not supported");
+    if (bare.starts_with("simd_")) t.stage.threadExecutionWidth = simdgroupThreads;
     return emit({t, call, bare});
 }
 

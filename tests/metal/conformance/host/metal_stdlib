@@ -65,7 +65,9 @@ template <class T> bool is_function_constant_defined(T);
 #define TERNARY(name) template <class T> T name(T, T, T);
 UNARY(abs) UNARY(floor) UNARY(ceil) UNARY(trunc) UNARY(rint) UNARY(fract) UNARY(sqrt) UNARY(rsqrt) UNARY(exp2) UNARY(log2) UNARY(sin)
 UNARY(cos) UNARY(sinpi) UNARY(tanh) UNARY(asin) UNARY(acos) UNARY(saturate) UNARY(clz) UNARY(ctz) UNARY(popcount) UNARY(reverse_bits)
-UNARY(dfdx) UNARY(dfdy) UNARY(fwidth) UNARY(simd_sum) UNARY(simd_min) UNARY(simd_prefix_exclusive_sum) UNARY(simd_broadcast_first)
+UNARY(dfdx) UNARY(dfdy) UNARY(fwidth) UNARY(simd_sum) UNARY(simd_product) UNARY(simd_min) UNARY(simd_max)
+UNARY(simd_prefix_exclusive_sum) UNARY(simd_prefix_inclusive_sum) UNARY(simd_prefix_exclusive_product) UNARY(simd_prefix_inclusive_product)
+UNARY(simd_and) UNARY(simd_or) UNARY(simd_xor) UNARY(simd_broadcast_first)
 UNARY(quad_sum)
 BINARY(min) BINARY(max) BINARY(mulhi) BINARY(addsat) BINARY(subsat) BINARY(hadd) BINARY(rhadd) BINARY(rotate) BINARY(pow) BINARY(atan2)
 BINARY(copysign) BINARY(fmin) BINARY(fmax)
@@ -82,6 +84,14 @@ template <class T> scalar_t<T> length(T);
 template <class T> bool all(T) requires(shape<T>::size > 1);
 template <class T> bool any(T) requires(shape<T>::size > 1);
 template <class T> T simd_shuffle(T, ushort);
+template <class T> T simd_shuffle_xor(T, ushort);
+template <class T> T simd_shuffle_down(T, ushort);
+template <class T> T simd_shuffle_up(T, ushort);
+template <class T> T simd_shuffle_rotate_down(T, ushort);
+template <class T> T simd_shuffle_rotate_up(T, ushort);
+template <class T> T simd_shuffle_and_fill_down(T, T, ushort);
+template <class T> T simd_shuffle_and_fill_up(T, T, ushort);
+template <class T> T simd_broadcast(T, ushort);
 template <class T> T quad_shuffle(T, ushort);
 uint pack_float_to_unorm4x8(float4);
 float4 unpack_unorm4x8_to_float(uint);
@@ -90,6 +100,10 @@ void discard_fragment();
 
 struct simd_vote { enum vote_t : ulong {}; explicit operator vote_t() const; };
 simd_vote simd_active_threads_mask();
+simd_vote simd_ballot(bool);
+bool simd_is_first();
+bool simd_any(bool);
+bool simd_all(bool);
 
 enum memory_order { memory_order_relaxed };
 enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture };

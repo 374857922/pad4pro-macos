@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Runs the compiler's NIR on Mesa's software Vulkan driver, for the tests: a C interface that Python loads. The driver executes in
 // this process, so any host memory is a buffer and its pointer is its GPU address.
+#include "../../../userland/metal/compiler/simdgroups.h"
 #include "../../../userland/metal/shader_abi.h"
 
 #include <cstdio>
@@ -41,6 +42,7 @@ VkQueue queue;
 VkPipelineLayout layout;
 VkDescriptorSet sets[2];
 VkCommandBuffer commands;
+uint32_t wave;                                         // threads of a subgroup
 
 void check(VkResult result, const char *what) {
     if (result == VK_SUCCESS) return;
@@ -167,6 +169,7 @@ nir_shader *loadOne(const void *bytes, size_t size) {
         if (glsl_type_is_image(v->type)) v->data.descriptor_set = 1, v->data.binding = v->data.index;      // an attachment
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
     nir_validate_shader(nir, "after the heap became descriptor sets");
+    compiler::splitWaves(nir, wave, 4);                // as the GPU's are, into simdgroups that fit
     nir->options = nullptr;                            // the driver sets its own
     return nir;
 }
@@ -247,10 +250,15 @@ EXPORT void gpu_open() {
 #define INSTANCE(name) auto name = reinterpret_cast<PFN_vk##name>(vk_icdGetInstanceProcAddr(instance, "vk" #name))
     INSTANCE(EnumeratePhysicalDevices);
     INSTANCE(GetPhysicalDeviceFeatures2);
+    INSTANCE(GetPhysicalDeviceProperties2);
     INSTANCE(CreateDevice);
     INSTANCE(GetDeviceProcAddr);
     uint32_t one = 1;
     EnumeratePhysicalDevices(instance, &one, &physical);
+    VkPhysicalDeviceVulkan11Properties limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits};
+    GetPhysicalDeviceProperties2(physical, &properties);
+    wave = limits.subgroupSize;
     VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT atomics2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT};
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomics{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT, .pNext = &atomics2};
     VkPhysicalDeviceVulkan14Features f14{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, .pNext = &atomics};

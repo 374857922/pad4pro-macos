@@ -211,6 +211,7 @@ nir_def *Translator::patchInput(unsigned lane) {
 
 nir_def *Translator::systemValue(llvm::StringRef kind) {
     auto is = [&](const char *name) { return kind == name; };
+    if (kind.contains("simdgroup") || is("thread_execution_width")) stage.threadExecutionWidth = simdgroupThreads;
     auto grid = [&](uint32_t member) {
         stage.arguments.readsGrid = 1;
         return recordWords(stage.arguments.gridOffset() + member, 3);
@@ -262,11 +263,10 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         if (is("threads_per_threadgroup")) return sizeHere();
         if (is("stage_in_grid_origin")) return grid(offsetof(shader::Grid, origin));
         if (is("stage_in_grid_size")) return grid(offsetof(shader::Grid, size));
-        if (is("simdgroup_index_in_threadgroup")) return nir_load_subgroup_id(&b);
+        if (is("simdgroup_index_in_threadgroup")) return nir_udiv(&b, systemValue("thread_index_in_threadgroup"), nir_load_subgroup_size(&b));
         if (is("simdgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_load_subgroup_size(&b));
-        if (is("dispatch_simdgroups_per_threadgroup")) return nir_load_num_subgroups(&b);
-        if (is("quadgroup_index_in_threadgroup"))
-            return nir_iadd(&b, nir_imul(&b, nir_load_subgroup_id(&b), nir_ushr_imm(&b, nir_load_subgroup_size(&b), 2)), nir_ushr_imm(&b, nir_load_subgroup_invocation(&b), 2));
+        if (is("dispatch_simdgroups_per_threadgroup")) return groupsIn(&b, nir_load_workgroup_size(&b), nir_load_subgroup_size(&b));
+        if (is("quadgroup_index_in_threadgroup")) return nir_ushr_imm(&b, systemValue("thread_index_in_threadgroup"), 2);
         if (is("quadgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_imm_int(&b, 4));
         if (is("dispatch_quadgroups_per_threadgroup")) return groupsIn(&b, nir_load_workgroup_size(&b), nir_imm_int(&b, 4));
     }

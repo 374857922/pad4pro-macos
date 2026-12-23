@@ -87,7 +87,8 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
         tu_shader_key_subgroup_size(&k, false, false, nullptr, &compiler);
         const unsigned width = state->info.threadsize_base * (k.real_wavesize == IR3_DOUBLE_ONLY ? 2 : 1);
         s->info.api_subgroup_size = s->info.min_subgroup_size = s->info.max_subgroup_size = width;
-        stage.threadExecutionWidth = width;
+        if (stage.threadExecutionWidth) splitWaves(s, width, stage.threadExecutionWidth);
+        else stage.threadExecutionWidth = width;
         NIR_PASS(_, s, nir_shader_instructions_pass, useDescriptors, nir_metadata_control_flow, nullptr);
         tu_preprocess_nir(&compiler, s, &k);
     }
@@ -108,7 +109,7 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
             code.insert(code.end(), bytes.data, bytes.data + bytes.size);
             blob_finish(&bytes);
             if (s->variant->type == MESA_SHADER_COMPUTE)
-                stage.maxTotalThreads = std::min<unsigned>(maxTotalThreads, s->variant->info.max_waves * stage.threadExecutionWidth);
+                stage.maxTotalThreads = std::min<unsigned>(maxTotalThreads, s->variant->info.max_waves * s->variant->info.subgroup_size);
         }
         tu_shader_free(s, compiler.alloc);
     }

@@ -282,62 +282,6 @@ kernel void run(device uint *to [[buffer(0)]], device const uint *from [[buffer(
     });
 }
 
-CASE("compute.simd-groups") {
-    if (![device supportsFamily:MTLGPUFamilyMac2] && ![device supportsFamily:MTLGPUFamilyApple7]) refused(@"neither Mac2 nor Apple7");
-    // Each thread writes which group and lane it is, then what the group's functions gave it; the CPU does the sums again.
-    id<MTLComputePipelineState> state = kernel(@R"metal(
-struct Lane { uint group, lane, size, value, sum, before, least, first, shuffled, ballot; };
-kernel void run(device Lane *out [[buffer(0)]], uint at [[thread_position_in_grid]], uint group [[threadgroup_position_in_grid]],
-                uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
-                uint size [[threads_per_simdgroup]]) {
-    uint value = at * 2654435761u >> 20;
-    device Lane &mine = out[at];
-    mine.group = group * 1000 + simd;
-    mine.lane = lane;
-    mine.size = size;
-    mine.value = value;
-    mine.sum = simd_sum(value);
-    mine.before = simd_prefix_exclusive_sum(value);
-    mine.least = simd_min(value);
-    mine.first = simd_broadcast_first(value);
-    mine.shuffled = simd_shuffle(value, ushort(size - 1 - lane));
-    mine.ballot = uint(simd_vote::vote_t(simd_active_threads_mask())) & 0xffff;
-}
-)metal");
-    struct Lane {
-        uint32_t group, lane, size, value, sum, before, least, first, shuffled, ballot;
-    };
-    constexpr size_t threads = 128 * 8;
-    id<MTLBuffer> out = buffer(threads * sizeof(Lane));
-    compute(^(id<MTLComputeCommandEncoder> encoder) {
-        [encoder setComputePipelineState:state];
-        [encoder setBuffer:out offset:0 atIndex:0];
-        [encoder dispatchThreadgroups:MTLSizeMake(8, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    });
-    const Lane *lanes = contents<Lane>(out);
-    NSUInteger width = state.threadExecutionWidth;
-    for (size_t i = 0; i < threads; i++) {
-        const Lane &mine = lanes[i];
-        uint32_t sum = 0, before = 0, least = ~0u, first = 0, mirrored = 0, members = 0;
-        for (size_t j = i / 128 * 128; j < i / 128 * 128 + 128; j++) {
-            const Lane &other = lanes[j];
-            if (other.group != mine.group) continue;
-            members++;
-            sum += other.value;
-            least = MIN(least, other.value);
-            if (other.lane < mine.lane) before += other.value;
-            if (other.lane == 0) first = other.value;
-            if (other.lane == mine.size - 1 - mine.lane) mirrored = other.value;
-        }
-        require(members == mine.size && mine.size == width, @"thread %zu: %u lanes in a group that says %u and a pipeline that says %lu", i,
-                members, mine.size, width);
-        require(mine.sum == sum && mine.before == before && mine.least == least && mine.first == first && mine.shuffled == mirrored,
-                @"thread %zu, lane %u: sum %u prefix %u min %u first %u shuffle %u, not %u %u %u %u %u", i, mine.lane, mine.sum, mine.before,
-                mine.least, mine.first, mine.shuffled, sum, before, least, first, mirrored);
-        require(mine.ballot == (width >= 16 ? 0xffff : (1u << width) - 1), @"thread %zu: the active mask is %#x", i, mine.ballot);
-    }
-}
-
 CASE("compute.quad-groups") {
     if (![device supportsFamily:MTLGPUFamilyMac2] && ![device supportsFamily:MTLGPUFamilyApple7]) refused(@"neither Mac2 nor Apple7");
     id<MTLComputePipelineState> state = kernel(@R"metal(

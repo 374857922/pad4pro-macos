@@ -3,6 +3,7 @@
 // restructures and lowers both. Functions are inlined where they are called.
 #pragma once
 #include "air.h"
+#include "simdgroups.h"
 
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/InstrTypes.h>
