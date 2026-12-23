@@ -1319,6 +1319,8 @@ def graphics_image(tag, *, required=False):
 
 
 def graphics_compile(output, inputs, script, image):
+    """Run SCRIPT in IMAGE. TOOLCHAIN names what its ninja trees were built with: ninja sees only times and commands, and the files of
+    another image or SDK are older than the objects."""
     sdk = ensure_mac_sdk(output, inputs)
     (output / 'graphics-tmp').mkdir(exist_ok=True)
     jobs = build_jobs()
@@ -1326,8 +1328,8 @@ def graphics_compile(output, inputs, script, image):
         '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
         '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-v', f'{sdk}:/macos-sdk:ro',
         *compile_cache_args(inputs), '-w', '/build', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
-        '-e', 'MACOS_SDK=/macos-sdk', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-        '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
+        '-e', 'MACOS_SDK=/macos-sdk', '-e', f'TOOLCHAIN={image} {PIN["mac_sdk"]["settings_sha256"]}',
+        '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
         image, 'python3', str(Path('/project/tools/build-support') / script))
 
 

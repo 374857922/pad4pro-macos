@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 
 ROOT = Path('/build/metal-compiler')
@@ -26,7 +27,6 @@ def run(*command, **options):
 
 def build_llvm(sdk, target, jobs):
     build = ROOT / 'llvm-build'
-    build.mkdir(exist_ok=True)
     options = dict(
         CMAKE_SYSTEM_NAME='Darwin', CMAKE_SYSTEM_PROCESSOR='arm64', CMAKE_OSX_SYSROOT=sdk, CMAKE_BUILD_TYPE='MinSizeRel', CMAKE_C_COMPILER=LLVM / 'clang',
         CMAKE_CXX_COMPILER=LLVM / 'clang++', CMAKE_C_COMPILER_LAUNCHER='/usr/bin/ccache', CMAKE_CXX_COMPILER_LAUNCHER='/usr/bin/ccache',
@@ -35,8 +35,12 @@ def build_llvm(sdk, target, jobs):
         LLVM_HOST_TRIPLE='arm64e-apple-darwin25', LLVM_TARGETS_TO_BUILD='', LLVM_BUILD_TOOLS='OFF', LLVM_INCLUDE_TESTS='OFF', LLVM_INCLUDE_UTILS='OFF',
         LLVM_INCLUDE_EXAMPLES='OFF', LLVM_INCLUDE_BENCHMARKS='OFF', LLVM_INCLUDE_DOCS='OFF', LLVM_ENABLE_ZLIB='OFF', LLVM_ENABLE_ZSTD='OFF', LLVM_ENABLE_LIBXML2='OFF',
         LLVM_ENABLE_LIBEDIT='OFF', LLVM_ENABLE_LIBPFM='OFF', LLVM_ENABLE_ASSERTIONS='OFF', LLVM_ENABLE_CRASH_OVERRIDES='OFF', LLVM_ENABLE_BACKTRACES='OFF')
-    stamp, wanted = build / 'options', '\n'.join(f'{k}={v}' for k, v in options.items())
+    # The archives' files keep their release's times, which ninja takes for older than the objects.
+    archives = [digest.read_text() for digest in sorted((ROOT / 'llvm').glob('*.sha256'))]
+    stamp, wanted = build / 'options', '\n'.join([os.environ['TOOLCHAIN'], *archives, *(f'{k}={v}' for k, v in options.items())])
     if not stamp.is_file() or stamp.read_text() != wanted:
+        shutil.rmtree(build, ignore_errors=True)
+        build.mkdir()
         run('cmake', '-G', 'Ninja', '-S', ROOT / 'llvm/llvm', '-B', build, *(f'-D{k}={v}' for k, v in options.items()))
         stamp.write_text(wanted)
     run('ninja', '-C', build, '-j' + jobs, *('LLVM' + n for n in LLVM_LIBRARIES))

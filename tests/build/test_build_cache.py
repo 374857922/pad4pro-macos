@@ -505,6 +505,35 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                 after = versions()
                 self.assertEqual({stage for stage in after if after[stage] != before[stage]}, rebuilt)
 
+    def test_ninja_trees_of_the_metal_driver_start_over_with_another_toolchain_or_llvm(self):
+        def ninja_tree(script, tree, make):
+            """Whether MAKE, a build in TREE, kept what an earlier one left there."""
+            def run(*command, **_):
+                tree.mkdir(parents=True, exist_ok=True)
+                (tree / 'compile_commands.json').write_text('[]')
+
+            def kept(toolchain):
+                with patch.dict(script['main'].__globals__, run=run, ROOT=self.root), patch.dict(os.environ, TOOLCHAIN=toolchain):
+                    make(script)
+                left = (tree / 'object.o').is_file()
+                (tree / 'object.o').write_bytes(b'')
+                return left
+            return kept
+
+        support = REPO / 'tools/build-support'
+        archive = self.root / 'llvm/llvm.sha256'
+        archive.parent.mkdir()
+        archive.write_text('1' * 64)
+        compiler = ninja_tree(runpy.run_path(str(support / 'metal_compiler.py')), self.root / 'llvm-build',
+                              lambda script: script['build_llvm']('/macos-sdk', [], '1'))
+        backend = ninja_tree(runpy.run_path(str(support / 'metal_backend.py')), self.root / 'driver',
+                             lambda script: script['Build'](self.root / 'mesa', self.root / 'driver', []))
+        for kept in (compiler, backend):
+            self.assertEqual([kept('image-a sdk'), kept('image-a sdk'), kept('image-b sdk'), kept('image-b sdk')],
+                             [False, True, False, True])
+        archive.write_text('2' * 64)
+        self.assertEqual([compiler('image-b sdk'), compiler('image-b sdk')], [False, True])
+
     def test_disk_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
         repo = cloned_repo(self.root, ['image', 'tools', 'pins', 'boards'])
         vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))

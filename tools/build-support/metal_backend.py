@@ -99,7 +99,8 @@ class Build:
     def __init__(self, tree, directory, options, cross=None, jobs='6'):
         self.tree, self.directory = tree, directory
         self.nm, self.ar, self.prefix = (LLVM / 'llvm-nm', LLVM / 'llvm-ar', '_') if cross else ('nm', 'ar', '')
-        stamp, wanted = directory / '.options', '\n'.join([*OPTIONS, *options, cross.read_text() if cross else ''])
+        stamp = directory / '.options'
+        wanted = '\n'.join([os.environ.get('TOOLCHAIN', ''), *OPTIONS, *options, cross.read_text() if cross else ''])
         if not stamp.is_file() or stamp.read_text() != wanted:
             shutil.rmtree(directory, ignore_errors=True)
             run('meson', 'setup', '--wrap-mode=nodownload', directory, tree, *(['--cross-file', cross] if cross else []),
