@@ -487,7 +487,7 @@ constinit flip::Flipper<KernelHw> gFlipper(gHw, gShared);
 constinit KernelHw gExternalHw;
 constinit flip::Flipper<KernelHw, flip::ExternalOutput> gExternal(gExternalHw, gShared);
 IOLock *volatile gExternalLock;    // the external output's flips, start and stop; taken alone or before gLock
-volatile bool gExternalHeld;       // under gLock: the DisplayPort driver works on hardware the display's power feeds
+volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only under gLock
 sm8750irq::Waiter gPathReady;      // the panel's path serves (again)
 #endif
 IOLock *volatile gLock;
@@ -809,7 +809,6 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
       if (!clean) result = kIOReturnTimeout;
       break;
     }
-    case kSm8750DpuOutputQuery: break;
     default: result = kIOReturnBadArgument;
   }
   r->running = externalRunning();

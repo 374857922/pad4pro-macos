@@ -39,7 +39,6 @@ enum Sm8750DpuOutputOp : uint32_t {
   kSm8750DpuOutputStart,       // the timing
   kSm8750DpuOutputStop,        // every window let go when it returns
   kSm8750DpuOutputRelease,
-  kSm8750DpuOutputQuery,
 };
 
 struct Sm8750DpuOutputRequest {

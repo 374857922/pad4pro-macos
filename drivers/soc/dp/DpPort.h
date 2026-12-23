@@ -55,39 +55,25 @@ inline PortEvent decodePortEvent(const uint8_t *d, uint32_t length)
   e.valid = true;
   return e;
 }
-inline const char *orientationName(uint8_t o) { return o == 0 ? "normal" : o == 1 ? "reverse" : "none"; }
-inline const char *muxName(uint8_t m)
-{
-  switch (m) {
-    case kMuxNone: return "no connection";
-    case kMuxUsb3: return "USB3 only";
-    case kMuxDp4: return "DP 4 lanes";
-    case kMuxUsb3Dp: return "USB3 + DP";
-    case kMuxTunnel: return "tunnelling (USB4/TBT)";
-    default: return "unknown";
-  }
-}
 
 // ------------------------------------------------------------------------------------------------- the pin assignments
 // Lanes and USB per pin (VESA DP Alt Mode; what msm and fsa4480 do with each): C and E carry DP on all four lanes (no USB 3: USB 2
 // only), D and F two DP lanes beside USB 3. A and B are the legacy assignments: fsa4480_set refuses them and msm's QMP mux takes them as
-// its USB3 + DP fallback, so they are not driven here either. The QMP mode word is DP_COM PHY_MODE_CTRL's (USB3 bit 0, DP bit 1).
+// its USB3 + DP fallback, so they are not driven here either.
 struct PinInfo {
-  char letter;
   uint8_t lanes;
   bool usb3, supported;
-  uint8_t qmpMode;                       // the DP_COM mode a plug would set: 2 DP only, 3 USB3 + DP (0: none)
 };
 inline PinInfo pinInfo(uint8_t pin)
 {
   switch (pin) {
-    case 1: return {'A', 4, false, false, 0};
-    case 2: return {'B', 2, true, false, 0};
-    case 3: return {'C', 4, false, true, 2};
-    case 4: return {'D', 2, true, true, 3};
-    case 5: return {'E', 4, false, true, 2};
-    case 6: return {'F', 2, true, true, 3};
-    default: return {'-', 0, true, false, 0};
+    case 1: return {4, false, false};
+    case 2: return {2, true, false};
+    case 3:
+    case 5: return {4, false, true};
+    case 4:
+    case 6: return {2, true, true};
+    default: return {0, true, false};
   }
 }
 
@@ -98,21 +84,6 @@ constexpr uint64_t payloadMbps(unsigned lanes, unsigned rateMbps) { return uint6
 constexpr bool modeFits(uint32_t pixelKhz, unsigned bpp, unsigned lanes, unsigned rateMbps)
 {
   return uint64_t(pixelKhz) * bpp <= payloadMbps(lanes, rateMbps) * 1000;
-}
-struct StdMode {
-  const char *name;
-  uint32_t pixelKhz;   // CTA-861 or CVT reduced blanking
-};
-// The modes the log names (4K60 CVT-RB 533.25 MHz as displayport.md section 4.3; 4K30 and 1080p60 CTA-861; 1440p60 CVT-RB).
-constexpr StdMode kStdModes[] = {{"3840x2160@60", 533250}, {"2560x1440@60", 241500}, {"3840x2160@30", 297000}, {"1920x1080@60", 148500}};
-constexpr unsigned kStdModeCount = sizeof kStdModes / sizeof kStdModes[0];
-// The standard modes that fit at 8 bpc RGB (24 bpp) on LANES at RATE (default the board's HBR3): bit i = kStdModes[i].
-inline unsigned fittingModes(unsigned lanes, unsigned rateMbps = kRateMaxMbps)
-{
-  unsigned bits = 0;
-  for (unsigned i = 0; i < kStdModeCount; ++i)
-    if (modeFits(kStdModes[i].pixelKhz, 24, lanes, rateMbps)) bits |= 1u << i;
-  return bits;
 }
 
 // ------------------------------------------------------------------------------------------------- the per-port state
@@ -186,12 +157,10 @@ inline PortStep portStep(PortState &s, const PortEvent &e)
 }
 
 // ------------------------------------------------------------------------------------------- what a plug would program
-// The QMP mode, the lanes and what they carry.
 struct PlugPlan {
   bool drive = false;          // a supported pin in DP mode
-  uint8_t qmpMode = 1, lanes = 0;
+  uint8_t lanes = 0;
   bool usb3 = true;
-  unsigned modes = 0;          // fittingModes(lanes): the standard modes these lanes carry, 8 bpc
 };
 inline PlugPlan plugPlan(const PortState &s)
 {
@@ -200,10 +169,8 @@ inline PlugPlan plugPlan(const PortState &s)
   const PinInfo pin = pinInfo(s.pin);
   if (!pin.supported || s.orientation > 1 || ((pin.lanes == 4) != (s.mux == kMuxDp4))) return p;
   p.drive = true;
-  p.qmpMode = pin.qmpMode;
   p.lanes = pin.lanes;
   p.usb3 = pin.usb3;
-  p.modes = fittingModes(pin.lanes);
   return p;
 }
 
