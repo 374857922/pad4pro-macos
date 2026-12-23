@@ -215,6 +215,13 @@ private:
 };
 OSDefineMetaClassAndStructors(Sm8750Dp, IOService)
 
+// USB gates the PHY's clocks when the system sleeps: a power child of its driver has acknowledged its own way down before that.
+static bool usbPublished(void *self, void *, IOService *usb, IONotifier *)
+{
+    usb->addPowerChild(static_cast<Sm8750Dp *>(self));
+    return true;
+}
+
 // ErhaiPower's DSP thread: must not block.
 void Sm8750Dp::event(void *context, const Sm8750PortEvent *raw)
 {
@@ -352,6 +359,9 @@ bool Sm8750Dp::start(IOService *provider)
         thread_set_thread_name(thread, "Sm8750Dp");
         thread_deallocate(thread);
         sm8750power::join(this);
+        OSDictionary *usb = serviceMatching("Sm8750Dwc3");
+        addMatchingNotification(gIOPublishNotification, usb, usbPublished, this);
+        OSSafeReleaseNULL(usb);
     }
     static const Sm8750PortClient client = {event};
     if (sm8750_port_events(&client, this) < 0) return false;

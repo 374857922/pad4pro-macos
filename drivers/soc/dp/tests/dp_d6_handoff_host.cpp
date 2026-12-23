@@ -321,6 +321,23 @@ void testPhyUnclocked()
     CHECK(r.run() == kUp && r.out.status() == Hotplug::Active);
   }
 
+  // The power tree's order, and the wake's either way.
+  for (const bool usbFirst : {true, false}) {
+    Rig r;
+    r.port(true);
+    CHECK(r.run() == kUp);
+    r.d.awake = false;
+    r.run();
+    r.m.usbSleeps();
+    r.m.off();
+    if (usbFirst) r.m.usbWakes();
+    r.d.awake = true;
+    CHECK(r.run() == kUp);
+    if (!usbFirst) r.m.usbWakes();
+    r.port(true, true);
+    CHECK(r.run().empty() && r.out.status() == Hotplug::Active);
+  }
+
   Rig r;
   r.m.domainStuck = true;
   for (const uint32_t branch : {kPhyAuxClk, kPhyComAuxClk}) r.m.reg(DpBlock::Gcc, branch) = kClkEnable;   // as USB has them

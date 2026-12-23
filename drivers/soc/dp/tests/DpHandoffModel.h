@@ -3,6 +3,7 @@
 // Shared host fixtures: EDID blocks, and a register model of the PHY, the clocks and the controller with a display on the wire.
 #pragma once
 #include "DpOutput.h"
+#include "../../usb/Sm8750Dwc3/UsbSleep.h"
 
 #include <algorithm>
 #include <array>
@@ -303,13 +304,33 @@ struct Model {
     else CHECK(address == 0x103 || address == 0x107);
   }
 
-  // The USB driver's way down (UsbSleep.h sleepPowerDown), as far as the PHY goes.
+  // ---- the USB driver across a system sleep (UsbSleep.h)
+  struct Usb {
+    Model &m;
+    uint32_t tcsr = 1;
+    uint32_t gcc(uint32_t o)
+    {
+      if (o == sm8750hw::kGccUsb30Gdsc + sm8750hw::kGdscCfgOff) return sm8750hw::kGdscPowerUpComplete;
+      const uint32_t v = m.rd(DpBlock::Gcc, o);
+      return v & kClkEnable ? v : v | kClkOff;
+    }
+    void gccWrite(uint32_t o, uint32_t v) { m.wr(DpBlock::Gcc, o, v & ~kClkOff); }
+    uint32_t tcsrUsb2() { return tcsr; }
+    void tcsrUsb2Write(uint32_t v) { tcsr = v; }
+    uint32_t tcsrUsb3() { return m.reg(DpBlock::Tcsr, kUsb3ClkRef); }
+    void tcsrUsb3Write(uint32_t v) { m.wr(DpBlock::Tcsr, kUsb3ClkRef, v); }
+    void udelay(unsigned) {}
+  };
   void usbSleeps()
   {
-    for (const uint32_t branch : {kPhyPipeClk, kPhyAuxClk, kPhyComAuxClk}) reg(DpBlock::Gcc, branch) &= ~kClkEnable;
-    wr(DpBlock::Gcc, kPhyGdsc, reg(DpBlock::Gcc, kPhyGdsc) | kGdscCollapse);
-    reg(DpBlock::Tcsr, kUsb3ClkRef) &= ~1u;
+    Usb usb{*this};
+    CHECK(sm8750usb::sleepPowerDown(usb).ok());
     pll = false;
+  }
+  void usbWakes()
+  {
+    Usb usb{*this};
+    CHECK(sm8750usb::sleepPowerUp(usb).ok());
   }
 
   // ---- DpOutput's Host

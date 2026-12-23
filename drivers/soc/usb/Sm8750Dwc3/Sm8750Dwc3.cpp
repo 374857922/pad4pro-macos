@@ -2861,28 +2861,22 @@ bool Sm8750Dwc3::start(IOService *provider)
     } else {
       thread_deallocate(thread);
       if (!publishHid(this)) note("hid: the devices are not there; the input port answers \"err hid\"");
-      registerService();
     }
   }
   // sm8750-usb-net=1: the queues now (the USB thread uses them from its first enumeration), the Ethernet controller from a thread
-  // once IOBSD is up (Sm8750UsbNet.cpp), under this service, registered as for the HID devices. Without them the device keeps its
-  // ACM-only shape.
+  // once IOBSD is up (Sm8750UsbNet.cpp), under this service. Without them the device keeps its ACM-only shape.
   if (gArgs.net) {
     if (!sm8750net::init(&gGadget.netStats, gArgs.netTxFlow == 1) || !sm8750net::startThread(this)) {
       note("net: no queues or thread: the network function is left out");
       gArgs.net = 0;
     } else {
-      if (!gArgs.hid) registerService();   // the HID path registered it already
       note("net: CDC-NCM network function requested (sm8750-usb-net=1): MAC %02x:%02x:%02x:%02x:%02x:%02x here, %02x:%02x:%02x:%02x:%02x:%02x "
            "on the Mac", kNetDeviceMac[0], kNetDeviceMac[1], kNetDeviceMac[2], kNetDeviceMac[3], kNetDeviceMac[4], kNetDeviceMac[5],
            kNetHostMac[0], kNetHostMac[1], kNetHostMac[2], kNetHostMac[3], kNetHostMac[4], kNetHostMac[5]);
     }
   }
-  // sm8750-usb-handoff=1: registered so Sm8750UsbHost finds this service by class for its platform function (UsbHandoff.h).
-  if (gArgs.handoff) {
+  if (gArgs.handoff)
     note("hand-off: sm8750-usb-handoff=1: Sm8750UsbHost may borrow the controller for host mode (released and reclaimed on its ask)");
-    if (!gArgs.hid && !gArgs.net) registerService();   // the HID and network paths registered it already
-  }
   if (OSDictionary *matching = IOService::resourceMatching(erhaipower::UsbcPresence::kResource)) {
     IOService::addMatchingNotification(gIOPublishNotification, matching, usbcPublished, nullptr);
     matching->release();
@@ -2891,6 +2885,7 @@ bool Sm8750Dwc3::start(IOService *provider)
   thread_deallocate(thread);
   note("system sleep: in the power tree (%#x): disconnect before freeze; full hardware restore and new enumeration on wake",
        sm8750power::join(this));
+  registerService();   // Sm8750UsbHost's platform function (UsbHandoff.h), and Sm8750Dp's power parent
   return true;
 }
 
