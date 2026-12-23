@@ -593,7 +593,9 @@ STAGE(Fragment, _fragment)
 - (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before {
     Barrier barrier;
     barrier.add(unitsOf(after), unitsOf(before));
-    if (scope & MTLBarrierScopeRenderTargets) barrier.add(bit(UnitAttachment), unitsOf(before));
+    // The client reads its attachments as textures now, at any place: naming the vertex functions as readers takes the pass out of tile
+    // memory, where only an attachment's own pixel could be read.
+    if (scope & MTLBarrierScopeRenderTargets) barrier.add(bit(UnitAttachment), unitsOf(before) | bit(UnitVertex));
     record(_commands, barrier, VK_DEPENDENCY_BY_REGION_BIT);
 }
 - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])resources

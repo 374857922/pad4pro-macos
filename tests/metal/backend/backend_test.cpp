@@ -499,6 +499,33 @@ static void memorylessMemoryGetsItsPagesOnce(Queue *queue) {
     destroy(first);
 }
 
+// What a pass drew can be read back as a texture, anywhere in it, only outside of tile memory. A barrier in front of the fragment
+// functions alone does not tell; one in front of the vertex functions too does, see textureBarrier.
+static void aBarrierForVertexFunctionsLeavesTileMemory(Queue *queue) {
+    const Picture target = picture(1024, 1024, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_4_BIT);
+    VkPipeline pipeline = graphics("fragment0", false, VK_SAMPLE_COUNT_4_BIT);
+    auto tiles = [&](VkPipelineStageFlags2 readers) {
+        VkCommandBuffer buffer = commands();
+        beginPass(buffer, target, {{0, 0}, {1024, 1024}}, 0, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+        draw(buffer, pipeline, {1024, 1024});
+        const VkMemoryBarrier2 written = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, .dstStageMask = readers, .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT};
+        const VkDependencyInfo barrier = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+                                          .memoryBarrierCount = 1, .pMemoryBarriers = &written};
+        vkCmdPipelineBarrier2(buffer, &barrier);
+        draw(buffer, pipeline, {1024, 1024});
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+        recycle(device, buffer);
+        return look(fake::jobs.back()).tiles;
+    };
+    CHECK(tiles(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+    CHECK(!tiles(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT));
+    vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
 static void onlyTilesOfTheRenderAreaAreDrawn(Queue *queue) {
     const Picture target = picture(3392, 2400, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_4_BIT);
     VkPipeline pipeline = graphics("fragment0", false, VK_SAMPLE_COUNT_4_BIT);
@@ -872,8 +899,10 @@ int main(int, char **arguments) {
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     memorylessPicturesTakeNoMemory(queue);
     memorylessMemoryGetsItsPagesOnce(queue);
+    aBarrierForVertexFunctionsLeavesTileMemory(queue);
     onlyTilesOfTheRenderAreaAreDrawn(queue);
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
+    aBarrierForVertexFunctionsLeavesTileMemory(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
     aJobNamesWhatItTouches(queue);
