@@ -305,6 +305,10 @@ def power_version():
     return driver_key('power', board()['power'], REPO / 'drivers/soc/power', board_files()['DRIVERS'] / 'charge')
 
 
+def adsp_version():
+    return driver_key('adsp', board()['adsp'], REPO / 'drivers/soc/adsp', REPO / 'drivers/soc/power/Sm8750Power')
+
+
 def audio_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/audio.py'))
 
@@ -356,7 +360,8 @@ SHARED_DRIVERS = {
     'sensors': (sensors_version, ['Sm8750Sensors']),
     'bluetooth': (bluetooth_version, ['Sm8750Bluetooth']),
     'wifi': (lambda: wifi_tools()['kext_version'](), ['Sm8750Wifi', 'Sm8750WifiEthernet', 'Sm8750AirLink']),
-    'audio': (lambda: audio_tools()['version'](), ['ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput']),
+    'adsp': (adsp_version, ['ErhaiAdsp']),
+    'audio': (lambda: audio_tools()['version'](), ['ErhaiAudio', 'ErhaiAudioOutput']),
     'power': (power_version, ['ErhaiPower']),
     'torch': (lambda: extra_version('torch'), ['Sm8750Torch']),
     'dp': (lambda: extra_version('dp'), ['Sm8750Dp']),
@@ -445,11 +450,13 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
 
     own = [group for group in missing if group not in SHARED_DRIVERS]
     drivers_py_groups = [{'storage': 'storage-rw' if persistent else 'storage-ro'}.get(group, group)
-                         for group in missing if group not in ('wifi', 'audio', 'power', *own)]
+                         for group in missing if group not in ('wifi', 'adsp', 'audio', 'power', *own)]
     if drivers_py_groups:
         in_container(output, inputs, image, 'drivers.py', '--groups', ','.join(drivers_py_groups))
     if 'wifi' in missing:
         in_container(output, inputs, image, 'wifi-kexts.py')
+    if 'adsp' in missing:
+        in_container(output, inputs, image, '/project/drivers/soc/adsp/compile.py')
     if 'audio' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/audio/compile.py')
         in_container(output, inputs, image, '/project/drivers/soc/audio-output/compile.py')

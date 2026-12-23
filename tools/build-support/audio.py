@@ -12,7 +12,6 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
 AUDIO = PROJECT / 'drivers/soc/audio'
-ADSP = PROJECT / 'drivers/soc/adsp'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
 LOCK = PROJECT / 'pins/audio.lock.toml'
 KERNEL_BUILD_KEYS = ('builder', 'container', 'kdk', 'sdk', 'mac_sdk',
@@ -33,6 +32,7 @@ DRIVER_GROUP_FUNCTIONS = {
     'dp': ('extra_driver',),
     'camera': ('extra_driver',),
     'wifi': (),
+    'adsp': (),
     'audio': (),
     'power': (),
 }
@@ -136,10 +136,10 @@ def compiler_inputs(group=None):
 
 def version():
     board = runpy.run_path(str(PROJECT / 'tools/board.py'))
-    digest = hashlib.sha256(json.dumps([board['CONFIG']['audio'], board['CONFIG']['adsp']], sort_keys=True).encode())
+    digest = hashlib.sha256(json.dumps(board['CONFIG']['audio'], sort_keys=True).encode())
     digest.update(compiler_inputs('audio'))
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     return pc['hash_paths'](digest, PROJECT, [
         LOCK, Path(__file__), board['FIRMWARE']/'audio/aw88261_acf.bin',
-        PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, ADSP, CAPTURE, PROJECT/'drivers/soc/audio-output',
+        PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, CAPTURE, PROJECT/'drivers/soc/audio-output',
         PROJECT/'drivers/soc/power/Sm8750Power']).hexdigest()
