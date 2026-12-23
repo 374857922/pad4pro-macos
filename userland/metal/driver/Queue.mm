@@ -46,6 +46,8 @@ using QueueRetirement = Retirement<QueueTimeline, Submitted>;
     std::shared_ptr<QueueRetirement> _retirement;
     std::atomic<uint32_t> _submissionsWanted;
     uint64_t _submitted;                               // the value of the last job
+    dispatch_queue_t _handlers;                        // for scheduled handlers, once a client has some
+    std::atomic<uint32_t> _handling;                   // command buffers that are there
     NSUInteger _priority, _backgroundPriority;
     NSMutableSet<AdrenoResidencySet *> *_residencySets;
 }
@@ -95,6 +97,7 @@ using QueueRetirement = Retirement<QueueTimeline, Submitted>;
 }
 
 - (BOOL)submitCommandBuffer:(id<MTLCommandBuffer>)commandBuffer {
+    ((AdrenoCommandBuffer *)commandBuffer)->_waiter = pthread_self();
     [self submitCommitted];
     [commandBuffer waitUntilScheduled];
     return YES;
@@ -114,6 +117,22 @@ using QueueRetirement = Retirement<QueueTimeline, Submitted>;
     @synchronized(_residencySets) {
         for (AdrenoResidencySet *set in _residencySets) [set forEachSurface:nameResident];
     }
+}
+
+- (void)tellScheduled:(AdrenoCommandBuffer *)commandBuffer since:(uint64_t)start error:(NSError *)refusal __attribute__((objc_direct)) {
+    const uint64_t end = mach_absolute_time();
+    NSError *error = refusal ?: commandBuffer->_failure;
+    // Frames are presented in order, so none goes past one whose handlers have yet to run.
+    if (commandBuffer.mayHandleHere && !_handling) return [commandBuffer didScheduleWithStartTime:start endTime:end error:error];
+    if (!_handlers) {
+        dispatch_queue_attr_t serial = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        _handlers = dispatch_queue_create("Metal scheduled handlers", serial);
+    }
+    _handling++;
+    dispatch_async(_handlers, ^{
+        [commandBuffer didScheduleWithStartTime:start endTime:end error:error];
+        self->_handling--;
+    });
 }
 
 - (void)submitCommandBuffers:(const id<MTLCommandBuffer> __unsafe_unretained *)commandBuffers count:(NSUInteger)count {
@@ -139,8 +158,7 @@ using QueueRetirement = Retirement<QueueTimeline, Submitted>;
             one.value = one.commandBuffer->_value = value;
             one.refusal = refusal;
         }
-        for (const Submitted &one : batch.finished)
-            [one.commandBuffer didScheduleWithStartTime:start endTime:mach_absolute_time() error:refusal ?: one.commandBuffer->_failure];
+        for (const Submitted &one : batch.finished) [self tellScheduled:one.commandBuffer since:start error:refusal];
         _retirement->push(std::move(batch.finished));
         if (!value)                                    // which no completed value will tell anyone of
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), [retirement = _retirement] { retirement->finishDone(); });

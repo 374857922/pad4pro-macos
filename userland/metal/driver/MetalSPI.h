@@ -104,6 +104,7 @@ typedef struct {
 @interface _MTLCommandBuffer : _MTLObjectWithLabel <MTLCommandBuffer>
 - (nullable instancetype)initWithQueue:(id<MTLCommandQueue>)queue retainedReferences:(BOOL)retained;
 - (void)didScheduleWithStartTime:(uint64_t)start endTime:(uint64_t)end error:(nullable NSError *)error;
+- (void)presentDrawable:(id<MTLDrawable>)drawable options:(nullable NSDictionary *)options;
 @end
 
 @interface _MTLCommandEncoder : _MTLObjectWithLabel <MTLCommandEncoder>

@@ -3,6 +3,7 @@
 #import "../Gpu.h"
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <time.h>
 
 namespace {
@@ -43,6 +44,28 @@ void spin(id<MTLCommandBuffer> commands, NSUInteger times = 1) {
 }
 
 }  // namespace
+
+CASE("commands.handlers-want-the-committers-lock") {
+    // A client may commit under a lock of its own that its handlers take: they run elsewhere, once it lets go, and completed after scheduled.
+    std::mutex &lock = *new std::mutex;
+    for (int i = 0; i < 50; i++) {
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        auto scheduled = std::make_shared<std::atomic<bool>>(false);
+        auto early = std::make_shared<std::atomic<bool>>(false);
+        [commands addScheduledHandler:^(id<MTLCommandBuffer>) {
+            std::lock_guard held(lock);
+            *scheduled = true;
+        }];
+        [commands addCompletedHandler:^(id<MTLCommandBuffer>) { *early = !*scheduled; }];
+        {
+            std::lock_guard held(lock);
+            [commands commit];
+            usleep(2000);                                  // for the GPU to be done
+        }
+        [commands waitUntilCompleted];
+        require(*scheduled && !*early, @"round %d: the completed handler runs first", i);
+    }
+}
 
 CASE("commands.callback-order") {
     // Scheduled, then completed, then the waiter; each handler once, in the order they were added.
