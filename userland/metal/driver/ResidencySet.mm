@@ -44,7 +44,7 @@
         NSMutableArray<AdrenoMemory *> *surfaces = [NSMutableArray array];
         for (id allocation in _committed)
             if ([allocation isKindOfClass:AdrenoResource.class] && ((AdrenoResource *)allocation).iosurface)
-                [surfaces addObject:((AdrenoResource *)allocation)->_memory];
+                [surfaces addObject:[_device memoryOfSurface:((AdrenoResource *)allocation).iosurface]];
         _surfaces = surfaces;
     }
 }
@@ -71,9 +71,9 @@
 - (void)requestResidency {}
 - (void)endResidency {}
 
-- (void)forEachSurface:(NS_NOESCAPE void (^)(AdrenoMemory *memory, bool written))visit {
+- (void)forEachSurface:(NS_NOESCAPE void (^)(AdrenoMemory *memory))visit {
     @synchronized(self) {
-        for (AdrenoMemory *surface in _surfaces) visit(surface, true);
+        for (AdrenoMemory *surface in _surfaces) visit(surface);
     }
 }
 

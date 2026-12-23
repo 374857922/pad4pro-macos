@@ -128,9 +128,10 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
         else known->written |= written;
     };
     commandBuffer->_hazards.forEach(name);
-    for (AdrenoResidencySet *set : commandBuffer->_residencySets) [set forEachSurface:name];
+    const auto nameResident = [&](AdrenoMemory *memory) { name(memory, false); };
+    for (AdrenoResidencySet *set : commandBuffer->_residencySets) [set forEachSurface:nameResident];
     @synchronized(_residencySets) {
-        for (AdrenoResidencySet *set in _residencySets) [set forEachSurface:name];
+        for (AdrenoResidencySet *set in _residencySets) [set forEachSurface:nameResident];
     }
 }
 
