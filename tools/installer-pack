@@ -110,7 +110,8 @@ def main():
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     hook['validate_stage0_template'](args.stage0.read_bytes())
     uefi_info = hook['read_uefi_input'](args.uefi_esp.read_bytes())
-    need(bool(uefi_info['dtb']), '--uefi-esp must carry the ABL splash handoff DTB')
+    if hook['load_board_config'](hook['DEFAULT_BOARD'])['device_tree']:
+        need(bool(uefi_info['dtb']), '--uefi-esp must carry the ABL splash handoff DTB')
     add('payload', args.payload)
     with args.installer_image.open('rb') as stream:
         stream.seek(-64, os.SEEK_END)

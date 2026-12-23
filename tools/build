@@ -1381,11 +1381,10 @@ def disk_capacity(layout, model, disk_sectors=None, android_gib=None, linux_gib=
 
 def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, development=False,
            model=None, disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False,
-           update_only=False, prebuilt=None):
+           update_only=False, prebuilt=None, installer_image=None):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
-    installer = output / 'ram-installer'
     loader = output / 'boot-esp-persistent.img'
     payload = output / 'BOOT.BIN'
     volumes = output / 'desktop/volumes'
@@ -1434,7 +1433,9 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
     else:
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
-    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
+    if installer_image is None:
+        installer_image = output / 'ram-installer/installer.img'
+        step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer_image.parent)
     sectors = disk_sectors or _layout_names()['DISK_PRESETS'][disk_gib]
     model = model or _layout_names()['DEFAULT_MODEL']
     size_args = (['--model', model, '--disk-sectors', str(sectors)] +
@@ -1462,7 +1463,7 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
     title = 'Update bundle (skip disk.sparse, disk-header.sparse, esp.fat and unixnu.toml)' if update_only else 'Install bundle'
     step(title, python, REPO / 'tools/installer-pack', *(['--update-only'] if update_only else []),
-         '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,
+         '--installer-image', installer_image, '--disk', disk, '--payload', payload,
          '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout,
          *size_args,
          '--version', (REPO / 'VERSION').read_text().strip(), '--esp-files', esp_stage,
@@ -1529,6 +1530,8 @@ def main():
     parser.add_argument('--linux-gib', type=int,
                         help='total Linux (linux_rootfs + linux_data) allocation in GiB (default: 50/50 split)')
     parser.add_argument('--esp-files', type=Path, help='bundle: extra shared ESP file tree')
+    parser.add_argument('--installer-image', type=Path, metavar='FILE',
+                        help='bundle: the RAM environment tools/install works in, sealed to fill boot_a, of a board with its own')
     parser.add_argument('--reboot-to-bootloader', action='store_true',
                         help='stage0: every later reset stops in fastboot; for an image that is only started with fastboot boot')
     parser.add_argument('--update-only', action='store_true', help='bundle: package only the files for tools/install update')
@@ -1588,8 +1591,8 @@ def main():
         parser.error('--dist requires prebuilt')
     if args.target == 'prebuilt' and args.dist is None:
         parser.error('prebuilt requires --dist DIR')
-    if args.target != 'bundle' and (args.esp_files or args.dry_run):
-        parser.error('--esp-files and --dry-run require bundle')
+    if args.target != 'bundle' and (args.esp_files or args.dry_run or args.installer_image):
+        parser.error('--esp-files, --installer-image and --dry-run require bundle')
     if args.reboot_to_bootloader and args.target != 'stage0':
         parser.error('--reboot-to-bootloader requires stage0')
     sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
@@ -1621,7 +1624,7 @@ def _dispatch(args, output, inputs, mode, data_size):
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development, update_only=args.update_only,
                model=args.model, disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
                android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system,
-               prebuilt=args.prebuilt)
+               prebuilt=args.prebuilt, installer_image=args.installer_image and args.installer_image.resolve())
         return
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':

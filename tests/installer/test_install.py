@@ -672,6 +672,7 @@ class Acceptance(unittest.TestCase):
         splash_dtb = HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000)
         shim = make_arm64_image(b'bootshim', size=4096, image_size=4096, efi_stub=False)
         cls.uefi_esp_bytes = HOOK['write_v2_boot'](shim, b'', splash_dtb, b'', 0, (0xA8000000, 0, 0, 0))
+        cls.treeless_uefi_bytes = HOOK['write_v4_boot'](shim)
         cls.android_kernel = make_arm64_image(b'stock-android-kernel', size=8192)
         android_path = cls_dir / 'android_boot.img'
         HOOK['seal_boot_image'](
@@ -2240,6 +2241,15 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(app.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
                     self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
 
+    def treeless_board(self):
+        board = self.root / 'treeless-board'
+        shutil.copytree(REPO / 'boards/erhai', board, dirs_exist_ok=True)
+        for name, old, new in (('board.toml', r'(?m)^device_tree = .*\n', ''),
+                               ('modules.toml', r'"\.\./\.\./', f'"{REPO}/')):
+            path = board / name
+            path.write_text(re.sub(old, new, path.read_text()))
+        return board
+
     def test_installer_pack_native_stages_esp_for_macos_and_linux_layouts(self):
         pack_dir = self.root / 'pack-src'
         (pack_dir / 'esp-files/EFI/UniXNU').mkdir(parents=True)
@@ -2349,6 +2359,16 @@ class Acceptance(unittest.TestCase):
                                       '--payload', str(other_payload)], capture_output=True, text=True)
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn('BOOT.BIN does not carry the empty seed of this system disk', refused.stderr)
+            # The tablet's loader image carries the device tree the bootloader reads; a board that names none has none in it.
+            treeless = self.root / 'treeless.img'
+            treeless.write_bytes(self.treeless_uefi_bytes)
+            command[command.index('--uefi-esp') + 1] = str(treeless)
+            command += ['--output', str(self.root / f'treeless-{layout}'), '--disk', str(disk), '--payload', str(payload),
+                        '--update-only']
+            refused = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('must carry the ABL splash handoff DTB', refused.stderr)
+            subprocess.run(command, check=True, capture_output=True, env=dict(os.environ, BOARD_DIR=str(self.treeless_board())))
             self.assertFalse((self.root / f'other-{layout}').exists())
 
     def test_execute_switch(self):

@@ -951,6 +951,8 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 还没有 ESP 的设备，用不带 `--esp` 的 `tools/build boot`，内核集合跟在 UEFI 后面；再用 `tools/boot-hook.py --no-android --ram` 在前面加上 Stage 0，得到只供 `fastboot boot` 用的镜像。这种镜像的 Stage 0 可以用 `tools/build stage0 --reboot-to-bootloader` 构建：它一开始就把 PMIC 的重启原因写成 bootloader，之后任何复位都停在 fastboot。装进 `boot_a` 的不要带这个选项。
 
+`tools/build bundle` 默认构建平板的安装环境。板有自己的安装环境时，用 `--installer-image <文件>` 给出：一份 AVB 封装、填满 `boot_a` 的启动镜像，镜像头和运行时的内核命令行里都有 `erhai.installer=1`，`fastboot boot` 之后在 USB 串口上运行 `boot/installer/server`，并带有 `boot/installer/device`、`boot/installer/reboot-bootloader.S` 和运行 `tools/installer/boot_slot.py` 所需的 Python。
+
 板自己的驱动放在 `modules.toml` 的 `drivers` 目录下，每组一个子目录和一个 `compile.py`。背光、触屏和键盘驱动以 `drivers/common/include/Sm8750BoardServices.h` 里的服务名注册，共用的驱动和工具按这些名字找它们。触控芯片的驱动共用 `drivers/common/touch`：引脚上的 SPI 总线、HID 触摸屏和睡眠唤醒的状态机；用到它的组在 `uses` 里写上这个目录。
 
 ### 版本标识

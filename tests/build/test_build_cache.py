@@ -88,6 +88,10 @@ class BundleTest(unittest.TestCase):
             preview = invoke(args + ['--dry-run'])
             self.assertIn('--update-only', preview)
             self.assertIn('disk.sparse', preview)
+            self.assertIn('tools/installer-build', preview)
+            own = invoke(args + ['--dry-run', '--installer-image', str(output / 'own.img')])
+            self.assertNotIn('tools/installer-build', own)
+            self.assertIn(f'--installer-image {output}/own.img', own)
             with self.assertRaises(subprocess.CalledProcessError):
                 invoke(args, fail=True)
             self.assertTrue((update / 'original').exists())
