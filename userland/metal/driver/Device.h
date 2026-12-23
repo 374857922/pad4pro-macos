@@ -28,7 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)waitForUseOf:(AdrenoMemory *)memory;
 
 // Records work outside any command buffer, runs it and waits for it: false when the GPU failed.
-- (bool)run:(const std::function<void(VkCommandBuffer)> &)record;
+- (bool)run:(const std::function<void(VkCommandBuffer)> &)record on:(AdrenoMemory *)memory;
 @end
 
 // Capabilities.mm: every answer about what the device can do.

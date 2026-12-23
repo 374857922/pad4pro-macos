@@ -8,6 +8,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// In bytes from the start of the surface's memory, also for a surface without a CPU address.
+extern "C" size_t IOSurfaceGetOffsetOfPlane(IOSurfaceRef surface, size_t plane);
+extern "C" uint32_t IOSurfaceGetCompressionTypeOfPlane(IOSurfaceRef surface, size_t plane);
+
 // Clients look these up by name on the objects they are given.
 @protocol MTLDeviceSPI <MTLDevice>
 @end

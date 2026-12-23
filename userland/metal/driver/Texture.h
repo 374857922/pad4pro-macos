@@ -24,9 +24,6 @@ struct TextureShape {
 };
 TextureShape shapeOf(MTLTextureDescriptor *);
 
-// Rows the GPU can read and write where they are hold whole tiles of 16 texels, fd6_layout.c.
-NSUInteger linearRowAlignment(const adreno::Device *, NSUInteger texelBytes);
-
 @interface AdrenoTexture : AdrenoResource <MTLTextureSPI> {
 @public
     VkImage _image;                                    // null for a texture buffer

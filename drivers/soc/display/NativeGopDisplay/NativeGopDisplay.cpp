@@ -47,6 +47,7 @@
 #include <sys/sysctl.h>
 #include "../Sm8750Dpu/Sm8750DpuFlipClient.h"   // the zero-copy flip's request (native-gop-display-flip=1)
 #include "../Sm8750Dpu/DpuHw.h"
+#include "SurfacePixels.h"
 #include "GopCompose.h"                        // the composition and the swap pipeline (portable, tests/gop_host.cpp)
 #include "GopScale.h"
 #include "GopDensity.h"
@@ -284,6 +285,16 @@ uint64_t ioSurfacePlaneBytesPerRow(const IOSurface *, uint32_t) __asm("__ZNK9IOS
 uint64_t ioSurfacePlaneBytesPerElement(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface23getPlaneBytesPerElementEj");
 uint64_t ioSurfacePlaneWidth(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface13getPlaneWidthEj");
 uint64_t ioSurfacePlaneHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface14getPlaneHeightEj");
+uint32_t ioSurfacePlaneElementWidth(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface20getPlaneElementWidthEj");
+uint32_t ioSurfacePlaneElementHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface21getPlaneElementHeightEj");
+uint32_t ioSurfaceCompressionTypeOfPlane(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface25getCompressionTypeOfPlaneEj");
+SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
+{
+    return surfacePixels({ioSurfacePlaneOffset(surface, plane), ioSurfacePlaneWidth(surface, plane), ioSurfacePlaneBytesPerRow(surface, plane),
+                          static_cast<uint32_t>(ioSurfacePlaneBytesPerElement(surface, plane)),
+                          ioSurfacePlaneElementWidth(surface, plane) * ioSurfacePlaneElementHeight(surface, plane),
+                          ioSurfaceCompressionTypeOfPlane(surface, plane)});
+}
 // A cursor surface's glyph rectangle (x, y, width, height) and hot spot (x, y) as six words, returned through x8: AppleParavirtDisplay
 // zeroes 24 bytes and reads them so (program_hardware_cursor_gated +0xb8..+0x110). GopCompose.h's glyphRect checks them.
 struct IOSurfaceOriginAndExtents {
@@ -2325,10 +2336,10 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
         // plane 0 is read only for an '&BGA' surface that has one (no plane accessor with a plane count of 0)
         const bool planar = format == gopcompose::kFormatBGRALossless && planes >= 1;
+        const SurfacePixels pixels = planar ? planePixels(surface, 0) : SurfacePixels{};
         const gopcompose::FlipLayout layout = gopcompose::flipLayout(
-            format, planes, ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), planar ? ioSurfacePlaneOffset(surface, 0) : 0,
-            planar ? ioSurfacePlaneBytesPerRow(surface, 0) : 0, planar ? ioSurfacePlaneBytesPerElement(surface, 0) : 0,
-            __atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE) != 0);
+            format, planes, ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), pixels.offset, pixels.bytesPerRow,
+            pixels.bytesPerPixel, __atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE) != 0);
         normalized = format == gopcompose::kFormatBGRALossless && layout.format == gopcompose::kFormatBGRA;
         request->surface = surface;
         request->memory = ioSurfaceMemory(surface);
@@ -3167,18 +3178,15 @@ bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *sou
                   ioSurfacePlaneBytesPerElement(surface, plane));
         fSurfaceFormat = format;
     }
-    // '&BGA' (gopcompose::kFormatBGRALossless) is read as BGRA from its one plane, for a frame and for the cursor.
-    const bool lossless = format == gopcompose::kFormatBGRALossless;
-    const uint32_t readFormat = lossless ? gopcompose::kFormatBGRA : format;
-    bool usable = lossless || (base ? gopcompose::baseFormat(format) : format == gopcompose::kFormatBGRA);
-    if (usable && (format == gopcompose::kFormatB3A8 || lossless)) {   // the colour plane ('b3a8': alpha is not shown)
-        usable = ioSurfacePlaneCount(surface) >= 1 && ioSurfacePlaneBytesPerElement(surface, 0) == 4;
-        if (usable) {
-            offset = ioSurfacePlaneOffset(surface, 0);
-            rowBytes = ioSurfacePlaneBytesPerRow(surface, 0);
-        }
-    }
+    const uint32_t readFormat = gopcompose::plainFormat(format);
     const uint64_t pixelBytes = gopcompose::bytesPerPixel(readFormat);
+    bool usable = base ? gopcompose::baseFormat(readFormat) : readFormat == gopcompose::kFormatBGRA;
+    if (usable && (format == gopcompose::kFormatB3A8 || format != readFormat)) {   // the colour plane ('b3a8': alpha is not shown)
+        const SurfacePixels pixels = ioSurfacePlaneCount(surface) ? planePixels(surface, 0) : SurfacePixels{};
+        usable = pixels.bytesPerPixel == pixelBytes;
+        offset = pixels.offset;
+        rowBytes = pixels.bytesPerRow;
+    }
     if (!memory || !usable || !width || !height || width > 16384 || height > 16384 ||
         !gopcompose::surfaceRowsFit(memory->getLength(), offset, rowBytes, width * pixelBytes, height)) {
         static unsigned refused;

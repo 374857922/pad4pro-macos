@@ -2,6 +2,7 @@
 #import "Texture.h"
 #import "Buffer.h"
 #import "Heap.h"
+#include "../../../drivers/common/include/SurfacePixels.h"
 
 #include <algorithm>
 #include <os/lock.h>
@@ -64,16 +65,31 @@ bool isFullRange(IOSurfaceRef surface) {
     return std::ranges::find(full, IOSurfaceGetPixelFormat(surface)) != std::end(full);
 }
 
+SurfacePixels pixelsOf(IOSurfaceRef surface, NSUInteger plane) {
+    return surfacePixels({
+        .offset = IOSurfaceGetOffsetOfPlane(surface, plane),
+        .width = IOSurfaceGetWidthOfPlane(surface, plane),
+        .bytesPerRow = IOSurfaceGetBytesPerRowOfPlane(surface, plane),
+        .bytesPerElement = uint32_t(IOSurfaceGetBytesPerElementOfPlane(surface, plane)),
+        .elementPixels = uint32_t(IOSurfaceGetElementWidthOfPlane(surface, plane) * IOSurfaceGetElementHeightOfPlane(surface, plane)),
+        .compressionType = IOSurfaceGetPlaneCount(surface) ? IOSurfaceGetCompressionTypeOfPlane(surface, plane) : 0,
+    });
+}
+
+// From OFFSET, where a plane begins, to the next plane or the end of the surface.
+NSUInteger bytesBehind(uint64_t offset, IOSurfaceRef surface) {
+    uint64_t end = IOSurfaceGetAllocSize(surface);
+    for (size_t plane = 0; plane < IOSurfaceGetPlaneCount(surface); plane++)
+        if (const uint64_t next = IOSurfaceGetOffsetOfPlane(surface, plane); next > offset) end = std::min(end, next);
+    return end - std::min(end, offset);
+}
+
 struct AttachmentView {
     NSUInteger level, slice, layers;
     VkImageView view;
 };
 
 }  // namespace
-
-NSUInteger linearRowAlignment(const adreno::Device *gpu, NSUInteger texelBytes) {
-    return std::max<NSUInteger>(gpu->limits.linearTextureAlignment, 16 * texelBytes);
-}
 
 MTLSize TextureShape::sizeOfLevel(NSUInteger level) const {
     return MTLSizeMake(std::max<NSUInteger>(width >> level, 1), std::max<NSUInteger>(height >> level, 1),
@@ -183,8 +199,14 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         .tiling = layout ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : VK_IMAGE_TILING_OPTIMAL,
         .usage = usage,
     };
-    _ownsImage = vkCreateImage(_device->_gpu->handle, &info, nullptr, &_image) == VK_SUCCESS;
-    if (!_ownsImage) return false;
+    const VkResult result = vkCreateImage(_device->_gpu->handle, &info, nullptr, &_image);
+    _ownsImage = result == VK_SUCCESS;
+    if (!_ownsImage) {
+        logRefusal([NSString stringWithFormat:@"%lux%lux%lu texture of type %lu, pixel format %lu, usage %#lx, %lu levels, %lu samples: %d",
+                                              _shape.width, _shape.height, _shape.depth, _shape.type, _shape.pixelFormat, _shape.usage,
+                                              _shape.levels, _shape.samples, result]);
+        return false;
+    }
     VkMemoryRequirements needs;
     vkGetImageMemoryRequirements(_device->_gpu->handle, _image, &needs);
     _imageSize = {needs.size, needs.alignment};
@@ -218,11 +240,17 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 // ---- over memory with rows of its own
 
-// Shows the rows of BUFFER, or of the surface: in place, or as a copy where the GPU cannot read them there and nothing writes them.
-- (bool)showRowsOf:(nullable AdrenoBuffer *)buffer {
+// Shows the rows of BUFFER, or of the surface: in place, or as a copy where the GPU cannot read them there and nothing writes them. BYTES
+// from the first texel on are the texture's: writing whole tiles, the GPU leaves the rest alone (mesa/0015).
+- (bool)showRowsOf:(nullable AdrenoBuffer *)buffer bytes:(NSUInteger)bytes {
     adreno::Device *gpu = _device->_gpu;
-    if (_bytesPerRow % linearRowAlignment(gpu, _texelBytes) == 0 && _bufferOffset % gpu->limits.linearTextureAlignment == 0) {
-        const VkSubresourceLayout rows = {.offset = (buffer ? buffer->_memoryOffset : 0) + _bufferOffset, .rowPitch = _bytesPerRow};
+    const uint64_t address = (buffer ? buffer->_address : _memory->_allocation.address) + _bufferOffset;
+    if (_bytesPerRow % gpu->limits.linearTextureAlignment == 0 && address % gpu->limits.linearTextureAlignment == 0) {
+        const VkSubresourceLayout rows = {
+            .offset = (buffer ? buffer->_memoryOffset : 0) + _bufferOffset,
+            .size = bytes,
+            .rowPitch = _bytesPerRow,
+        };
         return [self createImage:&rows] && vkBindImageMemory(gpu->handle, _image, _memory->_allocation.memory, 0) == VK_SUCCESS && [self describe];
     }
     if (_bytesPerRow % _texelBytes || (_shape.usage & written)) {
@@ -262,7 +290,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _texelBytes = info.blockBytes;
     _bytesPerRow = bytesPerRow;
     if (char *contents = static_cast<char *>(buffer.contents)) _rows = contents + offset;
-    if (!texelBuffer) return [self showRowsOf:buffer] ? self : nil;
+    if (!texelBuffer) return [self showRowsOf:buffer bytes:bytes] ? self : nil;
     _slot = adreno::reserveTexture(_device->_gpu);
     adreno::writeTexelBuffer(_device->_gpu, _slot, buffer->_address + offset, bytes, _format);
     return self;
@@ -271,15 +299,22 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (instancetype)initWithSurface:(AdrenoMemory *)surface plane:(NSUInteger)plane descriptor:(MTLTextureDescriptor *)descriptor {
     const IOSurfaceRef ref = surface->_surface;
     const size_t planes = IOSurfaceGetPlaneCount(ref);
-    if (planes ? plane >= planes : plane) return nil;
+    const SurfacePixels pixels = plane < std::max<size_t>(planes, 1) ? pixelsOf(ref, plane) : SurfacePixels{};
+    const NSUInteger room = bytesBehind(pixels.offset, ref);
     TextureShape shape = shapeOf(descriptor);
     const format::Video *video = format::video(shape.pixelFormat);
     const format::Info &info = format::info(shape.pixelFormat);
     const VkFormat format = video ? video->luma : info.format;
-    const NSUInteger texelBytes = video ? (video->bits + 7) / 8 : info.blockBytes;
-    if (format == VK_FORMAT_UNDEFINED || !texelBytes || shape.type != MTLTextureType2D || shape.levels != 1 ||
-        (video && (shape.usage & written))) {
-        logRefusal([NSString stringWithFormat:@"texture over a surface: pixel format %lu, usage %#lx", shape.pixelFormat, shape.usage]);
+    const NSUInteger texelBytes = video ? (video->bits + 7) / 8 : info.blockBytes, texelsPerBlock = video ? 1 : info.blockWidth;
+    const bool flat = shape.type == MTLTextureType2D || (shape.type == MTLTextureType2DArray && shape.layers == 1);
+    const NSUInteger rowBytes = (shape.width + texelsPerBlock - 1) / texelsPerBlock * texelBytes;
+    if (format == VK_FORMAT_UNDEFINED || !texelBytes || !flat || shape.levels != 1 || shape.samples != 1 || (video && (shape.usage & written)) ||
+        pixels.bytesPerRow < rowBytes || room < pixels.bytesPerRow * (shape.height - 1) + rowBytes) {
+        const uint32_t code = CFSwapInt32HostToBig(IOSurfaceGetPixelFormat(ref));
+        logRefusal([NSString stringWithFormat:@"texture over a surface: pixel format %lu, type %lu, usage %#lx, %lux%lu on plane %lu of %zu of "
+                                              @"'%.4s', %zux%zu, %llu bytes per row, %lu in all", shape.pixelFormat, shape.type, shape.usage,
+                                              shape.width, shape.height, plane, planes, reinterpret_cast<const char *>(&code),
+                                              IOSurfaceGetWidth(ref), IOSurfaceGetHeight(ref), pixels.bytesPerRow, room]);
         return nil;
     }
     self = [self initWithDevice:surface->_device memory:surface shape:shape options:MTLResourceStorageModeShared];
@@ -287,10 +322,9 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _texelBytes = texelBytes;
     _format = format;
     _aspects = VK_IMAGE_ASPECT_COLOR_BIT;
-    _bytesPerRow = planes ? IOSurfaceGetBytesPerRowOfPlane(ref, plane) : IOSurfaceGetBytesPerRow(ref);
-    char *base = static_cast<char *>(surface->_allocation.contents);
-    _rows = planes ? static_cast<char *>(IOSurfaceGetBaseAddressOfPlane(ref, plane)) : base;
-    _bufferOffset = _rows - base;
+    _bytesPerRow = pixels.bytesPerRow;
+    _bufferOffset = pixels.offset;
+    if (char *contents = static_cast<char *>(surface->_allocation.contents)) _rows = contents + pixels.offset;
     if (video) {
         _codes = std::make_unique<shader::TextureCodes>(format::videoCodes(*video, matrixOf(ref), isFullRange(ref)));
         if (plane + 1 < planes) {
@@ -305,7 +339,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
             _copied = _chroma->_copied;
         }
     }
-    return [self showRowsOf:nil] ? self : nil;
+    return [self showRowsOf:nil bytes:room] ? self : nil;
 }
 
 - (void)refreshIn:(VkCommandBuffer)commands after:(Hazards &)hazards {
@@ -365,7 +399,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     // A shader sees one aspect: depth, unless the format is a view of the stencil.
     if (_aspects & VK_IMAGE_ASPECT_DEPTH_BIT) range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     _sampled = [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT];
-    if (!_sampled) return false;
+    if (!_sampled) {
+        logRefusal([NSString stringWithFormat:@"a texture of type %lu and pixel format %lu in a shader", _shape.type, _shape.pixelFormat]);
+        return false;
+    }
     if (may(_shape.usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) {
         range.levelCount = 1;
         _writable = [self viewWithType:viewType(_shape.type, true)
@@ -440,7 +477,9 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         _codes = std::make_unique<shader::TextureCodes>(*parent->_codes);
     }
     _features = format::features(_device->_gpu->physical, _format);
-    return _features && [self describe] ? self : nil;
+    if (_features && [self describe]) return self;
+    logRefusal([NSString stringWithFormat:@"pixel format %lu as a view of %lu", shape.pixelFormat, parent->_shape.pixelFormat]);
+    return nil;
 }
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
@@ -448,7 +487,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
                                          levels:(NSRange)levels
                                          slices:(NSRange)slices
                                         swizzle:(MTLTextureSwizzleChannels)swizzle {
-    if (!_image || !levels.length || !slices.length || NSMaxRange(levels) > _shape.levels || NSMaxRange(slices) > _shape.slices()) return nil;
+    if (!_image || !levels.length || !slices.length || NSMaxRange(levels) > _shape.levels || NSMaxRange(slices) > _shape.slices()) {
+        logRefusal(@"a view of a texture buffer, or of levels or slices that the texture does not have");
+        return nil;
+    }
     TextureShape shape = _shape;
     const MTLSize size = _shape.sizeOfLevel(levels.location);
     shape.type = type;

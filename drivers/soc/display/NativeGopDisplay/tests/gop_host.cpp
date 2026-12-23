@@ -37,6 +37,7 @@
 #include "../CopyRows.h"
 #include "GopCompose.h"
 #include "GopFrameInfo.h"
+#include "SurfacePixels.h"
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
 #include "../Sm8750Dpu/Sm8750DpuFlipClient.h"           // sm8750PrepareSurface: how the copy's kept maps prepare a surface
@@ -183,6 +184,19 @@ static void testFlipLayout()
   // other formats are never renamed
   l = flipLayout(kFormatRGhA, 1, 0, 27136, 0, 27136, 4, true);
   CHECK(l.format == kFormatRGhA && l.rowBytes == 27136);
+}
+
+// WindowServer's frames as IOSurface describes them, with plain rows and as tiles of 16 x 16: the same pixels.
+static void testSurfacePixels()
+{
+  constexpr SurfacePixels rows = surfacePixels({4096, 3392, 13632, 4, 1, 0});
+  static_assert(rows.offset == 4096 && rows.bytesPerRow == 13632 && rows.bytesPerPixel == 4);
+  constexpr SurfacePixels tiles = surfacePixels({0, 3392, 217088, 1024, 256, SurfaceCompressionUniversal});
+  static_assert(tiles.offset == 0 && tiles.bytesPerRow == 13568 && tiles.bytesPerPixel == 4);
+  constexpr SurfacePixels alpha = surfacePixels({32768, 100, 1792, 256, 256, SurfaceCompressionUniversal});
+  static_assert(alpha.offset == 32768 && alpha.bytesPerRow == 128 && alpha.bytesPerPixel == 1);
+  static_assert(surfacePixels({0, 16, 320, 320, 256, SurfaceCompressionUniversal}).bytesPerPixel == 0);   // 10 bits a pixel
+  CHECK(plainFormat(kFormatBGRALossless) == kFormatBGRA && plainFormat(kFormatB3A8) == kFormatB3A8 && plainFormat(fourcc('&', 'b', '3', '8')) == kFormatB3A8);
 }
 
 // --------------------------------------------------------------------------------------------------------------------- overlay
@@ -2327,6 +2341,7 @@ int main()
   testParallelRows();
   testPixels();
   testFlipLayout();
+  testSurfacePixels();
   testOverlay();
   testCompose();
   testLayers();

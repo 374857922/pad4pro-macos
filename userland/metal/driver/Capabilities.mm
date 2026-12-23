@@ -130,7 +130,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (NSUInteger)doubleFPConfig { return 0; }
 
 - (NSUInteger)minLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format {
-    return linearRowAlignment(_gpu, format::info(format).blockBytes);
+    return _gpu->limits.linearTextureAlignment;
 }
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format { return _gpu->limits.linearTextureAlignment; }
 - (NSUInteger)recommendedMaxWorkingSetSize { return _gpu->limits.workingSetBytes; }

@@ -87,7 +87,7 @@
     [_device run:[&](VkCommandBuffer commands) {
         if (toTexture) vkCmdCopyBufferToImage(commands, staging->_buffer, image, VK_IMAGE_LAYOUT_GENERAL, 1, &part);
         else vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_GENERAL, staging->_buffer, 1, &part);
-    }];
+    } on:_memory];
     if (!toTexture) forEachRow([&](const char *texel, char *line) { memcpy(line, texel, rowBytes); });
 }
 

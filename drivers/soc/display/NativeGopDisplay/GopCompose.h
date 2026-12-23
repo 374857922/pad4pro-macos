@@ -38,8 +38,7 @@ static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
 // '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
-// Nothing here compresses: the Metal plugin's frontend renders a planar surface at its plane's address and rows, so plane 0 holds
-// plain BGRA rows (NativeGopDisplay::openSource reads it as such).
+// Nothing here compresses: plane 0 holds plain BGRA rows, where SurfacePixels.h says.
 static constexpr uint32_t kFormatBGRALossless = fourcc('&', 'B', 'G', 'A');
 
 // The layout a zero-copy flip offers Sm8750Dpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface with
@@ -52,9 +51,9 @@ struct FlipLayout {
 };
 
 inline FlipLayout flipLayout(uint32_t format, uint32_t planes, uint64_t baseOffset, uint64_t baseRowBytes, uint64_t planeOffset,
-                             uint64_t planeRowBytes, uint64_t planeBytesPerElement, bool losslessEnabled)
+                             uint64_t planeRowBytes, uint64_t planePixelBytes, bool losslessEnabled)
 {
-    if (losslessEnabled && format == kFormatBGRALossless && planes == 1 && planeBytesPerElement == 4)
+    if (losslessEnabled && format == kFormatBGRALossless && planes == 1 && planePixelBytes == 4)
         return {planeOffset, planeRowBytes, kFormatBGRA};
     return {baseOffset, baseRowBytes, format};
 }
@@ -178,6 +177,16 @@ struct Tables {
       xr10[value] = value <= 384 ? 0 : value >= 894 ? 255 : static_cast<uint8_t>((value - 384) * 255 / 510);
   }
 };
+// Apple's spellings for a compressed layout, which holds plain pixels here (SurfacePixels.h).
+inline uint32_t plainFormat(uint32_t format)
+{
+  switch (format) {
+  case kFormatBGRALossless: return kFormatBGRA;
+  case fourcc('&', 'R', 'h', 'A'): return kFormatRGhA;
+  case fourcc('&', 'b', '3', '8'): return kFormatB3A8;
+  default: return format;
+  }
+}
 inline bool baseFormat(uint32_t format) {return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8;}
 inline unsigned bytesPerPixel(uint32_t format) {return format == kFormatRGhA ? 8 : 4;}
 
