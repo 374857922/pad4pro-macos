@@ -326,13 +326,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
     /* 6. Once a second: status rows, memory row, unwired fault lines. */
     if(now>=nextStatus_) {periodic(now);nextStatus_=now+ms(config_.statusMs);}
     if(nextStatus_<next)next=nextStatus_;
-    /* 7. UniXNU-piano: the idle votes (A830Idle.h), on this thread, which owns the host votes after S10. */
-    if(ops_.idleTick) {
-        const A830PowerPhase phase=power_->phase();
-        const bool quiet=(phase==A830PowerActive || phase==A830PowerSlumber) && !power_->inFlight() && !power_->holders();
-        const uint64_t idleNext=ops_.idleTick(ops_.context,now,quiet,__atomic_load_n(&lastSubmitNs_,__ATOMIC_ACQUIRE));
-        if(idleNext && idleNext<next)next=idleNext;
-    }
     return next>now?next:now+ms(1);
 }
 

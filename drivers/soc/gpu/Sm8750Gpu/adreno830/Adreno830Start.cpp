@@ -162,9 +162,6 @@ struct Adreno830Device {
     void *power_mutex;
     char power_event;
     bool power_bound;
-    /* UniXNU-piano: the host votes' owner after S10 (A830Suspend.h): the DCVS thread's idle votes and floor raises, and the system
-     * suspend's PreSleep/PostResume votes, one at a time. */
-    void *host_mutex;
 };
 
 /* The AOSS QMP channel's owner word, one message at a time across the kexts that write its msgram (0 free, else the holder's tag);
@@ -2219,7 +2216,6 @@ void bindPower(Adreno830Device *d)
     if(d->power_bound)return;
     d->power_bound=true;
     d->power_mutex=os().mutex_alloc?os().mutex_alloc():nullptr;
-    if(!d->host_mutex)d->host_mutex=os().mutex_alloc?os().mutex_alloc():nullptr;
     d->power_win={nullptr,powerWinRead,powerWinWrite,powerWinBarrier};
     d->power_env={nullptr,envNowNs,envSleepUs,envDelayUs,envLock,envUnlock,envWait,envWake,envStartThread,envWaitEvent,envWakeEvent};
     d->power_ops={nullptr,opCxPowerOn,opCxPowerOff,opSmmuRestore,opCxTimerSeed,opGmuStart,opGmuForceOff,opRsccSleep,opOobSet,
@@ -2235,11 +2231,9 @@ void bindPower(Adreno830Device *d)
     power.ifpc=knobs.ifpc!=0;power.ahbTimeout=knobs.ahbto!=0;power.defaultLevel=d->level;power.defaultBus=d->bus;
     /* pagani-screenoff bit 1: slumber while the display is off (bit 3: the full collapse instead of keeping CX). */
     power.screenSlumber=!(knobs.screenoff&2u)?A830SlumberOff:(knobs.screenoff&8u)?A830SlumberFull:A830SlumberCxKeep;
-    /* sm8750-gpu-idle=2 selects P1 full slumber after sm8750-gpu-idle-ms unless sm8750-gpu-slumber chose
-     * a mode; touchPrewake stays enabled because ErhaiTouch/ErhaiKeyboard wake DCVS directly without polling. */
     gIdle=A830IdleConfig{};
     adreno830_board_idle(&gIdle);
-    if(gIdle.mode>=2 && gIdle.slumber && !(d->board->flags&(1u<<Adreno830KnobSlumber))) {
+    if(!(d->board->flags&(1u<<Adreno830KnobSlumber))) {
         power.slumber=A830SlumberFull;
         power.idleMs=gIdle.idleMs;
     }
@@ -2274,23 +2268,7 @@ IOReturn dcvsPerfVote(void *,uint8_t level,uint32_t bw)
 #endif
     return r;
 }
-/* UniXNU-piano (A830Suspend.h): the host-vote mutex (none in a run without the kernel's mutexes: the host tests' doubles). */
-struct HostVotes {
-    HostVotes() {if(g830.host_mutex)os().mutex_lock(g830.host_mutex);}
-    ~HostVotes() {if(g830.host_mutex)os().mutex_unlock(g830.host_mutex);}
-    HostVotes(const HostVotes &)=delete;
-    HostVotes &operator=(const HostVotes &)=delete;
-};
-bool suspendGateShut() {return g830.power_bound && g830.power_state.suspended();}
-/* ===== UniXNU-piano: the idle votes (A830Idle.h, sm8750-gpu-idle=2) ============================================================ */
-A830IdleVotes gIdleVotes;
-uint32_t gIdleDdrFloorKbps;   /* the host DDR vote while the GPU is not idle: S5's floor, or in mode 2 the display's (stageDcvs) */
-struct IdleReport {
-    uint64_t periodStart=0,downSince=0,downNs=0;
-    uint32_t downs=0,ups=0,slumbers=0,wakes=0,maxWakeUs=0;   /* in the period */
-    uint32_t seenEntries=0,seenWakes=0;
-    uint64_t seenSleptNs=0;
-} gIdleReport;
+/* ===== The idle GPU (A830Idle.h) =============================================================================================== */
 uint32_t railVlvl(const Sm8750RpmhArc &arc,uint32_t hlvl) {return hlvl<arc.count?arc.vlvl[hlvl]:0;}
 void idleEvent(A830IdleEvent event)
 {
@@ -2303,94 +2281,46 @@ void idleEvent(A830IdleEvent event)
     event.mxVlvl=h.res?railVlvl(h.res->mx,h.mx_hlvl):0;
     adreno830_board_idle_event(&event);
 }
-/* Down: the DDR vote to the display's floor (only lower than what is held), then the rails to the idle level (lowering only, cx first:
- * Sm8750RpmhHostRailsIdle). Up: the rails as S1 chose them (pagani-gpu-rails: the top), then the DDR floor S5 left (pagani-gpu-ddr-floor,
- * = the boot level). Every one of them goes through Sm8750RpmhWriteActive, which takes the DRV-2 lock, as for every vote of this driver. */
-int idleVotesDown()
+/* From here on the GMU votes what the GPU needs, through the GPU's own RSC. This processor's votes fall from what the boot asked for to what
+ * the panel does: its scanout's DDR and the CX that MMCX sits on. No retry: the boot's votes are only dearer. */
+void hostVotesToPanel()
 {
-    const uint32_t floor=adreno830_ddr_kbps(gIdle.ddrLevel);
-    int rc=Sm8750RpmhOk;
-    if(floor && floor<g830.host.ddr_kbps)rc=Sm8750RpmhHostDdr(&g830.host,floor);
-    if(!rc)rc=Sm8750RpmhHostRailsIdle(&g830.host,gIdle.railVlvl);
-    return rc;
+    Sm8750RpmhHost &h=g830.host;
+    const uint32_t ddr=adreno830_ddr_kbps(gIdle.ddrLevel);
+    int rc=ddr && ddr<h.ddr_kbps?Sm8750RpmhHostDdr(&h,ddr):int(Sm8750RpmhOk);
+    if(!rc)rc=Sm8750RpmhHostRailsIdle(&h,A830PanelRailVlvl);
+    A830IdleEvent e{};e.kind=A830IdleEventFloor;e.result=rc;
+    idleEvent(e);
 }
-int idleVotesUp()
+/* The slumbers and wakes A830PowerState counted since the last look, a line for some of them, and the minute's summary. */
+struct SlumberReport {
+    uint64_t periodStart,sleptNs;
+    uint32_t entries,wakes,periodEntries,periodWakes,maxWakeUs;
+} gSlumbers;
+void reportSlumbers(uint64_t now)
 {
-    const Adreno830Board *b=g830.board;
-    int rc=Sm8750RpmhHostRails(&g830.host,int(b->knobs.rails));
-    const int ddr=g830.host.ddr_kbps==gIdleDdrFloorKbps?int(Sm8750RpmhOk):Sm8750RpmhHostDdr(&g830.host,gIdleDdrFloorKbps);
-    return rc?rc:ddr;
-}
-uint64_t dcvsIdleTick(void *,uint64_t now,bool quiet,uint64_t lastSubmit)
-{
-    /* UniXNU-piano (A830Suspend.h): while a system suspend has the GPU (its gate shut), its votes are the suspend's: nothing here.
-     * Looked at again under the host-vote mutex, so a vote of this tick and the suspend's never interleave. */
-    HostVotes votes;
-    if(suspendGateShut())return 0;
-    IdleReport &r=gIdleReport;
-    if(!r.periodStart)r.periodStart=now;
-    /* The slumbers and wakes A830PowerState counted since the last look (its own counters; their lines from here). */
+    SlumberReport &r=gSlumbers;
     const A830PowerStats &ps=g830.power_state.stats();
-    while(r.seenEntries<ps.entries) {
-        ++r.seenEntries;++r.slumbers;
-        if(A830IdleLogged(r.seenEntries)) {
-            A830IdleEvent e{};e.kind=A830IdleEventSlumber;e.count=r.seenEntries;e.us=ps.lastEntryUs;e.ms=gIdle.idleMs;
-            idleEvent(e);
-        }
+    if(!r.periodStart)r.periodStart=now;
+    while(r.entries<ps.entries) {
+        ++r.entries;++r.periodEntries;
+        A830IdleEvent e{};e.kind=A830IdleEventSlumber;e.count=r.entries;e.us=ps.lastEntryUs;e.ms=gIdle.idleMs;
+        if(A830IdleLogged(r.entries))idleEvent(e);
     }
-    while(r.seenWakes<ps.wakes) {
-        ++r.seenWakes;++r.wakes;
+    while(r.wakes<ps.wakes) {
+        ++r.wakes;++r.periodWakes;
         if(ps.lastWakeUs>r.maxWakeUs)r.maxWakeUs=ps.lastWakeUs;
-        if(A830IdleLogged(r.seenWakes)) {
-            A830IdleEvent e{};e.kind=A830IdleEventWake;e.count=r.seenWakes;e.us=ps.lastWakeUs;
-            e.ms=(ps.sleptNs-r.seenSleptNs)/1000000u;   /* asleep since the last look (one sleep but for a burst) */
-            idleEvent(e);
-        }
+        A830IdleEvent e{};e.kind=A830IdleEventWake;e.count=r.wakes;e.us=ps.lastWakeUs;e.ms=(ps.sleptNs-r.sleptNs)/1000000u;
+        if(A830IdleLogged(r.wakes))idleEvent(e);
     }
-    r.seenSleptNs=ps.sleptNs;
-    uint64_t next=0;
-    const A830IdleAction action=gIdleVotes.step(now,quiet,lastSubmit,gIdle.idleMs,&next);
-    if(action==A830IdleDown) {
-        const int rc=idleVotesDown();
-        gIdleVotes.done(action,rc==Sm8750RpmhOk,now,lastSubmit);
-        A830IdleEvent e{};
-        if(rc==Sm8750RpmhOk) {
-            ++r.downs;r.downSince=now;
-            e.kind=A830IdleEventDown;e.count=gIdleVotes.downs;e.ms=(now-lastSubmit)/1000000u;
-            if(A830IdleLogged(e.count))idleEvent(e);
-        } else {
-            (void)idleVotesUp();   /* best effort: what went down comes back */
-            e.kind=A830IdleEventFailed;e.result=rc;e.count=gIdleVotes.failures;
-            idleEvent(e);
-        }
-    } else if(action==A830IdleUp) {
-        const int rc=idleVotesUp();
-        gIdleVotes.done(action,rc==Sm8750RpmhOk,now,lastSubmit);
-        A830IdleEvent e{};
-        if(r.downSince) {r.downNs+=now-r.downSince;e.ms=(now-r.downSince)/1000000u;r.downSince=0;}
-        if(rc==Sm8750RpmhOk) {
-            ++r.ups;
-            e.kind=A830IdleEventUp;e.count=gIdleVotes.ups;
-            if(A830IdleLogged(e.count))idleEvent(e);
-        } else {
-            e.kind=A830IdleEventFailed;e.result=rc;e.count=gIdleVotes.failures;
-            idleEvent(e);
-        }
+    r.sleptNs=ps.sleptNs;
+    if(now-r.periodStart<60000000000ull)return;
+    if(r.periodEntries || r.periodWakes) {
+        A830IdleEvent e{};e.kind=A830IdleEventSummary;e.ms=(now-r.periodStart)/1000000u;
+        e.slumbers=r.periodEntries;e.wakes=r.periodWakes;e.maxWakeUs=r.maxWakeUs;
+        idleEvent(e);
     }
-    /* Once a minute, when anything happened in it: the summary (every transition past the logged ones is only counted here). */
-    if(now-r.periodStart>=60000000000ull) {
-        uint64_t down=r.downNs;
-        if(r.downSince)down+=now-r.downSince;
-        if(r.downs || r.ups || r.slumbers || r.wakes) {
-            A830IdleEvent e{};e.kind=A830IdleEventSummary;e.ms=(now-r.periodStart)/1000000u;
-            e.downs=r.downs;e.ups=r.ups;e.slumbers=r.slumbers;e.wakes=r.wakes;e.maxWakeUs=r.maxWakeUs;
-            e.downPermille=uint32_t(down*1000u/(now-r.periodStart));
-            idleEvent(e);
-        }
-        r.periodStart=now;r.downNs=0;if(r.downSince)r.downSince=now;
-        r.downs=r.ups=r.slumbers=r.wakes=r.maxWakeUs=0;
-    }
-    return next;
+    r.periodStart=now;r.periodEntries=r.periodWakes=r.maxWakeUs=0;
 }
 uint32_t runtimeIrqWanted=1;
 void dcvsPollFaults(void *)
@@ -2403,6 +2333,7 @@ void dcvsPollFaults(void *)
 void dcvsEverySecond(void *)
 {
     g830.gpu.tick();
+    reportSlumbers(envNowNs(nullptr));
     adreno830_status_memory(uint32_t(g830.gpu.wiredBytes()>>20),uint32_t(g830.budget_bytes>>20));
 }
 IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
@@ -2420,23 +2351,10 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     config.abVote=d->hfi.abSupported();
     config.initialLevel=d->level;config.initialBus=d->bus;
     const A830DcvsTable table={d->votes.level,d->votes.levels,b->ddr_kbps,b->ddr_levels};
-    if(gIdle.mode>=1)config.idleWindowMs=gIdle.windowMs;
-    gIdleVotes=A830IdleVotes{};gIdleReport=IdleReport{};
-    gIdleDdrFloorKbps=adreno830_ddr_kbps(b->knobs.ddr_floor);
-    /* Mode 2: the boot bandwidth vote goes now that the GMU votes the GPU's own (S5, and at every wake): the host DDR vote falls to
-     * the display's floor for the rest of the boot, unless pagani-gpu-ddr-floor chose a floor. The DCVS thread is not running yet:
-     * this thread still owns the host votes. A failed vote keeps the boot vote (the line says so). */
-    if(gIdle.mode>=2 && !(b->flags&(1u<<Adreno830KnobDdrFloor))) {
-        const uint32_t floor=adreno830_ddr_kbps(gIdle.ddrLevel);
-        if(floor && floor<d->host.ddr_kbps) {
-            A830IdleEvent e{};e.kind=A830IdleEventFloor;
-            e.result=Sm8750RpmhHostDdr(&d->host,floor);
-            if(e.result==Sm8750RpmhOk)gIdleDdrFloorKbps=floor;
-            idleEvent(e);
-        }
-    }
-    A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsPollFaults,dcvsEverySecond,
-                           gIdle.mode>=2?dcvsIdleTick:nullptr};
+    config.idleWindowMs=gIdle.windowMs;
+    gSlumbers={};
+    hostVotesToPanel();
+    A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsPollFaults,dcvsEverySecond};
     d->tsens_io={nullptr,tsensRead};
     IOReturn r=d->dcvs.init(config,table,d->power_win,d->power_env,ops,&d->power_state,&d->recovery,
                             mapped(A830WinTsensTm)?&d->tsens_io:nullptr);
@@ -2607,7 +2525,6 @@ extern "C" int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConf
     *r=A830SuspendReport{};
     Sm8750RpmhHost &h=g830.host;
     if(!config || !g830.power_bound || !h.drv2 || !h.res || !g830.power_state.suspended()) {r->result=kIOReturnNotReady;return r->result;}
-    HostVotes votes;
     const uint64_t begin=nowUs();
     reportVotes(r,false);
     gSaved={true,h.held,h.mx_hlvl,h.cx_hlvl,h.ddr_kbps};
@@ -2643,7 +2560,6 @@ extern "C" int32_t adreno830_resume_votes(A830SuspendReport *report)
     *r=A830SuspendReport{};
     Sm8750RpmhHost &h=g830.host;
     if(!gSaved.valid) {reportVotes(r,false);reportVotes(r,true);return kIOReturnSuccess;}
-    HostVotes votes;
     const uint64_t begin=nowUs();
     reportVotes(r,false);
     int rc=Sm8750RpmhHostRailsSet(&h,gSaved.mx,gSaved.cx);

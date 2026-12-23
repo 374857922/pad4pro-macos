@@ -268,7 +268,7 @@ static IOReturn opVote(void *,uint8_t level,uint32_t bw)
 }
 static void opPoll(void *) {++gOps.polls;}
 static void opSecond(void *) {++gOps.seconds;}
-static const A830DcvsOps gDcvsOps={nullptr,opVote,opPoll,opSecond,nullptr};
+static const A830DcvsOps gDcvsOps={nullptr,opVote,opPoll,opSecond};
 
 static void resetAll()
 {

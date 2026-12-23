@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef A830_SUSPEND_H
 #define A830_SUSPEND_H
-#include <stddef.h>
-#include <stdint.h>
+#include "A830Idle.h"
 
 /* UniXNU-piano: the GPU's part of a system suspend, sm8750-gpu-suspend=1 (UniXNU-piano
  * docs/drivers/gpu.md "System suspend", docs/power.md §4, package/include/Sm8750PowerContract.h). Four steps, each on the thread
@@ -10,14 +9,13 @@
  *   1. kOff (setPowerState, the power tree's thread): the submission gate shut, the GPU quiet (no holder, everything retired; a
  *      hang is ended by the hang detection and the recovery, after which the GPU is idle), then A830PowerState's full slumber (PREPARE_SLUMBER, the RSCC
  *      sleep that drops the GMU's own GX, CX and DDR votes through the GPU's RSC, GBIF halt, the CX power-off). The GPU then
- *      stays asleep: no submission, touch, screen or IFPC wake, and no idle vote, until step 4 (A830PowerState::suspend).
+ *      stays asleep: no submission, touch, screen or IFPC wake until step 4 (A830PowerState::suspend).
  *   2. the platform sleep action (IOCPUSleepKernel's PreSleep, after every driver of the power tree acknowledged its kOff): the
- *      host votes, under the orchestrator's host-vote mutex and the DRV-2 lock (Sm8750RpmhWriteActive): the DDR (SH0, MC0, ACV)
+ *      host votes, under the DRV-2 lock (Sm8750RpmhWriteActive): the DDR (SH0, MC0, ACV)
  *      to the keepalive minimum, or to the display's floor while the panel is still scanning out, then CX and MX to railVlvl
  *      (0: hlvl 0, the votes gone; never below the lit panel's NOM_L1 while it scans; never above what is held). These host
  *      votes are the only HLOS votes for CX, MX and the DDR on this system (UFS, the display and the CPU have none of their own),
- *      which is why they wait for PreSleep and why the rails' default is NOM_L1 (A830Idle.h's idle level, what UFS at HS-G5, USB
- *      and the lit panel need) and 0 only on request. CN0 stays (the CPU's config-NoC keepalive; only a SLEEP set drops it).
+ *      which is why they wait for PreSleep and why the rails' default is NOM_L1 (A830PanelRailVlvl) and 0 only on request. CN0 stays (the CPU's config-NoC keepalive; only a SLEEP set drops it).
  *   3. the platform wake action (PostResume, before any driver's kOn): the rails back to what was held, then the DDR.
  *   4. kOn: the votes again if step 3 did not run or failed, the gate open and, with eagerWake, the GPU woken at once (its first
  *      frame then waits for nothing; the wake's time is reported against wakeBoundMs).
@@ -28,9 +26,6 @@
 
 /* The display's scanout as the power contract reads it (Sm8750PowerContract.h sm8750power::displayScanout). */
 enum A830Scanout : uint8_t {A830ScanoutUnknown,A830ScanoutRunning,A830ScanoutStopped};
-
-/* What CX/MX keep while the panel scans out: NOM_L1 (A830Idle.h: the boot framebuffer's MMCX, whose parent domain is CX). */
-enum : uint32_t {A830SuspendDisplayRailVlvl=0x140};
 
 struct A830SuspendConfig {
     bool enabled=false;          /* sm8750-gpu-suspend=1 */
@@ -54,7 +49,7 @@ static inline uint32_t A830SuspendDdrKbps(uint32_t heldKbps,uint8_t scanout,uint
 static inline uint32_t A830SuspendRailVlvl(uint32_t railVlvl,uint8_t scanout)
 {
     if(scanout==A830ScanoutStopped)return railVlvl;
-    return railVlvl>A830SuspendDisplayRailVlvl?railVlvl:A830SuspendDisplayRailVlvl;
+    return railVlvl>A830PanelRailVlvl?railVlvl:A830PanelRailVlvl;
 }
 
 /* The hlvl of one ARC (its vlvl table, `count` levels) for `vlvl`: 0 for vlvl 0 (the vote gone), else the first level reaching
@@ -177,7 +172,7 @@ struct A830SuspendReport {
     uint32_t warnings;           /* Sm8750GpuPowerOff warnings of the entry (Sm8750GpuOffCxStillOn: another voter kept CX) */
     uint32_t ddrBefore,ddrAfter,cxBefore,cxAfter,mxBefore,mxAfter;
     bool cxCollapsed;            /* the entry's CX power-off completed */
-    bool alreadyAsleep;          /* the GPU was in a full slumber already (sm8750-gpu-idle=2) */
+    bool alreadyAsleep;          /* the GPU was in a full slumber already */
     A830CxWakeReading cx;        /* kOn's wake: what its CX power-up found */
 };
 

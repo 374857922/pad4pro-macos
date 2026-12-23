@@ -802,7 +802,6 @@ int Sm8750RpmhHostDdr(Sm8750RpmhHost *host, uint32_t kbps)
     return Sm8750RpmhOk;
 }
 
-/* UniXNU-piano: the idle rails (A830Idle.h). */
 static uint32_t idle_level(const Sm8750RpmhArc *arc, uint32_t held, uint32_t vlvl)
 {
     uint32_t h = 0;

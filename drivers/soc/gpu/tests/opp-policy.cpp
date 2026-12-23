@@ -2,7 +2,6 @@
 // Uses the pinned upstream A830PowerFakes.h register/scheduler model.
 #include "GpuDesk.h"
 #include "erhai/ErhaiGpuInputs.h"
-#include "A830Idle.h"
 #include "A830Suspend.h"
 #include "Adreno830OppMax.h"
 #include "../../thermal/ThermalEnvelope.h"
@@ -260,24 +259,9 @@ static void testVoteFailures()
     CHECK(dcvs.stats().voteTimeouts==1 && recovery.pending());
 }
 
-/* The idle votes: a failed Down is tried again after the next activity's quiet time, never given up for the boot; the system
- * suspend: a failed entry leaves the next sleep free to take part. */
-static void testIdleAndSuspendFailures()
+/* The system suspend: a failed entry leaves the next sleep free to take part. */
+static void testSuspendFailures()
 {
-    A830IdleVotes v;
-    uint64_t next=0;
-    const uint64_t s=1000000000ull;
-    CHECK(v.step(2*s,true,s/2,1000,&next)==A830IdleDown);
-    v.done(A830IdleDown,false,2*s,s/2);
-    CHECK(v.step(3*s,true,s/2,1000,&next)==A830IdleKeep && v.failures==1);
-    CHECK(v.step(5*s,true,3*s,1000,&next)==A830IdleDown);
-    v.done(A830IdleDown,true,5*s,3*s);
-    CHECK(v.down && v.downs==1);
-    CHECK(v.step(6*s,true,(11*s)/2,1000,&next)==A830IdleUp);
-    v.done(A830IdleUp,false,6*s,(11*s)/2);
-    CHECK(v.down && v.step(6*s,true,(11*s)/2,1000,&next)==A830IdleUp);
-    v.done(A830IdleUp,true,6*s,(11*s)/2);
-    CHECK(!v.down && v.ups==1);
     A830SuspendMachine m;
     CHECK(m.sleepWanted());
     m.sleepDone(A830SuspendFailed);
@@ -374,7 +358,7 @@ int main()
     testOppMaxPublication();
     testFullTableAndAcd();
     testVoteFailures();
-    testIdleAndSuspendFailures();
+    testSuspendFailures();
     testSlumberAfterFailure();
     testThermalVoteRounding();
     testDisplayedFrames();
@@ -382,6 +366,6 @@ int main()
     testIdleRace();
     testInputPrewakeAndBoost();
     std::printf("PASS: six fused tables to their tops (1100 MHz on bin 2), 342 MHz without ACD, no thermal decision of the DCVS's own, "
-                "refused and unanswered votes, idle and suspend failures, slumber after a failure, displayed frames, idle and resume, "
+                "refused and unanswered votes, suspend failures, slumber after a failure, displayed frames, idle and resume, "
                 "input pre-wake and boost\n");
 }
