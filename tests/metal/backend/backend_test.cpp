@@ -910,6 +910,13 @@ static void aCommandBufferIsUsedAgain(Queue *queue) {
 
 static size_t threads() { return std::distance(std::filesystem::directory_iterator("/proc/self/task"), {}); }
 
+/* A thread that was joined may still be listed for a moment. */
+static bool endsWith(size_t count) {
+    for (int i = 0; i < 1000 && threads() != count; i++)
+        usleep(1000);
+    return threads() == count;
+}
+
 int main(int, char **arguments) {
     alarm(120);                                        // a deadlock is a failure
     shaders = arguments[1];
@@ -949,7 +956,7 @@ int main(int, char **arguments) {
     oneOfSeveralEventsIsEnough();
     aClosedQueueFinishesItsJobs();
     aCommandBufferIsUsedAgain(queue);
-    CHECK(threads() == alone);
+    CHECK(endsWith(alone));
     fake::loseGpu();
     CHECK(lost(device));
     freeQueue(device, queue);
