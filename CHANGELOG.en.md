@@ -19,10 +19,13 @@ This release replaces the graphics driver with a native Metal driver written by 
 - **Smaller installation**: the boot payload `BOOT.BIN` goes from about 168 MB to about TODO MB.
 - **USB-C peripherals**: USB digital headsets and sound cards, wired iPhones and iPads, and USB serial ports (Arduino, ESP32 and others) work when plugged in. A wired Magic Trackpad works too; thanks to @stmtc233 (#520, #521).
 - **Flashlight**: the logged-in user can run `erhai-torch` directly, without `sudo` (#493).
+- **Touch after the screen lights up**: the touch controller loads its firmware again then, and does so faster: touch works after about TODO seconds instead of about 2.7. Thanks to @wuyi-levard for the measurements (#466).
 - **Speakers**: the left and right channels follow the screen's direction when the tablet is rotated. Thanks to @lester2pastm (#540).
 - **Charging**: fast charging current steps down as the shell warms, with the stock system's steps. The protocol, power and duration of the last charge stay available after the charger is unplugged, for diagnosis; thanks to @a77710178a (#537).
 - **Find My Mac**: turning it on accepts the local password. Thanks to @snwct (#415).
 - **Application stability**: an interrupted disk read of the system's shared libraries is tried again instead of being reported as an error. Thanks to @NEORUAA and @YuKongA (#548).
+- **An account of your own**: a clean installation or a reinstallation of macOS on the tablet can set your own administrator name and password instead of the public default account (#371). Thanks to @JasonBournehu (#569).
+- **OPD2413 with chip number 618**: such a tablet (the reporter's had its memory and storage upgraded) no longer stays in fastboot after `fastboot boot installer.img` answers `OKAY` (#409). Thanks to @zeroerik for tracing it (#525).
 - **Retrying an interrupted installation**: after an installation that stopped while writing the ESP, installing again no longer fails with `assemble` (#535). Thanks to @zerolindem for the report.
 - **Resized partitions**: a tablet whose Android partition is not a whole number of GiB can be updated and reinstalled, without `Unrecognized Android allocation` (#556). Thanks to @ErikaAlk for the report.
 - **Fetching the decryption key**: while Apple's key server cannot be reached, the request is repeated for about four minutes; if it still fails, the message names the server and the downloaded files are kept (#456). Thanks to @tangyang666 for the report.
