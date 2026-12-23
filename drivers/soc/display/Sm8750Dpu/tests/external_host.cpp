@@ -203,7 +203,7 @@ struct ExternalHw : HostHw {
 };
 
 struct Pair {
-  Ram ram;
+  Ram ram, tables;
   SmmuModel smmu;
   Display dpu;
   HostHw hw{dpu, smmu, ram};
@@ -212,7 +212,7 @@ struct Pair {
   Flipper<HostHw> panel{hw, shared};
   Flipper<ExternalHw, ExternalOutput> out{ext, shared};
   std::vector<uint64_t> list = std::vector<uint64_t>(sm::kSurfaces.slotPages()), list1 = std::vector<uint64_t>(sm::kExternalSurfaces.slotPages());
-  explicit Pair(bool ready = true)
+  explicit Pair(bool ready = true, bool external = true)
   {
     smmu.ram = &ram;
     dpu.smmu = &smmu;
@@ -230,12 +230,19 @@ struct Pair {
       return true;
     };
     if (ready) CHECK(panel.ladder(s, m, false) && panel.state == State::ready);
+    if (ready && external) {
+      tables.pa = 0x8c3000000ull;
+      tables.alloc(size_t(sm::kExternalTablePages) * 512);
+      ram.external = &tables;
+      sm::addExternal(shared.tables, tables.cpu.data(), tables.pa, [this](const void *p, size_t n) { ram.clean(p, n); });
+      CHECK(ram.coherent() && tables.coherent());
+    }
   }
   bool empty() const   // nothing of the external output is mapped
   {
     for (const sm::Pool &p : {sm::kExternalSurfaces, sm::kExternalCursors})
       for (unsigned i = 0; i < p.slots * p.slotPages(); ++i)
-        if (ram.dram[size_t(p.firstL3) * 512 + i]) return false;
+        if (tables.dram[size_t(p.firstL3 - sm::kTablePages) * 512 + i]) return false;
     return true;
   }
   void run(unsigned frames) { ext.advance(frames * ext.period); }
@@ -395,9 +402,10 @@ static void testTrouble()
   // A timing engine that does not stop is told, and the windows go all the same.
   p.dpu.stuck = true;
   CHECK(!p.out.stop() && p.empty() && p.ext.liveCookies == 0);
-  // Without the panel's translation there is no output.
-  Pair none(false);
+  // Without the panel's translation, or tables of its own, there is no output.
+  Pair none(false), bare(true, false);
   CHECK(!none.out.start(t, kExternalMixer) && none.dpu.frames1 == 0);
+  CHECK(!bare.out.start(t, kExternalMixer) && bare.dpu.frames1 == 0);
 }
 
 // The client keeps the vsync interrupt on for as long as it draws, on every plug.

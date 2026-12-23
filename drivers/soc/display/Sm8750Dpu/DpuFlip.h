@@ -1490,7 +1490,7 @@ class Flipper {
     requires(!Out::kPanel)
   {
     const unsigned mixers = sm8750DpuMixers(t);
-    if (state == State::ready || !shared.smmuOn || !pages || !mixers) return false;
+    if (state == State::ready || !shared.smmuOn || !shared.tables.external || !pages || !mixers) return false;
     layout = {t, firstMixer, mixers};
     width = t.width;
     height = t.height;

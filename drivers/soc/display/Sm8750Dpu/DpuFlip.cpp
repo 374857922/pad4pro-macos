@@ -32,6 +32,7 @@
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
 #include <Sm8750Bandwidth.h>
+#include <Sm8750DpClient.h>
 #include "Sm8750Irq.h"
 #include <Sm8750SmmuLock.h>
 
@@ -484,7 +485,7 @@ constinit flip::Shared gShared;
 constinit KernelHw gHw;
 constinit flip::Flipper<KernelHw> gFlipper(gHw, gShared);
 #if SM8750_DPU_EXTERNAL
-constinit KernelHw gExternalHw;
+constinit KernelHw gExternalHw;    // its tableMemory: the external output's
 constinit flip::Flipper<KernelHw, flip::ExternalOutput> gExternal(gExternalHw, gShared);
 IOLock *volatile gExternalLock;    // the external output's flips, start and stop; taken alone or before gLock
 volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only under gLock
@@ -1180,6 +1181,15 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   }
   stage(8, ready ? "B1b: serving" : "B1b: done");
   if (!ready) return;
+#if SM8750_DPU_EXTERNAL
+  uint64_t tables = 0;
+  if (sm8750DpMode() != kSm8750DpOff) {   // now: this much contiguous memory is there at boot
+    if (gExternalHw.contiguous(gExternalHw.tableMemory, smmu::kExternalTableBytes, &tables))
+      smmu::addExternal(gShared.tables, static_cast<uint64_t *>(gExternalHw.tableMemory->getBytesNoCopy()), tables, cleanRange);
+    else
+      note("external output: no memory for its tables (%u pages, physically contiguous)", smmu::kExternalTablePages);
+  }
+#endif
   __atomic_store_n(&gServing, true, __ATOMIC_RELEASE);
 #if SM8750_DPU_EXTERNAL
   gPathReady.kick();

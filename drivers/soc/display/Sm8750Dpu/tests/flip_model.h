@@ -22,21 +22,24 @@ bool managedPage(uint64_t pa) { return pa >= 0x880000000ULL && pa < dramEnd(); }
 struct Ram {
   std::vector<uint64_t> cpu, dram;   // the table buffer
   uint64_t pa = 0x8c1000000ull;
+  Ram *external = nullptr;           // the external output's tables
   unsigned cleans = 0;
   void alloc(size_t words)
   {
     cpu.assign(words, 0x5a5a5a5a5a5a5a5aull);   // garbage until written
     dram.assign(words, 0xa5a5a5a5a5a5a5a5ull);
   }
-  bool contains(uint64_t a) const { return a >= pa && a < pa + dram.size() * 8; }
+  bool own(uint64_t a) const { return a >= pa && a < pa + dram.size() * 8; }
+  bool contains(uint64_t a) const { return own(a) || (external && external->own(a)); }
   void clean(const void *p, size_t n)
   {
+    if (external && p >= external->cpu.data() && p < external->cpu.data() + external->cpu.size()) return external->clean(p, n);
     ++cleans;
     const size_t off = size_t(static_cast<const uint8_t *>(p) - reinterpret_cast<const uint8_t *>(cpu.data()));
     const size_t first = off / 64 * 8, last = (off + n + 63) / 64 * 8;
     for (size_t i = first; i < last && i < cpu.size(); ++i) dram[i] = cpu[i];
   }
-  uint64_t load64(uint64_t a) const { return contains(a) ? dram[(a - pa) / 8] : 0; }
+  uint64_t load64(uint64_t a) const { return own(a) ? dram[(a - pa) / 8] : external ? external->load64(a) : 0; }
   bool coherent() const { return cpu == dram; }
 };
 
