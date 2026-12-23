@@ -89,6 +89,7 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
         s->info.api_subgroup_size = s->info.min_subgroup_size = s->info.max_subgroup_size = width;
         if (stage.threadExecutionWidth) splitWaves(s, width, stage.threadExecutionWidth);
         else stage.threadExecutionWidth = width;
+        if (which == MESA_SHADER_COMPUTE) orderThreads(s);
         NIR_PASS(_, s, nir_shader_instructions_pass, useDescriptors, nir_metadata_control_flow, nullptr);
         tu_preprocess_nir(&compiler, s, &k);
     }

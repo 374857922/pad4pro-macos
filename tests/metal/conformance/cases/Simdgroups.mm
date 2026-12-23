@@ -221,6 +221,51 @@ kernel void run(device const uint *keys [[buffer(0)]], device uint *sorted [[buf
     }
 }
 
+// Apple's libraries reduce the rows of a threadgroup by shuffles without ever asking for a thread's lane.
+CASE("simdgroups.rows-of-a-threadgroup") {
+    needSimdgroups();
+    id<MTLComputePipelineState> down = kernel(@R"metal(
+kernel void run(device uint *out [[buffer(0)]], uint index [[thread_index_in_threadgroup]]) { out[index] = simd_shuffle_down(index, ushort(1)); }
+)metal"), sum = kernel(@R"metal(
+kernel void run(device uint *out [[buffer(0)]], uint index [[thread_index_in_threadgroup]]) { out[index] = simd_sum(index); }
+)metal"), quad = kernel(@R"metal(
+kernel void run(device uint *out [[buffer(0)]], uint index [[thread_index_in_threadgroup]]) { out[index] = quad_sum(index); }
+)metal"), wait = kernel(@R"metal(
+kernel void run(device uint *out [[buffer(0)]], uint index [[thread_index_in_threadgroup]]) {
+    threadgroup uint held[128];
+    uint value = index;
+    for (uint round = 0; round < 33; round++) {
+        held[index] = value;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        value = held[index ^ 16] + 1;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    out[index] = value;
+}
+)metal");
+    for (MTLSize size : {MTLSizeMake(4, 16, 1), MTLSizeMake(2, 16, 1), MTLSizeMake(8, 8, 1), MTLSizeMake(16, 8, 1), MTLSizeMake(32, 4, 1), MTLSizeMake(4, 4, 4)}) {
+        const uint32_t threads = uint32_t(size.width * size.height * size.depth);
+        auto check = [&](NSString *what, id<MTLComputePipelineState> state, uint32_t (^want)(uint32_t)) {
+            id<MTLBuffer> out = buffer(threads * 4);
+            compute(^(id<MTLComputeCommandEncoder> encoder) {
+                [encoder setComputePipelineState:state];
+                [encoder setBuffer:out offset:0 atIndex:0];
+                [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:size];
+            });
+            const uint32_t *got = contents<uint32_t>(out);
+            for (uint32_t i = 0; i < threads; i++)
+                if (want(i) != ~0u && got[i] != want(i)) {
+                    mismatch(@"%@ in %lux%lux%lu: thread %u has %u, not %u", what, size.width, size.height, size.depth, i, got[i], want(i));
+                    return;
+                }
+        };
+        check(@"simd_shuffle_down", down, ^uint32_t(uint32_t i) { return i % 32 < 31 ? i + 1 : ~0u; });
+        check(@"simd_sum", sum, ^uint32_t(uint32_t i) { return 32 * (i / 32 * 32) + 31 * 16; });
+        check(@"quad_sum", quad, ^uint32_t(uint32_t i) { return 4 * (i / 4 * 4) + 6; });
+        check(@"simdgroup_barrier", wait, ^uint32_t(uint32_t i) { return (i ^ 16) + 33; });
+    }
+}
+
 CASE("simdgroups.in-a-fragment-function") {
     needSimdgroups();
     id<MTLRenderPipelineState> state = pipeline(@R"metal(

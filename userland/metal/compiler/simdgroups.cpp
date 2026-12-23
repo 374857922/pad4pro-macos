@@ -93,4 +93,15 @@ void splitWaves(nir_shader *shader, unsigned wave, unsigned threads) {
     }
 }
 
+void orderThreads(nir_shader *shader) {
+    auto knowsItsSimdgroup = [](nir_intrinsic_instr *i) {
+        return nir_intrinsic_has_semantic(i, NIR_INTRINSIC_SUBGROUP) || (i->intrinsic == nir_intrinsic_barrier && nir_intrinsic_execution_scope(i) == SCOPE_SUBGROUP);
+    };
+    nir_foreach_function_impl(impl, shader)
+        nir_foreach_block(block, impl)
+            nir_foreach_instr(instruction, block)
+                if (instruction->type == nir_instr_type_intrinsic && knowsItsSimdgroup(nir_instr_as_intrinsic(instruction)))
+                    shader->info.derivative_group = DERIVATIVE_GROUP_LINEAR;
+}
+
 }  // namespace compiler
