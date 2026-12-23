@@ -138,7 +138,9 @@ private:
     struct Table { uint32_t offset; unsigned first; bool addresses; };
     std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
     const Table *tableOf(nir_deref_instr *);
+    const Table *tableOf(nir_def *place) { return nir_def_instr(place)->type == nir_instr_type_deref ? tableOf(nir_def_as_deref(place)) : nullptr; }
     nir_def *tableAddress(nir_def *place);
+    nir_def *readResource(nir_def *address);
 };
 
 }  // namespace compiler

@@ -345,21 +345,41 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         self.assertEqual(([1, 2, 3, 4], [3] * 4), (first, second))
 
 
-class Buffers(unittest.TestCase):
-    def test_the_address_of_an_array_of_buffers_is_kept(self):
-        source = air.kernel("""%all = addrspacecast ptr %many to ptr addrspace(8)
-%kept = alloca { ptr addrspace(8), i64 }
-store ptr addrspace(8) %all, ptr %kept
+class Resources(unittest.TestCase):
+    def test_the_address_of_an_array_is_kept(self):
+        source = air.kernel("""%kept = alloca { ptr addrspace(8), i64, ptr addrspace(8) }
+%buffers = addrspacecast ptr %many to ptr addrspace(8)
+store ptr addrspace(8) %buffers, ptr %kept
+%images = addrspacecast ptr %pictures to ptr addrspace(8)
+%place = getelementptr { ptr addrspace(8), i64, ptr addrspace(8) }, ptr %kept, i32 0, i32 2
+store ptr addrspace(8) %images, ptr %place
 %list = load ptr addrspace(8), ptr %kept
 %k = zext i32 %i to i64
 %p = getelementptr ptr addrspace(1), ptr addrspace(8) %list, i64 %k
 %one = load ptr addrspace(1), ptr addrspace(8) %p
-%r0 = load i32, ptr addrspace(1) %one""", [], ['i32'], extra=[('ptr byval([3 x ptr addrspace(1)]) %many', '!"air.buffer", !"air.location_index", i32 4, i32 3, !"air.read"')])
+%r0 = load i32, ptr addrspace(1) %one
+%shown = load ptr addrspace(8), ptr %place
+%q = getelementptr ptr addrspace(1), ptr addrspace(8) %shown, i64 %k
+%image = load ptr addrspace(1), ptr addrspace(8) %q
+%r1 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %image, <2 x i32> zeroinitializer, i32 0, i32 1)
+%odd = trunc i32 %i to i1
+%either = select i1 %odd, ptr addrspace(8) %buffers, ptr addrspace(8) %list
+%s = getelementptr ptr addrspace(1), ptr addrspace(8) %either, i64 1
+%second = load ptr addrspace(1), ptr addrspace(8) %s
+%r2 = load i32, ptr addrspace(1) %second""", [], ['i32', '<4 x float>', 'i32'], 'declare <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                            extra=[('ptr byval([3 x ptr addrspace(1)]) %many', '!"air.buffer", !"air.location_index", i32 4, i32 3, !"air.read"'),
+                                   ('ptr byval([3 x ptr addrspace(1)]) %pictures', '!"air.texture", !"air.location_index", i32 7, i32 3, !"air.read"')])
         nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
-        held = [lab.Buffer(struct.pack('<I', 10 * n)) for n in range(3)]
-        out = lab.Buffer(bytes(12))
-        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: out.address, **{4 + n: b.address for n, b in enumerate(held)}}), (1, 1, 1), (3, 1, 1))
-        self.assertEqual((0, 10, 20), struct.unpack('<3I', out.bytes()))
+        heap, held = lab.Heap(), [lab.Buffer(struct.pack('<I', 10 * n)) for n in range(3)]
+        images = [heap.texture(1, RGBA32F, 16, 1, 1) for _ in range(3)]
+        for n, image in enumerate(images):
+            lab.upload(image, struct.pack('<4f', n + 0.5, 0, 0, 0))
+        out = [lab.Buffer(bytes(size)) for size in (12, 48, 12)]
+        buffers = {**{n: b.address for n, b in enumerate(out)}, **{4 + n: b.address for n, b in enumerate(held)}}
+        lab.dispatch(nir, header, lab.record(header, heap, buffers, {7 + n: image for n, image in enumerate(images)}), (1, 1, 1), (3, 1, 1))
+        self.assertEqual((0, 10, 20), struct.unpack('<3I', out[0].bytes()))
+        self.assertEqual([0.5, 1.5, 2.5], [v[0] for v in air.unpack('<4 x float>', out[1].bytes())])
+        self.assertEqual((10,) * 3, struct.unpack('<3I', out[2].bytes()))
 
 
 class Threads(unittest.TestCase):

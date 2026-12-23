@@ -163,14 +163,21 @@ const Translator::Table *Translator::tableOf(nir_deref_instr *place) {
     return it == tables.end() ? nullptr : &it->second;
 }
 
-// Where a place in an array of buffers is in the record, for a function that keeps the array's address: the record has the buffers' own
-// addresses in a row.
+// The address of a place in a resource array, for a function that keeps it in memory or picks one of several. The function moves on by
+// 64 bits for each element, as the record does for buffers. Slots are half as long, so theirs is twice the address, marked by its top bit.
+constexpr uint64_t ofSlots = 1ull << 63;
+
 nir_def *Translator::tableAddress(nir_def *place) {
-    auto *d = nir_def_instr(place)->type == nir_instr_type_deref ? nir_def_as_deref(place) : nullptr;
-    auto *table = tableOf(d);
-    if (!table || !table->addresses) throw Refusal("The address of an array of textures or samplers is not supported");
-    nir_def *offset = nir_iadd_imm(&b, nir_build_deref_offset(&b, d, glsl_get_natural_size_align_bytes), table->offset);
-    return nir_iadd(&b, recordAddress(&b, entry.stage), nir_u2u64(&b, offset));
+    auto *table = tableOf(place);
+    nir_def *offset = nir_u2u64(&b, nir_build_deref_offset(&b, nir_def_as_deref(place), glsl_get_natural_size_align_bytes));
+    nir_def *start = nir_iadd_imm(&b, recordAddress(&b, entry.stage), table->offset);
+    return table->addresses ? nir_iadd(&b, start, offset) : nir_ior_imm(&b, nir_iadd(&b, nir_ishl_imm(&b, start, 1), offset), ofSlots);
+}
+
+nir_def *Translator::readResource(nir_def *address) {
+    nir_def *slots = nir_ilt_imm(&b, address, 0), *at = nir_bcsel(&b, slots, nir_ushr_imm(&b, nir_iand_imm(&b, address, ~ofSlots), 1), address);
+    nir_def *words = nir_load_global(&b, 2, 32, at, .access = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER), .align_mul = 4);
+    return nir_pack_64_2x32_split(&b, nir_channel(&b, words, 0), nir_bcsel(&b, slots, nir_imm_int(&b, 0), nir_channel(&b, words, 1)));
 }
 
 // The index of a texture that was read from an array at a constant place.

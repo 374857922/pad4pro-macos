@@ -215,7 +215,6 @@ nir_def *Translator::global(const llvm::GlobalVariable *g) {
 // ---- loads and stores
 
 unsigned Translator::access(const llvm::Value *p, uint64_t bytes) {
-    if (p->getType()->getPointerAddressSpace() == Resources) return ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER;
     if (p->getType()->getPointerAddressSpace() != Constant) return 0;
     llvm::APInt offset(64, 0);
     auto *base = p->stripAndAccumulateConstantOffsets(layout, offset, true);
@@ -246,7 +245,7 @@ void Translator::store(nir_deref_instr *d, llvm::Type *t, const Value &v, unsign
         return;
     }
     if (t->isPointerTy() && t->getPointerAddressSpace() == Constant && v.def->bit_size == 32) throw Refusal("A pointer to a constant table that is kept in memory is not supported");
-    nir_def *x = t->isPointerTy() ? nir_u2u64(&b, v.def) : t->isIntegerTy(1) ? nir_b2i8(&b, v.def) : v.def;
+    nir_def *x = t->isPointerTy() ? tableOf(v.def) ? tableAddress(v.def) : nir_u2u64(&b, v.def) : t->isIntegerTy(1) ? nir_b2i8(&b, v.def) : v.def;
     nir_store_deref_with_access(&b, d, x, nir_component_mask(x->num_components), gl_access_qualifier(access));
 }
 

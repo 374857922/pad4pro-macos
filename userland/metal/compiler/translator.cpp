@@ -192,6 +192,7 @@ void Translator::put(const Value &v, const Leaves &leaves, unsigned &at) {
     if (v.def) {
         nir_variable *to = leaves.at(at++);
         nir_def *x = v.def;
+        if (glsl_get_bit_size(to->type) == 64 && tableOf(x)) x = tableAddress(x);
         if (glsl_get_bit_size(to->type) != x->bit_size) {
             if (!nir_def_is_const(x)) throw Refusal("A pointer that may lead to a constant table or to a buffer is not supported");
             x = nir_u2uN(&b, x, glsl_get_bit_size(to->type));
@@ -327,7 +328,7 @@ Value Translator::invoke(const llvm::CallInst &c) {
 Value Translator::select(nir_def *condition, const Value &x, const Value &y) {
     Value v;
     if (x.def) {
-        nir_def *l = x.def, *r = y.def;
+        nir_def *l = tableOf(x.def) ? tableAddress(x.def) : x.def, *r = tableOf(y.def) ? tableAddress(y.def) : y.def;
         if (l->bit_size != r->bit_size) {
             if (nir_def_is_const(l)) l = nir_u2uN(&b, l, r->bit_size);
             else if (nir_def_is_const(r)) r = nir_u2uN(&b, r, l->bit_size);
@@ -421,10 +422,7 @@ Value Translator::instruction(const llvm::Instruction &i) {
     case I::FPToUI: return {convertNumber(&b, x(0), 'f', 'u', bits)};
     case I::FPToSI: return {convertNumber(&b, x(0), 'f', 's', bits)};
     case I::PtrToInt: case I::IntToPtr: return {nir_u2uN(&b, x(0), t->isPointerTy() ? pointerBits(t) : bits)};
-    case I::AddrSpaceCast:
-        if (t->isPointerTy() && t->getPointerAddressSpace() == Resources && x(0)->bit_size == 32) return {tableAddress(x(0))};
-        return get(i.getOperand(0));
-    case I::Freeze: return get(i.getOperand(0));
+    case I::Freeze: case I::AddrSpaceCast: return get(i.getOperand(0));
     case I::BitCast:
         if (t->isPointerTy() || x(0)->bit_size == bits) return get(i.getOperand(0));
         return {nir_bitcast_vector(&b, x(0), bits)};
@@ -468,6 +466,7 @@ Value Translator::instruction(const llvm::Instruction &i) {
     case I::GetElementPtr: return {address(cast<llvm::GEPOperator>(i))};
     case I::Load: {
         auto &l = cast<llvm::LoadInst>(i);
+        if (l.getPointerAddressSpace() == Resources && t->isPointerTy() && x(0)->bit_size == 64) return {readResource(x(0))};
         return load(deref(l.getPointerOperand(), t, l.getAlign().value()), t, access(l.getPointerOperand(), layout.getTypeStoreSize(t)) | (l.isVolatile() ? ACCESS_VOLATILE : 0));
     }
     case I::Store: {
