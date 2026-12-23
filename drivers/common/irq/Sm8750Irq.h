@@ -7,10 +7,11 @@
 // What the kernel offers (verified in kernel-k27-0059-native, the native KC's kernel, by its symbol table and disassembly):
 // UniXNU's ArmCpu, linked into the kernel, drives the GICv3 and exports
 //   IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router)
+//   IOReturn armcpu_spi_set_enabled(uint32_t intid, bool enabled)
 //   uint64_t armcpu_spi_count(uint32_t intid)
 // attach: INTID 32..1019 (SPI + 32), Group 1, priority 0xa0, edge or level, routed to the boot CPU (GICD_IROUTER), enabled; one
-// handler per INTID (a second attach: kIOReturnExclusiveAccess), 16 slots, no detach and no mask (this kernel has no
-// armcpu_spi_disable/enable/mask). The handler runs in primary interrupt context before the EOI and must deassert a level source.
+// handler per INTID (a second attach: kIOReturnExclusiveAccess), no detach. set_enabled: GICD_ISENABLER/ICENABLER, the line's own
+// bit. The handler runs in primary interrupt context before the EOI and must deassert a level source.
 // The platform registers no IOInterruptController for SPIs (only ArmCpu's per-CPU one), so IOService::registerInterrupt with
 // IOInterruptSpecifiers/IOInterruptControllers on a nub reaches nothing; the stock IOKit workloop shape is kept by a provider-less
 // IOInterruptEventSource that the SPI handler triggers (workLoopSource below).
@@ -30,12 +31,6 @@ namespace {
 // ------------------------------------------------------------------------------------------------------------------- facts
 // INTID of a GIC SPI (the DT's <0 N type> is SPI N).
 constexpr uint32_t intid(uint32_t spi) { return spi + 32; }
-
-// The GICv3 distributor (DT interrupt-controller@16000000; ADT /arm-io/intc): GICD_ICENABLER for the storm guard.
-constexpr uint64_t kGicd = 0x16000000;
-constexpr uint32_t kGicdBytes = 0x10000;
-constexpr uint32_t gicdIcenabler(uint32_t id) { return 0x180 + 4 * (id / 32); }
-constexpr uint32_t gicdBit(uint32_t id) { return 1u << (id % 32); }
 
 // SPIs from piano's DT (all level-high).
 constexpr uint32_t kSpiDwc3 = 133;          // usb@a600000 "dwc_usb3": the core's event-buffer interrupt
@@ -181,6 +176,20 @@ struct MissGuard {
 };
 constexpr MissGuard missGuard(uint32_t limit) { return MissGuard{limit, 0, 0, false}; }
 
+// The longest wait of a thread whose interrupt or kick may come at any time: once a minute it looks anyway, so one that got lost never
+// parks it for good. The minute of the wake-up line, as ErhaiTouchWake.h's kActiveIdleWaitMs.
+constexpr uint32_t kLongestWaitMs = 60000;
+
+// The earliest of a loop's deadlines, in ms of any clock (0: none).
+struct Earliest {
+  uint64_t at;
+  void add(uint64_t t)
+  {
+    if (t && (!at || t < at)) at = t;
+  }
+  uint32_t waitMs(uint64_t now) const { return at && at <= now ? 1 : at && at - now < kLongestWaitMs ? uint32_t(at - now) : kLongestWaitMs; }
+};
+
 // Loop wake-ups per window (default 60 s), for the rate-limited "<driver>: idle: N wakeups in 60 s, irq M" line.
 enum class Woke : uint8_t { timeout, irq, kick };
 struct WakeStats {
@@ -237,6 +246,7 @@ constexpr WakeStats wakeStats(uint32_t windowMs) { return WakeStats{windowMs, 0,
 
 extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback,
                                       uint64_t *router);
+extern "C" IOReturn armcpu_spi_set_enabled(uint32_t intid, bool enabled);
 extern "C" uint64_t armcpu_spi_count(uint32_t intid);
 
 namespace sm8750irq {
@@ -307,8 +317,7 @@ struct Waiter {
 };
 
 // One GIC SPI through ArmCpu. The owner's handler reports entries that found nothing to deassert (stray()); a storm of them
-// disables the line at the distributor (GICD_ICENABLER, write-one-to-clear: no read-modify-write against ArmCpu's own writes),
-// after which live() is false and the owner polls.
+// disables the line at the distributor, after which live() is false until the owner enables it again.
 struct SpiLine {
   uint32_t id;
   bool edge;
@@ -316,7 +325,6 @@ struct SpiLine {
   IOReturn result;
   uint32_t readback;   // ArmCpu's readback: bit 0 Group 1, bit 1 enabled, bit 2 edge, bits 15:8 priority
   uint64_t router;
-  uintptr_t gicd;
   StormGuard guard;
   volatile uint64_t strays;
 
@@ -326,30 +334,40 @@ struct SpiLine {
   {
     id = intidValue;
     edge = edgeValue;
-    uint64_t window = 0;
-    nanoseconds_to_absolutetime(100 * 1000 * 1000ull, &window);   // more than 2000 strays in 100 ms
-    guard = stormGuard(window, 2000);
-    if (!gicd) gicd = mapDevice(kGicd, kGicdBytes);
-    if (!gicd) return result = kIOReturnNoMemory;   // no guard, no line
+    resetGuard();
     result = armcpu_spi_attach(id, edge, handler, context, &readback, &router);
     up = result == kIOReturnSuccess;
     return result;
   }
+  void enable()
+  {
+    resetGuard();
+    tripped = false;
+    (void)armcpu_spi_set_enabled(id, true);
+  }
   void disable()
   {
-    tripped = true;
-    if (gicd) {
-      wr32(gicd + gicdIcenabler(id), gicdBit(id));
-      dsb();
-    }
+    (void)armcpu_spi_set_enabled(id, false);
+    dsb();
   }
   // From the handler: an entry with nothing to deassert. True once the line has been disabled.
   bool stray()
   {
     bump(strays);
     if (tripped) return true;
-    if (guard.stray(mach_absolute_time())) disable();
+    if (guard.stray(mach_absolute_time())) {
+      tripped = true;
+      disable();
+    }
     return tripped;
+  }
+
+ private:
+  void resetGuard()
+  {
+    uint64_t window = 0;
+    nanoseconds_to_absolutetime(100 * 1000 * 1000ull, &window);   // more than 2000 strays in 100 ms
+    guard = stormGuard(window, 2000);
   }
 };
 

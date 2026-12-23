@@ -65,7 +65,6 @@ static void testFacts()
 {
   CHECK(intid(kSpiDwc3) == 165);
   CHECK(intid(kSpiTlmmSummary) == 240);
-  CHECK(gicdIcenabler(165) == 0x180 + 4 * 5 && gicdBit(165) == (1u << 5));
   CHECK(pdcSpi(kPdcSpmiArbiter) == 746);   // the PMIC arbiter's summary
   CHECK(pdcSpi(0) == 745 && pdcSpi(50) == 795 && pdcSpi(51) == 527 && pdcSpi(97) == 573);
   CHECK(pdcSpi(14) == 759 && pdcSpi(15) == 760 && pdcSpi(17) == 762);   // USB dp/dm/ss PHY wake lines
@@ -120,6 +119,23 @@ static void testMissGuard()
   CHECK(m.miss() && m.dead && m.total == 5);
 }
 
+static void testEarliest()
+{
+  Earliest none{};
+  none.add(0);
+  CHECK(none.waitMs(123) == kLongestWaitMs);
+  Earliest e{};
+  e.add(5000);
+  e.add(0);
+  e.add(3000);
+  e.add(4000);
+  CHECK(e.waitMs(1000) == 2000);
+  CHECK(e.waitMs(3000) == 1 && e.waitMs(9000) == 1);   // due: at once
+  Earliest far{};
+  far.add(~0ull);
+  CHECK(far.waitMs(0) == kLongestWaitMs);
+}
+
 static void testWakeStats()
 {
   WakeStats w = wakeStats(60000);
@@ -145,6 +161,7 @@ int main()
   testBackoff();
   testStormGuard();
   testMissGuard();
+  testEarliest();
   testWakeStats();
   if (gFailures) {
     std::fprintf(stderr, "irq_host: %u failure(s)\n", gFailures);

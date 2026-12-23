@@ -763,17 +763,17 @@ static void feedPump(uint64_t now) {
 // The port for Sm8750Dwc3 (UsbcPresence), after each pass: a committed status stands until a failure, a link change or a change
 // indication invalidates it, so a refresh or a repeated reply leaves the word as it is.
 static void publishPresence() {
-    static uint32_t *word;
-    if (!word) {
-        const uint32_t unknown = 0;
+    static UsbcPort *port;
+    if (!port) {
+        const UsbcPort unknown = {};
         OSData *d = OSData::withBytes(&unknown, sizeof unknown);
         if (!d) return;
-        word = static_cast<uint32_t *>(const_cast<void *>(d->getBytesNoCopy()));
+        port = static_cast<UsbcPort *>(const_cast<void *>(d->getBytesNoCopy()));
         IOService::publishResource(UsbcPresence::kResource, d);
         d->release();
     }
     const Sm8750ChargeContract &c = session.contract;
-    __atomic_store_n(word, UsbcPresence::next(*word, c.status_valid, c.connected), __ATOMIC_RELEASE);
+    port->publish(UsbcPresence::next(port->read(), c.status_valid, c.connected));
 }
 
 static void pumpPen(bool ready, uint64_t now) {
