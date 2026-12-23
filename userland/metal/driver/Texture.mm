@@ -405,7 +405,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 // Codes do not blend, and those of alpha may lie in a plane of their own: what is drawn to is a copy of the colours, converted both ways.
 - (bool)showColorsOf:(const format::Coded &)coded alpha:(const SurfacePixels &)alpha __attribute__((objc_direct)) {
     adreno::Device *gpu = _device->_gpu;
-    _codedRows = [[AdrenoBuffer alloc] initWithDevice:_device length:sizeof(adreno::CodedRows) options:MTLResourceStorageModeShared];
+    const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
+    _codedRows = [[AdrenoBuffer alloc] initWithDevice:_device length:sizeof(adreno::CodedRows) options:onlyWritten];
     _source = [[AdrenoBuffer alloc] initWithSurface:_memory];
     _conversionSlot = adreno::reserveTexture(gpu, 1);
     if (!_codedRows || !_source || !_conversionSlot || !adreno::canConvert(gpu)) return false;

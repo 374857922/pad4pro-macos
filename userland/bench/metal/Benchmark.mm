@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the time of Metal work goes, through the public API.
 //
-//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | pipelines]...
+//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | memory | pipelines]...
 //
 // Without a section all of them run. --driver measures that driver bundle's device, loaded into this program only. A line has a name,
 // the median, the 5th and 95th percentiles and the number of samples. Hold the GPU's clock still for numbers that are compared: the
@@ -66,6 +66,16 @@ using namespace metal;
 constant uint seed [[function_constant(0)]];
 
 kernel void touch(device uint *words [[buffer(0)]], uint at [[thread_position_in_grid]]) { words[at] += 1; }
+
+// 256 bytes a thread. Nothing it reads adds up to the number it looks for, which the compiler does not know.
+kernel void readAll(device const uint4 *words [[buffer(0)]], device uint *found [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    uint4 sum = 0;
+    for (uint i = 0; i < 16; i++) sum ^= words[at * 16 + i];
+    if (all(sum == uint4(0x9e3779b9))) found[0] = at;
+}
+kernel void writeAll(device uint4 *words [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    for (uint i = 0; i < 16; i++) words[at * 16 + i] = uint4(at);
+}
 
 kernel void arithmetic(device uint *words [[buffer(0)]], uint at [[thread_position_in_grid]]) {
     uint value = at;
@@ -440,6 +450,55 @@ void passes() {
                                      .load = MTLLoadActionClear, .resolve = half}});
 }
 
+// ---- memory: how fast the CPU and the GPU reach a large buffer in each storage mode
+
+void memory() {
+    constexpr NSUInteger bytes = 128 << 20;
+    id<MTLComputePipelineState> reading = computePipeline(function(@"readAll")), writing = computePipeline(function(@"writeAll"));
+    id<MTLBuffer> found = buffer(4);
+    const auto run = [&](id<MTLComputePipelineState> state, id<MTLBuffer> words) {
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setComputePipelineState:state];
+        [encoder setBuffer:words offset:0 atIndex:0];
+        [encoder setBuffer:found offset:0 atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(bytes / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder endEncoding];
+        finish(commands);
+        return bytes / gpuTime(commands);
+    };
+    const struct {
+        const char *name;
+        MTLResourceOptions options;
+    } modes[] = {{"shared", MTLResourceStorageModeShared},
+                 {"shared, write combined", MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined},
+                 {"private", MTLResourceStorageModePrivate}};
+    for (const auto &mode : modes) {
+        id<MTLBuffer> words = [device newBufferWithLength:bytes options:mode.options];
+        if (!words) quit(@"no buffer");
+        Samples gpuReads, gpuWrites, cpuReads;
+        for (int i = 0; i < 15; i++) {
+            @autoreleasepool {
+                const double wrote = run(writing, words), read = run(reading, words);
+                if (i < 5) continue;                       // the first ones wake the clock
+                gpuWrites.add(wrote);
+                gpuReads.add(read);
+                if (mode.options & MTLResourceStorageModePrivate) continue;
+                const auto *word = static_cast<const uint64_t *>(words.contents);
+                uint64_t sum = 0;
+                const double began = now();
+                for (size_t at = 0; at < bytes / sizeof *word; at++) sum += word[at];
+                asm volatile("" : : "r"(sum));             // which somebody needs
+                cpuReads.add(bytes / (now() - began));
+            }
+        }
+        const std::string name = std::string("buffer, ") + mode.name;
+        gpuReads.print(name + ": GPU reads", 1e-9, "GB/s");
+        gpuWrites.print(name + ": GPU writes", 1e-9, "GB/s");
+        if (!(mode.options & MTLResourceStorageModePrivate)) cpuReads.print(name + ": CPU reads what it wrote", 1e-9, "GB/s");
+    }
+}
+
 // ---- pipelines: compiled for the first time, again in this process, and again in another one
 
 void onePipeline(bool render, uint32_t seed, Samples &specializing, Samples &building) {
@@ -506,13 +565,14 @@ int main(int argc, char **argv) {
             pipelines(uint32_t(strtoul(seed, nullptr, 10)), "another process");
             return 0;
         }
-        if (sections.empty()) sections = {"submits", "encoding", "passes", "pipelines"};
+        if (sections.empty()) sections = {"submits", "encoding", "passes", "memory", "pipelines"};
         printf("device %s\n%-58s %10s      %10s %10s\n", device.name.UTF8String, "", "median", "5%", "95%");
         for (const std::string &section : sections) {
             clockCheck();
             if (section == "submits") submits();
             else if (section == "encoding") encoding();
             else if (section == "passes") passes();
+            else if (section == "memory") memory();
             else if (section == "pipelines") pipelinesHereAndElsewhere(NSBundle.mainBundle.executablePath.UTF8String, driver);
             else quit([NSString stringWithFormat:@"there is no section %s", section.c_str()]);
         }

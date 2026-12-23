@@ -8,9 +8,11 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
     switch (storageMode(options)) {
     case MTLStorageModePrivate: return adreno::Storage::Private;
     case MTLStorageModeMemoryless: return adreno::Storage::Memoryless;
-    // Synchronizing a managed resource is how a client says that the CPU will read what the GPU wrote.
-    case MTLStorageModeManaged: return limits.cachedMemory ? adreno::Storage::Cached : adreno::Storage::Shared;
-    case MTLStorageModeShared: return adreno::Storage::Shared;
+    // Clients read back what the GPU wrote, for which write combined memory is slow: it is only for those who ask for it. The GPU snoops
+    // the CPU's caches for the rest, as it does for surfaces.
+    case MTLStorageModeManaged:
+    case MTLStorageModeShared:
+        return limits.cachedMemory && !(options & MTLResourceCPUCacheModeWriteCombined) ? adreno::Storage::Cached : adreno::Storage::Shared;
     }
 }
 

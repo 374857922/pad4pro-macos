@@ -73,8 +73,9 @@
     }
     // The GPU's own layout: it moves the texels.
     const NSUInteger imageBytes = rowBytes * rows;
-    const MTLResourceOptions readable = MTLResourceStorageModeManaged;
-    AdrenoBuffer *staging = [[AdrenoBuffer alloc] initWithDevice:_device length:imageBytes * region.size.depth options:readable];
+    AdrenoBuffer *staging = [[AdrenoBuffer alloc] initWithDevice:_device
+                                                          length:imageBytes * region.size.depth
+                                                         options:MTLResourceStorageModeShared];
     if (!staging) return;
     auto forEachRow = [&](auto &&move) {
         for (NSUInteger z = 0; z < region.size.depth; z++)
