@@ -3,6 +3,35 @@
 
 [中文](CHANGELOG.md)
 
+## 0.15.0
+
+2026-12-TODO
+
+This release replaces the graphics driver with a native Metal driver written by this project: scrolling is smoother, a login no longer ends back at the login window, applications start faster and the installation is smaller. USB-C headsets and sound cards, wired iPhones, USB serial ports and a wired Magic Trackpad work when plugged in; the flashlight command no longer needs `sudo`; two cases that stopped an installation are fixed; and 8 community pull requests are merged. Upgrading from `0.14.x` takes an update, not a reinstallation; see "Upgrading" at the end.
+
+- **Native Metal driver**: graphics are no longer translated to Vulkan; the new driver hands them straight to the Adreno 830, and the system's Metal compiler service compiles and caches the shaders. Applications need no change. The structure is in [Architecture: graphics](docs/ARCHITECTURE.en.md#graphics).
+- **Scrolling and dragging**: scrolling a web page goes from about TODO to about TODO frames per second, dragging a window runs at about TODO, and 1080p60 video plays without dropped frames.
+- **No more return to the login window**: in 0.14.x WindowServer could crash after login, which logged the user out and lost unsaved work. The new driver removes the cause.
+- **Starting applications**: an application waits about TODO seconds less for graphics to initialize when it opens.
+- **Long GPU computations**: a computation of more than half a second is no longer taken for a hang and ended; up to 10 seconds are allowed now. When the GPU does hang, only the job at fault ends, and what other applications draw is not affected.
+- **GPU clock**: the clock follows the actual load and the time each frame takes, and no longer stays at its maximum under a light load.
+- **Smaller installation**: the boot payload `BOOT.BIN` goes from about 168 MB to about TODO MB.
+- **USB-C peripherals**: USB digital headsets and sound cards, wired iPhones and iPads, and USB serial ports (Arduino, ESP32 and others) work when plugged in. A wired Magic Trackpad works too; thanks to @stmtc233 (#520, #521).
+- **Flashlight**: the logged-in user can run `erhai-torch` directly, without `sudo` (#493).
+- **Speakers**: the left and right channels follow the screen's direction when the tablet is rotated. Thanks to @lester2pastm (#540).
+- **Charging**: fast charging current steps down as the shell warms, with the stock system's steps. The protocol, power and duration of the last charge stay available after the charger is unplugged, for diagnosis; thanks to @a77710178a (#537).
+- **Find My Mac**: turning it on accepts the local password. Thanks to @snwct (#415).
+- **Application stability**: an interrupted disk read of the system's shared libraries is tried again instead of being reported as an error. Thanks to @NEORUAA and @YuKongA (#548).
+- **Retrying an interrupted installation**: after an installation that stopped while writing the ESP, installing again no longer fails with `assemble` (#535). Thanks to @zerolindem for the report.
+- **Resized partitions**: a tablet whose Android partition is not a whole number of GiB can be updated and reinstalled, without `Unrecognized Android allocation` (#556). Thanks to @ErikaAlk for the report.
+- **Fetching the decryption key**: while Apple's key server cannot be reached, the request is repeated for about four minutes; if it still fails, the message names the server and the downloaded files are kept (#456). Thanks to @tangyang666 for the report.
+- **System log**: driver messages no longer appear with an earlier version's text after an upgrade; thanks to @a77710178a (#536). The kernel's message buffer grows to 1 MiB, so `dmesg` in a bug report reaches further back.
+- **Switching from Ubuntu**: an offline installation of the switching tool also disables the old "switch to Android" launcher, which puts the stock boot partitions back. Thanks to @kpictor (#517).
+- **Documentation**: how to recover a tablet that stops in fastboot and no longer starts slot A (#546). Thanks to @Lcd5771 for the report.
+- **Tests**: 13 GPU host tests are repaired and registered. Thanks to @Ayuilos (#487).
+
+**Upgrading**: no reinstallation is needed. From `0.14.x`, `fastboot boot` this version's `installer.img` and choose "Update" on the welcome screen; your files and settings stay. "Install and update" in the boot menu is the installation environment of the installed version, so updating to this version needs the new `installer.img`. From `0.13.x`, build a bundle from this version's source on a computer and run `tools/install update`; see [Building: upgrading from a computer](docs/BUILD.en.md#upgrading-from-a-computer). On an updated system the default account that came with it still cannot pass Find My Mac's password check, while an administrator account created in Users & Groups can; after reinstalling macOS the default account can too.
+
 ## 0.14.1
 
 2026-12-22
