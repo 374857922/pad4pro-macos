@@ -30,6 +30,7 @@
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGmuMemory.h"
 #include "NativeAdrenoGpuContext.h"
+#include "NativeAdrenoKernelTime.h"
 #include "NativeAdrenoRing.h"
 #include "NativeAdrenoTimer.h"
 #include "Sm8750AossQmp.h"
@@ -292,13 +293,12 @@ void *kCallAllocate(void (*function)(void *),void *argument)
     return nullptr;
 }
 void kCallEnter(void *call) {if(call)thread_call_enter(static_cast<thread_call_t>(call));}
-uint64_t kCounter() {return mach_absolute_time();}
 uintptr_t kIrqDisable() {return uintptr_t(ml_set_interrupts_enabled(FALSE));}
 void kIrqRestore(uintptr_t state) {ml_set_interrupts_enabled(boolean_t(state));}
 
 const Adreno830Os kernelOs={kNowUs,kDelayUs,kSleepUs,kMap,kUnmap,Sm8750ScmSmcInstruction,kMutexAlloc,kMutexLock,kMutexUnlock,
     kWait,kWake,kWaitUntil,kThreadStart,kCallAllocate,kCallEnter,armcpu_spi_attach,armcpu_spi_disable,armcpu_spi_enable,armcpu_spi_count,
-    kCounter,kIrqDisable,kIrqRestore};
+    NativeAdrenoKernelTime::counter,kIrqDisable,kIrqRestore};
 const Adreno830Os *osTable=&kernelOs;
 #else
 const Adreno830Os *osTable=nullptr;
@@ -1844,7 +1844,7 @@ void noteClock()
     uint64_t gpu=0;
     const uintptr_t state=os().irq_disable?os().irq_disable():0;
     const IOReturn r=g830.timer.read(&gpu);
-    const uint64_t cpu=os().counter?os().counter():0;
+    const uint64_t cpu=a830Now();
     if(os().irq_restore)os().irq_restore(state);
     if(r==kIOReturnSuccess)g830.gpu.setClock(gpu,cpu);
 }

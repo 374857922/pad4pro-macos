@@ -32,7 +32,7 @@ struct A830GmuOs {
     uint64_t (*now_us)(void *cookie);              /* monotonic microseconds */
     void (*sleep_us)(void *cookie,uint32_t us);    /* thread context: blocks the calling thread (100 us poll steps) */
     void (*delay_us)(void *cookie,uint32_t us);    /* short wait, legal in any context (1 and 10 us steps) */
-    uint64_t (*counter)(void *cookie);             /* CPU generic timer count, the source of mach_absolute_time */
+    uint64_t (*counter)(void *cookie);             /* CPU generic timer count */
     uintptr_t (*irq_disable)(void *cookie);        /* interrupts off on this CPU; returns what irq_restore needs */
     void (*irq_restore)(void *cookie,uintptr_t state);
 };
