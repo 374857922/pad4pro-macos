@@ -56,6 +56,10 @@ VkCompareOp compareOp(MTLCompareFunction function) { return VkCompareOp(function
 static_assert(int(MTLCompareFunctionNever) == VK_COMPARE_OP_NEVER && int(MTLCompareFunctionLess) == VK_COMPARE_OP_LESS &&
               int(MTLCompareFunctionNotEqual) == VK_COMPARE_OP_NOT_EQUAL && int(MTLCompareFunctionAlways) == VK_COMPARE_OP_ALWAYS);
 
+// Metal's third filter, which its public header does not name, is the cubic one.
+static_assert(int(MTLSamplerMinMagFilterNearest) == VK_FILTER_NEAREST && int(MTLSamplerMinMagFilterLinear) == VK_FILTER_LINEAR &&
+              shader::filterCubic == 2);
+
 @implementation AdrenoSampler {
     AdrenoDevice *__unsafe_unretained _device;
     shader::SamplerState _state;
@@ -72,8 +76,8 @@ static_assert(int(MTLCompareFunctionNever) == VK_COMPARE_OP_NEVER && int(MTLComp
     _device = device;
     _lock = OS_UNFAIR_LOCK_INIT;
     _state = {
-        .minFilter = uint8_t(descriptor.minFilter == MTLSamplerMinMagFilterLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST),
-        .magFilter = uint8_t(descriptor.magFilter == MTLSamplerMinMagFilterLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST),
+        .minFilter = uint8_t(descriptor.minFilter),
+        .magFilter = uint8_t(descriptor.magFilter),
         .mipmapMode = uint8_t(descriptor.mipFilter == MTLSamplerMipFilterLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST),
         .addressU = uint8_t(addressMode(descriptor.sAddressMode)),
         .addressV = uint8_t(addressMode(descriptor.tAddressMode)),

@@ -107,9 +107,11 @@ constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fra
 constexpr uint32_t heapSlotBytes = 64;
 constexpr uint32_t writableSlot(uint32_t texture, uint32_t level = 0) { return texture + 1 + level; }
 
+constexpr uint8_t filterCubic = 2;                     // VK_FILTER_CUBIC_EXT does not fit
+
 // A sampler from either source, MTLSamplerDescriptor or a constexpr in the shader.
 struct SamplerState {
-    uint8_t minFilter, magFilter;                      // VkFilter
+    uint8_t minFilter, magFilter;                      // VkFilter, or filterCubic
     uint8_t mipmapMode;                                // VkSamplerMipmapMode
     uint8_t addressU, addressV, addressW;              // VkSamplerAddressMode
     uint8_t borderColor;                               // VkBorderColor

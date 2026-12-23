@@ -118,6 +118,30 @@ CASE("sampler.address-modes-and-filters") {
         }
 }
 
+CASE("sampler.cubic") {
+    // The filter after nearest and linear, which the public header does not name: a Catmull-Rom spline. One texel of ones shows its weights.
+    constexpr int column = 4, row = 3;
+    id<MTLTexture> image = target(side, side, MTLPixelFormatRGBA16Float);
+    std::vector<uint8_t> bytes(side * side * 8);
+    for (int i = 0; i < side * side; i++)
+        encode(formatOf(MTLPixelFormatRGBA16Float), {double(i % side == column), double(i / side == row), 0, 1}, &bytes[size_t(i) * 8]);
+    fill(image, bytes.data(), 8);
+    id<MTLSamplerState> how = sampler(^(MTLSamplerDescriptor *descriptor) {
+        descriptor.minFilter = descriptor.magFilter = MTLSamplerMinMagFilter(MTLSamplerMinMagFilterLinear + 1);
+    });
+    const auto weight = [](float distance) {
+        const float d = std::fabs(distance);
+        return d < 1 ? 1.5f * d * d * d - 2.5f * d * d + 1 : d < 2 ? -0.5f * d * d * d + 2.5f * d * d - 4 * d + 2 : 0;
+    };
+    std::vector<Color> points, wanted;
+    for (int i = 0; i <= 32; i++) {
+        const float u = 2 + float(i) / 8, v = 5 - float(i) / 8;    // from the middle of the first texel
+        points.push_back({(u + 0.5f) / side, (v + 0.5f) / side, 0, 0});
+        wanted.push_back({weight(u - column), weight(v - row), 0, 1});
+    }
+    compare(@"a spline", points, look(@"texture2d<float>", @"image.sample(how, point.xy)", image, how, points), wanted, 0.02f);
+}
+
 CASE("sampler.unnormalized") {
     id<MTLSamplerState> how = sampler(^(MTLSamplerDescriptor *descriptor) {
         descriptor.normalizedCoordinates = NO;

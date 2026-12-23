@@ -71,14 +71,16 @@ uint32_t reserveTexture(Device *d, uint32_t writableLevels) {
     return reserve(d, 1 + writableLevels);
 }
 
+static VkFilter filter(uint8_t filter) { return filter == shader::filterCubic ? VK_FILTER_CUBIC_EXT : VkFilter(filter); }
+
 static bool writeSampler(Device *d, const shader::SamplerState &s, void *to) {
     const VkSamplerReductionModeCreateInfo reduction = {.sType = VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO,
                                                         .reductionMode = VkSamplerReductionMode(s.reduction)};
     const VkSamplerCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .pNext = &reduction,
-        .magFilter = VkFilter(s.magFilter),
-        .minFilter = VkFilter(s.minFilter),
+        .magFilter = filter(s.magFilter),
+        .minFilter = filter(s.minFilter),
         .mipmapMode = VkSamplerMipmapMode(s.mipmapMode),
         .addressModeU = VkSamplerAddressMode(s.addressU),
         .addressModeV = VkSamplerAddressMode(s.addressV),
