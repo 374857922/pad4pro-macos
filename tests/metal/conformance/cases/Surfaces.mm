@@ -240,6 +240,40 @@ kernel void run(texture2d<float, access::write> image [[texture(0)]]) { image.wr
         }
 }
 
+CASE("surface.pictures-to-sample") {
+    // A picture of any width, as Core Image wraps those of Core Graphics: rows the GPU cannot reach where they are, in a texture only to be read.
+    constexpr NSUInteger height = 440;
+    for (NSUInteger width : {33, 600, 757, 760, 768}) {
+        IOSurfaceRef made = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+            (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('BGRA')),
+            (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @((width * 4 + 15) / 16 * 16),
+        });
+        require(made, @"no surface %lu wide", width);
+        {
+            Locked bytes(made, true);
+            for (size_t y = 0; y < height; y++)
+                for (size_t x = 0; x < width; x++) bytes.at<uint32_t>(x, y) = 0xff000000 | uint32_t(x % 251) << 16 | uint32_t(y % 241) << 8 | uint32_t((x + y) % 239);
+        }
+        MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatBGRA8Unorm, width, height, MTLTextureUsageShaderRead);
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = [device newTextureWithDescriptor:descriptor iosurface:made plane:0], seen = target(width, height);
+        require(image, @"no texture of a surface %lu wide with %zu bytes per row", width, IOSurfaceGetBytesPerRow(made));
+        id<MTLRenderPipelineState> state = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]], texture2d<float> image [[texture(0)]]) { return image.read(uint2(position.xy)); }
+)metal");
+        render(passTo(seen), ^(id<MTLRenderCommandEncoder> encoder) {
+            [encoder setRenderPipelineState:state];
+            [encoder setFragmentTexture:image atIndex:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        });
+        expectPixels(seen, [NSString stringWithFormat:@"%lu wide", width], ^Color(int x, int y) {
+            return {float(x % 251) / 255, float(y % 241) / 255, float((x + y) % 239) / 255, 1};
+        }, 0.002f);
+        CFRelease(made);
+    }
+}
+
 CASE("surface.compressed") {
     // Laid out as the GPU likes, so only textures show what is in it: one draws, others over the same surface see the same colours.
     constexpr int width = 330, height = 201;

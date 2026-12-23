@@ -197,7 +197,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const bool is3D = _shape.type == MTLTextureType3D;
     const bool is1D = _shape.type == MTLTextureType1D || _shape.type == MTLTextureType1DArray;
     VkImageUsageFlags usage = self.imageUsage;
-    _hostTransfer = !layout && self.storageMode != MTLStorageModePrivate && self.storageMode != MTLStorageModeMemoryless &&
+    // The memory of a copy is out of the CPU's reach, which has the rows themselves.
+    _hostTransfer = !layout && !_copied && self.storageMode != MTLStorageModePrivate && self.storageMode != MTLStorageModeMemoryless &&
                     !may(_shape.usage, MTLTextureUsageRenderTarget) && _shape.samples == 1 &&
                     (_features & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT);
     if (_hostTransfer) usage |= VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
@@ -267,7 +268,11 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 - (bool)bindAtOffset:(NSUInteger)offset {
     const adreno::Allocation &memory = _memory->_allocation;
-    return vkBindImageMemory(_device->_gpu->handle, _image, memory.memory, memory.offset + offset) == VK_SUCCESS && [self describe];
+    const VkResult result = vkBindImageMemory(_device->_gpu->handle, _image, memory.memory, memory.offset + offset);
+    if (result != VK_SUCCESS)
+        logRefusal([NSString stringWithFormat:@"memory for a %lux%lu texture of pixel format %lu, usage %#lx: %d", _shape.width, _shape.height,
+                                              _shape.pixelFormat, _shape.usage, result]);
+    return result == VK_SUCCESS && [self describe];
 }
 
 + (MTLSizeAndAlign)imageSizeOf:(MTLTextureDescriptor *)descriptor device:(AdrenoDevice *)device {
