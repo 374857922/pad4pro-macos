@@ -137,10 +137,11 @@ IOReturn GpuSpace::insert(GpuRange *range,size_t at)
     ranges_[at]=range;++count_;
     return kIOReturnSuccess;
 }
-IOReturn GpuSpace::reserve(GpuRange *range,uint64_t bytes)
+IOReturn GpuSpace::reserve(GpuRange *range,uint64_t bytes,uint64_t kept)
 {
     if(range->bytes || !bytes || bytes%GpuPageSize || bytes>GpuMemoryMaxBytes)return kIOReturnBadArgument;
     GpuHeld held(lock_);
+    if(taken_+bytes+kept>config_.pool_end-config_.pool_start)return kIOReturnNoResources;
     uint64_t iova=hint_;
     size_t at=after(iova);
     for(;;) {
@@ -153,7 +154,7 @@ IOReturn GpuSpace::reserve(GpuRange *range,uint64_t bytes)
     }
     const IOReturn status=insert(range,at);
     if(status)return status;
-    range->iova=iova;range->bytes=bytes;
+    range->iova=iova;range->bytes=bytes;taken_+=bytes;
     if(iova==hint_)hint_=alignUp(iova+bytes,PoolAlign);
     return kIOReturnSuccess;
 }
@@ -165,7 +166,7 @@ IOReturn GpuSpace::reserveAt(GpuRange *range,uint64_t iova,uint64_t bytes)
     const size_t at=after(iova);
     if(at<count_ && ranges_[at]->iova<iova+bytes)return kIOReturnBusy;
     const IOReturn status=insert(range,at);
-    if(!status) {range->iova=iova;range->bytes=bytes;}
+    if(!status) {range->iova=iova;range->bytes=bytes;taken_+=bytes;}
     return status;
 }
 void GpuSpace::release(GpuRange *range)
@@ -175,7 +176,7 @@ void GpuSpace::release(GpuRange *range)
     GpuHeld held(lock_);
     const size_t at=after(range->iova);
     memmove(ranges_+at,ranges_+at+1,(count_-at-1)*sizeof *ranges_);
-    --count_;
+    --count_;taken_-=range->bytes;
     if(range->iova>=config_.pool_start && range->iova<hint_)hint_=range->iova&~(PoolAlign-1);
     *range=GpuRange{};
 }

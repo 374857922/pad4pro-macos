@@ -60,6 +60,7 @@ struct GpuSurface {
     void *watch=nullptr;
     uint32_t handles=0,jobs=0;                         /* unfinished jobs that name it, and one while its pages are Asked or Leaving */
     GpuSurfacePages pages=GpuSurfacePages::Cold;
+    bool for_render_server=false;                      /* it asked for them, too */
     uint32_t idle_since=0;                             /* the tick its last job ended in */
     uint64_t asked=0;                                  /* when its pages were asked for */
     GpuSurface *next_asked=nullptr;
@@ -154,6 +155,7 @@ public:
 
 private:
     enum : uint32_t {MaxHandles=65536,MaxIbDwords=0xfffff};   /* CP_INDIRECT_BUFFER's IB_SIZE, bits 0..19 (adreno_pm4.xml) */
+    static constexpr uint64_t RenderAddresses=UINT64_C(64)<<30;   /* of the space's 512 GiB, what only the render server may take */
     GpuDeviceConfig config_{};
     /* pages_ serializes what wires buffers and what gives pages back; lock_ everything else. pages_ comes first, then lock_, the scheduler's
      * and the space's. */
@@ -179,7 +181,7 @@ private:
     void dropLocked(GpuConnection *);
     void bury();
     IOReturn charge(uint64_t bytes,bool render_server);
-    void refund(GpuConnection *,uint64_t bytes);
+    void refund(uint64_t bytes);
     GpuHandleEntry *entryLocked(GpuConnection *,uint64_t handle,unsigned kinds);
     uint64_t addHandleLocked(GpuConnection *,GpuHandleEntry::Kind,void *object);
     IOReturn addTimelineLocked(GpuConnection *,GpuTimeline *,GpuHandleEntry::Kind,uint64_t *handle,uint32_t *slot);
@@ -191,7 +193,7 @@ private:
     void unback(GpuBuffer *);
     void destroy(GpuBuffer *);
     IOReturn importSurface(GpuConnection *,void *task,uint32_t id,GpuBoCreated *);
-    void askLocked(GpuSurface *);
+    void askLocked(GpuSurface *,bool render_server);
     IOReturn pin(GpuSurface *);
     void unpin(GpuSurface *);
     void destroy(GpuSurface *);

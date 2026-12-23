@@ -38,8 +38,9 @@ public:
     IOReturn attach(const NativeAdrenoSmmuBinding &);
     void setPower(const GpuSpacePower &power) {power_=power;}
 
-    /* The lowest free addresses of the pool, 64 KiB aligned and never across a 4 GiB line, which the firmware cannot fetch over. */
-    IOReturn reserve(GpuRange *,uint64_t bytes);
+    /* The lowest free addresses of the pool, 64 KiB aligned and never across a 4 GiB line, which the firmware cannot fetch over. Refused
+     * when less than kept would be left. */
+    IOReturn reserve(GpuRange *,uint64_t bytes,uint64_t kept=0);
     IOReturn reserveAt(GpuRange *,uint64_t iova,uint64_t bytes);
     IOReturn map(GpuRange *,const GpuMemory &,GpuAccess);
     /* The one page of the object, all over the range. */
@@ -64,6 +65,7 @@ private:
     ArmSmmu4KPagedSpace space_{};
     GpuRange **ranges_=nullptr;                        /* by address */
     size_t count_=0,capacity_=0;
+    uint64_t taken_=0;                                 /* bytes of the ranges */
     uint64_t hint_=0;                                  /* nothing free in the pool below it */
     Chunk *chunks_=nullptr;
     size_t chunk_count_=0,free_pages_=0;

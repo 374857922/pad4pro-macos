@@ -127,6 +127,30 @@ static void purgeable()
     CHECK(rig.device.setBoState(a.c,{pages.handle,GpuBoEmpty,0},&before)==kIOReturnBadArgument);
 }
 
+/* A program wants its pages back while the sweeper takes them away: they are paid for again. */
+static void purgeRace()
+{
+    Rig rig;
+    Client a(rig);
+    const GpuBoCreated b=a.bo(4*Page);
+    Pages &pages=*Pages::newest;
+    const uint64_t held=rig.device.wiredBytes();
+    uint32_t before=0,after=0;
+    std::thread program;
+    pages.unwired=[&] {
+        program=std::thread([&] {CHECK(!rig.device.setBoState(a.c,{b.handle,GpuBoKeep,0},&after));});
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    };
+    CHECK(!rig.device.setBoState(a.c,{b.handle,GpuBoVolatile,0},&before));
+    rig.settle();
+    program.join();
+    rig.settle();
+    CHECK(rig.reach(b.iova) && rig.device.wiredBytes()==held);
+    CHECK(!rig.device.closeHandle(a.c,b.handle));
+    rig.settle();
+    CHECK(!rig.device.wiredBytes());
+}
+
 static void surfaces()
 {
     Rig rig;
@@ -281,7 +305,7 @@ static void surfaceOrder()
     /* Readers do not hold a later writer up, nor each other. */
     server.submit(sq.handle,{{server.ib(4)},{{server1.handle,GpuSurfaceRead,0}},{{server.event().handle,1}}});
     camera.submit(cq.handle,{{camera.ib(5)},{{camera1.handle,GpuSurfaceRead,0}}});
-    app.submit(aq.handle,{{app.ib(6)},{{app1.handle,GpuSurfaceWrite,0},{app2.handle,GpuSurfaceRead,0}}});
+    app.submit(other.handle,{{app.ib(6)},{{app2.handle,GpuSurfaceRead,0},{app1.handle,GpuSurfaceWrite,0}}});
     rig.run();
     CHECK((rig.ran==Tags{10,11,3,1,2,5,6}));
 }
@@ -334,7 +358,7 @@ static void promises()
     server.submit(sq.handle,{{server.ib(11)},{},{{theirs.handle,3}}});
     app.quit();
     rig.run();
-    CHECK(rig.ran.size()==9 && rig.ran.back()==11 && server.slot(theirs.value_slot)==3);
+    CHECK((rig.ran==Tags{3,1,2,5,6}));
 }
 
 static void zeros()
@@ -421,6 +445,45 @@ static void fairness()
     light.submit(lq.handle,{{light.ib(1)}});
     rig.run();
     CHECK(rig.ran.size()==11 && std::find(rig.ran.begin(),rig.ran.end(),1u)-rig.ran.begin()<=2);
+}
+
+static void limits()
+{
+    Rig rig(UINT64_C(4)<<20,UINT64_C(1)<<20);
+    Client app(rig,"app"),server(rig,"server",true);
+    /* Addresses run short: the render server still gets some. */
+    std::vector<GpuRange> taken(113);
+    for(GpuRange &range:taken)CHECK(!rig.space.reserve(&range,GpuMemoryMaxBytes));
+    Rig::surface(9,Page,{&app.task,&server.task});
+    GpuBoCreated b{};
+    CHECK(app.create(&b,{0,Page,GpuBoNew,GpuBoUnbacked})==kIOReturnNoResources);
+    CHECK(app.create(&b,{9,0,GpuBoSurface,0})==kIOReturnNoResources);
+    CHECK(!server.create(&b,{0,Page,GpuBoNew,GpuBoUnbacked}) && !server.create(&b,{9,0,GpuBoSurface,0}));
+    for(GpuRange &range:taken)rig.space.release(&range);
+    CHECK(!app.create(&b,{0,Page,GpuBoNew,GpuBoUnbacked}));
+    rig.settle();
+    for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
+    CHECK(!rig.device.wiredBytes());
+    /* Surfaces count like buffers: what goes over the app's part fails its job, and the server's part stays the server's. */
+    Client wide(rig,"wide");
+    const uint64_t large=UINT64_C(2)<<20;
+    const Pages &first=*Rig::surface(1,large,{&wide.task})->memory->pages,&second=*Rig::surface(2,large,{&wide.task})->memory->pages;
+    const Pages &shown=*Rig::surface(3,UINT64_C(1)<<20,{&server.task})->memory->pages;
+    const auto one=wide.import(1),two=wide.import(2);
+    const auto q=wide.queue();
+    rig.settle();
+    CHECK(first.wired==1 && !second.wired);
+    wide.submit(q.handle,{{wide.ib(1)},{{one.handle,GpuSurfaceRead,0}}});
+    wide.submit(q.handle,{{wide.ib(2)},{{one.handle,GpuSurfaceRead,0},{two.handle,GpuSurfaceRead,0}}});
+    rig.run();
+    CHECK(rig.ran==Tags{1} && wide.slot(q.fault_slot)==2 && wide.slot(q.value_slot)==2);
+    const auto mine=server.import(3);
+    const auto sq=server.queue();
+    server.submit(sq.handle,{{server.ib(3)},{{mine.handle,GpuSurfaceRead,0}}});
+    rig.run();
+    CHECK((rig.ran==Tags{1,3}) && shown.wired==1);
+    for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
+    CHECK(rig.device.wiredBytes()==3*Page);
 }
 
 static void waiting()

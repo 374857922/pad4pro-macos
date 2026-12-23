@@ -16,17 +16,16 @@ IOReturn GpuDevice::charge(uint64_t bytes,bool render_server)
     for(bool swept=false;;swept=true) {
         {
             GpuHeld held(lock_);
-            const uint64_t kept=render_server?0:config_.render_reserve;
-            if(wired_+bytes+kept<=config_.info.budget_bytes) {wired_+=bytes;return kIOReturnSuccess;}
+            if(wired_+bytes+keptFrom(render_server)<=config_.info.budget_bytes) {wired_+=bytes;return kIOReturnSuccess;}
         }
         if(swept)return kIOReturnNoResources;
         sweep();                                       /* what was closed a moment ago may be all that is missing */
     }
 }
-void GpuDevice::refund(GpuConnection *c,uint64_t bytes)
+void GpuDevice::refund(uint64_t bytes)
 {
     GpuHeld held(lock_);
-    wired_-=bytes;c->bytes-=bytes;
+    wired_-=bytes;
 }
 GpuBuffer *GpuDevice::newBuffer(GpuConnection *c)
 {
@@ -49,7 +48,8 @@ void GpuDevice::unback(GpuBuffer *b)
 {
     config_.space->unmap(&b->range);
     b->memory.unwire();
-    refund(b->owner,b->memory.bytes());
+    GpuHeld held(lock_);
+    wired_-=b->memory.bytes();b->owner->bytes-=b->memory.bytes();
 }
 void GpuDevice::destroy(GpuBuffer *b)
 {
@@ -84,16 +84,18 @@ IOReturn GpuDevice::createBo(GpuConnection *c,void *task,const GpuBoCreate &requ
         b->made=made;
         b->access={ArmSmmu4KRead|(request.flags&GpuBoGpuReadOnly?0u:unsigned(ArmSmmu4KWrite)),cached};
         status=made?b->memory.create(bytes,config_.output_bits,cached):b->memory.importTask(task,request.object,bytes,config_.output_bits);
-        if(!status)status=config_.space->reserve(&b->range,bytes);
+        if(!status)status=config_.space->reserve(&b->range,bytes,c->render_server?0:RenderAddresses);
     }
     if(status) {
-        if(backed) {GpuHeld held(lock_);wired_-=bytes;}
+        if(backed)refund(bytes);
     } else if(!backed)b->wanted=b->applied=GpuPurge::Empty;
     else status=back(b);
     if(!status && made && !(request.flags&GpuBoNoCpu) &&
         !(b->cpu=config_.services.map(b->memory.descriptor(),task,cached,&out->cpu)))status=kIOReturnNoMemory;
     if(!status) {
         GpuHeld held(lock_);
+        out->iova=b->range.iova;out->bytes=bytes;
+        /* Last: a program that guesses the handle may close it from here on. */
         out->handle=c->closed?0:addHandleLocked(c,GpuHandleEntry::Buffer,b);
         if(!out->handle)status=kIOReturnNoResources;
     }
@@ -101,10 +103,8 @@ IOReturn GpuDevice::createBo(GpuConnection *c,void *task,const GpuBoCreate &requ
         if(b)destroy(b);
         bury();
         *out={};
-        return status;
     }
-    out->iova=b->range.iova;out->bytes=bytes;
-    return kIOReturnSuccess;
+    return status;
 }
 void GpuDevice::whenIdleLocked(GpuBuffer *b)
 {
@@ -122,40 +122,35 @@ IOReturn GpuDevice::setBoState(GpuConnection *c,const GpuBoState &request,uint32
         GpuHandleEntry *e=entryLocked(c,request.handle,1u<<GpuHandleEntry::Buffer);
         return e && e->buffer->made?e->buffer:nullptr;
     };
-    uint64_t charged=0;
-    if(state==GpuPurge::Keep) {
-        {
-            GpuHeld held(lock_);
-            GpuBuffer *b=buffer();
-            if(b && b->applied!=GpuPurge::Keep)charged=b->memory.bytes();
-        }
-        if(const IOReturn status=charged?charge(charged,c->render_server):kIOReturnSuccess)return status;
-    }
-    IOReturn status=kIOReturnSuccess;
-    {
+    uint64_t missing=0,charged=0;                      /* charge() may need pages_ itself */
+    IOReturn status;
+    do {
+        if(missing && (status=charge(missing,c->render_server)))return status;
+        charged=missing;missing=0;status=kIOReturnSuccess;
         GpuHeld pages(pages_);                         /* no buffer goes away and no state is applied meanwhile */
         GpuBuffer *b;
         {
             GpuHeld held(lock_);
             b=buffer();
-            if(b) {
+            if(!b)status=kIOReturnBadArgument;
+            else if(state==GpuPurge::Keep && b->applied!=GpuPurge::Keep && !charged)missing=b->memory.bytes();
+            else {
                 *before=uint32_t(b->wanted);
                 b->wanted=state;
                 if(state!=GpuPurge::Keep && b->applied==GpuPurge::Keep)whenIdleLocked(b);
-            } else status=kIOReturnBadArgument;
-        }
-        if(b && b->applied!=GpuPurge::Keep) {
-            if(b->memory.purge(state)==GpuPurge::Empty)*before=GpuBoEmpty;
-            if(state!=GpuPurge::Keep)b->applied=state;
-            else {
-                status=back(b);
-                charged=0;
-                if(status) {b->memory.purge(b->applied);b->wanted=b->applied;}
-                else b->applied=GpuPurge::Keep;
             }
         }
-    }
-    if(charged) {GpuHeld held(lock_);wired_-=charged;}
+        if(missing || !b || b->applied==GpuPurge::Keep)continue;
+        if(b->memory.purge(state)==GpuPurge::Empty)*before=GpuBoEmpty;
+        if(state!=GpuPurge::Keep)b->applied=state;
+        else {
+            status=back(b);
+            charged=0;
+            if(status) {b->memory.purge(b->applied);b->wanted=b->applied;}
+            else b->applied=GpuPurge::Keep;
+        }
+    } while(missing);
+    if(charged)refund(charged);
     a830CallEnter(sweeper_);
     return status;
 }
@@ -180,13 +175,13 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
         if(!s && !(s=new GpuSurface))status=kIOReturnNoMemory;
         if(!status && !s->surface) {
             status=s->memory.import(memory,offset-into,pageUp(into+bytes),config_.output_bits);
-            if(!status)status=config_.space->reserve(&s->range,s->memory.bytes());
+            if(!status)status=config_.space->reserve(&s->range,s->memory.bytes(),c->render_server?0:RenderAddresses);
             if(status) {s->memory.release();delete s;}
             else {s->surface=surface;s->watch=watch;surface=nullptr;s->next=surfaces_;surfaces_=s;}
         }
         if(!status) {
             ++s->handles;
-            askLocked(s);                              /* it is about to be used */
+            askLocked(s,c->render_server);             /* it is about to be used */
             out->handle=c->closed?0:addHandleLocked(c,GpuHandleEntry::Surface,s);
             out->iova=s->range.iova+into;out->bytes=bytes;
             if(!out->handle) {--s->handles;status=kIOReturnNoResources;}
@@ -197,8 +192,10 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
     return status;
 }
 /* worker_ is their thread: wiring a large surface takes milliseconds, most of them for zeroing its pages. */
-void GpuDevice::askLocked(GpuSurface *s)
+void GpuDevice::askLocked(GpuSurface *s,bool render_server)
 {
+    if(s->pages==GpuSurfacePages::Wired)return;
+    s->for_render_server|=render_server;
     if(s->pages!=GpuSurfacePages::Cold)return;
     s->pages=GpuSurfacePages::Asked;++s->jobs;
     s->asked=a830Now();
@@ -210,16 +207,20 @@ void GpuDevice::work()
 {
     for(;;) {
         GpuSurface *s;
+        bool render_server;
         {
             GpuHeld held(lock_);
             if(!(s=asked_))break;
             if(!(asked_=s->next_asked))asked_last_=&asked_;
+            render_server=s->for_render_server;
         }
-        const IOReturn status=pin(s);
+        IOReturn status=charge(s->memory.bytes(),render_server);
+        if(!status && (status=pin(s)))refund(s->memory.bytes());
         {
             GpuHeld held(lock_);
             s->pages=status?GpuSurfacePages::Cold:GpuSurfacePages::Wired;
-            if(!status) {wired_+=s->memory.bytes();surface_bytes_+=s->memory.bytes();}
+            s->for_render_server=false;
+            if(!status)surface_bytes_+=s->memory.bytes();
             unsigned lost=0;
             scheduler_.eachPending([&](GpuJob *job) {
                 for(unsigned i=0;i<job->surfaces;++i)if(job->surface()[i]==s) {
@@ -316,7 +317,7 @@ bool GpuDevice::giveBack()
         unpin(cold);
         GpuHeld held(lock_);
         cold->pages=GpuSurfacePages::Cold;
-        if(--cold->jobs)askLocked(cold);               /* a job came meanwhile */
+        if(--cold->jobs)askLocked(cold,false);         /* a job came meanwhile */
         else cold->idle_since=ticks_;
     }
     return b || gone || cold;

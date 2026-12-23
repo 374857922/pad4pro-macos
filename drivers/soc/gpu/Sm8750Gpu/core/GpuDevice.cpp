@@ -305,7 +305,7 @@ uint64_t GpuDevice::enqueueLocked(GpuConnection *c,GpuJob *job,const uint32_t *a
         if(s->written.timeline)s->written.timeline->release();
         s->written={job->queue,job->value};
     }
-    for(unsigned i=0;i<job->surfaces;++i)if(GpuSurface *s=job->surface()[i];s->pages!=GpuSurfacePages::Wired) {++job->cold;askLocked(s);}
+    for(unsigned i=0;i<job->surfaces;++i)if(GpuSurface *s=job->surface()[i];s->pages!=GpuSurfacePages::Wired) {++job->cold;askLocked(s,c->render_server);}
     scheduler_.add(job);
     return job->value;
 }

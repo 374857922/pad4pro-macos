@@ -70,13 +70,18 @@ inline Ram ram;
 
 /* A VM object. */
 struct Pages {
+    static inline Pages *newest;                       /* the last one made */
     uint8_t *bytes;
     std::vector<uint64_t> physical;
     unsigned wired=0;
     bool read_only=false,contiguous=false,refused=false;   /* refused: nobody can wire them */
     std::function<void()> unwired;                     /* once, right after the last holder let go */
     IOOptionBits purge=kIOMemoryPurgeableNonVolatile;
-    explicit Pages(size_t size):bytes(static_cast<uint8_t *>(std::aligned_alloc(Page,size))),physical(size/Page) {std::memset(bytes,0,size);}
+    explicit Pages(size_t size):bytes(static_cast<uint8_t *>(std::aligned_alloc(Page,size))),physical(size/Page)
+    {
+        std::memset(bytes,0,size);
+        newest=this;
+    }
     ~Pages() {evict();std::free(bytes);}
     Pages(const Pages &)=delete;
     Pages &operator=(const Pages &)=delete;
