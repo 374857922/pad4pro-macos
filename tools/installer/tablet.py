@@ -281,10 +281,12 @@ class TabletInstaller(main.Installer):
                 shutil.copyfile(there, here)
 
     def esp_backup(self, root):
-        """Keep the first backup an installation made on this tablet: the one restore-android goes back to."""
+        """Keep the first backup an installation made on this tablet: the one restore-android goes back to. A fresh ESP gets
+        back the one it held."""
         if (root / BACKUP / 'backup.json').is_file():
             return
-        source = self.work / 'backup'
+        first = self.work / 'esp-backup'
+        source = first if first.is_dir() else self.work / 'backup'
         for path in sorted(p for p in source.rglob('*') if p.is_file()):
             rel = path.relative_to(source).as_posix()
             if rel.startswith('current/') and (source / 'android' / path.name).is_file() and \

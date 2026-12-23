@@ -635,6 +635,19 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(settings['password'], (after or dict(password='yzddmr6'))['password'])
                 self.assertEqual(len(t.assembly.recipes), 2 if before or after else 1)
 
+    def backup(self, t):
+        return {name: host.sha(data) for name, data in self.esp_files(t).items() if name.startswith(tablet.BACKUP)}
+
+    def test_a_later_installation_keeps_the_first_backup(self):
+        first, _ = self.install('android-macos', self.tablet(name='first'))
+        for stop in (None, 'flash:macos_nvram'):
+            with self.subTest(first_installation_stopped_after=stop):
+                t = self.tablet(name=f'later-{stop}')
+                app = self.installer(t, 'install', 'android-macos')
+                self.stop_after(app, stop) if stop else self.run_installer(app)
+                self.run_installer(self.installer(t, 'install', 'macos', run=1))
+                self.assertEqual(self.backup(t), self.backup(first))
+
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
         self.assertFalse(main.menu_config.debug_channel(self.esp_files(t)[main.MENU].decode()))
@@ -646,7 +659,7 @@ class TabletFlows(unittest.TestCase):
     def test_reinstall_macos_keeps_android_linux_identity_and_backup(self):
         t, _ = self.install('android-linux-macos')
         identity_before = self.esp_files(t)[main.identity.FILE]
-        backup_before = {k: v for k, v in self.esp_files(t).items() if k.startswith(tablet.BACKUP)}
+        backup_before = self.backup(t)
         store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
         (store / 'EFI/DARWIN/stale').write_bytes(b'old')
         (store / main.MENU).write_text((store / main.MENU).read_text() + '# the user\'s\n')
@@ -661,7 +674,7 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(files[main.identity.FILE], identity_before)
         self.assertIn('# the user\'s', files[main.MENU].decode())
         self.assertNotIn('EFI/DARWIN/stale', files)
-        self.assertEqual({k: v for k, v in files.items() if k.startswith(tablet.BACKUP)}, backup_before)
+        self.assertEqual(self.backup(t), backup_before)
         # Android data and Linux are not written, the ESP is not formatted (only the installer's directory is written
         # before the assembly); boot_a already carries this release's Stage 0 and UEFI.
         self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
