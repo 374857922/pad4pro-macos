@@ -22,7 +22,8 @@ struct DpuModel {
   std::vector<uint64_t> lastFetch;          // the PAs of the last frame's fetches (first and last pixel of every rect)
   std::vector<uint32_t> fetchIova;
   static constexpr uint64_t kFlush = kMdp + kCtlBase + kCtlFlush;
-  uint32_t rd(uint64_t pa)
+  virtual ~DpuModel() = default;
+  virtual uint32_t rd(uint64_t pa)
   {
     if (pa == kFlush) return pendingFlush;
     if (pa == kMdp + kTopIntrStatus) return status;
@@ -32,7 +33,7 @@ struct DpuModel {
     auto it = regs.find(pa);
     return it == regs.end() ? 0 : it->second;
   }
-  void wr(uint64_t pa, uint32_t v)
+  virtual void wr(uint64_t pa, uint32_t v)
   {
     if ((pa & 3u) || ((pa < kMdp || pa > kMdp + kMdpBytes - 4) && !ubwc::isMdssWord(pa))) {   // as KernelHw
       ++refusedStores;
@@ -252,6 +253,8 @@ struct HostHw {
   uint64_t lastVsyncSeq() const { return vsyncSeq; }
   template <class Fn>
   void withIntrLock(Fn &&fn) { fn(); }
+  template <class Fn>
+  void withTlbLock(Fn &&fn) { fn(); }
   uint64_t nowUs() { return now; }
   void tick()   // one frame start: the DPU, then the interrupt when live
   {
@@ -410,8 +413,9 @@ struct Rig {
   HostHw hw{dpu, smmu, ram};
   Survey s;
   SmmuSurvey m;
-  Flipper<HostHw> f{hw};
-  std::vector<uint64_t> pageList = std::vector<uint64_t>(sm::kSlotPages);
+  flip::Shared shared;
+  Flipper<HostHw> f{hw, shared};
+  std::vector<uint64_t> pageList = std::vector<uint64_t>(sm::kSurfaces.slotPages());
   explicit Rig(int variant = 0, uint32_t sctlr = 0xe0) : smmu(sctlr)
   {
     f.pages = pageList.data();

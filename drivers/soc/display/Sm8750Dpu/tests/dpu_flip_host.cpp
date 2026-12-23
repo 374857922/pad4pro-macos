@@ -36,7 +36,7 @@ static void testTables()
     CHECK(sm::lookup(t, 0x80000000u).ok && sm::lookup(t, 0x80000000u).pa == 0x80000000u);
     CHECK(sm::lookup(t, 0xffffffffu).ok && sm::lookup(t, 0xffffffffu).pa == 0xffffffffu);
     CHECK(!sm::lookup(t, 0x1000).ok);                     // nothing below the windows
-    CHECK(!sm::lookup(t, sm::kWindowBase).ok);            // windows empty
+    CHECK(!sm::lookup(t, sm::kSurfaces.base).ok);            // windows empty
     CHECK(!sm::lookup(t, 0x40000000).ok);                 // 1-2 GiB unmapped
     const uint64_t l1_3 = t.page(sm::kL1Page)[3];
     CHECK((l1_3 & sm::kAf) && sm::descWritable(stage, l1_3) && (l1_3 & 3u) == 1u && (l1_3 & sm::kXn));
@@ -45,49 +45,49 @@ static void testTables()
     // A surface in slot 1: 16 KiB pages, not contiguous.
     FakeSurface a(0x8d0000000ull, 2400ull * 13568);
     const char *why = nullptr;
-    CHECK(sm::mapSlot(t, 1, a.pages.data(), unsigned(a.pages.size()), 0x8c2000000ull, [&](const void *p, size_t n) { ram.clean(p, n); }, &why));
+    CHECK(sm::mapSlot(t, sm::kSurfaces, 1, a.pages.data(), unsigned(a.pages.size()), 0x8c2000000ull, [&](const void *p, size_t n) { ram.clean(p, n); }, &why));
     CHECK(ram.coherent());
     bool all = true;
     for (size_t i = 0; i < a.pages.size(); i += 97) {
-      const Walk p = sm::lookup(t, sm::slotIova(1) + uint32_t(i) * 4096 + 8);
+      const Walk p = sm::lookup(t, sm::kSurfaces.iova(1) + uint32_t(i) * 4096 + 8);
       all &= p.ok && p.pa == a.pages[i] + 8 && p.level == 3 && !sm::descWritable(stage, p.desc[2]);
     }
     CHECK(all);
-    const uint32_t end = sm::slotIova(1) + uint32_t(a.pages.size()) * 4096;
+    const uint32_t end = sm::kSurfaces.iova(1) + uint32_t(a.pages.size()) * 4096;
     CHECK(sm::lookup(t, end).ok && sm::lookup(t, end).pa == 0x8c2000000ull);                       // the guard
     CHECK(sm::lookup(t, end + 3 * 4096).ok && sm::lookup(t, end + 3 * 4096).pa == 0x8c2003000ull);
     CHECK(!sm::lookup(t, end + 4 * 4096).ok);
-    CHECK(!sm::lookup(t, sm::slotIova(0)).ok && !sm::lookup(t, sm::slotIova(2)).ok);
+    CHECK(!sm::lookup(t, sm::kSurfaces.iova(0)).ok && !sm::lookup(t, sm::kSurfaces.iova(2)).ok);
     // A table write without a clean is not seen by the walker's memory.
-    t.slotL3(2)[0] = sm::pageDesc(stage, 0x8d0000000ull, false);
+    t.l3(sm::kSurfaces, 2)[0] = sm::pageDesc(stage, 0x8d0000000ull, false);
     CHECK(!ram.coherent());
-    ram.clean(t.slotL3(2), 8);
-    sm::unmapSlot(t, 1, [&](const void *p, size_t n) { ram.clean(p, n); });
-    sm::unmapSlot(t, 2, [&](const void *p, size_t n) { ram.clean(p, n); });
-    CHECK(ram.coherent() && !sm::lookup(t, sm::slotIova(1)).ok);
+    ram.clean(t.l3(sm::kSurfaces, 2), 8);
+    sm::unmapSlot(t, sm::kSurfaces, 1, [&](const void *p, size_t n) { ram.clean(p, n); });
+    sm::unmapSlot(t, sm::kSurfaces, 2, [&](const void *p, size_t n) { ram.clean(p, n); });
+    CHECK(ram.coherent() && !sm::lookup(t, sm::kSurfaces.iova(1)).ok);
     // Refusals: outside XNU's RAM, unaligned, too many, a bad guard.
     uint64_t bad[2] = {0x80000000ull, 0x8d0000000ull};
-    CHECK(!sm::mapSlot(t, 0, bad, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, 0, bad, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
     bad[0] = 0x8d0000800ull;
-    CHECK(!sm::mapSlot(t, 0, bad, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
-    std::vector<uint64_t> many(sm::kSlotPages, 0x8d0000000ull);
-    CHECK(!sm::mapSlot(t, 0, many.data(), sm::kSlotPages - sm::kGuardPages + 1, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
-    CHECK(!sm::mapSlot(t, 0, many.data(), UINT32_MAX, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
-    CHECK(sm::mapSlot(t, 0, many.data(), sm::kSlotPages - sm::kGuardPages, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
-    CHECK(!sm::mapSlot(t, 0, many.data(), 4, 0x8c2001000ull, [&](const void *, size_t) {}, &why));
-    CHECK(!sm::mapSlot(t, sm::kSlots, many.data(), 4, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, 0, bad, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    std::vector<uint64_t> many(sm::kSurfaces.slotPages(), 0x8d0000000ull);
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, 0, many.data(), sm::kSurfaces.slotPages() - sm::kGuardPages + 1, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, 0, many.data(), UINT32_MAX, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(sm::mapSlot(t, sm::kSurfaces, 0, many.data(), sm::kSurfaces.slotPages() - sm::kGuardPages, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, 0, many.data(), 4, 0x8c2001000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kSurfaces, sm::kSlots, many.data(), 4, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
     // Verify the highest cursor slot (slot 15) translates both data and guard pages cleanly and out-of-range rejects.
     const uint64_t curPages[2] = {0x8e0000000ull, 0x8e0001000ull};
-    CHECK(sm::mapCursorSlot(t, sm::kCursorSlots - 1, curPages, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
-    const Walk c0 = sm::lookup(t, sm::cursorSlotIova(sm::kCursorSlots - 1));
-    const Walk c1 = sm::lookup(t, sm::cursorSlotIova(sm::kCursorSlots - 1) + 4096u);
-    const Walk cg = sm::lookup(t, sm::cursorSlotIova(sm::kCursorSlots - 1) + 8192u);
+    CHECK(sm::mapSlot(t, sm::kCursors, sm::kCursorSlots - 1, curPages, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    const Walk c0 = sm::lookup(t, sm::kCursors.iova(sm::kCursorSlots - 1));
+    const Walk c1 = sm::lookup(t, sm::kCursors.iova(sm::kCursorSlots - 1) + 4096u);
+    const Walk cg = sm::lookup(t, sm::kCursors.iova(sm::kCursorSlots - 1) + 8192u);
     CHECK(c0.ok && c0.pa == 0x8e0000000ull && c1.ok && c1.pa == 0x8e0001000ull && cg.ok && cg.pa == 0x8c2000000ull);
-    CHECK(!sm::mapCursorSlot(t, sm::kCursorSlots, curPages, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, sm::kCursors, sm::kCursorSlots, curPages, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
   }
-  CHECK(sm::kTablePages == 146 && sm::slotIova(3) == 0x1c000000u && sm::kSlotPages == 16384);
-  CHECK(sm::kCursorSlots == 16 && sm::cursorSlotIova(0) == 0x20000000u && sm::cursorSlotIova(1) == 0x20200000u &&
-        sm::cursorSlotIova(15) == 0x21e00000u && sm::kCursorSlotPages == 512);
+  CHECK(sm::kCursors.endL3() == 146 && sm::kTablePages == 146 + (sm::kExternalSurfaces.slots ? 144 : 0) && sm::kSurfaces.iova(3) == 0x1c000000u && sm::kSurfaces.slotPages() == 16384);
+  CHECK(sm::kCursorSlots == 16 && sm::kCursors.iova(0) == 0x20000000u && sm::kCursors.iova(1) == 0x20200000u &&
+        sm::kCursors.iova(15) == 0x21e00000u && sm::kCursors.slotPages() == 512);
   CHECK(sm::kTcrS1 == 0x00800020u && sm::tcr2S1(5) == 0x00038005u && sm::tcrS2(5) == 0x00050060u);
 }
 
@@ -383,10 +383,10 @@ static void testLadder()
     CHECK(r.f.setup(r.s) && r.f.smmuStart(r.m, false));
     unsigned count = 0;
     void *cookie = nullptr;
-    CHECK(r.hw.testBuffer(r.f.pages, sm::kSlotPages, &count, &cookie));
+    CHECK(r.hw.testBuffer(r.f.pages, sm::kSurfaces.slotPages(), &count, &cookie));
     const char *why = nullptr;
-    CHECK(r.f.mapPages(0, count, &why));
-    CHECK(r.f.flushTo(Target{sm::slotIova(0), kSplashStride, true}).ok);
+    CHECK(r.f.mapPages(sm::kSurfaces, 0, count, &why));
+    CHECK(r.f.flushTo(Target{sm::kSurfaces.iova(0), kSplashStride, true}).ok);
     r.hw.advance(9000);
     const auto &tp = r.hw.testBuf.pages;
     CHECK(r.dpu.lastFetch.size() == 4 && r.dpu.lastFetch[0] == tp[0] && r.dpu.lastFetch[2] == tp[1] + 6784 % 4096);
@@ -422,7 +422,7 @@ static void testService()
   Sm8750DpuFlipRequest q = req(&a);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latchUs > 0 && q.latchUs < 8400);
   r.hw.advance(9000);
-  CHECK(r.dpu.act(0, kSrc0Addr) == sm::slotIova(0) && r.dpu.act(1, kSrc0Addr) == sm::slotIova(0) && r.dpu.act(1, kSrcXy) == 1696);
+  CHECK(r.dpu.act(0, kSrc0Addr) == sm::kSurfaces.iova(0) && r.dpu.act(1, kSrc0Addr) == sm::kSurfaces.iova(0) && r.dpu.act(1, kSrcXy) == 1696);
   CHECK(r.dpu.lastFetch[0] == a.pages[0] && r.dpu.lastFetch[2] == a.pages[1] + 6784 % 4096 && r.dpu.lastFetch[3] == a.pages.back() + 4095);
   CHECK(a.refs == 1 && r.f.st.cleans == 1 && a.cleans == 0 && r.f.slots.shown == 0 && r.dpu.act(0, kSrcFormat) == 0x000236ffu);
   CHECK(r.hw.said("flip 1: 3392x2400 row 13568 -> window 0 iova 0x10000000 (mapped now)"));
@@ -568,7 +568,7 @@ static void testConditionalClean()
   CHECK((r.hw.cleanEvents == std::vector<std::string>{"barrier"}));
   auto q = req(&c);
   q.offset = 4096;
-  CHECK(r.f.request(q, true) == kSm8750DpuFlipShown && r.f.current.base % sm::kSlotBytes == 4096);
+  CHECK(r.f.request(q, true) == kSm8750DpuFlipShown && r.f.current.base % sm::kSurfaces.slotBytes == 4096);
   CHECK(r.f.st.cleanInits == 3 && r.f.st.cleanSkips == 14);
   q.offset = UINT64_MAX - 63;
   CHECK(r.f.request(q, true) == kSm8750DpuFlipSize && r.f.st.cleanSkips == 14);
@@ -641,17 +641,17 @@ static void testVariants()
     FakeSurface a(0x8d0000000ull, 2400ull * 13696);
     Sm8750DpuFlipRequest q = req(&a, 13696);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown);
-    CHECK(r.dpu.act(1, kSrc0Addr) == sm::slotIova(0) + 6784 && r.dpu.act(0, kSrc0Addr) == sm::slotIova(0));
+    CHECK(r.dpu.act(1, kSrc0Addr) == sm::kSurfaces.iova(0) + 6784 && r.dpu.act(0, kSrc0Addr) == sm::kSurfaces.iova(0));
     q = req(nullptr);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.dpu.act(1, kSrc0Addr) == uint32_t(kSplash) + 6784);
   }
   {   // one DMA pipe, multirect: SRC0 and SRC1, both stride halves, the DMA0 flush bit
     Rig r(2);
-    CHECK(r.ready() && r.f.path.count == 1 && r.f.path.rects == 2 && r.f.path.flushMask == (1u << 11) && !r.f.path.alpha);
+    CHECK(r.ready() && r.f.path.count == 1 && r.f.path.rects == 2 && r.f.path.flushMask == (1u << 11) && !r.f.path.clear);
     FakeSurface a(0x8d0000000ull, 2400ull * 13568);
     Sm8750DpuFlipRequest q = req(&a);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown);
-    CHECK(r.dpu.act(4, kSrc0Addr) == sm::slotIova(0) && r.dpu.act(4, kSrc1Addr) == sm::slotIova(0) + 6784);
+    CHECK(r.dpu.act(4, kSrc0Addr) == sm::kSurfaces.iova(0) && r.dpu.act(4, kSrc1Addr) == sm::kSurfaces.iova(0) + 6784);
     CHECK(r.dpu.act(4, kYStride0) == (13568u << 16 | 13568u));
     r.hw.advance(9000);
     CHECK(r.dpu.lastFetch.size() == 4 && r.dpu.lastFetch[2] == a.pages[1] + 6784 % 4096);
@@ -692,7 +692,7 @@ static void testSafety()
     Sm8750DpuFlipRequest q = req(&a);
     r.dpu.latchNever = true;
     CHECK(r.f.request(q) == kSm8750DpuFlipLatch && q.latched == 0 && r.f.state == State::ready);
-    CHECK(r.f.st.latchTimeouts == 1 && r.f.smmuOn && a.refs == 1 && r.f.slots.pending == 0 && r.f.slots.shown < 0);
+    CHECK(r.f.st.latchTimeouts == 1 && r.f.shared.smmuOn && a.refs == 1 && r.f.slots.pending == 0 && r.f.slots.shown < 0);
     CHECK(!r.hw.said("revert"));
     q = req(nullptr);   // the caller's copy: not latched either, not reported as shown
     CHECK(r.f.request(q) == kSm8750DpuFlipLatch && q.latched == 0 && r.f.st.latchTimeouts == 2);
@@ -700,7 +700,7 @@ static void testSafety()
     q = req(nullptr);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.slots.pending < 0);
     q = req(&a);   // the next frame flips zero-copy again
-    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.dpu.act(0, kSrc0Addr) == sm::slotIova(0));
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.dpu.act(0, kSrc0Addr) == sm::kSurfaces.iova(0));
   }
   {   // a flip that latches after its timeout: the next request reads it back before it picks a window
     Rig r;
@@ -746,7 +746,7 @@ static void testSafety()
     FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
     Sm8750DpuFlipRequest q = req(&a);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown);
-    r.smmu.badPage = sm::slotIova(unsigned(r.f.slots.shown)) >> 12;
+    r.smmu.badPage = sm::kSurfaces.iova(unsigned(r.f.slots.shown)) >> 12;
     r.hw.advance(9000);
     CHECK(r.dpu.lastFetch.size() == 3);
     for (unsigned i = 0; i < 40; ++i) {
@@ -762,7 +762,7 @@ static void testSafety()
     r.dpu.underrunNext = true;
     Sm8750DpuFlipRequest q = req(&a);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.state == State::ready && r.f.st.underruns == 1);
-    CHECK(a.refs == 1 && r.f.smmuOn && r.hw.said("underrun"));
+    CHECK(a.refs == 1 && r.f.shared.smmuOn && r.hw.said("underrun"));
     q = req(&b);
     CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.st.underruns == 1);
   }
@@ -937,7 +937,7 @@ static void testCompressed()
   Sm8750DpuFlipRequest q = compressed();
   CHECK(checkSurface(q).result == kSm8750DpuFlipShown && checkSurface(q).bytes == 32718848);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched);
-  const uint32_t slot = smmu::slotIova(unsigned(r.f.slots.shown));
+  const uint32_t slot = smmu::kSurfaces.iova(unsigned(r.f.slots.shown));
   for (unsigned i = 0; i < 4; ++i) {
     const uint64_t b = kMdp + kPipes[i].base;
     const auto is = [&](uint32_t off, uint32_t v) { return r.dpu.rd(b + off) == v; };
@@ -1227,11 +1227,11 @@ static void testCursorPlane()
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
   CHECK(r.dpu.refusedStores == 0);
   CHECK(r.f.slots.shown == 0 && r.f.cursorSlots.shown == 0);
-  CHECK(lm6Src(0) == cursor::kSideSource[0] && lm6Src(1) == cursor::kSideSource[0]);
+  CHECK(lm6Src(0) == cursor::kPanelPlane.side[0].source() && lm6Src(1) == cursor::kPanelPlane.side[0].source());
   CHECK(lm6Op(0) == cursor::kBlendOpValue && lm6Alpha(0) == cursor::kConstAlphaValue);
   CHECK(lm6Src(2) == cursor::kNoSource && lm6Src(3) == cursor::kNoSource);
-  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == cursor::kFetchBit[0]);
-  CHECK(r.dpu.rd(dma4 + kSrc0Addr) == sm::cursorSlotIova(0));
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kPanelPlane.side[0].fetchBit() | cursor::kPanelPlane.side[1].fetchBit())) == cursor::kPanelPlane.side[0].fetchBit());
+  CHECK(r.dpu.rd(dma4 + kSrc0Addr) == sm::kCursors.iova(0));
   CHECK(r.dpu.rd(dma4 + kSrcSize) == ((64u << 16) | 64u) && r.dpu.rd(dma4 + kOutXy) == ((300u << 16) | 200u));
   CHECK(r.dpu.rd(dma4 + sm8750dpu::kSrcFormat) == cursor::kFormatValue &&
         r.dpu.rd(dma4 + sm8750dpu::kUnpack) == cursor::kUnpackValue &&
@@ -1253,10 +1253,10 @@ static void testCursorPlane()
   q.cursor = curReq(&c0, 1660, 400);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
   CHECK(r.f.st.cursorOnlyFlips == 1 && r.f.st.cursorFlips == 2 && r.f.st.cursorMaps == 1);
-  CHECK(lm6Src(0) == cursor::kSideSource[0] && lm6Src(1) == cursor::kSideSource[0]);
-  CHECK(lm6Src(2) == cursor::kSideSource[1] && lm6Src(3) == cursor::kSideSource[1]);
-  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) ==
-        (cursor::kFetchBit[0] | cursor::kFetchBit[1]));
+  CHECK(lm6Src(0) == cursor::kPanelPlane.side[0].source() && lm6Src(1) == cursor::kPanelPlane.side[0].source());
+  CHECK(lm6Src(2) == cursor::kPanelPlane.side[1].source() && lm6Src(3) == cursor::kPanelPlane.side[1].source());
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kPanelPlane.side[0].fetchBit() | cursor::kPanelPlane.side[1].fetchBit())) ==
+        (cursor::kPanelPlane.side[0].fetchBit() | cursor::kPanelPlane.side[1].fetchBit()));
   CHECK(r.dpu.rd(dma4 + kSrcSize) == ((64u << 16) | 36u) && r.dpu.rd(dma4 + kSrcXy) == 0u &&
         r.dpu.rd(dma4 + kOutXy) == ((400u << 16) | 1660u));
   CHECK(r.dpu.rd(dma5 + kSrcSize) == ((64u << 16) | 28u) && r.dpu.rd(dma5 + kSrcXy) == 36u &&
@@ -1269,8 +1269,8 @@ static void testCursorPlane()
   q.cursor = curReq(&c0, 2600, 1200);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
   CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(1) == cursor::kNoSource);
-  CHECK(lm6Src(2) == cursor::kSideSource[1] && lm6Src(3) == cursor::kSideSource[1]);
-  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == cursor::kFetchBit[1]);
+  CHECK(lm6Src(2) == cursor::kPanelPlane.side[1].source() && lm6Src(3) == cursor::kPanelPlane.side[1].source());
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kPanelPlane.side[0].fetchBit() | cursor::kPanelPlane.side[1].fetchBit())) == cursor::kPanelPlane.side[1].fetchBit());
   CHECK(r.dpu.rd(dma5 + kSrcSize) == ((64u << 16) | 64u) && r.dpu.rd(dma5 + kOutXy) == ((1200u << 16) | 904u));
 
   // 4. Edge clipping (-20, -10) and off-screen hide (4000, 100).
@@ -1342,7 +1342,7 @@ static void testCursorPlane()
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
   CHECK(r.f.slots.shown == -1 && r.f.cursorSlots.shown == -1);
   CHECK(lm6Src(0) == cursor::kNoSource && lm6Src(2) == cursor::kNoSource);
-  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kFetchBit[0] | cursor::kFetchBit[1])) == 0);
+  CHECK((r.dpu.rd(ctl + kCtlPipeActive) & (cursor::kPanelPlane.side[0].fetchBit() | cursor::kPanelPlane.side[1].fetchBit())) == 0);
   r.letGo();
   CHECK(r.dpu.refusedStores == 0);
   CHECK(r.hw.liveCookies == 0 && c0.refs == 0 && c1.refs == 0 && c2.refs == 0);

@@ -2929,7 +2929,7 @@ int NativeGopDisplay::shotSysctl(struct sysctl_oid *, void *arg, int, struct sys
     const size_t headerIdx = req->oldidx;
     const uint64_t epoch = __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE);
     GopShotRead read{display, req, {}};
-    Sm8750DpuScanoutRequest request{shotRead, &read, 0};
+    Sm8750DpuScanoutRequest request{shotRead, &read, 0, kSm8750DpuPanel};
     OSDictionary *match = IOService::serviceMatching(kSm8750DpuServiceClass);
     IOService *dpu = match ? IOService::copyMatchingService(match) : nullptr;
     OSSafeReleaseNULL(match);

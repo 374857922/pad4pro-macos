@@ -42,6 +42,7 @@
 #include "DpuFlipKernel.h"
 #include "DpuPanel.h"
 #include "Sm8750DpuFlipClient.h"
+#include "Sm8750DpuOutput.h"
 #include <Sm8750Bandwidth.h>
 
 using namespace sm8750dpu;
@@ -73,6 +74,13 @@ void scanoutBandwidth(bool on)
   __atomic_store_n(&gScanning, on, __ATOMIC_RELEASE);
   sm8750_bandwidth(SM8750_BANDWIDTH_DISPLAY, on ? __atomic_load_n(&gScanoutKbps, __ATOMIC_ACQUIRE) : 0, on ? kScanoutPeakKbps : 0);
 }
+#if SM8750_DPU_EXTERNAL
+void sm8750dpu::externalBandwidth(const Sm8750DpuTiming &t)
+{
+  const uint32_t kbps = t.pixelKhz ? uint32_t(uint64_t(t.pixelKhz) * t.width / t.htotal() * 4 * 120 / 100) : 0;   // as scanoutKbps
+  sm8750_bandwidth(SM8750_BANDWIDTH_EXTERNAL, kbps, kbps ? kScanoutPeakKbps : 0);
+}
+#endif
 
 namespace {
 
@@ -773,6 +781,9 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   if (vsyncFunction(name, p1, &result)) return result;
   if (name && name->isEqualTo(kSm8750DpuScanoutFunction))
     return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1));
+#if SM8750_DPU_EXTERNAL
+  if (name && name->isEqualTo(kSm8750DpuOutputFunction)) return outputFunction(static_cast<Sm8750DpuOutputRequest *>(p1));
+#endif
   if (name && name->isEqualTo("IOPlatformSleepAction")) {
     IOReturn r = kIOReturnSuccess;
     dpuSlicesPlatformFunction(name, p1, p2, p3, &r);

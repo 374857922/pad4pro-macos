@@ -50,6 +50,18 @@ def command_mode(panel):
         *(f'  {{{level}u, {round(nits * 65536)}u}},' for level, nits in points), '};']
 
 
+def external(display, links):
+    """The mixers of a picture on the DisplayPort output: the even one of a pair, then its neighbour when one is too few."""
+    out = display.get('external')
+    lines = [f'#define SM8750_DPU_EXTERNAL {int(out is not None)}']
+    if out is None:
+        return lines + ['namespace sm8750dpu { constexpr bool kExternal = false; }']
+    first, second = out['mixers']
+    if first % 2 or second != first + 1 or not 2 * links <= first <= 6:
+        raise ValueError('[display.external]: mixers are a pair (4 and 5, say) the panel does not use')
+    return lines + [f'namespace sm8750dpu {{ constexpr bool kExternal = true; constexpr unsigned kExternalMixer = {first}; }}']
+
+
 def generate(board):
     cfg = tomllib.loads(board.read_text())
     display = cfg['display']
@@ -86,7 +98,7 @@ def generate(board):
 
     lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once',
              '#include <stdint.h>', f'#define ERHAI_DPU_PANEL_NAME {json.dumps(panel["model"])}',
-             f'#define SM8750_DPU_COMMAND_PANEL {int(command)}', 'namespace sm8750dpu {']
+             f'#define SM8750_DPU_COMMAND_PANEL {int(command)}', *external(display, links), 'namespace sm8750dpu {']
     lines.append(f'constexpr unsigned kPanelLinks = {links};')
     lines.append(f'constexpr bool kPanelCommand = {"true" if command else "false"};')
     for name, field in [('kPanelWidth', 'width'), ('kPanelHeight', 'height'), ('kSplashStride', 'stride')]:

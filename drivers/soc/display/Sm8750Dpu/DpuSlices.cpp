@@ -1081,19 +1081,14 @@ sleep_scanout::DisplayPolicy readDisplayPolicy()
         bool known = false;
         const bool on = propBool(d, "sm8750-display-power", &known);
         if (propBool(d, "sm8750-display-power-messages")) { pol.internalKnown = known; pol.internalOff = known && !on; }
-        else if (known && on) pol.externalActive = true;
       }
       it->release();
     }
     m->release();
   }
-  if (OSDictionary *m = IOService::serviceMatching("Sm8750Dp")) {
-    if (IOService *dp = IOService::copyMatchingService(m)) {
-      if (propBool(dp, "HPD") && propBool(dp, "AltMode")) pol.externalActive = true;
-      dp->release();
-    }
-    m->release();
-  }
+#if SM8750_DPU_EXTERNAL
+  pol.externalActive = externalHeld();
+#endif
   return pol;
 }
 
@@ -1489,6 +1484,15 @@ void sleepScanoutPreSleep()
   const bool open = sleepClockOpen(&why);
   auto *intf = reinterpret_cast<volatile uint32_t *>(gSleepIntf->getVirtualAddress());
   flipPanelBegin();
+#if SM8750_DPU_EXTERNAL
+  if (externalHeld()) {   // since the policy was read; from here on nobody can
+    flipPanelEnd(false);
+    gSleepExternalActive = true;
+    gSleepScanoutStopped = false;
+    publishScanout(gSleepSvc);
+    return;
+  }
+#endif
   const auto rd = [intf](uint32_t o) -> uint32_t { return intf[o >> 2]; };
   const auto wr = [intf](uint32_t o, uint32_t v) { intf[o >> 2] = v; __asm__ volatile("dsb sy" ::: "memory"); };
   const auto out = sleep_scanout::stop(rd, wr, [](uint32_t us) { IODelay(us); }, open, why, gSleepState);

@@ -60,7 +60,8 @@ int main()
     CHECK(sm8750DpuFlipResultFits(offsetof(Sm8750DpuFlipRequest, result) + sizeof(uint32_t)));
 
     Hw hw;
-    flip::Flipper<Hw> flipper(hw);
+    flip::Shared shared;
+    flip::Flipper<Hw> flipper(hw, shared);
     flipper.path.count = 4;
     flipper.path.ctl = 0;
     flipper.scaleReady = true;
@@ -91,7 +92,7 @@ int main()
     hw.writes.clear();
 
     // Next backing buffer with identical geometry: zero QSEED writes.
-    frame.base += smmu::kSlotBytes;
+    frame.base += smmu::kSurfaces.slotBytes;
     flipper.program(frame);
     CHECK(hw.scaleWrites() == 0);
     hw.writes.clear();
@@ -103,7 +104,7 @@ int main()
     CHECK(hw.scaleWrites() == 4 * kScaledPipeWrites);
     hw.writes.clear();
 
-    frame.base -= smmu::kSlotBytes;
+    frame.base -= smmu::kSurfaces.slotBytes;
     flipper.program(frame);
     CHECK(hw.scaleWrites() == 0);
     hw.writes.clear();

@@ -31,6 +31,7 @@
 #include <vm/memory_types.h>
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
+#include <Sm8750Bandwidth.h>
 #include "Sm8750Irq.h"
 #include <Sm8750SmmuLock.h>
 
@@ -155,10 +156,7 @@ bool listPages(IOMemoryDescriptor *md, uint64_t *pages, unsigned max, unsigned *
 
 // ------------------------------------------------------------------------------------------------------------- the Hw
 IOSimpleLock *volatile gIntrLock = nullptr;
-Sm8750DpuVsyncCallback gVsyncCallback = nullptr;
-void *gVsyncContext = nullptr;
-volatile uint64_t gVsyncTimeAbs = 0;
-volatile uint64_t gVsyncSeq = 0;
+IOLock *gTlbLock;   // the bank's TLB maintenance, one output at a time (Linux arm_smmu_device's cb_lock)
 
 IOSimpleLock *ensureIntrLock()
 {
@@ -171,54 +169,70 @@ IOSimpleLock *ensureIntrLock()
   return lock;
 }
 
-class KernelHw {
- public:
+// What the outputs' hardware objects have in common.
+struct Block {
   // The MDSS block (0xae00000) and the DPU behind it, one mapping: kMdss .. kMdp + kMdpBytes.
   uintptr_t mdss = 0;
   // The apps SMMU: page 0 (IDR0/IDR2) and the DPU bank's page (the only page ever stored to).
   uintptr_t smmu0 = 0, bank = 0;
   uint32_t bankOff = 0;
+  // The interrupt.
+  sm8750irq::SpiLine line{};
+  sm8750irq::MissGuard miss = sm8750irq::missGuard(3);
+  bool attached = false;
+  uint64_t deadCount = 0;   // the SPI's entries when it was declared lost: any entry since is a delivered interrupt again
+};
+constinit Block gBlock;
+
+// The vsync of one output, written and called under gIntrLock.
+struct Vsync {
+  Sm8750DpuVsyncCallback callback = nullptr;
+  void *context = nullptr;
+  volatile uint64_t timeAbs = 0, seq = 0;
+};
+
+// One output's: its waits and what its interrupts left.
+class KernelHw {
+ public:
   uint64_t stores = 0, smmuStores = 0, refusedStores = 0;
   uint64_t readOnlyPrepares = 0;   // surfaces prepared kIODirectionOut because their own direction was refused
-  // The vsync interrupt.
-  sm8750irq::SpiLine line{};
   sm8750irq::Waiter waiter{};
-  sm8750irq::MissGuard miss = sm8750irq::missGuard(3);
   volatile uint32_t sticky = 0;
+  volatile uint64_t underruns = 0;   // underrun interrupts
   uint32_t seen = 0;
-  bool attached = false;
+  Vsync vsync;
 
   uint32_t rd(uint64_t pa)
   {
-    if (!mdss || (pa & 3u) || pa < kMdss || pa > kMdp + kMdpBytes - 4) return 0xffffffffu;
-    return rd32(mdss + uintptr_t(pa - kMdss));
+    if (!gBlock.mdss || (pa & 3u) || pa < kMdss || pa > kMdp + kMdpBytes - 4) return 0xffffffffu;
+    return rd32(gBlock.mdss + uintptr_t(pa - kMdss));
   }
   void wr(uint64_t pa, uint32_t v)
   {
-    if (!mdss || (pa & 3u) || ((pa < kMdp || pa > kMdp + kMdpBytes - 4) && !ubwc::isMdssWord(pa))) {   // nothing else outside the DPU
+    if (!gBlock.mdss || (pa & 3u) || ((pa < kMdp || pa > kMdp + kMdpBytes - 4) && !ubwc::isMdssWord(pa))) {   // nothing else outside the DPU
       ++refusedStores;
       return;
     }
-    wr32(mdss + uintptr_t(pa - kMdss), v);
+    wr32(gBlock.mdss + uintptr_t(pa - kMdss), v);
     ++stores;
   }
   void barrier() { dsb(); }
   uint32_t smmuRd(uint32_t off)
   {
     if (off & 3u) return 0xffffffffu;
-    if (smmu0 && off < 0x1000) return rd32(smmu0 + off);
-    if (bank && off >= bankOff && off - bankOff < 0x1000) return rd32(bank + (off - bankOff));
+    if (gBlock.smmu0 && off < 0x1000) return rd32(gBlock.smmu0 + off);
+    if (gBlock.bank && off >= gBlock.bankOff && off - gBlock.bankOff < 0x1000) return rd32(gBlock.bank + (off - gBlock.bankOff));
     return 0xffffffffu;
   }
   void smmuWr(uint32_t off, uint32_t v)
   {
-    if (!bank || (off & 3u) || off < bankOff || off - bankOff >= 0x1000) {   // the route (SMR, S2CR, CBAR, CBA2R) and other banks: never
+    if (!gBlock.bank || (off & 3u) || off < gBlock.bankOff || off - gBlock.bankOff >= 0x1000) {   // the route (SMR, S2CR, CBAR, CBA2R) and other banks: never
       ++refusedStores;
       return;
     }
     Sm8750AppsSmmuGuard guard(0x44505531u);
     if (!guard.held) { ++refusedStores; return; }
-    wr32(bank + (off - bankOff), v);
+    wr32(gBlock.bank + (off - gBlock.bankOff), v);
     dsb();
     ++smmuStores;
   }
@@ -226,7 +240,14 @@ class KernelHw {
   void delayUs(uint32_t us) { IODelay(us); }
   void sleepMs(uint32_t ms) { IOSleep(ms); }
 
-  static void handler(void *context);
+  static void handler(void *);
+  template <class Fn>
+  void withTlbLock(Fn &&fn)
+  {
+    IOLockLock(gTlbLock);
+    fn();
+    IOLockUnlock(gTlbLock);
+  }
   template <class Fn>
   void withIntrLock(Fn &&fn)
   {
@@ -239,41 +260,40 @@ class KernelHw {
     fn();
     IOSimpleLockUnlockEnableInterrupt(lock, state);
   }
-  uint64_t lastVsyncAbs() const { return __atomic_load_n(&gVsyncTimeAbs, __ATOMIC_ACQUIRE); }
-  uint64_t lastVsyncSeq() const { return __atomic_load_n(&gVsyncSeq, __ATOMIC_ACQUIRE); }
+  uint64_t lastVsyncAbs() const { return __atomic_load_n(&vsync.timeAbs, __ATOMIC_ACQUIRE); }
+  uint64_t lastVsyncSeq() const { return __atomic_load_n(&vsync.seq, __ATOMIC_ACQUIRE); }
   void attachIrq()
   {
     const uint32_t id = sm8750irq::intid(flip::kSpiMdss);
-    const IOReturn r = line.attach(id, false, &KernelHw::handler, this);
-    const uint32_t rb = line.readback;
-    attached = r == kIOReturnSuccess;
+    const IOReturn r = gBlock.line.attach(id, false, &KernelHw::handler, nullptr);
+    const uint32_t rb = gBlock.line.readback;
+    gBlock.attached = r == kIOReturnSuccess;
     note("vsync: SPI %u (INTID %u, level) %s (%#x): readback %#x (group 1 %u, enabled %u, edge %u, priority %#x), router %#llx; %s",
-         flip::kSpiMdss, id, attached ? "attached" : "NOT attached", r, rb, rb & 1, (rb >> 1) & 1, (rb >> 2) & 1, (rb >> 8) & 0xff,
-         (unsigned long long)line.router, attached ? (kPanelCommand ? "the panel's TE, a frame's start and its end wake a latch wait"
+         flip::kSpiMdss, id, gBlock.attached ? "attached" : "NOT attached", r, rb, rb & 1, (rb >> 1) & 1, (rb >> 2) & 1, (rb >> 8) & 0xff,
+         (unsigned long long)gBlock.line.router, gBlock.attached ? (kPanelCommand ? "the panel's TE, a frame's start and its end wake a latch wait"
                                                                   : "INTF1's vsync wakes a latch wait, enabled only while a flush is pending")
                                                    : "CTL_FLUSH polled instead");
   }
-  uint64_t deadCount = 0;   // the SPI's entries when it was declared lost: any entry since is a delivered interrupt again
   bool irqLive()
   {
-    if (miss.dead && attached && line.live() && line.count() != deadCount) {
-      miss.dead = false;
-      miss.run = 0;
-      note("vsync: SPI 83 delivers again (count %llu): interrupt-driven waits again", (unsigned long long)deadCount);
+    if (gBlock.miss.dead && gBlock.attached && gBlock.line.live() && gBlock.line.count() != gBlock.deadCount) {
+      gBlock.miss.dead = false;
+      gBlock.miss.run = 0;
+      note("vsync: SPI 83 delivers again (count %llu): interrupt-driven waits again", (unsigned long long)gBlock.deadCount);
     }
-    return attached && line.live() && !miss.dead;
+    return gBlock.attached && gBlock.line.live() && !gBlock.miss.dead;
   }
   void irqMiss()
   {
-    if (miss.dead) return;
-    if (miss.miss()) {
-      deadCount = line.count();
-      note("vsync: %u pending vsyncs in a row not delivered (SPI 83 count %llu, %llu strays): polled until it delivers again", miss.run,
-           (unsigned long long)deadCount, (unsigned long long)line.strays);
+    if (gBlock.miss.dead) return;
+    if (gBlock.miss.miss()) {
+      gBlock.deadCount = gBlock.line.count();
+      note("vsync: %u pending vsyncs in a row not delivered (SPI 83 count %llu, %llu strays): polled until it delivers again", gBlock.miss.run,
+           (unsigned long long)gBlock.deadCount, (unsigned long long)gBlock.line.strays);
     }
   }
-  void irqDelivered() { miss.delivered(); }
-  uint64_t irqCount() const { return attached ? line.count() : 0; }
+  void irqDelivered() { gBlock.miss.delivered(); }
+  uint64_t irqCount() const { return gBlock.attached ? gBlock.line.count() : 0; }
   uint32_t takeIrqBits() { return __atomic_exchange_n(&sticky, 0u, __ATOMIC_ACQ_REL); }
   void vsyncArm() { seen = waiter.now(); }
   bool waitVsync(uint32_t us)
@@ -381,7 +401,8 @@ class KernelHw {
   }
   bool surfaceCleanPhysical(const uint64_t *ptes, uint64_t offset, uint64_t bytes)
   {
-    if (offset > smmu::kSlotBytes || bytes > smmu::kSlotBytes - offset) return false;
+    constexpr uint64_t window = smmu::kSurfaces.slotBytes > smmu::kExternalSurfaces.slotBytes ? smmu::kSurfaces.slotBytes : smmu::kExternalSurfaces.slotBytes;
+    if (offset > window || bytes > window - offset) return false;
     // Use the same wired pages the DPU sees. The DRAM aperture is used solely for maintenance.
     // Bound each contiguous run and finish its DSB on the issuing CPU.
     while (bytes) {
@@ -459,8 +480,16 @@ class KernelHw {
   }
 };
 
+constinit flip::Shared gShared;
 constinit KernelHw gHw;
-constinit flip::Flipper<KernelHw> gFlipper(gHw);
+constinit flip::Flipper<KernelHw> gFlipper(gHw, gShared);
+#if SM8750_DPU_EXTERNAL
+constinit KernelHw gExternalHw;
+constinit flip::Flipper<KernelHw, flip::ExternalOutput> gExternal(gExternalHw, gShared);
+IOLock *volatile gExternalLock;    // the external output's flips, start and stop; taken alone or before gLock
+volatile bool gExternalHeld;       // under gLock: the DisplayPort driver works on hardware the display's power feeds
+sm8750irq::Waiter gPathReady;      // the panel's path serves (again)
+#endif
 IOLock *volatile gLock;
 const OSSymbol *volatile gSymbol;
 const OSSymbol *volatile gVsyncSymbol;
@@ -469,45 +498,69 @@ volatile bool gPanelPaused;        // under gLock: no flips or watch while timin
 sm8750irq::Waiter gWatch;           // the watch thread's wake-up: a surface came on the panel
 IOService *gOwner;
 
-// The interrupt words from the handler and the callers of vsyncFunction, both under gIntrLock.
-void storeEnable(uint32_t v, uintptr_t mdss = gHw.mdss)
+void storeRaw(uint64_t pa, uint32_t v) { wr32(gBlock.mdss + uintptr_t(pa - kMdss), v); }
+
+// An output's vsync interrupt on or off from the handler and the callers of vsyncFunction, both under gIntrLock.
+template <class Output, class Engine>
+void storeVsync(Engine &engine, bool on)
 {
-  flip::intrEnable([mdss](uint64_t pa, uint32_t w) { wr32(mdss + uintptr_t(pa - kMdss), w); }, v);
+  if (on) {
+    flip::intrClear(storeRaw, Output::kVsync);
+    engine.intrEn |= Output::kVsync;
+  } else {
+    engine.intrEn &= ~Output::kVsync;
+  }
+  gShared.enabled[Output::kIndex] = engine.intrEn;
+  flip::intrEnable(storeRaw, gShared.enabled[0] | gShared.enabled[1]);
+  dsb();
 }
 
-void KernelHw::handler(void *context)
+// An output's interrupts, their status cleared by now.
+template <class Output, class Engine>
+void deliver(Engine &engine, KernelHw &hw, uint32_t bits, uint64_t at)
+{
+  __atomic_fetch_or(&hw.sticky, bits, __ATOMIC_RELEASE);
+  if (bits & Output::kUnderrun) hw.underruns = hw.underruns + 1;
+#if SM8750_DPU_COMMAND_PANEL
+  if constexpr (Output::kCommand) {
+    if (bits & engine.link.doneIrq()) engine.link.finished();
+    else if (engine.link.overdue()) gWatch.kick();
+  }
+#endif
+  if (bits & Output::kVsync) {
+    IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
+    if (lock) IOSimpleLockLock(lock);
+    const uint64_t seq = hw.vsync.seq + 1;
+    hw.vsync.seq = seq;
+    hw.vsync.timeAbs = at;
+    if (engine.vblank.onVsyncIrq()) storeVsync<Output>(engine, false);
+    Sm8750DpuVsyncCallback cb = hw.vsync.callback;
+    if (cb) cb(hw.vsync.context, at, seq);
+    if (lock) IOSimpleLockUnlock(lock);
+  }
+  hw.waiter.kick();
+}
+
+void KernelHw::handler(void *)
 {
   const uint64_t irqTs = mach_absolute_time();
-  KernelHw *h = static_cast<KernelHw *>(context);
-  const uint32_t bits = flip::serviceIrq([h](uint64_t pa) { return h->rd(pa); },
-                                         [h](uint64_t pa, uint32_t v) { wr32(h->mdss + uintptr_t(pa - kMdss), v); });
+  uint32_t bits = flip::serviceIrq([](uint64_t pa) { return gHw.rd(pa); }, storeRaw);
   dsb();
-  if (bits) {
-    __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
-#if SM8750_DPU_COMMAND_PANEL
-    if (bits & gFlipper.link.doneIrq()) gFlipper.link.finished();
-    else if (gFlipper.link.overdue()) gWatch.kick();
+  if (!bits) {
+    if (!gBlock.line.stray()) return;
+    gHw.waiter.kick();   // a storm: the line is off at the GIC now, the waits poll
+#if SM8750_DPU_EXTERNAL
+    gExternalHw.waiter.kick();
 #endif
-    if (bits & flip::kVsyncIntf1) {
-      IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
-      if (lock) IOSimpleLockLock(lock);
-      const uint64_t seq = gVsyncSeq + 1;
-      gVsyncSeq = seq;
-      gVsyncTimeAbs = irqTs;
-      if (gFlipper.vblank.onVsyncIrq()) {
-        gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        storeEnable(gFlipper.intrEn, h->mdss);
-        dsb();
-      }
-      Sm8750DpuVsyncCallback cb = gVsyncCallback;
-      void *ctx = gVsyncContext;
-      if (cb) cb(ctx, irqTs, seq);
-      if (lock) IOSimpleLockUnlock(lock);
-    }
-    h->waiter.kick();
     return;
   }
-  if (h->line.stray()) h->waiter.kick();   // a storm: the line is off at the GIC now, the waits poll
+#if SM8750_DPU_EXTERNAL
+  constexpr uint32_t external = flip::ExternalOutput::kVsync | flip::ExternalOutput::kUnderrun;
+  if (bits & external) deliver<flip::ExternalOutput>(gExternal, gExternalHw, bits & external, irqTs);
+  bits &= ~external;
+  if (!bits) return;
+#endif
+  deliver<flip::PanelOutput>(gFlipper, gHw, bits, irqTs);
 }
 
 // The boot loader's table memory for the walk of a bank it translates (sm8750-dpu-smmu=3): pages mapped on demand, read only.
@@ -547,25 +600,24 @@ void publish(const char *what)
 
 }  // namespace
 
-IOReturn scanoutRead(Sm8750DpuScanoutRequest *request)
+template <class Output, class Engine>
+static IOReturn readShown(Engine &engine, IOLock *lock, Sm8750DpuScanoutRequest *request)
 {
-  if (!request || !request->read) return kIOReturnBadArgument;
-  IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
   if (!lock) return kIOReturnNotFound;   // no flip engine
   IOLockLock(lock);
 
-  const auto target = gFlipper.current;
-  const int shown = gFlipper.slots.shown;
+  const auto target = engine.current;
+  const int shown = engine.slots.shown;
   Cookie *cookie = nullptr;
   uint64_t offset = 0;
-  if (target.surface && gFlipper.state == flip::State::ready && unsigned(shown) < smmu::kSlots)
-    cookie = static_cast<Cookie *>(gFlipper.slots.slot[shown].cookie);
+  if (target.surface && engine.state == flip::State::ready && unsigned(shown) < smmu::kSlots)
+    cookie = static_cast<Cookie *>(engine.slots.slot[shown].cookie);
   if (cookie) {
-    offset = target.flagsStride ? target.flags - smmu::slotIova(unsigned(shown))
-                                : (target.base - smmu::slotIova(unsigned(shown))) + uint64_t(target.sourceY) * target.stride + uint64_t(target.sourceX) * 4;
+    offset = target.flagsStride ? target.flags - Output::kSurfaces.iova(unsigned(shown))
+                                : (target.base - Output::kSurfaces.iova(unsigned(shown))) + uint64_t(target.sourceY) * target.stride + uint64_t(target.sourceX) * 4;
     __atomic_add_fetch(&cookie->references, 1, __ATOMIC_RELAXED);
   }
-  const bool boot = flip::sameTarget(target, flip::Target{}) && gFlipper.slots.pending < 0;
+  const bool boot = Output::kPanel && flip::sameTarget(target, flip::Target{}) && engine.slots.pending < 0;
   IOLockUnlock(lock);
   if (!cookie && !boot) return kIOReturnNotReadable;
 
@@ -576,6 +628,17 @@ IOReturn scanoutRead(Sm8750DpuScanoutRequest *request)
   if (temporary) temporary->release();
   gHw.surfaceRelease(cookie);
   return kIOReturnSuccess;
+}
+
+IOReturn scanoutRead(Sm8750DpuScanoutRequest *request)
+{
+  if (!request || !request->read) return kIOReturnBadArgument;
+#if SM8750_DPU_EXTERNAL
+  if (request->output == kSm8750DpuExternal)
+    return readShown<flip::ExternalOutput>(gExternal, __atomic_load_n(&gExternalLock, __ATOMIC_ACQUIRE), request);
+#endif
+  if (request->output != kSm8750DpuPanel) return kIOReturnBadArgument;
+  return readShown<flip::PanelOutput>(gFlipper, __atomic_load_n(&gLock, __ATOMIC_ACQUIRE), request);
 }
 
 // The flip and slice workers share CTL_FLUSH. Hold this lock from staging through the latch.
@@ -608,11 +671,7 @@ void flipPanelBegin()
     IOLockLock(lock);
     __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
     gHw.withIntrLock([] {
-      if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready) {
-        gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        storeEnable(gFlipper.intrEn);
-        dsb();
-      }
+      if (gFlipper.vblank.disable() && gBlock.mdss && gFlipper.state == flip::State::ready) storeVsync<flip::PanelOutput>(gFlipper, false);
     });
     IOLockUnlock(lock);
   }
@@ -626,6 +685,9 @@ void flipPanelEnd(bool paused)
     if (!paused) gFlipper.invalidateCleanEpochs();
     IOLockUnlock(lock);
     gWatch.kick();
+#if SM8750_DPU_EXTERNAL
+    if (!paused) gPathReady.kick();
+#endif
   }
 }
 
@@ -659,7 +721,110 @@ void PanelLink::afterFlush() { gFlipper.afterFlush(); }
 
 void flipCrash()
 {
-  if (gHw.mdss) gFlipper.crashToBoot();
+  if (gBlock.mdss) gFlipper.crashToBoot();
+}
+#endif
+
+#if SM8750_DPU_EXTERNAL
+static IOLock *externalLock()
+{
+  IOLock *lock = __atomic_load_n(&gExternalLock, __ATOMIC_ACQUIRE);
+  if (lock) return lock;
+  IOLock *fresh = IOLockAlloc();
+  if (!fresh) return nullptr;
+  if (__atomic_compare_exchange_n(&gExternalLock, &lock, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
+  IOLockFree(fresh);
+  return lock;
+}
+
+// No sink, or it is on its way in another mode: the caller keeps the frame for the next one.
+static void externalFlip(Sm8750DpuFlipRequest &r, bool producerComplete)
+{
+  IOLock *lock = __atomic_load_n(&gExternalLock, __ATOMIC_ACQUIRE);
+  if (lock) IOLockLock(lock);
+  if (lock && gExternal.state == flip::State::ready) {
+    const bool before = gExternal.watching();
+    gExternal.request(r, producerComplete);
+    if (gExternal.watching() && !before) gWatch.kick();
+  } else {
+    r.result = kSm8750DpuFlipPaused;
+    r.latchUs = r.workUs = 0;
+    r.latched = 0;
+    r.latchTimeAbs = r.latchSeq = 0;
+  }
+  if (lock) IOLockUnlock(lock);
+}
+
+static bool externalRunning() { return gExternal.state == flip::State::ready; }
+bool externalHeld() { return __atomic_load_n(&gExternalHeld, __ATOMIC_ACQUIRE); }
+
+// Once the panel's path serves and is not asleep: the display's power stays from here on (sleepScanoutPreSleep looks after it paused
+// the path). The ladder of a boot takes seconds, a panel's wake less than one.
+static IOReturn holdPath(uint32_t ms)
+{
+  const uint64_t until = nowUs() + uint64_t(ms) * 1000;
+  for (;;) {
+    const uint32_t seen = gPathReady.now();
+    if (__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {
+      IOLockLock(gLock);
+      const bool held = !gPanelPaused;
+      if (held) __atomic_store_n(&gExternalHeld, true, __ATOMIC_RELEASE);
+      IOLockUnlock(gLock);
+      if (held) return kIOReturnSuccess;
+    }
+    const uint64_t now = nowUs();
+    if (now >= until) return kIOReturnNotReady;
+    gPathReady.wait(seen, uint32_t((until - now + 999) / 1000));
+  }
+}
+
+IOReturn outputFunction(Sm8750DpuOutputRequest *r)
+{
+  if (!r || r->size < sizeof(Sm8750DpuOutputRequest) || r->version != kSm8750DpuOutputVersion) return kIOReturnBadArgument;
+  if (r->op == kSm8750DpuOutputStart && !sm8750DpuMixers(r->timing)) return kIOReturnUnsupported;
+  IOLock *lock = externalLock();
+  if (!lock) return kIOReturnNoMemory;
+  if (r->op == kSm8750DpuOutputHold) return holdPath(30000);
+  IOReturn result = kIOReturnSuccess;
+  IOLockLock(lock);
+  switch (r->op) {
+    case kSm8750DpuOutputRelease:
+      __atomic_store_n(&gExternalHeld, false, __ATOMIC_RELEASE);
+      break;
+    case kSm8750DpuOutputStart: {
+      if (!gExternal.pages) gExternal.pages = static_cast<uint64_t *>(IOMalloc(smmu::kExternalSurfaces.slotPages() * sizeof(uint64_t)));
+      gExternal.cfg.watchS = gFlipper.cfg.watchS;
+      gExternal.cfg.summaryS = gFlipper.cfg.summaryS;
+      gExternalHw.underruns = 0;
+      externalBandwidth(r->timing);
+      if (!externalHeld() || sm8750_bandwidth_settle() || !gExternal.start(r->timing, kExternalMixer)) {
+        externalBandwidth({});
+        result = kIOReturnError;
+      }
+      break;
+    }
+    case kSm8750DpuOutputStop: {
+      const bool clean = gExternal.stop();
+      externalBandwidth({});
+      if (!clean) result = kIOReturnTimeout;
+      break;
+    }
+    case kSm8750DpuOutputQuery: break;
+    default: result = kIOReturnBadArgument;
+  }
+  r->running = externalRunning();
+  r->frames = r->running ? gExternal.frames() : 0;
+  r->flips = gExternal.st.flips;
+  r->underruns = gExternalHw.underruns;
+  r->latchTimeouts = gExternal.st.latchTimeouts;
+  r->smmuFaults = gExternal.st.smmuFaults;
+  IOLockUnlock(lock);
+  if (r->op == kSm8750DpuOutputStart || r->op == kSm8750DpuOutputStop) {
+    note("external output: %s %ux%u (%u kHz, %u mixers from LM%u): %#x", r->op == kSm8750DpuOutputStart ? "start" : "stop", r->timing.width,
+         r->timing.height, r->timing.pixelKhz, gExternal.layout.mixers, kExternalMixer, result);
+    gWatch.kick();
+  }
+  return result;
 }
 #endif
 
@@ -671,6 +836,16 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   *result = kIOReturnSuccess;
   if (!r || r->size < sizeof(Sm8750DpuFlipRequest) || r->version != kSm8750DpuFlipVersion) {
     if (r && sm8750DpuFlipResultFits(r->size)) r->result = kSm8750DpuFlipVersionMismatch;
+    *result = kIOReturnBadArgument;
+    return true;
+  }
+#if SM8750_DPU_EXTERNAL
+  if (r->output == kSm8750DpuExternal) {
+    externalFlip(*r, reinterpret_cast<uintptr_t>(handoff) == kSm8750DpuFlipProducerComplete);
+    return true;
+  }
+#endif
+  if (r->output != kSm8750DpuPanel) {
     *result = kIOReturnBadArgument;
     return true;
   }
@@ -699,6 +874,43 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   return true;
 }
 
+template <class Output, class Engine>
+static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, bool live, Sm8750DpuVsyncRequest *r)
+{
+  IOReturn result = kIOReturnSuccess;
+  const auto quiet = [&] {
+    engine.vblankKeepFrames = 0;
+    engine.vblank.idleLeft = 0;
+    if (!engine.vblank.flipBusy && engine.vblank.enabled && gBlock.mdss && engine.state == flip::State::ready) {
+      engine.vblank.enabled = false;
+      storeVsync<Output>(engine, false);
+    }
+  };
+  hw.withIntrLock([&] {
+    switch (r->op) {
+      case kSm8750DpuVsyncRegister:
+        hw.vsync.callback = r->callback;
+        hw.vsync.context = r->context;
+        if (!r->callback) quiet();
+        break;
+      case kSm8750DpuVsyncActivity: {
+        const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffDelayMs * engine.refresh() / 1000;
+        engine.vblankKeepFrames = frames;
+        if (live && engine.vblank.activity(frames)) storeVsync<Output>(engine, true);
+        break;
+      }
+      case kSm8750DpuVsyncDisable: quiet(); break;
+      case kSm8750DpuVsyncQuery: break;
+      default: result = kIOReturnBadArgument; return;
+    }
+    r->timestampAbs = hw.vsync.timeAbs;
+    r->seq = hw.vsync.seq;
+    r->irqLive = live ? 1u : 0u;
+    r->active = engine.vblank.enabled ? 1u : 0u;
+  });
+  return result;
+}
+
 bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
 {
   if (!name) return false;
@@ -713,58 +925,19 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
     *result = kIOReturnNoMemory;
     return true;
   }
-  *result = kIOReturnSuccess;
-  gHw.withIntrLock([&] {
-    const bool serving = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE);
-    const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
-    const bool live = serving && !paused && gHw.irqLive();
-    switch (r->op) {
-      case kSm8750DpuVsyncRegister:
-        gVsyncCallback = r->callback;
-        gVsyncContext = r->context;
-        if (!r->callback) {
-          gFlipper.vblankKeepFrames = 0;
-          gFlipper.vblank.idleLeft = 0;
-          if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
-            gFlipper.vblank.enabled = false;
-            gFlipper.intrEn &= ~flip::kVsyncIntf1;
-            storeEnable(gFlipper.intrEn);
-            dsb();
-          }
-        }
-        break;
-      case kSm8750DpuVsyncActivity: {
-        const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffDelayMs * kModes[0].hz / 1000;   // the panel runs its first mode
-        gFlipper.vblankKeepFrames = frames;
-        if (live && gFlipper.vblank.activity(frames)) {
-          flip::intrClear([](uint64_t pa, uint32_t w) { wr32(gHw.mdss + uintptr_t(pa - kMdss), w); }, flip::kVsyncIntf1);
-          gFlipper.intrEn |= flip::kVsyncIntf1;
-          storeEnable(gFlipper.intrEn);
-          dsb();
-        }
-        break;
-      }
-      case kSm8750DpuVsyncDisable:
-        gFlipper.vblankKeepFrames = 0;
-        gFlipper.vblank.idleLeft = 0;
-        if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
-          gFlipper.vblank.enabled = false;
-          gFlipper.intrEn &= ~flip::kVsyncIntf1;
-          storeEnable(gFlipper.intrEn);
-          dsb();
-        }
-        break;
-      case kSm8750DpuVsyncQuery:
-        break;
-      default:
-        *result = kIOReturnBadArgument;
-        return;
-    }
-    r->timestampAbs = gVsyncTimeAbs;
-    r->seq = gVsyncSeq;
-    r->irqLive = live ? 1u : 0u;
-    r->active = gFlipper.vblank.enabled ? 1u : 0u;
-  });
+#if SM8750_DPU_EXTERNAL
+  if (r->output == kSm8750DpuExternal) {
+    const bool live = gExternal.state == flip::State::ready && gExternalHw.irqLive();
+    *result = vsyncRequest<flip::ExternalOutput>(gExternal, gExternalHw, live, r);
+    return true;
+  }
+#endif
+  if (r->output != kSm8750DpuPanel) {
+    *result = kIOReturnBadArgument;
+    return true;
+  }
+  const bool live = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE) && gHw.irqLive();
+  *result = vsyncRequest<flip::PanelOutput>(gFlipper, gHw, live, r);
   return true;
 }
 
@@ -796,6 +969,30 @@ struct WatchState {
   bool cursorReady;
 };
 WatchState watchState() { return {gFlipper.st, gHw.refusedStores, gFlipper.cursorReady}; }
+#if SM8750_DPU_EXTERNAL
+// The external output's watch, and its counts in the registry.
+bool watchExternal()
+{
+  IOLock *lock = __atomic_load_n(&gExternalLock, __ATOMIC_ACQUIRE);
+  if (!lock) return false;
+  IOLockLock(lock);
+  const bool running = externalRunning();
+  if (running) gExternal.watch();
+  const bool watching = running && gExternal.watching();
+  const uint32_t frames = running ? gExternal.frames() : 0;
+  const flip::Stats st = gExternal.st;
+  IOLockUnlock(lock);
+  if (!gOwner) return watching;
+  gOwner->setProperty("sm8750-dpu-external", running);
+  gOwner->setProperty("sm8750-dpu-external-frames", frames, 32);
+  gOwner->setProperty("sm8750-dpu-external-flips", st.flips, 64);
+  gOwner->setProperty("sm8750-dpu-external-cursor-flips", st.cursorFlips, 64);
+  gOwner->setProperty("sm8750-dpu-external-underruns", gExternalHw.underruns, 64);
+  gOwner->setProperty("sm8750-dpu-external-latch-timeouts", st.latchTimeouts, 64);
+  gOwner->setProperty("sm8750-dpu-external-smmu-faults", st.smmuFaults, 64);
+  return watching;
+}
+#endif
 void publishWatchProperties(const WatchState &w)
 {
   if (!gOwner) return;
@@ -813,48 +1010,59 @@ void publishWatchProperties(const WatchState &w)
   gOwner->setProperty("sm8750-dpu-decode-errors", w.st.decodeErrors, 64);
 }
 
+// The mixers' signatures of one frame. The external output's are left out when it stops meanwhile.
 int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
   if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
   IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
   if (!lock) return ENODEV;
   IOLockLock(lock);
-  if (!gHw.mdss || __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
+  if (!gBlock.mdss || __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
     IOLockUnlock(lock);
     return EAGAIN;
   }
+  unsigned mixers = cursor::kMixers;
+#if SM8750_DPU_EXTERNAL
+  if (externalRunning()) mixers += gExternal.layout.mixers;
+#endif
+  const auto reg = [](unsigned m, uint32_t off) {
+#if SM8750_DPU_EXTERNAL
+    if (m >= cursor::kMixers) m += kExternalMixer - cursor::kMixers;
+#endif
+    return kMdp + kLmBase + kLmStride * m + off;
+  };
   const uint64_t t0 = nowUs();
-  for (unsigned m = 0; m < cursor::kMixers; ++m)
-    gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrStatusClear);
+  for (unsigned m = 0; m < mixers; ++m) gHw.wr(reg(m, kLmMisrCtrl), kMisrStatusClear);
   gHw.barrier();
-  for (unsigned m = 0; m < cursor::kMixers; ++m)
-    gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrFrameCount | kMisrEnable | kMisrFreeRun);
+  for (unsigned m = 0; m < mixers; ++m) gHw.wr(reg(m, kLmMisrCtrl), kMisrFrameCount | kMisrEnable | kMisrFreeRun);
   gHw.barrier();
   bool done = false;
-  uint32_t ctrl[4] = {}, sig[4] = {};
+  uint32_t ctrl[6] = {}, sig[6] = {};
   IOSleep(12);
   for (unsigned tries = 0; tries < 30; ++tries) {
     done = true;
-    for (unsigned m = 0; m < cursor::kMixers; ++m) {
-      ctrl[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl);
+    for (unsigned m = 0; m < mixers; ++m) {
+      ctrl[m] = gHw.rd(reg(m, kLmMisrCtrl));
       if (!(ctrl[m] & kMisrStatus)) done = false;
     }
     if (done) break;
     IOSleep(2);
   }
-  for (unsigned m = 0; m < cursor::kMixers; ++m) {
-    sig[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrSig);
-    gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, 0);
+  for (unsigned m = 0; m < mixers; ++m) {
+    sig[m] = gHw.rd(reg(m, kLmMisrSig));
+    gHw.wr(reg(m, kLmMisrCtrl), 0);
   }
   gHw.barrier();
   const uint32_t ms = uint32_t((nowUs() - t0) / 1000);
   const WatchState watched = watchState();
   IOLockUnlock(lock);
   publishWatchProperties(watched);
-  char out[192];
-  snprintf(out, sizeof out,
-           "ok=%u lm0=%08x lm1=%08x lm2=%08x lm3=%08x ctrl=%08x,%08x,%08x,%08x ms=%u",
-           unsigned(done), sig[0], sig[1], sig[2], sig[3], ctrl[0], ctrl[1], ctrl[2], ctrl[3], ms);
+  char out[256];
+  size_t n = size_t(snprintf(out, sizeof out, "ok=%u lm0=%08x lm1=%08x lm2=%08x lm3=%08x ctrl=%08x,%08x,%08x,%08x ms=%u", unsigned(done), sig[0],
+                             sig[1], cursor::kMixers == 4 ? sig[2] : 0, cursor::kMixers == 4 ? sig[3] : 0, ctrl[0], ctrl[1],
+                             cursor::kMixers == 4 ? ctrl[2] : 0, cursor::kMixers == 4 ? ctrl[3] : 0, ms));
+  for (unsigned m = cursor::kMixers; m < mixers; ++m)
+    n += size_t(snprintf(out + n, sizeof out - n, " external%u=%08x", m - cursor::kMixers, sig[m]));
   return SYSCTL_OUT(req, out, strlen(out) + 1);
 }
 
@@ -878,7 +1086,7 @@ void registerCleanSkipSysctl()
   oidMisr.oid_name = "sm8750_dpu_misr";
   oidMisr.oid_handler = misrSysctl;
   oidMisr.oid_fmt = "A";
-  oidMisr.oid_descr = "Sm8750Dpu LM0..LM3 hardware pixel MISR signatures";
+  oidMisr.oid_descr = "Sm8750Dpu's mixers' hardware pixel MISR signatures";
   oidMisr.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&oidMisr);
 }
@@ -909,7 +1117,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     publish("failed: no mapping");
     return;
   }
-  gHw.mdss = uintptr_t(mdss->getVirtualAddress());
+  gBlock.mdss = uintptr_t(mdss->getVirtualAddress());
   // The SMMU pages: page 0, and the bank the survey found for stream 0x800 (its page is the only one ever stored to).
   bool identity = false;
   const SmmuEntry *e = nullptr;
@@ -917,15 +1125,15 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     if (smrCovers(m.found[i].smr, kStreamDpu)) e = &m.found[i];
   if (cfg.level >= 3 && e && !m.error && ((e->s2cr >> 16) & 3u) == 0 && (e->s2cr & 0xffu) < m.banks) {
     IOMemoryMap *p0 = mapIo(kSmmu, 0x1000);
-    gHw.bankOff = (m.pages + (e->s2cr & 0xffu)) * 4096;
-    IOMemoryMap *pb = gHw.bankOff + 0x1000 <= kSmmuBytes ? mapIo(kSmmu + gHw.bankOff, 0x1000) : nullptr;
+    gBlock.bankOff = (m.pages + (e->s2cr & 0xffu)) * 4096;
+    IOMemoryMap *pb = gBlock.bankOff + 0x1000 <= kSmmuBytes ? mapIo(kSmmu + gBlock.bankOff, 0x1000) : nullptr;
     if (!p0 || !pb) {
       stage(-6, "B1b: the SMMU's page 0 or the DPU bank's page does not map");
       publish("failed: SMMU pages");
       return;
     }
-    gHw.smmu0 = uintptr_t(p0->getVirtualAddress());
-    gHw.bank = uintptr_t(pb->getVirtualAddress());
+    gBlock.smmu0 = uintptr_t(p0->getVirtualAddress());
+    gBlock.bank = uintptr_t(pb->getVirtualAddress());
     if (route(m) == Route::bankOn) {
       if (smmuLevel >= 3) {
         unsigned walks = 0;
@@ -941,7 +1149,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   IOLock *lock = flipTransactionLock();
   const OSSymbol *symbol = OSSymbol::withCStringNoCopy(kSm8750DpuFlipFunction);
   const OSSymbol *vsyncSym = OSSymbol::withCStringNoCopy(kSm8750DpuVsyncFunction);
-  if (!lock || !ensureIntrLock() || !symbol || !vsyncSym) {
+  gTlbLock = IOLockAlloc();
+  if (!lock || !gTlbLock || !ensureIntrLock() || !symbol || !vsyncSym) {
     stage(-6, "B1b: no lock");
     publish("failed: no lock");
     return;
@@ -949,7 +1158,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   __atomic_store_n(&gSymbol, symbol, __ATOMIC_RELEASE);
   __atomic_store_n(&gVsyncSymbol, vsyncSym, __ATOMIC_RELEASE);
   if (cfg.level == 4) registerCleanSkipSysctl();   // machdep.sm8750_dpu_clean_skip=0: every flip cleans whole
-  gFlipper.pages = static_cast<uint64_t *>(IOMalloc(smmu::kSlotPages * sizeof(uint64_t)));   // kept for the boot
+  gFlipper.pages = static_cast<uint64_t *>(IOMalloc(smmu::kSurfaces.slotPages() * sizeof(uint64_t)));   // kept for the boot
   stage(7, cfg.level == 1 ? "B1b step 1: the boot framebuffer's addresses flushed again"
            : cfg.level == 2 ? "B1b step 2: the boot framebuffer shifted by 64 rows and back"
            : cfg.level == 3 ? "B1b step 3: the DPU's SMMU bank in place and a test pattern"
@@ -959,7 +1168,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   const bool ready = gFlipper.state == flip::State::ready;
   IOLockUnlock(lock);
   note("B1b: %llu DPU stores, %llu SMMU stores (all to bank page %#x), %llu refused stores", (unsigned long long)gHw.stores,
-       (unsigned long long)gHw.smmuStores, gHw.bankOff, (unsigned long long)gHw.refusedStores);
+       (unsigned long long)gHw.smmuStores, gBlock.bankOff, (unsigned long long)gHw.refusedStores);
   char what[160];
   snprintf(what, sizeof what, "step %u %s%s%s", cfg.level, ok ? (ready ? "serving" : "passed") : "failed", gFlipper.failure ? ": " : "",
            gFlipper.failure ? gFlipper.failure : "");
@@ -971,6 +1180,9 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   stage(8, ready ? "B1b: serving" : "B1b: done");
   if (!ready) return;
   __atomic_store_n(&gServing, true, __ATOMIC_RELEASE);
+#if SM8750_DPU_EXTERNAL
+  gPathReady.kick();
+#endif
   // The watch: every sm8750-dpu-watch s while a surface is on the panel, else asleep until one is (an idle desktop on the boot
   // framebuffer wakes nothing here).
   for (;;) {
@@ -978,10 +1190,13 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     IOLockLock(lock);
     const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
     if (!paused) gFlipper.watch();
-    const bool watching = !paused && gFlipper.watching();
+    bool watching = !paused && gFlipper.watching();
     const WatchState watched = watchState();
     IOLockUnlock(lock);
     publishWatchProperties(watched);
+#if SM8750_DPU_EXTERNAL
+    watching |= watchExternal();
+#endif
     gWatch.wait(seen, watching ? cfg.watchS * 1000 : 3600u * 1000);
   }
 }

@@ -63,7 +63,7 @@ struct PanelWalk {
     r.f.vblankKeepFrames = 0;
     r.dpu.underrunNext = true;
     flip(&b);
-    r.smmu.badPage = sm::kWindowBase >> 12;
+    r.smmu.badPage = sm::kSurfaces.base >> 12;
     flip(&a);
     flip(&b);
     r.f.watch();

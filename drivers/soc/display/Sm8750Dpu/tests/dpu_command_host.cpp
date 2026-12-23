@@ -307,6 +307,8 @@ struct HostHw {
   uint64_t lastVsyncSeq() const { return vsyncSeq; }
   template <class Fn>
   void withIntrLock(Fn &&fn) { fn(); }
+  template <class Fn>
+  void withTlbLock(Fn &&fn) { fn(); }
   uint64_t nowUs() { return phone.now; }
   void delayUs(uint32_t us) { phone.advance(us); }
   void sleepMs(uint32_t ms) { phone.advance(uint64_t(ms) * 1000); }
@@ -392,8 +394,9 @@ struct Rig {
   SmmuModel smmu;
   Phone phone{smmu};
   HostHw hw{phone, ram};
-  Flipper<HostHw> f{hw};
-  std::vector<uint64_t> pageList = std::vector<uint64_t>(sm::kSlotPages);
+  flip::Shared shared;
+  Flipper<HostHw> f{hw, shared};
+  std::vector<uint64_t> pageList = std::vector<uint64_t>(sm::kSurfaces.slotPages());
   FakeSurface a{0x8d0000000ull, uint64_t(kPanelHeight) * kSplashStride}, b{0x8e0000000ull, uint64_t(kPanelHeight) * kSplashStride};
   bool paused = false;
 
@@ -602,7 +605,7 @@ static void testAutomaticStays()
   while (!r.phone.sending) r.phone.advance(100);
   r.phone.hang = true;
   Phone &p = r.phone;
-  r.f.beforeFlush(Target{sm::slotIova(0), kSplashStride, true});
+  r.f.beforeFlush(Target{sm::kSurfaces.iova(0), kSplashStride, true});
   CHECK(!r.f.link.demand && p.autorefresh() && p.teConnected() && r.hw.said("on again") == 1);
   p.hang = false;
   CHECK(r.show(&r.a) == kSm8750DpuFlipShown && !r.f.link.demand && !p.starts);
@@ -710,7 +713,7 @@ static void testCrash()
     if (at) r.show(&r.a);
     if (at > 1) {   // the CPU stopped in the middle of the next flip's stores
       r.phone.advance(at * 500);
-      r.phone.wr(kMdp + kPipes[0].base + kSrc0Addr, sm::slotIova(1));
+      r.phone.wr(kMdp + kPipes[0].base + kSrc0Addr, sm::kSurfaces.iova(1));
     }
     r.hw.deliver = false;   // its interrupts are off
     CHECK(r.f.crashToBoot() && r.phone.autorefresh());
@@ -723,7 +726,7 @@ static void testCrash()
 static void testPattern()
 {
   Rig r(3);
-  CHECK(r.phone.starts == 1 && !r.f.smmuOn && r.hw.said("step 3 passed") && r.phone.autorefresh() && r.sentIn(1000) >= 59);
+  CHECK(r.phone.starts == 1 && !r.f.shared.smmuOn && r.hw.said("step 3 passed") && r.phone.autorefresh() && r.sentIn(1000) >= 59);
   CHECK(r.phone.shows(kSplash) && r.phone.clean());
 }
 

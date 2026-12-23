@@ -11,6 +11,8 @@
 class IOService;
 class OSSymbol;
 struct Sm8750DpuScanoutRequest;
+struct Sm8750DpuOutputRequest;
+struct Sm8750DpuTiming;
 
 namespace sm8750dpu {
 
@@ -27,6 +29,11 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
 bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result);
 bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result);
 IOReturn scanoutRead(Sm8750DpuScanoutRequest *request);
+#if SM8750_DPU_EXTERNAL
+IOReturn outputFunction(Sm8750DpuOutputRequest *request);   // Sm8750DpuOutput.h
+bool externalHeld();         // it needs the display's power
+void externalBandwidth(const Sm8750DpuTiming &timing);      // Sm8750Dpu.cpp; no timing, none
+#endif
 
 // Serializes timing and PCC transactions with flips.
 IOLock *flipTransactionLock();
