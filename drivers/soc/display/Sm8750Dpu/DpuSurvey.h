@@ -290,7 +290,7 @@ void surveyDpu(Survey &s, Load load)
     static_assert(sizeof at / sizeof at[0] == sizeof to / sizeof to[0], "INTF table");
     for (unsigned k = 0; k < sizeof at / sizeof at[0]; ++k) *to[k] = rd(b + at[k]);
   }
-  for (unsigned i = 0; i < 2; ++i) {
+  for (unsigned i = 0; i < kPanelLinks; ++i) {
     // A DSI controller's registers are read only while its link clocks run (an unclocked DSI1 read hung an SM8650 under the same
     // hypervisor: UniXNU-sm8750-common PeripheralIO.h).
     if (!branchOn(s.clocks.byte[i]) || !branchOn(s.clocks.pclk[i])) continue;
@@ -307,7 +307,7 @@ void surveyDpu(Survey &s, Load load)
     for (unsigned k = 0; k < sizeof at / sizeof at[0]; ++k) *to[k] = rd(b + at[k]);
     for (unsigned k = 0; k < 3; ++k) d.timing[k] = rd(b + kDsiTimingWords[k]);
   }
-  for (unsigned i = 0; i < 2; ++i) {
+  for (unsigned i = 0; i < kPanelLinks; ++i) {
     // A DSI PHY's common and lane words need the MDSS GDSC (the PHYs are MDSS children) and the MDSS AHB clock (the PHY's "iface"
     // clock, Linux sm8750.dtsi phy@ae95000), both of which the gate just checked. No link clock is involved: Linux reads CLK_CFG0/1
     // with only these on (dsi_7nm_pll_save_state).

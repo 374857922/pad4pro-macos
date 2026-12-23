@@ -779,10 +779,10 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return EAGAIN;
   }
   const uint64_t t0 = nowUs();
-  for (unsigned m = 0; m < 4; ++m)
+  for (unsigned m = 0; m < cursor::kMixers; ++m)
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrStatusClear);
   gHw.barrier();
-  for (unsigned m = 0; m < 4; ++m)
+  for (unsigned m = 0; m < cursor::kMixers; ++m)
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, kMisrFrameCount | kMisrEnable | kMisrFreeRun);
   gHw.barrier();
   bool done = false;
@@ -790,14 +790,14 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   IOSleep(12);
   for (unsigned tries = 0; tries < 30; ++tries) {
     done = true;
-    for (unsigned m = 0; m < 4; ++m) {
+    for (unsigned m = 0; m < cursor::kMixers; ++m) {
       ctrl[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl);
       if (!(ctrl[m] & kMisrStatus)) done = false;
     }
     if (done) break;
     IOSleep(2);
   }
-  for (unsigned m = 0; m < 4; ++m) {
+  for (unsigned m = 0; m < cursor::kMixers; ++m) {
     sig[m] = gHw.rd(kMdp + kLmBase + kLmStride * m + kLmMisrSig);
     gHw.wr(kMdp + kLmBase + kLmStride * m + kLmMisrCtrl, 0);
   }

@@ -679,7 +679,7 @@ class Flipper {
       hw.note("B1b: not flippable: %s", path.why);
       return false;
     }
-    scaleReady = path.count == 4;
+    scaleReady = path.count == 2 * kPanelLinks;
     for (unsigned i = 0; i < path.count && scaleReady; ++i) {
       const PipeState &ps = path.pipe[i];
       scaleReady = kPipes[ps.pipe].vig && !ps.multirect && !ps.offset[0] &&
@@ -699,7 +699,7 @@ class Flipper {
     cursorCurrent = {};
     cursorProgrammed = {};
     cursorProgrammedValid = cursorReady;
-    hw.note("hardware cursor (DMA4+DMA5): %s", cursorReady ? "ready" : "unsupported topology");
+    hw.note(kPanelLinks == 2 ? "hardware cursor (DMA4+DMA5): %s" : "hardware cursor (DMA4): %s", cursorReady ? "ready" : "unsupported topology");
     foundIntrEn = hw.rd(kMdp + kTopIntrEn);
     writeEn(0);
     hw.wr(kMdp + kTopIntrClear, 0xffffffffu);

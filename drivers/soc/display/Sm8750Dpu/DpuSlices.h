@@ -30,7 +30,7 @@ constexpr uint32_t kTopIntrClear = 0x018;
 constexpr uint32_t kUnderrunBits = (1u << kIntrIntfUnderrun[1]) | (1u << kIntrIntfUnderrun[2]);
 // CTL flush (msm dpu_hw_ctl.c): CTL_FLUSH bit 31 = the INTFs named in CTL_INTF_FLUSH (bit n = INTF n), bit 29 = the DSPPs named in
 // CTL_DSPP_n_FLUSH (bit 4 = PCC). The hardware clears a bit when its registers latched, at the next frame start in video mode.
-constexpr uint32_t kDsiIntfMaster = 1u << 1, kDsiIntfSlave = 1u << 2, kIntfFlushDsi = kDsiIntfMaster | kDsiIntfSlave;
+constexpr uint32_t kDsiIntfMaster = 1u << 1, kDsiIntfSlave = 1u << 2, kIntfFlushDsi = kDsiIntfMaster | (kPanelLinks == 2 ? kDsiIntfSlave : 0);
 constexpr uint32_t kFlushIntf = 1u << 31, kFlushDspp = 1u << 29, kDsppFlushPcc = 1u << 4;
 // INTF (msm dpu_hw_intf.c): INTF_STATUS bit 0 = the timing engine runs (get_status, core >= 5); INTF_CONFIG bit 31 = programmable
 // fetch on (setup_prg_fetch); INTF_FRAME_LINE_COUNT_EN = 3 turns both counters on (setup_timing_engine writes 3).
@@ -78,7 +78,7 @@ inline bool storeAllowed(uint64_t pa, uint32_t v, int panelCtl = -1)
   }
   for (unsigned d = 0; d < kDsppCount; ++d)
     if (pa == pccReg(d, 0) || (pa >= pccReg(d, 0x10) && pa <= pccReg(d, 0x30))) return true;
-  for (unsigned l = 0; l < 2; ++l) {
+  for (unsigned l = 0; l < kPanelLinks; ++l) {
     if (panelCtl >= 0 && unsigned(panelCtl) < kCtlCount) {
       if (pa == dsiReg(l, kDsiSwReset)) return v <= 1;
       if (pa == dsiReg(l, kDsiClkCtrl)) return true;
@@ -142,7 +142,7 @@ LivePath readPath(Io &io, bool hwGatedAhb = false, bool allowSlaveRoute = false)
     p.why = p.clocks.why;
     return p;
   }
-  for (unsigned l = 0; l < 2; ++l)
+  for (unsigned l = 0; l < kPanelLinks; ++l)
     if (!branchOn(p.clocks.byte[l]) || !branchOn(p.clocks.pclk[l])) {
       p.why = l ? "DSI1's byte or pixel clock is off: nothing of it is read" : "DSI0's byte or pixel clock is off: nothing of it is read";
       return p;
@@ -166,7 +166,7 @@ LivePath readPath(Io &io, bool hwGatedAhb = false, bool allowSlaveRoute = false)
     return p;
   }
   p.dspps = p.lms & 0xfu;
-  for (unsigned i = 0; i < 2; ++i) readLink(io, i, p.link[i]);
+  for (unsigned i = 0; i < kPanelLinks; ++i) readLink(io, i, p.link[i]);
   const Link &a = p.link[0], &b = p.link[1];
   if (p.intfActive == kDsiIntfSlave) p.why = "the bonded CTL is parked on the slave route";
   else if (!a.engine() || !b.engine()) p.why = "an INTF timing engine is off (the panel is not scanned)";

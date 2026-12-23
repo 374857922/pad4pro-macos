@@ -85,6 +85,7 @@ chromaticity = { red = [0.680, 0.320], green = [0.265, 0.690], blue = [0.150, 0.
 size_mm = [274, 193]
 # Linux panel-novatek-nt36536.c, csot_xn242_modes: 1696 pixels a DSI link, two links, by 2400.
 active = [3392, 2400]
+links = 2
 # Linux panel-novatek-nt36536.c, csot_xn242_dsc_cfg: DSC 1.2, bits per component, compressed bits per pixel, the slice
 # (width, height) and slices a DSI link, block prediction. The panel's decoder takes these from its own on-commands (the vendor
 # 0x91 block), never from a DCS PPS.

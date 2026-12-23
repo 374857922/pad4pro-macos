@@ -11,6 +11,7 @@ def generate(board):
     cfg = tomllib.loads(board.read_text())
     display = cfg['display']
     panel = display['panel']
+    links = panel['links']
     dsc = panel['dsc']
     power = panel['power']
     on = panel['on_commands']
@@ -43,6 +44,7 @@ def generate(board):
     lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once',
              '#include <stdint.h>', f'#define ERHAI_DPU_PANEL_NAME {json.dumps(panel["model"])}',
              'namespace sm8750dpu {']
+    lines.append(f'constexpr unsigned kPanelLinks = {links};')
     for name, field in [('kPanelWidth', 'width'), ('kPanelHeight', 'height'), ('kSplashStride', 'stride')]:
         lines.append(f'constexpr uint32_t {name} = {geometry["framebuffer-" + field]};')
     for name, field in [('kSplash', 'base'), ('kSplashBytes', 'size')]:
@@ -84,7 +86,7 @@ def generate(board):
     ]
     for mode in panel['modes']:
         hfp, hsync, hbp = mode['horizontal_per_link']
-        row = (mode['hz'], 2 * hfp, 2 * hsync, 2 * hbp, *mode['vertical'])
+        row = (mode['hz'], links * hfp, links * hsync, links * hbp, *mode['vertical'])
         lines.append('  {' + ', '.join(map(str, row)) + '},')
     return '\n'.join([*lines, '};', '} // namespace sm8750dpu', ''])
 

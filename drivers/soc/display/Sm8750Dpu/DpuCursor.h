@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// 4-LM dual-split DPU 12.0 hardware cursor plane (DMA4 on LM0+LM1, DMA5 on LM2+LM3, stage 6).
+// DPU 12.0 hardware cursor plane at stage 6: DMA4 on LM0+LM1 (the first DSI link) and, with a second link, DMA5 on LM2+LM3.
 // Register facts: Linux drm/msm/disp/dpu1/{catalog/dpu_12_0_sm8750.h,dpu_hw_lm.c,dpu_hw_mdss.h,dpu_hw_sspp.c,dpu_crtc.c}.
 #pragma once
 #include <stdint.h>
@@ -10,7 +10,9 @@ namespace cursor {
 
 constexpr unsigned kPipeIndex[2] = {8, 9};       // kPipes[8]=DMA4 (left LM0+LM1), kPipes[9]=DMA5 (right LM2+LM3)
 constexpr unsigned kStage = 6;                   // blend stage 6, above desktop stage 5
-constexpr int32_t kHalfWidth = int32_t(kPanelWidth / 2);
+constexpr int32_t kHalfWidth = int32_t(kPanelWidth / kPanelLinks);   // a link's part of the panel
+constexpr unsigned kMixers = 2 * kPanelLinks;
+constexpr uint32_t kMixerMask = (1u << kMixers) - 1;
 constexpr uint32_t kMaxDim = 512;
 constexpr uint32_t kFormatValue = 0x000237ffu;   // linear BGRA8888 with SRCC3_EN (per-pixel alpha)
 constexpr uint32_t kUnpackValue = 0x03020001u;   // B, G, R, A byte order (written to sm8750dpu::kUnpack)
@@ -64,14 +66,14 @@ struct Target {
   bool sameGeometry(const Target &o) const { return half[0] == o.half[0] && half[1] == o.half[1]; }
 };
 
-// Verify CTL0 drives 4-LM dual-split (LM0+LM1 on INTF1, LM2+LM3 on INTF2) with idle DMA4/DMA5 and free stage 6.
+// Verify CTL0 drives two LMs a link (LM0+LM1 on INTF1, LM2+LM3 on INTF2) with idle DMA4/DMA5 and free stage 6.
 inline bool capable(const Survey &s, int ctl, PipeDefaults *defaults)
 {
   if (ctl != 0) return false;
   const CtlRegs &c = s.ctls[0];
-  if ((c.layerActive & 0xfu) != 0xfu) return false;
+  if ((c.layerActive & 0xfu) != kMixerMask) return false;
   if ((c.fetchActive | c.pipeActive) & (kFetchBit[0] | kFetchBit[1])) return false;
-  for (unsigned m = 0; m < 4; ++m)
+  for (unsigned m = 0; m < kMixers; ++m)
     if (s.lms[m].src[kStage] != kNoSource) return false;
   if (defaults) {
     *defaults = PipeDefaults{};
@@ -119,7 +121,7 @@ inline Target plan(uint32_t iova, uint32_t stride, uint32_t surfaceW, uint32_t s
 inline uint32_t flushMask(const Target &prev, bool prevValid, const Target &next)
 {
   uint32_t mask = 0;
-  for (unsigned s = 0; s < 2; ++s) {
+  for (unsigned s = 0; s < kPanelLinks; ++s) {
     if (!prevValid) {
       mask |= kStageFlush[s];
       continue;
@@ -137,7 +139,7 @@ inline uint32_t flushMask(const Target &prev, bool prevValid, const Target &next
 template <class Hw>
 void program(Hw &hw, uint64_t ctlPa, const Target &prev, bool prevValid, const Target &next, const PipeDefaults &defs)
 {
-  for (unsigned s = 0; s < 2; ++s) {
+  for (unsigned s = 0; s < kPanelLinks; ++s) {
     const HalfTarget &p = prev.half[s];
     const HalfTarget &n = next.half[s];
     const bool wasActive = prevValid && p.active;
