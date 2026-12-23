@@ -3,6 +3,7 @@
 #pragma once
 #include "../shader_abi.h"
 
+#include <llvm/ADT/MapVector.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Metadata.h>
@@ -48,7 +49,7 @@ struct EntryPoint {
     llvm::Function *function;
     std::vector<Input> inputs;                         // absent ones left out
     std::vector<std::optional<Item>> outputs;          // by member of the returned structure; empty where absent
-    std::vector<std::pair<const llvm::GlobalVariable *, shader::SamplerState>> samplers;   // constexpr samplers
+    llvm::MapVector<const llvm::Value *, shader::SamplerState> samplers;         // constexpr samplers
     bool earlyFragmentTests = false;
     uint16_t threads[3] = {};                          // [[required_threads_per_threadgroup]]
     unsigned maxTotalThreads = 0;                      // [[max_total_threads_per_threadgroup]]
@@ -58,5 +59,6 @@ struct EntryPoint {
 };
 
 EntryPoint readEntryPoint(llvm::Module &);
+bool samplesIntegers(llvm::StringRef function);
 
 }  // namespace compiler

@@ -7,7 +7,7 @@
 
 namespace compiler {
 
-using llvm::cast, llvm::dyn_cast;
+using llvm::cast, llvm::dyn_cast, llvm::isa;
 
 namespace {
 
@@ -44,9 +44,30 @@ static shader::SamplerState plain(VkFilter filter) {
             .addressW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxAnisotropy = 1, .mipmapped = 1, .lodMax = 1000};
 }
 
-nir_def *Translator::plainSampler(VkFilter filter) {
-    auto *found = llvm::find(llvm::make_range(stage.constantSampler, stage.constantSampler + stage.constantSamplers), plain(filter));
-    return constantSampler(found - stage.constantSampler);
+static shader::SamplerState unfiltered(shader::SamplerState state) {
+    state.minFilter = state.magFilter = VK_FILTER_NEAREST;
+    state.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    return state;
+}
+
+// Which constexpr samplers the uses of one ask for: textures of integers are not filtered.
+static void addSamplers(const llvm::Value *sampler, const shader::SamplerState &state, llvm::function_ref<void(const shader::SamplerState &)> add) {
+    for (auto *user : sampler->users()) {
+        auto *call = dyn_cast<llvm::CallInst>(user);
+        if (isa<llvm::ConstantExpr>(user)) addSamplers(user, state, add);
+        else add(call && call->getCalledFunction() && samplesIntegers(call->getCalledFunction()->getName()) ? unfiltered(state) : state);
+    }
+}
+
+nir_def *Translator::constantSampler(const shader::SamplerState &state) {
+    auto *found = llvm::find(llvm::make_range(stage.constantSampler, stage.constantSampler + stage.constantSamplers), state);
+    return recordWords(stage.arguments.samplerOffset(16 + (found - stage.constantSampler)), 1);
+}
+nir_def *Translator::plainSampler(VkFilter filter) { return constantSampler(plain(filter)); }
+
+nir_def *Translator::samplerSlot(const llvm::Value *sampler, bool integers) {
+    auto constant = entry.samplers.find(sampler->stripPointerCasts());
+    return integers && constant != entry.samplers.end() ? constantSampler(unfiltered(constant->second)) : heapSlot(sampler);
 }
 
 // Every index has to be known before the first argument is read, because each one's place depends on the others.
@@ -74,10 +95,11 @@ void Translator::assignArguments() {
     }
     a.codedTextures = key.codedTextures & a.textures[0];
     std::vector<shader::SamplerState> samplers;
-    for (auto &[_, state] : entry.samplers) samplers.push_back(state);
-    if (a.codedTextures) samplers.push_back(plain(VK_FILTER_LINEAR));
+    auto add = [&](const shader::SamplerState &state) { if (!llvm::is_contained(samplers, state)) samplers.push_back(state); };
+    for (auto &[sampler, state] : entry.samplers) addSamplers(sampler, state, add);
+    if (a.codedTextures) add(plain(VK_FILTER_LINEAR));
     auto readsCube = [](const llvm::Function &f) { return !f.use_empty() && (f.getName().starts_with("air.read_texture_cube") || f.getName().starts_with("air.read_depth_cube")); };
-    if (llvm::any_of(module.functions(), readsCube)) samplers.push_back(plain(VK_FILTER_NEAREST));
+    if (llvm::any_of(module.functions(), readsCube)) add(plain(VK_FILTER_NEAREST));
     if (samplers.size() > 16) throw Refusal("The function has more than 16 constexpr samplers");
     llvm::copy(samplers, stage.constantSampler);
     stage.constantSamplers = samplers.size();

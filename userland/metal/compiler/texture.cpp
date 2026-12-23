@@ -143,8 +143,8 @@ Value sample(const Call &c) {
     auto source = [&](nir_tex_src_type kind, nir_def *x) { sources.push_back(nir_tex_src_for_ssa(kind, x)); };
     nir_def *slot = o.slot();
     source(nir_tex_src_texture_heap_offset, slot);
-    source(nir_tex_src_sampler_heap_offset, o.slot());
-    if (s.depth) o.skip();
+    source(nir_tex_src_sampler_heap_offset, c.t.samplerSlot(o.peek(), samplesIntegers(c.call.getCalledFunction()->getName())));
+    o.skip(s.depth ? 2 : 1);
     nir_def *coordinate = nir_f2f32(b, o.next());
     if (s.array) coordinate = append(b, coordinate, nir_u2f32(b, o.index()));
     source(nir_tex_src_coord, coordinate);

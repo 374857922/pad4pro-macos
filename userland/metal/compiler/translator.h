@@ -75,6 +75,7 @@ public:
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
+    nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
 
@@ -117,7 +118,7 @@ private:
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
     void output(const Item &, const Value &, llvm::Type *);
     void outputVariable(unsigned location, glsl_base_type, nir_def *, unsigned index = 0);
-    nir_def *constantSampler(unsigned n) { return recordWords(stage.arguments.samplerOffset(16 + n), 1); }
+    nir_def *constantSampler(const shader::SamplerState &);                // one that assignArguments foresaw
 
     const llvm::Module &module;
     nir_shader *shader = nullptr;

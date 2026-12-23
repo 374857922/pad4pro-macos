@@ -194,8 +194,7 @@ nir_constant *Translator::initializer(const llvm::Constant *c) {
 }
 
 nir_def *Translator::global(const llvm::GlobalVariable *g) {
-    for (unsigned i = 0; i < entry.samplers.size(); ++i)
-        if (entry.samplers[i].first == g) return nir_u2u64(&b, constantSampler(i));
+    if (auto found = entry.samplers.find(g); found != entry.samplers.end()) return nir_u2u64(&b, constantSampler(found->second));
     auto &variable = globals[g];
     if (!variable) {
         const bool threadgroup = g->getAddressSpace() == Threadgroup, computed = !threadgroup && !g->isConstant() && !entry.constructors.empty();
