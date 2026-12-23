@@ -106,11 +106,9 @@ fastboot reboot
 
 ## 为什么同一 Apple 账户的设备之间无法使用隔空投送
 
-未登录 Apple 账户时，隔空投送可以使用公开的 Bonjour 发现路径。macOS 27.3 中，登录同一 Apple 账户的设备会优先使用 Rapport/IDS 的 AppService 路径。要把这台平板注册到 Apple 的生产 IDS，需要由 SEP 提供硬件保护的 BAA 或 Device Attestation 证书链。
+登录同一个 Apple 账户的设备之间，macOS 27.3 的隔空投送要求本机先向 Apple 的服务器注册为该账户的设备。注册需要安全隔区出具的出厂硬件证明，这台平板没有安全隔区，服务器会拒绝（`ServerRegistrationUnsupported`，状态 `6001`），本机的设置改变不了这个结果。
 
-这台平板没有 Apple SEP，因此 `SecKeyCopySystemKey` 无法提供工厂硬件证明，IDS 服务会以 `ServerRegistrationUnsupported` 状态 `6001` 拒绝注册。平板没有进入 IDS 云端设备列表时，Rapport 不会把它提升为同账号活跃设备，现代同账号隔空投送路径也就无法建立会话。
-
-本项目的软件参考密钥支持可以避免 `identityservicesd` 崩溃，并保持未登录时的 Bonjour 隔空投送路径可用，但无法生成 Apple 工厂签发的硬件证明链。因此，系统设置或本地生成的软件密钥不能消除这个服务端限制。需要保持 Apple 账户登录时，请使用 LocalSend 或 SMB 等网络传输工具，或者退出登录后使用隔空投送。
+对方登录的是另一个 Apple 账户，或者平板退出了 Apple 账户时，不需要这项注册，以“所有人”模式经 6 位配对码可以互传。要在自己的设备之间传文件又不想退出账户，请使用文件共享（SMB）或 LocalSend。
 
 ## 装完和原生 macOS 有哪些设置不同
 
