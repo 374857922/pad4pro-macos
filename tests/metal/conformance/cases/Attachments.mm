@@ -25,7 +25,7 @@ bool inside(MTLScissorRect area, int x, int y) {
 CASE("pass.clear-without-drawing") {
     // Of every renderable format, at a size that is not whole tiles.
     for (const PixelFormat &tested : pixelFormats()) {
-        if (!tested.can('R')) continue;
+        if (!tested.has('R')) continue;
         expect::Kind kind = tested.format.kind;
         expect::Texel value = kind == expect::Kind::Uint    ? expect::Texel{3, 2, 1, 1}
                               : kind == expect::Kind::Sint  ? expect::Texel{-3, 2, -1, 1}
@@ -138,10 +138,7 @@ fragment Image spoil() { return {float4(-1)}; }
         return pipeline(descriptor);
     };
     NSArray<id<MTLRenderPipelineState>> *states = @[drawing(@"write"), drawing(@"show"), drawing(@"spoil")];
-    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-    descriptor.depthCompareFunction = MTLCompareFunctionLessEqual;
-    descriptor.depthWriteEnabled = YES;
-    id<MTLDepthStencilState> nearest = [device newDepthStencilStateWithDescriptor:descriptor];
+    id<MTLDepthStencilState> nearest = depthTest(MTLCompareFunctionLessEqual, true);
     auto memoryless = [](MTLPixelFormat format) {
         MTLTextureDescriptor *descriptor = textureDescriptor(format, 300, 200, MTLTextureUsageRenderTarget);
         descriptor.storageMode = MTLStorageModeMemoryless;

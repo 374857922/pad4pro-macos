@@ -88,9 +88,11 @@ kernel void run(constant Table &table [[buffer(0)]], uint at [[thread_position_i
         [images addObject:solid(float(i + 1))];
         entries->images[i] = images[i].gpuResourceID;
     }
-    NSArray<id<MTLSamplerState>> *samplers = @[argumentSampler(MTLSamplerAddressModeClampToEdge), argumentSampler(MTLSamplerAddressModeClampToZero)];
-    entries->samplers[0] = samplers[0].gpuResourceID;
-    entries->samplers[1] = samplers[1].gpuResourceID;
+    // Neither the memory nor the encoder keeps a sampler alive.
+    NS_VALID_UNTIL_END_OF_SCOPE id<MTLSamplerState> edge = argumentSampler(MTLSamplerAddressModeClampToEdge);
+    NS_VALID_UNTIL_END_OF_SCOPE id<MTLSamplerState> zero = argumentSampler(MTLSamplerAddressModeClampToZero);
+    entries->samplers[0] = edge.gpuResourceID;
+    entries->samplers[1] = zero.gpuResourceID;
     id<MTLTexture> out = texture(textureDescriptor(MTLPixelFormatRGBA32Float, 16, 16, anyUse));
     entries->out = out.gpuResourceID;
     entries->scale = 0.5;
@@ -133,7 +135,8 @@ fragment float4 f(Out in [[stage_in]], constant Arguments &given [[buffer(4)]]) 
     [arguments setArgumentBuffer:table startOffset:0 arrayElement:1];
     [arguments setBuffer:out offset:16 atIndex:3];
     for (NSUInteger i = 0; i < 4; i++) [arguments setTexture:images[i] atIndex:10 + i];
-    [arguments setSamplerState:argumentSampler(MTLSamplerAddressModeClampToEdge) atIndex:20];
+    NS_VALID_UNTIL_END_OF_SCOPE id<MTLSamplerState> how = argumentSampler(MTLSamplerAddressModeClampToEdge);
+    [arguments setSamplerState:how atIndex:20];
     [arguments setBuffer:scale offset:8 atIndex:1];
     *static_cast<float *>([arguments constantDataAtIndex:0]) = 0.25;
     NSUInteger second = arguments.encodedLength;

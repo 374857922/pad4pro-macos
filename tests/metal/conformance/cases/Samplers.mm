@@ -7,10 +7,12 @@ static_assert(MTLSamplerAddressModeClampToBorderColor == unsigned(expect::ClampT
 
 namespace {
 
-// Looks a texture up at each of the points and returns the colours. The lookup is an MSL expression over image, how and point.
+// Looks a texture up at each of the points and returns the colours. The lookup is an MSL expression over image, how and point, and
+// written, a sampler of the shader's own.
 std::vector<Color> look(NSString *imageType, NSString *lookup, id<MTLTexture> image, id<MTLSamplerState> how,
                         const std::vector<Color> &points) {
     id<MTLComputePipelineState> state = kernel([[@R"metal(
+constexpr sampler written(filter::linear, s_address::mirrored_repeat, t_address::clamp_to_zero);
 kernel void run(IMAGE image [[texture(0)]], sampler how [[sampler(0)]], constant float4 *points [[buffer(0)]],
                 device float4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
     float4 point = points[at];
@@ -59,7 +61,7 @@ void compare(NSString *what, const std::vector<Color> &points, const std::vector
             return mismatch(@"%@ at %@: %@, not %@", what, text(points[i]), text(seen[i]), text(wanted[i]));
 }
 
-// Points over three repeats of the image, an eighth of a texel away from where nearest changes its mind.
+// Points over three repeats of the image, a sixteenth of a texel or more from where a filter turns to another texel.
 std::vector<Color> spread() {
     std::vector<Color> points;
     for (int i = 0; i < 24 * 8; i++) {
@@ -310,7 +312,5 @@ CASE("sampler.written-in-the-shader") {
     for (Color point : points)
         wanted.push_back(filtered(expect::linear(expect::MirrorRepeat, point[0], side), expect::linear(expect::ClampToZero, point[1], side), {}));
     compare(@"constexpr", points,
-            look(@"texture2d<float>",
-                 @"image.sample(sampler(filter::linear, s_address::mirrored_repeat, t_address::clamp_to_zero), point.xy)", image,
-                 sampler(^(MTLSamplerDescriptor *) {}), points), wanted, 0.3f);
+            look(@"texture2d<float>", @"image.sample(written, point.xy)", image, sampler(^(MTLSamplerDescriptor *) {}), points), wanted, 0.3f);
 }

@@ -111,12 +111,14 @@ CASE("protocol.device-and-queue", 240) {
 }
 
 CASE("protocol.encoders", 240) {
-    id<MTLParallelRenderCommandEncoder> parallel = [[queue commandBuffer] parallelRenderCommandEncoderWithDescriptor:passTo(target(4, 4))];
-    inspectAll({{@"render encoder", [[queue commandBuffer] renderCommandEncoderWithDescriptor:passTo(target(4, 4))],
-                 @protocol(MTLRenderCommandEncoder)},
-                {@"compute encoder", [[queue commandBuffer] computeCommandEncoder], @protocol(MTLComputeCommandEncoder)},
-                {@"blit encoder", [[queue commandBuffer] blitCommandEncoder], @protocol(MTLBlitCommandEncoder)},
+    id<MTLCommandEncoder> render = [[queue commandBuffer] renderCommandEncoderWithDescriptor:passTo(target(4, 4))];
+    id<MTLCommandEncoder> compute = [[queue commandBuffer] computeCommandEncoder], blit = [[queue commandBuffer] blitCommandEncoder];
+    id<MTLCommandEncoder> parallel = [[queue commandBuffer] parallelRenderCommandEncoderWithDescriptor:passTo(target(4, 4))];
+    inspectAll({{@"render encoder", render, @protocol(MTLRenderCommandEncoder)},
+                {@"compute encoder", compute, @protocol(MTLComputeCommandEncoder)},
+                {@"blit encoder", blit, @protocol(MTLBlitCommandEncoder)},
                 {@"parallel encoder", parallel, @protocol(MTLParallelRenderCommandEncoder)}});
+    for (id<MTLCommandEncoder> encoder in @[render, compute, blit, parallel]) [encoder endEncoding];   // or Metal aborts when it goes
 }
 
 CASE("protocol.resources", 240) {

@@ -72,12 +72,21 @@ id<MTLRenderPipelineState> sampling(NSString *source, NSUInteger samples, void (
 }  // namespace
 
 CASE("msaa.counts") {
-    // The Metal feature set tables give every GPU 1 and 4 samples; a count the device names has to be one it draws with.
+    // The Metal feature set tables give every GPU 1 and 4 samples; what the device names, count or format, it draws with.
     expect([device supportsTextureSampleCount:1] && [device supportsTextureSampleCount:4], @"1 or 4 samples are not supported");
-    for (NSUInteger samples : sampleCounts()) {
-        sampling(drawShape, samples);
-        multisampled(16, 16, samples);
-    }
+    std::vector<MTLPixelFormat> formats = {MTLPixelFormatRGBA16Float};
+    if (device.supports32BitMSAA) formats.push_back(MTLPixelFormatRGBA32Float);
+    for (NSUInteger samples : sampleCounts())
+        for (MTLPixelFormat format : formats) {
+            id<MTLRenderPipelineState> state = sampling(drawShape, samples, ^(MTLRenderPipelineDescriptor *descriptor) {
+                descriptor.colorAttachments[0].pixelFormat = format;
+            });
+            id<MTLTexture> image = multisampled(32, 32, samples, format);
+            render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) { drawTriangle(encoder, state); });
+            std::vector<Color> stored = samplesOf(image);
+            expect(stored[(10 * 32 + 10) * samples + samples - 1][0] == 1 && stored[samples - 1][0] == 0, @"%lu samples of %s are not drawn",
+                   samples, formatOf(format).name);
+        }
 }
 
 CASE("msaa.coverage-and-resolve") {
@@ -234,9 +243,7 @@ fragment Out f(uint sample [[sample_id]]) { return {(float(sample) + 1) / 16}; }
         descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
         descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     });
-    MTLDepthStencilDescriptor *writing = [MTLDepthStencilDescriptor new];
-    writing.depthWriteEnabled = YES;
-    id<MTLDepthStencilState> always = [device newDepthStencilStateWithDescriptor:writing];
+    id<MTLDepthStencilState> always = depthTest(MTLCompareFunctionAlways, true);
     struct {
         MTLMultisampleDepthResolveFilter filter;
         float want;
@@ -244,9 +251,8 @@ fragment Out f(uint sample [[sample_id]]) { return {(float(sample) + 1) / 16}; }
                    {MTLMultisampleDepthResolveFilterMax, 4 / 16.f}};
     for (auto &tested : filters) {
         id<MTLTexture> resolved = target(20, 20, MTLPixelFormatDepth32Float);
-        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.depthAttachment.texture = multisampled(20, 20, 4, MTLPixelFormatDepth32Float);
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        MTLRenderPassDescriptor *pass = withDepth([MTLRenderPassDescriptor renderPassDescriptor],
+                                                  multisampled(20, 20, 4, MTLPixelFormatDepth32Float), 1);
         pass.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
         pass.depthAttachment.resolveTexture = resolved;
         pass.depthAttachment.depthResolveFilter = tested.filter;

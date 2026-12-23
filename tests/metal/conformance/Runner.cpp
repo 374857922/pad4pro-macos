@@ -56,6 +56,12 @@ Outcome judge(const std::string &reports, const std::string &output, int status,
     return {false, reason};
 }
 
+time_t uptime() {                                          // which nobody sets while a case runs
+    timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec;
+}
+
 bool closedPipe(int (&ends)[2]) {
     if (pipe(ends)) return false;
     for (int end : ends) fcntl(end, F_SETFD, FD_CLOEXEC);
@@ -94,9 +100,9 @@ Outcome runApart(const std::vector<std::string> &arguments, int seconds) {
     if (error) return {false, strerror(error)};
 
     Stream streams[] = {{reports[0]}, {output[0]}};
-    const time_t deadline = time(nullptr) + seconds;
+    const time_t deadline = uptime() + seconds;
     bool ended = false;
-    while (!ended && time(nullptr) < deadline) {
+    while (!ended && uptime() < deadline) {
         pollfd waits[] = {{streams[0].descriptor, POLLIN, 0}, {streams[1].descriptor, POLLIN, 0}};
         if (poll(waits, 2, 50) > 0)
             for (int i = 0; i < 2; i++)

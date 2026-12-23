@@ -20,11 +20,11 @@ inline float4 cover(uint corner, float depth = 0) {
 const std::vector<PixelFormat> &pixelFormats() {
     static const std::vector<PixelFormat> all = [] {
         std::vector<PixelFormat> formats = {
-#define PIXEL_FORMAT(name, bytes, kind, uses, ...) {MTLPixelFormat##name, {#name, bytes, expect::Kind::kind, {__VA_ARGS__}}, uses},
+#define PIXEL_FORMAT(name, bytes, kind, traits, ...) {MTLPixelFormat##name, {#name, bytes, expect::Kind::kind, {__VA_ARGS__}}, traits},
 #include "expect/PixelFormats.def"
         };
-        for (auto [family, use] : {std::pair{MTLGPUFamilyApple2, '2'}, {MTLGPUFamilyApple3, '3'}})
-            if (![device supportsFamily:family]) std::erase_if(formats, [=](const PixelFormat &format) { return format.can(use); });
+        for (auto [family, trait] : {std::pair{MTLGPUFamilyApple2, '2'}, {MTLGPUFamilyApple3, '3'}})
+            if (![device supportsFamily:family]) std::erase_if(formats, [=](const PixelFormat &format) { return format.has(trait); });
         return formats;
     }();
     return all;
@@ -125,6 +125,21 @@ MTLRenderPassDescriptor *passTo(id<MTLTexture> texture, MTLClearColor clear) {
     return pass;
 }
 
+MTLRenderPassDescriptor *withDepth(MTLRenderPassDescriptor *pass, id<MTLTexture> depth, double clear) {
+    pass.depthAttachment.texture = depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    pass.depthAttachment.clearDepth = clear;
+    return pass;
+}
+
+id<MTLDepthStencilState> depthTest(MTLCompareFunction compare, bool writes) {
+    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
+    descriptor.depthCompareFunction = compare;
+    descriptor.depthWriteEnabled = writes;
+    return [device newDepthStencilStateWithDescriptor:descriptor];
+}
+
 void finish(id<MTLCommandBuffer> commands) {
     [commands commit];
     [commands waitUntilCompleted];
@@ -171,6 +186,19 @@ void dispatch(id<MTLComputePipelineState> pipeline, MTLSize threads, void (^bind
                                                            : MTLSizeMake(MIN(pipeline.maxTotalThreadsPerThreadgroup, 64), 1, 1);
         [encoder dispatchThreads:threads threadsPerThreadgroup:group];
     });
+}
+
+void multiplyAdd(id<MTLCommandBuffer> commands, id<MTLBuffer> word, uint32_t factor, uint32_t added) {
+    static id<MTLComputePipelineState> state = kernel(@R"metal(
+kernel void run(device uint &word [[buffer(0)]], constant uint2 &by [[buffer(1)]]) { word = word * by.x + by.y; }
+)metal");
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    uint32_t by[] = {factor, added};
+    [encoder setComputePipelineState:state];
+    [encoder setBuffer:word offset:0 atIndex:0];
+    [encoder setBytes:by length:8 atIndex:1];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
 }
 
 static MTLSize levelSize(id<MTLTexture> texture, NSUInteger level) {

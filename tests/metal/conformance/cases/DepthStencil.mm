@@ -16,15 +16,6 @@ id<MTLRenderPipelineState> sheetPipeline(MTLPixelFormat depth, MTLPixelFormat st
     });
 }
 
-MTLRenderPassDescriptor *passWith(id<MTLTexture> color, id<MTLTexture> depth, double clear) {
-    MTLRenderPassDescriptor *pass = passTo(color);
-    pass.depthAttachment.texture = depth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionStore;
-    pass.depthAttachment.clearDepth = clear;
-    return pass;
-}
-
 // Every texel of a depth or stencil texture, as a shader reads it.
 std::vector<uint32_t> sampled(id<MTLTexture> texture, bool stencil) {
     static id<MTLLibrary> readers = library(@R"metal(
@@ -67,13 +58,10 @@ CASE("depth.compare-functions") {
     const float stored = 0.5, incoming[] = {0.25, 0.5, 0.75};
     for (unsigned function = 0; function < 8; function++)
         for (bool writes : {false, true}) {
-            MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-            descriptor.depthCompareFunction = MTLCompareFunction(function);
-            descriptor.depthWriteEnabled = writes;
-            id<MTLDepthStencilState> test = [device newDepthStencilStateWithDescriptor:descriptor];
+            id<MTLDepthStencilState> test = depthTest(MTLCompareFunction(function), writes);
             for (float z : incoming) {
                 id<MTLTexture> color = target(4, 4), depth = target(4, 4, MTLPixelFormatDepth32Float);
-                render(passWith(color, depth, stored), ^(id<MTLRenderCommandEncoder> encoder) {
+                render(withDepth(passTo(color), depth, stored), ^(id<MTLRenderCommandEncoder> encoder) {
                     [encoder setRenderPipelineState:state];
                     [encoder setDepthStencilState:test];
                     [encoder setVertexBytes:&z length:4 atIndex:0];
@@ -94,15 +82,12 @@ CASE("depth.formats") {
         double step;
     } formats[] = {{MTLPixelFormatDepth16Unorm, "Depth16Unorm", 1 / 65535.}, {MTLPixelFormatDepth32Float, "Depth32Float", 1e-6},
                    {MTLPixelFormatDepth32Float_Stencil8, "Depth32Float_Stencil8", 1e-6}};
-    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-    descriptor.depthCompareFunction = MTLCompareFunctionGreater;
-    descriptor.depthWriteEnabled = YES;
-    id<MTLDepthStencilState> greater = [device newDepthStencilStateWithDescriptor:descriptor];
+    id<MTLDepthStencilState> greater = depthTest(MTLCompareFunctionGreater, true);
     for (auto &tested : formats) {
         bool stencil = tested.format == MTLPixelFormatDepth32Float_Stencil8;
         id<MTLRenderPipelineState> state = sheetPipeline(tested.format, stencil ? tested.format : MTLPixelFormatInvalid);
         id<MTLTexture> depth = target(64, 32, tested.format);
-        MTLRenderPassDescriptor *pass = passWith(target(64, 32), depth, 0.3);
+        MTLRenderPassDescriptor *pass = withDepth(passTo(target(64, 32)), depth, 0.3);
         if (stencil) pass.stencilAttachment.texture = depth;
         render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
             const float z = 0.7f;
@@ -142,12 +127,9 @@ struct Out {
 };
 fragment Out f(float4 position [[position]]) { return {float4(1), position.x / 64}; }
 )metal");
-    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-    descriptor.depthCompareFunction = MTLCompareFunctionLess;
-    descriptor.depthWriteEnabled = YES;
-    id<MTLDepthStencilState> less = [device newDepthStencilStateWithDescriptor:descriptor];
+    id<MTLDepthStencilState> less = depthTest(MTLCompareFunctionLess, true);
     id<MTLTexture> color = target(64, 4), depth = target(64, 4, MTLPixelFormatDepth32Float);
-    render(passWith(color, depth, 0.5), ^(id<MTLRenderCommandEncoder> encoder) {
+    render(withDepth(passTo(color), depth, 0.5), ^(id<MTLRenderCommandEncoder> encoder) {
         const float z = 0.9f;                              // which alone would hide everything
         [encoder setRenderPipelineState:state];
         [encoder setDepthStencilState:less];
@@ -174,11 +156,9 @@ vertex float4 v(uint id [[vertex_id]], constant float &depth [[buffer(0)]]) { re
     return 1;
 }
 )metal");
-    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-    descriptor.depthCompareFunction = MTLCompareFunctionLess;
-    id<MTLDepthStencilState> less = [device newDepthStencilStateWithDescriptor:descriptor];
+    id<MTLDepthStencilState> less = depthTest(MTLCompareFunctionLess, false);
     id<MTLBuffer> count = buffer(4);
-    render(passWith(target(16, 16), target(16, 16, MTLPixelFormatDepth32Float), 0.5), ^(id<MTLRenderCommandEncoder> encoder) {
+    render(withDepth(passTo(target(16, 16)), target(16, 16, MTLPixelFormatDepth32Float), 0.5), ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
         [encoder setDepthStencilState:less];
         [encoder setFragmentBuffer:count offset:0 atIndex:0];
@@ -202,7 +182,7 @@ CASE("stencil.operations", 60) {
             id<MTLDepthStencilState> test = [device newDepthStencilStateWithDescriptor:descriptor];
             for (uint8_t stored : before) {
                 id<MTLTexture> color = target(6, 1), stencil = target(6, 1, format);
-                MTLRenderPassDescriptor *pass = passWith(color, stencil, 0.5);
+                MTLRenderPassDescriptor *pass = withDepth(passTo(color), stencil, 0.5);
                 pass.stencilAttachment.texture = stencil;
                 pass.stencilAttachment.loadAction = MTLLoadActionClear;
                 pass.stencilAttachment.storeAction = MTLStoreActionStore;
@@ -249,7 +229,7 @@ fragment float4 f() { return 1; }
     MTLTextureDescriptor *image = textureDescriptor(format, 64, 64, anyUse & ~MTLTextureUsageShaderWrite);
     image.usage |= MTLTextureUsagePixelFormatView;
     id<MTLTexture> stencil = texture(image);
-    MTLRenderPassDescriptor *pass = passWith(target(64, 64), stencil, 1);
+    MTLRenderPassDescriptor *pass = withDepth(passTo(target(64, 64)), stencil, 1);
     pass.stencilAttachment.texture = stencil;
     pass.stencilAttachment.loadAction = MTLLoadActionClear;
     pass.stencilAttachment.storeAction = MTLStoreActionStore;

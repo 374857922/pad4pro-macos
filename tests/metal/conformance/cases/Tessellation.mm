@@ -26,19 +26,21 @@ struct Out {
 fragment float4 f(Out in [[stage_in]]) { return float4(in.place, in.tag, 1); }
 )metal";
 
+id<MTLBuffer> halves(const std::vector<__fp16> &values) { return buffer(values); }
+
 struct Drawing {
     bool quads;
     MTLTessellationPartitionMode partition;
     std::vector<Float2> corners;                      // of all patches
     std::vector<uint16_t> indices;                         // into the corners, or none
-    std::vector<__fp16> factors;                           // six for a quad, four for a triangle
+    id<MTLBuffer> factors;                                 // six halves for a quad, four for a triangle
     float factorScale = 1;
 };
 
 // Draws patches with additive blending and returns place, tag and count of what each pixel got.
 id<MTLTexture> draw(const Drawing &drawing) {
     static id<MTLLibrary> functions = library(patches);
-    NSUInteger corners = drawing.quads ? 4 : 3, perPatch = drawing.quads ? 6 : 4, count = drawing.factors.size() / perPatch;
+    NSUInteger corners = drawing.quads ? 4 : 3, perPatch = drawing.quads ? 6 : 4, count = drawing.factors.length / 2 / perPatch;
     MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
     descriptor.vertexFunction = function(functions, drawing.quads ? @"quad" : @"triangle_");
     descriptor.tessellationPartitionMode = drawing.partition;
@@ -62,7 +64,7 @@ id<MTLTexture> draw(const Drawing &drawing) {
     id<MTLRenderPipelineState> state = pipeline(descriptor);
     std::vector<float> tags;
     for (NSUInteger i = 0; i < count; i++) tags.push_back(float(i + 1));
-    id<MTLBuffer> places = buffer(drawing.corners), tagged = buffer(tags), factors = buffer(drawing.factors);
+    id<MTLBuffer> places = buffer(drawing.corners), tagged = buffer(tags), factors = drawing.factors;
     id<MTLBuffer> indices = drawing.indices.empty() ? nil : buffer(drawing.indices);
     float scale = drawing.factorScale;
     id<MTLTexture> image = target(64, 64);
@@ -88,7 +90,7 @@ CASE("tessellation.patches-without-holes") {
     for (MTLTessellationPartitionMode partition : {MTLTessellationPartitionModeInteger, MTLTessellationPartitionModePow2,
                                                    MTLTessellationPartitionModeFractionalOdd, MTLTessellationPartitionModeFractionalEven}) {
         id<MTLTexture> image = draw({true, partition, {{0, 0}, {32, 0}, {32, 64}, {0, 64}, {32, 0}, {64, 0}, {64, 64}, {32, 64}}, {},
-                                     {3, 5, 4, 7, 6, 2, 4, 1, 8, 3, 2.5, 5}});
+                                     halves({3, 5, 4, 7, 6, 2, 4, 1, 8, 3, 2.5, 5})});
         expectPixels(image, [NSString stringWithFormat:@"partition mode %lu", partition], ^Color(int x, int y) {
             return {x + 0.5f, y + 0.5f, x < 32 ? 1.f : 102, 1};
         }, 0.02f);
@@ -98,7 +100,7 @@ CASE("tessellation.patches-without-holes") {
 CASE("tessellation.triangles-and-culling") {
     // A square of two triangles from indexed corners; a third patch has an edge factor of zero, so it is not there.
     id<MTLTexture> image = draw({false, MTLTessellationPartitionModeInteger, {{0, 0}, {64, 0}, {0, 64}, {64, 64}},
-                                 {0, 1, 2, 1, 3, 2, 0, 1, 3}, {4, 4, 4, 5, 4, 4, 4, 1, 4, 0, 4, 4}});
+                                 {0, 1, 2, 1, 3, 2, 0, 1, 3}, halves({4, 4, 4, 5, 4, 4, 4, 1, 4, 0, 4, 4})});
     std::vector<Color> drawn = colors(image);
     for (int i = 0; i < 64 * 64; i++) {
         int x = i % 64, y = i / 64;
@@ -110,18 +112,17 @@ CASE("tessellation.triangles-and-culling") {
 }
 
 CASE("tessellation.factors-from-a-kernel") {
-    // The usual way: a kernel computes the factors, scaled when they are used.
+    // The usual way: a kernel computes the factors, which the CPU never sees, and they are scaled when they are used.
     id<MTLComputePipelineState> state = kernel(@R"metal(
 kernel void run(device MTLQuadTessellationFactorsHalf &factors [[buffer(0)]]) {
     for (int i = 0; i < 4; i++) factors.edgeTessellationFactor[i] = 8;
     factors.insideTessellationFactor[0] = factors.insideTessellationFactor[1] = 8;
 }
 )metal");
-    id<MTLBuffer> factors = buffer(sizeof(MTLQuadTessellationFactorsHalf));
+    id<MTLBuffer> factors = buffer(sizeof(MTLQuadTessellationFactorsHalf), MTLResourceStorageModePrivate);
     dispatch(state, MTLSizeMake(1, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) { [encoder setBuffer:factors offset:0 atIndex:0]; });
-    const __fp16 *values = contents<__fp16>(factors);
-    Drawing drawing = {true, MTLTessellationPartitionModeInteger, {{0, 0}, {64, 0}, {64, 64}, {0, 64}}, {}, {values, values + 6}, 0.25};
-    expectPixels(draw(drawing), @"scaled by a quarter", ^Color(int x, int y) { return {x + 0.5f, y + 0.5f, 1, 1}; }, 0.02f);
+    id<MTLTexture> image = draw({true, MTLTessellationPartitionModeInteger, {{0, 0}, {64, 0}, {64, 64}, {0, 64}}, {}, factors, 0.25});
+    expectPixels(image, @"scaled by a quarter", ^Color(int x, int y) { return {x + 0.5f, y + 0.5f, 1, 1}; }, 0.02f);
 }
 
 CASE("tessellation.where-the-vertices-are") {
@@ -139,7 +140,7 @@ fragment float4 f() { return 1; }
     MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
     descriptor.tessellationPartitionMode = MTLTessellationPartitionModeInteger;
     id<MTLRenderPipelineState> state = pipeline(descriptor);
-    id<MTLBuffer> seen = buffer(7 * 4), factors = buffer(std::vector<__fp16>(6, 5));
+    id<MTLBuffer> seen = buffer(7 * 4), factors = halves({5, 5, 5, 5, 5, 5});
     render(passTo(target(64, 64)), ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
         [encoder setVertexBuffer:seen offset:0 atIndex:0];

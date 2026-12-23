@@ -84,7 +84,7 @@ CASE("indirect-commands.draws-from-the-gpu") {
     id<MTLRenderPipelineState> state = tilePipeline();
     id<MTLLibrary> functions = library(@R"metal(
 struct Commands { command_buffer list; };
-kernel void run(constant Commands &commands [[buffer(0)]], device uint *numbers [[buffer(1)]], device float *values [[buffer(2)]],
+kernel void run(device Commands &commands [[buffer(0)]], device uint *numbers [[buffer(1)]], device float *values [[buffer(2)]],
                 device uint *range [[buffer(3)]], uint at [[thread_position_in_grid]]) {
     render_command command(commands.list, at);
     command.reset();

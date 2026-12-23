@@ -19,19 +19,7 @@ fragment float4 f(constant float4 &color [[buffer(0)]]) { return color; }
 )metal";
 
 MTLRenderPassDescriptor *depthPass(id<MTLTexture> depth, double clear) {
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.depthAttachment.texture = depth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionStore;
-    pass.depthAttachment.clearDepth = clear;
-    return pass;
-}
-
-id<MTLDepthStencilState> depthState(MTLCompareFunction compare, bool writes) {
-    MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
-    descriptor.depthCompareFunction = compare;
-    descriptor.depthWriteEnabled = writes;
-    return [device newDepthStencilStateWithDescriptor:descriptor];
+    return withDepth([MTLRenderPassDescriptor renderPassDescriptor], depth, clear);
 }
 
 id<MTLRenderPipelineState> depthOnly(NSString *source) {
@@ -119,7 +107,7 @@ CASE("raster.scissor") {
 
 CASE("raster.viewport-and-depth-range") {
     id<MTLRenderPipelineState> state = depthOnly(sheet);
-    id<MTLDepthStencilState> always = depthState(MTLCompareFunctionAlways, true);
+    id<MTLDepthStencilState> always = depthTest(MTLCompareFunctionAlways, true);
     MTLViewport viewports[] = {{0, 0, 32, 64, 0, 1}, {32, 0, 32, 32, 0.25, 0.75}, {32, 32, 16, 32, 1, 0}, {50, 40, 5, 7, 0.5, 0.5}};
     __block std::vector<MTLViewport> used(viewports, viewports + 4);
     id<MTLTexture> depth = target(64, 64, MTLPixelFormatDepth32Float);
@@ -299,7 +287,7 @@ vertex float4 v(uint id [[vertex_id]]) {
 
 CASE("raster.depth-clip-and-clamp") {
     id<MTLRenderPipelineState> state = depthOnly(ramp);
-    id<MTLDepthStencilState> always = depthState(MTLCompareFunctionAlways, true);
+    id<MTLDepthStencilState> always = depthTest(MTLCompareFunctionAlways, true);
     for (MTLDepthClipMode mode : {MTLDepthClipModeClip, MTLDepthClipModeClamp}) {
         id<MTLTexture> depth = target(64, 64, MTLPixelFormatDepth32Float);
         render(depthPass(depth, 0.5), ^(id<MTLRenderCommandEncoder> encoder) {
@@ -321,7 +309,7 @@ CASE("raster.depth-clip-and-clamp") {
 
 CASE("raster.depth-bias") {
     id<MTLRenderPipelineState> level = depthOnly(sheet), slope = depthOnly(ramp);
-    id<MTLDepthStencilState> always = depthState(MTLCompareFunctionAlways, true);
+    id<MTLDepthStencilState> always = depthTest(MTLCompareFunctionAlways, true);
     struct {
         bool sloped;
         float constant, slope, clamp;

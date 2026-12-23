@@ -42,19 +42,6 @@ void spin(id<MTLCommandBuffer> commands, NSUInteger times = 1) {
     encode(commands, rounds, 4096 * times);
 }
 
-void add(id<MTLCommandBuffer> commands, id<MTLBuffer> word, uint32_t factor, uint32_t added) {
-    static id<MTLComputePipelineState> state = kernel(@R"metal(
-kernel void run(device uint &word [[buffer(0)]], constant uint2 &by [[buffer(1)]]) { word = word * by.x + by.y; }
-)metal");
-    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
-    uint32_t by[] = {factor, added};
-    [encoder setComputePipelineState:state];
-    [encoder setBuffer:word offset:0 atIndex:0];
-    [encoder setBytes:by length:8 atIndex:1];
-    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-    [encoder endEncoding];
-}
-
 }  // namespace
 
 CASE("commands.callback-order") {
@@ -122,13 +109,13 @@ CASE("commands.order-of-enqueue") {
     id<MTLCommandBuffer> first = [queue commandBuffer], second = [queue commandBuffer], third = [queue commandBuffer];
     [first enqueue];
     [second enqueue];
-    add(third, word, 10, 3);
-    add(second, word, 10, 2);
+    multiplyAdd(third, word, 10, 3);
+    multiplyAdd(second, word, 10, 2);
     [third commit];
     [second commit];
     usleep(20000);
     expect(contents<uint32_t>(word)[0] == 0, @"a buffer ran before one enqueued earlier");
-    add(first, word, 10, 1);
+    multiplyAdd(first, word, 10, 1);
     [first commit];
     [third waitUntilCompleted];
     expect(contents<uint32_t>(word)[0] == 123, @"they ran as %u, not 123", contents<uint32_t>(word)[0]);
@@ -143,7 +130,7 @@ CASE("commands.many-in-flight") {
     for (uint32_t i = 0; i < 300; i++) {
         @autoreleasepool {
             id<MTLCommandBuffer> commands = [small commandBuffer];   // waits for room
-            add(commands, word, 1, 1);
+            multiplyAdd(commands, word, 1, 1);
             dispatch_group_enter(group);
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
                 id<MTLCommandBuffer> next = [queue commandBuffer];
@@ -196,7 +183,7 @@ CASE("commands.labels-and-groups") {
     submit(^(id<MTLCommandBuffer> commands) {
         commands.label = @"commands";
         [commands pushDebugGroup:@"group"];
-        add(commands, word, 0, 5);
+        multiplyAdd(commands, word, 0, 5);
         id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
         encoder.label = @"copy";
         [encoder pushDebugGroup:@"inner"];

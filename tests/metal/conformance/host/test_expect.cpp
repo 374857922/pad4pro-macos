@@ -19,7 +19,7 @@ using namespace expect;
 static bool near(double a, double b, double tolerance = 1e-6) { return std::fabs(a - b) <= tolerance; }
 
 static const std::map<std::string, Format> formats = {
-#define PIXEL_FORMAT(name, bytes, kind, uses, ...) {#name, {#name, bytes, Kind::kind, {__VA_ARGS__}}},
+#define PIXEL_FORMAT(name, bytes, kind, traits, ...) {#name, {#name, bytes, Kind::kind, {__VA_ARGS__}}},
 #include "../expect/PixelFormats.def"
 };
 static const std::map<std::string, Format> vertexFormats = {

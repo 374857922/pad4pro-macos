@@ -2,6 +2,7 @@
 // IOSurfaces as textures: what the GPU, the CPU and other processes see of each other's work.
 #import "../Gpu.h"
 #import <IOSurface/IOSurface.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace {
@@ -41,21 +42,20 @@ struct Locked {
     }
 };
 
-// Fills an image with one number, slowly when asked to, so that whoever does not wait sees the number before.
-void paint(id<MTLCommandBuffer> commands, id<MTLTexture> image, uint32_t number, uint32_t rounds) {
+// Fills an image with one number, after so many rounds of arithmetic for each pixel.
+void paint(id<MTLCommandBuffer> commands, id<MTLTexture> image, uint32_t number, uint32_t rounds = 0) {
     static id<MTLRenderPipelineState> state = pipeline(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
-fragment float4 f(constant uint2 &given [[buffer(0)]], float4 position [[position]]) {
+fragment float4 f(constant uint *given [[buffer(0)]], float4 position [[position]]) {
     float spun = position.x;
-    for (uint i = 0; i < given.y; i++) spun = fract(spun * 1.37 + 0.1);
-    return unpack_unorm4x8_to_float(given.x).bgra + (spun > 2 ? 1 : 0);
+    for (uint i = 0; i < given[1]; i++) spun = fract(spun * 1.37 + 0.1);
+    return unpack_unorm4x8_to_float(given[0]).bgra + spun * given[2];
 }
 )metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm; });
-    MTLRenderPassDescriptor *pass = passTo(image);
-    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
-    uint32_t given[] = {number, rounds};
+    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:passTo(image)];
+    uint32_t given[] = {number, rounds, 0};                // a zero the compiler does not know of, so it cannot drop the rounds
     [encoder setRenderPipelineState:state];
-    [encoder setFragmentBytes:given length:8 atIndex:0];
+    [encoder setFragmentBytes:given length:sizeof given atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
 }
@@ -68,8 +68,30 @@ void take(id<MTLCommandBuffer> commands, id<MTLTexture> image, NSUInteger x, NSU
     [encoder endEncoding];
 }
 
-constexpr uint32_t slow = 400;
 uint32_t numbered(uint32_t i) { return 0xff000000 | (i * 2654435761u >> 8); }
+
+// The rounds that keep the GPU painting an image for a millisecond, in which whoever does not wait for it sees the number before.
+uint32_t slowFor(id<MTLTexture> image) {
+    for (uint32_t rounds = 64;; rounds *= 2) {
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        paint(commands, image, 0, rounds);
+        finish(commands);
+        if (commands.GPUEndTime - commands.GPUStartTime > 0.001) return rounds;
+        require(rounds < 1u << 24, @"the GPU takes no time for %u rounds a pixel", rounds);
+    }
+}
+
+// Counts the rounds in which someone looked at an image that the GPU was still painting: only those show whether the look waits.
+struct Races {
+    int all = 0, close = 0;
+    void add(id<MTLCommandBuffer> painting, uint64_t looked) {
+        [painting waitUntilCompleted];
+        all++;
+        close += painting.GPUEndTime * 1e9 > double(looked);
+    }
+    void expectMany() const { expect(close > all / 10, @"in only %d of %d rounds was the GPU still painting, too few to show anything", close, all); }
+};
+uint64_t uptime() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }   // the clock of GPUEndTime
 
 }  // namespace
 
@@ -162,6 +184,7 @@ CASE("surface.two-textures-one-surface") {
     IOSurfaceRef shared = wordSurface(256, 256);
     id<MTLTexture> drawn = textureOf(shared, MTLPixelFormatBGRA8Unorm), seen = textureOf(shared, MTLPixelFormatBGRA8Unorm);
     id<MTLBuffer> out = buffer(256 * 200);
+    const uint32_t slow = slowFor(drawn);
     id<MTLCommandBuffer> last;
     for (uint32_t i = 0; i < 100; i++) {
         id<MTLCommandBuffer> commands = [queue commandBuffer];
@@ -184,19 +207,25 @@ CASE("surface.locking-waits-for-the-gpu", 60) {
     // A CPU lock right after the commit shows the finished drawing.
     IOSurfaceRef shared = wordSurface(512, 512);
     id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    const uint32_t slow = slowFor(image);
     int old = 0;
-    constexpr int rounds = 1000;
-    for (uint32_t i = 0; i < rounds; i++) {
+    Races races;
+    for (uint32_t i = 0; i < 1000; i++) {
         @autoreleasepool {
             id<MTLCommandBuffer> commands = [queue commandBuffer];
             paint(commands, image, numbered(i), slow);
             [commands commit];
             [commands waitUntilScheduled];
-            Locked bytes(shared);
-            old += bytes.at<uint32_t>(0, 0) != numbered(i) || bytes.at<uint32_t>(511, 511) != numbered(i);
+            uint64_t looked = uptime();
+            {
+                Locked bytes(shared);
+                old += bytes.at<uint32_t>(0, 0) != numbered(i) || bytes.at<uint32_t>(511, 511) != numbered(i);
+            }
+            races.add(commands, looked);
         }
     }
-    expect(!old, @"%d of %d locks saw old pixels", old, rounds);
+    expect(!old, @"%d of %d locks saw old pixels", old, races.all);
+    races.expectMany();
     CFRelease(shared);
 }
 
@@ -208,7 +237,7 @@ CASE("surface.in-use-while-the-gpu-works") {
     expect(!IOSurfaceIsInUse(shared), @"a texture alone keeps the surface in use");
     id<MTLCommandBuffer> commands = [queue commandBuffer];
     [commands encodeWaitForEvent:gate value:1];
-    paint(commands, image, numbered(1), slow);
+    paint(commands, image, numbered(1));
     [commands commit];
     usleep(20000);
     expect(IOSurfaceIsInUse(shared), @"the surface is free while the GPU has yet to draw it");
@@ -237,7 +266,7 @@ CASE("surface.cpu-writes-then-gpu-reads") {
 }
 
 PARTNER(surfacePartner) {
-    // Reads the surface on its own queue as soon as it hears the drawing is scheduled.
+    // Reads the surface on its own queue as soon as it hears the drawing is scheduled, and answers with the time it committed that.
     IOSurfaceRef shared = IOSurfaceLookupFromMachPort(ports[0]);
     require(shared, @"the other process cannot open the surface");
     id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
@@ -247,23 +276,26 @@ PARTNER(surfacePartner) {
     for (int i = 0; i < rounds; i++) {
         @autoreleasepool {
             uint32_t want = uint32_t(channel.receive());
-            submit(^(id<MTLCommandBuffer> commands) {
-                take(commands, image, 0, 0, out);
-                take(commands, image, 255, 255, out, 256);
-            });
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            take(commands, image, 0, 0, out);
+            take(commands, image, 255, 255, out, 256);
+            uint64_t looked = uptime();
+            finish(commands);
             old += contents<uint32_t>(out)[0] != want || contents<uint32_t>(out)[64] != want;
-            channel.send(1);
+            channel.send(looked);
         }
     }
     expect(!old, @"%d of %d reads in the other process saw old pixels", old, rounds);
 }
 
-CASE("surface.between-processes", 90) {
+CASE("surface.between-processes", 180) {
     IOSurfaceRef shared = wordSurface(256, 256);
     id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
     Partner partner("surfacePartner", {IOSurfaceCreateMachPort(shared)});
     partner.channel.receive();
     constexpr uint32_t rounds = 10000;
+    const uint32_t slow = slowFor(image);
+    Races races;
     partner.channel.send(rounds);
     for (uint32_t i = 0; i < rounds; i++) {
         @autoreleasepool {
@@ -272,8 +304,9 @@ CASE("surface.between-processes", 90) {
             [commands commit];
             [commands waitUntilScheduled];
             partner.channel.send(numbered(i));
-            partner.channel.receive();
+            races.add(commands, partner.channel.receive());
         }
     }
     partner.finish();
+    races.expectMany();
 }

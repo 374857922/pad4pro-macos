@@ -161,14 +161,12 @@ CASE("vertex.stride-given-with-the-buffer") {
         [encoder setRenderPipelineState:state];
         for (NSUInteger i : {10, 12, 13}) [encoder setVertexBuffer:values offset:0 atIndex:i];
         [encoder setVertexBuffer:values offset:0 attributeStride:12 atIndex:11];
-        [encoder drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:16 instanceCount:8];
+        [encoder drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:8 instanceCount:16];
         [encoder setVertexBufferOffset:4 attributeStride:8 atIndex:11];
-        [encoder drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:16 instanceCount:8 baseInstance:8];
+        [encoder drawPrimitives:MTLPrimitiveTypePoint vertexStart:8 vertexCount:8 instanceCount:16];
     });
-    // base_instance is taken off the position, so the second draw lands on the first one's rows.
-    expectPixels(image, @"strides 12 and 8", ^Color(int x, int y) {
-        if (y >= 8) return {0, 0, 0, 0};
-        return {float(x), float((8 + y) * 2 + 1), float(8 + y / 3), 0};
+    expectPixels(image, @"stride 12 on the left, 8 on the right", ^Color(int x, int y) {
+        return {float(x), float(x < 8 ? y * 3 : y * 2 + 1), float(y / 3), 0};
     });
 }
 

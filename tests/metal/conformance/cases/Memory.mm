@@ -76,25 +76,24 @@ CASE("memory.new-pages-at-an-old-address") {
     // address, and the second must show those, whatever part of the first it covers.
     struct {
         const char *name;
-        size_t firstPages, secondAt, secondPages;
-    } layouts[] = {{"as long", 8, 0, 8}, {"shorter", 8, 0, 4}, {"shorter, at the end", 8, 5, 3}, {"longer", 4, 0, 8}, {"sliding", 8, 3, 8},
-                   {"sliding back", 8, 0, 5}};
+        size_t firstAt, firstPages, secondAt, secondPages;
+    } layouts[] = {{"as long", 0, 8, 0, 8}, {"shorter", 0, 8, 0, 4}, {"shorter, at the end", 0, 8, 5, 3}, {"longer", 0, 4, 0, 8},
+                   {"sliding", 0, 8, 3, 8}, {"sliding back", 3, 8, 0, 8}};
     for (auto &layout : layouts)
         for (int round = 0; round < 20; round++) {
-            char *base = reserve(16);
+            char *base = reserve(12), *firstPlace = base + layout.firstAt * page, *secondPlace = base + layout.secondAt * page;
             uint8_t old = uint8_t(round * 2 + 1), fresh = uint8_t(round * 2 + 2);
-            char *firstPlace = base + (round % 2) * page;
             mapPages(firstPlace, layout.firstPages, old);
             id<MTLBuffer> first = bufferOn(firstPlace, layout.firstPages);
             require(allAre(seenByShader(first), old), @"%s: the first buffer is wrong", layout.name);
-            mapPages(firstPlace + layout.secondAt * page, layout.secondPages, fresh);
-            id<MTLBuffer> second = bufferOn(firstPlace + layout.secondAt * page, layout.secondPages);
+            mapPages(secondPlace, layout.secondPages, fresh);
+            id<MTLBuffer> second = bufferOn(secondPlace, layout.secondPages);
             std::vector<uint8_t> image = seenByShader(second), copy = copiedByGpu(second);
             require(allAre(image, fresh) && allAre(copy, fresh),
                     @"%s, round %d: byte 0 is %u in a texture and %u in a copy, not %u (%u was there before)", layout.name, round, image[0], copy[0],
                     fresh, old);
             require(allAre(copiedByGpu(first), old), @"%s, round %d: the first buffer lost its pages", layout.name, round);
-            munmap(base, 16 * page);
+            munmap(base, 12 * page);
         }
 }
 
@@ -242,7 +241,7 @@ CASE("memory.everything-comes-back", 120) {
     constexpr uint32_t rounds = 1000;
     for (uint32_t i = 0; i < rounds; i++) round(i);
     int64_t grown = int64_t(footprint() - before), kept = int64_t(device.currentAllocatedSize - allocated);
-    // A round makes over 3 MiB; keeping one thing of a thousand rounds would be more than these.
+    // Keeping one image or buffer of each round would be a thousand times a megabyte.
     expect(grown < 16 << 20, @"the process grew by %.1f MiB in %u rounds", double(grown) / (1 << 20), rounds);
     expect(kept < 8 << 20, @"the device says %.1f MiB more are allocated after %u rounds", double(kept) / (1 << 20), rounds);
 }

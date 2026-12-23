@@ -226,7 +226,7 @@ CASE("texture.formats-render", 60) {
     constexpr NSUInteger side = 16;
     NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries = [NSMutableDictionary dictionary];
     for (const PixelFormat &tested : pixelFormats()) {
-        if (!tested.can('R')) continue;
+        if (!tested.has('R')) continue;
         NSString *type = shaderType(tested.format.kind);
         if (!libraries[type])
             libraries[type] = library([@R"metal(
@@ -254,7 +254,7 @@ CASE("texture.formats-write", 60) {
     constexpr NSUInteger side = 16;
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *writers = [NSMutableDictionary dictionary];
     for (const PixelFormat &tested : pixelFormats()) {
-        if (!tested.can('W')) continue;
+        if (!tested.has('W')) continue;
         NSString *type = shaderType(tested.format.kind);
         if (!writers[type])
             writers[type] = kernel([@R"metal(

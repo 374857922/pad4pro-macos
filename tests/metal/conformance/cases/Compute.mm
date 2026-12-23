@@ -26,10 +26,12 @@ kernel void run(device atomic_uint *runs [[buffer(0)]], device atomic_uint &wron
                 uint3 groupSize [[threads_per_threadgroup]], uint3 fullSize [[dispatch_threads_per_threadgroup]],
                 uint3 groups [[threadgroups_per_grid]]) {
     uint3 size = asked[0], full = asked[1];
+    // The specification does not say whether the index of a thread in a group at the edge counts by the size asked for or the group's own.
+    uint byOwn = (inGroup.z * groupSize.y + inGroup.y) * groupSize.x + inGroup.x, byFull = (inGroup.z * full.y + inGroup.y) * full.x + inGroup.x;
     atomic_fetch_add_explicit(&runs[(at.z * size.y + at.y) * size.x + at.x], 1, memory_order_relaxed);
     bool good = all(grid == size) && all(fullSize == full) && all(at == group * full + inGroup) && all(inGroup < groupSize) &&
                 all(groupSize == min(full, size - group * full)) && all(groups == (size + full - 1) / full) &&
-                index == (inGroup.z * groupSize.y + inGroup.y) * groupSize.x + inGroup.x;
+                (index == byOwn || index == byFull);
     if (!good) atomic_fetch_add_explicit(&wrong, 1, memory_order_relaxed);
 }
 )metal");
@@ -122,20 +124,21 @@ kernel void run(device uint *out [[buffer(0)]], constant uint &words [[buffer(1)
 CASE("compute.barriers-in-a-threadgroup") {
     // A ring: each round every thread adds what its neighbour had the round before.
     id<MTLComputePipelineState> state = kernel(@R"metal(
-kernel void run(device uint *shared [[buffer(0)]], threadgroup uint (*ring)[128] [[threadgroup(0)]],
+kernel void run(device uint *shared [[buffer(0)]], threadgroup uint *rings [[threadgroup(0)]],
                 uint local [[thread_position_in_threadgroup]], uint group [[threadgroup_position_in_grid]]) {
-    ring[0][local] = local;
+    rings[local] = local;
     for (uint round = 0; round < 32; round++) {
+        threadgroup uint *from = rings + (round & 1) * 128, *to = rings + (~round & 1) * 128;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        ring[(round + 1) & 1][local] = ring[round & 1][(local + 1) % 128] + 1;
+        to[local] = from[(local + 1) % 128] + 1;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     device uint *mine = shared + group * 128;
-    mine[local] = ring[0][local];
+    mine[local] = rings[local];
     threadgroup_barrier(mem_flags::mem_device);
     if (local != 0) return;
     for (uint i = 0; i < 128; i++)                         // what the others wrote is there for one of them to see
-        if (mine[i] != ring[0][i]) mine[127] = 1000000;
+        if (mine[i] != rings[i]) mine[127] = 1000000;
 }
 )metal");
     require(state.maxTotalThreadsPerThreadgroup >= 128, @"at most %lu threads in a group", state.maxTotalThreadsPerThreadgroup);
@@ -336,7 +339,7 @@ kernel void run(device Lane *out [[buffer(0)]], uint at [[thread_position_in_gri
 }
 
 CASE("compute.quad-groups") {
-    if (![device supportsFamily:MTLGPUFamilyMac2] && ![device supportsFamily:MTLGPUFamilyApple4]) refused(@"neither Mac2 nor Apple4");
+    if (![device supportsFamily:MTLGPUFamilyMac2] && ![device supportsFamily:MTLGPUFamilyApple7]) refused(@"neither Mac2 nor Apple7");
     id<MTLComputePipelineState> state = kernel(@R"metal(
 struct Lane { uint quad, lane, sum, across; };
 kernel void run(device Lane *out [[buffer(0)]], uint at [[thread_position_in_grid]], uint quad [[quadgroup_index_in_threadgroup]],

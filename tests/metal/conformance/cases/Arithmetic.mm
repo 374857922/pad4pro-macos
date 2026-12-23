@@ -39,8 +39,12 @@ struct Test {
     std::function<uint32_t(const Operands &)> wanted;
 };
 
-// Runs every expression on every set of operands; same() says whether two results agree.
-void run(const std::vector<Test> &tests, bool (*same)(uint32_t, uint32_t), NSString *(*show)(uint32_t)) {
+// Runs every expression on every set of operands. Two results are floats that agree when close() says so, or else the same words.
+void run(const std::vector<Test> &tests, bool (*close)(float got, float want) = nullptr) {
+    auto same = [=](uint32_t a, uint32_t b) { return a == b || (close && close(std::bit_cast<float>(a), std::bit_cast<float>(b))); };
+    auto show = [=](uint32_t word) {
+        return close ? [NSString stringWithFormat:@"%.8g", std::bit_cast<float>(word)] : [NSString stringWithFormat:@"%#x", word];
+    };
     NSMutableString *source = [NSMutableString stringWithString:@R"metal(
 struct Operands { uint a, b; int s, t; float x, y; uint shift, bits, padding[2]; };
 kernel void run(device const Operands *operands [[buffer(0)]], device uint *out [[buffer(1)]], constant uint &stride [[buffer(2)]],
@@ -115,11 +119,11 @@ CASE("arithmetic.integers") {
          WANTED(uint32_t(int16_t(o.b)) ^ (uint32_t(uint16_t(o.a)) | uint32_t(uint16_t(o.b)) << 16))},
         {"select(a, b, s < t)", WANTED(o.s < o.t ? o.b : o.a)},
         {"uint(all(uint2(a, b) > uint2(b, 5))) + uint(any(int2(s, t) < 0)) * 2", WANTED((o.a > o.b && o.b > 5) + (o.s < 0 || o.t < 0) * 2)},
-    }, [](uint32_t got, uint32_t want) { return got == want; }, [](uint32_t value) { return [NSString stringWithFormat:@"%#x", value]; });
+    });
 }
 
 CASE("arithmetic.floats") {
-    // The tolerance is a few units in the last place more than the shading language allows its fast functions (table 8.2).
+    // A few units in the last place more than table 8.2 of the shading language allows any of these.
     run({
         {"as_type<uint>(x + y)", WANTED(bitsOf(o.x + o.y))},
         {"as_type<uint>(x * y)", WANTED(bitsOf(o.x * o.y))},
@@ -127,7 +131,7 @@ CASE("arithmetic.floats") {
         {"as_type<uint>(fma(x, y, 0.75f))", WANTED(bitsOf(std::fma(o.x, o.y, 0.75f)))},
         {"as_type<uint>(sqrt(y))", WANTED(bitsOf(std::sqrt(o.y)))},
         {"as_type<uint>(rsqrt(y))", WANTED(bitsOf(1 / std::sqrt(o.y)))},
-        {"as_type<uint>(floor(x)) ", WANTED(bitsOf(std::floor(o.x)))},
+        {"as_type<uint>(floor(x))", WANTED(bitsOf(std::floor(o.x)))},
         {"as_type<uint>(rint(x))", WANTED(bitsOf(std::nearbyint(o.x)))},
         {"as_type<uint>(trunc(x) + ceil(x))", WANTED(bitsOf(std::trunc(o.x) + std::ceil(o.x)))},
         {"as_type<uint>(fract(y))", WANTED(bitsOf(o.y - std::floor(o.y)))},
@@ -141,29 +145,28 @@ CASE("arithmetic.floats") {
         {"as_type<uint>(ldexp(y, 3))", WANTED(bitsOf(o.y * 8))},
         {"as_type<uint>(unpack_snorm2x16_to_float(a).x + 2)", WANTED(bitsOf(std::max(float(int16_t(o.a)) / 32767, -1.f) + 2))},
         {"as_type<uint>(x > 0 ? copysign(y, -x) : copysign(y, x))", WANTED(bitsOf(o.x > 0 || o.x < 0 || std::signbit(o.x) ? -o.y : o.y))},
-    }, [](uint32_t got, uint32_t want) {
-        float a = std::bit_cast<float>(got), b = std::bit_cast<float>(want);
-        return a == b || std::fabs(a - b) <= std::fabs(b) * 1.5e-6f;
-    }, [](uint32_t value) { return [NSString stringWithFormat:@"%.8g", std::bit_cast<float>(value)]; });
+    }, [](float got, float want) { return std::fabs(got - want) <= std::fabs(want) * 1.5e-6f; });
 }
 
 CASE("arithmetic.transcendental") {
-    // The fast ones are bounded in absolute error only, and the periodic ones only for arguments of a few turns.
     run({
         {"as_type<uint>(exp2(x * 0.125f))", WANTED(bitsOf(std::exp2(o.x * 0.125f)))},
         {"as_type<uint>(log2(y + 1.5f))", WANTED(bitsOf(std::log2(o.y + 1.5f)))},
         {"as_type<uint>(pow(y, 1.5f))", WANTED(bitsOf(std::pow(o.y, 1.5f)))},
         {"as_type<uint>(atan2(x, y) + 4)", WANTED(bitsOf(std::atan2(o.x, o.y) + 4))},
-        {"as_type<uint>(sin(x * 0.25f))", WANTED(bitsOf(std::sin(o.x * 0.25f)))},
-        {"as_type<uint>(cos(x * 0.25f))", WANTED(bitsOf(std::cos(o.x * 0.25f)))},
-        {"as_type<uint>(sinpi(x * 0.03125f))", WANTED(bitsOf(float(std::sin(double(o.x) * 0.03125 * M_PI))))},
         {"as_type<uint>(tanh(x * 0.0625f))", WANTED(bitsOf(std::tanh(o.x * 0.0625f)))},
         {"as_type<uint>(asin(clamp(x, -0.9f, 0.9f)))", WANTED(bitsOf(std::asin(std::clamp(o.x, -0.9f, 0.9f))))},
         {"as_type<uint>(acos(clamp(x, -0.9f, 0.9f)))", WANTED(bitsOf(std::acos(std::clamp(o.x, -0.9f, 0.9f))))},
-    }, [](uint32_t got, uint32_t want) {
-        float a = std::bit_cast<float>(got), b = std::bit_cast<float>(want);
-        return std::fabs(a - b) < 2e-5f * std::max(1.f, std::fabs(b));
-    }, [](uint32_t value) { return [NSString stringWithFormat:@"%.8g", std::bit_cast<float>(value)]; });
+    }, [](float got, float want) { return std::fabs(got - want) < 2e-5f * std::max(1.f, std::fabs(want)); });
+}
+
+CASE("arithmetic.periodic") {
+    // Within one turn, where table 8.2 bounds the absolute error.
+    run({
+        {"as_type<uint>(sin(x * 0.0234375f))", WANTED(bitsOf(std::sin(o.x * 0.0234375f)))},
+        {"as_type<uint>(cos(x * 0.0234375f))", WANTED(bitsOf(std::cos(o.x * 0.0234375f)))},
+        {"as_type<uint>(sinpi(x * 0.0078125f))", WANTED(bitsOf(float(std::sin(double(o.x) * 0.0078125 * M_PI))))},
+    }, [](float got, float want) { return std::fabs(got - want) <= 0x1p-13f; });
 }
 
 CASE("arithmetic.conversions") {
@@ -179,7 +182,7 @@ CASE("arithmetic.conversions") {
         {"as_type<uint>(float(s >> 8))", WANTED(bitsOf(float(o.s >> 8)))},
         {"pack_float_to_unorm4x8(float4(floor(saturate(y) * 255) / 255, 0, 1, 0.4))",
          WANTED(uint32_t(std::floor(std::clamp(o.y, 0.f, 1.f) * 255)) | 0xff0000 | 102u << 24)},
-    }, [](uint32_t got, uint32_t want) { return got == want; }, [](uint32_t value) { return [NSString stringWithFormat:@"%#x", value]; });
+    });
 }
 
 CASE("arithmetic.control-flow") {

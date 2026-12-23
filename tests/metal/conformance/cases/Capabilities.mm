@@ -32,7 +32,7 @@ id<MTLSamplerState> linearSampler() {
 }  // namespace
 
 CASE("capability.families") {
-    // A family brings everything the ones below it have, and Mac2 what the feature set tables give it.
+    // A family brings everything the ones below it have. What has a query of its own is tried by the case that asks it.
     const MTLGPUFamily apple[] = {MTLGPUFamilyApple1, MTLGPUFamilyApple2, MTLGPUFamilyApple3, MTLGPUFamilyApple4, MTLGPUFamilyApple5,
                                   MTLGPUFamilyApple6, MTLGPUFamilyApple7, MTLGPUFamilyApple8, MTLGPUFamilyApple9};
     const MTLGPUFamily common[] = {MTLGPUFamilyCommon1, MTLGPUFamilyCommon2, MTLGPUFamilyCommon3};
@@ -40,13 +40,6 @@ CASE("capability.families") {
         expect(![device supportsFamily:apple[i]] || [device supportsFamily:apple[i - 1]], @"Apple%zu without Apple%zu", i + 1, i);
     for (MTLGPUFamily family : common) expect([device supportsFamily:family], @"not of the family Common%ld", long(family - 3000));
     require([device supportsFamily:MTLGPUFamilyMac2], @"not of the family Mac2, without which WebGPU and ANGLE do not start");
-    expect(device.supportsBCTextureCompression, @"Mac2 without BC textures");
-    expect(device.supports32BitFloatFiltering, @"Mac2 without filtering of 32-bit floats");
-    expect(device.supports32BitMSAA, @"Mac2 without 32-bit multisampling");
-    expect(device.supportsShaderBarycentricCoordinates, @"Mac2 without barycentric coordinates");
-    expect(device.supportsQueryTextureLOD, @"Mac2 without level-of-detail queries");
-    expect(device.rasterOrderGroupsSupported, @"Mac2 without raster order groups");
-    expect(device.readWriteTextureSupport != MTLReadWriteTextureTierNone, @"Mac2 without read-write textures");
     expect(device.maxThreadsPerThreadgroup.width >= 1024, @"%lu threads in a group; Mac2 has 1024", device.maxThreadsPerThreadgroup.width);
     expect(device.maxBufferLength >= 256 << 20 && device.recommendedMaxWorkingSetSize >= 1ull << 30, @"buffers up to %lu bytes, a working set of %llu",
            device.maxBufferLength, device.recommendedMaxWorkingSetSize);

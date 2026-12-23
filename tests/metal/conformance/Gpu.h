@@ -13,8 +13,8 @@ extern id<MTLCommandQueue> queue;
 struct PixelFormat {
     MTLPixelFormat metal;
     expect::Format format;
-    const char *uses;                                      // as in expect/PixelFormats.def
-    bool can(char use) const { return strchr(uses, use); }
+    const char *traits;                                    // as in expect/PixelFormats.def
+    bool has(char trait) const { return strchr(traits, trait); }
 };
 const std::vector<PixelFormat> &pixelFormats();            // those this device has to have
 const expect::Format &formatOf(MTLPixelFormat);
@@ -51,6 +51,8 @@ id<MTLTexture> texture(MTLTextureDescriptor *);            // private memory unl
 id<MTLTexture> target(NSUInteger width, NSUInteger height, MTLPixelFormat = MTLPixelFormatRGBA32Float);
 
 MTLRenderPassDescriptor *passTo(id<MTLTexture>, MTLClearColor = MTLClearColorMake(0, 0, 0, 0));
+MTLRenderPassDescriptor *withDepth(MTLRenderPassDescriptor *, id<MTLTexture>, double clear);    // the same pass
+id<MTLDepthStencilState> depthTest(MTLCompareFunction, bool writes);
 
 // Commits, waits and requires success.
 void finish(id<MTLCommandBuffer>);
@@ -60,6 +62,8 @@ void compute(void (^)(id<MTLComputeCommandEncoder>));
 void blit(void (^)(id<MTLBlitCommandEncoder>));
 // The kernel once for each of width x height x depth threads.
 void dispatch(id<MTLComputePipelineState>, MTLSize threads, void (^bind)(id<MTLComputeCommandEncoder>));
+// Adds a dispatch that makes the word word * factor + added, so that it tells afterwards in which order such dispatches ran.
+void multiplyAdd(id<MTLCommandBuffer>, id<MTLBuffer> word, uint32_t factor, uint32_t added);
 
 // One image of a texture, rows packed, copied out by the GPU.
 NSData *bytesOf(id<MTLTexture>, NSUInteger bytesPerPixel, NSUInteger level = 0, NSUInteger slice = 0,

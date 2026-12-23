@@ -99,20 +99,14 @@ CASE("fragment.visibility-results") {
 vertex float4 v(uint id [[vertex_id]], constant float &depth [[buffer(0)]]) { return cover(id, depth); }
 fragment float4 f() { return 1; }
 )metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float; });
-    MTLDepthStencilDescriptor *less = [MTLDepthStencilDescriptor new];
-    less.depthCompareFunction = MTLCompareFunctionLess;
-    id<MTLDepthStencilState> depthState = [device newDepthStencilStateWithDescriptor:less];
+    id<MTLDepthStencilState> less = depthTest(MTLCompareFunctionLess, false);
     id<MTLBuffer> results = buffer(64);
     memset(results.contents, 0xaa, 64);
-    id<MTLTexture> image = target(64, 64), depth = target(64, 64, MTLPixelFormatDepth32Float);
-    MTLRenderPassDescriptor *pass = passTo(image);
+    MTLRenderPassDescriptor *pass = withDepth(passTo(target(64, 64)), target(64, 64, MTLPixelFormatDepth32Float), 0.5);
     pass.visibilityResultBuffer = results;
-    pass.depthAttachment.texture = depth;
-    pass.depthAttachment.clearDepth = 0.5;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
     render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
-        [encoder setDepthStencilState:depthState];
+        [encoder setDepthStencilState:less];
         void (^draw)(MTLScissorRect, float) = ^(MTLScissorRect area, float z) {
             [encoder setScissorRect:area];
             [encoder setVertexBytes:&z length:4 atIndex:0];

@@ -11,6 +11,7 @@
 #import "Runner.h"
 #import "../../../userland/bench/metal/MetalDevice.h"
 
+#include <mach/mach_error.h>
 #include <map>
 #include <string>
 #include <sys/socket.h>
@@ -46,43 +47,29 @@ std::vector<std::string> commandLine(const char *mode, const char *name) {
     return arguments;
 }
 
-bool openDevice() {
-    NSString *problem;
-    device = openMetalDevice(driverPath, &problem);
-    if (!device) {
-        report(Failed, problem.UTF8String);
-        return false;
-    }
-    queue = [device newCommandQueue];
-    if (!queue) report(Failed, "the device made no command queue");
-    return queue != nil;
-}
-
-int runHere(void (^body)(void)) {
+// Runs the body with the device open, and ends this process: nothing a driver does at exit is a case's business.
+[[noreturn]] void runHere(void (^body)(void)) {
     @autoreleasepool {
-        if (!openDevice()) return 1;
         @try {
+            NSString *problem;
+            device = openMetalDevice(driverPath, &problem);
+            require(device, @"%@", problem);
+            queue = [device newCommandQueue];
+            require(queue, @"the device made no command queue");
             body();
         } @catch (NSException *exception) {
-            report(Failed, (exception.reason ?: exception.name).UTF8String);
-            return 1;
+            fail(@"%@", exception.reason ?: exception.name);
         }
-        report(Passed, "");
     }
-    fflush(nullptr);
-    _exit(0);                                              // nothing a driver does at exit is a case's business
+    _exit(0);
 }
 
-int runPart(const char *name) {
+[[noreturn]] void runPart(const char *name) {
     mach_port_array_t registered;
     mach_msg_type_number_t count = 0;
     mach_ports_lookup(mach_task_self(), &registered, &count);
     std::vector<mach_port_t> ports(registered, registered + count);
-    @autoreleasepool {
-        if (!openDevice()) return 1;
-        parts().at(name)(Channel{channelDescriptor}, ports);
-    }
-    _exit(0);
+    runHere(^{ parts().at(name)(Channel{channelDescriptor}, ports); });
 }
 
 bool selected(const Case &test, NSArray<NSString *> *names) {
@@ -147,7 +134,8 @@ Partner::Partner(const char *part, const std::vector<mach_port_t> &ports) {
     int ends[2];
     require(!socketpair(AF_UNIX, SOCK_STREAM, 0, ends), @"socketpair: %s", strerror(errno));
     // A spawned task inherits its parent's registered ports.
-    mach_ports_register(mach_task_self(), const_cast<mach_port_t *>(ports.data()), mach_msg_type_number_t(ports.size()));
+    kern_return_t registered = mach_ports_register(mach_task_self(), const_cast<mach_port_t *>(ports.data()), mach_msg_type_number_t(ports.size()));
+    require(!registered, @"the ports cannot be handed on: %s", mach_error_string(registered));
     int error = spawn(commandLine("--part", part), {{ends[1], channelDescriptor}}, false, &process);
     require(!error, @"spawning %s: %s", part, strerror(error));
     close(ends[1]);
@@ -173,10 +161,14 @@ int main(int argc, char **argv) {
                 driverPath = @(argv[++i]);
             } else if (argument == "--case" && next) {
                 for (const Case &test : cases())
-                    if (!strcmp(test.name, next)) return runHere(^{ test.run(); });
+                    if (!strcmp(test.name, next))
+                        runHere(^{
+                            test.run();
+                            report(Passed, "");
+                        });
                 return 2;
             } else if (argument == "--part" && next) {
-                return runPart(next);
+                runPart(next);
             } else if (argument == "--list") {
                 for (const Case &test : cases()) puts(test.name);
                 return 0;

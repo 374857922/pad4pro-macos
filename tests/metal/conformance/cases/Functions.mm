@@ -157,7 +157,7 @@ CASE("function.private-links") {
     // Functions linked into a pipeline by name, which needs no support for pointers to them.
     id<MTLLibrary> given = library(@"[[visible]] uint shared(uint x) { return x * 7 + 2; }\n");
     id<MTLLibrary> functions = library(@R"metal(
-extern uint shared(uint x);
+[[visible]] uint shared(uint x);
 kernel void run(device uint4 *out [[buffer(0)]]) { *out = uint4(shared(1), shared(shared(0)), 0, 0); }
 )metal");
     MTLLinkedFunctions *others = [MTLLinkedFunctions linkedFunctions];
@@ -222,7 +222,7 @@ CASE("function.stitching") {
     id<MTLLibrary> stitched = [device newLibraryWithStitchedDescriptor:descriptor error:&error];
     require(stitched, @"no stitched library: %@", error.localizedDescription);
     id<MTLLibrary> functions = library(@R"metal(
-extern uint shared(uint a, uint b);
+[[visible]] uint shared(uint a, uint b);
 kernel void run(device uint4 *out [[buffer(0)]]) { *out = uint4(shared(2, 3), shared(10, 1), 0, 0); }
 )metal");
     MTLLinkedFunctions *others = [MTLLinkedFunctions linkedFunctions];

@@ -2,23 +2,6 @@
 #import "../Gpu.h"
 #import "../SharedEventPort.h"
 
-namespace {
-
-void step(id<MTLCommandBuffer> commands, id<MTLBuffer> word, uint32_t factor, uint32_t added) {
-    static id<MTLComputePipelineState> state = kernel(@R"metal(
-kernel void run(device uint &word [[buffer(0)]], constant uint2 &by [[buffer(1)]]) { word = word * by.x + by.y; }
-)metal");
-    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
-    uint32_t by[] = {factor, added};
-    [encoder setComputePipelineState:state];
-    [encoder setBuffer:word offset:0 atIndex:0];
-    [encoder setBytes:by length:8 atIndex:1];
-    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-    [encoder endEncoding];
-}
-
-}  // namespace
-
 CASE("event.between-queues") {
     // Two queues take turns through one event; each waits for a value nobody has signalled when it is committed.
     id<MTLEvent> event = [device newEvent];
@@ -31,7 +14,7 @@ CASE("event.between-queues") {
         for (uint64_t turn = uint64_t(side); turn < turns; turn += 2) {
             id<MTLCommandBuffer> commands = [side ? other : queue commandBuffer];
             if (turn) [commands encodeWaitForEvent:event value:turn];
-            step(commands, word, 3, uint32_t(turn + 1));
+            multiplyAdd(commands, word, 3, uint32_t(turn + 1));
             [commands encodeSignalEvent:event value:turn + 1];
             [commands commit];
             all.push_back(commands);
@@ -58,7 +41,7 @@ CASE("event.shared-with-the-cpu") {
     }];
     id<MTLCommandBuffer> commands = [queue commandBuffer];
     [commands encodeWaitForEvent:event value:5];
-    step(commands, word, 0, 77);
+    multiplyAdd(commands, word, 0, 77);
     [commands encodeSignalEvent:event value:6];
     [commands commit];
     usleep(20000);
@@ -81,7 +64,7 @@ CASE("event.several-in-one-buffer") {
     id<MTLBuffer> word = buffer(4);
     id<MTLCommandBuffer> commands = [queue commandBuffer];
     for (uint32_t i = 1; i <= 5; i++) {
-        step(commands, word, 10, i);
+        multiplyAdd(commands, word, 10, i);
         [commands encodeSignalEvent:event value:i * 2];
         [commands encodeWaitForEvent:event value:i * 2 + 1];
     }
