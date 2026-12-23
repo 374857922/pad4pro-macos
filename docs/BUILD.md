@@ -943,7 +943,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 板上没有的硬件，在 `board.toml` 里整节不写，在 `modules.toml` 里不列它的驱动：键盘盖（`[keyboard]`）、手写笔（`[stylus.charger]`）、电荷泵（`[power.pump]`）、合盖的霍尔传感器（`[sleep]` 的 `hall_gpio`）。没有给出的 PMIC SDAM 字节既不读也不写。
 
-`[boot]` 的 `device_tree` 指定不含 Android 的启动镜像给引导程序哪份设备树（Android v2 头）。不写这一项，镜像用 v4 头，不带设备树，引导程序用闪存里的那份。
+`[boot]` 的 `device_tree` 指定不含 Android 的启动镜像给引导程序哪份设备树（Android v2 头）。不写这一项，镜像用 v4 头，不带设备树，引导程序用闪存里的那份。`[boot.stage0]` 的 `reboot_to_bootloader = true` 让 Stage 0 一开始就把 PMIC 的重启原因写成 bootloader，之后任何复位都停在 fastboot。
 
 还没有 ESP 的设备，用不带 `--esp` 的 `tools/build boot`，内核集合跟在 UEFI 后面；再用 `tools/boot-hook.py --no-android --ram` 在前面加上 Stage 0，得到只供 `fastboot boot` 用的镜像。
 

@@ -1322,6 +1322,17 @@ def stage0_version():
     return product_key(PIN['container']['image'], REPO / 'boot/stage0')
 
 
+def stage0_board_flags():
+    """[boot.stage0] reboot_to_bootloader: Stage 0 sets the PMIC's reboot reason, laid out as [boot.menu] says, before anything else."""
+    boot = board_files()['CONFIG']['boot']
+    if not boot['stage0'].get('reboot_to_bootloader'):
+        return ''
+    menu = boot['menu']
+    values = dict(PPID=menu['reboot_reason_ppid'], OFFSET=menu['reboot_reason_offset'], SHIFT=menu['reboot_reason_shift'],
+                  MODE=menu['reboot_mode_bootloader'])
+    return ' '.join(f'-DSTAGE0_REBOOT_{name}={value:#x}u' for name, value in values.items())
+
+
 def stage0(output, inputs):
     output.mkdir(parents=True, exist_ok=True)
     target = output / 'stage0.bin'
@@ -1344,7 +1355,8 @@ def stage0(output, inputs):
             '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs,
             '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{work}:/work', '-v', f'{REPO}:/project:ro',
             '-w', '/work', '-e', 'HOME=/work', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
-            image, 'make', '-s', '-C', '/project/boot/stage0', 'OUT=/work/stage0', 'CC=clang')
+            image, 'make', '-s', '-C', '/project/boot/stage0', 'OUT=/work/stage0', 'CC=clang',
+            f'BOARD_FLAGS={stage0_board_flags()}')
         (work / 'stage0/stage0.bin').replace(target)
     stamp.write_text(key)
     pc['store_tree'](cache_root, 'stage0', key, [('stage0.bin', target)])

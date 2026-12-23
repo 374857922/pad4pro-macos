@@ -943,7 +943,7 @@ A development `boot` or `desktop` build also accepts `--boot-arg NAME[=VALUE]` (
 
 Hardware the board does not have is left out: its whole section in `board.toml` and its driver in `modules.toml`. This covers the keyboard cover (`[keyboard]`), the pen (`[stylus.charger]`), the charge pump (`[power.pump]`) and the lid's hall sensor (`hall_gpio` in `[sleep]`). PMIC SDAM bytes that are not given are neither read nor written.
 
-`device_tree` in `[boot]` names the device tree that a boot image without Android gives the bootloader, in an Android v2 header. Without it the image has a v4 header and no device tree, and the bootloader uses the one in flash.
+`device_tree` in `[boot]` names the device tree that a boot image without Android gives the bootloader, in an Android v2 header. Without it the image has a v4 header and no device tree, and the bootloader uses the one in flash. `reboot_to_bootloader = true` in `[boot.stage0]` makes Stage 0 first set the PMIC's reboot reason to bootloader, so that every later reset stops in fastboot.
 
 For a device without an ESP, use `tools/build boot` without `--esp`, which puts the kernel collection behind the UEFI, and then `tools/boot-hook.py --no-android --ram`, which puts Stage 0 in front. The image is for `fastboot boot` only.
 
