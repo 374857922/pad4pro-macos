@@ -87,7 +87,7 @@ bool Translator::inShader(const llvm::Value *p) {
     while (!open.empty()) {
         auto *v = open.pop_back_val()->stripPointerCasts();
         if (!seen.insert(v).second) continue;
-        if (isa<llvm::GlobalVariable>(v)) return true;
+        if (auto *global = dyn_cast<llvm::GlobalVariable>(v)) return !entry.samplers.contains(global);
         if (auto it = frame->find(v); it != frame->end()) return it->second.def->bit_size == 32;
         if (auto *gep = dyn_cast<llvm::GEPOperator>(v)) open.push_back(gep->getPointerOperand());
         else if (auto *phi = dyn_cast<llvm::PHINode>(v)) open.append(phi->value_op_begin(), phi->value_op_end());
@@ -243,6 +243,7 @@ void Translator::store(nir_deref_instr *d, llvm::Type *t, const Value &v, unsign
             else store(nir_build_deref_array_imm(&b, d, i), t->getArrayElementType(), v.members[i], access);
         return;
     }
+    if (t->isPointerTy() && t->getPointerAddressSpace() == Constant && v.def->bit_size == 32) throw Refusal("A pointer to a constant table that is kept in memory is not supported");
     nir_def *x = t->isPointerTy() ? nir_u2u64(&b, v.def) : t->isIntegerTy(1) ? nir_b2i8(&b, v.def) : v.def;
     nir_store_deref_with_access(&b, d, x, nir_component_mask(x->num_components), gl_access_qualifier(access));
 }
@@ -411,6 +412,13 @@ bool retryFloatAtomics(nir_builder *b, nir_intrinsic_instr *atomic, void *) {
     return true;
 }
 
+// Where the variables start, for none to be at zero, the null pointer. Threadgroup memory has nothing to spare for that: a function may
+// declare all that the GPU has.
+unsigned firstOffset(nir_shader *shader, nir_variable_mode mode) {
+    nir_foreach_variable_with_modes(variable, shader, mode) return 16;
+    return 0;
+}
+
 }  // namespace
 
 bool Translator::readTable(nir_builder *b, nir_intrinsic_instr *load) {
@@ -456,12 +464,14 @@ void Translator::lowerMemory() {
     separateAddressed(shader, impl);
 
     const auto constant = nir_var_mem_constant;
+    shader->constant_data_size = firstOffset(shader, constant);
     NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, constant, layoutOf);
     if (shader->constant_data_size) {
         shader->constant_data = rzalloc_size(shader, shader->constant_data_size);
         nir_gather_explicit_io_initializers(shader, shader->constant_data, shader->constant_data_size, constant);
     }
     NIR_PASS(_, shader, nir_lower_explicit_io, constant, nir_address_format_32bit_offset);
+    shader->scratch_size = firstOffset(shader, nir_var_shader_temp);
     NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_shader_temp, layoutOf);
     NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_shader_temp, nir_address_format_32bit_offset);
     if (entry.stage == shader::Stage::Compute) {

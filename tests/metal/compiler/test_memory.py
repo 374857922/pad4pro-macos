@@ -83,5 +83,47 @@ class Moves(unittest.TestCase):
         self.assertEqual(words[300:557] + words[257:], run(source.format(4 * 257), words))
 
 
+class Pointers(unittest.TestCase):
+    def test_to_a_constant_table_is_not_kept_in_memory(self):
+        source = '''%x = alloca [2 x ptr addrspace(2)]
+%i = load i32, ptr addrspace(1) %b
+%p = getelementptr [2 x ptr addrspace(2)], ptr %x, i32 0, i32 %i
+store ptr addrspace(2) @table, ptr %p
+%q = load ptr addrspace(2), ptr %p
+%v = load i32, ptr addrspace(2) %q
+store i32 %v, ptr addrspace(1) %b
+'''
+        with self.assertRaisesRegex(lab.Refused, 'constant table'):
+            compile(source, '@table = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]\n')
+
+    def test_to_a_constant_table_is_not_null(self):
+        source = '''%i = load i32, ptr addrspace(1) %b
+%first = icmp eq i32 %i, 0
+%p = select i1 %first, ptr addrspace(2) @table, ptr addrspace(2) null
+%none = icmp eq ptr addrspace(2) %p, null
+%r = select i1 %none, i32 2, i32 1
+store i32 %r, ptr addrspace(1) %b
+'''
+        self.assertEqual([[1], [2]], [run(source, [i], '@table = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]\n') for i in (0, 1)])
+
+    def test_of_a_variable_is_not_null(self):
+        source = '''%x = alloca i32
+store i32 1, ptr %x
+call void @seven(ptr %x)
+%v = load i32, ptr %x
+store i32 %v, ptr addrspace(1) %b
+'''
+        self.assertEqual([7], run(source, [0], '''define internal void @seven(ptr %p) noinline {
+%none = icmp eq ptr %p, null
+br i1 %none, label %end, label %write
+write:
+store i32 7, ptr %p
+br label %end
+end:
+ret void
+}
+'''))
+
+
 if __name__ == '__main__':
     unittest.main()

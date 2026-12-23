@@ -228,6 +228,32 @@ declare void @air.write_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 
         self.assertEqual([0] * 3, [first(cube, 3, level) for level in range(3)])
         self.assertEqual(0, first(other, 0, 0))
 
+    def test_a_branch_chooses_between_constexpr_samplers(self):
+        heap = lab.Heap()
+        colours = heap.texture(1, RGBA32F, 16, 2, 1)
+        lab.upload(colours, struct.pack('<8f', 0, 0, 0, 0, 8, 0, 0, 0))
+        nearest, linear = 1 | 1 << 3 | 1 << 6, 1 | 1 << 3 | 1 << 6 | 1 << 9 | 1 << 11
+        source = air.kernel("""%even = icmp eq i32 %i, 0
+br i1 %even, label %one, label %other
+one:
+br label %end
+other:
+br label %end
+end:
+%s = phi ptr addrspace(2) [ @nearest, %one ], [ @linear, %other ]
+%x = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> <float 0.625, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%r0 = extractvalue { <4 x float>, i8 } %x, 0""", [], ['<4 x float>'], f"""@nearest = internal addrspace(2) constant i64 {nearest}
+@linear = internal addrspace(2) constant i64 {linear}
+!air.sampler_states = !{{!8, !9}}
+!8 = !{{!"air.sampler_state", ptr addrspace(2) @nearest}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @linear}}
+declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)""",
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = lab.Buffer(bytes(32))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: colours}), (1, 1, 1), (2, 1, 1))
+        self.assertEqual([8, 6], [v[0] for v in air.unpack('<4 x float>', out.bytes())])
+
     def test_an_array_is_indexed_while_the_function_runs(self):
         heap = lab.Heap()
         images = [heap.texture(1, RGBA32F, 16, 1, 1) for _ in range(5)]
