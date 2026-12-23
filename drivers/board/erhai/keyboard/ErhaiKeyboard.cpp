@@ -659,6 +659,8 @@ bool publishHid(unsigned i, IOHIDDevice *peer, uint64_t generation) {
     // The removable trackpad follows 613's TrackpadEmbedded=false and
     // DefaultMultitouchProperties["MT Built-In"]=false.
     h->setProperty("Built-In",(i || peer)?kOSBooleanFalse:kOSBooleanTrue);
+    // IOHIDEventDriver::parseKeyboardElement() takes the fn usage only from a keyboard with this property.
+    if (!h->trackpad) h->setProperty("AppleVendorSupported",kOSBooleanTrue);
     if(!h->attach(session.owner)){h->release();return false;}
     if(!h->start(session.owner)){h->detach(session.owner);h->release();return false;}
     devices[i]=h;

@@ -21,6 +21,7 @@ This release replaces the graphics driver with a native Metal driver written by 
 - **USB-C peripherals**: USB digital headsets and sound cards, wired iPhones and iPads, and USB serial ports (Arduino, ESP32 and others) work when plugged in. A wired Magic Trackpad works too; thanks to @stmtc233 (#520, #521).
 - **Flashlight**: the logged-in user can run `erhai-torch` directly, without `sudo` (#493).
 - **Touch after the screen lights up**: the touch controller loads its firmware again then, and does so faster: touch works after about TODO seconds instead of about 2.7. Thanks to @wuyi-levard for the measurements (#466).
+- **The keyboard cover's magnifier key**: a short press is the 🌐 key of a Mac and does what “Press 🌐 key to” in System Settings → Keyboard says, such as switching the input source; held, it is still fn (#507). Thanks to @Vam-lzy for finding the cause.
 - **Speakers**: the left and right channels follow the screen's direction when the tablet is rotated. Thanks to @lester2pastm (#540).
 - **Wi‑Fi**: while the system keeps the AirDrop link open and no device nearby uses it, downloads no longer bypass the wireless chip's reordering and replay checks. Thanks to @snwct (#448).
 - **Rear camera**: the rear camera is a system camera too; FaceTime, Photo Booth, browsers and other applications can select it, and the front one stays the default. One camera can be used at a time; an application that opens the other one is told at once that a camera is in use instead of waiting. Thanks to @Ayuilos (#524).
