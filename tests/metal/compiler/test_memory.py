@@ -124,6 +124,16 @@ ret void
 }
 '''))
 
+    def test_into_variables_make_the_same_code_every_time(self):
+        source = '%i = load i32, ptr addrspace(1) %b\n' + ''.join(f'''%x{n} = alloca [{n + 2} x i32]
+%p{n} = getelementptr i8, ptr %x{n}, i32 %i
+store i32 {n}, ptr %p{n}
+%v{n} = load i32, ptr %x{n}
+%o{n} = getelementptr i32, ptr addrspace(1) %b, i32 {n}
+store i32 %v{n}, ptr addrspace(1) %o{n}
+''' for n in range(8))
+        self.assertEqual(1, len({compile(source)[0] for _ in range(8)}))
+
 
 class ThreadLocals(unittest.TestCase):
     def test_belong_to_one_thread_of_one_dispatch(self):

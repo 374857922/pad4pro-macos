@@ -385,8 +385,8 @@ void separateAddressed(nir_shader *shader, nir_function_impl *impl) {
         auto *variable = nir_deref_instr_get_variable(d);
         if (!variable || variable->data.mode == nir_var_shader_temp || _mesa_set_search(addressed, variable)) d->modes = nir_var_shader_temp;
     }
-    set_foreach(addressed, entry) {
-        auto *variable = static_cast<nir_variable *>(const_cast<void *>(entry->key));
+    nir_foreach_function_temp_variable_safe(variable, impl) {
+        if (!_mesa_set_search(addressed, variable)) continue;
         exec_node_remove(&variable->node);
         variable->data.mode = nir_var_shader_temp;
         nir_shader_add_variable(shader, variable);
