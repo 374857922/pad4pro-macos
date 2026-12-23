@@ -18,7 +18,7 @@
 #define GOP_SHOT_BGA 0x26424741u          // '&BGA', plain BGRA8 rows
 #define GOP_SHOT_UBWC 0x55425743u         // 'UBWC', a compressed '&BGA' surface as it lies in memory (SurfacePixels.h)
 #define GOP_SHOT_ARGB2101010 0x6c313072u  // 'l10r', full-range little-endian ARGB2101010
-#define GOP_SHOT_FLAG_FLIPPED 1u          // scanout changed during copy (frame may mix adjacent frames)
+#define GOP_SHOT_FLAG_FLIPPED 1u          // boot framebuffer only: drawn into during the copy (may mix two frames)
 
 enum { GOP_SHOT_BOOT, GOP_SHOT_FLIP };
 

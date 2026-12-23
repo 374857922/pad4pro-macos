@@ -59,7 +59,6 @@
 #include "SwapChainTimeline.h"                 // swap_wait retirement & VBlank timeline
 #include "GopColorLog.h"                       // the Night Shift observer (native-gop-display-color-log=1; tests/gop_host.cpp)
 #include "GopShot.h"
-#include "GopShotDiagnostics.h"
 #include "CopyRows.h"
 #include "FrameTrace.h"                       // the frame timeline ring (machdep.erhai_trace_display_on, off by default)
 #include "GpuFrame.h"
@@ -289,6 +288,9 @@ uint64_t ioSurfacePlaneHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurfac
 uint32_t ioSurfacePlaneElementWidth(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface20getPlaneElementWidthEj");
 uint32_t ioSurfacePlaneElementHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface21getPlaneElementHeightEj");
 uint32_t ioSurfaceCompressionTypeOfPlane(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface25getCompressionTypeOfPlaneEj");
+bool ioSurfaceProhibitsUseCount(const IOSurface *) __asm("__ZNK9IOSurface17prohibitsUseCountEv");
+void ioSurfaceIncrementUseCount(IOSurface *) __asm("__ZN9IOSurface19increment_use_countEv");
+void ioSurfaceDecrementUseCount(IOSurface *) __asm("__ZN9IOSurface19decrement_use_countEv");
 uint64_t ioSurfaceAllocSize(const IOSurface *) __asm("__ZNK9IOSurface12getAllocSizeEv");
 SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
 {
@@ -420,11 +422,11 @@ private:
     uint64_t fVideoPhys;
     IOMemoryMap *fScanoutMap;
     uint8_t *fScanout;
-    bool fShotEnabled, fShotRegistered, fShotDiagnostics;
+    bool fShotEnabled, fShotRegistered;
     uint64_t fShotEpoch;   // odd during a copy-thread presentation, even when idle
-    gopshot::BusyCounts fShotBusy;
     struct sysctl_oid fShotOid;
     void registerShot();
+    void holdFrame(bool hold);
     static int shotSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *);
     static int shotRead(void *, const OSObject *, IOMemoryMap *, uint64_t, uint32_t, uint32_t, uint32_t, uint64_t);
     gopcompose::Tables *fTables;   // the 'RGhA' and 'b3a8' conversions, made with the row buffers
@@ -514,7 +516,7 @@ private:
     uint32_t fRefreshPolicy;          // gopcompose::RefreshPolicy (native-gop-display-refresh)
     uint32_t fCursorMode;             // native-gop-display-cursor: 0 layer 1 not drawn, 1 its glyph rectangle, 2 the whole surface
     IOInterruptEventSource *fJobDone; // the copy thread -> the work loop: the job a swap waits for is done
-    gopcompose::InFlight<IOMFBSwapIORequest, 16> fInFlight;   // the work loop's
+    gopcompose::InFlight<IOMFBSwapIORequest, 16> fInFlight;   // the work loop's; its readers are fCopyLock's
     uint32_t fInFlightCount;          // fInFlight's count, read off the work loop
     volatile bool fLastFlipped;       // the job the swap waited for was flipped (flip mode)
     bool fFrameCovered;               // copy thread: the last frame's copy waited for its fence and saw it retired
@@ -1021,11 +1023,8 @@ bool NativeGopDisplay::start(IOService *provider)
     }
     unsigned shot = 0;
     fShotEnabled = PE_parse_boot_argn("native-gop-display-shot", &shot, sizeof shot) && shot == 1;
-    unsigned snapshot = 0;
-    fShotDiagnostics = fShotEnabled && PE_parse_boot_argn("sm8750-dpu-snapshot", &snapshot, sizeof snapshot) && snapshot == 1;
     fShotRegistered = false;
     fShotEpoch = 0;
-    fShotBusy = {};
     fCopyLock = IOLockAlloc();
     fSwapWaitLock = IOLockAlloc();
     fSwapTimeline.reset();
@@ -2198,7 +2197,7 @@ void NativeGopDisplay::program_hardware_gated()
     IOLockLock(fCopyLock);
     const gopcompose::Admission admission = gopcompose::admitSwap(fSlot, fBusy, job, change, fDefer);
     const uint64_t waitSerial = admission.waitSerial > fInFlight.lastSerial() ? admission.waitSerial : fInFlight.lastSerial();
-    const bool wait = !fInFlight.empty() || (waitSerial && fDoneSerial < waitSerial);
+    const bool wait = fInFlight.mustWait(waitSerial, fDoneSerial);
     if (wait && fInFlight.empty())
         fWaitSerial = waitSerial;
     if (wait && admission.abortBusy)   // the refresh in the way stops at its next row
@@ -2346,11 +2345,11 @@ bool NativeGopDisplay::completeInFlight()
 {
     bool completed = false;
     for (;;) {
-        IOLockLock(fCopyLock);
-        const uint64_t done = fDoneSerial;
-        IOLockUnlock(fCopyLock);
         decltype(fInFlight)::Entry e;
-        if (!fInFlight.popDone(done, &e))
+        IOLockLock(fCopyLock);
+        const bool popped = fInFlight.popDone(fDoneSerial, &e);
+        IOLockUnlock(fCopyLock);
+        if (!popped)
             break;
         completed = true;
         uint64_t waited = 0;
@@ -2852,13 +2851,29 @@ struct GopShotRead {
     NativeGopDisplay *display;
     struct sysctl_req *req;
     GopShotHeader header;
-    size_t *pixelBytes;
+};
+
+// The frame may be an application's own drawable: CAMetalLayer draws into one again once its use count is 0.
+struct SurfaceInUse {
+    IOSurface *const surface;
+    explicit SurfaceInUse(IOSurface *s) : surface(s && !ioSurfaceProhibitsUseCount(s) ? s : nullptr)
+    {
+        if (surface)
+            ioSurfaceIncrementUseCount(surface);
+    }
+    ~SurfaceInUse()
+    {
+        if (surface)
+            ioSurfaceDecrementUseCount(surface);
+    }
+    SurfaceInUse(const SurfaceInUse &) = delete;
 };
 
 int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryMap *map, uint64_t offset, uint32_t stride,
                                uint32_t width, uint32_t height, uint64_t flagsBytes)
 {
     auto *read = static_cast<GopShotRead *>(context);
+    const SurfaceInUse inUse(reinterpret_cast<IOSurface *>(const_cast<OSObject *>(surface)));
     uint32_t format = GOP_SHOT_BGRA8;
     if (surface) {
         format = ioSurfacePixelFormat(reinterpret_cast<const IOSurface *>(surface));
@@ -2912,9 +2927,19 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
         error = SYSCTL_OUT(read->req, bytes + at, count);
         position += count;
     }
-    if (read->pixelBytes)
-        *read->pixelBytes = error ? position - count : position;   // completed pixel chunks
     return error;
+}
+
+// While held no swap completes, so WindowServer does not draw again into the frame being read (GopCompose.h, InFlight::readers).
+void NativeGopDisplay::holdFrame(bool hold)
+{
+    if (!fJobDone)   // no deferred completions
+        return;
+    IOLockLock(fCopyLock);
+    fInFlight.readers += hold ? 1 : -1;
+    IOLockUnlock(fCopyLock);
+    if (!hold)
+        fJobDone->interruptOccurred(nullptr, nullptr, 0);
 }
 
 int NativeGopDisplay::shotSysctl(struct sysctl_oid *, void *arg, int, struct sysctl_req *req)
@@ -2924,24 +2949,16 @@ int NativeGopDisplay::shotSysctl(struct sysctl_oid *, void *arg, int, struct sys
     if (access)
         return access;
     const size_t headerIdx = req->oldidx;
-    const auto nowUs = [] {
-        uint64_t ns;
-        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-        return ns / 1000;
-    };
-    const bool diagnose = display->fShotDiagnostics && req->oldptr != 0;
-    const uint64_t startUs = diagnose ? nowUs() : 0;
     const uint64_t epoch = __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE);
-    Sm8750DpuScanoutDiagnostics dpuDiagnostics;
-    size_t pixelBytes = 0;
-    GopShotRead read{display, req, {}, diagnose ? &pixelBytes : nullptr};
-    Sm8750DpuScanoutRequest request{shotRead, &read, 0, false};
+    GopShotRead read{display, req, {}};
+    Sm8750DpuScanoutRequest request{shotRead, &read, 0};
     OSDictionary *match = IOService::serviceMatching(kSm8750DpuServiceClass);
     IOService *dpu = match ? IOService::copyMatchingService(match) : nullptr;
     OSSafeReleaseNULL(match);
-    const IOReturn result = dpu ? dpu->callPlatformFunction(kSm8750DpuScanoutFunction, false, &request,
-                                                          diagnose ? &dpuDiagnostics : nullptr, nullptr, nullptr)
+    display->holdFrame(true);
+    const IOReturn result = dpu ? dpu->callPlatformFunction(kSm8750DpuScanoutFunction, false, &request, nullptr, nullptr, nullptr)
                                 : kIOReturnNotFound;
+    display->holdFrame(false);
     OSSafeReleaseNULL(dpu);
     if (result == kIOReturnNotFound)
         request.error = shotRead(&read, nullptr, nullptr, 0, 0, 0, 0, 0);
@@ -2949,40 +2966,18 @@ int NativeGopDisplay::shotSysctl(struct sysctl_oid *, void *arg, int, struct sys
         return ENXIO;
     if (request.error)
         return request.error;
-    if (!req->oldptr)
+    if (!req->oldptr || read.header.source != GOP_SHOT_BOOT)
         return 0;
+    // Nothing keeps the copy thread from composing into the boot framebuffer meanwhile.
     __atomic_thread_fence(__ATOMIC_ACQ_REL);
-    const uint64_t endEpoch = __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE);
-    const bool flipped = request.changed || (epoch & 1) != 0 || epoch != endEpoch;
-    if (flipped) {
-        read.header.flags |= GOP_SHOT_FLAG_FLIPPED;
-        const size_t endIdx = req->oldidx;
-        req->oldidx = headerIdx;
-        const int headerError = SYSCTL_OUT(req, &read.header, sizeof read.header);
-        req->oldidx = endIdx;
-        if (headerError)
-            return headerError;
-        if (diagnose) {
-            const gopshot::BusyReason reason = request.changed ? gopshot::BusyReason::scanoutChanged
-                                             : (epoch & 1)     ? gopshot::BusyReason::oddEpoch
-                                                               : gopshot::BusyReason::finalEpoch;
-            const uint64_t endUs = nowUs();
-            const auto wide = [](uint64_t value) { return static_cast<unsigned long long>(value); };
-            const auto &before = dpuDiagnostics.before;
-            const auto &after = dpuDiagnostics.after;
-            erhai_log::logf("NativeGopDisplay: ",
-                  "gop-shot flipped reason=%s count=%llu start-us=%llu end-us=%llu epoch=%llu/%llu bytes=%zu "
-                  "before=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu "
-                  "after=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu",
-                  gopshot::busyReasonName(reason), wide(display->fShotBusy.record(reason)), wide(startUs), wide(endUs),
-                  wide(epoch), wide(endEpoch), pixelBytes,
-                  unsigned(before.available), before.surface ? "surface" : "boot", before.base, before.stride, before.state,
-                  wide(before.flips), wide(before.reshows), wide(before.toBoot),
-                  unsigned(after.available), after.surface ? "surface" : "boot", after.base, after.stride, after.state,
-                  wide(after.flips), wide(after.reshows), wide(after.toBoot));
-        }
-    }
-    return 0;
+    if (!(epoch & 1) && epoch == __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE))
+        return 0;
+    read.header.flags |= GOP_SHOT_FLAG_FLIPPED;
+    const size_t endIdx = req->oldidx;
+    req->oldidx = headerIdx;
+    const int headerError = SYSCTL_OUT(req, &read.header, sizeof read.header);
+    req->oldidx = endIdx;
+    return headerError;
 }
 
 void NativeGopDisplay::registerShot()

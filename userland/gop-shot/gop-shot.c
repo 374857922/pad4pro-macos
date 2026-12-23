@@ -86,10 +86,11 @@ static int read_frame(GopShotHeader **out_frame, GopShotLayout override_layout, 
         *alloc_failed = true;
         return ENOMEM;
     }
+    memset(frame, 0, size);   // its pages now, not while the kernel holds the frame on the panel for the copy
     int error = sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0 ? errno : 0;
     if (!error && size > sizeof *frame && frame->format == GOP_SHOT_UBWC) {
         GopShotHeader *plain = NULL;
-        error = frame->flags & GOP_SHOT_FLAG_FLIPPED ? EAGAIN : gop_shot_decompress(frame, size, &plain, &size);
+        error = gop_shot_decompress(frame, size, &plain, &size);
         free(frame);
         frame = plain;
     }
@@ -123,10 +124,7 @@ int main(int argc, char **argv)
     GopShotHeader *frame = NULL;
     GopShotLayout layout;
     bool alloc_failed = false;
-    // Two compressed frames mixed are no picture: a moment later the screen may hold still for the 12 ms of a copy.
-    int read_error = EAGAIN;
-    for (int attempt = 0; attempt < 50 && read_error == EAGAIN; ++attempt)
-        read_error = read_frame(&frame, override_layout, &layout, &alloc_failed);
+    const int read_error = read_frame(&frame, override_layout, &layout, &alloc_failed);
     if (alloc_failed) {
         fputs("gop-shot: cannot allocate the caller frame buffer\n", stderr);
         return 1;
@@ -137,8 +135,6 @@ int main(int argc, char **argv)
             message = "shot sysctl absent (requires native-gop-display-shot=1 and NativeGopDisplay)";
         else if (read_error == ENXIO)
             message = "no readable scanout";
-        else if (read_error == EAGAIN)
-            message = "the screen changed during each of 50 copies";
         else if (read_error == ENOMEM)
             message = "display mode changed during the screenshot";
         fprintf(stderr, "gop-shot: %s\n", message);
@@ -160,7 +156,7 @@ int main(int argc, char **argv)
     }
     const int flipped = (flags & GOP_SHOT_FLAG_FLIPPED) != 0;
     if (flipped)
-        fputs("gop-shot: scanout flipped during copy (frame may mix adjacent frames)\n", stderr);
+        fputs("gop-shot: the boot framebuffer was drawn into during the copy (may mix two frames)\n", stderr);
     fprintf(to_stdout ? stderr : stdout, "source=%s size=%ux%u format=%c%c%c%c layout=%s flipped=%d\n",
             source == GOP_SHOT_FLIP ? "flip" : "boot", width, height, (uint8_t)(format >> 24),
             (uint8_t)(format >> 16), (uint8_t)(format >> 8), (uint8_t)format,

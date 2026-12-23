@@ -39,7 +39,6 @@
 #include "GopFrameInfo.h"
 #include "SurfacePixels.h"
 #include "GopRefresh.h"
-#include "GopShotDiagnostics.h"
 #include "../Sm8750Dpu/Sm8750DpuFlipClient.h"           // sm8750PrepareSurface: how the copy's kept maps prepare a surface
 #include "../../Sm8750Dpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
 
@@ -1011,6 +1010,9 @@ struct Config {
   int64_t fullPeriod = 400000;
   unsigned dropOneIn = 0;    // the family drops a queued frame swap that a newer frame swap follows, one in N (0: never)
   bool gapGuard = true;      // the driver makes a frame whole after a swap-number gap (SwapSequence)
+  int64_t shotEvery = 0, shotCopy = 12000;   // a screenshot of the flipped surface this often (0: none), and how long it reads
+  bool shotHolds = true;                     // no swap completes while one reads (InFlight::readers)
+  bool cursor = true;
   bool priorityCursor = false;   // the family puts cursor-only swaps at the head of its queue (queue_move_entry_gated)
 };
 struct Result {
@@ -1020,6 +1022,7 @@ struct Result {
   unsigned behind = 0, stalled = 0;   // swap_begin_gated left a swap queued behind a full in-flight list / with room
   unsigned outOfOrder = 0;            // swaps completed after a newer one
   unsigned damageCopies = 0, auditTrips = 0, auditPoints = 0, periodic = 0, familyDrops = 0, gaps = 0;
+  unsigned shots = 0, shotsTorn = 0, flippedDuringShot = 0;
   int64_t damageArea = 0, copiedArea = 0;   // pixels composed by damage copies / by every frame's composition
   bool finalMatches = false;
 };
@@ -1050,7 +1053,8 @@ public:
   Result run()
   {
     at(0, [this] {wsFrame();});
-    at(1000, [this] {wsCursor();});
+    if (cfg.cursor) at(1000, [this] {wsCursor();});
+    if (cfg.shotEvery) at(cfg.shotEvery, [this] {shoot();});
     armVbl();
     while (!events.empty()) {
       const Event e = events.top();
@@ -1148,6 +1152,26 @@ private:
   {
     if (now >= s.readFrom && now < s.readUntil) result.torn++;   // the copy thread is reading it
     if (&s == flippedSurface) result.torn++;                      // the DPU scans it
+    if (&s == shotSurface) result.shotsTorn++;
+  }
+  // ---------------------------------------------------------------- a screenshot (NativeGopDisplay's shotSysctl)
+  const void *shotSurface = nullptr;
+  void shoot()
+  {
+    if (now > cfg.duration) return;
+    if (flippedSurface) {
+      if (cfg.shotHolds) inFlight.readers++;
+      shotSurface = flippedSurface;
+      result.shots++;
+      at(now + cfg.shotCopy, [this, flips = result.flips] {
+        if (result.flips != flips) result.flippedDuringShot++;
+        shotSurface = nullptr;
+        if (!cfg.shotHolds) return;
+        inFlight.readers--;
+        jobDone(panelState.flipped);
+      });
+    }
+    at(now + cfg.shotEvery, [this] {shoot();});
   }
   // ---------------------------------------------------------------- WindowServer
   bool inUse(const Surface *s)
@@ -1338,7 +1362,7 @@ private:
     const Admission a = admitSwap(slot, busy, job, change, cfg.flipMode ? uint32_t(kDeferAlways) : cfg.defer);
     if (a.abortBusy) abortRefresh();
     const uint64_t waitSerial = a.waitSerial > inFlight.lastSerial() ? a.waitSerial : inFlight.lastSerial();
-    if (!inFlight.empty() || (waitSerial && doneSerial < waitSerial)) {
+    if (inFlight.mustWait(waitSerial, doneSerial)) {
       waiting.push_back({current, ownJob});
       inFlight.push({&waiting.back(), current.id, waitSerial, 0});
       pipe.pending = true;
@@ -1670,6 +1694,30 @@ static void testSimulation()
       std::printf("sim cursor first: %u frames (%u with the queue in order), %u swaps, %u completed after a newer one\n", r.frames,
                   fifo.frames, r.swaps, r.outOfOrder);
   }
+  // Screenshots while every refresh brings a new frame: nobody draws into the surface one reads, and the flips go on.
+  for (unsigned seed = 1; seed <= 6; seed++)
+    for (unsigned buffers : {2u, 3u}) {
+      Config c;
+      c.seed = seed;
+      c.buffers = buffers;
+      c.flipMode = true;
+      c.cursor = false;   // on the panel it would put the boot framebuffer back
+      c.frameMin = c.frameMax = 8333;
+      c.gpuMin = 1000;
+      c.gpuMax = 6000;
+      const Result none = World(c).run();
+      c.shotEvery = 97000;
+      const Result r = World(c).run();
+      CHECK(r.shots >= 20 && r.shotsTorn == 0 && r.torn == 0 && r.garbage == 0 && r.outOfOrder == 0 && r.earlyCompletions == 0);
+      CHECK(r.finalMatches && r.idleMismatches == 0);
+      if (buffers == 3) CHECK(r.flippedDuringShot + 1 >= r.shots && r.frames + 2 >= none.frames);   // a third one to go on with
+      c.shotHolds = false;
+      const Result loose = World(c).run();
+      if (buffers == 2) CHECK(loose.shotsTorn > 0);   // the frame handed back is drawn next, at once
+      if (seed == 1)
+        std::printf("sim screenshots, %u buffers: %u of 12 ms, %u frames (%u without); drawn into %u times when nothing holds the frame\n",
+                    buffers, r.shots, r.frames, none.frames, loose.shotsTorn);
+    }
   // Damage (2026-11-12): WindowServer's frames change a part of the scene and say so in their dirty region. With damage copies the
   // panel still equals the reference whenever everything is idle and at the end, no copy reads a frame in progress or a surface being
   // drawn, and the frames cost their region, not the panel; a region that leaves changes out trips the audit once (damage off, the
@@ -2112,24 +2160,6 @@ static void testColorLog()
     CHECK(plan(warm, false, true) == SwapColorMatrixAction::forwardToPcc && shape(raw) == Shape::diagonal);
 }
 
-static void testShotBusyDiagnostics()
-{
-    using namespace gopshot;
-    CHECK(dpuBusyReason(Sm8750DpuScanoutBusy::initialLock) == BusyReason::initialLock);
-    CHECK(dpuBusyReason(Sm8750DpuScanoutBusy::finalLock) == BusyReason::finalLock);
-    CHECK(dpuBusyReason(Sm8750DpuScanoutBusy::changed) == BusyReason::scanoutChanged);
-    CHECK(dpuBusyReason(Sm8750DpuScanoutBusy::none) == BusyReason::dpuBusy);
-    CHECK(!std::strcmp(busyReasonName(BusyReason::oddEpoch), "odd-epoch"));
-    CHECK(!std::strcmp(busyReasonName(BusyReason::finalEpoch), "final-epoch"));
-
-    BusyCounts counts;
-    for (unsigned i = 0; i < unsigned(BusyReason::count); ++i) CHECK(counts.record(BusyReason(i)) == 1);
-    CHECK(counts.record(BusyReason::scanoutChanged) == 2);
-    CHECK(counts.record(BusyReason::initialLock) == 2);
-    CHECK(counts.record(BusyReason::scanoutChanged) == 3);
-    CHECK(counts.byReason[unsigned(BusyReason::finalEpoch)] == 1);
-}
-
 static void testPresentationContent()
 {
     using namespace gopcompose;
@@ -2315,7 +2345,6 @@ static void testFrameInfo()
 int main()
 {
     testPresentationContent();
-    testShotBusyDiagnostics();
     testRefreshContract();
     testVsyncPacing();
     testPeriodTracker();
