@@ -29,6 +29,8 @@ enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imag
 // So many words of a stage's argument record.
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words);
 
+nir_def *loadInstance(nir_builder *);                  // Metal's instance_id, which counts from the base instance
+
 // What precedes a post-tessellation vertex function, in tessellation.cpp: Vulkan's vertex and control stages. They hand it the patch
 // and the instance it belongs to at patchLocation.
 std::vector<nir_shader *> patchStages(const shader::Tessellation &, const shader::Arguments &, const nir_shader_compiler_options *);

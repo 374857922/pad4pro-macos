@@ -77,6 +77,11 @@ nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsign
     return nir_load_deref_with_access(b, nir_build_deref_array_imm(b, record, offset / 4), gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE));
 }
 
+nir_def *loadInstance(nir_builder *b) {
+    nir_def *instance = nir_load_instance_id(b);
+    return b->shader->options->instance_id_includes_base_index ? instance : nir_iadd(b, instance, nir_load_base_instance(b));
+}
+
 Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     if (t->isArrayTy()) {
         Value v;
@@ -138,7 +143,7 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         if (is("instance_id")) return patchInput(1);
     } else if (entry.stage == shader::Stage::Vertex) {
         if (is("vertex_id")) return nir_load_vertex_id(&b);
-        if (is("instance_id")) return nir_iadd(&b, nir_load_instance_id(&b), nir_load_base_instance(&b));
+        if (is("instance_id")) return loadInstance(&b);
         if (is("base_vertex")) return nir_load_base_vertex(&b);
         if (is("base_instance")) return nir_load_base_instance(&b);
     } else if (entry.stage == shader::Stage::Fragment) {
