@@ -6,8 +6,9 @@
 /* The GPU's own SMMU context (ARCHITECTURE 4.5.4 second half, 4.5.5, 4.6): its address space, an empty zeroed TTBR1 guard table (a CP that
  * clears TCR.EPD1 then walks nothing), one context bank programmed and routed through the board's programmer (CB0, ASID 1, SID 0 on slot
  * 0), the LPAC stream (SID 1 on slot 3) added once the bank is enabled, then the kernel buffers the command processor needs at fixed GPU
- * addresses below the 12 MiB GMEM window (UCHE_CCHE_GC_GMEM_RANGE_MIN 0x4000000), which nothing may be mapped over, nor over the null
- * guard below 0x100000 (ARCHITECTURE 4.6.2):
+ * addresses below the 12 MiB GMEM window (UCHE_CCHE_GC_GMEM_RANGE_MIN 0x4000000), which nothing may be mapped over (ARCHITECTURE 4.6.2):
+ *   null     0x0       0x100000 one page of zeros all over, read-only: a shader that reads a buffer nobody bound has address 0 and gets
+ *                               zeros, as on Apple's GPUs; what it writes there is dropped and counted as a page fault
  *   sqe      0x100000  0x1C000  the SQE microcode (gen80000_sqe.fw without its first dword), read + execute, unprivileged readable
  *   aqe      0x180000  0x7000   the AQE microcode, the same attributes
  *   ring     0x200000  0x8000   ring buffer 0, aligned to its size, privileged read-only
@@ -17,7 +18,7 @@
  * Every buffer is GPU non-cacheable outer shareable and CPU write-combined (ARCHITECTURE 4.14.1). Nothing is torn down. */
 enum : uint64_t {
     GpuSqeIova=0x100000, GpuAqeIova=0x180000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
-    GpuScratchIova=0x302000, GpuNullGuardBytes=0x100000, GpuGmemIova=0x4000000, GpuGmemBytes=0xC00000,
+    GpuScratchIova=0x302000, GpuNullBytes=0x100000, GpuGmemIova=0x4000000, GpuGmemBytes=0xC00000,
     /* A 39-bit input, the largest a level-1 root holds (one table page). */
     GpuApertureBytes=0x8000000000
 };
@@ -35,8 +36,8 @@ struct NativeAdrenoGpuContextConfig {
     uint64_t pool_start;            /* where the clients' addresses come from: [pool_start, GpuApertureBytes) */
 };
 class NativeAdrenoGpuContext final {
-    GpuMemory guard_,buffers_[GpuBufferCount];
-    GpuRange ranges_[GpuBufferCount],null_guard_,gmem_;
+    GpuMemory zeros_,buffers_[GpuBufferCount];         /* zeros_: TTBR1's table and what null reads */
+    GpuRange ranges_[GpuBufferCount],null_,gmem_;
     NativeAdrenoSmmuContext smmu_;
     GpuSpace space_;
     unsigned output_bits_=0;

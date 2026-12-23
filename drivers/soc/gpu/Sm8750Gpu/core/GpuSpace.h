@@ -41,6 +41,8 @@ public:
     IOReturn reserve(GpuRange *,uint64_t bytes);
     IOReturn reserveAt(GpuRange *,uint64_t iova,uint64_t bytes);
     IOReturn map(GpuRange *,const GpuMemory &,GpuAccess);
+    /* The one page of the object, all over the range. */
+    IOReturn fill(GpuRange *,const GpuMemory &page,GpuAccess);
     /* When this returns the GPU no longer reaches the pages. */
     void unmap(GpuRange *);
     void release(GpuRange *);
@@ -77,6 +79,7 @@ private:
     IOReturn insert(GpuRange *,size_t at);
     IOReturn grow(size_t pages);
     IOReturn addChunk(size_t bytes);
+    IOReturn mapRuns(GpuRange *,const ArmSmmu4KPagedRuns &,GpuAccess);
     void invalidate(const GpuRange *);
     void fail();
     static int tableAllocate(void *,uint64_t *,volatile uint64_t **);

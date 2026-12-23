@@ -231,6 +231,21 @@ static void surfaceOrder()
     CHECK((rig.ran==Tags{3,1,2,5,6}));
 }
 
+static void zeros()
+{
+    Rig rig;
+    GpuMemory page,two;
+    GpuRange range;
+    const uint64_t bytes=UINT64_C(1)<<20;
+    CHECK(!page.allocate(Page,36,true) && !two.allocate(2*Page,36,true));
+    CHECK(!rig.space.reserveAt(&range,0,bytes) && rig.space.fill(&range,two,{ArmSmmu4KRead,false})==kIOReturnBadArgument);
+    CHECK(!rig.space.fill(&range,page,{ArmSmmu4KRead,false}));
+    for(uint64_t iova=0;iova<bytes;iova+=Page)CHECK(!rig.reach(iova,true) && rig.reach(iova+8)==page.spans()[0].physical+8);
+    CHECK(!rig.reach(bytes) && rig.space.fill(&range,page,{ArmSmmu4KRead,false})==kIOReturnBadArgument);
+    rig.space.release(&range);
+    CHECK(!rig.reach(0) && !rig.space.dead());
+}
+
 static void cpuLocks()
 {
     Rig rig;
@@ -464,7 +479,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();surfaces();
-    order();surfaceOrder();fairness();cpuLocks();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
+    order();surfaceOrder();fairness();zeros();cpuLocks();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;

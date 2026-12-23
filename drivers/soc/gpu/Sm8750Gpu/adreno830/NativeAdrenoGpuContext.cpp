@@ -25,7 +25,7 @@ static unsigned smmuInputBits(uint32_t idr2)
 IOReturn NativeAdrenoGpuContext::allocateBuffers()
 {
     /* A zeroed table page translates nothing: zero descriptors are invalid at every level. */
-    IOReturn status=guard_.allocate(GpuPageSize,output_bits_,true);
+    IOReturn status=zeros_.allocate(GpuPageSize,output_bits_,true);
     for(unsigned i=0;!status && i<GpuBufferCount;++i) {
         status=buffers_[i].allocate(kBytes[i],output_bits_,true);
         if(!status)status=buffers_[i].makeWriteCombined();
@@ -34,7 +34,8 @@ IOReturn NativeAdrenoGpuContext::allocateBuffers()
 }
 IOReturn NativeAdrenoGpuContext::mapBuffers()
 {
-    IOReturn status=space_.reserveAt(&null_guard_,0,GpuNullGuardBytes);
+    IOReturn status=space_.reserveAt(&null_,0,GpuNullBytes);
+    if(!status)status=space_.fill(&null_,zeros_,{ArmSmmu4KRead,false});
     if(!status)status=space_.reserveAt(&gmem_,GpuGmemIova,GpuGmemBytes);
     for(unsigned i=0;!status && i<GpuBufferCount;++i) {
         status=space_.reserveAt(&ranges_[i],kIovas[i],kBytes[i]);
@@ -59,7 +60,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
     run(Prepare,[&] {
         IOReturn prepared=space_.prepare({GpuInputBits,output_bits_,GpuApertureBytes,config.pool_start,GpuApertureBytes},&root);
         if(!prepared)prepared=smmu_.prepare(root,config.bank,config.asid,output_bits_,GpuInputBits);
-        return prepared?prepared:smmu_.setUpperGuard(guard_.spans()[0].physical);
+        return prepared?prepared:smmu_.setUpperGuard(zeros_.spans()[0].physical);
     });
     run(Program,[&] {
         const ArmSmmu4KStream route{config.slot,config.sid};

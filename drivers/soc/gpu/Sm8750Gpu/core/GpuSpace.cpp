@@ -18,6 +18,7 @@ int nextRun(void *cookie,uint64_t offset,uint64_t *physical,uint64_t *bytes)
     *physical=c->span->physical+into;*bytes=c->span->bytes-into;
     return 0;
 }
+int samePage(void *physical,uint64_t,uint64_t *run,uint64_t *bytes) {*run=*static_cast<uint64_t *>(physical);*bytes=GpuPageSize;return 0;}
 }
 
 /* ---- table pages */
@@ -189,8 +190,21 @@ void GpuSpace::fail()
 }
 IOReturn GpuSpace::map(GpuRange *range,const GpuMemory &memory,GpuAccess access)
 {
-    if(!range->bytes || range->mapped || !memory.wired() || memory.bytes()!=range->bytes)return kIOReturnBadArgument;
+    if(!memory.wired() || memory.bytes()!=range->bytes)return kIOReturnBadArgument;
     if(memory.readOnly())access.permissions&=~unsigned(ArmSmmu4KWrite);
+    RunCursor cursor={memory.spans()};
+    return mapRuns(range,{&cursor,nextRun},access);
+}
+IOReturn GpuSpace::fill(GpuRange *range,const GpuMemory &page,GpuAccess access)
+{
+    if(!page.wired() || page.bytes()!=GpuPageSize)return kIOReturnBadArgument;
+    uint64_t physical=page.spans()[0].physical;
+    return mapRuns(range,{&physical,samePage},access);
+}
+/* A refused try reads no run. */
+IOReturn GpuSpace::mapRuns(GpuRange *range,const ArmSmmu4KPagedRuns &runs,GpuAccess access)
+{
+    if(!range->bytes || range->mapped)return kIOReturnBadArgument;
     for(;;) {
         size_t need=0;
         {
@@ -200,8 +214,6 @@ IOReturn GpuSpace::map(GpuRange *range,const GpuMemory &memory,GpuAccess access)
             ArmSmmu4KPagedReservation tables{};
             if(need<=free_pages_ && !ArmSmmu4KPagedReserve(&space_,need,&tables)) {
                 range->attrs={access.permissions,access.cached?1u:0u,access.cached?3u:2u};   /* inner or outer shareable */
-                RunCursor cursor={memory.spans()};
-                const ArmSmmu4KPagedRuns runs={&cursor,nextRun};
                 ArmSmmu4KPagedPlan plan;
                 const ArmSmmu4KStatus status=ArmSmmu4KPagedMap(&space_,&tables,range->iova,range->bytes,&runs,&range->attrs,&plan);
                 ArmSmmu4KPagedCancel(&space_,&tables);
