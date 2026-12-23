@@ -1475,6 +1475,23 @@ struct __attribute__((packed)) AcmCommandContextV3 {
 };
 static_assert(sizeof(AcmCommandContextV3) == 32, "AcmCommandContextV3 size");
 
+// kACMCommandAddCredential as _SerializeAddCredential writes it: 8 B header, 16 B handle, 32 B ACMCredential, the
+// payload, 4 B scope. Returns the payload's place in CMD, which is zeros.
+constexpr size_t kAcmCredFrameBytes = 60;
+uint8_t *acmCredentialFrame(uint8_t *cmd, const uint8_t handle[kAcmHandleBytes], uint32_t type, uint32_t dataBytes)
+{
+    putLe32(cmd, kAcmMagicDrcs);
+    cmd[4] = kAcmCmdAddCredential;
+    cmd[7] = kAcmProtoVersion;
+    memcpy(cmd + 8, handle, kAcmHandleBytes);
+    putLe32(cmd + 24, type);
+    putLe32(cmd + 28, kAcmCredVersion);
+    putLe32(cmd + 36, kAcmCredDefaultTag);
+    putLe32(cmd + 52, dataBytes);
+    putLe32(cmd + 56 + dataBytes, kAcmScopeContext);
+    return cmd + 56;
+}
+
 IOReturn acmSendAddCredential(IOService *acm, uint8_t *cmd, size_t cmdLen)
 {
     IOMemoryDescriptor *inDesc = IOMemoryDescriptor::withAddress(cmd, cmdLen, kIODirectionOut);
@@ -1511,39 +1528,21 @@ IOReturn acmAddVerifiedCredentials(const uint8_t handle[kAcmHandleBytes], const 
     if (!acm)
         return kAksError;
 
-    // 1. Type 1 (passphrase): 8 B header + 16 B handle + 32 B ACMCredential + 28 B payload + 4 B scope = 88 B.
-    uint8_t cmd[112]{};
-    putLe32(cmd + 0, kAcmMagicDrcs);
-    cmd[4] = kAcmCmdAddCredential;
-    cmd[7] = kAcmProtoVersion;
-    memcpy(cmd + 8, handle, kAcmHandleBytes);
-    putLe32(cmd + 24, kAcmCredTypePassphrase);
-    putLe32(cmd + 28, kAcmCredVersion);
-    putLe32(cmd + 36, kAcmCredDefaultTag);
-    putLe32(cmd + 52, kAcmPasscodeDataBytes);
-    putLe32(cmd + 56, kAcmPasscodeFlagValidated);
-    memcpy(cmd + 56 + kAcmPasscodeUuidOff, userUuid, kFvUuidBytes);
-    putLe32(cmd + 84, kAcmScopeContext);
-    IOReturn rc = acmSendAddCredential(acm, cmd, 88);
+    uint8_t cmd[kAcmCredFrameBytes + kAcmFvDataBytes]{};
+    uint8_t *data = acmCredentialFrame(cmd, handle, kAcmCredTypePassphrase, kAcmPasscodeDataBytes);
+    putLe32(data, kAcmPasscodeFlagValidated);
+    memcpy(data + kAcmPasscodeUuidOff, userUuid, kFvUuidBytes);
+    IOReturn rc = acmSendAddCredential(acm, cmd, kAcmCredFrameBytes + kAcmPasscodeDataBytes);
 
-    // 2. Type 10 (FileVault/SecureToken): 8 B header + 16 B handle + 32 B ACMCredential + 52 B payload + 4 B scope = 112 B.
     if (rc == kIOReturnSuccess) {
         wipe(cmd, sizeof(cmd));
-        putLe32(cmd + 0, kAcmMagicDrcs);
-        cmd[4] = kAcmCmdAddCredential;
-        cmd[7] = kAcmProtoVersion;
-        memcpy(cmd + 8, handle, kAcmHandleBytes);
-        putLe32(cmd + 24, kAcmCredTypeFileVault);
-        putLe32(cmd + 28, kAcmCredVersion);
-        putLe32(cmd + 36, kAcmCredDefaultTag);
-        putLe32(cmd + 52, kAcmFvDataBytes);
-        putLe32(cmd + 56, kAcmFvFlags);
+        data = acmCredentialFrame(cmd, handle, kAcmCredTypeFileVault, kAcmFvDataBytes);
+        putLe32(data, kAcmFvFlags);
         if (volumeUuid && volumeUuidLen)
-            memcpy(cmd + 60, volumeUuid, volumeUuidLen < kFvUuidBytes ? volumeUuidLen : kFvUuidBytes);
-        memcpy(cmd + 76, tokenUuid, kFvUuidBytes);
-        memcpy(cmd + 92, userUuid, kFvUuidBytes);
-        putLe32(cmd + 108, kAcmScopeContext);
-        rc = acmSendAddCredential(acm, cmd, 112);
+            memcpy(data + 4, volumeUuid, volumeUuidLen < kFvUuidBytes ? volumeUuidLen : kFvUuidBytes);
+        memcpy(data + 20, tokenUuid, kFvUuidBytes);
+        memcpy(data + 36, userUuid, kFvUuidBytes);
+        rc = acmSendAddCredential(acm, cmd, kAcmCredFrameBytes + kAcmFvDataBytes);
     }
 
     acm->release();
