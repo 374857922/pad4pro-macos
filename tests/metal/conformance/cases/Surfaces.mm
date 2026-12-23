@@ -240,7 +240,7 @@ CASE("surface.compressed") {
     id<MTLTexture> image = textureOf(compressed, MTLPixelFormatBGRA8Unorm);
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
-fragment float4 f(float4 position [[position]]) { return float4(uint2(position.xy) % 251, 51, 255) / 255; }
+fragment float4 f(float4 position [[position]]) { return float4(float2(uint2(position.xy) % 251), 51, 255) / 255; }
 )metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm; });
     render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
