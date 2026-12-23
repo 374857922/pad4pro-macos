@@ -33,8 +33,10 @@ public:
         }
         for (uint32_t slots = compiled->arguments.samplers >> 16; slots; slots &= slots - 1) {
             const int i = std::countr_zero(slots);
-            _samplers.push_back(adreno::reserveSampler(gpu, compiled->constantSampler[i]));
-            _interface.constantSamplers[i] = _samplers.back();
+            const uint32_t slot = adreno::reserveSampler(gpu, compiled->constantSampler[i]);
+            if (!slot) return false;
+            _samplers.push_back(slot);
+            _interface.constantSamplers[i] = slot;
         }
         _interface.arguments = compiled->arguments;
         return !_code.empty();

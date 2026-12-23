@@ -93,25 +93,27 @@ static_assert(int(MTLSamplerMinMagFilterNearest) == VK_FILTER_NEAREST && int(MTL
         .lodBias = descriptor.lodBias,
     };
     _slot = adreno::reserveSampler(device->_gpu, _state);
-    return self;
+    if (!_slot) logRefusal(@"out of memory for descriptors");
+    return _slot ? self : nil;
 }
 
 - (void)dealloc {
-    adreno::releaseSlot(_device->_gpu, _slot);
+    if (_slot) adreno::releaseSlot(_device->_gpu, _slot);
     for (const Clamped &one : _clamped) adreno::releaseSlot(_device->_gpu, one.slot);
 }
 
 - (uint32_t)slotWithLodMin:(float)min max:(float)max {
     os_unfair_lock_lock(&_lock);
-    auto found = std::ranges::find_if(_clamped, [&](const Clamped &one) { return one.min == min && one.max == max; });
-    if (found == _clamped.end()) {
+    const auto found = std::ranges::find_if(_clamped, [&](const Clamped &one) { return one.min == min && one.max == max; });
+    uint32_t slot = found == _clamped.end() ? 0 : found->slot;
+    if (!slot) {
         shader::SamplerState state = _state;
         state.lodMin = min;
         state.lodMax = max;
-        _clamped.push_back({min, max, adreno::reserveSampler(_device->_gpu, state)});
-        found = _clamped.end() - 1;
+        slot = adreno::reserveSampler(_device->_gpu, state);
+        if (slot) _clamped.push_back({min, max, slot});
+        else logRefusal(@"out of memory for descriptors");
     }
-    const uint32_t slot = found->slot;
     os_unfair_lock_unlock(&_lock);
     return slot;
 }
