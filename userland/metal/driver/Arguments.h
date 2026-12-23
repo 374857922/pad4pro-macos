@@ -109,7 +109,7 @@ public:
         });
         forEachTexture(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) {
             visit(texture->_memory, written);
-            if (texture->_chroma) visit(texture->_chroma->_memory, false);
+            if (texture->_second) visit(texture->_second->_memory, false);
         });
     }
     // Calls VISIT(texture) for the function's textures that have to be brought up to date first, see AdrenoTexture.

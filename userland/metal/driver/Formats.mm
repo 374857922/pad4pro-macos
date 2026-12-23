@@ -62,7 +62,8 @@ constexpr Entry entries[] = {
     texel(MTLPixelFormatRG11B10Float, VK_FORMAT_B10G11R11_UFLOAT_PACK32, 4),
     texel(MTLPixelFormatRGB9E5Float, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, 4),
     texel(MTLPixelFormatBGR10A2Unorm, VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4),
-    // Held as its codes, which TextureCodes and ColorCode translate. The other extended range formats are held as the colours themselves.
+    // Held as its codes, which TextureCodes and ColorCode translate. The other extended range formats are held as the colours themselves,
+    // but for a surface's, see codedEntries.
     texel(MTLPixelFormatBGR10_XR, VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4),
     texel(MTLPixelFormatBGR10_XR_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(MTLPixelFormatBGRA10_XR, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
@@ -120,23 +121,39 @@ constexpr Entry entries[] = {
     {MTLPixelFormatX32_Stencil8, {VK_FORMAT_D32_SFLOAT_S8_UINT, 1, 1, 1, Values::Unsigned, Stencil}},
 };
 
-struct VideoEntry {
+struct CodedEntry {
     MTLPixelFormat metal;
-    Video video;
+    Coded coded;
 };
-constexpr VideoEntry videoEntries[] = {
-    {YCBCR8_420_2P, {VK_FORMAT_R8_UNORM, 8, 2, 2, true}},
-    {YCBCR8_422_2P, {VK_FORMAT_R8_UNORM, 8, 2, 1, true}},
-    {YCBCR8_444_2P, {VK_FORMAT_R8_UNORM, 8, 1, 1, true}},
-    {YCBCR10_420_2P, {VK_FORMAT_R16_UNORM, 10, 2, 2, true}},
-    {YCBCR10_422_2P, {VK_FORMAT_R16_UNORM, 10, 2, 1, true}},
-    {YCBCR10_444_2P, {VK_FORMAT_R16_UNORM, 10, 1, 1, true}},
-    {RGB8_420_2P, {VK_FORMAT_R8_UNORM, 8, 2, 2, false}},
-    {RGB8_422_2P, {VK_FORMAT_R8_UNORM, 8, 2, 1, false}},
-    {RGB8_444_2P, {VK_FORMAT_R8_UNORM, 8, 1, 1, false}},
-    {RGB10_420_2P, {VK_FORMAT_R16_UNORM, 10, 2, 2, false}},
-    {RGB10_422_2P, {VK_FORMAT_R16_UNORM, 10, 2, 1, false}},
-    {RGB10_444_2P, {VK_FORMAT_R16_UNORM, 10, 1, 1, false}},
+constexpr Coded video(uint8_t bits, uint8_t secondX, uint8_t secondY, Codes codes, bool srgb = false) {
+    if (bits == 8) return {VK_FORMAT_R8_UNORM, 1, MTLPixelFormatRG8Unorm, secondX, secondY, codes, 8, srgb};
+    return {VK_FORMAT_R16_UNORM, 2, MTLPixelFormatRG16Unorm, secondX, secondY, codes, bits, srgb};
+}
+constexpr Coded extended(VkFormat format, uint8_t bytes, Codes codes, bool srgb, MTLPixelFormat second = MTLPixelFormatInvalid) {
+    return {format, bytes, second, 1, 1, codes, 10, srgb};
+}
+constexpr CodedEntry codedEntries[] = {
+    {YCBCR8_420_2P, video(8, 2, 2, Codes::YCbCr)},
+    {YCBCR8_422_2P, video(8, 2, 1, Codes::YCbCr)},
+    {YCBCR8_444_2P, video(8, 1, 1, Codes::YCbCr)},
+    {YCBCR10_420_2P, video(10, 2, 2, Codes::YCbCr)},
+    {YCBCR10_422_2P, video(10, 2, 1, Codes::YCbCr)},
+    {YCBCR10_444_2P, video(10, 1, 1, Codes::YCbCr)},
+    {YCBCR8_420_2P_sRGB, video(8, 2, 2, Codes::YCbCr, true)},
+    {YCBCR8_422_2P_sRGB, video(8, 2, 1, Codes::YCbCr, true)},
+    {YCBCR8_444_2P_sRGB, video(8, 1, 1, Codes::YCbCr, true)},
+    {RGB8_420_2P, video(8, 2, 2, Codes::Components)},
+    {RGB8_422_2P, video(8, 2, 1, Codes::Components)},
+    {RGB8_444_2P, video(8, 1, 1, Codes::Components)},
+    {RGB10_420_2P, video(10, 2, 2, Codes::Components)},
+    {RGB10_422_2P, video(10, 2, 1, Codes::Components)},
+    {RGB10_444_2P, video(10, 1, 1, Codes::Components)},
+    {RGB10A8_2P_XR10, extended(VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4, Codes::Extended, false, MTLPixelFormatR8Unorm)},
+    {RGB10A8_2P_XR10_sRGB, extended(VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4, Codes::Extended, true, MTLPixelFormatR8Unorm)},
+    {MTLPixelFormatBGRA10_XR, extended(VK_FORMAT_R16G16B16A16_UNORM, 8, Codes::ExtendedWords, false)},
+    {MTLPixelFormatBGRA10_XR_sRGB, extended(VK_FORMAT_R16G16B16A16_UNORM, 8, Codes::ExtendedWords, true)},
+    {MTLPixelFormatBGR10_XR, extended(VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4, Codes::Extended, false)},
+    {MTLPixelFormatBGR10_XR_sRGB, extended(VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4, Codes::Extended, true)},
 };
 
 constexpr size_t lastFormat = 640;
@@ -172,42 +189,70 @@ MTLPixelFormat twin(MTLPixelFormat metal) {
     return metal;
 }
 
-const Video *video(MTLPixelFormat metal) {
-    auto entry = std::ranges::find(videoEntries, metal, &VideoEntry::metal);
-    return entry == std::end(videoEntries) ? nullptr : &entry->video;
+const Coded *coded(MTLPixelFormat metal) {
+    auto entry = std::ranges::find(codedEntries, metal, &CodedEntry::metal);
+    return entry == std::end(codedEntries) ? nullptr : &entry->coded;
 }
 
-shader::TextureCodes videoCodes(const Video &video, YCbCrMatrix matrix, bool fullRange) {
+namespace {
+
+// Codes are Y, Cb, Cr; a component format shows them as red Cr, green Y and blue Cb.
+void decodeComponents(const Coded &coded, bool converted, float (&matrix)[3][4]) {
+    const float top = (1 << coded.bits) - 1, code = coded.bits == 8 ? 255 : 65535.0f / 64;
+    constexpr int source[2][3] = {{2, 0, 1}, {0, 1, 2}};
+    for (int channel = 0; channel < 3; channel++) matrix[channel][source[converted][channel]] = code / top;
+}
+
+void decodeVideo(const Coded &coded, YCbCrMatrix from, bool fullRange, float (&matrix)[3][4]) {
     // A 10-bit code is the high bits of a 16-bit word, which the texture reads as word / 65535.
-    const float top = (1 << video.bits) - 1, code = video.bits == 8 ? 255 : 65535.0f / 64;
-    shader::TextureCodes codes = {};
-    if (!video.converted || matrix == YCbCrMatrix::Codes) {
-        // Codes read as red Cr, green Y and blue Cb; a converted format over a surface without a known matrix reads Y, Cb, Cr.
-        const int source[2][3] = {{2, 0, 1}, {0, 1, 2}};
-        for (int channel = 0; channel < 3; channel++) codes.matrix[channel][source[video.converted][channel]] = code / top;
-        return codes;
-    }
+    const float top = (1 << coded.bits) - 1, code = coded.bits == 8 ? 255 : 65535.0f / 64;
     static constexpr float weights[][2] = {{0.299f, 0.114f}, {0.2126f, 0.0722f}, {0.2627f, 0.0593f}};
-    const auto [red, blue] = weights[int(matrix)];
-    const float green = 1 - red - blue, unit = 1 << (video.bits - 8);
+    const auto [red, blue] = weights[int(from)];
+    const float green = 1 - red - blue, unit = 1 << (coded.bits - 8);
     const float lumaScale = code / (fullRange ? top : 219 * unit), lumaOffset = fullRange ? 0 : -16.0f / 219;
     const float chromaScale = code / (fullRange ? top : 224 * unit), chromaOffset = -128 * unit / (fullRange ? top : 224 * unit);
     const float fromCb[3] = {0, -2 * blue * (1 - blue) / green, 2 * (1 - blue)};
     const float fromCr[3] = {2 * (1 - red), -2 * red * (1 - red) / green, 0};
     for (int channel = 0; channel < 3; channel++) {
-        codes.matrix[channel][0] = lumaScale;
-        codes.matrix[channel][1] = fromCb[channel] * chromaScale;
-        codes.matrix[channel][2] = fromCr[channel] * chromaScale;
-        codes.matrix[channel][3] = lumaOffset + (fromCb[channel] + fromCr[channel]) * chromaOffset;
+        matrix[channel][0] = lumaScale;
+        matrix[channel][1] = fromCb[channel] * chromaScale;
+        matrix[channel][2] = fromCr[channel] * chromaScale;
+        matrix[channel][3] = lumaOffset + (fromCb[channel] + fromCr[channel]) * chromaOffset;
     }
-    return codes;
 }
 
-shader::TextureCodes extendedRangeCodes() {
-    shader::TextureCodes codes = {};
-    for (int channel = 0; channel < 3; channel++) {
-        codes.matrix[channel][channel] = 1023.0f / 510;
-        codes.matrix[channel][3] = -384.0f / 510;
+}  // namespace
+
+shader::TextureCodes decoding(const Coded &coded, YCbCrMatrix matrix, bool fullRange) {
+    shader::TextureCodes codes = {.alpha = {0, 1}, .srgb = coded.srgb};
+    // An extended range has 510 codes from black, 384, to white.
+    constexpr float black = -384.0f / 510, word = 65535.0f / 64 / 510;
+    switch (coded.codes) {
+    case Codes::YCbCr:
+        // Without a known matrix they are taken for red, green and blue.
+        if (matrix == YCbCrMatrix::Codes) decodeComponents(coded, true, codes.matrix);
+        else decodeVideo(coded, matrix, fullRange, codes.matrix);
+        break;
+    case Codes::Components: decodeComponents(coded, false, codes.matrix); break;
+    case Codes::Extended:
+        for (int channel = 0; channel < 3; channel++) {
+            codes.matrix[channel][channel] = 1023.0f / 510;
+            codes.matrix[channel][3] = black;
+        }
+        break;
+    case Codes::ExtendedWords:                         // blue, green, red and alpha, in the high bits of a word each
+        for (int channel = 0; channel < 3; channel++) {
+            codes.matrix[channel][2 - channel] = word;
+            codes.matrix[channel][3] = black;
+        }
+        codes.alpha[0] = word;
+        codes.alpha[1] = black;
+        break;
+    }
+    if (coded.second == MTLPixelFormatR8Unorm) {
+        codes.planeIsAlpha = 1;
+        codes.alpha[0] = 1;
+        codes.alpha[1] = 0;
     }
     return codes;
 }

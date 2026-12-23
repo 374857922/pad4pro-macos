@@ -109,7 +109,7 @@
     Hazards &hazards = _owner->_hazards;
     if (_arguments.changed()) {
         AdrenoComputePipeline *fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments)];
-        if (!fitting) return [_owner fail:@"a texture of video or BGR10_XR that the function cannot be compiled for"];
+        if (!fitting) return [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
         if (fitting != _bound) vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
         _bound = fitting;
     }

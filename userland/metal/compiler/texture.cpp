@@ -103,25 +103,31 @@ nir_def *texelSize(const Call &c, Shape s, nir_def *slot) {
 
 // The colour that a texture's codes stand for, see shader::TextureCodes. The coordinate is normalized; a layer may follow it.
 nir_def *colourOfCodes(const Call &c, unsigned texture, const Shape &s, nir_def *codes, nir_def *coordinate) {
-    static_assert(offsetof(shader::TextureCodes, chroma) == 48);
+    static_assert(offsetof(shader::TextureCodes, alpha) == 48 && offsetof(shader::TextureCodes, planeIsAlpha) == 60);
     auto *b = c.b();
     const uint32_t at = c.t.stage.arguments.codesOffset(texture);
-    codes = nir_trim_vector(b, codes, 3);
+    nir_def *how = c.t.recordWords(at + offsetof(shader::TextureCodes, alpha), 4);
     if (s.dim == GLSL_SAMPLER_DIM_2D) {
-        nir_def *plane = c.t.recordWords(at + offsetof(shader::TextureCodes, chroma), 1);
+        nir_def *plane = nir_channel(b, how, 2);
         codes = c.t.choose(nir_ine_imm(b, plane, 0), [&] {
-            nir_def *chroma = emit(c, nir_texop_txl, s, nir_type_float, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, plane), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_LINEAR)),
+            nir_def *second = emit(c, nir_texop_txl, s, nir_type_float, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, plane), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_LINEAR)),
                                                                          nir_tex_src_for_ssa(nir_tex_src_coord, coordinate), nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(b, 0))});
-            return nir_vec3(b, nir_channel(b, codes, 0), nir_channel(b, chroma, 0), nir_channel(b, chroma, 1));
+            return nir_bcsel(b, nir_ine_imm(b, nir_channel(b, how, 3), 0), nir_vector_insert_imm(b, codes, nir_channel(b, second, 0), 3),
+                             nir_vec4(b, nir_channel(b, codes, 0), nir_channel(b, second, 0), nir_channel(b, second, 1), nir_channel(b, codes, 3)));
         }, codes);
     }
-    nir_def *colour[4];
+    nir_def *rows[3];
     for (unsigned row = 0; row < 3; ++row) {
         nir_def *m = c.t.recordWords(at + 16 * row, 4);
-        colour[row] = nir_fadd(b, nir_fdot(b, nir_trim_vector(b, m, 3), codes), nir_channel(b, m, 3));
+        rows[row] = nir_fadd(b, nir_fdot(b, nir_trim_vector(b, m, 3), nir_trim_vector(b, codes, 3)), nir_channel(b, m, 3));
     }
-    colour[3] = nir_imm_float(b, 1);
-    return nir_vec(b, colour, 4);
+    nir_def *encoded = nir_vec(b, rows, 3);
+    nir_def *colour = c.t.choose(nir_ine_imm(b, c.t.recordWords(at + offsetof(shader::TextureCodes, srgb), 1), 0), [&] {
+        nir_def *size = nir_fabs(b, encoded), *curve = nir_fpow(b, nir_fmul_imm(b, nir_fadd_imm(b, size, 0.055), 1 / 1.055), nir_imm_float(b, 2.4f));
+        return nir_fmul(b, nir_fsign(b, encoded), nir_bcsel(b, nir_fle_imm(b, size, 0.04045), nir_fmul_imm(b, size, 1 / 12.92), curve));
+    }, encoded);
+    nir_def *alpha = nir_fadd(b, nir_fmul(b, nir_channel(b, codes, 3), nir_channel(b, how, 0)), nir_channel(b, how, 1));
+    return nir_vec4(b, nir_channel(b, colour, 0), nir_channel(b, colour, 1), nir_channel(b, colour, 2), alpha);
 }
 
 // (texture, sampler, [i32], coordinate, [layer], [reference], [dx, dy, least LOD], [has offset, offset], ...)

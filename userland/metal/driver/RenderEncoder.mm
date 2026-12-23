@@ -370,7 +370,7 @@ STAGE(Fragment, _fragment)
         // The fragment function is compiled for the textures that hold codes.
         AdrenoRenderPipeline *fitting = [_pipeline pipelineForCodedTextures:_fragment.coded(_pipeline->_fragment.arguments)];
         if (!fitting) {
-            [_owner fail:@"a texture of video or BGR10_XR that the function cannot be compiled for"];
+            [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
             return false;
         }
         if (fitting->_pipeline != _bound) {
@@ -385,7 +385,7 @@ STAGE(Fragment, _fragment)
     }
     if (_pipelineChanged || _vertex.changed()) {
         if (_vertex.coded(_pipeline->_vertex.arguments)) {
-            [_owner fail:@"a texture of video or BGR10_XR in a vertex function"];
+            [_owner fail:@"a texture of video or an extended range in a vertex function"];
             return false;
         }
         const bool tessellated = _pipeline->_tessellation.vertices != 0;

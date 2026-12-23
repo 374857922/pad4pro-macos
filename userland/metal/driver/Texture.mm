@@ -302,13 +302,14 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const SurfacePixels pixels = plane < std::max<size_t>(planes, 1) ? pixelsOf(ref, plane) : SurfacePixels{};
     const NSUInteger room = bytesBehind(pixels.offset, ref);
     TextureShape shape = shapeOf(descriptor);
-    const format::Video *video = format::video(shape.pixelFormat);
+    const format::Coded *coded = format::coded(shape.pixelFormat);
     const format::Info &info = format::info(shape.pixelFormat);
-    const VkFormat format = video ? video->luma : info.format;
-    const NSUInteger texelBytes = video ? (video->bits + 7) / 8 : info.blockBytes, texelsPerBlock = video ? 1 : info.blockWidth;
+    const VkFormat format = coded ? coded->format : info.format;
+    const NSUInteger texelBytes = coded ? coded->texelBytes : info.blockBytes, texelsPerBlock = coded ? 1 : info.blockWidth;
     const bool flat = shape.type == MTLTextureType2D || (shape.type == MTLTextureType2DArray && shape.layers == 1);
     const NSUInteger rowBytes = (shape.width + texelsPerBlock - 1) / texelsPerBlock * texelBytes;
-    if (format == VK_FORMAT_UNDEFINED || !texelBytes || !flat || shape.levels != 1 || shape.samples != 1 || (video && (shape.usage & written)) ||
+    if (format == VK_FORMAT_UNDEFINED || !texelBytes || !flat || shape.levels != 1 || shape.samples != 1 ||
+        (format != info.format && (shape.usage & written)) ||
         pixels.bytesPerRow < rowBytes || room < pixels.bytesPerRow * (shape.height - 1) + rowBytes) {
         const uint32_t code = CFSwapInt32HostToBig(IOSurfaceGetPixelFormat(ref));
         logRefusal([NSString stringWithFormat:@"texture over a surface: pixel format %lu, type %lu, usage %#lx, %lux%lu on plane %lu of %zu of "
@@ -325,25 +326,24 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _bytesPerRow = pixels.bytesPerRow;
     _bufferOffset = pixels.offset;
     if (char *contents = static_cast<char *>(surface->_allocation.contents)) _rows = contents + pixels.offset;
-    if (video) {
-        _codes = std::make_unique<shader::TextureCodes>(format::videoCodes(*video, matrixOf(ref), isFullRange(ref)));
-        if (plane + 1 < planes) {
-            MTLTextureDescriptor *second = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:video->bits == 8 ? MTLPixelFormatRG8Unorm : MTLPixelFormatRG16Unorm
-                                             width:(shape.width + video->chromaX - 1) / video->chromaX
-                                            height:(shape.height + video->chromaY - 1) / video->chromaY
-                                         mipmapped:NO];
-            _chroma = [[AdrenoTexture alloc] initWithSurface:surface plane:plane + 1 descriptor:second];
-            if (!_chroma) return nil;
-            _codes->chroma = _chroma->_slot;
-            _copied = _chroma->_copied;
+    if (coded) {
+        _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, matrixOf(ref), isFullRange(ref)));
+        if (coded->second != MTLPixelFormatInvalid && plane + 1 < planes) {
+            MTLTextureDescriptor *second = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:coded->second
+                                                                                              width:(shape.width + coded->secondX - 1) / coded->secondX
+                                                                                             height:(shape.height + coded->secondY - 1) / coded->secondY
+                                                                                          mipmapped:NO];
+            _second = [[AdrenoTexture alloc] initWithSurface:surface plane:plane + 1 descriptor:second];
+            if (!_second) return nil;
+            _codes->plane = _second->_slot;
+            _copied = _second->_copied;
         }
     }
     return [self showRowsOf:nil bytes:room] ? self : nil;
 }
 
 - (void)refreshIn:(VkCommandBuffer)commands after:(Hazards &)hazards {
-    [_chroma refreshIn:commands after:hazards];
+    [_second refreshIn:commands after:hazards];
     if (!_source) return;
     hazards.beginScope();
     hazards.access(_source->_memory, bit(UnitTransfer), 0);
@@ -390,7 +390,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 // Puts the texture in the heap, if a shader may use it.
 - (bool)describe {
-    if (_shape.pixelFormat == MTLPixelFormatBGR10_XR) _codes = std::make_unique<shader::TextureCodes>(format::extendedRangeCodes());
+    const format::Coded *coded = format::coded(_shape.pixelFormat);
+    if (coded && coded->format == _format && !_codes) _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, {}, false));
     const MTLTextureUsage forShaders = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     if (self.storageMode == MTLStorageModeMemoryless || !may(_shape.usage, forShaders)) return true;
     VkImageSubresourceRange range = {
@@ -470,11 +471,13 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _bytesPerRow = parent->_bytesPerRow;
     _texelBytes = parent->_texelBytes;
     _hostTransfer = parent->_hostTransfer;
-    if (parent->_codes && format::video(shape.pixelFormat)) {
+    const format::Coded *coded = parent->_codes ? format::coded(shape.pixelFormat) : nullptr;
+    if (coded && coded->format == parent->_format) {
         _format = parent->_format;
         _aspects = parent->_aspects;
-        _chroma = parent->_chroma;
+        _second = parent->_second;
         _codes = std::make_unique<shader::TextureCodes>(*parent->_codes);
+        _codes->srgb = coded->srgb;
     }
     _features = format::features(_device->_gpu->physical, _format);
     if (_features && [self describe]) return self;

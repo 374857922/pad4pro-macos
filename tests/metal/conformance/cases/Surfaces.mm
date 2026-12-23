@@ -23,7 +23,8 @@ id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger
     MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane));
     descriptor.storageMode = MTLStorageModeShared;
     id<MTLTexture> made = [device newTextureWithDescriptor:descriptor iosurface:surface plane:plane];
-    require(made, @"no texture of the surface");
+    require(made, @"no texture of the surface: %zux%zu, format %lu, %zu bytes per row", IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface),
+            format, IOSurfaceGetBytesPerRowOfPlane(surface, plane));
     expect(made.iosurface == surface && made.iosurfacePlane == plane, @"the texture forgot its surface");
     return made;
 }
@@ -177,6 +178,67 @@ fragment float4 f(float4 position [[position]], texture2d<float> luma [[texture(
     });
     expectPixels(image, @"both planes", ^Color(int, int) { return {64 / 255.f, 100 / 255.f, 200 / 255.f, 1}; }, 0.002f);
     CFRelease(video);
+}
+
+CASE("surface.extended-range") {
+    // Codes from 384, black, to 894, white, and beyond both: as words of blue, green, red and alpha, and packed with alpha in a plane of its own.
+    constexpr NSUInteger width = 37, height = 3;
+    const auto code = [](size_t x, int channel) { return uint32_t(x * 27 + size_t(channel) * 5); };
+    const auto value = [](uint32_t code) { return (float(code) - 384) / 510; };
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]], texture2d<float> image [[texture(0)]]) { return image.read(uint2(position.xy)); }
+)metal");
+    const auto show = [&](IOSurfaceRef surface, NSUInteger format, NSString *what, Color (^want)(int x)) {
+        MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormat(format), width, height, MTLTextureUsageShaderRead);
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = [device newTextureWithDescriptor:descriptor iosurface:surface plane:0], seen = target(width, height);
+        require(image, @"%@: no texture of the surface", what);
+        render(passTo(seen), ^(id<MTLRenderCommandEncoder> encoder) {
+            [encoder setRenderPipelineState:state];
+            [encoder setFragmentTexture:image atIndex:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        });
+        expectPixels(seen, what, ^Color(int x, int) { return want(x); }, 0.002f);
+        CFRelease(surface);
+    };
+
+    IOSurfaceRef words = surface(width, height, 'w40a', 8);
+    {
+        Locked bytes(words, true);
+        for (size_t y = 0; y < height; y++)
+            for (size_t x = 0; x < width; x++)
+                for (int channel = 0; channel < 4; channel++) bytes.at<uint16_t>(x * 4 + size_t(channel), y) = uint16_t(code(x, channel) << 6);
+    }
+    show(words, MTLPixelFormatBGRA10_XR, @"w40a", ^Color(int x) {
+        return {value(code(x, 2)), value(code(x, 1)), value(code(x, 0)), value(code(x, 3))};
+    });
+
+    NSUInteger colorRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4), alphaRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width);
+    NSUInteger alphaAt = IOSurfaceAlignProperty(kIOSurfacePlaneOffset, colorRow * height);
+    IOSurfaceRef planes = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('b3a8')),
+        (id)kIOSurfaceAllocSize: @(alphaAt + alphaRow * height),
+        (id)kIOSurfacePlaneInfo: @[
+            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @4,
+              (id)kIOSurfacePlaneBytesPerRow: @(colorRow), (id)kIOSurfacePlaneOffset: @0, (id)kIOSurfacePlaneSize: @(colorRow * height)},
+            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @1,
+              (id)kIOSurfacePlaneBytesPerRow: @(alphaRow), (id)kIOSurfacePlaneOffset: @(alphaAt), (id)kIOSurfacePlaneSize: @(alphaRow * height)},
+        ],
+    });
+    require(planes, @"no surface of colours and alpha");
+    {
+        Locked bytes(planes, true);
+        for (size_t y = 0; y < height; y++)
+            for (size_t x = 0; x < width; x++) {
+                bytes.at<uint32_t>(x, y) = 3u << 30 | code(x, 2) << 20 | code(x, 1) << 10 | code(x, 0);
+                bytes.at<uint8_t>(x, y, 1) = uint8_t(x * 6);
+            }
+    }
+    constexpr NSUInteger RGB10A8_2P_XR10 = 550;        // which Metal's public header does not name
+    show(planes, RGB10A8_2P_XR10, @"b3a8", ^Color(int x) {
+        return {value(code(x, 2)), value(code(x, 1)), value(code(x, 0)), float(x * 6) / 255};
+    });
 }
 
 CASE("surface.two-textures-one-surface") {

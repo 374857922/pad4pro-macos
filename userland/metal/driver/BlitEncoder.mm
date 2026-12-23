@@ -14,7 +14,7 @@ VkOffset3D offset(MTLOrigin origin) { return {int32_t(origin.x), int32_t(origin.
 VkExtent3D extent(MTLSize size) { return {uint32_t(size.width), uint32_t(size.height), uint32_t(size.depth)}; }
 
 // Whether texels can be moved in and out as they are. What is written to a copy of a surface would never reach the surface.
-bool isReadable(AdrenoTexture *texture) { return texture->_image && !format::video(texture->_shape.pixelFormat); }
+bool isReadable(AdrenoTexture *texture) { return texture->_image && texture->_format == format::info(texture->_shape.pixelFormat).format; }
 bool isWritable(AdrenoTexture *texture) { return isReadable(texture) && !texture->_copied; }
 
 // The part of a texture that a copy with OPTIONS moves, and the bytes of its texels or blocks.

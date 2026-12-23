@@ -97,7 +97,7 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
         const AdrenoTexture *texture = (AdrenoTexture *)color.texture;
         const MTLPixelFormat pixelFormat = texture->_shape.pixelFormat;
         if (!(texture->_features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT) || texture->_aspects != VK_IMAGE_ASPECT_COLOR_BIT ||
-            format::video(pixelFormat))
+            texture->_format != format::info(pixelFormat).format)
             return [NSString stringWithFormat:@"pixel format %lu as a colour attachment", pixelFormat];
         _color[i] = attachment(color);
         _color[i].clear = clearColor(color.clearColor, pixelFormat);

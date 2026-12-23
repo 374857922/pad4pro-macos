@@ -224,7 +224,7 @@ class CodedTextures(unittest.TestCase):
     """See TextureCodes."""
     MATRIX = (1.0, 0.5, 0.0, 0.25, 0.0, 2.0, -1.0, 0.5, 1.0, 1.0, 1.0, -0.125)
 
-    def evaluate(self, call, result, chroma, samplers=None, coded=1):
+    def evaluate(self, call, result, chroma=False, coded=1, matrix=MATRIX, alpha=(0, 1), plane_is_alpha=0, srgb=0):
         heap = lab.Heap()
         first = heap.texture(1, RGBA32F, 16, 4, 4)
         lab.upload(first, b''.join(struct.pack('<4f', n / 16, n / 8, n / 4, 9.0) for n in range(16)))
@@ -238,7 +238,7 @@ class CodedTextures(unittest.TestCase):
         self.assertEqual(coded << 3, header.arguments.codedTextures)
         out = lab.Buffer(bytes(16))
         nearest = heap.sampler(lab.SamplerState(addressU=2, addressV=2, addressW=2, maxAnisotropy=1))
-        codes = struct.pack('<12fI', *self.MATRIX, second)
+        codes = struct.pack('<14f3I', *matrix, *alpha, second, plane_is_alpha, srgb)
         lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {3: first}, {0: nearest}, codes={3: codes}), (1, 1, 1), (1, 1, 1))
         return struct.unpack('<4f', out.bytes())
 
@@ -263,6 +263,17 @@ class CodedTextures(unittest.TestCase):
         between = 0.75 * (0.25 * 0 + 0.75 * 2) + 0.25 * (0.25 * 1 + 0.75 * 3)
         for call in (self.READ, self.SAMPLE):
             self.check(self.evaluate(*call, chroma=True), self.colour(9 / 16, between, 10 * between))
+
+    def test_alpha_is_a_code_too(self):
+        *rgb, _ = self.colour(9 / 16, 9 / 8, 9 / 4)
+        self.check(self.evaluate(*self.READ, alpha=(2, -0.5)), (*rgb, 17.5))
+        between = 0.75 * (0.25 * 0 + 0.75 * 2) + 0.25 * (0.25 * 1 + 0.75 * 3)
+        self.check(self.evaluate(*self.SAMPLE, chroma=True, alpha=(1, 0), plane_is_alpha=1), (*rgb, between))
+
+    def test_encoded_colours_become_linear(self):
+        got = self.evaluate(*self.READ, matrix=(0, 0, 0, 0.03, 0, 0, 0, 1.2, 0, 0, 0, -0.5), srgb=1)
+        for g, w in zip(got, (0.03 / 12.92, 1.255 ** 2.4 / 1.055 ** 2.4, -(0.555 / 1.055) ** 2.4, 1)):
+            self.assertAlmostEqual(g / w, 1, 3)
 
     def test_a_texture_of_colours_is_left_alone(self):
         self.check(self.evaluate(*self.READ, chroma=False, coded=0), (9 / 16, 9 / 8, 9 / 4, 9.0))

@@ -49,12 +49,16 @@ struct CompileKey {
 };
 static_assert(std::has_unique_object_representations_v<CompileKey>);
 
-// A texture that holds codes, not colours: a video frame or an extended range. The function samples or reads it as it lies and then
-// makes colour = matrix * (codes, 1). Codes are the texture's red, green and blue; with a second plane they are its red and then the
-// red and green of that plane, sampled at the same normalized coordinates through a linear filter. Alpha is one.
+// A texture that holds codes, not colours: a video frame or an extended range. The function samples or reads it as it lies, four codes, and
+// a second plane at the same normalized coordinates through a linear filter: its red is the fourth code when it holds alpha, else its red
+// and green are the second and third. Then red, green and blue are matrix * (first three codes, 1), through sRGB's curve if that is asked
+// for, which goes on below zero as its mirror image; and alpha is the fourth code * alpha[0] + alpha[1].
 struct TextureCodes {
     float matrix[3][4];
-    uint32_t chroma;               // the heap slot of the second plane, or zero
+    float alpha[2];
+    uint32_t plane;                // the heap slot of the second plane, or zero
+    uint32_t planeIsAlpha;
+    uint32_t srgb;
 };
 
 // The half precision factors MTL{Triangle,Quad}TessellationFactorsHalf of patch p of instance i, to be multiplied by scale, are at
