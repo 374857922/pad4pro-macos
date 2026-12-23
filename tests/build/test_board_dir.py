@@ -42,6 +42,7 @@ print(json.dumps({
     'modules': runpy.run_path(sys.argv[1] + '/tools/build-support/collection.py')['MODULES'],
     'programs': [p for p in ('Applications/ErhaiCamera.app/Contents/Info.plist', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-bench')
                  if runpy.run_path(sys.argv[1] + '/tools/build-support/desktop.py')['has_hardware'](p, board['MODULES'])],
+    'identity': runpy.run_path(sys.argv[1] + '/tools/project_identity.py')['firmware']()['system-firmware-version'],
     'lamp': str(board['container_path'](board['DRIVERS'] / 'lamp/compile.py')), 'docker': board['docker_args'](),
     'boot chain': {k: hook['load_board_config'](board['TOML'])[k] for k in ('sdam_offset', 'sdam_stage_offset')}}))
 '''
@@ -109,8 +110,11 @@ class BoardDirectory(unittest.TestCase):
         self.assertIn('traceSdamOffset = 0x0;', out.read_text())
 
     def test_the_desktop_is_the_board_s(self):
+        toml = self.board / 'board.toml'
+        toml.write_text(toml.read_text().replace('name = "onepluspad-2pro-macos"', 'name = "example-macos"'))
         found = self.probe()
         self.assertEqual(found['programs'], ['usr/local/bin/erhai-bench'])
+        self.assertTrue(found['identity'].startswith('example-macos '))
 
     def test_the_option_wants_a_board_directory(self):
         command = [sys.executable, REPO / 'tools/build', '--board-dir']

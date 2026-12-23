@@ -21,10 +21,10 @@ sys.path.insert(0, str(PROJECT / 'image'))
 import root_inputs
 BUNDLE = 'TurnipMetal.bundle'
 # Directories of the project image shown read-only over the same path at boot (System/... over the system, others over the Data
-# volume); a view makes the whole directory read-only, so only the project's own or the sealed system's are listed.
+# volume); a view makes the whole directory read-only, so only the project's own or the sealed system's are listed. The directory of
+# project_identity.py is one more.
 PROJECT_MOUNTS = (
     'Library/Application Support/ErhaiStatus',
-    'Library/Application Support/onepluspad-2pro-macos',
     'Library/Firmware/Adreno830',
     'Library/Firmware/Sm8750Video',
     'Library/Firmware/WCN7860',
@@ -212,7 +212,8 @@ def desktop_recipe(output, recipe, work, development=False):
     for item in options.get('file', []):
         files.append(dict(item, source=str((recipe.parent / item['source']).resolve())))
     files.append(dict(source=str(relocate(files, work)), path=RELOCATED_LIST, volume='Project', mode=0o644))
-    used = [m for m in PROJECT_MOUNTS if any(f['volume'] == 'Project' and Path(f['path']).is_relative_to(m) for f in files)]
+    mounts = sorted([f"Library/Application Support/{identity['NAME']}", *PROJECT_MOUNTS])
+    used = [m for m in mounts if any(f['volume'] == 'Project' and Path(f['path']).is_relative_to(m) for f in files)]
     lines = ['project_mounts = ' + json.dumps(used), '', '[settings]']
     lines.extend(f'{json.dumps(k)} = {json.dumps(v, ensure_ascii=False)}' for k, v in settings.items())
     for item in files:

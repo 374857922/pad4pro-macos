@@ -1,4 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# The project's repository, which also names its directory on the installed system, and the product's Chinese name; the English one is
+# [adt.product.string] product-name.
+[project]
+name = "onepluspad-2pro-macos"
+product_zh = "一加平板 2 Pro"
+
 # Mac17,11 identity for the mac17j collection; board hardware comes from erhai.dts.
 [payload.adt]
 chip_id = "6050"

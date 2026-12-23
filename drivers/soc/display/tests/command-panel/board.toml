@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # A phone's panel for the host tests: one DSI link in command mode, 1440x3168. The numbers are the OnePlus 13's.
+[adt.product.string]
+product-name = "Example"
+
 [display.panel]
 model = "command-panel"
 chromaticity = { red = [0.680, 0.320], green = [0.265, 0.690], blue = [0.150, 0.060], white = [0.3127, 0.3290] }
