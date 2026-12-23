@@ -37,6 +37,10 @@ def main():
     progress = first['progress']
     errors = [m for m in samples if m['screen'] == 'error']
     reserved = [m for m in samples if m.get('reserved')]
+    # A tap on a label that is not on the screen ends the run.
+    restore = [step for m, labels in zip([m for m in samples if m.get('mode') == 'restore-android'],
+                                         [['确认恢复 Android'], ['正在恢复 Android'], ['已恢复 Android', '重启进入 Android']])
+               for step in (m, *({'tap': label} for label in labels))]
     feed = [
         first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': '开始'},
         welcome_installed, {'tap': '重装 macOS'},
@@ -60,7 +64,7 @@ def main():
             {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
         {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'wait': 2500},
         {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
-        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
+        *restore, errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
         {'screen': 'progress', 'percent': 'x', 'steps': [{'id': None}, 5, {'state': 'active', 'total_bytes': 1e12}]},
@@ -76,7 +80,7 @@ def main():
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
         {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
         {'action': 'back'}, {'action': 'confirm'},
-        {'action': 'reboot'}, {'action': 'reboot'},
+        {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},
     ]
     if run.returncode or got != want:

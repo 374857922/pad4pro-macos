@@ -1009,9 +1009,9 @@ class Protocol(unittest.TestCase):
         'account': {'error': (str, type(None))},
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
                  'download_gib': (int, float)},
-        'confirm': {'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list},
-        'progress': {'percent': int, 'eta_s': (int, type(None)), 'steps': list},
-        'done': {'reboot_in': int, 'reserved': list, 'unmarked': bool},
+        'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list},
+        'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list},
+        'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'unmarked': bool},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
@@ -1029,6 +1029,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual(set(message), {'screen', *self.SCREENS[screen]}, line)
         for key, kind in self.SCREENS[screen].items():
             self.assertIsInstance(message[key], kind, f'{screen}.{key}')
+        self.assertIn(message.get('mode', 'install'), self.IDS['mode'])
         if screen == 'welcome':
             self.assertEqual(set(message['device']), set(self.DEVICE))
             for key, kind in self.DEVICE.items():
@@ -1125,6 +1126,7 @@ class Protocol(unittest.TestCase):
         # The layout has Linux: its partitions are made and left for the Linux project's installer.
         self.assertEqual([m['reserved'] for m in messages if m['screen'] in ('confirm', 'done')], [['linux']] * 3)
         self.assertEqual(progress[-1]['percent'], 100)
+        self.assertEqual({m['mode'] for m in messages if 'mode' in m}, {'install'})
         # The assembly downloads first: the download step shows active, and the share done is the bytes'.
         downloading = [m for m in progress if dict((s['id'], s['state']) for s in m['steps'])['download'] == 'active']
         self.assertTrue(downloading)
@@ -1235,7 +1237,7 @@ class Protocol(unittest.TestCase):
         driven.unlink()
         server.handle(dict(action='confirm'))
         server.worker.join()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='install', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False))
         # The retry carried on from the ESP: the GPT and the ESP format were not done twice.
         self.assertEqual([e for e in t.events if e[0] in ('table', 'format')], [('table', 'gpt'), ('format', 'macos_esp',
                                                                                     str(t.table.part('macos_esp').first))])
@@ -1243,7 +1245,7 @@ class Protocol(unittest.TestCase):
         t.mark_report = 'WARNING boot_a is not marked'
         server.mode = 'update'
         server.run()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', reboot_in=0, reserved=[], unmarked=True))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], unmarked=True))
         for line in sent:
             self.check(line)
 

@@ -350,7 +350,7 @@ class Server(tablet.Events):
                     sizes.append([system, size // GIB])
         progress = self.new_progress()
         seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
-        return dict(screen='confirm', erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
+        return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
                     reserved=self.reserved(layout))
 
     def reserved(self, layout):
@@ -363,6 +363,9 @@ class Server(tablet.Events):
             totals['boot'] = 200 << 20
         return Progress(STEPS[self.mode], totals)
 
+    def show_progress(self):
+        self.send(dict(self.progress.message(), mode=self.mode))
+
     # Events from the transaction (tablet.Events).
 
     def step(self, name):
@@ -370,7 +373,7 @@ class Server(tablet.Events):
         self.progress.activate(name)
         self.mark()
         self.flush_log()
-        self.send(self.progress.message())
+        self.show_progress()
 
     def transferred(self, name, done, total):
         if name == 'assemble' and total:
@@ -381,7 +384,7 @@ class Server(tablet.Events):
         if now - self.last_sent >= 0.5:
             self.last_sent = now
             self.mark()
-            self.send(self.progress.message())
+            self.show_progress()
 
     def flush_log(self):
         """Copy the log to the ESP once it holds the installer's directory."""
@@ -403,7 +406,7 @@ class Server(tablet.Events):
 
     def run(self):
         self.progress = self.new_progress()
-        self.send(self.progress.message())
+        self.show_progress()
         try:
             need(not self.probe.path(HOST).exists(), 'A computer is working on this tablet over USB (tools/install). '
                  'Finish there, or restart the tablet to install here')
@@ -419,11 +422,11 @@ class Server(tablet.Events):
             self.fail(self.active_step(), error)
             return
         self.progress.finish()
-        self.send(self.progress.message())
+        self.show_progress()
         self.flush_log()
         # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
         unmarked = self.installer.boot_unmarked
-        self.send(dict(screen='done', reboot_in=0 if unmarked else REBOOT_SECONDS,
+        self.send(dict(screen='done', mode=self.mode, reboot_in=0 if unmarked else REBOOT_SECONDS,
                        reserved=self.reserved(self.installer.args.layout), unmarked=unmarked))
 
     def active_step(self):

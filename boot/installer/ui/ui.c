@@ -36,9 +36,9 @@ enum {
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
-    S_CONFIRM_TITLE, S_ERASE, S_KEEP,
-    S_SIZES, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_ETA_MIN, S_ETA_LESS, S_CHARGER,
-    S_DONE, S_REBOOT, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
+    S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_ERASE, S_KEEP,
+    S_SIZES, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_REBOOT, S_REBOOT_ANDROID, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
     S_POWEROFF, S_COUNT
 };
 
@@ -98,21 +98,25 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERR_PROXY] = { "连不上这个 HTTP 代理，请检查地址和端口。", "Cannot reach this HTTP proxy. Check its address and port." },
     [S_ERR_TIMEOUT] = { "连接超时。", "The connection timed out." },
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
+    [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
     [S_LINUX_LATER] = { "Ubuntu：预留分区，之后用一加 Linux 项目安装\n" LINUX_URL,
                         "Ubuntu: partitions reserved; install it later with the OnePlus Linux project\n" LINUX_URL },
-    [S_MINUTES] = { "预计约 %d 分钟", "About %d minutes" },
+    [S_MINUTES] = { "预计约 %d 分钟", "About %d min" },
     [S_HOLD] = { "按住 2 秒开始", "Hold 2 s to start" },
     [S_STARTING] = { "正在开始…", "Starting…" },
     [S_INSTALLING] = { "正在安装", "Installing" },
     [S_UPDATING] = { "正在更新", "Updating" },
+    [S_RESTORING] = { "正在恢复 Android", "Restoring Android" },
     [S_ETA_MIN] = { "剩余约 %d 分钟", "About %d min left" },
     [S_ETA_LESS] = { "剩余不到 1 分钟", "Less than a minute left" },
-    [S_CHARGER] = { "请接上充电器，安装完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
+    [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
+    [S_RESTORED] = { "已恢复 Android", "Android restored" },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
+    [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
     [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。平板照常启动；以后如果停在 fastboot，在电脑上运行：\n"
                      "fastboot --set-active=a\nfastboot reboot",
@@ -903,6 +907,12 @@ static void list_items(lv_obj_t *p, const cJSON *arr, uint32_t color)
     }
 }
 
+static int mode_is(const cJSON *m, const char *mode)
+{
+    const char *s = jstr(m, "mode");
+    return s && !strcmp(s, mode);
+}
+
 static void build_confirm(const cJSON *m)
 {
     char a[256];
@@ -911,7 +921,7 @@ static void build_confirm(const cJSON *m)
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 24, 0);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
-    text(card, T(S_CONFIRM_TITLE), F96, C_FG, 0);
+    text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : S_CONFIRM_TITLE), F96, C_FG, 0);
     box(card, 0, 0, 1, 20, -1, -1, 0, 0);
     const cJSON *erase = cJSON_GetObjectItemCaseSensitive(m, "erase");
     if (cJSON_GetArraySize(erase)) {
@@ -933,8 +943,10 @@ static void build_confirm(const cJSON *m)
         snprintf(sizes + len, sizeof sizes - len, "%s%s %d GB", len ? "  ·  " : "",
                  name_of(SYSTEM_NAMES, cJSON_IsString(id) ? id->valuestring : "?"), cJSON_IsNumber(gb) ? gb->valueint : 0);
     }
-    snprintf(a, sizeof a, T(S_SIZES), sizes);
-    text(card, a, F44, C_MUTED, 0);
+    if (*sizes) {
+        snprintf(a, sizeof a, T(S_SIZES), sizes);
+        text(card, a, F44, C_MUTED, 0);
+    }
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
@@ -1025,10 +1037,10 @@ static void update_progress(const cJSON *m)
 
 static void build_progress(const cJSON *m)
 {
-    int update = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(m, "steps")) <= 3;
+    int title = mode_is(m, "restore-android") ? S_RESTORING : mode_is(m, "update") ? S_UPDATING : S_INSTALLING;
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
     lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
-    text(left, T(update ? S_UPDATING : S_INSTALLING), F52, C_MUTED, 0);
+    text(left, T(title), F52, C_MUTED, 0);
     pg_pct = text(left, "", F300, C_FG, 0);
     pg_eta = text(left, "", F52, C_MUTED, 0);
     box(left, 0, 0, 1, 40, -1, -1, 0, 0);
@@ -1076,13 +1088,14 @@ static void on_reboot(lv_event_t *e)
 static void build_done(const cJSON *m)
 {
     char a[128];
+    int restored = mode_is(m, "restore-android");
     lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
     lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_center(col);
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(S_DONE), F128, C_FG, 0);
+    text(col, T(restored ? S_RESTORED : S_DONE), F128, C_FG, 0);
     if (countdown > 0) {
         snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
         text(col, a, F52, C_MUTED, 0);
@@ -1096,7 +1109,7 @@ static void build_done(const cJSON *m)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    button(col, 720, 150, T(S_REBOOT), 1, on_reboot, NULL);
+    button(col, 720, 150, T(restored ? S_REBOOT_ANDROID : S_REBOOT), 1, on_reboot, NULL);
 }
 
 /* ---- error ---- */
