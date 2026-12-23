@@ -47,6 +47,18 @@ RELOCATED = (
     ('Library/Displays/', 'opt/erhai/share/Displays/', True),
 )
 RELOCATED_LIST = 'opt/erhai/share/relocated'
+# Utilities for one driver's hardware: a board that does not link the driver goes without them.
+DRIVER_UTILITIES = {
+    'Sm8750Camera': ('Applications/ErhaiCamera.app/', 'usr/local/bin/erhai-camera',
+                     'usr/local/libexec/ErhaiCameraExtension.systemextension/', 'Library/LaunchDaemons/org.erhai.camera.extension.plist'),
+    'Sm8750Torch': ('usr/local/bin/erhai-torch',),
+    'ErhaiPenCharger': ('usr/local/bin/erhai-pen',),
+}
+
+
+def has_hardware(target, linked):
+    """Whether a board that links the drivers LINKED has the hardware of the utility installed at TARGET."""
+    return not target.startswith(tuple(path for module, paths in DRIVER_UTILITIES.items() if module not in linked for path in paths))
 
 
 def relocate(files, work):
@@ -164,13 +176,16 @@ def desktop_recipe(output, recipe, work, development=False):
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:
         add(file, str(file.relative_to(wifi)), mode=mode)
-    rot = output / 'rotate/install'
-    rot_entries = runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot)
-    for file, mode in rot_entries:
-        add(file, str(file.relative_to(rot)), mode=mode)
+    linked = runpy.run_path(str(PROJECT / 'tools/board.py'))['MODULES']
+    if 'Sm8750Sensors' in linked:
+        rot = output / 'rotate/install'
+        for file, mode in runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot):
+            add(file, str(file.relative_to(rot)), mode=mode)
     utilities = output / 'utilities/install'
     for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities, development=development):
-        add(file, str(file.relative_to(utilities)), mode=mode)
+        target = str(file.relative_to(utilities))
+        if has_hardware(target, linked):
+            add(file, target, mode=mode)
     for src, target in [*firmware_entries(), *driver_firmware()]:
         add(src, target)
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):

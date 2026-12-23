@@ -1639,7 +1639,7 @@ def _dispatch(args, output, inputs, mode, data_size):
             run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
             print(output / 'wifi/install.tar')
             return
-    if args.target in ('rotate', 'desktop'):
+    if args.target == 'rotate' or (args.target == 'desktop' and 'Sm8750Sensors' in board_files()['MODULES']):
         rot = rotate_tools()
         rot['artifacts'](output, inputs, globals())
         if args.target == 'rotate':

@@ -40,6 +40,8 @@ print(json.dumps({
     'arguments': build['boot_arguments'](Path('/none'), True).split(),
     'device tree': build['boot_device_tree'](Path('/none'), Path('/none')), 'stage0 flags': build['stage0_board_flags'](),
     'modules': runpy.run_path(sys.argv[1] + '/tools/build-support/collection.py')['MODULES'],
+    'programs': [p for p in ('Applications/ErhaiCamera.app/Contents/Info.plist', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-bench')
+                 if runpy.run_path(sys.argv[1] + '/tools/build-support/desktop.py')['has_hardware'](p, board['MODULES'])],
     'lamp': str(board['container_path'](board['DRIVERS'] / 'lamp/compile.py')), 'docker': board['docker_args'](),
     'boot chain': {k: hook['load_board_config'](board['TOML'])[k] for k in ('sdam_offset', 'sdam_stage_offset')}}))
 '''
@@ -105,6 +107,10 @@ class BoardDirectory(unittest.TestCase):
         out = self.root / 'header.h'
         subprocess.run([sys.executable, REPO / 'drivers/soc/usb/host/board-header.py', self.board / 'board.toml', out], check=True)
         self.assertIn('traceSdamOffset = 0x0;', out.read_text())
+
+    def test_the_desktop_is_the_board_s(self):
+        found = self.probe()
+        self.assertEqual(found['programs'], ['usr/local/bin/erhai-bench'])
 
     def test_the_option_wants_a_board_directory(self):
         command = [sys.executable, REPO / 'tools/build', '--board-dir']
