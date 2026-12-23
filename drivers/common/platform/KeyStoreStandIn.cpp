@@ -1977,7 +1977,42 @@ bool decodeDerInt64(const uint8_t *p, size_t n, int64_t &out)
     return true;
 }
 
-// Validates a canonical aks_der SET { SEQUENCE { UTF8String key, value } ... } and optionally looks up one key.
+struct DerDictItem {
+    DerSlice key;
+    uint8_t tag;
+    DerSlice body, tlv;  // the value without and with its header
+};
+
+// Steps through an aks_der SET { SEQUENCE { UTF8String key, value } ... } from at = 0. False at its end and at the
+// first malformed entry; the dictionary was well formed when at reaches its length.
+bool derDictNext(const DerSlice &dict, size_t &at, DerDictItem &entry)
+{
+    uint8_t tag = 0;
+    size_t len = 0;
+    if (at == 0 && (!dict.data || !derHeader(dict.data, dict.len, at, tag, len) || tag != 0x31 || at + len != dict.len)) {
+        at = 0;
+        return false;
+    }
+    if (at == dict.len)
+        return false;
+    size_t p = at, keyLen = 0, valueLen = 0;
+    if (!derHeader(dict.data, dict.len, p, tag, len) || tag != 0x30)
+        return false;
+    const size_t end = p + len;
+    if (!derHeader(dict.data, end, p, tag, keyLen) || tag != 0x0c || !keyLen)
+        return false;
+    entry.key = DerSlice{dict.data + p, keyLen};
+    p += keyLen;
+    const size_t value = p;
+    if (!derHeader(dict.data, end, p, entry.tag, valueLen) || p + valueLen != end)
+        return false;
+    entry.body = DerSlice{dict.data + p, valueLen};
+    entry.tlv = DerSlice{dict.data + value, end - value};
+    at = end;
+    return true;
+}
+
+// Finds one key; false when the dictionary is malformed or holds the key twice.
 bool derDictLookup(const uint8_t *p, size_t n, const char *wantKey,
                    bool &found, uint8_t &valTag, DerSlice &valBody, DerSlice &valTlv)
 {
@@ -1985,34 +2020,20 @@ bool derDictLookup(const uint8_t *p, size_t n, const char *wantKey,
     valTag = 0;
     valBody = {};
     valTlv = {};
-    size_t at = 0, setLen = 0;
-    uint8_t tag = 0;
-    if (!p || !derHeader(p, n, at, tag, setLen) || tag != 0x31 || at + setLen != n)
-        return false;
-    while (at < n) {
-        size_t seqLen = 0, keyLen = 0, vLen = 0;
-        uint8_t vTag = 0;
-        if (!derHeader(p, n, at, tag, seqLen) || tag != 0x30)
+    const DerSlice dict{p, n};
+    DerDictItem e{};
+    size_t at = 0;
+    while (derDictNext(dict, at, e)) {
+        if (!derKeyIs(e.key.data, e.key.len, wantKey))
+            continue;
+        if (found)
             return false;
-        const size_t seqEnd = at + seqLen;
-        if (!derHeader(p, seqEnd, at, tag, keyLen) || tag != 0x0c || !keyLen)
-            return false;
-        const uint8_t *key = p + at;
-        at += keyLen;
-        const size_t valStart = at;
-        if (!derHeader(p, seqEnd, at, vTag, vLen) || at + vLen != seqEnd)
-            return false;
-        if (wantKey && derKeyIs(key, keyLen, wantKey)) {
-            if (found)
-                return false;  // duplicate key
-            found = true;
-            valTag = vTag;
-            valBody = DerSlice{p + at, vLen};
-            valTlv = DerSlice{p + valStart, seqEnd - valStart};
-        }
-        at = seqEnd;
+        found = true;
+        valTag = e.tag;
+        valBody = e.body;
+        valTlv = e.tlv;
     }
-    return true;
+    return at && at == n;
 }
 
 struct DerDictField {
@@ -2251,102 +2272,48 @@ IOReturn refKeyParseAndUnwrap(uint32_t scopeUid, const DerSlice &rkOuterTlv, Ref
     // AppleKeyStore.framework always wraps ref-keys as { "rk": { ... }, ("ed": ...) }; reject bare inner dicts,
     // duplicate keys, and any unknown key (preventing top-level "ad" ACL smuggling).
     DerSlice rkDict{};
-    {
-        size_t at = 0, setLen = 0;
-        uint8_t tag = 0;
-        if (!rkOuterTlv.data || !derHeader(rkOuterTlv.data, rkOuterTlv.len, at, tag, setLen) || tag != 0x31 ||
-            at + setLen != rkOuterTlv.len)
-            return kIOReturnBadArgument;
-        uint32_t seenOuter = 0;
-        while (at < rkOuterTlv.len) {
-            size_t seqLen = 0, kLen = 0, vLen = 0;
-            uint8_t vTag = 0;
-            if (!derHeader(rkOuterTlv.data, rkOuterTlv.len, at, tag, seqLen) || tag != 0x30)
-                return kIOReturnBadArgument;
-            const size_t seqEnd = at + seqLen;
-            if (!derHeader(rkOuterTlv.data, seqEnd, at, tag, kLen) || tag != 0x0c || !kLen)
-                return kIOReturnBadArgument;
-            const uint8_t *key = rkOuterTlv.data + at;
-            at += kLen;
-            const size_t valStart = at;
-            if (!derHeader(rkOuterTlv.data, seqEnd, at, vTag, vLen) || at + vLen != seqEnd)
-                return kIOReturnBadArgument;
-            if (derKeyIs(key, kLen, "rk")) {
-                if ((seenOuter & 1u) || vTag != 0x31)
-                    return kIOReturnBadArgument;
-                seenOuter |= 1u;
-                rkDict = DerSlice{rkOuterTlv.data + valStart, seqEnd - valStart};
-            } else if (derKeyIs(key, kLen, "ed")) {
-                if ((seenOuter & 2u) || seqEnd - valStart > kMaxRefKeyEdBytes)
-                    return kIOReturnBadArgument;
-                seenOuter |= 2u;
-                m.edTlv = DerSlice{rkOuterTlv.data + valStart, seqEnd - valStart};
-            } else {
-                return kIOReturnBadArgument;
-            }
-            at = seqEnd;
-        }
-        if (!(seenOuter & 1u))
+    DerDictItem e{};
+    size_t at = 0;
+    while (derDictNext(rkOuterTlv, at, e)) {
+        if (derKeyIs(e.key.data, e.key.len, "rk") && !rkDict.data && e.tag == 0x31)
+            rkDict = e.tlv;
+        else if (derKeyIs(e.key.data, e.key.len, "ed") && !m.edTlv.data && e.tlv.len <= kMaxRefKeyEdBytes)
+            m.edTlv = e.tlv;
+        else
             return kIOReturnBadArgument;
     }
+    if (at != rkOuterTlv.len || !rkDict.data)
+        return kIOReturnBadArgument;
 
     int64_t kv = 0;
     DerSlice kid{}, pub{}, pd{};
-    {
-        size_t at = 0, setLen = 0;
-        uint8_t tag = 0;
-        if (!derHeader(rkDict.data, rkDict.len, at, tag, setLen) || tag != 0x31 || at + setLen != rkDict.len)
+    const struct {
+        const char *key;
+        DerSlice *octets;  // null: an integer
+        int64_t *integer;
+    } fields[] = {{"bc", nullptr, &m.bagClass}, {"kid", &kid, nullptr}, {"kt", nullptr, &m.keyType},
+                  {"kv", nullptr, &kv},         {"pd", &pd, nullptr},   {"pub", &pub, nullptr},
+                  {"rko", nullptr, &m.rko}};
+    uint32_t seen = 0;
+    at = 0;
+    while (derDictNext(rkDict, at, e)) {
+        uint32_t i = 0;
+        while (i < 7 && !derKeyIs(e.key.data, e.key.len, fields[i].key))
+            ++i;
+        if (i == 7 || (seen & 1u << i))
             return kAksError;
-        uint32_t seen = 0;
-        while (at < rkDict.len) {
-            size_t seqLen = 0, kLen = 0, vLen = 0;
-            uint8_t vTag = 0;
-            if (!derHeader(rkDict.data, rkDict.len, at, tag, seqLen) || tag != 0x30)
+        seen |= 1u << i;
+        if (fields[i].octets) {
+            if (e.tag != 0x04)
                 return kAksError;
-            const size_t seqEnd = at + seqLen;
-            if (!derHeader(rkDict.data, seqEnd, at, tag, kLen) || tag != 0x0c || !kLen)
-                return kAksError;
-            const uint8_t *key = rkDict.data + at;
-            at += kLen;
-            if (!derHeader(rkDict.data, seqEnd, at, vTag, vLen) || at + vLen != seqEnd)
-                return kAksError;
-            const DerSlice body{rkDict.data + at, vLen};
-            uint32_t bit = 0;
-            bool ok = false;
-            if (derKeyIs(key, kLen, "bc")) {
-                bit = 1u << 0;
-                ok = vTag == 0x02 && decodeDerInt64(body.data, body.len, m.bagClass);
-            } else if (derKeyIs(key, kLen, "kid")) {
-                bit = 1u << 1;
-                ok = vTag == 0x04;
-                kid = body;
-            } else if (derKeyIs(key, kLen, "kt")) {
-                bit = 1u << 2;
-                ok = vTag == 0x02 && decodeDerInt64(body.data, body.len, m.keyType);
-            } else if (derKeyIs(key, kLen, "kv")) {
-                bit = 1u << 3;
-                ok = vTag == 0x02 && decodeDerInt64(body.data, body.len, kv);
-            } else if (derKeyIs(key, kLen, "pd")) {
-                bit = 1u << 4;
-                ok = vTag == 0x04;
-                pd = body;
-            } else if (derKeyIs(key, kLen, "pub")) {
-                bit = 1u << 5;
-                ok = vTag == 0x04;
-                pub = body;
-            } else if (derKeyIs(key, kLen, "rko")) {
-                bit = 1u << 6;
-                ok = vTag == 0x02 && decodeDerInt64(body.data, body.len, m.rko);
-                m.hasRko = true;
-            }
-            if (!ok || (seen & bit))
-                return kAksError;
-            seen |= bit;
-            at = seqEnd;
+            *fields[i].octets = e.body;
+        } else if (e.tag != 0x02 || !decodeDerInt64(e.body.data, e.body.len, *fields[i].integer)) {
+            return kAksError;
         }
-        if ((seen & 0x3fu) != 0x3fu || kv != kRefKeyVersion)
-            return kAksError;
     }
+    if (at != rkDict.len || (seen & 0x3fu) != 0x3fu || kv != kRefKeyVersion)
+        return kAksError;
+    m.hasRko = (seen & 0x40u) != 0;
     ccec_const_cp_t cp = nullptr;
     size_t primeSize = 0, kemPubLen = 0, kemPrivLen = 0, kemEncLen = 0, kemSharedLen = 0;
     const struct cckem_info *kem = nullptr;
