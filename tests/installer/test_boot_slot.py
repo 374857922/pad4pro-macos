@@ -302,6 +302,7 @@ class OnTheTablet(unittest.TestCase):
             kept.update((lba + i, data[i * SECTOR:(i + 1) * SECTOR]) for i in range(len(data) // SECTOR))
         self.assertEqual(kept, image())
         self.assertIn('mount -t vfat -o rw /dev/sda18 ', self.shell.commands[0])
+        self.assertIn('blockdev --setrw /dev/sde ', self.shell.commands[0])
         self.assertEqual(self.shell.commands[1:], [f'sync; umount {boot_slot.ESP_MOUNT}'])
         self.shell.commands.clear()
         self.assertIn('already marked', self.main())
