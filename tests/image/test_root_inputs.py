@@ -49,6 +49,8 @@ class RootInputs(unittest.TestCase):
         copy = self.root / 'repo'
         for name in ('pins', 'image', 'boards'):
             shutil.copytree(REPO / name, copy / name, ignore=shutil.ignore_patterns('__pycache__'))
+        (copy / 'tools').mkdir()
+        shutil.copy(REPO / 'tools/board.py', copy / 'tools')
         with patch.object(root_inputs, 'REPO', copy):
             self.assertEqual(root_inputs.identity(False), built)
             script = copy / 'image/system-cryptex.sh'

@@ -104,7 +104,7 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, board_toml=main.BOARD_TOML, gop_toml=main.GOP_TOML, account=None):
+                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None):
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])

@@ -23,14 +23,14 @@ import tomllib
 REPO = Path(__file__).resolve().parents[1]
 # The P sources the environment runs, at their repository paths under /opt/erhai/src.
 SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/menu', 'boot/adt', 'image', 'tools/build',
-           'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
+           'tools/board.py', 'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
            'tools/erhai-memory.py', 'tools/fetch-inputs.py', 'tools/apple_aea.py', 'tools/boot-build-kc.py',
            'tools/boot-build-diagnostics.py', 'firmware/vendor/erhai', 'kernel/config/desktop-kc-keep.txt',
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
-           'drivers/board/erhai/gpu/StockFirmware.h', 'drivers/board/erhai/touch/ErhaiBoard.h',
-           'drivers/soc/usb/host/tooling/k27')
+           'drivers/board/erhai/gpu/StockFirmware.h', 'drivers/soc/usb/host/tooling/k27')
 # Driver metadata and notices the on-tablet assembly reads, as file name patterns under drivers/.
 DRIVER_FILES = ('*.json', 'ORIGIN.toml', 'LICENSE', 'NOTICE', 'NOTICE.md')
+BOARD = runpy.run_path(str(REPO / 'tools/board.py'))
 LAYOUT = runpy.run_path(str(REPO / 'tools/installer/layout.py'))
 PRODUCT_CACHE = runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
 # Python stdlib parts an installer never imports.
@@ -441,8 +441,8 @@ def native(work):
         assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
-    board = REPO / 'boards/erhai/board.toml'
-    config = tomllib.loads(board.read_text())['installer']
+    board = BOARD['TOML']
+    config = BOARD['CONFIG']['installer']
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     stage0 = hook['load_board_config'](board)
     subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
@@ -514,7 +514,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = BOARD['CONFIG']
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
     meta = {
         'session_seconds': session_seconds,

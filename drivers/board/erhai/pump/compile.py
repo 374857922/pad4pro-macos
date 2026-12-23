@@ -4,12 +4,12 @@
 import json
 from pathlib import Path
 import runpy
-import tomllib
 
 repo = Path('/project')
 here = Path(__file__).resolve().parent
 work = Path('/build/pump')
-board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())
+drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
+board = drivers['BOARD']['CONFIG']
 pump = board['power']['pump']
 usbss = board['usb']['host']
 thermistors = {c['name'] for c in board['thermal']['connectors']}
@@ -24,7 +24,7 @@ def pins(pair):
 work.mkdir(exist_ok=True)
 (work/'ErhaiPumpBoard.h').write_text('\n'.join([
     '// SPDX-License-Identifier: BSD-2-Clause-Patent',
-    '// Generated from boards/erhai/board.toml [power.pump] and [usb.host].',
+    '// Generated from board.toml [power.pump] and [usb.host].',
     '#pragma once',
     '#include <stdint.h>',
     '#include "PumpSession.h"',
@@ -39,7 +39,6 @@ work.mkdir(exist_ok=True)
     '// The session\'s connector thermistors (0 battery, 1 USB) by their Sm8750Thermal names.',
     f'constexpr const char *kConnectors[2] = {{{", ".join(json.dumps(n) for n in pump["connectors"])}}};',
     '}', '']))
-drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPump', [here/'ErhaiPump.cpp'],
-                          [here, here.parent/'charge', repo/'drivers/soc/power', work, repo/'drivers/common/tlmm'],
+                          [here, repo/'drivers/soc/power', here.parent/'charge', work, repo/'drivers/common/tlmm'],
                           descriptor=here/'ErhaiPump.json')

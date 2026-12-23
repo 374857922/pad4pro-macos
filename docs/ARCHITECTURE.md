@@ -247,7 +247,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | --- | --- | --- |
 | 板级 UEFI 与启动菜单 | `firmware/` | 板级 UEFI 补丁与 `UniXNU.efi` 启动菜单；原厂 XBL、TZ、Gunyah、ABL 不改 |
 | 引导与设备树 | `boot/` | Stage 0、DarwinLoader、Apple 设备树生成、启动菜单配置和安装环境（`boot/installer/`，触控界面在 `ui/`） |
-| 板级参数 | `boards/<板>/board.toml` | 固定地址、GPIO、总线、电压、时序等板级事实的唯一出处，不写成共用代码里的常量 |
+| 板级参数 | `boards/<板>/` | `board.toml` 是固定地址、GPIO、总线、电压、时序等板级事实的唯一出处，不写成共用代码里的常量；`modules.toml` 列出这块板链接的驱动。构建代码只从 `tools/board.py` 取板的路径和参数；别的仓里的板见[为别的板构建](BUILD.md#为别的板构建) |
 | XNU 内核（EL1，4 KiB 页） | `kernel/patches/<xnu 版本>/` | 每个改动一个按主题命名的补丁，顺序只看 `series` |
 | 芯片通用驱动与共用设施 | `drivers/soc/`、`drivers/common/` | `drivers/soc/` 只依赖 SM8750 芯片；跨驱动共用的基础设施在 `drivers/common/` |
 | 板级器件驱动 | `drivers/board/<板>/` | 只在这块板子上出现的器件驱动 |

@@ -162,7 +162,7 @@ class PrebuiltTests(unittest.TestCase):
 
             # Verify WCN7860 firmware was merged locally from git clone (NOT from tarball) and verified.
             wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
-            for fw in wifi['board']()['firmware']:
+            for fw in wifi['board']()['CONFIG']['wifi']['firmware']:
                 merged = hydrated / 'wifi/install/Library/Firmware/WCN7860' / fw['name']
                 self.assertTrue(merged.is_file())
                 self.assertEqual(hashlib.sha256(merged.read_bytes()).hexdigest(), fw['sha256'])

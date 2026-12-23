@@ -9,6 +9,7 @@ import ast
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
@@ -35,7 +36,7 @@ def identity(cryptex_in_system):
     layout = {node.targets[0].id: ast.get_source_segment(source, node.value) for node in ast.parse(source).body
               if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ('UUID', 'VOLUME', 'ARCHIVE_OPTIONS')}
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = runpy.run_path(str(REPO / 'tools/board.py'))['CONFIG']
     record = dict(apple=apple, cryptex_in_system=bool(cryptex_in_system), layout=layout,
                   preboot=board['adt']['chosen']['string']['owner-preboot-uuid'],
                   apfsprogs=tools['apfsprogs']['commit'],

@@ -930,6 +930,19 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 开发构建的 `boot` 和 `desktop` 还接受 `--boot-arg NAME[=VALUE]`（可重复），追加一个内核启动参数，或替换同名的默认值。例如 `--boot-arg sm8750-video-vt=0` 让视频回到软件解码。
 
+### 为别的板构建
+
+`--board-dir <目录>` 按这个目录描述的板构建，默认是 `boards/erhai`。目录可以在别的仓里：
+
+| 文件 | 内容 |
+| --- | --- |
+| `board.toml`、`gop.toml`、一个 `.dts` | 板级参数、启动画面的缓冲区和设备树 |
+| `modules.toml` | 内核集合链接哪些驱动、按什么顺序；板自己的驱动、原厂固件和输入锁文件在哪个目录 |
+| `status-profile.json5` | 菜单栏程序的设备描述 |
+| `uefi.patch` | 可选，打在 `firmware/erhai/uefi-erhai.patch` 之后 |
+
+板自己的驱动放在 `modules.toml` 的 `drivers` 目录下，每组一个子目录和一个 `compile.py`。背光、触屏和键盘驱动以 `drivers/common/include/Sm8750BoardServices.h` 里的服务名注册，共用的驱动和工具按这些名字找它们。
+
 ### 版本标识
 
 项目版本只从源码根目录的 `VERSION` 读取，提交号在构建时读取 Git HEAD；从没有 `.git` 的源码压缩包构建也可以。XNU、内核集合、相机应用和系统盘共用这个来源，在平板上怎么查看见[怎么看版本](FAQ.md#怎么看版本)。

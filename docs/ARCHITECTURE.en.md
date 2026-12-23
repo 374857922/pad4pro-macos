@@ -247,7 +247,7 @@ The installer assumes any step can be interrupted, so after every step the table
 | --- | --- | --- |
 | Board UEFI and boot menu | `firmware/` | Board UEFI patches and the `UniXNU.efi` boot menu; the stock XBL, TZ, Gunyah and ABL are not modified |
 | Boot and device tree | `boot/` | Stage 0, DarwinLoader, Apple device tree generation, boot menu configuration and the installation environment (`boot/installer/`, the touch interface in `ui/`) |
-| Board parameters | `boards/<board>/board.toml` | The single source of fixed addresses, GPIOs, buses, voltages and timings; never constants in shared code |
+| Board parameters | `boards/<board>/` | `board.toml` is the single source of fixed addresses, GPIOs, buses, voltages and timings; never constants in shared code. `modules.toml` lists the drivers the board links. Build code takes the board's paths and parameters only from `tools/board.py`; for a board in another repository see [Building for another board](BUILD.en.md#building-for-another-board) |
 | XNU kernel (EL1, 4 KiB pages) | `kernel/patches/<xnu version>/` | One topic-named patch per change; order is only that of `series` |
 | SoC-common drivers and shared infrastructure | `drivers/soc/`, `drivers/common/` | `drivers/soc/` depends only on the SM8750 SoC; infrastructure shared by drivers is in `drivers/common/` |
 | Board device drivers | `drivers/board/<board>/` | Drivers for devices found only on this board |

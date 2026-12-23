@@ -99,48 +99,37 @@ def save_private(path, text):
 
 
 def firmware_entries():
-    specs = PROJECT / 'drivers/board/erhai/gpu/StockFirmware.h'
+    board = runpy.run_path(str(PROJECT / 'tools/board.py'))
+    specs = board['DRIVERS'] / 'gpu/StockFirmware.h'
     records = re.findall(r'\{"([^"]+)",\s*(\d+),\s*\{([^}]*)\}\}', specs.read_text())
     if not records:
         raise ValueError(f'No GPU firmware entries in {specs}')
     for name, length, values in records:
-        src = PROJECT / 'firmware/vendor/erhai/Adreno830' / name
+        src = board['FIRMWARE'] / 'Adreno830' / name
         digest = bytes(int(v, 0) for v in values.split(','))
         if src.stat().st_size != int(length) or hashlib.sha256(src.read_bytes()).digest() != digest:
             raise ValueError(f'GPU firmware differs from the board pin: {src}')
         yield src, 'Library/Firmware/Adreno830/' + name
 
 
-def touch_firmware():
-    """The touch firmware at the path ErhaiTouch reads, checked against its stock pin."""
-    header = (PROJECT / 'drivers/board/erhai/touch/ErhaiBoard.h').read_text()
-    path, = re.findall(r'firmwarePath\[\]\s*=\s*"/(Library/Firmware/[^"]+)"', header)
-    member = path.removeprefix('Library/Firmware/')
-    pins = tomllib.loads((PROJECT / 'pins/vendor-firmware.lock.toml').read_text())
-    pin, = [f for f in pins['file'] if f['path'] == member]
-    src = PROJECT / 'firmware/vendor/erhai' / member
-    data = src.read_bytes()
-    if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
-        raise ValueError(f'Touch firmware differs from its pin: {src}')
-    return src, path
-
-
-def video_firmware():
-    """The Iris VPU firmware at the path Sm8750Video reads, checked against its stock pin."""
-    member = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['video']['firmware_path']
-    pins = tomllib.loads((PROJECT / 'pins/vendor-firmware.lock.toml').read_text())
-    pin, = [f for f in pins['file'] if f['path'] == member]
-    src = PROJECT / 'firmware/vendor/erhai' / member
-    data = src.read_bytes()
-    if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
-        raise ValueError(f'Video firmware differs from its pin: {src}')
-    return src, 'Library/Firmware/' + member
+def driver_firmware():
+    """The files the board's drivers and Sm8750Video read from /Library/Firmware, checked against their stock pins."""
+    board = runpy.run_path(str(PROJECT / 'tools/board.py'))
+    pins = tomllib.loads((board['PINS'] / 'vendor-firmware.lock.toml').read_text())
+    for member in [*(name for group in board['GROUPS'].values() for name in group.get('firmware', [])),
+                   board['CONFIG']['video']['firmware_path']]:
+        pin, = [f for f in pins['file'] if f['path'] == member]
+        src = board['FIRMWARE'] / member
+        data = src.read_bytes()
+        if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
+            raise ValueError(f'Vendor firmware differs from its pin: {src}')
+        yield src, 'Library/Firmware/' + member
 
 
 def display_override(work):
     """The built-in panel's HiDPI modes from board.toml, in the override file macOS reads for the display identity the
     driver publishes. Each mode is the 2x backing size of the panel at one scale, two big-endian 32-bit numbers."""
-    display = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['display']
+    display = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']['display']
     width, height = display['panel']['active']
     hidpi = display['hidpi']
     vendor, product = hidpi['vendor_id'], hidpi['product_id']
@@ -182,10 +171,8 @@ def desktop_recipe(output, recipe, work, development=False):
     utilities = output / 'utilities/install'
     for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities, development=development):
         add(file, str(file.relative_to(utilities)), mode=mode)
-    for src, target in firmware_entries():
+    for src, target in [*firmware_entries(), *driver_firmware()]:
         add(src, target)
-    add(*touch_firmware())
-    add(*video_firmware())
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
         target = Path('System/Library/Extensions') / BUNDLE / src.relative_to(bundle)
         add(src, str(target), mode=src.stat().st_mode & 0o777)
@@ -200,7 +187,7 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
     add(PROJECT / 'image/org.erhai.boot-healthy.plist', 'System/Library/LaunchAgents/org.erhai.boot-healthy.plist')
     # ErhaiStatus reads its device profile from this fixed path; the image starts the app, so the profile sets manages_app.
-    add(PROJECT / 'boards/erhai/status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
+    add(runpy.run_path(str(PROJECT / 'tools/board.py'))['DIR'] / 'status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
     add(PROJECT / 'image/org.erhai.status.plist', 'Library/LaunchAgents/org.erhai.status.plist')
     # /private/etc is the administrator's: this one line stays in the Data volume and only starts the image's script.
     add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', 'Data', mode=0o755)
@@ -356,7 +343,7 @@ def _recipe_volume_digests(profile_path):
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
             # seed_settings.py reads [desktop] (keyboard types) from the board file.
-            board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+            board = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']
             h.update(json.dumps(board['desktop'], sort_keys=True).encode() + b'\0')
             # Everything that decides the seed's contents: a change to any of them rebuilds it.
             for rel in ('image/seed_settings.py', 'image/disabled-jobs', 'image/data-template.sh',

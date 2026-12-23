@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The three physical keys, read from the PMICs (the board's PON and PM8550 GPIO registers: boards/erhai/board.toml [input]).
+// The three physical keys, read from the PMICs (the board's PON and PM8550 GPIO registers: board.toml [input]).
 // INT_RT_STS (0x10) holds the live level. The peripherals' interrupts say when to look (Sm8750PmicIrq.h); while a key is down or
 // settling the level is sampled and debounced here.
 #ifndef ERHAI_BUTTONS_BUTTONS_H

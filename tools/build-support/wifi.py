@@ -20,14 +20,15 @@ KEXT = PROJECT / 'drivers/soc/wifi'
 
 
 def board():
-    return tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['wifi']
+    return runpy.run_path(str(PROJECT / 'tools/board.py'))
 
 
 def firmware(model=None):
-    """The Wi-Fi files MODEL loads, each with its PATH under firmware/vendor/erhai/WCN7860: the board's, with the model's
+    """The Wi-Fi files MODEL loads, each with its PATH under WCN7860 of the board's vendor firmware: the board's, with the model's
     own in place of those it names. The service is built once for every model, so a model's file keeps the size."""
-    files = {f['name']: dict(f, path=f['name']) for f in board()['firmware']}
-    variants = {v['name']: v for v in tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['variants']}
+    config = board()['CONFIG']
+    files = {f['name']: dict(f, path=f['name']) for f in config['wifi']['firmware']}
+    variants = {v['name']: v for v in config['variants']}
     for own in variants[model].get('wifi_firmware', []) if model else []:
         if own['name'] not in files or own['size'] != files[own['name']]['size']:
             raise ValueError(f'{model} Wi-Fi file {own["name"]}: a model replaces a board file of the same size')
@@ -39,7 +40,7 @@ def place_firmware(root, model=None):
     fw = root / 'Library/Firmware/WCN7860'
     fw.mkdir(parents=True, exist_ok=True)
     for f in firmware(model):
-        src = PROJECT / 'firmware/vendor/erhai/WCN7860' / f['path']
+        src = board()['FIRMWARE'] / 'WCN7860' / f['path']
         data = src.read_bytes()
         if len(data) != f['size'] or hashlib.sha256(data).hexdigest() != f['sha256']:
             raise ValueError(f'Bundled Wi-Fi firmware differs from the board manifest: {src}')
@@ -49,9 +50,9 @@ def place_firmware(root, model=None):
 def kext_version():
     digest = hashlib.sha256()
     digest.update(runpy.run_path(str(PROJECT / 'tools/build-support/audio.py'))['compiler_inputs']('wifi'))
-    own = [f for v in tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['variants']
-           for f in v.get('wifi_firmware', [])]
-    digest.update(json.dumps([board(), own], sort_keys=True).encode())
+    config = board()['CONFIG']
+    own = [f for v in config['variants'] for f in v.get('wifi_firmware', [])]
+    digest.update(json.dumps([config['wifi'], own], sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     return pc['hash_paths'](digest, PROJECT, [PROJECT / 'tools/build-support/wifi-kexts.py', KEXT,
                                               PROJECT / 'drivers/common/include']).hexdigest()
@@ -60,7 +61,7 @@ def kext_version():
 def artifacts_version():
     """Content key covering every input to the WCN7860 userland services."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    fw_spec = board()['firmware']
+    fw_spec = board()['CONFIG']['wifi']['firmware']
     meta = {'container': pin['container'], 'mac_sdk': pin['mac_sdk'], 'firmware': fw_spec}
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -81,7 +82,7 @@ def compile_services():
     plists = root / 'Library/LaunchDaemons'
     plists.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
-    (work / 'WifiFiles.inc').write_text(''.join(f'{{"{f["name"]}", {f["size"]}}},\n' for f in board()['firmware']))
+    (work / 'WifiFiles.inc').write_text(''.join(f'{{"{f["name"]}", {f["size"]}}},\n' for f in board()['CONFIG']['wifi']['firmware']))
     sdk = Path('/sdk')
     cc = '/usr/lib/llvm-21/bin/clang'
     frameworks = {'wcn7860-firmware': ['CoreFoundation', 'IOKit'],
@@ -115,7 +116,7 @@ def compile_services():
 
 def install_entries(root):
     entries = [(root / 'usr/local/libexec' / name, 0o755) for name in (*BIN, 'sm8750-airportd-kick')]
-    entries.extend((root / 'Library/Firmware/WCN7860' / f['name'], 0o644) for f in board()['firmware'])
+    entries.extend((root / 'Library/Firmware/WCN7860' / f['name'], 0o644) for f in board()['CONFIG']['wifi']['firmware'])
     labels = ['org.erhai.wcn7860-firmware', *('org.erhai.' + name for name in (*BIN[1:], 'sm8750-airportd-kick'))]
     entries.extend((root / 'Library/LaunchDaemons' / (label + '.plist'), 0o644) for label in labels)
     return sorted(entries)

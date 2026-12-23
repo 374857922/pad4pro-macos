@@ -930,6 +930,19 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 A development `boot` or `desktop` build also accepts `--boot-arg NAME[=VALUE]` (repeatable), which adds a kernel boot argument or replaces the default of the same name. For example, `--boot-arg sm8750-video-vt=0` returns video to software decoding.
 
+### Building for another board
+
+`--board-dir <directory>` builds for the board that directory describes; the default is `boards/erhai`. The directory may be in another repository:
+
+| File | Contents |
+| --- | --- |
+| `board.toml`, `gop.toml`, one `.dts` | The board parameters, the boot framebuffer and the device tree |
+| `modules.toml` | The drivers the kernel collection links, in order, and the directories of the board's own drivers, vendor firmware and input lock files |
+| `status-profile.json5` | The device profile of the menu bar application |
+| `uefi.patch` | Optional; applied after `firmware/erhai/uefi-erhai.patch` |
+
+The board's own drivers are in the `drivers` directory of `modules.toml`, one subdirectory with a `compile.py` per group. Backlight, touchscreen and keyboard drivers register under the service names in `drivers/common/include/Sm8750BoardServices.h`, by which the shared drivers and tools find them.
+
 ### Version identity
 
 The project version is read only from `VERSION` at the source root; the commit is read from Git HEAD at build time, and a source archive without `.git` builds as well. XNU, the kernel collection, the camera app and the system disk share this source; how to see it on the tablet is in [How to check the version](FAQ.en.md#how-to-check-the-version).

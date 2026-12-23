@@ -12,7 +12,6 @@ import tomllib
 from typing import Sequence
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_BOARD_CONFIG = REPO / "boards/erhai/board.toml"
 SCHEMA_VERSION = 1
 # Default multi-OS menu countdown in seconds (UniXNU unixnu.toml specification): long enough to reach a Volume key
 # and pick another entry before the default boots.
@@ -84,7 +83,7 @@ def _require_volume_path(path: str, field: str) -> str:
 
 
 def _board_title(board_config: Path | None) -> str:
-    path = board_config or DEFAULT_BOARD_CONFIG
+    path = board_config or runpy.run_path(str(REPO / "tools/board.py"))["TOML"]
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     return data["adt"]["product"]["string"]["product-name"]
 
@@ -338,7 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     gen.add_argument("--default", help="default OS ID")
     gen.add_argument("--timeout", type=int, help="menu timeout in seconds (0 = boot immediately)")
     gen.add_argument("--title", help="override UI header title")
-    gen.add_argument("--board-config", type=Path, default=DEFAULT_BOARD_CONFIG)
+    gen.add_argument("--board-config", type=Path)
     gen.add_argument("--macos-path", default="/EFI/DARWIN/BOOT.BIN")
     gen.add_argument("--macos-args")
     gen.add_argument("--linux-title", default="Ubuntu")

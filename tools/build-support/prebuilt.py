@@ -341,7 +341,7 @@ def _ensure_source_products(output, inputs, build):
     elif not kstamp.is_file() or kstamp.read_text() != kver:
         build['update_kernel'](output, inputs)
     versions = build['driver_versions']()
-    build['ensure_driver_groups'](output, inputs, build['DRIVER_GROUPS'], versions, persistent=True)
+    build['ensure_driver_groups'](output, inputs, versions, versions, persistent=True)
     build['firmware'](output, inputs, esp=True)
     build['stage0'](output, inputs)
     boot_inputs = output / 'boot-inputs'
@@ -405,7 +405,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         ('builder/out/k27/kernel.macho', output / 'builder/out/k27/kernel.macho', 0o644),
     ]
     seen_kext_paths = set()
-    for group in build['DRIVER_GROUPS']:
+    for group in build['driver_groups']():
         for _, path in build['_driver_artifacts'](output, group, persistent=True):
             rel = path.relative_to(output).as_posix()
             if rel in seen_kext_paths:
@@ -840,7 +840,7 @@ def hydrate(source, inputs, output, build):
     (kdir / 'kernel.inputs.sha256').write_text(comp['kernel'])
     (kdir / 'kernel.from-cache').write_text(comp['kernel'])
     (kdir / 'kernel.toolchain.sha256').unlink(missing_ok=True)
-    for group in build['DRIVER_GROUPS']:
+    for group in build['driver_groups']():
         stamp = build['_driver_stamp'](output, group, persistent=True)
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(comp['drivers'][group])

@@ -17,11 +17,12 @@ import tempfile
 import tomllib
 
 PROJECT = Path(__file__).resolve().parents[1]
+BOARD = runpy.run_path(str(PROJECT / 'tools/board.py'))
 PINS = tomllib.loads((PROJECT / 'pins/firmware.lock.toml').read_text())
 
 
 def firmware_hashes():
-    source = PROJECT / 'drivers/board/erhai/gpu/StockFirmware.h'
+    source = BOARD['DRIVERS'] / 'gpu/StockFirmware.h'
     records = re.findall(r'\{"([^"]+)",\s*\d+,\s*\{([^}]*)\}\}', source.read_text())
     if not records:
         raise ValueError(f'No firmware records in {source}')

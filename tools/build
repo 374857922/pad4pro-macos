@@ -62,6 +62,10 @@ def stage_file(pin, inputs, destination):
         shutil.copyfile(destination, source)
 
 
+def board_files():
+    return runpy.run_path(str(REPO / 'tools/board.py'))
+
+
 def linux_release(inputs, directory):
     """The released Linux Image and DTB, with the OS version and load addresses of its boot header, from the
     pinned Ubuntu setup boot image (tools/boot-hook.py read_v2_boot)."""
@@ -127,6 +131,7 @@ def in_container(output, inputs, image, script, *args):
     run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
         '--user', f'{os.getuid()}:{os.getgid()}', '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs,
         '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', *extra_mounts, *compile_cache_args(inputs),
+        *board_files()['docker_args'](),
         '-w', workdir, '-e', 'HOME=/build', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'SOURCE_DATE_EPOCH=1794009600',
         '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}', image, 'python3', str(Path('/project/tools/build-support') / script), *args)
 
@@ -237,7 +242,7 @@ def driver_key(group, spec, *paths):
 
 
 def board():
-    return tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    return board_files()['CONFIG']
 
 
 def storage_version():
@@ -247,7 +252,7 @@ def storage_version():
 
 def gpu_version():
     return driver_key('gpu', board()['gpu'], REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu',
-                      REPO / 'drivers/board/erhai/gpu')
+                      board_files()['DRIVERS'] / 'gpu')
 
 
 def usb_version():
@@ -259,42 +264,30 @@ def usb_version():
                       REPO / 'drivers/soc/wifi/board-header.py')
 
 
-def keyboard_version():
-    sleep = board()['sleep']
-    spec = dict(board()['keyboard'], hall_gpio=sleep['hall_gpio'], hall_active_low=sleep['hall_active_low'])
-    return driver_key('keyboard', spec, REPO / 'pins/keyboard.lock.toml',
-                      REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', REPO / 'drivers/board/erhai/keyboard')
+def board_driver_version(group):
+    """A driver of the board's own directory. Its compile.py may take any value of board.toml, so the whole file counts."""
+    board = board_files()
+    spec = board['GROUPS'][group]
+    uses = [next(root / name for root in (board['DRIVERS'], REPO) if (root / name).exists()) for name in spec.get('uses', [])]
+    return driver_key(group, spec, board['TOML'], *uses, board['DRIVERS'] / group)
 
 
-def backlight_version():
-    return driver_key('backlight', [board()['display'], display_abi_version()], REPO / 'drivers/board/erhai/backlight',
-                      REPO / 'drivers/soc/display', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
-                      REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h')
-
-
-def touch_version():
-    return driver_key('touch', board()['display']['panel'], REPO / 'drivers/board/erhai/touch')
-
-
-def rotate_tools():
-    return runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+def display_version():
+    return driver_key('display', [board()['display'], display_abi_version()], REPO / 'drivers/soc/display',
+                      REPO / 'userland/gop-shot/GopShot.h', board_files()['GOP'], REPO / 'drivers/soc/frametrace/FrameTrace.h',
+                      REPO / 'drivers/soc/gpu/GpuFrame.h')
 
 
 def input_version():
     return driver_key('input', board()['input'], REPO / 'drivers/soc/input')
 
 
+def rotate_tools():
+    return runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+
+
 def power_version():
-    # [power] includes [power.pump]; the pump driver also reads [usb.host] and checks [thermal] connector names;
-    # the board pen charger driver reads [stylus.charger] and links ErhaiPower.
-    spec = {
-        'power': board()['power'],
-        'usb_host': board()['usb']['host'],
-        'thermal_connectors': sorted(c['name'] for c in board()['thermal']['connectors']),
-        'stylus_charger': board()['stylus']['charger'],
-    }
-    return driver_key('power', spec, REPO / 'drivers/soc/power',
-                      *(REPO / 'drivers/board/erhai' / name for name in ('charge', 'pump', 'pen-charger')))
+    return driver_key('power', board()['power'], REPO / 'drivers/soc/power', board_files()['DRIVERS'] / 'charge')
 
 
 def audio_tools():
@@ -314,7 +307,7 @@ def policy_version():
 
 
 def video_version():
-    pins = tomllib.loads((REPO / 'pins/vendor-firmware.lock.toml').read_text())['file']
+    pins = tomllib.loads((board_files()['PINS'] / 'vendor-firmware.lock.toml').read_text())['file']
     firmware = next(entry for entry in pins if entry['path'] == board()['video']['firmware_path'])
     return driver_key('video', [board()['video'], firmware], REPO / 'drivers/soc/gpu/GpuFrame.h', REPO / 'drivers/soc/video')
 
@@ -335,27 +328,36 @@ def extra_version(name):
                       REPO / 'drivers/common/smmu')
 
 
+# The shared drivers, by what is compiled together: the key of the sources and the modules.
+SHARED_DRIVERS = {
+    'storage': (storage_version, ['ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'SoftwareAES', 'ErhaiBootMailbox']),
+    'gpu': (gpu_version, ['Sm8750Gpu']),
+    'usb': (usb_version, ['Sm8750Dwc3', 'Sm8750UsbHost', 'Sm8750XhciHost']),
+    'display': (display_version, ['Sm8750Dpu', 'NativeGopDisplay']),
+    'input': (input_version, ['ErhaiButtons']),
+    'thermal': (thermal_version, ['Sm8750Thermal']),
+    'policy': (policy_version, ['Sm8750Policy']),
+    'video': (video_version, ['Sm8750Video']),
+    'sensors': (sensors_version, ['Sm8750Sensors']),
+    'bluetooth': (bluetooth_version, ['Sm8750Bluetooth']),
+    'wifi': (lambda: wifi_tools()['kext_version'](), ['Sm8750Wifi', 'Sm8750WifiEthernet', 'Sm8750AirLink']),
+    'audio': (lambda: audio_tools()['version'](), ['ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput']),
+    'power': (power_version, ['ErhaiPower']),
+    'torch': (lambda: extra_version('torch'), ['Sm8750Torch']),
+    'dp': (lambda: extra_version('dp'), ['Sm8750Dp']),
+    'camera': (lambda: extra_version('camera'), ['Sm8750Camera']),
+}
+
+
+def driver_groups():
+    """The groups with a module the board links: of the shared drivers, then the board's own."""
+    board = board_files()
+    return [group for group, (_, modules) in SHARED_DRIVERS.items() if set(modules) & set(board['MODULES'])] + [*board['GROUPS']]
+
+
 def driver_versions():
-    return {
-        'storage': storage_version(),
-        'gpu': gpu_version(),
-        'usb': usb_version(),
-        'backlight': backlight_version(),
-        'touch': touch_version(),
-        'input': input_version(),
-        'thermal': thermal_version(),
-        'policy': policy_version(),
-        'video': video_version(),
-        'sensors': sensors_version(),
-        'bluetooth': bluetooth_version(),
-        'wifi': wifi_tools()['kext_version'](),
-        'audio': audio_tools()['version'](),
-        'power': power_version(),
-        'keyboard': keyboard_version(),
-        'torch': extra_version('torch'),
-        'dp': extra_version('dp'),
-        'camera': extra_version('camera'),
-    }
+    return {group: SHARED_DRIVERS[group][0]() if group in SHARED_DRIVERS else board_driver_version(group)
+            for group in driver_groups()}
 
 
 def _driver_artifacts(output, group, persistent=False):
@@ -372,25 +374,7 @@ def _driver_artifacts(output, group, persistent=False):
             items += [('native-kexts/NativeUfs', objects / 'NativeUfs'),
                       ('native-kexts/NativeUfs.json', objects / 'NativeUfs.json')]
         return items
-    modules = {
-        'gpu': ['Sm8750Gpu'],
-        'usb': ['Sm8750Dwc3', 'Sm8750UsbHost', 'Sm8750XhciHost'],
-        'backlight': ['ErhaiBacklight', 'Sm8750Dpu', 'NativeGopDisplay'],
-        'touch': ['ErhaiTouch'],
-        'input': ['ErhaiButtons'],
-        'thermal': ['Sm8750Thermal'],
-        'policy': ['Sm8750Policy'],
-        'video': ['Sm8750Video'],
-        'sensors': ['Sm8750Sensors'],
-        'bluetooth': ['Sm8750Bluetooth'],
-        'wifi': ['Sm8750Wifi', 'Sm8750WifiEthernet', 'Sm8750AirLink'],
-        'audio': ['ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput'],
-        'power': ['ErhaiPower', 'ErhaiPump', 'ErhaiPenCharger'],
-        'keyboard': ['ErhaiKeyboard'],
-        'torch': ['Sm8750Torch'],
-        'dp': ['Sm8750Dp'],
-        'camera': ['Sm8750Camera'],
-    }[group]
+    modules = SHARED_DRIVERS[group][1] if group in SHARED_DRIVERS else board_files()['GROUPS'][group]['modules']
     items = []
     for n in modules:
         items.append((n, objects / n))
@@ -422,10 +406,6 @@ def _driver_cache_category(group, persistent=False):
     return 'drivers/' + group
 
 
-DRIVER_GROUPS = ('storage', 'gpu', 'usb', 'backlight', 'touch', 'input', 'thermal', 'policy',
-                 'video', 'sensors', 'bluetooth', 'wifi', 'audio', 'power', 'keyboard', 'torch', 'dp', 'camera')
-
-
 def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
     pc = product_cache_tools()
     cache_root = pc['resolve'](inputs)
@@ -448,26 +428,21 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
 
     ensure_driver_compile_env(output, inputs)
 
-    drivers_py_groups = []
-    for group in missing:
-        if group == 'storage':
-            drivers_py_groups.append('storage-rw' if persistent else 'storage-ro')
-        elif group in ('gpu', 'usb', 'backlight', 'touch', 'input', 'thermal', 'policy',
-                       'video', 'sensors', 'bluetooth', 'torch', 'dp', 'camera'):
-            drivers_py_groups.append(group)
+    own = [group for group in missing if group not in SHARED_DRIVERS]
+    drivers_py_groups = [{'storage': 'storage-rw' if persistent else 'storage-ro'}.get(group, group)
+                         for group in missing if group not in ('wifi', 'audio', 'power', *own)]
     if drivers_py_groups:
         in_container(output, inputs, image, 'drivers.py', '--groups', ','.join(drivers_py_groups))
     if 'wifi' in missing:
         in_container(output, inputs, image, 'wifi-kexts.py')
-    if 'keyboard' in missing:
-        in_container(output, inputs, image, '/project/drivers/board/erhai/keyboard/compile.py')
     if 'audio' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/audio/compile.py')
         in_container(output, inputs, image, '/project/drivers/soc/audio-output/compile.py')
     if 'power' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/power/compile.py')
-        in_container(output, inputs, image, '/project/drivers/board/erhai/pump/compile.py')
-        in_container(output, inputs, image, '/project/drivers/board/erhai/pen-charger/compile.py')
+    for group in own:
+        board = board_files()
+        in_container(output, inputs, image, board['container_path'](board['DRIVERS'] / group / 'compile.py'))
 
     for group in missing:
         ver = versions[group]
@@ -479,6 +454,7 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
 
 
 def collection_link_version(persistent, kernel_macho_sha, versions):
+    board = board_files()
     meta = {
         'persistent': bool(persistent),
         'kernel_macho_sha256': kernel_macho_sha,
@@ -492,7 +468,7 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
         meta, REPO / 'tools/build-support/collection.py', REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
         REPO / 'tools/build-support/compact-kc-linkedit.py', *sources(REPO / 'tools/build-support/kc', '*.py'),
         REPO / 'kernel/config/desktop-kc-keep.txt', REPO / 'VERSION', REPO / 'tools/project_identity.py',
-        *sources(REPO / 'drivers', '*.json'))
+        *sources(REPO / 'drivers', '*.json'), board['DIR'] / 'modules.toml', *sources(board['DRIVERS'], '*.json'))
 
 
 def collection(output, inputs, persistent):
@@ -514,7 +490,7 @@ def collection(output, inputs, persistent):
         link_stamp.write_text(link_ver)
         return
 
-    ensure_driver_groups(output, inputs, DRIVER_GROUPS, versions, persistent)
+    ensure_driver_groups(output, inputs, versions, versions, persistent)
 
     ensure_collection_env(output, inputs)
     run(sys.executable, REPO / 'tools/build-support/collection.py', output, *mode,
@@ -817,8 +793,9 @@ def _layout_names():
     return runpy.run_path(str(REPO / 'tools/installer/layout.py'))
 
 
-def firmware_version(esp, board_config=None):
-    board_cfg = tomllib.loads((board_config or REPO / 'boards/erhai/board.toml').read_text())
+def firmware_version(esp):
+    board = board_files()
+    board_cfg = board['CONFIG']
     layout = _layout_names()
     fw_board = {
         'adsp_image': [board_cfg['adsp']['image_base'], board_cfg['adsp']['image_size']],
@@ -829,7 +806,7 @@ def firmware_version(esp, board_config=None):
         'esp_name': layout['ESP_NAME'],
         'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
     }
-    paths = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
+    paths = ['pins/firmware.lock.toml',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
              'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
@@ -839,19 +816,20 @@ def firmware_version(esp, board_config=None):
     if esp:
         paths += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h',
                   'drivers/common/smmu/SmmuAsid.h', 'firmware/ufs-loader']
-    return product_key([esp, PIN['container'], fw_board], *(REPO / path for path in paths))
+    return product_key([esp, PIN['container'], fw_board], board['FIRMWARE'] / 'SecParti.cfg', board['DTS'],
+                       *board['UEFI_PATCHES'], *(REPO / path for path in paths))
 
 
-def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml'):
+def firmware(output, inputs, esp=False):
     src = output / 'firmware-inputs'
     src.mkdir(parents=True, exist_ok=True)
     # Both FD variants share the pinned source checkouts.
     with (src / 'build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build_firmware(output, inputs, src, esp, board_config)
+        build_firmware(output, inputs, src, esp)
 
 
-def build_firmware(output, inputs, src, esp, board_config):
+def build_firmware(output, inputs, src, esp):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
     # The ESP firmware starts the boot manager and ext4 driver from the ESP: publish both beside the FD.
@@ -859,7 +837,7 @@ def build_firmware(output, inputs, src, esp, board_config):
         [(output / 'UniXNU.efi', 'AARCH64/UniXNU.efi'),
          (output / 'Ext4Dxe.efi', 'AARCH64/Ext4Dxe.efi')] if esp else []
     )
-    version = firmware_version(esp, board_config)
+    version = firmware_version(esp)
     stamp = fd.with_suffix('.inputs.sha256')
     if all(path.is_file() for path, _ in products) and stamp.is_file() and stamp.read_text() == version:
         print(*(path for path, _ in products), sep='\n')
@@ -872,7 +850,8 @@ def build_firmware(output, inputs, src, esp, board_config):
         print(*(path for path, _ in products), sep='\n')
         return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
-    secpart = REPO / 'firmware/vendor/erhai/SecParti.cfg'
+    board = board_files()
+    secpart = board['FIRMWARE'] / 'SecParti.cfg'
     if digest(secpart) != lock['erhai']['secpart_sha256']:
         sys.exit(f'Bundled UEFI configuration differs from the firmware lock: {secpart}')
     uefi = inputs / 'git/uefi'
@@ -908,8 +887,7 @@ def build_firmware(output, inputs, src, esp, board_config):
             if ext4:
                 prep_cmd += ['--ext4', ext4]
             run(*prep_cmd)
-            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config,
-                '--esp-name', layout['ESP_NAME'])
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--esp-name', layout['ESP_NAME'])
             if esp:
                 run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--esp-name', layout['ESP_NAME'],
                     '--linux-rootfs-name', layout['LINUX_ROOTFS_NAME'])
@@ -993,7 +971,7 @@ def boot_parts_version():
     """What the ESP loader and the board DTB are compiled from, including the ESP firmware the loader is sized for."""
     return product_key([PIN['container']['image'], firmware_version(True)], REPO / 'tools/boot-build-kc.py',
                        REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c', REPO / 'boot/diagnostic',
-                       REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml', REPO / 'boards/erhai/erhai.dts',
+                       REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml', board_files()['DTS'],
                        REPO / 'boards/erhai/PanelReset.h', REPO / 'boot/adt/dts')
 
 
@@ -1011,6 +989,7 @@ def boot_parts(output, inputs):
     stamp.unlink(missing_ok=True)
     run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
         '-v', f'{output / "erhai-esp.fd"}:/firmware.fd:ro', '-v', f'{directory}:/parts', '-v', f'{REPO}:/project:ro',
+        *board_files()['docker_args'](),
         '-e', 'HOME=/parts', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', 'PYTHONDONTWRITEBYTECODE=1',
         container_image(inputs, directory), 'python3', '-c',
         'import runpy, sys; from pathlib import Path; '
@@ -1041,7 +1020,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # The system disk lives in its store on the macos partition, read and written there.
         # stdio-log: launchd's mount phases (apfs_boot_util) print what they find and why they stop, and how they ended.
         args += ' data-persist=2 stdio-log=apfs_boot_util'
-        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+        board = board_files()['CONFIG']
         gpu = board['gpu']
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
@@ -1156,11 +1135,14 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         else:
             # A RAM boot image carries the payload behind the FD, so its loader is compiled for this payload's size.
             revision = runpy.run_path(str(REPO / 'tools/project_identity.py'))['revision']()
+            board = board_files()
+            sources += [path for path in board['PATHS'] if not path.is_relative_to(REPO)]
             mounts = [a for path in sources for a in ('-v', f'{path}:{path}:ro')]
             run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
                 '--memory', '14g', '--memory-swap', '20g', '--cpus', build_jobs(), '-v', f'{output}:{output}:ro',
                 '-v', f'{stage}:{stage}', '-v', f'{REPO}:{REPO}:ro', *mounts, '-w', output, '-e', f'HOME={stage}',
                 '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', f'PROJECT_REVISION={revision}',
+                '-e', f'BOARD_DIR={board["DIR"]}',
                 '-e', 'PYTHONDONTWRITEBYTECODE=1', container_image(inputs, directory), 'python3', *command)
         published = publish_boot(stage, output, filename, esp)
     print(published)
@@ -1189,7 +1171,8 @@ def graphics_compile(output, inputs, script, image):
     run('docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
         '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
         '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-v', f'{sdk}:/macos-sdk:ro',
-        *compile_cache_args(inputs), '-w', '/build', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
+        *compile_cache_args(inputs), *board_files()['docker_args'](),
+        '-w', '/build', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
         '-e', 'MACOS_SDK=/macos-sdk', '-e', f'TOOLCHAIN={image} {PIN["mac_sdk"]["settings_sha256"]}',
         '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}',
         image, 'python3', str(Path('/project/tools/build-support') / script))
@@ -1465,10 +1448,17 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
 
 
 def main():
+    selection = argparse.ArgumentParser(add_help=False)
+    selection.add_argument('--board-dir', type=Path, metavar='DIR',
+                           help='build for the board this directory describes (see tools/board.py; default: boards/erhai)')
+    if board_dir := selection.parse_known_args()[0].board_dir:
+        if not (board_dir / 'modules.toml').is_file():
+            selection.error(f'--board-dir {board_dir}: no modules.toml')
+        os.environ['BOARD_DIR'] = str(board_dir.resolve())
     layout_mod = _layout_names()
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, parents=[selection])
     parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')

@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import os
 from pathlib import Path
+import runpy
 import stat
 import struct
 import subprocess
@@ -31,7 +32,7 @@ import tomllib
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_BOARD = REPO / 'boards/erhai/board.toml'
+DEFAULT_BOARD = runpy.run_path(str(REPO / 'tools/board.py'))['TOML']
 DEFAULT_AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 
 PAGE = 4096
