@@ -106,7 +106,7 @@ tools/build bundle --prebuilt auto --layout macos \
 | `--prebuilt auto` | 从与 `VERSION` 同号的 Release 下载预构建包。不加这个参数就是完整源码构建，检查会报缺少 SDK、KDK 和 Docker |
 | `--layout` | 上表四种之一。安装时要用同一个布局 |
 | `--model` | 平板型号：`opd2413`（默认，一加平板 2 Pro）、`opd2409`（OPPO Pad 4 Pro）、`opd2415`（OnePlus Pad 3）。各型号原厂分区表里 `super` 的大小不同，macOS 分区的大小也就不同，OnePlus Pad 3 还用自己的 Wi‑Fi 板级数据，所以安装包只适用于构建时的型号 |
-| `--disk-gib 256` | **256 GB 机型必须加。** 不加时按 512 GB 构建，安装器会拒绝这个安装包 |
+| `--disk-gib 256` | **256 GB 机型必须加。** 不加时按 512 GB 构建，安装器会拒绝这个安装包。256 GB 机型的实际扇区数不都一样，构建前先[读出扇区数](#容量与分区) |
 | `--android-gib N`、`--linux-gib N` | 可选，自定 Android `userdata`（至少 16）和 Linux 总大小（大于 60，其中系统固定 60，全新安装建议至少 68）的 GiB 数。用了的话，安装时要传同样的值 |
 | `--inputs` | 可以是新建的空目录。下载的预构建包放在其中的 `prebuilt/v<版本>/`，构建产物缓存放在 `products/` |
 | `--output` | 必须在源码目录之外。最好和 `--inputs` 在同一个文件系统上，否则系统盘的缓存会再复制一份到 `--inputs` |
@@ -164,7 +164,7 @@ Preview the installation (read-only), then add --erase-android to install:
 系统盘的大小由布局和目标平板的分区算出，所以构建时要知道平板的容量：
 
 - `--model`：`opd2413`（默认，OnePlus Pad 2 Pro）、`opd2409`（OPPO Pad 4 Pro）或 `opd2415`（OnePlus Pad 3）。型号决定 macOS 分区的大小和型号专用的原厂文件，安装器从平板的分区表认出型号，和安装包不符时拒绝；
-- `--disk-gib 256` 或 `512`（默认 512）选标准容量；容量不标准时用 `--disk-sectors` 给出平板 GPT 的总扇区数（4096 字节一扇区），它优先于 `--disk-gib`；
+- `--disk-gib 256` 或 `512`（默认 512）选标准容量，分别是 60817408 和 124196864 个扇区（4096 字节一扇区）；平板的扇区数与此不同时，用 `--disk-sectors` 给出，它优先于 `--disk-gib`。有的 256 GB 平板是 61716480 个扇区。从 Release 下载 `installer.img`，平板[进入 fastboot](INSTALL.md#进入-fastboot) 后运行 `python3 tools/install inspect --serial SERIAL --installer-image installer.img`（只读），输出里的 `Disk: N sectors` 就是扇区数；
 - `--android-gib`：Android `userdata` 的大小，至少 16，默认 16；
 - `--linux-gib`：Linux 两个分区的总大小，大于 60，其中 `linux_rootfs` 固定 60，全新安装建议至少 68；升级已装的系统时传平板上两个 Linux 分区的实际总大小（例如旧版本的 64 + 1 GiB 传 65）；默认把 `userdata` 之后的空间在 Linux 和 macOS 之间对半分（相差不超过 8 MiB）。
 
@@ -659,7 +659,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `The boot firmware cannot build a memory map from this tablet's device tree` | 启动固件无法处理这台平板的设备树 | 什么都没写。提 Issue |
 | `Only supported UFS disk geometries …`、`Protected partition N differs …`、`Unrecognized partition layout`、`Overlapping or out-of-order partitions` 等分区表检查 | 分区表被别的工具改过，安装器不认识 | 停止操作，不要自己改分区表，带完整输出提 Issue |
 | `Bundle was built for a different layout` | `--layout` 和构建时不同 | 用构建时的布局 |
-| `This bundle is for a N-byte macos partition; the plan gives M` | 安装包是按别的容量或分区大小构建的 | 按这台平板重新构建：256 GB 加 `--disk-gib 256`，用过 `--android-gib`、`--linux-gib` 的传同样的值 |
+| `This bundle is for a N-byte macos partition; the plan gives M` | 安装包是按别的容量或分区大小构建的 | 按这台平板重新构建：加提示里的 `--disk-sectors`，用过 `--android-gib`、`--linux-gib` 的传同样的值 |
 | `android-gib must be at least 16 GiB`、`linux-gib must be more than the 60 GiB of linux_rootfs`、`The macos partition needs at least 64 GiB`、`No room for …`、`The system disk store needs …` | 分区大小不合规 | 调整 `--android-gib`、`--linux-gib`，并用同样的值重新构建 |
 | `boot_a holds the Android kernel, and layout … would drop it`、`boot_a has no Android kernel, and layout … would add it` | 只重装 macOS 时布局和已装的不一致 | 用已装的布局；要增删 Android 就全新安装 |
 | `The ESP has no EFI/DARWIN/IDENTITY.BIN`、`The ESP holds an unreadable …` | 上一次只重装 macOS 在写回身份前停下了 | 用那次的安装包和 `--work` 运行 `resume … --execute` |

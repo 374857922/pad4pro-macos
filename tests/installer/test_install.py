@@ -1185,7 +1185,7 @@ class Acceptance(unittest.TestCase):
                                 (bundle_with('header-differs', smaller, smaller, macos_bytes('macos')),
                                  'System disk store size differs'),
                                 (bundle_with('other-partition', smaller, smaller, smaller),
-                                 f'This bundle is for a {smaller}-byte macos')):
+                                 f'This bundle is for a {smaller}-byte macos .* --disk-sectors {CFG["disk_sectors"]} ')):
             with self.subTest(refusal=refusal):
                 app = self.app(apply=True, table=stock_table(), bundle=bundle)
                 with self.assertRaisesRegex(ValueError, refusal):
@@ -2621,6 +2621,11 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(restore.channel.table, original_table())
                 self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
                                  ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
+
+    def test_inspect_reads_out_what_a_build_needs(self):
+        app = self.app(action='inspect', apply=False)
+        self.run_app(app)
+        self.assertIn(f'\nDisk: {original_table().sectors} sectors\n', self.log.getvalue())
 
     def test_accepts_opd2415_project_id_and_rejects_unknown(self):
         for pid in ('24926', '24976'):
