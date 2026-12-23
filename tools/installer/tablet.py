@@ -239,9 +239,9 @@ class TabletInstaller(main.Installer):
         if esp.get('android'):
             found.append('restore-android')
         state = esp.get('state')
-        if state and state.get('mode') in MODES and state['mode'] not in found:
+        if state and state.get('mode') in MODES:
             # An installation that stopped part way: its own mode carries on from the ESP.
-            found.insert(0, state['mode'])
+            found = [state['mode'], *(mode for mode in found if mode != state['mode'])]
         return found
 
     # Files on the ESP.
@@ -380,7 +380,7 @@ class TabletInstaller(main.Installer):
         esp = self.read_esp()
         self.state = self.start(esp)
         resumed = self.resumed = self.state is not None
-        if keep:
+        if keep and not resumed:
             need(self.installed_layout() is not None and esp.get('identity'),
                  'macOS is not installed here; choose install')
             self.args.layout = self.args.layout or self.installed_layout()

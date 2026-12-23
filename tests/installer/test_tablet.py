@@ -507,6 +507,22 @@ class TabletFlows(unittest.TestCase):
             self.assertIn(f'locale = "{locale}"', text)
             self.assertEqual(seed_settings.localization(tomllib.loads(text)['settings'])[1], locale)
 
+    def stop_after(self, app, key):
+        """Run APP and reset the tablet once it has done the action KEY."""
+        run_actions = app.run_actions
+
+        def stopping(actions, handlers):
+            operation, target = key.split(':')
+
+            def call(name):
+                handlers[operation](name)
+                if name == target:
+                    raise Stop()
+            run_actions(actions, {**handlers, operation: call})
+        app.run_actions = stopping
+        with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
+            app.run()
+
     def test_a_stop_after_every_write_resumes(self):
         layout = 'android-linux-macos'
         reference, _ = self.install(layout, self.tablet(name='reference'))
@@ -525,23 +541,7 @@ class TabletFlows(unittest.TestCase):
         for index, key in enumerate(keys):
             with self.subTest(stop_after=key):
                 t = self.tablet(name=f'stop-{index}')
-                first = self.installer(t, 'install', layout)
-                handlers_seen = []
-                original = first.run_actions
-
-                def stopping(actions, handlers, original=original, key=key):
-                    def wrap(op, fn):
-                        def call(name):
-                            fn(name)
-                            handlers_seen.append(op + ':' + name)
-                            if op + ':' + name == key:
-                                raise Stop()
-                        return call
-                    original(actions, {op: wrap(op, fn) for op, fn in handlers.items()})
-                first.run_actions = stopping
-                with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
-                    first.run()
-                self.assertEqual(handlers_seen[-1], key)
+                self.stop_after(self.installer(t, 'install', layout), key)
                 # Nothing but the last step's own partition was written to boot_a before the end.
                 if key != 'boot:boot_a':
                     self.assertEqual(self.boot_a(t), self.android_boot)
@@ -549,7 +549,7 @@ class TabletFlows(unittest.TestCase):
                 with contextlib.redirect_stdout(self.log):
                     again.connect()
                     esp = again.read_esp()
-                    self.assertIn('install', again.modes(esp))
+                    self.assertEqual(again.modes(esp)[0], 'install')
                 self.run_installer(again)
                 self.check_installed(t, layout)
                 self.assertEqual(self.boot_a(t), self.boot_a(reference))
@@ -563,6 +563,37 @@ class TabletFlows(unittest.TestCase):
                                  {k: v for k, v in theirs.items() if 'backup/' not in k})
                 self.assertEqual(t.table.parts[14:], [replace(p, guid=q.guid) for p, q in
                                                       zip(reference.table.parts[14:], t.table.parts[14:])])
+
+    def test_a_stopped_reinstall_of_macos_carries_on(self):
+        t, _ = self.install('android-linux-macos')
+        identity, table = self.esp_files(t)[main.identity.FILE], t.table
+        t.events.clear()
+
+        def stop_amid_the_esp_files(app):
+            put = app.put
+
+            def stopping(root, rel, source):
+                put(root, rel, source)
+                if rel == 'EFI/DARWIN/BOOT.BIN':
+                    raise Stop()
+            app.put = stopping
+
+        for index, (key, amid) in enumerate([('format:macos_esp', False), ('flash:macos_nvram', False), ('assemble:macos', False),
+                                             ('files:macos_esp', True), ('files:macos_esp', False), ('boot:boot_a', False)]):
+            with self.subTest(stop=key, amid=amid):
+                first = self.installer(t, 'reinstall-macos', run=2 * index)
+                if amid:
+                    stop_amid_the_esp_files(first)
+                self.stop_after(first, key)
+                again = self.installer(t, 'reinstall-macos', run=2 * index + 1)
+                with contextlib.redirect_stdout(self.log):
+                    again.connect()
+                    self.assertEqual(again.modes()[0], 'reinstall-macos')
+                self.run_installer(again)
+                self.check_installed(t, 'android-linux-macos')
+                self.assertEqual(self.esp_files(t)[main.identity.FILE], identity)
+                self.assertEqual(t.table, table)
+                self.assertFalse([e for e in t.events if e[0] in ('table', 'format', 'erase')])
 
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
