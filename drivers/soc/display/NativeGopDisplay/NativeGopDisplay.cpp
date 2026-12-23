@@ -1254,7 +1254,9 @@ void NativeGopDisplay::unplug_gated()
     if (!fPlugged)
         return;
     fPlugged = false;
+    fHwVsyncLive = false;
     hotPlug_notify(0);
+    swap_begin_gated();   // a swap held for its time waited for a vsync that does not come any more
     releaseLayers();   // a job under way holds its own
     GOPLOG("external display: unplugged after %llu frames\n", fPresented);
 }
