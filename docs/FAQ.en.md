@@ -40,7 +40,7 @@ The Release's prebuilt archives contain no Apple files and were never linked wit
 
 Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
 
-Only the computer route (a custom account and partitions, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
+Only the computer route (custom partition sizes, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
@@ -61,9 +61,9 @@ Apps can be installed as arm64 downloads from their developers' websites, includ
 
 ## What are the default account and password
 
-Account `erhai`, password `yzddmr6`, an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
+The installer lets you set your own administrator account; with "Use default account" it is `erhai`, password `yzddmr6`, also an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
 
-After installation, change the password by running `passwd` in Terminal. On the computer route you can replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
+With the default account, change the password after installation by running `passwd` in Terminal. On the computer route you can replace the account settings at build time with `--recipe`; see the [build guide](BUILD.en.md#custom-account-and-files). The build output and the bundle contain account data; keep them on your own computer.
 
 ## How do I rescue a broken installation
 
@@ -112,7 +112,7 @@ Only what had to change:
 | --- | --- | --- |
 | Setup Assistant, Keyboard Setup Assistant | Skipped | So the tablet is usable straight after installation |
 | Language, input sources | Simplified Chinese, with Pinyin – Simplified added (ABC stays selected) | Setup Assistant, where you would pick a language, is skipped, so Chinese is the default; change it in System Settings → General → Language & Region and Keyboard → Text Input |
-| Automatic login as `erhai`, administrator | On | Same as above |
+| Automatic login to the account set at installation, an administrator | On | Same as above |
 | Wi‑Fi regulatory country | China (CN) | Set from the language and region chosen at installation (on the computer route, from the recipe's `locale`; see the [build guide](BUILD.en.md#custom-account-and-files)); changing the region in System Settings later does not affect it. To use the tablet in another country, choose that region at installation |
 | SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |

@@ -27,14 +27,13 @@ PAGE = 4096
 
 
 class UpdateRecipe(unittest.TestCase):
-    def test_no_account_on_scratch_or_esp(self):
+    def test_the_esp_keeps_the_region_without_the_account(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             recipe = work / 'recipe.toml'
             recipe.write_text('[settings]\nuser = "local"\npassword = "private"\nlocale = "en_US"\n')
-            region, settings = TABLET['split_recipe'](recipe, work)
-            self.assertEqual(settings['password'], 'private')
-            self.assertEqual(tomllib.loads(region.read_text()), {'settings': {'locale': 'en_US'}})
+            kept = TABLET['region_recipe'](recipe, work / 'region.toml')
+            self.assertEqual(tomllib.loads(kept.read_text()), {'settings': {'locale': 'en_US'}})
 
 
 class StoreCommit(unittest.TestCase):

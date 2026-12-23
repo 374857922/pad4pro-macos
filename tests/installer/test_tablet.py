@@ -367,13 +367,13 @@ class TabletFlows(unittest.TestCase):
         t.assembly = FakeAssembly(self.dir / (name + '-assembly'), self.fx, t)
         return t
 
-    def installer(self, t, mode, layout=None, region='zh_CN', events=None, run=0):
+    def installer(self, t, mode, layout=None, region='zh_CN', events=None, run=0, account=None):
         shell = FakeShell(t)
         app = tablet.TabletInstaller(mode, layout=layout, region=region, shell=shell,
                                      fastboot=RecordingFastboot(shell, CFG['disk']),
                                      work=self.dir / f'work-{t.root.name}-{mode}-{run}', events=events,
                                      assembly=t.assembly, board_toml=self.fx.board_toml,
-                                     gop_toml=self.fx.gop_toml)
+                                     gop_toml=self.fx.gop_toml, account=account)
         return app
 
     def run_installer(self, app):
@@ -622,6 +622,18 @@ class TabletFlows(unittest.TestCase):
         self.stop_after(self.installer(t, 'install', 'macos', region='en_GB', run=1), 'assemble:macos')
         self.run_installer(self.installer(t, 'install', 'macos', region='zh_CN', run=2))
         self.assertIn('locale = "zh_CN"', t.assembly.recipes[-1])
+
+    def test_a_stopped_installation_gets_the_account_set_when_it_goes_on(self):
+        one, two = dict(user='local', password='first-word'), dict(user='local', password='second-word')
+        for index, (before, after) in enumerate([(None, one), (one, two), (one, None), (None, None)]):
+            with self.subTest(before=before, after=after):
+                t = self.tablet(name=f'account-{index}')
+                self.stop_after(self.installer(t, 'install', 'macos', account=before), 'boot:boot_a')
+                self.assertNotIn(b'-word', self.esp_files(t)[tablet.STATE])
+                self.run_installer(self.installer(t, 'install', 'macos', run=1, account=after))
+                settings = tomllib.loads(t.assembly.recipes[-1])['settings']
+                self.assertEqual(settings['password'], (after or dict(password='yzddmr6'))['password'])
+                self.assertEqual(len(t.assembly.recipes), 2 if before or after else 1)
 
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
@@ -1019,6 +1031,7 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='account', user='local', password='first', confirm='first'))
         self.assertEqual(server.current()['screen'], 'confirm')
         server.handle(dict(action='back'))
+        self.assertEqual(server.current(), dict(screen='account', error=None))
         server.handle(dict(action='default_account'))
         self.assertFalse(server.account)
         for mode in ('update', 'restore-android'):

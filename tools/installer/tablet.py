@@ -60,6 +60,7 @@ DESKTOP = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
 
 
 def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSWORD']):
+    """The recipe (docs/BUILD.md, custom account and files) for REGION and the account, the default one unless given."""
     language, locale, zone = REGIONS[region]
     return (f'[settings]\nuser = {json.dumps(user)}\npassword = {json.dumps(password, ensure_ascii=False)}\n'
             'auto_login = true\naccessibility_keyboard = true\nskip_setup = true\n'
@@ -394,11 +395,13 @@ class TabletInstaller(main.Installer):
                 self.state['completed'] = [k for k in self.state['completed'] if k != f'assemble:{MACOS_NAME}']
             new = self.table
             cmd = None
-            if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region:
-                # The ESP files the assembly made were in RAM when the tablet reset, or are another region's.
+            if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region or \
+                    self.account or self.state.get('account'):
+                # The ESP files the assembly made were in RAM when the tablet reset, or the system disk is for another region or
+                # account: the state says only that an account was set, never its password, so setting one assembles again.
                 self.state['completed'] = [key for key in self.state['completed']
                                            if key not in ('assemble:' + MACOS_NAME, 'files:macos_esp')]
-                self.state['region'] = self.region
+                self.state.update(region=self.region, account=bool(self.account))
                 self.save_state()
         else:
             new = self.table if keep else plan(self.table, self.args.layout, 0)
@@ -413,7 +416,7 @@ class TabletInstaller(main.Installer):
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
-                              table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
+                              account=bool(self.account), table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
                               debug_channel=bool(esp.get('debug')))
         actions = [('partition', 'table', 'gpt')] if cmd else []
         actions.append(('partition', 'format', 'macos_esp'))

@@ -52,7 +52,19 @@ TIME_ZONES = {'CN': 'Asia/Shanghai'}
 # Recipe options for the account's Accessibility > Display switches, by their com.apple.universalaccess keys.
 DISPLAY_OPTIONS = {'reduce_transparency': 'reduceTransparency', 'reduce_motion': 'reduceMotion'}
 SYMLINK = 0o120755
+# Short names a new account cannot take: macOS's own accounts (the rest of them start with an underscore), and Shared,
+# which on the case-insensitive Data volume is the same home folder.
+RESERVED = ('root', 'daemon', 'nobody', 'shared')
 ABC = {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': 252, 'KeyboardLayout Name': 'ABC'}
+
+
+def account_fault(name, password):
+    """What keeps NAME and PASSWORD from being an account: 'user', 'reserved' or 'password'; None when nothing does."""
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', name):
+        return 'user'
+    if name in RESERVED:
+        return 'reserved'
+    return 'password' if not password or '\0' in password else None
 
 
 def skips_setup(settings):
@@ -142,11 +154,11 @@ def files(settings, originals):
         if any(settings.get(key) for key in ('auto_login', 'accessibility_keyboard', *DISPLAY_OPTIONS)):
             raise ValueError('desktop options require a user')
         return
-    if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', name):
-        raise ValueError('invalid local account name')
+    fault = account_fault(name, settings['password'])
+    if fault:
+        raise ValueError({'user': 'invalid local account name', 'reserved': f'{name} is an account or folder of macOS',
+                          'password': 'supply a nonempty account password'}[fault])
     password = settings['password'].encode()
-    if not password or b'\0' in password:
-        raise ValueError('supply a nonempty account password')
     uid = 501
     accounts = [plistlib.loads(data) for path, data in originals.items() if path.startswith(USERS + '/')]
     if any(name in a.get('name', []) or str(uid) in a.get('uid', []) for a in accounts):

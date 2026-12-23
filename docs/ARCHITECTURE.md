@@ -185,7 +185,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 | 写 APFS 卷 | 本机加载 `apfs.ko`、挂 loop 设备（`apfs_vm.Local`） | 一次性的辅助虚拟机（`apfs_vm.Tools`） |
 | 系统盘 | 在 `macos` 分区上就地组装 | 组装成映像文件，打成 sparse 安装包 |
 
-两种后端走 `tools/installer/main.py` 的同一套检查、分区计划和写盘步骤，组装走 `tools/build` 和 `image/` 的同一套步骤（平板入口是 `tools/build-support/tablet.py`）。平板只装 Release 的预构建包，不做源码构建；自定账户和分区大小、换 macOS 版本并保留数据、源码构建只在主机后端提供。
+两种后端走 `tools/installer/main.py` 的同一套检查、分区计划和写盘步骤，组装走 `tools/build` 和 `image/` 的同一套步骤（平板入口是 `tools/build-support/tablet.py`）。平板只装 Release 的预构建包，不做源码构建；自定分区大小、预置额外文件、换 macOS 版本并保留数据、源码构建只在主机后端提供。
 
 ### 就地组装系统盘
 

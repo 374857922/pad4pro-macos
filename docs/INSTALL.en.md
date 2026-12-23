@@ -77,12 +77,13 @@ The interface is touch-driven; the "English" or "中文" button on the welcome s
 
 1. **Welcome**: on the right, the tablet's model, memory and storage, installed systems, battery and bootloader state; on the left, the "Project version". On a tablet without this project, tap "Start"; with it installed, this screen has option cards instead, see [After installation](#after-installation).
 2. **Choose a layout**: a card for each of the four layouts, its bar drawn to the systems' sizes; see [Layouts](#layouts) below. The row underneath is "Language and region": 简体中文 · 中国大陆, 繁體中文 · 台灣, English · US, English · UK, 日本語 · 日本 and 한국어 · 대한민국. It sets the installed system's language, region and time zone, and the country whose rules Wi‑Fi follows. Then tap "Continue".
-3. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
-4. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
-5. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
-6. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
+3. **macOS administrator**: enter your own username and password (the password twice), or tap "Use default account" for the public `erhai` / `yzddmr6`. A username starts with a lowercase letter and has up to 31 lowercase letters, digits and underscores.
+4. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
+5. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
+6. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
+7. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
 
-For a fresh install or macOS reinstall, set an administrator name and password after choosing the region, or choose the public default `erhai` / `yzddmr6`. Both use automatic login, which stores a recoverable password. Do not reuse a password from another service. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
+The installed system logs in to the account of step 3 automatically, in the language of the region chosen in step 2. Automatic login makes the system keep the password in a recoverable form, so do not use one you use elsewhere. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
 
 ### Layouts
 
@@ -95,7 +96,7 @@ The installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split t
 | Ubuntu + macOS | macOS, with partitions reserved for Ubuntu | Linux system 60 GiB, data about 162 GiB, macOS about 221 GiB | Linux system 60 GiB, data about 41 GiB, macOS about 100 GiB |
 | Android + Ubuntu + macOS | Stock Android and macOS, with partitions reserved for Ubuntu | Android 16 GiB, Linux as above, macOS about 221 GiB | Android 16 GiB, Linux as above, macOS about 100 GiB |
 
-The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes are offered on the computer route only, see [Building](BUILD.en.md#custom-account-and-files).
+The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu). Custom partition sizes are offered on the computer route only, see [Building](BUILD.en.md#capacity-and-partitions).
 
 ### Partitions written
 
@@ -126,7 +127,7 @@ If the welcome screen does not offer the stopped operation (it stopped right aft
 ## After installation
 
 - **Booting**: the macOS-only layout boots straight into macOS; multi-boot layouts show the boot menu and enter macOS after 5 seconds.
-- **Account**: Change the public default password immediately with `passwd`. Before deleting an account, verify another administrator can log in and back up the home directory. You may need to reconfigure automatic login, Accessibility Keyboard and input sources.
+- **Account**: the account set during installation logs in automatically and is an administrator. With the default account, change the password by running `passwd` in Terminal. To move to another account later, first create an administrator in Users & Groups and check that it can log in, then delete the old one: its home folder goes with it, and automatic login, the Accessibility Keyboard and input sources have to be set up again in the new account.
 - **Checking the version**: in Terminal, `sw_vers` should show `ProductVersion` `27.3` and `BuildVersion` `26C62`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and 12-digit commit.
 - **Install and update**: the boot menu has a new entry "Install and update". It starts the same installation environment from the ESP, without a computer. Its welcome screen offers these (only those this tablet can use):
 

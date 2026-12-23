@@ -79,6 +79,12 @@ class NativeDefaults(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(seed.files({'reduce_motion': True}, {}))
 
+    def test_an_account_takes_no_name_macos_uses(self):
+        for name in ('root', 'nobody', 'shared', '_mbsetupuser', 'Local'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                seeded(user=name)
+        self.assertIn('Users/local_1/' + seed.WALLPAPER_INDEX, seeded(user='local_1'))
+
     def test_account_agents_are_disabled_in_its_overrides(self):
         self.assertIn('com.apple.ModelCatalogAgent', seed.USER_DISABLED)
         # Spotlight's interface is Siri AI (com.apple.campo) on this macOS: the account's session must load it.

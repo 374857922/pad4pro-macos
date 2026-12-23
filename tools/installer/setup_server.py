@@ -20,6 +20,7 @@ import urllib.request
 
 import tablet
 from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
+import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
 UI = '/bin/erhai-installer-ui'
@@ -474,16 +475,14 @@ class Server(tablet.Events):
         elif kind in ('account', 'default_account') and screen == 'account':
             self.account = {}
             if kind == 'account':
-                user, password = action.get('user', ''), action.get('password', '')
-                # Match image/seed_settings.py before any destructive step.
-                # macOS /etc/passwd names that also match the short-name pattern.
-                if user in ('root', 'daemon', 'nobody'):
-                    return self.send(dict(screen='account', error='reserved'))
-                if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', user):
-                    return self.send(dict(screen='account', error='user'))
-                if not password or '\0' in password or password != action.get('confirm'):
-                    return self.send(dict(screen='account', error='password'))
+                user, password = action['user'], action['password']
+                fault = seed_settings.account_fault(user, password) or (password != action['confirm'] and 'password')
+                if fault:
+                    self.send(dict(screen='account', error=fault))
+                    return
                 self.account = dict(user=user, password=password)
+            # Back from the next screen shows the fields, not a fault that has been corrected.
+            self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
         elif kind == 'wifi_scan':
             self.send(self.wifi(networks=self.scan()))
