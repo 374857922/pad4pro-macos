@@ -72,10 +72,11 @@ sub-product-type = "Mac17,11"
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
 [usb.host]
-# SBU switch on i2c3, supplied by L15B. Orientation comes from PMIC GLINK.
+# SBU and D+/D- switch on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B. Orientation comes from PMIC GLINK.
 sbu_mux = "qcom,wcd9395-usbss"
 sbu_i2c_bus = 3
 sbu_i2c_address = 0x0e
+sbu_i2c_pins = [44, 45]
 # PMIC SDAM2 ([boot.stage0] sdam_ppid): the host hand-off's 4-byte trace across a reset (Sm8750UsbHost HostTrace.h).
 # 0x72..0x75: inside Linux's nvmem window 0x40..0x7f, after the boot-stage marker and before the stock alarm_log at 0x76.
 trace_sdam_offset = 0x72
@@ -369,9 +370,6 @@ address = 0x6f
 primary_pins = [206, 207]
 secondary_pins = [68, 69]
 irq_gpio = 163
-# The D+/D- switch (WCD939x USB subsystem) on i2c3 (gpio44/45, qup1_se3); its address is
-# [usb.host] sbu_i2c_address.
-usbss_pins = [44, 45]
 # Both pump nodes: southchip,battery-overvoltage-microvolt and southchip,input-overcurrent-microamp.
 battery_overvoltage_uv = 4850000
 input_overcurrent_ua = 4500000

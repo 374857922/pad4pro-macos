@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Port-state adapter for the SM8750 DisplayPort models; no MMIO or mux writes.
+// Publishes the USB-C port's DisplayPort state; writes no display register.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <Sm8750AdspContract.h>
@@ -18,8 +18,6 @@ class Sm8750Dp : public IOService {
         self->setProperty("AltMode", state.dp ? kOSBooleanTrue : kOSBooleanFalse);
         self->setProperty("LaneCount", plan.lanes, 32);
         self->setProperty("Orientation", state.orientation, 32);
-        auto mux = sm8750dp::wcdPlan(state.dp, plan.usb3, state.orientation);
-        self->setProperty("SBUPlanValid", (mux.valid && (!state.dp || plan.drive)) ? kOSBooleanTrue : kOSBooleanFalse);
     }
 public:
     bool start(IOService *provider) override {

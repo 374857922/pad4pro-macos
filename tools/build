@@ -345,9 +345,13 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Torch and dp read nothing of board.toml when they compile, camera only [camera] (drivers/soc/camera/board-header.py).
-    return driver_key(name, board()['camera'] if name == 'camera' else None, REPO / 'drivers/soc' / name,
-                      REPO / 'drivers/common/smmu')
+    # Each extra driver counts only what it reads of board.toml: [usb.host] for dp, [camera] for camera.
+    spec = None
+    if name == 'camera':
+        spec = board()['camera']
+    elif name == 'dp':
+        spec = board()['usb']['host']
+    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu', REPO / 'drivers/common/usbss')
 
 
 # The shared drivers, by what is compiled together: the key of the sources and the modules.

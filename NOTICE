@@ -31,12 +31,12 @@ Source only; build outputs must not be distributed
   PogoProtocol.h, PogoContacts.h, TrackpadFeatures.h, TrackpadMT.h,
   BleContacts.h, BleReports.h),
   drivers/soc/audio/Aw88261.cpp and AwRegisters.h,
-  drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/Wcd9390.h
-  and qmp-sm8750-dp.tbl, drivers/soc/camera/SmartSens.h, SmartSensTables.h
+  drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/qmp-sm8750-dp.tbl, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
   drivers/soc/power/ChargeCell.h,
   drivers/board/erhai/charge/ChargeEnvelope.h,
-  drivers/board/erhai/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
+  drivers/board/erhai/pump/PumpRegisters.h, PumpSession.h,
+  drivers/common/usbss/UsbssSwitch.h,
   drivers/soc/video/VideoGeometry.h and
   the backlight register table in drivers/board/erhai/backlight/vendor.
   The build outputs (BOOT.BIN, the kernel collection, the system volumes and
@@ -447,9 +447,10 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   cc463675855afb8702a263f415330a240f5cd919 (Copyright (C) 2018-2024 Oplus,
   GPL-2.0-only).
   drivers/board/erhai/pump/PumpRegisters.h takes the SC8547A registers, device
-  id and ADC scales from drivers/power/supply/sc8547a.c (Oplus) and the
-  D+/D- switch registers from drivers/usb/typec/mux/wcd939x-usbss.c
-  (Qualcomm Innovation Center, Inc.; Linaro Ltd.) at the same revision; the
+  id and ADC scales from drivers/power/supply/sc8547a.c (Oplus) and
+  drivers/common/usbss/UsbssSwitch.h the switch registers and sequence from
+  drivers/usb/typec/mux/wcd939x-usbss.c (Qualcomm Innovation Center, Inc.;
+  Linaro Ltd.) at the same revision; the
   die temperature register and the ADC high-byte masks follow
   vendor/oplus/kernel/charger/v2/voocphy/phy/oplus_sc8547.h in OnePlusOSS
   android_kernel_modules_and_devicetree_oneplus_sm8750
@@ -661,7 +662,7 @@ Native peripheral and display integration:
 - https://github.com/yzddmr6/linux-sm8750,
   658c139dd9f3f51acd019545febb65f7a7956be2 and
   91cf63eb6f80c6dec942f7bdc95cb6b031677387, GPL-2.0-only:
-  drivers/soc/dp/Wcd9390.h and qmp-sm8750-dp.tbl (from
+  drivers/soc/dp/qmp-sm8750-dp.tbl (from
   drivers/phy/qualcomm/phy-qcom-qmp-combo.c, phy-qcom-qmp-dp-phy.h,
   phy-qcom-qmp-dp-phy-v6.h, phy-qcom-qmp-qserdes-com-v6.h,
   phy-qcom-qmp-qserdes-txrx-v6.h and phy-qcom-qmp-qserdes-txrx-v8.h, and the

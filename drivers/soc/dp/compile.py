@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Compile the native service using the pinned build environment."""
+"""Compile the DisplayPort driver."""
 from pathlib import Path
 import runpy
 here = Path(__file__).resolve().parent
 drivers = runpy.run_path('/project/tools/build-support/drivers.py')
-drivers['compile_driver']('Sm8750Dp', [here/'Sm8750Dp.cpp'],
-    [here], descriptor=here/'Sm8750Dp.json')
+repo = Path('/project')
+work = Path('/build/dp')
+work.mkdir(exist_ok=True)
+port = drivers['BOARD']['CONFIG']['usb']['host']
+(work/'DpBoard.h').write_text('\n'.join([
+    '// SPDX-License-Identifier: BSD-2-Clause-Patent',
+    '// Generated from board.toml [usb.host].',
+    '#pragma once',
+    '#include <stdint.h>',
+    'constexpr unsigned kUsbssPins[2] = {%d, %d};' % tuple(port['sbu_i2c_pins']),
+    f'constexpr uint8_t kUsbssAddress = {port["sbu_i2c_address"]:#x};', '']))
+drivers['compile_driver']('Sm8750Dp', [here/'Sm8750Dp.cpp', here/'Usbss.cpp'],
+    [here, work, repo/'drivers/common/tlmm', repo/'drivers/common/usbss'], descriptor=here/'Sm8750Dp.json')

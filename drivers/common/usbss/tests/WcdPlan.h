@@ -5,7 +5,7 @@
 // Copyright (C) 2023 Linaro Ltd.
 #pragma once
 #include <stdint.h>
-namespace sm8750dp {
+namespace sm8750usbss {
 struct WcdRegister { uint16_t address; uint8_t mask, value; };
 struct WcdPlan { WcdRegister registers[16]; unsigned count; bool valid; };
 inline WcdPlan wcdPlan(bool dp, bool usb, unsigned orientation) {
@@ -18,8 +18,6 @@ inline WcdPlan wcdPlan(bool dp, bool usb, unsigned orientation) {
     p.registers[p.count++] = {0x25, 0x08, 0x08};
     p.registers[p.count++] = {0x29, 0x08, 0x08};
     p.registers[p.count++] = {0x415, 0x80, 0};
-    // FSM trigger and the hardware's 35us off / 15us on settling times
-    // belong to a future write adapter, not to this read-only final-state plan.
     p.registers[p.count++] = {0x419, 0x07, 0x05};
     if (usb) p.registers[p.count++] = {0x415, 0x80, 0x80};
     if (dp) {

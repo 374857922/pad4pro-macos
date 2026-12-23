@@ -5,10 +5,15 @@
 // Copyright (C) 2023 Linaro Ltd.
 #pragma once
 #include <stdint.h>
-#include "PumpRegisters.h"
 
-namespace erhaipump::usbss {
+namespace sm8750usbss {
 
+// regmap range: page selector at 0x00, 0x100-byte window; register 0x4NN is page 4, offset NN.
+constexpr uint8_t kPageSelect = 0x00;
+constexpr uint16_t kSwitchEnable = 0x403;   // device enable bit 7, DNL bit 4, DPR bit 3
+constexpr uint16_t kSwitchSelect0 = 0x404;  // DNL bits 5:4, DPR bits 3:2 (1: DN/DP, the SoC; 2: DN2/DR2, the charge pump)
+constexpr uint16_t kSwitchSelect1 = 0x405;
+constexpr uint16_t kUsbSsCntl = 0x419;      // RCO_EN bit 3, standby bit 4, mode bits 2:0 (5: USB)
 constexpr uint8_t kSwitchDeviceEnable = 0x80;
 constexpr uint8_t kSwitchDpdmMask = 0x18;      // DNL bit 4, DPR bit 3
 constexpr uint8_t kSwitchDpdmOn = 0x98;        // device enable | DNL | DPR
@@ -37,7 +42,6 @@ constexpr uint32_t kSwitchOnDelayUs = 15;
 constexpr int kErrBusy = -16;
 constexpr int kErrNoDev = -19;
 constexpr int kErrInval = -22;
-constexpr int kErrTimedOut = -110;
 
 struct UsbssIo {
     void *ctx;
@@ -90,8 +94,8 @@ inline void rollbackToSocUsb(const UsbssIo &io)
 }
 
 // wcd939x_usbss_switch_update: switches WCD939x-USBSS between normal USB and DP Alt-Mode.
-// Refuses switching with -EBUSY while SUPERVOOC holds D+/D- on the charge pump.
-inline int applyDpMode(const UsbssIo &io, bool dp, bool usb, uint8_t orientation, bool supervoocActive)
+// Refuses switching with -EBUSY while D+/D- are on the charge pump (a SUPERVOOC session).
+inline int applyDpMode(const UsbssIo &io, bool dp, bool usb, uint8_t orientation)
 {
     if (orientation > 1) return kErrInval;
 
@@ -101,8 +105,7 @@ inline int applyDpMode(const UsbssIo &io, bool dp, bool usb, uint8_t orientation
     ret = io.read(io.ctx, kSwitchSelect0, &select0);
     if (ret) return ret;
 
-    const bool pumpHolds = supervoocActive || isPumpRouted(enable, select0);
-    if (pumpHolds && (dp || !(enable & kSwitchDpAux))) return kErrBusy;
+    if (isPumpRouted(enable, select0) && (dp || !(enable & kSwitchDpAux))) return kErrBusy;
 
     const uint8_t nextSelect = uint8_t((usb ? kSelectSoc : 0) |
                                        (dp ? (orientation ? kSelectSbuReverse : kSelectSbuNormal) : 0));
@@ -141,4 +144,4 @@ inline int applyDpMode(const UsbssIo &io, bool dp, bool usb, uint8_t orientation
     return 0;
 }
 
-}  // namespace erhaipump::usbss
+}  // namespace sm8750usbss

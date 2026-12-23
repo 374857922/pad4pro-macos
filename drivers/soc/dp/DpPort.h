@@ -5,7 +5,6 @@
 #pragma once
 #include <stdint.h>
 #include "DpHw.h"
-#include "Wcd9390.h"
 
 namespace sm8750dp {
 
@@ -78,23 +77,19 @@ struct PinInfo {
   uint8_t lanes;
   bool usb3, supported;
   uint8_t qmpMode;                       // the DP_COM mode a plug would set: 2 DP only, 3 USB3 + DP (0: none)
-  uint8_t switchEnable, switchSelect;          // the WCD9390-USBSS's ENABLE and SELECT for the normal orientation (reverse: | SBU reverse)
 };
 inline PinInfo pinInfo(uint8_t pin)
 {
   switch (pin) {
-    case 1: return {'A', 4, false, false, 0, 0, 0};
-    case 2: return {'B', 2, true, false, 0, 0, 0};
-    case 3: return {'C', 4, false, true, 2, uint8_t(0x80 | 0x60), 0x40};
-    case 4: return {'D', 2, true, true, 3, uint8_t(0x80 | 0x18 | 0x60), 0x54};
-    case 5: return {'E', 4, false, true, 2, uint8_t(0x80 | 0x60), 0x40};
-    case 6: return {'F', 2, true, true, 3, uint8_t(0x80 | 0x18 | 0x60), 0x54};
-    default: return {'-', 0, true, false, 0, 0, 0};
+    case 1: return {'A', 4, false, false, 0};
+    case 2: return {'B', 2, true, false, 0};
+    case 3: return {'C', 4, false, true, 2};
+    case 4: return {'D', 2, true, true, 3};
+    case 5: return {'E', 4, false, true, 2};
+    case 6: return {'F', 2, true, true, 3};
+    default: return {'-', 0, true, false, 0};
   }
 }
-inline uint8_t switchSelect(const PinInfo &p, bool reverse) { return uint8_t((p.switchSelect & 0x3f) | (reverse ? 0x80 : 0x40)); }
-// The USB-only state (fsa4480_set's USB mode): ENABLE DEVICE|USB, SELECT USB.
-constexpr uint8_t kWcdUsbEnable = 0x80 | 0x18, kWcdUsbSelect = 0x14;
 
 // --------------------------------------------------------------------------------------------------------- the link budget
 // 8b/10b: payload = lanes x rate x 8 / 10. A mode fits when pixel clock x bits per pixel stays within it (the blanking is in the pixel
@@ -191,10 +186,10 @@ inline PortStep portStep(PortState &s, const PortEvent &e)
 }
 
 // ------------------------------------------------------------------------------------------- what a plug would program
-// Published only, nothing is written: the WCD9390-USBSS words, the QMP mode, the lanes and what they carry.
+// The QMP mode, the lanes and what they carry.
 struct PlugPlan {
   bool drive = false;          // a supported pin in DP mode
-  uint8_t switchEnable = kWcdUsbEnable, switchSelect = kWcdUsbSelect, qmpMode = 1, lanes = 0;
+  uint8_t qmpMode = 1, lanes = 0;
   bool usb3 = true;
   unsigned modes = 0;          // fittingModes(lanes): the standard modes these lanes carry, 8 bpc
 };
@@ -205,8 +200,6 @@ inline PlugPlan plugPlan(const PortState &s)
   const PinInfo pin = pinInfo(s.pin);
   if (!pin.supported || s.orientation > 1 || ((pin.lanes == 4) != (s.mux == kMuxDp4))) return p;
   p.drive = true;
-  p.switchEnable = pin.switchEnable;
-  p.switchSelect = switchSelect(pin, s.orientation == 1);
   p.qmpMode = pin.qmpMode;
   p.lanes = pin.lanes;
   p.usb3 = pin.usb3;

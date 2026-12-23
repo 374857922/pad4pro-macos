@@ -6,11 +6,11 @@
 #include <map>
 #include <vector>
 #include "UsbssSwitch.h"
-#include "Wcd9390.h"
+#include "WcdPlan.h"
 
 namespace {
 
-using namespace erhaipump::usbss;
+using namespace sm8750usbss;
 
 struct MockUsbss {
     std::map<uint16_t, uint8_t> regs;
@@ -70,8 +70,8 @@ struct MockUsbss {
 
     bool matchesDpPlan(bool dp, bool usb, unsigned orientation) const
     {
-        const sm8750dp::WcdPlan plan = sm8750dp::wcdPlan(dp, usb, orientation);
-        return sm8750dp::wcdMatches(plan, [&](uint16_t reg, uint8_t &val) {
+        const WcdPlan plan = wcdPlan(dp, usb, orientation);
+        return wcdMatches(plan, [&](uint16_t reg, uint8_t &val) {
             auto it = regs.find(reg);
             val = it == regs.end() ? 0 : it->second;
             return true;
@@ -93,9 +93,9 @@ static void testNormalToDpAndBack()
 {
     MockUsbss m;
     // 1. 4-lane DP, normal orientation (dp=true, usb=false, orientation=0)
-    check(applyDpMode(m.io(), true, false, 0, false) == 0, "4-lane DP normal succeeds");
+    check(applyDpMode(m.io(), true, false, 0) == 0, "4-lane DP normal succeeds");
     check(m.delays.size() == 2 && m.delays[0] == 35 && m.delays[1] == 15, "settling delays 35us off / 15us on");
-    check(m.matchesDpPlan(true, false, 0), "4-lane DP normal matches Sm8750Dp wcdPlan");
+    check(m.matchesDpPlan(true, false, 0), "4-lane DP normal matches the plan");
     check(m.regs[kSwitchEnable] == 0xe0, "4-lane DP sets DEVICE_ENABLE | DP_AUX");
     check(m.regs[kSwitchSelect0] == 0x40, "4-lane DP normal selects SBU normal");
     check((m.regs[kUsbSsCntl] & 0x08) == 0x08, "RCO_EN preserved in kUsbSsCntl");
@@ -105,22 +105,22 @@ static void testNormalToDpAndBack()
 
     // 1b. Idempotent re-notification in same DP state performs zero writes and zero delays
     m.clearTrace();
-    check(applyDpMode(m.io(), true, false, 0, false) == 0, "idempotent DP re-notification succeeds");
+    check(applyDpMode(m.io(), true, false, 0) == 0, "idempotent DP re-notification succeeds");
     check(m.writes.empty() && m.delays.empty(), "idempotent DP re-notification performs zero writes/delays");
 
     // 2. 2-lane DP + USB3, flipped orientation (dp=true, usb=true, orientation=1)
     m.clearTrace();
-    check(applyDpMode(m.io(), true, true, 1, false) == 0, "2-lane DP + USB flipped succeeds");
+    check(applyDpMode(m.io(), true, true, 1) == 0, "2-lane DP + USB flipped succeeds");
     check(m.delays.size() == 2 && m.delays[0] == 35 && m.delays[1] == 15, "2-lane DP settling delays 35us / 15us");
-    check(m.matchesDpPlan(true, true, 1), "2-lane DP + USB flipped matches Sm8750Dp wcdPlan");
+    check(m.matchesDpPlan(true, true, 1), "2-lane DP + USB flipped matches the plan");
     check(m.regs[kSwitchEnable] == 0xf8, "2-lane DP + USB sets DEVICE_ENABLE | DPDM | DP_AUX");
     check(m.regs[kSwitchSelect0] == 0x94, "2-lane DP + USB flipped selects SoC + SBU reverse");
 
     // 3. Return to normal USB-only mode (dp=false, usb=true, orientation=0)
     m.clearTrace();
-    check(applyDpMode(m.io(), false, true, 0, false) == 0, "restore normal USB succeeds");
+    check(applyDpMode(m.io(), false, true, 0) == 0, "restore normal USB succeeds");
     check(m.delays.size() == 2 && m.delays[0] == 35 && m.delays[1] == 15, "restore USB settling delays 35us / 15us");
-    check(m.matchesDpPlan(false, true, 0), "normal USB matches Sm8750Dp wcdPlan");
+    check(m.matchesDpPlan(false, true, 0), "normal USB matches the plan");
     check(m.regs[kSwitchEnable] == kSwitchDpdmOn, "normal USB restores kSwitchDpdmOn");
     check(m.regs[kSwitchSelect0] == kSelectSoc, "normal USB restores kSelectSoc");
 }
@@ -130,7 +130,7 @@ static void testSupervoocMutualExclusion()
     // Case A: DP holds switch -> SUPERVOOC routeDpdm(true) refused with -EBUSY; routeDpdm(false) is no-op.
     {
         MockUsbss m;
-        check(applyDpMode(m.io(), true, true, 0, false) == 0, "enter DP + USB");
+        check(applyDpMode(m.io(), true, true, 0) == 0, "enter DP + USB");
         m.clearTrace();
         check(routeDpdm(m.io(), true) == kErrBusy, "routeDpdm(true) refused while DP holds switch");
         check(m.writes.empty(), "refused routeDpdm(true) performs zero writes");
@@ -138,28 +138,19 @@ static void testSupervoocMutualExclusion()
         check(m.writes.empty(), "routeDpdm(false) while DP holds switch writes nothing");
     }
 
-    // Case B: SUPERVOOC session active flag -> applyDpMode(dp=true) refused with -EBUSY, zero writes.
-    {
-        MockUsbss m;
-        m.clearTrace();
-        check(applyDpMode(m.io(), true, false, 0, true) == kErrBusy, "DP refused while supervoocActive=true");
-        check(m.writes.empty() && m.delays.empty(), "refused DP performs zero writes and zero delays");
-        check(applyDpMode(m.io(), false, true, 0, true) == kErrBusy, "non-DP reset refused while supervoocActive=true");
-        check(m.writes.empty(), "refused non-DP reset does not disturb active SUPERVOOC");
-    }
-
-    // Case C: Hardware registers show pump routed (0x28) even if flag is stale -> refused with -EBUSY.
+    // Case B: D+/D- on the pump -> refused with -EBUSY, with nothing written.
     {
         MockUsbss m;
         check(routeDpdm(m.io(), true) == 0, "SUPERVOOC routes D+/D- to pump");
         check(m.regs[kSwitchSelect0] == kSelectPump, "D+/D- routed to pump");
         m.clearTrace();
-        check(applyDpMode(m.io(), true, true, 0, false) == kErrBusy, "DP refused when registers show pump routed");
+        check(applyDpMode(m.io(), true, true, 0) == kErrBusy, "DP refused when registers show pump routed");
+        check(applyDpMode(m.io(), false, true, 0) == kErrBusy, "USB reset refused while the pump holds D+/D-");
         check(m.writes.empty(), "pump-routed refusal performs zero writes");
         // After SUPERVOOC releases back to SoC, DP succeeds again.
         check(routeDpdm(m.io(), false) == 0, "SUPERVOOC returns D+/D- to SoC");
-        check(applyDpMode(m.io(), true, false, 1, false) == 0, "DP succeeds after SUPERVOOC release");
-        check(m.matchesDpPlan(true, false, 1), "DP reverse matches wcdPlan after release");
+        check(applyDpMode(m.io(), true, false, 1) == 0, "DP succeeds after SUPERVOOC release");
+        check(m.matchesDpPlan(true, false, 1), "DP reverse matches the plan after release");
     }
 }
 
@@ -168,7 +159,7 @@ static void testErrorAndRollbackPaths()
     // Invalid orientation rejected before touching I2C.
     {
         MockUsbss m;
-        check(applyDpMode(m.io(), true, false, 2, false) == kErrInval, "orientation 2 rejected with -EINVAL");
+        check(applyDpMode(m.io(), true, false, 2) == kErrInval, "orientation 2 rejected with -EINVAL");
         check(m.writes.empty() && m.delays.empty(), "invalid orientation performs zero I2C writes");
     }
 
@@ -176,7 +167,7 @@ static void testErrorAndRollbackPaths()
     {
         MockUsbss m;
         m.failOnReadReg = kSwitchEnable;
-        check(applyDpMode(m.io(), true, false, 0, false) == -5, "initial read error propagated");
+        check(applyDpMode(m.io(), true, false, 0) == -5, "initial read error propagated");
         check(m.writes.empty(), "initial read error performs zero writes");
     }
 
@@ -185,7 +176,7 @@ static void testErrorAndRollbackPaths()
         MockUsbss m;
         // Write 0 opens switches (0x403=0x80), write 8 is after 35us off delay -> fail write 8, allow rollback writes after.
         m.failOnWriteIndex = 8;
-        check(applyDpMode(m.io(), true, true, 0, false) == -5, "mid-sequence write error propagated");
+        check(applyDpMode(m.io(), true, true, 0) == -5, "mid-sequence write error propagated");
         check(m.regs[kSwitchEnable] == kSwitchDpdmOn, "rollback restores kSwitchDpdmOn");
         check(m.regs[kSwitchSelect0] == kSelectSoc, "rollback restores kSelectSoc");
         check((m.regs[kUsbSsCntl] & kUsbSsModeMask) == kUsbSsModeUsb, "rollback restores USB mode");
@@ -201,6 +192,6 @@ int main()
     testSupervoocMutualExclusion();
     testErrorAndRollbackPaths();
     if (gFailures) return 1;
-    std::printf("pump-usbss: ok\n");
+    std::printf("usbss: ok\n");
     return 0;
 }

@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The charge pump driver. One kernel thread at the highest fixed priority owns the SUPERVOOC session of the two
-// SC8547A (PumpSession.h), the three software I2C buses (Sm8750TlmmPins.h: one per pump and the D+/D- switch's) and the
-// primary pump's interrupt line; the charge model in ErhaiPower drives the session through PumpLink.h. The session's
+// SC8547A (PumpSession.h), their two software I2C buses (Sm8750TlmmPins.h) and the primary pump's interrupt line; the charge model in ErhaiPower drives the session through PumpLink.h. The session's
 // interrupt handler runs with interrupts masked on the thread's CPU, so the I2C of one frame is never interrupted.
 // Hardware reference: linux-sm8750 923afcd8b90b809a1a2925408b03434fe92df3ce, drivers/power/supply/sc8547a.c (the
-// threaded interrupt, the suspend), drivers/usb/typec/mux/wcd939x-usbss.c (wcd939x_usbss_dpdm_switch_fast_charge and
-// the paged register map), drivers/pinctrl/qcom/pinctrl-sm8750.c and arch/arm64/boot/dts/qcom/sm8750-erhai.dts.
-// This driver is the only writer of the WCD939x USB subsystem. Anything else that is to change its switches (the SBU
-// or DisplayPort routing) goes through an export of this driver, so the paged accesses and the refusal while
-// DisplayPort holds the switch stay in one place.
+// threaded interrupt, the suspend), drivers/pinctrl/qcom/pinctrl-sm8750.c and arch/arm64/boot/dts/qcom/sm8750-erhai.dts.
+// The D+/D- switch is Sm8750Dp's (Sm8750Usbss.h): it refuses the pump's route while DisplayPort holds the switch.
 #include <IOKit/IOService.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -27,12 +23,12 @@
 #include <sys/random.h>
 #include <Sm8750TlmmIrq.h>
 #include <Sm8750TlmmPins.h>
+#include <Sm8750Usbss.h>
 #include "PumpSession.h"
 #include "ErhaiPumpCpuHold.h"
 #include "PumpLink.h"
 #include "ErhaiPumpBoard.h"
 #include "PumpRegisters.h"
-#include "ErhaiUsbss.h"
 #include "UsbssSwitch.h"
 
 // Sm8750Thermal: the last good reading of a connector thermistor by its name, with its uptime in ms; 0 or negative.
@@ -47,7 +43,6 @@ using erhaipower::PumpFeed;
 using erhaipower::PumpPower;
 using sm8750i2c::I2cTiming;
 using sm8750i2c::kFastModeNs;
-using sm8750i2c::kStandardModeNs;
 using sm8750tlmm::Gpio;
 using sm8750tlmm::i2cTiming;
 using sm8750tlmm::kCtlConfig;
@@ -62,8 +57,6 @@ constexpr uint64_t kSleepRetryMs = 1100;          // a failed stop is over once 
 constexpr uint32_t kTelemetryMs = 1000;
 // Bounded idle wait when no pump or telemetry deadline is active (Sm8750Irq.h wakeLogMs 60 s window).
 constexpr uint32_t kIdleWaitMs = 60000;
-// Bounded wait for wcd939x_usbss_switch_update over 100 kHz I2C (~15 transfers + 50 us settling).
-constexpr uint64_t kDpReqTimeoutMs = 500;
 // The highest fixed priority a kernel thread gets: the kernel task's base (BASEPRI_KERNEL 81) plus this importance
 // reaches its maximum, MAXPRI_KERNEL 95 (thread_policy.c thread_recompute_priority clamps there).
 constexpr integer_t kImportance = 95 - 81;
@@ -146,7 +139,7 @@ struct Telemetry {
     uint32_t exits, code, rehandshakes, rxErrors, txErrors, missedAsks, attachment;
     int32_t model, ibus[2], vbusMv, vbatMv, connectorMc[2], connectorResult[2];
     uint64_t frames, framesOver1Ms;
-    uint32_t maxFrameUs, maxGapMs, i2cErrors[3];
+    uint32_t maxFrameUs, maxGapMs, i2cErrors[2];
 };
 }  // namespace
 }  // namespace erhaipump
@@ -156,7 +149,7 @@ using namespace erhaipump;
 class ErhaiPump : public IOService {
     OSDeclareDefaultStructors(ErhaiPump)
     // The pump thread's, once it runs.
-    Bus pumps[2], usbss;
+    Bus pumps[2];
     Gpio irqGpio;
     sm8750tlmm::Pin irqPin{};
     sm8750irq::Waiter own{};
@@ -181,10 +174,6 @@ class ErhaiPump : public IOService {
     IOLock *lock = nullptr;
     bool quit = false, finished = false, threadStarted = false;
     bool modelWoke = false;        // ErhaiPower changed its want
-    bool dpReqBusy = false, dpReqPending = false, dpReqDone = false;
-    bool dpReqDp = false, dpReqUsb = false;
-    uint8_t dpReqOrientation = 0;
-    int dpReqResult = 0;
     bool powerJoined = false;
     bool powerSeenOn = false;      // first setPowerState(kOn) arrived (pre-kOn kOff is not a sleep)
     bool sleepPending = false;     // setPowerState(kOff) waiting for acknowledgeSetPowerState()
@@ -206,16 +195,8 @@ class ErhaiPump : public IOService {
     // Hardware.
     int pumpRead(unsigned chip, uint8_t reg, uint8_t *data, unsigned n);
     int pumpWrite(unsigned chip, const uint8_t *bytes, unsigned n);
-    int switchPage(uint16_t reg);
-    int switchRead(uint16_t reg, uint8_t *value);
-    int switchWrite(uint16_t reg, uint8_t value);
-    usbss::UsbssIo usbssIo();
-    int routeDpdm(bool pump);
-    void handleDpRequest();
-    void failPendingDp(int err, bool enterHold = false);
     int connectorTemp(unsigned which, int *mc);
 public:
-    int setDpMode(bool dp, bool usb, uint8_t orientation);
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     void free() override;
@@ -232,144 +213,6 @@ int ErhaiPump::pumpRead(unsigned chip, uint8_t reg, uint8_t *data, unsigned n)
 int ErhaiPump::pumpWrite(unsigned chip, const uint8_t *bytes, unsigned n)
 {
     return pumps[chip & 1].write(kPumpAddress, bytes, n);
-}
-
-// regmap's paged range of the WCD939x (selector 0x00, 0x100-byte window, no cache): the selector is read before
-// each access and written when it differs.
-int ErhaiPump::switchPage(uint16_t reg)
-{
-    uint8_t page = 0;
-    int ret = usbss.read(kUsbssAddress, usbss::kPageSelect, &page, 1);
-    if (!ret && page != uint8_t(reg >> 8)) {
-        const uint8_t tx[] = {usbss::kPageSelect, uint8_t(reg >> 8)};
-        ret = usbss.write(kUsbssAddress, tx, sizeof tx);
-    }
-    return ret;
-}
-int ErhaiPump::switchRead(uint16_t reg, uint8_t *value)
-{
-    const int ret = switchPage(reg);
-    return ret ? ret : usbss.read(kUsbssAddress, uint8_t(reg), value, 1);
-}
-int ErhaiPump::switchWrite(uint16_t reg, uint8_t value)
-{
-    const int ret = switchPage(reg);
-    const uint8_t tx[] = {uint8_t(reg), value};
-    return ret ? ret : usbss.write(kUsbssAddress, tx, sizeof tx);
-}
-
-// Global pointer to the active WCD939x-USBSS owner, drained before tearDown() frees the bus or lock.
-static ErhaiPump *gUsbssOwner = nullptr;
-static uint32_t gUsbssCalls = 0;
-
-usbss::UsbssIo ErhaiPump::usbssIo()
-{
-    return {this,
-        [](void *ctx, uint16_t reg, uint8_t *value) {
-            return static_cast<ErhaiPump *>(ctx)->switchRead(reg, value);
-        },
-        [](void *ctx, uint16_t reg, uint8_t value) {
-            return static_cast<ErhaiPump *>(ctx)->switchWrite(reg, value);
-        },
-        [](void *, uint32_t us) {
-            // wcd939x-usbss.c switch off (35 us) / on (15 us) settling delay.
-            IODelay(us);
-        }};
-}
-
-// wcd939x_usbss_dpdm_switch_fast_charge. While DisplayPort holds the switch the pump route is refused and the way
-// back writes nothing (a DisplayPort sink is never a VOOC adapter).
-int ErhaiPump::routeDpdm(bool pump)
-{
-    return usbss::routeDpdm(usbssIo(), pump);
-}
-
-void ErhaiPump::failPendingDp(int err, bool enterHold)
-{
-    IOLockLock(lock);
-    if (enterHold) held = true;
-    if (dpReqPending) {
-        dpReqPending = false;
-        dpReqBusy = false;
-        dpReqResult = err;
-        dpReqDone = true;
-        IOLockWakeup(lock, &dpReqDone, false);
-    }
-    IOLockUnlock(lock);
-}
-
-void ErhaiPump::handleDpRequest()
-{
-    IOLockLock(lock);
-    if (!dpReqPending) {
-        IOLockUnlock(lock);
-        return;
-    }
-    const bool dp = dpReqDp, usb = dpReqUsb;
-    const uint8_t orientation = dpReqOrientation;
-    dpReqPending = false;
-    IOLockUnlock(lock);
-
-    const bool supervoocActive = status.end == PumpStatus::Running && activeKind == PumpWant::Svooc;
-    const int ret = !switchPresent ? usbss::kErrNoDev
-                    : held         ? usbss::kErrBusy
-                                   : usbss::applyDpMode(usbssIo(), dp, usb, orientation, supervoocActive);
-
-    IOLockLock(lock);
-    dpReqResult = ret;
-    dpReqDone = true;
-    dpReqBusy = false;
-    IOLockWakeup(lock, &dpReqDone, false);
-    IOLockUnlock(lock);
-}
-
-int ErhaiPump::setDpMode(bool dp, bool usb, uint8_t orientation)
-{
-    if (orientation > 1) return usbss::kErrInval;
-    IOLockLock(lock);
-    if (quit || finished || !switchPresent) {
-        IOLockUnlock(lock);
-        return usbss::kErrNoDev;
-    }
-    if (held || dpReqBusy) {
-        IOLockUnlock(lock);
-        return usbss::kErrBusy;
-    }
-    dpReqDp = dp;
-    dpReqUsb = usb;
-    dpReqOrientation = orientation;
-    dpReqDone = false;
-    dpReqBusy = true;
-    dpReqPending = true;
-    IOLockUnlock(lock);
-    kick();
-
-    const uint64_t deadline = mach_absolute_time() + ticks(kDpReqTimeoutMs * 1000000ULL);
-    IOLockLock(lock);
-    while (!dpReqDone) {
-        const int wait = IOLockSleepDeadline(lock, &dpReqDone, deadline, THREAD_UNINT);
-        if (wait == THREAD_TIMED_OUT && !dpReqDone) {
-            if (dpReqPending) {
-                dpReqPending = false;
-                dpReqBusy = false;
-                dpReqDone = true;
-            }
-            IOLockUnlock(lock);
-            return usbss::kErrTimedOut;
-        }
-    }
-    const int ret = dpReqResult;
-    IOLockUnlock(lock);
-    return ret;
-}
-
-extern "C" int erhai_usbss_set_dp_mode(bool dp, bool usb, uint8_t orientation)
-{
-    __atomic_add_fetch(&gUsbssCalls, 1, __ATOMIC_ACQ_REL);
-    ErhaiPump *owner = __atomic_load_n(&gUsbssOwner, __ATOMIC_ACQUIRE);
-    const int ret = owner ? owner->setDpMode(dp, usb, orientation) : usbss::kErrNoDev;
-    __atomic_sub_fetch(&gUsbssCalls, 1, __ATOMIC_RELEASE);
-    return ret;
 }
 
 int ErhaiPump::connectorTemp(unsigned which, int *mc)
@@ -416,7 +259,7 @@ Hardware ErhaiPump::hardware()
             const uint8_t tx[] = {reg, uint8_t(value), uint8_t(value >> 8)};
             return static_cast<ErhaiPump *>(ctx)->pumpWrite(chip, tx, sizeof tx);
         },
-        [](void *ctx, bool pump) { return static_cast<ErhaiPump *>(ctx)->routeDpdm(pump); },
+        [](void *, bool pump) { return sm8750_usbss_route_dpdm(pump); },
         [](void *ctx, unsigned which, int *mc) { return static_cast<ErhaiPump *>(ctx)->connectorTemp(which, mc); },
         [](void *) { return uptimeMs(); },
         // Drawn before the frame path from the kernel's generator; read_random is not called with interrupts masked.
@@ -446,8 +289,6 @@ void ErhaiPump::setUp()
     const I2cTiming fast = i2cTiming(kFastModeNs);
     probeBus(pumps[0], kPumpPins[0], fast, primary);
     probeBus(pumps[1], kPumpPins[1], fast, secondary);
-    // i2c3 has no clock-frequency in the device tree: the Linux GENI driver runs it at 100 kHz.
-    probeBus(usbss, kUsbssPins, i2cTiming(kStandardModeNs), sw);
 
     // The interrupt line: sm8750-erhai.dts pps_cp_irq_default (function gpio, bias-pull-up, drive-strength 2, input).
     if (irqGpio.open(kTlmm, kIrqGpio)) {
@@ -466,21 +307,16 @@ void ErhaiPump::setUp()
     } else irq.text("refused", "TLMM page does not map");
     irq.flag("attached", irqAttached);
 
-    // The switch answers on its page selector. D+/D- found on the pump (a session cut short) go back to the SoC.
-    if (usbss.taken) {
-        uint8_t enable = 0, select = 0;
-        switchPresent = !switchRead(usbss::kSwitchEnable, &enable) && !switchRead(usbss::kSwitchSelect0, &select);
-        if (switchPresent) {
-            const unsigned dnl = (select >> 4) & 3, dpr = (select >> 2) & 3;
-            const bool on = (enable & usbss::kSwitchDpdmOn) == usbss::kSwitchDpdmOn;
-            sw.num("enable", enable);
-            sw.num("select", select);
-            sw.text("dpdm", !on                    ? "switches off"
-                            : dnl == 1 && dpr == 1 ? "soc"
-                            : dnl == 2 && dpr == 2 ? "pump"
-                                                   : "other");
-            if (on && dnl == 2 && dpr == 2) sw.num("returned", uint64_t(int64_t(routeDpdm(false))), 64);
-        }
+    // D+/D- found on the pump (a session cut short) go back to the SoC.
+    Sm8750UsbssState found = {};
+    switchPresent = !sm8750_usbss_state(&found);
+    if (switchPresent) {
+        const bool on = (found.enable & sm8750usbss::kSwitchDpdmOn) == sm8750usbss::kSwitchDpdmOn;
+        const bool pump = sm8750usbss::isPumpRouted(found.enable, found.select);
+        sw.num("enable", found.enable);
+        sw.num("select", found.select);
+        sw.text("dpdm", !on ? "switches off" : pump ? "pump" : "soc");
+        if (on && pump) sw.num("returned", uint64_t(int64_t(sm8750_usbss_route_dpdm(false))), 64);
     }
     sw.flag("ack", switchPresent);
 
@@ -498,11 +334,10 @@ void ErhaiPump::setUp()
         irqPin.arm();
     }
     status.ready = ready;
-    Bus *const buses[] = {&pumps[0], &pumps[1], &usbss};
-    Props *const props[] = {&primary, &secondary, &sw};
-    for (unsigned i = 0; i < 3; ++i) {
-        props[i]->num("errors", buses[i]->errors);
-        props[i]->num("last", uint64_t(int64_t(buses[i]->last)), 64);
+    Props *const props[] = {&primary, &secondary};
+    for (unsigned i = 0; i < 2; ++i) {
+        props[i]->num("errors", pumps[i].errors);
+        props[i]->num("last", uint64_t(int64_t(pumps[i].last)), 64);
     }
     probe.put("primary", primary);
     probe.put("secondary", secondary);
@@ -567,10 +402,10 @@ void ErhaiPump::sleepRequest(uint64_t now, uint64_t &retryAt, PumpFeed &feed)
         const PumpPower none = {0, 0, 0};
         erhai_power_pump_power(&none);
     }
-    failPendingDp(usbss::kErrBusy, true);
     cpuHold.release(cpuPort);
     if (irqAttached) irqPin.mask();
     IOLockLock(lock);
+    held = true;
     const bool ack = sleepPending;
     sleepPending = false;
     IOLockUnlock(lock);
@@ -675,7 +510,6 @@ void ErhaiPump::publishTelemetry(const Telemetry &t)
     p.num("Attachment", t.attachment);
     p.num("I2CErrorsPrimary", t.i2cErrors[0]);
     p.num("I2CErrorsSecondary", t.i2cErrors[1]);
-    p.num("I2CErrorsSwitch", t.i2cErrors[2]);
     p.publish(this, "PumpSession");
 }
 
@@ -722,7 +556,6 @@ void ErhaiPump::telemetry(uint64_t now)
     t.maxGapMs = maxGapMs;
     t.i2cErrors[0] = pumps[0].errors;
     t.i2cErrors[1] = pumps[1].errors;
-    t.i2cErrors[2] = usbss.errors;
     t.attachment = attachment;
     publishPending = !publishedAt || memcmp(&t, &published, sizeof t) != 0;
     if (!publishPending || now < publishedAt + kTelemetryMs) return;
@@ -741,7 +574,6 @@ void ErhaiPump::telemetry(uint64_t now)
 void ErhaiPump::run()
 {
     setUp();
-    if (switchPresent) __atomic_store_n(&gUsbssOwner, this, __ATOMIC_RELEASE);
     erhai_power_pump_attach(wakeEntry, this);
     PumpFeed feed = {};
     bool stepDue = true;
@@ -770,7 +602,6 @@ void ErhaiPump::run()
             if (frame(wokeAt)) stepDue = true;
         }
         sleepRequest(uptimeMs(), sleepRetryAt, feed);
-        if (!held) handleDpRequest();
         erhai_power_pump_sync(&status, false, &feed);
         if (usable && !held && (stepDue || (nextAt && mach_absolute_time() >= nextAt))) {
             const bool openingSvooc = feed.want.session &&
@@ -807,10 +638,6 @@ void ErhaiPump::run()
         if (sleepRetryAt) sooner(sleepRetryAt);
         sleepUntil(seen, deadline);
     }
-    __atomic_store_n(&gUsbssOwner, nullptr, __ATOMIC_RELEASE);
-    failPendingDp(usbss::kErrNoDev);
-    // Drain any in-flight erhai_usbss_set_dp_mode caller before tearDown() releases the I2C bus and lock.
-    while (__atomic_load_n(&gUsbssCalls, __ATOMIC_ACQUIRE) != 0) IOSleep(1);
     tearDown();
     IOLockLock(lock);
     finished = true;
@@ -842,8 +669,7 @@ void ErhaiPump::tearDown()
     erhai_power_pump_power(&none);
     if (irqAttached) irqPin.mask();
     irqPin.ok = false;
-    Bus *const buses[] = {&pumps[0], &pumps[1], &usbss};
-    for (Bus *b : buses) b->close();
+    for (Bus &b : pumps) b.close();
     if (irqGpio.regs) irqGpio.write(0, irqGpio.ctl);
     irqGpio.close();
 }

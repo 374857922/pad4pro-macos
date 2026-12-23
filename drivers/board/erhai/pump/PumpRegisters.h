@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Origin: yzddmr6/linux-sm8750@923afcd8b90b809a1a2925408b03434fe92df3ce
 //   drivers/power/supply/sc8547a.c (Copyright (C) 2020-2023 Oplus): SC8547A registers, device id, ADC scales.
-//   drivers/usb/typec/mux/wcd939x-usbss.c (Copyright (c) 2022 Qualcomm Innovation Center, Inc.;
-//   Copyright (C) 2023 Linaro Ltd.): the USB subsystem's page selector and D+/D- switch registers.
 // Origin: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750@e88857998f11f13eab8d2e09b944ddab2ec8007a
 //   vendor/oplus/kernel/charger/v2/voocphy/phy/oplus_sc8547.h (Copyright (C) 2022-2023 Oplus): the die
 //   temperature ADC (REG_1F/REG_20, 0.5 C) and the ADC high-byte masks, which the Linux port does not use.
@@ -51,14 +49,3 @@ constexpr uint8_t kSwitching = 0x04;                 // in kConverterStatus (CP_
 constexpr uint8_t kWatchdogMask = 0x07;              // in kModeWatchdog
 constexpr uint8_t kSvoocWatchdog = 0x13;             // 2:1, IBUS_UCP_RISE masked (bit 4), watchdog 1 s
 }  // namespace erhaipump::sc8547a
-
-namespace erhaipump::usbss {
-// regmap range: page selector at 0x00, 0x100-byte window; register 0x4NN is page 4, offset NN.
-constexpr uint8_t kPageSelect = 0x00;
-constexpr uint16_t kSwitchEnable = 0x403;   // device enable bit 7, DNL bit 4, DPR bit 3
-constexpr uint16_t kSwitchSelect0 = 0x404;  // DNL bits 5:4, DPR bits 3:2 (1: DN/DP, the SoC; 2: DN2/DR2, the charge pump)
-constexpr uint16_t kSwitchSelect1 = 0x405;
-constexpr uint16_t kFunctionEnable = 0x413;
-constexpr uint16_t kUsbSsCntl = 0x419;      // RCO_EN bit 3, standby bit 4, mode bits 2:0 (5: USB)
-constexpr uint16_t kRead[] = {kSwitchEnable, kSwitchSelect0, kSwitchSelect1, kFunctionEnable, kUsbSsCntl};
-}  // namespace erhaipump::usbss
