@@ -111,28 +111,28 @@ static void programs()
 
     /* A frame waits for what was submitted before it. */
     GpuSwap swap{};
-    uint32_t seq=0;
+    GpuRun run{};
     CHECK(!server.submit(s4,&fs));
     rig.legacy.capture(&swap);
-    CHECK(rig.legacy.wait(swap,a830Now(),9,&seq)==kIOReturnTimeout && seq && rig.wanted==Tags{seq});
+    CHECK(rig.legacy.wait(swap,a830Now(),&run)==kIOReturnTimeout && !run.done);
     CHECK(!other.submit(o3,&fo) && rig.step());
     rig.interrupt();
-    CHECK(!rig.legacy.wait(swap,a830Now(),0,&seq));    /* not for the one after it */
+    CHECK(!rig.legacy.wait(swap,a830Now(),&run) && run.seq && run.done); /* not for the one after it */
     rig.run();
     /* And for the jobs of a frame the render server announced: until it says they are submitted, then until they are done. */
     const uint64_t ticket=server.hold(0,0);
     CHECK(ticket && !app.hold(0,0) && !server.hold(ticket+1,0));
     rig.legacy.capture(&swap);
-    CHECK(rig.legacy.wait(swap,a830Now(),0,&seq)==kIOReturnTimeout);
+    CHECK(rig.legacy.wait(swap,a830Now(),&run)==kIOReturnTimeout);
     CHECK(!server.submit(s5,&fs) && server.hold(ticket,0)==ticket);
-    CHECK(rig.legacy.wait(swap,a830Now(),0,&seq)==kIOReturnTimeout);
+    CHECK(rig.legacy.wait(swap,a830Now(),&run)==kIOReturnTimeout);
     const uint64_t later=server.hold(0,0);             /* the next frame's does not matter to this one */
     rig.run();
-    CHECK(!rig.legacy.wait(swap,a830Now(),0,&seq) && later>ticket);
+    CHECK(!rig.legacy.wait(swap,a830Now(),&run) && later>ticket);
     /* The render server dies with one open. */
     rig.legacy.capture(&swap);
     IOReturn status=kIOReturnBusy;
-    std::thread display([&] {status=rig.legacy.wait(swap,UINT64_MAX,0,&seq);});
+    std::thread display([&] {status=rig.legacy.wait(swap,UINT64_MAX,&run);});
     server.quit();
     display.join();
     CHECK(!status);

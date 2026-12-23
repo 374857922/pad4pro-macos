@@ -214,7 +214,7 @@ void GpuLegacy::capture(GpuSwap *swap)
     *swap={0,queue_->submitted};
     for(const Hold &h:holds_)if(h.open && h.ticket>swap->ticket)swap->ticket=h.ticket;
 }
-IOReturn GpuLegacy::wait(const GpuSwap &swap,uint64_t deadline,uint64_t wanted,uint32_t *seq)
+IOReturn GpuLegacy::wait(const GpuSwap &swap,uint64_t deadline,GpuRun *run)
 {
     const uint64_t patience=a830DeadlineAfterNs(uint64_t(HoldMs)*1000000);
     const IOReturn status=device_->sleep(&waiting_,nullptr,patience<deadline?patience:deadline,[&] {
@@ -223,20 +223,11 @@ IOReturn GpuLegacy::wait(const GpuSwap &swap,uint64_t deadline,uint64_t wanted,u
     });
     if(status)return status;
     uint64_t value=swap.value;
-    uint32_t job_seq=0;
     {
         GpuHeld held(device_->lock_);
         for(const Hold &h:holds_)if(!h.open && h.ticket && h.ticket<=swap.ticket && h.value>value)value=h.value;
-        if(queue_->reached()>=value)return kIOReturnSuccess;
-        for(const GpuConnection *c=device_->connections_;c;c=c->next)for(const GpuJob *job=c->first;job;job=job->later)
-            if(job->queue==queue_ && job->value==value)job_seq=job->seq;
     }
-    const GpuServices &services=device_->config_.services;
-    if(job_seq) {
-        *seq=job_seq;
-        if(wanted)services.wanted(services.context,job_seq,wanted);
-    }
-    return device_->sleep(&queue_->waiting,nullptr,deadline,[&] {return queue_->reached()>=value;});
+    return device_->waitMoment({queue_,value},deadline,run);
 }
 
 /* ---- the calls */

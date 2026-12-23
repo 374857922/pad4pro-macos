@@ -30,6 +30,10 @@ struct GpuSlots {
 /* One place a timeline's value shows. */
 struct GpuView {GpuSlots *slots;uint32_t slot;GpuView *next;};
 
+/* When the GPU did a job: since is when it last had nothing to do before it, so the time up to done went into this job and the ones right
+ * before it. mach_absolute_time. */
+struct GpuRun {uint32_t seq;uint64_t since,done;};
+
 /* A value that only grows: a queue's jobs done, or an event's signalled value. Counted by its handles, its queue, the jobs that name it
  * and the surfaces it wrote last. */
 struct GpuTimeline {
@@ -42,6 +46,7 @@ struct GpuTimeline {
     uint64_t submitted=0;                              /* the value of its newest job */
     uint32_t on_ring=0;
     GpuView faults{};                                  /* where the newest job skipped shows; under the completion lock */
+    GpuRun run{};                                      /* of the job that brought it to value; under the completion lock */
 
     void retain() {__atomic_fetch_add(&references,1,__ATOMIC_RELAXED);}
     void release() {if(__atomic_sub_fetch(&references,1,__ATOMIC_ACQ_REL)==0)delete this;}

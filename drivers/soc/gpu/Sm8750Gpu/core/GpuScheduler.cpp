@@ -49,6 +49,7 @@ IOReturn GpuScheduler::emit(GpuJob *job)
 #endif
     {
         GpuHeld held(completion_);
+        if(!running_.first)busy_since_=a830Now();
         running_.add(job);
     }
     return kIOReturnSuccess;
@@ -79,6 +80,7 @@ void GpuScheduler::finish(GpuJob *job)
 {
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
+    queue.run={job->seq,busy_since_,a830Now()};
     queue.advance(job->value);
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
     __atomic_fetch_sub(&queue.on_ring,1,__ATOMIC_RELAXED);
@@ -100,6 +102,14 @@ bool GpuScheduler::complete()
         finish(job);
     }
     return any;
+}
+
+bool GpuScheduler::ran(const GpuMoment &moment,GpuRun *run)
+{
+    GpuHeld held(completion_);
+    if(moment.timeline->value!=moment.value)return false;
+    *run=moment.timeline->run;
+    return true;
 }
 
 GpuJob *GpuScheduler::takeDone()

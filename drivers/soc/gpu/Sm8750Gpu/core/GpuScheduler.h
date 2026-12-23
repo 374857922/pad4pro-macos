@@ -52,6 +52,8 @@ public:
     bool complete();
     bool running() const {return __atomic_load_n(&running_.first,__ATOMIC_RELAXED)!=nullptr;}
     GpuJob *takeDone();
+    /* False when the timeline has moved on since. */
+    bool ran(const GpuMoment &,GpuRun *);
     /* The GPU stopped for a recovery. The job it stood in is skipped when the hang can be a job's fault (or it stood there twice); the rest
      * go back to the front of the line. */
     GpuJob *rewind(bool blame,uint32_t *replayed);
@@ -63,6 +65,7 @@ private:
     GpuSpin completion_;
     GpuJobList pending_;                               /* in the order of submission */
     GpuJobList running_,done_;                         /* under completion_; running_ in ring order */
+    uint64_t busy_since_=0;                            /* under completion_ */
     bool halted_=false;
     uint32_t seen_=0;                                  /* the ring's fence at the last look, for the trace */
     uint32_t words_[MaxIbs*4]{};

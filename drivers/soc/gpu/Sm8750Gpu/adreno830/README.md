@@ -44,8 +44,8 @@ The board-wide `pagani-screenoff` (default 0) adds the screen rule with its bit 
 collapse); submissions wake it as always, the display coming back wakes it at once at the touch level, touches on the dark
 display are ignored, and a failed entry or wake ends the rule for the boot (ARCHITECTURE 4.17). Its bits 0 and 2 belong to
 the CPU governor and the panel.
-Submissions hold the GPU awake through `A830PowerState::acquire/release`; the display's `pagani_display_vsync/late/underrun`
-hooks feed the DCVS.
+Submissions hold the GPU awake through `A830PowerState::acquire/release`. The clock is `A830Governor.h`'s: what the work and the
+frames the display waits for need, no more; `machdep.sm8750_gpu_busy` shows the time spent at each clock.
 
 ### Bring-up
 

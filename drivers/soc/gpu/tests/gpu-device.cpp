@@ -206,14 +206,23 @@ static void surfaceOrder()
     rig.run();
     CHECK(rig.ran==Tags{3});
     /* The display waits for its surface's writes and nobody else's. */
-    uint32_t seq=77;
-    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,5,&seq)==kIOReturnTimeout);
+    GpuRun run{};
+    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout);
     int unknown;
-    CHECK(!rig.device.waitSurface(&unknown,now(),0,&seq) && seq==77 && rig.wanted.empty());
+    CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
+    const uint64_t before=now();
     CHECK(!rig.device.signal(app.c,{gate.handle,1}));
-    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,5,&seq)==kIOReturnTimeout && seq!=77 && rig.wanted==Tags{seq});
+    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout && !run.done);
+    CHECK(rig.step());
+    rig.interrupt();
+    const uint64_t between=now();
     rig.run();
-    CHECK((rig.ran==Tags{3,1,2}) && !rig.device.waitSurface(&Rig::surfaces()[2],now(),0,&seq));
+    CHECK((rig.ran==Tags{3,1,2}));
+    /* The GPU went from the first job straight to the second. */
+    CHECK(!rig.device.waitSurface(&Rig::surfaces()[2],now(),&run) && run.seq);
+    CHECK(run.since>=before && run.since<=between && run.done>=between && run.done<=now());
+    GpuRun first=run;
+    CHECK(!rig.device.waitSurface(&Rig::surfaces()[1],now(),&run) && run.seq==first.seq);
     /* Readers do not hold a later writer up, nor each other. */
     server.submit(sq.handle,{{server.ib(4)},{{server1.handle,GpuSurfaceRead,0}},{{server.event().handle,1}}});
     camera.submit(cq.handle,{{camera.ib(5)},{{camera1.handle,GpuSurfaceRead,0}}});

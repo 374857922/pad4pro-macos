@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Host doubles shared by test_a830powerstate, test_a830recovery and test_a830dcvs: a register model of the GPU, GMU,
+/* Host doubles shared by test_a830powerstate and the DCVS tests: a register model of the GPU, GMU,
  * RSCC and CX_MISC windows (with the acknowledgements and idle states the power code polls), a virtual clock behind
  * A830PowerEnv (sleeps advance it, the mutex checks it is never taken twice), operation tables that log every call and
  * can fail any of them, and recorders for the status block calls (Adreno830Status.cpp is not linked). Include it from
@@ -163,7 +163,6 @@ struct FakeOps {
     std::vector<uint8_t> gates;
     bool blamed=false;                            /* the last plan was told that a job can be at fault */
     std::vector<std::pair<uint8_t,uint32_t>> votes;   /* perfVote level, bw */
-    std::vector<uint32_t> hostDdr;
     unsigned polls=0,seconds=0;
     int oobDepth=0;
     std::function<void(const std::string &)> during;  /* runs inside every op call */
@@ -267,10 +266,9 @@ static IOReturn opVote(void *,uint8_t level,uint32_t bw)
     if(!r)gOps.votes.push_back({level,bw});
     return r;
 }
-static IOReturn opHostDdr(void *,uint32_t kbps) {gOps.hostDdr.push_back(kbps);return gOps.hit("hostDdr");}
 static void opPoll(void *) {++gOps.polls;}
 static void opSecond(void *) {++gOps.seconds;}
-static const A830DcvsOps gDcvsOps={nullptr,opVote,opHostDdr,opPoll,opSecond,nullptr};
+static const A830DcvsOps gDcvsOps={nullptr,opVote,opPoll,opSecond,nullptr};
 
 static void resetAll()
 {

@@ -67,7 +67,6 @@ public:
     uint32_t hang_at=0;                                /* the CP stops in a submission that runs an IB at this address */
     std::vector<uint32_t> ran;                         /* the first dword of every IB, in the order the CP ran them */
     std::vector<uint64_t> faults;
-    std::vector<uint32_t> wanted;
     std::vector<std::string> lines;
     static std::map<uint32_t,Surface> &surfaces() {static std::map<uint32_t,Surface> all;return all;}
     static Rig *&current() {static Rig *rig;return rig;}
@@ -102,7 +101,7 @@ public:
         config.ring=&ring;config.space=&space;config.output_bits=36;config.render_reserve=reserve;
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
         config.services={this,acquire,releasePower,[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
-            [](void *c,uint32_t seq,uint64_t) {self(c)->wanted.push_back(seq);},[](const char *line) {current()->lines.push_back(line);},
+            [](const char *line) {current()->lines.push_back(line);},
             look,[](void *s) {--static_cast<Surface *>(s)->references;},map,[](IOMemoryMap *m) {delete m;},
             [](void *page) {std::free(page);++current()->pages_done;}};
         CHECK(!device.start(config) && !legacy.start(&device));

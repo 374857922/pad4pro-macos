@@ -26,7 +26,7 @@ public:
     /* These jobs do not say which surfaces they write: a frame waits for all submitted before it, and for the ones the render server said it
      * is about to submit (its holds). */
     void capture(GpuSwap *);
-    IOReturn wait(const GpuSwap &,uint64_t deadline,uint64_t wanted,uint32_t *seq);
+    IOReturn wait(const GpuSwap &,uint64_t deadline,GpuRun *run);
 
 private:
     /* Window 0 is the render server's. HoldMs: it may never submit; as long as the display waited before (commit 619a2d3b,

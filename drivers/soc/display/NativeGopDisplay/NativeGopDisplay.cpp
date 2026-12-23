@@ -2762,7 +2762,7 @@ GpuSwap NativeGopDisplay::captureGpu()
 }
 
 // The copy thread: until the GPU wrote what the job reads. A refresh does not wait: the frame it repeats was finished, or its retry
-// comes at the next tick. fence: what was waited for, 0 for nothing.
+// comes at the next tick. fence: the frame's last job, 0 when unknown.
 IOReturn NativeGopDisplay::waitGpu(const Job &job, uint32_t *fence)
 {
     IOService *service = __atomic_load_n(&fGpu, __ATOMIC_ACQUIRE);
@@ -2771,11 +2771,12 @@ IOReturn NativeGopDisplay::waitGpu(const Job &job, uint32_t *fence)
     const uint64_t start = mach_absolute_time();
     uint64_t marginAbs = 0;
     nanoseconds_to_absolutetime(500000ULL, &marginAbs);
+    const uint64_t period = effectivePeriodAbs();
     GpuFrame frame = {{job.base, job.overlay}, fPanelGpu, job.refresh ? start : UINT64_MAX,
-                      goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), effectivePeriodAbs(), marginAbs), 0};
+                      goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs), period, 0, 0};
     const IOReturn status = service->callPlatformFunction(fGpuFrameSymbol, false, &frame, nullptr, nullptr, nullptr);
     *fence = frame.fence;
-    if (frame.fence) {
+    if (frame.done > start) {
         uint64_t waited = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - start, &waited);
         fGpuWaits++;

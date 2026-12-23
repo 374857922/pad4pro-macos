@@ -222,23 +222,24 @@ void GpuDevice::destroy(GpuSurface *s)
     config_.services.surface_done(s->surface);
     delete s;
 }
-IOReturn GpuDevice::waitSurface(const void *surface,uint64_t deadline,uint64_t wanted,uint32_t *seq)
+IOReturn GpuDevice::waitMoment(const GpuMoment &moment,uint64_t deadline,GpuRun *run)
+{
+    const IOReturn status=sleep(&moment.timeline->waiting,nullptr,deadline,[&] {return moment.timeline->reached()>=moment.value;});
+    GpuRun last;
+    if(!status && scheduler_.ran(moment,&last) && last.done>run->done)*run=last;
+    return status;
+}
+IOReturn GpuDevice::waitSurface(const void *surface,uint64_t deadline,GpuRun *run)
 {
     GpuMoment written;
-    uint32_t job=0;
     {
         GpuHeld held(lock_);
         const GpuSurface *s=surfaces_;
         while(s && s->surface!=surface)s=s->next;
-        if(!s || !s->written.timeline || s->written.timeline->reached()>=s->written.value)return kIOReturnSuccess;
+        if(!s || !s->written.timeline)return kIOReturnSuccess;
         written=s->written;written.timeline->retain();
-        if(s->writer)job=s->writer->seq;
     }
-    if(job) {
-        *seq=job;
-        if(wanted)config_.services.wanted(config_.services.context,job,wanted);
-    }
-    const IOReturn status=sleep(&written.timeline->waiting,nullptr,deadline,[&] {return written.timeline->reached()>=written.value;});
+    const IOReturn status=waitMoment(written,deadline,run);
     written.timeline->release();
     return status;
 }

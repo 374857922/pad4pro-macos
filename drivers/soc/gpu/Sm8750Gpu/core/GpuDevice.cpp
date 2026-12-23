@@ -302,7 +302,7 @@ uint64_t GpuDevice::enqueueLocked(GpuConnection *c,GpuJob *job,const uint32_t *a
         GpuSurface *s=job->surface()[i];
         job->queue->retain();
         if(s->written.timeline)s->written.timeline->release();
-        s->written={job->queue,job->value};s->writer=job;
+        s->written={job->queue,job->value};
     }
     scheduler_.add(job);
     return job->value;
@@ -310,7 +310,6 @@ uint64_t GpuDevice::enqueueLocked(GpuConnection *c,GpuJob *job,const uint32_t *a
 void GpuDevice::letGoLocked(GpuJob *job)
 {
     for(unsigned i=0;i<job->surfaces;++i)if(GpuSurface *s=job->surface()[i]) {
-        if(s->writer==job)s->writer=nullptr;
         if(!--s->jobs)s->idle_since=ticks_;
     }
     for(unsigned i=0;i<unsigned(job->waits)+job->signals;++i)if(GpuTimeline *t=job->wait()[i].timeline)t->release();

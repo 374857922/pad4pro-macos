@@ -1832,10 +1832,6 @@ void gpuSubmitted(void *)
 }
 bool gpuPolled(void *) {return g830.fence.polling();}
 void gpuRingFailed(void *) {g830.recovery.report(A830FaultWptrFence,g830.ring.wptrStats().failures);}
-void gpuWanted(void *,uint32_t seq,uint64_t by)
-{
-    if(adreno830_dcvs_deadline_boost_enabled())adreno830_dcvs_fence_deadline(seq,a830AbsToNs(by));
-}
 bool gpuAwake(void *) {return g830.power_state.accessBegin(false);}
 void gpuAwakeEnd(void *) {g830.power_state.accessEnd(false);}
 /* The GPU's counter was seeded, or the CPU's stood still while the system slept. The GPU is awake. */
@@ -1862,7 +1858,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     GpuDeviceConfig config{};
     config.ring=&d->ring;config.space=&d->gpu_context.space();config.info=info;config.output_bits=d->gpu_context.outputBits();
     config.render_reserve=uint64_t(b->render_reserve_mib)<<20;
-    config.services={nullptr,gpuAcquire,gpuRelease,gpuSubmitted,gpuPolled,gpuRingFailed,gpuWanted,boot_progress_gpu_event,
+    config.services={nullptr,gpuAcquire,gpuRelease,gpuSubmitted,gpuPolled,gpuRingFailed,boot_progress_gpu_event,
                      nullptr,nullptr,nullptr,nullptr,nullptr};
     const IOReturn r=GpuPublish(&d->gpu,config);
     if(r!=kIOReturnSuccess)return refuse(f,A830S9StepPublish,A830ReasonPublish,0,r,0,r);
@@ -2286,12 +2282,6 @@ struct HostVotes {
     HostVotes &operator=(const HostVotes &)=delete;
 };
 bool suspendGateShut() {return g830.power_bound && g830.power_state.suspended();}
-IOReturn dcvsHostDdr(void *,uint32_t kbps)
-{
-    HostVotes votes;
-    if(suspendGateShut())return kIOReturnNotReady;   /* UniXNU-piano: the suspend owns the host votes until it resumed */
-    return Sm8750RpmhHostDdr(&g830.host,kbps)==Sm8750RpmhOk?kIOReturnSuccess:kIOReturnIOError;
-}
 /* ===== UniXNU-piano: the idle votes (A830Idle.h, sm8750-gpu-idle=2) ============================================================ */
 A830IdleVotes gIdleVotes;
 uint32_t gIdleDdrFloorKbps;   /* the host DDR vote while the GPU is not idle: S5's floor, or in mode 2 the display's (stageDcvs) */
@@ -2427,19 +2417,12 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     config.minMhz=b->knobs.dcvs_min_mhz;
     config.fixedLevel=uint8_t(b->knobs.perf);
     config.acd=d->acd_running;   /* The AOP and GMU acknowledged ACD. */
-    config.sustainKhz=0;         // No first-round burst ceiling below the selected OPP maximum.
     config.abVote=d->hfi.abSupported();
     config.initialLevel=d->level;config.initialBus=d->bus;
-    config.hostBootKbps=adreno830_ddr_kbps(b->knobs.ddr_boot);
-    config.hostFloorKbps=adreno830_ddr_kbps(b->knobs.ddr_floor);
     const A830DcvsTable table={d->votes.level,d->votes.levels,b->ddr_kbps,b->ddr_levels};
-    /* SM8750 bin-2 OPPs (ErhaiGpuInputs.h): wake boost 660 MHz for Android KGSL 80 ms burst window, touch boost 734 MHz. */
-    config.wakeBoostKhz=660000;
-    config.wakeBoostMs=80;
-    config.touchBoostKhz=734000;
     if(gIdle.mode>=1)config.idleWindowMs=gIdle.windowMs;
     gIdleVotes=A830IdleVotes{};gIdleReport=IdleReport{};
-    gIdleDdrFloorKbps=config.hostFloorKbps;
+    gIdleDdrFloorKbps=adreno830_ddr_kbps(b->knobs.ddr_floor);
     /* Mode 2: the boot bandwidth vote goes now that the GMU votes the GPU's own (S5, and at every wake): the host DDR vote falls to
      * the display's floor for the rest of the boot, unless pagani-gpu-ddr-floor chose a floor. The DCVS thread is not running yet:
      * this thread still owns the host votes. A failed vote keeps the boot vote (the line says so). */
@@ -2448,11 +2431,11 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
         if(floor && floor<d->host.ddr_kbps) {
             A830IdleEvent e{};e.kind=A830IdleEventFloor;
             e.result=Sm8750RpmhHostDdr(&d->host,floor);
-            if(e.result==Sm8750RpmhOk)gIdleDdrFloorKbps=config.hostFloorKbps=floor;
+            if(e.result==Sm8750RpmhOk)gIdleDdrFloorKbps=floor;
             idleEvent(e);
         }
     }
-    A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsHostDdr,dcvsPollFaults,dcvsEverySecond,
+    A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsPollFaults,dcvsEverySecond,
                            gIdle.mode>=2?dcvsIdleTick:nullptr};
     d->tsens_io={nullptr,tsensRead};
     IOReturn r=d->dcvs.init(config,table,d->power_win,d->power_env,ops,&d->power_state,&d->recovery,

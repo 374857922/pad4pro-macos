@@ -16,7 +16,6 @@ struct GpuServices {
     void (*submitted)(void *);                         /* a job was submitted: the governor's sign of work */
     bool (*polled)(void *);                            /* no fence interrupt comes */
     void (*ring_failed)(void *);                       /* the ring takes nothing until a recovery */
-    void (*wanted)(void *,uint32_t seq,uint64_t by);   /* somebody needs the ring's job seq by then: the governor's hint */
     void (*log)(const char *line);
     /* An IOSurface the task may look up (retained), with its memory. */
     bool (*surface)(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes);
@@ -55,7 +54,6 @@ struct GpuSurface {
     bool wired=false;
     uint32_t idle_since=0;                             /* the tick its last job ended in */
     GpuMoment written;                                 /* the newest write submitted, by any process */
-    GpuJob *writer=nullptr;                            /* that job while it is unfinished */
     GpuSurface *next=nullptr;
 };
 struct GpuHandleEntry {
@@ -107,9 +105,9 @@ public:
     IOReturn wait(GpuConnection *,const void *input,size_t bytes);
     IOReturn closeHandle(GpuConnection *,uint64_t handle);
 
-    /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. wanted: when the
-     * caller needs it, 0 for no wish. seq: the ring's number of that job for the trace, untouched when there is none to wait for. */
-    IOReturn waitSurface(const void *surface,uint64_t deadline,uint64_t wanted,uint32_t *seq);
+    /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. run becomes that
+     * write's when it ended later than the run there. */
+    IOReturn waitSurface(const void *surface,uint64_t deadline,GpuRun *run);
 
     /* The fence interrupt. */
     void completed() {if(started_)scheduler_.complete();}
@@ -175,6 +173,7 @@ private:
     void retireLocked(GpuJob *);
     void drive();
     void sweep();
+    IOReturn waitMoment(const GpuMoment &,uint64_t deadline,GpuRun *run);
     static void sweepCall(void *self,void *);
     /* deadline: mach_absolute_time, UINT64_MAX for none. ready() is looked at once the thread is counted and about to sleep, so a wake in
      * between is not lost. Aborted when *closed or the GPU is gone. */

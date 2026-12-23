@@ -1091,14 +1091,19 @@ void registerGpuBoost()
 int sysctlGpuBusy(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  uint64_t v[5];
-  if(adreno830_dcvs_busy(v))return SYSCTL_OUT(req,"none\n",6);
-  char line[192];
-  const int n=snprintf(line,sizeof line,"busy_us %llu low_busy_us %llu submits %llu bursts %llu low_submits %llu\n",
-                       (unsigned long long)(v[0]/1000),(unsigned long long)(v[1]/1000),(unsigned long long)v[2],(unsigned long long)v[3],
-                       (unsigned long long)v[4]);
-  if(n<=0)return EIO;
-  return SYSCTL_OUT(req,line,size_t(n)<sizeof line?size_t(n)+1:sizeof line);
+  A830DcvsBusy v;
+  if(!adreno830_dcvs_busy(&v))return SYSCTL_OUT(req,"none\n",6);
+  char line[640];
+  size_t used=0;
+  const auto add=[&](const char *format,auto... values) {
+    const int n=snprintf(line+used,sizeof line-used,format,values...);
+    if(n>0)used+=size_t(n)<sizeof line-used?size_t(n):sizeof line-used-1;
+  };
+  add("busy_us %llu low_busy_us %llu submits %u bursts %u low_submits %u ms_at_mhz",(unsigned long long)(v.busyNs/1000),
+      (unsigned long long)(v.lowBusyNs/1000),v.submits,v.bursts,v.lowSubmits);
+  for(unsigned i=0;i<v.levels;++i)add(" %u:%llu",v.level[i].mhz,(unsigned long long)(v.level[i].ns/1000000));
+  add("%s","\n");
+  return SYSCTL_OUT(req,line,used+1);
 }
 void registerGpuBusy()
 {
@@ -1106,7 +1111,7 @@ void registerGpuBusy()
   oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
   oid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
   oid.oid_name="sm8750_gpu_busy";oid.oid_handler=sysctlGpuBusy;oid.oid_fmt="A";
-  oid.oid_descr="GPU busy time (all, at the lowest level), submissions, bursts, burst submissions at the lowest level";
+  oid.oid_descr="GPU busy time (all, at the lowest level), submissions, bursts, burst submissions at the lowest level, time at each clock (0: asleep)";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
 void registerGpuMemory()
@@ -1585,27 +1590,6 @@ void run(void *, wait_result_t)
 }
 }  // namespace
 
-namespace {
-int sysctlGpuDeadlineBoost(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-  int value = int(adreno830_dcvs_deadline_boost_enabled());
-  const int err = sysctl_handle_int(oidp, &value, 0, req);
-  if (err || !req->newptr) return err;
-  if (value != 0 && value != 1) return EINVAL;
-  adreno830_dcvs_set_deadline_boost(uint32_t(value));
-  return 0;
-}
-void registerGpuDeadlineBoost()
-{
-  static struct sysctl_oid oid;
-  oid.oid_parent = &sysctl__machdep_children; oid.oid_number = OID_AUTO;
-  oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  oid.oid_name = "sm8750_gpu_deadline_boost"; oid.oid_handler = sysctlGpuDeadlineBoost; oid.oid_fmt = "I";
-  oid.oid_descr = "Display fence deadline GPU clock and bus boost (0/1)";
-  oid.oid_version = SYSCTL_OID_VERSION; sysctl_register_oid(&oid);
-}
-}  // namespace
-
 class Sm8750Gpu : public IOService {
   OSDeclareDefaultStructors(Sm8750Gpu)
 public:
@@ -1691,7 +1675,6 @@ bool Sm8750Gpu::start(IOService *provider)
   }
   gCeilingLock = IOLockAlloc();
   registerGpuControls();
-  registerGpuDeadlineBoost();
   setProperty("sm8750-gpu-ceiling-clients", sm8750gpu::kCeilingClients, 32);   // docs/policy.md §5.3: one slot per caller
   suspendConfigure(gLevel);
   if (gSuspendConfig.enabled) {
@@ -1755,9 +1738,14 @@ extern "C" int sm8750_gpu_frame_wait(GpuFrame *frame)
 {
   GpuDevice *device = GpuPublished();
   if (!device) return kIOReturnNotReady;
-  IOReturn status = GpuLegacyInterface().wait(frame->swap, frame->deadline, frame->wanted, &frame->fence);
+  GpuRun run{};
+  IOReturn status = GpuLegacyInterface().wait(frame->swap, frame->deadline, &run);
   for (const void *surface : frame->surfaces)
-    if (surface && status == kIOReturnSuccess) status = device->waitSurface(surface, frame->deadline, frame->wanted, &frame->fence);
+    if (surface && status == kIOReturnSuccess) status = device->waitSurface(surface, frame->deadline, &run);
+  frame->fence = run.seq;
+  frame->done = run.done;
+  if (status == kIOReturnSuccess && frame->wanted && run.done)
+    adreno830_dcvs_frame(a830AbsToNs(run.since), a830AbsToNs(run.done), a830AbsToNs(frame->wanted), a830AbsToNs(frame->period));
   return status == kIOReturnAborted ? kIOReturnNotResponding : status;
 }
 

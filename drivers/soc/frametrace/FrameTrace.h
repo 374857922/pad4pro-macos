@@ -22,15 +22,12 @@ enum {
   kErhaiTraceGpuRetireWork = 5,   // a: completed fence, b: interrupt-to-work us, c: work us
   kErhaiTraceGpuSubmitState = 6,  // a: fence, b: phase | IFPC << 4 | DCVS idle << 5 | woke << 6 | RPMh state << 8 | GX clk << 16 | level << 24,
                                   // c: acquire us [19:0] | wptr retries << 20
-  kErhaiTraceGpuDeadline = 7,     // c[3:0] 0 armed (a: fence, b: us to the deadline, c: us to the trigger << 8),
-                                  // 1 fired (a: fence, b: target MHz, c: old level << 8 | new level << 16 | bus << 24),
-                                  // 2 expired (b: MHz handed back to, c: boost level << 8 | next level << 16)
-  kErhaiTraceGpuIdleExit = 8,     // a: submit-to-vote us, b: idle window ms, c: old level | new level << 8 | bus << 16 | closed window << 24
-  // 9..15: free for GPU kinds
+  kErhaiTraceGpuFrame = 7,        // a: MHz, b: us the GPU worked on a frame, c: us it had until the display needed the frame
+  // 8..15: free for GPU kinds
   // Display ring (NativeGopDisplay, 16..31)
   kErhaiTraceSwapSubmit = 16,   // a: swap id (IOMobileFramebuffer swap_submit, before the family's fence gate)
   kErhaiTraceSwapProgram = 17,  // a: swap id, b: 0, c: content generation (low 32 bits)
-  kErhaiTraceFenceDone = 18,    // a: content, b: the last GPU fence waited for (0: none), c: bit0 the GPU finished the frame, bit1 GPU
+  kErhaiTraceFenceDone = 18,    // a: content, b: the GPU fence of the frame's last job (0: unknown), c: bit0 the GPU finished the frame, bit1 GPU
                                 // answered, bit2 b is a fence, bit3 refresh job
   kErhaiTraceFlipRequest = 19,  // a: content (Sm8750Dpu flip call starts)
   kErhaiTraceFlipDone = 20,     // a: content, b: Sm8750Dpu result | latched << 16, c: flush-to-latch us (the call returned)
