@@ -83,7 +83,7 @@ public:
     void run();
 
     /* Hooks (lock-free, interrupt-safe). */
-    void noteSubmit();                  /* every submission */
+    void noteSubmit();                  /* the GPU got jobs, from a submission or from what let earlier ones go */
     void noteInput();                   /* touch, pen, key, trackpad: the boost and the slumber pre-wake */
     /* A frame the display wanted by due, or else a refresh period later; since and done as in GpuRun. From the display's thread. */
     void noteFrame(uint64_t since,uint64_t done,uint64_t due,uint64_t period);
@@ -211,7 +211,7 @@ extern volatile uint32_t pagani_screen_state;
  *    control's or the power profile's, holds the GPU below its knob ceiling), A830ThermalEmergency (the sensor zone is critical:
  *    105 C until below 100 C; reported only, the decision is the thermal control's). While the GPU sleeps, is being recovered
  *    or is lost, the flags are 0 and the last temperature stays.
- *  - adreno830_cpu_hint: a free-running count of accepted GPU submissions (adreno830_status.submits); a change means GPU
+ *  - adreno830_cpu_hint: a free-running count of the times the GPU got jobs (adreno830_status.submits); a change means GPU
  *    work, and the CPU governor then keeps a mid level for 100 ms. */
 enum : uint32_t {A830ThermalValid=1u<<0,A830ThermalLimiting=1u<<1,A830ThermalEmergency=1u<<2};
 int32_t adreno830_thermal_state(uint32_t *flags);

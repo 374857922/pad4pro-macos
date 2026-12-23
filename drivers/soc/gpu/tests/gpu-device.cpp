@@ -447,6 +447,21 @@ static void fairness()
     CHECK(rig.ran.size()==11 && std::find(rig.ran.begin(),rig.ran.end(),1u)-rig.ran.begin()<=2);
 }
 
+/* The governor hears of a job when the GPU gets it, whoever let it go. */
+static void governor()
+{
+    Rig rig;
+    Client a(rig);
+    const auto q=a.queue();
+    const auto e=a.event();
+    a.submit(q.handle,{{a.ib(1)},{},{{e.handle,1}}});
+    CHECK(!rig.placed);
+    CHECK(!rig.device.signal(a.c,{e.handle,1}));
+    CHECK(rig.placed==1);
+    rig.run();
+    CHECK(rig.placed==1);
+}
+
 static void limits()
 {
     Rig rig(UINT64_C(4)<<20,UINT64_C(1)<<20);

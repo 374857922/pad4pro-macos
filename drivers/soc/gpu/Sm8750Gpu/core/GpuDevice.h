@@ -14,7 +14,7 @@ struct GpuServices {
     IOReturn (*acquire)(void *);
     void (*release)(void *);
     bool (*awake)(void *);                             /* acquire would not have to wait */
-    void (*submitted)(void *);                         /* a job was submitted: the governor's sign of work */
+    void (*placed)(void *);                            /* the GPU got jobs: the governor's sign of work */
     bool (*polled)(void *);                            /* no fence interrupt comes */
     void (*ring_failed)(void *);                       /* the ring takes nothing until a recovery */
     void (*log)(const char *line);

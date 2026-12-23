@@ -71,6 +71,7 @@ public:
     GpuDevice device;
     bool asleep=false,down=false,polled=false;
     int holders=0,ring_failures=0,pages_done=0;
+    unsigned placed=0;                                 /* times the governor heard of work */
     std::function<void()> recovering;                  /* set: a recovery has the GPU, which still runs until this was called */
     uint64_t cp_ahead=0;                               /* the CP's always-on counter at 0 of the CPU's clock */
     uint64_t counter(uint64_t at) const {return at*12/625+cp_ahead;}   /* 19.2 MHz against this host's nanoseconds */
@@ -115,7 +116,8 @@ public:
         GpuDeviceConfig config{};
         config.ring=&ring;config.space=&space;config.output_bits=36;config.render_reserve=reserve;
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
-        config.services={this,acquire,releasePower,[](void *c) {return !self(c)->asleep;},[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
+        config.services={this,acquire,releasePower,[](void *c) {return !self(c)->asleep;},[](void *c) {++self(c)->placed;},
+            [](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
             [](const char *line) {current()->lines.push_back(line);},
             look,nullptr,nullptr,nullptr,map,[](IOMemoryMap *m) {delete m;},[](void *page) {std::free(page);++current()->pages_done;}};
         GpuSurfaceCachesStart(&device,this,&config.services);

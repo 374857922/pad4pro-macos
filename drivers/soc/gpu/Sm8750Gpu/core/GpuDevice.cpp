@@ -351,7 +351,6 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
     /* The caller goes on with its next frame while a surface's pages come or the GPU wakes. */
     if(config_.services.awake(config_.services.context))drive();
     else a830CallEnter(worker_);
-    config_.services.submitted(config_.services.context);
     const uint64_t done=a830Now();
     const auto us=[](uint64_t ticks) {return uint32_t(a830AbsToNs(ticks)/1000);};
     if(const uint32_t took=us(done-began);submits_.add(took)) {
@@ -369,12 +368,14 @@ void GpuDevice::drive()
     const GpuServices &services=config_.services;
     if(services.acquire(services.context))return;      /* whatever ends that calls retired() */
     IOReturn status;
+    bool placed;
     {
         GpuHeld held(lock_);
         config_.space->settle();
-        status=scheduler_.place();
+        status=scheduler_.place(&placed);
     }
     services.release(services.context);
+    if(placed)services.placed(services.context);
     if(status)services.ring_failed(services.context);
 }
 void GpuDevice::retireLocked(GpuJob *job)

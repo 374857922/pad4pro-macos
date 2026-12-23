@@ -47,8 +47,8 @@ public:
     bool init(NativeAdrenoRing *);
     void add(GpuJob *job) {pending_.add(job);}
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
-    /* Puts every job that can run on the ring. The GPU is held awake. */
-    IOReturn place();
+    /* Puts every job that can run on the ring; placed: whether there was one. The GPU is held awake. */
+    IOReturn place(bool *placed);
     void halt(bool halted) {halted_=halted;}
     /* Any context, the fence interrupt's included: publishes what the ring finished; whether that was anything. */
     bool complete();
