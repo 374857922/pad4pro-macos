@@ -873,8 +873,9 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   return true;
 }
 
-template <class Output, class Engine>
-static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, bool live, Sm8750DpuVsyncRequest *r)
+// serving(): whether the output's vsync interrupt may be enabled, asked under the lock its stop takes.
+template <class Output, class Engine, class Serving>
+static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, Serving serving, Sm8750DpuVsyncRequest *r)
 {
   IOReturn result = kIOReturnSuccess;
   const auto quiet = [&] {
@@ -885,7 +886,9 @@ static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, bool live, Sm8750DpuV
       storeVsync<Output>(engine, false);
     }
   };
+  const bool irqLive = hw.irqLive();
   hw.withIntrLock([&] {
+    const bool live = irqLive && serving();
     switch (r->op) {
       case kSm8750DpuVsyncRegister:
         hw.vsync.callback = r->callback;
@@ -926,8 +929,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
   }
 #if SM8750_DPU_EXTERNAL
   if (r->output == kSm8750DpuExternal) {
-    const bool live = gExternal.state == flip::State::ready && gExternalHw.irqLive();
-    *result = vsyncRequest<flip::ExternalOutput>(gExternal, gExternalHw, live, r);
+    *result = vsyncRequest<flip::ExternalOutput>(gExternal, gExternalHw, externalRunning, r);
     return true;
   }
 #endif
@@ -935,8 +937,8 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
     *result = kIOReturnBadArgument;
     return true;
   }
-  const bool live = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE) && gHw.irqLive();
-  *result = vsyncRequest<flip::PanelOutput>(gFlipper, gHw, live, r);
+  const auto serving = [] { return __atomic_load_n(&gServing, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE); };
+  *result = vsyncRequest<flip::PanelOutput>(gFlipper, gHw, serving, r);
   return true;
 }
 

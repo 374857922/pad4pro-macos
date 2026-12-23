@@ -1517,6 +1517,7 @@ class Flipper {
     st = {};
     irqClear(Out::kVsync | Out::kUnderrun);
     baseEn = Out::kUnderrun;
+    hw.withIntrLock([&] { vblank = {}; });   // as the enables below have it
     writeEn(baseEn);
     state = State::ready;
     return true;

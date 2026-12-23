@@ -400,6 +400,27 @@ static void testTrouble()
   CHECK(!none.out.start(t, kExternalMixer) && none.dpu.frames1 == 0);
 }
 
+// The client keeps the vsync interrupt on for as long as it draws, on every plug.
+static void testVsync()
+{
+  Pair p;
+  const auto activity = [&p] {   // DpuFlip.cpp vsyncRequest
+    if (p.out.vblank.activity(6)) p.out.irqEnable(p.out.intrEn |= ExternalOutput::kVsync);
+  };
+  const auto vsyncs = [&] {
+    const uint64_t since = p.ext.vsyncSeq;
+    for (unsigned i = 0; i < 20; ++i) {
+      activity();
+      p.run(1);
+    }
+    return p.ext.vsyncSeq - since;
+  };
+  CHECK(p.out.start(k1440p60, kExternalMixer) && vsyncs() >= 20);
+  CHECK(p.out.stop());
+  activity();   // one that came late
+  CHECK(p.out.start(k1440p60, kExternalMixer) && vsyncs() >= 20);
+}
+
 // The panel takes the same stores in the same order whether the output is on, off or on its way.
 static void testPanel()
 {
@@ -441,6 +462,7 @@ int main()
   testMode(k2160p60, 2);
   testMode(k1440p144, 2);
   testTrouble();
+  testVsync();
   testPanel();
   if (!failures) std::printf("Sm8750Dpu external output host tests: all passed\n");
   return failures != 0;
