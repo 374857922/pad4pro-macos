@@ -396,9 +396,9 @@ Value coherentStore(const Call &c) {
     return {};
 }
 
-Value copyMemory(const Call &c) {
+template <bool overlapping> Value copyMemory(const Call &c) {
     auto &m = llvm::cast<llvm::CallBase>(c.call);
-    c.t.copy(c.operand(0), c.operand(1), c.immediate(2), m.getParamAlign(0).valueOrOne().value(), m.getParamAlign(1).valueOrOne().value());
+    c.t.copy(c.operand(0), c.operand(1), c.immediate(2), m.getParamAlign(0).valueOrOne().value(), m.getParamAlign(1).valueOrOne().value(), overlapping);
     return {};
 }
 Value fillMemory(const Call &c) {
@@ -543,7 +543,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
-        {"memcpy", copyMemory}, {"memmove", copyMemory}, {"memset", fillMemory},
+        {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
 
         // function pointers
         {"get_function_pointer_visible_function_table", functionPointer}, {"is_null_visible_function_table", isZero}, {"get_null_visible_function_table", zeroOf},

@@ -69,7 +69,7 @@ public:
     unsigned access(const llvm::Value *pointer, uint64_t bytes);          // what is known of all memory it leads to
     Value load(nir_deref_instr *, llvm::Type *, unsigned access);
     void store(nir_deref_instr *, llvm::Type *, const Value &, unsigned access);
-    void copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign);
+    void copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign, bool overlapping);
     void fill(const llvm::Value *to, uint8_t byte, uint64_t bytes, unsigned align);
 
     // stage_io.cpp
@@ -108,6 +108,7 @@ private:
     bool inShader(const llvm::Value *pointer);         // whether it leads to the shader's own memory
     nir_variable_mode mode(const llvm::Value *pointer);
     nir_constant *initializer(const llvm::Constant *);
+    void repeat(unsigned count, llvm::function_ref<void(nir_def *)>);
     void lowerMemory();
     bool readTable(nir_builder *, nir_intrinsic_instr *);
 

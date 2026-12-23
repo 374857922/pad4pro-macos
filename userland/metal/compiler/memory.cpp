@@ -247,49 +247,107 @@ void Translator::store(nir_deref_instr *d, llvm::Type *t, const Value &v, unsign
     nir_store_deref_with_access(&b, d, x, nir_component_mask(x->num_components), gl_access_qualifier(access));
 }
 
-void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign) {
-    auto *byte = llvm::Type::getInt8Ty(module.getContext());
-    auto side = [&](const llvm::Value *p, unsigned align) {
-        auto *d = asDeref(def(p));
-        return d && (d->modes & named) ? d : deref(p, byte, align);
-    };
-    nir_memcpy_deref_with_access(&b, side(to, toAlign), side(from, fromAlign), nir_imm_int(&b, bytes), gl_access_qualifier(0),
-                                 gl_access_qualifier(access(from, bytes)));
+// Longer than this, clears and copies become loops: the back end's time grows with the square of the instructions. The system's own
+// shaders stay below it.
+constexpr unsigned mostPieces = 64, mostBytes = 16 * mostPieces;
+
+// For each number below count, in turn.
+void Translator::repeat(unsigned count, llvm::function_ref<void(nir_def *)> body) {
+    if (count <= mostPieces) {
+        for (unsigned n = 0; n < count; ++n) body(nir_imm_int(&b, n));
+        return;
+    }
+    auto *counter = nir_local_variable_create(impl, glsl_uint_type(), "counter");
+    nir_block *again = block(), *after = block();
+    nir_store_var(&b, counter, nir_imm_int(&b, 0), 1);
+    nir_goto(&b, again);
+    b.cursor = nir_after_block(again);
+    nir_def *n = nir_load_var(&b, counter), *next = nir_iadd_imm(&b, n, 1);
+    body(n);
+    nir_store_var(&b, counter, next, 1);
+    nir_goto_if(&b, again, nir_ult_imm(&b, next, count), after);
+    b.cursor = nir_after_block(after);
 }
 
-// Clears the leading members of an aggregate that make up exactly this many bytes.
-static bool clear(nir_builder *b, nir_deref_instr *d, uint64_t bytes) {
+// So many bytes as an array of the largest elements that the alignment allows, up to four words.
+static llvm::ArrayType *piecesOf(llvm::LLVMContext &context, uint64_t bytes, unsigned align) {
+    const unsigned size = 1u << std::countr_zero(bytes | (align < 4 ? align : 16));
+    llvm::Type *piece = llvm::IntegerType::get(context, 8 * std::min(size, 4u));
+    if (size > 4) piece = llvm::FixedVectorType::get(piece, size / 4);
+    return llvm::ArrayType::get(piece, bytes / size);
+}
+
+static nir_deref_instr *element(nir_builder *b, nir_deref_instr *array, nir_def *n) { return nir_build_deref_array(b, array, nir_u2uN(b, n, array->def.bit_size)); }
+
+void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign, bool overlapping) {
+    const auto reads = gl_access_qualifier(access(from, bytes));
+    overlapping &= to->getType() == from->getType();   // else in different memory
+    auto *pieces = piecesOf(module.getContext(), bytes, std::min(toAlign, fromAlign));
+    // Mesa finds the variables' own types behind a copy, which keeps private ones out of memory.
+    if (!overlapping && bytes <= mostBytes) {
+        auto *byte = llvm::Type::getInt8Ty(module.getContext());
+        auto side = [&](const llvm::Value *p, unsigned align) {
+            auto *d = asDeref(def(p));
+            return d && (d->modes & named) ? d : deref(p, byte, align);
+        };
+        nir_memcpy_deref_with_access(&b, side(to, toAlign), side(from, fromAlign), nir_imm_int(&b, bytes), gl_access_qualifier(0), reads);
+        return;
+    }
+    auto *target = deref(to, pieces, toAlign), *source = deref(from, pieces, fromAlign);
+    const unsigned count = pieces->getNumElements();
+    // From the end where the target lies above the source, so that nothing is written before it is read.
+    nir_def *fromEnd = overlapping ? nir_ult(&b, &source->def, &target->def) : nir_imm_false(&b);
+    repeat(count, [&](nir_def *n) {
+        n = nir_bcsel(&b, fromEnd, nir_isub_imm(&b, count - 1, n), n);
+        nir_store_deref(&b, element(&b, target, n), nir_load_deref_with_access(&b, element(&b, source, n), reads), ~0);
+    });
+}
+
+// Clears the members that make up the bytes from start to end. False when those cut through one.
+static bool clear(nir_builder *b, nir_deref_instr *d, int64_t start, int64_t end) {
     auto *g = d->type;
-    if (glsl_type_is_struct(g)) {
-        for (unsigned i = 0; i < glsl_get_length(g) && glsl_get_struct_field_offset(g, i) < bytes; ++i) {
-            uint64_t end = i + 1 < glsl_get_length(g) ? glsl_get_struct_field_offset(g, i + 1) : bytes, start = glsl_get_struct_field_offset(g, i);
-            if (!clear(b, nir_build_deref_struct(b, d, i), std::min(bytes, end) - start)) return false;
+    const bool structure = glsl_type_is_struct(g);
+    if (structure || glsl_type_is_array(g)) {
+        const unsigned count = glsl_get_length(g);
+        auto offset = [&](unsigned i) { return i == count ? end : structure ? glsl_get_struct_field_offset(g, i) : int64_t(i) * glsl_get_explicit_stride(g); };
+        for (unsigned i = 0; i < count; ++i) {
+            const int64_t at = offset(i), from = std::max(start, at), to = std::min(end, offset(i + 1));
+            if (from < to && !clear(b, structure ? nir_build_deref_struct(b, d, i) : nir_build_deref_array_imm(b, d, i), from - at, to - at)) return false;
         }
         return true;
     }
-    if (glsl_type_is_array(g)) {
-        const uint64_t stride = glsl_get_explicit_stride(g);
-        for (uint64_t at = 0, i = 0; at < bytes && i < glsl_get_length(g); at += stride, ++i)
-            if (!clear(b, nir_build_deref_array_imm(b, d, i), std::min(bytes - at, stride))) return false;
-        return true;
-    }
-    const unsigned lanes = glsl_get_vector_elements(g);
-    if (bytes < lanes * glsl_get_bit_size(g) / 8) return false;
+    const unsigned lanes = glsl_get_vector_elements(g), size = std::max(1u, lanes * glsl_get_bit_size(g) / 8);
+    if (start >= size) return true;                    // padding
+    if (start || end < size) return false;
     nir_store_deref(b, d, nir_imm_zero(b, lanes, glsl_get_bit_size(g)), nir_component_mask(lanes));
     return true;
 }
 
+// Clears private memory by the types of the variable it belongs to, which keeps that out of memory.
+static bool clearMembers(nir_builder *b, nir_deref_instr *d, int64_t bytes) {
+    int64_t start = 0;                                 // of the bytes, in what d leads to
+    while (d && d->deref_type != nir_deref_type_var) {
+        auto *whole = nir_deref_instr_parent(d);
+        if (d->deref_type == nir_deref_type_struct) start += glsl_get_struct_field_offset(whole->type, d->strct.index);
+        else if (d->deref_type != nir_deref_type_cast) {
+            const int64_t stride = nir_deref_instr_array_stride(d);
+            if (nir_src_is_const(d->arr.index)) start += nir_src_as_int(d->arr.index) * stride;
+            else if (start >= 0 && start + bytes <= stride) break;
+            else return false;
+        }
+        d = whole;
+    }
+    return d && clear(b, d, start, start + bytes);
+}
+
 void Translator::fill(const llvm::Value *to, uint8_t byte, uint64_t bytes, unsigned align) {
     auto *d = asDeref(def(to));
-    if (!byte && d && (d->modes & shaderMemory) && clear(&b, d, bytes)) return;
-    auto &context = module.getContext();
-    const unsigned unit = std::min(align, 4u);
-    auto *cell = llvm::IntegerType::get(context, unit * 8);
-    auto *cells = deref(to, llvm::ArrayType::get(cell, bytes / unit), align);
-    nir_def *value = nir_imm_intN_t(&b, 0x0101010101010101ull * byte, unit * 8);
-    for (uint64_t i = 0; i < bytes / unit; ++i) nir_store_deref(&b, nir_build_deref_array_imm(&b, cells, i), value, 1);
-    for (uint64_t at = bytes / unit * unit; at < bytes; ++at)
-        nir_store_deref(&b, nir_build_deref_array_imm(&b, deref(to, llvm::ArrayType::get(llvm::Type::getInt8Ty(context), bytes)), at), nir_imm_intN_t(&b, byte, 8), 1);
+    if (!byte && bytes <= mostBytes && d && (d->modes & shaderMemory) && clearMembers(&b, d, bytes)) return;
+    auto *pieces = piecesOf(module.getContext(), bytes, align);
+    auto *cells = deref(to, pieces, align);
+    auto *g = glsl_get_array_element(cells->type);
+    nir_def *value = nir_replicate(&b, nir_imm_intN_t(&b, 0x0101010101010101ull * byte, glsl_get_bit_size(g)), glsl_get_vector_elements(g));
+    repeat(pieces->getNumElements(), [&](nir_def *n) { nir_store_deref(&b, element(&b, cells, n), value, ~0); });
 }
 
 // ---- lowering
