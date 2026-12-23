@@ -700,6 +700,46 @@ static void aJobEndsWhereACommandBufferDoes(Queue *queue) {
     destroy(target);
 }
 
+// Jobs without streams, in front of the commands' and behind it, take the names that one job has no room for.
+static void aSubmissionNamesAnyNumberOfSurfaces(Queue *queue) {
+    std::vector<Allocation> surfaces(600);
+    std::vector<SurfaceUse> uses;
+    for (Allocation &surface : surfaces) {
+        CHECK(!importSurface(device, uint32_t(100 + uses.size()), &surface));
+        uses.push_back({surface.memory, uses.size() % 3 == 0});
+    }
+    Event *event = makeEvent(device, 0);
+    const EventPoint waits[] = {{event, 0}}, signals[] = {{event, 7}};
+    const size_t before = fake::jobs.size();
+    VkCommandBuffer buffer = commands();
+    CHECK(vkEndCommandBuffer(buffer) == VK_SUCCESS);
+    CHECK(submit(device, queue, {&buffer, 1}, uses, waits, signals) == fake::jobs.back().value);
+    CHECK(fake::jobs.back().signals.size() == 1 && value(event) == 7);
+    std::vector<GpuSurfaceUse> front, back;
+    size_t waited = 0;
+    bool ran = false;
+    for (size_t i = before; i < fake::jobs.size(); i++) {
+        const fake::Job &job = fake::jobs[i];
+        waited += job.waits.size();
+        if (!job.ibs.empty()) {
+            CHECK(!ran && waited == 1 && front.size() == uses.size());
+            ran = true;
+        }
+        auto &named = ran ? back : front;
+        named.insert(named.end(), job.surfaces.begin(), job.surfaces.end());
+    }
+    CHECK(ran && waited == 1 && back.size() == uses.size());
+    for (size_t i = 0; i < uses.size(); i++) {
+        const uint64_t bo = fake::find(surfaces[i].address)->handle;
+        CHECK(front[i].bo == bo && front[i].access == GpuSurfaceRead);
+        CHECK(back[i].bo == bo && back[i].access == (i % 3 ? GpuSurfaceRead : GpuSurfaceRead | GpuSurfaceWrite));
+    }
+    recycle(device, buffer);
+    freeEvent(device, event);
+    for (const Allocation &surface : surfaces)
+        free(device, surface);
+}
+
 static void waitingReadsMemoryFirst(Queue *queue) {
     VkCommandBuffer buffer = commands();
     const uint64_t done = run(queue, buffer);
@@ -716,12 +756,6 @@ static void waitingReadsMemoryFirst(Queue *queue) {
     CHECK(wait(device, queue, next, UINT64_MAX) && newestFault(queue) == next);
     other.join();
     recycle(device, buffer);
-
-    Allocation surface;
-    CHECK(!importSurface(device, 1, &surface));
-    const std::vector<SurfaceUse> tooMany(300, SurfaceUse{surface.memory, false});
-    CHECK(!submit(device, queue, {}, tooMany, {}, {}));
-    free(device, surface);
 
     fake::refuseSubmit = true;
     buffer = commands();
@@ -812,6 +846,7 @@ int main(int, char **arguments) {
     theShaderSeesTheThreadgroup(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);
+    aSubmissionNamesAnyNumberOfSurfaces(queue);
     waitingReadsMemoryFirst(queue);
     withoutCommandsAJobIsItsWaits(queue);
     eventsCrossProcesses();

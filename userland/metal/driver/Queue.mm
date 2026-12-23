@@ -22,7 +22,7 @@ struct QueueTimeline {
 };
 
 struct Submitted {
-    uint64_t first, value;                             // the queue's values of its first and its last submission
+    uint64_t first, value;                             // the queue's values of its first and its last job
     AdrenoCommandBuffer *commandBuffer;
     NSError *_Nullable refusal;                        // of the kernel's
 
@@ -67,6 +67,7 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
     adreno::Queue *_queue;
     std::shared_ptr<QueueRetirement> _retirement;
     std::atomic<uint32_t> _submissionsWanted;
+    uint64_t _submitted;                               // the value of the last job
     NSUInteger _priority, _backgroundPriority;
     NSMutableSet<AdrenoResidencySet *> *_residencySets;
 }
@@ -117,7 +118,7 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
     return YES;
 }
 
-// A submission has room for few, so each surface is named once.
+// Each surface once.
 - (void)nameSurfacesOf:(AdrenoCommandBuffer *)commandBuffer in:(std::vector<adreno::SurfaceUse> &)uses {
     const auto name = [&](AdrenoMemory *memory, bool written) {
         if (!memory->_surface) return;
@@ -142,6 +143,7 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
     } batch;
     const uint64_t start = mach_absolute_time();
     const auto submit = [&] {
+        const uint64_t first = _submitted + 1;
         const uint64_t value = adreno::submit(_device->_gpu, _queue, batch.commands, batch.surfaces, batch.waits, batch.signals);
         NSError *refusal = nil;
         if (!value) {
@@ -151,7 +153,7 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
             for (const adreno::EventPoint &point : batch.signals) adreno::signal(_device->_gpu, point.event, point.value);
         }
         for (Submitted &one : batch.finished) {
-            if (!one.first) one.first = value;
+            if (!one.first) one.first = first;
             one.value = one.commandBuffer->_value = value;
             one.refusal = refusal;
         }
@@ -161,17 +163,17 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
         if (!value)                                    // which no completed value will tell anyone of
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), [retirement = _retirement] { retirement->finishDone(); });
         batch = {};
-        return value;
+        if (value) _submitted = value;
+        return refusal;
     };
     for (NSUInteger i = 0; i < count; i++) {
         AdrenoCommandBuffer *commandBuffer = (AdrenoCommandBuffer *)commandBuffers[i];
         [commandBuffer close];
-        uint64_t first = 0;                            // the value of its first submission, when it takes several
+        uint64_t first = 0;                            // the value of its first job, when it takes several submissions
         bool named = false;                            // the batch has its surfaces
         const auto submitPart = [&] {
-            const uint64_t value = submit();
-            if (!value) [commandBuffer fail:@"the GPU did not take the work"];
-            if (!first) first = value;
+            if (!first) first = _submitted + 1;
+            if (NSError *refusal = submit()) [commandBuffer failWith:refusal];
             named = false;
         };
         for (size_t s = 0; s < commandBuffer->_segments.size(); s++) {

@@ -127,9 +127,46 @@ static void submit_add_bind(struct tu_device *, void *, struct tu_sparse_vma *, 
     UNREACHABLE("no sparse binding: has_sparse is false");
 }
 
+static_assert(sizeof(GpuIb) == sizeof(GpuSurfaceUse) && sizeof(GpuIb) == sizeof(GpuPoint));
+constexpr size_t jobRoom = (GpuMaxInput - sizeof(GpuSubmit)) / sizeof(GpuIb);     // streams and names together
+
 template <class T>
 static char *append(char *to, std::span<const T> items) {
     return std::copy_n(reinterpret_cast<const char *>(items.data()), items.size_bytes(), to);
+}
+
+static VkResult submit_job(struct tu_darwin_queue *queue, std::span<const GpuIb> ibs, std::span<const GpuSurfaceUse> surfaces,
+                           std::span<const GpuPoint> waits, std::span<const GpuPoint> signals) {
+    alignas(GpuSubmit) char message[GpuMaxInput];
+    *reinterpret_cast<GpuSubmit *>(message) = {
+        .queue = queue->kernel.handle, .ibs = uint16_t(ibs.size()), .surfaces = uint16_t(surfaces.size()),
+        .waits = uint16_t(waits.size()), .signals = uint16_t(signals.size()),
+    };
+    const char *end = append(append(append(append(message + sizeof(GpuSubmit), ibs), surfaces), waits), signals);
+    GpuSubmitted done;
+    if (kern_return_t failed = kernel::call(GpuMethodSubmit, message, end - message, &done, sizeof(done)))
+        return vk_errorf(queue->tu.device, VK_ERROR_DEVICE_LOST, "submission refused: %#x", failed);
+    queue->value = done.value;
+    return VK_SUCCESS;
+}
+
+template <class T>
+static std::span<const T> take(std::span<const T> &from, size_t most) {
+    const auto taken = from.first(std::min(most, from.size()));
+    from = from.subspan(taken.size());
+    return taken;
+}
+
+// As many jobs without streams as the names need.
+static VkResult submit_names(struct tu_darwin_queue *queue, std::span<const GpuSurfaceUse> surfaces, std::span<const GpuPoint> waits,
+                             std::span<const GpuPoint> signals) {
+    VkResult result = VK_SUCCESS;
+    while (result == VK_SUCCESS && !(surfaces.empty() && waits.empty() && signals.empty())) {
+        const auto named = take(surfaces, jobRoom);
+        const auto waited = take(waits, jobRoom - named.size());
+        result = submit_job(queue, {}, named, waited, take(signals, jobRoom - named.size() - waited.size()));
+    }
+    return result;
 }
 
 static VkResult queue_submit(struct tu_queue *tu, void *submit, struct vk_sync_wait *, uint32_t, struct vk_sync_signal *, uint32_t,
@@ -137,34 +174,34 @@ static VkResult queue_submit(struct tu_queue *tu, void *submit, struct vk_sync_w
     auto *queue = container_of(tu, struct tu_darwin_queue, tu);
     const auto *streams = static_cast<Streams *>(submit);
     const std::span<const GpuIb> ibs = streams->ibs;
+    std::span<const GpuSurfaceUse> surfaces = queue->surfaces;
+    std::span<const GpuPoint> waits = queue->waits, signals = queue->signals;
 
-    alignas(GpuSubmit) char message[GpuMaxInput];
-    static_assert(sizeof(GpuIb) == sizeof(GpuSurfaceUse) && sizeof(GpuIb) == sizeof(GpuPoint));
-    const size_t room = (sizeof(message) - sizeof(GpuSubmit)) / sizeof(GpuIb);
-    const size_t named = queue->surfaces.size() + queue->waits.size() + queue->signals.size();
+    // Names that would leave little room for streams go around them: in front to wait for earlier writes, and behind for others to wait
+    // for these.
+    const bool around = surfaces.size() + waits.size() + signals.size() > jobRoom / 2;
+    if (around) {
+        std::vector<GpuSurfaceUse> read(surfaces.begin(), surfaces.end());
+        for (GpuSurfaceUse &use : read)
+            use.access = GpuSurfaceRead;
+        if (VkResult result = submit_names(queue, read, waits, {}))
+            return result;
+        surfaces = {};
+        waits = signals = {};
+    }
 
     size_t first = 0;
     do {
-        const size_t end = named < room ? end_of_job(*streams, first, room - named) : first;
+        const size_t end = end_of_job(*streams, first, jobRoom - surfaces.size() - waits.size() - signals.size());
         const bool last = end == ibs.size();
-        if (named > room || (end == first && !last))
-            return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "%zu streams with %zu surfaces and events are more than a job holds",
-                             ibs.size() - first, named);
-        const std::span<const GpuPoint> waits = first == 0 ? queue->waits : std::span<const GpuPoint>();
-        const std::span<const GpuPoint> signals = last ? queue->signals : std::span<const GpuPoint>();
-        *reinterpret_cast<GpuSubmit *>(message) = {
-            .queue = queue->kernel.handle, .ibs = uint16_t(end - first), .surfaces = uint16_t(queue->surfaces.size()),
-            .waits = uint16_t(waits.size()), .signals = uint16_t(signals.size()),
-        };
-        char *at = append(message + sizeof(GpuSubmit), ibs.subspan(first, end - first));
-        at = append(append(append(at, queue->surfaces), waits), signals);
-        GpuSubmitted done;
-        if (kern_return_t failed = kernel::call(GpuMethodSubmit, message, at - message, &done, sizeof(done)))
-            return vk_errorf(tu->device, VK_ERROR_DEVICE_LOST, "submission refused: %#x", failed);
-        queue->value = done.value;
+        if (end == first && !last)
+            return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "a command buffer among %zu streams is more than a job holds", ibs.size() - first);
+        if (VkResult result = submit_job(queue, ibs.subspan(first, end - first), surfaces, waits, last ? signals : std::span<const GpuPoint>()))
+            return result;
+        waits = {};
         first = end;
     } while (first < ibs.size());
-    return VK_SUCCESS;
+    return around ? submit_names(queue, queue->surfaces, {}, queue->signals) : VK_SUCCESS;
 }
 
 // ---- device
