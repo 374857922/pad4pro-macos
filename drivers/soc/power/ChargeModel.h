@@ -698,9 +698,6 @@ private:
         PumpRoute &r = supply.pump;
         const Script &sc = levers.script;
         const bool mine = online && r.open && r.kind == PumpWant::Pps;
-        // A transport reset keeps an unfinished script. The final acknowledgement records an
-        // accepted PPS pair immediately, before a firmware reset can discard the script state.
-        recordPpsPair();
         switch (ppsScript) {
         case PpsScript::Entry:
             if (!mine) break;
