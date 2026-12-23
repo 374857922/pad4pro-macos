@@ -669,7 +669,6 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   const bool before = gFlipper.watching();
   gFlipper.request(*r, reinterpret_cast<uintptr_t>(handoff) == kSm8750DpuFlipProducerComplete);
   const bool after = gFlipper.watching();
-  if (gFlipper.state != flip::State::ready) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
   IOLockUnlock(lock);
   if (after && !before) gWatch.kick();
   return true;
@@ -778,6 +777,7 @@ void publishWatchProperties(const WatchState &w)
   gOwner->setProperty("sm8750-dpu-latch-timeouts", w.st.latchTimeouts, 64);
   gOwner->setProperty("sm8750-dpu-late-latches", w.st.lateLatches, 64);
   gOwner->setProperty("sm8750-dpu-underruns", w.st.underruns, 64);
+  gOwner->setProperty("sm8750-dpu-smmu-faults", w.st.smmuFaults, 64);
   gOwner->setProperty("sm8750-dpu-refused-stores", w.refusedStores, 64);
   gOwner->setProperty("sm8750-dpu-cursor-ready", w.cursorReady);
   gOwner->setProperty("sm8750-dpu-cursor-flips", w.st.cursorFlips, 64);
@@ -954,20 +954,9 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
     if (!paused) gFlipper.watch();
     const bool watching = !paused && gFlipper.watching();
-    const bool failed = gFlipper.state == flip::State::failed;
-    if (failed) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
     const WatchState watched = watchState();
     IOLockUnlock(lock);
     publishWatchProperties(watched);
-    if (failed) {
-      IOLockLock(lock);
-      gFlipper.summary(true);
-      IOLockUnlock(lock);
-      snprintf(what, sizeof what, "off for the boot: %s", gFlipper.failure ? gFlipper.failure : "?");
-      publish(what);
-      stage(-8, "B1b: off for the boot (copies); the revert lines above say why");
-      return;
-    }
     gWatch.wait(seen, watching ? cfg.watchS * 1000 : 3600u * 1000);
   }
 }
