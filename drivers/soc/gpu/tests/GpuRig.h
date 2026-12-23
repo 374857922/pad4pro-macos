@@ -6,7 +6,7 @@
 #include "A830HostSched.h"
 #include "A830Regs.h"
 #include "GpuDevice.h"
-#include "GpuLegacy.h"
+#include "NativeAdrenoGpuContext.h"
 
 inline int failures;
 #define CHECK(x) do {if(!(x)) {std::printf("%s:%d: %s\n",__FILE__,__LINE__,#x);++failures;}} while(0)
@@ -71,7 +71,6 @@ public:
     NativeAdrenoRing ring;
     GpuSpace space;
     GpuDevice device;
-    GpuLegacy legacy;
     bool asleep=false,down=false,polled=false;
     int holders=0,ring_failures=0,pages_done=0;
     uint32_t hang_at=0;                                /* the CP stops in a submission that runs an IB at this address */
@@ -119,7 +118,7 @@ public:
                 if(watch) {CHECK(watch==&surface.watch);surface.watch={};}
             },map,[](IOMemoryMap *m) {delete m;},
             [](void *page) {std::free(page);++current()->pages_done;}};
-        CHECK(!device.start(config) && !legacy.start(&device));
+        CHECK(!device.start(config));
     }
 
     /* ---- the machine */

@@ -9,8 +9,7 @@ Adreno830 (github.com/Shad0w23333/Adreno830; local unixnu-research/Adreno830), m
     - only the macOS half is kept: no iPadOS IOAcceleratorES shell (NativeAdrenoAccelerator), no host-only NativeAdrenoClient and
       NativeAdrenoBoard, no archive recipe;
     - the layers above the ring and the contexts are this repository's own, in core/ (MIT): memory, address space, jobs, clients.
-      They replace NativeAdrenoMemory, SmmuMemory, Vm, Submit, UserClient and Publish. core/GpuLegacy.cpp serves the unchanged wire
-      layout of NativeAdrenoABI.h;
+      They replace NativeAdrenoMemory, SmmuMemory, Vm, Submit, UserClient, Publish and the wire layout of NativeAdrenoABI.h;
     - A830Idle.h and A830Suspend.h (MIT, this repository's): the GPU's idle power and the system suspend;
     - A830Recovery runs every job but the one that hung again, and its watchdog tells a long computation from a hang.
 

@@ -413,7 +413,6 @@ uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
     GpuHeld held(lock_);
     const GpuJob *culprit=scheduler_.rewind(blame,replayed);
     if(culprit) {
-        ++culprit->owner->skipped;
         char line[96];
         snprintf(line,sizeof line,"recovery: skipped the job of %s[%d], %u run again",culprit->owner->name,culprit->pid,*replayed);
         config_.services.log(line);

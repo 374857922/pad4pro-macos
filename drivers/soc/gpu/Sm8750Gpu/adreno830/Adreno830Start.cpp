@@ -1322,7 +1322,6 @@ IOReturn stageSmmu(Adreno830Device *d,Adreno830Failure *f)
     NativeAdrenoGpuContextConfig gpu={};
     gpu.programmer=d->smmu.programmer();gpu.bank=b->cb_gpu;gpu.asid=unsigned(b->cb_gpu)+1u;
     gpu.slot=survey.slot_gpu;gpu.lpac_slot=survey.slot_lpac;gpu.sid=b->sid_gpu;gpu.lpac_sid=b->sid_lpac;
-    gpu.pool_start=GpuPoolStart;
     if((r=d->gpu_context.bringUp(gpu,&d->gpu_report))!=kIOReturnSuccess) {
         const uint16_t bank=d->gpu_report.step==NativeAdrenoGpuContext::Lpac?A830S3Lpac:A830S3Cb0;
         return contextFailure(f,d->gpu_report,bank,r,NativeAdrenoGpuContext::Program,NativeAdrenoGpuContext::Lpac);

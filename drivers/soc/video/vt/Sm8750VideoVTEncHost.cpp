@@ -174,7 +174,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
   bool ok = false;
   if (found && enc::validEncodeSurface(v, s->geom.width, s->geom.height, s->geom.bitDepth) && !c.memory->prepare()) {
     // The client submits a frame when its GPU work is scheduled, not when it is done.
-    GpuFrame frame{{c.surface, nullptr}, {}, UINT64_MAX, 0, 0, 0, 0};
+    GpuFrame frame{{c.surface, nullptr}, UINT64_MAX, 0, 0, 0, 0};
     sm8750_gpu_frame_wait(&frame);
     sm8750video::vtsurface::lock(c, sm8750video::vtsurface::kLockReadOnly);
 #ifdef KERNEL

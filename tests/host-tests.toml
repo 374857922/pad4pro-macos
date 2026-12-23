@@ -457,14 +457,12 @@ mkdir -p "$OUT/host/IOKit" "$OUT/obj"
 for h in IOTypes.h IOReturn.h IOLib.h IOBufferMemoryDescriptor.h; do echo '#include "GpuHost.h"' > "$OUT/host/IOKit/$h"; done
 flags="-O1 -DADRENO830_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/soc/gpu -I$g -I$g/core -I$g/adreno830 -I$g/adreno830/tests -I$g/kits/ArmSmmu4K -I$g/kits/AdrenoPM4"
 for f in "$g"/kits/ArmSmmu4K/*.c "$g/kits/AdrenoPM4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
-for f in "$g"/core/Gpu{Device,Legacy,Memory,Residency,Scheduler,Space}.cpp "$g"/adreno830/NativeAdreno{Ring,SmmuContext}.cpp; do
+for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space}.cpp "$g"/adreno830/NativeAdreno{Ring,SmmuContext}.cpp; do
   c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
 c++ -std=c++23 $flags -c "$g/adreno830/tests/A830HostSched.cpp" -o "$OUT/obj/A830HostSched.o"
-for t in gpu-device gpu-legacy; do
-  c++ -std=c++23 -Wall -Wextra -Werror $flags "drivers/soc/gpu/tests/$t.cpp" "$OUT/obj/"*.o -pthread -o "$OUT/$t"
-  ASAN_OPTIONS=detect_leaks=0 "$OUT/$t"
-done
+c++ -std=c++23 -Wall -Wextra -Werror $flags drivers/soc/gpu/tests/gpu-device.cpp "$OUT/obj/"*.o -pthread -o "$OUT/t"
+ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 '''
 
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.

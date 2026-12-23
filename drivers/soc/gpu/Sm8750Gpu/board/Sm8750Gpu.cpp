@@ -56,6 +56,7 @@ extern "C" uint64_t erhai_gpu_irq_diagnostic(unsigned);
 #include "Adreno830Status.h"
 #include "Adreno830Device.h"
 #include "A830Recovery.h"
+#include "GpuFrame.h"
 #include "GpuUserClient.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include "FrameTrace.h"               // erhai: machdep.erhai_trace_gpu_on, the frame timeline ring (off by default)
@@ -1713,7 +1714,7 @@ extern "C" int sm8750_gpu_frame_wait(GpuFrame *frame)
   GpuDevice *device = GpuPublished();
   if (!device) return kIOReturnNotReady;
   GpuRun run{};
-  IOReturn status = GpuLegacyInterface().wait(frame->swap, frame->deadline, &run);
+  IOReturn status = kIOReturnSuccess;
   for (const void *surface : frame->surfaces)
     if (surface && status == kIOReturnSuccess) status = device->waitSurface(surface, frame->deadline, &run);
   frame->fence = run.seq;
@@ -1727,12 +1728,6 @@ IOReturn Sm8750Gpu::callPlatformFunction(const OSSymbol *functionName, bool wait
                                          void *param4)
 {
   // The readers of the GPU's frames (GpuFrame.h). The display is linked before this kext, so it finds the service by class and calls here.
-  if (functionName && functionName->isEqualTo(kGpuSwapFunction)) {
-    if (!param1) return kIOReturnBadArgument;
-    if (!GpuPublished()) return kIOReturnNotReady;
-    GpuLegacyInterface().capture(static_cast<GpuSwap *>(param1));
-    return kIOReturnSuccess;
-  }
   if (functionName && functionName->isEqualTo(kGpuFrameFunction)) {
     return param1 ? sm8750_gpu_frame_wait(static_cast<GpuFrame *>(param1)) : kIOReturnBadArgument;
   }

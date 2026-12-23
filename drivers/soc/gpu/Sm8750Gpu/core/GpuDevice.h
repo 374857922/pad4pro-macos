@@ -82,8 +82,6 @@ struct GpuConnection {
     uint64_t submitted=0;
     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
     uint64_t bytes=0;                                  /* of wired buffers */
-    uint32_t skipped=0;                                /* jobs that hung or faulted the GPU */
-    uint32_t window=0;                                 /* GpuLegacy's */
     GpuConnection *next=nullptr;
 };
 
@@ -135,7 +133,6 @@ public:
     GpuSpace &space() {return *config_.space;}
 
 private:
-    friend class GpuLegacy;
     enum : uint32_t {MaxHandles=65536,MaxIbDwords=0xfffff};   /* CP_INDIRECT_BUFFER's IB_SIZE, bits 0..19 (adreno_pm4.xml) */
     GpuDeviceConfig config_{};
     /* pages_ serializes what wires and unwires; lock_ everything else. pages_ comes first, then lock_, the scheduler's and the space's. */

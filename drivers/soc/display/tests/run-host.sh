@@ -130,10 +130,6 @@ $CXX_BIN -std=c++20 -O1 -pthread $FLAGS -Idrivers/soc/display \
   drivers/soc/display/tests/swap-timeline.cpp -o "$OUT/swap-timeline"
 "$OUT/swap-timeline"
 
-$CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/NativeGopDisplay" \
-  drivers/soc/display/tests/swap-points.cpp -o "$OUT/swap-points"
-"$OUT/swap-points"
-
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_clean_host.cpp" -o "$OUT/dpu_clean_host"
 "$OUT/dpu_clean_host"

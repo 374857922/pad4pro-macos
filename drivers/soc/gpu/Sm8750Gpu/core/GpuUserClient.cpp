@@ -17,7 +17,6 @@ int proc_selfpid(void);
 proc_t current_proc(void);
 int csproc_get_platform_binary(proc_t);
 const char *cs_identity_get(proc_t);
-uid_t kauth_getuid(void);
 }
 /* IOSurface.kext's exported members, called with the object first. */
 OSObject *surfaceLookUp(OSObject *root,uint32_t id,task_t) __asm("__ZN13IOSurfaceRoot13lookupSurfaceEjP4task");
@@ -42,7 +41,6 @@ void eventSignal(IOSurfaceSharedEvent *,uint64_t value) __asm("__ZN20IOSurfaceSh
 namespace {
 GpuDevice *gDevice;
 IOService *gService;
-GpuLegacy gLegacy;
 IOService *gSurfaceRoot;
 
 bool callerIsRenderServer()
@@ -131,25 +129,20 @@ class AGXDeviceUserClient final : public IOUserClient {
     task_t task_=nullptr;
     GpuConnection *connection_=nullptr;
     IOMemoryMap *page_=nullptr;
-    GpuLegacy::Client legacy_{};
-    uint32_t type_=0;
     uint32_t closed_=0;
     IOReturn call(uint32_t method,const void *in,uint32_t in_bytes,void *out,uint32_t out_bytes);
 public:
-    IOReturn mount(task_t,uint32_t type);
+    IOReturn mount(task_t);
     void close();
     IOReturn clientClose() APPLE_KEXT_OVERRIDE;
     void free() APPLE_KEXT_OVERRIDE;
-    IOReturn clientMemoryForType(UInt32 type,IOOptionBits *options,IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
     IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *,IOExternalMethodDispatch *,OSObject *,void *) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndFinalStructors(AGXDeviceUserClient,IOUserClient)
 
-IOReturn AGXDeviceUserClient::mount(task_t task,uint32_t type)
+IOReturn AGXDeviceUserClient::mount(task_t task)
 {
-    task_=task;type_=type;
-    legacy_={nullptr,task,type==GpuLegacyHoldOpenType && (kauth_getuid()==0 || kauth_getuid()==88)};   /* 88: _windowserver */
-    if(type==GpuLegacyHoldOpenType)return kIOReturnSuccess;
+    task_=task;
     if(gDevice->lost())return kIOReturnNotResponding;
     auto *page=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,GpuPageBytes,GpuPageSize);
     if(!page)return kIOReturnNoMemory;
@@ -158,14 +151,11 @@ IOReturn AGXDeviceUserClient::mount(task_t task,uint32_t type)
     proc_name(proc_selfpid(),name,sizeof name);        /* for the log lines */
     connection_=gDevice->open(static_cast<GpuPage *>(page->getBytesNoCopy()),page,proc_selfpid(),name,callerIsRenderServer());
     if(!connection_) {page->release();return kIOReturnNoMemory;}
-    if(type==GpuOpenType)return (page_=page->createMappingInTask(task,0,kIOMapAnywhere|kIOMapReadOnly))?kIOReturnSuccess:kIOReturnNoMemory;
-    legacy_.connection=connection_;
-    return gLegacy.open(&legacy_);
+    return (page_=page->createMappingInTask(task,0,kIOMapAnywhere|kIOMapReadOnly))?kIOReturnSuccess:kIOReturnNoMemory;
 }
 void AGXDeviceUserClient::close()
 {
     if(__atomic_exchange_n(&closed_,1,__ATOMIC_ACQ_REL))return;
-    if(type_!=GpuOpenType)gLegacy.close(&legacy_);
     if(connection_)gDevice->close(connection_);
 }
 IOReturn AGXDeviceUserClient::clientClose()
@@ -180,18 +170,10 @@ void AGXDeviceUserClient::free()
     OSSafeReleaseNULL(page_);
     IOUserClient::free();
 }
-IOReturn AGXDeviceUserClient::clientMemoryForType(UInt32 type,IOOptionBits *options,IOMemoryDescriptor **memory)
-{
-    if(type_!=GpuLegacyOpenType || !(*memory=gLegacy.copyMemory(&legacy_,type)))return kIOReturnUnsupported;
-    *options=kIOMapAnywhere|kIOMapWriteCombineCache;
-    return kIOReturnSuccess;
-}
 IOReturn AGXDeviceUserClient::externalMethod(uint32_t selector,IOExternalMethodArguments *a,IOExternalMethodDispatch *,OSObject *,void *)
 {
     if(!a || a->scalarInputCount || a->scalarOutputCount || a->structureInputDescriptor || a->structureOutputDescriptor)
         return kIOReturnBadArgument;
-    if(type_!=GpuOpenType)
-        return gLegacy.call(&legacy_,selector,a->structureInput,a->structureInputSize,a->structureOutput,a->structureOutputSize);
     return call(selector,a->structureInput,a->structureInputSize,a->structureOutput,a->structureOutputSize);
 }
 IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_bytes,void *out,uint32_t out_bytes)
@@ -278,10 +260,10 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
 {
     *handler=nullptr;
     if(!gDevice)return kIOReturnNotReady;
-    if(type!=GpuOpenType && type!=GpuLegacyOpenType && type!=GpuLegacyHoldOpenType)return kIOReturnUnsupported;
+    if(type!=GpuOpenType)return kIOReturnUnsupported;
     auto *client=new AGXDeviceUserClient;
     if(!client)return kIOReturnNoMemory;
-    IOReturn status=client->initWithTask(task,security,type,properties)?client->mount(task,type):kIOReturnNoResources;
+    IOReturn status=client->initWithTask(task,security,type,properties)?client->mount(task):kIOReturnNoResources;
     if(!status && !client->attach(provider))status=kIOReturnNoResources;
     if(!status && !client->start(provider)) {client->detach(provider);status=kIOReturnNoResources;}
     if(status) {
@@ -311,8 +293,7 @@ IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
     config.services.surface=findSurface;config.services.surface_watch=watchSurface;config.services.surface_written=surfaceWritten;
     config.services.surface_done=surfaceDone;
     config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
-    IOReturn status=device->start(config);
-    if(!status)status=gLegacy.start(device);
+    const IOReturn status=device->start(config);
     if(status)return status;
     auto *service=new NativeAdrenoGpuPublished;
     if(!service || !service->init() || !service->attach(IOService::getPlatform())) {OSSafeReleaseNULL(service);return kIOReturnNoMemory;}
@@ -326,5 +307,4 @@ IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
     return kIOReturnSuccess;
 }
 GpuDevice *GpuPublished() {return __atomic_load_n(&gDevice,__ATOMIC_ACQUIRE);}
-GpuLegacy &GpuLegacyInterface() {return gLegacy;}
 extern "C" void adreno830_board_status(const Adreno830Status *status) {if(GpuPublished())setBytes("Adreno830Status",status,sizeof *status);}

@@ -2,7 +2,6 @@
 #ifndef GPU_USER_CLIENT_H
 #define GPU_USER_CLIENT_H
 #include "GpuDevice.h"
-#include "GpuLegacy.h"
 class IOService;
 class IOUserClient;
 class OSDictionary;
@@ -11,7 +10,6 @@ class OSDictionary;
 IOReturn GpuPublish(GpuDevice *,GpuDeviceConfig);
 /* The device once it is published. */
 GpuDevice *GpuPublished();
-GpuLegacy &GpuLegacyInterface();
 /* IOService::newUserClient of a service that stands for the GPU. */
 IOReturn GpuNewUserClient(IOService *provider,task_t,void *security,uint32_t type,OSDictionary *properties,IOUserClient **);
 #endif

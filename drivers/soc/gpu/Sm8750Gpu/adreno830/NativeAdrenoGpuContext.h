@@ -20,7 +20,9 @@ enum : uint64_t {
     GpuSqeIova=0x100000, GpuAqeIova=0x180000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
     GpuScratchIova=0x302000, GpuNullBytes=0x100000, GpuGmemIova=0x4000000, GpuGmemBytes=0xC00000,
     /* A 39-bit input, the largest a level-1 root holds (one table page). */
-    GpuApertureBytes=0x8000000000
+    GpuApertureBytes=0x8000000000,
+    /* A830_GPU_VA_CLIENT_BASE: the clients' addresses are [GpuPoolStart, GpuApertureBytes) */
+    GpuPoolStart=0x20000000
 };
 enum : unsigned {GpuInputBits=39};
 enum : size_t {GpuSqeBytes=0x1C000, GpuAqeBytes=0x7000, GpuRingBytes=0x8000};
@@ -33,7 +35,6 @@ struct NativeAdrenoGpuContextConfig {
     unsigned bank,asid;             /* CB0, 1 */
     unsigned slot,lpac_slot;        /* the surveyed GPU and LPAC slots (preferred 0 and 3) */
     uint16_t sid,lpac_sid;          /* 0, 1 */
-    uint64_t pool_start;            /* where the clients' addresses come from: [pool_start, GpuApertureBytes) */
 };
 class NativeAdrenoGpuContext final {
     GpuMemory zeros_,buffers_[GpuBufferCount];         /* zeros_: TTBR1's table and what null reads */

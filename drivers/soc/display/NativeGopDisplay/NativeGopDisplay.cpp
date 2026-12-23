@@ -62,6 +62,7 @@
 #include "GopShotDiagnostics.h"
 #include "CopyRows.h"
 #include "FrameTrace.h"                       // the frame timeline ring (machdep.erhai_trace_display_on, off by default)
+#include "GpuFrame.h"
 
 using gopcompose::Job;
 using gopcompose::Rect;
@@ -511,7 +512,6 @@ private:
     uint32_t fInFlightCount;          // fInFlight's count, read off the work loop
     volatile bool fLastFlipped;       // the job the swap waited for was flipped (flip mode)
     bool fFrameCovered;               // copy thread: the last frame's copy waited for its fence and saw it retired
-    GpuSwap fPanelGpu{};              // copy thread: the newest swap job's, which its refreshes need too
     volatile bool fUnfinished;        // copy thread -> work loop: a swap's job was left undrawn (the GPU had not finished it): retry
     volatile uint64_t fAbortSerial;   // work loop -> copy thread: the refresh with this serial stops at its next row
     uint64_t fUnfinishedJobs, fRetries, fRefreshAborts;
@@ -526,7 +526,7 @@ private:
     // about to read. That service is found by class and called with callPlatformFunction, so neither kext links against the other;
     // without it nothing waits. The GPU's own hang detection, not the display, ends a wait for work that never finishes.
     IOService *fGpu;                  // retained once found (written once, by the swap path)
-    const OSSymbol *fGpuSwapSymbol, *fGpuFrameSymbol;
+    const OSSymbol *fGpuFrameSymbol;
     uint64_t fGpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fGpuWaits, fGpuWaitNs, fGpuWaitMaxNs, fGpuUnfinished;
     uint64_t fUnfinishedTotal = 0;
@@ -644,8 +644,7 @@ private:
     // (each such frame reads black: its "cannot map" line).
     uint64_t fReadOnlyPrepares = 0, fMapFailures = 0;
     uint64_t fRefreshSkipped, fInvalidateNs, fInvalidates;
-    IOService *ensureGpu();
-    GpuSwap captureGpu();
+    void findGpu();
     IOReturn waitGpu(const Job &job, uint32_t *fence);
     const OSSymbol *fDpuVsyncSymbol = nullptr;
     IOInterruptEventSource *fVsyncEvent = nullptr;
@@ -672,7 +671,6 @@ private:
     static void vsyncAction(OSObject *, IOInterruptEventSource *, int);
     IOLock *fSwapWaitLock = nullptr;
     gopswap::SwapChainTimeline fSwapTimeline{};
-    gopcompose::SwapPoints fSwapPoints{};
     bool fSwapWaitStopping = false;
     uint32_t fSwapWaitActive = 0;
     uint32_t fSubmittingSwaps = 0;
@@ -847,7 +845,6 @@ bool NativeGopDisplay::start(IOService *provider)
     PE_parse_boot_argn("native-gop-display-thumb", &fThumbPeriod, sizeof(fThumbPeriod));
     fThumbLimit = 3;   // the console ring is 7 MiB and a thumbnail is about 3 KB: a few say what the panel showed
     PE_parse_boot_argn("native-gop-display-thumbs", &fThumbLimit, sizeof(fThumbLimit));
-    fGpuSwapSymbol = OSSymbol::withCStringNoCopy(kGpuSwapFunction);
     fGpuFrameSymbol = OSSymbol::withCStringNoCopy(kGpuFrameFunction);
     fDpuVsyncSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuVsyncFunction);
     PE_parse_boot_argn("native-gop-display-copy", &fCopyMode, sizeof(fCopyMode));
@@ -1026,7 +1023,6 @@ bool NativeGopDisplay::start(IOService *provider)
     fCopyLock = IOLockAlloc();
     fSwapWaitLock = IOLockAlloc();
     fSwapTimeline.reset();
-    fSwapPoints.reset();
     fSwapWaitStopping = false;
     fSwapWaitActive = 0;
     fSubmittingSwaps = 0;
@@ -1108,7 +1104,6 @@ void NativeGopDisplay::stop(IOService *provider)
     OSSafeReleaseNULL(fScanoutMap);
     fScanout = nullptr;
     OSSafeReleaseNULL(fGpu);
-    OSSafeReleaseNULL(fGpuSwapSymbol);
     OSSafeReleaseNULL(fGpuFrameSymbol);
     OSSafeReleaseNULL(fDpu);
     OSSafeReleaseNULL(fDpuFlipSymbol);
@@ -1693,7 +1688,6 @@ void NativeGopDisplay::finishSwap(uint32_t swapID)
         absolutetime_to_nanoseconds(latchAbs, &latchNs);
     IOLockLock(lock);
     fSwapTimeline.noteFinished(swapID, latchNs);
-    fSwapPoints.cancel(swapID);
     thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
     IOLockUnlock(lock);
 }
@@ -1842,16 +1836,13 @@ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, 
     uint32_t prevSubmitted = 0;
     bool prevHadSubmitted = false;
     IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);
-    const GpuSwap gpu = recSwapID && waitLock ? captureGpu() : GpuSwap{};
     if (waitLock) {
         IOLockLock(waitLock);
         ++fSubmittingSwaps;
         prevSubmitted = fSwapTimeline.submittedSwapID;
         prevHadSubmitted = fSwapTimeline.hasSubmitted;
-        if (recSwapID) {
+        if (recSwapID)
             fSwapTimeline.noteSubmit(recSwapID);
-            fSwapPoints.record(recSwapID, gpu);
-        }
         IOLockUnlock(waitLock);
     }
     dpuVsyncActivity();
@@ -1861,10 +1852,8 @@ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, 
     if (waitLock) {
         IOLockLock(waitLock);
         --fSubmittingSwaps;
-        if (ret != kIOReturnSuccess && recSwapID) {
+        if (ret != kIOReturnSuccess && recSwapID)
             fSwapTimeline.rollbackSubmit(recSwapID, prevSubmitted, prevHadSubmitted);
-            fSwapPoints.cancel(recSwapID);
-        }
         thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
         IOLockUnlock(waitLock);
     }
@@ -2170,18 +2159,9 @@ void NativeGopDisplay::program_hardware_gated()
         layers.mask &= ~2u;
         layers.surface[1] = nullptr;
     }
-    GpuSwap gpu{};
-    bool taken = false;
-    IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);
-    if (waitLock && swapID) {
-        IOLockLock(waitLock);
-        taken = fSwapPoints.take(swapID, &gpu);
-        IOLockUnlock(waitLock);
-    }
-    if (!taken)
-        gpu = captureGpu();
+    findGpu();
     gopcompose::LayerChange change;
-    Job job = fPipe.swapJob(layers, gpu, fFlipMode, &change);
+    Job job = fPipe.swapJob(layers, fFlipMode, &change);
     erhaiTrace(fTrace, kErhaiTraceSwapProgram, swapID, 0, uint32_t(job.content));
     for (const void *surface : change.taken)   // the layers' own references
         if (surface)
@@ -2667,41 +2647,23 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
     }
 }
 
-IOService *NativeGopDisplay::ensureGpu()
+// The swap path only: looks Sm8750Gpu's service up, once a second until found.
+void NativeGopDisplay::findGpu()
 {
-    IOService *found = __atomic_load_n(&fGpu, __ATOMIC_ACQUIRE);
-    if (found)
-        return found;
     const uint64_t now = mach_absolute_time();
-    uint64_t next = __atomic_load_n(&fGpuLookupNext, __ATOMIC_ACQUIRE);
-    if (now < next)
-        return nullptr;
+    if (fGpu || now < fGpuLookupNext)
+        return;
     uint64_t second = 0;
     nanoseconds_to_absolutetime(1000000000ull, &second);
-    if (!__atomic_compare_exchange_n(&fGpuLookupNext, &next, now + second, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return nullptr;
+    fGpuLookupNext = now + second;
     OSDictionary *match = IOService::serviceMatching("Sm8750Gpu");
     IOService *gpu = match ? IOService::copyMatchingService(match) : nullptr;
     if (match)
         match->release();
     if (!gpu)
-        return nullptr;
-    if (!__atomic_compare_exchange_n(&fGpu, &found, gpu, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        gpu->release();
-        return found;
-    }
+        return;
+    __atomic_store_n(&fGpu, gpu, __ATOMIC_RELEASE);
     GOPLOG("a frame's copy waits for %s to finish its surfaces\n", gpu->getName());
-    return gpu;
-}
-
-// The swap path only: it also looks Sm8750Gpu's service up, once a second until found.
-GpuSwap NativeGopDisplay::captureGpu()
-{
-    GpuSwap gpu{};
-    IOService *service = ensureGpu();
-    if (service)
-        service->callPlatformFunction(fGpuSwapSymbol, false, &gpu, nullptr, nullptr, nullptr);
-    return gpu;
 }
 
 // The copy thread: until the GPU wrote what the job reads. A refresh does not wait: the frame it repeats was finished, or its retry
@@ -2715,7 +2677,7 @@ IOReturn NativeGopDisplay::waitGpu(const Job &job, uint32_t *fence)
     uint64_t marginAbs = 0;
     nanoseconds_to_absolutetime(500000ULL, &marginAbs);
     const uint64_t period = effectivePeriodAbs();
-    GpuFrame frame = {{job.base, job.overlay}, fPanelGpu, job.refresh ? start : UINT64_MAX,
+    GpuFrame frame = {{job.base, job.overlay}, job.refresh ? start : UINT64_MAX,
                       goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs), period, 0, 0};
     const IOReturn status = service->callPlatformFunction(fGpuFrameSymbol, false, &frame, nullptr, nullptr, nullptr);
     *fence = frame.fence;
@@ -2779,8 +2741,6 @@ void NativeGopDisplay::copyLoop()
                 fAbSwitches++;
             }
         }
-        if (!job.refresh)
-            fPanelGpu = job.gpu;
         uint32_t fence = 0;
         const IOReturn gpu = waitGpu(job, &fence);
         const bool finished = gpu != kIOReturnTimeout, covered = gpu == kIOReturnSuccess;

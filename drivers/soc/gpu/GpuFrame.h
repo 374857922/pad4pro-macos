@@ -3,20 +3,12 @@
 #include <stdint.h>
 
 // What the reader of a frame (the display, the video encoder) waits for: the GPU's writes of the frame's surfaces. Sm8750Gpu's service
-// answers callPlatformFunction(kGpuSwapFunction, false, GpuSwap *) when a frame is handed over and (kGpuFrameFunction, false,
-// GpuFrame *) before it is read: kIOReturnSuccess, kIOReturnTimeout, or NotReady and NotResponding when no GPU writes any more. A kext
-// linked after Sm8750Gpu calls sm8750_gpu_frame_wait for the latter.
-constexpr const char *kGpuSwapFunction = "sm8750-gpu-swap";
+// answers callPlatformFunction(kGpuFrameFunction, false, GpuFrame *) before it is read: kIOReturnSuccess, kIOReturnTimeout, or NotReady
+// and NotResponding when no GPU writes any more. A kext linked after Sm8750Gpu calls sm8750_gpu_frame_wait instead.
 constexpr const char *kGpuFrameFunction = "sm8750-gpu-frame";
-
-// The place in the queue of the programs that do not say which surfaces they write (GpuLegacy.h); zero waits for nothing of theirs.
-struct GpuSwap {
-  uint64_t ticket, value;
-};
 
 struct GpuFrame {
   const void *surfaces[2];   // IOSurface objects the caller holds, or null
-  GpuSwap swap;
   uint64_t deadline;         // mach_absolute_time, UINT64_MAX for none
   uint64_t wanted;           // when the reader needs the frame (mach_absolute_time, 0 for no wish): the GPU's clock follows it
   uint64_t period;           // with wanted: a frame that misses it is needed this much later

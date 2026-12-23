@@ -58,7 +58,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
     const auto run=[&](Step step,auto action) {if(!status) {report->step=step;status=action();}};
     run(Allocate,[&] {return allocateBuffers();});
     run(Prepare,[&] {
-        IOReturn prepared=space_.prepare({GpuInputBits,output_bits_,GpuApertureBytes,config.pool_start,GpuApertureBytes},&root);
+        IOReturn prepared=space_.prepare({GpuInputBits,output_bits_,GpuApertureBytes,GpuPoolStart,GpuApertureBytes},&root);
         if(!prepared)prepared=smmu_.prepare(root,config.bank,config.asid,output_bits_,GpuInputBits);
         return prepared?prepared:smmu_.setUpperGuard(zeros_.spans()[0].physical);
     });

@@ -513,7 +513,6 @@ static void testJobs()
   j1.kind = Job::kFull;
   j1.base = A;
   j1.serial = 1;
-  j1.gpu.value = 10;
   CHECK(offer(slot, j1, &displaced) == Offer::Taken && slot.busy);
   r.kind = Job::kFull;
   r.refresh = true;
@@ -525,7 +524,7 @@ static void testJobs()
   j2.overlay = K;
   j2.serial = 3;
   CHECK(offer(slot, j2, &displaced) == Offer::Merged && displaced.serial == 1);
-  CHECK(slot.job.kind == Job::kFull && slot.job.overlay == K && slot.job.serial == 3 && slot.job.gpu.value == 10 && !slot.job.refresh);
+  CHECK(slot.job.kind == Job::kFull && slot.job.overlay == K && slot.job.serial == 3 && !slot.job.refresh);
   Slot refreshSlot;
   offer(refreshSlot, r, &displaced);
   Job r2 = r;
@@ -747,22 +746,22 @@ static void testRefresh()
   w.mask = 1;
   w.surface[0] = &a;
   LayerChange ch;
-  Job job = pipe.swapJob(w, {0, 5}, false, &ch);
-  CHECK(job.kind == Job::kFull && job.serial == 1 && job.gpu.value == 5 && job.base == &a && pipe.refreshLeft == kRefreshTicks);
+  Job job = pipe.swapJob(w, false, &ch);
+  CHECK(job.kind == Job::kFull && job.serial == 1 && job.base == &a && pipe.refreshLeft == kRefreshTicks);
   pipe.pending = true;
   Job r;
   CHECK(!pipe.refreshJob(&r) && pipe.refreshLeft == kRefreshTicks && !pipe.forcedRefreshJob(&r));   // nothing while a swap waits
   pipe.swapDone(false);
-  CHECK(pipe.refreshJob(&r) && r.refresh && !r.last && r.kind == Job::kFull && r.serial == 2 && !r.gpu.value && !r.flip);
+  CHECK(pipe.refreshJob(&r) && r.refresh && !r.last && r.kind == Job::kFull && r.serial == 2 && !r.flip);
   w = {};
   w.mask = 2;
   w.surface[1] = &k;
   w.x1 = 5;
-  job = pipe.swapJob(w, {}, false, &ch);
+  job = pipe.swapJob(w, false, &ch);
   CHECK(job.kind == Job::kCursor && job.overlay == &k && job.base == &a && job.x1 == 5 && pipe.refreshLeft == kRefreshTicks - 1);
   w = {};
   w.mask = 4;   // layer 2 only: no job
-  job = pipe.swapJob(w, {}, false, &ch);
+  job = pipe.swapJob(w, false, &ch);
   CHECK(job.kind == Job::kNone && job.serial == 0 && ch.other);
   pipe.swapDone(true);   // a flipped frame: no refresh copies
   CHECK(pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && pipe.forcedRefreshJob(&r) && r.last);
@@ -770,7 +769,7 @@ static void testRefresh()
   w = {};
   w.mask = 1;   // layer 0 off: a full job (black), the countdown ends
   pipe.refreshLeft = 7;
-  job = pipe.swapJob(w, {}, false, &ch);
+  job = pipe.swapJob(w, false, &ch);
   CHECK(job.kind == Job::kFull && !job.base && pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && !pipe.forcedRefreshJob(&r));
 }
 
@@ -821,29 +820,29 @@ static void testDamage()
   w.surface[0] = &a;
   w.dirty = dirtyRegion(true, ok, 3392, 2400);
   LayerChange ch;
-  Job j = pipe.swapJob(w, {0, 1}, false, &ch);
+  Job j = pipe.swapJob(w, false, &ch);
   CHECK(j.kind == Job::kFull && !j.frameAll && (j.frameDamage == Rect{100, 200, 300, 40}));
   w.surface[0] = &b;
   w.dirty = DirtyRegion();
-  j = pipe.swapJob(w, {0, 2}, false, &ch);
+  j = pipe.swapJob(w, false, &ch);
   CHECK(j.kind == Job::kFull && j.frameAll && j.frameDamage.empty());
   pipe.damage = false;
   w.surface[0] = &a;
   w.dirty = dirtyRegion(true, ok, 3392, 2400);
-  CHECK(pipe.swapJob(w, {0, 3}, false, &ch).frameAll);
+  CHECK(pipe.swapJob(w, false, &ch).frameAll);
   pipe.damage = true;
   SwapLayers c;
   c.mask = 2;
   c.surface[1] = &k;
-  j = pipe.swapJob(c, {}, false, &ch);
+  j = pipe.swapJob(c, false, &ch);
   CHECK(j.kind == Job::kCursor && !j.frameAll && j.frameDamage.empty());
   SwapLayers off;
   off.mask = 1;
   off.dirty = dirtyRegion(true, ok, 3392, 2400);
-  CHECK(pipe.swapJob(off, {}, false, &ch).frameAll);   // layer 0 off: black everywhere
+  CHECK(pipe.swapJob(off, false, &ch).frameAll);   // layer 0 off: black everywhere
   w.surface[0] = &b;
-  CHECK(pipe.swapJob(w, {0, 4}, false, &ch).frameAll);      // the first frame after it: the panel is black, not the frame before
-  CHECK(!pipe.swapJob(w, {0, 5}, false, &ch).frameAll);     // the next one is from its region again
+  CHECK(pipe.swapJob(w, false, &ch).frameAll);      // the first frame after it: the panel is black, not the frame before
+  CHECK(!pipe.swapJob(w, false, &ch).frameAll);     // the next one is from its region again
   Job r;
   CHECK(pipe.refreshJob(&r) && r.refresh && !r.frameAll && r.frameDamage.empty());
   CHECK(pipe.forcedRefreshJob(&r) && r.frameAll);
@@ -990,6 +989,7 @@ struct Surface {
   bool claimed = false;   // WindowServer is drawing it for a swap not yet submitted
   int64_t readFrom = -1, readUntil = -1;
   int frame = 0;
+  uint32_t written = 0;   // the fence of its newest write, of those submitted
 };
 struct Config {
   uint32_t defer = kDeferAlways;
@@ -1178,6 +1178,7 @@ private:
       gpuBusyUntil = end;
       const uint32_t fence = ++submitted;
       retireTime[fence] = end;
+      s.written = fence;
       // what this frame changes of the scene: mostly a small part, sometimes all of it, sometimes nothing
       Rect changed;
       const unsigned roll = random() % 10;
@@ -1331,7 +1332,7 @@ private:
       result.gaps++;
     }
     LayerChange change;
-    const Job job = pipe.swapJob(current.layers, {0, submitted}, cfg.flipMode, &change);
+    const Job job = pipe.swapJob(current.layers, cfg.flipMode, &change);
     const uint64_t ownJob = job.kind != Job::kNone ? job.serial : 0;
     if (change.base) framesThisCall++;
     const Admission a = admitSwap(slot, busy, job, change, cfg.flipMode ? uint32_t(kDeferAlways) : cfg.defer);
@@ -1369,7 +1370,6 @@ private:
   uint32_t fenceWanted = 0;
   Job job;
   bool unfinished = false;     // a swap's job was left undrawn (its fence had not passed): the ticks retry
-  uint64_t panelNeeds = 0;     // the fence the panel's state needs: the newest swap job's
   bool refreshRunning = false, refreshAborted = false;   // a refresh being drawn: composed when it ends, as far as it got
   int64_t refreshStart = 0, refreshCost = 0;
   Plan refreshPlan;
@@ -1381,10 +1381,10 @@ private:
     if (copyBusy) return;
     if (!takeJob(slot, busy, &job)) return;
     copyBusy = true;
-    if (!job.refresh) panelNeeds = job.gpu.value;
-    if (!job.refresh && retired < panelNeeds) {   // until retired, at most the hang guard
+    const uint32_t needs = std::max(job.base ? surf(job.base).written : 0, job.overlay ? surf(job.overlay).written : 0);
+    if (!job.refresh && retired < needs) {   // until retired, at most the hang guard
       waitingFence = true;
-      fenceWanted = uint32_t(panelNeeds);
+      fenceWanted = needs;
       const uint64_t generation = ++fenceGeneration;
       at(now + cfg.fenceTimeout, [this, generation] {
         if (waitingFence && generation == fenceGeneration) {
@@ -1395,7 +1395,7 @@ private:
       });
       return;
     }
-    draw(retired >= panelNeeds);
+    draw(retired >= needs);
   }
   void wakeFence()
   {
@@ -2137,13 +2137,13 @@ static void testPresentationContent()
     SwapLayers s{};
     s.mask=1;s.surface[0]=reinterpret_cast<const void *>(0x1000);
     LayerChange c;
-    const Job first=p.swapJob(s, {0, 1}, true,&c);
+    const Job first=p.swapJob(s, true,&c);
     CHECK(first.content==1);
     Job refresh;
     CHECK(p.forcedRefreshJob(&refresh) && refresh.content==first.content);
     CHECK(p.retryJob(true,&refresh) && refresh.content==first.content);
     s.surface[0]=reinterpret_cast<const void *>(0x2000);
-    const Job second=p.swapJob(s, {0, 2}, true,&c);
+    const Job second=p.swapJob(s, true,&c);
     CHECK(second.content==2);
     CHECK(p.forcedRefreshJob(&refresh) && refresh.content==second.content);
 }

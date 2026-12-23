@@ -25,7 +25,6 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
-#include "GpuFrame.h"
 
 namespace gopcompose {
 
@@ -443,7 +442,6 @@ struct Job {
   Kind kind = kNone;
   bool refresh = false;   // a refresh copy (no swap waits for it)
   bool last = false;      // the countdown's last refresh (tick 30): it runs even after a fence-covered frame
-  GpuSwap gpu{};          // besides the GPU's writes of its surfaces, what the GPU must have done first
   bool flip = false;      // flip mode: a full job may be shown by the DPU itself
   // What of layer 0 the job must compose (damage, 2026-11-12): frameAll, the whole panel (a frame without a dirty region, layer 0
   // off, a forced refresh); else only frameDamage (a frame's dirty region, possibly empty; a cursor job's is empty). A refresh of the
@@ -457,41 +455,14 @@ struct Job {
   uint64_t serial = 0;    // the order of the jobs: they run in increasing serials
   uint64_t content = 0;   // unchanged by refresh/retry; one presentation per new swap state
 };
-// Each swap's GpuSwap, taken at swap_submit(), before IOMobileFramebufferLegacy queues the swap behind an earlier frame's VSync: a
-// delayed program step never waits for a later frame's work.
-struct SwapPoints {
-  static constexpr unsigned kSlots = 16;   // matches NativeGopDisplay::fSubmitTime[16]
-  struct {uint32_t swapID; GpuSwap gpu;} slots[kSlots]{};
-
-  void reset() { *this = SwapPoints{}; }
-  void record(uint32_t swapID, const GpuSwap &gpu)
-  {
-    if (swapID) slots[swapID % kSlots] = {swapID, gpu};
-  }
-  bool take(uint32_t swapID, GpuSwap *gpu)
-  {
-    auto &s = slots[swapID % kSlots];
-    if (!swapID || s.swapID != swapID) return false;
-    *gpu = s.gpu;
-    s = {};
-    return true;
-  }
-  void cancel(uint32_t swapID)
-  {
-    GpuSwap gone;
-    take(swapID, &gone);
-  }
-};
-// A waiting job and a newer one: the newer state, the larger kind, a refresh only if both were, the later of what each
-// waited for, the union of what both had to compose of layer 0 (the frames merged were never drawn, so each one's change is still to show).
+// A waiting job and a newer one: the newer state, the larger kind, a refresh only if both were, the union of what both had to compose of
+// layer 0 (the frames merged were never drawn, so each one's change is still to show).
 inline Job mergeJobs(const Job &older, const Job &newer)
 {
   Job j = newer;
   if (older.kind > j.kind) j.kind = older.kind;
   j.refresh = older.refresh && newer.refresh;
   j.last = j.refresh && (older.last || newer.last);
-  if (older.gpu.ticket > j.gpu.ticket) j.gpu.ticket = older.gpu.ticket;
-  if (older.gpu.value > j.gpu.value) j.gpu.value = older.gpu.value;
   j.overlayChanged = older.overlayChanged || newer.overlayChanged;
   j.frameAll = older.frameAll || newer.frameAll;
   j.frameDamage = j.frameAll ? Rect() : unite(older.frameDamage, newer.frameDamage);
@@ -837,7 +808,7 @@ struct Pipeline {
   // countdown; layer 0 off ends it. A new frame with a dirty region (and damage on) names what of layer 0 changed; one without, the
   // first after layer 0 was off (the panel is black then, not the frame before), or layer 0 turned off, needs the whole panel; a cursor
   // change alone, nothing of layer 0.
-  Job swapJob(const SwapLayers &swap, const GpuSwap &gpu, bool flip, LayerChange *change)
+  Job swapJob(const SwapLayers &swap, bool flip, LayerChange *change)
   {
     *change = applySwap(layers, swap);
     Job job;
@@ -857,7 +828,6 @@ struct Pipeline {
     if (job.kind == Job::kNone) return job;
     ++content;
     job.overlayChanged = change->overlay;
-    job.gpu = gpu;
     job.flip = flip;
     snapshot(job);
     job.serial = ++serial;
