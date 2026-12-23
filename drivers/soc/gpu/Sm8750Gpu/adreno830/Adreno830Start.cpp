@@ -1859,7 +1859,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     config.ring=&d->ring;config.space=&d->gpu_context.space();config.info=info;config.output_bits=d->gpu_context.outputBits();
     config.render_reserve=uint64_t(b->render_reserve_mib)<<20;
     config.services={nullptr,gpuAcquire,gpuRelease,gpuSubmitted,gpuPolled,gpuRingFailed,boot_progress_gpu_event,
-                     nullptr,nullptr,nullptr,nullptr,nullptr};
+                     nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
     const IOReturn r=GpuPublish(&d->gpu,config);
     if(r!=kIOReturnSuccess)return refuse(f,A830S9StepPublish,A830ReasonPublish,0,r,0,r);
     noteClock();

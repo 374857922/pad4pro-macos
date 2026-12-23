@@ -179,6 +179,7 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
         if(!status && !s->surface) {
             status=s->memory.import(memory,offset-into,pageUp(into+bytes),config_.output_bits);
             if(!status)status=config_.space->reserve(&s->range,s->memory.bytes());
+            if(!status && !(s->watch=services.surface_watch(surface))) {config_.space->release(&s->range);status=kIOReturnNoMemory;}
             if(status) {s->memory.release();delete s;}
             else {s->surface=surface;surface=nullptr;s->next=surfaces_;surfaces_=s;}
         }
@@ -189,7 +190,7 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
             if(!out->handle) {--s->handles;status=kIOReturnNoResources;}
         }
     }
-    if(surface)services.surface_done(surface);
+    if(surface)services.surface_done(surface,nullptr);
     if(status)a830CallEnter(sweeper_);
     return status;
 }
@@ -219,7 +220,7 @@ void GpuDevice::destroy(GpuSurface *s)
     config_.space->release(&s->range);
     s->memory.release();
     if(s->written.timeline)s->written.timeline->release();
-    config_.services.surface_done(s->surface);
+    config_.services.surface_done(s->surface,s->watch);
     delete s;
 }
 IOReturn GpuDevice::waitMoment(const GpuMoment &moment,uint64_t deadline,GpuRun *run)
@@ -235,7 +236,7 @@ IOReturn GpuDevice::waitSurface(const void *surface,uint64_t deadline,GpuRun *ru
     {
         GpuHeld held(lock_);
         const GpuSurface *s=surfaces_;
-        while(s && s->surface!=surface)s=s->next;
+        while(s && s->surface!=surface && s->watch!=surface)s=s->next;
         if(!s || !s->written.timeline)return kIOReturnSuccess;
         written=s->written;written.timeline->retain();
     }

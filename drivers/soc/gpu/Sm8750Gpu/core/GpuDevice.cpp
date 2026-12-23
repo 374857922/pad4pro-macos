@@ -338,7 +338,12 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
     if(!status) {
         GpuHeld held(lock_);
         if(c->closed)status=kIOReturnAborted;
-        else *value=enqueueLocked(c,job,access);
+        else {job->marking=true;*value=enqueueLocked(c,job,access);}
+    }
+    if(!status) {
+        /* After the job counts as their last write, so that a lock which takes a mark off waits for it. */
+        for(unsigned i=0;i<job->surfaces;++i)if(access[i]&GpuSurfaceWrite)config_.services.surface_written(job->surface()[i]->watch);
+        __atomic_store_n(&job->marking,false,__ATOMIC_RELEASE);
     }
     if(status && job) {
         GpuHeld held(lock_);

@@ -231,6 +231,28 @@ static void surfaceOrder()
     CHECK((rig.ran==Tags{3,1,2,5,6}));
 }
 
+static void cpuLocks()
+{
+    Rig rig;
+    Client app(rig,"app"),reader(rig,"reader");
+    Rig::surface(1,Page,{&app.task,&reader.task});
+    const auto written=app.import(1),read=reader.import(1);
+    const auto aq=app.queue(),rq=reader.queue();
+    CHECK(!rig.lockSurface(1,now()));
+    reader.submit(rq.handle,{{reader.ib(1)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(!rig.lockSurface(1,now()));                  /* nobody writes it */
+    rig.run();
+    app.submit(aq.handle,{{app.ib(2)},{{written.handle,GpuSurfaceWrite,0}}});
+    CHECK(rig.lockSurface(1,now()+1000000)==kIOReturnTimeout);
+    app.submit(aq.handle,{{app.ib(3)},{{written.handle,GpuSurfaceWrite,0}}});
+    IOReturn status=kIOReturnBusy;
+    std::thread cpu([&] {status=rig.lockSurface(1,UINT64_MAX);});
+    rig.run();
+    cpu.join();
+    CHECK(!status && (rig.ran==Tags{1,2,3}));
+    CHECK(!rig.lockSurface(1,now()));
+}
+
 static void fairness()
 {
     Rig rig;
@@ -442,7 +464,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();surfaces();
-    order();surfaceOrder();fairness();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
+    order();surfaceOrder();fairness();cpuLocks();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;

@@ -19,7 +19,11 @@ struct GpuServices {
     void (*log)(const char *line);
     /* An IOSurface the task may look up (retained), with its memory. */
     bool (*surface)(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes);
-    void (*surface_done)(void *surface);
+    /* For a surface the GPU may write: null when there is no memory. Once it was marked as written, the next CPU lock of the surface takes
+     * the mark off and calls waitSurface(watch). */
+    void *(*surface_watch)(void *surface);
+    void (*surface_written)(void *watch);              /* takes the surface's lock */
+    void (*surface_done)(void *surface,void *watch);   /* watch: or null */
     /* A descriptor's memory in a task: write-back, or write-combined; null when refused. address receives where. */
     IOMemoryMap *(*map)(IOMemoryDescriptor *,void *task,bool cached,uint64_t *address);
     void (*unmap)(IOMemoryMap *);
@@ -50,6 +54,7 @@ struct GpuSurface {
     void *surface=nullptr;
     GpuMemory memory;
     GpuRange range;
+    void *watch=nullptr;
     uint32_t handles=0,jobs=0;                         /* unfinished jobs that name it; the sweeper counts as one while it unwires */
     bool wired=false;
     uint32_t idle_since=0;                             /* the tick its last job ended in */
@@ -105,8 +110,8 @@ public:
     IOReturn wait(GpuConnection *,const void *input,size_t bytes);
     IOReturn closeHandle(GpuConnection *,uint64_t handle);
 
-    /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. run becomes that
-     * write's when it ended later than the run there. */
+    /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. surface: or
+     * its watch. run becomes that write's when it ended later than the run there. */
     IOReturn waitSurface(const void *surface,uint64_t deadline,GpuRun *run);
 
     /* The fence interrupt. */
@@ -176,7 +181,8 @@ private:
     IOReturn waitMoment(const GpuMoment &,uint64_t deadline,GpuRun *run);
     static void sweepCall(void *self,void *);
     /* deadline: mach_absolute_time, UINT64_MAX for none. ready() is looked at once the thread is counted and about to sleep, so a wake in
-     * between is not lost. Aborted when *closed or the GPU is gone. */
+     * between is not lost. Aborted when *closed or the GPU is gone. Signals end only a program's own waits, those with closed: nobody
+     * calls the others again. */
     template<class Ready> IOReturn sleep(uint32_t *waiting,const bool *closed,uint64_t deadline,Ready ready);
 };
 
@@ -194,7 +200,7 @@ template<class Ready> IOReturn GpuDevice::sleep(uint32_t *waiting,const bool *cl
         const uint64_t now=a830Now();
         const uint64_t slice=!polled && !scheduler_.running()?UINT64_MAX:
             now+a830NsToAbs(uint64_t(polled?A830_FENCE_POLL_SLICE_US:A830_FENCE_WAIT_SLICE_US)*1000);
-        int result=a830AssertWait(waiting,slice<deadline?slice:deadline);
+        int result=a830AssertWait(waiting,slice<deadline?slice:deadline,closed!=nullptr);
         scheduler_.complete();
         const bool left=closed && __atomic_load_n(closed,__ATOMIC_ACQUIRE),done=ready();
         if(left || done || lost() || now>=deadline) {

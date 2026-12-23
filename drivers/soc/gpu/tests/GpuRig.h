@@ -15,7 +15,10 @@ bool GpuCpuPagesFit() {return true;}
 IOReturn GpuCacheMaintain(void *,size_t,GpuCacheOperation) {return kIOReturnSuccess;}
 IOReturn GpuCacheSetWriteCombined(const GpuSpan *,size_t,bool) {return kIOReturnSuccess;}
 
-struct Surface {IOMemoryDescriptor *memory;uint64_t offset,bytes;int references;std::set<void *> visible;};
+struct Surface {
+    IOMemoryDescriptor *memory;uint64_t offset,bytes;int references;std::set<void *> visible;
+    struct Watch {Surface *surface;bool marked;} watch{};
+};
 
 class Rig {
     enum : uint64_t {Cb=0x20000,RingIova=0x200000,MemptrsIova=0x300000,Asid=1};
@@ -51,6 +54,13 @@ class Rig {
         ++s.references;
         *surface=&s;*memory=s.memory;*offset=s.offset;*bytes=s.bytes;
         return true;
+    }
+    /* Whoever locks the surface the moment it is marked must wait for the write it is marked for. */
+    static void written(void *watch)
+    {
+        static_cast<Surface::Watch *>(watch)->marked=true;
+        GpuRun run{};
+        CHECK(current()->device.waitSurface(watch,a830Now(),&run)==kIOReturnTimeout);
     }
     static IOMemoryMap *map(IOMemoryDescriptor *memory,void *,bool,uint64_t *address)
     {
@@ -102,7 +112,12 @@ public:
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
         config.services={this,acquire,releasePower,[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
             [](const char *line) {current()->lines.push_back(line);},
-            look,[](void *s) {--static_cast<Surface *>(s)->references;},map,[](IOMemoryMap *m) {delete m;},
+            look,[](void *s) -> void * {auto &surface=*static_cast<Surface *>(s);surface.watch={&surface,false};return &surface.watch;},written,
+            [](void *s,void *watch) {
+                auto &surface=*static_cast<Surface *>(s);
+                --surface.references;
+                if(watch) {CHECK(watch==&surface.watch);surface.watch={};}
+            },map,[](IOMemoryMap *m) {delete m;},
             [](void *page) {std::free(page);++current()->pages_done;}};
         CHECK(!device.start(config) && !legacy.start(&device));
     }
@@ -175,6 +190,13 @@ public:
 
     /* ---- the system */
 
+    /* The CPU locks a surface. */
+    IOReturn lockSurface(uint32_t id,uint64_t deadline)
+    {
+        Surface::Watch &watch=surfaces()[id].watch;
+        GpuRun run{};
+        return watch.marked?(watch.marked=false,device.waitSurface(&watch,deadline,&run)):kIOReturnSuccess;
+    }
     static Surface *surface(uint32_t id,uint64_t bytes,std::set<void *> visible,uint64_t offset=0)
     {
         auto pages=std::make_shared<Pages>((offset+bytes+Page-1)/Page*Page);
