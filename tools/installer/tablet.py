@@ -26,8 +26,7 @@ import tempfile
 import uuid
 
 import main
-from layout import (CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, parse, plan,
-                    validate)
+from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 
@@ -612,30 +611,15 @@ class TabletInstaller(main.Installer):
         self.events.step('check')
         self.check_power()
         backup, record = self.load_backup()
-        need(record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid,
-             'Backup belongs to a different tablet or disk')
-        need(main.digest(backup / 'table.txt') == record['table_sha256'] and
-             main.digest(backup / 'gpt.bin') == record['gpt_sha256'], 'GPT backup differs from saved record')
-        original = parse((backup / 'table.txt').read_text())
-        validate(original)
-        need(original.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
-        need(record.get('android_source'), 'The backup holds no original Android boot')
-        for name in main.TRIPLET:
-            path = backup / 'android' / (name + '.img')
-            need(path.stat().st_size == record['android'][name]['bytes'] and
-                 main.digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
+        original = self.original_table(backup, record)
         self.events.step('boot')
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
             self.fb.flash(name, backup / 'android' / (name + '.img'))
         self.events.step('partition')
-        shutil.copyfile(backup / 'gpt.bin', self.path('/run/restore-gpt.bin'))
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run('sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
-        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']), 'Restored GPT is invalid')
-        need(parse(self.channel.run('installer-device inspect')) == original, 'Restored GPT differs')
+        self.write_table(self.table, original, commands(self.table, original))
         for name in ('userdata', 'metadata'):
             self.fb.run('erase', name)
-        print('Original Android boot and saved GPT restored. Complete Android setup again.', flush=True)
+        print('Original Android boot and GPT restored. Complete Android setup again.', flush=True)
         self.fb.run('reboot')
 
     def run(self):

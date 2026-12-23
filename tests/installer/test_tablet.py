@@ -56,7 +56,6 @@ class Tablet:
     def __init__(self, root, table, boot, aux):
         self.root = Path(root)
         self.table = table
-        self.before = table
         self.events = []
         self.mark_report = 'boot_a marked'
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
@@ -202,10 +201,6 @@ class FakeShell(LocalSerial):
         if words[0] == 'sgdisk':
             if words[1].startswith('--backup='):
                 self.path(words[1].split('=', 1)[1]).write_bytes(host.captured(t.table).encode())
-            elif words[1].startswith('--load-backup='):
-                t.table = t.before
-                t.sysfs()
-                t.events.append(('table', 'gpt'))
             elif words[1] == '--verify':
                 return 'No problems found. 1230 free sectors available.'
             elif words[1].startswith('--set-alignment'):
@@ -791,7 +786,23 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(t.events, [('flash', 'init_boot_a'), ('flash', 'vendor_boot_a'), ('flash', 'boot_a'),
                                     ('table', 'gpt'), ('erase', 'userdata'), ('erase', 'metadata'), ('reboot',)])
         self.assertEqual(self.boot_a(t), self.android_boot)
-        self.assertEqual(main.validate(t.table), 'stock')
+        self.assertEqual(t.table, host.stock_table())
+
+    def test_restore_android_goes_back_to_the_table_before_the_first_installation(self):
+        linux = host.original_table()
+        linux = replace(linux, parts=[*linux.parts[:16], replace(linux.parts[16], flags='0000000000000004')])
+        self.assertEqual(main.validate(linux), 'linux')
+        for name, before, stop, layout in [
+                ('installed over a Linux system, twice', linux, None, 'macos'),
+                ('another layout after a stop', host.stock_table(), 'flash:macos_nvram', 'macos'),
+                ('stopped before the ESP was there to hold the backup', host.stock_table(), 'table:gpt', 'android-macos')]:
+            with self.subTest(name):
+                t = self.tablet(before, name=name.replace(' ', '-'))
+                first = self.installer(t, 'install', 'android-macos')
+                self.stop_after(first, stop) if stop else self.run_installer(first)
+                self.run_installer(self.installer(t, 'install', layout, run=1))
+                self.run_installer(self.installer(t, 'restore-android'))
+                self.assertEqual(t.table, before)
 
     def test_restore_android_stopped_after_the_triplet_runs_again(self):
         t, _ = self.install('macos')
@@ -806,7 +817,7 @@ class TabletFlows(unittest.TestCase):
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
         self.run_installer(self.installer(t, 'restore-android', run=1))
-        self.assertEqual(main.validate(t.table), 'stock')
+        self.assertEqual(t.table, host.stock_table())
 
     def test_low_battery_without_charger_stops_before_any_write(self):
         t = self.tablet()

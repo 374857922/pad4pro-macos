@@ -595,7 +595,7 @@ python3 tools/install restore-android --serial SERIAL \
   --backup ~/erhai-macos/install-1/backup --erase-android
 ```
 
-For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it. The installer checks that the backup belongs to this tablet and disk, restores the partition table, erases `userdata` and `metadata`, flashes the three stock boot partitions back, starts Android and prints `Original Android boot and saved GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
+For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it; a later backup already has the macOS partitions, and with one the stock partition table is restored. The installer checks that the backup belongs to this tablet and disk, restores the partition table, erases `userdata` and `metadata`, flashes the three stock boot partitions back, starts Android and prints `Original Android boot and GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
 
 ## Messages on the computer route
 
@@ -709,7 +709,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Backup belongs to a different tablet or disk` | The backup is not this tablet's | Use this tablet's backup |
 | `GPT backup differs from saved record`, `Original Android triplet backup differs` | Backup files were changed or damaged | Use an intact backup |
 | `Protected partitions differ from backup` | The stock partitions differ from the time of the backup | Stop and open an issue |
-| `Restored GPT is invalid`, `Restored GPT differs` | The restored partition table failed its check | Stop, keep the backup and open an issue |
+| `GPT verification failed`, `Written GPT differs from plan` | The restored partition table failed its check | Stop, keep the backup and open an issue |
 
 ## Source build
 

@@ -595,7 +595,7 @@ python3 tools/install restore-android --serial SERIAL \
   --backup ~/erhai-macos/install-1/backup --erase-android
 ```
 
-`--backup` 用第一次安装时的 `--work/backup`，它记录的是本项目改动之前的分区表。安装器核对备份属于这台平板和这块磁盘，还原分区表，擦除 `userdata` 和 `metadata`，刷回原厂的三个启动分区，然后启动 Android，打印 `Original Android boot and saved GPT restored. Complete Android setup again.`。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
+`--backup` 用第一次安装时的 `--work/backup`，它记录的是本项目改动之前的分区表；以后各次的备份里已经有 macOS 分区，用它们会还原成原厂分区表。安装器核对备份属于这台平板和这块磁盘，还原分区表，擦除 `userdata` 和 `metadata`，刷回原厂的三个启动分区，然后启动 Android，打印 `Original Android boot and GPT restored. Complete Android setup again.`。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
 
 ## 电脑路线的出错信息
 
@@ -709,7 +709,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `Backup belongs to a different tablet or disk` | 备份不是这台平板的 | 换成这台平板的备份 |
 | `GPT backup differs from saved record`、`Original Android triplet backup differs` | 备份文件被改动或损坏 | 用完好的备份 |
 | `Protected partitions differ from backup` | 原厂分区和备份时不同 | 停止操作，提 Issue |
-| `Restored GPT is invalid`、`Restored GPT differs` | 还原的分区表没有通过检查 | 停止操作，保留备份，提 Issue |
+| `GPT verification failed`、`Written GPT differs from plan` | 还原的分区表没有通过检查 | 停止操作，保留备份，提 Issue |
 
 ## 源码构建
 

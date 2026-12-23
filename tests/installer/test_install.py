@@ -275,7 +275,6 @@ def esp_stat(path):
 class FakeSerial:
     def __init__(self, table, android_boot, version=None, fail_backup=False):
         self.table = table
-        self.before = table
         self.commands = []
         self.files = {}
         self.version = version
@@ -353,8 +352,6 @@ class FakeSerial:
             self.files[dst] = self.files[src]
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
-        elif command.startswith('sgdisk --load-backup='):
-            self.table = self.before
         elif command.startswith('sgdisk --set-alignment='):
             parts = {p.number: p for p in self.table.parts}
             new = {}
@@ -835,7 +832,7 @@ class Acceptance(unittest.TestCase):
 
     def writes(self, app):
         return [c for c in app.channel.commands if ('--setrw' in c or '--delete=' in c or
-                '--load-backup=' in c or 'mount -t vfat -o rw' in c)] + [
+                'mount -t vfat -o rw' in c)] + [
                 c for c in app.fb.commands if 'flash' in c or 'erase' in c]
 
     def test_recorded_geometry_all_four_layouts(self):
@@ -2613,12 +2610,12 @@ class Acceptance(unittest.TestCase):
         for apply in (False, True):
             restore = self.app(action='restore-android', apply=apply, table=after)
             restore.args.backup = app.work / 'backup'
-            restore.channel.before = original_table()
             self.run_app(restore)
             if not apply:
                 self.assertFalse(self.writes(restore))
             else:
-                self.assertEqual(restore.channel.table, original_table())
+                # The backup is of a tablet that already had macOS: Android gets the whole disk back, not that table.
+                self.assertEqual(restore.channel.table, stock_table())
                 self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
                                  ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
 

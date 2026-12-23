@@ -41,6 +41,7 @@ from layout import (
     parse,
     plan,
     show,
+    stock,
     validate,
 )
 import boot_slot
@@ -1271,24 +1272,30 @@ class Installer:
         shutil.rmtree(target)
         self.reconnect()
 
-    def restore_android(self):
-        backup = self.args.backup.resolve()
-        record = json.loads((backup / 'backup.json').read_text())
+    def original_table(self, backup, record):
+        """Check that BACKUP is whole and this tablet's. The table Android goes back to: the saved one or, when macOS was
+        already on the disk as it was saved, the stock one."""
         need(record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid,
              'Backup belongs to a different tablet or disk')
-        need(digest(backup / 'table.txt') == record['table_sha256'] and
-             digest(backup / 'gpt.bin') == record['gpt_sha256'], 'GPT backup differs from saved record')
-        original = parse((backup / 'table.txt').read_text())
-        validate(original)
-        need(original.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
+        need(digest(backup / 'table.txt') == record['table_sha256'], 'GPT backup differs from saved record')
+        saved = parse((backup / 'table.txt').read_text())
+        kind = validate(saved)
+        need(saved.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
+        need(record.get('android_source'), 'The backup holds no original Android boot')
         for name in TRIPLET:
             path = backup / 'android' / (name + '.img')
             need(path.stat().st_size == record['android'][name]['bytes'] and
                  digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
+        return stock(saved) if kind.endswith('macos') else saved
+
+    def restore_android(self):
+        backup = self.args.backup.resolve()
+        original = self.original_table(backup, json.loads((backup / 'backup.json').read_text()))
+        cmd = commands(self.table, original)
         show(original)
         self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
                      'sha256sum /dev/disk/by-partlabel/boot_a')
-        self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
+        self.preview(shlex.join(cmd) if cmd else 'keep the GPT, already the original')
         self.preview('fastboot erase userdata; fastboot erase metadata')
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(backup / 'android' / (name + '.img'))]))
@@ -1299,12 +1306,7 @@ class Installer:
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
         self.park_boot()
-        self.channel.upload(backup / 'gpt.bin', '/run/restore-gpt.bin')
-        need(self.channel.run('sha256sum /run/restore-gpt.bin').split()[0] == record['gpt_sha256'], 'GPT transfer mismatch')
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run('sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
-        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']), 'Restored GPT is invalid')
-        need(parse(self.channel.run('installer-device inspect')) == original, 'Restored GPT differs')
+        self.write_table(self.table, original, cmd)
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
         for name in ('userdata', 'metadata'):
@@ -1312,7 +1314,7 @@ class Installer:
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
             self.fb.flash(name, backup / 'android' / (name + '.img'))
         self.fb.run('reboot')
-        print('Original Android boot and saved GPT restored. Complete Android setup again.')
+        print('Original Android boot and GPT restored. Complete Android setup again.')
         print('This does not recover erased files or old Linux/macOS filesystems. Keep the bootloader unlocked.')
 
 

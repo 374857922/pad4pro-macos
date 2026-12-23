@@ -217,7 +217,7 @@ The stock bootloaders are never changed, so the tablet can always [enter fastboo
 
 ### Restoring Android
 
-Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the installation, erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
+Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the first installation (the stock one, when the saved one already has the macOS partitions), erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
 
 This option appears only when the ESP holds the installer's backup. A tablet installed from a computer has its backup in the computer's `--work` directory; restore it with `tools/install restore-android`, see [Building: restoring Android](BUILD.en.md#restoring-android-from-a-computer).
 
