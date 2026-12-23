@@ -39,7 +39,7 @@ This release replaces the graphics driver with a native Metal driver written by 
 - **Installing from a computer**: `tools/install inspect`, and the refusal of a bundle built for another capacity, name the tablet's sector count, to pass to the build as `--disk-sectors`; some 256 GB tablets are larger than the preset (#322). Thanks to @Edward73021 for the record.
 - **System log**: driver messages no longer appear with an earlier version's text after an upgrade; thanks to @a77710178a (#536). The video driver writes a few lines per playback instead of dozens; thanks to @cz617 (#505). The kernel's message buffer grows to 1 MiB, so `dmesg` in a bug report reaches further back.
 - **Switching from Ubuntu**: an offline installation of the switching tool also disables the old "switch to Android" launcher, which puts the stock boot partitions back. Thanks to @kpictor (#517).
-- **Documentation**: how to recover a tablet that stops in fastboot and no longer starts slot A (#546). Thanks to @Lcd5771 for the report.
+- **Documentation**: how to recover a tablet that stops in fastboot and no longer starts slot A (#546), thanks to @Lcd5771 for the report; the FAQ says how to turn the stylus on after a start (#567), thanks to @useraaaa9, and what Time Machine can be used for (#529).
 - **Performance tool**: `erhai-bench trace` counts new frames only in its frame rate and intervals, and the pointer's updates apart. Until now a moving pointer raised the frame rate. Thanks to @stmtc233 (#570).
 - **Tests**: 13 GPU host tests are repaired and registered. Thanks to @Ayuilos (#487).
 

@@ -167,6 +167,19 @@ The mapping expires when the system restarts or the keyboard service is removed.
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## What if the stylus does not write
+
+The touch controller does not scan for a stylus when the tablet starts. Turn that on once after every start, in Terminal and without `sudo`:
+
+```sh
+erhai-pen on 3
+```
+
+`erhai-pen status` shows the current state and `erhai-pen off` turns it off. The number is the pen's type, from 1 to 6; if you are not sure, try them in turn. What users have reported:
+
+- the OnePlus Pencil Pro and the OPPO Pencil 2 write with type 3;
+- the OnePlus Pencil (non-Pro), the OnePlus Stylo 2 and the OPPO Pencil 2 Pro do not write, or not reliably. Some of them were measured to send nothing to the screen until they get a command over Bluetooth, a step macOS does not have here yet (#245).
+
 ## How to check the version
 
 - In Terminal, run `ioreg -p IODeviceTree -n chosen -r -l`: `system-firmware-version` is the project version and 12-character commit, `firmware-version` the pinned DarwinBoot and UEFI commits.

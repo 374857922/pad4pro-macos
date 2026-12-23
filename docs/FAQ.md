@@ -167,6 +167,19 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## 手写笔写不出来怎么办
+
+触控芯片开机时不扫描手写笔，每次开机后要在终端里打开一次，不用 `sudo`：
+
+```sh
+erhai-pen on 3
+```
+
+`erhai-pen status` 查看现在的状态，`erhai-pen off` 关闭。数字是笔的类型，从 1 到 6，不确定时逐个试。用户报告的结果：
+
+- OnePlus Pencil Pro 和 OPPO Pencil 2 用类型 3 可以书写；
+- OnePlus Pencil（非 Pro）、OnePlus Stylo 2 和 OPPO Pencil 2 Pro 写不了，或者不稳定。实测其中几支要先经蓝牙收到专用指令才向屏幕发信号，macOS 上还没有这一步（#245）。
+
 ## 怎么看版本
 
 - 终端运行 `ioreg -p IODeviceTree -n chosen -r -l`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
