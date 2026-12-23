@@ -14,10 +14,10 @@ constexpr uint32_t chipID = 0x44050001;                // SM8750's Adreno 830
 constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
 
 // What Metal's compiler service hands the plug-in: serialized bitcode (bit 8) of this version, in which it has already written the
-// fetch of tessellation control points (3 and 4) and of a compute function's stage-in (6) as buffer reads. The hardware fetches vertex
-// attributes, so bit 2 is off; so is bit 5, for vertex outputs that the fragment function does not read to be left out.
+// fetch of tessellation control points (3 and 4) and of a compute function's stage-in (unless 6) as buffer reads. The hardware fetches
+// vertex attributes, so bit 2 is off; so is bit 5, for vertex outputs that the fragment function does not read to be left out.
 constexpr int bitcodeVersion = 32023;
-constexpr uint64_t serviceFlags = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 8;
+constexpr uint64_t serviceFlags = 1 << 3 | 1 << 4 | 1 << 8;
 
 enum class Stage : uint8_t { Vertex, Fragment, Compute };
 
@@ -98,10 +98,10 @@ private:
 constexpr uint32_t pushConstantBytes = 16;
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
 
-// One heap of 64-byte descriptors holds every texture and sampler of the process; MTLResourceID is the slot. A texture takes two
-// slots: the first to sample or read, the second to write. The second shows a cube as an array of its faces.
+// One heap of 64-byte descriptors holds every texture and sampler of the process; MTLResourceID is the slot. A texture is a slot to
+// sample or read, followed by one to write each of the levels it was made to be written at. Those show a cube as an array of its faces.
 constexpr uint32_t heapSlotBytes = 64;
-constexpr uint32_t writableSlot(uint32_t texture) { return texture + 1; }
+constexpr uint32_t writableSlot(uint32_t texture, uint32_t level = 0) { return texture + 1 + level; }
 
 // A sampler from either source, MTLSamplerDescriptor or a constexpr in the shader.
 struct SamplerState {
