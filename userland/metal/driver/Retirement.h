@@ -58,13 +58,14 @@ public:
             next = std::max(next, reached) + 1;
         }
     }
+    // The thread frees the timeline's queue as it leaves, so it may do so only after the last submission has returned.
     void stop() {
+        _timeline.submitNothing();                     // the next submission, which the thread waits for
         {
             std::lock_guard lock(_lock);
             _stopping = true;
         }
         _changed.notify_all();
-        _timeline.submitNothing();                     // the next submission, which the thread waits for
     }
 
     // The value of the newest unfinished work for which USES(work) is true, or zero.

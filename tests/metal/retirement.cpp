@@ -17,6 +17,7 @@ struct Gpu {
     std::condition_variable moved;
     uint64_t value = 0, submitted = 0;
     bool gone = false;
+    std::atomic<bool> submitting = false;
 
     void reach(uint64_t to) {
         { std::lock_guard held(lock); value = to; }
@@ -36,7 +37,12 @@ struct Timeline {
         std::unique_lock held(gpu->lock);
         gpu->moved.wait(held, [&] { return gpu->value >= value || gpu->gone; });
     }
-    void submitNothing() const { gpu->reach(++gpu->submitted); }
+    void submitNothing() const {
+        gpu->submitting = true;
+        gpu->reach(++gpu->submitted);
+        usleep(1000);                                  // done before the call returns, as on a real GPU
+        gpu->submitting = false;
+    }
 };
 
 struct Work {
@@ -58,13 +64,23 @@ struct Queue {
     Retirement<Timeline, Work> retirement{Timeline{&gpu}};
     std::vector<int> finished;
     std::thread own;
+    bool leftDuringASubmission = false;
 
     void submit(int name, std::function<void()> handler = [] {}) {
         retirement.push({{++gpu.submitted, [this, name, handler] { finished.push_back(name); handler(); }}});
     }
     void refuse(int name) { retirement.push({{0, [this, name] { finished.push_back(name); }}}); }
-    void start() { own = std::thread([this] { retirement.run(); }); }
-    void stop() { retirement.stop(); own.join(); }
+    void start() {
+        own = std::thread([this] {
+            retirement.run();
+            leftDuringASubmission = gpu.submitting;    // it would free the queue now
+        });
+    }
+    void stop() {
+        retirement.stop();
+        own.join();
+        expect("the thread leaves after the last submission", !leftDuringASubmission);
+    }
 };
 
 void aWaiterFinishesUpToWhatItWaitsFor() {
