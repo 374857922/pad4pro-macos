@@ -126,11 +126,11 @@ static void largeAllocationsAreTheKernels(Queue *queue) {
 
 static void importsKeepTheirIdentity() {
     Allocation surface, pages;
-    CHECK(importSurface(device, 42, &surface));
+    CHECK(!importSurface(device, 42, &surface));
     const fake::Bo *bo = fake::find(surface.address);
     CHECK(bo->source == GpuBoSurface && bo->object == 42 && surface.bytes == bo->bytes && !surface.contents);
     void *memory = aligned_alloc(16384, 32768);
-    CHECK(importPages(device, memory, 32768, &pages));
+    CHECK(!importPages(device, memory, 32768, &pages));
     CHECK(pages.contents == memory && fake::find(pages.address)->object == reinterpret_cast<uintptr_t>(memory));
     free(device, surface);
     free(device, pages);
@@ -501,7 +501,7 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
 
 static void aJobNamesWhatItTouches(Queue *queue) {
     Allocation a, b;
-    CHECK(importSurface(device, 1, &a) && importSurface(device, 2, &b));
+    CHECK(!importSurface(device, 1, &a) && !importSurface(device, 2, &b));
     Event *event = makeEvent(device, 5);
     VkCommandBuffer buffer = commands();
     CHECK(vkEndCommandBuffer(buffer) == VK_SUCCESS);
@@ -573,7 +573,7 @@ static void waitingReadsMemoryFirst(Queue *queue) {
     recycle(device, buffer);
 
     Allocation surface;
-    CHECK(importSurface(device, 1, &surface));
+    CHECK(!importSurface(device, 1, &surface));
     const std::vector<SurfaceUse> tooMany(300, SurfaceUse{surface.memory, false});
     CHECK(!submit(device, queue, {}, tooMany, {}, {}));
     free(device, surface);

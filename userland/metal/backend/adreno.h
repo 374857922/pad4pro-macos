@@ -41,8 +41,9 @@ struct Allocation {
 
 // Zeroed. Small requests share memory; large ones have their own. free may be called while the GPU still uses the memory.
 bool allocate(Device *, VkDeviceSize bytes, VkDeviceSize alignment, Storage, Allocation *);
-bool importSurface(Device *, uint32_t surfaceID, Allocation *);
-bool importPages(Device *, void *pages, VkDeviceSize bytes, Allocation *);
+// KERN_SUCCESS, or why the kernel refused.
+kern_return_t importSurface(Device *, uint32_t surfaceID, Allocation *);
+kern_return_t importPages(Device *, void *pages, VkDeviceSize bytes, Allocation *);
 void free(Device *, const Allocation &);
 enum class Purgeable : uint8_t { Keep, Volatile, Empty };
 // The state it was in: always Keep for an allocation that shares its memory. Not for imports.

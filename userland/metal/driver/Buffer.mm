@@ -15,7 +15,10 @@ constexpr VkBufferUsageFlags everyUsage =
 @implementation AdrenoBuffer
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device length:(NSUInteger)length options:(MTLResourceOptions)options {
-    if (!length || length > device->_gpu->limits.maxBufferBytes) return nil;
+    if (!length || length > device->_gpu->limits.maxBufferBytes) {
+        logRefusal([NSString stringWithFormat:@"a buffer of %lu bytes", length]);
+        return nil;
+    }
     AdrenoMemory *memory = [AdrenoMemory allocate:length
                                         alignment:bufferAlignment
                                           options:options

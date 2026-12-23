@@ -38,15 +38,22 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
                  tracked:(bool)tracked
                   device:(AdrenoDevice *)device {
     AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:tracked];
-    if (!adreno::allocate(device->_gpu, bytes, alignment, storageFor(options, device->_gpu->limits), &memory->_allocation)) return nil;
+    if (!adreno::allocate(device->_gpu, bytes, alignment, storageFor(options, device->_gpu->limits), &memory->_allocation)) {
+        logRefusal([NSString stringWithFormat:@"%lu bytes of memory, with %llu in use", bytes, device->_allocatedBytes.load()]);
+        return nil;
+    }
     device->_allocatedBytes += memory->_allocation.bytes;
     return memory;
 }
 
 + (instancetype)importSurface:(IOSurfaceRef)surface device:(AdrenoDevice *)device {
     AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:true];
-    if (!adreno::importSurface(device->_gpu, IOSurfaceGetID(surface), &memory->_allocation)) return nil;
-    memory->_allocation.contents = IOSurfaceGetBaseAddress(surface);
+    if (const kern_return_t failed = adreno::importSurface(device->_gpu, IOSurfaceGetID(surface), &memory->_allocation)) {
+        logRefusal([NSString stringWithFormat:@"a surface of %zu bytes: %#x", IOSurfaceGetAllocSize(surface), failed]);
+        return nil;
+    }
+    if (char *first = static_cast<char *>(IOSurfaceGetBaseAddressOfPlane(surface, 0)))
+        memory->_allocation.contents = first - IOSurfaceGetOffsetOfPlane(surface, 0);
     memory->_surface = IOSurfaceRef(CFRetain(surface));
     return memory;
 }
@@ -57,7 +64,10 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
                 deallocator:(void (^)(void *, NSUInteger))deallocator
                      device:(AdrenoDevice *)device {
     AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:tracked];
-    if (!adreno::importPages(device->_gpu, pages, length, &memory->_allocation)) return nil;
+    if (const kern_return_t failed = adreno::importPages(device->_gpu, pages, length, &memory->_allocation)) {
+        logRefusal([NSString stringWithFormat:@"%lu bytes of the client's: %#x", length, failed]);
+        return nil;
+    }
     memory->_allocation.contents = pages;
     memory->_pages = pages;
     memory->_length = length;

@@ -14,13 +14,15 @@
 #include <mutex>
 #include <os/log.h>
 
+// Each reason once, and no more than a log has room for. Standard error reaches the log of a browser whose sandbox has no system log.
 void logRefusal(NSString *what) {
     static NSMutableSet<NSString *> *told = [NSMutableSet set];
     @synchronized(told) {
-        if ([told containsObject:what]) return;
+        if (told.count == 500 || [told containsObject:what]) return;
         [told addObject:what];
     }
-    os_log_error(OS_LOG_DEFAULT, "Adreno Metal: not supported: %{public}@", what);
+    os_log_error(OS_LOG_DEFAULT, "Adreno Metal: refused: %{public}@", what);
+    fprintf(stderr, "Adreno Metal: refused: %s\n", what.UTF8String);
 }
 
 NSError *driverError(NSString *text) {
@@ -62,13 +64,14 @@ NSError *driverError(NSString *text) {
 
 // ---- work of its own
 
-- (bool)run:(const std::function<void(VkCommandBuffer)> &)record {
+- (bool)run:(const std::function<void(VkCommandBuffer)> &)record on:(AdrenoMemory *)memory {
     VkCommandBuffer commands = adreno::begin(_gpu, VK_COMMAND_BUFFER_LEVEL_PRIMARY, nullptr);
     if (!commands) return false;
     record(commands);
     vkEndCommandBuffer(commands);
+    const adreno::SurfaceUse surface = {memory->_allocation.memory, true};
     std::lock_guard lock(_queueLock);
-    const uint64_t value = adreno::submit(_gpu, _queue, {&commands, 1}, {}, {}, {});
+    const uint64_t value = adreno::submit(_gpu, _queue, {&commands, 1}, {&surface, memory->_surface ? 1u : 0u}, {}, {});
     const bool done = value && adreno::wait(_gpu, _queue, value, UINT64_MAX) && adreno::newestFault(_queue) != value;
     adreno::recycle(_gpu, commands);
     return done;

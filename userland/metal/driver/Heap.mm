@@ -98,21 +98,26 @@ struct Range {
     }
     if (found != nowhere) _live[(__bridge const void *)resource] = {found, size.size};
     os_unfair_lock_unlock(&_lock);
-    if (found != nowhere) {
-        resource->_heap = self;
-        resource->_heapOffset = found;
-        resource->_heapBytes = size.size;
+    if (found == nowhere) {
+        logRefusal(@"a resource that the room in its heap is too small for");
+        return nowhere;
     }
+    resource->_heap = self;
+    resource->_heapOffset = found;
+    resource->_heapBytes = size.size;
     return found;
 }
 
-- (bool)accepts:(MTLResourceOptions)options {
+- (bool)accepts:(MTLResourceOptions)options at:(NSUInteger)offset {
     const MTLResourceOptions storage = MTLResourceStorageModeMask;
-    return (options & storage) == (self.resourceOptions & storage);
+    const bool accepted = (options & storage) == (self.resourceOptions & storage) &&
+                          self.type == (offset == nowhere ? MTLHeapTypeAutomatic : MTLHeapTypePlacement);
+    if (!accepted) logRefusal(@"a resource in a heap of another storage mode or type");
+    return accepted;
 }
 
 - (id<MTLBuffer>)bufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options at:(NSUInteger)offset {
-    if (![self accepts:options]) return nil;
+    if (![self accepts:options at:offset]) return nil;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initInHeapOf:_device memory:_memory length:length options:options];
     const MTLSizeAndAlign size = [_device heapBufferSizeAndAlignWithLength:length options:options];
     const NSUInteger place = [self place:buffer size:size at:offset];
@@ -121,7 +126,7 @@ struct Range {
 }
 
 - (id<MTLTexture>)textureWithDescriptor:(MTLTextureDescriptor *)descriptor at:(NSUInteger)offset {
-    if (![self accepts:descriptor.resourceOptions]) return nil;
+    if (![self accepts:descriptor.resourceOptions at:offset]) return nil;
     AdrenoTexture *texture = [[AdrenoTexture alloc] initInHeapOf:_device memory:_memory descriptor:descriptor];
     if (!texture) return nil;
     const NSUInteger place = [self place:texture size:texture.imageSize at:offset];
@@ -130,16 +135,16 @@ struct Range {
 }
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
-    return self.type == MTLHeapTypeAutomatic ? [self bufferWithLength:length options:options at:nowhere] : nil;
+    return [self bufferWithLength:length options:options at:nowhere];
 }
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset {
-    return self.type == MTLHeapTypePlacement ? [self bufferWithLength:length options:options at:offset] : nil;
+    return [self bufferWithLength:length options:options at:offset];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
-    return self.type == MTLHeapTypeAutomatic ? [self textureWithDescriptor:descriptor at:nowhere] : nil;
+    return [self textureWithDescriptor:descriptor at:nowhere];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset {
-    return self.type == MTLHeapTypePlacement ? [self textureWithDescriptor:descriptor at:offset] : nil;
+    return [self textureWithDescriptor:descriptor at:offset];
 }
 
 - (void)vacate:(AdrenoResource *)resource {

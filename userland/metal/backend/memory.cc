@@ -86,16 +86,16 @@ bool allocate(Device *d, VkDeviceSize bytes, VkDeviceSize alignment, Storage sto
     return allocateRange(d, bytes, alignment, storage, out);
 }
 
-static bool import(Device *d, GpuBoSource source, uint64_t object, VkDeviceSize bytes, void *contents, Allocation *out) {
+static kern_return_t import(Device *d, GpuBoSource source, uint64_t object, VkDeviceSize bytes, void *contents, Allocation *out) {
     tu_device *tu = state(d).tu;
     struct tu_bo *bo;
-    if (tu_darwin_import(tu, source, object, bytes, &bo) != VK_SUCCESS)
-        return false;
+    if (kern_return_t failed = tu_darwin_import(tu, source, object, bytes, &bo))
+        return failed;
     const VkMemoryAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = bo->size};
     auto *memory = static_cast<tu_device_memory *>(vk_device_memory_create(&tu->vk, &info, nullptr, sizeof(tu_device_memory)));
     if (!memory) {
         tu_bo_finish(tu, bo);
-        return false;
+        return KERN_RESOURCE_SHORTAGE;
     }
     memory->bo = bo;
     memory->iova = bo->iova;
@@ -103,12 +103,12 @@ static bool import(Device *d, GpuBoSource source, uint64_t object, VkDeviceSize 
     memory->refcnt = 1;
     vk_memory_budget_add(tu->physical_device->memory_budget, 0, bo->size);    // vkFreeMemory takes it off
     *out = {.memory = tu_device_memory_to_handle(memory), .bytes = bo->size, .address = bo->iova, .contents = contents};
-    return true;
+    return KERN_SUCCESS;
 }
 
-bool importSurface(Device *d, uint32_t surfaceID, Allocation *out) { return import(d, GpuBoSurface, surfaceID, 0, nullptr, out); }
+kern_return_t importSurface(Device *d, uint32_t surfaceID, Allocation *out) { return import(d, GpuBoSurface, surfaceID, 0, nullptr, out); }
 
-bool importPages(Device *d, void *pages, VkDeviceSize bytes, Allocation *out) {
+kern_return_t importPages(Device *d, void *pages, VkDeviceSize bytes, Allocation *out) {
     return import(d, GpuBoPages, reinterpret_cast<uintptr_t>(pages), bytes, pages, out);
 }
 

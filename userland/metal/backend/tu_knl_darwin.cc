@@ -12,15 +12,14 @@
 // gem_handle has 32 bits, the kernel's handles 64.
 uint64_t tu_darwin_handle(const struct tu_bo *bo) { return bo->unique_id; }
 
-static VkResult create(struct tu_device *dev, struct vk_object_base *base, const GpuBoCreate &request, const char *name, struct tu_bo **out) {
+static kern_return_t create(struct tu_device *dev, struct vk_object_base *base, const GpuBoCreate &request, struct tu_bo **out) {
     GpuBoCreated made;
-    kern_return_t failed = kernel::call(GpuMethodBoCreate, request, &made);
-    if (failed)
-        return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%s: %" PRIu64 " bytes refused: %#x", name, request.bytes, failed);
+    if (kern_return_t failed = kernel::call(GpuMethodBoCreate, request, &made))
+        return failed;
     auto *bo = static_cast<struct tu_bo *>(vk_zalloc(&dev->vk.alloc, sizeof(struct tu_bo), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE));
     if (!bo) {
         kernel::call(GpuMethodClose, GpuHandle{made.handle});
-        return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+        return KERN_RESOURCE_SHORTAGE;
     }
     bo->size = made.bytes;
     bo->iova = made.iova;
@@ -30,11 +29,16 @@ static VkResult create(struct tu_device *dev, struct vk_object_base *base, const
     bo->base = base;
     bo->unique_id = made.handle;
     *out = bo;
-    return VK_SUCCESS;
+    return KERN_SUCCESS;
 }
 
-VkResult tu_darwin_import(struct tu_device *dev, GpuBoSource source, uint64_t object, uint64_t bytes, struct tu_bo **out) {
-    return create(dev, nullptr, {.object = object, .bytes = bytes, .source = source}, "import", out);
+static VkResult create(struct tu_device *dev, struct vk_object_base *base, const GpuBoCreate &request, const char *name, struct tu_bo **out) {
+    const kern_return_t failed = create(dev, base, request, out);
+    return failed ? vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%s: %" PRIu64 " bytes refused: %#x", name, request.bytes, failed) : VK_SUCCESS;
+}
+
+kern_return_t tu_darwin_import(struct tu_device *dev, GpuBoSource source, uint64_t object, uint64_t bytes, struct tu_bo **out) {
+    return create(dev, nullptr, {.object = object, .bytes = bytes, .source = source}, out);
 }
 
 // Memoryless memory is an address until a pass renders to it outside tile memory; then the same object gets pages.
