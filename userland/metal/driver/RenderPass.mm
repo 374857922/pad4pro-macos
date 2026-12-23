@@ -160,7 +160,7 @@ void RenderPass::setStoreAction(MTLStoreAction action, unsigned color) { _color[
 bool RenderPass::onlyLoads() {
     bool only = true;
     forEachAttachment([&](const Attachment &one) {
-        if (one.texture && (one.load == MTLLoadActionClear || resolves(one.store))) only = false;
+        if (one.texture && ((one.load == MTLLoadActionClear && stores(one.store)) || resolves(one.store))) only = false;
     });
     return only;
 }
