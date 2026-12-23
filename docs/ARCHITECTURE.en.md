@@ -66,7 +66,7 @@ The bulk of the Apple device tree is generated at build time by `boot/adt/` from
 
 ### XNU
 
-The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Under Gunyah the CPU offers no 16 KiB pages at EL1 (`TGran16` is 0), while Apple's released kernels use 16 KiB pages; the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. User-space allocations keep their 16 KiB alignment, so stock macOS programs run unchanged.
+The stock Gunyah hypervisor holds EL2 and cannot be replaced, so XNU runs at EL1. Apple's released kernels use 16 KiB pages, and the SM8750's CPU hardware does not support the 16 KiB granule (`TGran16` of `ID_AA64MMFR0_EL1` is 0); the kernel is therefore a 4 KiB-page arm64e kernel built from Apple's open XNU source, with the patches in `kernel/patches/`. User-space allocations keep their 16 KiB alignment, so stock macOS programs run unchanged.
 
 ### Boot guard and fallback
 
@@ -138,6 +138,34 @@ Packing checks entry by entry that the trust cache in the boot payload covers ev
 This project's own components (the user-space parts of the drivers, the graphics plug-in, the Wi‑Fi and Bluetooth services, the camera app, command-line tools, peripheral firmware, startup scripts) are packed into a read-only project image inside `BOOT.BIN`. At boot it is shown read-only over the project's own directories, such as `/opt/erhai`, `/Library/Application Support/onepluspad-2pro-macos` and a few firmware directories; the list is `PROJECT_MOUNTS` in `tools/build-support/desktop.py`. Shared directories such as `/usr/local/bin` and Applications stay writable and hold only links into `/opt/erhai`, checked at every boot.
 
 The reason: `update` replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
+
+## Graphics
+
+Applications draw through the system's Metal.framework; this project supplies the device driver it needs, in four modules:
+
+| Module | Location | Responsible for |
+| --- | --- | --- |
+| Driver | `userland/metal/driver/` | Metal's rules: resources, encoders, barriers. Its objects inherit Metal.framework's own base classes, so the state of command buffers, function libraries, reflection and the shader cache are the system's |
+| Backend | `userland/metal/backend/` | Turning what is to be drawn into Adreno commands: Mesa's Turnip is linked in as a library, with the changes in `userland/metal/mesa/` |
+| Compiler | `userland/metal/compiler/` | Translating a shader's AIR into the GPU's machine code. It is a plug-in that the system's Metal compiler service loads into its own process |
+| Kernel | `drivers/soc/gpu/` | Who owns memory, which jobs are done, which job runs first |
+
+The driver and the backend link into the executable of `NativeAdrenoMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
+
+- `userland/metal/backend/adreno.h` (driver and backend): drawing commands are Vulkan functions, called directly; the header holds only what Vulkan has no word for;
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): ten methods and three kinds of object, namely memory, timelines and queues;
+- `userland/metal/shader_abi.h` (compiler and driver): which pipeline state affects machine code, and how a shader finds its resources. Both sides compile this one file, and it is part of the shader cache's identity together with the compiler, so a new version never runs old machine code.
+
+When a pipeline is created, Metal.framework looks in the system's shader cache first; only on a miss does the compiler service run the compiler, and the result goes into the cache.
+
+A frame goes like this:
+
+1. while the application encodes, the driver records the GPU's commands directly, with a barrier only where a later access conflicts with an earlier one;
+2. a submission names the IOSurfaces it uses and how, and the kernel runs a job that reads one after the jobs that write it, across processes too;
+3. when the GPU is done, the kernel writes the progress into a shared page that each process maps read-only; a waiting thread sees it there and finishes the work itself, and with no thread waiting the queue's background thread does;
+4. WindowServer composes the whole screen in the same way, and the display driver waits until the GPU has written that picture before it goes on the screen.
+
+Only the kernel decides when memory can be taken back: what a process frees while the GPU still uses it goes once the GPU is done.
 
 ## Prebuilt archives
 
@@ -219,10 +247,10 @@ The installer assumes any step can be interrupted, so after every step the table
 | XNU kernel (EL1, 4 KiB pages) | `kernel/patches/<xnu version>/` | One topic-named patch per change; order is only that of `series` |
 | SoC-common drivers and shared infrastructure | `drivers/soc/`, `drivers/common/` | `drivers/soc/` depends only on the SM8750 SoC; infrastructure shared by drivers is in `drivers/common/` |
 | Board device drivers | `drivers/board/<board>/` | Drivers for devices found only on this board |
-| macOS userland and system disk | `userland/`, `image/` | Userland tools, graphics stack patches, system disk assembly and the project image |
+| macOS userland and system disk | `userland/`, `image/` | Userland tools, the Metal driver, system disk assembly and the project image |
 | External inputs and host tools | `pins/`, `tools/` | External inputs with URL, version and SHA-256 in `pins/`; build, install and check tools in `tools/` |
 
-Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; metal2vulkan and Mesa are not copied into the repository, and this project's changes to them are the patch series under `userland/metal/patches/` and `userland/turnip/patches/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
+Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; Mesa and LLVM are not copied into the repository but fetched by the build as pinned in `pins/`, and the changes to Mesa are the patch series under `userland/metal/mesa/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
 
 ## How each subsystem is implemented
 
@@ -230,7 +258,7 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | --- | --- | --- | --- |
 | CPU, memory and thermal | macOS: XNU, `IOPlatformExpert`; Linux: `scmi-cpufreq`, `tsens-v2`, `qcom-spmi-adc5-gen3` | All eight CPU cores enabled; usable memory follows the memory map computed at boot, about 14.8 GiB on the 16 GB model (see [Memory map at boot](#memory-map-at-boot)); Sm8750Thermal reads hardware temperatures, scales frequency with load and keeps thermal protection | `kernel/`, `boot/darwin/`, `drivers/soc/thermal/` |
 | System root volume | macOS: `IOBlockStorageDevice`; Linux: `ufs-qcom` | macOS is read from internal UFS storage | `drivers/soc/ufs/`, `drivers/common/ramblock/` |
-| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU (Turnip, following upstream Mesa, commit in `[mesa]` of `pins/kernel-build.lock.toml`; with persistent `ir3` disk shader cache and prebuilt builtin shader packs) with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; measured panel scan rate about 119.876 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/turnip/`, `userland/metal/` |
+| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; measured panel scan rate about 119.876 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/metal/` |
 | Applications | macOS: XNU, AppKit | Command-line programs and AppKit graphical apps, including ad-hoc signed applications | `kernel/`, `image/` |
 | Touchscreen | macOS: `IOHIDDevice`; Linux: `nt36536` | Controller initialization, firmware communication, native multi-touch HID input and the automatic `erhai-osk` on-screen keyboard | `drivers/board/erhai/touch/`, `userland/osk/` |
 | Active pen | macOS: `IOHIDDevice`; Linux: `nt36536` | HID pen input, pressure, tilt and scan controls | `drivers/board/erhai/touch/`, `userland/stylus/` |

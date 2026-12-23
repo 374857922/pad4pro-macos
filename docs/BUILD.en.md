@@ -739,7 +739,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `mesa` and `metal2vulkan`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
 
 ### Apple SDKs on Linux
 
@@ -779,13 +779,11 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `boot` | A boot image; without a system disk, a diagnostic kernel boot |
 | `volumes` | The system disk and the project image |
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
-| `metal`, `turnip-source`, `turnip`, `graphics` | Graphics userland |
-| `metal-backend` | The native Metal driver's static libraries from Mesa |
-| `metal-compiler` | The native Metal driver's shader compiler |
+| `graphics` | The Metal driver `graphics/NativeAdrenoMetal.bundle`, the GPU firmware loader and the probe |
 | `utilities`, `wifi`, `rotate`, `torch`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
-Use a new output directory after changing the toolchain, the kernel headers, the graphics sources or the recipe.
+Use a new output directory after changing the toolchain, the kernel headers or the recipe.
 
 ### Complete desktop
 
@@ -846,34 +844,15 @@ Products: `volumes/disk.img` (the system disk), `volumes/disk.json` (where the t
 tools/build graphics --inputs /path/to/inputs --output /path/to/build
 ```
 
-`metal` compiles the in-tree Metal front end and bridge sources (`userland/metal/NativeMetal`) and the plug-in entry (`userland/metal/macOS-DroidVM`), patches the pinned metal2vulkan with `userland/metal/patches/series`, and produces the front end, the plug-in entry, the error-report module and the arm64e Rust static bridge library. An online build takes a fixed-date nightly from the official Rust sources and fetches crates by Cargo.lock; offline, provide `git/metal2vulkan` and standard `rustup/` and `cargo/` caches.
+In the build container it takes three steps, each checked against its own inputs and not repeated when they are unchanged:
 
-`turnip-source` takes the pinned upstream Mesa (`[mesa]` in `pins/kernel-build.lock.toml`), applies `userland/turnip/patches/series` in order and prepares the native driver's ABI headers, writing `turnip/mesa` and `turnip/abi`; `git/mesa` can serve as a local mirror. `turnip`, `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` ([ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement) and sign it with `rcodesign`.
+1. **Backend**: takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two static libraries under `metal-backend/`: `driver/libadreno.a` for the driver, without the shader compiler, and `compiler/libturnip.a` for the compiler. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler;
+2. **Compiler**: builds `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`);
+3. **Driver**: compiles `userland/metal/driver`, links it with `libadreno.a`, puts it into `NativeAdrenoMetal.bundle` with the compiler and signs both, then compiles the firmware loader and the probe.
 
-`metal-backend` takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two arm64e static libraries in the build container: `metal-backend/driver/libadreno.a` (the driver's side, without the shader compiler) and `metal-backend/compiler/libturnip.a` (the shader compiler). `flags` in each directory holds the include paths and definitions to compile against it. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler. Both libraries must come from one build, because a compiled shader is Turnip's structures as they lie in memory.
+A change to `userland/metal/driver` repeats only step 3; one to `userland/metal/compiler` steps 2 and 3; one to `userland/metal/backend` steps 1 and 3; one to Mesa's patches, its commit or `shader_abi.h` all three. The compiler and the driver must come from one Mesa, since compiled shaders are Turnip's structures as they lie in memory; the build makes both libraries from one patched source tree. `git/mesa` can serve as a local mirror of Mesa.
 
-`metal-compiler` builds `metal-backend`, then `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`). Metal's compiler service loads it from the driver's bundle.
-
-#### Export an A830 builtin shader pack
-
-Run the commands below on the build host. The tablet must be in macOS with a Python 3 that can load arm64e drivers. Build `turnip` first for the source identifier, then take the signed dynamic library from `graphics`; these two steps and the final rebuild use the same source, inputs and build image.
-
-```sh
-unset TU_BUILTIN_PACK
-out=/path/to/build
-inputs=/path/to/inputs
-tools/build turnip --inputs "$inputs" --output "$out"
-tools/build graphics --inputs "$inputs" --output "$out"
-ssh user@tablet 'mkdir -p turnip-export'
-scp tools/erhai-turnip-export "$out/turnip/tu-builtin-source-id" \
-    "$out/graphics/NativeAdrenoMetal.bundle/Contents/MacOS/libvulkan_freedreno.dylib" \
-    user@tablet:turnip-export/
-ssh user@tablet 'cd turnip-export && python3 erhai-turnip-export ./libvulkan_freedreno.dylib builtins.pack'
-scp user@tablet:turnip-export/builtins.pack "$out/builtins.pack"
-TU_BUILTIN_PACK="$out/builtins.pack" tools/build graphics --inputs "$inputs" --output "$out"
-```
-
-The export tool creates a Vulkan device with the given driver, has the driver export and verify the shader pack, then compares the source identifier in the pack with the `tu-builtin-source-id` beside the library, and writes the file only if they match. Exit codes: 0 on success, 2 for argument errors, 1 for other failures. `TU_BUILTIN_PACK` cannot be combined with prebuilt mode.
+`graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` and sign with `rcodesign`. [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement.
 
 ### Kernel source
 
@@ -956,7 +935,7 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 
 ## Checks
 
-`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install rustup llvm mesa-vulkan-drivers libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf`, then `rustup default stable`); the inputs pinned in `pins/` it fetches itself.
+`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`); the inputs pinned in `pins/` it fetches itself.
 
 Offline regressions do not touch devices:
 

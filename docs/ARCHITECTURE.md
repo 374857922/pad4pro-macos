@@ -66,7 +66,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 ### XNU
 
-原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Gunyah 下的 CPU 在 EL1 不提供 16 KiB 页（`TGran16` 为 0），而 Apple 发布的内核是 16 KiB 页的，所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
+原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
 
 ### 启动守卫与回退
 
@@ -138,6 +138,34 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 本项目自己的组件（驱动的用户态部分、图形插件、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件、开机脚本）打成一个只读的项目映像，放在 `BOOT.BIN` 里。开机时它只读地叠在本项目专属的目录上，例如 `/opt/erhai`、`/Library/Application Support/onepluspad-2pro-macos` 和几个固件目录，清单是 `tools/build-support/desktop.py` 的 `PROJECT_MOUNTS`。`/usr/local/bin`、“应用程序”等共用目录照常可写，里面只放指向 `/opt/erhai` 的链接，每次开机核对一遍。
 
 这样做的原因：`update` 只换 ESP 上的文件，不写系统盘；组件都在 `BOOT.BIN` 里，换 `BOOT.BIN` 就把它们连同对应的信任缓存一起换了，系统盘上的用户数据不受影响。
+
+## 图形
+
+应用经系统的 Metal.framework 画图，它需要的设备驱动由本项目提供，分四个模块：
+
+| 模块 | 位置 | 负责 |
+| --- | --- | --- |
+| 驱动 | `userland/metal/driver/` | Metal 的规则：资源、编码器、屏障。对象继承 Metal.framework 自己的基类，命令缓冲的状态、函数库、反射和着色器缓存都用系统的 |
+| 后端 | `userland/metal/backend/` | 把要画的内容变成 Adreno 命令：Mesa 的 Turnip 当作库链接进来，改动在 `userland/metal/mesa/` |
+| 编译器 | `userland/metal/compiler/` | 把着色器的 AIR 翻译成 GPU 机器码。它是插件，由系统的 Metal 编译服务在自己的进程里加载 |
+| 内核 | `drivers/soc/gpu/` | 内存归谁、任务做完没有、谁先运行 |
+
+驱动和后端链接成 `NativeAdrenoMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
+
+- `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十个方法，三种对象，即内存、时间线和队列；
+- `userland/metal/shader_abi.h`（编译器和驱动）：哪些管线状态影响机器码，着色器怎样找到资源。两边编译的是同一份文件，它和编译器一起算出着色器缓存的标识，换了版本就不会用到旧的机器码。
+
+创建管线时，Metal.framework 先查系统的着色器缓存，没有命中才让编译服务运行编译器，结果存回缓存。
+
+一帧这样走：
+
+1. 应用编码时，驱动直接录下 GPU 命令，只在后面的读写和前面冲突的地方加屏障；
+2. 提交时附上用到的 IOSurface 和读写方式，内核据此让读的任务排在写的后面，不同进程之间也一样；
+3. GPU 做完后，内核把进度写进各进程只读映射的共享页，等待的线程看到就自己收尾，没有线程在等时由队列的后台线程收尾；
+4. WindowServer 用同样的方式合成整屏画面，显示驱动等 GPU 写完这个画面再把它送上屏幕。
+
+内存什么时候能收回只由内核判断：进程释放时 GPU 还在用的，等用完再收回。
 
 ## 预构建包
 
@@ -219,10 +247,10 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | XNU 内核（EL1，4 KiB 页） | `kernel/patches/<xnu 版本>/` | 每个改动一个按主题命名的补丁，顺序只看 `series` |
 | 芯片通用驱动与共用设施 | `drivers/soc/`、`drivers/common/` | `drivers/soc/` 只依赖 SM8750 芯片；跨驱动共用的基础设施在 `drivers/common/` |
 | 板级器件驱动 | `drivers/board/<板>/` | 只在这块板子上出现的器件驱动 |
-| macOS 用户态与系统盘 | `userland/`、`image/` | 用户态工具、图形栈补丁、系统盘组装和项目映像 |
+| macOS 用户态与系统盘 | `userland/`、`image/` | 用户态工具、Metal 驱动、系统盘组装和项目映像 |
 | 外部输入与主机工具 | `pins/`、`tools/` | 外部输入在 `pins/` 写明 URL、版本与 SHA-256；构建、安装与检查工具在 `tools/` |
 
-驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；metal2vulkan 和 Mesa 不收进仓库，本项目对它们的改动是 `userland/metal/patches/` 和 `userland/turnip/patches/` 下的补丁序列。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
+驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；Mesa 和 LLVM 不收进仓库，构建时按 `pins/` 取得，对 Mesa 的改动是 `userland/metal/mesa/` 下的补丁序列。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
 
 ## 各子系统的实现
 
@@ -230,7 +258,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 | --- | --- | --- | --- |
 | CPU、内存与温度 | macOS: XNU、`IOPlatformExpert`；Linux: `scmi-cpufreq`、`tsens-v2`、`qcom-spmi-adc5-gen3` | 八个 CPU 核心启用；可用内存按开机时算出的内存表，16 GB 机型约 14.8 GiB（见[开机时生成内存表](#开机时生成内存表)）；Sm8750Thermal 读取硬件温度并按负载调频，保留温度保护 | `kernel/`、`boot/darwin/`、`drivers/soc/thermal/` |
 | 系统根卷 | macOS: `IOBlockStorageDevice`；Linux: `ufs-qcom` | 从内部 UFS 读取 macOS 系统 | `drivers/soc/ufs/`、`drivers/common/ramblock/` |
-| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染（Turnip，跟随上游 Mesa，提交见 `pins/kernel-build.lock.toml` 的 `[mesa]`；含持久化 `ir3` 磁盘着色器缓存与预编译内置着色器包），原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板扫描频率实测约 119.876 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/turnip/`、`userland/metal/` |
+| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染，见[图形](#图形)；原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板扫描频率实测约 119.876 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/metal/` |
 | 应用 | macOS: XNU、AppKit | arm64 命令行程序与 AppKit 图形应用，包括 ad-hoc 签名应用 | `kernel/`、`image/` |
 | 触屏 | macOS: `IOHIDDevice`；Linux: `nt36536` | 控制器初始化、固件通信、原生多点触控 HID 输入及 `erhai-osk` 自动屏幕键盘 | `drivers/board/erhai/touch/`、`userland/osk/` |
 | 主动笔 | macOS: `IOHIDDevice`；Linux: `nt36536` | HID 笔输入、压感、倾斜与扫描开关 | `drivers/board/erhai/touch/`、`userland/stylus/` |

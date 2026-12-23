@@ -739,7 +739,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 SDK 只按锁文件里 `settings_sha256` 核对 `SDKSettings.json`，不核对整个 SDK。
 
-离线构建时，把其余锁定文件按 `filename` 放进输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`mesa` 和 `metal2vulkan`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
+离线构建时，把其余锁定文件按 `filename` 放进输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
 
 ### 在 Linux 上取得 Apple SDK
 
@@ -779,13 +779,11 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 | `boot` | 启动镜像；不带系统盘时是诊断内核启动 |
 | `volumes` | 系统盘和项目映像 |
 | `desktop` | 完整桌面：图形、工具、系统盘、内核集合和启动载荷 |
-| `metal`、`turnip-source`、`turnip`、`graphics` | 图形用户态 |
-| `metal-backend` | 原生 Metal 驱动取自 Mesa 的静态库 |
-| `metal-compiler` | 原生 Metal 驱动的着色器编译器 |
+| `graphics` | Metal 驱动 `graphics/NativeAdrenoMetal.bundle`、GPU 固件加载程序和探针 |
 | `utilities`、`wifi`、`rotate`、`torch`、`dp`、`camera` | 单独的用户态组件或驱动组，用于调试 |
 | `prebuilt` | 预构建包，见[预构建包](#预构建包) |
 
-更换工具链、内核头文件、图形源码或 recipe 时，用新的输出目录。
+更换工具链、内核头文件或 recipe 时，用新的输出目录。
 
 ### 完整桌面
 
@@ -846,34 +844,15 @@ tools/build volumes --inputs /path/to/inputs --output /path/to/build --layout li
 tools/build graphics --inputs /path/to/inputs --output /path/to/build
 ```
 
-`metal` 编译仓内的 Metal 前端和桥接源码（`userland/metal/NativeMetal`）及插件入口（`userland/metal/macOS-DroidVM`），按 `userland/metal/patches/series` 给锁定的 metal2vulkan 打补丁，生成前端、插件入口、错误报告模块和 arm64e Rust 静态桥接库。在线构建从 Rust 官方源取得固定日期的 nightly，按 Cargo.lock 获取 crates；离线时提供 `git/metal2vulkan`、标准的 `rustup/` 和 `cargo/` 缓存。
+它在构建容器里依次做三步，各步按自己的输入核对，没有变的不重做：
 
-`turnip-source` 取锁定的上游 Mesa（`pins/kernel-build.lock.toml` 的 `[mesa]`），按 `userland/turnip/patches/series` 的顺序打补丁，再准备原生驱动的 ABI 头文件，输出在 `turnip/mesa` 和 `turnip/abi`；可以提供 `git/mesa` 作本地镜像。`turnip`、`graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O（`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签），用 `rcodesign` 签名。
+1. **后端**：取 `pins/mesa.lock.toml` 锁定的上游 Mesa，按 `userland/metal/mesa/series` 打补丁，把 `userland/metal/backend` 放进 Turnip 的源码树，编出 `metal-backend/` 下的两个静态库：驱动用的 `driver/libadreno.a`（不含着色器编译器）和编译器用的 `compiler/libturnip.a`。Turnip 自用的内置着色器由宿主机版的同一个编译器先编好；
+2. **编译器**：用 `userland/metal/compiler`、`libturnip.a` 和 LLVM 读位码的部分（`pins/metal-compiler.lock.toml`）编出 `metal-compiler/libMetalCompiler.dylib`；
+3. **驱动**：编译 `userland/metal/driver`，链接 `libadreno.a`，和编译器一起装进 `NativeAdrenoMetal.bundle` 并签名，再编译固件加载程序和探针。
 
-`metal-backend` 取 `pins/mesa.lock.toml` 锁定的上游 Mesa，按 `userland/metal/mesa/series` 打补丁，把 `userland/metal/backend` 放进 Turnip 的源码树，在构建容器里编出两个 arm64e 静态库：`metal-backend/driver/libadreno.a`（驱动侧，不含着色器编译器）和 `metal-backend/compiler/libturnip.a`（着色器编译器）。各自目录里的 `flags` 是链接方编译时要用的头文件路径和宏定义。Turnip 自用的内置着色器在同一次构建里先由宿主机版编译器编好。两个库必须出自同一次构建，因为编译好的着色器就是 Turnip 内存里的结构体。
+改 `userland/metal/driver` 只重做第 3 步；改 `userland/metal/compiler` 重做第 2、3 步；改 `userland/metal/backend` 重做第 1、3 步；改 Mesa 的补丁、它的提交或 `shader_abi.h`，三步都重做。编译器和驱动必须出自同一份 Mesa，因为编译好的着色器就是 Turnip 内存里的结构体；构建用同一棵打过补丁的源码树编两个库。`git/mesa` 可以作 Mesa 的本地镜像。
 
-`metal-compiler` 先编 `metal-backend`，再用 `userland/metal/compiler`、`libturnip.a` 和 LLVM 读位码的部分（`pins/metal-compiler.lock.toml`）编出 `metal-compiler/libMetalCompiler.dylib`。系统的 Metal 编译服务从驱动的 bundle 里加载它。
-
-#### 导出 A830 内置着色器包
-
-在构建主机上运行下面的命令。平板要在 macOS 里，并有能加载 arm64e 驱动的 Python 3。先构建 `turnip` 取得源标识，再从 `graphics` 取已签名的动态库；这两步和最后的重建用同一份源码、输入和构建镜像。
-
-```sh
-unset TU_BUILTIN_PACK
-out=/path/to/build
-inputs=/path/to/inputs
-tools/build turnip --inputs "$inputs" --output "$out"
-tools/build graphics --inputs "$inputs" --output "$out"
-ssh user@tablet 'mkdir -p turnip-export'
-scp tools/erhai-turnip-export "$out/turnip/tu-builtin-source-id" \
-    "$out/graphics/NativeAdrenoMetal.bundle/Contents/MacOS/libvulkan_freedreno.dylib" \
-    user@tablet:turnip-export/
-ssh user@tablet 'cd turnip-export && python3 erhai-turnip-export ./libvulkan_freedreno.dylib builtins.pack'
-scp user@tablet:turnip-export/builtins.pack "$out/builtins.pack"
-TU_BUILTIN_PACK="$out/builtins.pack" tools/build graphics --inputs "$inputs" --output "$out"
-```
-
-导出工具用指定的驱动创建 Vulkan 设备，让驱动导出并校验着色器包，再把包内的源标识和动态库旁的 `tu-builtin-source-id` 对照，一致才写出文件。退出码：成功 0，参数错误 2，其他失败 1。`TU_BUILTIN_PACK` 不能和预构建模式同用。
+`graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O，用 `rcodesign` 签名。`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签。
 
 ### 内核源码
 
@@ -956,7 +935,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## 检查
 
-`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install rustup llvm mesa-vulkan-drivers libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf`，再运行 `rustup default stable`）；`pins/` 中锁定的输入由它自行取得。
+`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`）；`pins/` 中锁定的输入由它自行取得。
 
 离线回归不触碰设备：
 
