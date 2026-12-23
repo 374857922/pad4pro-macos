@@ -200,7 +200,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
         if (!arm_aperture_contains_pa(pa) || !pmap_valid_address(pa)) return false;
         const vm_offset_t addr = phystokv_range(pa, &run);
         if (!addr || !run || run > maxWant || run > UINTPTR_MAX - addr) return false;
-        // phystokv_range() maps DRAM as cacheable Normal WB-RWA. GPU/Metal/Turnip
+        // phystokv_range() maps DRAM as cacheable Normal WB-RWA. The GPU's
         // and WindowServer IOSurfaces use VM_WIMG_WCOMB (Normal Non-Cacheable);
         // reject any non-default-cacheable page so readSurfaceIntoRaw() falls back
         // to createMappingInTask(), honoring pmap_cache_attributes(pn).

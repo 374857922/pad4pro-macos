@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Mesa for the native Metal driver and its compiler (tools/build-support/metal_backend.py): both sides are built from this commit.
+# Mesa for the Metal driver and its shader compiler (tools/build-support/metal_backend.py): both sides are built from this commit.
 
 [source]
 url = "https://gitlab.freedesktop.org/mesa/mesa.git"

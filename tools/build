@@ -112,26 +112,6 @@ def checkout(name, pin, inputs, destination, *, objects_only=False):
     partial.rename(destination)
 
 
-def reset_checkout(name, pin, inputs, destination, *, clean_excludes=()):
-    """Ensure destination is a clean checkout at pin['commit'], reusing an existing git tree when possible."""
-    git = ['git', '-C', destination]
-    if (destination / '.git').exists():
-        if subprocess.run(git + ['cat-file', '-e', pin['commit'] + '^{commit}'],
-                          stderr=subprocess.DEVNULL).returncode == 0:
-            run(*git, 'reset', '-q', '--hard', pin['commit'])
-            if clean_excludes:
-                run(*git, 'clean', '-q', '-fd', *(v for p in clean_excludes for v in ('-e', p)))
-            else:
-                run(*git, 'clean', '-q', '-fdx')
-            return
-    if destination.exists() or destination.is_symlink():
-        if destination.is_symlink() or destination.is_file():
-            destination.unlink()
-        else:
-            shutil.rmtree(destination)
-    checkout(name, pin, inputs, destination)
-
-
 def build_jobs(requested=None):
     avail = os.cpu_count() or 1
     if requested is None:

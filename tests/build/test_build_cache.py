@@ -1106,7 +1106,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertEqual((fresh_out / name).read_bytes(), name.encode())
         self.assertEqual((fresh_out / 'erhai-esp.inputs.sha256').read_text(), fw0_esp)
 
-    def test_kernel_kdk_key_and_reset_checkout(self):
+    def test_kernel_kdk_key(self):
         repo = cloned_repo(self.root, ['tools', 'pins', 'kernel'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         k0 = build_mod['kernel_kdk_version']()
@@ -1124,33 +1124,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         kh = repo / 'tools/build-support/kdk-headers.py'
         kh.write_bytes(kh.read_bytes() + b'\n')
         self.assertNotEqual(build_mod['kernel_kdk_version'](), k0)
-
-        # reset_checkout restores tracked files, drops untracked files, preserves excluded dirs,
-        # and cleanly replaces a non-git directory.
-        origin = self.root / 'origin'
-        origin.mkdir()
-        subprocess.run(['git', 'init', '-q', origin], check=True)
-        (origin / 'a.txt').write_text('clean\n')
-        subprocess.run(['git', '-C', origin, 'add', 'a.txt'], check=True)
-        subprocess.run(['git', '-C', origin, '-c', 'user.name=t', '-c', 'user.email=t@t',
-                        'commit', '-q', '-m', 'init'], check=True)
-        commit = subprocess.check_output(['git', '-C', origin, 'rev-parse', 'HEAD'], text=True).strip()
-        dest = self.root / 'work'
-        dest.mkdir()
-        (dest / 'partial').write_text('from-cache')
-        pin = {'url': str(origin), 'commit': commit}
-        build_mod['reset_checkout']('sample', pin, self.root / 'inputs', dest, clean_excludes=('keep',))
-        self.assertEqual((dest / 'a.txt').read_text(), 'clean\n')
-        self.assertFalse((dest / 'partial').exists())
-
-        (dest / 'a.txt').write_text('dirty\n')
-        (dest / 'junk.tmp').write_text('remove-me')
-        (dest / 'keep').mkdir()
-        (dest / 'keep/cached').write_text('stay')
-        build_mod['reset_checkout']('sample', pin, self.root / 'inputs', dest, clean_excludes=('keep',))
-        self.assertEqual((dest / 'a.txt').read_text(), 'clean\n')
-        self.assertFalse((dest / 'junk.tmp').exists())
-        self.assertEqual((dest / 'keep/cached').read_text(), 'stay')
 
     def test_backlight_nested_patch_and_decoupled_driver_and_kernel_abi_keys(self):
         repo = cloned_repo(self.root, ['tools', 'drivers', 'kernel'])
