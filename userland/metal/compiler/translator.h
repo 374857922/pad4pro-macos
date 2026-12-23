@@ -9,6 +9,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
+#include <llvm/Support/MathExtras.h>
 #include <map>
 #include <unordered_map>
 
@@ -23,6 +24,8 @@ struct Value {
     nir_def *def = nullptr;
     std::vector<Value> members;
 };
+
+inline unsigned heldBits(unsigned bits) { return bits == 1 ? 1 : std::max(8u, unsigned(llvm::PowerOf2Ceil(bits))); }     // of an integer's width
 
 enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4 };
 

@@ -66,6 +66,8 @@ const glsl_type *Translator::type(llvm::Type *t) {
         g = glsl_struct_type(fields.data(), fields.size(), "structure", s->isPacked());
     } else if (t->isPointerTy() || t->isIntegerTy(64)) g = glsl_uint64_t_type();
     else if (t->isIntegerTy(1)) g = glsl_bool_type();
+    else if (t->isIntegerTy() && t->getIntegerBitWidth() < 64 && heldBits(t->getIntegerBitWidth()) != t->getIntegerBitWidth())
+        g = type(llvm::IntegerType::get(t->getContext(), heldBits(t->getIntegerBitWidth())));
     else if (t->isIntegerTy(8)) g = glsl_uint8_t_type();
     else if (t->isIntegerTy(16) || t->isBFloatTy()) g = glsl_uint16_t_type();
     else if (t->isIntegerTy(32)) g = glsl_uint_type();

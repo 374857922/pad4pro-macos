@@ -226,6 +226,28 @@ class Builtins(unittest.TestCase):
         with self.assertRaisesRegex(lab.Refused, r'air\.no_such_function\.f32'):
             self.evaluate('%r0 = call float @air.no_such_function.f32(float %x0)', [F], [F], [[1.0]], 'declare float @air.no_such_function.f32(float)')
 
+    def test_integers_of_other_widths(self):
+        values = [0, 1, 2, 3, 6, 29, -1, 0x12345678]
+        got = self.evaluate("""%two = trunc i32 %x0 to i2
+%five = trunc i32 %x0 to i5
+%other = xor i5 %five, -1
+%high = lshr i5 %other, 2
+%r1 = zext i5 %high to i32
+br label %start
+start:
+switch i2 %two, label %after [ i2 1, label %one
+i2 -2, label %minus ]
+one:
+br label %after
+minus:
+br label %after
+after:
+%small = phi i2 [ -1, %start ], [ 0, %one ], [ 1, %minus ]
+%r0 = zext i2 %small to i32""", ['i32'], ['i32', 'i32'], [values])
+        self.assertEqual([[{1: 0, 2: 1}.get(v & 3, 3) for v in values], [(~v & 31) >> 2 for v in values]], got)
+        with self.assertRaisesRegex(lab.Refused, 'The instruction add .* widths'):
+            self.evaluate('%a = trunc i32 %x0 to i5\n%b = add i5 %a, 1\n%r0 = zext i5 %b to i32', ['i32'], ['i32'], [[1]])
+
     def test_two_results(self):
         sine, cosine = self.evaluate('%c = alloca float\n%r0 = call float @air.sincos.f32(float %x0, ptr %c)\n%r1 = load float, ptr %c', [F], [F, F], [GENERAL],
                                      'declare float @air.sincos.f32(float, ptr)')
