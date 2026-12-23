@@ -66,6 +66,21 @@ static void testDisplayedFrames()
         const Desk &d=g.settled({.kcycles=9500,.ahead=1});
         CHECK(d.fps()>59 && d.fps()<61 && d.mhz()<840);
     }
+    {   // A video on the 120 Hz panel, drawn late in the refresh: no clock shows more of it.
+        for(const double start:{0.5,2.5,4.5,6.5}) {
+            GovernedDesk g;
+            const Desk &d=g.settled({.kcycles=3700,.startMs=start,.everyRefresh=2,.ahead=2});
+            CHECK(d.fps()>59 && d.fps()<61 && d.mhz()<620 && d.high()==0);
+        }
+    }
+    {   // From a video to an animation: every refresh again at once.
+        GovernedDesk g;
+        const Desk::Load video={.kcycles=3700,.startMs=4.5,.everyRefresh=2},drag={.kcycles=2700};
+        g.settled(video);
+        g.desk.count();
+        g.desk.run(&drag,250);
+        CHECK(g.desk.fps()>112);
+    }
     {   // Begun too late for the next refresh, they still make the one after it.
         GovernedDesk g;
         const Desk &d=g.settled({.kcycles=4200,.startMs=4.5,.ahead=1});
@@ -86,7 +101,7 @@ static void testDisplayedFrames()
 static void testIdleAndResume()
 {
     GovernedDesk g;
-    const Desk::Load video={.kcycles=6000,.everyRefresh=2};
+    const Desk::Load video={.kcycles=5000,.everyRefresh=2};
     g.settled(video);
     const uint32_t running=g.dcvs.khz(g.dcvs.level());
     CHECK(running>=443000);
@@ -98,7 +113,7 @@ static void testIdleAndResume()
     CHECK(g.dcvs.stats().votes==votes);
     g.desk.run(&video,17);
     CHECK(!g.dcvs.isIdle() && g.dcvs.khz(g.dcvs.level())>running);
-    g.desk.run(&video,300);
+    g.desk.run(&video,600);
     CHECK(g.dcvs.khz(g.dcvs.level())==running);
     // A light one does not inherit it: the resume is from what was asked last, for the one window that measures it.
     const Desk::Load caret={.kcycles=300,.everyRefresh=60};
