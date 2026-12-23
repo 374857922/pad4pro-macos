@@ -289,6 +289,7 @@ public:
 	size_t interestCount() const { return interests_.size(); }
 
 	static OSDictionary *serviceMatching(const char *name) { return new OSDictionary(name); }
+	static OSDictionary *nameMatching(const char *name) { return new OSDictionary(name); }
 
 	static IONotifier *addMatchingNotification(const OSSymbol *type, OSDictionary *matching,
 	                                           MatchingFn fn, void *target, void *ref)

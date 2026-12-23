@@ -18,6 +18,7 @@
 // arch/arm64/boot/dts/qcom/sm8750-erhai.dts and drivers/input/touchscreen/nt36536.
 #include "../../../common/tlmm/Sm8750TlmmIrq.h"
 #include "../../../common/privilege/CallerPrivilege.h"
+#include <Sm8750BoardServices.h>
 #include <Sm8750DisplayFollow.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -1315,6 +1316,7 @@ bool ErhaiTouchHID::start(IOService *provider) {
         IOLog("ErhaiTouch: failed to watch NativeGopDisplay\n");
     }
     __atomic_store_n(&displayDark, displayFollow.dark() ? 1u : 0u, __ATOMIC_RELEASE);
+    setName(SM8750_TOUCH_SERVICE);
     syncNativeScreen();
     if (!screen) {
         publishNativeProps();

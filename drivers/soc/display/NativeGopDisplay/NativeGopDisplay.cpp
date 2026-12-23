@@ -541,7 +541,7 @@ private:
     // The display power for other drivers (docs/policy.md 5.6): every power change call publishes "sm8750-display-power" (boolean),
     // and a change of it is messaged to the interested clients (kIOMessageServicePropertyChange, the property's name), always.
     // The backlight callout (boot-arg erhai-backlight=2 only; without it nothing more runs): each call is then also handed to
-    // ErhaiBacklight (package/ErhaiBacklight/ErhaiBacklightClient.h), found by class like the GPU.
+    // the board's backlight service (ErhaiBacklightClient.h), found by name.
     bool fBacklightCallout;
     IOService *fBacklight;            // retained once found
     bool fPowerPublished, fPowerPublishedOn;   // what "sm8750-display-power" was last messaged as
@@ -1985,7 +1985,7 @@ void NativeGopDisplay::swapBrightness(const uint8_t *rec)
     if (fixed == fSwapNitsLast)
         return;
     if (!fBacklight) {
-        OSDictionary *match = IOService::serviceMatching("ErhaiBacklight");
+        OSDictionary *match = IOService::nameMatching(SM8750_BACKLIGHT_SERVICE);
         IOService *backlight = match ? IOService::copyMatchingService(match) : nullptr;
         if (match)
             match->release();
@@ -2009,7 +2009,7 @@ void NativeGopDisplay::swapBrightness(const uint8_t *rec)
 void NativeGopDisplay::backlightCallout(bool on)
 {
     if (!fBacklight) {
-        OSDictionary *match = IOService::serviceMatching("ErhaiBacklight");
+        OSDictionary *match = IOService::nameMatching(SM8750_BACKLIGHT_SERVICE);
         IOService *backlight = match ? IOService::copyMatchingService(match) : nullptr;
         if (match)
             match->release();
@@ -2062,7 +2062,7 @@ void NativeGopDisplay::setPanelPower(bool on, uintptr_t system, uintptr_t api)
     }
     if (fPanelWantsTouch) {
         if (!fPanelTouch) {
-            OSDictionary *match = IOService::serviceMatching(erhaitouch::kServiceClass);
+            OSDictionary *match = IOService::nameMatching(SM8750_TOUCH_SERVICE);
             fPanelTouch = match ? IOService::copyMatchingService(match) : nullptr;
             OSSafeReleaseNULL(match);
         }

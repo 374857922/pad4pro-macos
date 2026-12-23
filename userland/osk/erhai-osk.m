@@ -26,13 +26,14 @@
 #include <string.h>
 #include <unistd.h>
 #include "OskPolicy.h"
+#include "Sm8750BoardServices.h"
 
 _Static_assert(ERHAI_OSK_HID_PAGE_GENERIC_DESKTOP == kHIDPage_GenericDesktop &&
                    ERHAI_OSK_HID_USAGE_GD_KEYBOARD == kHIDUsage_GD_Keyboard,
                "OskPolicy.h HID keyboard usage constants must match IOHIDUsageTables.h");
 
 #define APP_ID "org.erhai.osk"
-#define COVER_CLASS "ErhaiKeyboard"
+#define COVER_SERVICE SM8750_KEYBOARD_SERVICE
 #define COVER_ATTACH_KEY "erhai-keyboard-attached"
 // Posted to the distributed center by UAVirtualKeyboardSetEnabled (UniversalAccessCore) after it writes the setting,
 // with the poster's pid in userInfo (libUAPreferences UAPreferencesSendNotification).
@@ -302,7 +303,7 @@ static void coverInterestCallback(void *ctx, io_service_t service, natural_t mes
     (void)service;
     (void)argument;
     if (messageType == kIOMessageServiceIsTerminated) {
-        note("%s terminated", COVER_CLASS);
+        note("%s terminated", COVER_SERVICE);
         if (gCoverInterest) IOObjectRelease(gCoverInterest);
         if (gCoverService) IOObjectRelease(gCoverService);
         gCoverInterest = 0;
@@ -315,7 +316,7 @@ static void coverInterestCallback(void *ctx, io_service_t service, natural_t mes
         const bool prev = gCoverAttached;
         refreshCoverAttached();
         if (prev != gCoverAttached) {
-            note("%s %s=%d", COVER_CLASS, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
+            note("%s %s=%d", COVER_SERVICE, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
         }
         if (gRunning) reconcile("cover-property");
     }
@@ -348,7 +349,7 @@ static void drainCoverIterator(io_iterator_t iterator, bool notifyReconcile) {
         gCoverService = s;
         IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, coverInterestCallback, NULL, &gCoverInterest);
         refreshCoverAttached();
-        note("watching %s (%s=%d)", COVER_CLASS, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
+        note("watching %s (%s=%d)", COVER_SERVICE, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
         foundNew = true;
     }
     if (foundNew && notifyReconcile && gRunning) reconcile("cover-matched");
@@ -407,7 +408,7 @@ static void scanSnapshot(bool verboseProbe) {
     gCoverAttached = false;
     gExternalCount = 0;
 
-    io_service_t cover = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(COVER_CLASS));
+    io_service_t cover = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(COVER_SERVICE));
     bool coverFound = false;
     if (cover) {
         coverFound = true;
@@ -508,7 +509,7 @@ int main(int argc, char **argv) {
             for (io_service_t s; (s = IOIteratorNext(gHidTermIter));) IOObjectRelease(s);
         }
         if (IOServiceAddMatchingNotification(gPort, kIOFirstMatchNotification,
-                                             IOServiceMatching(COVER_CLASS),
+                                             IOServiceNameMatching(COVER_SERVICE),
                                              coverMatchedCallback, NULL, &gCoverMatchIter) == KERN_SUCCESS) {
             drainCoverIterator(gCoverMatchIter, false);
         }

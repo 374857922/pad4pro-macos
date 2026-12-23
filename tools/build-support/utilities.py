@@ -102,6 +102,7 @@ def version():
         PROJECT / 'tools/boot-switch/build.py',
         *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
+        PROJECT / 'drivers/common/include/Sm8750BoardServices.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
         PROJECT / 'drivers/soc/video',

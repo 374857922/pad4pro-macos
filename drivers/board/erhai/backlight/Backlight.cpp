@@ -16,6 +16,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "Sm8750BitI2c.h"
+#include "Sm8750BoardServices.h"
 #include "BacklightLogic.h"
 #include "ErhaiBacklightBoard.h"
 
@@ -414,6 +415,7 @@ bool ErhaiBacklight::start(IOService *provider) {
     if (auto *plat = IOService::getPlatform()) plat->PMRegisterDevice(provider, this);
     if (registerPowerDriver(this, states, 2) == kIOReturnSuccess) changePowerStateTo(1);
 
+    setName(SM8750_BACKLIGHT_SERVICE);
     registerService();
     IOLog("ErhaiBacklight: paired KTZ8868 ready, inherited code %u, display power %u\n",
           policy.target, unsigned(policy.displayPower));

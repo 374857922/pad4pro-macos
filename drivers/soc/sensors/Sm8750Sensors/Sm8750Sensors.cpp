@@ -798,7 +798,7 @@ void ssClosePort(void *, int stream)
 }
 
 // The services whose properties are the streams' conditions, followed by publish notifications:
-// NativeGopDisplay through Sm8750DisplayFollow.h (sm8750-display-power), ErhaiKeyboard through gIOFirstPublishNotification
+// NativeGopDisplay through Sm8750DisplayFollow.h (sm8750-display-power), the board's keyboard through gIOFirstPublishNotification
 // (CoverConnected, notified via erhai-keyboard-attached) and an interest notification registered on publication.
 sm8750sensors::ConditionWatch gWatch;
 
@@ -819,7 +819,7 @@ void startConditionWatches()
     note("streams: failed to watch NativeGopDisplay");
   }
   if (!gWatch.startKeyboard(conditionWake, conditionFound, nullptr)) {
-    note("streams: failed to watch ErhaiKeyboard");
+    note("streams: failed to watch " SM8750_KEYBOARD_SERVICE);
   }
 }
 

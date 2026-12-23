@@ -49,6 +49,7 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include "AutoRotate.h"
+#include "Sm8750BoardServices.h"
 #include "TouchRotation.h"
 
 #define APP "org.erhai.sm8750-rotated"
@@ -270,13 +271,15 @@ static int applyRotation(CGDirectDisplayID d, int degrees, char *why, size_t cap
 
 // ------------------------------------------------------------------------------------------------------------- the drivers
 typedef struct {
-    const char *cls;
+    const char *service_name;
+    bool named;   // a service name of the board (Sm8750BoardServices.h), else a driver class
     io_service_t service;
     io_object_t interest;
     io_iterator_t matching;
 } Watched;
-static Watched gSensors = {"Sm8750Sensors", 0, 0, 0}, gKeyboard = {"ErhaiKeyboard", 0, 0, 0}, gTouch = {"ErhaiTouchHID", 0, 0, 0},
-               gAudio = {"ErhaiAudio", 0, 0, 0};
+static Watched gSensors = {.service_name = "Sm8750Sensors"}, gAudio = {.service_name = "ErhaiAudio"},
+               gKeyboard = {.service_name = SM8750_KEYBOARD_SERVICE, .named = true},
+               gTouch = {.service_name = SM8750_TOUCH_SERVICE, .named = true};
 static IONotificationPortRef gPort;
 
 static int readNumber(io_service_t s, const char *key, long *out)
@@ -474,7 +477,7 @@ static void interest(void *ctx, io_service_t service, natural_t type, void *argu
     (void)argument;
     Watched *w = ctx;
     if (type == kIOMessageServiceIsTerminated) {
-        note("%s went away", w->cls);
+        note("%s went away", w->service_name);
         if (w->interest) IOObjectRelease(w->interest);
         if (w->service) IOObjectRelease(w->service);
         w->interest = w->service = 0;
@@ -497,7 +500,7 @@ static void matched(void *ctx, io_iterator_t iterator)
         }
         w->service = s;
         if (w != &gTouch) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, interest, w, &w->interest);
-        note("found %s", w->cls);
+        note("found %s", w->service_name);
     }
     if (gRunning) {
         readInputs();
@@ -508,8 +511,8 @@ static void matched(void *ctx, io_iterator_t iterator)
 
 static void watch(Watched *w)
 {
-    if (IOServiceAddMatchingNotification(gPort, kIOFirstMatchNotification, IOServiceMatching(w->cls), matched, w, &w->matching) ==
-        KERN_SUCCESS) {
+    CFMutableDictionaryRef match = w->named ? IOServiceNameMatching(w->service_name) : IOServiceMatching(w->service_name);
+    if (IOServiceAddMatchingNotification(gPort, kIOFirstMatchNotification, match, matched, w, &w->matching) == KERN_SUCCESS) {
         for (io_service_t s; (s = IOIteratorNext(w->matching));) {   // arms the notification and takes what is there now
             if (w->service) {
                 IOObjectRelease(s);
@@ -517,7 +520,7 @@ static void watch(Watched *w)
             }
             w->service = s;
             if (w != &gTouch) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, interest, w, &w->interest);
-            note("found %s", w->cls);
+            note("found %s", w->service_name);
         }
     }
 }

@@ -49,6 +49,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
 #include <LogLine.h>
+#include <Sm8750BoardServices.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -367,11 +368,11 @@ bool Sm8750Policy::start(IOService *provider)
   sysctl_register_oid(&gOidStatus);
   sysctl_register_oid(&gOidLpm);
   setProperty("sm8750-policy", gArgs.level, 32);
-  // The services watched: their appearance (now or later) is an event; ErhaiKeyboard, the power source and NativeGopDisplay are also
+  // The services watched: their appearance (now or later) is an event; the board's keyboard, the power source and NativeGopDisplay are also
   // listened to (each change of theirs a message: no polling).
-  static const char *const kWatched[] = {"ErhaiKeyboard", "IOPMPowerSource", "NativeGopDisplay", "Sm8750Thermal", "Sm8750Gpu"};
+  static const char *const kWatched[] = {SM8750_KEYBOARD_SERVICE, "IOPMPowerSource", "NativeGopDisplay", "Sm8750Thermal", "Sm8750Gpu"};
   for (unsigned i = 0; i < sizeof kWatched / sizeof kWatched[0]; ++i) {
-    OSDictionary *match = IOService::serviceMatching(kWatched[i]);
+    OSDictionary *match = i == 0 ? IOService::nameMatching(kWatched[i]) : IOService::serviceMatching(kWatched[i]);
     if (!match) continue;
     const uintptr_t ref = i == 0 ? kRefKeyboard : i == 1 ? kRefPower : i == 2 ? kRefDisplay : kRefOther;
     IOService::addMatchingNotification(gIOPublishNotification, match, &Sm8750Policy::published, this, reinterpret_cast<void *>(ref));

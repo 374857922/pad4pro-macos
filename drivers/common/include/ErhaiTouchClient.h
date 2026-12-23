@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The ErhaiTouch service's interface for other drivers, header only (no link dependency: a caller finds the service by class name
-// and calls IOService::callPlatformFunction, which every IOService has), as ErhaiBacklightClient.h:
+// The ErhaiTouch service's interface for other drivers, header only (no link dependency: a caller finds the service by its name,
+// Sm8750BoardServices.h, and calls IOService::callPlatformFunction, which every IOService has), as ErhaiBacklightClient.h:
 //   "ErhaiTouchContact"   param1 = uint64_t *: set to the uptime in milliseconds (mach_absolute_time through
 //                         absolutetime_to_nanoseconds, / 1000000) of the touch screen's last frame with a finger on it (a palm does
 //                         not count), 0 when there was none since the boot. Answered from one word the frame thread stores: no lock,
@@ -11,10 +11,10 @@
 #ifndef SM8750_TOUCH_CLIENT_H
 #define SM8750_TOUCH_CLIENT_H
 #include <stdint.h>
+#include "Sm8750BoardServices.h"
 
 namespace erhaitouch {
 
-constexpr const char *kServiceClass = "ErhaiTouch";
 constexpr const char *kFunctionContact = "ErhaiTouchContact";
 // Null p1 parks SPI and waits for the frame thread. Non-null p1 releases it after panel wake.
 constexpr const char *kFunctionPanel = "ErhaiTouchPanel";
@@ -49,7 +49,7 @@ inline IOService *service()
 {
   static IOService *volatile found = nullptr;
   if (IOService *s = found) return s;
-  OSDictionary *matching = IOService::serviceMatching(kServiceClass);
+  OSDictionary *matching = IOService::nameMatching(SM8750_TOUCH_SERVICE);
   IOService *s = matching ? IOService::copyMatchingService(matching) : nullptr;
   OSSafeReleaseNULL(matching);
   if (s && !__sync_bool_compare_and_swap(&found, nullptr, s)) s->release();

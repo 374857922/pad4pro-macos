@@ -22,7 +22,7 @@ def build(work):
     }))
     subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk,
                     '-Wall', '-Wextra', '-Werror', '-O2', '-fobjc-arc', '-fblocks',
-                    '-I', source, '-c', source / 'erhai-osk.m', '-o', obj], check=True)
+                    '-I', source, '-I', source.parents[1] / 'drivers/common/include', '-c', source / 'erhai-osk.m', '-o', obj], check=True)
     subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
                     '-syslibroot', sdk, '-o', target, obj,
                     '-framework', 'Foundation', '-framework', 'CoreFoundation',

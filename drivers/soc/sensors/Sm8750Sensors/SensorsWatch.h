@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Notification-driven watchers for NativeGopDisplay (via Sm8750DisplayFollow.h) and ErhaiKeyboard
+// Notification-driven watchers for NativeGopDisplay (via Sm8750DisplayFollow.h) and the board's keyboard
 // (gIOFirstPublishNotification + gIOGeneralInterest filtered to erhai-keyboard-attached).
 #ifndef SM8750_SENSORS_WATCH_H
 #define SM8750_SENSORS_WATCH_H
@@ -7,12 +7,12 @@
 #include <IOKit/IOMessage.h>
 #include <IOKit/IONotifier.h>
 #include <IOKit/IOService.h>
+#include <Sm8750BoardServices.h>
 #include <Sm8750DisplayFollow.h>
 #include <string.h>
 
 namespace sm8750sensors {
 
-constexpr const char *kKeyboardClass = "ErhaiKeyboard";
 constexpr const char *kKeyboardAttachedKey = "erhai-keyboard-attached";
 
 inline bool isKeyboardAttachedMessage(UInt32 type, const void *arg)
@@ -25,7 +25,7 @@ inline bool isKeyboardAttachedMessage(UInt32 type, const void *arg)
 class ConditionWatch {
  public:
   using WakeFn = void (*)(void *ctx);
-  using FoundFn = void (*)(void *ctx, const char *cls, bool interested);
+  using FoundFn = void (*)(void *ctx, const char *service, bool interested);
 
   bool startDisplay(WakeFn wake, FoundFn found, void *ctx)
   {
@@ -40,7 +40,7 @@ class ConditionWatch {
     wake_ = wake;
     found_ = found;
     ctx_ = ctx;
-    OSDictionary *matching = IOService::serviceMatching(kKeyboardClass);
+    OSDictionary *matching = IOService::nameMatching(SM8750_KEYBOARD_SERVICE);
     if (!matching) return false;
     keyboardPublish_ = IOService::addMatchingNotification(
         gIOFirstPublishNotification, matching, &ConditionWatch::onKeyboardPublished, this, nullptr);
@@ -100,7 +100,7 @@ class ConditionWatch {
       return true;
     }
     self->keyboardInterest_ = service->registerInterest(gIOGeneralInterest, &ConditionWatch::onKeyboardChanged, self, nullptr);
-    if (self->found_) self->found_(self->ctx_, kKeyboardClass, self->keyboardInterest_ != nullptr);
+    if (self->found_) self->found_(self->ctx_, SM8750_KEYBOARD_SERVICE, self->keyboardInterest_ != nullptr);
     if (self->wake_) self->wake_(self->ctx_);
     return true;
   }
