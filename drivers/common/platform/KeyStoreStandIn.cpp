@@ -2036,6 +2036,30 @@ bool derDictLookup(const uint8_t *p, size_t n, const char *wantKey,
     return at && at == n;
 }
 
+// CryptoTokenKit keeps a key's SecAccessControl in its external data: { "acl": { operation: true or constraint, ... } }.
+// The Secure Enclave checks a constraint (passcode, biometrics, application password "prp") at every use; nothing does
+// here. False for an ACL that asks for one, so that the key is refused rather than usable without it.
+bool refKeyUseIsUnconstrained(const DerSlice &external)
+{
+    bool found = false;
+    uint8_t tag = 0;
+    DerSlice body{}, acl{};
+    if (!external.len || external.data[0] != 0x31)
+        return true;  // no dictionary: the caller's own data
+    if (!derDictLookup(external.data, external.len, "acl", found, tag, body, acl))
+        return false;
+    if (!found)
+        return true;
+    DerDictItem e{};
+    size_t at = 0;
+    while (derDictNext(acl, at, e)) {
+        const bool operation = e.key.data[0] == 'o' || derKeyIs(e.key.data, e.key.len, "dacl");
+        if (!operation || e.tag != 0x01 || e.body.len != 1 || !e.body.data[0])
+            return false;
+    }
+    return at && at == acl.len;
+}
+
 struct DerDictField {
     const char *key;
     uint8_t tag;       // 0x02 = INTEGER, 0x04 = OCTET STRING, 0 = raw pre-encoded TLV in bytes[0..len]
@@ -3089,8 +3113,10 @@ class AppleKeyStoreUserClient final : public IOUserClient {
             !hasBc || !reqInt(inDer, "rko", meta.hasRko, meta.rko) ||
             !derDictLookup(inDer.data, inDer.len, "ed", hasEd, edTag, edBody, meta.edTlv))
             return kIOReturnBadArgument;
-        if (hasEd && meta.edTlv.len > kMaxRefKeyEdBytes)
+        if (hasEd && (edTag != 0x04 || meta.edTlv.len > kMaxRefKeyEdBytes))
             return kIOReturnBadArgument;
+        if (hasEd && !refKeyUseIsUnconstrained(edBody))
+            return kAksUnsupported;
         ccec_const_cp_t cp = nullptr;
         size_t primeSize = 0, kemPubLen = 0, kemPrivLen = 0, kemEncLen = 0, kemSharedLen = 0;
         const struct cckem_info *kem = nullptr;

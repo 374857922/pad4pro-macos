@@ -1723,7 +1723,13 @@ int main()
         IOUserClient *ids501 = openAs(rebooted, idsTask, 501);
         IOUserClient *deniedClient = openAs(rebooted, plainNonRoot, 501);
 
-        const std::vector<uint8_t> edAcl = derOct({0x30, 0x06, 0x0c, 0x03, 'a', 'c', 'l', 0x00});
+        // The ACL of a key that asks for nothing but private key use, as SecAccessControlCreateWithFlags() makes it.
+        const std::vector<uint8_t> yes = {0x01, 0x01, 0x01};
+        auto withAcl = [&](const std::vector<std::pair<std::string, std::vector<uint8_t>>> &acl) {
+            return derOct(refDict({{"acl", refDict(acl)}}));
+        };
+        const std::vector<uint8_t> edAcl =
+            withAcl({{"osgn", yes}, {"ock", yes}, {"okd", yes}, {"oa", yes}, {"odel", yes}});
         const std::vector<uint8_t> create256 = refDict({
             {"o", derUtf8("oc")}, {"kt", derInt(4)}, {"bc", derInt(0x40000007LL)}, {"rko", derInt(0x10)},
             {"ed", edAcl},
@@ -2013,6 +2019,25 @@ int main()
             assert(aksd2->externalMethod(12, &ulk) == kIOReturnSuccess);
             assert(callSel43(ctkd501, -501, signReq, out) == kIOReturnSuccess);
             assert(callSel43(ctkd501, 0, signReq, out) == kIOReturnSuccess);
+        }
+
+        // An ACL that asks for more than use is refused, for every kind of key.
+        for (int64_t kt : {4, 7, 10, 14}) {
+            auto create = [&](const std::vector<uint8_t> &ed) {
+                return callSel43(ctkd501, -501,
+                                 refDict({{"o", derUtf8("oc")}, {"kt", derInt(kt)}, {"bc", derInt(7)}, {"ed", ed}}), out);
+            };
+            assert(create(withAcl({{"dacl", yes}})) == kIOReturnSuccess);
+            assert(create(derOct({})) == kIOReturnSuccess);
+            // .userPresence, .biometryAny, .applicationPassword, an operation switched off, a malformed ACL.
+            const std::vector<uint8_t> presence = refDict({{"cpo", derUtf8("DeviceOwnerAuthentication")}});
+            assert(create(withAcl({{"osgn", presence}, {"ock", presence}, {"odel", yes}})) == kIOReturnUnsupportedMode);
+            assert(create(withAcl({{"osgn", refDict({{"cbio", refDict({})}})}})) == kIOReturnUnsupportedMode);
+            assert(create(withAcl({{"osgn", yes}, {"prp", yes}})) == kIOReturnUnsupportedMode);
+            assert(create(withAcl({{"osgn", {0x01, 0x01, 0x00}}})) == kIOReturnUnsupportedMode);
+            assert(create(derOct(refDict({{"acl", yes}}))) == kIOReturnUnsupportedMode);
+            assert(create(derOct(refDict({{"acl", refDict({})}, {"acl", refDict({{"prp", yes}})}}))) == kIOReturnUnsupportedMode);
+            assert(create(refDict({{"acl", refDict({{"osgn", yes}})}})) == kIOReturnBadArgument);
         }
 
         // Boundary inputs: ed at 4096 B (accepted) vs 4097 B (rejected), digest len 0 / 129, off-curve / wrong-curve peer.
