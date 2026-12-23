@@ -5,21 +5,26 @@ Subject: [PATCH] tu: Order draws whose shader reads its attachments
 
 A fragment shader that reads the attachments it renders to blends in the
 shader, as Metal's framebuffer fetch does, so it has to see every fragment
-before it: in rasterization order within a draw and, in a sysmem pass, with
-the colour and depth caches of earlier draws written back. Only such shaders
-pay for it.
+before it.
 
-The flush is Leo Zhang's, reduced to dynamic rendering.
+In a sysmem pass each such draw waits for the colour and depth caches of
+earlier draws to be written back. In GMEM the hardware has overlapping
+primitives take turns, but only those drawn in that state: such a draw waits
+for all draws before it when the last of them was not. A pass without such a
+draw pays nothing.
+
+The sysmem flush is Leo Zhang's, reduced to dynamic rendering.
 Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/freedreno/vulkan/tu_cmd_buffer.cc | 23 +++++++++++++++++++++++
- src/freedreno/vulkan/tu_pipeline.cc   |  5 +++++
- 2 files changed, 28 insertions(+)
+ src/freedreno/vulkan/tu_cmd_buffer.cc |   31 +++++++++++++++++++++++++++++++
+ src/freedreno/vulkan/tu_cmd_buffer.h  |    5 +++++
+ src/freedreno/vulkan/tu_pipeline.cc   |    5 +++++
+ 3 files changed, 41 insertions(+)
 
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 7087425..eb8b5dd 100644
+index 7087425..a774fe9 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
 @@ -8840,6 +8840,26 @@ tu_flush_dynamic_input_attachments(struct tu_cmd_buffer *cmd)
@@ -49,16 +54,42 @@ index 7087425..eb8b5dd 100644
  template <chip CHIP>
  static VkResult
  tu6_draw_common(struct tu_cmd_buffer *cmd,
-@@ -8899,6 +8919,9 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8897,8 +8917,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
  
++   const bool reads_attachments =
++      cmd->state.shaders[MESA_SHADER_FRAGMENT]->fs.dynamic_input_attachments_used;
++   /* Overlapping primitives take turns only with others in raster order. */
++   if (reads_attachments && !rp->last_draw_ordered)
++      cmd->state.renderpass_cache.flush_bits |=
++         TU_CMD_FLAG_CACHE_INVALIDATE_GMEM | TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
++   rp->last_draw_ordered = reads_attachments;
++
     tu_emit_cache_flush_renderpass<CHIP>(cmd);
  
-+   if (cmd->state.shaders[MESA_SHADER_FRAGMENT]->fs.dynamic_input_attachments_used)
++   if (reads_attachments)
 +      tu_flush_attachments_for_sysmem_read<CHIP>(cmd, cs);
 +
    if (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                    MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE) ||
        BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 35f121d..a113e43 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -359,6 +359,11 @@ struct tu_render_pass_state
+     */
+    bool read_only_input_attachments;
+ 
++   /* Whether the last draw read the attachments it renders to, and so waited
++    * for every one before it.
++    */
++   bool last_draw_ordered;
++
+    uint32_t drawcall_count;
+ 
+    /* A calculated "draw cost" value for renderpass, which tries to
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
 index f7049fc..13c10c6 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
@@ -75,3 +106,5 @@ index f7049fc..13c10c6 100644
     bool raster_order_attachment_access =
        pipeline->output.raster_order_attachment_access ||
        pipeline->ds.raster_order_attachment_access ||
+-- 
+2.43.0

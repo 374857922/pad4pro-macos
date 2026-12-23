@@ -217,6 +217,63 @@ fragment Pixel f(Pixel old, constant float &added [[buffer(0)]]) { return {old.a
     expectPixels(b, @"history", ^Color(int, int) { return {24, 7, 3, 1}; });
 }
 
+CASE("blend.read-what-another-pipeline-drew") {
+    // How paths are drawn: their triangles add up in one attachment, and a function that takes it as [[color(n)]] moves the sum on to
+    // another and clears it for the next path.
+    NSString *const triangles = @R"metal(
+vertex float4 v(uint id [[vertex_id]], constant uint &first [[buffer(0)]]) {
+    return float4(fract(float(first + id) * float2(0.7548777, 0.5698403)) * 3 - 1.5, 0, 1);   // spread evenly
+}
+fragment float4 f() { return 1; }
+)metal";
+    NSString *const collect = @R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+struct Pixel {
+    float4 coverage [[color(0)]];
+    float4 sum [[color(1)]];
+};
+fragment Pixel f(Pixel old) { return {float4(0), old.sum + old.coverage}; }
+)metal";
+    constexpr uint32_t size = 160, paths = 100, vertices = 20 * 3;   // no sum past 2000, where a half ends to count
+    void (^configure)(MTLRenderPipelineDescriptor *, bool) = ^(MTLRenderPipelineDescriptor *descriptor, bool adds) {
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatR16Float;
+        descriptor.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA32Float;
+        if (!adds) return;
+        descriptor.colorAttachments[0].blendingEnabled = YES;
+        descriptor.colorAttachments[0].sourceRGBBlendFactor = descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+        descriptor.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+    };
+    id<MTLRenderPipelineState> path = pipeline(triangles, ^(MTLRenderPipelineDescriptor *descriptor) { configure(descriptor, true); });
+    id<MTLRenderPipelineState> next = pipeline(collect, ^(MTLRenderPipelineDescriptor *descriptor) { configure(descriptor, false); });
+    // Moved on after every path, and once after all of them.
+    std::vector<Color> sums[2];
+    for (bool once : {false, true}) {
+        id<MTLTexture> coverage = target(size, size, MTLPixelFormatR16Float), sum = target(size, size);
+        MTLRenderPassDescriptor *pass = passTo(coverage);
+        pass.colorAttachments[1].texture = sum;
+        pass.colorAttachments[1].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[1].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        // Again and again, because a pass moves to tile memory once a few of its kind have shown how much they draw.
+        for (int turn = 0; turn < 10; turn++) render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+            for (uint32_t i = 0; i < paths; i++) {
+                const uint32_t first = i * vertices;
+                [encoder setRenderPipelineState:path];
+                [encoder setVertexBytes:&first length:4 atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices];
+                if (once && i + 1 < paths) continue;
+                [encoder setRenderPipelineState:next];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+        });
+        sums[once] = colors(sum);
+    }
+    size_t wrong = 0;
+    for (size_t i = 0; i < sums[0].size(); i++) wrong += sums[0][i][0] != sums[1][i][0];
+    require(!wrong, @"%zu of %zu pixels miss some of what was drawn before the function read them", wrong, sums[0].size());
+    require(std::ranges::any_of(sums[1], [](const Color &color) { return color[0] > paths; }), @"nothing overlaps");
+}
+
 CASE("blend.raster-order") {
     if (!device.rasterOrderGroupsSupported) refused(@"rasterOrderGroupsSupported is NO");
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
