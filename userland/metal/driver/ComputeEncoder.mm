@@ -121,7 +121,7 @@
         hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);
     });
     hazards.access(_indirect);
-    if (indirect) hazards.access(indirect->_memory, bit(UnitCompute), 0);
+    if (indirect) hazards.access(indirect->_memory, bit(UnitCommand), 0);
     record(_commands, hazards.take());
 
     if (used.readsGrid && memcmp(asked.threadsPerGrid, _grid, sizeof _grid)) {
@@ -212,16 +212,16 @@
 
 // ---- order
 
-- (void)waitFor:(Units)units {
+- (void)waitFor:(Units)units before:(Units)work {
     _owner->_hazards.beginScope();
-    _owner->_hazards.wait(units, bit(UnitCompute));
+    _owner->_hazards.wait(units, work);
 }
-- (void)memoryBarrierWithScope:(MTLBarrierScope)scope { [self waitFor:bit(UnitCompute)]; }
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope { [self waitFor:bit(UnitCompute) before:bit(UnitCompute)]; }
 - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained [])resources count:(NSUInteger)count {
-    [self waitFor:bit(UnitCompute)];
+    [self waitFor:bit(UnitCompute) before:bit(UnitCompute)];
 }
-- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before { [self waitFor:everyUnit]; }
-- (void)waitForFence:(id<MTLFence>)fence { [_owner waitForFence:(AdrenoFence *)fence before:bit(UnitCompute)]; }
+- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before { [self waitFor:everyUnit before:bit(UnitCommand) | bit(UnitCompute)]; }
+- (void)waitForFence:(id<MTLFence>)fence { [_owner waitForFence:(AdrenoFence *)fence before:bit(UnitCommand) | bit(UnitCompute)]; }
 - (void)updateFence:(id<MTLFence>)fence { [_owner updateFence:(AdrenoFence *)fence after:bit(UnitCompute)]; }
 - (void)insertSplit {}
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled {}

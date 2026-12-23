@@ -435,9 +435,9 @@ STAGE(Fragment, _fragment)
     [self drawPrimitives:type vertexStart:start vertexCount:count instanceCount:1 baseInstance:0];
 }
 
-- (void)readBuffer:(AdrenoBuffer *)buffer __attribute__((objc_direct)) {
+- (void)readBuffer:(AdrenoBuffer *)buffer by:(Unit)unit __attribute__((objc_direct)) {
     _upkeep->retain(buffer);
-    [self use:buffer->_memory by:UnitVertex written:false];
+    [self use:buffer->_memory by:unit written:false];
 }
 
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type
@@ -450,7 +450,7 @@ STAGE(Fragment, _fragment)
                  baseInstance:(NSUInteger)baseInstance {
     if (![self prepareToDraw:topologies[type]]) return;
     AdrenoBuffer *index = (AdrenoBuffer *)buffer;
-    [self readBuffer:index];
+    [self readBuffer:index by:UnitVertex];
     vkCmdBindIndexBuffer(_commands, index->_buffer, offset, indexType(indices));
     vkCmdDrawIndexed(_commands, uint32_t(count), uint32_t(instances), 0, int32_t(baseVertex), uint32_t(baseInstance));
 }
@@ -477,7 +477,7 @@ STAGE(Fragment, _fragment)
     static_assert(sizeof(MTLDrawPrimitivesIndirectArguments) == sizeof(VkDrawIndirectCommand));
     if (![self prepareToDraw:topologies[type]]) return;
     AdrenoBuffer *indirect = (AdrenoBuffer *)buffer;
-    [self readBuffer:indirect];
+    [self readBuffer:indirect by:UnitCommand];
     vkCmdDrawIndirect(_commands, indirect->_buffer, offset, 1, 0);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type
@@ -489,8 +489,8 @@ STAGE(Fragment, _fragment)
     static_assert(sizeof(MTLDrawIndexedPrimitivesIndirectArguments) == sizeof(VkDrawIndexedIndirectCommand));
     if (![self prepareToDraw:topologies[type]]) return;
     AdrenoBuffer *index = (AdrenoBuffer *)buffer, *indirect = (AdrenoBuffer *)indirectBuffer;
-    [self readBuffer:index];
-    [self readBuffer:indirect];
+    [self readBuffer:index by:UnitVertex];
+    [self readBuffer:indirect by:UnitCommand];
     vkCmdBindIndexBuffer(_commands, index->_buffer, offset, indexType(indices));
     vkCmdDrawIndexedIndirect(_commands, indirect->_buffer, indirectOffset, 1, 0);
 }
@@ -506,7 +506,7 @@ STAGE(Fragment, _fragment)
     if (![self prepareToDraw:patches]) return;
     if (!buffer) return vkCmdDraw(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), uint32_t(baseInstance));
     AdrenoBuffer *index = (AdrenoBuffer *)buffer;
-    [self readBuffer:index];
+    [self readBuffer:index by:UnitVertex];
     vkCmdBindIndexBuffer(_commands, index->_buffer, offset, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), 0, uint32_t(baseInstance));
 }
@@ -566,7 +566,7 @@ STAGE(Fragment, _fragment)
 
 - (void)waitForFence:(id<MTLFence>)fence beforeStages:(MTLRenderStages)stages {
     // Attachments are loaded before anything runs, so a wait of either stage is one of theirs too.
-    _part->waits.push_back({(AdrenoFence *)fence, Units(unitsOf(stages) | bit(UnitAttachment))});
+    _part->waits.push_back({(AdrenoFence *)fence, Units(bit(UnitCommand) | unitsOf(stages) | bit(UnitAttachment))});
 }
 - (void)updateFence:(id<MTLFence>)fence afterStages:(MTLRenderStages)stages {
     _part->updates.push_back({(AdrenoFence *)fence, Units(unitsOf(stages) | bit(UnitAttachment))});

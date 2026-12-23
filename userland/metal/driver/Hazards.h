@@ -13,8 +13,9 @@
 #include <utility>
 #include <vector>
 
-// A part of the GPU that reads or writes memory.
-enum Unit : uint8_t { UnitVertex, UnitFragment, UnitAttachment, UnitCompute, UnitTransfer, UnitCount };
+// A part of the GPU that reads or writes memory. The command processor reads the arguments of indirect draws and dispatches, past the
+// caches of the others: waiting for it to see a write takes a flush of them all.
+enum Unit : uint8_t { UnitCommand, UnitVertex, UnitFragment, UnitAttachment, UnitCompute, UnitTransfer, UnitCount };
 using Units = uint8_t;                                 // a bit per unit
 constexpr Units bit(Unit unit) { return Units(1 << unit); }
 constexpr Units everyUnit = (1 << UnitCount) - 1;

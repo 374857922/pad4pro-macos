@@ -98,10 +98,9 @@ Timestamps &timestamps() {
 
 - (void)refuse:(SEL)method { [self fail:NSStringFromSelector(method)]; }
 
+// Nothing here is protected content's own, so what asks for its protection is drawn like the rest.
 - (NSUInteger)protectionOptions { return 0; }
-- (void)setProtectionOptions:(NSUInteger)options {
-    if (options) [self refuse:_cmd];
-}
+- (void)setProtectionOptions:(NSUInteger)options {}
 
 - (void)close {
     VkCommandBuffer last = VK_NULL_HANDLE;
