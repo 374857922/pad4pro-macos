@@ -941,6 +941,8 @@ A development `boot` or `desktop` build also accepts `--boot-arg NAME[=VALUE]` (
 | `status-profile.json5` | The device profile of the menu bar application |
 | `uefi.patch` | Optional; applied after `firmware/erhai/uefi-erhai.patch` |
 
+Hardware the board does not have is left out: its whole section in `board.toml` and its driver in `modules.toml`. This covers the keyboard cover (`[keyboard]`), the pen (`[stylus.charger]`), the charge pump (`[power.pump]`) and the lid's hall sensor (`hall_gpio` in `[sleep]`). PMIC SDAM bytes that are not given are neither read nor written.
+
 The board's own drivers are in the `drivers` directory of `modules.toml`, one subdirectory with a `compile.py` per group. Backlight, touchscreen and keyboard drivers register under the service names in `drivers/common/include/Sm8750BoardServices.h`, by which the shared drivers and tools find them.
 
 ### Version identity

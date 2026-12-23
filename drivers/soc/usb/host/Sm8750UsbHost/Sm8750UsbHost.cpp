@@ -1083,6 +1083,7 @@ struct TraceStore {
   bool panicking = false;   // set by the panic action: from then on a write never waits on the SPMI lock past 2 ms
   void operator()(unsigned off, uint8_t v) const
   {
+    if (!erhaiusb::traceSdamOffset) return;   // the board has no bytes for it
     const uint8_t reg = uint8_t(erhaiusb::traceSdamOffset + off);
     if (__atomic_load_n(&panicking, __ATOMIC_ACQUIRE)) (void)sm8750_sdam_write8_now(erhaiusb::traceSdamPpid, reg, v);
     else (void)sm8750_sdam_write8(erhaiusb::traceSdamPpid, reg, v);
@@ -1174,7 +1175,7 @@ void traceBoot(IOService *self)
 {
   using namespace trace;
   Previous p;
-  bool read = true;
+  bool read = erhaiusb::traceSdamOffset != 0;
   for (unsigned i = 0; i < kBytes && read; ++i)
     read = !sm8750_sdam_read8(erhaiusb::traceSdamPpid, uint8_t(erhaiusb::traceSdamOffset + i), &p.bytes[i]);
   uint8_t pushed[kPonReportBytes];

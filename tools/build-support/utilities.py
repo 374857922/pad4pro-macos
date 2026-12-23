@@ -81,11 +81,8 @@ def version():
         'container': pin['container'],
         'mac_sdk': pin['mac_sdk'],
         'boot_switch': {
-            'sdam_offset': board['boot']['stage0']['sdam_offset'],
-            'sdam_stage_offset': board['boot']['stage0']['sdam_stage_offset'],
-            'sdam_of_suffix': board['boot']['stage0']['sdam_of_suffix'],
-            'sdam_header_offset': board['boot']['stage0']['sdam_header_offset'],
-            'sdam_header_value': board['boot']['stage0']['sdam_header_value'],
+            **{key: board['boot']['stage0'].get(key) for key in (
+                'sdam_offset', 'sdam_stage_offset', 'sdam_of_suffix', 'sdam_header_offset', 'sdam_header_value')},
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
         'erhaistatus': erhaistatus_pin(),

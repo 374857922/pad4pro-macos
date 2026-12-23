@@ -505,7 +505,7 @@ def collection(output, inputs, persistent):
 def kernel_version():
     root = REPO / 'kernel/patches/xnu-12377.121.6'
     meta = {k: PIN[k] for k in ('builder', 'container', 'kdk', 'sdk', 'mac17j_segments')}
-    meta['sdam_poll_offset'] = board()['sleep']['sdam_poll_offset']
+    meta['sdam_poll_offset'] = board().get('sleep', {}).get('sdam_poll_offset', 0)
     return product_key(meta, REPO / 'pins/kernel.lock.toml', root / 'series', *sources(root, '*.patch'),
                        REPO / 'tools/build-support/kernel.py', REPO / 'tools/build-support/kdk-headers.py', REPO / 'tools/xnu-tree',
                        REPO / 'tools/project_identity.py', REPO / 'VERSION')
@@ -1024,24 +1024,27 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
         args += f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
-        rtc_off = board['rtc']['sdam_offset']
-        sleep_cfg = board['sleep']
+        # What a board leaves out of board.toml is neither used nor written: the kernel's own defaults are another device's.
+        rtc, reset, sleep_cfg = (board.get(name, {}) for name in ('rtc', 'reset', 'sleep'))
+        lid = 'hall_gpio' in sleep_cfg
         args += ' erhai-backlight=2 sm8750-rotate=3 native-gop-display-builtin=1 erhai-buttons=1 sm8750-cpuidle=2'
-        args += f' sm8750-rtc=1 sm8750-rtc-sdam-offset={rtc_off:#x}'
-        if board['reset']['cause_record']:
-            args += f' erhai-reset-cause-sdam={board["sleep"]["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
-        args += f' erhai-panic-record={config["ramoops_base"] + board["reset"]["panic_record_offset"]:#x}'
+        if rtc:
+            args += f' sm8750-rtc=1 sm8750-rtc-sdam-offset={rtc["sdam_offset"]:#x}'
+        if reset.get('cause_record'):
+            args += f' erhai-reset-cause-sdam={sleep_cfg["sdam_poll_offset"] + 6:#x}'   # the wake-reason byte's high half
+        if 'panic_record_offset' in reset:
+            args += f' erhai-panic-record={config["ramoops_base"] + reset["panic_record_offset"]:#x}'
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
         # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep sm8750-llcc-island=0
         # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
         # sm8750-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
         # (sm8750-llcc-early=0 skips that).
         args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
-                 f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake=0x3'
-                 f' sm8750-policy-lid={int(sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1'
-                 f' sm8750-sleep-hall-gpio={sleep_cfg["hall_gpio"]} sm8750-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
-                 f' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
-                 f' bt_pcie_srs=2 bt-transport-override=3')
+                 f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake={0x3 if lid else 0x1:#x}'
+                 f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1')
+        args += ''.join(f' sm8750-sleep-{pin}-gpio={sleep_cfg[f"{pin}_gpio"]}' for pin in ('hall', 'kbd') if f'{pin}_gpio' in sleep_cfg)
+        args += (' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
+                 ' bt_pcie_srs=2 bt-transport-override=3')
         args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated

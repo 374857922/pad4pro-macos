@@ -157,46 +157,41 @@ def load_board_config(board_path, gop_path=None):
     sdam_ppid = pick('sdam_ppid')
     need(isinstance(sdam_ppid, int) and not isinstance(sdam_ppid, bool) and 0 < sdam_ppid <= 0xFFF,
          f'{board_path}: sdam_ppid must be in 0x1..0xfff')
-    sdam_offset = pick('sdam_offset')
-    need(isinstance(sdam_offset, int) and not isinstance(sdam_offset, bool) and 0x45 <= sdam_offset <= 0x7E,
-         f'{board_path}: sdam_offset {sdam_offset!r} must place 2 bytes inside 0x45..0x7f')
-    need(not any(b in SDAM_RESERVED for b in range(sdam_offset, sdam_offset + 2)),
-         f'{board_path}: sdam_offset {sdam_offset:#x}..{sdam_offset + 1:#x} overlaps reserved SDAM bytes')
-    sdam_stage_offset = pick('sdam_stage_offset')
-    need(isinstance(sdam_stage_offset, int) and not isinstance(sdam_stage_offset, bool) and 0x45 <= sdam_stage_offset <= 0x7E,
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset!r} must lie inside 0x45..0x7e for 2 bytes')
-    stage_end = sdam_stage_offset + 1
-    need(not any(b in SDAM_RESERVED for b in range(sdam_stage_offset, sdam_stage_offset + 2)),
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps reserved SDAM bytes')
-    need(not (sdam_stage_offset < sdam_offset + 2 and sdam_offset < sdam_stage_offset + 2),
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps boot request {sdam_offset:#x}..{sdam_offset + 1:#x}')
-    poll_off = raw.get('sleep', {}).get('sdam_poll_offset')
-    if poll_off is not None:
-        need(not (sdam_stage_offset < poll_off + 8 and poll_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps sleep forensics {poll_off:#x}..{poll_off + 7:#x}')
-    rtc_off = raw.get('rtc', {}).get('sdam_offset')
-    if rtc_off is not None:
-        need(not (sdam_stage_offset < rtc_off + 4 and rtc_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps RTC offset {rtc_off:#x}..{rtc_off + 3:#x}')
-    reboot_off = boot.get('menu', {}).get('reboot_reason_offset')
-    if reboot_off is not None:
-        need(not (sdam_stage_offset <= reboot_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps reboot_reason {reboot_off:#x}')
+    # The two pairs of bytes the boot chain keeps in the SDAM, the boot request and the stage marker. A board without them has
+    # 0 here, at which every stage neither reads nor writes.
+    for key in ('sdam_offset', 'sdam_stage_offset'):
+        if key in stage0:
+            first = stage0[key]
+            need(isinstance(first, int) and not isinstance(first, bool) and 0x45 <= first <= 0x7E,
+                 f'{board_path}: {key} {first!r} must place 2 bytes inside 0x45..0x7f')
+            need(not SDAM_RESERVED & {first, first + 1},
+                 f'{board_path}: {key} {first:#x}..{first + 1:#x} overlaps reserved SDAM bytes')
+    sdam_offset, sdam_stage_offset = stage0.get('sdam_offset', 0), stage0.get('sdam_stage_offset', 0)
+    if sdam_stage_offset:
+        for name, first, count in (('boot request', sdam_offset, 2),
+                                   ('sleep forensics', raw.get('sleep', {}).get('sdam_poll_offset'), 8),
+                                   ('RTC offset', raw.get('rtc', {}).get('sdam_offset'), 4),
+                                   ('reboot_reason', boot.get('menu', {}).get('reboot_reason_offset'), 1)):
+            need(not first or sdam_stage_offset >= first + count or first >= sdam_stage_offset + 2,
+                 f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{sdam_stage_offset + 1:#x} overlaps {name}'
+                 f' {first or 0:#x}')
     sdam_of_suffix = pick('sdam_of_suffix')
     need(isinstance(sdam_of_suffix, str) and sdam_of_suffix and not sdam_of_suffix.startswith('/')
          and not any(c.isspace() for c in sdam_of_suffix),
          f'{board_path}: sdam_of_suffix must be a non-empty relative OF path suffix')
-    sdam_header_offset = pick('sdam_header_offset')
+    # Linux tells the SDAM by its header before it writes the boot request.
+    sdam_header_offset = pick('sdam_header_offset') if sdam_offset else 0
     need(isinstance(sdam_header_offset, int) and not isinstance(sdam_header_offset, bool)
-         and 0x40 <= sdam_header_offset < 0x80,
+         and (not sdam_offset or 0x40 <= sdam_header_offset < 0x80),
          f'{board_path}: sdam_header_offset must be in 0x40..0x7f')
-    sdam_header_value = pick('sdam_header_value')
+    sdam_header_value = pick('sdam_header_value') if sdam_offset else 0
     need(isinstance(sdam_header_value, int) and not isinstance(sdam_header_value, bool)
          and 0 <= sdam_header_value <= 0xFF,
          f'{board_path}: sdam_header_value must be a byte (0..0xff)')
 
-    charger_args = encode_bootarg_tokens(stage0['charger_bootargs'], 'charger_bootargs')
-    recovery_args = encode_bootarg_tokens(stage0['recovery_bootargs'], 'recovery_bootargs')
+    # Without the bootloader's marks of a charger or recovery start, every start is a normal one.
+    charger_args = encode_bootarg_tokens(stage0.get('charger_bootargs', []), 'charger_bootargs')
+    recovery_args = encode_bootarg_tokens(stage0.get('recovery_bootargs', []), 'recovery_bootargs')
 
     return dict(
         kernel_load=pick('kernel_load'),

@@ -941,6 +941,8 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 | `status-profile.json5` | 菜单栏程序的设备描述 |
 | `uefi.patch` | 可选，打在 `firmware/erhai/uefi-erhai.patch` 之后 |
 
+板上没有的硬件，在 `board.toml` 里整节不写，在 `modules.toml` 里不列它的驱动：键盘盖（`[keyboard]`）、手写笔（`[stylus.charger]`）、电荷泵（`[power.pump]`）、合盖的霍尔传感器（`[sleep]` 的 `hall_gpio`）。没有给出的 PMIC SDAM 字节既不读也不写。
+
 板自己的驱动放在 `modules.toml` 的 `drivers` 目录下，每组一个子目录和一个 `compile.py`。背光、触屏和键盘驱动以 `drivers/common/include/Sm8750BoardServices.h` 里的服务名注册，共用的驱动和工具按这些名字找它们。
 
 ### 版本标识
