@@ -27,7 +27,7 @@ SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/m
            'tools/erhai-memory.py', 'tools/fetch-inputs.py', 'tools/apple_aea.py', 'tools/boot-build-kc.py',
            'tools/boot-build-diagnostics.py', 'firmware/vendor/erhai', 'kernel/config/desktop-kc-keep.txt',
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
-           'drivers/soc/gpu/erhai/StockFirmware.h', 'drivers/board/erhai/touch/ErhaiBoard.h',
+           'drivers/board/erhai/gpu/StockFirmware.h', 'drivers/board/erhai/touch/ErhaiBoard.h',
            'drivers/soc/usb/host/tooling/k27')
 # Driver metadata and notices the on-tablet assembly reads, as file name patterns under drivers/.
 DRIVER_FILES = ('*.json', 'ORIGIN.toml', 'LICENSE', 'NOTICE', 'NOTICE.md')

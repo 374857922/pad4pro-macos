@@ -246,7 +246,8 @@ def storage_version():
 
 
 def gpu_version():
-    return driver_key('gpu', board()['gpu'], REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu')
+    return driver_key('gpu', board()['gpu'], REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu',
+                      REPO / 'drivers/board/erhai/gpu')
 
 
 def usb_version():
@@ -280,7 +281,7 @@ def rotate_tools():
 
 
 def input_version():
-    return driver_key('input', board()['input'], REPO / 'drivers/board/erhai/input')
+    return driver_key('input', board()['input'], REPO / 'drivers/soc/input')
 
 
 def power_version():
@@ -292,7 +293,8 @@ def power_version():
         'thermal_connectors': sorted(c['name'] for c in board()['thermal']['connectors']),
         'stylus_charger': board()['stylus']['charger'],
     }
-    return driver_key('power', spec, REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger')
+    return driver_key('power', spec, REPO / 'drivers/soc/power',
+                      *(REPO / 'drivers/board/erhai' / name for name in ('charge', 'pump', 'pen-charger')))
 
 
 def audio_tools():
@@ -464,7 +466,7 @@ def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
         in_container(output, inputs, image, '/project/drivers/soc/audio-output/compile.py')
     if 'power' in missing:
         in_container(output, inputs, image, '/project/drivers/soc/power/compile.py')
-        in_container(output, inputs, image, '/project/drivers/soc/power/pump/compile.py')
+        in_container(output, inputs, image, '/project/drivers/board/erhai/pump/compile.py')
         in_container(output, inputs, image, '/project/drivers/board/erhai/pen-charger/compile.py')
 
     for group in missing:

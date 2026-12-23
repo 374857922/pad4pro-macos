@@ -99,7 +99,7 @@ def save_private(path, text):
 
 
 def firmware_entries():
-    specs = PROJECT / 'drivers/soc/gpu/erhai/StockFirmware.h'
+    specs = PROJECT / 'drivers/board/erhai/gpu/StockFirmware.h'
     records = re.findall(r'\{"([^"]+)",\s*(\d+),\s*\{([^}]*)\}\}', specs.read_text())
     if not records:
         raise ValueError(f'No GPU firmware entries in {specs}')

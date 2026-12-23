@@ -192,7 +192,8 @@ def compile_graphics(root):
     sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuSurvey.cpp']]
     gpu = DRIVERS / 'soc/gpu'
     compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
-                   [root, core, a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu], descriptor=gpu / 'Sm8750Gpu.json')
+                   [root, core, a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu,
+                    DRIVERS / 'board/erhai/gpu'], descriptor=gpu / 'Sm8750Gpu.json')
 
 
 def backlight():
@@ -279,7 +280,7 @@ def input_driver():
         f'#define ERHAI_INPUT_GPIO_PPID {board["gpio_ppid"]:#x}u\n'
         f'#define ERHAI_INPUT_GPIO_VOL_DOWN_BIT {board["gpio_vol_down_bit"]:#x}u\n'
         f'#define ERHAI_INPUT_GPIO_VOL_UP_BIT {board["gpio_vol_up_bit"]:#x}u\n')
-    tree = DRIVERS / 'board/erhai/input'
+    tree = DRIVERS / 'soc/input'
     inp = tree / 'ErhaiButtons'
     compile_driver('ErhaiButtons', [inp / 'ErhaiButtons.cpp'], [inp, INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'ERHAI_INPUT_BOARD=1'],

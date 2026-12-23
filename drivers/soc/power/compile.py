@@ -25,5 +25,5 @@ drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPower',
     [here/'ErhaiPower.cpp', here/'AppleSMCBridge.cpp', here/'PowerSource.cpp', here/'protocol/BatteryBattmgr.c',
      here/'Sm8750Power/PortEvents.c'],
-    [here, here/'protocol', work, here/'Sm8750Power'],
+    [here, here/'protocol', work, here/'Sm8750Power', repo/'drivers/board/erhai/charge'],
     descriptor=here/'ErhaiPower.json')

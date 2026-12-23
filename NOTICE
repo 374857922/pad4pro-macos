@@ -34,8 +34,8 @@ Source only; build outputs must not be distributed
   drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/Wcd9390.h
   and qmp-sm8750-dp.tbl, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
-  drivers/soc/power/ChargeCell.h and ChargeEnvelope.h,
-  drivers/soc/power/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
+  drivers/board/erhai/charge/ChargeCell.h and ChargeEnvelope.h,
+  drivers/board/erhai/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
   drivers/soc/video/VideoGeometry.h and
   the backlight register table in drivers/board/erhai/backlight/vendor.
   The build outputs (BOOT.BIN, the kernel collection, the system volumes and
@@ -417,7 +417,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
   stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
-  drivers/soc/power/ChargeCell.h and ChargeEnvelope.h adapt
+  drivers/board/erhai/charge/ChargeCell.h and ChargeEnvelope.h adapt
   drivers/power/supply/erhai_buck.h, erhai_cell_envelope.h and
   erhai_charge_curve.h at revision
   923afcd8b90b809a1a2925408b03434fe92df3ce (yzddmr6): the cell supervision
@@ -425,7 +425,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   ChargeEnvelope.h also takes the SUPERVOOC low-current full table of
   erhai_svooc_lcf.h and the battery curve sent to the adapter from
   sc8547a.c at that revision.
-  drivers/soc/power/pump/PumpSession.h adapts the SUPERVOOC session of
+  drivers/board/erhai/pump/PumpSession.h adapts the SUPERVOOC session of
   drivers/power/supply/sc8547a.c at that revision (Copyright (C) 2020-2023
   Oplus; ported to Linux from oplus_sc8547a.c and oplus_ap_voocphy.c in
   OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
@@ -443,7 +443,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
   cc463675855afb8702a263f415330a240f5cd919 (Copyright (C) 2018-2024 Oplus,
   GPL-2.0-only).
-  drivers/soc/power/pump/PumpRegisters.h takes the SC8547A registers, device
+  drivers/board/erhai/pump/PumpRegisters.h takes the SC8547A registers, device
   id and ADC scales from drivers/power/supply/sc8547a.c (Oplus) and the
   D+/D- switch registers from drivers/usb/typec/mux/wcd939x-usbss.c
   (Qualcomm Innovation Center, Inc.; Linaro Ltd.) at the same revision; the
@@ -551,12 +551,12 @@ Erhai built-in microphone
   and input frontend come from drivers/soc/audio/PianoAudio.
 
 Erhai physical buttons (PianoInput)
-  drivers/board/erhai/input adapts Leo Zhang's PianoInput (package/PianoInput,
+  drivers/soc/input adapts Leo Zhang's PianoInput (package/PianoInput,
   BSD-2-Clause-Patent) at the pinned native driver revision to read the board's
   PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from boards/erhai/board.toml.
-  drivers/board/erhai/input holds package/PianoInput and
+  drivers/soc/input holds package/PianoInput and
   package/common/PianoIrq.h unchanged without the package/ prefix
-  (drivers/board/erhai/input/ORIGIN.toml); the three package/include headers
+  (drivers/soc/input/ORIGIN.toml); the three package/include headers
   it uses are those of drivers/soc/power, the same files.
 
 Native DPU and display interface

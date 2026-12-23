@@ -98,10 +98,10 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "input-buttons"
-paths = ["drivers/board/erhai/input/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/input/", "drivers/common/include/", "boards/erhai/board.toml"]
 run = '''
 python3 -c 'import tomllib, sys; print("#pragma once"); [print(f"#define ERHAI_INPUT_{k.upper()} {v:#x}u") for k, v in tomllib.load(open(sys.argv[1], "rb"))["input"].items()]' boards/erhai/board.toml > "$OUT/ErhaiInputBoard.h"
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" drivers/board/erhai/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" drivers/soc/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -446,10 +446,10 @@ run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 
 [[test]]
 name = "gpu-bin-selection"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "drivers/board/erhai/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu -Idrivers/common/include drivers/soc/gpu/tests/bin-selection.c "$a/platform/sm8750/Sm8750SocInfo.c" -o "$OUT/t"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu -Idrivers/board/erhai/gpu -Idrivers/common/include drivers/soc/gpu/tests/bin-selection.c "$a/platform/sm8750/Sm8750SocInfo.c" -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -487,7 +487,7 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
 [[test]]
 name = "gpu-opp-policy"
-paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "boards/erhai/board.toml", "drivers/board/erhai/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
@@ -496,7 +496,7 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/common/include -c "$a/platform/sm8750/Sm8750Tsens.c" -o "$OUT/tsens.o"
-c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
+c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" -Idrivers/board/erhai/gpu drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -612,18 +612,18 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "power-charge"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-controls"
-paths = ["drivers/soc/power/", "drivers/common/privilege/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/common/privilege/tests/host drivers/soc/power/tests/controls.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/common/privilege/", "drivers/board/erhai/charge/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol -Idrivers/common/privilege/tests/host drivers/soc/power/tests/controls.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-smc"
-paths = ["drivers/soc/power/SmcChargeLimit.h", "drivers/soc/power/ChargeModel.h", "drivers/soc/power/tests/smc.cpp"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power drivers/soc/power/tests/smc.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/SmcChargeLimit.h", "drivers/soc/power/ChargeModel.h", "drivers/soc/power/tests/smc.cpp", "drivers/board/erhai/charge/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/board/erhai/charge drivers/soc/power/tests/smc.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-reserve"
@@ -642,8 +642,8 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "power-seam"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/pump -Idrivers/soc/power/protocol drivers/soc/power/tests/seam.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "drivers/board/erhai/pump/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/board/erhai/pump -Idrivers/soc/power/protocol drivers/soc/power/tests/seam.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-ucsi-contract"
@@ -702,18 +702,18 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "pump-session"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/power drivers/soc/power/pump/tests/session.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "drivers/board/erhai/pump/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/pump -Idrivers/soc/power -Idrivers/board/erhai/charge drivers/board/erhai/pump/tests/session.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "pump-cpu-hold"
-paths = ["drivers/soc/power/pump/", "drivers/common/tlmm/", "drivers/common/irq/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/power -Idrivers/common/tlmm -Idrivers/common/irq drivers/soc/power/pump/tests/cpu_hold.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/pump/", "drivers/common/tlmm/", "drivers/common/irq/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/pump -Idrivers/soc/power -Idrivers/common/tlmm -Idrivers/common/irq drivers/board/erhai/pump/tests/cpu_hold.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "pump-usbss"
-paths = ["drivers/soc/power/pump/", "drivers/soc/dp/Wcd9390.h"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/dp drivers/soc/power/pump/tests/usbss.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/pump/", "drivers/soc/dp/Wcd9390.h"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/pump -Idrivers/soc/dp drivers/board/erhai/pump/tests/usbss.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "sensors-lifecycle"

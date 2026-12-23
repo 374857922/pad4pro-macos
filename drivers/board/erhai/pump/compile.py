@@ -41,5 +41,5 @@ work.mkdir(exist_ok=True)
     '}', '']))
 drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPump', [here/'ErhaiPump.cpp'],
-                          [here, here.parent, work, repo/'drivers/common/tlmm'],
+                          [here, here.parent/'charge', repo/'drivers/soc/power', work, repo/'drivers/common/tlmm'],
                           descriptor=here/'ErhaiPump.json')

@@ -21,7 +21,7 @@ PINS = tomllib.loads((PROJECT / 'pins/firmware.lock.toml').read_text())
 
 
 def firmware_hashes():
-    source = PROJECT / 'drivers/soc/gpu/erhai/StockFirmware.h'
+    source = PROJECT / 'drivers/board/erhai/gpu/StockFirmware.h'
     records = re.findall(r'\{"([^"]+)",\s*\d+,\s*\{([^}]*)\}\}', source.read_text())
     if not records:
         raise ValueError(f'No firmware records in {source}')
