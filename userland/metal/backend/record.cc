@@ -30,10 +30,7 @@ VkCommandBuffer begin(Device *d, VkCommandBufferLevel level, const VkCommandBuff
     if (inheritance && vk_find_struct_const(inheritance->pNext, COMMAND_BUFFER_INHERITANCE_RENDERING_INFO))
         usage |= VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
     const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = usage, .pInheritanceInfo = inheritance};
-    if (vkBeginCommandBuffer(commands, &begin) != VK_SUCCESS) {
-        recycle(d, commands);
-        return VK_NULL_HANDLE;
-    }
+    vkBeginCommandBuffer(commands, &begin);            // Turnip keeps a failure until the end
     bindHeap(d, commands);
     return commands;
 }

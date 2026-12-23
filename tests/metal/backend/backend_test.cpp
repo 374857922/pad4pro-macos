@@ -390,6 +390,50 @@ static void onlyShadersThatReadAttachmentsPayForOrder(Queue *queue) {
     destroy(target);
 }
 
+// Whichever allocation the kernel refuses, the work it was for fails by itself, and nothing after that.
+static void anyAllocationMayBeRefused(Queue *queue) {
+    const Picture tiled = picture(3392, 2400, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_4_BIT), tuned = picture(1024, 1024);
+    VkPipeline plain = graphics("fragment0", true), multisampled = graphics("fragment0", false, VK_SAMPLE_COUNT_4_BIT), kernel = compute("kernel");
+    const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+    const VkCommandBufferInheritanceRenderingInfo inherited = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &inherited};
+    std::vector<VkCommandBuffer> used;                 // kept, so that each round needs memory of its own
+    bool accepted = false;
+    unsigned refused = 0;
+    for (uint64_t room = 0; !accepted; room += 16384, refused += !accepted) {
+        fake::budget = fake::liveBytes() + room;
+        VkCommandBuffer child = begin(device, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance), buffer = commands();
+        for (uint32_t i = 0; i < 3; i++)
+            draw(child, plain, {1024, 1024}, i);
+        const bool drawn = vkEndCommandBuffer(child) == VK_SUCCESS;
+        if (drawn) {
+            beginPass(buffer, tuned, {{0, 0}, {1024, 1024}}, VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
+            vkCmdExecuteCommands(buffer, 1, &child);
+            vkCmdEndRendering(buffer);
+        }
+        beginPass(buffer, tiled, {{0, 0}, {3392, 2400}}, 0, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+        draw(buffer, multisampled, {3392, 2400});
+        vkCmdEndRendering(buffer);
+        vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, kernel);
+        dispatch(buffer, {.threadsPerThreadgroup = {32, 1, 1}, .threadgroups = {1, 1, 1}});
+        accepted = vkEndCommandBuffer(buffer) == VK_SUCCESS && drawn && submit(device, queue, {&buffer, 1}, {}, {}, {});
+        used.insert(used.end(), {child, buffer});
+    }
+    CHECK(refused > 5 && look(fake::jobs.back()).draws >= 4);
+    fake::budget = UINT64_MAX;
+    for (VkCommandBuffer buffer : used)
+        recycle(device, buffer);
+    VkCommandBuffer again = commands();                // one of those that failed
+    CHECK(run(queue, again));
+    recycle(device, again);
+    for (VkPipeline pipeline : {plain, multisampled, kernel})
+        vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(tiled);
+    destroy(tuned);
+}
+
 static void memorylessPicturesTakeNoMemory(Queue *queue) {
     const Picture target = picture(1024, 1024, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_4_BIT);
     CHECK(fake::find(target.memory.address)->state == GpuBoEmpty && !target.memory.contents);
@@ -740,6 +784,7 @@ static void aCommandBufferIsUsedAgain(Queue *queue) {
 static size_t threads() { return std::distance(std::filesystem::directory_iterator("/proc/self/task"), {}); }
 
 int main(int, char **arguments) {
+    alarm(120);                                        // a deadlock is a failure
     shaders = arguments[1];
     const size_t alone = threads();
     device = open(1);
@@ -756,6 +801,7 @@ int main(int, char **arguments) {
     largeAllocationsAreTheKernels(queue);
     importsKeepTheirIdentity();
     equalSamplersShareASlot();
+    anyAllocationMayBeRefused(queue);
     theHeapMovesUnderCommandsBeingRecorded(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     memorylessPicturesTakeNoMemory(queue);
