@@ -1461,8 +1461,10 @@ constexpr uint32_t kAcmCredVersion = 1;                  // _Util_AllocCredentia
 constexpr uint32_t kAcmCredDefaultTag = 0xffffffffu;     // _Util_AllocCredential (+0x0c)
 constexpr uint32_t kAcmPasscodeDataBytes = 28;           // sizeof(ACMCredentialDataPasscodeValidated) in 26C62 ACM
 constexpr uint32_t kAcmPasscodeFlagValidated = 1u << 1;  // bit 1 required by _findValidCredential; bits 0 and 5 clear
-constexpr size_t kAcmPasscodeUuidOff = 12;               // user UUID at +0x0c in payload (+0x2c in ACMCredential)
+constexpr size_t kAcmPasscodeUuidOff = 12;               // keybagUuid; this call names no keybag, so the user's UUID
 constexpr uint32_t kAcmFvDataBytes = 52;                 // 0x34 payload size for credType 10 (_DeserializeCredential)
+// _findValidCredential compares the first two; _Exec_ACMContextCredentialGetProperty_Impl names the first and the third.
+constexpr size_t kAcmFvUserUuidOff = 4, kAcmFvTokenUuidOff = 20, kAcmFvKekGroupUuidOff = 36;
 constexpr uint32_t kAcmFvFlags = (1u << 4) | (1u << 3);  // BootPolicy (0x10) + SecureToken (0x08); bits 0 and 5 clear
 constexpr uint32_t kAcmScopeContext = 1;                 // kACMScopeContext
 constexpr int32_t kAcmPrivilegedKernelPid = -2;          // ACM _performCommand: grants 1ULL << 59 for kernel addCredential
@@ -1538,10 +1540,10 @@ IOReturn acmAddVerifiedCredentials(const uint8_t handle[kAcmHandleBytes], const 
         wipe(cmd, sizeof(cmd));
         data = acmCredentialFrame(cmd, handle, kAcmCredTypeFileVault, kAcmFvDataBytes);
         putLe32(data, kAcmFvFlags);
+        memcpy(data + kAcmFvUserUuidOff, userUuid, kFvUuidBytes);
+        memcpy(data + kAcmFvTokenUuidOff, tokenUuid, kFvUuidBytes);
         if (volumeUuid && volumeUuidLen)
-            memcpy(data + 4, volumeUuid, volumeUuidLen < kFvUuidBytes ? volumeUuidLen : kFvUuidBytes);
-        memcpy(data + 20, tokenUuid, kFvUuidBytes);
-        memcpy(data + 36, userUuid, kFvUuidBytes);
+            memcpy(data + kAcmFvKekGroupUuidOff, volumeUuid, volumeUuidLen < kFvUuidBytes ? volumeUuidLen : kFvUuidBytes);
         rc = acmSendAddCredential(acm, cmd, kAcmCredFrameBytes + kAcmFvDataBytes);
     }
 

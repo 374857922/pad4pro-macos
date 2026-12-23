@@ -1396,12 +1396,12 @@ int main()
             assert(getLe32(c10.inBytes.data() + 32) == 0 && getLe32(c10.inBytes.data() + 36) == 0xffffffffu);
             assert(getLe32(c10.inBytes.data() + 52) == 52);
             assert(getLe32(c10.inBytes.data() + 56) == 0x18u);
-            assert(std::memcmp(c10.inBytes.data() + 60, zeroUuid.data(), 16) == 0);
+            assert(std::memcmp(c10.inBytes.data() + 60, uuidA.data(), 16) == 0);
             assert(std::memcmp(c10.inBytes.data() + 76, boundToken.data() + 16, 16) == 0);
-            assert(std::memcmp(c10.inBytes.data() + 92, uuidA.data(), 16) == 0);
+            assert(std::memcmp(c10.inBytes.data() + 92, zeroUuid.data(), 16) == 0);
             assert(getLe32(c10.inBytes.data() + 108) == 1);
 
-            // Non-empty 24-byte aks_fv_param_s volume UUID is serialized into credType 10 bytes [60..75].
+            // Non-empty 24-byte aks_fv_param_s volume UUID is serialized into credType 10 bytes [92..107].
             {
                 gAcmCalls.clear();
                 std::vector<uint8_t> fvParams(24, 0);
@@ -1413,7 +1413,7 @@ int main()
                 IOExternalMethodArguments a{sIn, 3, nullptr, 0, outSeq, sizeof(outSeq)};
                 assert(od->externalMethod(75, &a) == kIOReturnSuccess && a.structureOutputSize == 2);
                 assert(gAcmCalls.size() == 2 && gAcmCalls[1].inBytes.size() == 112);
-                assert(std::memcmp(gAcmCalls[1].inBytes.data() + 60, fvParams.data(), 16) == 0);
+                assert(std::memcmp(gAcmCalls[1].inBytes.data() + 92, fvParams.data(), 16) == 0);
             }
 
             // Root daemon caller (opendirectoryd) has AU_DEFAUDITID (0xffffffff); ACM injection must succeed
@@ -1427,7 +1427,7 @@ int main()
                 assert(verifyUser(od, pwA, verifierA, boundToken, 2, acmHandle) == kIOReturnSuccess);
                 assert(gAcmCalls.size() == 2 && gAcmCalls[0].inBytes.size() == 88 && gAcmCalls[1].inBytes.size() == 112);
                 assert(std::memcmp(gAcmCalls[0].inBytes.data() + 68, uuidA.data(), 16) == 0);
-                assert(std::memcmp(gAcmCalls[1].inBytes.data() + 92, uuidA.data(), 16) == 0);
+                assert(std::memcmp(gAcmCalls[1].inBytes.data() + 60, uuidA.data(), 16) == 0);
                 gSessionUid = savedAuid;
             }
 
