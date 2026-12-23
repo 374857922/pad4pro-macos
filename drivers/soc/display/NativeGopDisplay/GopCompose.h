@@ -623,13 +623,13 @@ inline void addRect(Plan &plan, const Rect &r)
 // 2026-11-12): a frame may be composed from its damage: damage copies are on for the boot, the frame's GPU work was fence-covered (a
 // refresh: the frame on screen was), no whole composition is due. Then a frame whose job knows its damage, on a boot framebuffer that
 // is on the panel and holds the composition, recomposes only that damage and the cursor's old and new rectangles; every other frame
-// the whole panel, as before.
+// the whole panel, as before. flipRetry: in flip mode, a job was left undrawn; its retry (a refresh) is offered to the DPU as it was.
 inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor, const Rect &whole, bool damageOk = false,
-                    bool hwCursor = false)
+                    bool hwCursor = false, bool flipRetry = false)
 {
   Plan plan;
   if (job.kind == Job::kNone) return plan;
-  if (panel.flipped && job.refresh) return plan;   // the DPU reads the surface itself every frame
+  if (panel.flipped && job.refresh && !flipRetry) return plan;   // the DPU reads the surface itself every frame
   const bool fullJob = job.kind == Job::kFull;
   if (fullJob || panel.flipped || (!panel.current && job.base)) {
     if (panel.flipped && !fullJob) {
@@ -639,8 +639,8 @@ inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor,
         plan.cursorOnlyFlip = true;
       }
     }
-    if (job.flip && !job.refresh && fullJob && job.base && (hwCursor || cursor.empty())) plan.tryFlip = true;
-    plan.cursorForced = !hwCursor && job.flip && !cursor.empty();
+    if ((job.refresh ? flipRetry : job.flip) && fullJob && job.base && (hwCursor || cursor.empty())) plan.tryFlip = true;
+    plan.cursorForced = !hwCursor && (job.flip || flipRetry) && !cursor.empty();
     if (damageOk && fullJob && !job.frameAll && panel.current && !panel.flipped) {
       plan.damage = true;
       plan.frameRect = intersect(job.refresh ? panel.sinceFull : job.frameDamage, whole);
@@ -654,7 +654,7 @@ inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor,
     plan.rect[0] = whole;
     plan.count = 1;
     plan.full = true;
-    plan.bootBack = job.flip || panel.flipped;
+    plan.bootBack = job.flip || panel.flipped || flipRetry;
     return plan;
   }
   const Damage damage = cursorDamage(panel.cursor, cursor);

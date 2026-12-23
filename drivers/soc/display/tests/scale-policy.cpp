@@ -116,6 +116,20 @@ static void testPlanPolicy()
         }
     }
 
+    // A frame that is not scaled and was left undrawn: only the DPU may be able to read it, so the retry offers it again.
+    PanelState undrawn;
+    undrawn.flipped = true;
+    Job again;
+    CHECK(pipeMain.retryJob(true, &again) && again.refresh && !again.flip);
+    CHECK(gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, true, false, false, true).count == 0);
+    for (const bool flipped : {true, false}) {
+        undrawn.flipped = flipped;
+        const Plan offered = gopscale::plan(undrawn, again, {whole, whole}, cursorRect, whole, false, true, true, false, true);
+        CHECK(offered.tryFlip && !offered.cursorOnlyFlip && offered.full && offered.count == 1 && offered.bootBack);
+    }
+    CHECK(!gopscale::plan(undrawn, again, {whole, whole}, cursorRect, whole, false, true, true, false, false).tryFlip);
+    CHECK(!gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, false, true, false, true).tryFlip);
+
     CHECK(gopscale::identity({whole, whole}, 3392, 2400, 3392, 2400));
     CHECK(gopscale::identity({whole, whole}, 3424, 2416, 3392, 2400));  // backing padding is not scaling
     auto crop = whole;

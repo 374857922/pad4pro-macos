@@ -297,6 +297,12 @@ SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
                           ioSurfacePlaneElementWidth(surface, plane) * ioSurfacePlaneElementHeight(surface, plane),
                           ioSurfaceCompressionTypeOfPlane(surface, plane), ioSurfacePlaneCount(surface), ioSurfaceAllocSize(surface)});
 }
+// Only the GPU and the DPU read such a frame: compose() cannot.
+bool compressed(const IOSurface *surface)
+{
+    return ioSurfacePixelFormat(surface) == gopcompose::kFormatBGRALossless && ioSurfacePlaneCount(surface) == 1 &&
+           planePixels(surface, 0).flagsBytesPerRow;
+}
 // A cursor surface's glyph rectangle (x, y, width, height) and hot spot (x, y) as six words, returned through x8: AppleParavirtDisplay
 // zeroes 24 bytes and reads them so (program_hardware_cursor_gated +0xb8..+0x110). GopCompose.h's glyphRect checks them.
 struct IOSurfaceOriginAndExtents {
@@ -2588,6 +2594,10 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
             ++*(job.frameAll ? &fWholeNoRegion : !frameCovered ? &fWholeUncovered : fullDue ? &fWholePeriodic : &fWholeOther);
         else if (plan.damage && !plan.count)
             fDamageNothing++;
+    }
+    if (!*flipped && plan.count && base && compressed(base)) {   // the frame before stays; the next tick offers this one again
+        __atomic_store_n(&fUnfinished, true, __ATOMIC_RELEASE);
+        return;
     }
     if (!*flipped && plan.count && compose(plan, job, base, cursor, o, onPanel, &copied)) {   // a refresh a swap cut short
         fRefreshAborts++;

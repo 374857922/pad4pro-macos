@@ -1192,7 +1192,11 @@ class Flipper {
     const uint64_t cleanUs = hw.nowUs() - c0;
     PreparedCursor pc{};
     const uint32_t curErr = prepareCursor(r.cursor, pc, false);
-    if (curErr != kSm8750DpuFlipShown) return refuse(r, curErr);
+    if (curErr != kSm8750DpuFlipShown) {
+      if (!r.flagsRowBytes) return refuse(r, curErr);
+      ++st.refused[curErr];   // nobody could copy the frame and draw the cursor into it: shown without
+      pc = {cursorReady, -1, {}};
+    }
     const uint32_t start = smmu::slotIova(unsigned(s)) + uint32_t(r.offset);
     const Target t{start + uint32_t(r.flagsBytes), uint32_t(r.rowBytes), true, r.sourceX, r.sourceY, sw, sh,
                    r.flagsRowBytes ? start : 0, r.flagsRowBytes};

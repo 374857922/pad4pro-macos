@@ -1802,6 +1802,28 @@ static Sm8750DpuCursorRequest curReq(FakeSurface *s, int32_t px, int32_t py, uin
   return c;
 }
 
+// No CPU can copy a compressed frame: it is shown without a cursor the pipe does not take. A plain one is refused and copied.
+static void testCompressedOddCursor()
+{
+  Rig r(3);
+  r.hw.attachIrq();
+  CHECK(r.ready() && r.f.cursorReady && r.f.ubwcReady);
+  FakeSurface tiles(0x900000000ull, 33128448), rows(0x910000000ull, 2400ull * 13568);
+  FakeSurface small(0x8e0000000ull, 64ull * 256), large(0x8e0100000ull, 1024ull * 4096);
+  Sm8750DpuFlipRequest q = req(&tiles);
+  q.flagsBytes = 0x26000;
+  q.flagsRowBytes = 256;
+  q.cursor = curReq(&small, 200, 300);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.f.cursorSlots.shown >= 0);
+  q.cursor = curReq(&large, 200, 300, 1024, 1024);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.f.cursorSlots.shown < 0 && !r.f.cursorCurrent.visible());
+  q.cursor = curReq(&small, 200, 300);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.f.cursorSlots.shown >= 0);
+  q = req(&rows);
+  q.cursor = curReq(&large, 200, 300, 1024, 1024);
+  CHECK(r.f.request(q) == kSm8750DpuFlipSize);
+}
+
 static void testCursorPlane()
 {
   // 2-LM topology is not eligible for the 4-LM DMA4+DMA5 cursor plane.
@@ -2041,6 +2063,7 @@ int main(int argc, char **argv)
   testCheckSurface();
   testHiDPIValidation();
   testCompressed();
+  testCompressedOddCursor();
   testCadence();
   testVblankOffDelay();
   testCursorPlane();
