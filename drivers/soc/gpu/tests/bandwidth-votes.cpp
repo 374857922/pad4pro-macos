@@ -149,6 +149,11 @@ static void sums()
     /* A faster mode has its bandwidth before the switch, without waiting for the thread. */
     q.votes.need(SM8750_BANDWIDTH_DISPLAY,{6232000,800000});
     CHECK(!q.votes.settle() && q.votes.report().sent.average==6232000+3000000);
+    q.votes.need(SM8750_BANDWIDTH_EXTERNAL,{2458000,800000});      /* a second display adds its own, at once too */
+    CHECK(!q.votes.settle() && q.votes.report().sent.average==6232000+2458000+3000000);
+    CHECK(!q.votes.park(true) && q.votes.report().sent.average==6232000+2458000 && !q.votes.unpark());
+    q.votes.need(SM8750_BANDWIDTH_EXTERNAL,{});
+    pass(Hold);
     q.votes.need(9,{0,UINT32_MAX});
     CHECK(q.votes.settle()==0 && q.votes.report().sent.peak==1555*4000);
 }

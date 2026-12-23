@@ -1007,12 +1007,12 @@ int sysctlGpuMemory(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 int sysctlBandwidth(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","cpu0","cpu1"};
+  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","external display","cpu0","cpu1"};
   Sm8750BandwidthVotes &votes=Sm8750Bandwidth();
   const Sm8750BandwidthVotes::Report r=votes.report();
   uint32_t cx=0,mx=0;
   adreno830_host_votes(&cx,&mx);
-  char text[320];
+  char text[400];
   int used=snprintf(text,sizeof text,"voted %u MB/s, %u in each channel%s; raised %u, lowered %u, failed %u; CX %#x MX %#x\n",r.sent.average/1000,
                     r.sent.peak/1000,r.parked?" (asleep)":"",r.raised,r.lowered,r.failed,cx,mx);
   for(unsigned user=0;user<SM8750_BANDWIDTH_USERS;++user) {

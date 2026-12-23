@@ -34,7 +34,7 @@ public:
 private:
     enum State : uint8_t {Boot,Running,Parked};
     /* average<<32 | peak. A cluster's is the most it can need until its driver speaks. */
-    uint64_t needs_[SM8750_BANDWIDTH_USERS]={0,HighestPeak,HighestPeak};
+    uint64_t needs_[SM8750_BANDWIDTH_USERS]={0,0,HighestPeak,HighestPeak};
     State state_=Boot;
     GpuMutex sending_;                                 /* one vote at a time */
     GpuSpin lock_;                                     /* of what follows */

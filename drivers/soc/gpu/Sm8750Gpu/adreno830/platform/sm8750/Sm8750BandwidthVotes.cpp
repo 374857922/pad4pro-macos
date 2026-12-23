@@ -30,7 +30,7 @@ IOReturn Sm8750BandwidthVotes::start(const Sm8750RpmhIo *drv2,const Sm8750RpmhRe
 void Sm8750BandwidthVotes::hearLocked(uint64_t now,unsigned user,Sm8750BandwidthRate rate)
 {
     heard_[user]=rate;
-    if(user==SM8750_BANDWIDTH_DISPLAY || most(rate,counted_[user])==counted_[user]) {counted_[user]=rate;rose_[user]=0;}
+    if(user<SM8750_BANDWIDTH_CPU0 || most(rate,counted_[user])==counted_[user]) {counted_[user]=rate;rose_[user]=0;}
     else if(!rose_[user])rose_[user]=now;
 }
 /* Under lock_: what counts by now against what is voted. More at once; less from when it began, by the most that counted since. */
@@ -134,7 +134,8 @@ int Sm8750BandwidthVotes::park(bool scanning)
     if(__atomic_load_n(&state_,__ATOMIC_ACQUIRE)==Boot)return Sm8750RpmhOk;
     {
         GpuHeld held(lock_);
-        parked_=scanning?most(needOf(SM8750_BANDWIDTH_DISPLAY),{0,LowestPeak}):Sm8750BandwidthRate{};
+        const Sm8750BandwidthRate scanned[SM8750_BANDWIDTH_USERS]={needOf(SM8750_BANDWIDTH_DISPLAY),needOf(SM8750_BANDWIDTH_EXTERNAL)};
+        parked_=scanning?wanted(scanned):Sm8750BandwidthRate{};
     }
     return change(Parked);
 }
