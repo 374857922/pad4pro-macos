@@ -22,8 +22,10 @@ import re
 import runpy
 import shlex
 import shutil
+import struct
 import tempfile
 import uuid
+import zlib
 
 import main
 from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan
@@ -204,8 +206,12 @@ class TabletInstaller(main.Installer):
                         except json.JSONDecodeError:
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
-                menu = root / main.MENU
-                found['debug'] = menu.is_file() and main.menu_config.debug_channel(menu.read_text())
+                try:
+                    menu = (root / main.MENU).read_text()
+                    found['debug'] = main.menu_config.debug_channel(menu)
+                    found['systems'] = main.menu_config.parse_unixnu_toml(menu)['systems']
+                except (OSError, ValueError):
+                    pass   # none, or one edited into something the boot menu does not read either
                 # What an update rebuilds BOOT.BIN from without reading the system disk; an installation from a
                 # computer before 0.14.0 did not record it.
                 found['scan'] = (root / 'EFI/DARWIN/scan/disk.json').is_file()
@@ -216,6 +222,15 @@ class TabletInstaller(main.Installer):
         except RuntimeError:
             return {}
 
+    @staticmethod
+    def inspect_boot(path):
+        """(whole, hooked): whether the boot_a image at PATH is one, not what a power cut left of its replacement, and what
+        inspect_hooked_boot finds in it."""
+        try:
+            return True, runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](Path(path).read_bytes())
+        except (ValueError, struct.error, zlib.error):
+            return False, None
+
     def installed_layout(self):
         """The layout installed now, from the GPT and boot_a, or None when macOS is not installed."""
         if self.existing not in ('macos', 'linux-macos'):
@@ -223,8 +238,13 @@ class TabletInstaller(main.Installer):
         boot = self.work / 'live-boot_a.img'
         if not boot.is_file():
             self.channel.download('/dev/disk/by-partlabel/boot_a', boot)
-        hooked = runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](boot.read_bytes())
-        android = bool(hooked and hooked['have_android'])
+        whole, hooked = self.inspect_boot(boot)
+        android = hooked['have_android'] if hooked else False
+        if not whole:
+            # The ESP was written before boot_a: its state or its menu says what boot_a was to hold.
+            esp = self.read_esp()
+            state = esp.get('state') or {}
+            android = 'android' in (LAYOUT_SYSTEMS.get(state.get('layout')) or esp.get('systems', ()))
         return ('android-' if android else '') + ('linux-' if self.existing == 'linux-macos' else '') + 'macos'
 
     def modes(self, esp=None):
@@ -343,7 +363,7 @@ class TabletInstaller(main.Installer):
             raw.parent.mkdir(exist_ok=True)
             for name in main.TRIPLET:
                 self.channel.download('/dev/disk/by-partlabel/' + name, raw.with_name(name + '.img'))
-            if runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](raw.read_bytes()) is None:
+            if self.inspect_boot(raw) == (True, None):
                 self.check_original_boot(raw.read_bytes())
                 self.args.android_backup = raw.parent
         return self.backup(self.boot_info())
@@ -511,12 +531,14 @@ class TabletInstaller(main.Installer):
                 self.outputs[role] = local
 
     def write_boot(self, keep):
-        """boot_a, last: the hooked image sealed with the boot version of the boot_a ABL accepts now."""
+        """boot_a, last: the hooked image sealed with the boot version of the boot_a ABL accepts now, or accepted before a
+        power cut left boot_a part written."""
         self.boot_inputs()
         live = self.work / 'boot_a.img'
         live.unlink(missing_ok=True)
         self.channel.download('/dev/disk/by-partlabel/boot_a', live)
-        if keep and self.keeps_boot(live):
+        whole, _ = self.inspect_boot(live)
+        if keep and whole and self.keeps_boot(live):
             print('boot_a already carries this release\'s Stage 0 and UEFI; not written', flush=True)
             return
         backup = self.work / 'backup/android/boot_a.img'
@@ -528,13 +550,15 @@ class TabletInstaller(main.Installer):
                     backup.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(root / BACKUP / 'android/boot_a.img', backup)
         android = 'android' in LAYOUT_SYSTEMS[self.args.layout]
+        need(whole or backup.is_file(), 'Writing boot_a was cut short, and the ESP holds no backup of the original one: install '
+             'from a computer with --android-backup')
         hook = runpy.run_path(str(main.HOOK_TOOL))
         target = self.work / 'boot-target.img'
         hook['hook_boot_image'](
             android_path=(backup if backup.is_file() else live) if android else None, no_android=not android,
             stage0_path=self.file('stage0'), uefi_path=self.file('uefi_esp'), output_path=target,
             board_path=self.board_toml, gop_path=self.gop_toml, avbtool_path=main.AVBTOOL)
-        sealed = hook['seal_boot_version'](target, live, main.AVBTOOL, self.work / 'boot-sealed.img')
+        sealed = hook['seal_boot_version'](target, live if whole else backup, main.AVBTOOL, self.work / 'boot-sealed.img')
         need(Path(sealed).stat().st_size == live.stat().st_size,
              f'Hooked boot_a image ({Path(sealed).stat().st_size} B) differs from boot_a ({live.stat().st_size} B)')
         self.fb.flash('boot_a', sealed)
@@ -572,6 +596,8 @@ class TabletInstaller(main.Installer):
                 files[role] = dict(name=path.name, bytes=path.stat().st_size, sha256=main.digest(path))
         self.manifest = dict(version, layout=layout, store_bytes=self.table.part(MACOS_NAME).size, files=files)
         self.events.step('boot')
+        if not self.inspect_boot(self.work / 'live-boot_a.img')[0]:
+            self.write_boot(False)
         super().update()
         with self.esp(write=True) as root:
             self.installer_env(root)

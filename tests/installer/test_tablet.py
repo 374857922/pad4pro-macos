@@ -591,6 +591,54 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(t.table, table)
                 self.assertFalse([e for e in t.events if e[0] in ('table', 'format', 'erase')])
 
+    def cut_boot_write(self, app):
+        """Run APP and cut the power when the last page of the new boot_a's payload and its AVB data are not yet written."""
+        def cut(name, path):
+            if name != 'boot_a':
+                return RecordingFastboot.flash(app.fb, name, path)
+            image = Path(path).read_bytes()
+            with (app.fb.shell.tablet.root / 'dev/disk/by-partlabel/boot_a').open('r+b') as boot:
+                boot.write(image[:HOOK['parse_avb_footer'](image)['original_size'] - 4096])
+            raise Stop()
+        app.fb.flash = cut
+        with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
+            app.run()
+
+    def test_a_power_cut_while_boot_a_is_written_carries_on(self):
+        for index, (mode, layout) in enumerate([('install', 'macos'), ('install', 'android-linux-macos'),
+                                                ('reinstall-macos', 'android-macos'), ('update', 'android-macos'),
+                                                ('update', 'macos'), ('restore-android', 'android-macos')]):
+            with self.subTest(mode=mode, layout=layout):
+                t = self.tablet(name=f'cut-{index}')
+                if mode != 'install':
+                    self.install(layout, t)
+                    if mode != 'restore-android':
+                        # The next version's Stage 0 or UEFI differs, so boot_a is written again.
+                        shim = host.make_arm64_image(b'newshim', size=4096, image_size=4096, efi_stub=False)
+                        dtb = HOOK['ensure_splash_dtb'](host.FDT_12, 0xFC800000, 0x2B00000)
+                        t.assembly.fixtures = type('F', (), dict(
+                            stage0_bytes=self.fx.stage0_bytes,
+                            uefi_esp_bytes=HOOK['write_v2_boot'](shim, b'', dtb, b'', 0, (0xA8000000, 0, 0, 0))))
+                    scan = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'EFI/DARWIN/scan/disk.json'
+                    scan.parent.mkdir(parents=True)
+                    scan.write_text('{}')
+                self.cut_boot_write(self.installer(t, mode, layout if mode == 'install' else None, run=1))
+                with self.assertRaises(ValueError):
+                    HOOK['inspect_hooked_boot'](self.boot_a(t))
+                sent = []
+                server = setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None,
+                                      installer=lambda m, **k: self.installer(t, m, run=2, **k))
+                server.start()
+                self.assertEqual(sent[-1]['screen'], 'welcome')
+                self.assertEqual(sent[-1]['installed']['layout'], layout)
+                self.assertIn(mode, sent[-1]['modes'])
+                self.run_installer(self.installer(t, mode, layout if mode == 'install' else None, run=3))
+                if mode == 'restore-android':
+                    self.assertEqual(self.boot_a(t), self.android_boot)
+                    self.assertEqual(t.table, host.stock_table())
+                else:
+                    self.check_installed(t, layout)
+
     def test_a_stopped_installation_goes_on_with_what_is_chosen_now(self):
         for index, (key, layout, region, table_writes) in enumerate([
                 ('flash:macos_nvram', 'macos', 'en_GB', 2), ('files:macos_esp', 'macos', 'zh_CN', 2),
