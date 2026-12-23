@@ -364,6 +364,11 @@ bool Sm8750Dp::start(IOService *provider)
         new (output) DpOutput<DpHost>(host);
         if (mode == kSm8750DpTest1440p60) output->test = &kTest1440p60;
         if (mode == kSm8750DpTest2160p60) output->test = &kTest2160p60;
+    }
+    static const Sm8750PortClient client = {event};
+    if (sm8750_port_events(&client, this) < 0) return false;
+    retain();   // the port's events have no end, nor has the thread
+    if (output) {
         thread_t thread;
         if (kernel_thread_start(run, this, &thread) != KERN_SUCCESS) return false;
         thread_set_thread_name(thread, "Sm8750Dp");
@@ -375,9 +380,6 @@ bool Sm8750Dp::start(IOService *provider)
         OSSafeReleaseNULL(usb);
         OSSafeReleaseNULL(dpu);
     }
-    static const Sm8750PortClient client = {event};
-    if (sm8750_port_events(&client, this) < 0) return false;
-    retain();   // the port's events have no end
     registerService();
     return true;
 }
