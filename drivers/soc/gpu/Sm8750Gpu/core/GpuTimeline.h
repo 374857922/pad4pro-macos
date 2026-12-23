@@ -27,8 +27,15 @@ struct GpuSlots {
     }
 };
 
-/* One place a timeline's value shows. */
-struct GpuView {GpuSlots *slots;uint32_t slot;GpuView *next;};
+/* Where a timeline's value shows in one connection, whose handles of it share the slot. */
+struct GpuView {
+    GpuSlots *slots=nullptr;
+    uint32_t slot=0,handles=0;
+    GpuView *next=nullptr,**at=nullptr;                /* at: what points here */
+
+    void link(GpuView *&list) {at=&list;next=list;if(next)next->at=&next;list=this;}
+    void unlink() {*at=next;if(next)next->at=at;}
+};
 
 /* When the GPU did a job: since is when it last had nothing to do before it, so the time up to done went into this job and the ones right
  * before it. mach_absolute_time. */

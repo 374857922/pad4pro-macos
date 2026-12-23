@@ -71,7 +71,7 @@ struct GpuHandleEntry {
     enum Kind : uint8_t {None,Buffer,Surface,Queue,Event} kind=None;
     uint32_t generation=0;
     union {GpuBuffer *buffer;GpuSurface *surface;GpuTimeline *timeline;};
-    GpuView view{};                                    /* a Queue's or an Event's value in the shared page */
+    GpuView *view=nullptr;                             /* a Queue's or an Event's */
     GpuHandleEntry():buffer(nullptr) {}
 };
 /* One client. It outlives its close until its last job and its last page are done. */
@@ -186,6 +186,7 @@ private:
     uint64_t addHandleLocked(GpuConnection *,GpuHandleEntry::Kind,void *object);
     IOReturn addTimelineLocked(GpuConnection *,GpuTimeline *,GpuHandleEntry::Kind,uint64_t *handle,uint32_t *slot);
     void dropHandleLocked(GpuConnection *,GpuHandleEntry &);
+    void dropViewLocked(GpuView *);
     void whenIdleLocked(GpuBuffer *);
     uint64_t doneUpTo(const GpuConnection *c) const {return c->first?c->first->serial-1:c->submitted;}
     GpuBuffer *newBuffer(GpuConnection *);

@@ -537,6 +537,13 @@ static void sharedEvents()
     CHECK(!rig.device.signal(a.c,{mine.handle,5}));
     rig.run();
     CHECK(rig.ran==Tags{1} && b.slot(theirs.value_slot)==5);
+    /* A program may open it as often as it likes; each handle ends for itself. */
+    std::vector<GpuEventCreated> many;
+    port=rig.device.copyEvent(a.c,mine.handle);
+    for(int i=0;i<5000;++i)many.push_back(b.event(0,port));
+    port->release();
+    for(const auto &e:many) {CHECK(b.slot(e.value_slot)==5);CHECK(!rig.device.closeHandle(b.c,e.handle));}
+    CHECK(b.slot(theirs.value_slot)==5 && b.wait({{theirs.handle,6}},now())==kIOReturnTimeout);
     a.quit();                                          /* the event lives on in b */
     b.submit(q.handle,{{b.ib(2)},{},{},{{theirs.handle,6}}});
     rig.run();

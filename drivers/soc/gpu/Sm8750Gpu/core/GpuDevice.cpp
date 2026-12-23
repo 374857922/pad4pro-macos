@@ -89,17 +89,7 @@ uint64_t GpuDevice::addHandleLocked(GpuConnection *c,GpuHandleEntry::Kind kind,v
         const size_t capacity=i?2*i:256;
         GpuHandleEntry *wider=capacity<=MaxHandles?new GpuHandleEntry[capacity]:nullptr;
         if(!wider)return 0;
-        {
-            /* The timelines' views are in the entries: they move with them. */
-            GpuHeld held(scheduler_.completion());
-            for(size_t k=0;k<i;++k) {
-                wider[k]=c->handles[k];
-                if(!wider[k].view.slots)continue;
-                GpuView **at=&wider[k].timeline->views;
-                while(*at!=&c->handles[k].view)at=&(*at)->next;
-                *at=&wider[k].view;
-            }
-        }
+        for(size_t k=0;k<i;++k)wider[k]=c->handles[k];
         delete[] c->handles;
         c->handles=wider;c->capacity=capacity;
     }
@@ -110,16 +100,35 @@ uint64_t GpuDevice::addHandleLocked(GpuConnection *c,GpuHandleEntry::Kind kind,v
 }
 IOReturn GpuDevice::addTimelineLocked(GpuConnection *c,GpuTimeline *t,GpuHandleEntry::Kind kind,uint64_t *handle,uint32_t *slot)
 {
-    const int taken=c->slots.take();
-    if(taken<0)return kIOReturnNoResources;
-    if(!(*handle=addHandleLocked(c,kind,t))) {c->slots.give(uint32_t(taken));return kIOReturnNoResources;}
-    *slot=uint32_t(taken);
-    GpuView &view=entryLocked(c,*handle,~0u)->view;
-    GpuHeld held(scheduler_.completion());
-    c->slots.store(*slot,t->value);
-    view={&c->slots,*slot,t->views};
-    t->views=&view;
-    return kIOReturnSuccess;
+    GpuView *view=t->views;
+    while(view && view->slots!=&c->slots)view=view->next;
+    if(!view) {
+        const int taken=c->slots.take();
+        if(taken<0)return kIOReturnNoResources;
+        if(!(view=new GpuView)) {c->slots.give(uint32_t(taken));return kIOReturnNoMemory;}
+        view->slots=&c->slots;view->slot=uint32_t(taken);
+        GpuHeld held(scheduler_.completion());
+        c->slots.store(view->slot,t->value);
+        view->link(t->views);
+    }
+    ++view->handles;
+    *slot=view->slot;
+    if((*handle=addHandleLocked(c,kind,t))) {entryLocked(c,*handle,~0u)->view=view;return kIOReturnSuccess;}
+    dropViewLocked(view);
+    return kIOReturnNoResources;
+}
+void GpuDevice::dropViewLocked(GpuView *view)
+{
+    if(--view->handles)return;
+    GpuSlots *const slots=view->slots;
+    {
+        GpuHeld held(scheduler_.completion());
+        view->unlink();
+        slots->store(view->slot,UINT64_MAX);           /* whoever waits for it is done waiting */
+    }
+    slots->give(view->slot);
+    slots->wake();
+    delete view;
 }
 void GpuDevice::dropHandleLocked(GpuConnection *c,GpuHandleEntry &e)
 {
@@ -128,19 +137,15 @@ void GpuDevice::dropHandleLocked(GpuConnection *c,GpuHandleEntry &e)
     if(kind==GpuHandleEntry::Surface)--e.surface->handles;
     if(kind==GpuHandleEntry::Queue || kind==GpuHandleEntry::Event) {
         GpuTimeline *t=e.timeline;
-        {
+        dropViewLocked(e.view);
+        if(kind==GpuHandleEntry::Queue) {
+            c->slots.give(t->faults.slot);
             GpuHeld held(scheduler_.completion());
-            GpuView **at=&t->views;
-            while(*at!=&e.view)at=&(*at)->next;
-            *at=e.view.next;
-            c->slots.store(e.view.slot,UINT64_MAX);    /* whoever waits for it is done waiting */
-            c->slots.give(e.view.slot);
-            if(kind==GpuHandleEntry::Queue) {c->slots.give(t->faults.slot);t->faults={};}
+            t->faults={};
         }
-        c->slots.wake();
         t->release();
     }
-    e.kind=GpuHandleEntry::None;e.view={};
+    e.kind=GpuHandleEntry::None;e.view=nullptr;
     const size_t index=size_t(&e-c->handles);
     if(index<c->free_from)c->free_from=index;
 }
@@ -174,7 +179,7 @@ IOReturn GpuDevice::createQueue(GpuConnection *c,GpuQueueCreated *out)
     out->fault_slot=uint32_t(fault);
     c->slots.store(out->fault_slot,0);
     GpuHeld completion(scheduler_.completion());
-    t->faults={&c->slots,out->fault_slot,nullptr};
+    t->faults={&c->slots,out->fault_slot};
     return kIOReturnSuccess;
 }
 IOReturn GpuDevice::createEvent(GpuConnection *c,GpuTimeline *shared,uint64_t initial,GpuEventCreated *out)
@@ -230,7 +235,7 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
             const auto point=read<GpuPoint>(at);
             const GpuHandleEntry *e=entryLocked(c,point.handle,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event);
             if(!e) {status=kIOReturnBadArgument;break;}
-            slots[i]={e->view.slot,point.value};
+            slots[i]={e->view->slot,point.value};
         }
     }
     if(!status)status=sleep(&c->slots.waiting,&c->closed,request.deadline,[&] {
