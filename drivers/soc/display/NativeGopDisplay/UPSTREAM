@@ -48,3 +48,7 @@ with the panel after each such frame (one that differs turns damage off for the 
 native-gop-display-damage-full seconds. The VBL tick stops while the display is on and nothing moves (native-gop-display-vbl=2, flip
 mode's rule; the family calls swap_begin_gated when a swap becomes ready, swap_queue_finalize_gated); the periodic lines are timed by
 the clock instead of by tick counts.
+
+The display on the USB-C port (fOutput, GopExternal.h): new code. That a second instance of this class on the same nub, matched by a
+personality of its own and counted in DisplayPortCount, is a second display to WindowServer was shown by hvp4cjj6yj
+(https://github.com/yzddmr6/onepluspad-2pro-macos pull request 533).

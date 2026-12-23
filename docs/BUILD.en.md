@@ -941,7 +941,7 @@ A development `boot` or `desktop` build also accepts `--boot-arg NAME[=VALUE]` (
 | `status-profile.json5` | The device profile of the menu bar application |
 | `uefi.patch` | Optional; applied after `firmware/erhai/uefi-erhai.patch` |
 
-Hardware the board does not have is left out: its whole section in `board.toml` and its driver in `modules.toml`. This covers the keyboard cover (`[keyboard]`), the pen (`[stylus.charger]`), the charge pump (`[power.pump]`) and the lid's hall sensor (`hall_gpio` in `[sleep]`). PMIC SDAM bytes that are not given are neither read nor written.
+Hardware the board does not have is left out: its whole section in `board.toml` and its driver in `modules.toml`. This covers the keyboard cover (`[keyboard]`), the pen (`[stylus.charger]`), the charge pump (`[power.pump]`), the lid's hall sensor (`hall_gpio` in `[sleep]`) and the display on the USB-C port (`[display.external]`, the two mixers it may use). PMIC SDAM bytes that are not given are neither read nor written.
 
 `device_tree` in `[boot]` names the device tree that a boot image without Android gives the bootloader, in an Android v2 header. Without it the image has a v4 header and no device tree, and the bootloader uses the one in flash. `arguments` lists the kernel boot arguments of this board's desktop: each replaces the default of the same name, or is added.
 
