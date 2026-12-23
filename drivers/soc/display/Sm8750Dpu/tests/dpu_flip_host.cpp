@@ -728,15 +728,15 @@ static void testSafety()
     CHECK(r.f.request(q) == kSm8750DpuFlipShown);
     r.smmu.faultAfter = 1;
     q = req(&b);
-    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.st.smmuFaults == 1 && r.hw.said("SMMU fault at a flip"));
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.smmuFaults() == 1 && r.hw.said("SMMU fault at a flip"));
     CHECK(r.f.state == State::ready && clean() && r.f.slots.slot[r.f.slots.shown].key == &b && !r.hw.said("revert"));
     r.smmu.faultAfter = 1;
     q = req(&tiles);
     q.flagsBytes = 0x26000;
     q.flagsRowBytes = 256;
-    CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.f.st.smmuFaults == 2 && r.f.st.compressedFlips == 1 && clean());
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.f.smmuFaults() == 2 && r.f.st.compressedFlips == 1 && clean());
     q = req(&a);
-    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.st.smmuFaults == 2);
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.smmuFaults() == 2);
     r.hw.advance(9000);
     CHECK(r.dpu.lastFetch.size() == 4 && r.dpu.lastFetch[0] == a.pages[0] && r.smmu.onlyBankWrites());
   }
@@ -753,7 +753,7 @@ static void testSafety()
       q = req(i & 1 ? &a : &b);
       CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
     }
-    CHECK(r.f.state == State::ready && r.f.st.smmuFaults >= 20 && r.hw.count("SMMU fault") == 8);
+    CHECK(r.f.state == State::ready && r.f.smmuFaults() >= 20 && r.hw.count("SMMU fault") == 8);
   }
   {   // an underrun at a flip: counted, the frame stays on the panel, the next one flips
     Rig r;
@@ -779,7 +779,7 @@ static void testSafety()
     r.hw.advance(9000);
     CHECK(r.dpu.lastFetch.size() == 4);   // a still picture, whole again before anybody looked
     r.f.watch();
-    CHECK(r.f.state == State::ready && r.f.watching() && a.refs == 1 && r.f.st.smmuFaults == 1);
+    CHECK(r.f.state == State::ready && r.f.watching() && a.refs == 1 && r.f.smmuFaults() == 1);
     CHECK(r.hw.said("SMMU fault while a surface was shown") && !(r.smmu.rd(r.smmu.cb() + sm::kFsr) & sm::kFsrFaults));
   }
   {   // the watch: an underrun the handler cleared (sticky bits): counted, the surface stays

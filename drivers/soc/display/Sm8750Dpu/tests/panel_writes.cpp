@@ -123,7 +123,7 @@ int main(int argc, char **argv)
     if (c.level == 4) w.serve();
     const uint64_t d = digest(w.stores);
     const Stats &st = w.r.f.st;
-    if (c.variant == 3 && c.level == 4 && !(st.flips > 9 && st.cursorOnlyFlips > 3 && st.compressedFlips && st.smmuFaults && st.underruns &&
+    if (c.variant == 3 && c.level == 4 && !(st.flips > 9 && st.cursorOnlyFlips > 3 && st.compressedFlips && w.r.f.smmuFaults() && st.underruns &&
                                             st.latchTimeouts && st.toBoot && st.evictions)) {
       ++failures;
       std::printf("FAIL %s: the walk misses a path\n", c.name);

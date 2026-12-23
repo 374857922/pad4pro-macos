@@ -119,6 +119,7 @@ struct Shared {
   smmu::Tables tables;
   uint64_t guardPa = 0;
   uint32_t enabled[2] = {0, 0};
+  uint64_t smmuFaults[2] = {0, 0};   // seen in each output's windows (the frame stayed)
 };
 
 // The SPI handler: what the MDSS line carries now. Clears the DPU's enabled status bits (the line drops) and returns them; 0 is a
@@ -383,7 +384,6 @@ struct Stats {
   uint64_t latchTimeouts = 0;   // flushes that did not latch within the timeout (that frame refused, the next one flips)
   uint64_t lateLatches = 0;     // ... of which the hardware latched later, found by settle()
   uint64_t underruns = 0;       // underrun events seen at a latch or by the watch (the frame stayed)
-  uint64_t smmuFaults = 0;      // SMMU faults seen there (the frame stayed)
   uint64_t refused[kSm8750DpuFlipResults] = {};
   uint64_t windowStartUs = 0, windowFlips = 0, windowRefused = 0;
   uint64_t cleanSkips = 0, cleanInits = 0, cleanFailures = 0, cleanCheckUs = 0;
@@ -747,17 +747,27 @@ class Flipper {
     if (++st.underruns <= 8 || st.underruns % 1000 == 0)
       hw.note("underrun %08x %s (%llu so far): reported, the frame stays", bits, where, (unsigned long long)st.underruns);
   }
-  // Linux arm_smmu_context_fault: told, cleared, the frame stays; the bank goes on translating (DpuSmmu.h HUPCF).
+  uint64_t smmuFaults() const { return __atomic_load_n(&shared.smmuFaults[Out::kIndex], __ATOMIC_RELAXED); }
+  // Linux arm_smmu_context_fault: told, cleared, the frame stays; the bank goes on translating (DpuSmmu.h HUPCF). The outputs share the
+  // bank and its syndrome: the address says whose it was, whoever finds it.
   void noteSmmuFault(const char *where)
   {
-    const uint32_t f = fsr();
+    if (!(fsr() & smmu::kFsrFaults)) return;
+    uint32_t f = 0, lo = 0, hi = 0, syndrome = 0;
+    hw.withTlbLock([&] {
+      SmmuIo io{hw};
+      f = fsr();
+      lo = io.rd(shared.plan.cb + smmu::kFarLo);
+      hi = io.rd(shared.plan.cb + smmu::kFarHi);
+      syndrome = io.rd(shared.plan.cb + smmu::kFsynr0);
+      smmu::clearFault(io, shared.plan.cb);
+    });
     if (!(f & smmu::kFsrFaults)) return;
-    if (++st.smmuFaults <= 8 || st.smmuFaults % 1000 == 0)
-      hw.note("SMMU fault %s: fsr %08x far %08x%08x fsynr0 %08x (%llu so far): cleared, the frame stays", where, f,
-              hw.smmuRd(shared.plan.cb + smmu::kFarHi), hw.smmuRd(shared.plan.cb + smmu::kFarLo), hw.smmuRd(shared.plan.cb + smmu::kFsynr0),
-              (unsigned long long)st.smmuFaults);
-    SmmuIo io{hw};
-    smmu::clearFault(io, shared.plan.cb);
+    const bool external = !hi && lo >= smmu::kExternalSurfaces.base && lo < smmu::kExternalCursors.end();
+    const uint64_t count = __atomic_add_fetch(&shared.smmuFaults[external], 1, __ATOMIC_RELAXED);
+    if (count <= 8 || count % 1000 == 0)
+      hw.note("SMMU fault %s%s: fsr %08x far %08x%08x fsynr0 %08x (%llu so far): cleared, the frame stays", where,
+              external == Out::kPanel ? ", in the other output's window" : "", f, hi, lo, syndrome, (unsigned long long)count);
   }
   // The decoder's: flags or tiles it could not read. The picture is wrong where they are.
   void noteDecodeErrors()
@@ -898,7 +908,7 @@ class Flipper {
   bool smmuStart(const SmmuSurvey &m, bool identityVerified)
   {
     SmmuIo io{hw};
-    auto &[on, plan, found, tables, guardPa, enabled] = shared;
+    auto &[on, plan, found, tables, guardPa, enabled, faults] = shared;
     const uint32_t idr0 = io.rd(smmu::kIdr0), idr2 = io.rd(smmu::kIdr2);
     plan = smmu::planBank(m, idr0, idr2, identityVerified);
     if (!plan.ok) {
@@ -1515,6 +1525,7 @@ class Flipper {
     unlatched = false;
     pendingFlushMask = 0;
     st = {};
+    __atomic_store_n(&shared.smmuFaults[Out::kIndex], 0, __ATOMIC_RELAXED);
     irqClear(Out::kVsync | Out::kUnderrun);
     baseEn = Out::kUnderrun;
     hw.withIntrLock([&] { vblank = {}; });   // as the enables below have it
@@ -1563,7 +1574,7 @@ class Flipper {
             (unsigned long long)st.refused[kSm8750DpuFlipOff], (unsigned long long)(st.flips + st.reshows), (unsigned long long)(saved / 1000),
             (unsigned long long)(st.flips + st.reshows ? st.copyUs / (st.flips + st.reshows) : 0), (unsigned long long)(st.workUs / 1000),
             (unsigned long long)st.latchTimeouts, (unsigned long long)st.lateLatches, (unsigned long long)st.underruns,
-            (unsigned long long)st.smmuFaults, (unsigned long long)hw.irqCount(), hw.irqLive() ? "live" : "polled",
+            (unsigned long long)smmuFaults(), (unsigned long long)hw.irqCount(), hw.irqLive() ? "live" : "polled",
             state == State::ready ? "serving" : state == State::failed ? "bring-up failed" : "not serving");
     st.formatClean([&](auto... args) { hw.note(args...); });
     if (cursorReady)

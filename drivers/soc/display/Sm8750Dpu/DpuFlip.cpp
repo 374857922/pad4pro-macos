@@ -817,7 +817,7 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
   r->flips = gExternal.st.flips;
   r->underruns = gExternalHw.underruns;
   r->latchTimeouts = gExternal.st.latchTimeouts;
-  r->smmuFaults = gExternal.st.smmuFaults;
+  r->smmuFaults = gExternal.smmuFaults();
   IOLockUnlock(lock);
   if (r->op == kSm8750DpuOutputStart || r->op == kSm8750DpuOutputStop) {
     note("external output: %s %ux%u (%u kHz, %u mixers from LM%u): %#x", r->op == kSm8750DpuOutputStart ? "start" : "stop", r->timing.width,
@@ -967,10 +967,10 @@ int cleanSkipSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
 // What the registry shows of the flipper, copied under the flip lock.
 struct WatchState {
   flip::Stats st;
-  uint64_t refusedStores;
+  uint64_t smmuFaults, refusedStores;
   bool cursorReady;
 };
-WatchState watchState() { return {gFlipper.st, gHw.refusedStores, gFlipper.cursorReady}; }
+WatchState watchState() { return {gFlipper.st, gFlipper.smmuFaults(), gHw.refusedStores, gFlipper.cursorReady}; }
 #if SM8750_DPU_EXTERNAL
 // The external output's watch, and its counts in the registry.
 bool watchExternal()
@@ -991,7 +991,7 @@ bool watchExternal()
   gOwner->setProperty("sm8750-dpu-external-cursor-flips", st.cursorFlips, 64);
   gOwner->setProperty("sm8750-dpu-external-underruns", gExternalHw.underruns, 64);
   gOwner->setProperty("sm8750-dpu-external-latch-timeouts", st.latchTimeouts, 64);
-  gOwner->setProperty("sm8750-dpu-external-smmu-faults", st.smmuFaults, 64);
+  gOwner->setProperty("sm8750-dpu-external-smmu-faults", gExternal.smmuFaults(), 64);
   return watching;
 }
 #endif
@@ -1001,7 +1001,7 @@ void publishWatchProperties(const WatchState &w)
   gOwner->setProperty("sm8750-dpu-latch-timeouts", w.st.latchTimeouts, 64);
   gOwner->setProperty("sm8750-dpu-late-latches", w.st.lateLatches, 64);
   gOwner->setProperty("sm8750-dpu-underruns", w.st.underruns, 64);
-  gOwner->setProperty("sm8750-dpu-smmu-faults", w.st.smmuFaults, 64);
+  gOwner->setProperty("sm8750-dpu-smmu-faults", w.smmuFaults, 64);
   gOwner->setProperty("sm8750-dpu-refused-stores", w.refusedStores, 64);
   gOwner->setProperty("sm8750-dpu-cursor-ready", w.cursorReady);
   gOwner->setProperty("sm8750-dpu-cursor-flips", w.st.cursorFlips, 64);

@@ -347,7 +347,7 @@ static void testMode(const Sm8750DpuTiming &t, unsigned mixers)
   CHECK(p.out.request(q) == kSm8750DpuFlipShown && p.black());
   q = outReq(&a, t, stride);
   CHECK(p.out.request(q) == kSm8750DpuFlipShown && p.shows(a, stride));
-  CHECK(p.out.st.underruns == 0 && p.out.st.smmuFaults == 0 && p.out.st.latchTimeouts == 0);
+  CHECK(p.out.st.underruns == 0 && p.out.smmuFaults() == 0 && p.out.st.latchTimeouts == 0);
 
   compressed();
   CHECK(p.out.stop() && p.out.start(t, kExternalMixer) && p.black());
@@ -388,7 +388,14 @@ static void testTrouble()
   p.smmu.badPage = sm::kExternalSurfaces.iova(0) >> 12;
   p.run(1);
   p.out.watch();
-  CHECK(p.out.st.smmuFaults == 1 && p.dpu.problems.count("a fetch faulted"));
+  CHECK(p.out.smmuFaults() == 1 && p.dpu.problems.count("a fetch faulted"));
+  // The panel's watch may be the one to find it: whose it was is in the address.
+  p.run(1);
+  p.panel.noteSmmuFault("at a flip");
+  CHECK(p.out.smmuFaults() == 2 && p.panel.smmuFaults() == 0 && p.hw.said("in the other output's window"));
+  p.smmu.fault(sm::kSurfaces.iova(1), 3, 1u << 1);
+  p.out.watch();
+  CHECK(p.out.smmuFaults() == 2 && p.panel.smmuFaults() == 1);
   p.smmu.badPage = 0;
   p.run(1);
   p.dpu.problems.clear();
@@ -452,7 +459,7 @@ static void testPanel()
     CHECK(!external == !(p.dpu.en & ExternalOutput::kUnderrun));
     if (external) CHECK(p.out.stop());
     flip(&b, 200);
-    CHECK(p.panel.st.underruns == 0 && p.panel.st.smmuFaults == 0 && p.panel.st.latchTimeouts == 0);
+    CHECK(p.panel.st.underruns == 0 && p.panel.smmuFaults() == 0 && p.panel.st.latchTimeouts == 0);
   }
   const auto plain = [](std::vector<Store> v) {
     for (Store &s : v) {
