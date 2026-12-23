@@ -61,6 +61,14 @@ Over-the-air system updates do not work: the system is assembled at installation
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
+## Can I back up with Time Machine
+
+Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
+
+- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port. USB runs at USB 2 speed for now, so the first backup takes long, and some docks can trigger a hardware reset; see [known limitations](#what-does-not-work-and-what-are-the-limitations).
+- **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
+- **When you need it**: “Update” on the tablet keeps the user data of macOS. “Reinstall macOS” and a fresh installation erase it; back up first.
+
 ## What are the default account and password
 
 The installer lets you set your own administrator account; with "Use default account" it is `erhai`, password `yzddmr6`, also an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
