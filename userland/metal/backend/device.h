@@ -60,7 +60,8 @@ struct Heap {
     Allocation memory{};
     std::atomic<uint64_t> address = 0;                 // changes only while State::submitting is held
     uint32_t capacity = 0, touched = 0;                // slots
-    std::vector<uint32_t> free;
+    std::vector<uint32_t> free[2 + maxLevels];         // by how many slots there are in a row
+    std::vector<uint8_t> counts;                       // which is kept at the first of them
     std::deque<std::pair<uint64_t, uint32_t>> freed;   // job, slot
     struct Sampler { uint32_t slot, uses; };
     std::unordered_map<shader::SamplerState, Sampler, SamplerHash> samplers;

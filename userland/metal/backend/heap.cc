@@ -4,8 +4,8 @@
 
 namespace adreno {
 
-// Every kind of slot comes in twos, as a texture needs. The first two stay empty: a descriptor of zeroes reads as an unbound texture.
-constexpr uint32_t slotsEach = 2, firstCapacity = 1024;
+// What an unbound texture is read and written through is a descriptor of zeroes, so these are never given to anyone.
+constexpr uint32_t emptySlots = 1 + maxLevels, firstCapacity = 1024;
 
 size_t SamplerHash::operator()(const shader::SamplerState &state) const {
     static_assert(std::is_trivially_copyable_v<shader::SamplerState> && sizeof(shader::SamplerState) == 24, "hashed as bytes");
@@ -40,31 +40,35 @@ static bool grow(Device *d) {
 }
 
 bool makeHeap(Device *d) {
-    state(d).heap.touched = slotsEach;
+    state(d).heap.touched = emptySlots;
     return grow(d);
 }
 
-static uint32_t reserve(Device *d) {
+// COUNT slots in a row. They stay together, for the next one who wants as many.
+static uint32_t reserve(Device *d, uint32_t count) {
     Heap &heap = state(d).heap;
     while (!heap.freed.empty() && state(d).jobs.done(heap.freed.front().first)) {
-        heap.free.push_back(heap.freed.front().second);
+        const uint32_t slot = heap.freed.front().second;
+        heap.free[heap.counts[slot]].push_back(slot);
         heap.freed.pop_front();
     }
-    if (!heap.free.empty()) {
-        const uint32_t slot = heap.free.back();
-        heap.free.pop_back();
+    if (std::vector<uint32_t> &free = heap.free[count]; !free.empty()) {
+        const uint32_t slot = free.back();
+        free.pop_back();
         return slot;
     }
-    if (heap.touched == heap.capacity && !grow(d))
+    if (heap.touched + count > heap.capacity && !grow(d))
         return 0;
     const uint32_t slot = heap.touched;
-    heap.touched += slotsEach;
+    heap.touched += count;
+    heap.counts.resize(heap.touched);
+    heap.counts[slot] = uint8_t(count);
     return slot;
 }
 
-uint32_t reserveTexture(Device *d) {
+uint32_t reserveTexture(Device *d, uint32_t writableLevels) {
     std::lock_guard lock(state(d).heap.mutex);
-    return reserve(d);
+    return reserve(d, 1 + writableLevels);
 }
 
 static bool writeSampler(Device *d, const shader::SamplerState &s, void *to) {
@@ -107,11 +111,11 @@ uint32_t reserveSampler(Device *d, const shader::SamplerState &wanted) {
         found->second.uses++;
         return found->second.slot;
     }
-    const uint32_t slot = reserve(d);
+    const uint32_t slot = reserve(d, 1);
     if (!slot)
         return 0;
     if (!writeSampler(d, wanted, descriptor(heap, slot))) {
-        heap.free.push_back(slot);
+        heap.free[1].push_back(slot);
         return 0;
     }
     heap.samplers[wanted] = {.slot = slot, .uses = 1};
@@ -137,11 +141,14 @@ static void write(Device *d, uint32_t slot, VkDescriptorType type, const VkDescr
     vkGetDescriptorEXT(d->handle, &get, shader::heapSlotBytes, descriptor(state(d).heap, slot));
 }
 
-void writeTexture(Device *d, uint32_t slot, VkImageView sampled, VkImageView writable) {
-    const VkDescriptorImageInfo read = {.imageView = sampled}, written = {.imageView = writable};
+void writeTexture(Device *d, uint32_t slot, VkImageView sampled, std::span<const VkImageView> writable) {
+    const VkDescriptorImageInfo read = {.imageView = sampled};
     std::lock_guard lock(state(d).heap.mutex);
     write(d, slot, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {.pSampledImage = &read});
-    write(d, shader::writableSlot(slot), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, {.pStorageImage = &written});
+    for (uint32_t level = 0; level < writable.size(); level++) {
+        const VkDescriptorImageInfo written = {.imageView = writable[level]};
+        write(d, shader::writableSlot(slot, level), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, {.pStorageImage = &written});
+    }
 }
 
 void writeTexelBuffer(Device *d, uint32_t slot, uint64_t address, VkDeviceSize bytes, VkFormat format) {

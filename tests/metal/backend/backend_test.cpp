@@ -287,8 +287,9 @@ static void theHeapMovesUnderCommandsBeingRecorded(Queue *queue) {
     recycle(device, first);
 
     fake::finishAtOnce(false);
-    const uint32_t before = reserveTexture(device);
-    writeTexture(device, before, target.view, target.view);
+    const VkImageView levels[] = {target.view, target.view};
+    const uint32_t before = reserveTexture(device, 2);
+    writeTexture(device, before, target.view, levels);
     const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     const VkCommandBufferInheritanceRenderingInfo inherited = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format,
@@ -301,7 +302,7 @@ static void theHeapMovesUnderCommandsBeingRecorded(Queue *queue) {
     std::vector<uint32_t> slots;
     auto fill = [&](size_t count) {
         while (slots.size() < count) {
-            slots.push_back(reserveTexture(device));
+            slots.push_back(reserveTexture(device, 1));
             CHECK(slots.back());
         }
     };
@@ -315,19 +316,21 @@ static void theHeapMovesUnderCommandsBeingRecorded(Queue *queue) {
 
     fill(9000);
     const uint32_t after = slots.back();
-    writeTexture(device, after, target.view, target.view);
+    writeTexture(device, after, target.view, {levels, 1});
     CHECK(run(queue, buffer));
     const uint64_t base = heapBase(fake::jobs.back(), graphicsHeap);
     CHECK(base == heapBase(fake::jobs.back(), computeHeap));
     // What was written before the heap moved and what was written after are both where the job looks.
     CHECK(!memcmp(descriptor(base, before), descriptor(base, after), 2 * shader::heapSlotBytes) && *descriptor(base, before));
-    CHECK(*descriptor(base, shader::writableSlot(before)));
-    CHECK(!*descriptor(base, 0));
+    CHECK(*descriptor(base, shader::writableSlot(before)) && *descriptor(base, shader::writableSlot(before, 1)));
+    for (uint32_t level = 0; level < maxLevels; level++)
+        CHECK(!*descriptor(base, 0) && !*descriptor(base, shader::writableSlot(0, level)));
 
     releaseSlot(device, before);
-    CHECK(reserveTexture(device) != before);           // the job may still read it
+    CHECK(reserveTexture(device, 2) != before);        // the job may still read it
     fake::finish(1);
-    CHECK(reserveTexture(device) == before);
+    CHECK(reserveTexture(device, 1) != before && reserveTexture(device, 0) != before);     // of another size
+    CHECK(reserveTexture(device, 2) == before);
     recycle(device, buffer);
     recycle(device, child);
     fake::finishAtOnce(true);

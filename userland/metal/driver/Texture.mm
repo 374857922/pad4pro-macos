@@ -114,7 +114,6 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 @implementation AdrenoTexture {
     bool _ownsImage;
-    VkImageView _sampled, _writable;
     os_unfair_lock _lock;
     std::vector<AttachmentView> _attachments;
     MTLSizeAndAlign _imageSize;
@@ -291,7 +290,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _bytesPerRow = bytesPerRow;
     if (char *contents = static_cast<char *>(buffer.contents)) _rows = contents + offset;
     if (!texelBuffer) return [self showRowsOf:buffer bytes:bytes] ? self : nil;
-    _slot = adreno::reserveTexture(_device->_gpu);
+    if (![self reserveSlotForLevels:1]) return nil;
     adreno::writeTexelBuffer(_device->_gpu, _slot, buffer->_address + offset, bytes, _format);
     return self;
 }
@@ -399,21 +398,29 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     };
     // A shader sees one aspect: depth, unless the format is a view of the stencil.
     if (_aspects & VK_IMAGE_ASPECT_DEPTH_BIT) range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    _sampled = [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT];
-    if (!_sampled) {
-        logRefusal([NSString stringWithFormat:@"a texture of type %lu and pixel format %lu in a shader", _shape.type, _shape.pixelFormat]);
-        return false;
-    }
+    std::vector<VkImageView> views = {
+        [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT],
+    };
     if (may(_shape.usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) {
         range.levelCount = 1;
-        _writable = [self viewWithType:viewType(_shape.type, true)
-                                 range:range
-                               swizzle:MTLTextureSwizzleChannelsDefault
-                                 usage:VK_IMAGE_USAGE_STORAGE_BIT];
+        for (NSUInteger level = 0; level < _shape.levels; level++, range.baseMipLevel++)
+            views.push_back([self viewWithType:viewType(_shape.type, true)
+                                         range:range
+                                       swizzle:MTLTextureSwizzleChannelsDefault
+                                         usage:VK_IMAGE_USAGE_STORAGE_BIT]);
     }
-    _slot = adreno::reserveTexture(_device->_gpu);
-    adreno::writeTexture(_device->_gpu, _slot, _sampled, _writable);
-    return true;
+    const bool made = std::ranges::none_of(views, [](VkImageView view) { return view == VK_NULL_HANDLE; });
+    if (!made) logRefusal([NSString stringWithFormat:@"a texture of type %lu and pixel format %lu in a shader", _shape.type, _shape.pixelFormat]);
+    const bool described = made && [self reserveSlotForLevels:views.size() - 1];
+    if (described) adreno::writeTexture(_device->_gpu, _slot, views[0], std::span(views).subspan(1));
+    for (VkImageView view : views) vkDestroyImageView(_device->_gpu->handle, view, nullptr);
+    return described;
+}
+
+- (bool)reserveSlotForLevels:(NSUInteger)writable {
+    _slot = adreno::reserveTexture(_device->_gpu, uint32_t(writable));
+    if (!_slot) logRefusal(@"out of memory for descriptors");
+    return _slot;
 }
 
 - (VkImageView)attachmentViewOfLevel:(NSUInteger)level slice:(NSUInteger)slice layers:(NSUInteger)layers {
@@ -444,8 +451,6 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (!_device) return;                              // refused before it was a resource
     const VkDevice device = _device->_gpu->handle;
     if (_slot) adreno::releaseSlot(_device->_gpu, _slot);
-    if (_sampled) vkDestroyImageView(device, _sampled, nullptr);
-    if (_writable) vkDestroyImageView(device, _writable, nullptr);
     for (const AttachmentView &one : _attachments) vkDestroyImageView(device, one.view, nullptr);
     if (_ownsImage) vkDestroyImage(device, _image, nullptr);
     if (!_parent) [(AdrenoHeap *)_heap vacate:self];
@@ -578,6 +583,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (NSUInteger)sparseSurfaceDefaultValue { return 0; }
 - (MTLTextureSparseTier)sparseTextureTier { return MTLTextureSparseTierNone; }
 - (BOOL)isSparse { return NO; }
+- (NSUInteger)firstMipmapInTail { return 0; }          // as for every texture that is not sparse
+- (NSUInteger)tailSizeInBytes { return 0; }
 
 - (id<MTLResource>)rootResource {
     AdrenoTexture *root = self;
