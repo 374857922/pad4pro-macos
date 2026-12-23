@@ -211,7 +211,9 @@ A clear page reads as zeros, as a hole in the host route's image file does, so t
 
 The backend `erhai-setup` and the interface exchange one JSON message a line: the interface holds every text in both languages, the backend sends identifiers and numbers. `erhai-net` joins Wi‑Fi with the country code of the chosen region.
 
-The ESP carries the same environment (`Image`, `initramfs.img`, `erhai.dtb` and `cmdline` in `EFI/erhai-installer/`, written by `erhai-self-image` after it downloads `installer.img` and checks, piece by piece, that it is the one running), and the boot menu's "Install and update" entry starts it. When the boot guard pauses macOS, the menu selects this entry instead and starts it after an idle wait; the entry itself is never counted or paused.
+The ESP carries the same environment (`Image`, `initramfs.img`, `erhai.dtb` and `cmdline` in `EFI/erhai-installer/`, from this version's `installer.img`, written by `erhai-self-image` after it checks, piece by piece, that the image is the one running), and the boot menu's "Install and update" entry starts it. When the boot guard pauses macOS, the menu selects this entry instead and starts it after an idle wait; the entry itself is never counted or paused.
+
+`installer.img` is fetched right after the ESP is formatted, before the system files, and not at all when the ESP already holds this one. Once the system disk is assembled, the download area is part of it; every step from then on only reads and writes the tablet's own disk, so a lost network cannot waste the 13 GiB. The image and the prebuilt archives arrive in a `.part` file: a connection that drops is retried and taken up where it stopped, and what is there when the retries run out is kept for the next attempt.
 
 ## Installer safety design
 

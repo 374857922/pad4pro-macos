@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -156,16 +157,77 @@ def mount_scratch(device, directory, key):
 
 def _get(url, destination, progress, sha256=None):
     """URL (or a local path) into DESTINATION, checked against SHA256."""
-    digest = hashlib.sha256()
-    with (open(url, 'rb') if not re.match(r'https?://', str(url)) else urllib.request.urlopen(url, timeout=120)) as stream, \
-            open(destination, 'wb') as out:
+    if re.match(r'https?://', str(url)):
+        return download(url, destination, progress, lambda part: _check(url, part, sha256))
+    with open(url, 'rb') as stream, open(destination, 'wb') as out:
         while block := stream.read(READ):
             out.write(block)
-            digest.update(block)
             progress.add(len(block))
-    if sha256 and digest.hexdigest() != sha256:
-        Path(destination).unlink()
-        raise ValueError(f'{url}: SHA-256 {digest.hexdigest()}, expected {sha256}')
+    _check(url, destination, sha256)
+    return destination
+
+
+def _check(url, path, sha256):
+    if sha256 and (digest := _sha256(path)) != sha256:
+        Path(path).unlink()
+        raise ValueError(f'{url}: SHA-256 {digest}, expected {sha256}')
+
+
+def download(url, destination, progress, check):
+    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
+    attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
+    it is fetched once more, whole."""
+    destination = Path(destination)
+    part = destination.with_name(destination.name + '.part')
+    persistent = _fetch_inputs()['apple_aea'].persistent
+    done = start = part.stat().st_size if part.is_file() else 0
+    progress.add(done)
+
+    def take():
+        nonlocal done
+        progress.add(0)   # still at it: the session ends after a while without a sign
+        request = urllib.request.Request(str(url), headers={'Range': f'bytes={done}-'} if done else {})
+        try:
+            stream = urllib.request.urlopen(request, timeout=120)
+        except urllib.error.HTTPError as error:
+            if done and error.code == 416:   # nothing after what is here
+                return
+            raise
+        with stream, open(part, 'ab', buffering=0) as out:
+            if done and stream.status != 206:   # a server without ranges sends the whole file again
+                out.truncate(0)
+                progress.add(-done)
+                done = 0
+            size = stream.length and done + stream.length
+            while block := stream.read(READ):
+                try:
+                    if out.write(block) != len(block):
+                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+                except OSError as error:
+                    raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
+                done += len(block)
+                progress.add(len(block))
+            if size and done < size:
+                raise ConnectionError(f'the connection closed after {done} of {size} bytes')
+
+    while True:
+        before = done
+        try:
+            persistent(take)
+            break
+        except OSError as error:
+            if isinstance(error, urllib.error.HTTPError) or done <= before:
+                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, what '
+                              f'has arrived is kept') from error
+    try:
+        check(part)
+    except (ValueError, RuntimeError):
+        part.unlink(missing_ok=True)
+        progress.add(-done)
+        if not start:
+            raise
+        return download(url, destination, progress, check)
+    os.replace(part, destination)
     return destination
 
 

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import sys
@@ -32,6 +33,7 @@ sys.path.insert(0, str(REPO / 'image'))
 import seed_settings  # noqa: E402
 
 HOOK = host.HOOK
+ASSEMBLY = runpy.run_path(str(tablet.ASSEMBLY))
 ABL = ('rdinit=/init erhai.installer=1 oplusboot.prjname=24926 oplusboot.serialno=FIXTURE androidboot.serialno=FIXTURE '
        'androidboot.slot_suffix=_a androidboot.vbmeta.device_state=unlocked')
 UEFI = 'rdinit=/init erhai.installer=1 console=tty0'
@@ -60,6 +62,8 @@ class Tablet:
         self.mark_report = 'boot_a marked'
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
             (self.root / path).mkdir(parents=True, exist_ok=True)
+        (self.root / 'etc').mkdir()
+        (self.root / 'etc/erhai-installer.json').write_text('{"url": "https://release.example/installer.img"}')
         (self.root / 'proc/cmdline').write_text(ABL + '\n')
         (self.root / 'run/erhai').mkdir()
         (self.root / 'run/erhai/abl-cmdline').write_text(ABL + '\n')
@@ -123,6 +127,11 @@ class FakeShell(LocalSerial):
 
     def run(self, command, timeout=600, label=None, data=None, quiet=False):
         self.commands.append(command)
+        env = re.fullmatch(r'if erhai-self-image (\S+); then echo present; fi', command)
+        if env:
+            held = all((Path(env[1]) / name).is_file() and (Path(env[1]) / name).read_bytes() == b'installer ' + name.encode()
+                       for name in tablet.ENV)
+            return 'present' if held else ''
         test = re.fullmatch(r'if \[ -f (\S+) \]; then echo present; fi', command)
         if test:
             return 'present' if self.path(test[1]).is_file() else ''
@@ -230,8 +239,10 @@ class FakeShell(LocalSerial):
             for name in words[2:]:
                 self.path(name).mkdir(parents=True, exist_ok=True)
             return ''
-        if words[0] == 'erhai-self-image' and words[1] == '--esp':
-            env = Path(words[2])
+        if words[0] == 'erhai-self-image' and words[2] == '--from':
+            if Path(words[3]).read_bytes() != b'installer.img':
+                raise RuntimeError('downloaded installer.img: Image differs from the running environment')
+            env = Path(words[1])
             env.mkdir(parents=True, exist_ok=True)
             for name in tablet.ENV:
                 (env / name).write_bytes(b'installer ' + name.encode())
@@ -264,6 +275,7 @@ class FakeAssembly:
         self.fixtures = fixtures
         self.tablet = tablet_
         self.recipes = []
+        self.network = True
 
     def outputs(self, layout, version='test-new'):
         out = self.root / 'outputs'
@@ -280,6 +292,16 @@ class FakeAssembly:
         (out / 'stage0.bin').write_bytes(self.fixtures.stage0_bytes)
         (out / 'uefi-esp.img').write_bytes(self.fixtures.uefi_esp_bytes)
         return out, esp
+
+    def download(self, url, destination, progress, check):
+        assert url == 'https://release.example/installer.img', url
+        if not self.network:
+            raise OSError('installer.img: the download keeps failing')
+        Path(destination).write_bytes(b'installer.img')
+        progress.add(len(b'installer.img'))
+        check(destination)
+        self.tablet.events.append(('download', 'installer.img'))
+        return destination
 
     def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None):
         assert model == 'opd2413', model
@@ -312,7 +334,7 @@ class FakeAssembly:
         pass
 
     def __getitem__(self, name):
-        return getattr(self, name)
+        return ASSEMBLY[name] if name == 'Progress' else getattr(self, name)
 
 
 class ShownSteps(setup.Server):
@@ -533,7 +555,7 @@ class TabletFlows(unittest.TestCase):
         keys = order
         self.assertEqual(keys, ['table:gpt', 'format:macos_esp', 'erase:userdata', 'erase:metadata'] +
                          (['erase:linux_rootfs', 'erase:linux_data'] if 'linux' in LAYOUT_SYSTEMS[layout] else []) +
-                         ['flash:macos_nvram', 'assemble:macos', 'files:macos_esp', 'boot:boot_a'])
+                         ['flash:macos_nvram', 'environment:macos_esp', 'assemble:macos', 'files:macos_esp', 'boot:boot_a'])
         for index, key in enumerate(keys):
             with self.subTest(stop_after=key):
                 t = self.tablet(name=f'stop-{index}')
@@ -590,6 +612,40 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(self.esp_files(t)[main.identity.FILE], identity)
                 self.assertEqual(t.table, table)
                 self.assertFalse([e for e in t.events if e[0] in ('table', 'format', 'erase')])
+
+    def test_the_network_is_done_with_before_the_first_thing_a_lost_one_would_waste(self):
+        t = self.tablet()
+        t.assembly.network = False
+        with self.assertRaisesRegex(OSError, 'installer.img: the download keeps failing'), \
+                contextlib.redirect_stdout(self.log):
+            self.installer(t, 'install', 'android-macos').run()
+        self.assertNotIn(('assemble', MACOS_NAME), t.events)
+
+        t.assembly.network = True
+        self.run_installer(self.installer(t, 'install', 'android-macos', run=1))
+        self.check_installed(t, 'android-macos')
+        self.assertLess(t.events.index(('download', 'installer.img')), t.events.index(('assemble', MACOS_NAME)))
+        self.assertFalse([name for name in self.esp_files(t) if 'installer.img' in name])
+
+        # The ESP holds this version's environment now: neither route fetches it again.
+        scan = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'EFI/DARWIN/scan/disk.json'
+        scan.parent.mkdir(parents=True)
+        scan.write_text('{}')
+        t.assembly.network = False
+        for mode in ('update', 'reinstall-macos'):
+            self.run_installer(self.installer(t, mode, run=2))
+            self.check_installed(t, 'android-macos')
+
+        # Another version's: an update stops before it has written anything of its own.
+        image = scan.parents[2] / 'erhai-installer/Image'
+        image.write_bytes(b'an older kernel')
+        before = self.esp_files(t)
+        with self.assertRaises(OSError), contextlib.redirect_stdout(self.log):
+            self.installer(t, 'update', run=3).run()
+        self.assertEqual(self.esp_files(t), before)
+        t.assembly.network = True
+        self.run_installer(self.installer(t, 'update', run=4))
+        self.assertEqual(image.read_bytes(), b'installer Image')
 
     def cut_boot_write(self, app):
         """Run APP and cut the power when the last page of the new boot_a's payload and its AVB data are not yet written."""

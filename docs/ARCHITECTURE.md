@@ -211,7 +211,9 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 后端 `erhai-setup` 和界面之间一行一个 JSON：界面里有全部中英文字，后端只发编号和数字。`erhai-net` 连 Wi‑Fi，国家码取所选地区。
 
-ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、`initramfs.img`、`erhai.dtb`、`cmdline`，由 `erhai-self-image` 下载 `installer.img` 并逐段核对它就是正在运行的这一个后写出），启动菜单有一项“安装与更新”启动它。启动守卫暂停 macOS 时，菜单默认改选这一项，空闲后自动启动；这一项本身不计数、不暂停。
+ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、`initramfs.img`、`erhai.dtb`、`cmdline`，来自本版的 `installer.img`，由 `erhai-self-image` 逐段核对它就是正在运行的这一个后写出），启动菜单有一项“安装与更新”启动它。启动守卫暂停 macOS 时，菜单默认改选这一项，空闲后自动启动；这一项本身不计数、不暂停。
+
+`installer.img` 在格式化 ESP 之后、下载系统文件之前就取好，ESP 上已有这一份时不再下载。组装完系统盘，下载区就并入了系统盘，这之后的步骤只读写本机的盘，断网不会让 13 GiB 白下。它和预构建包先写到 `.part` 文件，连接断开时自动重试并从断开处接着下，重试用尽后留下的部分给下一次用。
 
 ## 安装器的安全设计
 

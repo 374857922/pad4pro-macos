@@ -1979,7 +1979,7 @@ run = "python3 tests/installer/test_tablet.py"
 
 [[test]]
 name = "installer-network"
-paths = ["tests/installer/test_network.py", "tools/installer/setup_server.py", "boot/installer/erhai-net", "boot/installer/erhai-self-image", "tools/build-support/tablet.py", "tools/fetch-inputs.py", "tools/apple_aea.py"]
+paths = ["tests/installer/test_network.py", "tools/installer/setup_server.py", "boot/installer/erhai-net", "boot/installer/erhai-self-image", "tools/boot-hook.py", "tools/build-support/tablet.py", "tools/fetch-inputs.py", "tools/apple_aea.py"]
 run = "python3 tests/installer/test_network.py"
 
 [[test]]

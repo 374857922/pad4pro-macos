@@ -461,9 +461,8 @@ def native(work):
     version = (REPO / 'VERSION').read_text().strip()
     (root / 'etc/erhai-installer.json').write_text(json.dumps(dict(
         version=version, url=f'{options["release_base"]}/v{version}/installer.img',
-        kernel_sha256=hashlib.sha256(kernel).hexdigest(), kernel_gz_sha256=hashlib.sha256(kernel_gz).hexdigest(),
-        dtb_sha256=hashlib.sha256(dtb).hexdigest(), kernel_release=(work / 'modules/release').read_text().strip()),
-        indent=2) + '\n')
+        kernel_sha256=hashlib.sha256(kernel).hexdigest(), dtb_sha256=hashlib.sha256(dtb).hexdigest(),
+        kernel_release=(work / 'modules/release').read_text().strip()), indent=2) + '\n')
     runnable(root)
     smoke(root, work / 'tools/usr/bin/qemu-aarch64-static', work / 'smoke-pycache', options['jobs'])
     newc(root, work / 'initramfs.cpio')

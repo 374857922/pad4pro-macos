@@ -114,6 +114,7 @@ class TabletInstaller(main.Installer):
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
+        self.env_bytes = 0
         self.resumed = False
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
@@ -329,13 +330,30 @@ class TabletInstaller(main.Installer):
                 shutil.copyfile(target / 'android' / (name + '.img'), current)
         return target, record
 
-    def installer_env(self, root):
-        """This release's installer environment, as erhai-self-image gets and checks it, in EFI/erhai-installer/."""
-        env = self.work / 'installer-env'
-        if not all((env / name).is_file() for name in ENV):
-            self.channel.run('erhai-self-image --esp ' + quote(env), timeout=1800)
-        for name in ENV:
-            self.put(root, f'{DIR}/{name}', env / name)
+    def fetch_env(self, table):
+        """This release's installer environment in EFI/erhai-installer/, which the boot menu entry starts. It is fetched before
+        the assembly, so that nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
+        with self.esp(write=True, table=table) as root:
+            env = root / DIR
+            if self.channel.run(f'if erhai-self-image {quote(env)}; then echo present; fi') == 'present':
+                return
+            module, staged = self.assembly(), self.work / 'installer-env'
+
+            def arrived(name, done, total):
+                self.env_bytes = done
+                self.events.transferred(name, done, None)   # its total comes with the assembly's
+            image = module['download'](
+                json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
+                module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16)),
+                lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
+            for name in ENV:
+                self.put(root, f'{DIR}/{name}', staged / name)
+            Path(image).unlink()
+
+    def transferred(self, name, done, total):
+        """The assembly's progress, its download counted on from fetch_env's."""
+        before = self.env_bytes if name == 'download' else 0
+        self.events.transferred(name, done + before, total + before)
 
     def write_menu(self, root, kept=None):
         """unixnu.toml: the user's kept one or the layout's, with the USB debug channel as the tablet had it and the
@@ -416,6 +434,8 @@ class TabletInstaller(main.Installer):
                 self.state['completed'] = [k for k in self.state['completed'] if k != f'assemble:{MACOS_NAME}']
             new = self.table
             cmd = None
+            # This may be another version's environment than the one that stopped.
+            self.state['completed'] = [key for key in self.state['completed'] if key != 'environment:macos_esp']
             if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region or \
                     self.account or self.state.get('account'):
                 # The ESP files the assembly made were in RAM when the tablet reset, or the system disk is for another region or
@@ -446,8 +466,8 @@ class TabletInstaller(main.Installer):
             # Reserved for Ubuntu and left empty: no earlier system at the same place shows in the boot menu.
             if 'linux' in LAYOUT_SYSTEMS[self.args.layout]:
                 actions += [('partition', 'erase', 'linux_rootfs'), ('partition', 'erase', 'linux_data')]
-        actions += [('partition', 'flash', 'macos_nvram'), ('download', 'assemble', MACOS_NAME),
-                    ('boot', 'files', 'macos_esp')]
+        actions += [('partition', 'flash', 'macos_nvram'), ('download', 'environment', 'macos_esp'),
+                    ('download', 'assemble', MACOS_NAME), ('boot', 'files', 'macos_esp')]
         actions.append(('boot', 'boot', 'boot_a'))
         original = self.table
         handlers = dict(
@@ -455,6 +475,7 @@ class TabletInstaller(main.Installer):
             format=lambda name: self.format_esp(new, keep),
             erase=lambda name: self.fb.run('erase', name),
             flash=lambda name: self.flash_nvram(new),
+            environment=lambda name: self.fetch_env(new),
             assemble=lambda name: self.assemble(new),
             files=lambda name: self.write_esp_files(new, keep),
             boot=lambda name: self.write_boot(keep),
@@ -492,7 +513,7 @@ class TabletInstaller(main.Installer):
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
-                downloads=downloads, progress=self.events.transferred, model=self.model['name'],
+                downloads=downloads, progress=self.transferred, model=self.model['name'],
                 prebuilt_source=assets())
         finally:
             recipe_path.unlink(missing_ok=True)
@@ -518,7 +539,6 @@ class TabletInstaller(main.Installer):
                     self.put(root, rel, local)
             for role in ('stage0', 'uefi_esp'):
                 self.put(root, f'{DIR}/{role}', self.file(role))
-            self.installer_env(root)
             self.write_menu(root, self.kept_menu())
 
     def boot_inputs(self):
@@ -581,11 +601,12 @@ class TabletInstaller(main.Installer):
         need(layout is not None, 'macOS is not installed here')
         self.args.layout = layout
         self.events.step('download')
+        self.fetch_env(self.table)
         downloads = self.work / 'downloads'
         downloads.mkdir(exist_ok=True)
         with self.esp() as root:
             result = self.assembly()['update'](esp=root, layout=layout, downloads=downloads,
-                                               progress=self.events.transferred, model=self.model['name'],
+                                               progress=self.transferred, model=self.model['name'],
                                                prebuilt_source=assets())
         self.outputs.update(result['files'])
         version = json.loads(self.file('version').read_text())
@@ -600,7 +621,6 @@ class TabletInstaller(main.Installer):
             self.write_boot(False)
         super().update()
         with self.esp(write=True) as root:
-            self.installer_env(root)
             menu = root / main.MENU
             if menu.is_file() and 'id = "installer"' not in menu.read_text():
                 self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
