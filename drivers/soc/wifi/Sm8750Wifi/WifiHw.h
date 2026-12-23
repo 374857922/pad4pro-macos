@@ -447,6 +447,8 @@ constexpr uint32_t kWlfwTimeoutMs = 10000;          // the service's own request
 // The firmware files level 5 reads from the same stock partition level 4 reads (never from this repository): the board file is the
 // China-region one of this unit's stock image, and the names are the stock ones (ath12k's own names in wifi.md section 2).
 constexpr const char *kBoardName = "bdwlan.elf";          // board data, an ELF: download type 1
+constexpr const char *kBoardNameSecondFoundry = "bdwlang.elf";  // the same for a chip with this identity bit
+constexpr uint32_t kChipIdSecondFoundry = 0x10;
 constexpr const char *kRegdbName = "regdb.bin";    // the regulatory database: download type 4
 constexpr const char *kM3Name = "phy_ucode20.elf";        // the PHY microcode, handed over by address
 constexpr const char *kAuxUcName = "aux_ucode20.elf";     // the auxiliary microcode, handed over by address

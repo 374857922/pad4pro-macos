@@ -2515,7 +2515,7 @@ void wlfwStepNote(void *, int step, const char *what)
     file(kRegdbName, "the regulatory database (kind 4)");
   } else if (step == kWlfwStepBoard) {
     const char *why = nullptr;
-    const char *name = wlfwBoardFile(gClient.boardId, &why);
+    const char *name = wlfwBoardFile(gClient, &why);
     note("step %d: board file %s for board %#x: %s", step, name, gClient.boardId, why);
     file(name, "the board file (kind 1, at most 256 KiB sent)");
   } else if (step == kWlfwStepM3 || step == kWlfwStepAuxUc) {
@@ -2866,7 +2866,7 @@ int level5(PowerState &power, const Options &opt)
   note("level 5: board identifiers: the chip's capability %s%#x, the radio's capability %s%#x (only noted); board file %s",
        gClient.haveCapBoard ? "" : "gave none, so ", gClient.haveCapBoard ? gClient.capBoardId : kBoardIdDefault,
        gClient.havePhyBoard ? "" : "gave none: ", gClient.havePhyBoard ? gClient.phyBoardId : kBoardIdDefault,
-       wlfwBoardFile(gClient.boardId, nullptr));
+       wlfwBoardFile(gClient, nullptr));
   note("level 5: the firmware: version %#x built %s, capabilities %#llx, status %#llx, %u MAC(s), %u mV", gClient.fwVersion,
        gClient.buildTimestamp[0] ? gClient.buildTimestamp : "?", (unsigned long long)gClient.fwCaps,
        (unsigned long long)gClient.fwStatus, gClient.macs, gClient.voltageMv);
