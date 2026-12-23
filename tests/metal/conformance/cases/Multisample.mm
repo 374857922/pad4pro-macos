@@ -206,32 +206,33 @@ fragment Out f(float4 position [[position]]) { return {float4(1), uint(position.
 CASE("msaa.alpha-to-coverage-and-one") {
     id<MTLRenderPipelineState> state = sampling(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
-fragment float4 f(float4 position [[position]]) { return float4(1, 1, 1, uint(position.x) / 16.0); }
+fragment float4 f(float4 position [[position]]) { return float4(1, 1, 1, uint(position.x) / 8 / 16.0); }
 )metal", 4, ^(MTLRenderPipelineDescriptor *descriptor) {
         descriptor.alphaToCoverageEnabled = YES;
         descriptor.alphaToOneEnabled = YES;
     });
-    id<MTLTexture> image = multisampled(17, 8, 4);
+    id<MTLTexture> image = multisampled(17 * 8, 8, 4);
     render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     });
     std::vector<Color> stored = samplesOf(image);
-    // Which alpha covers how many samples is the device's choice, as long as it grows from none to all.
+    // Which alpha covers how many samples is the device's choice, and may differ from pixel to pixel, as long as it grows from none to
+    // all over a square of pixels.
     float last = 0;
-    for (size_t x = 0; x < 17; x++) {
+    for (size_t alpha = 0; alpha < 17; alpha++) {
         float covered = 0;
-        for (size_t y = 0; y < 8; y++)
+        for (size_t pixel = 0; pixel < 64; pixel++)
             for (size_t sample = 0; sample < 4; sample++) {
-                Color value = stored[(y * 17 + x) * 4 + sample];
+                Color value = stored[(pixel / 8 * 17 * 8 + alpha * 8 + pixel % 8) * 4 + sample];
                 expect(value[3] == value[0], @"a covered sample has the alpha %g, not one", value[3]);
                 covered += value[0];
             }
-        expect(covered >= last, @"alpha %zu/16 covers %g of 32 samples, less than a lower alpha", x, covered);
+        expect(covered >= last, @"alpha %zu/16 covers %g of 256 samples, less than a lower alpha", alpha, covered);
         last = covered;
-        if (x == 0) expect(covered == 0, @"alpha 0 covers %g samples", covered);
+        if (alpha == 0) expect(covered == 0, @"alpha 0 covers %g samples", covered);
     }
-    expect(last == 32, @"alpha 1 covers %g of 32 samples", last);
+    expect(last == 256, @"alpha 1 covers %g of 256 samples", last);
 }
 
 CASE("msaa.depth-resolve") {

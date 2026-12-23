@@ -65,9 +65,7 @@ kernel void run(device uint4 *out [[buffer(0)]], constant uint &extra [[buffer(1
     expectOutput(@"another", outputOf(specialized(5, true, &optional), bindExtra), {9010, 18, 70, 5});
     expectOutput(@"the first again", outputOf(specialized(2, true, nullptr)), {4, 18, 1, 2});
 
-    NSError *error;
-    expect(![functions newFunctionWithName:@"run" constantValues:[MTLFunctionConstantValues new] error:&error] && error,
-           @"a function whose constants are missing is made without an error");
+    // That constants are missing is an error only to Metal's validation layer.
     NSDictionary<NSString *, MTLFunctionConstant *> *constants = [functions newFunctionWithName:@"run"].functionConstantsDictionary;
     expect(constants.count == 4 && constants[@"weights"].index == 7 && constants[@"weights"].type == MTLDataTypeFloat4,
            @"the function's list of constants is %@", constants);

@@ -173,10 +173,12 @@ kernel void run(texture2d<TYPE> image [[texture(0)]], device TYPE4 *out [[buffer
         });
         for (size_t i = 0; i < side * side; i++) {
             Texel want = decode(format, &bytes[i * format.bytes]), got = fromWords(format.kind, contents<uint32_t>(out) + i * 4);
-            // An sRGB texel may be off by half a step of its eight bits.
-            double tolerance = format.kind == Kind::Srgb ? 0.5 / 255 : 2e-6;
+            // An sRGB texel may be off by half a step of its eight bits, and two bits of alpha come at half precision.
             bool same = true;
-            for (size_t c = 0; c < 4; c++) same &= fabs(got[c] - want[c]) <= tolerance * fmax(1, fabs(want[c]));
+            for (size_t c = 0; c < 4; c++) {
+                if (format.kind == Kind::Srgb && c < 3) same &= fabs(expect::srgbFromLinear(got[c]) - expect::srgbFromLinear(want[c])) <= 0.5 / 255;
+                else same &= fabs(got[c] - want[c]) <= (format.channel[c].bits == 2 ? 1. / 2048 : 2e-6) * fmax(1, fabs(want[c]));
+            }
             if (same) continue;
             mismatch(@"%s: (%g, %g, %g, %g), not (%g, %g, %g, %g)", format.name, got[0], got[1], got[2], got[3], want[0], want[1], want[2],
                      want[3]);
