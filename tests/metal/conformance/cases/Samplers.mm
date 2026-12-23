@@ -8,18 +8,18 @@ static_assert(MTLSamplerAddressModeClampToBorderColor == unsigned(expect::ClampT
 namespace {
 
 // Looks a texture up at each of the points and returns the colours. The lookup is an MSL expression over image, how and point, and
-// written, a sampler of the shader's own.
-std::vector<Color> look(NSString *imageType, NSString *lookup, id<MTLTexture> image, id<MTLSamplerState> how,
-                        const std::vector<Color> &points) {
-    id<MTLComputePipelineState> state = kernel([[@R"metal(
-constexpr sampler written(filter::linear, s_address::mirrored_repeat, t_address::clamp_to_zero);
+// written, a sampler of the shader's own with these settings.
+std::vector<Color> look(NSString *imageType, NSString *lookup, id<MTLTexture> image, id<MTLSamplerState> how, const std::vector<Color> &points,
+                        NSString *settings = @"filter::linear, s_address::mirrored_repeat, t_address::clamp_to_zero") {
+    id<MTLComputePipelineState> state = kernel([[[@R"metal(
+constexpr sampler written(SETTINGS);
 kernel void run(IMAGE image [[texture(0)]], sampler how [[sampler(0)]], constant float4 *points [[buffer(0)]],
                 device float4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
     float4 point = points[at];
     out[at] = LOOKUP;
 }
 )metal" stringByReplacingOccurrencesOfString:@"IMAGE" withString:imageType]
-        stringByReplacingOccurrencesOfString:@"LOOKUP" withString:lookup]);
+        stringByReplacingOccurrencesOfString:@"LOOKUP" withString:lookup] stringByReplacingOccurrencesOfString:@"SETTINGS" withString:settings]);
     id<MTLBuffer> source = buffer(points), out = buffer(points.size() * 16);
     dispatch(state, MTLSizeMake(points.size(), 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
         [encoder setTexture:image atIndex:0];
@@ -140,6 +140,8 @@ CASE("sampler.cubic") {
         wanted.push_back({weight(u - column), weight(v - row), 0, 1});
     }
     compare(@"a spline", points, look(@"texture2d<float>", @"image.sample(how, point.xy)", image, how, points), wanted, 0.02f);
+    compare(@"a constexpr spline", points, look(@"texture2d<float>", @"image.sample(written, point.xy)", image, how, points, @"filter::bicubic"),
+            wanted, 0.02f);
 }
 
 CASE("sampler.unnormalized") {

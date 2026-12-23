@@ -59,8 +59,9 @@ shader::SamplerState samplerState(uint64_t low, uint64_t high) {
         return modes[field(at, 3)];
     };
     auto filter = [&](unsigned at) -> uint8_t {
-        if (field(at, 2) > 1) throw Refusal("Bicubic constexpr samplers are not supported");
-        return field(at, 2) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        static_assert(VK_FILTER_NEAREST == 0 && VK_FILTER_LINEAR == 1 && shader::filterCubic == 2);
+        if (field(at, 2) > 2) throw Refusal("A constexpr sampler has an unknown filter");
+        return field(at, 2);
     };
     static constexpr VkCompareOp compares[] = {VK_COMPARE_OP_NEVER, VK_COMPARE_OP_LESS, VK_COMPARE_OP_LESS_OR_EQUAL,
                                                VK_COMPARE_OP_GREATER, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_EQUAL,

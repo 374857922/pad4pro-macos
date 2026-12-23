@@ -35,8 +35,8 @@ def variants(source, text):
     if 'LOOKUP' in source:
         lookups = re.findall(r'look\(\s*@"([^"]+)",\s*@"([^"]+)"', text)
         lookups += [('texture2d<float>', lookup) for lookup in re.findall(r'\{@"(image\.gather[^"]+)"', text)]
-        for image, lookup in lookups:
-            yield source.replace('IMAGE', image).replace('LOOKUP', lookup)
+        for (image, lookup), settings in itertools.product(lookups, sorted(set(re.findall(r'@"(filter::[^"]+)"', text)))):
+            yield source.replace('IMAGE', image).replace('LOOKUP', lookup).replace('SETTINGS', settings)
         return
     if source.rstrip().endswith('device uint *mine = out + at * stride;'):   # the arithmetic tests put their expressions here
         for expression in re.findall(r'\{"((?:[^"\\]|\\.)*)",', text):

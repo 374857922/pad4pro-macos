@@ -103,7 +103,7 @@ template <class T> T atomic_load_explicit(atomic<T> *, memory_order);
 template <class T> void atomic_store_explicit(atomic<T> *, std::type_identity_t<T>, memory_order);
 template <class T> bool atomic_compare_exchange_weak_explicit(atomic<T> *, T *, std::type_identity_t<T>, memory_order, memory_order);
 
-enum class filter { nearest, linear };
+enum class filter { nearest, linear, bicubic };
 enum class mip_filter { none, nearest, linear };
 enum class s_address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
 enum class t_address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };

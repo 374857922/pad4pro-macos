@@ -174,6 +174,16 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32({parameters})""",
         self.assertEqual((9, 0, 0, 0), struct.unpack('<4I', out[0].bytes()))
         self.assertEqual((6, 0, 0, 0), struct.unpack('<4f', out[1].bytes()))
 
+    def test_a_sampler_filters_by_a_spline(self):
+        source = air.kernel("""%x = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) @s, <2 x float> zeroinitializer, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%r0 = extractvalue { <4 x float>, i8 } %x, 0""", [], ['<4 x float>'], f"""@s = internal addrspace(2) constant i64 {2 << 9 | 2 << 11}
+!air.sampler_states = !{{!9}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @s}}
+declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)""",
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')])
+        written = lab.compile(air.assemble(source), lab.COMPUTE)[1].constantSampler[0]
+        self.assertEqual((2, 2), (written.magFilter, written.minFilter))        # filterCubic; the software driver has no such filter
+
     def test_a_cube_is_read_by_face(self):
         heap = lab.Heap()
         cube = heap.texture(3, R32F, 4, 8, 8, layers=6, levels=2)
