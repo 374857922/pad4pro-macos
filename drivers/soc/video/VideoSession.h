@@ -1237,8 +1237,9 @@ public:
                   released ? "released-on-close 1" : "retained-until-PAS 1");
       if (released) { b.queued = b.readonly = b.pendingRelease = false; b.extIova = 0; b.extSlot = -1; }
     }
-    o.hw.note("V4 session end closed %u close-error %d queued %u readonly %u pending %u arena-retained 1", unsigned(r.closed), r.close,
-              queued, refs, pending);
+    if (qualificationTrace() || !r.closed || r.close)
+      o.hw.note("V4 session end closed %u close-error %d queued %u readonly %u pending %u arena-retained 1", unsigned(r.closed), r.close,
+                queued, refs, pending);
     stage(Finished);
     return rc;
   }

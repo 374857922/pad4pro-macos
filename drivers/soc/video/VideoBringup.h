@@ -155,7 +155,7 @@ class Bringup {
   Lease ladder;   // level 5's one self-test session
   unsigned doorbells = 0, txEvents = 0, rxEvents = 0, dbgChecks = 0, dbgErrors = 0, msgDrops = 0, watchdogSamples = 0;
   // The firmware's last debug-queue lines. At level 6 they are not logged as they arrive (Linux: dev_dbg()) and are written with
-  // a session's failure; the ladder logs each as it arrives, the first 32 as they come. A line is as long as drainDebug()'s buffer.
+  // a failure; the ladder logs each as it arrives, the first 32 as they come. A line is as long as drainDebug()'s buffer.
   static constexpr unsigned kFwLines = 32, kFwLineBytes = 120;
   char fwLines[kFwLines][kFwLineBytes] = {};
   unsigned fwLineCount = 0;
@@ -580,6 +580,7 @@ class Bringup {
     queueTrace("failure");
     bankTrace("failure");
     sfrTrace("failure");
+    printFwLines(hw);
     if (routed.bank) checkFault();   // a fault on the video bank says why the firmware did not answer
     hw.note("V3: %s at step %d: powering everything down", errorName(rc), stepNo);
     hw.note("V3 evidence: first-HFI %s version %u teardown pending; error %d step %d", firstHfi ? "passed" : "not passed",
@@ -996,8 +997,9 @@ class Bringup {
           seenReply = true;
           if (opt.level != 6) hw.note("V3 RX first elapsed %llu us", (unsigned long long)(hw.nowUs() - start));
         }
+        ++rxEvents;
         if (rc || opt.level != 6)   // a read that failed is written at every level
-          hw.note("V3 RX %u result %d bytes %u msg read %u->%u write %u->%u", ++rxEvents, rc, bytes, beforeR,
+          hw.note("V3 RX %u result %d bytes %u msg read %u->%u write %u->%u", rxEvents, rc, bytes, beforeR,
                 mem.ld(h + hfi::kQRead), beforeW, mem.ld(h + hfi::kQWrite));
         if (rc == -2) { ++msgDrops; continue; }
         if (!rc) packetTrace("RX", rxEvents, rx, bytes);

@@ -958,7 +958,7 @@ static void directZeroWarmupTests() {
   CHECK(tx.pump() == 0 && tx.ledger.inputsEmpty());
   CHECK(tx.shutdown() == 0);
 }
-// A session on the kernel's path (a general layout, streaming) writes none of its step records, only the close summary: the
+// A session on the kernel's path (a general layout, streaming) writes none of its step records: the
 // success path's step records are the ladder's (levels 1-5), as Linux's dev_dbg() is.
 static void quietSessionTest()
 {
@@ -979,11 +979,10 @@ static void quietSessionTest()
   p.hw.log.clear();
   CHECK(tx.transaction() == 0 && tx.pump() == 0 && tx.r.decoded == 1);
   CHECK(tx.shutdown() == 0 && tx.r.closed);
-  // The session layer writes one line: the close summary, which carries the close error. The open and close events of a decoder
-  // are the native interface's (Sm8750Video.cpp), which this host test does not build.
+  // The open and close events of a decoder are the VideoToolbox host's and the native interface's, which this test does not build.
   const unsigned lines = unsigned(std::count(p.hw.log.begin(), p.hw.log.end(), '\n'));
-  if (lines != 1) std::printf("  a session wrote %u lines; first: %s\n", lines, p.hw.log.substr(0, 90).c_str());
-  CHECK(lines == 1 && p.hw.log.find("Sm8750Video: V4 session end closed 1 close-error 0 ") == 0);
+  if (lines) std::printf("  a session wrote %u lines; first: %s\n", lines, p.hw.log.substr(0, 90).c_str());
+  CHECK(lines == 0);
 }
 int main()
 {
