@@ -3,6 +3,8 @@
 // attachments.
 #include "translator.h"
 
+#include "compiler/nir/nir_deref.h"
+
 namespace compiler {
 
 using llvm::cast, llvm::dyn_cast;
@@ -27,14 +29,25 @@ nir_def *encode(nir_builder *b, nir_def *x, shader::ColorCode code) {
     return x->num_components == 4 ? nir_vector_insert_imm(b, nir_pad_vec4(b, codes), alpha, 3) : codes;
 }
 
-nir_def *groups(nir_builder *b, unsigned threads) {          // of so many threads that a threadgroup has
-    nir_def *size = nir_load_workgroup_size(b), *total = nir_imul(b, nir_imul(b, nir_channel(b, size, 0), nir_channel(b, size, 1)), nir_channel(b, size, 2));
-    return nir_udiv_imm(b, nir_iadd_imm(b, total, threads - 1), threads);
+nir_def *groupsIn(nir_builder *b, nir_def *size, nir_def *threads) {     // of so many threads, in a threadgroup of this size
+    nir_def *total = nir_imul(b, nir_imul(b, nir_channel(b, size, 0), nir_channel(b, size, 1)), nir_channel(b, size, 2));
+    return nir_udiv(b, nir_iadd(b, total, nir_iadd_imm(b, threads, -1)), threads);
 }
 
 }  // namespace
 
 // ---- the argument record
+
+// Of any level, clamped to the edge.
+static shader::SamplerState plain(VkFilter filter) {
+    return {.minFilter = uint8_t(filter), .magFilter = uint8_t(filter), .addressU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxAnisotropy = 1, .mipmapped = 1, .lodMax = 1000};
+}
+
+nir_def *Translator::plainSampler(VkFilter filter) {
+    auto *found = llvm::find(llvm::make_range(stage.constantSampler, stage.constantSampler + stage.constantSamplers), plain(filter));
+    return constantSampler(found - stage.constantSampler);
+}
 
 // Every index has to be known before the first argument is read, because each one's place depends on the others.
 void Translator::assignArguments() {
@@ -62,24 +75,34 @@ void Translator::assignArguments() {
     a.codedTextures = key.codedTextures & a.textures[0];
     std::vector<shader::SamplerState> samplers;
     for (auto &[_, state] : entry.samplers) samplers.push_back(state);
-    if (a.codedTextures) samplers.push_back({.minFilter = VK_FILTER_LINEAR, .magFilter = VK_FILTER_LINEAR, .addressU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                             .addressV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxAnisotropy = 1});
+    if (a.codedTextures) samplers.push_back(plain(VK_FILTER_LINEAR));
+    auto readsCube = [](const llvm::Function &f) { return !f.use_empty() && (f.getName().starts_with("air.read_texture_cube") || f.getName().starts_with("air.read_depth_cube")); };
+    if (llvm::any_of(module.functions(), readsCube)) samplers.push_back(plain(VK_FILTER_NEAREST));
     if (samplers.size() > 16) throw Refusal("The function has more than 16 constexpr samplers");
     llvm::copy(samplers, stage.constantSampler);
     stage.constantSamplers = samplers.size();
     a.samplers |= ((1u << samplers.size()) - 1) << 16;
 }
 
-nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsigned words) {
+nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsigned words, nir_def *more) {
     nir_def *address = nir_pack_64_2x32(b, nir_load_push_constant(b, 2, 32, nir_imm_int(b, shader::recordAddressOffset(stage)), .base = 0, .range = shader::pushConstantBytes));
     auto *g = vector(GLSL_TYPE_UINT, words);
     auto *record = nir_build_deref_cast_with_alignment(b, address, nir_var_mem_global, glsl_array_type(g, 0, 4), 0, 16, 0);
-    return nir_load_deref_with_access(b, nir_build_deref_array_imm(b, record, offset / 4), gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE));
+    nir_def *index = nir_imm_int64(b, offset / 4);
+    if (more) index = nir_iadd(b, index, nir_u2u64(b, nir_ushr_imm(b, more, 2)));
+    return nir_load_deref_with_access(b, nir_build_deref_array(b, record, index), gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE));
 }
 
 nir_def *loadInstance(nir_builder *b) {
     nir_def *instance = nir_load_instance_id(b);
     return b->shader->options->instance_id_includes_base_index ? instance : nir_iadd(b, instance, nir_load_base_instance(b));
+}
+
+uint32_t Translator::recordOffset(const Input &input, unsigned index) {
+    auto &a = stage.arguments;
+    if (input.kind() == "texture") return a.textureOffset(index);
+    if (input.kind() == "sampler") return a.samplerOffset(index);
+    return input.argument->getType()->isPointerTy() && input.argument->getType()->getPointerAddressSpace() == Threadgroup ? a.threadgroupOffset(index) : a.bufferOffset(index);
 }
 
 Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
@@ -91,14 +114,37 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     if (t->isStructTy() && t->getStructNumElements() == 1) return {nullptr, {slots(input, t->getStructElementType(0), index)}};
     if (!t->isPointerTy()) throw Refusal("The argument " + input.name() + " has a form that is not supported");
     auto &a = stage.arguments;
-    if (input.kind() == "texture") {
-        nir_def *slot = nir_u2u64(&b, recordWords(a.textureOffset(index), 1));
+    const uint32_t offset = recordOffset(input, index);
+    const bool isTexture = input.kind() == "texture", isSampler = input.kind() == "sampler";
+    if (t->getPointerAddressSpace() == Private) {      // an array, whose elements may be chosen while the function runs
+        auto *table = nir_variable_create(shader, nir_var_uniform, glsl_array_type(glsl_uint64_t_type(), input.count(), 8), "resources");
+        tables[table] = {offset, isTexture ? index : 0, !isTexture && !isSampler};
+        return {&nir_build_deref_var(&b, table)->def};
+    }
+    if (isTexture) {
+        nir_def *slot = nir_u2u64(&b, recordWords(offset, 1));
         if (index < 64 && a.codedTextures >> index & 1) codedSlots[slot] = index;
         return {slot};
     }
-    if (input.kind() == "sampler") return {nir_u2u64(&b, recordWords(a.samplerOffset(index), 1))};
-    if (t->getPointerAddressSpace() == Threadgroup) return {recordWords(a.threadgroupOffset(index), 1)};
-    return {nir_pack_64_2x32(&b, recordWords(a.bufferOffset(index), 2))};
+    if (isSampler) return {nir_u2u64(&b, recordWords(offset, 1))};
+    if (t->getPointerAddressSpace() == Threadgroup) return {recordWords(offset, 1)};
+    return {nir_pack_64_2x32(&b, recordWords(offset, 2))};
+}
+
+const Translator::Table *Translator::tableOf(nir_deref_instr *place) {
+    while (place && place->deref_type != nir_deref_type_var) place = nir_deref_instr_parent(place);
+    auto it = place ? tables.find(place->var) : tables.end();
+    return it == tables.end() ? nullptr : &it->second;
+}
+
+// The index of a texture that was read from an array at a constant place.
+std::optional<unsigned> Translator::tableElement(nir_def *slot) {
+    auto *load = nir_def_instr(slot)->type == nir_instr_type_intrinsic ? nir_def_as_intrinsic(slot) : nullptr;
+    if (!load || load->intrinsic != nir_intrinsic_load_deref) return std::nullopt;
+    auto *place = nir_src_as_deref(load->src[0]);
+    auto *table = tableOf(place);
+    if (!table || nir_deref_instr_has_indirect(place)) return std::nullopt;
+    return table->first + nir_deref_instr_get_const_offset(place, glsl_get_natural_size_align_bytes) / 8;
 }
 
 // A slot is the record's, a buffer's, which holds no coded texture, or one that the function picks among several.
@@ -106,6 +152,7 @@ std::optional<unsigned> Translator::codedTexture(const llvm::Value *texture) {
     if (!stage.arguments.codedTextures) return std::nullopt;
     nir_def *slot = def(texture);
     if (auto it = codedSlots.find(slot); it != codedSlots.end()) return it->second;
+    if (auto index = tableElement(slot)) return *index < 64 && stage.arguments.codedTextures >> *index & 1 ? index : std::nullopt;
     auto *from = nir_def_instr(slot);
     while (from->type == nir_instr_type_alu && nir_op_infos[nir_instr_as_alu(from)->op].num_inputs == 1) from = nir_def_instr(nir_instr_as_alu(from)->src[0].src.ssa);
     const bool loaded = from->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(from)->intrinsic == nir_intrinsic_load_deref &&
@@ -132,8 +179,14 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         stage.arguments.readsGrid = 1;
         return recordWords(stage.arguments.gridOffset(), 3);
     };
+    auto sizeHere = [&] {                              // less at the far edges of a grid that is not whole threadgroups
+        nir_def *threads = grid(), *size = nir_load_workgroup_size(&b);
+        nir_def *left = nir_isub(&b, threads, nir_imul(&b, nir_load_workgroup_id(&b), size));
+        return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), size, nir_umin(&b, size, left));
+    };
     if (is("thread_index_in_simdgroup")) return nir_load_subgroup_invocation(&b);
-    if (is("threads_per_simdgroup")) return nir_load_subgroup_size(&b);
+    if (is("threads_per_simdgroup") || is("thread_execution_width")) return nir_load_subgroup_size(&b);
+    if (is("threads_per_quadgroup")) return nir_imm_int(&b, 4);
     if (is("thread_index_in_quadgroup")) return nir_iand_imm(&b, nir_load_subgroup_invocation(&b), 3);
     if (is("amplification_id")) return key.amplification > 1 ? nir_load_view_index(&b) : nir_imm_int(&b, 0);
     if (is("amplification_count")) return nir_imm_int(&b, std::max<unsigned>(key.amplification, 1));
@@ -158,7 +211,11 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
     } else {
         if (is("thread_position_in_grid")) return nir_load_global_invocation_id(&b, 32);
         if (is("thread_position_in_threadgroup")) return nir_load_local_invocation_id(&b);
-        if (is("thread_index_in_threadgroup")) return nir_load_local_invocation_index(&b);
+        if (is("thread_index_in_threadgroup")) {
+            nir_def *size = sizeHere(), *at = nir_load_local_invocation_id(&b);
+            nir_def *row = nir_iadd(&b, nir_imul(&b, nir_channel(&b, at, 2), nir_channel(&b, size, 1)), nir_channel(&b, at, 1));
+            return nir_iadd(&b, nir_imul(&b, row, nir_channel(&b, size, 0)), nir_channel(&b, at, 0));
+        }
         if (is("threadgroup_position_in_grid")) return nir_load_workgroup_id(&b);
         if (is("threadgroups_per_grid")) return nir_load_num_workgroups(&b);
         if (is("dispatch_threads_per_threadgroup")) return nir_load_workgroup_size(&b);
@@ -166,16 +223,14 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
             nir_def *threads = grid(), *whole = nir_imul(&b, nir_load_num_workgroups(&b), nir_load_workgroup_size(&b));
             return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), whole, threads);
         }
-        if (is("threads_per_threadgroup")) {           // fewer at the far edges of a grid that is not whole threadgroups
-            nir_def *threads = grid(), *size = nir_load_workgroup_size(&b);
-            nir_def *left = nir_isub(&b, threads, nir_imul(&b, nir_load_workgroup_id(&b), size));
-            return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), size, nir_umin(&b, size, left));
-        }
+        if (is("threads_per_threadgroup")) return sizeHere();
         if (is("simdgroup_index_in_threadgroup")) return nir_load_subgroup_id(&b);
-        if (is("simdgroups_per_threadgroup") || is("dispatch_simdgroups_per_threadgroup")) return nir_load_num_subgroups(&b);
+        if (is("simdgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_load_subgroup_size(&b));
+        if (is("dispatch_simdgroups_per_threadgroup")) return nir_load_num_subgroups(&b);
         if (is("quadgroup_index_in_threadgroup"))
             return nir_iadd(&b, nir_imul(&b, nir_load_subgroup_id(&b), nir_ushr_imm(&b, nir_load_subgroup_size(&b), 2)), nir_ushr_imm(&b, nir_load_subgroup_invocation(&b), 2));
-        if (is("quadgroups_per_threadgroup") || is("dispatch_quadgroups_per_threadgroup")) return groups(&b, 4);
+        if (is("quadgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_imm_int(&b, 4));
+        if (is("dispatch_quadgroups_per_threadgroup")) return groupsIn(&b, nir_load_workgroup_size(&b), nir_imm_int(&b, 4));
     }
     return nullptr;
 }

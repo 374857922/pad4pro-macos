@@ -6,7 +6,7 @@ import unittest
 import air
 import lab
 
-RGBA32F, D32F = 109, 126
+R32F, RGBA32F, D32F = 100, 109, 126
 SIZE = 16
 VERTEX = '''define <{{ {types} }}> @corners(i32 %id{parameters}) {{
 %one = icmp eq i32 %id, 1
@@ -148,6 +148,76 @@ class Textures(unittest.TestCase):
         lab.dispatch(nir, header, lab.record(header, heap, {0: out.address, 1: status.address}, {0: depth}, {0: less}), (1, 1, 1), (1, 1, 1))
         self.assertEqual((0.0, 1.0, 0.0, 0.0), struct.unpack('<4f', out.bytes()))       # texels 9, 10, 6 and 5 of sixteenths
         self.assertEqual(0, status.bytes()[0] & 1)                                      # nothing is missing
+
+
+    def test_a_cube_is_read_by_face(self):
+        heap = lab.Heap()
+        cube = heap.texture(3, R32F, 4, 8, 8, layers=6, levels=2)
+        for face in range(6):
+            for level in range(2):
+                size = 8 >> level
+                lab.upload(cube, struct.pack(f'<{size * size}f', *(1000 * face + 100 * level + n for n in range(size * size))), level, face)
+        source = air.kernel("""%x = and i32 %i, 7
+%y0 = lshr i32 %i, 3
+%y = and i32 %y0, 7
+%face = lshr i32 %i, 6
+%at0 = insertelement <2 x i32> undef, i32 %x, i32 0
+%at = insertelement <2 x i32> %at0, i32 %y, i32 1
+%half = lshr <2 x i32> %at, <i32 1, i32 1>
+%r0 = call <4 x float> @air.read_texture_cube.v4f32(ptr addrspace(1) %t, <2 x i32> %at, i32 %face, i32 0, i32 1)
+%r1 = call <4 x float> @air.read_texture_cube.v4f32(ptr addrspace(1) %t, <2 x i32> %half, i32 %face, i32 1, i32 1)""", [], ['<4 x float>'] * 2,
+                            'declare <4 x float> @air.read_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, i32, i32)',
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = [lab.Buffer(bytes(16 * 384)) for _ in range(2)]
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out[0].address, 1: out[1].address}, {0: cube}), (6, 1, 1), (64, 1, 1))
+        first, second = ([v[0] for v in air.unpack('<4 x float>', o.bytes())] for o in out)
+        self.assertEqual([1000 * (n >> 6) + (n & 63) for n in range(384)], first)
+        self.assertEqual([1000 * (n >> 6) + 100 + (n >> 4 & 3) * 4 + (n >> 1 & 3) for n in range(384)], second)
+
+    def test_an_array_is_indexed_while_the_function_runs(self):
+        heap = lab.Heap()
+        images = [heap.texture(1, RGBA32F, 16, 1, 1) for _ in range(5)]
+        for n, image in enumerate(images):
+            lab.upload(image, struct.pack('<4f', n, 0, 0, 0))
+        source = air.kernel("""%k = zext i32 %i to i64
+%p = getelementptr [4 x { ptr addrspace(1) }], ptr %many, i64 0, i64 %k, i32 0
+%t = load ptr addrspace(1), ptr %p
+%r0 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, i32 0, i32 1)
+%q = getelementptr [4 x { ptr addrspace(1) }], ptr %many, i64 0, i64 2, i32 0
+%u = load ptr addrspace(1), ptr %q
+%r1 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %u, <2 x i32> zeroinitializer, i32 0, i32 1)""", [], ['<4 x float>'] * 2,
+                            'declare <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                            extra=[('ptr byval([4 x ptr addrspace(1)]) %many', '!"air.texture", !"air.location_index", i32 1, i32 4, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = [lab.Buffer(bytes(64)) for _ in range(2)]
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out[0].address, 1: out[1].address}, dict(enumerate(images))), (1, 1, 1), (4, 1, 1))
+        first, second = ([v[0] for v in air.unpack('<4 x float>', o.bytes())] for o in out)
+        self.assertEqual(([1, 2, 3, 4], [3] * 4), (first, second))
+
+
+class Threads(unittest.TestCase):
+    def test_the_threadgroups_at_the_edge_are_smaller(self):
+        """7 by 3 threads by 4 by 2, of which the software driver runs those beyond the grid too."""
+        values = {'thread_index_in_threadgroup': 'i32', 'threads_per_threadgroup': '<3 x i32>', 'dispatch_threads_per_threadgroup': '<3 x i32>', 'quadgroups_per_threadgroup': 'i32'}
+        body = """%x = extractelement <3 x i32> %at, i32 0
+%y = extractelement <3 x i32> %at, i32 1
+%row = mul i32 %y, 8
+%n = add i32 %row, %x
+""" + ''.join(f'%o{n} = getelementptr {t}, ptr addrspace(1) %b{n}, i32 %n\nstore {t} %v{n}, ptr addrspace(1) %o{n}\n' for n, t in enumerate(values.values()))
+        parameters = [f'ptr addrspace(1) %b{n}' for n in range(4)] + ['<3 x i32> %at'] + [f'{t} %v{n}' for n, t in enumerate(values.values())]
+        items = [f'!{{i32 {n}, !"air.buffer", !"air.location_index", i32 {n}, i32 1, !"air.read_write"}}' for n in range(4)] + ['!{i32 4, !"air.thread_position_in_grid"}']
+        items += [f'!{{i32 {5 + n}, !"air.{name}"}}' for n, name in enumerate(values)]
+        source = f'define void @test({", ".join(parameters)}) {{\n{body}ret void\n}}\n!air.kernel = !{{!0}}\n!0 = !{{ptr @test, !{{}}, !{{{", ".join(items)}}}}}\n'
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = [lab.Buffer(bytes(16 * 32)) for _ in range(4)]
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {n: o.address for n, o in enumerate(out)}, grid=(7, 3, 1)), (2, 2, 1), (4, 2, 1))
+        index, size, full, quads = (air.unpack(t, o.bytes()) for t, o in zip(values.values(), out))
+        for y in range(3):
+            for x in range(7):
+                wide, high = min(4, 7 - x // 4 * 4), min(2, 3 - y // 2 * 2)
+                n = 8 * y + x
+                self.assertEqual((y % 2 * wide + x % 4, (wide, high, 1), (4, 2, 1), (wide * high + 3) // 4), (index[n], size[n], full[n], quads[n]), (x, y))
 
 
 class CodedTextures(unittest.TestCase):

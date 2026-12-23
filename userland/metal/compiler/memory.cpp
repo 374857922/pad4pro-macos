@@ -5,6 +5,8 @@
 
 #include <llvm/IR/GetElementPtrTypeIterator.h>
 
+#include "compiler/nir/nir_deref.h"
+
 namespace compiler {
 
 using llvm::cast, llvm::dyn_cast, llvm::isa;
@@ -35,7 +37,7 @@ bool fromBufferStart(const llvm::Value *pointer, const llvm::Function *entry) {
     return argument && argument->getParent() == entry;
 }
 
-constexpr auto shaderMemory = nir_variable_mode(nir_var_function_temp | nir_var_shader_temp);
+constexpr auto shaderMemory = nir_variable_mode(nir_var_function_temp | nir_var_shader_temp), named = nir_variable_mode(shaderMemory | nir_var_uniform);
 
 }  // namespace
 
@@ -108,7 +110,7 @@ nir_deref_instr *Translator::deref(const llvm::Value *p, llvm::Type *pointee, un
     nir_def *address = def(p);
     const unsigned stride = layout.getTypeAllocSize(pointee);
     const auto modes = mode(p);
-    if (align && !(modes & shaderMemory)) return nir_build_deref_cast_with_alignment(&b, address, modes, g, stride, align, 0);
+    if (align && !(modes & named)) return nir_build_deref_cast_with_alignment(&b, address, modes, g, stride, align, 0);
     auto *d = asDeref(address);
     // The first member of an aggregate has its address: naming it keeps private variables out of memory.
     for (auto *inner = d; inner; ) {
@@ -248,7 +250,7 @@ void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t b
     auto *byte = llvm::Type::getInt8Ty(module.getContext());
     auto side = [&](const llvm::Value *p, unsigned align) {
         auto *d = asDeref(def(p));
-        return d && (d->modes & shaderMemory) ? d : deref(p, byte, align);
+        return d && (d->modes & named) ? d : deref(p, byte, align);
     };
     nir_memcpy_deref_with_access(&b, side(to, toAlign), side(from, fromAlign), nir_imm_int(&b, bytes), gl_access_qualifier(0),
                                  gl_access_qualifier(access(from, bytes)));
@@ -352,6 +354,19 @@ bool retryFloatAtomics(nir_builder *b, nir_intrinsic_instr *atomic, void *) {
 
 }  // namespace
 
+bool Translator::readTable(nir_builder *b, nir_intrinsic_instr *load) {
+    if (load->intrinsic != nir_intrinsic_load_deref) return false;
+    auto *place = nir_src_as_deref(load->src[0]);
+    if (!nir_deref_mode_is(place, nir_var_uniform)) return false;
+    auto *table = tableOf(place);
+    if (!table) throw Refusal("An array of resources that the function chooses among others is not supported");
+    b->cursor = nir_before_instr(&load->instr);
+    nir_def *at = nir_build_deref_offset(b, place, glsl_get_natural_size_align_bytes);              // of an element of 64 bits; a slot takes half of that
+    nir_def_replace(&load->def, table->addresses ? nir_pack_64_2x32(b, loadRecord(b, entry.stage, table->offset, 2, at))
+                                              : nir_u2u64(b, loadRecord(b, entry.stage, table->offset, 1, nir_ushr_imm(b, at, 1))));
+    return true;
+}
+
 void Translator::lowerMemory() {
     NIR_PASS(_, shader, nir_shader_intrinsics_pass, retryFloatAtomics, nir_metadata_none, nullptr);
     // Mesa's passes expect whole vectors to be loaded and stored.
@@ -374,6 +389,9 @@ void Translator::lowerMemory() {
         NIR_PASS(progress, shader, nir_opt_dead_cf);
         NIR_PASS(progress, shader, nir_opt_algebraic);
     } while (progress);
+    if (!tables.empty())
+        NIR_PASS(_, shader, nir_shader_intrinsics_pass, [](nir_builder *b, nir_intrinsic_instr *i, void *self) { return static_cast<Translator *>(self)->readTable(b, i); },
+                 nir_metadata_control_flow, this);
     NIR_PASS(_, shader, nir_lower_memcpy);
     NIR_PASS(_, shader, nir_remove_dead_variables, shaderMemory, nullptr);
     separateAddressed(shader, impl);
@@ -393,7 +411,7 @@ void Translator::lowerMemory() {
         if (stage.arguments.threadgroupBuffers) shader->info.shared_size = std::max(shader->info.shared_size, 1u);       // more comes with each dispatch
         NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
     }
-    NIR_PASS(_, shader, nir_remove_dead_variables, nir_variable_mode(constant | nir_var_shader_temp | nir_var_mem_shared), nullptr);
+    NIR_PASS(_, shader, nir_remove_dead_variables, nir_variable_mode(constant | nir_var_shader_temp | nir_var_mem_shared | nir_var_uniform), nullptr);
 }
 
 }  // namespace compiler

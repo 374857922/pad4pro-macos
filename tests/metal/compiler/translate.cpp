@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The compiler's front end alone, for the tests: bitcode and key to the header of a compiled stage and the NIR of its hardware
-// stages, each serialized behind its size.
+// The compiler for the tests: bitcode and key to the header of a compiled stage and the NIR of its hardware stages, each serialized
+// behind its size. The GPU's own code, which nothing here can run, has to come out as well.
+#include "../../../userland/metal/compiler/compiler.h"
 #include "../../../userland/metal/compiler/machine_code.h"
 
 #include <cstring>
@@ -14,6 +15,10 @@
 // Returns the NIR's size, or -1 with a sentence in error.
 extern "C" __attribute__((visibility("default"))) int64_t translate(const void *bitcode, size_t size, const shader::CompileKey *key, shader::CompiledStage *stage, void *nir, size_t capacity, char error[512]) try {
     static compiler::CodeGenerator generator;
+    static std::string problem;
+    static auto whole = compiler::Compiler::create(problem);
+    auto code = whole->compile({static_cast<const uint8_t *>(bitcode), size}, *key);
+    if (auto *why = std::get_if<std::string>(&code)) throw compiler::Refusal(*why);
     llvm::LLVMContext context;
     auto module = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(static_cast<const char *>(bitcode), size), "function"), context);
     if (!module) throw compiler::Refusal(llvm::toString(module.takeError()));

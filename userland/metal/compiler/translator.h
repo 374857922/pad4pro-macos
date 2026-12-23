@@ -26,8 +26,8 @@ struct Value {
 
 enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4 };
 
-// So many words of a stage's argument record.
-nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words);
+// So many words of a stage's argument record, more bytes past offset.
+nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
 
 nir_def *loadInstance(nir_builder *);                  // Metal's instance_id, which counts from the base instance
 
@@ -75,7 +75,7 @@ public:
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
-    nir_def *linearSampler() { return constantSampler(stage.constantSamplers - 1); }
+    nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
 
 private:
@@ -105,12 +105,15 @@ private:
     nir_variable_mode mode(const llvm::Value *pointer);
     nir_constant *initializer(const llvm::Constant *);
     void lowerMemory();
+    bool readTable(nir_builder *, nir_intrinsic_instr *);
 
     // stage_io.cpp
     void assignArguments();
     Value argument(const Input &);
     nir_def *patchInput(unsigned lane);
     Value slots(const Input &, llvm::Type *, unsigned index);
+    uint32_t recordOffset(const Input &, unsigned index);
+    std::optional<unsigned> tableElement(nir_def *slot);
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
     void output(const Item &, const Value &, llvm::Type *);
     void outputVariable(unsigned location, glsl_base_type, nir_def *, unsigned index = 0);
@@ -125,6 +128,9 @@ private:
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
     std::unordered_map<const llvm::Type *, const glsl_type *> types;
     std::unordered_map<const nir_def *, unsigned> codedSlots;             // of the coded textures, by the value that holds the slot
+    struct Table { uint32_t offset; unsigned first; bool addresses; };
+    std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
+    const Table *tableOf(nir_deref_instr *);
 };
 
 }  // namespace compiler

@@ -110,7 +110,7 @@ nir_def *colourOfCodes(const Call &c, unsigned texture, const Shape &s, nir_def 
     if (s.dim == GLSL_SAMPLER_DIM_2D) {
         nir_def *plane = c.t.recordWords(at + offsetof(shader::TextureCodes, chroma), 1);
         codes = c.t.choose(nir_ine_imm(b, plane, 0), [&] {
-            nir_def *chroma = emit(c, nir_texop_txl, s, nir_type_float, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, plane), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.linearSampler()),
+            nir_def *chroma = emit(c, nir_texop_txl, s, nir_type_float, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, plane), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_LINEAR)),
                                                                          nir_tex_src_for_ssa(nir_tex_src_coord, coordinate), nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(b, 0))});
             return nir_vec3(b, nir_channel(b, codes, 0), nir_channel(b, chroma, 0), nir_channel(b, chroma, 1));
         }, codes);
@@ -204,6 +204,22 @@ Shape addressed(Shape s) {
     return s;
 }
 
+// Reads a cube, whose descriptor takes directions only, by sampling a face at the centre of a texel.
+nir_def *readCube(const Call &c, const Shape &s, nir_def *slot, nir_alu_type number, Operands &o) {
+    auto *b = c.b();
+    nir_def *texel = o.index(), *face = o.index(), *layer = s.array ? o.index() : nullptr, *level = o.at + 1 < c.count() ? o.index() : nir_imm_int(b, 0);
+    nir_def *size = emit(c, nir_texop_txs, s, nir_type_int, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_lod, level)});
+    nir_def *at = nir_fadd_imm(b, nir_fdiv(b, nir_fadd_imm(b, nir_fmul_imm(b, nir_u2f32(b, texel), 2), 1), nir_i2f32(b, nir_trim_vector(b, size, 2))), -1);
+    nir_def *right = nir_channel(b, at, 0), *down = nir_channel(b, at, 1), *left = nir_fneg(b, right), *up = nir_fneg(b, down), *one = nir_imm_float(b, 1), *back = nir_imm_float(b, -1);
+    nir_def *directions[] = {nir_vec3(b, one, up, left), nir_vec3(b, back, up, right), nir_vec3(b, right, one, down),
+                             nir_vec3(b, right, back, up), nir_vec3(b, right, up, one), nir_vec3(b, left, up, back)};
+    nir_def *direction = directions[0];
+    for (unsigned i = 1; i < 6; ++i) direction = nir_bcsel(b, nir_ieq_imm(b, face, i), directions[i], direction);
+    if (layer) direction = append(b, direction, nir_u2f32(b, layer));
+    return emit(c, nir_texop_txl, s, number, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_NEAREST)),
+                                              nir_tex_src_for_ssa(nir_tex_src_coord, direction), nir_tex_src_for_ssa(nir_tex_src_lod, nir_u2f32(b, level))});
+}
+
 constexpr uint64_t readWrite = 3;                      // the access operand: sample, read, write, read_write
 
 struct Image {
@@ -226,8 +242,12 @@ Value read(const Call &c) {
     nir_def *slot = o.slot();
     if (current) o.skip();
     if (s.depth) o.skip();
-    nir_def *coordinate = texelCoordinate(c, s, o);
     const uint64_t access = c.immediate(c.count() - 1);
+    const auto number = numberOf(c, texelOf(c));
+    const auto coded = c.t.codedTexture(c.operand(0));
+    if (coded && (access == readWrite || number != nir_type_float || s.cube())) c.refuse("does not take textures of video or BGR10_XR");
+    if (s.cube() && access != readWrite) return withResidency(c, readCube(c, s, slot, number, o));
+    nir_def *coordinate = texelCoordinate(c, s, o);
     if (current && !s.cube() && !s.multisampled() && !s.buffer() && o.at + 3 == c.count()) {
         if (!isZero(o.peek())) {
             nir_def *offset = o.signedIndex();
@@ -235,9 +255,6 @@ Value read(const Call &c) {
         } else o.skip();
     }
     nir_def *level = o.at + 1 < c.count() ? o.index() : nir_imm_int(b, 0);
-    const auto number = numberOf(c, texelOf(c));
-    const auto coded = c.t.codedTexture(c.operand(0));
-    if (coded && (access == readWrite || number != nir_type_float || s.cube())) c.refuse("does not take textures of video or BGR10_XR");
     if (access == readWrite) {                         // through the writable view, to see what this function wrote
         auto i = image(c, s, slot, coordinate);
         nir_def *texel = nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, nir_imm_int(b, 0), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
@@ -247,7 +264,7 @@ Value read(const Call &c) {
     llvm::SmallVector<nir_tex_src, 4> sources{nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_coord, coordinate)};
     if (s.multisampled()) sources.push_back(nir_tex_src_for_ssa(nir_tex_src_ms_index, level));
     else if (!s.buffer()) sources.push_back(nir_tex_src_for_ssa(nir_tex_src_lod, level));
-    nir_def *texel = emit(c, s.multisampled() ? nir_texop_txf_ms : nir_texop_txf, addressed(s), number, sources);
+    nir_def *texel = emit(c, s.multisampled() ? nir_texop_txf_ms : nir_texop_txf, s, number, sources);
     if (coded) {
         nir_def *centre = nullptr;
         if (s.dim == GLSL_SAMPLER_DIM_2D) {
