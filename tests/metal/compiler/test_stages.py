@@ -285,6 +285,19 @@ declare void @air.write_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 
         self.assertEqual([0] * 3, [first(cube, 3, level) for level in range(3)])
         self.assertEqual(0, first(other, 0, 0))
 
+    def test_each_level_is_read_back(self):
+        heap = lab.Heap()
+        pyramid = heap.texture(1, R32F, 4, 4, 4, levels=3)
+        for level in range(3):
+            lab.upload(pyramid, struct.pack('<f', level + 1) * (4 >> level) ** 2, level)
+        source = air.kernel('%t0 = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, i32 %i, i32 3)\n%r0 = extractelement <4 x float> %t0, i32 0', [], ['float'],
+                            'declare <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.read_write"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = lab.Buffer(bytes(12))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: pyramid}), (1, 1, 1), (3, 1, 1))
+        self.assertEqual((1, 2, 3), struct.unpack('<3f', out.bytes()))
+
     def test_a_branch_chooses_between_constexpr_samplers(self):
         heap = lab.Heap()
         colours = heap.texture(1, RGBA32F, 16, 2, 1)

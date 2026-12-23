@@ -262,8 +262,8 @@ Value read(const Call &c) {
         } else o.skip();
     }
     nir_def *level = o.at + 1 < c.count() ? o.index() : nir_imm_int(b, 0);
-    if (access == readWrite) {                         // through the writable view, to see what this function wrote
-        auto i = image(c, s, slot, coordinate);
+    if (access == readWrite) {                         // through the level's writable view, to see what this function wrote
+        auto i = image(c, s, nir_iadd(b, slot, level), coordinate);
         nir_def *texel = nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, nir_imm_int(b, 0), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
                                              .access = ACCESS_NON_UNIFORM, .dest_type = nir_alu_type(number | 32));
         return withResidency(c, texel);
