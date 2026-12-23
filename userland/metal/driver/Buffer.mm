@@ -37,7 +37,7 @@ constexpr VkBufferUsageFlags everyUsage =
     const NSUInteger page = device.limits->minBufferNoCopyAlignmentBytes;
     const MTLStorageMode storage = storageMode(options);
     if (!length || uintptr_t(pages) % page || length % page || (storage != MTLStorageModeShared && storage != MTLStorageModeManaged)) {
-        logRefusal(@"a buffer over memory that is not whole pages, or not for the CPU");
+        logRefusal([NSString stringWithFormat:@"a buffer over %lu bytes at %p, storage mode %lu", length, pages, storage]);
         return nil;
     }
     AdrenoMemory *memory = [AdrenoMemory importPages:pages
