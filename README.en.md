@@ -71,7 +71,7 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, a native Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration, the TurnipMetal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt, once it is [turned on](docs/FAQ.en.md#what-if-the-stylus-does-not-write) in Terminal after each start; charges the stylus while it is attached to the tablet |
@@ -200,7 +200,7 @@ Technical articles are published on the WeChat official account 熵减矩阵.
 
 ## Acknowledgements
 
-This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
+This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), Shad0w23333's Adreno830, Snapintosh, SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
 
 ## License
 

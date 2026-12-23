@@ -141,7 +141,7 @@ The reason: `update` replaces only files on the ESP and never writes the system 
 
 ## Graphics
 
-Applications draw through the system's Metal.framework; this project supplies the device driver it needs, in four modules:
+Applications draw through the system's Metal.framework, and this project supplies the device driver it needs, TurnipMetal. This section covers only the structure; why it is designed this way, how it compares with other approaches and what we measured is in [TurnipMetal: design and implementation](METAL.en.md). The driver has four modules:
 
 | Module | Location | Responsible for |
 | --- | --- | --- |

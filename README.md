@@ -71,7 +71,7 @@
 
 | 状&#8288;态 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;功&#8288;能&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | 说明 |
 | :---: | --- | --- |
-| ✅ | 显示与图形 | Adreno 830 硬件加速，原生 Metal 驱动，120 Hz 刷新率，支持硬件光标与五档 HiDPI 缩放 |
+| ✅ | 显示与图形 | Adreno 830 硬件加速，TurnipMetal 驱动，120 Hz 刷新率，支持硬件光标与五档 HiDPI 缩放 |
 | ✅ | 亮度与旋转 | 支持亮度调节、原生自动亮度与四个方向自动旋转，触控方向随之调整；状态栏面板顶部可以一键开关自动旋转 |
 | ✅ | 触控屏 | 原生多点触控，支持手指直接操作、惯性滚动、双指缩放与多指手势；取下键盘盖且无外接键盘时自动显示屏幕键盘，接回时自动收起，锁屏和登录窗口也可用 |
 | ✅ | 手写笔 | 支持书写、压感与倾斜，每次开机后先在终端[打开](docs/FAQ.md#手写笔写不出来怎么办)；吸附在平板上时为手写笔充电 |
@@ -200,7 +200,7 @@
 
 ## 致谢
 
-本项目使用了以下项目的代码或设计：UniXNU、Leo Zhang 的 UniXNU-xiaomipad8pro、Droid-VM、Mesa（Turnip）、SunUEFI，以及多个 SM8750 设备的社区移植。完整来源与许可见 [NOTICE](NOTICE)。
+本项目使用了以下项目的代码或设计：UniXNU、Leo Zhang 的 UniXNU-xiaomipad8pro、Droid-VM、Mesa（Turnip）、Shad0w23333 的 Adreno830、Snapintosh、SunUEFI，以及多个 SM8750 设备的社区移植。完整来源与许可见 [NOTICE](NOTICE)。
 
 ## 许可
 
