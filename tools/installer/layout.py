@@ -18,7 +18,10 @@ MIB = 1024 ** 2
 GIB = 1024 ** 3
 ALIGN = CFG['alignment_bytes'] // SECTOR
 MIN_DISK_SECTORS = 180 * GIB // SECTOR
-DISK_PRESETS = {256: 60817408, 512: CFG['disk_sectors']}
+# The disks the board is sold with, by their nominal size in GB: the power of two above the real one.
+DISK_PRESETS = {1 << (sectors * SECTOR // 10 ** 9).bit_length(): sectors
+                for sectors in (CFG['disk_sectors'], *CFG.get('other_disk_sectors', []))}
+DEFAULT_DISK = next(iter(DISK_PRESETS))
 APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'

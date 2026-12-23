@@ -18,7 +18,9 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = runpy.run_path(str(ROOT / "tools/board.py"))
 ADT = ROOT / "boot/adt"
-BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000"
+FIRMWARE = BOARD["CONFIG"]["boot"]["firmware"]
+BASE_ARGS = (f"-v pstore-console=0x{FIRMWARE['ramoops_base'] + FIRMWARE['console_offset']:X}"
+             f" pstore-console-size=0x{FIRMWARE['console_size']:X}")
 # The build carries no tablet's identity. XNU derives the hardware UUID (and the Bluetooth address) from
 # /chosen/unique-chip-id: the loader replaces this placeholder, and board.toml's mac-address-wifi0, with the values the
 # installer wrote to EFI/DARWIN/IDENTITY.BIN on the ESP. A boot without that file keeps both placeholders.
@@ -60,10 +62,9 @@ def board_dtb(work, output):
 def loader_shim(work, fd_size, appended_bytes):
     """The loader that starts the FD; it encodes the FD's size and that of a payload appended to it."""
     tools = runpy.run_path(str(ROOT / "tools/boot-build-diagnostics.py"))
-    config = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())["erhai"]
-    watchdog = SimpleNamespace(ramoops_base=config["ramoops_base"], bark=30000, bite=32000,
+    watchdog = SimpleNamespace(ramoops_base=FIRMWARE["ramoops_base"], bark=30000, bite=32000,
                                sequence="bark,bite,control,ping")
-    return tools["shim"](work, fd_size, config, watchdog, main=ROOT / "boot/darwin/shim.c", appended_bytes=appended_bytes)
+    return tools["shim"](work, fd_size, FIRMWARE, watchdog, main=ROOT / "boot/darwin/shim.c", appended_bytes=appended_bytes)
 
 
 def compile_esp_parts(fd, directory):

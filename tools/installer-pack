@@ -15,7 +15,7 @@ import sys
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 from main import UPDATE_FORMAT, digest, update_files
-from layout import (DEFAULT_MODEL, DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, VARIANTS, need, disk_capacity_mib,
+from layout import (DEFAULT_DISK, DEFAULT_MODEL, DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, VARIANTS, need, disk_capacity_mib,
                     macos_bytes)
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config
@@ -67,8 +67,8 @@ def main():
                    help='Target layout; build a separate full-capacity payload for each layout')
     p.add_argument('--model', choices=VARIANTS, default=DEFAULT_MODEL,
                    help=f'Tablet model (default: {DEFAULT_MODEL})')
-    p.add_argument('--disk-gib', type=int, choices=sorted(DISK_PRESETS), default=512,
-                   help='Target UFS SKU in GB for data sizing (256 or 512, default: 512)')
+    p.add_argument('--disk-gib', type=int, choices=sorted(DISK_PRESETS), default=DEFAULT_DISK,
+                   help='Target UFS SKU in GB for data sizing (default: %(default)s)')
     p.add_argument('--disk-sectors', type=int,
                    help='Exact 4096-byte disk sectors from target GPT (overrides --disk-gib)')
     p.add_argument('--android-gib', type=int,

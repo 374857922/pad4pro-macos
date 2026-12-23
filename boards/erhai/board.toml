@@ -616,6 +616,7 @@ render_reserve_mib = 1536
 disk = "/dev/sda"
 sector_bytes = 4096
 disk_sectors = 124196864
+other_disk_sectors = [60817408]   # the 256 GB models
 last_usable_lba = 124196858
 alignment_bytes = 8388608
 android_gib = 16
@@ -796,6 +797,17 @@ boot_bytes = 0x6000000
 # Stock Erhai ABL /chosen/bootargs tokens for off-mode charging and recovery.
 charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
 recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]
+
+[boot.firmware]
+# Where ABL loads the UEFI image (firmware/erhai/uefi-erhai.patch is built for it) and its size.
+base = 0xA7000000
+size = 0x2A8000
+# The ramoops region of erhai.dts, and the console record in it.
+ramoops_base = 0xAFFF00000
+console_offset = 0xA0000
+console_size = 0x40000
+# SecParti.cfg of the vendor firmware, as the stock UEFI holds it.
+secpart_sha256 = "6970a330bd67203e7d6c05046ad5bf2f2f5e15cb239bfbbe0f33a556339d1c5e"
 
 [boot.menu]
 # Linux pmk8550.dtsi: nvmem-reboot-mode cell pmk8550_sdam_2 (SID 0, 0x7100) reboot-reason@48,

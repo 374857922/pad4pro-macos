@@ -852,8 +852,8 @@ def build_firmware(output, inputs, src, esp):
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     board = board_files()
     secpart = board['FIRMWARE'] / 'SecParti.cfg'
-    if digest(secpart) != lock['erhai']['secpart_sha256']:
-        sys.exit(f'Bundled UEFI configuration differs from the firmware lock: {secpart}')
+    if digest(secpart) != board['CONFIG']['boot']['firmware']['secpart_sha256']:
+        sys.exit(f'Bundled UEFI configuration differs from the board configuration: {secpart}')
     uefi = inputs / 'git/uefi'
     if not uefi.is_dir() or any(
             subprocess.run(['git', '-C', uefi / tree['path'], 'cat-file', '-e', tree['commit'] + '^{commit}'],
@@ -969,10 +969,10 @@ def merge_boot_args(args, extra):
 
 def boot_parts_version():
     """What the ESP loader and the board DTB are compiled from, including the ESP firmware the loader is sized for."""
-    return product_key([PIN['container']['image'], firmware_version(True)], REPO / 'tools/boot-build-kc.py',
+    panel = board()['display']['panel']['power']['reset_gpio']
+    return product_key([PIN['container']['image'], firmware_version(True), panel], REPO / 'tools/boot-build-kc.py',
                        REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c', REPO / 'boot/diagnostic',
-                       REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml', board_files()['DTS'],
-                       REPO / 'boards/erhai/PanelReset.h', REPO / 'boot/adt/dts')
+                       REPO / 'firmware/diagnostic', board_files()['DTS'], REPO / 'boot/adt/dts')
 
 
 def boot_parts(output, inputs):
@@ -1001,11 +1001,11 @@ def boot_parts(output, inputs):
 
 def boot_arguments(output, data, development=False, reset_after=300, boot_args=()):
     """The kernel's boot arguments: of the desktop on the system disk (DATA), or of a RAM boot without one."""
-    firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
+    board = board_files()['CONFIG']
+    config = board['boot']['firmware']
+    console = config['ramoops_base'] + config['console_offset']
     if data:
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
-        config = firmware_lock['erhai']
-        console = config['ramoops_base'] + config['console_offset']
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
@@ -1020,7 +1020,6 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # The system disk lives in its store on the macos partition, read and written there.
         # stdio-log: launchd's mount phases (apfs_boot_util) print what they find and why they stop, and how they ended.
         args += ' data-persist=2 stdio-log=apfs_boot_util'
-        board = board_files()['CONFIG']
         gpu = board['gpu']
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
@@ -1050,8 +1049,6 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
         args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1'
     else:
-        config = firmware_lock['erhai']
-        console = config['ramoops_base'] + config['console_offset']
         args = f'-v pstore-console={console:#x} pstore-console-size={config["console_size"]:#x}'
     # A release leaves the debug channel out, so that a device's own boot menu can turn it on (XNU takes the first value).
     if development:
@@ -1485,8 +1482,8 @@ def main():
     parser.add_argument('--model', choices=layout_mod['VARIANTS'], default=layout_mod['DEFAULT_MODEL'],
                         help='the tablet model (desktop, volumes, wifi, bundle; default: %(default)s): '
                              'the partition sizes and board files that differ between models')
-    parser.add_argument('--disk-gib', type=int, choices=presets, default=512,
-                        help='target UFS SKU in GB for layout Data sizing (256 or 512, default: 512)')
+    parser.add_argument('--disk-gib', type=int, choices=presets, default=layout_mod['DEFAULT_DISK'],
+                        help='target UFS SKU in GB for layout Data sizing (default: %(default)s)')
     parser.add_argument('--disk-sectors', type=int,
                         help='exact 4096-byte disk sectors from target GPT (overrides --disk-gib)')
     parser.add_argument('--android-gib', type=int,
