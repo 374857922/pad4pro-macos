@@ -117,6 +117,7 @@ CASES |= {
                           lambda x, y, o, n: signed(unsigned(x) & ~(((1 << n) - 1) << o) | (y & ((1 << n) - 1)) << o, 32), 0),
     'llvm.bswap.i32': ([I], I, [(x,) for x in WHOLE], lambda x: signed(int.from_bytes(unsigned(x).to_bytes(4, 'little'), 'big'), 32), 0),
     'llvm.fshl.i32': ([I, I, I], I, [(0x12345678, -2, n) for n in (0, 1, 8, 31)], lambda x, y, n: signed((unsigned(x) << 32 | unsigned(y)) << n >> 32, 32), 0),
+    'llvm.fshr.i32': ([I, I, I], I, [(0x12345678, -2, n) for n in (0, 1, 8, 31, 32)], lambda x, y, n: signed((unsigned(x) << 32 | unsigned(y)) >> n % 32, 32), 0),
     'llvm.usub.sat.i32': ([I, I], I, [(1, 5), (5, 1), (-1, 1)], lambda x, y: signed(max(unsigned(x) - unsigned(y), 0), 32), 0),
 }
 ZERO_IS_DEFINED = {f'{name}.{t}': ([t], t, [(x,) for x in (0, 1, 2, 255, 0x1000, -1, -2 ** (n - 1))], f, 0) for t, n in (('i16', 16), ('i32', 32), ('i64', 64)) for name, f in (

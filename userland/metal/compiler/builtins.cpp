@@ -223,10 +223,15 @@ nir_def *multiplyAddSaturating(nir_builder *b, nir_def **x, bool isSigned) {
     sum = isSigned ? nir_iclamp(b, sum, nir_imm_int64(b, -int64_t(most) - 1), nir_imm_int64(b, most)) : nir_umin(b, sum, nir_imm_int64(b, most));
     return nir_u2uN(b, sum, size);
 }
-nir_def *rotate(nir_builder *b, nir_def *high, nir_def *low, nir_def *by) {  // the top half of high:low shifted left
+nir_def *shiftLeft(nir_builder *b, nir_def *high, nir_def *low, nir_def *by) {         // the top half of high:low shifted left
     const unsigned size = high->bit_size;
     nir_def *n = nir_iand_imm(b, nir_u2u32(b, by), size - 1);
     return nir_ior(b, nir_ishl(b, high, n), nir_ushr(b, nir_ushr_imm(b, low, 1), nir_isub_imm(b, size - 1, n)));
+}
+nir_def *shiftRight(nir_builder *b, nir_def *high, nir_def *low, nir_def *by) {        // the bottom half of high:low shifted right
+    const unsigned size = high->bit_size;
+    nir_def *n = nir_iand_imm(b, nir_u2u32(b, by), size - 1);
+    return nir_ior(b, nir_ushr(b, low, n), nir_ishl(b, nir_ishl_imm(b, high, 1), nir_isub_imm(b, size - 1, n)));
 }
 nir_def *byteSwap(nir_builder *b, nir_def *x) {
     if (x->bit_size == 16) return nir_ior(b, nir_ishl_imm(b, x, 8), nir_ushr_imm(b, x, 8));
@@ -488,7 +493,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"mul_hi.s", A(nir_imul_high(b, x[0], x[1]))}, {"mul_hi.u", A(nir_umul_high(b, x[0], x[1]))},
         {"mad_hi.s", A(nir_iadd(b, nir_imul_high(b, x[0], x[1]), x[2]))}, {"mad_hi.u", A(nir_iadd(b, nir_umul_high(b, x[0], x[1]), x[2]))},
         {"mad_sat.s", A(multiplyAddSaturating(b, x, true))}, {"mad_sat.u", A(multiplyAddSaturating(b, x, false))},
-        {"rotate", A(rotate(b, x[0], x[0], x[1]))}, {"fshl", A(rotate(b, x[0], x[1], x[2]))}, {"fshr", A(rotate(b, x[0], x[1], nir_isub_imm(b, x[0]->bit_size, x[2])))},
+        {"rotate", A(shiftLeft(b, x[0], x[0], x[1]))}, {"fshl", A(shiftLeft(b, x[0], x[1], x[2]))}, {"fshr", A(shiftRight(b, x[0], x[1], x[2]))},
         {"popcount", A(nir_bit_count(b, x[0]))}, {"ctpop", A(nir_bit_count(b, x[0]))}, {"clz", A(leadingZeros(b, x[0]))}, {"ctlz", A(leadingZeros(b, x[0]))},
         {"ctz", A(trailingZeros(b, x[0]))}, {"cttz", A(trailingZeros(b, x[0]))}, {"reverse_bits", A(reversed(b, x[0]))}, {"bitreverse", A(reversed(b, x[0]))},
         {"bswap", A(byteSwap(b, x[0]))}, {"extract_bits.s", A(extractBits(b, x, true))}, {"extract_bits.u", A(extractBits(b, x, false))}, {"insert_bits", A(insertBits(b, x))},
