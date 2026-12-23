@@ -199,13 +199,14 @@ nir_def *Translator::global(const llvm::GlobalVariable *g) {
     if (auto found = entry.samplers.find(g); found != entry.samplers.end()) return nir_u2u64(&b, constantSampler(found->second));
     auto &variable = globals[g];
     if (!variable) {
-        const bool threadgroup = g->getAddressSpace() == Threadgroup, computed = !threadgroup && !g->isConstant() && !entry.constructors.empty();
+        const bool threadgroup = g->getAddressSpace() == Threadgroup, own = g->getAddressSpace() == Private && g->isThreadLocal();
+        const bool computed = !threadgroup && !g->isConstant() && !entry.constructors.empty();
         if (!threadgroup && !g->hasInitializer()) throw Refusal("The global " + g->getName().str() + " has no value");
-        if (!threadgroup && !g->isConstant() && g->getAddressSpace() != Constant) throw Refusal("The variable " + g->getName().str() + " outlives a thread");
+        if (!threadgroup && !own && !g->isConstant() && g->getAddressSpace() != Constant) throw Refusal("The variable " + g->getName().str() + " outlives a thread");
         auto *t = g->getValueType();
         auto *stored = t->isIntegerTy(1) ? glsl_uint8_t_type() : type(t);
         auto name = g->getName().str();
-        variable = computed ? nir_local_variable_create(impl, stored, name.c_str()) : nir_variable_create(shader, threadgroup ? nir_var_mem_shared : nir_var_mem_constant, stored, name.c_str());
+        variable = own || computed ? nir_local_variable_create(impl, stored, name.c_str()) : nir_variable_create(shader, threadgroup ? nir_var_mem_shared : nir_var_mem_constant, stored, name.c_str());
         if (!threadgroup) variable->constant_initializer = initializer(g->getInitializer());
     }
     return &nir_build_deref_var(&b, variable)->def;

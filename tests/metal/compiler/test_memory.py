@@ -125,5 +125,38 @@ ret void
 '''))
 
 
+class ThreadLocals(unittest.TestCase):
+    def test_belong_to_one_thread_of_one_dispatch(self):
+        """Every thread finds the initializer, and later, in another function, what it wrote itself."""
+        nir, header = lab.compile(air.assemble('''@own = internal thread_local global [2 x i32] [i32 7, i32 9], align 4
+declare void @air.wg.barrier(i32, i32) convergent
+define internal i32 @last() noinline {
+%p = getelementptr [2 x i32], ptr @own, i32 0, i32 1
+%v = load i32, ptr %p
+ret i32 %v
+}
+define void @test(ptr addrspace(1) %b, i32 %i) {
+%n = shl i32 %i, 1
+%first = getelementptr i32, ptr addrspace(1) %b, i32 %n
+%second = getelementptr i32, ptr addrspace(1) %first, i32 1
+%was = call i32 @last()
+store i32 %was, ptr addrspace(1) %first
+%own = getelementptr [2 x i32], ptr @own, i32 0, i32 1
+store i32 %i, ptr %own
+call void @air.wg.barrier(i32 1, i32 1)
+%is = call i32 @last()
+store i32 %is, ptr addrspace(1) %second
+ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @test, !{}, !1}
+!1 = !{!{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write"}, !{i32 1, !"air.thread_position_in_grid"}}
+'''), lab.COMPUTE)
+        for _ in range(2):
+            memory = lab.Buffer(bytes(8 * 64))
+            lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: memory.address}), (2, 1, 1), (32, 1, 1))
+            self.assertEqual([(9, i) for i in range(64)], list(struct.iter_unpack('<2i', memory.bytes())))
+
+
 if __name__ == '__main__':
     unittest.main()
