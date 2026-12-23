@@ -391,13 +391,20 @@ POW2, INTEGER, ODD, EVEN = range(4)
 
 
 class Patches(unittest.TestCase):
-    def draw(self, factors, partition=INTEGER, vertices=4, clockwise=1, scale=1.0, most=16.0, patches=1, instances=1, instance_bytes=0, indices=None):
-        """factors: one tuple per patch. Returns the pixels and the marked places."""
+    def draw(self, factors, partition=INTEGER, vertices=4, clockwise=1, scale=1.0, most=16.0, patches=1, instances=1, instance_bytes=0, indices=None, points=None):
+        """factors: one tuple per patch; points: control point indices, the first of a patch standing for its number. Returns the pixels and the marked places."""
         marks, target = lab.Buffer(bytes(4 * 65 * 65)), Target(lab.Heap())
         size = 2 * len(factors[0])
         memory = lab.Buffer(b''.join(struct.pack(f'<{len(f)}e', *f) for f in factors))
-        header = struct.pack('<QIIff', memory.address, instance_bytes, size, scale, most)
+        listed = lab.Buffer(struct.pack(f'<{len(points or [0])}H', *(points or [0])))
+        header = struct.pack('<QIIffQ', memory.address, instance_bytes, size, scale, most, listed.address)
         source = PATCH.format(domain='<3 x float>' if vertices == 3 else '<2 x float>', name='triangle' if vertices == 3 else 'quad')
+        if points:
+            source = source.replace('i32 %patch,', 'i32 %number,').replace('ptr addrspace(1) %marks) {', """ptr addrspace(1) %marks, ptr addrspace(1) %points) {
+%first = mul i32 %number, 4
+%place = getelementptr i16, ptr addrspace(1) %points, i32 %first
+%point = load i16, ptr addrspace(1) %place
+%patch = zext i16 %point to i32""").replace('!"air.read_write"}', '!"air.read_write"}, !{i32 4, !"air.control_point_index_buffer"}')
         draw(source, TAGGED, [target], patches, instances, (vertices, partition, clockwise, 0), {1: marks.address}, header, indices)
         cells = struct.unpack(f'<{65 * 65}I', marks.bytes())
         return target.pixels(), {(n % 65, n // 65) for n, marked in enumerate(cells) if marked}
@@ -437,6 +444,10 @@ class Patches(unittest.TestCase):
         self.assertEqual([10.0] * 4 + [1.0] * 4 + [None] * 8, row(pixels))
         pixels, _ = self.draw([two, none, two, two], patches=2, indices=[3, 1])
         self.assertEqual([None] * 12 + [3.0] * 4, row(pixels))
+
+    def test_the_function_reads_the_indices_of_control_points(self):
+        pixels, _ = self.draw([(2.0,) * 6] * 2, patches=2, points=[3, 0, 0, 0, 1, 0, 0, 0])
+        self.assertEqual([None] * 4 + [1.0] * 4 + [None] * 4 + [3.0] * 4, [p[0] if p[3] else None for p in pixels[:SIZE]])
 
     def test_winding(self):
         for vertices in (3, 4):

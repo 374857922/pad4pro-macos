@@ -2,11 +2,7 @@
 // Methods of AdrenoRenderEncoder for which this GPU has no counterpart. RenderEncoder.mm includes them, as a protocol's methods have to be
 // in the class's own implementation.
 
-// Patches with indexed control points, and patches whose arguments the GPU writes: a vertex per patch has nowhere to get them from.
-REFUSED(drawIndexedPatches:(NSUInteger)controlPoints patchStart:(NSUInteger)start patchCount:(NSUInteger)count
-          patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset
-   controlPointIndexBuffer:(id<MTLBuffer>)indices controlPointIndexBufferOffset:(NSUInteger)indexOffset
-             instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)base)
+// Patches whose arguments the GPU writes; see supportsIndirectTessellation.
 REFUSED(drawPatches:(NSUInteger)controlPoints patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset
      indirectBuffer:(id<MTLBuffer>)indirect indirectBufferOffset:(NSUInteger)indirectOffset)
 REFUSED(drawIndexedPatches:(NSUInteger)controlPoints patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset

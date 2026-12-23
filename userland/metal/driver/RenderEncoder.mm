@@ -510,6 +510,23 @@ STAGE(Fragment, _fragment)
     vkCmdBindIndexBuffer(_commands, index->_buffer, offset, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), 0, uint32_t(baseInstance));
 }
+// The function itself reads the indices, which its pipeline knows the width of.
+- (void)drawIndexedPatches:(NSUInteger)controlPoints
+                       patchStart:(NSUInteger)start
+                       patchCount:(NSUInteger)count
+                 patchIndexBuffer:(id<MTLBuffer>)buffer
+           patchIndexBufferOffset:(NSUInteger)offset
+          controlPointIndexBuffer:(id<MTLBuffer>)indices
+    controlPointIndexBufferOffset:(NSUInteger)indexOffset
+                    instanceCount:(NSUInteger)instances
+                     baseInstance:(NSUInteger)baseInstance {
+    AdrenoBuffer *points = (AdrenoBuffer *)indices;
+    _factors.controlPointIndices = points->_address + indexOffset;
+    _vertex.rewrite();
+    [self readBuffer:points by:UnitVertex];
+    [self drawPatches:controlPoints patchStart:start patchCount:count patchIndexBuffer:buffer patchIndexBufferOffset:offset
+        instanceCount:instances baseInstance:baseInstance];
+}
 
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
     AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;

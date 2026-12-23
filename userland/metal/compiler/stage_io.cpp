@@ -311,6 +311,8 @@ Value Translator::argument(const Input &input) {
         nir_def *i = nir_channel(&b, ij, 0), *j = nir_channel(&b, ij, 1);
         return {fit(nir_vec3(&b, nir_fsub(&b, nir_fsub_imm(&b, 1.0, i), j), i, j), t)};
     }
+    if (kind == "control_point_index_buffer" && key.tessellation.vertices)
+        return {nir_pack_64_2x32(&b, recordWords(stage.arguments.factorsOffset() + offsetof(shader::TessellationFactors, controlPointIndices), 2))};
     if (kind == "stage_in" || kind == "patch_input" || kind == "patch_control_point_input")
         throw Refusal("The stage_in arguments of kernels and patches have to be turned into buffer reads first");
     if (nir_def *value = t->isIntOrIntVectorTy() || t->isFPOrFPVectorTy() ? systemValue(kind) : nullptr) return {fit(value, t)};
