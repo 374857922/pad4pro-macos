@@ -97,8 +97,8 @@ nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, 
     return &tex->def;
 }
 
-nir_def *texelSize(const Call &c, Shape s, nir_def *slot) {
-    return nir_trim_vector(c.b(), emit(c, nir_texop_txs, s, nir_type_int, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(c.b(), 0))}), 2);
+nir_def *sizeInTexels(const Call &c, Shape s, nir_def *slot) {
+    return nir_i2f32(c.b(), nir_trim_vector(c.b(), emit(c, nir_texop_txs, s, nir_type_int, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(c.b(), 0))}), 2));
 }
 
 // The colour that a texture's codes stand for, see shader::TextureCodes. The coordinate is normalized; a layer may follow it.
@@ -143,11 +143,16 @@ Value sample(const Call &c) {
     auto source = [&](nir_tex_src_type kind, nir_def *x) { sources.push_back(nir_tex_src_for_ssa(kind, x)); };
     nir_def *slot = o.slot();
     source(nir_tex_src_texture_heap_offset, slot);
+    const auto constant = c.t.entry.samplers.find(o.peek()->stripPointerCasts());
     source(nir_tex_src_sampler_heap_offset, c.t.samplerSlot(o.peek(), samplesIntegers(c.call.getCalledFunction()->getName())));
     o.skip(s.depth ? 2 : 1);
     nir_def *coordinate = nir_f2f32(b, o.next());
     if (s.array) coordinate = append(b, coordinate, nir_u2f32(b, o.index()));
     source(nir_tex_src_coord, coordinate);
+    if (coded && s.dim == GLSL_SAMPLER_DIM_2D && constant != c.t.entry.samplers.end() && constant->second.unnormalized) {
+        nir_def *size = sizeInTexels(c, s, slot);
+        coordinate = nir_fdiv(b, coordinate, s.array ? append(b, size, nir_imm_float(b, 1)) : size);
+    }
     if (compare) source(nir_tex_src_comparator, nir_f2f32(b, o.next()));
     nir_texop op = gather ? nir_texop_tg4 : nir_texop_tex;
     auto leastLod = [&] {
@@ -167,7 +172,7 @@ Value sample(const Call &c) {
             nir_def *texels = o.signedIndex();
             source(nir_tex_src_offset, texels);
             if (coded && s.dim == GLSL_SAMPLER_DIM_2D) {
-                nir_def *moved = nir_fdiv(b, nir_i2f32(b, texels), nir_i2f32(b, texelSize(c, s, slot)));
+                nir_def *moved = nir_fdiv(b, nir_i2f32(b, texels), sizeInTexels(c, s, slot));
                 coordinate = nir_fadd(b, coordinate, s.array ? append(b, moved, nir_imm_float(b, 0)) : moved);
             }
         } else o.skip();
@@ -275,7 +280,7 @@ Value read(const Call &c) {
     if (coded) {
         nir_def *centre = nullptr;
         if (s.dim == GLSL_SAMPLER_DIM_2D) {
-            centre = nir_fdiv(b, nir_fadd_imm(b, nir_u2f32(b, nir_trim_vector(b, coordinate, 2)), 0.5), nir_i2f32(b, texelSize(c, s, slot)));
+            centre = nir_fdiv(b, nir_fadd_imm(b, nir_u2f32(b, nir_trim_vector(b, coordinate, 2)), 0.5), sizeInTexels(c, s, slot));
             if (s.array) centre = append(b, centre, nir_u2f32(b, nir_channel(b, coordinate, 2)));
         }
         texel = colourOfCodes(c, *coded, s, texel, centre);

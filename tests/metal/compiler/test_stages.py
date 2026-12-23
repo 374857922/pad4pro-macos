@@ -423,6 +423,15 @@ class CodedTextures(unittest.TestCase):
         for call in (self.READ, self.SAMPLE):
             self.check(self.evaluate(*call, chroma=True), self.colour(9 / 16, between, 10 * between))
 
+    def test_the_second_plane_is_sampled_in_pixels(self):
+        call, declaration = self.SAMPLE
+        call = call.replace('ptr addrspace(2) %s', 'ptr addrspace(2) @pixels').replace('0.375', '1.5')
+        declaration += f"""\n@pixels = internal addrspace(2) constant i64 {1 | 1 << 3 | 1 << 6 | 1 << 15}
+!air.sampler_states = !{{!9}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @pixels}}"""
+        between = 0.75 * (0.25 * 0 + 0.75 * 2) + 0.25 * (0.25 * 1 + 0.75 * 3)
+        self.check(self.evaluate(call, declaration, chroma=True), self.colour(9 / 16, between, 10 * between))
+
     def test_alpha_is_a_code_too(self):
         *rgb, _ = self.colour(9 / 16, 9 / 8, 9 / 4)
         self.check(self.evaluate(*self.READ, alpha=(2, -0.5)), (*rgb, 17.5))
