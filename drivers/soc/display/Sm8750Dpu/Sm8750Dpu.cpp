@@ -36,7 +36,9 @@
 #include <stdarg.h>
 #include "DpuSurvey.h"
 #include "DpuAhbVote.h"
+#if !SM8750_DPU_COMMAND_PANEL
 #include "DpuColdLink.h"
+#endif
 #include "DpuFlipKernel.h"
 #include "DpuPanel.h"
 #include "Sm8750DpuFlipClient.h"
@@ -504,6 +506,7 @@ void reportDsi(const Survey &s)
   }
 }
 
+#if !SM8750_DPU_COMMAND_PANEL
 // The link image the cold path writes (DpuColdLink.h), computed from the mode the boot chain runs, against the words the survey
 // just read (no load of its own): every word equal means the cold path reprograms exactly what the boot left.
 void reportColdImage(const Survey &s)
@@ -588,6 +591,8 @@ void reportColdWords(const Survey &s)
       noteWords(block, off, v, kDscRcWords + 2);
     }
 }
+
+#endif
 
 void reportSmmu(const SmmuSurvey &m)
 {
@@ -740,6 +745,9 @@ bool Sm8750Dpu::start(IOService *provider)
   setProperty("sm8750-dpu", gArgs.level, 32);
   mapSleepPages();
   setProperty("IOPlatformSleepAction", 90000u, 32);
+#if SM8750_DPU_COMMAND_PANEL
+  setProperty("IOPlatformPanicAction", 90000u, 32);   // the boot framebuffer on a panel that shows only what it is sent
+#endif
   dpuSlicesReadArgs();   // the survey may consult these options as soon as its thread runs
   thread_t t = nullptr;
   if (kernel_thread_start(&Sm8750Dpu::thread, this, &t) != KERN_SUCCESS) {
@@ -755,6 +763,12 @@ bool Sm8750Dpu::start(IOService *provider)
 IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4)
 {
   IOReturn result = kIOReturnUnsupported;
+#if SM8750_DPU_COMMAND_PANEL
+  if (name && name->isEqualTo("IOPlatformPanicAction")) {
+    if (uint32_t(uintptr_t(p1)) == kPEPanicBegin) flipCrash();
+    return kIOReturnSuccess;
+  }
+#endif
   if (flipFunction(name, p1, p2, &result)) return result;
   if (vsyncFunction(name, p1, &result)) return result;
   if (name && name->isEqualTo(kSm8750DpuScanoutFunction))
@@ -806,8 +820,10 @@ void Sm8750Dpu::run()
     reportDsc(s);
     reportIntfs(s);
     reportDsi(s);
+#if !SM8750_DPU_COMMAND_PANEL
     reportColdImage(s);
     reportColdWords(s);
+#endif
     if (const int m = s.dsiRead[0] ? matchMode(viewDsi(s.dsi[0]), true) : -1; m >= 0)
       __atomic_store_n(&gScanoutKbps, scanoutKbps(kModes[m]), __ATOMIC_RELEASE);
     scanoutBandwidth(__atomic_load_n(&gScanning, __ATOMIC_ACQUIRE));

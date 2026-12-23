@@ -37,4 +37,22 @@ uint32_t flipPendingUnderruns(bool clear);   // underruns acknowledged by the in
 void flipPanelBegin();
 void flipPanelEnd(bool paused);
 
+#if SM8750_DPU_COMMAND_PANEL
+// The picture's side of a DCS transfer (DpuCommandPanel.h's Link): the flips' lock is held from stop() and show() to resume() or dark().
+// Only after the flip ladder, which found the link.
+struct PanelLink {
+  bool stop();
+  void resume();
+  void dark();
+  bool show();
+  void setTeCount(uint32_t clocks);
+  // Around another CTL flush on the same path (the PCC's); the caller holds flipTransactionLock().
+  void beforeFlush();
+  void afterFlush();
+};
+// The kernel panics: the boot framebuffer on the panel. IOPlatformPanicAction comes on one CPU and before the kernel writes why it
+// panics: nothing here takes a lock, so the console is not turned on again if the desktop had taken the screen.
+void flipCrash();
+#endif
+
 }  // namespace sm8750dpu

@@ -13,6 +13,7 @@
 // the splash framebuffer, walked in its page tables: loads from the table memory the boot loader left, which XNU does not own.
 #pragma once
 #include <stdint.h>
+#include "DpuCommand.h"
 #include "DpuHw.h"
 
 namespace sm8750dpu {
@@ -332,7 +333,8 @@ void survey(Survey &s, Load load)
   if (s.clocks.readable) surveyDpu(s, load);
 }
 
-// The frame and line counters of INTF1/INTF2 only (the refresh measurement reads them twice): 4 loads.
+// The frame and line counters of INTF1/INTF2 only (the refresh measurement reads them twice): 4 loads. A command-mode panel's are its
+// tear check's read pointer: 1 load.
 struct Counters {
   uint32_t frame[2] = {0, 0}, line[2] = {0, 0};
 };
@@ -340,6 +342,12 @@ template <class Load>
 Counters readCounters(Load load)
 {
   Counters c;
+  if constexpr (kPanelCommand) {
+    const uint32_t pointer = load(command::kTearPointer);
+    c.frame[0] = pointer >> 16;
+    c.line[0] = pointer & 0xffffu;
+    return c;
+  }
   for (unsigned i = 0; i < 2; ++i) {
     const uint64_t b = kMdp + kIntfBase + kIntfStride * (i + 1);
     c.frame[i] = load(b + kIntfFrameCount);

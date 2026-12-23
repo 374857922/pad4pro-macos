@@ -1,10 +1,53 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Generate the immutable panel description, HiDPI render limits and SMMU window size."""
+"""Generate the immutable panel description, HiDPI render limits and SMMU window size.
+
+A capability [display.panel] does not state is left out of the header: the code that needs it does not compile for that board."""
 import json
 from pathlib import Path
 import sys
 import tomllib
+
+
+def packets(name, commands):
+    """DCS writes, each a length byte, then the DCS command and its parameters."""
+    return [f'constexpr uint8_t {name}[] = {{',
+            *('  ' + ', '.join(f'{b:#04x}' for b in [len(c), *c]) + ',' for c in commands), '};']
+
+
+def cold_start(panel):
+    """The supplies, reset and on-commands of a panel the driver itself starts from no power."""
+    power, on = panel['power'], panel['on_commands']
+    return [
+        f'constexpr char kPanelVddio[] = {json.dumps(power["vddio"])};',
+        f'constexpr unsigned kPanelVspGpio = {power["vsp_gpio"]}, kPanelVsnGpio = {power["vsn_gpio"]}, '
+        f'kPanelResetGpio = {power["reset_gpio"]};',
+        *(f'constexpr uint32_t {name}[3] = {{' + ', '.join(map(str, power[key])) + '};' for name, key in (
+            ('kPanelOnMs', 'on_ms'), ('kPanelResetMs', 'reset_ms'), ('kPanelOffMs', 'off_ms'))),
+        f'constexpr uint32_t kPanelDisplayOnMs = {power["display_on_ms"]}u;',
+        '// The on-commands: each a length byte, then the DCS command and its parameters.',
+        f'constexpr unsigned kPanelOnCount = {len(on)};', *packets('kPanelOn', on)]
+
+
+def command_mode(panel):
+    """What a command-mode panel is told over DCS: which panel answers, its refresh rate and its brightness."""
+    brightness = panel['brightness']
+    points = brightness['nits']
+    if points != sorted(points) or points[-1][0] != brightness['max'] or not points[0][0] < brightness['default'] < brightness['max']:
+        raise ValueError('[display.panel.brightness]: nits rise with the level and end at max; default lies between')
+    modes = panel['modes']
+    return [
+        'struct Identity { uint8_t reg, value; };',
+        'constexpr Identity kPanelIdentity[] = {' + ', '.join(f'{{{reg:#04x}, {value:#04x}}}' for reg, value in panel['identity']) + '};',
+        '// The DCS writes that take the panel to each of kModes, sent as one transaction.',
+        *(line for i, mode in enumerate(modes) for line in packets(f'kModeSwitch{i}', mode['switch'])),
+        'struct ModeSwitch { const uint8_t *commands; unsigned count; };',
+        'constexpr ModeSwitch kModeSwitch[] = {'
+        + ', '.join(f'{{kModeSwitch{i}, {len(mode["switch"])}}}' for i, mode in enumerate(modes)) + '};',
+        f'constexpr uint8_t kBrightnessCommand = {brightness["command"]:#04x};',
+        f'constexpr uint32_t kBrightnessDefault = {brightness["default"]}u;',
+        '// Luminance in 16.16 nits.', 'struct Luminance { uint32_t level, nits; };', 'constexpr Luminance kLuminance[] = {',
+        *(f'  {{{level}u, {round(nits * 65536)}u}},' for level, nits in points), '};']
 
 
 def generate(board):
@@ -14,7 +57,7 @@ def generate(board):
     links = panel['links']
     dsc = panel['dsc']
     power = panel['power']
-    on = panel['on_commands']
+    command = {'video': False, 'command': True}[panel['mode']]
     hidpi = display['hidpi']
     gop = tomllib.loads(board.with_name('gop.toml').read_text())['arm-io']['gop-display']
     geometry = gop['u32']
@@ -43,8 +86,9 @@ def generate(board):
 
     lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once',
              '#include <stdint.h>', f'#define ERHAI_DPU_PANEL_NAME {json.dumps(panel["model"])}',
-             'namespace sm8750dpu {']
+             f'#define SM8750_DPU_COMMAND_PANEL {int(command)}', 'namespace sm8750dpu {']
     lines.append(f'constexpr unsigned kPanelLinks = {links};')
+    lines.append(f'constexpr bool kPanelCommand = {"true" if command else "false"};')
     for name, field in [('kPanelWidth', 'width'), ('kPanelHeight', 'height'), ('kSplashStride', 'stride')]:
         lines.append(f'constexpr uint32_t {name} = {geometry["framebuffer-" + field]};')
     for name, field in [('kSplash', 'base'), ('kSplashBytes', 'size')]:
@@ -67,20 +111,8 @@ def generate(board):
         f'constexpr uint32_t kSliceHeight = {dsc["slice"][1]}u;',
         f'constexpr uint32_t kSlicesPerLink = {dsc["slices_per_link"]}u;',
         f'constexpr bool kDscBlockPrediction = {"true" if dsc["block_prediction"] else "false"};',
-        f'constexpr char kPanelVddio[] = {json.dumps(power["vddio"])};',
-        f'constexpr unsigned kPanelVspGpio = {power["vsp_gpio"]}, kPanelVsnGpio = {power["vsn_gpio"]}, '
-        f'kPanelResetGpio = {power["reset_gpio"]};',
-        'constexpr uint32_t kPanelOnMs[3] = {' + ', '.join(map(str, power['on_ms'])) + '};',
-        'constexpr uint32_t kPanelResetMs[3] = {' + ', '.join(map(str, power['reset_ms'])) + '};',
-        'constexpr uint32_t kPanelOffMs[3] = {' + ', '.join(map(str, power['off_ms'])) + '};',
         *(f'constexpr uint32_t {name} = {power[key]}u;' for name, key in (
-            ('kPanelSleepOutMs', 'sleep_out_ms'), ('kPanelDisplayOnMs', 'display_on_ms'),
-            ('kPanelDisplayOffMs', 'display_off_ms'), ('kPanelSleepInMs', 'sleep_in_ms'))),
-        '// The on-commands: each a length byte, then the DCS command and its parameters.',
-        f'constexpr unsigned kPanelOnCount = {len(on)};',
-        'constexpr uint8_t kPanelOn[] = {',
-        *('  ' + ', '.join(f'{b:#04x}' for b in [len(c), *c]) + ',' for c in on),
-        '};',
+            ('kPanelSleepOutMs', 'sleep_out_ms'), ('kPanelDisplayOffMs', 'display_off_ms'), ('kPanelSleepInMs', 'sleep_in_ms'))),
         'struct Mode { unsigned hz, hfp, hsync, hbp, vfp, vsync, vbp; };',
         'constexpr Mode kModes[] = {',
     ]
@@ -88,7 +120,8 @@ def generate(board):
         hfp, hsync, hbp = mode['horizontal_per_link']
         row = (mode['hz'], links * hfp, links * hsync, links * hbp, *mode['vertical'])
         lines.append('  {' + ', '.join(map(str, row)) + '},')
-    return '\n'.join([*lines, '};', '} // namespace sm8750dpu', ''])
+    lines += ['};', *(command_mode(panel) if command else cold_start(panel))]
+    return '\n'.join([*lines, '} // namespace sm8750dpu', ''])
 
 
 if __name__ == '__main__':

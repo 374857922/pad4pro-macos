@@ -40,7 +40,7 @@ using namespace slices;
 
 constexpr uint8_t kDcsDisplayOff = 0x28, kDcsSleepIn = 0x10, kDcsSleepOut = 0x11, kDcsDisplayOn = 0x29;
 constexpr uint32_t kCtrlEnable = 1u, kCtrlVideo = 1u << 1, kCtrlCommand = 1u << 2;
-constexpr uint32_t kStatusDmaBusy = 1u << 1, kStatusVideoBusy = 1u << 3;
+constexpr uint32_t kStatusDmaBusy = 1u << 1, kStatusPictureBusy = 1u << 2, kStatusVideoBusy = 1u << 3;   // dsi.xml STATUS0
 constexpr uint32_t kCtrlRun = kCtrlEnable | kCtrlVideo | kCtrlCommand;
 constexpr uint32_t kIntDmaDone = 1u, kIntEnables = 0xa222aa02u;   // the odd (enable) bits PeripheralIO keeps; bit 0 = CMD_DMA_DONE
 constexpr uint32_t kTpgFifo = 0x30006u;
@@ -85,7 +85,7 @@ inline bool dcsAllowed(uint8_t c) { return c == kDcsDisplayOff || c == kDcsSleep
 // byte 2 << 8 | header byte 1 (a short write: the command and its parameter; a long write: the word count), the long payload
 // after it with 0xff to the word, the DMA length that many bytes; an odd word count padded with a zero word for the FIFO.
 struct Packet {
-  static constexpr unsigned kMaxWords = 8;   // a long write of up to 24 bytes
+  static constexpr unsigned kMaxWords = kPanelCommand ? 14 : 8;   // the board's longest transaction
   uint32_t words[kMaxWords] = {};
   unsigned count = 0;
   uint32_t bytes = 0;
@@ -210,7 +210,7 @@ Sent sendPacket(Io &io, const Packet &pk, uint8_t command, const Options &o, boo
     if (*s.why) return s;
   }
   const uint64_t busyStart = io.nowUs();
-  const uint32_t busy = kStatusDmaBusy | (commandOnly ? kStatusVideoBusy : 0);
+  const uint32_t busy = kStatusDmaBusy | (commandOnly ? kStatusVideoBusy : 0) | (kPanelCommand ? kStatusPictureBusy : 0);
   for (unsigned l = 0; l < kPanelLinks; ++l)
     while ((s.before[l].status = io.rd(dsiReg(l, kDsiStatus0))) & busy) {
       if (io.nowUs() - busyStart >= kDmaBusyTimeoutUs) {
@@ -259,7 +259,8 @@ Sent sendPacket(Io &io, const Packet &pk, uint8_t command, const Options &o, boo
       }
       if (s.done[0] && (kPanelLinks == 1 || s.done[1])) break;
       if (io.nowUs() - t0 >= kDmaDoneTimeoutUs) break;
-      io.sleepMs(1);
+      if (kPanelCommand) io.delayUs(20);   // microseconds, and the next frame waits for it
+      else io.sleepMs(1);
     }
     s.doneUs = uint32_t(io.nowUs() - t0);
   }

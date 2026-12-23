@@ -249,7 +249,8 @@ class KernelHw {
     attached = r == kIOReturnSuccess;
     note("vsync: SPI %u (INTID %u, level) %s (%#x): readback %#x (group 1 %u, enabled %u, edge %u, priority %#x), router %#llx; %s",
          flip::kSpiMdss, id, attached ? "attached" : "NOT attached", r, rb, rb & 1, (rb >> 1) & 1, (rb >> 2) & 1, (rb >> 8) & 0xff,
-         (unsigned long long)line.router, attached ? "INTF1's vsync wakes a latch wait, enabled only while a flush is pending"
+         (unsigned long long)line.router, attached ? (kPanelCommand ? "the panel's TE, a frame's start and its end wake a latch wait"
+                                                                  : "INTF1's vsync wakes a latch wait, enabled only while a flush is pending")
                                                    : "CTL_FLUSH polled instead");
   }
   uint64_t deadCount = 0;   // the SPI's entries when it was declared lost: any entry since is a delivered interrupt again
@@ -468,6 +469,12 @@ volatile bool gPanelPaused;        // under gLock: no flips or watch while timin
 sm8750irq::Waiter gWatch;           // the watch thread's wake-up: a surface came on the panel
 IOService *gOwner;
 
+// The interrupt words from the handler and the callers of vsyncFunction, both under gIntrLock.
+void storeEnable(uint32_t v, uintptr_t mdss = gHw.mdss)
+{
+  flip::intrEnable([mdss](uint64_t pa, uint32_t w) { wr32(mdss + uintptr_t(pa - kMdss), w); }, v);
+}
+
 void KernelHw::handler(void *context)
 {
   const uint64_t irqTs = mach_absolute_time();
@@ -477,6 +484,10 @@ void KernelHw::handler(void *context)
   dsb();
   if (bits) {
     __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
+#if SM8750_DPU_COMMAND_PANEL
+    if (bits & gFlipper.link.doneIrq()) gFlipper.link.finished();
+    else if (gFlipper.link.overdue()) gWatch.kick();
+#endif
     if (bits & flip::kVsyncIntf1) {
       IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
       if (lock) IOSimpleLockLock(lock);
@@ -485,7 +496,7 @@ void KernelHw::handler(void *context)
       gVsyncTimeAbs = irqTs;
       if (gFlipper.vblank.onVsyncIrq()) {
         gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        wr32(h->mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        storeEnable(gFlipper.intrEn, h->mdss);
         dsb();
       }
       Sm8750DpuVsyncCallback cb = gVsyncCallback;
@@ -599,7 +610,7 @@ void flipPanelBegin()
     gHw.withIntrLock([] {
       if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready) {
         gFlipper.intrEn &= ~flip::kVsyncIntf1;
-        wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        storeEnable(gFlipper.intrEn);
         dsb();
       }
     });
@@ -617,6 +628,40 @@ void flipPanelEnd(bool paused)
     gWatch.kick();
   }
 }
+
+#if SM8750_DPU_COMMAND_PANEL
+bool PanelLink::stop()
+{
+  IOLockLock(gLock);
+  if (gFlipper.link.ready() && gFlipper.link.stop(gFlipper.wholeFlush())) return true;
+  IOLockUnlock(gLock);
+  return false;
+}
+void PanelLink::resume()
+{
+  gFlipper.link.resume();
+  IOLockUnlock(gLock);
+}
+void PanelLink::dark()
+{
+  gFlipper.link.dark = true;
+  IOLockUnlock(gLock);
+}
+bool PanelLink::show()
+{
+  IOLockLock(gLock);
+  const bool sent = gFlipper.link.show(gFlipper.wholeFlush());
+  return gFlipper.link.stop(gFlipper.wholeFlush()) && sent;
+}
+void PanelLink::setTeCount(uint32_t clocks) { gFlipper.link.setTeCount(clocks); }
+void PanelLink::beforeFlush() { gFlipper.beforeFlush(gFlipper.programmed); }
+void PanelLink::afterFlush() { gFlipper.afterFlush(); }
+
+void flipCrash()
+{
+  if (gHw.mdss) gFlipper.crashToBoot();
+}
+#endif
 
 bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result)
 {
@@ -683,7 +728,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
           if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
             gFlipper.vblank.enabled = false;
             gFlipper.intrEn &= ~flip::kVsyncIntf1;
-            wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+            storeEnable(gFlipper.intrEn);
             dsb();
           }
         }
@@ -692,9 +737,9 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
         const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffDelayMs * kModes[0].hz / 1000;   // the panel runs its first mode
         gFlipper.vblankKeepFrames = frames;
         if (live && gFlipper.vblank.activity(frames)) {
-          wr32(gHw.mdss + uintptr_t(kMdp + flip::kTopIntrClear - kMdss), flip::kVsyncIntf1);
+          flip::intrClear([](uint64_t pa, uint32_t w) { wr32(gHw.mdss + uintptr_t(pa - kMdss), w); }, flip::kVsyncIntf1);
           gFlipper.intrEn |= flip::kVsyncIntf1;
-          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+          storeEnable(gFlipper.intrEn);
           dsb();
         }
         break;
@@ -705,7 +750,7 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
         if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
           gFlipper.vblank.enabled = false;
           gFlipper.intrEn &= ~flip::kVsyncIntf1;
-          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+          storeEnable(gFlipper.intrEn);
           dsb();
         }
         break;

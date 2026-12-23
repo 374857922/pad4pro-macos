@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Sm8750Dpu B1b: zero-copy scanout (docs/drivers/dpu.md sections 4.2 and 8). The pipes the boot loader left scanning the boot
 // framebuffer (the B1a survey's path) are pointed at another buffer by their source address and stride alone, with one CTL flush; the
-// hardware latches the new values at the next frame start (video mode: no START) and CTL_FLUSH reads back 0 for the pipes' bits once
-// it did. Below 4 GiB nothing of XNU's: a surface is reached through the DPU's SMMU bank (DpuSmmu.h).
+// hardware latches the new values at the next frame start and CTL_FLUSH reads back 0 for the pipes' bits once it did. A video-mode
+// panel's frames start by themselves; what starts a command-mode panel's is DpuCommand.h's. Below 4 GiB nothing of XNU's: a surface is reached
+// through the DPU's SMMU bank (DpuSmmu.h).
 //
 // Portable (host tests in tests/dpu_flip_host.cpp): the hardware is an Hw object (the kernel's is in DpuFlip.cpp):
 //   uint32_t rd(uint64_t pa); void wr(uint64_t pa, uint32_t v); void barrier()   MDSS/DPU registers (physical addresses)
@@ -39,6 +40,7 @@
 #include <stdio.h>
 #endif
 #include "DpuClean.h"
+#include "DpuCommand.h"
 #include "DpuCursor.h"
 #include "DpuSmmu.h"
 #include "DpuCadence.h"
@@ -52,7 +54,6 @@ namespace flip {
 // ------------------------------------------------------------------------------------------------------------------ facts
 // TOP0 interrupts (msm dpu_hw_interrupts: INTR_EN +0x10, INTR_STATUS +0x14, INTR_CLEAR +0x18; the status latches whether or not the
 // bit is enabled, msm clears every set bit and masks by the enable afterwards): INTF1 vsync 27, underruns INTF1 26 / INTF2 28.
-constexpr uint32_t kTopIntrClear = 0x018;
 constexpr uint32_t kVsyncIntf1 = 1u << 27, kUnderrunBits = 1u << 26 | 1u << 28;
 // MDSS HW_INTR_STATUS bit 0: the DPU (its hwirq 0); the MDSS line is GIC SPI 83, level high (DT display-subsystem@ae00000).
 constexpr uint32_t kMdssIntrMdp = 1u << 0;
@@ -64,14 +65,45 @@ constexpr uint32_t kRowAlign = 64;                 // rows and offsets: multiple
 // Linux drm/msm dpu_encoder_phys.h KICKOFF_TIMEOUT_MS (dpu_encoder_phys_vid_wait_for_tx_complete).
 constexpr uint32_t kLatchTimeoutMs = 84;
 
+// The word of the interrupts below: TOP0's INTR. A command-mode panel has no INTF vsync: there bit 27 stands for the read pointer of its
+// tear check, at the start of the panel's next frame, and bit 0 for the CTL's frame start, each from a register of its own.
+constexpr uint32_t kFrameStart = 1u;
+template <class Rd>
+uint32_t intrWord(Rd rd, uint32_t top, uint32_t top2, uint64_t tear)
+{
+  uint32_t v = rd(kMdp + top);
+  if constexpr (kPanelCommand)
+    v = (v & ~(kVsyncIntf1 | kFrameStart)) | (rd(kMdp + top2) & command::kStartBits ? kFrameStart : 0) |
+        (rd(tear) & command::kReadPointer ? kVsyncIntf1 : 0);
+  return v;
+}
+template <class Rd>
+uint32_t intrStatus(Rd rd) { return intrWord(rd, kTopIntrStatus, kTopIntr2Status, command::kTearIntrStatus); }
+template <class Rd>
+uint32_t intrEnabled(Rd rd) { return intrWord(rd, kTopIntrEn, kTopIntr2En, command::kTearIntrEn); }
+template <class Wr>
+void intrWrite(Wr wr, uint32_t v, uint32_t top, uint32_t top2, uint64_t tear)
+{
+  if constexpr (kPanelCommand) {
+    wr(tear, v & kVsyncIntf1 ? command::kReadPointer : 0);
+    wr(kMdp + top2, v & kFrameStart ? command::kStartBits : 0);
+    v &= ~(kVsyncIntf1 | kFrameStart);
+  }
+  wr(kMdp + top, v);
+}
+template <class Wr>
+void intrEnable(Wr wr, uint32_t v) { intrWrite(wr, v, kTopIntrEn, kTopIntr2En, command::kTearIntrEn); }
+template <class Wr>
+void intrClear(Wr wr, uint32_t v) { intrWrite(wr, v, kTopIntrClear, kTopIntr2Clear, command::kTearIntrClear); }
+
 // The SPI handler: what the MDSS line carries now. Clears the DPU's enabled status bits (the line drops) and returns them; 0 is a
 // stray (the caller's storm guard counts it).
 template <class Rd, class Wr>
 uint32_t serviceIrq(Rd rd, Wr wr)
 {
   if (!(rd(kMdss + kMdssIntrStatus) & kMdssIntrMdp)) return 0;
-  const uint32_t mine = rd(kMdp + kTopIntrStatus) & rd(kMdp + kTopIntrEn);
-  if (mine) wr(kMdp + kTopIntrClear, mine);
+  const uint32_t mine = intrStatus(rd) & intrEnabled(rd);
+  if (mine) intrClear(wr, mine);
   return mine;
 }
 
@@ -91,7 +123,7 @@ struct FlipPath {
   PipeState pipe[4];
   unsigned rects = 0;
   bool alpha = false;         // a rect's format uses per-pixel alpha: cleared while a surface is shown
-  bool counter = false;       // INTF1's frame counter runs
+  bool counter = false;       // INTF1's frame counter moves with every latch
   uint64_t ctlPa() const { return kMdp + kCtlBase + kCtlStride * unsigned(ctl); }
   uint64_t flushPa() const { return ctlPa() + kCtlFlush; }
 };
@@ -105,9 +137,9 @@ inline FlipPath flipPath(const Survey &s, uint32_t flushOverride)
   const Path p = viewPath(s);
   f.ctl = p.ctl;
   f.alpha = p.alpha;
-  f.counter = viewIntf(s.intfs[1]).frameCounter;
+  f.counter = !kPanelCommand && viewIntf(s.intfs[1]).frameCounter;
   if (p.ctl < 0) f.why = "no CTL drives INTF1/INTF2";
-  else if (!p.view.video) f.why = "the CTL is in command mode (a flip there needs START)";
+  else if (kPanelCommand ? p.view.video : !p.view.video) f.why = kPanelCommand ? "the CTL is in video mode" : "the CTL is in command mode (a flip there needs START)";
   else if (!p.splashRects) f.why = "no pipe fetches the boot framebuffer";
   else if (!p.flippable) f.why = "the boot framebuffer's pipes need more than an address change ('BGRA' linear, boot stride)";
   else if (!p.stagedOk) f.why = "a pipe of the boot framebuffer is not staged in the CTL's mixers";
@@ -353,10 +385,22 @@ struct Stats {
   }
 };
 
+// The sender of a command-mode panel's frames, nothing on a video-mode one.
+template <class Hw, bool = kPanelCommand>
+struct LinkOf {
+  using Type = command::Link<Hw>;
+};
+template <class Hw>
+struct LinkOf<Hw, false> {
+  struct Type {
+    constexpr explicit Type(Hw &) {}
+  };
+};
+
 template <class Hw>
 class Flipper {
  public:
-  constexpr explicit Flipper(Hw &h) : hw(h) {}   // constant-initialized as a kernel global: no static constructor
+  constexpr explicit Flipper(Hw &h) : hw(h), link(h) {}   // constant-initialized as a kernel global: no static constructor
 
   Hw &hw;
   Config cfg;
@@ -397,6 +441,7 @@ class Flipper {
   uint64_t backingBytes[smmu::kSlots] = {};
   uint64_t cursorBackingBytes[smmu::kCursorSlots] = {};
   uint64_t *pages = nullptr;   // kSlotPages entries, the caller's (kSlotPages * 8 bytes: not in the kext's __DATA)
+  [[no_unique_address]] typename LinkOf<Hw>::Type link;
 
   void invalidateCleanEpochs()
   {
@@ -409,22 +454,27 @@ class Flipper {
   }
 
   // --------------------------------------------------------------------------------------------- the interrupt enables
+  uint32_t irqStatus() { return intrStatus([this](uint64_t pa) { return hw.rd(pa); }); }
+  void irqEnable(uint32_t v) { intrEnable([this](uint64_t pa, uint32_t w) { hw.wr(pa, w); }, v); }
+  void irqClear(uint32_t v) { intrClear([this](uint64_t pa, uint32_t w) { hw.wr(pa, w); }, v); }
   void writeEn(uint32_t v)
   {
     hw.withIntrLock([&] {
       intrEn = v;
-      hw.wr(kMdp + kTopIntrEn, v);
+      irqEnable(v);
       hw.barrier();
     });
   }
+  // A command-mode frame's end is looked at from the vsync interrupt (overdue()): it stays on for longer than the wait for one.
+  static constexpr uint32_t kSendFrames = kPanelCommand ? command::kDoneTimeoutMs * kModes[0].hz / 1000 + 2 : 0;
   void vsyncOn()
   {
     hw.vsyncArm();   // first: an interrupt right after the enable already counts
     hw.withIntrLock([&] {
-      if (vblank.beginFlip(vblankKeepFrames)) {
-        hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
+      if (vblank.beginFlip(vblankKeepFrames > kSendFrames ? vblankKeepFrames : kSendFrames)) {
+        irqClear(kVsyncIntf1);
         intrEn |= kVsyncIntf1;
-        hw.wr(kMdp + kTopIntrEn, intrEn);
+        irqEnable(intrEn);
         hw.barrier();
       }
     });
@@ -434,8 +484,8 @@ class Flipper {
     hw.withIntrLock([&] {
       if (vblank.endFlip()) {
         intrEn &= ~kVsyncIntf1;
-        hw.wr(kMdp + kTopIntrEn, intrEn);
-        hw.wr(kMdp + kTopIntrClear, kVsyncIntf1);
+        irqEnable(intrEn);
+        irqClear(kVsyncIntf1);
         hw.barrier();
       }
     });
@@ -443,15 +493,41 @@ class Flipper {
   // Underrun bits since the last call (the raw status, and what the handler cleared), cleared.
   uint32_t underruns()
   {
-    const uint32_t bits = (hw.rd(kMdp + kTopIntrStatus) | hw.takeIrqBits()) & kUnderrunBits;
+    const uint32_t bits = (irqStatus() | hw.takeIrqBits()) & kUnderrunBits;
     if (bits) {
       ++st.cleanUnderruns;
-      hw.wr(kMdp + kTopIntrClear, bits);
+      irqClear(bits);
     }
     return bits;
   }
   uint32_t fsr() { return smmuOn ? hw.smmuRd(plan.cb + smmu::kFsr) : 0; }
-  uint32_t frames() { return hw.rd(kMdp + kIntfBase + kIntfStride + kIntfFrameCount); }
+  uint32_t frames()
+  {
+    if constexpr (kPanelCommand) return link.frames();
+    else return hw.rd(kMdp + kIntfBase + kIntfStride + kIntfFrameCount);
+  }
+
+  // ------------------------------------------------------------------------------------- around a flush (DpuCommand.h)
+  uint32_t wholeFlush() const { return path.flushMask | (cursorReady ? cursor::flushMask({}, false, {}) : 0u); }
+  void beforeFlush(const Target &next)
+  {
+    if constexpr (kPanelCommand) link.prepare(!next.surface, wholeFlush());
+  }
+  void afterFlush()
+  {
+    if constexpr (kPanelCommand) link.commit(!programmed.surface);
+  }
+  // The latch of mask; a frame that never started is sent the automatic way.
+  Latch waitFlushed(uint64_t beforeSeq, uint32_t mask)
+  {
+    Latch l = waitLatch(beforeSeq, mask);
+    if constexpr (kPanelCommand)
+      if (!l.ok && link.demand) {
+        link.fallBack(mask | pendingFlushMask);
+        l = waitLatch(beforeSeq, mask);
+      }
+    return l;
+  }
 
   // ------------------------------------------------------------------------------------------------- program and latch
   // Vertical downscaling raises the per-pipe clock floor by src_h / dst_h (Linux dpu_plane.c _dpu_plane_calc_clk and
@@ -525,7 +601,7 @@ class Flipper {
         l.ok = true;
         const uint64_t seqNow = hw.lastVsyncSeq();
         const uint64_t tsNow = hw.lastVsyncAbs();
-        if (tsNow && (l.irqs > 0 || seqNow != beforeSeq)) {
+        if (tsNow && ((!kPanelCommand && l.irqs > 0) || seqNow != beforeSeq)) {
           l.latchTimeAbs = tsNow;
           l.latchSeq = seqNow;
         }
@@ -539,7 +615,7 @@ class Flipper {
       if (woke) {
         ++l.irqs;
         hw.irqDelivered();
-      } else if (live && hw.nowUs() - before >= 10000 && (hw.rd(kMdp + kTopIntrStatus) & intrEn & kVsyncIntf1)) {
+      } else if (live && hw.nowUs() - before >= 10000 && (irqStatus() & intrEn & kVsyncIntf1)) {
         hw.irqMiss();   // the vsync is pending with its enable on and the handler never cleared it: the interrupt was lost
       }
     }
@@ -557,6 +633,7 @@ class Flipper {
     if (baseNext && nextBaseSlot >= 0) slots.pending = nextBaseSlot;
     if (curNext && nextCurSlot >= 0) cursorSlots.pending = nextCurSlot;
     const uint64_t beforeSeq = hw.lastVsyncSeq();
+    beforeFlush(baseNext ? *baseNext : programmed);
     vsyncOn();
     if (baseNext) programBase(*baseNext);
     if (curNext && curFlush) {
@@ -568,7 +645,8 @@ class Flipper {
     hw.barrier();
     hw.wr(path.flushPa(), mask);
     hw.barrier();
-    Latch l = waitLatch(beforeSeq, mask);
+    afterFlush();
+    Latch l = waitFlushed(beforeSeq, mask);
     l.waited = true;
     vsyncOff();
     if (l.ok) {
@@ -589,9 +667,11 @@ class Flipper {
   Latch flushTo(const Target &t)
   {
     const uint64_t beforeSeq = hw.lastVsyncSeq();
+    beforeFlush(t);
     vsyncOn();
     program(t);
-    Latch l = waitLatch(beforeSeq, path.flushMask);
+    afterFlush();
+    Latch l = waitFlushed(beforeSeq, path.flushMask);
     l.waited = true;
     vsyncOff();
     if (l.ok) {
@@ -702,15 +782,21 @@ class Flipper {
     hw.note(kPanelLinks == 2 ? "hardware cursor (DMA4+DMA5): %s" : "hardware cursor (DMA4): %s", cursorReady ? "ready" : "unsupported topology");
     foundIntrEn = hw.rd(kMdp + kTopIntrEn);
     writeEn(0);
-    hw.wr(kMdp + kTopIntrClear, 0xffffffffu);
+    irqClear(0xffffffffu);
     hw.barrier();
+    if constexpr (kPanelCommand)
+      if (const char *why = link.begin(unsigned(path.ctl))) {
+        hw.note("B1b: not flippable: %s", why);
+        return false;
+      }
     mdssBefore = hw.rd(kMdss + kMdssIntrStatus);
     const uint32_t f0 = frames();
     hw.sleepMs(20);
-    const uint32_t status = hw.rd(kMdp + kTopIntrStatus), f1 = frames();
+    const uint32_t status = irqStatus(), f1 = frames();
     rawLatch = (status & kVsyncIntf1) != 0;
-    hw.wr(kMdp + kTopIntrClear, status);
+    irqClear(status);
     baseEn = rawLatch ? 0 : kUnderrunBits;
+    if constexpr (kPanelCommand) baseEn |= kFrameStart | link.doneIrq();
     if (baseEn) writeEn(baseEn);
     char list[64];
     size_t n = 0;
@@ -1315,6 +1401,8 @@ class Flipper {
   // The watch while a surface is shown (the caller's thread, every cfg.watchS): faults and underruns told. Also the summary.
   void watch()
   {
+    if constexpr (kPanelCommand)
+      if (link.overdue()) link.settle(wholeFlush());
     if (state == State::ready && (slots.shown >= 0 || cursorSlots.shown >= 0)) {
       noteSmmuFault("while a surface was shown");
       if (const uint32_t u = underruns()) noteUnderrun(u, "while a surface was shown");
@@ -1410,6 +1498,20 @@ class Flipper {
               (unsigned long long)(st.cursorCleans ? st.cursorCleanUs / st.cursorCleans : 0));
     st.windowStartUs = now;
     st.windowFlips = st.windowRefused = 0;
+  }
+
+  // A crash: the boot framebuffer on a command-mode panel, sent automatically. On the crashing CPU, the others stopped: no lock,
+  // no wait for a latch. Nothing when the panel is off or still as the boot loader left it. True: it shows.
+  bool crashToBoot()
+    requires(kPanelCommand)
+  {
+    if (!link.ready() || link.dark) return false;
+    link.crashWait();
+    programmedValid = false;
+    programBase(Target{});
+    if (cursorReady) cursor::program(hw, path.ctlPa(), {}, false, {}, cursorDefaults);
+    link.crashShow(wholeFlush());
+    return true;
   }
 
   // ------------------------------------------------------------------------------------------------------- the safety

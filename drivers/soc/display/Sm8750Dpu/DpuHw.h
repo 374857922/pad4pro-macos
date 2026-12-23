@@ -45,8 +45,8 @@ constexpr uint32_t kMdssHwVersion = 0x00, kMdssIntrStatus = 0x10;   // msm msm_m
 // ---------------------------------------------------------------------------------------------------------------- DPU top
 // (msm dpu_hwio.h, the 7xxx interrupt set of dpu_hw_interrupts.c)
 constexpr uint32_t kTopIntfSel = 0x004, kTopIntr2En = 0x008, kTopIntr2Status = 0x00c, kTopIntrEn = 0x010, kTopIntrStatus = 0x014,
-                   kTopSplitEn = 0x2f4, kTopSplitUpper = 0x2f8, kTopSplitLower = 0x3f0, kTopDanger = 0x360, kTopSafe = 0x364,
-                   kTopVsyncSel = 0x414, kTopDceSel = 0x450, kTopDpPhyIntfSel = 0x460;
+                   kTopIntrClear = 0x018, kTopIntr2Clear = 0x02c, kTopSplitEn = 0x2f4, kTopSplitUpper = 0x2f8,
+                   kTopSplitLower = 0x3f0, kTopDanger = 0x360, kTopSafe = 0x364, kTopVsyncSel = 0x414, kTopDceSel = 0x450, kTopDpPhyIntfSel = 0x460;
 // TOP0 INTR bits (msm catalog): INTF0 underrun 24 / vsync 25, INTF1 26/27, INTF2 28/29, INTF3 30/31; PINGPONG0..3 done 8..11.
 constexpr unsigned kIntrIntfUnderrun[4] = {24, 26, 28, 30}, kIntrIntfVsync[4] = {25, 27, 29, 31};
 

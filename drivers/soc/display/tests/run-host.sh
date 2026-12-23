@@ -138,6 +138,12 @@ $CXX_BIN -std=c++20 -O2 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_flip_host.cpp" -o "$OUT/dpu_flip_host"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/dpu_flip_host"
 
+mkdir -p "$OUT/command-panel"
+python3 drivers/soc/display/dpu/board-header.py drivers/soc/display/tests/command-panel/board.toml "$OUT/command-panel/ErhaiDpuBoard.h"
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT/command-panel" -I"drivers/soc/display/Sm8750Dpu" \
+  "drivers/soc/display/Sm8750Dpu/tests/dpu_command_host.cpp" -o "$OUT/dpu_command_host"
+"$OUT/dpu_command_host"
+
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_refresh_host.cpp" -o "$OUT/dpu_refresh_host"
 "$OUT/dpu_refresh_host"
