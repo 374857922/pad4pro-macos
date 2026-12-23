@@ -129,7 +129,7 @@ Purgeable setPurgeable(Device *, const Allocation &allocation, Purgeable wanted)
     const tu_device_memory *memory = tu_device_memory_from_handle(allocation.memory);
     const tu_bo *bo = memory->lazy ? memory->lazy_vma.kgsl.virtual_bo : memory->bo;
     GpuBoState state = {.handle = tu_darwin_handle(bo), .state = uint32_t(wanted)};
-    return kernel::call(GpuMethodBoState, state, &state) == KERN_SUCCESS ? Purgeable(state.state) : Purgeable::Keep;
+    return kernel::call(GpuMethodBoState, state, &state) == KERN_SUCCESS ? Purgeable(state.state) : Purgeable::Empty;
 }
 
 }  // namespace adreno

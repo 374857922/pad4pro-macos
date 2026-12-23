@@ -182,8 +182,10 @@ static kern_return_t call(uint32_t method, const char *in, size_t inBytes, void 
         Bo *bo = const_cast<Bo *>(byHandle(handle));
         if (!bo || bo->closed || bo->source != GpuBoNew)
             return kIOReturnBadArgument;
-        const uint32_t before = bo->state;
-        bo->state = reinterpret_cast<const GpuBoState *>(in)->state;
+        const uint32_t before = bo->state, state = reinterpret_cast<const GpuBoState *>(in)->state;
+        if (state == GpuBoKeep && before == GpuBoEmpty && liveBytes() + bo->bytes > budget)
+            return kIOReturnNoMemory;
+        bo->state = state;
         *static_cast<GpuBoState *>(out) = {handle, before};
         return KERN_SUCCESS;
     }

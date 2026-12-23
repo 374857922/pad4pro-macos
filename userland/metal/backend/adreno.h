@@ -46,7 +46,8 @@ kern_return_t importSurface(Device *, uint32_t surfaceID, Allocation *);
 kern_return_t importPages(Device *, void *pages, VkDeviceSize bytes, Allocation *);
 void free(Device *, const Allocation &);
 enum class Purgeable : uint8_t { Keep, Volatile, Empty };
-// The state it was in: always Keep for an allocation that shares its memory. Not for imports.
+// The state it was in: always Keep for an allocation that shares its memory. Empty, and still so, when there is no memory for it to Keep.
+// Not for imports.
 Purgeable setPurgeable(Device *, const Allocation &, Purgeable);
 
 // ---- the heap of shader_abi.h

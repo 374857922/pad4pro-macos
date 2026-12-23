@@ -108,6 +108,12 @@ static void largeAllocationsAreTheKernels(Queue *queue) {
     CHECK(bo->iova == a.address && !a.offset && !a.contents && bo->flags == GpuBoNoCpu);
     CHECK(setPurgeable(device, a, Purgeable::Volatile) == Purgeable::Keep && bo->state == GpuBoVolatile);
     CHECK(setPurgeable(device, a, Purgeable::Keep) == Purgeable::Volatile);
+    CHECK(setPurgeable(device, a, Purgeable::Empty) == Purgeable::Keep);
+    fake::budget = fake::liveBytes();
+    for (int i = 0; i < 2; i++)                        // no memory to come back to, and no harm in asking
+        CHECK(setPurgeable(device, a, Purgeable::Keep) == Purgeable::Empty && bo->state == GpuBoEmpty);
+    fake::budget = UINT64_MAX;
+    CHECK(setPurgeable(device, a, Purgeable::Keep) == Purgeable::Empty && setPurgeable(device, a, Purgeable::Keep) == Purgeable::Keep);
 
     fake::finishAtOnce(false);
     VkCommandBuffer buffer = commands();

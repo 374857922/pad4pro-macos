@@ -122,6 +122,7 @@ NSError *commandBufferError(MTLCommandBufferError code, NSString *text) {
         if (vkEndCommandBuffer(segment.commands) != VK_SUCCESS) [self failWithoutMemoryFor:@"commands"];
     }
     if (_upkeep.lacksMemory()) [self failWithoutMemoryFor:@"arguments"];
+    _hazards.forEach([&](AdrenoMemory *memory, bool) { if (memory->_givenUp) [self failWithoutMemoryFor:@"a resource that was purgeable"]; });
     // From here until it is done, and no longer, or their owners would find no surface free for the next frame.
     _hazards.forEach([](AdrenoMemory *memory, bool) { if (memory->_surface) IOSurfaceIncrementUseCount(memory->_surface); });
 }

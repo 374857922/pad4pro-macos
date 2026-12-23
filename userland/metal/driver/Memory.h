@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
     std::atomic<uint64_t> _place;                      // in the last HazardTable to have seen it
     bool _tracked;
     bool _memoryless;                                  // see takeMemoryless:
+    bool _givenUp;                                     // made purgeable, and there was no memory to undo that with
     IOSurfaceRef _Nullable _surface;                   // whose memory this is, and other processes' too
 }
 + (nullable instancetype)allocate:(NSUInteger)bytes
