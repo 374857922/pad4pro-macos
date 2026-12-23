@@ -88,6 +88,11 @@ static void budget()
 {
     Rig rig(UINT64_C(4)<<20,UINT64_C(1)<<20);
     Client app(rig),server(rig,"server",true);
+    GpuInfo info;
+    rig.device.info(app.c,&info);
+    CHECK(info.budget_bytes==UINT64_C(3)<<20);         /* what it can have */
+    rig.device.info(server.c,&info);
+    CHECK(info.budget_bytes==UINT64_C(4)<<20);
     const GpuBoCreated b=app.bo(UINT64_C(3)<<20);
     GpuBoCreated more{};
     CHECK(app.create(&more,{0,Page,GpuBoNew,0})==kIOReturnNoResources && !more.handle);
@@ -262,7 +267,7 @@ static void surfaceOrder()
     CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
     const uint64_t before=now();
     CHECK(!rig.device.signal(app.c,{gate.handle,1}));
-    CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout && !run.done);
+    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout && !run.done);
     CHECK(rig.step());
     rig.interrupt();
     const uint64_t between=now();
@@ -278,7 +283,58 @@ static void surfaceOrder()
     camera.submit(cq.handle,{{camera.ib(5)},{{camera1.handle,GpuSurfaceRead,0}}});
     app.submit(aq.handle,{{app.ib(6)},{{app1.handle,GpuSurfaceWrite,0},{app2.handle,GpuSurfaceRead,0}}});
     rig.run();
-    CHECK((rig.ran==Tags{3,1,2,5,6}));
+    CHECK((rig.ran==Tags{10,11,3,1,2,5,6}));
+}
+
+/* A job that waits for what nobody promised holds nobody up, whatever it writes. */
+static void promises()
+{
+    Rig rig;
+    const auto settled=[&](uint32_t id,uint64_t deadline=0) {
+        GpuRun run{};
+        return rig.device.waitSurface(Rig::surfaces()[id].get(),deadline?deadline:now(),&run)==kIOReturnSuccess;
+    };
+    Client app(rig,"app"),server(rig,"server",true);
+    Rig::surface(1,Page,{&app.task,&server.task});
+    Rig::surface(2,Page,{&app.task,&server.task});
+    const auto app1=app.import(1),app2=app.import(2),server1=server.import(1);
+    const auto q=app.queue(),other=app.queue(),sq=server.queue();
+    const auto gate=app.event(),next=app.event();
+    const std::vector<GpuSurfaceUse> writes={{app1.handle,GpuSurfaceWrite,0}};
+    app.submit(q.handle,{{app.ib(1)},writes,{{gate.handle,1}}});
+    server.submit(sq.handle,{{server.ib(2)},{{server1.handle,GpuSurfaceRead,0}}});
+    CHECK(settled(1));
+    rig.run();
+    CHECK(rig.ran==Tags{2});
+    /* Whoever writes the surface and signals comes first: the event says so. */
+    app.submit(other.handle,{{app.ib(3)},writes,{},{{gate.handle,1}}});
+    CHECK(!settled(1,now()+1000000));
+    rig.run();
+    CHECK((rig.ran==Tags{2,3,1}) && settled(1));
+    /* Nor does what comes behind such a job: in its queue, or by an event of its own. */
+    app.submit(q.handle,{{app.ib(4)},writes,{{gate.handle,2}},{{next.handle,1}}});
+    app.submit(q.handle,{{app.ib(5)},{{app2.handle,GpuSurfaceWrite,0}}});
+    app.submit(other.handle,{{app.ib(6)},writes,{{next.handle,1}}});
+    server.submit(sq.handle,{{server.ib(7)},{{server1.handle,GpuSurfaceRead,0}}});
+    CHECK(settled(1) && settled(2));
+    rig.run();
+    CHECK((rig.ran==Tags{2,3,1,7}));
+    /* One signal lets them all go, and from then on their writes count. */
+    CHECK(!rig.device.signal(app.c,{gate.handle,2}));
+    CHECK(!settled(1) && !settled(2));
+    server.submit(sq.handle,{{server.ib(8)},{{server1.handle,GpuSurfaceRead,0}}});
+    rig.run();
+    CHECK(rig.ran.size()==8 && rig.ran.back()==8);
+    /* A program dies with such jobs, and another one waits for their events. */
+    GpuTimeline *port=rig.device.copyEvent(app.c,next.handle);
+    const auto theirs=server.event(0,port);
+    port->release();
+    app.submit(q.handle,{{app.ib(9)},writes,{{gate.handle,3}},{{next.handle,2}}});
+    app.submit(q.handle,{{app.ib(10)},writes,{{gate.handle,4}},{{next.handle,3}}});
+    server.submit(sq.handle,{{server.ib(11)},{},{{theirs.handle,3}}});
+    app.quit();
+    rig.run();
+    CHECK(rig.ran.size()==9 && rig.ran.back()==11 && server.slot(theirs.value_slot)==3);
 }
 
 static void zeros()
@@ -490,6 +546,30 @@ static void recovery()
     CHECK(status==kIOReturnAborted && good.page->lost && good.submit(gq.handle,{{}},&value)==kIOReturnNotResponding);
 }
 
+/* The GPU is lost while the kernel waits for a write that is no longer its surface's newest. */
+static void lostWriters()
+{
+    Rig rig;
+    Client a(rig,"a"),b(rig,"b");
+    Rig::surface(1,Page,{&a.task,&b.task});
+    const auto in_a=a.import(1),in_b=b.import(1);
+    a.submit(a.queue().handle,{{a.ib(1)},{{in_a.handle,GpuSurfaceWrite,0}}});
+    std::atomic<IOReturn> status=kIOReturnBusy;
+    uint32_t &waiting=a.c->first->queue->waiting;
+    std::thread cpu([&] {GpuRun run{};status=rig.device.waitSurface(Rig::surfaces()[1].get(),UINT64_MAX,&run);});
+    while(!a830HostWaiting(&waiting))std::this_thread::yield();
+    b.submit(b.queue().handle,{{b.ib(2)},{{in_b.handle,GpuSurfaceWrite,0}}});
+    uint32_t replayed=0;
+    rig.device.halt(true);
+    rig.device.rewind(false,&replayed);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   /* nothing runs: it no longer looks for itself */
+    rig.device.lose();
+    for(int i=0;i<100 && status==kIOReturnBusy;++i)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(status==kIOReturnAborted);
+    a830Wakeup(&waiting);
+    cpu.join();
+}
+
 /* What was unmapped while the GPU slept is not reached after it woke. */
 static void asleep()
 {
@@ -515,6 +595,24 @@ static void asleep()
     rig.interrupt();
     rig.run();
     CHECK((rig.ran==Tags{1,2}));
+}
+
+/* A recovery begins while the job that hung still runs: what it reaches stays until the GPU stopped, and no longer. */
+static void recovering()
+{
+    Rig rig;
+    Client a(rig),b(rig,"b");
+    const GpuBoCreated bo=a.bo();
+    const uint64_t physical=rig.reach(bo.iova);
+    bool stopped=false;
+    rig.recovering=[&] {stopped=ram.at(physical) && rig.reach(bo.iova)==physical;};
+    CHECK(!rig.device.closeHandle(a.c,bo.handle));
+    rig.settle();
+    CHECK(stopped && !ram.at(physical) && !rig.reach(bo.iova));
+    b.submit(b.queue().handle,{{b.ib(1)}});
+    CHECK(rig.reach(bo.iova)!=physical);
+    rig.run();
+    CHECK(rig.ran==Tags{1});
 }
 
 static void refusals()
@@ -590,8 +688,9 @@ static void clocks()
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    memory();closing();imports();budget();purgeable();surfaces();surfacePages();
-    order();surfaceOrder();fairness();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
+    memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
+    order();surfaceOrder();promises();governor();limits();fairness();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    recovery();lostWriters();asleep();recovering();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;

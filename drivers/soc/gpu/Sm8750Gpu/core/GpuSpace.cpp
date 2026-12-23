@@ -234,17 +234,30 @@ void GpuSpace::invalidate(const GpuRange *range)
         ArmSmmu4KSyncContextTlb(programmer_.io,context_offset_,asid_,SyncBudget);
     if(status)fail();
 }
+/* Under lock_. False: left to settle(). */
+bool GpuSpace::flush(const GpuRange *range)
+{
+    if(power_.begin && !power_.begin(power_.context)) {stale_=true;return false;}
+    invalidate(range);
+    if(power_.end)power_.end(power_.context);
+    return true;
+}
 void GpuSpace::unmap(GpuRange *range)
 {
     if(!range->mapped)return;
-    GpuHeld held(lock_);
-    range->mapped=false;
-    if(dead_)return;
-    ArmSmmu4KPagedPlan plan;
-    if(ArmSmmu4KPagedUnmap(&space_,range->iova,range->bytes,&range->attrs,nullptr,0,&plan)) {fail();return;}
-    if(power_.begin && !power_.begin(power_.context)) {stale_=true;return;}
-    invalidate(range);
-    if(power_.end)power_.end(power_.context);
+    bool flushed;
+    {
+        GpuHeld held(lock_);
+        range->mapped=false;
+        if(dead_)return;
+        ArmSmmu4KPagedPlan plan;
+        if(ArmSmmu4KPagedUnmap(&space_,range->iova,range->bytes,&range->attrs,nullptr,0,&plan)) {fail();return;}
+        flushed=flush(range);
+    }
+    while(!flushed && !power_.still(power_.context)) {
+        GpuHeld held(lock_);
+        flushed=dead_ || flush(range);
+    }
 }
 void GpuSpace::settle()
 {

@@ -23,8 +23,9 @@ struct GpuSpaceConfig {
 /* Registers of the SMMU answer only while the GPU is awake. */
 struct GpuSpacePower {
     void *context;
-    bool (*begin)(void *);                             /* false: asleep, and nothing walks the tables until wake */
+    bool (*begin)(void *);                             /* false: they do not answer, though a job may still run */
     void (*end)(void *);
+    bool (*still)(void *);                             /* after that, may wait: no job runs before settle(); false: ask begin again */
 };
 
 /* One SMMU context's address space: which ranges are taken, and the page tables, whose pages come as they are needed. */
@@ -43,7 +44,7 @@ public:
     IOReturn map(GpuRange *,const GpuMemory &,GpuAccess);
     /* The one page of the object, all over the range. */
     IOReturn fill(GpuRange *,const GpuMemory &page,GpuAccess);
-    /* When this returns the GPU no longer reaches the pages. */
+    /* When this returns the GPU no longer reaches the pages. It may wait for a recovery. */
     void unmap(GpuRange *);
     void release(GpuRange *);
     /* What was unmapped while the GPU slept leaves the TLB here, before the first job after the wake. */
@@ -81,6 +82,7 @@ private:
     IOReturn addChunk(size_t bytes);
     IOReturn mapRuns(GpuRange *,const ArmSmmu4KPagedRuns &,GpuAccess);
     void invalidate(const GpuRange *);
+    bool flush(const GpuRange *);
     void fail();
     static int tableAllocate(void *,uint64_t *,volatile uint64_t **);
     static void tableRelease(void *,uint64_t,volatile uint64_t *);

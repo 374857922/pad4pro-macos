@@ -249,6 +249,9 @@ public:
     void noteRetired() {changed();}
     /* Until the phase is Active or Lost (a recovery or transition in progress ends), thread context. */
     void waitSettled();
+    /* After accessBegin was refused, thread context: whether no job runs before the next acquire. Waits out what begins with a job that may
+     * still run: a slumber entry (it may give up) and a recovery. */
+    bool waitStill();
     /* Where slumber/wake failures go (A830Recovery::report). */
     void setFaultSink(void (*sink)(void *context,uint8_t cause,uint64_t detail),void *context);
 

@@ -1811,6 +1811,7 @@ bool gpuPolled(void *) {return g830.fence.polling();}
 void gpuRingFailed(void *) {g830.recovery.report(A830FaultWptrFence,g830.ring.wptrStats().failures);}
 bool gpuAwake(void *) {return g830.power_state.accessBegin(false);}
 void gpuAwakeEnd(void *) {g830.power_state.accessEnd(false);}
+bool gpuStill(void *) {return g830.power_state.waitStill();}
 /* After every start of the CP, with the ring idle and nobody else on it: a wake or a recovery that is not over, or S9 before a program can
  * open the device. */
 IOReturn pairClocks(A830ClockPair *pair)
@@ -1829,7 +1830,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     info.highest_bank_bit=b->highest_bank_bit;info.ubwc_swizzle=A830_UBWC_SWIZZLE;info.ubwc_version=b->ubwc_mode;
     info.macrotile_mode=A830_UBWC_MACROTILE_MODE;
     info.max_bo_bytes=GpuMemoryMaxBytes;info.budget_bytes=d->budget_bytes=uint64_t(b->memory_mib)<<20;
-    d->gpu_context.space().setPower({nullptr,gpuAwake,gpuAwakeEnd});
+    d->gpu_context.space().setPower({nullptr,gpuAwake,gpuAwakeEnd,gpuStill});
     GpuDeviceConfig config{};
     config.ring=&d->ring;config.space=&d->gpu_context.space();config.info=info;config.output_bits=d->gpu_context.outputBits();
     config.render_reserve=uint64_t(b->render_reserve_mib)<<20;

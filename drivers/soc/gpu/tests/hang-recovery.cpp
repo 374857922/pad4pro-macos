@@ -243,7 +243,9 @@ static void testSlumberInteraction()
     A830PowerConfig full;full.slumber=A830SlumberFull;
     boot(A830RecoveryConfig{},full);
     quiet();
+    CHECK(!gPower.waitStill());                        /* up: what was unmapped leaves the TLB now */
     CHECK(gPower.enterSlumber(A830SlumberFull)==kIOReturnSuccess && !gPower.cxOn() && gPower.cxLost());
+    CHECK(gPower.waitStill());
     gPower.setTarget(1,2);
     gOps.fail["gmuStart"]=kIOReturnTimeout;
     CHECK(gPower.acquire()==A830ReturnNotResponding && gRecovery.pending() && gPower.phase()==A830PowerRecovering);

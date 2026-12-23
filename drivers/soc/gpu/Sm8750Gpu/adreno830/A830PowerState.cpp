@@ -169,6 +169,16 @@ void A830PowerState::waitSettled()
     while(!settled(this))waitFor(settled,0);
 }
 
+bool A830PowerState::waitStill()
+{
+    const auto known=[](void *self) {
+        const A830PowerPhase p=static_cast<A830PowerState *>(self)->phase();
+        return p!=A830PowerEntering && p!=A830PowerRecovering;
+    };
+    while(!known(this))waitFor(known,0);
+    return phase()!=A830PowerActive;
+}
+
 /* ---- service thread --------------------------------------------------------------------------------------------- */
 
 void A830PowerState::noteTouch()

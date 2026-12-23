@@ -71,6 +71,7 @@ public:
     GpuDevice device;
     bool asleep=false,down=false,polled=false;
     int holders=0,ring_failures=0,pages_done=0;
+    std::function<void()> recovering;                  /* set: a recovery has the GPU, which still runs until this was called */
     uint64_t cp_ahead=0;                               /* the CP's always-on counter at 0 of the CPU's clock */
     uint64_t counter(uint64_t at) const {return at*12/625+cp_ahead;}   /* 19.2 MHz against this host's nanoseconds */
     uint32_t hang_at=0;                                /* the CP stops in a submission that runs an IB at this address */
@@ -105,7 +106,12 @@ public:
             !space.map(&memptrs_range_,memptrs_memory_,{ArmSmmu4KRead|ArmSmmu4KWrite|ArmSmmu4KPrivileged,false}));
         const NativeAdrenoRingIo io={this,ringWrite,ringRead,barrier,nullptr,nullptr,nullptr};
         CHECK(!ring.attach(&io,ring_memory_.mapping(),0x8000,RingIova,memptrs_memory_.mapping(),Page,MemptrsIova));
-        space.setPower({this,[](void *c) {if(self(c)->asleep)return false;++self(c)->holders;return true;},releasePower});
+        space.setPower({this,
+            [](void *c) {if(self(c)->asleep || self(c)->recovering)return false;++self(c)->holders;return true;},
+            releasePower,[](void *c) {
+                if(self(c)->recovering)std::exchange(self(c)->recovering,nullptr)();
+                return self(c)->asleep;
+            }});
         GpuDeviceConfig config{};
         config.ring=&ring;config.space=&space;config.output_bits=36;config.render_reserve=reserve;
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
