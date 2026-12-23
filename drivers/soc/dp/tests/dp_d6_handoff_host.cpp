@@ -303,6 +303,36 @@ void testSleepAndWake()
   CHECK(r.out.status() == Hotplug::BadEdid && !r.m.announced);
 }
 
+// The PHY's clocks gone before the output is down: USB asleep first, or a power domain that never came up.
+void testPhyUnclocked()
+{
+  for (const bool streaming : {true, false}) {
+    Rig r;
+    r.m.caps[5] = streaming ? 0 : 5;   // an adapter without a display: the PHY up for AUX alone
+    r.m.sinks = streaming;
+    r.port(true);
+    r.run();
+    r.m.usbSleeps();
+    r.d.awake = false;
+    CHECK(r.run() == (streaming ? Log{"stop", "sbu usb", "power off", "release"} : Log{"sbu usb", "power off", "release"}));
+    r.m.off();
+    r.m.sinks = 1;
+    r.d.awake = true;
+    CHECK(r.run() == kUp && r.out.status() == Hotplug::Active);
+  }
+
+  Rig r;
+  r.m.domainStuck = true;
+  for (const uint32_t branch : {kPhyAuxClk, kPhyComAuxClk}) r.m.reg(DpBlock::Gcc, branch) = kClkEnable;   // as USB has them
+  r.port(true);
+  CHECK((r.run() == Log{"hold", "power", "sbu usb", "power off", "release"}) && r.out.source().failure);
+  r.m.off();
+  r.m.domainStuck = false;
+  r.port(false);
+  r.port(true);
+  CHECK(r.run() == kUp);
+}
+
 // The plug pulled at every AUX transfer of a bring-up: the rest is cut short and all of it ends.
 void testPulled()
 {
@@ -359,6 +389,7 @@ int main()
   testTrainingUnplug();
   testModeAdmission();
   testSleepAndWake();
+  testPhyUnclocked();
   testPulled();
   testOpenLink();
   std::puts("Sm8750Dp D6 handoff host tests: passed");

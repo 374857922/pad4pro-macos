@@ -74,7 +74,7 @@ class DpSource {
   {
     if (!open_) return;
     wr(DpBlock::Dp, kAux + kAuxCtrl, rd(DpBlock::Dp, kAux + kAuxCtrl) & ~1u);
-    wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
+    phyOff();
     clockOff(kCcDpAux);
     open_ = auxOn_ = false;
   }
@@ -107,7 +107,7 @@ class DpSource {
     }
     if (linkOn_) {   // msm_dp_ctrl_reinitialize_mainlink
       linkClocksOff();
-      wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
+      phyOff();
       hw_.sleepMs(20);
     }
     link_ = {rateKhz, lanes};
@@ -191,7 +191,7 @@ class DpSource {
     wr(DpBlock::Dp, kLink + kLinkMainlinkCtrl, rd(DpBlock::Dp, kLink + kLinkMainlinkCtrl) & ~kMainlinkEnable);
     controllerReset();
     linkClocksOff();
-    wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
+    phyOff();
     auxOn_ = false;
   }
 
@@ -379,6 +379,11 @@ class DpSource {
     wr(DpBlock::Qmp, kQmpDpPhy + kPhyAuxIntMask, 0x1f);
     auxOn_ = true;
     return true;
+  }
+  // A PHY that did not come up, or that USB took down with itself, has no clock, and a write to it hangs the machine.
+  void phyOff()
+  {
+    if (!((rd(DpBlock::Gcc, kPhyAuxClk) | rd(DpBlock::Gcc, kPhyComAuxClk)) & kClkOff)) wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
   }
   void drive(const DpQmpPhySettings &s)   // qmp_v4_configure_dp_tx
   {

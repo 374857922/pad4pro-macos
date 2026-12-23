@@ -126,9 +126,11 @@ struct Model {
   int replyAt = -1;
   bool pll = false;
   unsigned plls = 0;          // times the PHY was set up
+  bool domainStuck = false;   // the PHY's power domain does not come up
 
   uint32_t &reg(DpBlock b, uint32_t o) { return regs[{b, o}]; }
   bool on(DpBlock b, uint32_t branch) { return reg(b, branch) & kClkEnable; }
+  static bool phyBranch(uint32_t o) { return o == kPhyAuxClk || o == kPhyComAuxClk || o == kPhyPipeClk; }
   bool linkClocks() { return on(DpBlock::DispCc, kCcDpLink) && on(DpBlock::DispCc, kCcDpLinkIntf); }
 
   // A register read or written without its clock hangs the machine.
@@ -152,6 +154,7 @@ struct Model {
   uint32_t rd(DpBlock b, uint32_t o)
   {
     reachable(b, o);
+    if (b == DpBlock::Gcc && phyBranch(o)) return reg(b, o) | (on(b, o) && (reg(b, kPhyGdsc + 4) & kGdscPowerUpComplete) ? 0 : kClkOff);
     if (b == DpBlock::Dp) {
       if (o == kAhbIntrStatus) return intr;
       if (o == kAhbIntrStatus2) return intr2;
@@ -177,7 +180,8 @@ struct Model {
     reachable(b, o);
     switch (b) {
       case DpBlock::Gcc:
-        if (o == kPhyGdsc) reg(b, kPhyGdsc + 4) = v & kGdscCollapse ? 0 : kGdscPowerUpComplete;
+        if (phyBranch(o)) v &= ~kClkOff;
+        if (o == kPhyGdsc) reg(b, kPhyGdsc + 4) = (v & kGdscCollapse) || domainStuck ? 0 : kGdscPowerUpComplete;
         break;
       case DpBlock::Tcsr: break;
       case DpBlock::DispCc:
@@ -296,6 +300,15 @@ struct Model {
       if (pullAt && (sinkPattern & 0xf) == pullAt) stale = true, pullAt = 0;
     }
     else CHECK(address == 0x103 || address == 0x107);
+  }
+
+  // The USB driver's way down (UsbSleep.h sleepPowerDown), as far as the PHY goes.
+  void usbSleeps()
+  {
+    for (const uint32_t branch : {kPhyPipeClk, kPhyAuxClk, kPhyComAuxClk}) reg(DpBlock::Gcc, branch) &= ~kClkEnable;
+    wr(DpBlock::Gcc, kPhyGdsc, reg(DpBlock::Gcc, kPhyGdsc) | kGdscCollapse);
+    reg(DpBlock::Tcsr, kUsb3ClkRef) &= ~1u;
+    pll = false;
   }
 
   // ---- DpOutput's Host
