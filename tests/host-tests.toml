@@ -845,6 +845,12 @@ paths = ["drivers/soc/usb/host/tooling/k27/xhci-abi.py", "drivers/soc/usb/host/d
 run = "python3 drivers/soc/usb/host/tooling/k27/xhci-abi.py self-test"
 
 [[test]]
+name = "usb-host-isochronous-completion"
+paths = ["drivers/soc/usb/host/", "tools/build-support/collection.py"]
+needs = ["KERNEL_COLLECTION"]
+run = 'PYTHONDONTWRITEBYTECODE=1 python3 drivers/soc/usb/host/tests/isochronous_completion.py "$KERNEL_COLLECTION"'
+
+[[test]]
 name = "usb-host-lifecycle"
 paths = ["drivers/soc/usb/host/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/lifecycle.cpp -o $OUT/t && $OUT/t"

@@ -90,7 +90,7 @@ The 12 GB and 16 GB models differ in memory size and reserved regions, and all o
 
 macOS loads its kernel and kernel extensions as one kernel collection. Here the kernel collection is based on Apple's 26C62 `kernelcache.release.mac17j`:
 
-- closed-source Apple kernel extensions such as APFS, AMFI, sandbox, IOHIDFamily and IOUSBHostFamily are kept where they were; the list is `kernel/config/desktop-kc-keep.txt`. Their code is changed in one place only: `AppleUSBXHCI` sends transfer completion events to interrupters 1 and 2, SM8750 wires only interrupter 0 to the interrupt controller, so the build sets those interrupter numbers to 0 (`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`);
+- closed-source Apple kernel extensions such as APFS, AMFI, sandbox, IOHIDFamily and IOUSBHostFamily are kept where they were; the list is `kernel/config/desktop-kc-keep.txt`. Their code is changed in one place only: `AppleUSBXHCI` sends transfer completion events to interrupters 1 and 2, SM8750 wires only interrupter 0 to the interrupt controller, so the build sets those interrupter numbers to 0 (`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`), and the handler of interrupter 0 also hands back completed isochronous transfers, those of sound cards and cameras (`Sm8750XhciHost`);
 - Apple's kernel is replaced by the self-built XNU, and the rest of the base is dropped;
 - this project's drivers are linked in on the host by the linker in `tools/build-support/kc/`; the module list is `MODULES` in `tools/build-support/collection.py`.
 
