@@ -142,9 +142,19 @@ void testRefusals()
   Rig r;
   r.m.holdFails = true;
   r.port(true);
-  CHECK(r.run() == Log{"hold"} && r.run().empty());
+  CHECK(r.run() == Log{"hold"} && r.out.status() == Hotplug::Disconnected);
+  r.m.off();
+  r.m.holdFails = false;   // the DPU came after the display: the same plug
+  CHECK(r.run() == kUp);
+  r.d.awake = false;
+  r.run();
+  r.m.holdFails = true;
+  r.d.awake = true;
+  CHECK((r.run() == Log{"hold", "unplugged"}));
   r.m.holdFails = false;
+  CHECK(r.run() == kUp);
   r.port(false);
+  CHECK(r.run() == kDown);
   r.port(true);
   r.m.startFails = true;
   CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 3840"}) && r.out.status() == Hotplug::StreamFailed);

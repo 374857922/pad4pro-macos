@@ -20,7 +20,7 @@ constexpr DpExternalTiming kTest1440p60{{2720, 2560, 32, 80, 48, true}, {1481, 1
 constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2160, 5, 54, 3, false}, 533250000, 3931939};
 
 // Host supplies DpSource's Hw and
-//   hold()                                        the display subsystem's power, waited for while wanted(); false: not to be had
+//   hold()                                        the display subsystem's power, waited for while wanted(); false: no DPU yet
 //   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
 //   power(on)                                     the PHY's rails and the controller's
 //   sbu(dp, usb, orientation)                     the port's switch
@@ -68,6 +68,7 @@ class DpOutput {
     }
     if (!up_) {
       if (failed_ && !irq) return;
+      if (!host_.hold()) return withdraw();   // not the sink's failure: the DPU's coming is another pass
       if (!up(plan)) {
         withdraw();
         down();
@@ -128,7 +129,6 @@ class DpOutput {
   // Everything AUX needs, and an answer on it.
   bool up(const PlugPlan &plan)
   {
-    if (!host_.hold()) return false;
     up_ = true;
     const uint8_t side = test ? 0 : orientation_;
     if (!host_.power(true) || !source_.open(plan.usb3, side == 1)) return false;

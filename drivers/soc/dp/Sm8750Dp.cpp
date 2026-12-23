@@ -47,7 +47,7 @@ struct Rail {
 
 // DpOutput's Host.
 struct DpHost {
-    IOService *dpu = nullptr;
+    IOService *volatile dpu = nullptr;
     IOLock *lock = nullptr;
     volatile bool stale = false;   // what the thread works on changed: AUX and the waits end
     Sm8750DpClient client = {};
@@ -84,18 +84,14 @@ struct DpHost {
     }
     IOReturn request(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing)
     {
-        if (!dpu) {
-            OSDictionary *matching = IOService::serviceMatching("Sm8750Dpu");
-            dpu = matching ? IOService::copyMatchingService(matching) : nullptr;
-            OSSafeReleaseNULL(matching);
-            if (!dpu) return kIOReturnNoDevice;
-        }
+        IOService *service = __atomic_load_n(&dpu, __ATOMIC_ACQUIRE);
+        if (!service) return kIOReturnNoDevice;
         Sm8750DpuOutputRequest r = {};
         r.size = sizeof r;
         r.version = kSm8750DpuOutputVersion;
         r.op = op;
         if (timing) r.timing = *timing;
-        return dpu->callPlatformFunction(kSm8750DpuOutputFunction, false, &r, nullptr, nullptr, nullptr);
+        return service->callPlatformFunction(kSm8750DpuOutputFunction, false, &r, nullptr, nullptr, nullptr);
     }
     bool sbu(bool dp, bool usb, uint8_t orientation) { return sm8750_usbss_set_dp(dp, usb, orientation) == 0; }
     bool power(bool on);
@@ -207,6 +203,7 @@ private:
     DpDemand demand;
     bool work, asleep, sleepPending, clientFresh;
 
+    static bool dpuPublished(void *self, void *, IOService *dpu, IONotifier *);
     static void event(void *context, const Sm8750PortEvent *raw);
     static void withdrawn(IOService *self);
     static void run(void *self, wait_result_t);
@@ -219,6 +216,19 @@ OSDefineMetaClassAndStructors(Sm8750Dp, IOService)
 static bool usbPublished(void *self, void *, IOService *usb, IONotifier *)
 {
     usb->addPowerChild(static_cast<Sm8750Dp *>(self));
+    return true;
+}
+
+bool Sm8750Dp::dpuPublished(void *context, void *, IOService *dpu, IONotifier *)
+{
+    auto *self = static_cast<Sm8750Dp *>(context);
+    IOLockLock(self->host.lock);
+    if (!self->host.dpu) {
+        dpu->retain();
+        __atomic_store_n(&self->host.dpu, dpu, __ATOMIC_RELEASE);
+        self->kick(false);
+    }
+    IOLockUnlock(self->host.lock);
     return true;
 }
 
@@ -359,9 +369,11 @@ bool Sm8750Dp::start(IOService *provider)
         thread_set_thread_name(thread, "Sm8750Dp");
         thread_deallocate(thread);
         sm8750power::join(this);
-        OSDictionary *usb = serviceMatching("Sm8750Dwc3");
+        OSDictionary *usb = serviceMatching("Sm8750Dwc3"), *dpu = serviceMatching("Sm8750Dpu");
         addMatchingNotification(gIOPublishNotification, usb, usbPublished, this);
+        addMatchingNotification(gIOPublishNotification, dpu, dpuPublished, this);
         OSSafeReleaseNULL(usb);
+        OSSafeReleaseNULL(dpu);
     }
     static const Sm8750PortClient client = {event};
     if (sm8750_port_events(&client, this) < 0) return false;
