@@ -71,7 +71,7 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration, a native Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt; charges the stylus while it is attached to the tablet |
@@ -86,7 +86,7 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
 | 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones; requires signing out of the Apple Account on the tablet, and connects only in Everyone mode with a 6-digit code |
-| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, flash drives), including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
+| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, digital headsets and sound cards, serial devices) and wired iPhones, including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
 
 ### Power
 
@@ -103,7 +103,7 @@ All captured on the tablet; click one to enlarge it.
 | :---: | --- | --- |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
 | 🟡 | Camera | The front camera is a system camera that FaceTime, Photo Booth, browsers and other apps can use; the rear camera takes photos only through the ErhaiCamera app; fixed focus |
-| ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal |
+| ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal; no administrator rights are needed |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
 
