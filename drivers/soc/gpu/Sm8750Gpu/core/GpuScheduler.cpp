@@ -97,11 +97,7 @@ bool GpuScheduler::complete()
 #endif
     seen_=fence;
     bool any=false;
-    for(GpuJob *job;(job=running_.first) && passed(fence,job->seq);any=true) {
-        running_.first=job->next;
-        if(!running_.first)running_.last=&running_.first;
-        finish(job);
-    }
+    for(;running_.first && passed(fence,running_.first->seq);any=true)finish(running_.pop());
     return any;
 }
 

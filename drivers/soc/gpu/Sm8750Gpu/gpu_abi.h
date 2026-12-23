@@ -79,8 +79,10 @@ struct GpuEventCreate { uint64_t initial; uint32_t port, zero; };    /* port: an
 struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
 
 /* Followed by GpuIb[ibs], GpuSurfaceUse[surfaces], GpuPoint[waits], GpuPoint[signals]; the input is exactly that long. The job runs in
- * queue order, once its waits are reached and once earlier jobs of any process that write a surface it names are done. It names every
- * surface it touches. A wait may name a value nobody has promised yet. A job without IBs is a point in the queue. */
+ * queue order, once its waits are reached. It names every surface it touches, and also runs after the jobs of any process that write one
+ * of them and were in line before it, as do the CPU's locks and the display after its own writes. A job is in line at once, unless it
+ * waits for a value nobody has promised yet: then once somebody signals it, or a job that is in line will. A job without IBs is a point in
+ * the queue. NoResources: too many unfinished jobs. */
 struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
 struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
 enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };

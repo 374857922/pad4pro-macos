@@ -37,6 +37,15 @@ struct GpuView {
     void unlink() {*at=next;if(next)next->at=at;}
 };
 
+struct GpuJob;
+struct GpuJobList {
+    GpuJob *first=nullptr,**last=&first;
+    void add(GpuJob *);
+    void add(GpuJobList &others) {if(!others.first)return;*last=others.first;last=others.last;others.take();}
+    GpuJob *pop();
+    GpuJob *take() {GpuJob *all=first;first=nullptr;last=&first;return all;}
+};
+
 /* When the GPU did a job: since is when it last had nothing to do before it, so the time up to done went into this job and the ones right
  * before it. mach_absolute_time. */
 struct GpuRun {uint32_t seq;uint64_t since,done;};
@@ -47,7 +56,9 @@ struct GpuTimeline {
     uint32_t references=1;
     uint64_t value=0;                                  /* written under the completion lock */
     uint64_t promised=0;                               /* what the work already on the ring will bring it to */
-    GpuView *views=nullptr;                            /* under the completion lock */
+    uint64_t coming=0;                                 /* what the jobs in the line will bring it to */
+    GpuJobList held;                                   /* jobs not in the line, for want of a value of this one */
+    GpuView *views=nullptr;                            /* written under the device's and the completion lock */
     uint32_t waiting=0;                                /* threads of the kernel asleep on it, as GpuSlots::waiting */
     /* Of a queue. */
     uint64_t submitted=0;                              /* the value of its newest job */
@@ -58,6 +69,7 @@ struct GpuTimeline {
     void retain() {__atomic_fetch_add(&references,1,__ATOMIC_RELAXED);}
     void release() {if(__atomic_sub_fetch(&references,1,__ATOMIC_ACQ_REL)==0)delete this;}
     uint64_t reached() const {return __atomic_load_n(&value,__ATOMIC_ACQUIRE);}
+    bool certain(uint64_t to) const {return coming>=to || reached()>=to;}
     /* Under the completion lock. */
     void advance(uint64_t to)
     {

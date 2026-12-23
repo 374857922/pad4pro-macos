@@ -64,7 +64,7 @@ struct GpuSurface {
     uint32_t idle_since=0;                             /* the tick its last job ended in */
     uint64_t asked=0;                                  /* when its pages were asked for */
     GpuSurface *next_asked=nullptr;
-    GpuMoment written;                                 /* the newest write submitted, by any process */
+    GpuMoment written;                                 /* the newest write in the line, by any process */
     GpuSurface *next=nullptr;
 };
 struct GpuHandleEntry {
@@ -76,6 +76,9 @@ struct GpuHandleEntry {
 };
 /* One client. It outlives its close until its last job and its last page are done. */
 struct GpuConnection {
+    /* Unfinished ones: 64 queues of 64 command buffers, an MTLCommandQueue's default. */
+    enum : uint32_t {MaxJobs=4096};
+
     uint32_t id=0,references=1;
     int pid=0;
     char name[20]={};
@@ -86,6 +89,7 @@ struct GpuConnection {
     size_t capacity=0,free_from=0;                     /* no free entry below free_from */
     GpuJob *first=nullptr,*last=nullptr;               /* unfinished, in the order of submission */
     uint64_t submitted=0;
+    uint32_t unfinished=0;
     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
     uint64_t bytes=0;                                  /* of wired buffers */
     GpuConnection *next=nullptr;
@@ -200,8 +204,12 @@ private:
     void destroy(GpuSurface *);
     static GpuJob *newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals);
     static void deleteJob(GpuJob *);
-    IOReturn resolveLocked(GpuConnection *,GpuJob *,const GpuSubmit &,const uint8_t *arrays,uint32_t *access);
-    uint64_t enqueueLocked(GpuConnection *,GpuJob *,const uint32_t *access);
+    IOReturn resolveLocked(GpuConnection *,GpuJob *,const GpuSubmit &,const uint8_t *arrays);
+    /* The line: jobs that come to run whatever any program does from now on, in the order in which that became certain. Only what is in it
+     * holds others up. Both return the jobs to be marked. */
+    GpuJob *lineUpLocked(GpuJobList &);
+    GpuJob *skipLocked(GpuConnection *);
+    void mark(GpuJob *);
     void letGoLocked(GpuJob *);
     void retireLocked(GpuJob *);
     void drive();

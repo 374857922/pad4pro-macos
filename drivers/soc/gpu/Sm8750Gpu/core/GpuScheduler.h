@@ -16,11 +16,14 @@ struct GpuJob {
     uint64_t value=0;                                  /* the queue's value once it is done */
     uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
     int pid=0;
-    bool marking=false;                                /* its caller still marks the surfaces it writes: not on the ring yet */
+    GpuTimeline *held_by=nullptr;                      /* not in the line yet: on this timeline's list */
+    GpuJob *next_marked=nullptr;                       /* jobs whose surfaces one thread marks */
+    bool marking=false;                                /* that is not done: not on the ring yet */
     uint32_t cold=0;                                   /* of its surfaces, those whose pages are not the GPU's yet; under the scheduler's lock */
     bool skipped=false;                                /* it runs nothing and waits for nothing, and still signals */
     bool stood=false;                                  /* the GPU was in it when a recovery that blamed nobody began */
-    uint16_t ibs=0,surfaces=0,waits=0,signals=0;       /* waits: the caller's and one per write of a surface it follows */
+    uint16_t ibs=0,surfaces=0,writes=0,signals=0;      /* writes: how many of its surfaces, the first ones, it writes */
+    uint16_t waits=0;                                  /* one per surface, for the write it follows, and the caller's */
 
     GpuMoment *wait() {return reinterpret_cast<GpuMoment *>(this+1);}
     GpuMoment *signal() {return wait()+waits;}
@@ -29,14 +32,11 @@ struct GpuJob {
     static size_t bytes(size_t ibs,size_t surfaces,size_t waits,size_t signals)
     {return sizeof(GpuJob)+(waits+signals)*sizeof(GpuMoment)+surfaces*sizeof(GpuSurface *)+ibs*sizeof(GpuIb);}
 };
-struct GpuJobList {
-    GpuJob *first=nullptr,**last=&first;
-    void add(GpuJob *job) {job->next=nullptr;*last=job;last=&job->next;}
-    GpuJob *take() {GpuJob *all=first;first=nullptr;last=&first;return all;}
-};
+inline void GpuJobList::add(GpuJob *job) {job->next=nullptr;*last=job;last=&job->next;}
+inline GpuJob *GpuJobList::pop() {GpuJob *job=first;if(job && !(first=job->next))last=&first;return job;}
 
-/* Which job goes on the ring next, and what is done. The ring runs jobs one after another with the caches flushed between them, so a job
- * whose turn waits for work already on the ring may follow it there. */
+/* Which job of the line goes on the ring next, and what is done. The ring runs jobs one after another with the caches flushed between them,
+ * so a job whose turn waits for work already on the ring may follow it there. */
 class GpuScheduler final {
 public:
     enum : size_t {MaxIbs=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)};
@@ -65,7 +65,7 @@ public:
 private:
     NativeAdrenoRing *ring_=nullptr;
     GpuSpin completion_;
-    GpuJobList pending_;                               /* in the order of submission */
+    GpuJobList pending_;                               /* the line */
     GpuJobList running_,done_;                         /* under completion_; running_ in ring order */
     uint64_t busy_since_=0;                            /* under completion_ */
     bool halted_=false;

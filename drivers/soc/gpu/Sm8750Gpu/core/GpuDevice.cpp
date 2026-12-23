@@ -31,13 +31,15 @@ GpuConnection *GpuDevice::open(GpuPage *page,void *page_owner,int pid,const char
 }
 void GpuDevice::close(GpuConnection *c)
 {
+    GpuJob *marked;
     {
         GpuHeld held(lock_);
         __atomic_store_n(&c->closed,true,__ATOMIC_RELEASE);
-        scheduler_.eachPending([c](GpuJob *job) {if(job->owner==c)job->skipped=true;});
+        marked=skipLocked(c);
         for(size_t i=0;i<c->capacity;++i)if(c->handles[i].kind)dropHandleLocked(c,c->handles[i]);
         c->slots.wake();
     }
+    mark(marked);
     a830CallEnter(sweeper_);
     drive();
 }
@@ -207,13 +209,18 @@ GpuTimeline *GpuDevice::copyEvent(GpuConnection *c,uint64_t handle)
 }
 IOReturn GpuDevice::signal(GpuConnection *c,const GpuPoint &point)
 {
-    GpuTimeline *t=copyEvent(c,point.handle);
-    if(!t)return kIOReturnBadArgument;
+    GpuJob *marked;
     {
-        GpuHeld held(scheduler_.completion());
-        t->advance(point.value);
+        GpuHeld held(lock_);
+        const GpuHandleEntry *e=entryLocked(c,point.handle,1u<<GpuHandleEntry::Event);
+        if(!e)return kIOReturnBadArgument;
+        {
+            GpuHeld completion(scheduler_.completion());
+            e->timeline->advance(point.value);
+        }
+        marked=lineUpLocked(e->timeline->held);
     }
-    t->release();
+    mark(marked);
     drive();
     return kIOReturnSuccess;
 }
@@ -258,11 +265,11 @@ GpuJob *GpuDevice::newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals
 }
 void GpuDevice::deleteJob(GpuJob *job) {IOFree(job,GpuJob::bytes(job->ibs,job->surfaces,job->waits,job->signals));}
 
-/* Fills the job from the caller's arrays and takes a reference on everything it names; what is null was not reached. access receives how
- * each surface is used. */
-IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at,uint32_t *access)
+/* Fills the job from the caller's arrays and takes a reference on everything it names; what is null was not reached. */
+IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at)
 {
     if(lost_)return kIOReturnNotResponding;
+    if(c->unfinished==GpuConnection::MaxJobs)return kIOReturnNoResources;
     const GpuHandleEntry *queue=entryLocked(c,request.queue,1u<<GpuHandleEntry::Queue);
     if(c->closed || !queue)return kIOReturnBadArgument;
     job->queue=queue->timeline;job->queue->retain();
@@ -271,12 +278,12 @@ IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &
         if(ib.zero || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
             return kIOReturnBadArgument;
     }
-    for(unsigned i=0;i<request.surfaces;++i) {
+    for(unsigned i=0,reads=0;i<request.surfaces;++i) {
         const auto use=read<GpuSurfaceUse>(at);
         const GpuHandleEntry *e=entryLocked(c,use.bo,1u<<GpuHandleEntry::Surface);
         if(!e || use.zero || !use.access || use.access&~unsigned(GpuSurfaceRead|GpuSurfaceWrite))return kIOReturnBadArgument;
-        access[i]=use.access;
-        job->surface()[i]=e->surface;++e->surface->jobs;
+        job->surface()[use.access&GpuSurfaceWrite?job->writes++:request.surfaces-++reads]=e->surface;
+        ++e->surface->jobs;
     }
     const auto moments=[&](GpuMoment *out,unsigned count,unsigned kinds) {
         for(unsigned i=0;i<count;++i) {
@@ -290,29 +297,69 @@ IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &
     return moments(job->wait()+request.surfaces,request.waits,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event) &&
         moments(job->signal(),request.signals,1u<<GpuHandleEntry::Event)?kIOReturnSuccess:kIOReturnBadArgument;
 }
-/* Its place in the line, behind the writes of the surfaces it names. */
-uint64_t GpuDevice::enqueueLocked(GpuConnection *c,GpuJob *job,const uint32_t *access)
+/* The first timeline that nothing in the line brings to where the job waits for it. */
+static GpuTimeline *missing(GpuJob *job)
 {
-    job->owner=c;++c->references;
-    job->context=c->id;job->pid=c->pid;
-    job->value=++job->queue->submitted;
-    job->serial=++c->submitted;
-    job->earlier=c->last;
-    if(c->last)c->last->later=job;else c->first=job;
-    c->last=job;
-    for(unsigned i=0;i<job->surfaces;++i) {
-        const GpuMoment &written=job->surface()[i]->written;
-        if(written.timeline && written.timeline->reached()<written.value) {job->wait()[i]=written;written.timeline->retain();}
+    if(!job->queue->certain(job->value-1))return job->queue;
+    if(!job->skipped)for(unsigned i=job->surfaces;i<job->waits;++i)
+        if(const GpuMoment &moment=job->wait()[i];!moment.timeline->certain(moment.value))return moment.timeline;
+    return nullptr;
+}
+GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
+{
+    GpuJobList jobs;
+    GpuJob *marked=nullptr;
+    jobs.add(released);
+    while(GpuJob *job=jobs.pop()) {
+        if((job->held_by=missing(job))) {job->held_by->held.add(job);continue;}
+        if(!job->skipped) {
+            for(unsigned i=0;i<job->surfaces;++i) {
+                GpuSurface *s=job->surface()[i];
+                if(s->written.timeline && s->written.timeline->reached()<s->written.value) {
+                    job->wait()[i]=s->written;
+                    s->written.timeline->retain();
+                }
+                if(s->pages!=GpuSurfacePages::Wired) {++job->cold;askLocked(s,job->owner->render_server);}
+            }
+            for(unsigned i=0;i<job->writes;++i) {
+                GpuMoment &written=job->surface()[i]->written;
+                job->queue->retain();
+                if(written.timeline)written.timeline->release();
+                written={job->queue,job->value};
+            }
+            if(job->writes) {job->marking=true;job->next_marked=marked;marked=job;}
+        }
+        scheduler_.add(job);
+        const auto comes=[&](GpuTimeline *t,uint64_t value) {
+            if(t->coming>=value)return;
+            t->coming=value;
+            jobs.add(t->held);
+        };
+        comes(job->queue,job->value);
+        for(unsigned i=0;i<job->signals;++i)comes(job->signal()[i].timeline,job->signal()[i].value);
     }
-    for(unsigned i=0;i<job->surfaces;++i)if(access[i]&GpuSurfaceWrite) {
-        GpuSurface *s=job->surface()[i];
-        job->queue->retain();
-        if(s->written.timeline)s->written.timeline->release();
-        s->written={job->queue,job->value};
+    return marked;
+}
+/* What the connection submitted and the ring does not have runs nothing, waits for nothing and still signals. */
+GpuJob *GpuDevice::skipLocked(GpuConnection *c)
+{
+    scheduler_.eachPending([c](GpuJob *job) {if(job->owner==c)job->skipped=true;});
+    GpuJobList released;
+    for(GpuJob *job=c->first;job;job=job->later)if(job->held_by) {
+        job->skipped=true;
+        released.add(job->held_by->held);
     }
-    for(unsigned i=0;i<job->surfaces;++i)if(GpuSurface *s=job->surface()[i];s->pages!=GpuSurfacePages::Wired) {++job->cold;askLocked(s,c->render_server);}
-    scheduler_.add(job);
-    return job->value;
+    return lineUpLocked(released);
+}
+/* Once the jobs count as their surfaces' last writes, so that a lock which takes a mark off waits for them. */
+void GpuDevice::mark(GpuJob *job)
+{
+    while(job) {
+        GpuJob *const next=job->next_marked;
+        for(unsigned i=0;i<job->writes;++i)config_.services.surface_written(job->surface()[i]->watch);
+        __atomic_store_n(&job->marking,false,__ATOMIC_RELEASE);
+        job=next;
+    }
 }
 void GpuDevice::letGoLocked(GpuJob *job)
 {
@@ -331,22 +378,29 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
     if(bytes!=sizeof request+request.ibs*sizeof(GpuIb)+request.surfaces*sizeof(GpuSurfaceUse)+
         (size_t(request.waits)+request.signals)*sizeof(GpuPoint))return kIOReturnBadArgument;
     GpuJob *job=newJob(request.ibs,request.surfaces,size_t(request.surfaces)+request.waits,request.signals);
-    uint32_t few[16],*access=request.surfaces<=16?few:IONewData(uint32_t,request.surfaces);
-    IOReturn status=job && access?kIOReturnSuccess:kIOReturnNoMemory;
-    if(!status) {
+    if(!job)return kIOReturnNoMemory;
+    GpuJob *writers=nullptr;
+    IOReturn status;
+    {
         GpuHeld held(lock_);
-        status=resolveLocked(c,job,request,at,access);
+        status=resolveLocked(c,job,request,at);
         if(status)letGoLocked(job);
-        else {job->marking=true;*value=enqueueLocked(c,job,access);}
+        else {
+            job->owner=c;++c->references;++c->unfinished;
+            job->context=c->id;job->pid=c->pid;
+            job->value=*value=++job->queue->submitted;
+            job->serial=++c->submitted;
+            job->earlier=c->last;
+            if(c->last)c->last->later=job;else c->first=job;
+            c->last=job;
+            GpuJobList submitted;
+            submitted.add(job);
+            writers=lineUpLocked(submitted);
+        }
     }
     const uint64_t placed=a830Now();
-    if(!status) {
-        /* After the job counts as their last write, so that a lock which takes a mark off waits for it. */
-        for(unsigned i=0;i<job->surfaces;++i)if(access[i]&GpuSurfaceWrite)config_.services.surface_written(job->surface()[i]->watch);
-        __atomic_store_n(&job->marking,false,__ATOMIC_RELEASE);
-    } else if(job)deleteJob(job);
-    if(access && access!=few)IODeleteData(access,uint32_t,request.surfaces);
-    if(status)return status;
+    if(status) {deleteJob(job);return status;}
+    mark(writers);
     const uint64_t marked=a830Now();
     /* The caller goes on with its next frame while a surface's pages come or the GPU wakes. */
     if(config_.services.awake(config_.services.context))drive();
@@ -383,6 +437,7 @@ void GpuDevice::retireLocked(GpuJob *job)
     GpuConnection *c=job->owner;
     if(job->earlier)job->earlier->later=job->later;else c->first=job->later;
     if(job->later)job->later->earlier=job->earlier;else c->last=job->earlier;
+    --c->unfinished;
     letGoLocked(job);
     deleteJob(job);
     dropLocked(c);
@@ -436,8 +491,8 @@ void GpuDevice::lose()
     for(GpuConnection *c=connections_;c;c=c->next) {
         __atomic_store_n(&c->slots.page->lost,1u,__ATOMIC_RELEASE);
         c->slots.wake();
+        for(GpuJob *job=c->first;job;job=job->later)a830Wakeup(&job->queue->waiting);   /* the kernel waits for no other */
     }
-    for(GpuSurface *s=surfaces_;s;s=s->next)if(s->written.timeline)a830Wakeup(&s->written.timeline->waiting);
 }
 void GpuDevice::faulted(uint64_t iova)
 {

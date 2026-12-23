@@ -2,6 +2,7 @@
 /* What a program may rely on (Sm8750Gpu/gpu_abi.h), against a modelled SMMU and CP. */
 #include "GpuRig.h"
 #include "A830Clock.h"
+#include <atomic>
 #include <thread>
 
 using Tags=std::vector<uint32_t>;
@@ -276,27 +277,30 @@ static void surfaceOrder()
     Rig::surface(1,Page,{&app.task,&server.task,&camera.task});
     Rig::surface(2,Page,{&app.task,&server.task});
     const auto app1=app.import(1),server1=server.import(1),camera1=camera.import(1),app2=app.import(2),server2=server.import(2);
-    const auto aq=app.queue(),sq=server.queue(),cq=camera.queue();
+    const auto aq=app.queue(),other=app.queue(),sq=server.queue(),cq=camera.queue();
     const auto gate=app.event();
-    app.submit(aq.handle,{{app.ib(1)},{{app1.handle,GpuSurfaceWrite,0}},{{gate.handle,1}}});
+    /* Two jobs of one queue go on the ring, no more: the writer has its place in the line and waits there. */
+    for(uint32_t i=0;i<2;++i)app.submit(aq.handle,{{app.ib(10+i)}});
+    app.submit(aq.handle,{{app.ib(1)},{{app1.handle,GpuSurfaceWrite,0}},{},{{gate.handle,1}}});
     /* The reader was submitted after the writer, by another program: it runs after it, however long that takes. */
     server.submit(sq.handle,{{server.ib(2)},{{server1.handle,GpuSurfaceRead,0},{server2.handle,GpuSurfaceWrite,0}}});
     camera.submit(cq.handle,{{camera.ib(3)}});
-    rig.run();
-    CHECK(rig.ran==Tags{3});
+    rig.settle();
+    CHECK(rig.onRing()==3);
     /* The display waits for its surface's writes and nobody else's. */
     GpuRun run{};
     CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout);
     int unknown;
     CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
+    while(rig.onRing())CHECK(rig.step());              /* the writer and its reader come once the ring has room */
     const uint64_t before=now();
-    CHECK(!rig.device.signal(app.c,{gate.handle,1}));
-    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout && !run.done);
+    rig.interrupt();
+    CHECK(rig.onRing()==2 && !app.slot(gate.value_slot));
     CHECK(rig.step());
     rig.interrupt();
     const uint64_t between=now();
     rig.run();
-    CHECK((rig.ran==Tags{3,1,2}));
+    CHECK((rig.ran==Tags{10,11,3,1,2}));
     /* The GPU went from the first job straight to the second. */
     CHECK(!rig.device.waitSurface(Rig::surfaces()[2].get(),now(),&run) && run.seq);
     CHECK(run.since>=before && run.since<=between && run.done>=between && run.done<=now());
@@ -358,7 +362,7 @@ static void promises()
     server.submit(sq.handle,{{server.ib(11)},{},{{theirs.handle,3}}});
     app.quit();
     rig.run();
-    CHECK((rig.ran==Tags{3,1,2,5,6}));
+    CHECK(rig.ran.size()==9 && rig.ran.back()==11 && server.slot(theirs.value_slot)==3);
 }
 
 static void zeros()
@@ -499,6 +503,15 @@ static void limits()
     CHECK((rig.ran==Tags{1,3}) && shown.wired==1);
     for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
     CHECK(rig.device.wiredBytes()==3*Page);
+    /* Jobs that wait for ever: a program gets no more than so many. */
+    const auto never=wide.event();
+    uint64_t value;
+    size_t jobs=0;
+    while(jobs<100000 && !wide.submit(q.handle,{{},{},{{never.handle,1}}},&value))++jobs;
+    CHECK(jobs>=1024 && jobs<100000);
+    CHECK(server.submit(sq.handle,{{server.ib(4)}}));
+    rig.run();
+    CHECK(rig.ran.back()==4);
 }
 
 static void waiting()
