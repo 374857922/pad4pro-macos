@@ -40,6 +40,13 @@ inline void IOFree(void *p,size_t) {std::free(p);}
 
 enum : size_t {Page=4096};
 
+class OSObject {
+public:
+    virtual void release()=0;
+protected:
+    ~OSObject()=default;
+};
+
 /* Physical memory: no two pages handed out are neighbours, unless asked for. */
 class Ram {
     std::map<uint64_t,uint8_t *> pages_;

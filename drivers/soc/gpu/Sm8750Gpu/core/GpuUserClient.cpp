@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "GpuUserClient.h"
 #include "Adreno830Status.h"
+#include "GpuSurfaceCache.h"
 #include "NativeAdrenoPciIdentity.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -23,20 +24,6 @@ OSObject *surfaceLookUp(OSObject *root,uint32_t id,task_t) __asm("__ZN13IOSurfac
 IOMemoryDescriptor *surfaceMemory(const OSObject *) __asm("__ZNK9IOSurface19getMemoryDescriptorEv");
 uint64_t surfaceOffset(const OSObject *) __asm("__ZNK9IOSurface14getAllocOffsetEv");
 uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv");
-/* A surface's current device cache is the one whose device wrote it last. A CPU lock of the surface makes it nobody's and calls the cache's
- * control function (IOSurface::synchronize_device_caches). */
-class IOSurfaceDeviceCache;
-class IOSurfaceSharedEvent;
-using DeviceCacheControl=void (*)(void *accelerator,IOSurfaceDeviceCache *,unsigned operation,unsigned long long,unsigned long long);
-static_assert(__builtin_ptrauth_type_discriminator(DeviceCacheControl)==0xf8d7,"IOSurfaceDeviceCache::wait authenticates the pointer with it");
-enum : unsigned {CacheWait=2,CacheRelease=3,CacheSignal=9};   /* wait(), accelRelease(), signalEventOperation() */
-struct CacheSignalRequest {uint64_t operation,value;IOSurfaceSharedEvent *event;IOReturn result;};
-IOSurfaceDeviceCache *cacheCreate(OSObject *surface,void *accelerator,unsigned buffer,unsigned plane,void *list)
-    __asm("__ZN20IOSurfaceDeviceCache30withSurfaceBufferOnAcceleratorEP9IOSurfacePvjjP24IOSurfaceDeviceCacheList");
-void cacheSetControl(IOSurfaceDeviceCache *,void *context,DeviceCacheControl) __asm("__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE");
-int cacheSetCurrent(IOSurfaceDeviceCache *) __asm("__ZN20IOSurfaceDeviceCache10setCurrentEv");
-void cacheMemoryValid(IOSurfaceDeviceCache *,bool flush) __asm("__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb");
-void eventSignal(IOSurfaceSharedEvent *,uint64_t value) __asm("__ZN20IOSurfaceSharedEvent15signalCompletedEy");
 
 namespace {
 GpuDevice *gDevice;
@@ -67,34 +54,6 @@ bool findSurface(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memo
     if(!*memory || !*bytes) {found->release();return false;}
     *surface=found;
     return true;
-}
-void controlCache(void *,IOSurfaceDeviceCache *cache,unsigned operation,unsigned long long argument,unsigned long long)
-{
-    GpuRun run{};
-    if(operation==CacheWait)gDevice->waitSurface(cache,UINT64_MAX,&run);
-    else if(operation==CacheRelease)reinterpret_cast<OSObject *>(cache)->release();
-    else if(operation==CacheSignal) {
-        auto *signal=reinterpret_cast<CacheSignalRequest *>(argument);
-        signal->result=gDevice->waitSurface(cache,UINT64_MAX,&run);
-        if(!signal->result)eventSignal(signal->event,signal->value);
-    }
-}
-void *watchSurface(void *surface)
-{
-    IOSurfaceDeviceCache *cache=cacheCreate(static_cast<OSObject *>(surface),gService,1,0,nullptr);   /* buffer 0 is the CPU's */
-    if(cache)cacheSetControl(cache,gDevice,controlCache);
-    return cache;
-}
-void surfaceWritten(void *watch)
-{
-    auto *cache=static_cast<IOSurfaceDeviceCache *>(watch);
-    cacheSetCurrent(cache);
-    cacheMemoryValid(cache,false);                     /* the GPU writes the surface's own pages: purging them loses the picture */
-}
-void surfaceDone(void *surface,void *watch)
-{
-    if(watch)static_cast<OSObject *>(watch)->release();
-    static_cast<OSObject *>(surface)->release();
 }
 IOMemoryMap *mapIn(IOMemoryDescriptor *memory,void *task,bool cached,uint64_t *address)
 {
@@ -290,14 +249,14 @@ static void setBytes(const char *key,const void *bytes,unsigned count)
 }
 IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
 {
-    config.services.surface=findSurface;config.services.surface_watch=watchSurface;config.services.surface_written=surfaceWritten;
-    config.services.surface_done=surfaceDone;
-    config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
-    const IOReturn status=device->start(config);
-    if(status)return status;
     auto *service=new NativeAdrenoGpuPublished;
     if(!service || !service->init() || !service->attach(IOService::getPlatform())) {OSSafeReleaseNULL(service);return kIOReturnNoMemory;}
     service->setName("NativeAdrenoGpu");
+    GpuSurfaceCachesStart(device,service,&config.services);
+    config.services.surface=findSurface;
+    config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
+    const IOReturn status=device->start(config);
+    if(status) {service->detach(IOService::getPlatform());service->release();return status;}
     gService=service;
     const NativeAdrenoPciBytes vendor=NativeAdrenoPciLe32(NativeAdrenoPciVendorQualcomm),chip=NativeAdrenoPciLe32(config.info.chip_id);
     setBytes(NativeAdrenoPciVendorKey,vendor.b,sizeof vendor.b);

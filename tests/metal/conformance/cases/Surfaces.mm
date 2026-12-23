@@ -388,6 +388,24 @@ CASE("surface.in-use-while-the-gpu-works") {
     CFRelease(shared);
 }
 
+CASE("surface.emptied-after-the-gpu-wrote") {
+    // As a pool does with surfaces it does not need for a while.
+    IOSurfaceRef shared = wordSurface(640, 360);
+    id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);
+    for (uint32_t i = 0; i < 20; i += 2) {
+        submit(^(id<MTLCommandBuffer> commands) { paint(commands, image, numbered(i)); });
+        uint32_t before = 0;
+        IOReturn result = IOSurfaceSetPurgeable(shared, kIOSurfacePurgeableEmpty, &before);
+        require(!result && before == kIOSurfacePurgeableNonVolatile, @"round %u: emptying gives %#x, and it was in state %u", i, result, before);
+        result = IOSurfaceSetPurgeable(shared, kIOSurfacePurgeableNonVolatile, &before);
+        require(!result && before == kIOSurfacePurgeableEmpty, @"round %u: asking again gives %#x, and it was in state %u", i, result, before);
+        submit(^(id<MTLCommandBuffer> commands) { paint(commands, image, numbered(i + 1)); });
+        uint32_t got = Locked(shared).at<uint32_t>(600, 300);
+        require(got == numbered(i + 1), @"round %u: the CPU read %#x, not %#x", i, got, numbered(i + 1));
+    }
+    CFRelease(shared);
+}
+
 CASE("surface.cpu-writes-then-gpu-reads") {
     IOSurfaceRef shared = wordSurface(64, 64);
     id<MTLTexture> image = textureOf(shared, MTLPixelFormatBGRA8Unorm);

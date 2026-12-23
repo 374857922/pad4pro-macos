@@ -126,12 +126,12 @@ static void surfaces()
 {
     Rig rig;
     Client a(rig,"a"),b(rig,"b"),stranger(rig,"stranger");
-    Surface *s=Rig::surface(7,3*Page,{&a.task,&b.task},Page+0x100);
+    IOSurface *s=Rig::surface(7,3*Page,{&a.task,&b.task},Page+0x100);
     const auto &pages=*s->memory->pages;
     const GpuBoCreated in_a=a.import(7),in_b=b.import(7);
     GpuBoCreated refused{};
     CHECK(stranger.create(&refused,{7,0,GpuBoSurface,0})==kIOReturnNotFound);
-    CHECK(in_a.iova==in_b.iova && in_a.iova%Page==0x100 && in_a.bytes==3*Page && s->references==1);
+    CHECK(in_a.iova==in_b.iova && in_a.iova%Page==0x100 && in_a.bytes==3*Page && s->references==2);   /* the driver's and its cache's */
     const auto q=a.queue();
     a.submit(q.handle,{{a.ib(1)},{{in_a.handle,GpuSurfaceWrite,0}}});
     rig.settle();
@@ -154,7 +154,7 @@ static void surfaces()
     CHECK(!pages.physical[1]);
     CHECK(!rig.device.closeHandle(a.c,in_a.handle));
     rig.settle();
-    CHECK(s->references==1);
+    CHECK(s->references==2);
     b.quit();
     CHECK(s->references==0);
 }
@@ -205,7 +205,7 @@ static void surfacePages()
     a.submit(q.handle,{{a.ib(7)},uses});
     a.quit();
     rig.run();
-    CHECK(rig.ran.back()==6 && !pages.wired && !Rig::surfaces()[7].references);
+    CHECK(rig.ran.back()==6 && !pages.wired && !Rig::surfaces()[7]->references);
 }
 
 static void order()
@@ -257,22 +257,22 @@ static void surfaceOrder()
     CHECK(rig.ran==Tags{3});
     /* The display waits for its surface's writes and nobody else's. */
     GpuRun run{};
-    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout);
+    CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout);
     int unknown;
     CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
     const uint64_t before=now();
     CHECK(!rig.device.signal(app.c,{gate.handle,1}));
-    CHECK(rig.device.waitSurface(&Rig::surfaces()[2],now()+1000000,&run)==kIOReturnTimeout && !run.done);
+    CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout && !run.done);
     CHECK(rig.step());
     rig.interrupt();
     const uint64_t between=now();
     rig.run();
     CHECK((rig.ran==Tags{3,1,2}));
     /* The GPU went from the first job straight to the second. */
-    CHECK(!rig.device.waitSurface(&Rig::surfaces()[2],now(),&run) && run.seq);
+    CHECK(!rig.device.waitSurface(Rig::surfaces()[2].get(),now(),&run) && run.seq);
     CHECK(run.since>=before && run.since<=between && run.done>=between && run.done<=now());
     GpuRun first=run;
-    CHECK(!rig.device.waitSurface(&Rig::surfaces()[1],now(),&run) && run.seq==first.seq);
+    CHECK(!rig.device.waitSurface(Rig::surfaces()[1].get(),now(),&run) && run.seq==first.seq);
     /* Readers do not hold a later writer up, nor each other. */
     server.submit(sq.handle,{{server.ib(4)},{{server1.handle,GpuSurfaceRead,0}},{{server.event().handle,1}}});
     camera.submit(cq.handle,{{camera.ib(5)},{{camera1.handle,GpuSurfaceRead,0}}});
@@ -296,26 +296,64 @@ static void zeros()
     CHECK(!rig.reach(0) && !rig.space.dead());
 }
 
+/* The CPU locks a surface, on a thread of its own. */
+class CpuLock {
+    std::atomic<bool> held_=false;
+    std::thread thread_;
+public:
+    CpuLock(IOSurface *s,bool writes):thread_([this,s,writes] {s->lockSurface(writes);held_=true;}) {}
+    ~CpuLock() {thread_.join();}
+    bool waits() const {std::this_thread::sleep_for(std::chrono::milliseconds(20));return !held_;}
+};
 static void cpuLocks()
 {
     Rig rig;
     Client app(rig,"app"),reader(rig,"reader");
-    Rig::surface(1,Page,{&app.task,&reader.task});
+    IOSurface *s=Rig::surface(1,Page,{&app.task,&reader.task});
     const auto written=app.import(1),read=reader.import(1);
     const auto aq=app.queue(),rq=reader.queue();
-    CHECK(!rig.lockSurface(1,now()));
+    s->lockSurface(true);
     reader.submit(rq.handle,{{reader.ib(1)},{{read.handle,GpuSurfaceRead,0}}});
-    CHECK(!rig.lockSurface(1,now()));                  /* nobody writes it */
+    s->lockSurface(false);                             /* nobody writes it */
     rig.run();
-    app.submit(aq.handle,{{app.ib(2)},{{written.handle,GpuSurfaceWrite,0}}});
-    CHECK(rig.lockSurface(1,now()+1000000)==kIOReturnTimeout);
-    app.submit(aq.handle,{{app.ib(3)},{{written.handle,GpuSurfaceWrite,0}}});
-    IOReturn status=kIOReturnBusy;
-    std::thread cpu([&] {status=rig.lockSurface(1,UINT64_MAX);});
-    rig.run();
-    cpu.join();
-    CHECK(!status && (rig.ran==Tags{1,2,3}));
-    CHECK(!rig.lockSurface(1,now()));
+    for(uint32_t tag=2;tag<4;++tag) {
+        app.submit(aq.handle,{{app.ib(tag)},{{written.handle,GpuSurfaceWrite,0}}});
+        CpuLock cpu(s,tag==3);
+        CHECK(cpu.waits());
+        rig.run();
+    }
+    CHECK((rig.ran==Tags{1,2,3}));
+    s->lockSurface(true);
+}
+
+/* A program empties a surface that the GPU wrote and asks for it again: CoreVideo's pools do. */
+static void surfacePurge()
+{
+    Rig rig;
+    Client a(rig);
+    IOSurface *s=Rig::surface(1,3*Page,{&a.task});
+    const auto image=a.import(1),again=a.import(1);
+    const auto q=a.queue();
+    const std::vector<GpuSurfaceUse> writes={{image.handle,GpuSurfaceWrite,0}};
+    for(const bool wired:{true,false})for(const auto ask:{IOSurface::KeepCurrent,IOSurface::NonVolatile}) {
+        a.submit(q.handle,{{a.ib(1)},writes});
+        rig.run();
+        for(int i=0;!wired && i<3;++i) {rig.device.tick();rig.settle();}
+        CHECK(s->setPurgeable(IOSurface::Volatile)==IOSurface::NonVolatile && s->setPurgeable(IOSurface::KeepCurrent)==IOSurface::Volatile);
+        s->setPurgeable(IOSurface::Empty);
+        CHECK(s->setPurgeable(ask)==IOSurface::Empty);
+        s->setPurgeable(IOSurface::NonVolatile);
+        CHECK(s->setPurgeable(IOSurface::KeepCurrent)==IOSurface::NonVolatile);
+    }
+    a.submit(q.handle,{{a.ib(2)},writes});
+    {
+        CpuLock cpu(s,false);
+        CHECK(cpu.waits());
+        rig.run();
+    }
+    CHECK(rig.ran.back()==2 && !rig.device.closeHandle(a.c,again.handle));
+    a.quit();
+    CHECK(!s->references && s->caches.empty() && !s->current);
 }
 
 static void fairness()
@@ -553,7 +591,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();surfaces();surfacePages();
-    order();surfaceOrder();fairness();zeros();cpuLocks();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
+    order();surfaceOrder();fairness();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;

@@ -6,6 +6,8 @@
 #include "A830HostSched.h"
 #include "A830Regs.h"
 #include "GpuDevice.h"
+#include "GpuSurfaceCache.h"
+#include "IOSurfaceModel.h"
 #include "NativeAdrenoGpuContext.h"
 
 inline int failures;
@@ -14,11 +16,6 @@ inline int failures;
 bool GpuCpuPagesFit() {return true;}
 IOReturn GpuCacheMaintain(void *,size_t,GpuCacheOperation) {return kIOReturnSuccess;}
 IOReturn GpuCacheSetWriteCombined(const GpuSpan *,size_t,bool) {return kIOReturnSuccess;}
-
-struct Surface {
-    IOMemoryDescriptor *memory;uint64_t offset,bytes;int references;std::set<void *> visible;
-    struct Watch {Surface *surface;bool marked;} watch{};
-};
 
 class Rig {
     enum : uint64_t {Cb=0x20000,RingIova=0x200000,MemptrsIova=0x300000,Asid=1};
@@ -49,16 +46,17 @@ class Rig {
     static bool look(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes)
     {
         const auto found=surfaces().find(id);
-        if(found==surfaces().end() || !found->second.visible.count(task))return false;
-        Surface &s=found->second;
-        ++s.references;
-        *surface=&s;*memory=s.memory;*offset=s.offset;*bytes=s.bytes;
+        if(found==surfaces().end() || !found->second->visible.count(task))return false;
+        IOSurface &s=*found->second;
+        s.retain();
+        *surface=static_cast<OSObject *>(&s);*memory=s.memory;*offset=s.offset;*bytes=s.bytes;
         return true;
     }
     /* Whoever locks the surface the moment it is marked must wait for the write it is marked for. */
+    inline static void (*mark_)(void *watch);
     static void written(void *watch)
     {
-        static_cast<Surface::Watch *>(watch)->marked=true;
+        mark_(watch);
         GpuRun run{};
         CHECK(current()->device.waitSurface(watch,a830Now(),&run)==kIOReturnTimeout);
     }
@@ -79,7 +77,7 @@ public:
     std::vector<uint32_t> ran;                         /* the first dword of every IB, in the order the CP ran them */
     std::vector<uint64_t> faults;
     std::vector<std::string> lines;
-    static std::map<uint32_t,Surface> &surfaces() {static std::map<uint32_t,Surface> all;return all;}
+    static std::map<uint32_t,std::unique_ptr<IOSurface>> &surfaces() {static std::map<uint32_t,std::unique_ptr<IOSurface>> all;return all;}
     static Rig *&current() {static Rig *rig;return rig;}
 
     explicit Rig(uint64_t budget=UINT64_C(1)<<30,uint64_t reserve=0)
@@ -113,13 +111,9 @@ public:
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
         config.services={this,acquire,releasePower,[](void *c) {return !self(c)->asleep;},[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
             [](const char *line) {current()->lines.push_back(line);},
-            look,[](void *s) -> void * {auto &surface=*static_cast<Surface *>(s);surface.watch={&surface,false};return &surface.watch;},written,
-            [](void *s,void *watch) {
-                auto &surface=*static_cast<Surface *>(s);
-                --surface.references;
-                if(watch) {CHECK(watch==&surface.watch);surface.watch={};}
-            },map,[](IOMemoryMap *m) {delete m;},
-            [](void *page) {std::free(page);++current()->pages_done;}};
+            look,nullptr,nullptr,nullptr,map,[](IOMemoryMap *m) {delete m;},[](void *page) {std::free(page);++current()->pages_done;}};
+        GpuSurfaceCachesStart(&device,this,&config.services);
+        mark_=config.services.surface_written;config.services.surface_written=written;
         CHECK(!device.start(config));
     }
 
@@ -197,17 +191,12 @@ public:
 
     /* ---- the system */
 
-    /* The CPU locks a surface. */
-    IOReturn lockSurface(uint32_t id,uint64_t deadline)
-    {
-        Surface::Watch &watch=surfaces()[id].watch;
-        GpuRun run{};
-        return watch.marked?(watch.marked=false,device.waitSurface(&watch,deadline,&run)):kIOReturnSuccess;
-    }
-    static Surface *surface(uint32_t id,uint64_t bytes,std::set<void *> visible,uint64_t offset=0)
+    static IOSurface *surface(uint32_t id,uint64_t bytes,std::set<void *> visible,uint64_t offset=0)
     {
         auto pages=std::make_shared<Pages>((offset+bytes+Page-1)/Page*Page);
-        return &(surfaces()[id]={new IOMemoryDescriptor(std::move(pages),kIODirectionInOut),offset,bytes,0,std::move(visible)});
+        auto &made=surfaces()[id];
+        made=std::make_unique<IOSurface>(new IOMemoryDescriptor(std::move(pages),kIODirectionInOut),offset,bytes,std::move(visible));
+        return made.get();
     }
 };
 

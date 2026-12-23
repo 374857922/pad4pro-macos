@@ -169,6 +169,8 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
     IOMemoryDescriptor *memory=nullptr;
     uint64_t offset=0,bytes=0;
     if(!services.surface(task,id,&surface,&memory,&offset,&bytes))return kIOReturnNotFound;
+    void *const watch=services.surface_watch(surface);  /* the surface's own for this device, however often it is imported */
+    if(!watch) {services.surface_done(surface,nullptr);return kIOReturnNoMemory;}
     const uint64_t into=offset%GpuPageSize;
     IOReturn status=kIOReturnSuccess;
     {
@@ -179,9 +181,8 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
         if(!status && !s->surface) {
             status=s->memory.import(memory,offset-into,pageUp(into+bytes),config_.output_bits);
             if(!status)status=config_.space->reserve(&s->range,s->memory.bytes());
-            if(!status && !(s->watch=services.surface_watch(surface))) {config_.space->release(&s->range);status=kIOReturnNoMemory;}
             if(status) {s->memory.release();delete s;}
-            else {s->surface=surface;surface=nullptr;s->next=surfaces_;surfaces_=s;}
+            else {s->surface=surface;s->watch=watch;surface=nullptr;s->next=surfaces_;surfaces_=s;}
         }
         if(!status) {
             ++s->handles;
@@ -191,7 +192,7 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
             if(!out->handle) {--s->handles;status=kIOReturnNoResources;}
         }
     }
-    if(surface)services.surface_done(surface,nullptr);
+    if(surface)services.surface_done(surface,watch);
     if(status)a830CallEnter(sweeper_);
     return status;
 }

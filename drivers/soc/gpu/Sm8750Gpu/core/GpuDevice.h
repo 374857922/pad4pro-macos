@@ -21,9 +21,9 @@ struct GpuServices {
     /* An IOSurface the task may look up (retained), with its memory. */
     bool (*surface)(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes);
     /* For a surface the GPU may write: null when there is no memory. Once it was marked as written, the next CPU lock of the surface takes
-     * the mark off and calls waitSurface(watch). */
+     * the mark off and calls waitSurface(watch). These three take the surface's lock: never under the device's. */
     void *(*surface_watch)(void *surface);
-    void (*surface_written)(void *watch);              /* takes the surface's lock */
+    void (*surface_written)(void *watch);
     void (*surface_done)(void *surface,void *watch);   /* watch: or null */
     /* A descriptor's memory in a task: write-back, or write-combined; null when refused. address receives where. */
     IOMemoryMap *(*map)(IOMemoryDescriptor *,void *task,bool cached,uint64_t *address);
