@@ -8,14 +8,23 @@
 namespace compiler {
 namespace {
 
-llvm::StringRef bare(llvm::StringRef text) {
-    text.consume_front("air.");
-    return text;
-}
-
 llvm::StringRef stringOf(const llvm::Metadata *metadata) {
     auto *string = llvm::dyn_cast_or_null<llvm::MDString>(metadata);
-    return string ? bare(string->getString()) : llvm::StringRef();
+    return string ? string->getString() : llvm::StringRef();
+}
+
+// A kind or key without its prefix. The names a shader's author chose stand among them and have none.
+llvm::StringRef keyOf(const llvm::Metadata *metadata) {
+    auto string = stringOf(metadata);
+    return string.consume_front("air.") ? string : llvm::StringRef();
+}
+
+const llvm::Metadata *operandOf(const llvm::MDNode *node, unsigned at) { return at < node->getNumOperands() ? node->getOperand(at).get() : nullptr; }
+
+const llvm::MDNode *nodeOf(const llvm::Metadata *metadata) {
+    auto *node = llvm::dyn_cast_or_null<llvm::MDNode>(metadata);
+    if (!node) throw Refusal("The function's metadata cannot be read");
+    return node;
 }
 
 // An integer operand, or the value of a global that a function constant initialized.
@@ -30,9 +39,10 @@ std::optional<int64_t> integerOf(const llvm::Metadata *metadata) {
 
 // The kind follows an input's index and an optional function_constant key; nothing when that constant removed the item.
 std::optional<Item> item(const llvm::MDNode *node, unsigned at) {
-    if (stringOf(node->getOperand(at)) == "function_constant") {
-        auto *predicate = llvm::dyn_cast<llvm::MDNode>(node->getOperand(at + 1));
-        auto present = integerOf(predicate ? predicate->getOperand(0).get() : node->getOperand(at + 1).get());
+    if (keyOf(operandOf(node, at)) == "function_constant") {
+        auto *value = operandOf(node, at + 1);
+        auto *predicate = llvm::dyn_cast_or_null<llvm::MDNode>(value);
+        auto present = integerOf(predicate ? operandOf(predicate, 0) : value);
         if (!present.value_or(0)) return std::nullopt;
         at += 2;
     }
@@ -91,52 +101,55 @@ shader::SamplerState samplerState(uint64_t low, uint64_t high) {
 }
 
 shader::SamplerState samplerState(const llvm::GlobalVariable *global) {
-    auto *value = global->getInitializer();
+    auto *value = global->hasInitializer() ? global->getInitializer() : nullptr;
     auto word = [](const llvm::Constant *c) {
         auto *integer = llvm::dyn_cast_or_null<llvm::ConstantInt>(c);
         if (!integer) throw Refusal("A constexpr sampler is not constant");
         return integer->getZExtValue();
     };
-    if (value->getType()->isIntegerTy(64)) return samplerState(word(value), 0);
+    if (!value || value->getType()->isIntegerTy(64)) return samplerState(word(value), 0);
     return samplerState(word(value->getAggregateElement(0u)), word(value->getAggregateElement(1u)));
 }
 
 void readAttribute(EntryPoint &entry, const llvm::Metadata *metadata) {
     if (stringOf(metadata) == "early_fragment_tests") entry.earlyFragmentTests = true;
     auto *node = llvm::dyn_cast_or_null<llvm::MDNode>(metadata);
-    if (!node || !node->getNumOperands()) return;
-    auto key = stringOf(node->getOperand(0));
-    auto number = [&](unsigned at) { return at < node->getNumOperands() ? integerOf(node->getOperand(at)).value_or(0) : 0; };
+    if (!node) return;
+    auto key = keyOf(operandOf(node, 0));
+    auto number = [&](unsigned at) { return integerOf(operandOf(node, at)).value_or(0); };
     if (key == "work_group_size")
         for (int i = 0; i < 3; ++i) entry.threads[i] = number(1 + i);
     else if (key == "max_work_group_size")
         entry.maxTotalThreads = number(1);
     else if (key == "patch")
-        entry.patchVertices = stringOf(node->getOperand(1)) == "triangle" ? 3 : 4;
+        entry.patchVertices = stringOf(operandOf(node, 1)) == "triangle" ? 3 : 4;
 }
 
 }  // namespace
 
-llvm::StringRef Item::text(unsigned at) const { return at < node->getNumOperands() ? stringOf(node->getOperand(at)) : llvm::StringRef(); }
+llvm::StringRef Item::kind() const { return keyOf(operandOf(node, kindAt)); }
 
-int64_t Item::number(unsigned at) const { return at < node->getNumOperands() ? integerOf(node->getOperand(at)).value_or(0) : 0; }
+int64_t Item::integer(unsigned afterKind) const { return integerOf(operandOf(node, kindAt + 1 + afterKind)).value_or(0); }
 
 unsigned Item::position(llvm::StringRef key) const {
     for (unsigned i = kindAt + 1; i < node->getNumOperands(); ++i)
-        if (text(i) == key) return i;
+        if (keyOf(node->getOperand(i)) == key) return i;
     return 0;
 }
 
 std::optional<int64_t> Item::value(llvm::StringRef key, unsigned nth) const {
     unsigned at = position(key);
-    if (!at || at + 1 + nth >= node->getNumOperands()) return std::nullopt;
-    return integerOf(node->getOperand(at + 1 + nth));
+    return at ? integerOf(operandOf(node, at + 1 + nth)) : std::nullopt;
+}
+
+llvm::StringRef Item::text(llvm::StringRef key) const {
+    unsigned at = position(key);
+    return at ? stringOf(operandOf(node, at + 1)) : llvm::StringRef();
 }
 
 std::string Item::name() const {
-    unsigned at = position("arg_name");
-    auto *string = at ? llvm::dyn_cast<llvm::MDString>(node->getOperand(at + 1)) : nullptr;
-    return string ? string->getString().str() : kind().str();
+    auto given = text("arg_name");
+    return (given.empty() ? kind() : given).str();
 }
 
 EntryPoint readEntryPoint(llvm::Module &module) {
@@ -151,28 +164,28 @@ EntryPoint readEntryPoint(llvm::Module &module) {
             entry.stage = stage;
         }
     if (!found) throw Refusal("The module has no vertex, fragment or kernel function");
-    auto *function = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(found->getOperand(0).get());
+    auto *function = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(found, 0));
     entry.function = function ? llvm::dyn_cast<llvm::Function>(function->getValue()) : nullptr;
     if (!entry.function || entry.function->isDeclaration()) throw Refusal("The entry point has no body");
 
-    for (auto &operand : llvm::cast<llvm::MDNode>(found->getOperand(1))->operands()) entry.outputs.push_back(item(llvm::cast<llvm::MDNode>(operand), 0));
-    for (auto &operand : llvm::cast<llvm::MDNode>(found->getOperand(2))->operands()) {
-        auto *node = llvm::cast<llvm::MDNode>(operand);
-        unsigned index = integerOf(node->getOperand(0)).value_or(~0u);
+    for (auto &operand : nodeOf(operandOf(found, 1))->operands()) entry.outputs.push_back(item(nodeOf(operand), 0));
+    for (auto &operand : nodeOf(operandOf(found, 2))->operands()) {
+        auto *node = nodeOf(operand);
+        unsigned index = integerOf(operandOf(node, 0)).value_or(~0u);
         if (index >= entry.function->arg_size()) throw Refusal("The entry point's metadata does not match its parameters");
         if (auto input = item(node, 1)) entry.inputs.emplace_back(*input, entry.function->getArg(index));
     }
     for (unsigned i = 3; i < found->getNumOperands(); ++i) readAttribute(entry, found->getOperand(i));
     if (auto *states = module.getNamedMetadata("air.sampler_states"))
         for (auto *node : states->operands())
-            if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(node->getOperand(1).get()))
+            if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(node, 1)))
                 if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value->getValue())) entry.samplers[global] = samplerState(global);
     if (auto *list = module.getNamedGlobal("llvm.global_ctors"); list && list->hasInitializer())
         for (auto &item : list->getInitializer()->operands())
             if (auto *function = llvm::dyn_cast<llvm::Function>(llvm::cast<llvm::Constant>(item)->getAggregateElement(1)->stripPointerCasts())) entry.constructors.push_back(function);
     if (auto *visible = module.getNamedMetadata("air.visible"))
         for (auto *node : visible->operands())
-            if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(node->getOperand(0).get()))
+            if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(node, 0)))
                 if (auto *function = llvm::dyn_cast<llvm::Function>(value->getValue()); function && !function->isDeclaration()) entry.linked.push_back(function);
     llvm::sort(entry.linked, [](auto *x, auto *y) { return x->getName() < y->getName(); });
     return entry;

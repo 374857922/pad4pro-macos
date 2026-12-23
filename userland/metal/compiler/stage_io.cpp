@@ -334,7 +334,10 @@ void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
     auto kind = item.kind();
     const bool isFloat = t->isFPOrFPVectorTy();
     auto number = [&](nir_def *x) { return x->bit_size == 32 ? x : nir_f2f32(&b, x); };
-    auto index = [&](nir_def *x) { return x->bit_size == 1 ? nir_b2i32(&b, x) : nir_u2u32(&b, x); };
+    // LLVM's types have no sign. It matters only where the attachment is wider than the function's integers.
+    const auto name = item.text("arg_type_name");
+    const bool isSigned = name.starts_with("short") || name.starts_with("char");
+    auto index = [&](nir_def *x) { return x->bit_size == 1 ? nir_b2i32(&b, x) : isSigned ? nir_i2i32(&b, x) : nir_u2u32(&b, x); };
     if (kind == "clip_distance") {
         std::vector<nir_def *> distances;
         for (auto &member : value.members) distances.push_back(number(member.def));

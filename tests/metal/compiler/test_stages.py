@@ -6,7 +6,7 @@ import unittest
 import air
 import lab
 
-R32F, RGBA32UI, RGBA32F, D32F = 100, 107, 109, 126
+R32F, RGBA32UI, RGBA32SI, RGBA32F, D32F = 100, 107, 108, 109, 126
 SIZE = 16
 VERTEX = '''define <{{ {types} }}> @corners(i32 %id{parameters}) {{
 %one = icmp eq i32 %id, 1
@@ -58,13 +58,13 @@ class Target:
         return [struct.unpack_from('<4f', data, 16 * n) for n in range(SIZE * SIZE)]
 
 
-def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0):
+def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0):
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
     vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation)
     shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes)
-    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap)[0]]
-    d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=-1)
+    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers)[0]]
+    d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
         d.colours[i] = targets[i].slot if i < len(targets) else -1
     d.records[0], d.records[1] = records[0].address, records[1].address
@@ -88,10 +88,29 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         draw(vertex, shade, [target])
         self.assertEqual({(1.0, 2.0, 3.0, 4.0)}, set(target.pixels()))
 
+    def test_a_name_is_no_attribute(self):
+        ramp = VERTEX.format(types='<4 x float>, float', parameters='', outputs=', !{!"air.vertex_output", !"v0", !"air.location", i32 0}',
+                             body='%r1 = insertvalue <{ <4 x float>, float }> %r0, float %x, 1\nret <{ <4 x float>, float }> %r1')
+        shade = fragment('%r = insertelement <4 x float> zeroinitializer, float %a, i32 0\nret <4 x float> %r', [('float %a', varying(0, 0) + ', !"air.arg_type_name", !"float", !"air.arg_name", !"flat"')])
+        target = Target(lab.Heap())
+        draw(ramp, shade, [target])
+        self.assertAlmostEqual(-1 + 1 / SIZE, target.pixels()[0][0], 5)
+        self.assertAlmostEqual(1 - 1 / SIZE, target.pixels()[SIZE - 1][0], 5)
+
     def test_an_input_nothing_connects_is_refused(self):
         shade = fragment('ret <4 x float> %a', [('<4 x float> %a', '!"air.fragment_input", !"v0", !"air.center", !"air.perspective", !"air.arg_name", !"tint"')])
         with self.assertRaisesRegex(lab.Refused, 'tint has no location'):
             lab.compile(air.assemble(shade), lab.FRAGMENT)
+class DepthTests(unittest.TestCase):
+    def test_early_ones_keep_the_function_from_running(self):
+        """A buffer is written by the fragments that are drawn although their depth never passes."""
+        shade = fragment('store i32 1, ptr addrspace(1) %b\nret <4 x float> zeroinitializer', [('ptr addrspace(1) %b', '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write"')])
+        for early in (0, 1):
+            heap = lab.Heap()
+            target, depth, memory = Target(heap), heap.texture(1, D32F, 4, SIZE, SIZE), lab.Buffer(bytes(4))
+            never = 0
+            draw(corners(), shade.replace('}}}', '}}, !"early_fragment_tests"}') if early else shade, [target], buffers={0: memory.address}, depth=depth, depth_compare=never)
+            self.assertEqual(1 - early, memory.bytes()[0])
 
 
 class Attachments(unittest.TestCase):
@@ -107,6 +126,15 @@ ret { <4 x float>, <4 x float> } %r1''', [('<4 x float> %a', '!"air.render_targe
         self.assertEqual({(8.25, 0.5, 1.0, 3.0)}, set(targets[0].pixels()))
         self.assertEqual({(0.25, 0.5, 1.0, 2.0)}, set(targets[1].pixels()))
 
+
+    def test_narrow_integers_keep_their_sign(self):
+        for name, want in (('short4', (-1, -2, 3, -32768)), ('ushort4', (65535, 65534, 3, 32768))):
+            heap = lab.Heap()
+            target = Target(heap)
+            target.slot = heap.texture(1, RGBA32SI, 16, SIZE, SIZE)
+            shade = fragment('ret <4 x i16> <i16 -1, i16 -2, i16 3, i16 -32768>', [], (f'!{{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"{name}"}}',), '<4 x i16>')
+            draw(corners(), shade, [target])
+            self.assertEqual(want, struct.unpack_from('<4i', lab.download(target.slot, SIZE * SIZE * 16)))
 
     def test_an_unused_attachment_is_not_read(self):
         shade = fragment('ret <4 x float> zeroinitializer', [('<4 x float> %a', '!"air.render_target", i32 0'), ('<4 x float> %b', '!"air.render_target", i32 1')])
@@ -372,6 +400,13 @@ class CodedTextures(unittest.TestCase):
                            'declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)', extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.write"')])
         with self.assertRaisesRegex(lab.Refused, 'write_texture_2d.* BGR10_XR'):
             lab.compile(air.assemble(write), lab.COMPUTE, coded_textures=1)
+
+
+class Metadata(unittest.TestCase):
+    def test_what_cannot_be_read_is_refused(self):
+        for node in ('!{ptr @test, null, null}', '!{ptr @test}', '!{ptr @test, !{}, !{null}}', '!{ptr @test, !{!{}}, !{!{}}}'):
+            with self.subTest(node), self.assertRaises(lab.Refused):
+                lab.compile(air.assemble(f'define float @test(ptr addrspace(1) %b) {{\nret float 0.0\n}}\n!air.kernel = !{{!0}}\n!0 = {node}\n'), lab.COMPUTE)
 
 
 class RasterOrderGroups(unittest.TestCase):

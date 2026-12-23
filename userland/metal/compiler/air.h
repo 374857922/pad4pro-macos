@@ -22,17 +22,16 @@ struct Refusal : std::runtime_error {
 class Item {
 public:
     explicit Item(const llvm::MDNode *node, unsigned kindAt) : node(node), kindAt(kindAt) {}
-    llvm::StringRef kind() const { return text(kindAt); }      // without its "air." prefix, like every key
+    llvm::StringRef kind() const;                              // without its "air." prefix, like every key
     bool has(llvm::StringRef key) const { return position(key) != 0; }
-    int64_t integer(unsigned afterKind) const { return number(kindAt + 1 + afterKind); }
+    int64_t integer(unsigned afterKind) const;
     std::optional<int64_t> value(llvm::StringRef key, unsigned nth = 0) const;
+    llvm::StringRef text(llvm::StringRef key) const;
     unsigned location() const { return value("location_index").value_or(0); }
     unsigned count() const { return value("location_index", 1).value_or(1); }
     std::string name() const;
 
 private:
-    llvm::StringRef text(unsigned) const;
-    int64_t number(unsigned) const;
     unsigned position(llvm::StringRef key) const;
 
     const llvm::MDNode *node;
