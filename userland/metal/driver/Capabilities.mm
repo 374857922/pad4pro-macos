@@ -111,8 +111,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsASTCTextureCompression { return YES; }
 - (BOOL)supportsNativeHardwareFP16 { return YES; }
 - (BOOL)supportsUnalignedVertexFetch { return YES; }
-// The GPU has no render target whose codes start below black, which blending would have to know of.
-- (BOOL)supportsExtendedXR10Formats { return NO; }
+// Displays flip only the compositor's eight bit frames, so it must not choose these formats; it draws the layers of others that do, and
+// CAMetalLayer raises an exception for them where the answer is no.
+- (BOOL)supportsExtendedXR10Formats { return strcmp(getprogname(), "WindowServer") != 0; }
 
 // Function pointers, libraries of them and tiles have no counterpart; the system has other code for GPUs without them.
 - (BOOL)supportsDynamicLibraries { return NO; }
