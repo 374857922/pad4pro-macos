@@ -131,7 +131,7 @@ Value Translator::constant(const llvm::Constant *c) {
         if (auto *gep = dyn_cast<llvm::GEPOperator>(expression)) return {address(*gep)};
         if (expression->getOpcode() == llvm::Instruction::BitCast && t->isPointerTy()) return get(expression->getOperand(0));
         if (expression->getOpcode() == llvm::Instruction::IntToPtr || expression->getOpcode() == llvm::Instruction::PtrToInt)
-            return {nir_u2uN(&b, def(expression->getOperand(0)), t->isPointerTy() ? pointerBits(t) : t->getIntegerBitWidth())};
+            return {nir_u2uN(&b, def(expression->getOperand(0)), t->isPointerTy() ? pointerBits(t) : glsl_get_bit_size(type(t)))};
         throw Refusal(std::string("The constant expression ") + expression->getOpcodeName() + " is not supported");
     }
     if (isa<llvm::UndefValue>(c)) return filled(t, false);
@@ -141,14 +141,12 @@ Value Translator::constant(const llvm::Constant *c) {
         for (unsigned i = 0, n = memberCount(t); i < n; ++i) v.members.push_back(constant(c->getAggregateElement(i)));
         return v;
     }
+    auto *g = type(t);
+    const unsigned count = glsl_get_vector_elements(g);
     nir_const_value lanes[NIR_MAX_VEC_COMPONENTS]{};
-    unsigned count = 1;
-    if (auto *vector = dyn_cast<llvm::FixedVectorType>(t)) {
-        count = vector->getNumElements();
-        type(t);                                       // refuses the widths NIR has no vector for
-        for (unsigned i = 0; i < count; ++i) lanes[i] = scalar(c->getAggregateElement(i));
-    } else lanes[0] = scalar(c);
-    return {nir_build_imm(&b, count, heldBits(t->getScalarSizeInBits()), lanes)};
+    if (t->isVectorTy()) for (unsigned i = 0; i < count; ++i) lanes[i] = scalar(c->getAggregateElement(i));
+    else lanes[0] = scalar(c);
+    return {nir_build_imm(&b, count, glsl_get_bit_size(g), lanes)};
 }
 
 Value Translator::get(const llvm::Value *v) {
@@ -384,6 +382,7 @@ Value Translator::instruction(const llvm::Instruction &i) {
     using I = llvm::Instruction;
     auto x = [&](unsigned n) { return def(i.getOperand(n)); };
     auto *t = i.getType();
+    if (t->isSized()) type(t);                         // refuses what NIR has no values of
     const unsigned bits = t->isPtrOrPtrVectorTy() ? 0 : heldBits(t->getScalarSizeInBits());
     const bool odd = hasOddWidth(t);
     if ((odd || llvm::any_of(i.operand_values(), [](const llvm::Value *v) { return hasOddWidth(v->getType()); })) && !leavesOddWidths(i))
@@ -435,7 +434,6 @@ Value Translator::instruction(const llvm::Instruction &i) {
         return {k ? nir_vector_insert_imm(&b, x(0), x(1), k->getZExtValue()) : nir_vector_insert(&b, x(0), x(1), convertNumber(&b, x(2), 'u', 'u', 32))};
     }
     case I::ShuffleVector: {
-        type(t);
         nir_def *l = x(0), *r = x(1), *lanes[NIR_MAX_VEC_COMPONENTS];
         unsigned count = 0;
         for (int m : cast<llvm::ShuffleVectorInst>(i).getShuffleMask())

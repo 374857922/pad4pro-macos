@@ -176,7 +176,7 @@ nir_constant *Translator::initializer(const llvm::Constant *c) {
     auto *r = rzalloc(shader, nir_constant);
     auto *t = c->getType();
     auto scalar = [](const llvm::Constant *lane) {
-        if (auto *i = dyn_cast<llvm::ConstantInt>(lane)) return nir_const_value_for_raw_uint(i->getZExtValue(), std::max(8u, i->getBitWidth()));
+        if (auto *i = dyn_cast<llvm::ConstantInt>(lane)) return nir_const_value_for_raw_uint(i->getZExtValue(), std::max(8u, heldBits(i->getBitWidth())));
         if (auto *f = dyn_cast<llvm::ConstantFP>(lane)) {
             auto bits = f->getValueAPF().bitcastToAPInt();
             return nir_const_value_for_raw_uint(bits.getZExtValue(), bits.getBitWidth());

@@ -248,6 +248,13 @@ after:
         with self.assertRaisesRegex(lab.Refused, 'The instruction add .* widths'):
             self.evaluate('%a = trunc i32 %x0 to i5\n%b = add i5 %a, 1\n%r0 = zext i5 %b to i32', ['i32'], ['i32'], [[1]])
 
+    def test_types_without_a_register(self):
+        """Those that LLVM's own passes make of others, each cast from one that there is and back."""
+        for whole, given in (('<3 x i64>', '<6 x i32>'), ('<3 x i32>', '<12 x i8>'), ('<4 x i32>', 'i128')):
+            with self.subTest(given), self.assertRaisesRegex(lab.Refused, f'The type {given} is not supported'):
+                body = f'%w = insertelement {whole} zeroinitializer, {whole[5:-1]} 7, i32 0\n%c = bitcast {whole} %w to {given}\n%d = bitcast {given} %c to {whole}\n%e = extractelement {whole} %d, i32 0\n'
+                self.evaluate(body + ('%r0 = trunc i64 %e to i32' if 'i64' in whole else '%r0 = add i32 %e, 0'), [], ['i32'], [[0]])
+
     def test_two_results(self):
         sine, cosine = self.evaluate('%c = alloca float\n%r0 = call float @air.sincos.f32(float %x0, ptr %c)\n%r1 = load float, ptr %c', [F], [F, F], [GENERAL],
                                      'declare float @air.sincos.f32(float, ptr)')
