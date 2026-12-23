@@ -109,25 +109,26 @@
     if (!_copies.add(texture, written)) return;
     [texture refreshIn:_commands after:_owner->_hazards];
     _owner->_hazards.beginScope();
+    _bound = nil;
+    _arguments.rewrite();
 }
 
 - (void)dispatch:(const adreno::Dispatch &)asked indirect:(AdrenoBuffer *)indirect __attribute__((objc_direct)) {
     if (!_pipeline) return [_owner fail:@"a dispatch without a compute pipeline"];
     Hazards &hazards = _owner->_hazards;
-    if (_arguments.changed()) {
-        AdrenoComputePipeline *fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments)];
-        if (!fitting) return [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
-        if (fitting != _bound) vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
-        _bound = fitting;
-    }
-    const shader::Arguments &used = _bound->_kernel.arguments;
+    AdrenoComputePipeline *fitting = _bound;
+    if (_arguments.changed()) fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments)];
+    if (!fitting) return [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
+    const shader::Arguments &used = fitting->_kernel.arguments;
     const uint64_t threads = uint64_t(asked.threadsPerThreadgroup[0]) * asked.threadsPerThreadgroup[1] * asked.threadsPerThreadgroup[2];
     // One that does not fit on a core as a whole waits at its first barrier for ever.
-    if (!threads || threads > _bound.maxTotalThreadsPerThreadgroup)
+    if (!threads || threads > fitting.maxTotalThreadsPerThreadgroup)
         return [_owner fail:[NSString stringWithFormat:@"a threadgroup of %llu threads, where the pipeline has at most %lu", threads,
-                                                       _bound.maxTotalThreadsPerThreadgroup]];
+                                                       fitting.maxTotalThreadsPerThreadgroup]];
 
     _arguments.forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { [self refresh:texture written:written]; });
+    if (fitting != _bound) vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
+    _bound = fitting;
     if (_type == MTLDispatchTypeSerial) hazards.beginScope();
     _arguments.forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
         hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);

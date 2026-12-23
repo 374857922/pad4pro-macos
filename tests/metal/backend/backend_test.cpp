@@ -700,6 +700,27 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
     vkDestroyPipeline(device->handle, pipeline, nullptr);
 }
 
+static void conversionsCoverEveryTexel(Queue *queue) {
+    CHECK(canConvert(device) && canConvert(device));
+    const Allocation rows = allocation(sizeof(CodedRows));
+    for (Conversion conversion : {Conversion::Decode, Conversion::Encode}) {
+        VkCommandBuffer buffer = commands();
+        convert(device, buffer, conversion, rows.address, 37, 5);
+        CHECK(run(queue, buffer));
+        unsigned dispatches = 0;
+        Streams streams([&](const Packet &packet) {
+            const auto width = packet.registers.find(REG_A7XX_SP_CS_NDRANGE_1), height = packet.registers.find(REG_A7XX_SP_CS_NDRANGE_3);
+            if (packet.opcode != CP_EXEC_CS) return;
+            dispatches++;
+            CHECK(width != packet.registers.end() && width->second == 37 && height->second == 5);
+        });
+        streams.run(fake::jobs.back());
+        CHECK(dispatches == 1);
+        recycle(device, buffer);
+    }
+    free(device, rows);
+}
+
 // ---- running
 
 static void aJobNamesWhatItTouches(Queue *queue) {
@@ -905,6 +926,7 @@ int main(int, char **arguments) {
     aBarrierForVertexFunctionsLeavesTileMemory(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
+    conversionsCoverEveryTexel(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);
     aSubmissionNamesAnyNumberOfSurfaces(queue);

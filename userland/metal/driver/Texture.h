@@ -61,8 +61,9 @@ TextureShape shapeOf(MTLTextureDescriptor *);
 - (VkImageView)attachmentViewOfLevel:(NSUInteger)level slice:(NSUInteger)slice layers:(NSUInteger)layers;
 - (VkImageSubresourceLayers)layersOfLevel:(NSUInteger)level slice:(NSUInteger)slice count:(NSUInteger)count;
 
-// A texture over rows that the GPU cannot reach where they are is a copy. Each encoder that uses it brings it up to date first, and one
-// that writes it writes it back afterwards, in scopes of their own.
+// A texture over rows that the GPU cannot reach where they are is a copy, and so is one to draw an extended range to, see
+// adreno::CodedRows. Each encoder that uses it brings it up to date first, and one that writes it writes it back afterwards, in scopes of
+// their own. Both may leave another compute pipeline and other push constants behind.
 - (void)refreshIn:(VkCommandBuffer)commands after:(Hazards &)hazards;
 - (void)writeBackIn:(VkCommandBuffer)commands after:(Hazards &)hazards;
 @end

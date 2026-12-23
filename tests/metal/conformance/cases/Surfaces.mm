@@ -20,6 +20,25 @@ IOSurfaceRef surface(NSUInteger width, NSUInteger height, uint32_t format, NSUIn
 
 IOSurfaceRef wordSurface(NSUInteger width, NSUInteger height) { return surface(width, height, 'BGRA', 4); }
 
+// Ten bits of red, green and blue, and alpha in a plane of its own.
+IOSurfaceRef extendedSurface(NSUInteger width, NSUInteger height) {
+    NSUInteger colorRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4), alphaRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width);
+    NSUInteger alphaAt = IOSurfaceAlignProperty(kIOSurfacePlaneOffset, colorRow * height);
+    IOSurfaceRef made = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('b3a8')),
+        (id)kIOSurfaceAllocSize: @(alphaAt + alphaRow * height),
+        (id)kIOSurfacePlaneInfo: @[
+            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @4,
+              (id)kIOSurfacePlaneBytesPerRow: @(colorRow), (id)kIOSurfacePlaneOffset: @0, (id)kIOSurfacePlaneSize: @(colorRow * height)},
+            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @1,
+              (id)kIOSurfacePlaneBytesPerRow: @(alphaRow), (id)kIOSurfacePlaneOffset: @(alphaAt), (id)kIOSurfacePlaneSize: @(alphaRow * height)},
+        ],
+    });
+    require(made, @"no surface of colours and alpha");
+    return made;
+}
+constexpr NSUInteger RGB10A8_2P_XR10 = 550;                // which Metal's public header does not name
+
 id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger plane = 0) {
     MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane),
                                                          anyUse);
@@ -293,19 +312,7 @@ fragment float4 f(float4 position [[position]], texture2d<float> image [[texture
         return {value(code(x, 2)), value(code(x, 1)), value(code(x, 0)), value(code(x, 3))};
     });
 
-    NSUInteger colorRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4), alphaRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width);
-    NSUInteger alphaAt = IOSurfaceAlignProperty(kIOSurfacePlaneOffset, colorRow * height);
-    IOSurfaceRef planes = IOSurfaceCreate((__bridge CFDictionaryRef)@{
-        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('b3a8')),
-        (id)kIOSurfaceAllocSize: @(alphaAt + alphaRow * height),
-        (id)kIOSurfacePlaneInfo: @[
-            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @4,
-              (id)kIOSurfacePlaneBytesPerRow: @(colorRow), (id)kIOSurfacePlaneOffset: @0, (id)kIOSurfacePlaneSize: @(colorRow * height)},
-            @{(id)kIOSurfacePlaneWidth: @(width), (id)kIOSurfacePlaneHeight: @(height), (id)kIOSurfacePlaneBytesPerElement: @1,
-              (id)kIOSurfacePlaneBytesPerRow: @(alphaRow), (id)kIOSurfacePlaneOffset: @(alphaAt), (id)kIOSurfacePlaneSize: @(alphaRow * height)},
-        ],
-    });
-    require(planes, @"no surface of colours and alpha");
+    IOSurfaceRef planes = extendedSurface(width, height);
     {
         Locked bytes(planes, true);
         for (size_t y = 0; y < height; y++)
@@ -314,10 +321,91 @@ fragment float4 f(float4 position [[position]], texture2d<float> image [[texture
                 bytes.at<uint8_t>(x, y, 1) = uint8_t(x * 6);
             }
     }
-    constexpr NSUInteger RGB10A8_2P_XR10 = 550;        // which Metal's public header does not name
     show(planes, RGB10A8_2P_XR10, @"b3a8", ^Color(int x) {
         return {value(code(x, 2)), value(code(x, 1)), value(code(x, 0)), float(x * 6) / 255};
     });
+}
+
+CASE("surface.drawing-an-extended-range") {
+    // Translucent colours below black and above white, blended over others in a pass and again in the next: what the surface then holds, and
+    // what a kernel sees in the texture that was drawn to.
+    constexpr NSUInteger width = 37, height = 5;
+    const Color under = {1.1f, -0.25f, 0.5f, 0.8f}, over = {0.3f, -0.15f, 0.05f, 0.25f};      // with alpha multiplied in
+    const Expected want = ^Color(int x, int) {
+        Color color = under;
+        for (int pass = 0; pass < 2; pass++)
+            for (size_t c = 0; c < 4; c++) color[c] = over[c] + (c == 2 ? float(x) * 0.005f : 0) + (1 - over[3]) * color[c];
+        return color;
+    };
+    id<MTLRenderPipelineState> show = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]], texture2d<float> image [[texture(0)]]) { return image.read(uint2(position.xy)); }
+)metal");
+    id<MTLComputePipelineState> read = kernel(@R"metal(
+kernel void run(texture2d<float> image [[texture(0)]], texture2d<float, access::write> seen [[texture(1)]], uint2 at [[thread_position_in_grid]]) {
+    seen.write(image.read(at), at);
+}
+)metal");
+    const struct {
+        NSUInteger pixels;
+        uint32_t code;                                     // of a surface with one plane, or zero
+        NSUInteger bytes;
+        bool alpha;
+    } formats[] = {{RGB10A8_2P_XR10, 0, 0, true}, {RGB10A8_2P_XR10 + 1, 0, 0, true},
+                   {MTLPixelFormatBGRA10_XR, 'w40a', 8, true}, {MTLPixelFormatBGRA10_XR_sRGB, 'w40a', 8, true},
+                   {MTLPixelFormatBGR10_XR, 'w30r', 4, false}, {MTLPixelFormatBGR10_XR_sRGB, 'w30r', 4, false}};
+    for (const auto &tested : formats) {
+        const MTLPixelFormat format = MTLPixelFormat(tested.pixels);
+        IOSurfaceRef made = tested.code ? surface(width, height, tested.code, tested.bytes) : extendedSurface(width, height);
+        id<MTLTexture> image = textureOf(made, format);
+        id<MTLRenderPipelineState> blend = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]], constant float4 &color [[buffer(0)]]) {
+    return color + float4(0, 0, floor(position.x) * 0.005, 0);
+}
+)metal", ^(MTLRenderPipelineDescriptor *descriptor) {
+            MTLRenderPipelineColorAttachmentDescriptor *attachment = descriptor.colorAttachments[0];
+            attachment.pixelFormat = format;
+            attachment.blendingEnabled = YES;
+            attachment.destinationRGBBlendFactor = attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        });
+        for (int pass = 0; pass < 2; pass++) {
+            MTLRenderPassDescriptor *onto = passTo(image, MTLClearColorMake(under[0], under[1], under[2], under[3]));
+            if (pass) onto.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            render(onto, ^(id<MTLRenderCommandEncoder> encoder) {
+                [encoder setRenderPipelineState:blend];
+                [encoder setFragmentBytes:&over length:sizeof over atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            });
+        }
+        const Expected stored = ^Color(int x, int y) {
+            Color color = want(x, y);
+            if (!tested.alpha) color[3] = 1;
+            return color;
+        };
+        MTLTextureDescriptor *descriptor = textureDescriptor(format, width, height, MTLTextureUsageShaderRead);
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> other = [device newTextureWithDescriptor:descriptor iosurface:made plane:0], seen = target(width, height);
+        require(other, @"no texture to read format %lu with", tested.pixels);
+        render(passTo(seen), ^(id<MTLRenderCommandEncoder> encoder) {
+            [encoder setRenderPipelineState:show];
+            [encoder setFragmentTexture:other atIndex:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        });
+        expectPixels(seen, [NSString stringWithFormat:@"format %lu in the surface", tested.pixels], stored, 0.006f);
+
+        id<MTLTexture> copied = texture(textureDescriptor(MTLPixelFormatRGBA32Float, width, height, anyUse));
+        submit(^(id<MTLCommandBuffer> commands) {
+            id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+            [encoder setComputePipelineState:read];
+            [encoder setTexture:image atIndex:0];
+            [encoder setTexture:copied atIndex:1];
+            [encoder dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
+            [encoder endEncoding];
+        });
+        expectPixels(copied, [NSString stringWithFormat:@"format %lu in a kernel", tested.pixels], stored, 0.006f);
+        CFRelease(made);
+    }
 }
 
 CASE("surface.two-textures-one-surface") {

@@ -63,11 +63,13 @@ constexpr Entry entries[] = {
     texel(MTLPixelFormatRGB9E5Float, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, 4),
     texel(MTLPixelFormatBGR10A2Unorm, VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4),
     // Held as its codes, which TextureCodes and ColorCode translate. The other extended range formats are held as the colours themselves,
-    // but for a surface's, see codedEntries.
+    // but for a surface's that is only read, see codedEntries.
     texel(MTLPixelFormatBGR10_XR, VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4),
     texel(MTLPixelFormatBGR10_XR_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(MTLPixelFormatBGRA10_XR, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(MTLPixelFormatBGRA10_XR_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
+    texel(RGB10A8_2P_XR10, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
+    texel(RGB10A8_2P_XR10_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(MTLPixelFormatRG32Uint, VK_FORMAT_R32G32_UINT, 8, Values::Unsigned),
     texel(MTLPixelFormatRG32Sint, VK_FORMAT_R32G32_SINT, 8, Values::Signed),
     texel(MTLPixelFormatRG32Float, VK_FORMAT_R32G32_SFLOAT, 8),

@@ -6,6 +6,7 @@
 #include <mach/mach_time.h>
 #include <span>
 #include "../shader_abi.h"
+#include "coded_rows.h"
 
 namespace adreno {
 
@@ -86,6 +87,12 @@ struct Dispatch {
     uint32_t threadgroupBytes;                         // all threadgroup memory, the function's own included
 };
 void dispatch(VkCommandBuffer, const Dispatch &);
+
+// Fills the texture of the CodedRows at the address ROWS from their codes, or stores its colours there as codes. The command buffer has
+// another compute pipeline and other push constants afterwards.
+enum class Conversion : uint8_t { Decode, Encode };
+bool canConvert(Device *);                             // before convert; false when there is no memory for its pipelines
+void convert(Device *, VkCommandBuffer, Conversion, uint64_t rows, uint32_t width, uint32_t height);
 
 // ---- running
 
