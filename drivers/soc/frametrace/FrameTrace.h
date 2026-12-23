@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #define ERHAI_TRACE_MAGIC 0x31525445u  // "ETR1"
-#define ERHAI_TRACE_VERSION 1u
+#define ERHAI_TRACE_VERSION 2u
 
 // Event kinds. a/b/c meaning per kind; 0 when unused.
 enum {
@@ -31,7 +31,8 @@ enum {
                                 // answered, bit2 b is a fence, bit3 refresh job
   kErhaiTraceFlipRequest = 19,  // a: content (Sm8750Dpu flip call starts)
   kErhaiTraceFlipDone = 20,     // a: content, b: Sm8750Dpu result | latched << 16, c: flush-to-latch us (the call returned)
-  kErhaiTraceShown = 21,        // a: content, b: 1 flip latched, 0 copy completed, c: signed us delta (+264 cont time - latchAbs; 0x80000000 if 0)
+  kErhaiTraceShown = 21,        // a: content, b: bit0 flip latched (else a completed copy), bit1 a new frame, bit2 the pointer changed,
+                                // c: the refresh period in ticks
   kErhaiTraceSwapStart = 22,    // a: swap id, b: return code, c: kLastCompletedSwap
   kErhaiTraceSwapWait = 23,     // a: swap id, b: (familyRet & 0xffff) | ((ourRet & 0xffff) << 16), c: packed kLastCompletedSwap & options
   kErhaiTraceVsync = 24,        // a: hw vsync seq, b: delta us since previous vsync, c: bit0 erhai_vsync_lock, bit1 hw active
