@@ -45,7 +45,7 @@ struct TouchHarness {
         char uuid[40]{};
         if (!latch.takePending(lock, uuid, sizeof(uuid))) return;
         if (!screen) {
-            screen = new IOService("ErhaiTouchScreenHID");
+            screen = new IOService("Sm8750TouchScreen");
             screen->setProperty("displayUUID", uuid);
             eventService = new IOService("IOHIDEventDriver");
             eventService->setProperty("displayUUID", uuid);
@@ -122,7 +122,7 @@ testPanelReplacementUpdatesScreenAndEventService()
     assert(readPropString(th.screen, "displayUUID") == "00000000-0000-0000-0000-000000000001");
     assert(readPropString(th.eventService, "displayUUID") == "00000000-0000-0000-0000-000000000001");
 
-    // Marked panel replaces unmarked with panel UUID -> BOTH ErhaiTouchScreenHID and child IOHIDEventService update.
+    // Marked panel replaces unmarked with panel UUID -> BOTH Sm8750TouchScreen and child IOHIDEventService update.
     auto *panel = new IOService("NativeGopDisplay");
     panel->setProp(sm8750display::kMessagesKey, new OSBoolean(true));
     panel->setProperty("IOMFBUUID", "4E474F50-4449-5350-0000-000000008750");

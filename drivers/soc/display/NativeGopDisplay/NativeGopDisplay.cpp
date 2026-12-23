@@ -53,7 +53,6 @@
 #include "GopDensity.h"
 #include "GopPanelPower.h"
 #include "ErhaiBacklightClient.h"
-#include "ErhaiTouchClient.h"
 #include "GopFrameInfo.h"                      // FrameInfo key enumeration (tests/gop_host.cpp)
 #include "GopRefresh.h"                        // the fixed refresh contract (tests/gop_host.cpp)
 #include "SwapChainTimeline.h"                 // swap_wait retirement & VBlank timeline
@@ -547,8 +546,7 @@ private:
     bool fPowerPublished, fPowerPublishedOn;   // what "sm8750-display-power" was last messaged as
     gopcompose::PanelPower fPanelPower;        // under fCopyLock
     uint32_t fPanelSystem, fPanelAPI;          // under fCopyLock: raw states for the backlight
-    bool fPanelWantsTouch, fPanelNeedsWake, fPanelBacklightOnly;
-    IOService *fPanelTouch;                   // the copy thread's reference for the active touch hold
+    bool fPanelNeedsWake, fPanelBacklightOnly;
     // The VBL tick while the display is off (2026-11-12, docs/power.md "Idle wakeups by driver"): it stops once nothing is queued,
     // waiting, refreshed or retried (a submitted swap calls swap_begin_gated anyway, the display's power-on starts it again), instead of
     // 60 wakeups a second for nothing. native-gop-display-vbl=0: the tick runs always, as before.
@@ -910,11 +908,6 @@ bool NativeGopDisplay::start(IOService *provider)
     unsigned dpuPanel = 0;
     PE_parse_boot_argn("sm8750-dpu-panel", &dpuPanel, sizeof(dpuPanel));
     fDpuPanel = dpuPanel == 1;
-    if (fDpuPanel) {
-        unsigned touch = 0;
-        PE_parse_boot_argn("erhai-touch", &touch, sizeof(touch));
-        fPanelWantsTouch = touch != 0;
-    }
     if (fDpuPcc || fDpuPanel)
         GOPLOG("Sm8750Dpu callouts:%s%s\n", fDpuPcc ? " colour matrices and gamma tables (sm8750-dpu-pcc)" : "",
               fDpuPanel ? " display power (sm8750-dpu-panel)" : "");
@@ -2044,9 +2037,6 @@ void NativeGopDisplay::setPanelPower(bool on, uintptr_t system, uintptr_t api)
             // Backlight-only wake still needs the PCC replay.
             nightShiftCall("Sm8750DpuNightShiftModeSet");
         }
-        if (fPanelTouch)
-            fPanelTouch->callPlatformFunction(erhaitouch::kFunctionPanel, false, enable, nullptr, nullptr, nullptr);
-        OSSafeReleaseNULL(fPanelTouch);
         return;
     }
 
@@ -2059,18 +2049,6 @@ void NativeGopDisplay::setPanelPower(bool on, uintptr_t system, uintptr_t api)
             this) != kIOReturnSuccess) {
         GOPLOG("panel sleep refused: DPU service or confirmed backlight blank unavailable\n");
         return;
-    }
-    if (fPanelWantsTouch) {
-        if (!fPanelTouch) {
-            OSDictionary *match = IOService::nameMatching(SM8750_TOUCH_SERVICE);
-            fPanelTouch = match ? IOService::copyMatchingService(match) : nullptr;
-            OSSafeReleaseNULL(match);
-        }
-        if (!fPanelTouch || fPanelTouch->callPlatformFunction(erhaitouch::kFunctionPanel, false, nullptr, nullptr, nullptr,
-                                                            nullptr) != kIOReturnSuccess) {
-            GOPLOG("panel sleep refused: touch SPI did not park\n");
-            return;
-        }
     }
     const IOReturn result = dpu->callPlatformFunction("Sm8750DpuPanel", false, nullptr, nullptr, nullptr, nullptr);
     if (result == kIOReturnTimeout)
@@ -2774,9 +2752,8 @@ void NativeGopDisplay::copyLoop()
         IOLockLock(fCopyLock);
     }
     IOLockUnlock(fCopyLock);
-    if (fPanelNeedsWake || fPanelTouch)
+    if (fPanelNeedsWake)
         setPanelPower(true, 0, 0);
-    OSSafeReleaseNULL(fPanelTouch);
     IOLockLock(fCopyLock);
     fCopyThreadDone = true;
     IOLockWakeup(fCopyLock, &fCopyThreadDone, false);

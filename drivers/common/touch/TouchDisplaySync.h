@@ -65,15 +65,6 @@ struct DisplayUuidLatch {
         IOLockUnlock(lock);
         return out[0] != '\0';
     }
-
-    void copyUuid(IOLock *lock, char *out, size_t size) const {
-        if (!out || !size) return;
-        out[0] = '\0';
-        if (!lock) return;
-        IOLockLock(lock);
-        snprintf(out, size, "%s", uuid);
-        IOLockUnlock(lock);
-    }
 };
 
 }  // namespace sm8750touch
