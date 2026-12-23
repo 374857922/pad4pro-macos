@@ -812,12 +812,6 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
     }
     default: result = kIOReturnBadArgument;
   }
-  r->running = externalRunning();
-  r->frames = r->running ? gExternal.frames() : 0;
-  r->flips = gExternal.st.flips;
-  r->underruns = gExternalHw.underruns;
-  r->latchTimeouts = gExternal.st.latchTimeouts;
-  r->smmuFaults = gExternal.smmuFaults();
   IOLockUnlock(lock);
   if (r->op == kSm8750DpuOutputStart || r->op == kSm8750DpuOutputStop) {
     note("external output: %s %ux%u (%u kHz, %u mixers from LM%u): %#x", r->op == kSm8750DpuOutputStart ? "start" : "stop", r->timing.width,

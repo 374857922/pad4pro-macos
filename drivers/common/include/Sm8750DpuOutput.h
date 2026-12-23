@@ -46,9 +46,6 @@ struct Sm8750DpuOutputRequest {
   uint32_t version;   // kSm8750DpuOutputVersion
   uint32_t op;        // Sm8750DpuOutputOp
   Sm8750DpuTiming timing;
-  // out
-  uint32_t running, frames;   // its frame counter
-  uint64_t flips, underruns, latchTimeouts, smmuFaults;
 };
 
 #endif
