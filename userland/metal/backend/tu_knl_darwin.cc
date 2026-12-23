@@ -19,7 +19,7 @@ static kern_return_t create(struct tu_device *dev, struct vk_object_base *base, 
     auto *bo = static_cast<struct tu_bo *>(vk_zalloc(&dev->vk.alloc, sizeof(struct tu_bo), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE));
     if (!bo) {
         kernel::call(GpuMethodClose, GpuHandle{made.handle});
-        return KERN_RESOURCE_SHORTAGE;
+        return kIOReturnNoMemory;
     }
     bo->size = made.bytes;
     bo->iova = made.iova;

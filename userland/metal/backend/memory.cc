@@ -95,7 +95,7 @@ static kern_return_t import(Device *d, GpuBoSource source, uint64_t object, VkDe
     auto *memory = static_cast<tu_device_memory *>(vk_device_memory_create(&tu->vk, &info, nullptr, sizeof(tu_device_memory)));
     if (!memory) {
         tu_bo_finish(tu, bo);
-        return KERN_RESOURCE_SHORTAGE;
+        return kIOReturnNoMemory;
     }
     memory->bo = bo;
     memory->iova = bo->iova;
