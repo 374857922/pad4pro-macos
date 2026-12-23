@@ -71,16 +71,22 @@ struct TessellationFactors {
     uint64_t controlPointIndices;  // of drawIndexedPatches: an address
 };
 
+// What a compute function asks about its dispatch.
+struct Grid {
+    uint32_t threads[3];           // zero for a grid of whole threadgroups
+    uint32_t origin[3], size[3];   // the stage-in region; a size of zero bounds nothing
+};
+
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the
 // Metal index n. The record holds, for used indices only and in this order, a GPU address per buffer (uint64_t), then a heap slot
-// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the grid, the coded textures and the
+// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the coded textures, the grid and the
 // tessellation factors.
 struct Arguments {
     uint32_t buffers, writtenBuffers;
     uint64_t textures[2], writtenTextures[2];
     uint32_t samplers;             // bits 0-15 the API's, bits 16-31 the function's own constant samplers
     uint32_t threadgroupBuffers;
-    uint32_t readsGrid;            // three uint32_t: threads per grid, or zero for a grid of whole threadgroups
+    uint32_t readsGrid;            // compute: the record has a Grid
     uint32_t tessellated;          // vertex: the record has TessellationFactors
     uint64_t codedTextures;        // a TextureCodes each
 
@@ -90,10 +96,10 @@ struct Arguments {
     }
     constexpr uint32_t samplerOffset(unsigned n) const { return textureOffset(128) + 4 * below(samplers, n); }
     constexpr uint32_t threadgroupOffset(unsigned n) const { return samplerOffset(32) + 4 * below(threadgroupBuffers, n); }
-    constexpr uint32_t gridOffset() const { return threadgroupOffset(32); }
-    constexpr uint32_t codesOffset(unsigned n) const { return gridOffset() + (readsGrid ? 12 : 0) + sizeof(TextureCodes) * below(codedTextures, n); }
+    constexpr uint32_t codesOffset(unsigned n) const { return threadgroupOffset(32) + sizeof(TextureCodes) * below(codedTextures, n); }
+    constexpr uint32_t gridOffset() const { return codesOffset(64); }
     constexpr uint32_t factorsOffset() const { return (codesOffset(64) + 7) & ~7u; }
-    constexpr uint32_t bytes() const { return tessellated ? factorsOffset() + sizeof(TessellationFactors) : codesOffset(64); }
+    constexpr uint32_t bytes() const { return tessellated ? factorsOffset() + sizeof(TessellationFactors) : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
 
 private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }

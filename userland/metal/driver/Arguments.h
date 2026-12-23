@@ -63,7 +63,7 @@ public:
     void rewrite() { _changed = true; }
 
     // Writes a record and returns its address.
-    uint64_t write(Upkeep &upkeep, const StageInterface &stage, const uint32_t *_Nullable grid, uint32_t threadgroupStart,
+    uint64_t write(Upkeep &upkeep, const StageInterface &stage, const shader::Grid *_Nullable grid, uint32_t threadgroupStart,
                    const shader::TessellationFactors *_Nullable factors = nullptr) {
         const shader::Arguments &arguments = stage.arguments;
         const uint32_t bytes = arguments.bytes();
@@ -90,14 +90,11 @@ public:
             *word++ = threadgroupStart;
             threadgroupStart += (_threadgroupBytes[i] + 15) & ~15u;
         });
-        if (arguments.readsGrid) {
-            memcpy(word, grid, 3 * sizeof *word);
-            word += 3;
-        }
         forEachBit(arguments.codedTextures, [&](unsigned i) {
             memcpy(word, _textures[i]->_codes.get(), sizeof(shader::TextureCodes));
             word += sizeof(shader::TextureCodes) / sizeof *word;
         });
+        if (arguments.readsGrid) memcpy(word, grid, sizeof *grid);
         if (factors) memcpy(static_cast<char *>(record.contents) + arguments.factorsOffset(), factors, sizeof *factors);
         return record.address;
     }

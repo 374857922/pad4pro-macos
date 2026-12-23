@@ -399,19 +399,25 @@ kernel void run(In in [[stage_in]], device float4 *out [[buffer(2)]], uint2 at [
     std::vector<uint8_t> down;
     for (uint16_t i = 0; i < 16; i++) across.push_back(uint16_t(i * 4000));
     for (uint8_t i = 0; i < 8; i++) down.push_back(uint8_t(i * 30));
-    id<MTLBuffer> first = buffer(across), second = buffer(down), out = buffer(64 * 16);
-    compute(^(id<MTLComputeCommandEncoder> encoder) {
-        [encoder setComputePipelineState:state];
-        [encoder setBuffer:first offset:0 atIndex:0];
-        [encoder setBuffer:second offset:0 atIndex:1];
-        [encoder setBuffer:out offset:0 atIndex:2];
-        [encoder setStageInRegion:MTLRegionMake2D(0, 0, 8, 8)];
-        [encoder dispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
-    });
-    for (size_t i = 0; i < 64; i++) {
-        Color got = contents<Color>(out)[i];
-        Color want = {across[i % 8 * 2] / 65535.f, across[i % 8 * 2 + 1] / 65535.f, float(down[i / 8]), 1};
-        require(near(got, want, 1e-6f), @"thread (%zu, %zu) is given %@, not %@", i % 8, i / 8, text(got), text(want));
+    id<MTLBuffer> first = buffer(across), second = buffer(down);
+    // Threads beyond the region have the attributes of its last one.
+    for (MTLRegion region : {MTLRegionMake2D(0, 0, 8, 8), MTLRegionMake2D(3, 2, 4, 3)}) {
+        id<MTLBuffer> out = buffer(64 * 16);
+        compute(^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder setComputePipelineState:state];
+            [encoder setBuffer:first offset:0 atIndex:0];
+            [encoder setBuffer:second offset:0 atIndex:1];
+            [encoder setBuffer:out offset:0 atIndex:2];
+            [encoder setStageInRegion:region];
+            [encoder dispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+        });
+        for (size_t i = 0; i < 64; i++) {
+            const size_t x = region.origin.x + std::min(i % 8, region.size.width - 1), y = region.origin.y + std::min(i / 8, region.size.height - 1);
+            Color got = contents<Color>(out)[i];
+            Color want = {across[x * 2] / 65535.f, across[x * 2 + 1] / 65535.f, float(down[y]), 1};
+            require(near(got, want, 1e-6f), @"thread (%zu, %zu) of the region at (%lu, %lu) is given %@, not %@", i % 8, i / 8, region.origin.x,
+                    region.origin.y, text(got), text(want));
+        }
     }
 }
 

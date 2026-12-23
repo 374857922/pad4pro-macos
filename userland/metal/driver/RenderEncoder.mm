@@ -338,8 +338,7 @@ STAGE(Fragment, _fragment)
     table.forEachMemory(stage.arguments,
                         [&](AdrenoMemory *__unsafe_unretained memory, bool written) { [self use:memory by:unit written:written]; });
     table.forEachCopy(stage.arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part->copies.add(texture, written); });
-    static constexpr uint32_t noGrid[3] = {};
-    const uint64_t record = table.write(*_upkeep, stage, noGrid, 0, factors);
+    const uint64_t record = table.write(*_upkeep, stage, nullptr, 0, factors);
     vkCmdPushConstants(_commands, _device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof record, &record);
 }
 

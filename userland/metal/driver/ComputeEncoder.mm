@@ -17,7 +17,7 @@
     AdrenoComputePipeline *__unsafe_unretained _pipeline;
     AdrenoComputePipeline *__unsafe_unretained _bound; // the pipeline for the coded textures of the last dispatch
     StageArguments _arguments;
-    uint32_t _grid[3];                                 // that the last record holds
+    shader::Grid _grid;                                // that the last record holds
 
     Accesses _indirect;                                // what the client says its dispatches use
     Copies _copies;                                    // up to date
@@ -94,9 +94,12 @@
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { _arguments.setThreadgroupMemory(uint32_t(length), index); }
 
-// The attributes of a stage-in argument are read at the thread's place in the grid, which a region at the origin does not change.
 - (void)setStageInRegion:(MTLRegion)region {
-    if (region.origin.x || region.origin.y || region.origin.z) [self refuse:_cmd];
+    const uint32_t origin[] = {uint32_t(region.origin.x), uint32_t(region.origin.y), uint32_t(region.origin.z)};
+    const uint32_t size[] = {uint32_t(region.size.width), uint32_t(region.size.height), uint32_t(region.size.depth)};
+    std::ranges::copy(origin, _grid.origin);
+    std::ranges::copy(size, _grid.size);
+    _arguments.rewrite();
 }
 
 // ---- dispatching
@@ -133,13 +136,13 @@
     if (indirect) hazards.access(indirect->_memory, bit(UnitCommand), 0);
     record(_commands, hazards.take());
 
-    if (used.readsGrid && memcmp(asked.threadsPerGrid, _grid, sizeof _grid)) {
-        memcpy(_grid, asked.threadsPerGrid, sizeof _grid);
+    if (used.readsGrid && memcmp(asked.threadsPerGrid, _grid.threads, sizeof _grid.threads)) {
+        memcpy(_grid.threads, asked.threadsPerGrid, sizeof _grid.threads);
         _arguments.rewrite();
     }
     const uint32_t declared = (_bound->_threadgroupBytes + 15) & ~15u;
     if (_arguments.changed()) {
-        const uint64_t record = _arguments.write(_owner->_upkeep, _bound->_kernel, _grid, declared);
+        const uint64_t record = _arguments.write(_owner->_upkeep, _bound->_kernel, &_grid, declared);
         vkCmdPushConstants(_commands, _device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Compute),
                            sizeof record, &record);
     }
@@ -182,9 +185,11 @@
     AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;
     _owner->_upkeep.retain((id)commands);
     const StageArguments arguments = _arguments;
+    const shader::Grid grid = _grid;
     AdrenoComputePipeline *pipeline = _pipeline;
     if (![commands executeRange:range inComputeEncoder:self]) [self refuse:_cmd];
     _arguments = arguments;
+    _grid = grid;
     _pipeline = pipeline;
     _arguments.rewrite();
 }

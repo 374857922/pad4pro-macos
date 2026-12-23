@@ -197,12 +197,12 @@ nir_def *Translator::patchInput(unsigned lane) {
 
 nir_def *Translator::systemValue(llvm::StringRef kind) {
     auto is = [&](const char *name) { return kind == name; };
-    auto grid = [&] {                                  // zero for a dispatch of whole threadgroups
+    auto grid = [&](uint32_t member) {
         stage.arguments.readsGrid = 1;
-        return recordWords(stage.arguments.gridOffset(), 3);
+        return recordWords(stage.arguments.gridOffset() + member, 3);
     };
     auto sizeHere = [&] {                              // less at the far edges of a grid that is not whole threadgroups
-        nir_def *threads = grid(), *size = nir_load_workgroup_size(&b);
+        nir_def *threads = grid(offsetof(shader::Grid, threads)), *size = nir_load_workgroup_size(&b);
         nir_def *left = nir_isub(&b, threads, nir_imul(&b, nir_load_workgroup_id(&b), size));
         return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), size, nir_umin(&b, size, left));
     };
@@ -242,10 +242,12 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         if (is("threadgroups_per_grid")) return nir_load_num_workgroups(&b);
         if (is("dispatch_threads_per_threadgroup")) return nir_load_workgroup_size(&b);
         if (is("threads_per_grid")) {
-            nir_def *threads = grid(), *whole = nir_imul(&b, nir_load_num_workgroups(&b), nir_load_workgroup_size(&b));
+            nir_def *threads = grid(offsetof(shader::Grid, threads)), *whole = nir_imul(&b, nir_load_num_workgroups(&b), nir_load_workgroup_size(&b));
             return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), whole, threads);
         }
         if (is("threads_per_threadgroup")) return sizeHere();
+        if (is("stage_in_grid_origin")) return grid(offsetof(shader::Grid, origin));
+        if (is("stage_in_grid_size")) return grid(offsetof(shader::Grid, size));
         if (is("simdgroup_index_in_threadgroup")) return nir_load_subgroup_id(&b);
         if (is("simdgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_load_subgroup_size(&b));
         if (is("dispatch_simdgroups_per_threadgroup")) return nir_load_num_subgroups(&b);

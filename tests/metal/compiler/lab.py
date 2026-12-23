@@ -123,9 +123,9 @@ def _bits(mask):
     return [i for i in range(mask.bit_length()) if mask >> i & 1]
 
 
-def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0, 0, 0), codes=None, factors=b''):
-    """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index. Returns it with the threadgroup
-    memory a dispatch needs."""
+def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b''):
+    """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid. Returns it with
+    the threadgroup memory a dispatch needs."""
     a, out, total = header.arguments, b'', header.threadgroupBytes
     for i in _bits(a.buffers):
         out += (buffers or {}).get(i, 0).to_bytes(8, 'little')
@@ -137,10 +137,10 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
     for i in _bits(a.threadgroupBuffers):
         out += total.to_bytes(4, 'little')
         total += ((threadgroup or {}).get(i, 0) + 15) & ~15
-    if a.readsGrid:
-        out += b''.join(n.to_bytes(4, 'little') for n in grid)
     for i in _bits(a.codedTextures):
         out += codes[i]
+    if a.readsGrid:
+        out += b''.join(n.to_bytes(4, 'little') for n in (*grid, *(0,) * 6)[:9])
     if a.tessellated:
         out += bytes(-len(out) % 8) + factors
     return Buffer(out or bytes(8)), total

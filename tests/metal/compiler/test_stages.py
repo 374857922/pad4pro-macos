@@ -273,6 +273,16 @@ class Threads(unittest.TestCase):
                 self.assertEqual((y % 2 * wide + x % 4, (wide, high, 1), (4, 2, 1), (wide * high + 3) // 4), (index[n], size[n], full[n], quads[n]), (x, y))
 
 
+    def test_the_stage_in_region(self):
+        names = ('stage_in_grid_origin', 'stage_in_grid_size')
+        source = air.kernel('%r0 = add <3 x i32> %origin, zeroinitializer\n%r1 = add <3 x i32> %size, zeroinitializer', [], ['<3 x i32>'] * 2,
+                            extra=[(f'<3 x i32> %{name.split("_")[-1]}', f'!"air.{name}"') for name in names])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = [lab.Buffer(bytes(16)) for _ in range(2)]
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {n: b.address for n, b in enumerate(out)}, grid=range(1, 10)), (1, 1, 1), (1, 1, 1))
+        self.assertEqual([(4, 5, 6), (7, 8, 9)], [struct.unpack_from('<3I', b.bytes()) for b in out])
+
+
 class CodedTextures(unittest.TestCase):
     """See TextureCodes."""
     MATRIX = (1.0, 0.5, 0.0, 0.25, 0.0, 2.0, -1.0, 0.5, 1.0, 1.0, 1.0, -0.125)
