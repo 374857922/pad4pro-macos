@@ -17,6 +17,7 @@ public:
         FrameMargin=1100,
         Windows=6,                                     /* outlasts the pause that counts as idle: what a load asked for is there when it resumes */
         LateFrames=8,                                  /* in a row, for all the clock did */
+        ResumeKhz=700000,                              /* the desktop's full frame, 4 million cycles, inside a 120 Hz refresh */
     };
     static constexpr uint64_t GiveUpNs=1000000000;
 
@@ -46,13 +47,14 @@ public:
         if(ask>top_khz)ask=top_khz;
         if(ask>__atomic_load_n(&frame_,__ATOMIC_ACQUIRE))__atomic_store_n(&frame_,uint32_t(ask),__ATOMIC_RELEASE);
     }
-    /* The GPU went idle: the next work starts at twice what the last asked for, until a window has measured it (Linux msm_devfreq_active). */
+    /* The GPU went idle: the next work starts at twice what the last asked for, until a window has measured it (Linux msm_devfreq_active).
+     * An animation opens with its heaviest frame, so never below ResumeKhz. */
     void pause() {resuming_=true;}
     uint32_t khz() const
     {
         uint32_t most=0;
         for(const Ask &ask:asks_)most=ask.work>most?ask.work:most,most=ask.frame>most?ask.frame:most;
-        return resuming_?most*2:most;
+        return !resuming_?most:most*2>ResumeKhz?most*2:ResumeKhz;
     }
 
 private:

@@ -100,12 +100,17 @@ static void testIdleAndResume()
     CHECK(!g.dcvs.isIdle() && g.dcvs.khz(g.dcvs.level())>running);
     g.desk.run(&video,300);
     CHECK(g.dcvs.khz(g.dcvs.level())==running);
-    // A light one does not inherit it: the resume is from what was asked last.
+    // A light one does not inherit it: the resume is from what was asked last, for the one window that measures it.
     const Desk::Load caret={.kcycles=300,.everyRefresh=60};
     g.desk.run(&caret,2000);
     g.desk.count();
     g.desk.run(&caret,2000);
-    CHECK(g.desk.mhz()<170);
+    CHECK(g.desk.mhz()<200);
+    // The first frame of an animation is a whole desktop's: 4 million cycles make its refresh.
+    g.desk.run(nullptr,200);
+    CHECK(g.dcvs.isIdle());
+    g.desk.run(&video,5);
+    CHECK(g.dcvs.khz(g.dcvs.level())>=700000);
 }
 
 /* A submission between the look that finds the GPU idle and the mark of it. */
