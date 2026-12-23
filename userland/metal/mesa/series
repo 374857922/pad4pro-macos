@@ -15,3 +15,4 @@
 0013-ir3-tu-Fail-the-compile-instead-of-ending-the-proces.patch
 0014-ir3-Give-each-thread-of-a-compute-shader-its-own-gra.patch
 0015-tu-Keep-GMEM-blits-inside-images-without-padding.patch
+0016-fdl-Fetch-vertices-of-E5B9G9R9.patch

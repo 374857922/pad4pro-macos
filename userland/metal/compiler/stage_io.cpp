@@ -275,6 +275,7 @@ Value Translator::argument(const Input &input) {
     if (kind == "vertex_input" && entry.stage == shader::Stage::Vertex) {
         if (input.location() > 30) throw Refusal("The vertex attribute " + input.name() + " has an index above Metal's limit");
         stage.vertexAttributes |= 1u << input.location();
+        if (t->isFPOrFPVectorTy()) stage.floatAttributes |= 1u << input.location();
         return {shaderInput(VERT_ATTRIB_GENERIC0 + input.location(), t, &input)};
     }
     if (kind == "fragment_input") {

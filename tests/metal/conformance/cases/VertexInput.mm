@@ -53,13 +53,12 @@ fragment TYPE f(Out in [[stage_in]]) { return in.value; }
 )metal" stringByReplacingOccurrencesOfString:@"TYPE" withString:type]);
 }
 
-}  // namespace
-
-CASE("vertex.formats", 60) {
+void fetchAll(bool (^chosen)(const Format &format), Fetch (^fetchOf)(Kind kind)) {
     std::mt19937 random(11);
     NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries = [NSMutableDictionary dictionary];
     for (const VertexFormat &tested : vertexFormats) {
-        Fetch fetch = fetchFor(tested.format.kind);
+        if (!chosen(tested.format)) continue;
+        Fetch fetch = fetchOf(tested.format.kind);
         if (!libraries[fetch.type]) libraries[fetch.type] = fetching(fetch.type);
         std::vector<uint8_t> bytes(vertexCount * stride);
         for (NSUInteger i = 0; i < vertexCount; i++) randomAttribute(tested.format, random, &bytes[i * stride + attributeOffset]);
@@ -91,6 +90,19 @@ CASE("vertex.formats", 60) {
             break;
         }
     }
+}
+
+}  // namespace
+
+CASE("vertex.formats", 60) {
+    fetchAll(^bool(const Format &) { return true; }, ^Fetch(Kind kind) { return fetchFor(kind); });
+}
+
+CASE("vertex.integers-as-floats", 60) {
+    // An attribute of floating point gets the number: 200, not 200 / 255 and not the bits of it.
+    fetchAll(^bool(const Format &format) {
+        return (format.kind == Kind::Uint || format.kind == Kind::Sint) && format.channel[0].bits < 32;
+    }, ^Fetch(Kind) { return {@"float4", MTLPixelFormatRGBA32Float}; });
 }
 
 namespace {

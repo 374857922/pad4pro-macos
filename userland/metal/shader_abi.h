@@ -133,7 +133,7 @@ struct CompiledStage {
     uint16_t threadExecutionWidth, maxTotalThreads;
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
-    uint32_t vertexAttributes;                         // vertex: attribute indices it fetches
+    uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t codeBytes[3];                             // vertex, then tessellation control and evaluation; or the one stage
 };
 

@@ -44,6 +44,6 @@ shader::TextureCodes decoding(const Coded &, YCbCrMatrix, bool fullRange);     /
 
 VkFormatFeatureFlags2 features(VkPhysicalDevice, VkFormat);
 
-VkFormat vertex(MTLVertexFormat);                      // VK_FORMAT_UNDEFINED: this GPU cannot fetch it
+VkFormat vertex(MTLVertexFormat, bool toFloat);        // VK_FORMAT_UNDEFINED: this GPU cannot fetch it for such an attribute
 
 }  // namespace format

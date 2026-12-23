@@ -33,7 +33,7 @@ class Arguments(c.Structure):
 class CompiledStage(c.Structure):
     _fields_ = [('key', CompileKey), ('arguments', Arguments), ('constantSamplers', c.c_uint32), ('constantSampler', SamplerState * 16),
                 ('threadgroupBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
-                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('vertexAttributes', c.c_uint32), ('codeBytes', c.c_uint32 * 3)]
+                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('codeBytes', c.c_uint32 * 3)]
 
 
 class Draw(c.Structure):

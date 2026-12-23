@@ -264,28 +264,31 @@ VkFormatFeatureFlags2 features(VkPhysicalDevice physical, VkFormat format) {
     return all.optimalTilingFeatures;
 }
 
-VkFormat vertex(MTLVertexFormat metal) {
+VkFormat vertex(MTLVertexFormat metal, bool toFloat) {
     switch (metal) {
 #define CASE(NAME, FORMAT) case MTLVertexFormat##NAME: return VK_FORMAT_##FORMAT
-    CASE(UChar, R8_UINT); CASE(UChar2, R8G8_UINT); CASE(UChar3, R8G8B8_UINT); CASE(UChar4, R8G8B8A8_UINT);
-    CASE(Char, R8_SINT); CASE(Char2, R8G8_SINT); CASE(Char3, R8G8B8_SINT); CASE(Char4, R8G8B8A8_SINT);
-    CASE(UCharNormalized, R8_UNORM); CASE(UChar2Normalized, R8G8_UNORM);
-    CASE(UChar3Normalized, R8G8B8_UNORM); CASE(UChar4Normalized, R8G8B8A8_UNORM);
-    CASE(CharNormalized, R8_SNORM); CASE(Char2Normalized, R8G8_SNORM);
-    CASE(Char3Normalized, R8G8B8_SNORM); CASE(Char4Normalized, R8G8B8A8_SNORM);
-    CASE(UShort, R16_UINT); CASE(UShort2, R16G16_UINT); CASE(UShort3, R16G16B16_UINT); CASE(UShort4, R16G16B16A16_UINT);
-    CASE(Short, R16_SINT); CASE(Short2, R16G16_SINT); CASE(Short3, R16G16B16_SINT); CASE(Short4, R16G16B16A16_SINT);
-    CASE(UShortNormalized, R16_UNORM); CASE(UShort2Normalized, R16G16_UNORM);
-    CASE(UShort3Normalized, R16G16B16_UNORM); CASE(UShort4Normalized, R16G16B16A16_UNORM);
-    CASE(ShortNormalized, R16_SNORM); CASE(Short2Normalized, R16G16_SNORM);
-    CASE(Short3Normalized, R16G16B16_SNORM); CASE(Short4Normalized, R16G16B16A16_SNORM);
+// Integers, which the GPU converts for an attribute of floating point.
+#define INTEGERS(NAME, FORMAT)                                                                                                        \
+    case MTLVertexFormatU##NAME: return toFloat ? VK_FORMAT_##FORMAT##_USCALED : VK_FORMAT_##FORMAT##_UINT;                           \
+    case MTLVertexFormat##NAME: return toFloat ? VK_FORMAT_##FORMAT##_SSCALED : VK_FORMAT_##FORMAT##_SINT
+#define NORMALIZED(NAME, FORMAT) CASE(U##NAME##Normalized, FORMAT##_UNORM); CASE(NAME##Normalized, FORMAT##_SNORM)
+#define WORDS(NAME, FORMAT)                                                                                                           \
+    case MTLVertexFormatUInt##NAME: return toFloat ? VK_FORMAT_UNDEFINED : VK_FORMAT_##FORMAT##_UINT;                                 \
+    case MTLVertexFormatInt##NAME: return toFloat ? VK_FORMAT_UNDEFINED : VK_FORMAT_##FORMAT##_SINT;                                  \
+    CASE(Float##NAME, FORMAT##_SFLOAT)
+    INTEGERS(Char, R8); INTEGERS(Char2, R8G8); INTEGERS(Char3, R8G8B8); INTEGERS(Char4, R8G8B8A8);
+    INTEGERS(Short, R16); INTEGERS(Short2, R16G16); INTEGERS(Short3, R16G16B16); INTEGERS(Short4, R16G16B16A16);
+    NORMALIZED(Char, R8); NORMALIZED(Char2, R8G8); NORMALIZED(Char3, R8G8B8); NORMALIZED(Char4, R8G8B8A8);
+    NORMALIZED(Short, R16); NORMALIZED(Short2, R16G16); NORMALIZED(Short3, R16G16B16); NORMALIZED(Short4, R16G16B16A16);
+    WORDS(, R32); WORDS(2, R32G32); WORDS(3, R32G32B32); WORDS(4, R32G32B32A32);
     CASE(Half, R16_SFLOAT); CASE(Half2, R16G16_SFLOAT); CASE(Half3, R16G16B16_SFLOAT); CASE(Half4, R16G16B16A16_SFLOAT);
-    CASE(Float, R32_SFLOAT); CASE(Float2, R32G32_SFLOAT); CASE(Float3, R32G32B32_SFLOAT); CASE(Float4, R32G32B32A32_SFLOAT);
-    CASE(Int, R32_SINT); CASE(Int2, R32G32_SINT); CASE(Int3, R32G32B32_SINT); CASE(Int4, R32G32B32A32_SINT);
-    CASE(UInt, R32_UINT); CASE(UInt2, R32G32_UINT); CASE(UInt3, R32G32B32_UINT); CASE(UInt4, R32G32B32A32_UINT);
     CASE(Int1010102Normalized, A2B10G10R10_SNORM_PACK32); CASE(UInt1010102Normalized, A2B10G10R10_UNORM_PACK32);
     CASE(UChar4Normalized_BGRA, B8G8R8A8_UNORM);
     CASE(FloatRG11B10, B10G11R11_UFLOAT_PACK32);
+    CASE(FloatRGB9E5, E5B9G9R9_UFLOAT_PACK32);
+#undef WORDS
+#undef NORMALIZED
+#undef INTEGERS
 #undef CASE
     default: return VK_FORMAT_UNDEFINED;
     }
