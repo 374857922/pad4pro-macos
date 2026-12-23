@@ -280,6 +280,7 @@ template <Arithmetic function> Value arithmetic(const Call &c) {
 // ---- threads that run together
 
 nir_def *lane(nir_builder *b) { return nir_load_subgroup_invocation(b); }
+nir_def *isHelper(nir_builder *b) { return b->shader->info.stage == MESA_SHADER_FRAGMENT ? nir_is_helper_invocation(b, 1) : nir_imm_false(b); }
 nir_def *quadStart(nir_builder *b) { return nir_iand_imm(b, lane(b), ~3); }
 nir_def *ballot(nir_builder *b, nir_def *x) {
     nir_def *mask = nir_ballot(b, 4, 32, x);
@@ -532,7 +533,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"quad_min", A((reduce<nir_op_fmin, 4>(b, x)))}, {"quad_min.s", A((reduce<nir_op_imin, 4>(b, x)))}, {"quad_min.u", A((reduce<nir_op_umin, 4>(b, x)))},
         {"quad_max", A((reduce<nir_op_fmax, 4>(b, x)))}, {"quad_max.s", A((reduce<nir_op_imax, 4>(b, x)))}, {"quad_max.u", A((reduce<nir_op_umax, 4>(b, x)))},
         {"quad_and", A((reduce<nir_op_iand, 4>(b, x)))}, {"quad_or", A((reduce<nir_op_ior, 4>(b, x)))}, {"quad_xor", A((reduce<nir_op_ixor, 4>(b, x)))},
-        {"simd_is_helper_thread", A(nir_is_helper_invocation(b, 1))}, {"quad_is_helper_thread", A(nir_is_helper_invocation(b, 1))},
+        {"simd_is_helper_thread", A(isHelper(b))}, {"quad_is_helper_thread", A(isHelper(b))},
 
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},

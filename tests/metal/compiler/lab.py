@@ -73,6 +73,8 @@ def gpu():
         _gpu.gpu_copy.argtypes = [c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p, c.c_bool]
         _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32]
         _gpu.gpu_draw.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(Draw)]
+        _gpu.gpu_texture(0, 1, 37, 1, 1, 1, 1, 1, 1, 4)                   # what slot zero reads as, a texture nobody bound: zeroes
+        _gpu.gpu_copy(0, 0, 0, bytes(4), False)
     return _gpu
 
 

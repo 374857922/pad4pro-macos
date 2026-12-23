@@ -6,7 +6,7 @@ import unittest
 import air
 import lab
 
-R32F, RGBA32F, D32F = 100, 109, 126
+R32F, RGBA32UI, RGBA32F, D32F = 100, 107, 109, 126
 SIZE = 16
 VERTEX = '''define <{{ {types} }}> @corners(i32 %id{parameters}) {{
 %one = icmp eq i32 %id, 1
@@ -149,6 +149,22 @@ class Textures(unittest.TestCase):
         self.assertEqual((0.0, 1.0, 0.0, 0.0), struct.unpack('<4f', out.bytes()))       # texels 9, 10, 6 and 5 of sixteenths
         self.assertEqual(0, status.bytes()[0] & 1)                                      # nothing is missing
 
+
+    def test_integers_are_not_filtered(self):
+        heap = lab.Heap()
+        image = heap.texture(1, RGBA32UI, 16, 2, 1)
+        lab.upload(image, struct.pack('<8I', 7, 0, 0, 0, 9, 0, 0, 0))
+        linear = 1 | 1 << 3 | 1 << 6 | 1 << 9 | 1 << 11
+        source = air.kernel("""%x = call { <4 x i32>, i8 } @air.sample_texture_2d.u.v4i32(ptr addrspace(1) %t, ptr addrspace(2) @s, <2 x float> <float 0.625, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%r0 = extractvalue { <4 x i32>, i8 } %x, 0""", [], ['<4 x i32>'], f"""@s = internal addrspace(2) constant i64 {linear}
+!air.sampler_states = !{{!9}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @s}}
+declare {{ <4 x i32>, i8 }} @air.sample_texture_2d.u.v4i32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)""",
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = lab.Buffer(bytes(16))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: image}), (1, 1, 1), (1, 1, 1))
+        self.assertEqual((9, 0, 0, 0), struct.unpack('<4I', out.bytes()))
 
     def test_a_cube_is_read_by_face(self):
         heap = lab.Heap()

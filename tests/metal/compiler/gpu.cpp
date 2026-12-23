@@ -368,7 +368,7 @@ EXPORT void gpu_sampler(uint32_t slot, const shader::SamplerState *s) {
     VkSamplerCreateInfo info{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .pNext = &reduction, .magFilter = VkFilter(s->magFilter), .minFilter = VkFilter(s->minFilter), .mipmapMode = VkSamplerMipmapMode(s->mipmapMode),
                              .addressModeU = VkSamplerAddressMode(s->addressU), .addressModeV = VkSamplerAddressMode(s->addressV), .addressModeW = VkSamplerAddressMode(s->addressW), .mipLodBias = s->lodBias,
                              .anisotropyEnable = s->maxAnisotropy > 1, .maxAnisotropy = float(s->maxAnisotropy), .compareEnable = s->compareOp != VK_COMPARE_OP_NEVER, .compareOp = VkCompareOp(s->compareOp),
-                             .minLod = s->mipmapped ? s->lodMin : 0, .maxLod = s->mipmapped ? s->lodMax : 0, .borderColor = VkBorderColor(s->borderColor), .unnormalizedCoordinates = s->unnormalized};
+                             .minLod = s->mipmapped ? s->lodMin : 0, .maxLod = s->mipmapped ? s->lodMax : 0.25f, .borderColor = VkBorderColor(s->borderColor), .unnormalizedCoordinates = s->unnormalized};
     VkSampler sampler;
     CHECK(CreateSampler(device, &info, nullptr, &sampler));
     VkDescriptorImageInfo image{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};

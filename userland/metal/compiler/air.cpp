@@ -2,6 +2,7 @@
 #include "air.h"
 
 #include <llvm/ADT/APFloat.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 
 namespace compiler {
@@ -99,6 +100,16 @@ shader::SamplerState samplerState(const llvm::GlobalVariable *global) {
     return samplerState(word(value->getAggregateElement(0u)), word(value->getAggregateElement(1u)));
 }
 
+// Whether every use of the sampler is on a texture of integers, which are not filtered.
+bool samplesIntegers(const llvm::Value *sampler) {
+    return !sampler->use_empty() && llvm::all_of(sampler->users(), [](const llvm::User *user) {
+        if (llvm::isa<llvm::ConstantExpr>(user)) return samplesIntegers(user);
+        auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+        auto name = call && call->getCalledFunction() ? call->getCalledFunction()->getName() : "";
+        return name.starts_with("air.sample_") && (name.contains(".u.") || name.contains(".s."));
+    });
+}
+
 void readAttribute(EntryPoint &entry, const llvm::Metadata *metadata) {
     if (stringOf(metadata) == "early_fragment_tests") entry.earlyFragmentTests = true;
     auto *node = llvm::dyn_cast_or_null<llvm::MDNode>(metadata);
@@ -164,7 +175,11 @@ EntryPoint readEntryPoint(llvm::Module &module) {
     if (auto *states = module.getNamedMetadata("air.sampler_states"))
         for (auto *node : states->operands())
             if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(node->getOperand(1).get()))
-                if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value->getValue())) entry.samplers.emplace_back(global, samplerState(global));
+                if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value->getValue())) {
+                    auto state = samplerState(global);
+                    if (samplesIntegers(global)) state.minFilter = state.magFilter = VK_FILTER_NEAREST, state.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                    entry.samplers.emplace_back(global, state);
+                }
     if (auto *list = module.getNamedGlobal("llvm.global_ctors"); list && list->hasInitializer())
         for (auto &item : list->getInitializer()->operands())
             if (auto *function = llvm::dyn_cast<llvm::Function>(llvm::cast<llvm::Constant>(item)->getAggregateElement(1)->stripPointerCasts())) entry.constructors.push_back(function);
