@@ -43,6 +43,13 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
         return nil;
     }
     device->_allocatedBytes += memory->_allocation.bytes;
+    memory->_memoryless = storageMode(options) == MTLStorageModeMemoryless;
+    return memory;
+}
+
++ (instancetype)noneYetOn:(AdrenoDevice *)device {
+    AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:true];
+    memory->_memoryless = true;
     return memory;
 }
 
@@ -86,8 +93,8 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
     static_assert(MTLPurgeableStateVolatile - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Volatile) &&
                   MTLPurgeableStateEmpty - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Empty));
-    // Pages that are not the driver's are never taken away.
-    if (_surface || _pages) return MTLPurgeableStateNonVolatile;
+    // Pages that are not the driver's are never taken away, nor those that the next memoryless texture will use.
+    if (_surface || _pages || _memoryless) return MTLPurgeableStateNonVolatile;
     if (state == MTLPurgeableStateKeepCurrent) {
         if (_purgeable != MTLPurgeableStateVolatile) return _purgeable;     // only what is volatile changes by itself
         state = MTLPurgeableStateVolatile;

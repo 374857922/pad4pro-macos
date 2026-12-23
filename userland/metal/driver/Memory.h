@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
     adreno::Allocation _allocation;
     std::atomic<uint64_t> _place;                      // in the last HazardTable to have seen it
     bool _tracked;
+    bool _memoryless;                                  // see takeMemoryless:
     IOSurfaceRef _Nullable _surface;                   // whose memory this is, and other processes' too
 }
 + (nullable instancetype)allocate:(NSUInteger)bytes
@@ -18,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
                           options:(MTLResourceOptions)options
                           tracked:(bool)tracked
                            device:(AdrenoDevice *)device;
++ (instancetype)noneYetOn:(AdrenoDevice *)device;      // of a memoryless texture, until a pass uses it
 + (nullable instancetype)importSurface:(IOSurfaceRef)surface device:(AdrenoDevice *)device;
 + (nullable instancetype)importPages:(void *)pages
                               length:(NSUInteger)length

@@ -181,7 +181,7 @@ struct Picture {
 };
 
 static Picture picture(uint32_t width, uint32_t height, VkFormat format = VK_FORMAT_B8G8R8A8_UNORM, bool memoryless = false,
-                       VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
+                       VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, const Allocation *memory = nullptr) {
     Picture p;
     const VkImageUsageFlags usage = memoryless ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
                                                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
@@ -191,7 +191,7 @@ static Picture picture(uint32_t width, uint32_t height, VkFormat format = VK_FOR
     CHECK(vkCreateImage(device->handle, &info, nullptr, &p.image) == VK_SUCCESS);
     VkMemoryRequirements needs;
     vkGetImageMemoryRequirements(device->handle, p.image, &needs);
-    p.memory = allocation(needs.size, memoryless ? Storage::Memoryless : Storage::Private, needs.alignment);
+    p.memory = memory ? *memory : allocation(needs.size, memoryless ? Storage::Memoryless : Storage::Private, needs.alignment);
     CHECK(vkBindImageMemory(device->handle, p.image, p.memory.memory, p.memory.offset) == VK_SUCCESS);
     const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = p.image, .viewType = VK_IMAGE_VIEW_TYPE_2D,
                                         .format = format, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -404,6 +404,24 @@ static void memorylessPicturesTakeNoMemory(Queue *queue) {
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);
     CHECK(!fake::find(target.memory.address));
+}
+
+static void memorylessMemoryGetsItsPagesOnce(Queue *queue) {
+    // Two pictures in the same memory, each in a pass that stores it.
+    const Picture first = picture(256, 256, VK_FORMAT_B8G8R8A8_UNORM, true);
+    const Picture second = picture(256, 256, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_1_BIT, &first.memory);
+    const unsigned before = fake::calls[GpuMethodBoState];
+    for (const Picture &target : {first, second}) {
+        VkCommandBuffer buffer = commands();
+        beginPass(buffer, target, {{0, 0}, {256, 256}}, 0, VK_ATTACHMENT_LOAD_OP_CLEAR);
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+        recycle(device, buffer);
+        CHECK(fake::find(first.memory.address)->state == GpuBoKeep && fake::calls[GpuMethodBoState] == before + 1);
+    }
+    vkDestroyImageView(device->handle, second.view, nullptr);
+    vkDestroyImage(device->handle, second.image, nullptr);
+    destroy(first);
 }
 
 static void onlyTilesOfTheRenderAreaAreDrawn(Queue *queue) {
@@ -741,6 +759,7 @@ int main(int, char **arguments) {
     theHeapMovesUnderCommandsBeingRecorded(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     memorylessPicturesTakeNoMemory(queue);
+    memorylessMemoryGetsItsPagesOnce(queue);
     onlyTilesOfTheRenderAreaAreDrawn(queue);
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);

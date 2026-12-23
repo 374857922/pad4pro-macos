@@ -22,6 +22,12 @@ NS_ASSUME_NONNULL_BEGIN
 // The memory of SURFACE; the same object for as long as one is in use, so everything made of it is one resource.
 - (nullable AdrenoMemory *)memoryOfSurface:(IOSurfaceRef)surface;
 
+// Memory for a memoryless texture. What is in it ends with the pass, so once its texture is gone another can have it at once, with the GPU
+// yet to run either's: it is one resource to hazard tracking. Core Animation makes such a texture for every surface of every frame.
+@property (nonatomic, readonly) AdrenoMemory *noMemory;
+- (nullable AdrenoMemory *)takeMemoryless:(MTLSizeAndAlign)size;
+- (void)giveMemoryless:(AdrenoMemory *)memory;
+
 // What the unfinished command buffers of the device's queues use.
 - (void)add:(AdrenoQueue *)queue;
 - (bool)isUsing:(AdrenoMemory *)memory;

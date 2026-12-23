@@ -54,6 +54,9 @@ TextureShape shapeOf(MTLTextureDescriptor *);
 @property (nonatomic, readonly) MTLSizeAndAlign imageSize;
 + (MTLSizeAndAlign)imageSizeOf:(MTLTextureDescriptor *)descriptor device:(AdrenoDevice *)device;
 
+// Before a pass uses the texture: false when there is no memory for it.
+- (bool)findMemory;
+- (bool)isMemoryless;                                  // with memory that goes to the next such texture, see takeMemoryless:
 - (VkImageView)attachmentViewOfLevel:(NSUInteger)level slice:(NSUInteger)slice layers:(NSUInteger)layers;
 - (VkImageSubresourceLayers)layersOfLevel:(NSUInteger)level slice:(NSUInteger)slice count:(NSUInteger)count;
 

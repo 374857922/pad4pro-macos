@@ -233,7 +233,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTLTextureDescriptor *)descriptor {
-    if (!(self = [self initInHeapOf:device memory:nil descriptor:descriptor])) return nil;
+    if (!(self = [self initInHeapOf:device memory:device.noMemory descriptor:descriptor])) return nil;
+    if (self.storageMode == MTLStorageModeMemoryless) return self;
     _memory = [AdrenoMemory allocate:_imageSize.size
                            alignment:_imageSize.align
                              options:_options
@@ -241,6 +242,25 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
                               device:device];
     return _memory && [self bindAtOffset:0] ? self : nil;
 }
+
+- (bool)findMemory {
+    if (_parent) {
+        if (![_parent findMemory]) return false;
+        _memory = _parent->_memory;
+        return true;
+    }
+    os_unfair_lock_lock(&_lock);
+    bool found = _memory != _device.noMemory;
+    if (!found)
+        if (AdrenoMemory *memory = [_device takeMemoryless:_imageSize]) {
+            _memory = memory;
+            found = [self bindAtOffset:0];
+        }
+    os_unfair_lock_unlock(&_lock);
+    return found;
+}
+
+- (bool)isMemoryless { return !_heap && _memory && _memory->_memoryless; }
 
 - (bool)bindAtOffset:(NSUInteger)offset {
     const adreno::Allocation &memory = _memory->_allocation;
@@ -484,6 +504,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (_slot) adreno::releaseSlot(_device->_gpu, _slot);
     for (const AttachmentView &one : _attachments) vkDestroyImageView(device, one.view, nullptr);
     if (_ownsImage) vkDestroyImage(device, _image, nullptr);
+    if (!_parent && self.isMemoryless && _memory != _device.noMemory) [_device giveMemoryless:_memory];
     if (!_parent) [(AdrenoHeap *)_heap vacate:self];
 }
 

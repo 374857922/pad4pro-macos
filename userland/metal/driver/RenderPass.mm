@@ -235,9 +235,13 @@ void RenderPass::record(AdrenoCommandBuffer *commandBuffer, std::span<PassPart *
     }
     const bool partial = onlyLoads();
     if (matters || !partial) {
+        bool found = true;
+        forEachAttachment([&](const Attachment &one) { found &= !one.texture || [one.texture findMemory]; });
+        if (!found) return [commandBuffer fail:@"render pass: out of memory for a memoryless texture"];
         forEachAttachment([&](const Attachment &one) {
             if (!one.texture) return;
-            commandBuffer->_upkeep.retain(one.texture);
+            // A memoryless one is of no use to anyone after its pass, and the commands do not refer to it: its memory is free for the next.
+            if (!one.texture.isMemoryless) commandBuffer->_upkeep.retain(one.texture);
             hazards.access(one.texture->_memory, one.load == MTLLoadActionLoad ? bit(UnitAttachment) : 0, bit(UnitAttachment));
             if (!resolves(one.store) || !one.resolveTexture) return;
             commandBuffer->_upkeep.retain(one.resolveTexture);

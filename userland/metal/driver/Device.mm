@@ -10,9 +10,19 @@
 #import "States.h"
 #import "Texture.h"
 
+#include <chrono>
 #include <mach/mach_time.h>
 #include <mutex>
 #include <os/log.h>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+// A screen of RGBA16F is 65 MB, and a pass that renders outside tile memory has the kernel find and clear that.
+constexpr size_t memorylessKept = 4;
+constexpr std::chrono::seconds memorylessIdle(2);
+
+}  // namespace
 
 // Each reason once, and no more than a log has room for. Standard error reaches the log of a browser whose sandbox has no system log.
 void logRefusal(NSString *what) {
@@ -38,15 +48,24 @@ NSError *driverError(NSString *text) {
     NSHashTable<AdrenoQueue *> *_queues;
     adreno::Queue *_queue;                             // for work of the driver's own
     std::mutex _queueLock;
+
+    struct Idle {
+        AdrenoMemory *memory;
+        Clock::time_point since;
+    };
+    std::vector<Idle> _memoryless;                     // that no texture has, oldest first
+    std::mutex _memorylessLock;
+    bool _trimming;
 }
 
-@synthesize registryID = _registryID;
+@synthesize registryID = _registryID, noMemory = _noMemory;
 
 - (instancetype)initWithAccelerator:(io_service_t)accelerator {
     if (!(self = [super init]) || !(_gpu = adreno::open(accelerator)) || !(_queue = adreno::makeQueue(_gpu))) return nil;
     if (!(_compiler = [self newCompiler])) return nil;
     _surfaces = [NSMapTable strongToWeakObjectsMapTable];
     _queues = [NSHashTable weakObjectsHashTable];
+    _noMemory = [AdrenoMemory noneYetOn:self];
     IOObjectRetain(accelerator);
     _accelerator = accelerator;
     IORegistryEntryGetRegistryEntryID(accelerator, &_registryID);
@@ -84,6 +103,42 @@ NSError *driverError(NSString *text) {
         if (!known && (known = [AdrenoMemory importSurface:surface device:self])) [_surfaces setObject:known forKey:name];
         return known;
     }
+}
+
+- (AdrenoMemory *)takeMemoryless:(MTLSizeAndAlign)size {
+    {
+        std::lock_guard lock(_memorylessLock);
+        auto best = _memoryless.end();
+        for (auto one = _memoryless.begin(); one != _memoryless.end(); ++one) {
+            const uint64_t bytes = one->memory->_allocation.bytes;
+            if (bytes >= size.size && bytes <= 2 * size.size && (best == _memoryless.end() || bytes < best->memory->_allocation.bytes)) best = one;
+        }
+        if (best != _memoryless.end()) {
+            AdrenoMemory *memory = best->memory;
+            _memoryless.erase(best);
+            return memory;
+        }
+    }
+    return [AdrenoMemory allocate:size.size alignment:size.align options:MTLResourceStorageModeMemoryless tracked:true device:self];
+}
+
+- (void)giveMemoryless:(AdrenoMemory *)memory {
+    std::lock_guard lock(_memorylessLock);
+    _memoryless.push_back({memory, Clock::now()});
+    if (_memoryless.size() > memorylessKept) _memoryless.erase(_memoryless.begin());
+    if (!_trimming) [self trimMemoryless];
+}
+
+// Lets go of what has been idle for long, and looks again as long as there is any. The caller has the lock.
+- (void)trimMemoryless {
+    _trimming = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, std::chrono::nanoseconds(memorylessIdle).count()),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        std::lock_guard lock(self->_memorylessLock);
+        std::erase_if(self->_memoryless, [now = Clock::now()](const Idle &one) { return now - one.since >= memorylessIdle; });
+        self->_trimming = false;
+        if (!self->_memoryless.empty()) [self trimMemoryless];
+    });
 }
 
 - (void)add:(AdrenoQueue *)queue {
