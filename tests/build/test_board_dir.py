@@ -103,6 +103,9 @@ class BoardDirectory(unittest.TestCase):
         self.assertNotEqual(before['keys'].pop('lamp'), after['keys'].pop('lamp'))
         self.assertEqual(before['keys'], after['keys'])
         self.assertNotEqual(before['firmware'], after['firmware'])
+        toml = self.board / 'board.toml'
+        toml.write_text(re.sub(r'(?m)^(product-name = )"[^"]*"', r'\1"Example"', toml.read_text()))
+        self.assertNotEqual(self.probe()['keys']['display'], after['keys']['display'])
 
     def test_generated_headers_leave_the_sdam_alone(self):
         out = self.root / 'header.h'

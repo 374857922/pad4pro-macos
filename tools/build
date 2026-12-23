@@ -273,7 +273,7 @@ def gpu_version():
 def usb_version():
     # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
     # and the shared WCN rails header generated from [wifi].
-    spec = {name: board()[name] for name in ('usb', 'wifi')}
+    spec = [board()['usb'], board()['wifi'], board()['boot']['stage0']['sdam_ppid']]
     return driver_key('usb', spec, REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power',
                       REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
                       REPO / 'drivers/soc/wifi/board-header.py')
@@ -290,9 +290,9 @@ def board_driver_version(group):
 
 
 def display_version():
-    return driver_key('display', [board()['display'], display_abi_version()], REPO / 'drivers/soc/display',
-                      REPO / 'userland/gop-shot/GopShot.h', board_files()['GOP'], REPO / 'drivers/soc/frametrace/FrameTrace.h',
-                      REPO / 'drivers/soc/gpu/GpuFrame.h')
+    spec = [board()['display'], board()['adt']['product']['string']['product-name'], display_abi_version()]
+    return driver_key('display', spec, REPO / 'drivers/soc/display', REPO / 'userland/gop-shot/GopShot.h', board_files()['GOP'],
+                      REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h')
 
 
 def input_version():

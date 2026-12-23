@@ -13,7 +13,6 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[2]
 AUDIO = PROJECT / 'drivers/soc/audio'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
-LOCK = PROJECT / 'pins/audio.lock.toml'
 KERNEL_BUILD_KEYS = ('builder', 'container', 'kdk', 'sdk', 'mac_sdk',
                      'desktop_collection', 'mac17j_segments')
 DRIVER_GROUP_FUNCTIONS = {
@@ -140,6 +139,6 @@ def version():
     digest.update(compiler_inputs('audio'))
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     return pc['hash_paths'](digest, PROJECT, [
-        LOCK, Path(__file__), board['FIRMWARE']/'audio/aw88261_acf.bin',
+        board['PINS']/'audio.lock.toml', Path(__file__), board['FIRMWARE']/'audio/aw88261_acf.bin',
         PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, CAPTURE, PROJECT/'drivers/soc/audio-output',
         PROJECT/'drivers/soc/power/Sm8750Power']).hexdigest()
