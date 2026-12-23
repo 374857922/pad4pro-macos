@@ -20,7 +20,8 @@
 // AppleCredentialManager (performCommandV3, callerPid -2); device ownership queries return kIOReturnUnsupportedMode.
 // Software reference keys (selector 43: oc/osgn/ock/okd/oke/odel/ovk/oskc, P-256/P-384 and Kyber/ML-KEM via
 // com.apple.kec.corecrypto) are gated on kCapRefKey (access-keychain-keys or sik.access) and wrap private keys in
-// stateless HMAC-SHA256 blobs bound to deviceKey or the caller's unlocked userClassKey; hardware attestation ops remain rejected.
+// stateless HMAC-SHA256 blobs bound to InstallationSecret and to deviceKey or the caller's unlocked userClassKey; hardware
+// attestation ops remain rejected.
 // Key wrapping, the keybag lifecycle and the system bag's handle, UUID and generation stay behind the
 // capability whitelist (kClientPolicy). Unauthorized -uid device-state queries return kIOReturnNotFound
 // (matching upstream AppleKeyStoreState) so LocalAuthentication stays on OpenDirectory / acm_fastsim=1.
@@ -42,6 +43,7 @@
 #include <sys/dirent.h>
 #include <sys/fcntl.h>
 #include <sys/kauth.h>
+#include <sys/mount.h>
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
@@ -798,6 +800,29 @@ bool recordShadowHash(const PropertyList &record, ShadowHash &hash)
            hash.iterations >= kMinIterations && hash.iterations <= kMaxIterations;
 }
 
+// Whether VP is a regular file of root's with none of the permissions DENIED, and its size.
+bool rootFileSize(vnode_t vp, uint32_t denied, uint64_t &size, vfs_context_t ctx)
+{
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_uid);
+    VATTR_WANTED(&va, va_mode);
+    VATTR_WANTED(&va, va_data_size);
+    if (vnode_getattr(vp, &va, ctx) || !VATTR_IS_SUPPORTED(&va, va_uid) || !VATTR_IS_SUPPORTED(&va, va_mode) ||
+        !VATTR_IS_SUPPORTED(&va, va_data_size) || !vnode_isreg(vp) || va.va_uid != 0 || (va.va_mode & denied))
+        return false;
+    size = va.va_data_size;
+    return true;
+}
+
+// All LEN bytes from the start of VP, or none.
+bool transferFile(enum uio_rw direction, vnode_t vp, uint8_t *bytes, size_t len, vfs_context_t ctx)
+{
+    int resid = 0;
+    return !vn_rdwr(direction, vp, reinterpret_cast<caddr_t>(bytes), static_cast<int>(len), 0, UIO_SYSSPACE, IO_NOAUTH,
+                    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx)) && !resid;
+}
+
 // Only a root-owned file no one else can write; free with IOFreeData(buffer, len).
 uint8_t *readRootFile(const char *path, size_t cap, size_t &len)
 {
@@ -805,21 +830,12 @@ uint8_t *readRootFile(const char *path, size_t cap, size_t &len)
     vnode_t vp = NULLVP;
     if (vnode_open(path, FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp, ctx))
         return nullptr;
-    struct vnode_attr va;
-    VATTR_INIT(&va);
-    VATTR_WANTED(&va, va_uid);
-    VATTR_WANTED(&va, va_mode);
-    VATTR_WANTED(&va, va_data_size);
+    uint64_t size = 0;
     uint8_t *buffer = nullptr;
-    if (!vnode_getattr(vp, &va, ctx) && VATTR_IS_SUPPORTED(&va, va_uid) && VATTR_IS_SUPPORTED(&va, va_mode) &&
-        VATTR_IS_SUPPORTED(&va, va_data_size) && vnode_isreg(vp) && va.va_uid == 0 && !(va.va_mode & 022) &&
-        va.va_data_size > 0 && va.va_data_size <= cap) {
-        len = static_cast<size_t>(va.va_data_size);
+    if (rootFileSize(vp, 022, size, ctx) && size > 0 && size <= cap) {
+        len = static_cast<size_t>(size);
         buffer = static_cast<uint8_t *>(IOMallocData(len));
-        int resid = 0;
-        if (buffer && (vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(buffer), static_cast<int>(len), 0,
-                               UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx)) ||
-                       resid)) {
+        if (buffer && !transferFile(UIO_READ, vp, buffer, len, ctx)) {
             wipe(buffer, len);
             IOFreeData(buffer, len);
             buffer = nullptr;
@@ -828,6 +844,63 @@ uint8_t *readRootFile(const char *path, size_t cap, size_t &len)
     vnode_close(vp, FREAD, ctx);
     return buffer;
 }
+
+constexpr char kInstallationSecretPath[] = "/private/var/db/sm8750-keystore-secret";
+constexpr size_t kInstallationSecretBytes = 32;
+
+// A random value of this macOS installation, made at its first use, which only root can read. CryptoTokenKit hands an
+// application the wrapped form of its Secure Enclave keys to store as it likes, and deviceKey comes from the public chip ID.
+class InstallationSecret {
+    IOLock *fLock = nullptr;
+    bool fLoaded = false;
+    uint8_t fBytes[kInstallationSecretBytes]{};
+
+    // An empty file is a new one, or one whose value never reached the disk: no key was made with it.
+    bool loadLocked()
+    {
+        constexpr int kMode = FREAD | FWRITE;
+        vfs_context_t ctx = vfs_context_kernel();
+        vnode_t vp = NULLVP;
+        if (vnode_open(kInstallationSecretPath, kMode | O_CREAT, 0600, VNODE_LOOKUP_NOFOLLOW, &vp, ctx))
+            return false;
+        uint64_t size = 0;
+        bool ok = rootFileSize(vp, 077, size, ctx);
+        if (ok && size == 0) {
+            read_random(fBytes, static_cast<unsigned int>(sizeof(fBytes)));
+            ok = transferFile(UIO_WRITE, vp, fBytes, sizeof(fBytes), ctx) && !VNOP_FSYNC(vp, MNT_WAIT, ctx);
+        } else if (ok) {
+            ok = size == sizeof(fBytes) && transferFile(UIO_READ, vp, fBytes, sizeof(fBytes), ctx);
+        }
+        vnode_close(vp, kMode, ctx);
+        return ok;
+    }
+
+public:
+    bool init()
+    {
+        fLock = IOLockAlloc();
+        return fLock != nullptr;
+    }
+
+    void destroy()
+    {
+        if (fLock)
+            IOLockFree(fLock);
+        fLock = nullptr;
+        wipe(fBytes, sizeof(fBytes));
+    }
+
+    bool copy(uint8_t bytes[kInstallationSecretBytes])
+    {
+        IOLockLock(fLock);
+        fLoaded = fLoaded || loadLocked();
+        const bool ok = fLoaded;
+        if (ok)
+            memcpy(bytes, fBytes, sizeof(fBytes));
+        IOLockUnlock(fLock);
+        return ok;
+    }
+};
 
 // Underscore-named service accounts are skipped; a uid on two records fails.
 bool readShadowHash(uint32_t uid, ShadowHash &hash)
@@ -1930,8 +2003,8 @@ struct FvDerBuf {
     }
 };
 
-// Software reference keys (selector 43, aks_ref_key_*): stateless authenticated blobs keyed from
-// deviceKey / userClassKey using corecrypto EC (P-256/P-384) and KEM (Kyber/ML-KEM). Attestation remains rejected.
+// Software reference keys (selector 43, aks_ref_key_*): stateless authenticated blobs keyed from InstallationSecret and
+// deviceKey or userClassKey, using corecrypto EC (P-256/P-384) and KEM (Kyber/ML-KEM). Attestation remains rejected.
 constexpr size_t kMaxRefKeyDerBytes = 16384;  // fits Kyber-1024 / ML-KEM-1024 private/public material and DER framing
 constexpr size_t kMaxRefKeyEdBytes = 4096;    // TKLocalSEPRefKey ACL TLV bound
 constexpr size_t kMaxRefKeyDigestBytes = 128; // SHA-256/384/512 digest cap
@@ -2165,9 +2238,25 @@ bool refKeyKem(int64_t kt, const struct cckem_info *&info, size_t &pubLen, size_
            encLen <= kMaxRefKeyDerBytes && sharedLen <= 64;
 }
 
-bool refKeyBaseKey(uint32_t scopeUid, int64_t bagClass, uint8_t key[SHA256_DIGEST_LENGTH])
+// Whose a reference key is: the user's (0: the system's) of this installation.
+struct RefKeyScope {
+    uint32_t uid;
+    InstallationSecret *installation;
+};
+
+bool refKeyBaseKey(const RefKeyScope &scope, int64_t bagClass, uint8_t key[SHA256_DIGEST_LENGTH])
 {
-    return scopeUid == 0 ? deviceKey(key) : userClassKey(scopeUid, static_cast<uint32_t>(bagClass & 0x1f), key);
+    uint8_t secret[kInstallationSecretBytes], bag[SHA256_DIGEST_LENGTH];
+    const bool ok = scope.installation->copy(secret) &&
+                    (scope.uid == 0 ? deviceKey(bag)
+                                    : userClassKey(scope.uid, static_cast<uint32_t>(bagClass & 0x1f), bag));
+    if (ok) {
+        const ByteSpan chunk{bag, sizeof(bag)};
+        hmacSha256(secret, sizeof(secret), &chunk, 1, key);
+    }
+    wipe(secret, sizeof(secret));
+    wipe(bag, sizeof(bag));
+    return ok;
 }
 
 void refKeyStreamXor(const uint8_t encKey[SHA256_DIGEST_LENGTH], const uint8_t nonce[kRefKeyNonceBytes],
@@ -2234,16 +2323,16 @@ void refKeyMac(const uint8_t macKey[SHA256_DIGEST_LENGTH], uint32_t scopeUid, co
     hmacSha256(macKey, SHA256_DIGEST_LENGTH, chunks, 7, tagOut);
 }
 
-bool refKeyWrap(uint32_t scopeUid, const RefKeyMeta &m, const uint8_t *rawFull, size_t fullLen,
+bool refKeyWrap(const RefKeyScope &scope, const RefKeyMeta &m, const uint8_t *rawFull, size_t fullLen,
                 uint8_t *pdOut, size_t &pdLenOut)
 {
     uint8_t baseKey[SHA256_DIGEST_LENGTH], encKey[SHA256_DIGEST_LENGTH], macKey[SHA256_DIGEST_LENGTH];
-    if (!refKeyBaseKey(scopeUid, m.bagClass, baseKey))
+    if (!refKeyBaseKey(scope, m.bagClass, baseKey))
         return false;
     read_random(pdOut, static_cast<unsigned int>(kRefKeyNonceBytes));
-    refKeyDeriveKeys(baseKey, scopeUid, m.bagClass, pdOut, encKey, macKey);
+    refKeyDeriveKeys(baseKey, scope.uid, m.bagClass, pdOut, encKey, macKey);
     refKeyStreamXor(encKey, pdOut, rawFull, pdOut + kRefKeyNonceBytes, fullLen);
-    refKeyMac(macKey, scopeUid, m, pdOut + kRefKeyNonceBytes, fullLen, pdOut + kRefKeyNonceBytes + fullLen);
+    refKeyMac(macKey, scope.uid, m, pdOut + kRefKeyNonceBytes, fullLen, pdOut + kRefKeyNonceBytes + fullLen);
     pdLenOut = kRefKeyNonceBytes + fullLen + kRefKeyMacBytes;
     wipe(baseKey, sizeof(baseKey));
     wipe(encKey, sizeof(encKey));
@@ -2290,7 +2379,7 @@ IOReturn refKeyEncodeBlob(const RefKeyMeta &m, const uint8_t *pd, size_t pdLen, 
     return outLen ? kIOReturnSuccess : kAksError;
 }
 
-IOReturn refKeyParseAndUnwrap(uint32_t scopeUid, const DerSlice &rkOuterTlv, RefKeyMeta &m,
+IOReturn refKeyParseAndUnwrap(const RefKeyScope &scope, const DerSlice &rkOuterTlv, RefKeyMeta &m,
                               uint8_t rawFull[kMaxRefKeyFullBytes], size_t &fullLenOut)
 {
     // AppleKeyStore.framework always wraps ref-keys as { "rk": { ... }, ("ed": ...) }; reject bare inner dicts,
@@ -2358,10 +2447,10 @@ IOReturn refKeyParseAndUnwrap(uint32_t scopeUid, const DerSlice &rkOuterTlv, Ref
 
     uint8_t baseKey[SHA256_DIGEST_LENGTH], encKey[SHA256_DIGEST_LENGTH], macKey[SHA256_DIGEST_LENGTH];
     uint8_t expectedTag[kRefKeyMacBytes];
-    if (!refKeyBaseKey(scopeUid, m.bagClass, baseKey))
+    if (!refKeyBaseKey(scope, m.bagClass, baseKey))
         return kAksError;
-    refKeyDeriveKeys(baseKey, scopeUid, m.bagClass, pd.data, encKey, macKey);
-    refKeyMac(macKey, scopeUid, m, pd.data + kRefKeyNonceBytes, fullLen, expectedTag);
+    refKeyDeriveKeys(baseKey, scope.uid, m.bagClass, pd.data, encKey, macKey);
+    refKeyMac(macKey, scope.uid, m, pd.data + kRefKeyNonceBytes, fullLen, expectedTag);
     const bool macOk = ctEqual(expectedTag, pd.data + kRefKeyNonceBytes + fullLen, kRefKeyMacBytes);
     if (macOk)
         refKeyStreamXor(encKey, pd.data, pd.data + kRefKeyNonceBytes, rawFull, fullLen);
@@ -2404,6 +2493,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
     UserBagStore *fStore = nullptr;
     DeviceLock *fDevice = nullptr;
     GracePeriodStore *fGrace = nullptr;
+    InstallationSecret *fSecret = nullptr;
     uint32_t fCaps = 0;
     uint32_t fUid = 0;
 
@@ -3061,7 +3151,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         return derDictLookup(inDer.data, inDer.len, k, present, t, out, tlv) && present && t == 0x04;
     }
 
-    __attribute__((noinline)) static IOReturn refKeyCreateKem(IOExternalMethodArguments *args, uint32_t scopeUid,
+    __attribute__((noinline)) static IOReturn refKeyCreateKem(IOExternalMethodArguments *args, const RefKeyScope &scope,
                                                                RefKeyMeta &meta, const struct cckem_info *info,
                                                                size_t pubLen, size_t privLen)
     {
@@ -3088,7 +3178,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
             // Store [pub || priv] consistently with X9.63 EC fullkeys so refKeyParseAndUnwrap verifies pub at offset 0.
             memcpy(rawBuf.data, pubBuf.data, pubLen);
             memcpy(rawBuf.data + pubLen, privBuf.data, privLen);
-            if (refKeyWrap(scopeUid, meta, rawBuf.data, rawBuf.len, pdBuf.data, pdLen)) {
+            if (refKeyWrap(scope, meta, rawBuf.data, rawBuf.len, pdBuf.data, pdLen)) {
                 FvDerBuf outBuf;
                 rc = refKeyEncodeBlob(meta, pdBuf.data, pdLen, outBuf, outLen);
                 if (rc == kIOReturnSuccess)
@@ -3098,7 +3188,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         return rc;
     }
 
-    __attribute__((noinline)) static IOReturn refKeyCreate(IOExternalMethodArguments *args, uint32_t scopeUid,
+    __attribute__((noinline)) static IOReturn refKeyCreate(IOExternalMethodArguments *args, const RefKeyScope &scope,
                                                            const FvDerBuf &inDer)
     {
         FvDerBuf metaBuf;
@@ -3130,11 +3220,11 @@ class AppleKeyStoreUserClient final : public IOUserClient {
             return bcRc;
         }
         if (isKem)
-            return refKeyCreateKem(args, scopeUid, meta, kem, kemPubLen, kemPrivLen);
-        return refKeyCreateEc(args, scopeUid, meta, cp, primeSize);
+            return refKeyCreateKem(args, scope, meta, kem, kemPubLen, kemPrivLen);
+        return refKeyCreateEc(args, scope, meta, cp, primeSize);
     }
 
-    __attribute__((noinline)) static IOReturn refKeyCreateEc(IOExternalMethodArguments *args, uint32_t scopeUid,
+    __attribute__((noinline)) static IOReturn refKeyCreateEc(IOExternalMethodArguments *args, const RefKeyScope &scope,
                                                              RefKeyMeta &meta, ccec_const_cp_t cp, size_t primeSize)
     {
         int rngErr = 0;
@@ -3155,7 +3245,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
             ccec_x963_export(1, rawFull, fullCtx);
             if (rawFull[0] == 0x04) {
                 memcpy(meta.pub, rawFull, pubLen);
-                const bool wrapped = refKeyWrap(scopeUid, meta, rawFull, fullLen, pd, pdLen);
+                const bool wrapped = refKeyWrap(scope, meta, rawFull, fullLen, pd, pdLen);
                 rc = wrapped ? refKeyEncodeBlob(meta, pd, pdLen, outBuf, outLen) : kAksError;
                 if (rc == kIOReturnSuccess)
                     rc = writeOutput(args, outBuf.data, outLen);
@@ -3167,7 +3257,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         return rc;
     }
 
-    __attribute__((noinline)) static IOReturn refKeySetClass(IOExternalMethodArguments *args, uint32_t scopeUid,
+    __attribute__((noinline)) static IOReturn refKeySetClass(IOExternalMethodArguments *args, const RefKeyScope &scope,
                                                              const FvDerBuf &inDer, RefKeyMeta &meta,
                                                              const uint8_t *rawFull, size_t fullLen)
     {
@@ -3183,7 +3273,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         if (pdBuf.alloc(kRefKeyNonceBytes + fullLen + kRefKeyMacBytes) != kIOReturnSuccess)
             return kIOReturnNoMemory;
         size_t pdLen = 0, outLen = 0;
-        IOReturn rc = refKeyWrap(scopeUid, meta, rawFull, fullLen, pdBuf.data, pdLen)
+        IOReturn rc = refKeyWrap(scope, meta, rawFull, fullLen, pdBuf.data, pdLen)
                           ? refKeyEncodeBlob(meta, pdBuf.data, pdLen, outBuf, outLen)
                           : kAksError;
         if (rc == kIOReturnSuccess)
@@ -3334,8 +3424,8 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         }
         if (args->scalarInputCount != 1 || !args->scalarInput || args->scalarOutputCount != 0)
             return kIOReturnBadArgument;
-        uint32_t scopeUid = 0;
-        IOReturn rc = resolveRefKeyScope(args->scalarInput[0], scopeUid);
+        RefKeyScope scope{0, fSecret};
+        IOReturn rc = resolveRefKeyScope(args->scalarInput[0], scope.uid);
         if (rc != kIOReturnSuccess) {
             return rc;
         }
@@ -3350,7 +3440,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         if (!derDictLookup(inDer.data, inDer.len, "o", found, opTag, opBody, opTlv) || !found || opTag != 0x0c)
             return kIOReturnBadArgument;
         if (derKeyIs(opBody.data, opBody.len, "oc"))
-            return refKeyCreate(args, scopeUid, inDer);
+            return refKeyCreate(args, scope, inDer);
 
         const bool isSign = derKeyIs(opBody.data, opBody.len, "osgn");
         const bool isEcdh = derKeyIs(opBody.data, opBody.len, "ock");
@@ -3377,12 +3467,12 @@ class AppleKeyStoreUserClient final : public IOUserClient {
         memset(rawBuf.data, 0, kMaxRefKeyFullBytes);
         RefKeyMeta &meta = *reinterpret_cast<RefKeyMeta *>(metaBuf.data);
         size_t fullLen = 0;
-        rc = refKeyParseAndUnwrap(scopeUid, rkTlv, meta, rawBuf.data, fullLen);
+        rc = refKeyParseAndUnwrap(scope, rkTlv, meta, rawBuf.data, fullLen);
         if (rc == kIOReturnSuccess) {
             if (isDel || isVal)
                 rc = writeOutput(args, nullptr, 0);
             else if (isSetClass)
-                rc = refKeySetClass(args, scopeUid, inDer, meta, rawBuf.data, fullLen);
+                rc = refKeySetClass(args, scope, inDer, meta, rawBuf.data, fullLen);
             else if (isSign)
                 rc = refKeySign(args, inDer, meta.keyType, rawBuf.data, fullLen);
             else if (isDecap)
@@ -3422,11 +3512,13 @@ class AppleKeyStoreUserClient final : public IOUserClient {
     }
 
 public:
-    void configure(UserBagStore *store, DeviceLock *device, GracePeriodStore *grace, uint32_t caps, uint32_t uid)
+    void configure(UserBagStore *store, DeviceLock *device, GracePeriodStore *grace, InstallationSecret *secret,
+                   uint32_t caps, uint32_t uid)
     {
         fStore = store;
         fDevice = device;
         fGrace = grace;
+        fSecret = secret;
         fCaps = caps;
         fUid = uid;
     }
@@ -3685,12 +3777,14 @@ class AppleKeyStore final : public IOService {
     UserBagStore fStore;
     DeviceLock fDevice;
     GracePeriodStore fGrace;
+    InstallationSecret fSecret;
 
     void destroy()
     {
         fStore.destroy();
         fDevice.destroy();
         fGrace.destroy();
+        fSecret.destroy();
     }
 
     IOReturn open(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **out)
@@ -3714,7 +3808,7 @@ class AppleKeyStore final : public IOService {
         AppleKeyStoreUserClient *client = new AppleKeyStoreUserClient;
         if (!client)
             return kIOReturnNoMemory;
-        client->configure(&fStore, &fDevice, &fGrace, caps, static_cast<uint32_t>(kauth_getuid()));
+        client->configure(&fStore, &fDevice, &fGrace, &fSecret, caps, static_cast<uint32_t>(kauth_getuid()));
         if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {
             client->release();
             return kIOReturnError;
@@ -3734,7 +3828,7 @@ public:
     {
         if (!IOService::init(dictionary))
             return false;
-        if (!fStore.init() || !fDevice.init(this) || !fGrace.init()) {
+        if (!fStore.init() || !fDevice.init(this) || !fGrace.init() || !fSecret.init()) {
             destroy();
             return false;
         }

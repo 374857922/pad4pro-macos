@@ -477,6 +477,7 @@ struct MockFile {
     bool directory = false;
 };
 inline std::map<std::string, MockFile> gFiles;
+inline bool gDataMounted = true;         // files can be created
 inline size_t gReaddirMaxEntries = 1000;  // entries one VNOP_READDIR returns at most
 inline uint32_t gSessionUid = 0;          // the audit session user of the calling task
 
@@ -494,7 +495,9 @@ struct vnode {
 };
 using vnode_t = vnode *;
 #define NULLVP nullptr
-constexpr int FREAD = 1, VNODE_LOOKUP_NOFOLLOW = 1, UIO_READ = 0, UIO_SYSSPACE = 2, IO_NOAUTH = 0x8000;
+constexpr int FREAD = 1, FWRITE = 2, O_CREAT = 0x200, VNODE_LOOKUP_NOFOLLOW = 1, UIO_SYSSPACE = 2, IO_NOAUTH = 0x8000;
+constexpr int MNT_WAIT = 1;
+enum uio_rw { UIO_READ, UIO_WRITE };
 #ifndef CAST_USER_ADDR_T
 #define CAST_USER_ADDR_T(p) static_cast<user_addr_t>(reinterpret_cast<uintptr_t>(p))
 #endif
@@ -523,11 +526,16 @@ inline int vfs_context_copy_audit_token(vfs_context_t, audit_token_t *token)
     return 0;
 }
 
-// Files are read only in the kernel's context, which no task's sandbox or permissions limit.
-inline int vnode_open(const char *path, int, int, int, vnode_t *vpp, vfs_context_t ctx)
+// Files are opened only in the kernel's context, which no task's sandbox or permissions limit.
+inline int vnode_open(const char *path, int fmode, int cmode, int, vnode_t *vpp, vfs_context_t ctx)
 {
-    if (!ctx->kernel || !gFiles.count(path))
-        return 2;
+    if (!ctx->kernel)
+        return 1;
+    if (!gFiles.count(path)) {
+        if (!(fmode & O_CREAT) || !gDataMounted)
+            return 2;
+        gFiles[path] = MockFile{{}, 0, static_cast<uint32_t>(cmode)};
+    }
     *vpp = new vnode{path};
     return 0;
 }
@@ -553,9 +561,16 @@ inline int vnode_getattr(vnode_t vp, vnode_attr *va, vfs_context_t)
     va->va_data_size = file.bytes.size();
     return 0;
 }
-inline int vn_rdwr(int, vnode_t vp, caddr_t base, int len, off_t offset, int, int, kauth_cred_t, int *resid, proc_t)
+inline int VNOP_FSYNC(vnode_t, int, vfs_context_t) { return 0; }
+inline int vn_rdwr(uio_rw rw, vnode_t vp, caddr_t base, int len, off_t offset, int, int, kauth_cred_t, int *resid, proc_t)
 {
-    const std::vector<uint8_t> &bytes = gFiles.at(vp->path).bytes;
+    std::vector<uint8_t> &bytes = gFiles.at(vp->path).bytes;
+    if (rw == UIO_WRITE) {
+        bytes.resize(std::max(bytes.size(), static_cast<size_t>(offset) + static_cast<size_t>(len)));
+        std::memcpy(bytes.data() + offset, base, static_cast<size_t>(len));
+        *resid = 0;
+        return 0;
+    }
     const size_t start = std::min(static_cast<size_t>(offset), bytes.size());
     const size_t n = std::min(static_cast<size_t>(len), bytes.size() - start);
     std::memcpy(base, bytes.data() + start, n);

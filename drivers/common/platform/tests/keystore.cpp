@@ -2247,6 +2247,40 @@ int main()
             assert(ctkd501->externalMethod(43, &smallSign) == kIOReturnNoSpace);
         }
 
+        // A stored key needs the value this installation keeps for root alone: the chip ID and the UID, which anyone can
+        // read, do not open it elsewhere.
+        {
+            const std::string secret = "/private/var/db/sm8750-keystore-secret";
+            const MockFile kept = gFiles.at(secret);
+            assert(kept.bytes.size() == 32 && kept.uid == 0 && kept.mode == 0600);
+            // SIGNS with blob256, and MAKES another key, after a start of a service that finds FILE there.
+            auto afterStart = [&](const MockFile *file, bool signs, bool makes) {
+                if (file)
+                    gFiles[secret] = *file;
+                else
+                    gFiles.erase(secret);
+                auto *started = new AppleKeyStore;
+                assert(started->init());
+                IOUserClient *client = openAs(started, ctkdTask, 501);
+                assert((callSel43(client, -501, signReq, out) == kIOReturnSuccess) == signs);
+                assert((callSel43(client, -501, create256, out) == kIOReturnSuccess) == makes);
+                client->release();
+                destroyService(started);
+            };
+            afterStart(&kept, true, true);
+            afterStart(nullptr, false, true);
+            assert(gFiles.at(secret).bytes.size() == 32 && gFiles.at(secret).bytes != kept.bytes);
+            const MockFile empty{{}, 0, 0600}, cut{{1, 2, 3}, 0, 0600}, readable{kept.bytes, 0, 0644}, users{kept.bytes, 501, 0600};
+            afterStart(&empty, false, true);
+            for (const MockFile *unusable : {&cut, &readable, &users}) {
+                afterStart(unusable, false, false);
+                assert(gFiles.at(secret).bytes == unusable->bytes);
+            }
+            gDataMounted = false;
+            afterStart(nullptr, false, false);
+            gDataMounted = true;
+        }
+
         ctkd501->release();
         ctkdSys->release();
         ctkd502->release();
