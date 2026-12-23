@@ -122,6 +122,8 @@ Before writing, the installer backs up the partition table and slot A's `boot_a`
 2. the first option on the welcome screen is the operation that stopped; choose it, go through the following screens again and hold to start;
 3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated. The layout screen has the previous layout and region selected: another region assembles the system disk again, another layout starts the installation over.
 
+The "macOS administrator" screen does not remember the account entered before: enter it again; "Use default account" installs the default one. An account of your own, entered then or now, also assembles the system disk again. Assembling again uses the files already downloaded if the disk was not finished; if it was, about 13 GiB are downloaded again.
+
 If the welcome screen does not offer the stopped operation (it stopped right after the partition table changed, before the ESP existed), choose the same operation again from the start.
 
 ## After installation
