@@ -128,6 +128,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
        options:(MTLBlitOption)options __attribute__((objc_direct)) {
     const Part part = partOf(texture, options);
     const format::Info &info = format::info(texture->_shape.pixelFormat);
+    if (size.depth == 1) bytesPerImage = 0;            // which clients then give any value
     if (!part.bytes || bytesPerRow % part.bytes || (bytesPerRow && bytesPerImage % bytesPerRow)) return false;
     VkImageSubresourceLayers layers = [texture layersOfLevel:level slice:slice count:1];
     layers.aspectMask = part.aspects;

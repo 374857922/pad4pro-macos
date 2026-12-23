@@ -158,10 +158,11 @@ public:
     // MAKE has to return a pipeline that was compiled for these textures, or nil.
     template <typename Make> Pipeline *_Nullable find(uint64_t textures, Make make) {
         os_unfair_lock_lock(&_lock);
-        auto found = std::ranges::find(_variants, textures, &Variant::textures);
-        Pipeline *pipeline = found == _variants.end() ? nil : found->pipeline;
+        const auto found = std::ranges::find(_variants, textures, &Variant::textures);
+        const bool known = found != _variants.end();
+        Pipeline *pipeline = known ? found->pipeline : nil;
         os_unfair_lock_unlock(&_lock);
-        if (pipeline) return pipeline;
+        if (known) return pipeline;
         pipeline = makeForCodedTextures(textures, ^id { return make(); });
         os_unfair_lock_lock(&_lock);
         _variants.push_back({textures, pipeline});

@@ -70,10 +70,10 @@ TextureShape shapeOf(MTLTextureDescriptor *);
 // The copies that an encoder uses, and whether it writes them.
 class Copies {
 public:
-    // Whether TEXTURE is new here.
+    // Whether TEXTURE is new here. A view has its texture's copy.
     bool add(AdrenoTexture *texture, bool written) {
         for (Use &one : _uses) {
-            if (one.texture != texture) continue;
+            if (one.texture->_image != texture->_image) continue;
             one.written |= written;
             return false;
         }
