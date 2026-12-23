@@ -135,7 +135,7 @@ GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
     }
     GpuJob **last=&rest;
     for(GpuJob *job=rest;job;job=job->next) {
-        ++count;last=&job->next;
+        count+=!skipped || job->owner!=skipped->owner;last=&job->next;
         job->queue->promised=job->queue->reached();
         __atomic_store_n(&job->queue->on_ring,0,__ATOMIC_RELAXED);
         for(unsigned i=0;i<job->signals;++i) {

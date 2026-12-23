@@ -150,7 +150,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
     switch(method) {
     case GpuMethodInfo: {
         GpuInfo info;
-        gDevice->info(&info);
+        gDevice->info(connection_,&info);
         info.page=page_->getAddress();
         return reply(info);
     }

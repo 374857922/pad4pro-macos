@@ -610,27 +610,45 @@ static void recovery()
     bad.submit(bq.handle,{{bad.ib(2)},{{in_bad.handle,GpuSurfaceWrite,0}},{},{{flag.handle,1}}});
     good.submit(gq.handle,{{good.ib(3)},{{in_good.handle,GpuSurfaceRead,0}}});
     bad.submit(bq.handle,{{bad.ib(4)}});
+    const auto bad_other=bad.queue();
+    bad.submit(bad_other.handle,{{bad.ib(4)},{},{{bad.event().handle,1}},{{flag.handle,2}}});
     good.submit(gq.handle,{{good.ib(5)}});
     rig.hang_at=2;
     rig.run();
     CHECK(rig.ran==Tags{1} && rig.onRing()>1);
     rig.recover(true);
-    /* The guilty job says so before it counts as done, and signals; every other one runs, once, in order. */
+    /* The guilty job says so before it counts as done, and signals. */
     CHECK(bad.slot(bq.fault_slot)==1 && bad.slot(bq.value_slot)==1 && bad.slot(flag.value_slot)==1);
     rig.run();
-    CHECK(rig.ran.size()==4 && std::find(rig.ran.begin(),rig.ran.end(),5u)>std::find(rig.ran.begin(),rig.ran.end(),3u));
-    CHECK(good.slot(gq.value_slot)==3 && !good.slot(gq.fault_slot) && bad.slot(bq.value_slot)==2 && bad.slot(bq.fault_slot)==1);
+    /* The rest of what its program had submitted goes the same way; everybody else's runs, once, in order. */
+    CHECK((rig.ran==Tags{1,3,5}));
+    CHECK(good.slot(gq.value_slot)==3 && !good.slot(gq.fault_slot) && bad.slot(bq.value_slot)==2 && bad.slot(bq.fault_slot)==2);
+    CHECK(bad.slot(bad_other.value_slot)==1 && bad.slot(bad_other.fault_slot)==1 && bad.slot(flag.value_slot)==2);
     CHECK(rig.lines.size()==1 && rig.lines[0].find("bad[100]")!=std::string::npos);
+    /* It may go on, unless it does it again and again. */
+    bad.submit(bq.handle,{{bad.ib(6)}});
+    rig.run();
+    CHECK(rig.ran.back()==6);
+    uint64_t refused=0;
+    for(int i=0;i<2;++i) {
+        bad.submit(bq.handle,{{bad.ib(2)}});
+        rig.run();
+        rig.recover(true);
+        rig.run();
+    }
+    CHECK(bad.submit(bq.handle,{{bad.ib(7)}},&refused)==kIOReturnNotPermitted);
+    good.submit(gq.handle,{{}});
+    rig.run();
 
     /* The driver's own failure costs nobody a job, unless the GPU stands in the same one again. */
     good.submit(gq.handle,{{good.ib(6)}});
     rig.hang_at=6;
     rig.run();
     rig.recover(false);
-    CHECK(good.slot(gq.value_slot)==3);
+    CHECK(good.slot(gq.value_slot)==4);
     rig.run();
     rig.recover(false);
-    CHECK(good.slot(gq.value_slot)==4 && good.slot(gq.fault_slot)==4);
+    CHECK(good.slot(gq.value_slot)==5 && good.slot(gq.fault_slot)==5);
 
     /* The GPU is gone: every wait ends, nothing is taken any more. */
     IOReturn status=kIOReturnBusy;

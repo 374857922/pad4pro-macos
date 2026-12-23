@@ -25,8 +25,8 @@ using task_t=void *;
 constexpr IOReturn ioReturn(unsigned code) {return IOReturn(0xe0000000u|code);}
 constexpr IOReturn kIOReturnSuccess=0,kIOReturnNoMemory=ioReturn(0x2bd),kIOReturnNoResources=ioReturn(0x2be),kIOReturnNotPrivileged=ioReturn(0x2c1),
     kIOReturnBadArgument=ioReturn(0x2c2),kIOReturnUnsupported=ioReturn(0x2c7),kIOReturnIOError=ioReturn(0x2ca),kIOReturnBusy=ioReturn(0x2d5),
-    kIOReturnTimeout=ioReturn(0x2d6),kIOReturnNotReady=ioReturn(0x2d8),kIOReturnNotWritable=ioReturn(0x2de),kIOReturnAborted=ioReturn(0x2eb),
-    kIOReturnNotResponding=ioReturn(0x2ed),kIOReturnNotFound=ioReturn(0x2f0);
+    kIOReturnTimeout=ioReturn(0x2d6),kIOReturnNotReady=ioReturn(0x2d8),kIOReturnNotWritable=ioReturn(0x2de),
+    kIOReturnNotPermitted=ioReturn(0x2e2),kIOReturnAborted=ioReturn(0x2eb),kIOReturnNotResponding=ioReturn(0x2ed),kIOReturnNotFound=ioReturn(0x2f0);
 constexpr unsigned kIODirectionNone=0,kIODirectionOut=2,kIODirectionInOut=3,kIOMemoryMapperNone=0x800,kIOMemoryPhysicallyContiguous=0x10,
     kIOMemoryPersistent=0x10000,kIOMemoryPageable=0x400,kIOMemoryPurgeable=0x20000,kIOMapWriteCombineCache=0x400000;
 constexpr IOOptionBits kIOMemoryPurgeableKeepCurrent=1,kIOMemoryPurgeableNonVolatile=2,kIOMemoryPurgeableVolatile=3,kIOMemoryPurgeableEmpty=4;

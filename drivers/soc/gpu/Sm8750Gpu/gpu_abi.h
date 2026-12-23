@@ -71,8 +71,8 @@ struct GpuBoCreated { uint64_t handle, iova, cpu, bytes; };
 enum GpuBoStateValue { GpuBoKeep, GpuBoVolatile, GpuBoEmpty };   /* MTLPurgeableState; leaving Empty backs the object again */
 struct GpuBoState { uint64_t handle; uint32_t state, zero; };
 
-/* value_slot: the newest job done. fault_slot: the newest job skipped because it hung or faulted the GPU, stored before value_slot
- * passes it. A skipped job still signals. */
+/* value_slot: the newest job done. fault_slot: the newest job skipped, because it hung or faulted the GPU, because an unfinished job of its
+ * connection did, or because there was no memory for its surfaces; stored before value_slot passes it. A skipped job still signals. */
 struct GpuQueueCreated { uint64_t handle; uint32_t value_slot, fault_slot; };
 
 struct GpuEventCreate { uint64_t initial; uint32_t port, zero; };    /* port: an event exported by another task, and initial zero; or zero */
@@ -82,7 +82,7 @@ struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
  * queue order, once its waits are reached. It names every surface it touches, and also runs after the jobs of any process that write one
  * of them and were in line before it, as do the CPU's locks and the display after its own writes. A job is in line at once, unless it
  * waits for a value nobody has promised yet: then once somebody signals it, or a job that is in line will. A job without IBs is a point in
- * the queue. NoResources: too many unfinished jobs. */
+ * the queue. NoResources: too many unfinished jobs. NotPermitted: the connection hung the GPU too often. */
 struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
 struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
 enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };

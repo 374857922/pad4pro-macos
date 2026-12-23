@@ -269,6 +269,7 @@ void GpuDevice::deleteJob(GpuJob *job) {IOFree(job,GpuJob::bytes(job->ibs,job->s
 IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at)
 {
     if(lost_)return kIOReturnNotResponding;
+    if(c->hangs>=GpuConnection::MaxHangs && !c->render_server)return kIOReturnNotPermitted;
     if(c->unfinished==GpuConnection::MaxJobs)return kIOReturnNoResources;
     const GpuHandleEntry *queue=entryLocked(c,request.queue,1u<<GpuHandleEntry::Queue);
     if(c->closed || !queue)return kIOReturnBadArgument;
@@ -473,14 +474,23 @@ uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
 {
     *replayed=0;
     if(!started_)return 0;
-    GpuHeld held(lock_);
-    const GpuJob *culprit=scheduler_.rewind(blame,replayed);
-    if(culprit) {
+    GpuJob *marked;
+    {
+        GpuHeld held(lock_);
+        const GpuJob *culprit=scheduler_.rewind(blame,replayed);
+        if(!culprit)return 0;
+        /* Its other jobs may be as bad, and everybody would wait for each of them. */
+        GpuConnection *c=culprit->owner;
+        marked=skipLocked(c);
+        const uint64_t now=a830Now();
+        if(a830AbsToNs(now-c->hung_at)>GpuConnection::HangMemory)c->hangs=0;
+        c->hung_at=now;++c->hangs;
         char line[96];
-        snprintf(line,sizeof line,"recovery: skipped the job of %s[%d], %u run again",culprit->owner->name,culprit->pid,*replayed);
+        snprintf(line,sizeof line,"recovery: skipped the jobs of %s[%d], %u of others run again",c->name,c->pid,*replayed);
         config_.services.log(line);
     }
-    return culprit?1:0;
+    mark(marked);
+    return 1;
 }
 void GpuDevice::lose()
 {
