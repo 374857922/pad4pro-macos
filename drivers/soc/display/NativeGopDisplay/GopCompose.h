@@ -38,25 +38,9 @@ static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
 // '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
-// Nothing here compresses: plane 0 holds plain BGRA rows, where SurfacePixels.h says.
+// SurfacePixels.h says what plane 0 holds: UBWC tiles, which the DPU shows and nothing here reads, or plain BGRA rows.
 static constexpr uint32_t kFormatBGRALossless = fourcc('&', 'B', 'G', 'A');
 
-// The layout a zero-copy flip offers Sm8750Dpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface with
-// one plane of 4-byte elements is offered as plain 'BGRA' at plane 0's offset and rows (the top-level row of such a surface is not its
-// pixel pitch: flip4 logged "row 3200" for a 3200-wide frame); every other surface keeps its top-level layout and format, which
-// Sm8750Dpu refuses or takes exactly as before. Nothing is read or decoded here; Sm8750Dpu's checks stay the bounds authority.
-struct FlipLayout {
-    uint64_t offset, rowBytes;
-    uint32_t format;
-};
-
-inline FlipLayout flipLayout(uint32_t format, uint32_t planes, uint64_t baseOffset, uint64_t baseRowBytes, uint64_t planeOffset,
-                             uint64_t planeRowBytes, uint64_t planePixelBytes, bool losslessEnabled)
-{
-    if (losslessEnabled && format == kFormatBGRALossless && planes == 1 && planePixelBytes == 4)
-        return {planeOffset, planeRowBytes, kFormatBGRA};
-    return {baseOffset, baseRowBytes, format};
-}
 static constexpr uint32_t kBlack = 0xff000000u;
 static constexpr unsigned kLayers = 4;         // the family's layers in a swap (IOMFBSwapIORequest: surfaces at 2944 + 8 * i)
 static constexpr unsigned kRefreshTicks = 30;  // refresh copies on ticks 1, 2, 4, 8, 16 and 30 after a frame
@@ -177,7 +161,7 @@ struct Tables {
       xr10[value] = value <= 384 ? 0 : value >= 894 ? 255 : static_cast<uint8_t>((value - 384) * 255 / 510);
   }
 };
-// Apple's spellings for a compressed layout, which holds plain pixels here (SurfacePixels.h).
+// Apple's spellings for a compressed layout: the pixel format of its plain rows, when it holds such (SurfacePixels.h).
 inline uint32_t plainFormat(uint32_t format)
 {
   switch (format) {

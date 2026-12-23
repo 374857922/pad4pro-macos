@@ -11,6 +11,8 @@
 
 #include "Pixels.h"
 
+int gop_shot_decompress(const GopShotHeader *raw, size_t bytes, GopShotHeader **plain, size_t *plain_bytes);
+
 static CFDataRef encode_png(const uint8_t *pixels, uint32_t width, uint32_t height)
 {
     const size_t row_bytes = (size_t)width * 4u;
@@ -84,8 +86,15 @@ static int read_frame(GopShotHeader **out_frame, GopShotLayout override_layout, 
         *alloc_failed = true;
         return ENOMEM;
     }
-    const int error = sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0 ? errno :
-        gop_shot_decode_reply(frame, size, override_layout, layout);
+    int error = sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0 ? errno : 0;
+    if (!error && size > sizeof *frame && frame->format == GOP_SHOT_UBWC) {
+        GopShotHeader *plain = NULL;
+        error = frame->flags & GOP_SHOT_FLAG_FLIPPED ? EAGAIN : gop_shot_decompress(frame, size, &plain, &size);
+        free(frame);
+        frame = plain;
+    }
+    if (!error)
+        error = gop_shot_decode_reply(frame, size, override_layout, layout);
     if (error)
         free(frame);
     else
@@ -114,7 +123,10 @@ int main(int argc, char **argv)
     GopShotHeader *frame = NULL;
     GopShotLayout layout;
     bool alloc_failed = false;
-    const int read_error = read_frame(&frame, override_layout, &layout, &alloc_failed);
+    // Two compressed frames mixed are no picture: a moment later the screen may hold still for the 12 ms of a copy.
+    int read_error = EAGAIN;
+    for (int attempt = 0; attempt < 50 && read_error == EAGAIN; ++attempt)
+        read_error = read_frame(&frame, override_layout, &layout, &alloc_failed);
     if (alloc_failed) {
         fputs("gop-shot: cannot allocate the caller frame buffer\n", stderr);
         return 1;
@@ -125,6 +137,8 @@ int main(int argc, char **argv)
             message = "shot sysctl absent (requires native-gop-display-shot=1 and NativeGopDisplay)";
         else if (read_error == ENXIO)
             message = "no readable scanout";
+        else if (read_error == EAGAIN)
+            message = "the screen changed during each of 50 copies";
         else if (read_error == ENOMEM)
             message = "display mode changed during the screenshot";
         fprintf(stderr, "gop-shot: %s\n", message);

@@ -288,12 +288,13 @@ uint64_t ioSurfacePlaneHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurfac
 uint32_t ioSurfacePlaneElementWidth(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface20getPlaneElementWidthEj");
 uint32_t ioSurfacePlaneElementHeight(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface21getPlaneElementHeightEj");
 uint32_t ioSurfaceCompressionTypeOfPlane(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface25getCompressionTypeOfPlaneEj");
+uint64_t ioSurfaceAllocSize(const IOSurface *) __asm("__ZNK9IOSurface12getAllocSizeEv");
 SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
 {
-    return surfacePixels({ioSurfacePlaneOffset(surface, plane), ioSurfacePlaneWidth(surface, plane), ioSurfacePlaneBytesPerRow(surface, plane),
-                          static_cast<uint32_t>(ioSurfacePlaneBytesPerElement(surface, plane)),
+    return surfacePixels({ioSurfacePlaneOffset(surface, plane), ioSurfacePlaneWidth(surface, plane), ioSurfacePlaneHeight(surface, plane),
+                          ioSurfacePlaneBytesPerRow(surface, plane), static_cast<uint32_t>(ioSurfacePlaneBytesPerElement(surface, plane)),
                           ioSurfacePlaneElementWidth(surface, plane) * ioSurfacePlaneElementHeight(surface, plane),
-                          ioSurfaceCompressionTypeOfPlane(surface, plane)});
+                          ioSurfaceCompressionTypeOfPlane(surface, plane), ioSurfacePlaneCount(surface), ioSurfaceAllocSize(surface)});
 }
 // A cursor surface's glyph rectangle (x, y, width, height) and hot spot (x, y) as six words, returned through x8: AppleParavirtDisplay
 // zeroes 24 bytes and reads them so (program_hardware_cursor_gated +0xb8..+0x110). GopCompose.h's glyphRect checks them.
@@ -418,7 +419,7 @@ private:
     struct sysctl_oid fShotOid;
     void registerShot();
     static int shotSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *);
-    static int shotRead(void *, const OSObject *, IOMemoryMap *, uint64_t, uint32_t, uint32_t, uint32_t);
+    static int shotRead(void *, const OSObject *, IOMemoryMap *, uint64_t, uint32_t, uint32_t, uint32_t, uint64_t);
     gopcompose::Tables *fTables;   // the 'RGhA' and 'b3a8' conversions, made with the row buffers
     uint8_t *fRow;            // one source row ('RGhA': 8 bytes a pixel)
     uint32_t *fLine;          // one composed row, written to the scanout at once (it is write-combined)
@@ -594,11 +595,6 @@ private:
     const OSSymbol *fDpuFlipSymbol;
     uint64_t fDpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fFlips, fFlipCopies;
-    // native-gop-display-flip-lossless=1 (default 0): an '&BGA' frame (WindowServer's framebuffers on 27.3) is offered to Sm8750Dpu as
-    // plain 'BGRA' at its plane 0 (gopcompose::flipLayout); off, Sm8750Dpu refuses it by format and it is copied as before.
-    // The switch is also machdep.native_gop_flip_lossless (root writes 0/1, flip mode only): one boot compares copied and flipped frames.
-    bool fLosslessLayoutLogged;
-    uint64_t fLosslessFlips;
     IOSurface *fFlippedSurface = nullptr;         // copy thread: last flipped base surface (retained while DPU scans it)
     gopcompose::BaseGeometry fFlippedGeometry{};  // copy thread: geometry used when fFlippedSurface was flipped
     void setFlippedSurface(IOSurface *surface, const gopcompose::BaseGeometry &geometry);
@@ -695,47 +691,7 @@ private:
 
 OSDefineMetaClassAndStructors(NativeGopDisplay, IOMobileFramebufferLegacy)
 
-// machdep.native_gop_flip_lossless: the '&BGA' plane-0 flip switch at run time (seeded from native-gop-display-flip-lossless,
-// registered once, in flip mode only; by hand: sudo sysctl machdep.native_gop_flip_lossless=0|1). Filled in at run time like
-// Sm8750Policy's: an OID's parent and handler are signed pointers on arm64e.
-namespace {
-volatile uint32_t gFlipLossless;
-struct sysctl_oid gOidFlipLossless;
-bool gOidFlipLosslessRegistered;
-
-int sysctlFlipLossless(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-    int v = int(__atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE));
-    const int err = sysctl_handle_int(oidp, &v, 0, req);
-    if (err || !req->newptr)
-        return err;
-    __atomic_store_n(&gFlipLossless, v ? 1u : 0u, __ATOMIC_RELEASE);
-    IOLog("NativeGopDisplay: flip mode: '&BGA' plane-0 flips %s (machdep.native_gop_flip_lossless=%d)\n", v ? "on" : "off", v ? 1 : 0);
-    return 0;
-}
-}  // namespace
-
 SYSCTL_DECL(_machdep);
-
-static void registerFlipLosslessSysctl()
-{
-    if (gOidFlipLosslessRegistered)
-        return;
-    gOidFlipLosslessRegistered = true;
-    struct sysctl_oid &o = gOidFlipLossless;
-    o.oid_parent = &sysctl__machdep_children;
-    o.oid_number = OID_AUTO;
-    o.oid_kind = static_cast<int>(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-    o.oid_arg1 = nullptr;
-    o.oid_arg2 = 0;
-    o.oid_name = "native_gop_flip_lossless";
-    o.oid_handler = sysctlFlipLossless;
-    o.oid_fmt = "I";
-    o.oid_descr = "NativeGopDisplay: '&BGA' frames flipped from plane 0 (1) or copied (0)";
-    o.oid_version = SYSCTL_OID_VERSION;
-    o.oid_refcnt = 0;
-    sysctl_register_oid(&o);
-}
 
 static IOPMPowerState gPowerStates[2] = {   // AppleParavirtDisplay's gPowerState
     {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -987,16 +943,6 @@ bool NativeGopDisplay::start(IOService *provider)
         GOPLOG("flip mode (native-gop-display-flip): each swap's surface to Sm8750Dpu's flip (sm8750-dpu=2 "
               "sm8750-dpu-flip=4), hw-cursor=%u; copied when refused; a swap completes once on the panel\n",
               fHwCursor ? 1u : 0u);
-        unsigned lossless = 0;
-        PE_parse_boot_argn("native-gop-display-flip-lossless", &lossless, sizeof(lossless));
-        __atomic_store_n(&gFlipLossless, lossless ? 1u : 0u, __ATOMIC_RELEASE);
-        if (lossless)
-            GOPLOG("flip mode: '&BGA' plane-0 flips enabled (native-gop-display-flip-lossless=1): plane 0's offset and row bytes are "
-                  "offered as linear 'BGRA'; other layouts are copied\n");
-        if (fFlipMode) {
-            registerFlipLosslessSysctl();
-            GOPLOG("flip mode: machdep.native_gop_flip_lossless=%u (root writes 0/1: copied or flipped '&BGA' frames)\n", lossless ? 1u : 0u);
-        }
     }
     static const char *const deferNames[3] = {"at once (native-gop-display-defer=0)",
                                               "at once unless the copy thread reads a surface it takes off the screen",
@@ -1417,9 +1363,9 @@ IOReturn NativeGopDisplay::swap_begin_gated()
             setProperty("swap-finishes-evicted", evicted, 64);
         }
         if (fFlipMode)
-            GOPSTATUS("flip mode: %llu swaps flipped (no copy, no refresh copies; %llu '&BGA' plane 0), %llu copied (Sm8750Dpu refused "
+            GOPSTATUS("flip mode: %llu swaps flipped (no copy, no refresh copies), %llu copied (Sm8750Dpu refused "
                   "them, is not serving, or a cursor was on the panel: %llu); surface maps: %llu prepared read-only, %llu failed\n",
-                  fFlips, fLosslessFlips, fFlipCopies, fCursorForced, fReadOnlyPrepares, fMapFailures);
+                  fFlips, fFlipCopies, fCursorForced, fReadOnlyPrepares, fMapFailures);
         if (fCursorJobs)
             GOPSTATUS("cursor: %llu updates of its old and new rectangles, mean %llu us max %llu us, last at (%d, %d)\n", fCursorJobs,
                   fCursorNs / fCursorJobs / 1000, fCursorMaxNs / 1000, fCursorX, fCursorY);
@@ -2331,20 +2277,16 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
     request->size = sizeof(*request);
     request->version = kSm8750DpuFlipVersion;
     request->keepBase = keepBase ? 1u : 0u;
-    bool normalized = false;
     if (!keepBase && surface) {
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
-        // plane 0 is read only for an '&BGA' surface that has one (no plane accessor with a plane count of 0)
-        const bool planar = format == gopcompose::kFormatBGRALossless && planes >= 1;
-        const SurfacePixels pixels = planar ? planePixels(surface, 0) : SurfacePixels{};
-        const gopcompose::FlipLayout layout = gopcompose::flipLayout(
-            format, planes, ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), pixels.offset, pixels.bytesPerRow,
-            pixels.bytesPerPixel, __atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE) != 0);
-        normalized = format == gopcompose::kFormatBGRALossless && layout.format == gopcompose::kFormatBGRA;
+        const bool own = format == gopcompose::kFormatBGRALossless && planes == 1;   // laid out as SurfacePixels.h says
+        const SurfacePixels pixels = own ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
         request->surface = surface;
         request->memory = ioSurfaceMemory(surface);
-        request->offset = layout.offset;
-        request->rowBytes = layout.rowBytes;
+        request->offset = pixels.offset - pixels.flagsBytes;
+        request->rowBytes = pixels.bytesPerRow;
+        request->flagsBytes = pixels.flagsBytes;
+        request->flagsRowBytes = pixels.flagsBytesPerRow;
         request->width = ioSurfaceWidth(surface);
         request->height = ioSurfaceHeight(surface);
         if (geometry) {
@@ -2353,14 +2295,9 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
             request->sourceWidth = geometry->source.w;
             request->sourceHeight = geometry->source.h;
         }
-        request->format = layout.format;
+        request->format = own ? gopcompose::kFormatBGRA : format;
         request->planes = planes;
         request->copyUs = fCopies ? static_cast<uint32_t>(fCopyNs / fCopies / 1000) : 0;
-        if (normalized && !fLosslessLayoutLogged) {
-            fLosslessLayoutLogged = true;
-            GOPLOG("flip '&BGA': plane 0 offset %llu row %llu, 4-byte pixels -> 'BGRA' request (linear; no decode, no copy)\n",
-                  request->offset, request->rowBytes);
-        }
     }
     if (!keepBase && !surface) {
         request->cursor.op = kSm8750DpuCursorHide;
@@ -2387,11 +2324,9 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         return false;
     static unsigned refusals;
     if ((surface || keepBase) && request->result != kSm8750DpuFlipShown && refusals++ < 8)
-        GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s%s; copied\n", sm8750DpuFlipResultName(request->result),
-              request->width, request->height, request->rowBytes, request->format, normalized ? " (from '&BGA' plane 0)" : "",
-              keepBase ? " (cursor-only)" : "");
-    if (normalized && request->result == kSm8750DpuFlipShown)
-        fLosslessFlips++;
+        GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s; %s\n", sm8750DpuFlipResultName(request->result),
+              request->width, request->height, request->rowBytes, request->format, keepBase ? " (cursor-only)" : "",
+              request->flagsRowBytes ? "compressed, so tried again at the next ticks" : "copied");
     return request->result == kSm8750DpuFlipShown;
 }
 
@@ -2943,7 +2878,7 @@ struct GopShotRead {
 };
 
 int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryMap *map, uint64_t offset, uint32_t stride,
-                               uint32_t width, uint32_t height)
+                               uint32_t width, uint32_t height, uint64_t flagsBytes)
 {
     auto *read = static_cast<GopShotRead *>(context);
     uint32_t format = GOP_SHOT_BGRA8;
@@ -2951,6 +2886,11 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
         format = ioSurfacePixelFormat(reinterpret_cast<const IOSurface *>(surface));
         if (format != GOP_SHOT_BGRA8 && format != GOP_SHOT_BGA)
             return ENOTSUP;
+        if (flagsBytes) {   // as it lies in memory: for gop-shot one row of all of it
+            format = GOP_SHOT_UBWC;
+            width = static_cast<uint32_t>(ioSurfaceWidth(reinterpret_cast<const IOSurface *>(surface)));
+            height = static_cast<uint32_t>(ioSurfaceHeight(reinterpret_cast<const IOSurface *>(surface)));
+        }
     } else {
         const auto *display = read->display;
         if (display->fVideo.v_width != GOP_SHOT_WIDTH || display->fVideo.v_height != GOP_SHOT_HEIGHT ||
@@ -2962,11 +2902,13 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
         height = GOP_SHOT_HEIGHT;
     }
     const uint64_t address = map ? map->getVirtualAddress() : 0;
-    const int bounds = gop_shot_bounds_sized(address != 0, map ? map->getLength() : 0, offset, stride, width, height);
+    const uint64_t raw = flagsBytes ? flagsBytes + (uint64_t(height) + 15) / 16 * 16 * stride : 0;
+    const int bounds = raw ? (address && offset <= map->getLength() && raw <= map->getLength() - offset ? 0 : EINVAL)
+                           : gop_shot_bounds_sized(address != 0, map ? map->getLength() : 0, offset, stride, width, height);
     if (bounds)
         return bounds;
-    size_t totalBytes = 0;
-    if (gop_shot_frame_bytes(width, height, &totalBytes))
+    size_t totalBytes = sizeof(GopShotHeader) + raw;
+    if (!raw && gop_shot_frame_bytes(width, height, &totalBytes))
         return EINVAL;
     if (!read->req->oldptr)
         return SYSCTL_OUT(read->req, nullptr, totalBytes);
@@ -2980,7 +2922,11 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
     size_t position = 0, count = 0;
     while (!error) {
         uint64_t at = 0;
-        count = gop_shot_chunk_sized(position, stride, width, height, &at);
+        if (raw) {
+            at = position;
+            count = raw - position < GOP_SHOT_CHUNK_BYTES ? size_t(raw - position) : size_t(GOP_SHOT_CHUNK_BYTES);
+        } else
+            count = gop_shot_chunk_sized(position, stride, width, height, &at);
         if (!count)
             break;
         if (cached)
@@ -3020,7 +2966,7 @@ int NativeGopDisplay::shotSysctl(struct sysctl_oid *, void *arg, int, struct sys
                                 : kIOReturnNotFound;
     OSSafeReleaseNULL(dpu);
     if (result == kIOReturnNotFound)
-        request.error = shotRead(&read, nullptr, nullptr, 0, 0, 0, 0);
+        request.error = shotRead(&read, nullptr, nullptr, 0, 0, 0, 0, 0);
     else if (result != kIOReturnSuccess)
         return ENXIO;
     if (request.error)
@@ -3184,7 +3130,7 @@ bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *sou
     bool usable = base ? gopcompose::baseFormat(readFormat) : readFormat == gopcompose::kFormatBGRA;
     if (usable && (format == gopcompose::kFormatB3A8 || format != readFormat)) {   // the colour plane ('b3a8': alpha is not shown)
         const SurfacePixels pixels = ioSurfacePlaneCount(surface) ? planePixels(surface, 0) : SurfacePixels{};
-        usable = pixels.bytesPerPixel == pixelBytes;
+        usable = pixels.bytesPerPixel == pixelBytes && !pixels.flagsBytesPerRow;   // only the GPU and the DPU read a compressed one
         offset = pixels.offset;
         rowBytes = pixels.bytesPerRow;
     }

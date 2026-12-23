@@ -158,44 +158,24 @@ static void testPixels()
   CHECK(bytesPerPixel(kFormatRGhA) == 8 && bytesPerPixel(kFormatBGRA) == 4 && bytesPerPixel(kFormatB3A8) == 4);
 }
 
-// native-gop-display-flip-lossless: which layout a flip offers Sm8750Dpu (flip4 2026-11-15: '&BGA' frames, top-level row 3392)
-static void testFlipLayout()
-{
-  // enabled, '&BGA' with one plane of 4-byte elements: plane 0's offset and rows, as 'BGRA'
-  FlipLayout l = flipLayout(kFormatBGRALossless, 1, 0, 3392, 0, 13568, 4, true);
-  CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 13568);
-  l = flipLayout(kFormatBGRALossless, 1, 64, 3392, 4096, 13632, 4, true);
-  CHECK(l.format == kFormatBGRA && l.offset == 4096 && l.rowBytes == 13632);
-  // disabled: the original layout and format (Sm8750Dpu refuses it by format, the frame is copied)
-  l = flipLayout(kFormatBGRALossless, 1, 0, 3392, 0, 13568, 4, false);
-  CHECK(l.format == kFormatBGRALossless && l.offset == 0 && l.rowBytes == 3392);
-  // no plane, two planes, other element sizes: unchanged
-  l = flipLayout(kFormatBGRALossless, 0, 0, 3392, 0, 0, 0, true);
-  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3392);
-  l = flipLayout(kFormatBGRALossless, 2, 0, 3392, 0, 13568, 4, true);
-  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3392);
-  l = flipLayout(kFormatBGRALossless, 1, 0, 3392, 0, 27136, 8, true);
-  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3392);
-  // plain 'BGRA' keeps its top-level layout whatever the switch and the plane values
-  l = flipLayout(kFormatBGRA, 1, 128, 13568, 4096, 99, 4, true);
-  CHECK(l.format == kFormatBGRA && l.offset == 128 && l.rowBytes == 13568);
-  l = flipLayout(kFormatBGRA, 0, 0, 13568, 0, 0, 0, false);
-  CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 13568);
-  // other formats are never renamed
-  l = flipLayout(kFormatRGhA, 1, 0, 27136, 0, 27136, 4, true);
-  CHECK(l.format == kFormatRGhA && l.rowBytes == 27136);
-}
-
-// WindowServer's frames as IOSurface describes them, with plain rows and as tiles of 16 x 16: the same pixels.
+// WindowServer's frames as IOSurface describes them.
 static void testSurfacePixels()
 {
-  constexpr SurfacePixels rows = surfacePixels({4096, 3392, 13632, 4, 1, 0});
-  static_assert(rows.offset == 4096 && rows.bytesPerRow == 13632 && rows.bytesPerPixel == 4);
-  constexpr SurfacePixels tiles = surfacePixels({0, 3392, 217088, 1024, 256, SurfaceCompressionUniversal});
-  static_assert(tiles.offset == 0 && tiles.bytesPerRow == 13568 && tiles.bytesPerPixel == 4);
-  constexpr SurfacePixels alpha = surfacePixels({32768, 100, 1792, 256, 256, SurfaceCompressionUniversal});
+  constexpr SurfacePixels rows = surfacePixels({4096, 3392, 2400, 13632, 4, 1, 0, 1, 32718848});
+  static_assert(rows.offset == 4096 && rows.bytesPerRow == 13632 && rows.bytesPerPixel == 4 && !rows.flagsBytesPerRow);
+  // The panel's: what Mesa's fdl6_layout_image and Linux's dpu_formats.c give for 3392 x 2400 in 4 bytes a pixel.
+  constexpr uint32_t universal = SurfaceCompressionUniversal;
+  constexpr SurfacePixels tiles = surfacePixels({0, 3392, 2400, 217088, 1024, 256, universal, 1, 33128448});
+  static_assert(tiles.offset == 0x26000 && tiles.flagsBytes == 0x26000 && tiles.flagsBytesPerRow == 256 && tiles.bytesPerRow == 13568);
+  // Plain rows: no room for the flags, an offset between pages, a second plane, 8 bytes a pixel.
+  constexpr SurfacePixels tight = surfacePixels({0, 3392, 2400, 217088, 1024, 256, universal, 1, 32718847});
+  static_assert(tight.offset == 0 && tight.bytesPerRow == 13568 && !tight.flagsBytesPerRow);
+  static_assert(!surfacePixels({1024, 3392, 2400, 217088, 1024, 256, universal, 1, 40000000}).flagsBytesPerRow);
+  static_assert(!surfacePixels({0, 3392, 2400, 217088, 1024, 256, universal, 2, 50000000}).flagsBytesPerRow);
+  static_assert(!surfacePixels({0, 3392, 2400, 434176, 2048, 256, universal, 1, 80000000}).flagsBytesPerRow);
+  constexpr SurfacePixels alpha = surfacePixels({32768, 100, 100, 1792, 256, 256, universal, 2, 80000000});
   static_assert(alpha.offset == 32768 && alpha.bytesPerRow == 128 && alpha.bytesPerPixel == 1);
-  static_assert(surfacePixels({0, 16, 320, 320, 256, SurfaceCompressionUniversal}).bytesPerPixel == 0);   // 10 bits a pixel
+  static_assert(surfacePixels({0, 16, 16, 320, 320, 256, universal, 1, 80000000}).bytesPerPixel == 0);   // 10 bits a pixel
   CHECK(plainFormat(kFormatBGRALossless) == kFormatBGRA && plainFormat(kFormatB3A8) == kFormatB3A8 && plainFormat(fourcc('&', 'b', '3', '8')) == kFormatB3A8);
 }
 
@@ -2340,7 +2320,6 @@ int main()
   testGeometry();
   testParallelRows();
   testPixels();
-  testFlipLayout();
   testSurfacePixels();
   testOverlay();
   testCompose();

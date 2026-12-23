@@ -43,6 +43,7 @@
 #include "DpuSmmu.h"
 #include "DpuCadence.h"
 #include "DpuScale.h"
+#include "DpuUbwc.h"
 #include "Sm8750DpuFlipClient.h"
 
 namespace sm8750dpu {
@@ -146,6 +147,7 @@ struct Target {
   uint32_t base = uint32_t(kSplash), stride = kSplashStride;
   bool surface = false;       // not the boot framebuffer (the alpha bit cleared when the path has one)
   uint32_t sourceX = 0, sourceY = 0, sourceWidth = kPanelWidth, sourceHeight = kPanelHeight;
+  uint32_t flags = 0, flagsStride = 0;   // the flags' address of a compressed surface; no stride: plain rows
 };
 constexpr uint32_t rectAddress(uint32_t offset, const Target &t)
 {
@@ -164,7 +166,7 @@ inline bool sameScale(const Target &a, const Target &b)
 }
 inline bool sameTarget(const Target &a, const Target &b)
 {
-  return a.base == b.base && a.stride == b.stride && a.surface == b.surface &&
+  return a.base == b.base && a.stride == b.stride && a.flags == b.flags && a.flagsStride == b.flagsStride && a.surface == b.surface &&
          a.sourceX == b.sourceX && a.sourceY == b.sourceY &&
          a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight;
 }
@@ -193,6 +195,12 @@ inline Need checkSurface(const Sm8750DpuFlipRequest &r)
   else if (r.offset % kRowAlign) n.result = kSm8750DpuFlipAlign;
   if (n.result != kSm8750DpuFlipShown) return n;
   n.bytes = (uint64_t(r.sourceY) + h - 1) * r.rowBytes + (uint64_t(r.sourceX) + w) * 4;
+  if (r.flagsRowBytes) {   // whole tiles, 16 rows at a time (SurfacePixels.h)
+    if (r.flagsRowBytes > 0xffff || r.flagsRowBytes % 64 || r.flagsRowBytes < (r.width + 15) / 16 || r.rowBytes % 256) n.result = kSm8750DpuFlipStride;
+    else if (r.offset % 4096 || r.flagsBytes % 4096 || r.flagsBytes < (r.height + 3) / 4 * r.flagsRowBytes) n.result = kSm8750DpuFlipAlign;
+    if (n.result != kSm8750DpuFlipShown) return n;
+    n.bytes = r.flagsBytes + (r.height + 15) / 16 * 16 * r.rowBytes;
+  }
   if (r.offset > smmu::kSlotBytes || r.offset + n.bytes + 4096 > smmu::kSlotBytes - smmu::kGuardPages * 4096ull)
     n.result = kSm8750DpuFlipSize;
   return n;
@@ -311,6 +319,7 @@ struct Cadence {
 
 struct Stats {
   uint64_t flips = 0, reshows = 0, toBoot = 0, maps = 0, evictions = 0, cleans = 0;
+  uint64_t compressedFlips = 0, decodeErrors = 0;
   uint64_t cursorFlips = 0, cursorOnlyFlips = 0, cursorMaps = 0, cursorCleans = 0, cursorCleanUs = 0;
   uint64_t latchUs = 0, latchMaxUs = 0, mapUs = 0, cleanUs = 0, workUs = 0, copyUs = 0;
   uint64_t latchTimeouts = 0;   // flushes that did not latch within the timeout (that frame refused, the next one flips)
@@ -361,6 +370,8 @@ class Flipper {
   uint64_t guardPa = 0;
   scale::Saved scaling[4];
   bool scaleReady = false;
+  ubwc::PlainRows plainRows[4];
+  bool ubwcReady = false;
   bool cursorReady = false;
   cursor::PipeDefaults cursorDefaults{};
   Target current;             // what the pipes fetch (latched)
@@ -450,6 +461,10 @@ class Flipper {
   void programBase(const Target &t)
   {
     const bool scaleChanged = !programmedValid || !sameScale(programmed, t);
+    const bool compressed = t.flagsStride != 0;
+    const bool layoutChanged = ubwcReady && (!programmedValid || compressed != (programmed.flagsStride != 0));
+    if (layoutChanged && compressed)
+      for (const ubwc::Word &w : ubwc::kMdssWords) hw.wr(kMdss + w.offset, w.value);
     for (unsigned i = 0; i < path.count; ++i) {
       const PipeState &ps = path.pipe[i];
       const uint64_t b = kMdp + kPipes[ps.pipe].base;
@@ -465,11 +480,24 @@ class Flipper {
         } else
           scale::restore(hw, b, scaling[i]);
       }
+      if (layoutChanged) {
+        if (compressed)
+          for (const ubwc::Word &w : ubwc::kPipeWords) hw.wr(b + w.offset, w.value);
+        else
+          plainRows[i].restore(hw, b);
+      }
+      if (layoutChanged || (ubwcReady && scaleChanged))   // the scaler's words, just written, include it
+        hw.wr(b + kOpMode, plainRows[i].opMode | (isScaled(t) ? scale::kPixelExtension : 0) | (compressed ? ubwc::kOpModeDecompress : 0));
+      if (compressed) {
+        hw.wr(b + kSrc2Addr, t.flags);
+        hw.wr(b + kYStride1, t.flagsStride);
+        hw.wr(b + kUbwcError, ubwc::kErrorClear);
+      }
       hw.wr(b + kSrc0Addr, rectAddress(ps.offset[0], t));
       if (ps.multirect) hw.wr(b + kSrc1Addr, rectAddress(ps.offset[1], t));
       hw.wr(b + kYStride0, ps.multirect ? t.stride << 16 | t.stride : (ps.ystride0 & 0xffff0000u) | t.stride);
       const uint32_t clear = t.surface && path.alpha ? kFormatAlphaEnable : 0;
-      hw.wr(b + kSrcFormat, ps.format[0] & ~clear);
+      hw.wr(b + kSrcFormat, compressed ? (ps.format[0] & ~(clear | ubwc::kFormatFrameMask)) | ubwc::kFormatFrameUbwc : ps.format[0] & ~clear);
       if (ps.multirect) hw.wr(b + kSrcFormatRec1, ps.format[1] & ~clear);
     }
     // Follow staged values, not current: rollback must restore a failed flush too.
@@ -604,6 +632,21 @@ class Flipper {
     if (++st.underruns <= 8 || st.underruns % 1000 == 0)
       hw.note("underrun %08x %s (%llu so far): reported, the frame stays", bits, where, (unsigned long long)st.underruns);
   }
+  // The decoder's: flags or tiles it could not read. The picture is wrong where they are.
+  void noteDecodeErrors()
+  {
+    if (!current.flagsStride) return;
+    uint32_t bits = 0;
+    for (unsigned i = 0; i < path.count; ++i) {
+      const uint64_t at = kMdp + kPipes[path.pipe[i].pipe].base + kUbwcError;
+      if (const uint32_t v = hw.rd(at) & ~ubwc::kErrorClear) {
+        bits |= v;
+        hw.wr(at, ubwc::kErrorClear);
+      }
+    }
+    if (bits && (++st.decodeErrors <= 8 || st.decodeErrors % 1000 == 0))
+      hw.note("compressed surface: decoder error %08x (%llu so far)", bits, (unsigned long long)st.decodeErrors);
+  }
   void noteLatchTimeout(const Latch &l, const char *what)
   {
     if (++st.latchTimeouts <= 8 || st.latchTimeouts % 1000 == 0)
@@ -629,11 +672,16 @@ class Flipper {
       scaleReady = kPipes[ps.pipe].vig && !ps.multirect && !ps.offset[0] &&
                    scale::capture(hw, kMdp + kPipes[ps.pipe].base, scaling[i], kPanelWidth, kPanelHeight);
     }
-    if (scaleReady) {
-      programmed = Target{};
-      programmedValid = true;
+    ubwcReady = path.count > 0;
+    for (unsigned i = 0; i < path.count; ++i) {
+      plainRows[i].capture(hw, kMdp + kPipes[path.pipe[i].pipe].base);
+      ubwcReady &= !path.pipe[i].multirect && !path.pipe[i].offset[0];   // a crop is SRC_XY's: tiles have no address of their own
     }
-    hw.note("QSEED full-panel scaling: %s", scaleReady ? "ready" : "unsupported boot geometry");
+    programmed = Target{};   // the boot framebuffer, as the survey found it
+    programmedValid = true;
+    hw.note("QSEED full-panel scaling: %s; compressed surfaces: %s (MDSS UBWC words were %08x %08x %08x)", scaleReady ? "ready" : "unsupported boot geometry",
+            ubwcReady ? "ready" : "unsupported boot geometry", hw.rd(kMdss + ubwc::kMdssWords[0].offset), hw.rd(kMdss + ubwc::kMdssWords[1].offset),
+            hw.rd(kMdss + ubwc::kMdssWords[2].offset));
     cursorReady = cursor::capable(s, path.ctl, &cursorDefaults);
     cursorCurrent = {};
     cursorProgrammed = {};
@@ -1089,6 +1137,7 @@ class Flipper {
     if (state != State::ready) return refuse(r, kSm8750DpuFlipOff);
     const Need need = checkSurface(r);
     if (need.result != kSm8750DpuFlipShown) return refuse(r, need.result);
+    if (r.flagsRowBytes && !ubwcReady) return refuse(r, kSm8750DpuFlipFormat);
     const uint32_t sw = r.sourceWidth ? r.sourceWidth : kPanelWidth, sh = r.sourceHeight ? r.sourceHeight : kPanelHeight;
     if (sw != kPanelWidth || sh != kPanelHeight || r.sourceX || r.sourceY) {
       if (!scaleReady) return refuse(r, kSm8750DpuFlipSize);
@@ -1144,7 +1193,9 @@ class Flipper {
     PreparedCursor pc{};
     const uint32_t curErr = prepareCursor(r.cursor, pc, false);
     if (curErr != kSm8750DpuFlipShown) return refuse(r, curErr);
-    const Target t{smmu::slotIova(unsigned(s)) + uint32_t(r.offset), uint32_t(r.rowBytes), true, r.sourceX, r.sourceY, sw, sh};
+    const uint32_t start = smmu::slotIova(unsigned(s)) + uint32_t(r.offset);
+    const Target t{start + uint32_t(r.flagsBytes), uint32_t(r.rowBytes), true, r.sourceX, r.sourceY, sw, sh,
+                   r.flagsRowBytes ? start : 0, r.flagsRowBytes};
     const bool baseChanged = !(s == slots.shown && sameTarget(current, t) && programmedValid && sameTarget(programmed, t));
     const bool curNewProgram = pc.apply && (!cursorProgrammedValid || !cursorProgrammed.sameGeometry(pc.target) ||
                                             cursorSlots.pending >= 0);
@@ -1177,6 +1228,7 @@ class Flipper {
       return refuse(r, kSm8750DpuFlipLatch);
     }
     if (const uint32_t u = underruns()) noteUnderrun(u, "at a flip");
+    noteDecodeErrors();
     if (baseChanged) {
       slots.shown = s;
       slots.pending = -1;
@@ -1197,16 +1249,18 @@ class Flipper {
     if (cfg.cadenceS && baseChanged) cadenceFlip(hw.nowUs(), t0, cleanUs, l.us, work);
     r.result = kSm8750DpuFlipShown;
     r.workUs = uint32_t(work);
-    if (baseChanged) ++st.flips;
-    else ++st.reshows;
+    if (baseChanged) {
+      ++st.flips;
+      st.compressedFlips += t.flagsStride != 0;
+    } else ++st.reshows;
     st.recordCleanShown(action);
     ++st.windowFlips;
     st.workUs += work;
     st.copyUs += r.copyUs ? r.copyUs : 39000;
     if (baseChanged && st.flips <= cfg.detailFlips)
-      hw.note("flip %llu: %llux%llu row %llu -> window %d iova %#x%s, clean %llu us, ctl%d flush %08x latched in %u us (%u vsync "
+      hw.note("flip %llu: %llux%llu row %llu%s -> window %d iova %#x%s, clean %llu us, ctl%d flush %08x latched in %u us (%u vsync "
               "interrupts)", (unsigned long long)st.flips, (unsigned long long)r.width, (unsigned long long)r.height,
-              (unsigned long long)r.rowBytes, s, t.base, mapped ? " (mapped now)" : "", (unsigned long long)cleanUs, path.ctl,
+              (unsigned long long)r.rowBytes, t.flagsStride ? " compressed" : "", s, t.base, mapped ? " (mapped now)" : "", (unsigned long long)cleanUs, path.ctl,
               path.flushMask, l.us, l.irqs);
     summary(false);
     return r.result;
@@ -1266,6 +1320,7 @@ class Flipper {
       } else if (const uint32_t u = underruns()) {
         noteUnderrun(u, "while a surface was shown");
       }
+      noteDecodeErrors();
     }
     summary(false);
   }

@@ -220,7 +220,7 @@ struct DpuModel {
   }
   void wr(uint64_t pa, uint32_t v)
   {
-    if ((pa & 3u) || pa < kMdp || pa > kMdp + kMdpBytes - 4) {
+    if ((pa & 3u) || ((pa < kMdp || pa > kMdp + kMdpBytes - 4) && !ubwc::isMdssWord(pa))) {   // as KernelHw
       ++refusedStores;
       return;
     }
@@ -1519,6 +1519,86 @@ static void testCheckSurface()
 
 
 // sm8750-dpu-cadence and sm8750-dpu-clean-threads' portable parts (DpuCadence.h), then the flipper's cadence on the 120 Hz model.
+// A frame of the panel's size as SurfacePixels.h lays it out: the pipes decode it, take a plain one again after it with the boot's
+// words, scale it, and get everything back after a sleep.
+static void testCompressed()
+{
+  Rig r(3);
+  CHECK(r.ready() && r.f.ubwcReady);
+  const uint64_t pipe = kMdp + kPipes[0].base;
+  r.dpu.regs[pipe + kCreqLut0] = 0x11223344;
+  r.f.plainRows[0].capture(r.hw, pipe);
+  const std::map<uint64_t, uint32_t> boot = r.dpu.regs;
+  FakeSurface tiles(0x900000000ull, 33128448), rows(0x910000000ull, 2400ull * 13568);
+  const auto compressed = [&] {
+    Sm8750DpuFlipRequest q = req(&tiles);
+    q.flagsBytes = 0x26000;
+    q.flagsRowBytes = 256;
+    return q;
+  };
+  Sm8750DpuFlipRequest q = compressed();
+  CHECK(checkSurface(q).result == kSm8750DpuFlipShown && checkSurface(q).bytes == 32718848);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched);
+  const uint32_t slot = smmu::slotIova(unsigned(r.f.slots.shown));
+  for (unsigned i = 0; i < 4; ++i) {
+    const uint64_t b = kMdp + kPipes[i].base;
+    const auto is = [&](uint32_t off, uint32_t v) { return r.dpu.rd(b + off) == v; };
+    CHECK(is(kSrc0Addr, slot + 0x26000) && is(kSrc2Addr, slot) && is(kYStride0, 13568) && is(kYStride1, 256));
+    CHECK(is(kSrcFormat, 0x800236ffu) && is(kUnpack, 0x03010002) && (r.dpu.rd(b + kOpMode) & 7) == 1 && is(kUbwcStatic, 0xc0000000u));
+    CHECK(is(kFetchConfig, 0x000c0087) && is(kCdpCntl, 0xf) && is(kCreqLut0, 0x44556677) && is(kCreqLut1, 0x00112233));
+    CHECK(is(kSrcXy, i * (kPanelWidth / 4)));
+  }
+  CHECK(r.dpu.rd(kMdss + 0x144) == 0x103e && r.dpu.rd(kMdss + 0x150) == 4 && r.dpu.rd(kMdss + 0x154) == 1);
+  // A plain frame, then the boot framebuffer.
+  q = req(&rows);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown);
+  const auto plain = [&](unsigned i) {
+    for (const uint32_t off : {kUnpack, kOpMode, kUbwcStatic, kFetchConfig, kCdpCntl, kCreqLut0, kCreqLut1, kSrc2Addr, kYStride1}) {
+      const uint64_t at = kMdp + kPipes[i].base + off;
+      const auto was = boot.find(at);
+      if (r.dpu.rd(at) != (was == boot.end() ? 0 : was->second)) return false;
+    }
+    return true;
+  };
+  for (unsigned i = 0; i < 4; ++i) CHECK(plain(i) && r.dpu.rd(kMdp + kPipes[i].base + kSrcFormat) == 0x000236ffu);
+  q = compressed();
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown);
+  q = req(nullptr);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && plain(0) && r.dpu.rd(pipe + kSrcFormat) == 0x000237ffu);
+  // Scaled: the scaler's pixel extension and the decoder in one word.
+  FakeSurface large(0x920000000ull, 33000000);
+  q = req(&large);
+  q.width = q.sourceWidth = 3200;
+  q.height = q.sourceHeight = 2264;
+  q.rowBytes = 12800;
+  q.flagsRowBytes = 256;
+  q.flagsBytes = 147456;
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown);
+  CHECK((r.dpu.rd(pipe + kOpMode) & (scale::kPixelExtension | 7)) == (scale::kPixelExtension | 1));
+  q = compressed();
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && (r.dpu.rd(pipe + kOpMode) & (scale::kPixelExtension | 7)) == 1);
+  // After a sleep that lost every word.
+  r.dpu.regs = boot;
+  r.f.invalidateCleanEpochs();
+  q = compressed();
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.dpu.rd(pipe + kUnpack) == 0x03010002 && r.dpu.rd(kMdss + 0x144) == 0x103e);
+  // The decoder complains: counted, cleared, the frame stays.
+  r.dpu.regs[pipe + kUbwcError] = 0x21;
+  r.f.watch();
+  CHECK(r.f.st.decodeErrors == 1 && r.dpu.rd(pipe + kUbwcError) == ubwc::kErrorClear && r.f.state == State::ready);
+  // Flags that cannot be this frame's, and a path that fetches by address.
+  q = compressed();
+  q.flagsRowBytes = 192;
+  CHECK(r.f.request(q) == kSm8750DpuFlipStride);
+  q = compressed();
+  q.flagsBytes = 0x25000;
+  CHECK(r.f.request(q) == kSm8750DpuFlipAlign);
+  Rig split(1);
+  CHECK(split.ready() && !split.f.ubwcReady);
+  q = compressed();
+  CHECK(split.f.request(q) == kSm8750DpuFlipFormat);
+}
+
 static void testCadence()
 {
   Hist h;
@@ -1960,6 +2040,7 @@ int main(int argc, char **argv)
   testSharedPrepare();
   testCheckSurface();
   testHiDPIValidation();
+  testCompressed();
   testCadence();
   testVblankOffDelay();
   testCursorPlane();
