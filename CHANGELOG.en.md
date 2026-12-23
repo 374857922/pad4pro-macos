@@ -16,11 +16,13 @@ This release replaces the graphics driver with a native Metal driver written by 
 - **Long GPU computations**: a computation of more than half a second is no longer taken for a hang and ended; up to 10 seconds are allowed now. When the GPU does hang, only the job at fault ends, and what other applications draw is not affected. Thanks to @stmtc233 for the cause and the measurements (#530).
 - **GPU clock**: the clock follows the actual load and the time each frame takes, and no longer stays at its maximum under a light load. Thanks to @Kkverse404 for the causes and the measurements (#555, #559).
 - **Power**: memory speed and voltage follow what the display and the processor need and no longer stay high; the tablet draws about TODO W less with the screen on and idle, and with the screen off.
+- **CPU clock**: the clock falls as soon as a short task ends, instead of idling at a high frequency for up to 0.1 seconds, and a task that is briefly interrupted keeps the frequency it needs. Thanks to @Kkverse404 (#554).
 - **Smaller installation**: the boot payload `BOOT.BIN` goes from about 168 MB to about TODO MB.
 - **USB-C peripherals**: USB digital headsets and sound cards, wired iPhones and iPads, and USB serial ports (Arduino, ESP32 and others) work when plugged in. A wired Magic Trackpad works too; thanks to @stmtc233 (#520, #521).
 - **Flashlight**: the logged-in user can run `erhai-torch` directly, without `sudo` (#493).
 - **Touch after the screen lights up**: the touch controller loads its firmware again then, and does so faster: touch works after about TODO seconds instead of about 2.7. Thanks to @wuyi-levard for the measurements (#466).
 - **Speakers**: the left and right channels follow the screen's direction when the tablet is rotated. Thanks to @lester2pastm (#540).
+- **Wi‑Fi**: while the system keeps the AirDrop link open and no device nearby uses it, downloads no longer bypass the wireless chip's reordering and replay checks. Thanks to @snwct (#448).
 - **Charging**: fast charging current steps down as the shell warms, with the stock system's steps. The protocol, power and duration of the last charge stay available after the charger is unplugged, for diagnosis; thanks to @a77710178a (#537).
 - **Find My Mac**: turning it on accepts the local password. Thanks to @snwct (#415).
 - **Application stability**: an interrupted disk read of the system's shared libraries is tried again instead of being reported as an error. Thanks to @NEORUAA and @YuKongA (#548).
