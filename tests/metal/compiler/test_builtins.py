@@ -203,18 +203,21 @@ class Builtins(unittest.TestCase):
             elif g != w:
                 self.assertLessEqual(abs(g - w), tolerance * max(abs(w), 1e-2), f'{name}: got {g}, want {w}')
 
-    def check(self, table, operand=''):
+    def check(self, table, operand='', flags=''):
         for name, (inputs, result, rows, expected, tolerance) in table.items():
             with self.subTest(name):
                 function = name if name.startswith('llvm.') else 'air.' + name
                 arguments = ', '.join(f'{t} %x{n}' for n, t in enumerate(inputs)) + operand
-                got, = self.evaluate(f'%r0 = call {result} @{function}({arguments})', inputs, [result], list(zip(*rows)),
+                got, = self.evaluate(f'%r0 = call {flags} {result} @{function}({arguments})', inputs, [result], list(zip(*rows)),
                                      f'declare {result} @{function}({", ".join(inputs)}{operand and ", i1"})')
                 for row, g in zip(zip(*(air.unpack(t, air.pack(t, column)) for t, column in zip(inputs, zip(*rows)))), got):
                     self.assertClose(g, expected(*row), tolerance, f'{name}{row}')
 
     def test_arithmetic(self):
         self.check(CASES)
+
+    def test_fast_math_chooses_the_number_beside_nan(self):
+        self.check({name: CASES[name] for name in ('fmin.f32', 'fmax.f32', 'saturate.f32')}, flags='fast')
 
     def test_counts_of_zero(self):
         self.check(ZERO_IS_DEFINED, ', i1 false')

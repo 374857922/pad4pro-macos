@@ -28,12 +28,16 @@ void Call::refuse(const std::string &why) const { throw Refusal("The function " 
 
 namespace {
 
-// A conversion loses what its type cannot hold, also where fast math would let a conversion back undo it.
-struct Exact {
+struct Math {
     nir_builder *b;
     uint32_t before;
-    explicit Exact(nir_builder *b) : b(b), before(b->fp_math_ctrl) { b->fp_math_ctrl |= nir_fp_exact; }
-    ~Exact() { b->fp_math_ctrl = before; }
+    Math(nir_builder *b, uint32_t added) : b(b), before(b->fp_math_ctrl) { b->fp_math_ctrl |= added; }
+    ~Math() { b->fp_math_ctrl = before; }
+};
+
+// A conversion loses what its type cannot hold, also where fast math would let a conversion back undo it.
+struct Exact : Math {
+    explicit Exact(nir_builder *b) : Math(b, nir_fp_exact) {}
 };
 
 }  // namespace
@@ -439,6 +443,8 @@ Value system(const Call &c, const char *attribute) {
 using Emit = Value (*)(const Call &);
 
 #define A(expression) arithmetic<[](nir_builder *b, nir_def **x) -> nir_def * { return (void)b, expression; }>
+// Of NaN and a number they choose the number, also with fast math: shaders clamp what pow() makes of a negative number.
+#define N(expression) A((Math(b, nir_fp_preserve_nan), expression))
 #define S(attribute) [](const Call &c) -> Value { return system(c, attribute); }
 
 // By name without prefix, sign (where it does not matter) and type.
@@ -447,7 +453,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         // float
         {"fabs", A(nir_fabs(b, x[0]))}, {"floor", A(nir_ffloor(b, x[0]))}, {"ceil", A(nir_fceil(b, x[0]))}, {"trunc", A(nir_ftrunc(b, x[0]))},
         {"rint", A(nir_fround_even(b, x[0]))}, {"round", A(roundAway(b, x[0]))}, {"fract", A(nir_fmin(b, nir_ffract(b, x[0]), like(b, x[0], x[0]->bit_size == 16 ? 0x1.ffcp-1 : 0x1.fffffep-1)))},
-        {"sqrt", A(nir_fsqrt(b, x[0]))}, {"rsqrt", A(nir_frsq(b, x[0]))}, {"sign", A(nir_fsign(b, x[0]))}, {"saturate", A(nir_fsat(b, x[0]))},
+        {"sqrt", A(nir_fsqrt(b, x[0]))}, {"rsqrt", A(nir_frsq(b, x[0]))}, {"sign", A(nir_fsign(b, x[0]))}, {"saturate", N(nir_fsat(b, x[0]))},
         {"exp", A(exponential(b, x[0]))}, {"exp2", A(nir_fexp2(b, x[0]))}, {"exp10", A(nir_fexp2(b, nir_fmul_imm(b, x[0], M_LN10 / M_LN2)))},
         {"log", A(logarithm(b, x[0]))}, {"log2", A(nir_flog2(b, x[0]))}, {"log10", A(nir_fmul_imm(b, nir_flog2(b, x[0]), M_LN2 / M_LN10))},
         {"sin", A(nir_fsin(b, x[0]))}, {"cos", A(nir_fcos(b, x[0]))}, {"tan", A(nir_fdiv(b, nir_fsin(b, x[0]), nir_fcos(b, x[0])))},
@@ -458,9 +464,9 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"acosh", A(logarithm(b, nir_fadd(b, x[0], nir_fsqrt(b, nir_fadd_imm(b, nir_fmul(b, x[0], x[0]), -1)))))}, {"atanh", A(inverseHyperbolicTangent(b, x[0]))},
         {"pow", A(power(b, x[0], x[1]))}, {"powr", A(nir_fpow(b, x[0], x[1]))}, {"fmod", A(nir_fsub(b, x[0], nir_fmul(b, x[1], nir_ftrunc(b, nir_fdiv(b, x[0], x[1])))))},
         {"fdim", A(nir_fmax(b, nir_fsub(b, x[0], x[1]), like(b, x[0], 0)))}, {"copysign", A(nir_copysign(b, x[0], x[1]))}, {"ldexp", A(nir_ldexp(b, x[0], x[1]))},
-        {"fmin", A(nir_fmin(b, x[0], x[1]))}, {"fmax", A(nir_fmax(b, x[0], x[1]))}, {"minnum", A(nir_fmin(b, x[0], x[1]))}, {"maxnum", A(nir_fmax(b, x[0], x[1]))},
-        {"fmin3", A(nir_fmin(b, nir_fmin(b, x[0], x[1]), x[2]))}, {"fmax3", A(nir_fmax(b, nir_fmax(b, x[0], x[1]), x[2]))},
-        {"fmedian3", A(median(b, x, nir_fmin, nir_fmax))}, {"clamp", A(nir_fmin(b, nir_fmax(b, x[0], x[1]), x[2]))}, {"mix", A(nir_flrp(b, x[0], x[1], x[2]))},
+        {"fmin", N(nir_fmin(b, x[0], x[1]))}, {"fmax", N(nir_fmax(b, x[0], x[1]))}, {"minnum", N(nir_fmin(b, x[0], x[1]))}, {"maxnum", N(nir_fmax(b, x[0], x[1]))},
+        {"fmin3", N(nir_fmin(b, nir_fmin(b, x[0], x[1]), x[2]))}, {"fmax3", N(nir_fmax(b, nir_fmax(b, x[0], x[1]), x[2]))},
+        {"fmedian3", N(median(b, x, nir_fmin, nir_fmax))}, {"clamp", N(nir_fmin(b, nir_fmax(b, x[0], x[1]), x[2]))}, {"mix", A(nir_flrp(b, x[0], x[1], x[2]))},
         {"fma", A(nir_ffma_weak(b, x[0], x[1], x[2]))}, {"fmuladd", A(nir_ffma_weak(b, x[0], x[1], x[2]))}, {"dot", A(nir_fdot(b, x[0], x[1]))},
         {"sincos", sineAndCosine}, {"frexp", fractionAndExponent},
         {"dfdx", A(derivative(b, x[0], horizontal))}, {"dfdy", A(derivative(b, x[0], vertical))},
@@ -562,6 +568,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
     return entries;
 }
 #undef A
+#undef N
 #undef S
 
 // Families whose names go on with a shape, tried in order when the table has no entry.
