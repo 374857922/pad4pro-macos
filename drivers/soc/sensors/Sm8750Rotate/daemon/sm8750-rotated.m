@@ -337,41 +337,16 @@ static int pushTouch(int degrees)
     return 1;
 }
 
-static void pushAudio(int degrees)
-{
-    kern_return_t kr = KERN_FAILURE;
-    if (gAudio.service) {
-        CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &degrees);
-        kr = IORegistryEntrySetCFProperty(gAudio.service, CFSTR(SPEAKER_PROPERTY), n);
-        CFRelease(n);
-    }
-    if (kr == KERN_SUCCESS) {
-        note("ErhaiAudio told %d degrees: taken", degrees);
-        return;
-    }
-    note("ErhaiAudio told %d degrees: %s (%#x)", degrees, gAudio.service ? "REFUSED" : "not matched yet", kr);
-}
-
-// The audio service is shared by every login session; only a session that the session dictionary
-// confirms is on the console writes it (the login window and a root shell have none and keep 0 degrees).
-static int audioOnConsole(void)
-{
-    CFDictionaryRef s = CGSessionCopyCurrentDictionary();
-    if (!s) return 0;
-    CFBooleanRef b = (CFBooleanRef)CFDictionaryGetValue(s, kCGSessionOnConsoleKey);
-    const int on = b && CFGetTypeID(b) == CFBooleanGetTypeID() && CFBooleanGetValue(b);
-    CFRelease(s);
-    return on;
-}
-
-// Compare with the value ErhaiAudio accepted rather than a per-process cache, so a session that
-// regains the console (another session may have written it since) resyncs the built-in speakers.
+// Compared with the angle ErhaiAudio has, not one remembered here: another session's agent may have written it since.
 static void syncAudio(CGDirectDisplayID display, int shown)
 {
-    if (!gAudio.service || !display || !CGDisplayIsBuiltin(display) || shown < 0 || !audioOnConsole()) return;
-    long current = -1;
+    long current;
+    if (!gAudio.service || !display || !CGDisplayIsBuiltin(display) || shown < 0 || !onConsole()) return;
     if (readNumber(gAudio.service, SPEAKER_PROPERTY, &current) && current == shown) return;
-    pushAudio(shown);
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &shown);
+    const kern_return_t kr = IORegistryEntrySetCFProperty(gAudio.service, CFSTR(SPEAKER_PROPERTY), n);
+    CFRelease(n);
+    note("ErhaiAudio told %d degrees: %s (%#x)", shown, kr == KERN_SUCCESS ? "taken" : "REFUSED", kr);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the policy
@@ -515,23 +490,14 @@ static void interest(void *ctx, io_service_t service, natural_t type, void *argu
 static void matched(void *ctx, io_iterator_t iterator)
 {
     Watched *w = ctx;
-    int adopted = 0;
     for (io_service_t s; (s = IOIteratorNext(iterator));) {
         if (w->service) {
             IOObjectRelease(s);
             continue;
         }
         w->service = s;
-        adopted = 1;
         if (w != &gTouch) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, interest, w, &w->interest);
         note("found %s", w->cls);
-    }
-    if (w == &gAudio) {
-        if (adopted && gRunning && gLevel >= 3) {
-            const CGDirectDisplayID d = panelDisplay();
-            syncAudio(d, degreesShown(d));
-        }
-        return;
     }
     if (gRunning) {
         readInputs();
