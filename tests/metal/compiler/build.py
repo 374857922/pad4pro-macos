@@ -5,8 +5,9 @@ a C interface. Both come from the Mesa of the driver, whose NIR goes from one to
 
   build.py MESA_STORE LLVM OUTPUT
 
-MESA_STORE is a git repository with the commit of pins/mesa.lock.toml, LLVM the prefix of an LLVM 21 with its static libraries. Mesa's driver
-finds an LLVM of its own, of any version it supports. The build container has all of this, with the first LLVM in /usr/lib/llvm-21."""
+MESA_STORE is a git repository with the commit of pins/mesa.lock.toml, LLVM the prefix of an LLVM 21 with its headers and static
+libraries, as /usr/lib/llvm-21 of Ubuntu's llvm-21-dev. Mesa takes any LLVM it supports from llvm-config, and needs libdrm-dev, which the
+build container lacks. The tests run on the machine this ran on."""
 import json
 import os
 from pathlib import Path
