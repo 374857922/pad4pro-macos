@@ -315,6 +315,24 @@ class FakeAssembly:
         return getattr(self, name)
 
 
+class ShownSteps(setup.Server):
+    """The setup server's side of one transaction: the progress it computes and the messages it sends."""
+
+    def __init__(self, mode):
+        self.sent = []
+        super().__init__(lambda line: self.sent.append(json.loads(line)), mark=lambda: None)
+        self.mode = mode
+        self.progress = self.new_progress()
+
+    def check(self, case):
+        """Every step the transaction names is one the interface shows, and none goes back."""
+        named = [line.split('STEP ')[1] for line in self.log.text().splitlines() if 'STEP ' in line]
+        case.assertLessEqual(set(named), set(setup.STEPS[self.mode]))
+        order = ['pending', 'active', 'done']
+        for shown in zip(*([order.index(s['state']) for s in m['steps']] for m in self.sent)):
+            case.assertEqual(list(shown), sorted(shown), self.mode)
+
+
 class TabletFlows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -354,8 +372,10 @@ class TabletFlows(unittest.TestCase):
         return app
 
     def run_installer(self, app):
+        shown = app.events = ShownSteps(app.mode)
         with contextlib.redirect_stdout(self.log):
             app.run()
+        shown.check(self)
 
     def esp_files(self, t):
         store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'

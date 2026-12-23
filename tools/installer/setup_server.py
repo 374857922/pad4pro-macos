@@ -368,7 +368,6 @@ class Server(tablet.Events):
         self.send(self.progress.message())
 
     def transferred(self, name, done, total):
-        name = name if name == 'download' else ('assemble' if self.mode != 'update' else 'download')
         if name == 'assemble' and total:
             # The assembly counts its stages, not bytes: weigh them as the step's nominal bytes.
             done, total = NOMINAL_BYTES['assemble'] * done // total, NOMINAL_BYTES['assemble']

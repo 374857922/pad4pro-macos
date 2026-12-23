@@ -112,7 +112,6 @@ class TabletInstaller(main.Installer):
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
-        self.assembled = None
         self.resumed = False
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
@@ -392,6 +391,9 @@ class TabletInstaller(main.Installer):
         if resumed:
             new = self.table
             cmd = None
+            if 'files:macos_esp' not in self.state['completed']:
+                # The ESP files the assembly made were in RAM when the tablet reset: assemble again.
+                self.state['completed'] = [key for key in self.state['completed'] if key != 'assemble:' + MACOS_NAME]
         else:
             new = self.table if keep else plan(self.table, self.args.layout, 0)
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
@@ -465,11 +467,6 @@ class TabletInstaller(main.Installer):
         self.outputs.update(self.assembled['files'])
 
     def write_esp_files(self, table, keep):
-        if self.assembled is None:
-            # The assembly's ESP files were in RAM when the tablet reset: assemble again.
-            self.events.step('download')
-            self.assemble(table)
-            self.events.step('boot')
         tree = Path(self.assembled['esp'])
         with self.esp(write=True, table=table) as root:
             self.saved_work(root)
