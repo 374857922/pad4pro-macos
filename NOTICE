@@ -34,7 +34,8 @@ Source only; build outputs must not be distributed
   drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/Wcd9390.h
   and qmp-sm8750-dp.tbl, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
-  drivers/board/erhai/charge/ChargeCell.h and ChargeEnvelope.h,
+  drivers/soc/power/ChargeCell.h,
+  drivers/board/erhai/charge/ChargeEnvelope.h,
   drivers/board/erhai/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
   drivers/soc/video/VideoGeometry.h and
   the backlight register table in drivers/board/erhai/backlight/vendor.
@@ -418,7 +419,8 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
   stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
-  drivers/board/erhai/charge/ChargeCell.h and ChargeEnvelope.h adapt
+  drivers/soc/power/ChargeCell.h and
+  drivers/board/erhai/charge/ChargeEnvelope.h adapt
   drivers/power/supply/erhai_buck.h, erhai_cell_envelope.h and
   erhai_charge_curve.h at revision
   923afcd8b90b809a1a2925408b03434fe92df3ce (yzddmr6): the cell supervision

@@ -330,6 +330,31 @@ otg_boost_ma = 1250
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
+[power.cell]
+# Stock oplus-chg-erhai-common.dtsi of the domestic projects 24926 and 24924 (OnePlusOSS cc463675855a), oplus,comm unless
+# named; the fields are drivers/soc/power/ChargeBoard.h's. Temperatures in 0.1 C, rows by temperature region.
+capacity_mah = 12140  # oplus-chg-qbg.dtsi oplus,batt_capacity_mah
+temp_bounds = [-100, 0, 50, 120, 160, 350, 450, 530]
+fv_mv = [4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130]
+full_mv = [4440, 4440, 4440, 4440, 4440, 4440, 4420, 4080, 4080]  # sw-fv-mv
+recharge_mv = [0, 4190, 4290, 4390, 4390, 4390, 4370, 4030, 0]  # wired-vbatdet-mv
+full_ma = 597  # iterm-ma
+full_count = 5  # sw_check_full_cnt is not set: the driver's default
+# The non-standard battery: non-standard-fv-mv, -sw-fv-mv, -vbatdet-mv, -ibatmax-ma.
+unqualified_fv_mv = 3980
+unqualified_full_mv = 3930
+unqualified_recharge_mv = 3680
+unqualified_ma = 500
+overvoltage_mv = 4600  # vbatt-ov-thr-mv
+aged_cycles = [400, 800]  # dec-vol-cc-full-thr and dec-vol-fv-full-mv: 20 mV up to 800, 40 mV from there on
+aged_drop_mv = [20, 40]
+ffc_temp_bounds = [120, 210, 350, 440]
+ffc_skip_mv = 4485  # full-pre-ffc-mv
+ffc_fv_mv = 4630  # wired-ffc-fv-mv, then fcc, fcc-cutoff mV and mA: both steps, by the three FFC regions
+ffc_ma = [1500, 1000]
+ffc_full_mv = [[4540, 4540, 4540], [4540, 4540, 4540]]
+ffc_full_ma = [1300, 900]
+
 [power.pump]
 # Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
 # i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt
