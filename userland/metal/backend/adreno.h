@@ -52,7 +52,8 @@ Purgeable setPurgeable(Device *, const Allocation &, Purgeable);
 // ---- the heap of shader_abi.h
 
 // No slot is ever zero: it reads as an unbound texture, and is the answer when there is no memory. A texture is written at up to
-// maxLevels levels, each through a slot of its own (shader::writableSlot). The heap keeps no view.
+// maxLevels levels, each through a slot of its own (shader::writableSlot). One that may not be written has a slot that writes are lost
+// in, since a shader may try. The heap keeps no view.
 constexpr uint32_t maxLevels = 15;
 uint32_t reserveTexture(Device *, uint32_t writableLevels);
 uint32_t reserveSampler(Device *, const shader::SamplerState &);        // equal samplers share a slot

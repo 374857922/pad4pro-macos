@@ -38,6 +38,7 @@ TextureShape shapeOf(MTLTextureDescriptor *);
     char *_Nullable _rows;                             // the texels, where the CPU has them in rows of _bytesPerRow
     NSUInteger _bytesPerRow;
     bool _hostTransfer;                                // the CPU can reach the texels of _image
+    bool _shadersWrite;                                // through slots of their own; else such writes are lost
     bool _copied;                                      // it or its second plane is a copy, see refreshIn: and writeBackIn:
     AdrenoTexture *_Nullable _second;                  // the second plane, of a video frame or of alpha
 }

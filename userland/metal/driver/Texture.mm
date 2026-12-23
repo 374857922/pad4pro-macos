@@ -330,6 +330,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (char *contents = static_cast<char *>(buffer.contents)) _rows = contents + offset;
     if (!texelBuffer) return [self showRowsOf:buffer bytes:bytes] ? self : nil;
     if (![self reserveSlotForLevels:1]) return nil;
+    _shadersWrite = true;
     adreno::writeTexelBuffer(_device->_gpu, _slot, buffer->_address + offset, bytes, _format);
     return self;
 }
@@ -452,7 +453,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     std::vector<VkImageView> views = {
         [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT],
     };
-    if (may(_shape.usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) {
+    _shadersWrite = may(_shape.usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
+    if (_shadersWrite) {
         range.levelCount = 1;
         for (NSUInteger level = 0; level < _shape.levels; level++, range.baseMipLevel++)
             views.push_back([self viewWithType:viewType(_shape.type, true)

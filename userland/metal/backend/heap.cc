@@ -68,7 +68,7 @@ static uint32_t reserve(Device *d, uint32_t count) {
 
 uint32_t reserveTexture(Device *d, uint32_t writableLevels) {
     std::lock_guard lock(state(d).heap.mutex);
-    return reserve(d, 1 + writableLevels);
+    return reserve(d, 1 + std::max(writableLevels, 1u));
 }
 
 static VkFilter filter(uint8_t filter) { return filter == shader::filterCubic ? VK_FILTER_CUBIC_EXT : VkFilter(filter); }
@@ -147,6 +147,7 @@ void writeTexture(Device *d, uint32_t slot, VkImageView sampled, std::span<const
     const VkDescriptorImageInfo read = {.imageView = sampled};
     std::lock_guard lock(state(d).heap.mutex);
     write(d, slot, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, {.pSampledImage = &read});
+    if (writable.empty()) memset(descriptor(state(d).heap, shader::writableSlot(slot)), 0, shader::heapSlotBytes);
     for (uint32_t level = 0; level < writable.size(); level++) {
         const VkDescriptorImageInfo written = {.imageView = writable[level]};
         write(d, shader::writableSlot(slot, level), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, {.pStorageImage = &written});

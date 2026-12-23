@@ -280,6 +280,31 @@ static void draw(VkCommandBuffer buffer, VkPipeline pipeline, VkExtent2D size, u
 
 constexpr uint32_t graphicsHeap = REG_A7XX_SP_GFX_BINDLESS_BASE(0), computeHeap = REG_A7XX_SP_CS_BINDLESS_BASE(0);
 
+// A shader that writes a texture not made for that writes through the slot behind the texture's own.
+static void writesToATextureNotMadeForThemAreLost(Queue *queue) {
+    const Picture target = picture(64, 64);
+    const VkImageView view[] = {target.view};
+    const uint32_t before = reserveTexture(device, 1);
+    writeTexture(device, before, target.view, view);
+    releaseSlot(device, before);                       // so that the next one finds a used slot
+    const uint32_t readOnly = reserveTexture(device, 0), next = reserveTexture(device, 0);
+    writeTexture(device, readOnly, target.view, {});
+    writeTexture(device, next, target.view, {});
+    VkPipeline kernel = compute("kernel");
+    VkCommandBuffer buffer = commands();
+    vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, kernel);
+    dispatch(buffer, {.threadsPerThreadgroup = {32, 1, 1}, .threadgroups = {1, 1, 1}});
+    CHECK(run(queue, buffer));
+    const uint64_t base = heapBase(fake::jobs.back(), computeHeap);
+    CHECK(*descriptor(base, readOnly) && *descriptor(base, next));
+    CHECK(shader::writableSlot(readOnly) != next && !*descriptor(base, shader::writableSlot(readOnly)));
+    recycle(device, buffer);
+    releaseSlot(device, readOnly);
+    releaseSlot(device, next);
+    vkDestroyPipeline(device->handle, kernel, nullptr);
+    destroy(target);
+}
+
 static void theHeapMovesUnderCommandsBeingRecorded(Queue *queue) {
     const Picture target = picture(64, 64);
     VkPipeline pipeline = graphics("fragment0"), kernel = compute("kernel");
@@ -835,6 +860,7 @@ int main(int, char **arguments) {
     largeAllocationsAreTheKernels(queue);
     importsKeepTheirIdentity();
     equalSamplersShareASlot();
+    writesToATextureNotMadeForThemAreLost(queue);
     anyAllocationMayBeRefused(queue);
     theHeapMovesUnderCommandsBeingRecorded(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
