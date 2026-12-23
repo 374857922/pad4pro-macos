@@ -1305,7 +1305,7 @@ class Flipper {
     PreparedCursor pc{};
     const uint32_t curErr = prepareCursor(r.cursor, pc, false);
     if (curErr != kSm8750DpuFlipShown) {
-      if (!r.flagsRowBytes) return refuse(r, curErr);
+      if (Out::kPanel && !r.flagsRowBytes) return refuse(r, curErr);
       ++st.refused[curErr];   // nobody could copy the frame and draw the cursor into it: shown without
       pc = {cursorReady, -1, {}};
     }

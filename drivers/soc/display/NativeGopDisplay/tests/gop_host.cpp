@@ -36,6 +36,7 @@
 #include <vector>
 #include "../CopyRows.h"
 #include "GopCompose.h"
+#include "GopExternal.h"
 #include "GopFrameInfo.h"
 #include "SurfacePixels.h"
 #include "GopRefresh.h"
@@ -2342,6 +2343,50 @@ static void testFrameInfo()
     CHECK(count == 5 && mask == 0);
 }
 
+// A display on the USB-C port, as IOMobileFramebuffer is told of it.
+static void testExternal()
+{
+  using namespace gopexternal;
+  const Sm8750DpDisplay none = nothing(1000);
+  CHECK(none.count == 1 && sm8750DpuMixers(none.modes[0].timing) == 1 && hertz(none.modes[0]) == 60 && !findMode(none, 1001));
+  Sm8750DpDisplay d;
+  memcpy(d.vendor, "DEL", 4);
+  d.product = 0xa11e;
+  d.serial = 0x4c34b1;
+  d.week = 43;
+  d.year = 2019;
+  d.widthMm = 600;
+  d.heightMm = 340;
+  d.count = 3;
+  d.modes[0] = {{2560, 48, 32, 80, 1440, 3, 5, 33, 241500, false, true}, 1000, 3928919};   // 59.95 Hz
+  d.modes[1] = {{3840, 48, 32, 80, 1080, 3, 5, 23, 266500, false, true}, 1001, 60u << 16};
+  d.modes[2] = {{1920, 88, 44, 148, 1080, 4, 5, 36, 148500, false, false}, 1002, 60u << 16};
+  CHECK(vendorNumber(d.vendor) == 0x10ac);
+  CHECK(hertz(d.modes[0]) == 60);
+  CHECK(findMode(d, 1002) == &d.modes[2] && !findMode(d, 999) && !findMode(d, 1003));
+  CHECK(largest(d).width == 3840 && largest(d).height == 1440);
+  CHECK(settled(true, kSm8750DpuFlipShown) && settled(true, kSm8750DpuFlipPaused) && settled(false, kSm8750DpuFlipLatch));
+  CHECK(!settled(true, kSm8750DpuFlipLatch) && !settled(true, kSm8750DpuFlipSize));
+  char id[37], other[37];
+  uuid(d, id);
+  CHECK(!strcmp(id, "10ACA11E-004C-34B1-2B07-E30002580154"));
+  d.serial++;
+  uuid(d, other);
+  CHECK(strcmp(id, other));
+  // The output starts while a swap waits: its frame is brought again behind it, and nothing when there is none.
+  Pipeline pipe;
+  LayerChange change;
+  Job again;
+  CHECK(!pipe.currentJob(&again));
+  SwapLayers swap;
+  swap.mask = 1;
+  swap.surface[0] = &pipe;
+  const Job first = pipe.swapJob(swap, true, &change);
+  pipe.pending = true;
+  CHECK(!pipe.forcedRefreshJob(&again) && pipe.currentJob(&again));
+  CHECK(again.kind == Job::kFull && again.refresh && again.base == &pipe && again.content == first.content && again.serial > first.serial);
+}
+
 int main()
 {
     testPresentationContent();
@@ -2351,6 +2396,7 @@ int main()
     testTimedPresent();
     testColorLog();
     testFrameInfo();
+    testExternal();
   testGeometry();
   testParallelRows();
   testPixels();

@@ -310,6 +310,13 @@ static void testMode(const Sm8750DpuTiming &t, unsigned mixers)
   CHECK((p.dpu.pointer[{t.width - 1, t.height - 1}] == arrow.pages[0] + 9 * 256 + 9 * 4));
   c.cursor = curReq(nullptr, 0, 0);
   CHECK(p.out.request(c) == kSm8750DpuFlipShown && p.shows(b, stride) && p.dpu.pointer.empty());
+  // A pointer larger than the pipe takes: the picture is shown without, for there is no copy to draw it into.
+  q = outReq(&a, t, stride);
+  q.cursor = curReq(&arrow, 100, 100);
+  q.cursor.width = cursor::kMaxDim + 1;
+  CHECK(p.out.request(q) == kSm8750DpuFlipShown && p.shows(a, stride) && p.dpu.pointer.empty());
+  q = outReq(&b, t, stride);
+  CHECK(p.out.request(q) == kSm8750DpuFlipShown);
   // A picture of another size is refused; the one shown stays.
   FakeSurface other(0x928000000ull, uint64_t(3000) * 4 * 1000);
   q = req(&other, 3008 * 4);
