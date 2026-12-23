@@ -382,7 +382,7 @@ On an error the output ends with a Python error; the useful part is the last lin
 | --- | --- |
 | `userdata`, `metadata` | Erased. `userdata` shrinks to 16 GiB or the size given with `--android-gib` |
 | The space after `userdata` | Repartitioned: with Linux, `linux_rootfs` (60 GiB) and `linux_data`; then `macos_esp` (1 GiB), `macos_nvram` (8 MiB) and `macos` |
-| `boot_a` | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full |
+| `boot_a` | First the RAM installer environment; after the trial boot passes, the final boot image, read back in full, then [marked as started successfully](INSTALL.en.md#partitions-written) |
 | `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock and refuse otherwise |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
@@ -441,7 +441,7 @@ Then, as the new version's changelog says, [upgrade with update](#upgrading-with
 
 ### Upgrading with update
 
-`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition table or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
+`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
 
 Replacing the system needs the installation bundle `bundle-<layout>`, which carries the system disk, and as much free space in the container as the new system takes (about 20 GiB), and on the host as much as the bundle's `disk.sparse`. `--update-only` on `tools/build bundle` writes `update-<layout>`, without the system disk: it updates the boot components of the same system only. Put the tablet in fastboot and preview:
 
@@ -462,9 +462,9 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, read back, and takes over in one step at the end; stopped before that step, the old system is still there and starts |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
 | `VERSION`, `Ext4Dxe.efi` on the ESP | Replaced |
-| `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored |
+| `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
-| Data volume (your files and settings), NVRAM, Android, Linux, the partition table | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
+| Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
 The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops after replacing the system but before the ESP, run the same command again: it finds the new system in place and finishes the ESP.
 

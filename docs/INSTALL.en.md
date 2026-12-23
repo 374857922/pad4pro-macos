@@ -107,7 +107,7 @@ The macOS column is the size of the system disk; there is also a 1 GiB `macos_es
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
 | `linux_rootfs`, `linux_data` | Layouts with Linux: created, nothing written into them |
-| `boot_a` | Written last, then the whole partition is read back and compared |
+| `boot_a` | Written last, then the whole partition is read back and compared; then marked as started successfully in the partition table of the disk that holds it: only the A/B attribute bits of the `boot_a` entry and the checksums change, and the sectors before the change are kept on the ESP |
 | `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock, or the installation is refused |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
@@ -151,9 +151,9 @@ The update downloads only the one Apple file the kernel collection needs and thi
 | --- | --- |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are kept as `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written |
 | `VERSION`, `Ext4Dxe.efi` and the installation environment on the ESP | Replaced |
-| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored |
+| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored. Either way it is marked as started successfully, as on a fresh installation |
 | Menu configuration, device identity, sensor calibration pack | Kept |
-| The macOS system disk (your files and settings), Android, Ubuntu, the partition table | Not touched |
+| The macOS system disk (your files and settings), Android, Ubuntu, the partition layout | Not touched |
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 

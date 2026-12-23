@@ -43,6 +43,7 @@ from layout import (
     show,
     validate,
 )
+import boot_slot
 import identity
 import sensors
 from sparse import encode, logical_size, zero_image
@@ -118,6 +119,8 @@ def update_files(layout):
 
 
 class Installer:
+    boot_unmarked = False
+
     def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD_TOML, gop_toml=GOP_TOML):
         self.args = args
         self.fb = fastboot or Fastboot(args.serial, args.fastboot)
@@ -222,6 +225,14 @@ class Installer:
             except (ValueError, KeyError, IndexError, struct.error) as error:
                 raise ValueError(f'The boot firmware cannot build a memory map from this tablet\'s device tree ({error}); '
                                  'nothing was written') from error
+
+    def mark_boot(self):
+        """Last, whether or not this run wrote boot_a: its starts have been counted since it was first written."""
+        self.boot_unmarked = not boot_slot.request(self.channel, CFG['disk'] + str(self.table.part('macos_esp').number))
+
+    def preview_mark_boot(self):
+        self.preview('mark boot_a as started successfully: its A/B attribute bits and the CRCs over them in both copies of the '
+                     f'GPT; the sectors before are kept on the ESP in {boot_slot.SAVED}')
 
     def preview(self, command):
         print('PLAN ' + command, flush=True)
@@ -496,6 +507,7 @@ class Installer:
                      ' (verify default system boot clears the boot guard counters before flashing boot_a)')
         self.preview(when + shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.work / 'boot-target.img')]) +
                      '; fastboot boot installer.img; sha256sum /dev/disk/by-partlabel/boot_a')
+        self.preview_mark_boot()
         if self.args.next_boot:
             self.preview(f'installer-device set-next-boot {self.args.next_boot}')
         if 'linux' in systems and not keep:
@@ -755,10 +767,12 @@ class Installer:
         self.preview('umount /run/esp; sync; reboot-bootloader')
 
     def write_device_files(self, table, next_boot=None):
-        """Add this tablet's files to the freshly written ESP from the RAM installer, and request NEXT_BOOT when no
-        boot_a write follows to do it."""
+        """Add this tablet's files to the freshly written ESP from the RAM installer, and mark boot_a and request NEXT_BOOT
+        when no boot_a write follows to do it."""
         self.reconnect()
         self.install_files(self.device_files(), CFG['disk'] + str(table.part('macos_esp').number))
+        if not self.state.get('rehook_boot', True):
+            self.mark_boot()
         if next_boot:
             self.channel.run('installer-device set-next-boot ' + next_boot)
         self.channel.reboot_bootloader()
@@ -870,6 +884,7 @@ class Installer:
                 'boot_a readback differed from the written image; the RAM installer was re-parked and verified in '
                 f'boot_a and backups are in {self.work / "backup"}. Next, run:\n  {resume_cmd}'
             )
+        self.mark_boot()
         if self.args.next_boot:
             self.channel.run('installer-device set-next-boot ' + self.args.next_boot)
         self.channel.reboot_bootloader()
@@ -1046,6 +1061,7 @@ class Installer:
                      'version properties of the re-hooked image) in boot_a, '
                      f'trial-boot with "{TRIAL_BOOT_ARGS}", verify the boot guard counters clear, '
                      'then flash boot_a and readback; otherwise reboot via fastboot (boot_a untouched)')
+        self.preview_mark_boot()
         self.verify_files([role for role, _, _ in managed] + ['stage0', 'uefi_esp'])
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -1136,6 +1152,7 @@ class Installer:
         if boot_target is not None:
             self.update_boot(boot_target, backup, backed_up, replace, has_toml, esp_device, expected_boot)
 
+        self.mark_boot()
         self.channel.reboot_bootloader()
         boot_note = ('boot_a (Stage 0/UEFI) and ESP' if boot_target is not None
                      else ('ESP boot components' if changed else 'ESP'))

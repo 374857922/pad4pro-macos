@@ -7,7 +7,8 @@
 {"screen":"confirm","erase":["android_data"],"keep":["android_system"],"sizes":[["macos",443],["android",16]],"minutes":20,"reserved":[]}
 {"screen":"confirm","erase":["android_data","linux_data"],"keep":["android_system"],"sizes":[["macos",315],["linux",128],["android",16]],"minutes":20,"reserved":["linux"]}
 {"screen":"progress","percent":42,"eta_s":720,"steps":[{"id":"check","state":"done"},{"id":"partition","state":"done"},{"id":"download","state":"active","done_bytes":6012954214,"total_bytes":13958643712,"rate_bps":48000000},{"id":"assemble","state":"pending"},{"id":"boot","state":"pending"}]}
-{"screen":"done","reboot_in":10,"reserved":[]}
-{"screen":"done","reboot_in":10,"reserved":["linux"]}
+{"screen":"done","reboot_in":10,"reserved":[],"unmarked":false}
+{"screen":"done","reboot_in":10,"reserved":["linux"],"unmarked":false}
+{"screen":"done","reboot_in":0,"reserved":["linux"],"unmarked":true}
 {"screen":"error","step":"download","detail":"HTTP 404 while fetching the kernelcache member of UniversalMac_27.3_26C62_Restore.ipsw","log":"EFI/erhai-installer/install.log"}
 {"screen":"error","step":"partition","detail":"sgdisk: the partition table could not be read","log":null}

@@ -414,8 +414,10 @@ class Server(tablet.Events):
         self.progress.finish()
         self.send(self.progress.message())
         self.flush_log()
-        # The interface sends reboot when its countdown ends or the button is pressed.
-        self.send(dict(screen='done', reboot_in=REBOOT_SECONDS, reserved=self.reserved(self.installer.args.layout)))
+        # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
+        unmarked = self.installer.boot_unmarked
+        self.send(dict(screen='done', reboot_in=0 if unmarked else REBOOT_SECONDS,
+                       reserved=self.reserved(self.installer.args.layout), unmarked=unmarked))
 
     def active_step(self):
         if self.progress is None:

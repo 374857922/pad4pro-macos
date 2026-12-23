@@ -73,7 +73,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 启动菜单在 A 槽的 `boot_a` 里，引导程序不启动 A 槽时就看不到它。[进入 fastboot](INSTALL.md#进入-fastboot)，运行 `fastboot getvar current-slot` 和 `fastboot getvar slot-unbootable:a`：
 
-- **当前是 `a`，`slot-unbootable:a` 是 `yes`**：平板停在 fastboot，`fastboot boot installer.img` 也报 `Load Error`。从电脑写 `boot_a` 会清掉 A 槽“启动成功”的标记，没有这个标记时引导程序只启动 A 槽 7 次。
+- **当前是 `a`，`slot-unbootable:a` 是 `yes`**：平板停在 fastboot，`fastboot boot installer.img` 也报 `Load Error`。从电脑写 `boot_a` 会清掉 A 槽“启动成功”的标记，没有这个标记时引导程序只启动 A 槽 7 次。从 0.15.0 起安装器会处理：安装和更新的最后一步写上这个标记，写不上时会提示。
 - **当前是 `b`**：每次开机直接进原厂 Android。有用户从启动菜单进过一次 Android 之后，活动槽就变成了 B。
 
 已经装好 macOS 的平板，两种情况都这样恢复，数据和 `boot_a` 不受影响：
@@ -83,7 +83,7 @@ fastboot --set-active=a
 fastboot reboot
 ```
 
-第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，再停在 fastboot 时重新运行这两条命令。
+第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的安装器更新一次，它会写上这个标记。
 
 ## 哪些不能用，有哪些限制
 

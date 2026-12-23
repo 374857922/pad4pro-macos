@@ -73,7 +73,7 @@ The installer stops at an error, and it has backed up the partition table and th
 
 The boot menu is in slot A's `boot_a`: when the bootloader does not start slot A, the menu does not appear. [Enter fastboot](INSTALL.en.md#entering-fastboot) and run `fastboot getvar current-slot` and `fastboot getvar slot-unbootable:a`:
 
-- **The slot is `a` and `slot-unbootable:a` is `yes`**: the tablet stops in fastboot, and `fastboot boot installer.img` fails with `Load Error` too. Writing `boot_a` from a computer clears slot A's "successful" mark, and without that mark the bootloader starts slot A only 7 times.
+- **The slot is `a` and `slot-unbootable:a` is `yes`**: the tablet stops in fastboot, and `fastboot boot installer.img` fails with `Load Error` too. Writing `boot_a` from a computer clears slot A's "successful" mark, and without that mark the bootloader starts slot A only 7 times. From 0.15.0 the installer takes care of it: the last step of an installation or update sets the mark, and says so when it cannot.
 - **The slot is `b`**: every start goes straight to stock Android. Users have seen the active slot become B after starting Android once from the boot menu.
 
 On a tablet with macOS installed, both are recovered this way; data and `boot_a` are not touched:
@@ -83,7 +83,7 @@ fastboot --set-active=a
 fastboot reboot
 ```
 
-In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, run the two commands again when it next stops in fastboot.
+In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, update once with the installer of 0.15.0 or later, which sets the mark.
 
 ## What does not work, and what are the limitations
 

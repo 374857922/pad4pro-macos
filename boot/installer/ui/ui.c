@@ -37,7 +37,7 @@ enum {
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_ERASE, S_KEEP,
     S_SIZES, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_ETA_MIN, S_ETA_LESS, S_CHARGER,
-    S_DONE, S_REBOOT, S_REBOOT_IN, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
+    S_DONE, S_REBOOT, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
     S_POWEROFF, S_COUNT
 };
 
@@ -104,6 +104,10 @@ static const char *const STR[S_COUNT][2] = {
     [S_DONE] = { "安装完成", "Installation complete" },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
+    [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。平板照常启动；以后如果停在 fastboot，在电脑上运行：\n"
+                     "fastboot --set-active=a\nfastboot reboot",
+                     "Slot A could not be marked as started successfully. The tablet starts as usual; if it later stops "
+                     "in fastboot, run on a computer:\nfastboot --set-active=a\nfastboot reboot" },
     [S_ERR_TITLE] = { "安装没有完成", "Installation did not finish" },
     [S_ERR_STEP] = { "停在：%s", "Stopped at: %s" },
     [S_ERR_HELP_LOG] = { "请到 " REPO_URL "/issues 提 Issue，并附上 ESP 分区里的 %s。",
@@ -1018,10 +1022,16 @@ static void build_done(const cJSON *m)
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
     text(col, T(S_DONE), F128, C_FG, 0);
-    snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
-    text(col, a, F52, C_MUTED, 0);
+    if (countdown > 0) {
+        snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
+        text(col, a, F52, C_MUTED, 0);
+    }
     if (reserves_linux(m)) {
         lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, 2400);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "unmarked"))) {
+        lv_obj_t *l = text(col, T(S_UNMARKED), F44, C_AMBER, 2400);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);

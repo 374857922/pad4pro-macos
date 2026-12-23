@@ -78,6 +78,11 @@ BOOT_BYTES = 4 * 1024 * 1024
 AUX_BYTES = 5 * 4096
 
 
+def mark_boot(app):
+    """The command that marks boot_a in the GPT, with the ESP it keeps the sectors on."""
+    return f'python3 {main.boot_slot.TOOL} /dev/sda{app.channel.table.part("macos_esp").number}'
+
+
 def captured(table):
     lines = [f'Disk /dev/sda: {table.sectors} sectors, 473.8 GiB',
              'Sector size (logical/physical): 4096/4096 bytes',
@@ -1038,7 +1043,9 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.fb.trial_boots, int(rehook))
                 if not rehook:
                     self.assertEqual(app.channel.live['boot_a'], boot)
-                self.assertIn('installer-device set-next-boot linux', app.channel.commands)
+                self.assertEqual(app.channel.commands[-3:],
+                                 [mark_boot(app), 'installer-device set-next-boot linux', 'reboot-bootloader'])
+                self.assertEqual(app.channel.commands.count(mark_boot(app)), 1)
                 self.assertNotIn('NEXT Stage', self.log.getvalue())
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
                 # The rewritten ESP ends with the tablet's identity and the user's menu, after a trial boot too.
@@ -1348,7 +1355,27 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(app.channel.live['boot_a'], self.installer_bytes)
         self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c and c[-2] == 'boot_a'],
                          ['boot_a', 'boot_a', 'boot_a'])
+        self.assertNotIn(mark_boot(app), app.channel.commands)
         self.assertIn('NEXT Retry flashing boot_a with:', self.log.getvalue())
+
+    def test_a_damaged_partition_table_leaves_the_tablet_running(self):
+        for action in ('install', 'update'):
+            with self.subTest(action=action):
+                self.log = io.StringIO()
+                app = self.app(action=action, apply=True, layout='linux-macos')
+                app.args.work = app.work = self.root / f'damaged-{action}'
+                run = app.channel.run
+
+                def damaged(command, run=run, app=app, **kw):
+                    reply = run(command, **kw)
+                    if command == mark_boot(app):
+                        raise RuntimeError('Do not restart or power off the tablet')
+                    return reply
+                app.channel.run = damaged
+                with self.assertRaisesRegex(RuntimeError, 'Do not restart'):
+                    self.run_app(app)
+                self.assertEqual(app.channel.commands[-1], mark_boot(app))
+                self.assertNotIn(('reboot',), app.fb.commands)
 
     def test_reset_and_resume_at_each_post_gpt_operation(self):
         # Crash at each post-GPT action boundary plus mid-verify-boot.
@@ -1983,6 +2010,7 @@ class Acceptance(unittest.TestCase):
                 else:
                     self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK],
                                      (app.work / 'sensors/erhai-sensors.pack').read_bytes())
+                self.assertEqual(app.channel.commands[-2:], [mark_boot(app), 'reboot-bootloader'])
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
 
     def test_each_installation_generates_its_identity(self):
@@ -2380,11 +2408,13 @@ class Acceptance(unittest.TestCase):
                 readback_idx = max(
                     i for i, e in enumerate(events) if e == ('serial', 'sha256sum /dev/disk/by-partlabel/boot_a')
                 )
+                mark_idx = events.index(('serial', mark_boot(app)))
                 set_idx = events.index(('serial', f'installer-device set-next-boot {target}'))
                 reboot_bl_idx = max(i for i, e in enumerate(events) if e == ('serial', 'reboot-bootloader'))
                 reboot_idx = max(i for i, e in enumerate(events) if e == ('fb', ('reboot',)))
                 self.assertLess(flash_boot_idx, readback_idx)
-                self.assertLess(readback_idx, set_idx)
+                self.assertLess(readback_idx, mark_idx)
+                self.assertLess(mark_idx, set_idx)
                 self.assertLess(set_idx, reboot_bl_idx)
                 self.assertLess(reboot_bl_idx, reboot_idx)
                 self.assertEqual(app.channel.sdam[:2], expected_pair)

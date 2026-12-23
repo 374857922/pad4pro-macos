@@ -58,6 +58,7 @@ class Tablet:
         self.table = table
         self.before = table
         self.events = []
+        self.mark_report = 'boot_a marked'
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
             (self.root / path).mkdir(parents=True, exist_ok=True)
         (self.root / 'proc/cmdline').write_text(ABL + '\n')
@@ -161,6 +162,9 @@ class FakeShell(LocalSerial):
         if words[0] == 'installer-device' and words[1] == 'set-next-boot':
             t.events.append(('next-boot', words[2]))
             return ''
+        if words[:2] == ['python3', main.boot_slot.TOOL]:
+            t.events.append(('mark-boot', t.name(words[2])))
+            return t.mark_report
         if words[0] in ('sync', 'mkdir') and words[-1] == tablet.ESP_MOUNT:
             if not self.path(tablet.ESP_MOUNT).is_symlink():
                 self.path(tablet.ESP_MOUNT).mkdir(parents=True, exist_ok=True)
@@ -486,7 +490,7 @@ class TabletFlows(unittest.TestCase):
                     expected[at:at] = ['linux_rootfs', 'linux_data']
                 self.assertEqual(hosted[0], 'boot_a')
                 self.assertEqual(self.tablet_writes(t), expected)
-                self.assertEqual(t.events[-1], ('reboot',))
+                self.assertEqual(t.events[-3:], [('flash', 'boot_a'), ('mark-boot', 'macos_esp'), ('reboot',)])
                 esp = t.table.part('macos_esp')
                 self.assertEqual(t.format_command, [
                     'mkfs.fat', '-F', '32', '-S', '4096', '-s', '1', '-g', '1/1',
@@ -590,6 +594,7 @@ class TabletFlows(unittest.TestCase):
         # Android data and Linux are not written, the ESP is not formatted (only the installer's directory is written
         # before the assembly); boot_a already carries this release's Stage 0 and UEFI.
         self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
+        self.assertEqual(t.events[-2:], [('mark-boot', 'macos_esp'), ('reboot',)])
         self.assertNotIn('format', [e[0] for e in t.events])
         self.assertIn('locale = "en_GB"', t.assembly.recipes[-1])
 
@@ -664,6 +669,18 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(files['EFI/UniXNU/UniXNU.prev.efi'], b'unixnu test-new')
         self.assertEqual(self.boot_a(t), boot)
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
+        self.assertIn(('mark-boot', 'macos_esp'), t.events)
+
+    def test_a_stop_before_the_mark_resumes_with_it(self):
+        t = self.tablet()
+        app = self.installer(t, 'install', 'macos')
+        app.mark_boot = mock.Mock(side_effect=Stop)
+        with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
+            app.run()
+        t.events.clear()
+        self.run_installer(self.installer(t, 'install', 'macos', run=1))
+        self.assertEqual(t.events, [('mark-boot', 'macos_esp'), ('reboot',)])
+        self.check_installed(t, 'macos')
 
     def test_update_rehooks_boot_a_with_the_installer_boot_version(self):
         t, _ = self.install('android-macos')
@@ -674,7 +691,8 @@ class TabletFlows(unittest.TestCase):
         t.assembly.fixtures = type('F', (), dict(stage0_bytes=self.fx.stage0_bytes, uefi_esp_bytes=uefi))
         t.events.clear()
         self.run_installer(self.installer(t, 'update'))
-        self.assertEqual([e for e in t.events if e[0] == 'flash'], [('flash', 'boot_a')])
+        self.assertEqual([e for e in t.events if e[0] in ('flash', 'mark-boot')],
+                         [('flash', 'boot_a'), ('mark-boot', 'macos_esp')])
         props = HOOK['parse_avb_footer'](self.boot_a(t))['props']
         self.assertEqual(props['com.android.build.boot.os_version'], VERSION_PROPS['com.android.build.boot.os_version'])
 
@@ -793,7 +811,7 @@ class Protocol(unittest.TestCase):
                  'download_gib': (int, float)},
         'confirm': {'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list},
         'progress': {'percent': int, 'eta_s': (int, type(None)), 'steps': list},
-        'done': {'reboot_in': int, 'reserved': list},
+        'done': {'reboot_in': int, 'reserved': list, 'unmarked': bool},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
@@ -977,10 +995,15 @@ class Protocol(unittest.TestCase):
         driven.unlink()
         server.handle(dict(action='confirm'))
         server.worker.join()
-        self.assertEqual((json.loads(sent[-1])['screen'], json.loads(sent[-1])['reserved']), ('done', []))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False))
         # The retry carried on from the ESP: the GPT and the ESP format were not done twice.
         self.assertEqual([e for e in t.events if e[0] in ('table', 'format')], [('table', 'gpt'), ('format', 'macos_esp',
                                                                                     str(t.table.part('macos_esp').first))])
+        # A slot that could not be marked is a note on the last screen, which then waits for the user.
+        t.mark_report = 'WARNING boot_a is not marked'
+        server.mode = 'update'
+        server.run()
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', reboot_in=0, reserved=[], unmarked=True))
         for line in sent:
             self.check(line)
 

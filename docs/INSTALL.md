@@ -107,7 +107,7 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
 | `linux_rootfs`、`linux_data` | 含 Linux 的布局：只建分区，不写内容 |
-| `boot_a` | 最后写入，写完整分区读回核对 |
+| `boot_a` | 最后写入，写完整分区读回核对；随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
 | `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
 
@@ -151,9 +151,9 @@ macOS 版本不变的新版本，在平板上更新：在电脑上对新版本�
 | --- | --- |
 | ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先留作 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的 |
 | ESP 上的 `VERSION`、`Ext4Dxe.efi`、安装环境 | 换成新的 |
-| `boot_a` | 与新版本相同时不动；不同时写入新的并读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件 |
+| `boot_a` | 与新版本相同时不动；不同时写入新的并读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都标记为“启动成功”，同全新安装 |
 | 菜单配置、本机身份、传感器校准包 | 保留 |
-| macOS 的系统盘（你的文件和设置）、Android、Ubuntu、分区表 | 不动 |
+| macOS 的系统盘（你的文件和设置）、Android、Ubuntu、分区布局 | 不动 |
 
 项目自己的组件（图形驱动、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）都在 `BOOT.BIN` 里，所以更新会一起换掉它们，见[架构](ARCHITECTURE.md#项目映像)。新版本连续启动失败时，启动固件自动改用上一版的 `BOOT.PREV.BIN`。
 

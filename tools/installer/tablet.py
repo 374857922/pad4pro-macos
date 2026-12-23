@@ -529,6 +529,8 @@ class TabletInstaller(main.Installer):
             self.channel.run('installer-device set-next-boot ' + self.args.next_boot)
 
     def finish(self):
+        # Before the state goes: a stop in between resumes here.
+        self.mark_boot()
         with self.esp(write=True) as root:
             (root / STATE).unlink(missing_ok=True)
         print('Installation written; boot_a written last and read back.', flush=True)
