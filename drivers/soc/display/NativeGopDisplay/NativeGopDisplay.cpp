@@ -2281,6 +2281,14 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
         const bool own = format == gopcompose::kFormatBGRALossless && planes == 1;   // laid out as SurfacePixels.h says
         const SurfacePixels pixels = own ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
+        static uint64_t layout;
+        static unsigned layouts;
+        if (const uint64_t now = uint64_t(format) << 32 | pixels.flagsBytesPerRow; now != layout && layouts++ < 8) {
+            layout = now;
+            GOPLOG("frames: %llux%llu format %#x, compression type %u, %llu bytes: %s\n", ioSurfaceWidth(surface), ioSurfaceHeight(surface),
+                   format, own ? ioSurfaceCompressionTypeOfPlane(surface, 0) : 0, ioSurfaceAllocSize(surface),
+                   pixels.flagsBytesPerRow ? "compressed" : "plain rows");
+        }
         request->surface = surface;
         request->memory = ioSurfaceMemory(surface);
         request->offset = pixels.offset - pixels.flagsBytes;

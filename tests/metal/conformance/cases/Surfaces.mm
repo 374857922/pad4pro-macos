@@ -223,12 +223,19 @@ kernel void run(texture2d<float, access::write> image [[texture(0)]]) { image.wr
 CASE("surface.compressed") {
     // Laid out as the GPU likes, so only textures show what is in it: one draws, others over the same surface see the same colours.
     constexpr int width = 330, height = 201;
-    if (!CVIsCompressedPixelFormatAvailable(kCVPixelFormatType_Lossless_32BGRA)) refused(@"no compressed pixel buffers here");
-    CVPixelBufferRef pixels = nullptr;
-    CVPixelBufferCreate(nullptr, width, height, kCVPixelFormatType_Lossless_32BGRA,
-                        (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &pixels);
-    require(pixels, @"no compressed pixel buffer");
-    IOSurfaceRef compressed = CVPixelBufferGetIOSurface(pixels);
+    // As Core Animation describes WindowServer's frames where the machine reports no universal compression (create_agx_plane_dict).
+    constexpr int row = 1536, tiles = row * 256, headers = 32 * 16 * 2, room = tiles + headers + 4096;
+    NSDictionary *plane = @{
+        @"IOSurfacePlaneWidth": @(width), @"IOSurfacePlaneHeight": @(height), @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneBytesPerRow": @(row),
+        @"IOSurfacePlaneSize": @(room), @"IOSurfacePlaneBytesPerElement": @4, @"IOSurfacePlaneCompressedTileDataRegionOffset": @0,
+        @"IOSurfacePlaneCompressedTileHeaderRegionOffset": @(tiles), @"IOSurfaceAddressFormat": @3, @"IOSurfacePlaneCompressionType": @2,
+        @"IOSurfacePlaneCompressedTileWidth": @16, @"IOSurfacePlaneCompressedTileHeight": @16,
+        @"IOSurfacePlaneWidthInCompressedTiles": @((width + 15) / 16), @"IOSurfacePlaneHeightInCompressedTiles": @((height + 15) / 16),
+        @"IOSurfacePlaneBytesPerCompressedTileHeader": @2};
+    IOSurfaceRef compressed = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_Lossless_32BGRA),
+        (id)kIOSurfaceAllocSize: @(room), (id)kIOSurfacePlaneInfo: @[plane]});
+    require(compressed, @"no compressed surface");
     id<MTLTexture> image = textureOf(compressed, MTLPixelFormatBGRA8Unorm);
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
@@ -248,7 +255,7 @@ fragment float4 f(float4 position [[position]]) { return float4(uint2(position.x
             const uint32_t got = bytes[size_t(y * width + x)], word = 0xff000033 | uint32_t(x % 251) << 16 | uint32_t(y % 251) << 8;
             require(got == word, @"the word at (%d, %d) is %#x, not %#x", x, y, got, word);
         }
-    CVPixelBufferRelease(pixels);
+    CFRelease(compressed);
 }
 
 CASE("surface.extended-range") {

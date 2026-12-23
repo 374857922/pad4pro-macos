@@ -163,7 +163,12 @@ static void testSurfacePixels()
 {
   constexpr SurfacePixels rows = surfacePixels({4096, 3392, 2400, 13632, 4, 1, 0, 1, 32718848});
   static_assert(rows.offset == 4096 && rows.bytesPerRow == 13632 && rows.bytesPerPixel == 4 && !rows.flagsBytesPerRow);
-  // The panel's: what Mesa's fdl6_layout_image and Linux's dpu_formats.c give for 3392 x 2400 in 4 bytes a pixel.
+  // The panel's, as WindowServer makes them: what Mesa's fdl6_layout_image and Linux's dpu_formats.c give for 3392 x 2400 in 4 bytes a pixel.
+  constexpr SurfacePixels frame = surfacePixels({0, 3392, 2400, 13568, 4, 1, 2, 1, 33128448});
+  static_assert(frame.offset == 0x26000 && frame.flagsBytes == 0x26000 && frame.flagsBytesPerRow == 256 && frame.bytesPerRow == 13568);
+  constexpr SurfacePixels wide = surfacePixels({0, 40, 40, 512, 8, 1, 2, 1, 80000000});
+  static_assert(wide.offset == 0 && wide.bytesPerRow == 512 && !wide.flagsBytesPerRow);
+  static_assert(surfacePixels({0, 330, 201, 0, 4, 1, 1, 2, 80000000}).bytesPerRow == 1344);   // IOSurface knows no row length
   constexpr uint32_t universal = SurfaceCompressionUniversal;
   constexpr SurfacePixels tiles = surfacePixels({0, 3392, 2400, 217088, 1024, 256, universal, 1, 33128448});
   static_assert(tiles.offset == 0x26000 && tiles.flagsBytes == 0x26000 && tiles.flagsBytesPerRow == 256 && tiles.bytesPerRow == 13568);
