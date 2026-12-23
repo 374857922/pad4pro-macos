@@ -13,10 +13,10 @@ the neighbour fault bounds after each shadow walk.
 Origin: https://github.com/GuangYiDing/UniXNU/commit/67d811218f8a00908b60cd2ec7c14b3cbdbcc68e
 
 diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
-index 0bafe6f..9e8c648 100644
+index 0bafe6f..e567037 100644
 --- a/osfmk/vm/vm_shared_region_pager.c
 +++ b/osfmk/vm/vm_shared_region_pager.c
-@@ -508,34 +508,41 @@ shared_region_pager_read_backing_page(
+@@ -508,34 +508,39 @@ shared_region_pager_read_backing_page(
  	shared_region_pager_t pager,
  	vm_object_offset_t backing_offset,
  	void *buffer,
@@ -31,10 +31,8 @@ index 0bafe6f..9e8c648 100644
 +	struct vm_object_fault_info local_fault;
  
  retry:
-+	/* A shadow walk can change these bounds even when the fault retries. */
++	/* A shadow walk can change the bounds even when the fault retries. */
 +	local_fault = *fault_info;
-+	local_fault.lo_offset = backing_offset;
-+	local_fault.hi_offset = backing_offset + PAGE_SIZE;
  	vm_object_lock(src_top_object);
  	vm_object_paging_begin(src_top_object);
  	error_code = 0;
@@ -62,7 +60,34 @@ index 0bafe6f..9e8c648 100644
  	case VM_FAULT_SUCCESS_NO_VM_PAGE:
  		vm_object_paging_end(src_top_object);
  		vm_object_unlock(src_top_object);
-@@ -829,6 +836,10 @@ retry_src_fault:
+@@ -782,6 +787,7 @@ retry_src_fault:
+ 			vm_object_offset_t in_range, window;
+ 			vm_offset_t k;
+ 			void *window_buffer;
++			struct vm_object_fault_info window_fault = fault_info;
+ 
+ 			if (page_backing < pager->srp_slide_info->si_start ||
+ 			    page_backing >= pager->srp_slide_info->si_end) {
+@@ -801,6 +807,9 @@ retry_src_fault:
+ 				shared_region_pager_source_done(src_top_object, src_page, top_page);
+ 				src_page = VM_PAGE_NULL;
+ 				top_page = VM_PAGE_NULL;
++				/* The rest of the slide page in one read, where it is not resident. */
++				window_fault.lo_offset = pager->srp_slide_info->si_start + window;
++				window_fault.hi_offset = window_fault.lo_offset + slide_info_page_size;
+ 				kr = KERN_SUCCESS;
+ 				for (k = 0; k < slide_info_page_size && kr == KERN_SUCCESS; k += PAGE_SIZE) {
+ 					vm_object_offset_t want = pager->srp_slide_info->si_start + window + k;
+@@ -809,7 +818,7 @@ retry_src_fault:
+ 					} else if (want >= pager->srp_slide_info->si_end) {
+ 						bzero((char *)window_buffer + k, PAGE_SIZE);
+ 					} else {
+-						kr = shared_region_pager_read_backing_page(pager, want, (char *)window_buffer + k, &fault_info);
++						kr = shared_region_pager_read_backing_page(pager, want, (char *)window_buffer + k, &window_fault);
+ 					}
+ 				}
+ 				if (kr == KERN_SUCCESS) {
+@@ -829,6 +838,10 @@ retry_src_fault:
  					shared_region_pager_slid++;
  				}
  				kfree_data(window_buffer, slide_info_page_size);
