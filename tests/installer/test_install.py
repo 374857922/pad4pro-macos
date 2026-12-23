@@ -874,11 +874,32 @@ class Acceptance(unittest.TestCase):
         for changed, adjacent, reason in (
                 (replace(root, kind=TYPES['macos_esp']), data, 'Wrong type for linux_rootfs'),
                 (replace(root, last=data.first), data, 'Overlapping or out-of-order partitions'),
-                (replace(root, last=root.first - 1), replace(data, first=root.first), 'Overlapping or out-of-order'),
-                (replace(root, last=data.first), replace(data, first=data.first + 1), 'Unaligned linux_data')):
+                (replace(root, last=root.first - 1), replace(data, first=root.first), 'Overlapping or out-of-order')):
             parts = table.parts[:15] + [changed, adjacent] + table.parts[17:]
             with self.assertRaisesRegex(ValueError, reason):
                 validate(replace(table, parts=parts))
+
+    def test_a_layout_the_user_resized_is_accepted(self):
+        table = installed_table()
+        user, root, data, esp, nvram, macos = table.parts[14:]
+        def with_tail(*parts):
+            return replace(table, parts=table.parts[:14] + [replace(p, number=15 + i) for i, p in enumerate(parts)])
+        for tail, kind in (
+                ((replace(user, last=user.last - 1), root, data, esp, nvram, macos), 'linux-macos'),
+                ((replace(user, last=user.first + 8 * GIB // SECTOR), root, data, esp, nvram, macos), 'linux-macos'),
+                ((user, replace(root, last=data.first), replace(data, first=data.first + 1), esp, nvram, macos),
+                 'linux-macos'),
+                ((user, esp, nvram, macos), 'macos'),
+                ((user, esp, nvram, replace(macos, last=macos.last - 1)), 'macos'),
+                ((user, replace(esp, first=data.first), nvram, macos), 'macos'),
+                ((user,), 'stock')):
+            resized = with_tail(*tail)
+            self.assertEqual(validate(resized), kind)
+            for layout in LAYOUTS:
+                planned = plan(resized, layout, 0).parts
+                self.assertEqual([(p.first, p.last) for p in planned], [(p.first, p.last) for p in plan(table, layout, 0).parts])
+        with self.assertRaisesRegex(ValueError, 'Unexpected ESP size'):
+            validate(with_tail(user, replace(esp, first=esp.first + 1), nvram, macos))
 
     def test_a_bundle_fits_an_installed_linux_area_of_another_split(self):
         # 0.13 laid Linux out as 64 + 1 GiB: a bundle for the same total has the installed macos partition's size.

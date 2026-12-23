@@ -631,6 +631,19 @@ class TabletFlows(unittest.TestCase):
                 expected = [] if mode == 'update' else [('flash', 'macos_nvram'), ('assemble', MACOS_NAME)]
                 self.assertEqual(writes, expected)
 
+    def test_a_userdata_of_no_whole_gib_is_kept(self):
+        # An OPD2413 whose owner resized userdata to 259.97 GiB (#556), with synthetic GUIDs from the fixture.
+        t, _ = self.install('android-macos')
+        bounds = [(3617586, 71768063), (71768064, 72030207), (72030208, 72032255), (72032256, 124196858)]
+        t.table = table = replace(t.table, parts=t.table.parts[:14] + [
+            replace(part, first=first, last=last) for part, (first, last) in zip(t.table.parts[14:], bounds, strict=True)])
+        for mode in ('update', 'reinstall-macos'):
+            with self.subTest(mode=mode):
+                t.events.clear()
+                self.run_installer(self.installer(t, mode))
+                self.assertEqual(t.table, table)
+                self.assertFalse([event for event in t.events if event[0] in ('erase', 'format', 'table')])
+
     def test_update_is_offered_only_with_the_install_time_scan(self):
         app = tablet.TabletInstaller.__new__(tablet.TabletInstaller)
         app.installed_layout = lambda: 'android-macos'

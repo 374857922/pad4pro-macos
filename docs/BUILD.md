@@ -657,7 +657,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `Project ID … is not one of the …'s` | 分区表认出的型号和项目号对不上 | 什么都没写。带完整输出提 Issue |
 | `This bundle is for the …; build one for this tablet with --model …` | 安装包是为别的型号构建的 | 按提示加 `--model` 重新构建 |
 | `The boot firmware cannot build a memory map from this tablet's device tree` | 启动固件无法处理这台平板的设备树 | 什么都没写。提 Issue |
-| `Only supported UFS disk geometries …`、`Protected partition N differs …`、`Unrecognized partition layout`、`Unrecognized Android allocation` 等分区表检查 | 分区表被别的工具改过，安装器不认识 | 停止操作，不要自己改分区表，带完整输出提 Issue |
+| `Only supported UFS disk geometries …`、`Protected partition N differs …`、`Unrecognized partition layout`、`Overlapping or out-of-order partitions` 等分区表检查 | 分区表被别的工具改过，安装器不认识 | 停止操作，不要自己改分区表，带完整输出提 Issue |
 | `Bundle was built for a different layout` | `--layout` 和构建时不同 | 用构建时的布局 |
 | `This bundle is for a N-byte macos partition; the plan gives M` | 安装包是按别的容量或分区大小构建的 | 按这台平板重新构建：256 GB 加 `--disk-gib 256`，用过 `--android-gib`、`--linux-gib` 的传同样的值 |
 | `android-gib must be at least 16 GiB`、`linux-gib must be more than the 60 GiB of linux_rootfs`、`The macos partition needs at least 64 GiB`、`No room for …`、`The system disk store needs …` | 分区大小不合规 | 调整 `--android-gib`、`--linux-gib`，并用同样的值重新构建 |

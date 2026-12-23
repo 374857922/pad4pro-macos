@@ -140,6 +140,8 @@ def parse(text):
 
 
 def validate(table):
+    """The kind of layout TABLE has. Its partitions may have been resized since plan() made them: whole GiB, alignment
+    and adjacency are plan()'s, not asked here."""
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
          'Only supported UFS disk geometries (>= 256 GB) are accepted')
     need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
@@ -154,32 +156,17 @@ def validate(table):
     need(last.first <= last.last, 'Overlapping or out-of-order partitions')
     need(last.last <= table.last, 'Partition exceeds the disk')
     tail = table.parts[15:]
-    names = [p.name for p in tail]
-    if not tail:
-        need(data.last == table.last, 'Unrecognized stock userdata length')
-        return 'stock'
-    macos = [ESP_NAME, NVRAM_NAME, MACOS_NAME]
-    need(names in [['linux_rootfs', 'linux_data'], macos, ['linux_rootfs', 'linux_data', *macos]],
-         'Unrecognized partition layout')
-    need(data.size % GIB == 0 and CFG['android_gib'] * GIB <= data.size,
-         'Unrecognized Android allocation')
-    need(tail[0].first == align(data.last + 1) and tail[-1].last == table.last,
-         'Unrecognized layout endpoints')
-    for i, part in enumerate(tail):
+    linux, macos = ['linux_rootfs', 'linux_data'], [ESP_NAME, NVRAM_NAME, MACOS_NAME]
+    kinds = {(): 'stock', tuple(linux): 'linux', tuple(macos): 'macos', (*linux, *macos): 'linux-macos'}
+    kind = kinds.get(tuple(p.name for p in tail))
+    need(kind, 'Unrecognized partition layout')
+    for part in tail:
         need(part.kind == TYPES[part.name], f'Wrong type for {part.name}')
-        need(part.first % ALIGN == 0, f'Unaligned {part.name}')
-        if i:
-            need(part.first == tail[i-1].last + 1, 'Gaps in system allocation')
-    if 'macos_esp' in names:
-        need(table.part('macos_esp').size == GIB, 'Unexpected ESP size')
+    if kind.endswith('macos'):
+        need(table.part(ESP_NAME).size >= GIB, 'Unexpected ESP size')
         need(table.part(NVRAM_NAME).size == CFG['macos_nvram_mib'] * MIB, 'Unexpected NVRAM size')
         need(table.part(MACOS_NAME).size >= CFG['macos_gib'] * GIB, 'Unexpected macOS size')
-    if names == ['linux_rootfs', 'linux_data']:
-        return 'linux'
-    if names[0] == 'linux_rootfs':
-        need(table.part('linux_data').size >= ALIGN * SECTOR, 'Unrecognized three-system allocation')
-        return 'linux-macos'
-    return 'macos'
+    return kind
 
 
 def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
