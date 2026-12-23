@@ -36,9 +36,11 @@ build['boot_arguments'].__globals__['wifi_country'] = lambda output: 'CN'
 hook = runpy.run_path(sys.argv[1] + '/tools/boot-hook.py')
 print(json.dumps({
     'groups': build['driver_groups'](), 'keys': build['driver_versions'](), 'boot': build['boot_board'](),
-    'kernel': build['kernel_version'](), 'stage0': build['stage0_version'](), 'firmware': build['firmware_version'](True),
+    'kernel': build['kernel_version'](), 'stage0': build['stage0_version'](),
+    'stage0 to bootloader': build['stage0_version'](build['stage0_bootloader_flags']()),
+    'firmware': build['firmware_version'](True),
     'arguments': build['boot_arguments'](Path('/none'), True).split(),
-    'device tree': build['boot_device_tree'](Path('/none'), Path('/none')), 'stage0 flags': build['stage0_board_flags'](),
+    'device tree': build['boot_device_tree'](Path('/none'), Path('/none')), 'stage0 flags': build['stage0_bootloader_flags'](),
     'modules': runpy.run_path(sys.argv[1] + '/tools/build-support/collection.py')['MODULES'],
     'programs': [p for p in ('Applications/ErhaiCamera.app/Contents/Info.plist', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-bench')
                  if runpy.run_path(sys.argv[1] + '/tools/build-support/desktop.py')['has_hardware'](p, board['MODULES'])],
@@ -71,7 +73,7 @@ class BoardDirectory(unittest.TestCase):
     def probe(self):
         result = subprocess.run([sys.executable, '-c', PROBE, REPO], env=dict(os.environ, BOARD_DIR=str(self.board)),
                                 stdout=subprocess.PIPE, text=True, check=True)
-        return json.loads(result.stdout)
+        return json.loads(result.stdout.splitlines()[-1])
 
     def test_only_what_the_board_has(self):
         found = self.probe()
@@ -84,16 +86,22 @@ class BoardDirectory(unittest.TestCase):
         self.assertEqual((arguments['sm8750-sleep-wake'], arguments['sm8750-policy-lid']), ('0x1', '0'))
         self.assertEqual(found['boot chain'], {'sdam_offset': 0, 'sdam_stage_offset': 0})
         self.assertIsNone(found['device tree'])
-        self.assertEqual(found['stage0 flags'], '')
         for name in ('sm8750-rtc', 'sm8750-rtc-sdam-offset', 'erhai-reset-cause-sdam', 'erhai-panic-record', 'sm8750-sleep-hall-gpio',
                      'sm8750-sleep-kbd-gpio'):
             self.assertNotIn(name, arguments)
 
-    def test_reboot_to_bootloader_reaches_stage_0(self):
-        toml = self.board / 'board.toml'
-        toml.write_text(toml.read_text().replace('[boot.stage0]\n', '[boot.stage0]\nreboot_to_bootloader = true\n'))
-        self.assertEqual(self.probe()['stage0 flags'], '-DSTAGE0_REBOOT_PPID=0x71u -DSTAGE0_REBOOT_OFFSET=0x48u '
+    def test_a_stage_0_that_resets_to_the_bootloader_is_another_one(self):
+        found = self.probe()
+        self.assertEqual(found['stage0 flags'], '-DSTAGE0_REBOOT_PPID=0x71u -DSTAGE0_REBOOT_OFFSET=0x48u '
                          '-DSTAGE0_REBOOT_SHIFT=0x1u -DSTAGE0_REBOOT_MODE=0x2u')
+        self.assertNotEqual(found['stage0'], found['stage0 to bootloader'])
+
+    def test_the_board_s_boot_arguments_replace_the_desktop_s(self):
+        toml = self.board / 'board.toml'
+        toml.write_text(toml.read_text().replace('[boot]\n', '[boot]\narguments = ["sm8750-sleep=0", "sm8750-dpu-panel=1"]\n'))
+        arguments = self.probe()['arguments']
+        self.assertEqual([a for a in arguments if a.startswith('sm8750-sleep=')], ['sm8750-sleep=0'])
+        self.assertIn('sm8750-dpu-panel=1', arguments)
 
     def test_a_change_to_the_board_changes_its_keys(self):
         before = self.probe()

@@ -1076,6 +1076,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
         args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
         args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1'
+        args = merge_boot_args(args, board['boot'].get('arguments', ()))
     else:
         args = f'-v pstore-console={console:#x} pstore-console-size={config["console_size"]:#x}'
     # A release leaves the debug channel out, so that a device's own boot menu can turn it on (XNU takes the first value).
@@ -1327,27 +1328,26 @@ def graphics(output, inputs):
     graphics_product(output, inputs, 'graphics', items, None, build)
 
 
-def stage0_version():
-    """Stage 0 is compiled from its own directory alone; it takes the board's values from the boot image it starts."""
-    return product_key(PIN['container']['image'], REPO / 'boot/stage0')
+def stage0_version(flags=''):
+    """Stage 0 is compiled from its own directory and the FLAGS of the variant; it takes the board's values from the boot
+    image it starts."""
+    return product_key([PIN['container']['image'], flags], REPO / 'boot/stage0')
 
 
-def stage0_board_flags():
-    """[boot.stage0] reboot_to_bootloader: Stage 0 sets the PMIC's reboot reason, laid out as [boot.menu] says, before anything else."""
-    boot = board_files()['CONFIG']['boot']
-    if not boot['stage0'].get('reboot_to_bootloader'):
-        return ''
-    menu = boot['menu']
+def stage0_bootloader_flags():
+    """Of a Stage 0 that first sets the PMIC's reboot reason, laid out as [boot.menu] says, to the bootloader."""
+    menu = board_files()['CONFIG']['boot']['menu']
     values = dict(PPID=menu['reboot_reason_ppid'], OFFSET=menu['reboot_reason_offset'], SHIFT=menu['reboot_reason_shift'],
                   MODE=menu['reboot_mode_bootloader'])
     return ' '.join(f'-DSTAGE0_REBOOT_{name}={value:#x}u' for name, value in values.items())
 
 
-def stage0(output, inputs):
+def stage0(output, inputs, reboot_to_bootloader=False):
     output.mkdir(parents=True, exist_ok=True)
     target = output / 'stage0.bin'
     stamp = output / '.stage0-version'
-    key = stage0_version()
+    flags = stage0_bootloader_flags() if reboot_to_bootloader else ''
+    key = stage0_version(flags)
     if stamp.is_file() and stamp.read_text() == key and target.is_file():
         print(target)
         return
@@ -1366,7 +1366,7 @@ def stage0(output, inputs):
             '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{work}:/work', '-v', f'{REPO}:/project:ro',
             '-w', '/work', '-e', 'HOME=/work', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
             image, 'make', '-s', '-C', '/project/boot/stage0', 'OUT=/work/stage0', 'CC=clang',
-            f'BOARD_FLAGS={stage0_board_flags()}')
+            f'BOARD_FLAGS={flags}')
         (work / 'stage0/stage0.bin').replace(target)
     stamp.write_text(key)
     pc['store_tree'](cache_root, 'stage0', key, [('stage0.bin', target)])
@@ -1529,6 +1529,8 @@ def main():
     parser.add_argument('--linux-gib', type=int,
                         help='total Linux (linux_rootfs + linux_data) allocation in GiB (default: 50/50 split)')
     parser.add_argument('--esp-files', type=Path, help='bundle: extra shared ESP file tree')
+    parser.add_argument('--reboot-to-bootloader', action='store_true',
+                        help='stage0: every later reset stops in fastboot; for an image that is only started with fastboot boot')
     parser.add_argument('--update-only', action='store_true', help='bundle: package only the files for tools/install update')
     parser.add_argument('--prebuilt', metavar='DIR|URL|auto',
                         help='bundle: use verified prebuilt release archives instead of compiling XNU/drivers/graphics (no Xcode/KDK needed)')
@@ -1588,6 +1590,8 @@ def main():
         parser.error('prebuilt requires --dist DIR')
     if args.target != 'bundle' and (args.esp_files or args.dry_run):
         parser.error('--esp-files and --dry-run require bundle')
+    if args.reboot_to_bootloader and args.target != 'stage0':
+        parser.error('--reboot-to-bootloader requires stage0')
     sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
     data_size = (disk_capacity(args.layout, args.model, disk_sectors=sectors, android_gib=args.android_gib,
                                linux_gib=args.linux_gib) if args.layout else args.disk_size_mib or 102400)
@@ -1684,7 +1688,7 @@ def _dispatch(args, output, inputs, mode, data_size):
         firmware(output, inputs, args.esp)
         return
     if args.target == 'stage0':
-        stage0(output, inputs)
+        stage0(output, inputs, args.reboot_to_bootloader)
         return
     if args.target == 'boot':
         kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'
