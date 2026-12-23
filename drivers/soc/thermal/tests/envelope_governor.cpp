@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Governor.h"
 #include "ThermalEnvelope.h"
+#include "Sm8750Bandwidth.h"
 
 #include <chrono>
 #include <initializer_list>
@@ -622,7 +623,24 @@ void testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp()
 
 #include "registered_callbacks.inc"
 
+// The DRAM steps with a frequency, never falls as it rises, and has an answer past the table.
+void testMemorySteps()
+{
+    CHECK(governor::memoryKbps(0, 0) == 547 * 4000 && governor::memoryKbps(0, 748800) == 547 * 4000 &&
+          governor::memoryKbps(0, 748801) == 1353 * 4000 && governor::memoryKbps(0, 4000000) == 3686 * 4000);
+    CHECK(governor::memoryKbps(1, 614400) == 547 * 4000 && governor::memoryKbps(1, 3513600) == 4224 * 4000 &&
+          governor::memoryKbps(1, 4473600) == 4761 * 4000);
+    for (unsigned d = 0; d < 2; ++d)
+        for (uint32_t khz = 300000; khz < 4500000; khz += 19200)
+            CHECK(governor::memoryKbps(d, khz) <= governor::memoryKbps(d, khz + 19200));
+}
+
 }  // namespace
+
+extern "C" void sm8750_bandwidth(unsigned user, uint32_t average, uint32_t peak)
+{
+    registered_callbacks::reportMemory(user, average, peak);
+}
 
 int main()
 {
@@ -641,6 +659,7 @@ int main()
     testMultiThreadContinuityAndSubordinateInteractiveFloor();
     testUninterruptedQuantumRise();
     testLowPowerCap();
+    testMemorySteps();
     registered_callbacks::testRegisteredQuantum();
     registered_callbacks::testUnregister(false);
     registered_callbacks::testUnregister(true);

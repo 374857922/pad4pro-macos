@@ -25,6 +25,7 @@
 #include <Adreno830OppMax.h>
 #include "A830Idle.h"
 #include "A830Suspend.h"
+#include "Sm8750BandwidthVotes.h"
 #include "A830Trace.h"
 #include "GpuUserClient.h"
 #include "NativeAdrenoFirmware.h"
@@ -1226,7 +1227,7 @@ IOReturn stageSecureCx(Adreno830Device *d,Adreno830Failure *f)
         return refuse(f,A830S2StepCn0,A830ReasonRpmh,d->host.last.step,uint64_t(int64_t(rc)),d->host.last.tcs,kIOReturnIOError);
     adreno830_status_step(A830S2StepDdr);
     const uint32_t kbps=adreno830_ddr_kbps(b->knobs.ddr_boot);
-    rc=Sm8750RpmhHostDdr(&d->host,kbps);
+    rc=Sm8750RpmhHostDdr(&d->host,0,kbps);
     recordTcs(d->host.last);
     if(rc!=Sm8750RpmhOk)
         return refuse(f,A830S2StepDdr,A830ReasonRpmh,d->host.last.step,uint64_t(int64_t(rc)),kbps,kIOReturnIOError);
@@ -1494,7 +1495,7 @@ IOReturn gmuStartOnce(Adreno830Device *d,uint8_t level,uint8_t bus,bool ifpc,Adr
     if(!d->floor_done) {
         adreno830_status_step(A830S5StepDdrFloor);
         if(b->knobs.ddr_floor<b->knobs.ddr_boot) {
-            const int rc=Sm8750RpmhHostDdr(&d->host,adreno830_ddr_kbps(b->knobs.ddr_floor));
+            const int rc=Sm8750RpmhHostDdr(&d->host,0,adreno830_ddr_kbps(b->knobs.ddr_floor));
             if(rc!=Sm8750RpmhOk) {
                 if(fatal)*fatal=true;
                 return refuse(f,A830S5StepDdrFloor,A830ReasonRpmh,d->host.last.step,uint64_t(int64_t(rc)),
@@ -2256,22 +2257,20 @@ uint32_t railVlvl(const Sm8750RpmhArc &arc,uint32_t hlvl) {return hlvl<arc.count
 void idleEvent(A830IdleEvent event)
 {
     const Sm8750RpmhHost &h=g830.host;
-    event.ddrKbps=h.ddr_kbps;
-    event.ddrLevel=0;
-    for(uint8_t level=0;g830.board && level<g830.board->ddr_levels;++level)
-        if(adreno830_ddr_kbps(level)==h.ddr_kbps)event.ddrLevel=level;
+    const Sm8750BandwidthRate ddr=Sm8750Bandwidth().report().sent;
+    event.ddrAverage=ddr.average;event.ddrPeak=ddr.peak;
     event.cxVlvl=h.res?railVlvl(h.res->cx,h.cx_hlvl):0;
     event.mxVlvl=h.res?railVlvl(h.res->mx,h.mx_hlvl):0;
     adreno830_board_idle_event(&event);
 }
 /* From here on the GMU votes what the GPU needs, through the GPU's own RSC. This processor's votes fall from what the boot asked for to what
- * the panel does: its scanout's DDR and the CX that MMCX sits on. No retry: the boot's votes are only dearer. */
-void hostVotesToPanel()
+ * everybody else needs. No retry for the rails: the boot's votes are only dearer. */
+void hostVotesToNeeds()
 {
     Sm8750RpmhHost &h=g830.host;
-    const uint32_t ddr=adreno830_ddr_kbps(gIdle.ddrLevel);
-    int rc=ddr && ddr<h.ddr_kbps?Sm8750RpmhHostDdr(&h,ddr):int(Sm8750RpmhOk);
-    if(!rc)rc=Sm8750RpmhHostRailsIdle(&h,A830PanelRailVlvl);
+    const IOReturn started=Sm8750Bandwidth().start(h.drv2,h.res);
+    int rc=Sm8750RpmhHostRailsIdle(&h,A830HostMxVlvl,A830PanelCxVlvl);
+    if(!rc)rc=started;
     A830IdleEvent e{};e.kind=A830IdleEventFloor;e.result=rc;
     idleEvent(e);
 }
@@ -2336,7 +2335,7 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     const A830DcvsTable table={d->votes.level,d->votes.levels,b->ddr_kbps,b->ddr_levels};
     config.idleWindowMs=gIdle.windowMs;
     gSlumbers={};
-    hostVotesToPanel();
+    hostVotesToNeeds();
     A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsPollFaults,dcvsEverySecond};
     d->tsens_io={nullptr,tsensRead};
     IOReturn r=d->dcvs.init(config,table,d->power_win,d->power_env,ops,&d->power_state,&d->recovery,
@@ -2455,14 +2454,14 @@ bool adreno830_running(void) {return __atomic_load_n(&g830.running,__ATOMIC_ACQU
 
 /* ===== UniXNU-piano: the system suspend (A830Suspend.h, sm8750-gpu-suspend=1) ================================================= */
 namespace {
-/* The host votes as the suspend found them at PreSleep, put back at PostResume (or kOn). */
-struct SuspendSaved {bool valid;uint32_t held,mx,cx,ddr;} gSaved;
+/* The rails as the suspend found them at PreSleep, put back at PostResume (or kOn). */
+struct SuspendSaved {bool valid;uint32_t mx,cx;} gSaved;
 /* (os() here, inside the unnamed namespace: at file scope the kernel's namespace os makes the name ambiguous) */
 void suspendSleepUs(uint32_t us) {os().sleep_us(us);}
 void reportVotes(A830SuspendReport *r,bool after)
 {
     const Sm8750RpmhHost &h=g830.host;
-    const uint32_t ddr=h.held&Sm8750RpmhHeldDdr?h.ddr_kbps:0;
+    const uint32_t ddr=Sm8750Bandwidth().report().sent.peak;
     const uint32_t cx=h.res && (h.held&Sm8750RpmhHeldRails)?railVlvl(h.res->cx,h.cx_hlvl):0;
     const uint32_t mx=h.res && (h.held&Sm8750RpmhHeldRails)?railVlvl(h.res->mx,h.mx_hlvl):0;
     if(after) {r->ddrAfter=ddr;r->cxAfter=cx;r->mxAfter=mx;}
@@ -2499,7 +2498,7 @@ extern "C" int32_t adreno830_suspend_gpu(A830SuspendReport *report)
     return result;
 }
 
-/* Step 2 (PreSleep): the DDR to the keepalive minimum or the display's floor, then the rails (A830Suspend.h). Only with the GPU
+/* Step 2 (PreSleep): the DDR to the keepalive minimum or the display's need, then the rails (A830Suspend.h). Only with the GPU
  * suspended; a failure puts back what went down. */
 extern "C" int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report)
 {
@@ -2510,22 +2509,19 @@ extern "C" int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConf
     if(!config || !g830.power_bound || !h.drv2 || !h.res || !g830.power_state.suspended()) {r->result=kIOReturnNotReady;return r->result;}
     const uint64_t begin=nowUs();
     reportVotes(r,false);
-    gSaved={true,h.held,h.mx_hlvl,h.cx_hlvl,h.ddr_kbps};
-    int rc=Sm8750RpmhOk;
-    if(h.held&Sm8750RpmhHeldDdr) {
-        const uint32_t ddr=A830SuspendDdrKbps(h.ddr_kbps,scanout,adreno830_ddr_kbps(config->ddrFloorLevel));
-        if(ddr!=h.ddr_kbps)rc=Sm8750RpmhHostDdr(&h,ddr);
-    }
+    gSaved={true,h.mx_hlvl,h.cx_hlvl};
+    int rc=Sm8750Bandwidth().park(scanout!=A830ScanoutStopped);
     if(!rc && (h.held&Sm8750RpmhHeldRails)) {
-        const uint32_t vlvl=A830SuspendRailVlvl(config->railVlvl,scanout);
-        const uint32_t mx=A830SuspendRailHlvl(h.res->mx.vlvl,h.res->mx.count,h.mx_hlvl,vlvl);
-        const uint32_t cx=A830SuspendRailHlvl(h.res->cx.vlvl,h.res->cx.count,h.cx_hlvl,vlvl);
+        const uint32_t mx=A830SuspendRailHlvl(h.res->mx.vlvl,h.res->mx.count,h.mx_hlvl,
+                                              A830SuspendRailVlvl(config->railVlvl,scanout,A830HostMxVlvl));
+        const uint32_t cx=A830SuspendRailHlvl(h.res->cx.vlvl,h.res->cx.count,h.cx_hlvl,
+                                              A830SuspendRailVlvl(config->railVlvl,scanout,A830PanelCxVlvl));
         rc=Sm8750RpmhHostRailsSet(&h,mx,cx);
     }
     if(rc) {
         /* What went down comes back (rails first, then the DDR), best effort; the suspend goes on with the votes as they were. */
         (void)Sm8750RpmhHostRailsSet(&h,gSaved.mx,gSaved.cx);
-        if((gSaved.held&Sm8750RpmhHeldDdr) && h.ddr_kbps!=gSaved.ddr)(void)Sm8750RpmhHostDdr(&h,gSaved.ddr);
+        (void)Sm8750Bandwidth().unpark();
         gSaved.valid=false;
         r->rpmh=rc;r->result=kIOReturnIOError;
     }
@@ -2535,7 +2531,7 @@ extern "C" int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConf
     return r->result;
 }
 
-/* Step 3 (PostResume) or 4 (kOn): the rails as found, then the DDR. Nothing to do when nothing went down. */
+/* Step 3 (PostResume) or 4 (kOn): the rails as found, then the DDR as needed now. Nothing to do when nothing went down. */
 extern "C" int32_t adreno830_resume_votes(A830SuspendReport *report)
 {
     A830SuspendReport local{};
@@ -2546,7 +2542,7 @@ extern "C" int32_t adreno830_resume_votes(A830SuspendReport *report)
     const uint64_t begin=nowUs();
     reportVotes(r,false);
     int rc=Sm8750RpmhHostRailsSet(&h,gSaved.mx,gSaved.cx);
-    if(!rc && (gSaved.held&Sm8750RpmhHeldDdr) && h.ddr_kbps!=gSaved.ddr)rc=Sm8750RpmhHostDdr(&h,gSaved.ddr);
+    if(!rc)rc=Sm8750Bandwidth().unpark();
     if(!rc)gSaved.valid=false;
     r->rpmh=rc;r->result=rc?kIOReturnIOError:kIOReturnSuccess;
     r->votesUs=uint32_t(nowUs()-begin);
@@ -2571,14 +2567,11 @@ extern "C" int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report)
     return r->result;
 }
 
-extern "C" void adreno830_host_votes(uint32_t *ddrKbps,uint32_t *cxVlvl,uint32_t *mxVlvl,bool *votesDown)
+extern "C" void adreno830_host_votes(uint32_t *cxVlvl,uint32_t *mxVlvl)
 {
     A830SuspendReport r{};
     reportVotes(&r,true);
-    if(ddrKbps)*ddrKbps=r.ddrAfter;
-    if(cxVlvl)*cxVlvl=r.cxAfter;
-    if(mxVlvl)*mxVlvl=r.mxAfter;
-    if(votesDown)*votesDown=gSaved.valid;
+    *cxVlvl=r.cxAfter;*mxVlvl=r.mxAfter;
 }
 extern "C" const A830RsccSnap *adreno830_last_rscc_snap(void)
 {

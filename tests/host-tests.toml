@@ -465,6 +465,20 @@ c++ -std=c++23 -Wall -Wextra -Werror $flags drivers/soc/gpu/tests/gpu-device.cpp
 ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 '''
 
+[[test]]
+name = "gpu-bandwidth-votes"
+paths = ["drivers/soc/gpu/", "drivers/common/include/Sm8750Bandwidth.h"]
+run = '''
+g=drivers/soc/gpu/Sm8750Gpu
+p=$g/adreno830/platform/sm8750
+mkdir -p "$OUT/host/IOKit"
+echo '#include "GpuHost.h"' > "$OUT/host/IOKit/IOTypes.h"
+flags="-O1 -DADRENO830_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/common/include -I$g/core -I$g/adreno830 -I$p"
+cc -std=c11 $flags -c "$p/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
+c++ -std=c++23 $flags drivers/soc/gpu/tests/bandwidth-votes.cpp "$p/Sm8750BandwidthVotes.cpp" "$OUT/rpmh.o" -pthread -o "$OUT/t"
+ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
+'''
+
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
 [[test]]
 name = "gpu-opp-policy"
@@ -738,9 +752,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "thermal-envelope-governor"
-paths = ["drivers/soc/thermal/"]
+paths = ["drivers/soc/thermal/", "drivers/common/include/Sm8750Bandwidth.h"]
 run = '''
-c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal drivers/soc/thermal/tests/envelope_governor.cpp -o "$OUT/t_env"
+c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -Idrivers/common/include drivers/soc/thermal/tests/envelope_governor.cpp -o "$OUT/t_env"
 "$OUT/t_env"
 c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal drivers/soc/thermal/governor-model.cpp -o "$OUT/t_gov"
 "$OUT/t_gov" >/dev/null

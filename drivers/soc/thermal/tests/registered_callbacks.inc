@@ -95,8 +95,18 @@ void IOSleep(unsigned)
     std::lock_guard<std::mutex> callback(remoteCpu->callback);
 }
 int cpuMode = 2;
+uint32_t memoryPeak[2];
 
 #include "../SchedulerCallbacks.inc"
+
+// sm8750_bandwidth(). Under the domain's lock: no older frequency can be the last one reported.
+void reportMemory(unsigned user, uint32_t average, uint32_t peak)
+{
+    CHECK(user >= SM8750_BANDWIDTH_CPU0 && user <= SM8750_BANDWIDTH_CPU1 && !average);
+    const unsigned d = user - SM8750_BANDWIDTH_CPU0;
+    CHECK(schedState.fcLock[d]->held && peak == governor::memoryKbps(d, schedState.curKhz[d]));
+    memoryPeak[d] = peak;
+}
 
 void Dispatch::startStop()
 {
@@ -267,6 +277,7 @@ void testInputBoost()
     boostInputNow();
     CHECK(hw.mmio == perf.levels[wantPerf].key && hw.mmio1 == prime.levels[wantPrime].key);
     CHECK(schedState.levelChanges[0] == 1 && schedState.levelChanges[1] == 1 && schedState.inputBoosts == 1);
+    CHECK(memoryPeak[0] == 3187 * 4000 && memoryPeak[1] == 3686 * 4000);
     CHECK(tracker.inputBoostFloorKhz(0, clockNow) == governor::kInputBoostFloorPerfKhz);
     CHECK(tracker.inputBoostFloorKhz(1, clockNow) == governor::kInputBoostFloorPrimeKhz);
     CHECK(tracker.domainDemandKhz(1, clockNow, kPerfOpps[0], kPerfOpps[15], 0, 0) == governor::kInputBoostFloorPerfKhz);
@@ -311,7 +322,7 @@ void testDropWithoutIdleAndBackgroundFloorExclusion()
     installed.csw(CONTEXT_SWITCH, 0, clockNow, 0, nullptr, &bgT, nullptr, nullptr);
     clockNow += 1000;
     installed.csw(CONTEXT_SWITCH, 0, clockNow, 0, &bgT, &bg2T, nullptr, nullptr);
-    CHECK(schedState.sched[0].nextLevel < boostLevel);
+    CHECK(schedState.sched[0].nextLevel < boostLevel && memoryPeak[0] < 3187 * 4000);
     CHECK(hw.mmio == perf.levels[schedState.sched[0].nextLevel].key);
 
     // 2. BACKGROUND and UTILITY handoffs/rapid wakes never build burst or request the 1.69 GHz interactive floor.

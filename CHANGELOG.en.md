@@ -15,6 +15,7 @@ This release replaces the graphics driver with a native Metal driver written by 
 - **Starting applications**: an application waits about TODO seconds less for graphics to initialize when it opens.
 - **Long GPU computations**: a computation of more than half a second is no longer taken for a hang and ended; up to 10 seconds are allowed now. When the GPU does hang, only the job at fault ends, and what other applications draw is not affected.
 - **GPU clock**: the clock follows the actual load and the time each frame takes, and no longer stays at its maximum under a light load.
+- **Power**: memory speed and voltage follow what the display and the processor need and no longer stay high; the tablet draws about TODO W less with the screen on and idle, and with the screen off.
 - **Smaller installation**: the boot payload `BOOT.BIN` goes from about 168 MB to about TODO MB.
 - **USB-C peripherals**: USB digital headsets and sound cards, wired iPhones and iPads, and USB serial ports (Arduino, ESP32 and others) work when plugged in. A wired Magic Trackpad works too; thanks to @stmtc233 (#520, #521).
 - **Flashlight**: the logged-in user can run `erhai-torch` directly, without `sudo` (#493).

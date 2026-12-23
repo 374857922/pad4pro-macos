@@ -493,6 +493,7 @@ static void testTiming()
   CHECK(matchMode(dt, true) == -1);
   // CSOT XN242 mode totals and pixel clocks (linux-sm8750 csot_xn242_modes): 3684x2658@120 Hz (1 175 048 kHz), 4292x2480@90 Hz (957 974 kHz).
   CHECK(modeHtotal(kModes[0]) == 3684 && modeVtotal(kModes[0]) == 2658);
+  CHECK(scanoutKbps(kModes[0]) == 5193179);   // Linux's vote for the same panel at 120 Hz
   CHECK(uint64_t(modeHtotal(kModes[0])) * modeVtotal(kModes[0]) * 120 / 1000 == 1175048);
   CHECK(modeHtotal(kModes[1]) == 4292 && modeVtotal(kModes[1]) == 2480);
   CHECK(uint64_t(modeHtotal(kModes[1])) * modeVtotal(kModes[1]) * 90 / 1000 == 957974);

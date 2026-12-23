@@ -58,6 +58,7 @@ extern "C" uint64_t erhai_gpu_irq_diagnostic(unsigned);
 #include "A830Recovery.h"
 #include "GpuFrame.h"
 #include "GpuUserClient.h"
+#include "Sm8750BandwidthVotes.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include "FrameTrace.h"               // erhai: machdep.erhai_trace_gpu_on, the frame timeline ring (off by default)
 extern "C" ErhaiTraceRing erhai_trace_gpu;
@@ -585,35 +586,14 @@ __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)
 }
 }  // namespace
 
-// The display's DDR floor level as the idle policy computed it (5 on piano): the suspend keeps it while the panel still scans.
-namespace {
-uint8_t gDisplayFloorLevel = 5;
-}  // namespace
-
-// The idle GPU (adreno830/A830Idle.h):
-//   sm8750-gpu-idle-ms=<ms> (4000, 100..60000): quiet this long -> slumber;
-//   sm8750-gpu-idle-ddr=<level> (the scanout's: twice the panel's read rate at 120 Hz, from the boot framebuffer): the panel's DDR bus level.
+// The idle GPU (adreno830/A830Idle.h): sm8750-gpu-idle-ms=<ms> (4000, 100..60000): quiet this long -> slumber.
 extern "C" void adreno830_board_idle(A830IdleConfig *config)
 {
   if (!config) return;
   // 4 s quiet window avoids slumber/wake churn between interactive taps while still slumbering before idle_power's 5 s settle (A830Idle.h).
   const uint32_t ms = bootArg("sm8750-gpu-idle-ms", 4000);
   config->idleMs = ms < 100 ? 100 : ms > 60000 ? 60000 : ms;
-  // The scanout: the GOP framebuffer the panel reads from DDR at ABL's 120 Hz (NativeGopDisplay copies frames into it).
-  const Adreno830Board *board = sm8750_a830_board();
-  PE_Video video = {};
-  uint32_t width = 3200, height = 2136, scanout = 0;
-  if (IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess && video.v_width && video.v_height) {
-    width = uint32_t(video.v_width);
-    height = uint32_t(video.v_height);
-  }
-  uint8_t floor = board && board->ddr_kbps ? A830IdleScanoutLevel(board->ddr_kbps, board->ddr_levels, width, height, 4, 120, 2000, &scanout) : 5;
-  const uint32_t asked = bootArg("sm8750-gpu-idle-ddr", 0xff);
-  if (asked != 0xff && board && asked < board->ddr_levels) floor = uint8_t(asked);
-  config->ddrLevel = floor;
-  gDisplayFloorLevel = floor;   // the system suspend's display floor too (A830Suspend.h)
-  gpuLine("idle: slumber after %u ms; DDR level %u (%u MB/s) for the %ux%u scanout (%u MB/s at 120 Hz)", config->idleMs, floor,
-          board && board->ddr_kbps && floor < board->ddr_levels ? board->ddr_kbps[floor] / 1000 : 0, width, height, scanout / 1000);
+  gpuLine("idle: slumber after %u ms", config->idleMs);
 }
 
 extern "C" void adreno830_board_idle_event(const A830IdleEvent *e)
@@ -621,16 +601,16 @@ extern "C" void adreno830_board_idle_event(const A830IdleEvent *e)
   if (!e) return;
   switch (e->kind) {
   case A830IdleEventSlumber:
-    gpuLine("idle -> slumber after %llu ms quiet (#%u, entry %u us); votes CX %#x MX %#x DDR level %u (%u MB/s)",
-            (unsigned long long)e->ms, e->count, e->us, e->cxVlvl, e->mxVlvl, e->ddrLevel, e->ddrKbps / 1000);
+    gpuLine("idle -> slumber after %llu ms quiet (#%u, entry %u us); votes CX %#x MX %#x DDR %u MB/s, %u in each channel",
+            (unsigned long long)e->ms, e->count, e->us, e->cxVlvl, e->mxVlvl, e->ddrAverage / 1000, e->ddrPeak / 1000);
     break;
   case A830IdleEventWake:
     gpuLine("wake after %llu ms asleep (#%u): the wake took %u.%03u ms (what the first submission waited)", (unsigned long long)e->ms,
             e->count, e->us / 1000, e->us % 1000);
     break;
   case A830IdleEventFloor:
-    gpuLine("idle: the boot's votes %s (rpmh %d): DDR level %u (%u MB/s), CX %#x MX %#x; the GMU votes the GPU's own",
-            e->result ? "could not drop" : "went to the panel's", e->result, e->ddrLevel, e->ddrKbps / 1000, e->cxVlvl, e->mxVlvl);
+    gpuLine("idle: the boot's votes %s (rpmh %d): DDR %u MB/s, %u in each channel, CX %#x MX %#x; the GMU votes the GPU's own",
+            e->result ? "could not drop" : "went to what is needed", e->result, e->ddrAverage / 1000, e->ddrPeak / 1000, e->cxVlvl, e->mxVlvl);
     break;
   case A830IdleEventSummary:
     gpuLine("idle last %llu s: slumbers %u, wakes %u, longest wake %u.%03u ms", (unsigned long long)(e->ms / 1000), e->slumbers, e->wakes,
@@ -1023,6 +1003,33 @@ int sysctlGpuMemory(struct sysctl_oid *,void *,int,struct sysctl_req *req)
   IOFreeData(text,kBytes);
   return error;
 }
+// machdep.sm8750_bandwidth: who needs how much of the DRAM and what is voted for it (Sm8750Bandwidth.h), and the rails' votes.
+int sysctlBandwidth(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+  if(req->newptr)return EPERM;
+  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","cpu0","cpu1"};
+  Sm8750BandwidthVotes &votes=Sm8750Bandwidth();
+  const Sm8750BandwidthVotes::Report r=votes.report();
+  uint32_t cx=0,mx=0;
+  adreno830_host_votes(&cx,&mx);
+  char text[320];
+  int used=snprintf(text,sizeof text,"voted %u MB/s, %u in each channel%s; raised %u, lowered %u, failed %u; CX %#x MX %#x\n",r.sent.average/1000,
+                    r.sent.peak/1000,r.parked?" (asleep)":"",r.raised,r.lowered,r.failed,cx,mx);
+  for(unsigned user=0;user<SM8750_BANDWIDTH_USERS;++user) {
+    const Sm8750BandwidthRate need=votes.needOf(user);
+    used+=snprintf(text+used,sizeof text-size_t(used),"%s %u MB/s, %u in each channel\n",names[user],need.average/1000,need.peak/1000);
+  }
+  return SYSCTL_OUT(req,text,size_t(used)+1);
+}
+void registerBandwidth()
+{
+  static struct sysctl_oid oid;
+  oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
+  oid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
+  oid.oid_name="sm8750_bandwidth";oid.oid_handler=sysctlBandwidth;oid.oid_fmt="A";
+  oid.oid_descr="who needs how much of the DRAM, and the votes for it";
+  oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
+}
 // ---- the boost floor (sm8750-gpu-boost, machdep.sm8750_gpu_boost) ----------------------------------------------------------------
 volatile uint32_t gBoostEnabled;   // sm8750-gpu-boost=1 at start; machdep.sm8750_gpu_boost 0/1 at run time
 uint32_t gBoostArg;                // sm8750-gpu-boost=1 on the command line (never changes)
@@ -1339,7 +1346,7 @@ void votesDown()
   if (result == kIOReturnSuccess)
     sm8750_a830_note("gpu suspend: votes down in %u us (scanout %s%s): DDR %u -> %u MB/s%s, CX %#x -> %#x, MX %#x -> %#x%s", r.votesUs,
                     scanoutName(scanout), waited ? " after waiting for the panel" : "", r.ddrBefore / 1000, r.ddrAfter / 1000,
-                    r.ddrAfter ? " (the display's floor)" : " (keepalive minimum)", r.cxBefore, r.cxAfter, r.mxBefore, r.mxAfter,
+                    r.ddrAfter ? " (the display's)" : " (keepalive minimum)", r.cxBefore, r.cxAfter, r.mxBefore, r.mxAfter,
                     r.cxAfter ? "" : " (the rails' votes gone)");
   else
     sm8750_a830_note("gpu suspend: votes NOT lowered (rpmh %d, %#x): put back as they were; the GPU stays down", r.rpmh, unsigned(result));
@@ -1466,7 +1473,7 @@ void suspendConfigure(unsigned level)
   A830SuspendConfig &c = gSuspendConfig;
   c = A830SuspendConfig{};
   c.enabled = level >= 2 && bootArg("sm8750-gpu-suspend", 0) == 1;
-  // Default 0 when scanout is verified stopped (A830SuspendRailVlvl still enforces NOM_L1 0x140 while scanout runs/unknown).
+  // 0 once the scanout is known stopped (A830SuspendRailVlvl).
   c.railVlvl = bootArg("sm8750-gpu-suspend-rails", 0);
   c.eagerWake = bootArg("sm8750-gpu-suspend-wake", 1) != 0;
   const uint32_t bound = bootArg("sm8750-gpu-suspend-wake-ms", 100);
@@ -1482,15 +1489,14 @@ void suspendJoin()
 {
   if (!gSuspendConfig.enabled || !gService || gJoined) return;
   while (!__atomic_load_n(&gStartDone, __ATOMIC_ACQUIRE)) IOSleep(10);   // start() always ends with it set
-  gSuspendConfig.ddrFloorLevel = gDisplayFloorLevel;
   gPmCall = thread_call_allocate_with_options(pmWork, nullptr, THREAD_CALL_PRIORITY_KERNEL_HIGH, 0);
   gJoined = true;
   const IOReturn r = sm8750power::join(gService);
   sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1: %s the power tree (%#x): kOff waits for the GPU to be quiet, then the full slumber; "
-                  "PreSleep: DDR to the keepalive minimum (the display's floor, level %u, while it scans), CX/MX to %#x%s; PostResume "
+                  "PreSleep: DDR to the keepalive minimum (the display's need while it scans), CX/MX to %#x%s; PostResume "
                   "puts them back; kOn %s (bound %u ms)", r == kIOReturnSuccess ? "joined" : "COULD NOT JOIN", unsigned(r),
-                  gSuspendConfig.ddrFloorLevel, gSuspendConfig.railVlvl,
-                  gSuspendConfig.railVlvl ? " (at least NOM_L1 while the panel scans)" : " (the votes gone; NOM_L1 while the panel scans)",
+                  gSuspendConfig.railVlvl,
+                  gSuspendConfig.railVlvl ? " (at least the panel's while it scans)" : " (the votes gone; the panel's while it scans)",
                   gSuspendConfig.eagerWake ? "wakes the GPU" : "opens the gate (the first submission wakes it)", gSuspendConfig.wakeBoundMs);
   if (r != kIOReturnSuccess) gJoined = false;
   suspendPublish();
@@ -1637,6 +1643,7 @@ bool Sm8750Gpu::start(IOService *provider)
   gService = this;
   registerGpuMemory();
   registerGpuBoost();
+  registerBandwidth();
   registerGpuBusy();
   gBoostArg = bootArg("sm8750-gpu-boost", 0) == 1 ? 1u : 0u;
   __atomic_store_n(&gBoostEnabled, gBoostArg, __ATOMIC_RELEASE);

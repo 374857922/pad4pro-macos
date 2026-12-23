@@ -1182,8 +1182,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         gpu = board['gpu']
         if gpu['mapped_cap_mib']:
             args += f' sm8750-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
-        args += (f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
-                 f' sm8750-gpu-idle-ddr={gpu["idle_ddr_level"]}')
+        args += f' sm8750-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}'
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
         args += ' erhai-backlight=2 sm8750-rotate=3 native-gop-display-builtin=1 erhai-buttons=1 sm8750-cpuidle=2'

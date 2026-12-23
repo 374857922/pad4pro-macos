@@ -609,8 +609,6 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
 # to 75% of physical RAM (leaving >= 2 GiB for XNU) across 8/12/16 GB SKUs; render_reserve_mib reserves memory for WindowServer.
 mapped_cap_mib = 0
 render_reserve_mib = 1536
-# The host's DDR bus level for the panel (sm8750-gpu-idle-ddr): 3392x2400 at 120 Hz over two DSI links underruns below level 8.
-idle_ddr_level = 8
 
 # 512 GB stock geometry; prepare-dualboot.py at the installer source pin. Where super ends, and userdata starts, is the
 # model's ([[variants]]). Existing userdata is deliberately not moved to a new alignment.

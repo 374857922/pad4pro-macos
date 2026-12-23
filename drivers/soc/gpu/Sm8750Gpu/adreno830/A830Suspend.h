@@ -12,10 +12,10 @@
  *      stays asleep: no submission, touch, screen or IFPC wake until step 4 (A830PowerState::suspend).
  *   2. the platform sleep action (IOCPUSleepKernel's PreSleep, after every driver of the power tree acknowledged its kOff): the
  *      host votes, under the DRV-2 lock (Sm8750RpmhWriteActive): the DDR (SH0, MC0, ACV)
- *      to the keepalive minimum, or to the display's floor while the panel is still scanning out, then CX and MX to railVlvl
- *      (0: hlvl 0, the votes gone; never below the lit panel's NOM_L1 while it scans; never above what is held). These host
- *      votes are the only HLOS votes for CX, MX and the DDR on this system (UFS, the display and the CPU have none of their own),
- *      which is why they wait for PreSleep and why the rails' default is NOM_L1 (A830PanelRailVlvl) and 0 only on request. CN0 stays (the CPU's config-NoC keepalive; only a SLEEP set drops it).
+ *      to the keepalive minimum, or to the display's need while the panel is still scanning out, then CX and MX to railVlvl
+ *      (0: hlvl 0, the votes gone; never below what the lit panel needs while it scans, A830PanelCxVlvl and A830HostMxVlvl; never above
+ *      what is held). These host votes are the only HLOS votes for CX, MX and the DDR on this system, which is why they wait for
+ *      PreSleep and why the rails go to 0 only on request. CN0 stays (the CPU's config-NoC keepalive; only a SLEEP set drops it).
  *   3. the platform wake action (PostResume, before any driver's kOn): the rails back to what was held, then the DDR.
  *   4. kOn: the votes again if step 3 did not run or failed, the gate open and, with eagerWake, the GPU woken at once (its first
  *      frame then waits for nothing; the wake's time is reported against wakeBoundMs).
@@ -30,26 +30,16 @@ enum A830Scanout : uint8_t {A830ScanoutUnknown,A830ScanoutRunning,A830ScanoutSto
 struct A830SuspendConfig {
     bool enabled=false;          /* sm8750-gpu-suspend=1 */
     uint32_t railVlvl=0x140;     /* sm8750-gpu-suspend-rails: host CX/MX while suspended (RPMh vlvl); 0: the rails' votes gone */
-    uint8_t ddrFloorLevel=5;     /* the display's DDR floor while it scans (sm8750-gpu-idle-ddr's level) */
     bool eagerWake=true;         /* sm8750-gpu-suspend-wake: wake the GPU in kOn (0: the first submission wakes it) */
     uint32_t wakeBoundMs=100;    /* sm8750-gpu-suspend-wake-ms: a wake slower than this is reported as over the bound */
     uint32_t displayWaitMs=300;  /* PreSleep: how long to wait for Sm8750Dpu's panel sleep to finish (it runs on its own thread) */
     uint32_t failTest=0;         /* sm8750-gpu-suspend-fail-test=N: suspend N counts as a failed entry, the GPU untouched (a test) */
 };
 
-/* The DDR vote while suspended: 0 kBps (Sm8750RpmhHostDdr's keepalive minimum: SH0/MC0 x = y = 1, ACV off) once the scanout
- * stopped; else the display's floor, never above what is held (a held vote below the floor stays). */
-static inline uint32_t A830SuspendDdrKbps(uint32_t heldKbps,uint8_t scanout,uint32_t floorKbps)
+/* A rail's RPMh level while suspended: the configured one, but at least the lit panel's while the scanout is not known stopped. */
+static inline uint32_t A830SuspendRailVlvl(uint32_t railVlvl,uint8_t scanout,uint32_t panelVlvl)
 {
-    if(scanout==A830ScanoutStopped)return 0;
-    return floorKbps && floorKbps<heldKbps?floorKbps:heldKbps;
-}
-
-/* The rails' RPMh level while suspended: the configured one, but at least the lit panel's while the scanout is not known stopped. */
-static inline uint32_t A830SuspendRailVlvl(uint32_t railVlvl,uint8_t scanout)
-{
-    if(scanout==A830ScanoutStopped)return railVlvl;
-    return railVlvl>A830PanelRailVlvl?railVlvl:A830PanelRailVlvl;
+    return scanout==A830ScanoutStopped || railVlvl>panelVlvl?railVlvl:panelVlvl;
 }
 
 /* The hlvl of one ARC (its vlvl table, `count` levels) for `vlvl`: 0 for vlvl 0 (the vote gone), else the first level reaching
@@ -163,7 +153,7 @@ static inline void A830CxWakeCarry(const A830CxWakeReading &last,A830CxWakeReadi
     next->prevValid=true;
 }
 
-/* One step's evidence (the orchestrator fills it; the board prints it). Rails as RPMh vlvl, DDR in kBps. */
+/* One step's evidence (the orchestrator fills it; the board prints it). Rails as RPMh vlvl, DDR in kBps of each channel. */
 struct A830SuspendReport {
     int32_t result;              /* IOReturn of the step */
     int32_t rpmh;                /* Sm8750Rpmh status of a failed vote (0 none) */
@@ -185,8 +175,8 @@ int32_t adreno830_suspend_gpu(A830SuspendReport *report);
 int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
 int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);
-/* The host votes as held now (for lines; vlvl and kBps), and whether a suspend's votes are down. */
-void adreno830_host_votes(uint32_t *ddrKbps,uint32_t *cxVlvl,uint32_t *mxVlvl,bool *votesDown);
+/* The rails' votes as held now (vlvl). */
+void adreno830_host_votes(uint32_t *cxVlvl,uint32_t *mxVlvl);
 const struct A830RsccSnap *adreno830_last_rscc_snap(void);
 #ifdef __cplusplus
 }
