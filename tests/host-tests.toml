@@ -991,6 +991,11 @@ paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-buil
 run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
+name = "build-keys"
+paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/", "boards/", "boot/", "drivers/", "firmware/", "userland/"]
+run = "python3 tests/build/test_build_keys.py"
+
+[[test]]
 name = "gop-shot"
 paths = ["userland/gop-shot/"]
 run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/gop-shot userland/gop-shot/tests/gop_shot_host.c -o $OUT/t && $OUT/t"

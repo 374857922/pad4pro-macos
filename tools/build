@@ -266,7 +266,8 @@ def usb_version():
     for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power'):
         for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/wifi/board-header.py'):
+    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
+                 REPO / 'drivers/soc/wifi/board-header.py'):
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -293,7 +294,7 @@ def backlight_version():
     display_root = REPO / 'drivers/soc/display'
     files += [p for p in sources(display_root) if 'tests' not in p.relative_to(display_root).parts]
     files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
-              REPO / 'drivers/soc/frametrace/FrameTrace.h']
+              REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h']
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -339,7 +340,6 @@ def power_version():
     for root in (REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger'):
         files += [p for p in sources(root)
                   if 'tests' not in p.relative_to(root).parts and p.suffix in ('.cpp', '.c', '.h', '.json', '.py')]
-    files.append(REPO / 'drivers/common/tlmm/Sm8750TlmmIrq.h')
     state.update(audio_tools()['compiler_inputs']('power'))
     for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -359,7 +359,7 @@ def thermal_version():
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
     state.update(json.dumps(board, sort_keys=True).encode())
     for path in sources(REPO / 'drivers/soc/thermal'):
-        if path.suffix in ('.cpp', '.h', '.json', '.py'):
+        if path.suffix in ('.cpp', '.h', '.inc', '.json', '.py'):
             state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -380,7 +380,7 @@ def video_version():
     state.update(audio_tools()['compiler_inputs']('video'))
     video = REPO / 'drivers/soc/video'
     files = [p for p in sources(video) if 'tests' not in p.relative_to(video).parts and p.suffix != '.license']
-    for path in files:
+    for path in [REPO / 'drivers/soc/gpu/GpuFrame.h', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -1130,7 +1130,7 @@ def boot_parts_version():
     product_cache_tools()['hash_paths'](state, REPO, [
         REPO / 'tools/boot-build-kc.py', REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c',
         REPO / 'boot/diagnostic', REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml',
-        REPO / 'boards/erhai/erhai.dts', REPO / 'boot/adt/dts'])
+        REPO / 'boards/erhai/erhai.dts', REPO / 'boards/erhai/PanelReset.h', REPO / 'boot/adt/dts'])
     return state.hexdigest()
 
 
@@ -1342,6 +1342,7 @@ def graphics_versions(*, image=''):
     backend = key(*mesa, metal / 'backend', REPO / 'drivers/soc/gpu/Sm8750Gpu/gpu_abi.h')
     compiler = key(*mesa, REPO / 'pins/metal-compiler.lock.toml', support / 'metal_compiler.py', metal / 'compiler')
     graphics = key(support / 'graphics.py', support / 'metal_driver.py', metal / 'driver', metal / 'shader_abi.h',
+                   REPO / 'drivers/common/include/SurfacePixels.h',
                    REPO / 'userland/firmware-loader', REPO / 'userland/metal-probe', after=[backend, compiler])
     return {'metal-backend': backend, 'metal-compiler': compiler, 'graphics': graphics}
 
