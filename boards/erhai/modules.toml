@@ -22,6 +22,7 @@ modules = ["ErhaiBacklight"]
 
 [group.touch]
 modules = ["ErhaiTouch"]
+uses = ["drivers/common/touch"]
 firmware = ["novatek/nt36536-xn242.bin"]
 
 [group.keyboard]

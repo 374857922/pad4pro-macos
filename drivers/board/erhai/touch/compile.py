@@ -10,6 +10,7 @@ here = Path(__file__).resolve().parent
 drivers = runpy.run_path('/project/tools/build-support/drivers.py')
 include = drivers['INCLUDE']
 include.mkdir(parents=True, exist_ok=True)
-subprocess.run([sys.executable, here / 'board-header.py', drivers['BOARD']['TOML'], include / 'TouchBoard.h'], check=True)
-drivers['compile_driver']('ErhaiTouch', [here / 'Nt36536.cpp'], [include], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'],
-                          here / 'ErhaiTouch.json')
+common = drivers['DRIVERS'] / 'common/touch'
+subprocess.run([sys.executable, common / 'board-header.py', drivers['BOARD']['TOML'], include / 'TouchBoard.h'], check=True)
+drivers['compile_driver']('ErhaiTouch', [here / 'Nt36536.cpp', common / 'TouchScreen.cpp'], [include, common],
+                          ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], here / 'ErhaiTouch.json')

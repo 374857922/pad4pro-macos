@@ -2,7 +2,8 @@
 // Host unit tests for the NT36536 display sleep/wake, cascade firmware reload,
 // and edge-latched GPIO162 state machine (including regression coverage for
 // resting-low GPIO162 with bias-disable per sm8750-erhai.dts).
-#include "ErhaiTouchWake.h"
+#include "Nt36536Frame.h"
+#include "TouchWake.h"
 #include <assert.h>
 #include <stdint.h>
 
@@ -82,6 +83,7 @@ struct FakeTouchHw {
 int main()
 {
     using namespace erhaitouch;
+    using namespace sm8750touch;
 
     // 1. Boot signature & recovery frame verification.
     {
@@ -106,7 +108,6 @@ int main()
     {
         FakeTouchHw hw;
         TouchWakeMachine m;
-        m.expectedFwVer = 0x12;
 
         // Sleep: masks IRQ, returns bounded 60 s idle wait, zero SPI reads while asleep.
         assert(m.step(hw, true, true) == kAsleepWaitMs);

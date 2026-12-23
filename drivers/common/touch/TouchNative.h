@@ -4,19 +4,19 @@
 //
 // Native direct-touch slot router: maps tracked contacts onto the eight HID Finger collections of
 // TouchScreenHid.h (Contact Identifier = slot + 1), handles clean lifts, palm cancellation (Tip + Untouch
-// followed by release, blocked until every contact lifts), and recovery cancellation in landscape panel
+// followed by release, blocked until every contact lifts), and recovery cancellation in the panel's own
 // axes (rotated by BackBoard via displayUUID).
-#ifndef ERHAI_TOUCH_NATIVE_H
-#define ERHAI_TOUCH_NATIVE_H
+#ifndef SM8750_TOUCH_NATIVE_H
+#define SM8750_TOUCH_NATIVE_H
 #include <stdint.h>
 #include "TouchScreenHid.h"
 
-namespace erhaitouch {
+namespace sm8750touch {
 
 struct NativeContact {
   uint8_t id;
   bool palm;
-  int32_t x, y;        // landscape panel pixels
+  int32_t x, y;        // in the panel's own axes, on the scale nativeUpdate() is given
 };
 
 enum class NativeSlotState : uint8_t { free, touching, lifting };
@@ -173,5 +173,5 @@ inline void nativeUpdate(NativeRouter &r, const NativeContact *c, unsigned n, in
   if (send) detail::nativeEmit(r, o, out);
 }
 
-}  // namespace erhaitouch
+}  // namespace sm8750touch
 #endif

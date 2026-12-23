@@ -56,7 +56,7 @@
       ]
     },
     {
-      "class": "ErhaiTouchScreenHID",
+      "class": "Sm8750TouchScreen",
       "base": "IOHIDDevice",
       "base_kext": "com.apple.iokit.IOHIDFamily",
       "slots": 334,

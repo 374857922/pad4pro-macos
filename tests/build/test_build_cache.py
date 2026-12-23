@@ -761,7 +761,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         t0 = build_mod['board_driver_version']('touch')
-        p = repo / 'drivers/board/erhai/touch/board-header.py'
+        p = repo / 'drivers/common/touch/board-header.py'
         p.write_text(p.read_text() + '\n# touch test\n')
         self.assertNotEqual(build_mod['board_driver_version']('touch'), t0)
 

@@ -113,6 +113,7 @@ private:
 class OSNumber : public OSObject {
 public:
 	explicit OSNumber(uint32_t v) : value_(v) {}
+	static OSNumber *withNumber(uint64_t v, unsigned) { return new OSNumber(uint32_t(v)); }
 	uint32_t unsigned32BitValue() const { return value_; }
 
 private:
@@ -122,6 +123,7 @@ private:
 class OSString : public OSObject {
 public:
 	explicit OSString(const char *s) : value_(s ? s : "") {}
+	static OSString *withCString(const char *s) { return new OSString(s); }
 	const char *getCStringNoCopy() const { return value_.c_str(); }
 
 private:
@@ -132,6 +134,7 @@ class OSDictionary : public OSObject {
 public:
 	explicit OSDictionary(std::string cls) : cls_(std::move(cls)) {}
 	const std::string &matchedClass() const { return cls_; }
+	OSObject *getObject(const char *) const { return nullptr; }
 
 private:
 	std::string cls_;
@@ -199,6 +202,19 @@ public:
 
 	const std::string &className() const { return cls_; }
 
+	struct MetaClass {
+		const char *name;
+		const char *getClassName() const { return name; }
+	};
+	const MetaClass *getMetaClass() const
+	{
+		meta_.name = cls_.c_str();
+		return &meta_;
+	}
+
+	IOService *getProvider() const { return provider_; }
+	void setProvider(IOService *provider) { provider_ = provider; }
+
 	void setProp(const char *key, OSObject *obj)
 	{
 		auto it = props_.find(key);
@@ -214,6 +230,12 @@ public:
 	bool setProperty(const char *key, const char *value)
 	{
 		setProp(key, new OSString(value));
+		return true;
+	}
+
+	bool setProperty(const char *key, bool value)
+	{
+		setProp(key, new OSBoolean(value));
 		return true;
 	}
 
@@ -314,6 +336,8 @@ public:
 
 private:
 	std::string cls_;
+	mutable MetaClass meta_{};
+	IOService *provider_ = nullptr;
 	std::map<std::string, OSObject *> props_;
 	std::vector<host_iokit::InterestReg *> interests_;
 };

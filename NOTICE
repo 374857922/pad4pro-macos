@@ -246,15 +246,16 @@ Native storage, input and thermal adaptations
   db63836a (BSD-2-Clause-Patent).
   GPU input tables follow this revision's generator; stock firmware is bundled.
   UniXNU-xiaomipad8pro (Leo Zhang), ba3f4c833e93e47a319d8a6668f6b2baf06d4311,
-  BSD-2-Clause-Patent: drivers/board/erhai/touch/TouchScreenHid.h,
-  TouchNative.h and TouchInject.h adapt package/PianoTouch/{TouchScreenHid.h,
-  TouchNative.h,TouchInject.h} to the Erhai panel geometry from
-  boards/erhai/board.toml, ErhaiTouchScreenHID and direct landscape contact
-  coordinates; drivers/board/erhai/touch/Nt36536.cpp and ErhaiTouch.json adapt
-  the native touch screen IOHIDDevice publication, displayUUID forwarding,
-  read-only machdep.erhai_touch_native status and dev-only
-  machdep.erhai_touch_inject playback from
-  package/PianoTouch/PianoTouch.cpp and tooling/k27/kext/PianoTouch.json.
+  BSD-2-Clause-Patent: drivers/common/touch/TouchScreenHid.h and
+  TouchNative.h and drivers/board/erhai/touch/TouchInject.h adapt
+  package/PianoTouch/{TouchScreenHid.h,TouchNative.h,TouchInject.h} to panel
+  geometry from board.toml and contact coordinates in the panel's own axes;
+  drivers/common/touch/TouchScreen.cpp and TouchScreen.h adapt the native
+  touch screen IOHIDDevice publication and displayUUID forwarding, and
+  drivers/board/erhai/touch/Nt36536.cpp and ErhaiTouch.json the read-only
+  machdep.erhai_touch_native status and dev-only machdep.erhai_touch_inject
+  playback, of package/PianoTouch/PianoTouch.cpp and
+  tooling/k27/kext/PianoTouch.json.
   drivers/board/erhai/touch/tests/native-touch.cpp adapts the HID descriptor,
   router and injection host tests of package/PianoTouch/tests/touch_native_host.cpp.
   xuqian-git/UniXNU-erhai (qian), c18858bb442308cd6ed5dcf8539fb82e8ecb8fb1,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host unit tests for TouchDisplaySync.h + sm8750display::Follow:
 // verifies late NativeGopDisplay publication, invalid UUID rejection, and synchronized
-// displayUUID updates on both ErhaiTouchScreenHID and its child IOHIDEventService.
+// displayUUID updates on both the touch screen and its child IOHIDEventService.
 #include <Sm8750DisplayFollow.h>
 #include "TouchDisplaySync.h"
 #include <assert.h>
@@ -24,7 +24,7 @@ struct TouchHarness {
     IOLock *lock = nullptr;
     IOService *screen = nullptr;
     IOService *eventService = nullptr;
-    erhaitouch::DisplayUuidLatch latch{};
+    sm8750touch::DisplayUuidLatch latch{};
     sm8750display::Follow follow{};
     int kicks = 0;
     int screenUpdates = 0;
@@ -52,7 +52,7 @@ struct TouchHarness {
             uuidOnService = 1;
             return;
         }
-        const int st = erhaitouch::updateScreenDisplayUuid(screen, eventService, uuid);
+        const int st = sm8750touch::updateScreenDisplayUuid(screen, eventService, uuid);
         if (st >= 0) uuidOnService = st;
         ++screenUpdates;
     }

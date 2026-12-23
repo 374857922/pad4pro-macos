@@ -6,7 +6,7 @@
 
 namespace {
 
-using namespace erhaitouch;
+using namespace sm8750touch;
 
 struct MockSpiSlave {
     bool clk = false;

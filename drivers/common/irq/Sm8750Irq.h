@@ -149,7 +149,7 @@ struct MissGuard {
 constexpr MissGuard missGuard(uint32_t limit) { return MissGuard{limit, 0, 0, false}; }
 
 // The longest wait of a thread whose interrupt or kick may come at any time: once a minute it looks anyway, so one that got lost never
-// parks it for good. The minute of the wake-up line, as ErhaiTouchWake.h's kActiveIdleWaitMs.
+// parks it for good. The minute of the wake-up line, as TouchWake.h's kActiveIdleWaitMs.
 constexpr uint32_t kLongestWaitMs = 60000;
 
 // The earliest of a loop's deadlines, in ms of any clock (0: none).

@@ -2,10 +2,10 @@
 #pragma once
 #include <stdint.h>
 
-namespace erhaitouch {
+namespace sm8750touch {
 
 // Compute minimum cntvct_el0 ticks for one SPI Mode 0 half-cycle (+1 tick guarantees >= halfCycleNs
-// across counter tick boundaries; same formula as commit abbf51fc, spiMaxHz from ErhaiBoard.h).
+// across counter tick boundaries).
 inline uint64_t spiHalfCycleTicks(uint64_t cntfrqHz, unsigned spiMaxHz) {
     if (!cntfrqHz || !spiMaxHz) return 2ULL;
     const uint64_t halfCycleNs = (500000000ULL + spiMaxHz - 1ULL) / spiMaxHz;
@@ -51,4 +51,4 @@ inline uint8_t spiReadByte(Ops &ops) {
     return rx;
 }
 
-}  // namespace erhaitouch
+}  // namespace sm8750touch

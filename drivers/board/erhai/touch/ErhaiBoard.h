@@ -4,7 +4,6 @@
 #pragma once
 #include <stdint.h>
 namespace erhai {
-constexpr uint32_t tlmm = 0xf100000, stride = 0x1000;
 constexpr unsigned miso = 48, mosi = 49, clk = 50, cs = 51, irq = 162;
 constexpr unsigned panelReset = 98, spiMaxHz = 12000000;
 constexpr int width = 2400, height = 3392;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026, Leo Zhang. All rights reserved.
 // Origin: lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311 (package/PianoTouch/TouchScreenHid.h)
-// Adapted for OnePlus Pad 2 Pro (erhai): board-generated physical panel dimensions from boards/erhai/board.toml.
+// Adapted: physical panel dimensions generated from the board's board.toml.
 //
 // Standard HID 1.11 multi-touch Touch Screen (Digitizer page 0x0D / Touch Screen 0x04) so macOS 27.3 takes
 // the panel as a direct-touch display: IOHIDEventDriver parses eight Finger logical collections with
@@ -14,14 +14,14 @@
 //   byte 1: Contact Identifier (0 = empty slot; TouchNative.h uses slot + 1, keeping BackBoard path index < 30)
 //   bytes 2-3: X (LE16, 0..32767)
 //   bytes 4-5: Y (LE16, 0..32767)
-#ifndef ERHAI_TOUCH_SCREEN_HID_H
-#define ERHAI_TOUCH_SCREEN_HID_H
+#ifndef SM8750_TOUCH_SCREEN_HID_H
+#define SM8750_TOUCH_SCREEN_HID_H
 #include <stdint.h>
 #include "TouchBoard.h"
 
-namespace erhaitouch {
+namespace sm8750touch {
 
-// Vendor 0x1af4 matches ErhaiTouchHID; product 'TS', location 'ETS\0'.
+// Product 'TS', location 'ETS\0'.
 // Never use Apple's vendor ID or "Apple" manufacturer string, or AppleMultitouchHIDService would claim the service.
 constexpr uint32_t kScreenVendorId = 0x1af4;
 constexpr uint32_t kScreenProductId = 0x5453;
@@ -31,8 +31,8 @@ constexpr unsigned kScreenSlotBytes = 6;
 constexpr unsigned kScreenReportBytes = 1 + kScreenSlots * kScreenSlotBytes;   // 49
 constexpr uint8_t kScreenReportId = 1;
 constexpr int32_t kScreenMax = 32767;
-constexpr int32_t kScreenPhysW = erhaitouchboard::panel_width_tenths_mm;
-constexpr int32_t kScreenPhysH = erhaitouchboard::panel_height_tenths_mm;
+constexpr int32_t kScreenPhysW = sm8750touchboard::panel_width_tenths_mm;
+constexpr int32_t kScreenPhysH = sm8750touchboard::panel_height_tenths_mm;
 
 // HID Usage Tables constants (pages 0x01 and 0x0D).
 constexpr uint8_t kPageGenericDesktop = 0x01, kPageDigitizer = 0x0d;
@@ -134,5 +134,5 @@ inline unsigned screenReport(const ScreenSlot slots[kScreenSlots], uint8_t out[k
   return kScreenReportBytes;
 }
 
-}  // namespace erhaitouch
+}  // namespace sm8750touch
 #endif
