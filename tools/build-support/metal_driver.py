@@ -89,6 +89,7 @@ def assemble(executable, plugin, output):
     shutil.copyfile(executable, contents / 'MacOS/NativeAdrenoMetal')
     (contents / 'MacOS/NativeAdrenoMetal').chmod(0o755)
     shutil.copyfile(plugin, resources / 'libAdrenoCompiler.dylib')
+    (resources / 'libAdrenoCompiler.dylib').chmod(0o755)
     (resources / 'compiler.identity').write_bytes(compiler_identity(plugin))
     run(*signer, resources / 'libAdrenoCompiler.dylib')
     signed = output / bundle.name

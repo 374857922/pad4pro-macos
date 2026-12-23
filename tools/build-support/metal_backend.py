@@ -224,6 +224,8 @@ def build(tree, output, sdk=None, host_includes=None, jobs='6', driver_options=(
 
 def main():
     """In the build container, on the tree that tools/build prepared."""
+    # Without them Meson takes sccache for this machine's compilers, whose cache no other build shares.
+    os.environ.update({name + machine: 'ccache ' + tool for name, tool in (('CC', 'cc'), ('CXX', 'c++')) for machine in ('', '_FOR_BUILD')})
     build(ROOT / 'mesa', ROOT, sdk=Path(os.environ['MACOS_SDK']), jobs=os.environ.get('JOBS', '6'))
 
 
