@@ -21,7 +21,8 @@ IOSurfaceRef surface(NSUInteger width, NSUInteger height, uint32_t format, NSUIn
 IOSurfaceRef wordSurface(NSUInteger width, NSUInteger height) { return surface(width, height, 'BGRA', 4); }
 
 id<MTLTexture> textureOf(IOSurfaceRef surface, MTLPixelFormat format, NSUInteger plane = 0) {
-    MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane));
+    MTLTextureDescriptor *descriptor = textureDescriptor(format, IOSurfaceGetWidthOfPlane(surface, plane), IOSurfaceGetHeightOfPlane(surface, plane),
+                                                         anyUse);
     descriptor.storageMode = MTLStorageModeShared;
     id<MTLTexture> made = [device newTextureWithDescriptor:descriptor iosurface:surface plane:plane];
     require(made, @"no texture of the surface: %zux%zu, format %lu, %zu bytes per row", IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface),

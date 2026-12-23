@@ -78,6 +78,13 @@ public:
                 const AdrenoTexture *texture = _textures[64 * half + i];
                 *word++ = texture ? texture->_slot : 0;
             });
+        // A texture has no slot to write through unless its usage says that shaders write it.
+        for (int half = 0; half < 2; half++)
+            forEachBit(arguments.writtenTextures[half], [&](unsigned i) {
+                const AdrenoTexture *texture = _textures[64 * half + i];
+                if (texture && texture->_image && texture->_shape.usage && !(texture->_shape.usage & MTLTextureUsageShaderWrite))
+                    logRefusal([NSString stringWithFormat:@"a shader's writes to a texture of usage %#lx", texture->_shape.usage]);
+            });
         forEachBit(arguments.samplers, [&](unsigned i) { *word++ = i < 16 ? _samplers[i] : stage.constantSamplers[i - 16]; });
         forEachBit(arguments.threadgroupBuffers, [&](unsigned i) {
             *word++ = threadgroupStart;
