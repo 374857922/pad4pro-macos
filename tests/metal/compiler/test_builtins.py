@@ -260,19 +260,21 @@ class Builtins(unittest.TestCase):
             body += f'%r{n} = call {t} @air.{name}({t} %x0{operand})\n'
             declarations += f'declare {t} @air.{name}({t}{", i16" if operand else ""})\n'
             outputs.append(t)
-        # Past the end of its segment of four lanes, a shuffle takes the fill value.
-        fills = {'simd_shuffle_and_fill_down.s.i32': lambda v, lane: v[lane + 1] if lane % 4 < 3 else v[lane - 3] + 100,
-                 'simd_shuffle_and_fill_up.s.i32': lambda v, lane: v[lane - 1] if lane % 4 else v[lane + 3] + 100}
+        # Past the end of its segment of lanes, a shuffle takes the fill value.
+        fills = {'simd_shuffle_and_fill_down.s.i32': (4, lambda v, lane: v[lane + 1] if lane % 4 < 3 else v[lane - 3] + 100),
+                 'simd_shuffle_and_fill_up.s.i32': (4, lambda v, lane: v[lane - 1] if lane % 4 else v[lane + 3] + 100),
+                 'quad_shuffle_and_fill_down.s.i32': (4, lambda v, lane: v[lane + 1] if lane % 4 < 3 else v[lane - 3] + 100),
+                 'quad_shuffle_and_fill_up.s.i32': (2, lambda v, lane: v[lane - 1] if lane % 2 else v[lane + 1] + 100)}
         body += '%fill = add i32 %x0, 100\n'
-        for n, name in enumerate(fills, len(outputs)):
-            body += f'%r{n} = call i32 @air.{name}(i32 %x0, i32 %fill, i16 1, i16 4)\n'
+        for n, (name, (segment, _)) in enumerate(fills.items(), len(outputs)):
+            body += f'%r{n} = call i32 @air.{name}(i32 %x0, i32 %fill, i16 1, i16 {segment})\n'
             declarations += f'declare i32 @air.{name}(i32, i32, i16, i16)\n'
             outputs.append(I)
         results = self.evaluate(body, [I], outputs, [values], declarations, threads=count, extra=[('i32 %lane', '!"air.thread_index_in_simdgroup"')])
         lanes = results[0]
         size = max(lanes) + 1
         self.assertGreaterEqual(size, 4)
-        for (name, expected), got in zip([(k, v[2]) for k, v in calls.items()] + list(fills.items()), results[1:]):
+        for (name, expected), got in zip([(k, v[2]) for k, v in calls.items()] + [(k, v[1]) for k, v in fills.items()], results[1:]):
             with self.subTest(name):
                 for i, lane in enumerate(lanes):
                     group = values[i - lane:i - lane + size]

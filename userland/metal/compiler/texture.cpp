@@ -70,10 +70,11 @@ nir_alu_type numberOf(const Call &c, const llvm::Type *texel) {
     return texel->isFPOrFPVectorTy() ? nir_type_float : c.name.contains(".s.") ? nir_type_int : nir_type_uint;
 }
 
+// Bit 0 of the status says that memory was missing.
 Value withResidency(const Call &c, nir_def *texel) {
     texel = c.t.fit(texel, texelOf(c));
     if (!c.call.getType()->isStructTy()) return {texel};
-    return {nullptr, {{texel}, {nir_imm_intN_t(c.b(), 1, 8)}}};
+    return {nullptr, {{texel}, {nir_imm_intN_t(c.b(), 0, 8)}}};
 }
 
 nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, llvm::ArrayRef<nir_tex_src> sources, bool compare = false, unsigned component = 0) {
@@ -82,7 +83,8 @@ nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, 
     tex->op = op;
     tex->sampler_dim = s.dim;
     tex->is_array = s.array;
-    tex->is_shadow = tex->is_new_style_shadow = compare;
+    tex->is_shadow = compare;
+    tex->is_new_style_shadow = compare && op != nir_texop_tg4;            // one component, not four
     tex->component = component;
     tex->dest_type = nir_alu_type(number | 32);
     tex->texture_non_uniform = tex->sampler_non_uniform = true;           // until an analysis shows otherwise

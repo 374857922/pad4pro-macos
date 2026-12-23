@@ -310,13 +310,14 @@ nir_def *quadNeighbour(nir_builder *b, nir_def *x, nir_def *count, bool above) {
 // The value of the thread so many lanes above or below, going around in segments of x[3] lanes; what comes around is taken from x[1].
 nir_def *shuffleAndFill(nir_builder *b, nir_def **x, bool above) {
     nir_def *count = nir_u2u32(b, x[2]), *size = nir_u2u32(b, x[3]), *at = nir_umod(b, lane(b), size), *rest = nir_isub(b, size, count);
-    nir_def *inner = above ? nir_uge(b, at, count) : nir_ult(b, at, rest), *sent = nir_bcsel(b, inner, x[0], x[1]);
+    nir_def *inner = above ? nir_uge(b, at, count) : nir_ult(b, nir_iadd(b, at, count), size), *sent = nir_bcsel(b, inner, x[0], x[1]);
     return above ? nir_bcsel(b, nir_ult(b, at, rest), down(b, sent, count), up(b, sent, rest)) : nir_bcsel(b, nir_uge(b, at, count), up(b, sent, count), down(b, sent, rest));
 }
 nir_def *quadShuffleAndFill(nir_builder *b, nir_def **x, bool above) {
-    nir_def *count = nir_u2u32(b, x[2]), *at = nir_iand_imm(b, lane(b), 3);
-    nir_def *inner = above ? nir_uge(b, at, count) : nir_ult(b, at, nir_isub_imm(b, 4, count));
-    return quadNeighbour(b, nir_bcsel(b, inner, x[0], x[1]), count, above);
+    nir_def *count = nir_u2u32(b, x[2]), *last = nir_iadd_imm(b, nir_u2u32(b, x[3]), -1), *thread = nir_iand_imm(b, lane(b), 3), *at = nir_iand(b, thread, last);
+    nir_def *inner = above ? nir_uge(b, at, count) : nir_uge(b, last, nir_iadd(b, at, count));
+    nir_def *from = nir_iand(b, above ? nir_iadd(b, at, count) : nir_isub(b, at, count), last);
+    return fromQuadThread(b, nir_bcsel(b, inner, x[0], x[1]), nir_ior(b, from, nir_iand(b, thread, nir_inot(b, last))));
 }
 
 // ---- memory

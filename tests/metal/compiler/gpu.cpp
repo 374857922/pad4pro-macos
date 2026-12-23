@@ -109,6 +109,11 @@ bool useSets(nir_builder *b, nir_instr *instruction, void *data) {
     if (nir_intrinsic_has_src_type(op)) base = nir_get_glsl_base_type_for_nir_type(nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_src_type(op)) | 32));
     auto *type = glsl_image_type(dim, nir_intrinsic_image_array(op), base);
     op->intrinsic = it->second;
+    if (op->intrinsic == nir_intrinsic_image_deref_store && nir_src_bit_size(op->src[3]) == 16) {         // the software driver takes 32 bits
+        nir_def *x = op->src[3].ssa;
+        nir_src_rewrite(&op->src[3], base == GLSL_TYPE_FLOAT ? nir_f2f32(b, x) : base == GLSL_TYPE_INT ? nir_i2i32(b, x) : nir_u2u32(b, x));
+        nir_intrinsic_set_src_type(op, nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_src_type(op)) | 32));
+    }
     // The compiler names a texture's writable view, which here has the texture's own index in another array.
     nir_def *slot = nir_iadd_imm(b, op->src[0].ssa, -int64_t(shader::writableSlot(0)));
     nir_src_rewrite(&op->src[0], &descriptor(b, heap, dim == GLSL_SAMPLER_DIM_BUF ? StorageTexels : Storage, type, slot)->def);
