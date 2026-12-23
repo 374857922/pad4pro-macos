@@ -283,8 +283,10 @@ def board_driver_version(group):
     """A driver of the board's own directory. Its compile.py may take any value of board.toml, so the whole file counts."""
     board = board_files()
     spec = board['GROUPS'][group]
+    pins = tomllib.loads((board['PINS'] / 'vendor-firmware.lock.toml').read_text())['file'] if 'firmware' in spec else []
+    firmware = [pin for pin in pins if pin['path'] in spec['firmware']]
     uses = [next(root / name for root in (board['DRIVERS'], REPO) if (root / name).exists()) for name in spec.get('uses', [])]
-    return driver_key(group, spec, board['TOML'], *uses, board['DRIVERS'] / group)
+    return driver_key(group, [spec, firmware], board['TOML'], *uses, board['DRIVERS'] / group)
 
 
 def display_version():

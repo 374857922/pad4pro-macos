@@ -32,6 +32,7 @@
 #include <sys/proc.h>
 #include <libkern/crypto/sha2.h>
 #include "ErhaiBoard.h"
+#include "TouchFirmware.h"
 #include "Nt36536Frame.h"
 #include "TouchWake.h"
 #include "TouchRotation.h"
