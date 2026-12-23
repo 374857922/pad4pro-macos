@@ -98,7 +98,7 @@ class Heap:
         self.next = 2
 
     def texture(self, view, fmt, texel_bytes, width, height=1, depth=1, layers=1, levels=1, samples=1):
-        slot, self.next = self.next, self.next + 2
+        slot, self.next = self.next, self.next + 1 + levels
         gpu().gpu_texture(slot, view, fmt, width, height, depth, layers, levels, samples, texel_bytes)
         return slot
 

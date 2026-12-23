@@ -199,6 +199,25 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32({parameters})""",
         self.assertEqual([1000 * (n >> 6) + (n & 63) for n in range(384)], first)
         self.assertEqual([1000 * (n >> 6) + 100 + (n >> 4 & 3) * 4 + (n >> 1 & 3) for n in range(384)], second)
 
+    def test_each_level_is_written(self):
+        heap = lab.Heap()
+        pyramid, cube, other = heap.texture(1, R32F, 4, 4, 4, levels=3), heap.texture(3, R32F, 4, 4, 4, layers=6, levels=3), heap.texture(1, R32F, 4, 4, 4)
+        source = air.kernel("""%a = uitofp i32 %i to float
+%v = insertelement <4 x float> zeroinitializer, float %a, i32 0
+call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, <4 x float> %v, i32 %i, i32 2)
+call void @air.write_texture_cube.v4f32(ptr addrspace(1) %u, <2 x i32> zeroinitializer, i32 4, <4 x float> %v, i32 %i, i32 2)
+%r0 = add i32 0, 0""", [], ['i32'], """declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
+declare void @air.write_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 x float>, i32, i32)""",
+                            extra=[(f'ptr addrspace(1) %{name}', f'!"air.texture", !"air.location_index", i32 {n}, i32 1, !"air.write"') for n, name in enumerate('tu')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = lab.Buffer(bytes(12))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: pyramid, 1: cube}), (1, 1, 1), (3, 1, 1))
+        first = lambda slot, layer, level: struct.unpack_from('<f', lab.download(slot, (4 >> level) ** 2 * 4, level, layer))[0]
+        self.assertEqual([0, 1, 2], [first(pyramid, 0, level) for level in range(3)])
+        self.assertEqual([0, 1, 2], [first(cube, 4, level) for level in range(3)])
+        self.assertEqual([0] * 3, [first(cube, 3, level) for level in range(3)])
+        self.assertEqual(0, first(other, 0, 0))
+
     def test_an_array_is_indexed_while_the_function_runs(self):
         heap = lab.Heap()
         images = [heap.texture(1, RGBA32F, 16, 1, 1) for _ in range(5)]

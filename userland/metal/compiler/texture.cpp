@@ -234,6 +234,7 @@ struct Image {
     bool array;
 };
 Image image(const Call &c, const Shape &s, nir_def *slot, nir_def *coordinate) {
+    static_assert(shader::writableSlot(0, 1) == shader::writableSlot(1), "a level is added to the slot");
     const Shape a = addressed(s);
     return {nir_iadd_imm(c.b(), slot, shader::writableSlot(0)), nir_pad_vec4(c.b(), coordinate), a.dim, a.array};
 }
@@ -291,7 +292,7 @@ Value write(const Call &c) {
     nir_def *slot = o.slot(), *coordinate = texelCoordinate(c, s, o);
     auto *t = o.peek()->getType();
     nir_def *texel = o.next();
-    if (!s.buffer() && o.at + 1 < c.count() && !isZero(o.peek())) c.refuse("writes a level other than the first");
+    if (!s.buffer() && o.at + 1 < c.count() && !isZero(o.peek())) slot = nir_iadd(b, slot, o.index());
     const auto number = numberOf(c, t);
     if (texel->bit_size < 16) texel = number == nir_type_int ? nir_i2i32(b, texel) : nir_u2u32(b, texel);
     auto i = image(c, s, slot, coordinate);

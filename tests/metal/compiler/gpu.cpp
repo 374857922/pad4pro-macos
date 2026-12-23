@@ -332,8 +332,10 @@ EXPORT void gpu_texture(uint32_t slot, uint32_t view, uint32_t format, uint32_t 
     vci.subresourceRange.levelCount = 1;
     if (cube) vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     CHECK(CreateImageView(device, &vci, nullptr, &t.attachment));
-    info.imageView = t.attachment;
-    describe(0, Storage, slot, kinds[Storage], &info);
+    for (; vci.subresourceRange.baseMipLevel < levels; ++vci.subresourceRange.baseMipLevel) {
+        CHECK(CreateImageView(device, &vci, nullptr, &info.imageView));
+        describe(0, Storage, slot + vci.subresourceRange.baseMipLevel, kinds[Storage], &info);
+    }
 }
 
 EXPORT void gpu_texel_buffer(uint32_t slot, uint32_t format, const void *data, uint64_t bytes, void **mapped) {
