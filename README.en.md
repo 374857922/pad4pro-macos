@@ -74,8 +74,8 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Display and graphics | Adreno 830 hardware acceleration, a native Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
-| ✅ | Stylus | Writing with pressure and tilt; charges the stylus while it is attached to the tablet |
-| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as fn, media keys, Caps Lock indicator and trackpad |
+| ✅ | Stylus | Writing with pressure and tilt, once it is [turned on](docs/FAQ.en.md#what-if-the-stylus-does-not-write) in Terminal after each start; charges the stylus while it is attached to the tablet |
+| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
 | ❌ | External displays | Video output is not yet supported |
 
@@ -86,7 +86,7 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
 | 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, only in Everyone mode with a 6-digit code; when the other device uses the same Apple Account, sign out on the tablet first |
-| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, digital headsets and sound cards, serial devices) and wired iPhones, including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
+| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, serial devices) and wired iPhones, including 5 V OTG power and powered docks; digital headsets and sound cards are recognized but cannot play continuously yet; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
 
 ### Power
 
@@ -137,9 +137,9 @@ Put the tablet in fastboot mode and connect it to the computer with the cable. `
    fastboot -s DEVICE_SERIAL boot installer.img
    ```
 
-2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
+2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, set an administrator account, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
 
-3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password, and change it after first login. "Install and update" in the boot menu updates, reinstalls macOS and restores Android.
+3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after first login. "Install and update" in the boot menu updates, reinstalls macOS and restores Android.
 
 Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md); building and installing from a computer in [Building](docs/BUILD.en.md).
 

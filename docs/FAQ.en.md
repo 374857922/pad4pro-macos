@@ -109,6 +109,7 @@ Known limitations:
 
 - Only the power key wakes the tablet from sleep; wakes scheduled by the system do not happen yet.
 - Some USB-C docks and wired keyboards or mice can trigger a hardware reset (#13).
+- USB digital headsets and sound cards are recognized, but playback stops (#575).
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 
