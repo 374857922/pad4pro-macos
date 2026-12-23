@@ -14,7 +14,7 @@ struct Out {
     float2 place;
     float tag [[flat]];
 };
-[[patch(quad, 4)]] vertex Out quad(Patch in [[stage_in]], float2 at [[position_in_patch]], uint id [[patch_id]]) {
+[[patch(quad, 4)]] vertex Out quad_(Patch in [[stage_in]], float2 at [[position_in_patch]], uint id [[patch_id]]) {
     float2 top = mix(in.corners[0].place, in.corners[1].place, at.x), bottom = mix(in.corners[3].place, in.corners[2].place, at.x);
     float2 place_ = mix(top, bottom, at.y);
     return {place(place_, 64), place_, in.tag + id * 100};
@@ -42,7 +42,7 @@ id<MTLTexture> draw(const Drawing &drawing) {
     static id<MTLLibrary> functions = library(patches);
     NSUInteger corners = drawing.quads ? 4 : 3, perPatch = drawing.quads ? 6 : 4, count = drawing.factors.length / 2 / perPatch;
     MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
-    descriptor.vertexFunction = function(functions, drawing.quads ? @"quad" : @"triangle_");
+    descriptor.vertexFunction = function(functions, drawing.quads ? @"quad_" : @"triangle_");
     descriptor.tessellationPartitionMode = drawing.partition;
     descriptor.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
     descriptor.tessellationControlPointIndexType =

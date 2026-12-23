@@ -112,11 +112,11 @@ CASE("arguments.encoder") {
     // The encoder made from a function lays its arguments out as that function reads them.
     NSString *source = @R"metal(
 struct Arguments {
+    float added [[id(0)]];
+    constant float &scale [[id(1)]];
     device float *out [[id(3)]];
     array<texture2d<float>, 4> images [[id(10)]];
     sampler how [[id(20)]];
-    constant float &scale [[id(1)]];
-    float added [[id(0)]];
 };
 kernel void run(constant Arguments &given [[buffer(2)]], uint at [[thread_position_in_grid]]) {
     given.out[at] = given.images[at % 4].sample(given.how, float2(0.5), level(0)).x * given.scale + given.added;
