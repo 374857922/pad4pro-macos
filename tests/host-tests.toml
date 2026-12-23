@@ -639,19 +639,24 @@ paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "dri
 run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge drivers/soc/power/tests/smc.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "power-wired"
+paths = ["drivers/soc/power/"]
+run = "python3 drivers/soc/power/compile.py --header drivers/soc/power/tests/wired/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/wired -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/wired/wired.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "power-reserve"
 paths = ["drivers/soc/power/PowerValues.h", "drivers/soc/power/tests/reserve.cpp"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power drivers/soc/power/tests/reserve.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-telemetry"
-paths = ["drivers/soc/power/PowerValues.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/tests/telemetry.cpp"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/telemetry.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/tests/telemetry.cpp", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/telemetry.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-source"
-paths = ["drivers/soc/power/PowerSource.cpp", "drivers/soc/power/PowerSource.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/BatteryWire.h", "drivers/soc/power/Sm8750Power/ChargeContract.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/power-source/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/tests/power-source -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/power-source/power_source.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "drivers/soc/power/PowerSource.cpp", "drivers/soc/power/PowerSource.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/BatteryWire.h", "drivers/soc/power/Sm8750Power/ChargeContract.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/power-source/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/tests/power-source -I$OUT -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/power-source/power_source.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-seam"

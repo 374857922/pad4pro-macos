@@ -333,6 +333,7 @@ ucsi_connector = 1
 [power.cell]
 # Stock oplus-chg-erhai-common.dtsi of the domestic projects 24926 and 24924 (OnePlusOSS cc463675855a), oplus,comm unless
 # named; the fields are drivers/soc/power/ChargeBoard.h's. Temperatures in 0.1 C, rows by temperature region.
+series = 1
 capacity_mah = 12140  # oplus-chg-qbg.dtsi oplus,batt_capacity_mah
 temp_bounds = [-100, 0, 50, 120, 160, 350, 450, 530]
 fv_mv = [4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130]

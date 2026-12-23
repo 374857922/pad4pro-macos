@@ -31,7 +31,7 @@ uses = ["pins/keyboard.lock.toml", "drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h
 
 [group.pump]
 modules = ["ErhaiPump"]
-uses = ["charge", "drivers/soc/power/ChargePump.h", "drivers/soc/power/PumpLink.h"]
+uses = ["charge/ChargeEnvelope.h", "drivers/soc/power/ChargePump.h", "drivers/soc/power/PumpLink.h"]
 
 [group.pen-charger]
 modules = ["ErhaiPenCharger"]

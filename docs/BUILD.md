@@ -947,6 +947,8 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 `[display.panel]` 写明 DSI 链路数（`links`，1 或 2）和面板怎么收画面（`mode`）：`video` 面板由显示控制器不停扫描；`command` 面板自己存着上一帧，有新画面才发给它。命令模式的面板还要写明用来识别它的 DCS 寄存器（`identity`）、切到每一档刷新率的命令（`switch`），以及亮度的命令、范围和尼特数（`[display.panel.brightness]`）；这时亮度由显示驱动提供，不需要板自己的背光驱动。例子见 `drivers/soc/display/tests/command-panel/board.toml`。
 
+`[power.cell]` 给出充电监管用的电池参数，电压按单节算，`series` 是串联的节数。有电荷泵的板写 `[power.pump]`，充电曲线和 `BatteryLimit.h` 放在板自己驱动目录的 `charge` 里；没有电荷泵的板在 `[power.wired]` 里按充电器、电池电压和温区给出电池电流。例子见 `drivers/soc/power/tests/wired/board.toml`。
+
 还没有 ESP 的设备，用不带 `--esp` 的 `tools/build boot`，内核集合跟在 UEFI 后面；再用 `tools/boot-hook.py --no-android --ram` 在前面加上 Stage 0，得到只供 `fastboot boot` 用的镜像。
 
 板自己的驱动放在 `modules.toml` 的 `drivers` 目录下，每组一个子目录和一个 `compile.py`。背光、触屏和键盘驱动以 `drivers/common/include/Sm8750BoardServices.h` 里的服务名注册，共用的驱动和工具按这些名字找它们。触控芯片的驱动共用 `drivers/common/touch`：引脚上的 SPI 总线、HID 触摸屏和睡眠唤醒的状态机；用到它的组在 `uses` 里写上这个目录。

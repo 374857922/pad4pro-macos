@@ -302,7 +302,8 @@ def rotate_tools():
 
 
 def power_version():
-    return driver_key('power', board()['power'], REPO / 'drivers/soc/power', board_files()['DRIVERS'] / 'charge')
+    curves = [board_files()['DRIVERS'] / 'charge'] if 'pump' in board()['power'] else []
+    return driver_key('power', board()['power'], REPO / 'drivers/soc/power', *curves)
 
 
 def adsp_version():

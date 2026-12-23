@@ -9,9 +9,10 @@ import sys
 import tomllib
 
 # The fields of ChargeBoard.h, in order; board.toml has them in snake case.
-CELL = ('capacity_mah', 'temp_bounds', 'fv_mv', 'full_mv', 'recharge_mv', 'full_ma', 'full_count',
+CELL = ('series', 'capacity_mah', 'temp_bounds', 'fv_mv', 'full_mv', 'recharge_mv', 'full_ma', 'full_count',
         'unqualified_fv_mv', 'unqualified_full_mv', 'unqualified_recharge_mv', 'unqualified_ma', 'overvoltage_mv',
         'aged_cycles', 'aged_drop_mv', 'ffc_temp_bounds', 'ffc_skip_mv', 'ffc_fv_mv', 'ffc_ma', 'ffc_full_mv', 'ffc_full_ma')
+WIRED = ('gear_mv', 'gear_drop_mv', 'fcc_ma')
 
 
 def literal(value):
@@ -40,7 +41,9 @@ def write_board_header(board_toml, output):
         f'#define ERHAI_OTG_BOOST_MA {board["otg_boost_ma"]}',
         'namespace erhaipower {',
         *constant('CellData', 'kCell', board['cell'], CELL),
+        *(constant('WiredData', 'kWired', board['wired'], WIRED) if 'wired' in board else []),
         '}', '']))
+    return board
 
 
 def main():
@@ -51,12 +54,14 @@ def main():
     work.mkdir(exist_ok=True)
     here = Path(__file__).resolve().parent
     drivers = runpy.run_path('/project/tools/build-support/drivers.py')
-    write_board_header(drivers['BOARD']['TOML'], work / 'ErhaiPowerBoard.h')
+    board = write_board_header(drivers['BOARD']['TOML'], work / 'ErhaiPowerBoard.h')
+    # BatteryLimit.h: by the pumps' charge curves, or by the stock table of a board that charges through the PMIC alone.
+    limit = drivers['BOARD']['DRIVERS'] / 'charge' if 'pump' in board else here / 'wired'
     drivers['compile_driver'](
         'ErhaiPower',
         [here / 'ErhaiPower.cpp', here / 'AppleSMCBridge.cpp', here / 'PowerSource.cpp', here / 'protocol/BatteryBattmgr.c',
          here / 'Sm8750Power/PortEvents.c'],
-        [here, here / 'protocol', work, here / 'Sm8750Power', drivers['BOARD']['DRIVERS'] / 'charge'],
+        [here, here / 'protocol', work, here / 'Sm8750Power', limit],
         descriptor=here / 'ErhaiPower.json')
 
 
