@@ -595,6 +595,33 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(t.table, table)
                 self.assertFalse([e for e in t.events if e[0] in ('table', 'format', 'erase')])
 
+    def test_a_stopped_installation_goes_on_with_what_is_chosen_now(self):
+        for index, (key, layout, region, table_writes) in enumerate([
+                ('flash:macos_nvram', 'macos', 'en_GB', 2), ('files:macos_esp', 'macos', 'zh_CN', 2),
+                ('flash:macos_nvram', 'android-macos', 'en_GB', 1), ('files:macos_esp', 'android-macos', 'en_GB', 1)]):
+            with self.subTest(stop_after=key, layout=layout, region=region):
+                t = self.tablet(name=f'chosen-{index}')
+                self.stop_after(self.installer(t, 'install', 'android-macos', region='zh_CN'), key)
+                self.run_installer(self.installer(t, 'install', layout, region=region, run=1))
+                self.check_installed(t, layout)
+                self.assertIn(f'locale = "{region}"', t.assembly.recipes[-1])
+                self.assertEqual(t.events.count(('table', 'gpt')), table_writes)
+
+    def test_another_layout_stopped_before_its_esp_can_still_go_back(self):
+        # android-macos and macos have the ESP at the same place: the first installation's state is still read there.
+        t = self.tablet()
+        self.stop_after(self.installer(t, 'install', 'android-macos'), 'flash:macos_nvram')
+        self.stop_after(self.installer(t, 'install', 'macos', run=1), 'table:gpt')
+        self.run_installer(self.installer(t, 'install', 'android-macos', run=2))
+        self.check_installed(t, 'android-macos')
+
+    def test_another_region_stopped_in_the_assembly_assembles_again(self):
+        t = self.tablet()
+        self.stop_after(self.installer(t, 'install', 'macos', region='zh_CN'), 'files:macos_esp')
+        self.stop_after(self.installer(t, 'install', 'macos', region='en_GB', run=1), 'assemble:macos')
+        self.run_installer(self.installer(t, 'install', 'macos', region='zh_CN', run=2))
+        self.assertIn('locale = "zh_CN"', t.assembly.recipes[-1])
+
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
         self.assertFalse(main.menu_config.debug_channel(self.esp_files(t)[main.MENU].decode()))
@@ -1004,7 +1031,7 @@ class Protocol(unittest.TestCase):
                               installer_options=options, mark=lambda: None)
         server.online = lambda: True
         server.start()
-        for action in [dict(action='mode', value='install'), dict(action='layout', id='macos', region='zh_CN'),
+        for action in [dict(action='mode', value='install'), dict(action='layout', id='macos', region='en_GB'),
                        dict(action='confirm')]:
             server.handle(action)
             if server.worker:
@@ -1012,6 +1039,12 @@ class Protocol(unittest.TestCase):
         error = json.loads(sent[-1])
         self.assertEqual((error['screen'], error['step'], error['log']), ('error', 'download', tablet.LOG))
         self.assertIn('HTTP 404', error['detail'])
+        # Started again, the installer offers what the stopped installation was given.
+        shown = []
+        again = setup.Server(shown.append, installer=make, reboot=lambda a: None, installer_options=options, mark=lambda: None)
+        again.start()
+        again.handle(dict(action='mode', value='install'))
+        self.assertEqual([json.loads(shown[-1])[key] for key in ('screen', 'selected', 'region')], ['layouts', 'macos', 'en_GB'])
         server.handle(dict(action='back'))
         self.assertEqual(json.loads(sent[-1])['screen'], 'confirm')
         # A computer that drives the tablet over USB keeps this side from writing.

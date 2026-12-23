@@ -119,7 +119,7 @@ Before writing, the installer backs up the partition table and slot A's `boot_a`
 
 1. [enter fastboot](#entering-fastboot) and run `fastboot -s SERIAL boot installer.img` again;
 2. the first option on the welcome screen is the operation that stopped; choose it, go through the following screens again and hold to start;
-3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated.
+3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated. The layout screen has the previous layout and region selected: another region assembles the system disk again, another layout starts the installation over.
 
 If the welcome screen does not offer the stopped operation (it stopped right after the partition table changed, before the ESP existed), choose the same operation again from the start.
 

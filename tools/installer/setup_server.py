@@ -204,6 +204,8 @@ class Server(tablet.Events):
                 self.probe.connect()
                 self.esp = self.probe.read_esp()
                 self.esp_ready = bool(self.esp)
+                self.stopped = self.esp.get('state') or {}
+                self.region = self.stopped.get('region', self.region)
                 self.send(self.welcome())
             except Exception as error:
                 self.fail('check', error)
@@ -240,7 +242,7 @@ class Server(tablet.Events):
                 parts.append(['linux', gib(table.part('linux_rootfs').size + table.part('linux_data').size)])
             parts.append(['macos', gib(table.part(MACOS_NAME).size)])
             options.append(dict(id=name, parts=parts))
-        selected = self.layout if self.layout in names else names[0]
+        selected = next(name for name in (self.layout, self.stopped.get('layout'), names[0]) if name in names)
         return dict(screen='layouts', disk_gb=probe.table.sectors * 4096 // GIB, options=options, selected=selected,
                     region=self.region, regions=list(tablet.REGIONS))
 

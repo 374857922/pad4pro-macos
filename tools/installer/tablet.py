@@ -359,16 +359,16 @@ class TabletInstaller(main.Installer):
             self.save_state()
 
     def start(self, esp):
-        """The saved state when it is this mode's and the GPT is the one it planned, else None."""
+        """The saved state of the same installation stopped part way, on the GPT it planned; None starts over."""
         state = esp.get('state')
-        if not state or state.get('mode') != self.mode or state.get('serial') != self.args.serial:
+        if not state or state.get('mode') != self.mode or state.get('serial') != self.args.serial or \
+                self.args.layout not in (None, state['layout']):
             return None
         saved = state['table']
         table = Table(saved['sectors'], saved['last'], saved['guid'], [Partition(**p) for p in saved['parts']])
-        need(table == self.table, 'The GPT differs from the one the stopped installation planned; restore Android or '
-                                  'install anew')
+        if table != self.table:
+            return None
         self.args.layout = state['layout']
-        self.region = state.get('region', self.region)
         return state
 
     def install(self):
@@ -391,9 +391,12 @@ class TabletInstaller(main.Installer):
         if resumed:
             new = self.table
             cmd = None
-            if 'files:macos_esp' not in self.state['completed']:
-                # The ESP files the assembly made were in RAM when the tablet reset: assemble again.
-                self.state['completed'] = [key for key in self.state['completed'] if key != 'assemble:' + MACOS_NAME]
+            if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region:
+                # The ESP files the assembly made were in RAM when the tablet reset, or are another region's.
+                self.state['completed'] = [key for key in self.state['completed']
+                                           if key not in ('assemble:' + MACOS_NAME, 'files:macos_esp')]
+                self.state['region'] = self.region
+                self.save_state()
         else:
             new = self.table if keep else plan(self.table, self.args.layout, 0)
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
