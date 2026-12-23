@@ -242,8 +242,7 @@ extern "C" {
 task_port_t mach_task_self(void) { return 1; }
 
 kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t type, io_connect_t *connection) {
-    fake::page.gpu_ticks = 1000;
-    fake::page.cpu_ticks = 5000;
+    fake::page.clock_zero = 5000;
     *connection = 7;
     return type == GpuOpenType ? KERN_SUCCESS : kIOReturnBadArgument;
 }
@@ -259,7 +258,12 @@ kern_return_t IOConnectCallMethod(io_connect_t connection, uint32_t selector, co
 uint64_t mach_absolute_time(void) {
     timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 19200000ull + now.tv_nsec * 192ull / 10000;
+    return now.tv_sec * 24000000ull + now.tv_nsec * 3ull / 125;
+}
+
+kern_return_t mach_timebase_info(mach_timebase_info_t info) {
+    *info = {.numer = 125, .denom = 3};
+    return KERN_SUCCESS;
 }
 
 }

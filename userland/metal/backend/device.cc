@@ -75,8 +75,11 @@ Device *open(io_service_t accelerator) {
     return device;
 }
 
-// Both counters run at 19.2 MHz, so one instant on both converts any other.
-uint64_t hostTime(const Device *, uint64_t timestamp) { return kernel::page()->cpu_ticks + (timestamp - kernel::page()->gpu_ticks); }
+uint64_t hostTime(const Device *, uint64_t timestamp) {
+    mach_timebase_info_data_t host;
+    mach_timebase_info(&host);
+    return kernel::page()->clock_zero + GpuTicksToNs(timestamp) * host.denom / host.numer;
+}
 
 bool lost(const Device *) { return kernel::lost(); }
 

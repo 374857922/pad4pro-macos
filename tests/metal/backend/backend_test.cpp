@@ -667,7 +667,7 @@ static void waitingReadsMemoryFirst(Queue *queue) {
     buffer = commands();
     const uint64_t next = run(queue, buffer);
     CHECK(completed(queue) == next - 1);
-    CHECK(!wait(device, queue, next, mach_absolute_time() + 19200));
+    CHECK(!wait(device, queue, next, mach_absolute_time() + 24000));
     std::thread other([] { usleep(5000); fake::fault(1); });
     CHECK(wait(device, queue, next, UINT64_MAX) && newestFault(queue) == next);
     other.join();
@@ -692,7 +692,7 @@ static void withoutCommandsAJobIsItsWaits(Queue *queue) {
     const EventPoint waits[] = {{event, 4}}, signals[] = {{event, 5}};
     const uint64_t done = submit(device, queue, {}, {}, waits, signals);
     CHECK(done && fake::jobs.back().ibs.empty() && completed(queue) < done);
-    CHECK(!wait(device, event, 5, mach_absolute_time() + 19200));
+    CHECK(!wait(device, event, 5, mach_absolute_time() + 24000));
     signal(device, event, 4);
     CHECK(completed(queue) == done && wait(device, event, 5, UINT64_MAX));
     freeEvent(device, event);
@@ -745,7 +745,7 @@ int main(int, char **arguments) {
     device = open(1);
     CHECK(device && open(1) == device && !lost(device));
     CHECK(device->limits.workingSetBytes == 8ull << 30 && device->limits.cachedMemory);
-    CHECK(hostTime(device, 1300) == 5300 && hostTime(device, 900) == 4900);
+    CHECK(hostTime(device, 0) == 5000 && hostTime(device, 19200000) == 24005000);    // a second of both
     std::vector<uint8_t> broken = code("kernel");
     broken.resize(broken.size() / 2);
     CHECK(!loadShader(device, broken));

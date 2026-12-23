@@ -25,7 +25,7 @@ GpuConnection *GpuDevice::open(GpuPage *page,void *page_owner,int pid,const char
     snprintf(c->name,sizeof c->name,"%s",name);
     GpuHeld held(lock_);
     c->id=next_id_++;
-    page->lost=lost_;page->gpu_ticks=gpu_epoch_;page->cpu_ticks=cpu_epoch_;
+    page->lost=lost_;page->clock_zero=clock_zero_;
     c->next=connections_;connections_=c;
     return c;
 }
@@ -452,10 +452,10 @@ void GpuDevice::setClock(uint64_t gpu,uint64_t cpu)
 {
     if(!started_)return;
     GpuHeld held(lock_);
-    gpu_epoch_=gpu;cpu_epoch_=cpu;
-    /* One word changes, so a reader sees one instant or the other. */
-    for(GpuConnection *c=connections_;c;c=c->next)
-        __atomic_store_n(&c->slots.page->cpu_ticks,c->slots.page->gpu_ticks-gpu+cpu,__ATOMIC_RELEASE);
+    const uint64_t zero=cpu-a830NsToAbs(GpuTicksToNs(gpu));
+    if(clocks_++) {clock_drift_=int64_t(zero-clock_zero_);clock_span_=cpu-clock_at_;}
+    clock_zero_=zero;clock_at_=cpu;
+    for(GpuConnection *c=connections_;c;c=c->next)__atomic_store_n(&c->slots.page->clock_zero,zero,__ATOMIC_RELEASE);
 }
 
 size_t GpuDevice::describe(char *out,size_t size)
@@ -480,6 +480,10 @@ size_t GpuDevice::describe(char *out,size_t size)
             n[3],n[4],t.longest);
         t.longest=0;
     };
+    const uint64_t drift=a830AbsToNs(uint64_t(clock_drift_<0?-clock_drift_:clock_drift_))/1000;
+    line("clocks: paired %u times, last %llu ms ago; the pair before was %s%llu us off after %llu ms\n",clocks_,
+        static_cast<unsigned long long>(a830AbsToNs(a830Now()-clock_at_)/1000000),clock_drift_<0?"-":"",static_cast<unsigned long long>(drift),
+        static_cast<unsigned long long>(a830AbsToNs(clock_span_)/1000000));
     times("surfaces' pages",arrivals_);
     times("submissions",submits_);
     line("  of that %u for its place in the line, %u for the surfaces' marks, %u for the ring\n",longest_[0],longest_[1],longest_[2]);

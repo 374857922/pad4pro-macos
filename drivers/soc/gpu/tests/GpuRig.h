@@ -73,7 +73,8 @@ public:
     GpuDevice device;
     bool asleep=false,down=false,polled=false;
     int holders=0,ring_failures=0,pages_done=0;
-    uint64_t cp_ahead=0;                               /* the CP's always-on counter over the CPU's */
+    uint64_t cp_ahead=0;                               /* the CP's always-on counter at 0 of the CPU's clock */
+    uint64_t counter(uint64_t at) const {return at*12/625+cp_ahead;}   /* 19.2 MHz against this host's nanoseconds */
     uint32_t hang_at=0;                                /* the CP stops in a submission that runs an IB at this address */
     std::vector<uint32_t> ran;                         /* the first dword of every IB, in the order the CP ran them */
     std::vector<uint64_t> faults;
@@ -164,7 +165,7 @@ public:
             }
             if(opcode==A8XX_PM4_CP_REG_TO_MEM) {
                 CHECK(payload[0]==(A8XX_CP_ALWAYS_ON_COUNTER|2u<<18|1u<<30));
-                const uint64_t count=a830Now()+cp_ahead;
+                const uint64_t count=counter(a830Now());
                 std::memcpy(cpu(payload[1]|uint64_t(payload[2])<<32,true),&count,8);
             }
             if(opcode==A8XX_PM4_CP_EVENT_WRITE7 && payload[0]&A8XX_CP_EVENT_WRITE7_IRQ) {

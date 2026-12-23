@@ -520,14 +520,15 @@ static void refusals()
 static void clocks()
 {
     Rig rig;
-    rig.device.setClock(1000,5000);
+    rig.device.setClock(19200,5000000);                /* a millisecond of the counter */
     Client a(rig);
-    CHECK(a.page->cpu_ticks-a.page->gpu_ticks==4000);
-    rig.device.setClock(3000,3000);                    /* the counter was seeded again */
-    CHECK(a.page->cpu_ticks==a.page->gpu_ticks);
+    CHECK(a.page->clock_zero==4000000);
+    rig.device.setClock(38400,5000000);                /* the counter was seeded again */
+    Client b(rig);
+    CHECK(a.page->clock_zero==3000000 && b.page->clock_zero==3000000);
 
     /* What the CP writes, 10 s ahead of the CPU, against the moment it wrote it. */
-    rig.cp_ahead=UINT64_C(10000000000);
+    rig.cp_ahead=UINT64_C(192000000);
     const uint64_t iova=a.bo().iova;
     auto *slot=reinterpret_cast<volatile uint64_t *>(rig.cpu(iova,true));
     A830ClockPair pair{};
@@ -539,8 +540,12 @@ static void clocks()
     };
     CHECK(!a830PairClocks(rig.ring,slot,iova,1000000000,look,&pair));
     CHECK(pair.cpu>=before && pair.cpu<=now());
-    const int64_t off=int64_t(pair.gpu-pair.cpu-rig.cp_ahead);
-    CHECK(off<1000000 && off>-1000000);
+    /* The two run at different rates: a job a minute later is as well placed as one right away. */
+    rig.device.setClock(pair.gpu,pair.cpu);
+    for(const uint64_t later:{UINT64_C(0),UINT64_C(60000000000)}) {
+        const int64_t off=int64_t(a.page->clock_zero+GpuTicksToNs(rig.counter(pair.cpu+later))-pair.cpu-later);
+        CHECK(off<1000000 && off>-1000000);
+    }
     CHECK(a830PairClocks(rig.ring,slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
 }
 

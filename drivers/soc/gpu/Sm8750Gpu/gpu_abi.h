@@ -32,10 +32,12 @@ enum { GpuPageBytes = 16384, GpuPageSlots = (GpuPageBytes - 64) / 8 };
 struct GpuPage {
     uint32_t lost;                                   /* nonzero: the GPU is gone for good and every wait ends */
     uint32_t zero;
-    uint64_t gpu_ticks, cpu_ticks;                   /* one instant on the GPU's counter and on mach_absolute_time, both 19.2 MHz */
-    uint64_t reserved[5];
+    uint64_t clock_zero;                             /* mach_absolute_time when the GPU's counter was 0; GpuTicksToNs() later it is at ticks */
+    uint64_t reserved[6];
     uint64_t slots[GpuPageSlots];                    /* release-stored before anyone is woken */
 };
+/* The GPU's counter runs at 19.2 MHz and mach_absolute_time at its own rate, 24 MHz here: mach_timebase_info. */
+static inline uint64_t GpuTicksToNs(uint64_t ticks) { return ticks * 625 / 12; }
 struct GpuInfo {
     uint32_t chip_id, flags;                         /* GpuInfoCached */
     uint64_t page;                                   /* GpuPage in the caller's address space */

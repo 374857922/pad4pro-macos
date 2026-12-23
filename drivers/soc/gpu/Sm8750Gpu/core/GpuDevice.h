@@ -145,7 +145,7 @@ public:
     void lose();
     bool lost() const {return __atomic_load_n(&lost_,__ATOMIC_ACQUIRE);}
     void faulted(uint64_t iova);
-    /* The GPU's counter and mach_absolute_time at one instant; again after either was set. */
+    /* The GPU's counter and mach_absolute_time at one instant; again after the GPU was off. */
     void setClock(uint64_t gpu,uint64_t cpu);
 
     size_t describe(char *out,size_t size);
@@ -167,7 +167,10 @@ private:
     uint32_t longest_[3]={};                           /* the longest submission's parts, us: its place in the line, the marks, the ring */
     uint32_t next_id_=1,ticks_=0,faults_=0;
     uint64_t wired_=0,surface_bytes_=0;                /* all pages the GPU holds, and the surfaces' part */
-    uint64_t gpu_epoch_=0,cpu_epoch_=0;
+    uint64_t clock_zero_=0,clock_at_=0;                /* GpuPage::clock_zero, and when it was found */
+    uint64_t clock_span_=0;                            /* between the last two pairs */
+    int64_t clock_drift_=0;                            /* what the last pair changed */
+    uint32_t clocks_=0;                                /* pairs so far */
     bool started_=false,lost_=false;
 
     GpuConnection *buried_=nullptr;                    /* unreferenced, to be freed outside lock_ */
