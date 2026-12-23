@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <algorithm>
 #include "device.h"
 #include "tu_cmd_buffer.h"
 
@@ -97,5 +98,18 @@ bool wait(Device *, const Queue *queue, uint64_t value, uint64_t deadline) {
 }
 
 bool wait(Device *, const Event *event, uint64_t value, uint64_t deadline) { return wait({event->handle, value}, event->slot, deadline); }
+
+bool waitAny(Device *, std::span<const EventPoint> events) {
+    struct { GpuWait wait; GpuPoint points[mostWaitPoints]; } request;
+    static_assert(sizeof request <= GpuMaxInput && sizeof request + sizeof(GpuPoint) > GpuMaxInput);
+    assert(events.size() <= mostWaitPoints);
+    request.wait = {.deadline = UINT64_MAX, .count = uint32_t(events.size()), .flags = GpuWaitAny};
+    std::ranges::transform(events, request.points, [](const EventPoint &one) { return GpuPoint{one.event->handle, one.value}; });
+    kern_return_t result;
+    do {                                               // a signal to the thread ends the call early
+        result = kernel::call(GpuMethodWait, &request, sizeof request.wait + events.size_bytes(), nullptr, 0);
+    } while (result == kIOReturnTimeout);
+    return result == KERN_SUCCESS;
+}
 
 }  // namespace adreno

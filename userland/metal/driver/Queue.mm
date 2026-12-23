@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <pthread.h>
 
 namespace {
 
@@ -39,27 +38,6 @@ struct Submitted {
 };
 using QueueRetirement = Retirement<QueueTimeline, Submitted>;
 
-// Handlers run on this thread, or on one that waits for a command buffer.
-void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline timeline) {
-    struct Start {
-        std::shared_ptr<QueueRetirement> retirement;
-        QueueTimeline timeline;
-    };
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-    pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
-    pthread_t thread;
-    pthread_create(&thread, &attributes, [](void *argument) -> void * {
-        const std::unique_ptr<Start> start(static_cast<Start *>(argument));
-        pthread_setname_np("Metal completion");
-        start->retirement->run();
-        adreno::freeQueue(start->timeline.gpu, start->timeline.queue);
-        return nullptr;
-    }, new Start{std::move(retirement), timeline});
-    pthread_attr_destroy(&attributes);
-}
-
 }  // namespace
 
 @implementation AdrenoQueue {
@@ -80,7 +58,11 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
     _residencySets = [NSMutableSet set];
     const QueueTimeline timeline = {device->_gpu, _queue};
     _retirement = std::make_shared<QueueRetirement>(timeline);
-    startThread(_retirement, timeline);
+    // Handlers run on this thread, or on one that waits for a command buffer.
+    startThread("Metal completion", [retirement = _retirement, timeline] {
+        retirement->run();
+        adreno::freeQueue(timeline.gpu, timeline.queue);
+    });
     [device add:self];
     return self;
 }

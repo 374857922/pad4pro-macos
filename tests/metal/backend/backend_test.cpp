@@ -3,12 +3,12 @@
 // streams tell the GPU.
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <thread>
 #include <unistd.h>
-#include <filesystem>
 
 #include <mach/mach_time.h>
 #include "darwin/backend/adreno.h"
@@ -867,6 +867,20 @@ static void eventsCrossProcesses() {
     freeEvent(device, same);
 }
 
+static void oneOfSeveralEventsIsEnough() {
+    Event *never = makeEvent(device, 0), *soon = makeEvent(device, 0);
+    const EventPoint points[] = {{never, 1}, {soon, 3}};
+    std::thread other([&] {
+        usleep(5000);
+        signal(device, soon, 2);
+        signal(device, soon, 3);
+    });
+    CHECK(waitAny(device, points) && value(soon) == 3 && !value(never));
+    other.join();
+    freeEvent(device, never);
+    freeEvent(device, soon);
+}
+
 static void aClosedQueueFinishesItsJobs() {
     fake::finishAtOnce(false);
     Queue *queue = makeQueue(device);
@@ -923,7 +937,6 @@ int main(int, char **arguments) {
     aBarrierForVertexFunctionsLeavesTileMemory(queue);
     onlyTilesOfTheRenderAreaAreDrawn(queue);
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
-    aBarrierForVertexFunctionsLeavesTileMemory(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
     conversionsCoverEveryTexel(queue);
@@ -933,6 +946,7 @@ int main(int, char **arguments) {
     waitingReadsMemoryFirst(queue);
     withoutCommandsAJobIsItsWaits(queue);
     eventsCrossProcesses();
+    oneOfSeveralEventsIsEnough();
     aClosedQueueFinishesItsJobs();
     aCommandBufferIsUsedAgain(queue);
     CHECK(threads() == alone);

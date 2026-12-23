@@ -58,6 +58,33 @@ CASE("event.shared-with-the-cpu") {
     expect(!dispatch_semaphore_wait(called, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)), @"a value in the past is not reported");
 }
 
+CASE("event.many-listeners") {
+    // More events than there are threads to wait for each: the process's own work goes on, and everyone hears once.
+    constexpr NSUInteger count = 600;
+    auto told = std::make_shared<std::atomic<NSUInteger>>(0);
+    MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:dispatch_queue_create("listener", nullptr)];
+    NSMutableArray<id<MTLSharedEvent>> *events = [NSMutableArray array];
+    for (NSUInteger i = 0; i < count; i++) {
+        id<MTLSharedEvent> event = [device newSharedEvent];
+        require(event, @"no event after %lu", i);
+        [event notifyListener:listener atValue:2 block:^(id<MTLSharedEvent>, uint64_t) { ++*told; }];
+        [event notifyListener:listener atValue:1 block:^(id<MTLSharedEvent>, uint64_t) { ++*told; }];
+        [events addObject:event];
+    }
+    dispatch_semaphore_t ran = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dispatch_semaphore_signal(ran); });
+    expect(!dispatch_semaphore_wait(ran, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)), @"the waits take all threads of the process");
+    expect(!*told, @"%lu listeners heard of nothing", told->load());
+    for (uint64_t value = 1; value <= 2; value++) {
+        for (NSUInteger i = 0; i < count; i += 50)
+            submit(^(id<MTLCommandBuffer> commands) {
+                for (NSUInteger j = i; j < i + 50; j++) [commands encodeSignalEvent:events[j] value:value];
+            });
+        for (int wait = 0; wait < 500 && *told < count * value; wait++) usleep(10000);
+        expect(*told == count * value, @"at the value %llu, %lu of %llu heard", value, told->load(), count * value);
+    }
+}
+
 CASE("event.several-in-one-buffer") {
     // Work before a signal is done when the signal is seen, though the same buffer goes on.
     id<MTLSharedEvent> event = [device newSharedEvent];

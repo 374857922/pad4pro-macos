@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Events.h"
+#include "Notifications.h"
 
 #include <mach/mach_time.h>
-#include <map>
 
 namespace {
 
@@ -13,12 +13,36 @@ uint64_t deadlineAfter(uint64_t milliseconds) {
     return mach_absolute_time() + milliseconds * NSEC_PER_MSEC * base.denom / base.numer;
 }
 
+struct NotificationKernel {
+    using Event = AdrenoEvent *;
+    using Notice = dispatch_block_t;
+    using Alarm = adreno::Event *;
+    static constexpr size_t mostPoints = adreno::mostWaitPoints - 1;        // and the alarm
+
+    adreno::Device *gpu;
+
+    uint64_t value(AdrenoEvent *event) const { return adreno::value(event->_event); }
+    adreno::Event *makeAlarm() const { return adreno::makeEvent(gpu, 0); }
+    void ring(adreno::Event *alarm, uint64_t value) const { adreno::signal(gpu, alarm, value); }
+    template <typename Points> bool sleep(const Points &wanted, adreno::Event *alarm, uint64_t rung) const {
+        std::vector<adreno::EventPoint> points = {{alarm, rung}};
+        for (const auto &one : wanted) points.push_back({one.event->_event, one.value});
+        return adreno::waitAny(gpu, points);
+    }
+    void start(std::function<void()> run) const { startThread("Metal shared events", std::move(run)); }
+};
+
+// The process's, as the device is.
+Notifications<NotificationKernel> &notifications(adreno::Device *gpu) {
+    static auto *all = new Notifications<NotificationKernel>({gpu});
+    return *all;
+}
+
 }  // namespace
 
 @implementation AdrenoEvent {
     AdrenoDevice *__unsafe_unretained _device;
     mach_port_t _port;
-    std::multimap<uint64_t, dispatch_block_t> _notifications;               // by the value each waits for
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device event:(adreno::Event *)event {
@@ -48,28 +72,10 @@ uint64_t deadlineAfter(uint64_t milliseconds) {
     return adreno::wait(_device->_gpu, _event, value, deadlineAfter(milliseconds));
 }
 
-// One thread waits for all notifications, by waiting for the lowest value. Only a lower one that is asked for later takes another.
 - (void)notifyListener:(MTLSharedEventListener *)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block {
-    @synchronized(self) {
-        const bool lowest = _notifications.empty() || value < _notifications.begin()->first;
-        _notifications.emplace(value, ^{ dispatch_async(listener.dispatchQueue, ^{ block(self, self.signaledValue); }); });
-        if (!lowest) return;
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [self deliverNotifications]; });
-}
-
-- (void)deliverNotifications {
-    for (;;) {
-        uint64_t next;
-        @synchronized(self) {
-            const auto due = _notifications.upper_bound(self.signaledValue);
-            for (auto one = _notifications.begin(); one != due; ++one) one->second();
-            _notifications.erase(_notifications.begin(), due);
-            if (_notifications.empty()) return;
-            next = _notifications.begin()->first;
-        }
-        if (!adreno::wait(_device->_gpu, _event, next, UINT64_MAX)) return;
-    }
+    dispatch_queue_t queue = listener.dispatchQueue;
+    if (!notifications(_device->_gpu).add(self, value, ^{ dispatch_async(queue, ^{ block(self, self.signaledValue); }); }))
+        logRefusal(@"a notification of a shared event: out of memory");
 }
 
 - (mach_port_t)eventPort {
