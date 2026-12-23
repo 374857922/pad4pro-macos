@@ -36,8 +36,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxTextureWidth3D = 2048, .maxTextureHeight3D = 2048, .maxTextureDepth3D = 2048,
         .maxTextureDimensionCube = 16384, .maxTextureLayers = 2048,
         .linearTextureAlignmentBytes = gpu->limits.linearTextureAlignment,
-        .iosurfaceTextureAlignmentBytes = gpu->limits.linearTextureAlignment,
-        .iosurfaceReadOnlyTextureAlignmentBytes = 16,  // a surface with closer rows is copied, see AdrenoTexture
+        // As an Apple GPU has it: Core Animation and Core Image take it for what a surface must have, and refuse others themselves. Where
+        // the GPU needs more, the texture is a copy, see AdrenoTexture.
+        .iosurfaceTextureAlignmentBytes = 16, .iosurfaceReadOnlyTextureAlignmentBytes = 16,
         .deviceLinearTextureAlignmentBytes = gpu->limits.linearTextureAlignment,
         .deviceLinearReadOnlyTextureAlignmentBytes = gpu->limits.linearTextureAlignment,
         .maxFunctionConstantIndices = 65536, .maxComputeThreadgroupMemoryAlignmentBytes = 16, .maxInterpolatedComponents = 124,

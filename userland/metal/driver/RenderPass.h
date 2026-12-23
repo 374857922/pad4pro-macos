@@ -24,10 +24,7 @@ struct PassPart {
     VkCommandBuffer commands;
     Upkeep upkeep;                                     // of a parallel encoder's part; others use the command buffer's
     Accesses accesses;
-    std::vector<AdrenoTexture *> refreshes;            // copies to bring up to date, see AdrenoTexture
-    void refresh(AdrenoTexture *texture) {
-        if (std::ranges::find(refreshes, texture) == refreshes.end()) refreshes.push_back(texture);
-    }
+    Copies copies;                                     // that the shaders use
     struct FenceUse {
         AdrenoFence *_Nullable fence;                  // null: everything before the pass
         Units units;

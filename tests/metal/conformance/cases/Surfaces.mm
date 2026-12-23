@@ -180,6 +180,45 @@ fragment float4 f(float4 position [[position]], texture2d<float> luma [[texture(
     CFRelease(video);
 }
 
+CASE("surface.rows-of-16-bytes") {
+    // Rows closer than most GPUs can reach them: drawn to, written by a kernel, copied to and read, with the space between rows left alone.
+    constexpr NSUInteger width = 33, height = 7, row = 144;
+    IOSurfaceRef close = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height), (id)kIOSurfacePixelFormat: @(uint32_t('BGRA')),
+        (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @(row),
+    });
+    require(close && IOSurfaceGetBytesPerRow(close) == row, @"no surface with rows of %lu bytes", row);
+    {
+        Locked bytes(close, true);
+        for (size_t y = 0; y < height; y++)
+            for (size_t x = 0; x < row / 4; x++) bytes.at<uint32_t>(x, y) = 0x5a5a5a5a;
+    }
+    id<MTLTexture> image = textureOf(close, MTLPixelFormatBGRA8Unorm);
+    id<MTLComputePipelineState> dot = kernel(@R"metal(
+kernel void run(texture2d<float, access::write> image [[texture(0)]]) { image.write(float4(0, 0, 1, 1), uint2(32, 6)); }
+)metal");
+    id<MTLBuffer> green = buffer(256);
+    contents<uint32_t>(green)[0] = 0xff00ff00;
+    submit(^(id<MTLCommandBuffer> commands) {
+        [[commands renderCommandEncoderWithDescriptor:passTo(image, MTLClearColorMake(1, 0, 0, 1))] endEncoding];
+        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setComputePipelineState:dot];
+        [encoder setTexture:image atIndex:0];
+        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [encoder endEncoding];
+        id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
+        [copy copyFromBuffer:green sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:256 sourceSize:MTLSizeMake(1, 1, 1) toTexture:image
+              destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(5, 4, 0)];
+        [copy endEncoding];
+    });
+    Locked bytes(close);
+    for (size_t y = 0; y < height; y++)
+        for (size_t x = 0; x < row / 4; x++) {
+            uint32_t want = x >= width ? 0x5a5a5a5a : x == 32 && y == 6 ? 0xff0000ff : x == 5 && y == 4 ? 0xff00ff00 : 0xffff0000;
+            require(bytes.at<uint32_t>(x, y) == want, @"the word at (%zu, %zu) is %#x, not %#x", x, y, bytes.at<uint32_t>(x, y), want);
+        }
+}
+
 CASE("surface.extended-range") {
     // Codes from 384, black, to 894, white, and beyond both: as words of blue, green, red and alpha, and packed with alpha in a plane of its own.
     constexpr NSUInteger width = 37, height = 3;

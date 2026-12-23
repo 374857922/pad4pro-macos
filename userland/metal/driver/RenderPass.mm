@@ -214,9 +214,15 @@ void RenderPass::record(AdrenoCommandBuffer *commandBuffer, std::span<PassPart *
         matters |= part->commandsMatter();
         drawn = join(drawn, part->drawn);
         usedColors |= part->usedColors;
-        for (AdrenoTexture *texture : part->refreshes) [texture refreshIn:commands after:hazards];
+        part->copies.refresh(commands, hazards);
     }
     leaveOutUnused(usedColors);
+    Copies targets;
+    forEachAttachment([&](const Attachment &one) {
+        if (one.texture && one.texture->_copied) targets.add(one.texture, stores(one.store));
+        if (one.resolveTexture && one.resolveTexture->_copied) targets.add(one.resolveTexture, resolves(one.store));
+    });
+    targets.refresh(commands, hazards);
 
     hazards.beginScope();
     for (PassPart *part : parts) {
@@ -258,6 +264,8 @@ void RenderPass::record(AdrenoCommandBuffer *commandBuffer, std::span<PassPart *
         for (PassPart *part : parts)
             if (part->commandsMatter()) vkCmdExecuteCommands(commands, 1, &part->commands);
         vkCmdEndRendering(commands);
+        targets.writeBack(commands, hazards);
+        for (PassPart *part : parts) part->copies.writeBack(commands, hazards);
     }
 
     bool counted = false;

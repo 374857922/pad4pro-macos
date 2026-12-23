@@ -146,7 +146,7 @@ NSError *driverError(NSString *text) {
 - (NSDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescriptor *)descriptor {
     const format::Info &info = format::info(descriptor.pixelFormat);
     if (descriptor.textureType != MTLTextureType2D || descriptor.mipmapLevelCount != 1 || info.blockWidth != 1 || !info.blockBytes) return nil;
-    const NSUInteger alignment = self.limits->iosurfaceTextureAlignmentBytes;
+    const NSUInteger alignment = _gpu->limits.linearTextureAlignment;
     const NSUInteger bytesPerRow = (descriptor.width * info.blockBytes + alignment - 1) / alignment * alignment;
     return @{
         (__bridge NSString *)kIOSurfaceWidth: @(descriptor.width),

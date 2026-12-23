@@ -239,8 +239,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 // ---- over memory with rows of its own
 
-// Shows the rows of BUFFER, or of the surface: in place, or as a copy where the GPU cannot read them there and nothing writes them. BYTES
-// from the first texel on are the texture's: writing whole tiles, the GPU leaves the rest alone (mesa/0015).
+// Shows the rows of BUFFER, or of the surface: in place, or as a copy where the GPU cannot reach them there. BYTES from the first texel on
+// are the texture's: writing whole tiles, the GPU leaves the rest alone (mesa/0015).
 - (bool)showRowsOf:(nullable AdrenoBuffer *)buffer bytes:(NSUInteger)bytes {
     adreno::Device *gpu = _device->_gpu;
     const uint64_t address = (buffer ? buffer->_address : _memory->_allocation.address) + _bufferOffset;
@@ -252,7 +252,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         };
         return [self createImage:&rows] && vkBindImageMemory(gpu->handle, _image, _memory->_allocation.memory, 0) == VK_SUCCESS && [self describe];
     }
-    if (_bytesPerRow % _texelBytes || (_shape.usage & written)) {
+    if (_bytesPerRow % _texelBytes) {
         logRefusal([NSString stringWithFormat:@"linear texture of pixel format %lu with %lu bytes per row, usage %#lx",
                                               _shape.pixelFormat, _bytesPerRow, _shape.usage]);
         return false;
@@ -341,6 +341,15 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     return [self showRowsOf:nil bytes:room] ? self : nil;
 }
 
+- (VkBufferImageCopy)wholeCopy {
+    return {
+        .bufferOffset = _bufferOffset,
+        .bufferRowLength = uint32_t(_bytesPerRow / _texelBytes),
+        .imageSubresource = [self layersOfLevel:0 slice:0 count:1],
+        .imageExtent = {uint32_t(_shape.width), uint32_t(_shape.height), 1},
+    };
+}
+
 - (void)refreshIn:(VkCommandBuffer)commands after:(Hazards &)hazards {
     [_second refreshIn:commands after:hazards];
     if (!_source) return;
@@ -348,22 +357,18 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     hazards.access(_source->_memory, bit(UnitTransfer), 0);
     hazards.access(_memory, 0, bit(UnitTransfer));
     record(commands, hazards.take());
-    const VkBufferImageCopy2 rows = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
-        .bufferOffset = _bufferOffset,
-        .bufferRowLength = uint32_t(_bytesPerRow / _texelBytes),
-        .imageSubresource = [self layersOfLevel:0 slice:0 count:1],
-        .imageExtent = {uint32_t(_shape.width), uint32_t(_shape.height), 1},
-    };
-    const VkCopyBufferToImageInfo2 copy = {
-        .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
-        .srcBuffer = _source->_buffer,
-        .dstImage = _image,
-        .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        .regionCount = 1,
-        .pRegions = &rows,
-    };
-    vkCmdCopyBufferToImage2(commands, &copy);
+    const VkBufferImageCopy whole = self.wholeCopy;
+    vkCmdCopyBufferToImage(commands, _source->_buffer, _image, VK_IMAGE_LAYOUT_GENERAL, 1, &whole);
+}
+
+- (void)writeBackIn:(VkCommandBuffer)commands after:(Hazards &)hazards {
+    if (!_source) return;
+    hazards.beginScope();
+    hazards.access(_memory, bit(UnitTransfer), 0);
+    hazards.access(_source->_memory, 0, bit(UnitTransfer));
+    record(commands, hazards.take());
+    const VkBufferImageCopy whole = self.wholeCopy;
+    vkCmdCopyImageToBuffer(commands, _image, VK_IMAGE_LAYOUT_GENERAL, _source->_buffer, 1, &whole);
 }
 
 // ---- showing it to shaders and render passes

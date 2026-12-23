@@ -3,6 +3,7 @@
 #import "Barriers.h"
 
 #include <memory>
+#include <vector>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -37,7 +38,7 @@ TextureShape shapeOf(MTLTextureDescriptor *);
     char *_Nullable _rows;                             // the texels, where the CPU has them in rows of _bytesPerRow
     NSUInteger _bytesPerRow;
     bool _hostTransfer;                                // the CPU can reach the texels of _image
-    bool _copied;                                      // it or its second plane is a copy, see refreshIn:after:
+    bool _copied;                                      // it or its second plane is a copy, see refreshIn: and writeBackIn:
     AdrenoTexture *_Nullable _second;                  // the second plane, of a video frame or of alpha
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTLTextureDescriptor *)descriptor;
@@ -56,10 +57,40 @@ TextureShape shapeOf(MTLTextureDescriptor *);
 - (VkImageView)attachmentViewOfLevel:(NSUInteger)level slice:(NSUInteger)slice layers:(NSUInteger)layers;
 - (VkImageSubresourceLayers)layersOfLevel:(NSUInteger)level slice:(NSUInteger)slice count:(NSUInteger)count;
 
-// A texture over rows that the GPU cannot read where they are is a copy, brought up to date in scopes of its own by each encoder that
-// reads it.
+// A texture over rows that the GPU cannot reach where they are is a copy. Each encoder that uses it brings it up to date first, and one
+// that writes it writes it back afterwards, in scopes of their own.
 - (void)refreshIn:(VkCommandBuffer)commands after:(Hazards &)hazards;
+- (void)writeBackIn:(VkCommandBuffer)commands after:(Hazards &)hazards;
 @end
+
+// The copies that an encoder uses, and whether it writes them.
+class Copies {
+public:
+    // Whether TEXTURE is new here.
+    bool add(AdrenoTexture *texture, bool written) {
+        for (Use &one : _uses) {
+            if (one.texture != texture) continue;
+            one.written |= written;
+            return false;
+        }
+        _uses.push_back({texture, written});
+        return true;
+    }
+    void refresh(VkCommandBuffer commands, Hazards &hazards) const {
+        for (const Use &one : _uses) [one.texture refreshIn:commands after:hazards];
+    }
+    void writeBack(VkCommandBuffer commands, Hazards &hazards) const {
+        for (const Use &one : _uses)
+            if (one.written) [one.texture writeBackIn:commands after:hazards];
+    }
+
+private:
+    struct Use {
+        AdrenoTexture *texture;
+        bool written;
+    };
+    std::vector<Use> _uses;
+};
 
 @interface AdrenoTexture (Bytes)
 // Moves REGION between the texture and CPU memory with rows of BYTESPERROW.

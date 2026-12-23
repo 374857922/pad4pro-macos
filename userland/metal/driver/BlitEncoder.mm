@@ -13,9 +13,8 @@ namespace {
 VkOffset3D offset(MTLOrigin origin) { return {int32_t(origin.x), int32_t(origin.y), int32_t(origin.z)}; }
 VkExtent3D extent(MTLSize size) { return {uint32_t(size.width), uint32_t(size.height), uint32_t(size.depth)}; }
 
-// Whether texels can be moved in and out as they are. What is written to a copy of a surface would never reach the surface.
-bool isReadable(AdrenoTexture *texture) { return texture->_image && texture->_format == format::info(texture->_shape.pixelFormat).format; }
-bool isWritable(AdrenoTexture *texture) { return isReadable(texture) && !texture->_copied; }
+// Whether texels can be moved in and out as they are.
+bool isPlain(AdrenoTexture *texture) { return texture->_image && texture->_format == format::info(texture->_shape.pixelFormat).format; }
 
 // The part of a texture that a copy with OPTIONS moves, and the bytes of its texels or blocks.
 struct Part {
@@ -37,6 +36,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
 @implementation AdrenoBlitEncoder {
     AdrenoCommandBuffer *__unsafe_unretained _owner;
     VkCommandBuffer _commands;
+    Copies _copies;                                    // up to date
 }
 
 - (instancetype)initWithCommandBuffer:(AdrenoCommandBuffer *)commandBuffer {
@@ -50,11 +50,21 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
 - (void)refuse:(SEL)method { [_owner fail:NSStringFromSelector(method)]; }
 - (NSUInteger)getType { return 2; }                    // blit, as the base class numbers its encoders
 
+- (void)refresh:(AdrenoResource *)resource written:(bool)written __attribute__((objc_direct)) {
+    if (![resource isKindOfClass:AdrenoTexture.class] || !((AdrenoTexture *)resource)->_copied) return;
+    if (_copies.add((AdrenoTexture *)resource, written)) [(AdrenoTexture *)resource refreshIn:_commands after:_owner->_hazards];
+}
+
+- (void)endEncoding {
+    _copies.writeBack(_commands, _owner->_hazards);
+    [super endEncoding];
+}
+
 // Puts a copy from SOURCE to DESTINATION after everything it depends on.
 - (void)orderFrom:(AdrenoResource *)source to:(AdrenoResource *)destination __attribute__((objc_direct)) {
     Hazards &hazards = _owner->_hazards;
-    if ([source isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)source)->_copied)
-        [(AdrenoTexture *)source refreshIn:_commands after:hazards];
+    [self refresh:source written:false];
+    [self refresh:destination written:true];
     hazards.beginScope();
     if (source) {
         _owner->_upkeep.retain(source);
@@ -145,7 +155,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
     AdrenoBuffer *source = (AdrenoBuffer *)sourceBuffer;
     AdrenoTexture *destination = (AdrenoTexture *)texture;
     VkBufferImageCopy region;
-    if (!isWritable(destination) ||
+    if (!isPlain(destination) ||
         ![self region:&region of:destination slice:slice level:level origin:origin size:size offset:sourceOffset bytesPerRow:bytesPerRow
               bytesPerImage:bytesPerImage options:options])
         return [self refuse:_cmd];
@@ -178,7 +188,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
     AdrenoTexture *source = (AdrenoTexture *)texture;
     AdrenoBuffer *destination = (AdrenoBuffer *)buffer;
     VkBufferImageCopy region;
-    if (!isReadable(source) ||
+    if (!isPlain(source) ||
         ![self region:&region of:source slice:slice level:level origin:origin size:size offset:destinationOffset bytesPerRow:bytesPerRow
               bytesPerImage:bytesPerImage options:options])
         return [self refuse:_cmd];
@@ -216,7 +226,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
          destinationLevel:(NSUInteger)destinationLevel
         destinationOrigin:(MTLOrigin)destinationOrigin {
     AdrenoTexture *source = (AdrenoTexture *)sourceTexture, *destination = (AdrenoTexture *)destinationTexture;
-    if (!isReadable(source) || !isWritable(destination)) return [self refuse:_cmd];
+    if (!isPlain(source) || !isPlain(destination)) return [self refuse:_cmd];
     const VkImageCopy region = {
         [source layersOfLevel:sourceLevel slice:sourceSlice count:1], offset(sourceOrigin),
         [destination layersOfLevel:destinationLevel slice:destinationSlice count:1], offset(destinationOrigin), extent(size),
@@ -246,7 +256,7 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
              sliceCount:(NSUInteger)slices
              levelCount:(NSUInteger)levels {
     AdrenoTexture *source = (AdrenoTexture *)sourceTexture, *destination = (AdrenoTexture *)destinationTexture;
-    if (!isReadable(source) || !isWritable(destination)) return [self refuse:_cmd];
+    if (!isPlain(source) || !isPlain(destination)) return [self refuse:_cmd];
     std::vector<VkImageCopy> regions;
     for (NSUInteger i = 0; i < levels; i++)
         regions.push_back({

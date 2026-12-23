@@ -112,9 +112,11 @@ public:
             if (texture->_second) visit(texture->_second->_memory, false);
         });
     }
-    // Calls VISIT(texture) for the function's textures that have to be brought up to date first, see AdrenoTexture.
+    // Calls VISIT(texture, written) for the function's textures that are copies, see AdrenoTexture.
     template <typename Visit> void forEachCopy(const shader::Arguments &arguments, Visit visit) const {
-        forEachTexture(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool) { if (texture->_copied) visit(texture); });
+        forEachTexture(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) {
+            if (texture->_copied) visit(texture, written);
+        });
     }
 
 private:

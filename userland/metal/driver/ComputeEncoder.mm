@@ -20,7 +20,7 @@
     uint32_t _grid[3];                                 // that the last record holds
 
     Accesses _indirect;                                // what the client says its dispatches use
-    std::vector<AdrenoTexture *> _refreshed;           // see AdrenoTexture
+    Copies _copies;                                    // up to date
 }
 
 - (instancetype)initWithCommandBuffer:(AdrenoCommandBuffer *)commandBuffer dispatchType:(MTLDispatchType)type {
@@ -31,6 +31,11 @@
     _type = type;
     _owner->_hazards.beginEncoder();
     return self;
+}
+
+- (void)endEncoding {
+    _copies.writeBack(_commands, _owner->_hazards);
+    [super endEncoding];
 }
 
 - (void)refuse:(SEL)method { [_owner fail:NSStringFromSelector(method)]; }
@@ -97,9 +102,8 @@
 // ---- dispatching
 
 // Brings a copy up to date, once: nothing but a dispatch of this encoder that has the rows as a buffer could change them after that.
-- (void)refresh:(AdrenoTexture *)texture __attribute__((objc_direct)) {
-    if (std::ranges::find(_refreshed, texture) != _refreshed.end()) return;
-    _refreshed.push_back(texture);
+- (void)refresh:(AdrenoTexture *)texture written:(bool)written __attribute__((objc_direct)) {
+    if (!_copies.add(texture, written)) return;
     [texture refreshIn:_commands after:_owner->_hazards];
     _owner->_hazards.beginScope();
 }
@@ -120,7 +124,7 @@
         return [_owner fail:[NSString stringWithFormat:@"a threadgroup of %llu threads, where the pipeline has at most %lu", threads,
                                                        _bound.maxTotalThreadsPerThreadgroup]];
 
-    _arguments.forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture) { [self refresh:texture]; });
+    _arguments.forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { [self refresh:texture written:written]; });
     if (_type == MTLDispatchTypeSerial) hazards.beginScope();
     _arguments.forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
         hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);
@@ -196,7 +200,8 @@
     if (![(id)resource isKindOfClass:AdrenoResource.class]) return _owner->_upkeep.retain((id)resource);
     AdrenoResource *used = (AdrenoResource *)resource;
     _owner->_upkeep.retain(used);
-    if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied) [self refresh:(AdrenoTexture *)used];
+    if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied)
+        [self refresh:(AdrenoTexture *)used written:usage & MTLResourceUsageWrite];
     [self reach:used->_memory written:usage & MTLResourceUsageWrite];
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained [])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage {

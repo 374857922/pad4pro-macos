@@ -337,7 +337,7 @@ STAGE(Fragment, _fragment)
                  factors:(const shader::TessellationFactors *)factors __attribute__((objc_direct)) {
     table.forEachMemory(stage.arguments,
                         [&](AdrenoMemory *__unsafe_unretained memory, bool written) { [self use:memory by:unit written:written]; });
-    table.forEachCopy(stage.arguments, [&](AdrenoTexture *__unsafe_unretained texture) { _part->refresh(texture); });
+    table.forEachCopy(stage.arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part->copies.add(texture, written); });
     static constexpr uint32_t noGrid[3] = {};
     const uint64_t record = table.write(*_upkeep, stage, noGrid, 0, factors);
     vkCmdPushConstants(_commands, _device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof record, &record);
@@ -534,7 +534,8 @@ STAGE(Fragment, _fragment)
     if (![(id)resource isKindOfClass:AdrenoResource.class]) return _upkeep->retain((id)resource);
     AdrenoResource *used = (AdrenoResource *)resource;
     _upkeep->retain(used);
-    if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied) _part->refresh((AdrenoTexture *)used);
+    if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied)
+        _part->copies.add((AdrenoTexture *)used, usage & MTLResourceUsageWrite);
     [self useMemory:used->_memory usage:usage stages:stages];
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained [])resources
