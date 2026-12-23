@@ -81,7 +81,6 @@ CASE("indirect-commands.draws-from-the-cpu") {
 
 CASE("indirect-commands.draws-from-the-gpu") {
     // A kernel writes the commands, optimizing them comes after, and the range to run is in a buffer too.
-    id<MTLRenderPipelineState> state = tilePipeline();
     id<MTLLibrary> functions = library(@R"metal(
 struct Commands { command_buffer list; };
 kernel void run(device Commands &commands [[buffer(0)]], device uint *numbers [[buffer(1)]], device float *values [[buffer(2)]],
@@ -95,13 +94,20 @@ kernel void run(device Commands &commands [[buffer(0)]], device uint *numbers [[
     if (at == 1) { range[2] = 3; range[3] = 50; }
 }
 )metal");
+    NSError *error;
+    id<MTLComputePipelineState> encoding = [device newComputePipelineStateWithFunction:function(functions, @"run") error:&error];
+    if (!encoding) {
+        // No property of a device says whether functions may write commands, only the name of the one that is missing.
+        require([error.localizedDescription containsString:@"render_command"], @"no compute pipeline: %@", error.localizedDescription);
+        refused(@"%@", error.localizedDescription);
+    }
+    id<MTLRenderPipelineState> state = tilePipeline();
     id<MTLIndirectCommandBuffer> commands = commandBuffer(MTLIndirectCommandTypeDraw, 64, true, MTLStorageModePrivate);
     id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
     id<MTLBuffer> table = buffer(arguments.encodedLength), numbers = tileNumbers(), values = tileValues();
     id<MTLBuffer> range = buffer(16, MTLResourceStorageModePrivate);
     [arguments setArgumentBuffer:table offset:0];
     [arguments setIndirectCommandBuffer:commands atIndex:0];
-    id<MTLComputePipelineState> encoding = kernel(functions);
     id<MTLTexture> image = target(64, 64);
     submit(^(id<MTLCommandBuffer> work) {
         id<MTLComputeCommandEncoder> encoder = [work computeCommandEncoder];
