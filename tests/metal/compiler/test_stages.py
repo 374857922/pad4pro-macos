@@ -345,6 +345,23 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         self.assertEqual(([1, 2, 3, 4], [3] * 4), (first, second))
 
 
+class Buffers(unittest.TestCase):
+    def test_the_address_of_an_array_of_buffers_is_kept(self):
+        source = air.kernel("""%all = addrspacecast ptr %many to ptr addrspace(8)
+%kept = alloca { ptr addrspace(8), i64 }
+store ptr addrspace(8) %all, ptr %kept
+%list = load ptr addrspace(8), ptr %kept
+%k = zext i32 %i to i64
+%p = getelementptr ptr addrspace(1), ptr addrspace(8) %list, i64 %k
+%one = load ptr addrspace(1), ptr addrspace(8) %p
+%r0 = load i32, ptr addrspace(1) %one""", [], ['i32'], extra=[('ptr byval([3 x ptr addrspace(1)]) %many', '!"air.buffer", !"air.location_index", i32 4, i32 3, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        held = [lab.Buffer(struct.pack('<I', 10 * n)) for n in range(3)]
+        out = lab.Buffer(bytes(12))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: out.address, **{4 + n: b.address for n, b in enumerate(held)}}), (1, 1, 1), (3, 1, 1))
+        self.assertEqual((0, 10, 20), struct.unpack('<3I', out.bytes()))
+
+
 class Threads(unittest.TestCase):
     def test_the_threadgroups_at_the_edge_are_smaller(self):
         """7 by 3 threads by 4 by 2, of which the software driver runs those beyond the grid too."""

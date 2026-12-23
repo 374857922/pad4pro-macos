@@ -421,7 +421,10 @@ Value Translator::instruction(const llvm::Instruction &i) {
     case I::FPToUI: return {convertNumber(&b, x(0), 'f', 'u', bits)};
     case I::FPToSI: return {convertNumber(&b, x(0), 'f', 's', bits)};
     case I::PtrToInt: case I::IntToPtr: return {nir_u2uN(&b, x(0), t->isPointerTy() ? pointerBits(t) : bits)};
-    case I::Freeze: case I::AddrSpaceCast: return get(i.getOperand(0));
+    case I::AddrSpaceCast:
+        if (t->isPointerTy() && t->getPointerAddressSpace() == Resources && x(0)->bit_size == 32) return {tableAddress(x(0))};
+        return get(i.getOperand(0));
+    case I::Freeze: return get(i.getOperand(0));
     case I::BitCast:
         if (t->isPointerTy() || x(0)->bit_size == bits) return get(i.getOperand(0));
         return {nir_bitcast_vector(&b, x(0), bits)};

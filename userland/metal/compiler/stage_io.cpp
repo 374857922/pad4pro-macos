@@ -106,8 +106,12 @@ void Translator::assignArguments() {
     a.samplers |= ((1u << samplers.size()) - 1) << 16;
 }
 
+static nir_def *recordAddress(nir_builder *b, shader::Stage stage) {
+    return nir_pack_64_2x32(b, nir_load_push_constant(b, 2, 32, nir_imm_int(b, shader::recordAddressOffset(stage)), .base = 0, .range = shader::pushConstantBytes));
+}
+
 nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsigned words, nir_def *more) {
-    nir_def *address = nir_pack_64_2x32(b, nir_load_push_constant(b, 2, 32, nir_imm_int(b, shader::recordAddressOffset(stage)), .base = 0, .range = shader::pushConstantBytes));
+    nir_def *address = recordAddress(b, stage);
     auto *g = vector(GLSL_TYPE_UINT, words);
     auto *record = nir_build_deref_cast_with_alignment(b, address, nir_var_mem_global, glsl_array_type(g, 0, 4), 0, 16, 0);
     nir_def *index = nir_imm_int64(b, offset / 4);
@@ -157,6 +161,16 @@ const Translator::Table *Translator::tableOf(nir_deref_instr *place) {
     while (place && place->deref_type != nir_deref_type_var) place = nir_deref_instr_parent(place);
     auto it = place ? tables.find(place->var) : tables.end();
     return it == tables.end() ? nullptr : &it->second;
+}
+
+// Where a place in an array of buffers is in the record, for a function that keeps the array's address: the record has the buffers' own
+// addresses in a row.
+nir_def *Translator::tableAddress(nir_def *place) {
+    auto *d = nir_def_instr(place)->type == nir_instr_type_deref ? nir_def_as_deref(place) : nullptr;
+    auto *table = tableOf(d);
+    if (!table || !table->addresses) throw Refusal("The address of an array of textures or samplers is not supported");
+    nir_def *offset = nir_iadd_imm(&b, nir_build_deref_offset(&b, d, glsl_get_natural_size_align_bytes), table->offset);
+    return nir_iadd(&b, recordAddress(&b, entry.stage), nir_u2u64(&b, offset));
 }
 
 // The index of a texture that was read from an array at a constant place.

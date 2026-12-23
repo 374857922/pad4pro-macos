@@ -27,7 +27,7 @@ struct Value {
 
 inline unsigned heldBits(unsigned bits) { return bits == 1 ? 1 : std::max(8u, unsigned(llvm::PowerOf2Ceil(bits))); }     // of an integer's width
 
-enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4 };
+enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, Resources = 8 };
 
 // So many words of a stage's argument record, more bytes past offset.
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
@@ -64,7 +64,8 @@ public:
 
     // memory.cpp
     const glsl_type *type(llvm::Type *);
-    static unsigned pointerBits(const llvm::Type *t) { return t->getPointerAddressSpace() == Device || t->getPointerAddressSpace() == Constant ? 64 : 32; }
+    static bool inBuffers(unsigned space) { return space == Device || space == Constant || space == Resources; }
+    static unsigned pointerBits(const llvm::Type *t) { return inBuffers(t->getPointerAddressSpace()) ? 64 : 32; }
     nir_deref_instr *deref(const llvm::Value *pointer, llvm::Type *pointee, unsigned align = 0);
     unsigned access(const llvm::Value *pointer, uint64_t bytes);          // what is known of all memory it leads to
     Value load(nir_deref_instr *, llvm::Type *, unsigned access);
@@ -136,6 +137,7 @@ private:
     struct Table { uint32_t offset; unsigned first; bool addresses; };
     std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
     const Table *tableOf(nir_deref_instr *);
+    nir_def *tableAddress(nir_def *place);
 };
 
 }  // namespace compiler

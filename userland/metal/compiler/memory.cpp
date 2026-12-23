@@ -80,7 +80,7 @@ const glsl_type *Translator::type(llvm::Type *t) {
 // ---- pointers
 
 bool Translator::inShader(const llvm::Value *p) {
-    if (p->getType()->getPointerAddressSpace() != Constant) return p->getType()->getPointerAddressSpace() != Device;
+    if (p->getType()->getPointerAddressSpace() != Constant) return !inBuffers(p->getType()->getPointerAddressSpace());
     if (auto it = frame->find(p); it != frame->end()) return it->second.def->bit_size == 32;
     llvm::SmallPtrSet<const llvm::Value *, 8> seen;
     llvm::SmallVector<const llvm::Value *, 8> open{p};
@@ -102,7 +102,7 @@ nir_variable_mode Translator::mode(const llvm::Value *p) {
     case Private: return nir_var_function_temp;
     case Threadgroup: return nir_var_mem_shared;
     case Constant: return def(p)->bit_size == 32 ? nir_var_mem_constant : nir_var_mem_global;
-    case Device: return nir_var_mem_global;
+    case Device: case Resources: return nir_var_mem_global;
     }
     throw Refusal("Memory in address space " + std::to_string(p->getType()->getPointerAddressSpace()) + " is not supported");
 }
@@ -215,6 +215,7 @@ nir_def *Translator::global(const llvm::GlobalVariable *g) {
 // ---- loads and stores
 
 unsigned Translator::access(const llvm::Value *p, uint64_t bytes) {
+    if (p->getType()->getPointerAddressSpace() == Resources) return ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER;
     if (p->getType()->getPointerAddressSpace() != Constant) return 0;
     llvm::APInt offset(64, 0);
     auto *base = p->stripAndAccumulateConstantOffsets(layout, offset, true);
