@@ -367,11 +367,8 @@ STAGE(Fragment, _fragment)
     }
     if (_pipelineChanged || _fragment.changed()) {
         // The fragment function is compiled for the textures that hold codes.
-        AdrenoRenderPipeline *fitting = [_pipeline pipelineForCodedTextures:_fragment.coded(_pipeline->_fragment.arguments)];
-        if (!fitting) {
-            [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
-            return false;
-        }
+        AdrenoRenderPipeline *fitting = [_pipeline pipelineForCodedTextures:_fragment.coded(_pipeline->_fragment.arguments) in:_owner];
+        if (!fitting) return false;
         if (fitting->_pipeline != _bound) {
             vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, fitting->_pipeline);
             _bound = fitting->_pipeline;

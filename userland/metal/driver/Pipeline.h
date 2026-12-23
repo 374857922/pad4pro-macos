@@ -6,6 +6,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class AdrenoCommandBuffer;
+
 // What an encoder needs of a pipeline's stage: its arguments, and the samplers the function brings itself.
 struct StageInterface {
     shader::Arguments arguments;
@@ -19,7 +21,7 @@ struct VertexBuffers {
 };
 
 // A texture that holds codes changes the code of the functions that read it, and which textures do is known only when they are bound.
-// So a pipeline makes itself again for each set of coded textures it meets.
+// So a pipeline makes itself again for each set of coded textures it meets in a draw or dispatch of COMMANDS, which fail if it cannot.
 @interface AdrenoRenderPipeline : _MTLRenderPipelineState {
 @public
     VkPipeline _pipeline;
@@ -36,7 +38,7 @@ struct VertexBuffers {
                                  vertex:(AdrenoFunctionVariant *)vertex
                                fragment:(nullable AdrenoFunctionVariant *)fragment
                                   error:(NSString *_Nullable *_Nullable)error;
-- (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures;
+- (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands;
 @end
 
 @interface AdrenoComputePipeline : _MTLComputePipelineState {
@@ -50,7 +52,7 @@ struct VertexBuffers {
                              descriptor:(MTLComputePipelineDescriptor *)descriptor
                                  kernel:(AdrenoFunctionVariant *)kernel
                                   error:(NSString *_Nullable *_Nullable)error;
-- (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures;
+- (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -117,8 +117,8 @@
     if (!_pipeline) return [_owner fail:@"a dispatch without a compute pipeline"];
     Hazards &hazards = _owner->_hazards;
     AdrenoComputePipeline *fitting = _bound;
-    if (_arguments.changed()) fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments)];
-    if (!fitting) return [_owner fail:@"a texture of video or an extended range that the function cannot be compiled for"];
+    if (_arguments.changed()) fitting = [_pipeline pipelineForCodedTextures:_arguments.coded(_pipeline->_kernel.arguments) in:_owner];
+    if (!fitting) return;
     const shader::Arguments &used = fitting->_kernel.arguments;
     const uint64_t threads = uint64_t(asked.threadsPerThreadgroup[0]) * asked.threadsPerThreadgroup[1] * asked.threadsPerThreadgroup[2];
     // One that does not fit on a core as a whole waits at its first barrier for ever.

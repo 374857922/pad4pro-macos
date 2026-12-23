@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Pipeline.h"
+#include "CodedVariants.h"
+#import "CommandBuffer.h"
 #include "Hazards.h"
 
 #include <algorithm>
 #include <bit>
-#include <os/lock.h>
 
 namespace {
 
@@ -152,32 +153,22 @@ NSString *_Nullable linkProblem(MTLLinkedFunctions *_Nullable linked) {
     return linked.functions.count || linked.binaryFunctions.count ? @"visible functions are not supported" : nil;
 }
 
-// The variants of a pipeline for the sets of coded textures it has met.
-template <typename Pipeline> class CodedVariants {
-public:
-    // MAKE has to return a pipeline that was compiled for these textures, or nil.
-    template <typename Make> Pipeline *_Nullable find(uint64_t textures, Make make) {
-        os_unfair_lock_lock(&_lock);
-        const auto found = std::ranges::find(_variants, textures, &Variant::textures);
-        const bool known = found != _variants.end();
-        Pipeline *pipeline = known ? found->pipeline : nil;
-        os_unfair_lock_unlock(&_lock);
-        if (known) return pipeline;
-        pipeline = makeForCodedTextures(textures, ^id { return make(); });
-        os_unfair_lock_lock(&_lock);
-        _variants.push_back({textures, pipeline});
-        os_unfair_lock_unlock(&_lock);
-        return pipeline;
-    }
+// All that can keep compiled code from becoming a pipeline. Metal's error has this text, and the same code as one of the compiler's.
+NSString *const noMemory = @"out of memory for the pipeline";
 
-private:
-    struct Variant {
-        uint64_t textures;
-        Pipeline *pipeline;                            // nil: there is none, and there will not be
-    };
-    os_unfair_lock _lock = OS_UNFAIR_LOCK_INIT;
-    std::vector<Variant> _variants;
-};
+// The variant for TEXTURES of the pipeline that MAKE compiles again; without one COMMANDS fail.
+template <typename Pipeline, typename Make>
+Pipeline *_Nullable findVariant(CodedVariants<Pipeline *> &variants, uint64_t textures, AdrenoCommandBuffer *commands, Make make) {
+    const std::optional<Pipeline *> found = variants.find(textures, [&]() -> std::optional<Pipeline *> {
+        __block NSError *error = nil;
+        Pipeline *made = makeForCodedTextures(textures, ^id { return make(&error); });
+        if (!made && [error.localizedDescription isEqualToString:noMemory]) return std::nullopt;
+        return made;
+    });
+    if (!found) [commands failWithoutMemoryFor:@"a pipeline"];
+    else if (!*found) [commands fail:@"a texture of video or an extended range that the function cannot be compiled for"];
+    return found.value_or(nil);
+}
 
 }  // namespace
 
@@ -187,7 +178,7 @@ private:
     AdrenoDevice *__unsafe_unretained _device;
     LoadedStage _vertexStage, _fragmentStage;
     MTLRenderPipelineDescriptor *_descriptor;
-    CodedVariants<AdrenoRenderPipeline> _variants;
+    CodedVariants<AdrenoRenderPipeline *> _variants;
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -214,10 +205,9 @@ private:
                                                  descriptor.vertexDescriptor.attributes[location].format];
     });
     if (!problem && descriptor.maxVertexAmplificationCount > 1) problem = @"vertex amplification is not supported";
-    if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output))))
-        problem = @"the compiled code could not be loaded";
-    if (!problem && ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr])
-        problem = @"the GPU driver refused the pipeline";
+    if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output)) ||
+                     ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr]))
+        problem = noMemory;
     if (problem) {
         if (error) *error = problem;
         return nil;
@@ -346,10 +336,10 @@ private:
     if (_pipeline) vkDestroyPipeline(_device->_gpu->handle, _pipeline, nullptr);
 }
 
-- (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures {
+- (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands {
     if (codedTextures == _fragment.arguments.codedTextures) return self;
-    return _variants.find(codedTextures, [&] {
-        AdrenoRenderPipeline *made = (id)[self->_device newRenderPipelineStateWithDescriptor:self->_descriptor error:nil];
+    return findVariant(_variants, codedTextures, commands, [&](NSError **error) {
+        AdrenoRenderPipeline *made = (id)[self->_device newRenderPipelineStateWithDescriptor:self->_descriptor error:error];
         return made && made->_fragment.arguments.codedTextures == codedTextures ? made : nil;
     });
 }
@@ -373,7 +363,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     LoadedStage _stage;
     MTLComputePipelineDescriptor *_descriptor;
     NSUInteger _executionWidth, _maxThreads;
-    CodedVariants<AdrenoComputePipeline> _variants;
+    CodedVariants<AdrenoComputePipeline *> _variants;
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -387,7 +377,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     shader::CompileKey key = compileKey(descriptor);
     key.codedTextures = compiled.key.codedTextures;
     NSString *problem = linkProblem(descriptor.linkedFunctions) ?: stageProblem(kernel->_output, key);
-    if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = @"the compiled code could not be loaded";
+    if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
     if (!problem) {
         const adreno::ShaderLink link = _stage.link(0);
         const VkComputePipelineCreateInfo info = {
@@ -397,7 +387,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
             .layout = device->_gpu->layout,
         };
         if (vkCreateComputePipelines(device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &_pipeline) != VK_SUCCESS)
-            problem = @"the GPU driver refused the pipeline";
+            problem = noMemory;
     }
     if (problem) {
         if (error) *error = problem;
@@ -421,13 +411,13 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
 - (NSInteger)forwardProgressUsage { return 0; }
 
-- (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures {
+- (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands {
     if (codedTextures == _kernel.arguments.codedTextures) return self;
-    return _variants.find(codedTextures, [&] {
+    return findVariant(_variants, codedTextures, commands, [&](NSError **error) {
         AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:self->_descriptor
                                                                                        options:MTLPipelineOptionNone
                                                                                     reflection:nil
-                                                                                         error:nil];
+                                                                                         error:error];
         return made && made->_kernel.arguments.codedTextures == codedTextures ? made : nil;
     });
 }
