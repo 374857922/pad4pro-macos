@@ -1370,6 +1370,12 @@ needs = ["MACOS_SHARED_CACHE", "METAL_DRIVER"]
 run = 'PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/driver_contract.py "$MACOS_SHARED_CACHE" "$METAL_DRIVER"'
 
 [[test]]
+name = "metal-compiler"
+paths = ["userland/metal/compiler/", "userland/metal/shader_abi.h", "userland/metal/mesa/", "tests/metal/compiler/"]
+needs = ["METAL_COMPILER_LAB"]
+run = 'PYTHONDONTWRITEBYTECODE=1 METAL_COMPILER_LAB="$METAL_COMPILER_LAB" python3 -m unittest discover -s tests/metal/compiler'
+
+[[test]]
 name = "metal-cache-dir"
 paths = ["userland/metal/macOS-DroidVM/", "tests/metal/test_cache_dir.cpp"]
 run = '''

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compiles AIR with the shader compiler and runs the result on Mesa's software Vulkan driver.
 
-The libraries are built from translate.cpp and gpu.cpp, see build.py.
+METAL_COMPILER_LAB is the directory build.py filled.
 """
 import ctypes as c
 import os
@@ -44,7 +44,7 @@ class Draw(c.Structure):
                 ('indices', c.c_void_p)]
 
 
-BUILD = Path(os.environ['METAL_COMPILER_TEST_LIBRARIES'])
+BUILD = Path(os.environ['METAL_COMPILER_LAB'])
 _compiler = c.CDLL(str(BUILD / 'compiler.so'), os.RTLD_LOCAL | os.RTLD_NOW)
 _compiler.translate.argtypes = [c.c_char_p, c.c_size_t, c.POINTER(CompileKey), c.POINTER(CompiledStage), c.c_void_p, c.c_size_t, c.c_char_p]
 _compiler.translate.restype = c.c_int64

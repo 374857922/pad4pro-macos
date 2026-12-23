@@ -1189,6 +1189,7 @@ INPUTS = {
                        'serves only after a sign-in'},
     'MACOS_SHARED_CACHE': {'about': 'the directory of dyld_shared_cache_arm64e in the macOS this project installs'},
     'METAL_DRIVER': {'about': 'NativeAdrenoMetal as tools/build-support/metal_driver.py links it from the tested commit'},
+    'METAL_COMPILER_LAB': {'about': 'what tests/metal/compiler/build.py builds from the tested commit'},
     'METAL_SDK': {'macos': True,
                   'about': 'macOS SDK for xcrun: the test builds and runs against AppKit or Metal, which only macOS has'},
 }
