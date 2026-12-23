@@ -491,6 +491,7 @@ void Translator::finish() {
     nir_rematerialize_derefs_in_use_blocks_impl(impl);
     NIR_PASS(_, shader, nir_lower_goto_ifs);
     NIR_PASS(_, shader, nir_lower_variable_initializers, nir_var_function_temp);
+    if (entry.stage == shader::Stage::Vertex) NIR_PASS(_, shader, nir_propagate_invariant, false);
     lowerMemory();
     NIR_PASS(_, shader, nir_opt_dce);
     nir_foreach_block(block, impl) nir_foreach_instr(i, block)

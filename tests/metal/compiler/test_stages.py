@@ -101,6 +101,35 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         shade = fragment('ret <4 x float> %a', [('<4 x float> %a', '!"air.fragment_input", !"v0", !"air.center", !"air.perspective", !"air.arg_name", !"tint"')])
         with self.assertRaisesRegex(lab.Refused, 'tint has no location'):
             lab.compile(air.assemble(shade), lab.FRAGMENT)
+
+
+class Positions(unittest.TestCase):
+    def test_an_invariant_one_is_the_same_from_every_function(self):
+        """A pass draws only where the depth equals what a pass of another function left, which also hands on a part of its product.
+        Times 0.0008, the products of most vertices round differently in another order."""
+        body = """%k = mul i32 %id, 7
+%m = add i32 %k, 13
+%n = add i32 %m, 4
+%f = uitofp i32 %m to float
+%g = uitofp i32 %n to float
+%a = fmul fast float %f, %g
+%b = fmul fast float %a, 0x3F4A36E2E0000000
+"""
+        whole = '<{ <4 x float>, float }>'
+        place = '%q = insertelement <4 x float> %p, float %b, i32 2\n'
+        first = VERTEX.format(types='<4 x float>', parameters='', body=body + place + '%r1 = insertvalue <{ <4 x float> }> %r0, <4 x float> %q, 0\nret <{ <4 x float> }> %r1', outputs='')
+        second = VERTEX.format(types='<4 x float>, float', parameters='', outputs=', !{!"air.vertex_output", !"v0", !"air.location", i32 0}',
+                               body=f'{body}{place}%r1 = insertvalue {whole} %r0, <4 x float> %q, 0\n%r2 = insertvalue {whole} %r1, float %a, 1\nret {whole} %r2')
+        shade = fragment('ret <4 x float> <float 1.0, float 1.0, float 1.0, float 1.0>', [])
+        heap = lab.Heap()
+        target, depth = Target(heap), heap.texture(1, D32F, 4, SIZE, SIZE)
+        always, equal = 7, 2
+        first, second = (v.replace('!"air.position"', '!"air.position", !"air.invariant"') for v in (first, second))
+        draw(first, fragment('ret <4 x float> zeroinitializer', []), [target], depth=depth, depth_compare=always)
+        draw(second, shade, [target], depth=depth, depth_compare=equal)
+        self.assertEqual({(1.0,) * 4}, set(target.pixels()))
+
+
 class DepthTests(unittest.TestCase):
     def test_early_ones_keep_the_function_from_running(self):
         """A buffer is written by the fragments that are drawn although their depth never passes."""
