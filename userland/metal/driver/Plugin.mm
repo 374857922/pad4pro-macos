@@ -13,12 +13,12 @@ __attribute__((visibility("default")))
 
 namespace {
 
-// Neither the display nor other processes read a compressed surface of Apple's, and Core Animation asks its settings and not the device
-// whether to make one. Only the compositor's display code reads the variable, which an application's threads could be reading.
-void keepSurfacesUncompressed() {
+// Core Animation asks its settings and not the device whether to compress the surfaces it makes. The display reads the compositor's
+// compressed; an application's stay in plain rows, which the CPU reads as well.
+void keepApplicationSurfacesPlain() {
+    if (!strcmp(getprogname(), "WindowServer")) return;
     CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
     CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
-    if (!strcmp(getprogname(), "WindowServer")) setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
 }
 
 }  // namespace
@@ -30,7 +30,7 @@ void keepSurfacesUncompressed() {
     static NSMutableArray *shells = [NSMutableArray array];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        keepSurfacesUncompressed();
+        keepApplicationSurfacesPlain();
         device = [[AdrenoDevice alloc] initWithAccelerator:port];
         if (!device) os_log_error(OS_LOG_DEFAULT, "Adreno Metal: no device in %{public}s", getprogname());
     });
