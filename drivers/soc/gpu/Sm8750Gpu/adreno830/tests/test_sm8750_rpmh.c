@@ -6,6 +6,7 @@
  * sharing the DRV-2 lock; and the host vote policy of ARCHITECTURE 4.3.3. */
 // clang -std=c11 -Wall -Wextra -Werror -pthread test_sm8750_rpmh.c ../platform/sm8750/Sm8750Rpmh.c -o /tmp/test_sm8750_rpmh && /tmp/test_sm8750_rpmh
 #include "../platform/sm8750/Sm8750Rpmh.h"
+#include "Sm8750RpmhVote.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -419,10 +420,6 @@ static Rsc *rsc_new(unsigned major, unsigned ncmd)
 
 /* The kernel's RPMh transport, which every vote goes through; complete_ms < 0: no answer. */
 static Rsc *platform;
-struct sm8750_rpmh_cmd {
-    uint32_t addr, data, wait;
-};
-int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count);
 int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count)
 {
     CHECK(state == 0 && platform->nsent < 32);

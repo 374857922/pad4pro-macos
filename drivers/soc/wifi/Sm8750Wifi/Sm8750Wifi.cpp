@@ -120,6 +120,7 @@ void erhai_wifi_release_firmware();
 #include "WifiSurvey.h"
 #include "WifiWlfw.h"
 #define SM8750_WCN_RAILS_KERNEL
+#include <Sm8750RpmhVote.h>
 #include <Sm8750WcnRails.h>   // the PMU's six rails, shared with Sm8750Bluetooth (docs/drivers/bluetooth.md section 7)
 
 using namespace sm8750wifi;
@@ -1086,8 +1087,6 @@ void hwStep(void *, int step, const char *what)
 extern "C" {
 extern volatile uint32_t sm8750_gcc_vote_owner;
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
-struct sm8750_rpmh_cmd { uint32_t addr; uint32_t data; uint32_t wait; };
-int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
 }
 constexpr uint32_t kTag = 0x57494649;   // "WIFI"
 // Sm8750GpuPower.c sm8750_gcc_vote_owner spin step (upstream Sm8750Wifi.cpp)

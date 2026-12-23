@@ -77,6 +77,7 @@ using sm8750smmu::planSmmuStream;
 #include "UsbHandoff.h"       // the controller hand-off to Sm8750UsbHost (sm8750-usb-handoff=1)
 #include "UsbCold.h"          // the cold start (sm8750-usb-cold)
 #include "LogCursor.h"        // the console's reader of the kernel log ring
+#include <Sm8750RpmhVote.h>
 #include "BtRpmh.h"           // package/Sm8750Bluetooth: one VRM transaction on apps DRV-2 (and ErhaiKeyboard's CmdDb.h lookup)
 #include "ChargerPmic.h"      // package/Sm8750Power: the PMIC's Type-C block, found read only (only where no other kext reads it)
 #include "Sm8750Irq.h"
@@ -1507,9 +1508,6 @@ bool coldCmdDb()
 }
 
 // One rail: enable = mode 7 (high power), the set point, enable 1 (ErhaiKeyboard's order); else enable 0 only (the test hook).
-struct sm8750_rpmh_cmd { uint32_t addr; uint32_t data; uint32_t wait; };
-extern "C" int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
-
 int coldRailVote(unsigned i, uint16_t mv, bool enable)
 {
   if (i >= cold::kRails) return -22;

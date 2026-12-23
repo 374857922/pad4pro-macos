@@ -2,6 +2,7 @@
 /* The DRAM votes against a recorded RPMh and a clock that the test moves. */
 #include "GpuHost.h"
 #include "Sm8750BandwidthVotes.h"
+#include "Sm8750RpmhVote.h"
 #include <atomic>
 #include <thread>
 
@@ -30,7 +31,6 @@ static void run()
 static void pass(unsigned ms) {for(;ms;--ms) {clock_ns+=1000000;run();}}
 
 extern "C" {volatile uint32_t sm8750_rpmh_drv2_owner;}
-struct sm8750_rpmh_cmd {uint32_t addr,data,wait;};
 static std::vector<std::array<uint32_t,3>> sent;       /* SH0, MC0, ACV */
 static int refusal;
 extern "C" int sm8750_rpmh_write_batch(uint32_t state,const sm8750_rpmh_cmd *c,unsigned count)
