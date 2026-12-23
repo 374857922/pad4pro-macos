@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Pipeline.h"
+#include "Hazards.h"
 
 #include <algorithm>
 #include <bit>
@@ -97,17 +98,20 @@ struct VertexInput {
     std::vector<VkVertexInputBindingDivisorDescription> divisors;
 };
 
-// ATTRIBUTES are the ones the function fetches. A buffer keeps its Metal index as its binding.
-VertexInput vertexInput(MTLVertexDescriptor *descriptor, uint32_t attributes, VertexBuffers &buffers) {
+VkFormat attributeFormat(MTLVertexDescriptor *descriptor, const shader::CompiledStage &vertex, unsigned location) {
+    return format::vertex(descriptor.attributes[location].format, vertex.floatAttributes >> location & 1);
+}
+
+// The attributes that the function fetches. A buffer keeps its Metal index as its binding.
+VertexInput vertexInput(MTLVertexDescriptor *descriptor, const shader::CompiledStage &vertex, VertexBuffers &buffers) {
     VertexInput input;
     buffers = {};
-    for (; attributes; attributes &= attributes - 1) {
-        const uint32_t location = std::countr_zero(attributes);
+    forEachBit(vertex.vertexAttributes, [&](unsigned location) {
         MTLVertexAttributeDescriptor *attribute = descriptor.attributes[location];
         const uint32_t binding = uint32_t(attribute.bufferIndex);
-        input.attributes.push_back({location, binding, format::vertex(attribute.format), uint32_t(attribute.offset)});
+        input.attributes.push_back({location, binding, attributeFormat(descriptor, vertex, location), uint32_t(attribute.offset)});
         buffers.used |= 1u << binding;
-    }
+    });
     for (uint32_t used = buffers.used; used; used &= used - 1) {
         const uint32_t binding = std::countr_zero(used);
         MTLVertexBufferLayoutDescriptor *layout = descriptor.layouts[binding];
@@ -138,6 +142,11 @@ NSString *stageProblem(NSData *output, const shader::CompileKey &key) {
     shader::CompiledStage compiled;
     [output getBytes:&compiled length:sizeof compiled];
     return compiled.key == key ? nil : @"the compiler returned code for another pipeline";
+}
+
+// Functions to call through a table; see supportsFunctionPointers. Private ones have become part of the function.
+NSString *_Nullable linkProblem(MTLLinkedFunctions *_Nullable linked) {
+    return linked.functions.count || linked.binaryFunctions.count ? @"visible functions are not supported" : nil;
 }
 
 // The variants of a pipeline for the sets of coded textures it has met.
@@ -185,7 +194,8 @@ private:
     if (!(self = [super initWithDevice:device pipelineStateDescriptor:descriptor])) return nil;
     _device = device;
     _descriptor = [descriptor copy];
-    NSString *problem = stageProblem(vertex->_output, compileKey(shader::Stage::Vertex, descriptor));
+    NSString *problem = linkProblem(descriptor.vertexLinkedFunctions) ?: linkProblem(descriptor.fragmentLinkedFunctions);
+    if (!problem) problem = stageProblem(vertex->_output, compileKey(shader::Stage::Vertex, descriptor));
     if (!problem && fragment) {
         // The coded textures were asked for on another thread than this, if Metal chose to.
         shader::CompileKey key = compileKey(shader::Stage::Fragment, descriptor);
@@ -194,10 +204,11 @@ private:
     }
     for (unsigned i = 0; i < 8 && !problem; i++)
         if (!colorCode(descriptor.colorAttachments[i])) problem = @"BGR10_XR cannot be blended with these factors";
-    for (uint32_t fetched = vertex->_compiled.vertexAttributes; fetched && !problem; fetched &= fetched - 1) {
-        const MTLVertexFormat format = descriptor.vertexDescriptor.attributes[std::countr_zero(fetched)].format;
-        if (!format::vertex(format)) problem = [NSString stringWithFormat:@"vertex format %lu is not supported", format];
-    }
+    forEachBit(vertex->_compiled.vertexAttributes, [&](unsigned location) {
+        if (!problem && !attributeFormat(descriptor.vertexDescriptor, vertex->_compiled, location))
+            problem = [NSString stringWithFormat:@"attribute %u cannot be fetched from vertex format %lu", location,
+                                                 descriptor.vertexDescriptor.attributes[location].format];
+    });
     if (!problem && descriptor.maxVertexAmplificationCount > 1) problem = @"vertex amplification is not supported";
     if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output))))
         problem = @"the compiled code could not be loaded";
@@ -240,7 +251,7 @@ private:
         stageCount++;
     }
 
-    const VertexInput input = vertexInput(descriptor.vertexDescriptor, vertex.vertexAttributes, _vertexBuffers);
+    const VertexInput input = vertexInput(descriptor.vertexDescriptor, vertex, _vertexBuffers);
     const VkPipelineVertexInputDivisorStateCreateInfo divisorState = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
         .vertexBindingDivisorCount = uint32_t(input.divisors.size()),
@@ -371,7 +382,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     const shader::CompiledStage &compiled = kernel->_compiled;
     shader::CompileKey key = compileKey(descriptor);
     key.codedTextures = compiled.key.codedTextures;
-    NSString *problem = stageProblem(kernel->_output, key);
+    NSString *problem = linkProblem(descriptor.linkedFunctions) ?: stageProblem(kernel->_output, key);
     if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = @"the compiled code could not be loaded";
     if (!problem) {
         const adreno::ShaderLink link = _stage.link(0);

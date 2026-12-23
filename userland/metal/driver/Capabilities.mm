@@ -8,10 +8,10 @@
 
 namespace {
 
-// Core Image needs Apple2, QuartzCore batches draws with Apple3, and ANGLE and WebGPU need Mac2, which contains Mac1.
+// Core Image needs Apple2, QuartzCore batches draws with Apple3, and ANGLE and WebGPU need Mac2, which contains Mac1 and the common ones.
 constexpr MTLGPUFamily families[] = {
     MTLGPUFamilyApple1, MTLGPUFamilyApple2, MTLGPUFamilyApple3, MTLGPUFamily(2001) /* Mac1 */, MTLGPUFamilyMac2,
-    MTLGPUFamilyCommon1, MTLGPUFamilyCommon2,
+    MTLGPUFamilyCommon1, MTLGPUFamilyCommon2, MTLGPUFamilyCommon3,
 };
 
 // The Mac family's limits, which the base class has under this number, with the GPU's own in place of a discrete GPU's.

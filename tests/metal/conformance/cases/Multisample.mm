@@ -235,6 +235,10 @@ fragment float4 f(float4 position [[position]]) { return float4(1, 1, 1, uint(po
     expect(last == 256, @"alpha 1 covers %g of 256 samples", last);
 }
 
+@protocol DepthResolving
+- (BOOL)supportsMSAADepthResolveFilter;                // the system asks this of a driver; the public header only names families
+@end
+
 CASE("msaa.depth-resolve") {
     id<MTLRenderPipelineState> state = sampling(@R"metal(
 vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
@@ -257,6 +261,14 @@ fragment Out f(uint sample [[sample_id]]) { return {(float(sample) + 1) / 16}; }
         pass.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
         pass.depthAttachment.resolveTexture = resolved;
         pass.depthAttachment.depthResolveFilter = tested.filter;
+        if (tested.filter != MTLMultisampleDepthResolveFilterSample0 && ![(id<DepthResolving>)device supportsMSAADepthResolveFilter]) {
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            [[commands renderCommandEncoderWithDescriptor:pass] endEncoding];
+            [commands commit];
+            [commands waitUntilCompleted];
+            require(commands.error.localizedDescription.length, @"supportsMSAADepthResolveFilter is NO, yet filter %lu is no error", tested.filter);
+            refused(@"%@", commands.error.localizedDescription);
+        }
         render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
             [encoder setRenderPipelineState:state];
             [encoder setDepthStencilState:always];

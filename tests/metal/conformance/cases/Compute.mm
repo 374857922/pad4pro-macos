@@ -435,4 +435,15 @@ kernel void run(device uint *out [[buffer(0)]], uint at [[thread_position_in_gri
         [encoder dispatchThreadgroups:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(most, 1, 1)];
     });
     expectWords(@"the largest threadgroup", out, most * 3, ^uint32_t(uint32_t i) { return i % most; });
+
+    // A bigger one is an error of this command buffer and not a GPU that waits for ever.
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:state];
+    [encoder setBuffer:out offset:0 atIndex:0];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(most + 1, 1, 1)];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    expect(commands.status == MTLCommandBufferStatusError && commands.error.localizedDescription.length, @"%u threads were dispatched", most + 1);
 }

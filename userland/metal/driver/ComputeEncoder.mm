@@ -114,6 +114,11 @@
         _bound = fitting;
     }
     const shader::Arguments &used = _bound->_kernel.arguments;
+    const uint64_t threads = uint64_t(asked.threadsPerThreadgroup[0]) * asked.threadsPerThreadgroup[1] * asked.threadsPerThreadgroup[2];
+    // One that does not fit on a core as a whole waits at its first barrier for ever.
+    if (!threads || threads > _bound.maxTotalThreadsPerThreadgroup)
+        return [_owner fail:[NSString stringWithFormat:@"a threadgroup of %llu threads, where the pipeline has at most %lu", threads,
+                                                       _bound.maxTotalThreadsPerThreadgroup]];
 
     _arguments.forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture) { [self refresh:texture]; });
     if (_type == MTLDispatchTypeSerial) hazards.beginScope();
