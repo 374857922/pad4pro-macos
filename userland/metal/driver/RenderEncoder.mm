@@ -352,7 +352,7 @@ STAGE(Fragment, _fragment)
         const BoundBuffer &bound = _vertex.buffer(i);
         handles[i] = bound.handle;
         offsets[i] = bound.offset;
-        strides[i] = wanted.strides[i] ? wanted.strides[i] : bound.stride;
+        strides[i] = wanted.dynamicStrides >> i & 1 ? bound.stride : wanted.strides[i];
         if (bound.memory) [self use:bound.memory by:UnitVertex written:false];
     });
     // The whole range at once: each call has the GPU load every buffer again.

@@ -14,6 +14,7 @@ struct StageInterface {
 
 struct VertexBuffers {
     uint32_t used;                                     // the buffers the hardware fetches attributes from
+    uint32_t dynamicStrides;                           // those whose stride comes with the buffer
     uint32_t strides[31];
 };
 

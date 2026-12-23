@@ -115,12 +115,15 @@ VertexInput vertexInput(MTLVertexDescriptor *descriptor, const shader::CompiledS
     for (uint32_t used = buffers.used; used; used &= used - 1) {
         const uint32_t binding = std::countr_zero(used);
         MTLVertexBufferLayoutDescriptor *layout = descriptor.layouts[binding];
-        const uint32_t stride = layout.stride == MTLBufferLayoutStrideDynamic ? 0 : uint32_t(layout.stride);
         const bool perVertex = layout.stepFunction == MTLVertexStepFunctionPerVertex;
+        // Instances a stride of zero apart all fetch the first element. A divisor of zero would fetch that of the base instance.
+        const bool constant = layout.stepFunction == MTLVertexStepFunctionConstant;
+        const bool dynamic = layout.stride == MTLBufferLayoutStrideDynamic && !constant;
+        const uint32_t stride = dynamic || constant ? 0 : uint32_t(layout.stride);
         input.bindings.push_back({binding, stride, perVertex ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE});
         buffers.strides[binding] = stride;
-        if (!perVertex)
-            input.divisors.push_back({binding, layout.stepFunction == MTLVertexStepFunctionConstant ? 0 : uint32_t(layout.stepRate)});
+        if (dynamic) buffers.dynamicStrides |= 1u << binding;
+        if (!perVertex) input.divisors.push_back({binding, constant ? 1 : uint32_t(layout.stepRate)});
     }
     return input;
 }

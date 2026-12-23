@@ -53,6 +53,18 @@ fragment TYPE f(Out in [[stage_in]]) { return in.value; }
 )metal" stringByReplacingOccurrencesOfString:@"TYPE" withString:type]);
 }
 
+MTLRenderPipelineDescriptor *fetchDescriptor(id<MTLLibrary> functions, MTLVertexFormat format, MTLPixelFormat output) {
+    MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+    descriptor.colorAttachments[0].pixelFormat = output;
+    MTLVertexDescriptor *input = [MTLVertexDescriptor vertexDescriptor];
+    input.attributes[5].format = format;
+    input.attributes[5].offset = attributeOffset;
+    input.attributes[5].bufferIndex = 2;
+    input.layouts[2].stride = stride;
+    descriptor.vertexDescriptor = input;
+    return descriptor;
+}
+
 void fetchAll(bool (^chosen)(const Format &format), Fetch (^fetchOf)(Kind kind)) {
     std::mt19937 random(11);
     NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries = [NSMutableDictionary dictionary];
@@ -62,15 +74,7 @@ void fetchAll(bool (^chosen)(const Format &format), Fetch (^fetchOf)(Kind kind))
         if (!libraries[fetch.type]) libraries[fetch.type] = fetching(fetch.type);
         std::vector<uint8_t> bytes(vertexCount * stride);
         for (NSUInteger i = 0; i < vertexCount; i++) randomAttribute(tested.format, random, &bytes[i * stride + attributeOffset]);
-        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(libraries[fetch.type]);
-        descriptor.colorAttachments[0].pixelFormat = fetch.output;
-        MTLVertexDescriptor *input = [MTLVertexDescriptor vertexDescriptor];
-        input.attributes[5].format = tested.metal;
-        input.attributes[5].offset = attributeOffset;
-        input.attributes[5].bufferIndex = 2;
-        input.layouts[2].stride = stride;
-        descriptor.vertexDescriptor = input;
-        id<MTLRenderPipelineState> state = pipeline(descriptor);
+        id<MTLRenderPipelineState> state = pipeline(fetchDescriptor(libraries[fetch.type], tested.metal, fetch.output));
         id<MTLBuffer> vertices = buffer(bytes);
         id<MTLTexture> image = target(vertexCount, 1, fetch.output);
         render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
@@ -95,7 +99,18 @@ void fetchAll(bool (^chosen)(const Format &format), Fetch (^fetchOf)(Kind kind))
 }  // namespace
 
 CASE("vertex.formats", 60) {
-    fetchAll(^bool(const Format &) { return true; }, ^Fetch(Kind kind) { return fetchFor(kind); });
+    fetchAll(^bool(const Format &format) { return format.kind != Kind::SharedExponent; }, ^Fetch(Kind kind) { return fetchFor(kind); });
+}
+
+CASE("vertex.shared-exponent") {
+    const Fetch fetch = fetchFor(Kind::SharedExponent);
+    NSError *error;
+    MTLRenderPipelineDescriptor *descriptor = fetchDescriptor(fetching(fetch.type), MTLVertexFormatFloatRGB9E5, fetch.output);
+    if (![device newRenderPipelineStateWithDescriptor:descriptor error:&error]) {
+        require(error.localizedDescription.length, @"no pipeline, and no reason");
+        refused(@"%@", error.localizedDescription);
+    }
+    fetchAll(^bool(const Format &format) { return format.kind == Kind::SharedExponent; }, ^Fetch(Kind kind) { return fetchFor(kind); });
 }
 
 CASE("vertex.integers-as-floats", 60) {

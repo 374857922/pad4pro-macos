@@ -110,6 +110,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)isASTCPixelFormatsSupported { return YES; }
 - (BOOL)supportsASTCTextureCompression { return YES; }
 - (BOOL)supportsNativeHardwareFP16 { return YES; }
+- (BOOL)supportsUnalignedVertexFetch { return YES; }
 // Displays flip only the compositor's eight bit frames, so it must not choose this format; it draws the layers of others that do.
 - (BOOL)supportsExtendedXR10Formats { return strcmp(getprogname(), "WindowServer") != 0; }
 
