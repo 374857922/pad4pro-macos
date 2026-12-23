@@ -2,6 +2,8 @@
 #import "Memory.h"
 #import "Heap.h"
 
+#include <mach/mach.h>
+
 namespace {
 
 adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &limits) {
@@ -20,7 +22,7 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
 
 @implementation AdrenoMemory {
     void (^_deallocator)(void *, NSUInteger);
-    void *_pages;
+    void *_bytes;                                      // the client's, and how many
     NSUInteger _length;
     MTLPurgeableState _purgeable;
 }
@@ -67,18 +69,22 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
     return memory;
 }
 
-+ (instancetype)importPages:(void *)pages
++ (instancetype)importBytes:(void *)bytes
                      length:(NSUInteger)length
                     tracked:(bool)tracked
                 deallocator:(void (^)(void *, NSUInteger))deallocator
                      device:(AdrenoDevice *)device {
     AdrenoMemory *memory = [[self alloc] initWithDevice:device tracked:tracked];
-    if (const kern_return_t failed = adreno::importPages(device->_gpu, pages, length, &memory->_allocation)) {
+    const uintptr_t offset = uintptr_t(bytes) & vm_page_mask;
+    char *pages = static_cast<char *>(bytes) - offset;
+    if (const kern_return_t failed = adreno::importPages(device->_gpu, pages, mach_vm_round_page(offset + length), &memory->_allocation)) {
         logRefusal([NSString stringWithFormat:@"%lu bytes of the client's: %#x", length, failed]);
         return nil;
     }
-    memory->_allocation.contents = pages;
-    memory->_pages = pages;
+    memory->_allocation.offset = offset;
+    memory->_allocation.address += offset;
+    memory->_allocation.contents = bytes;
+    memory->_bytes = bytes;
     memory->_length = length;
     memory->_deallocator = [deallocator copy];
     return memory;
@@ -88,15 +94,15 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
     if (!_allocation.memory) return;
     adreno::free(_device->_gpu, _allocation);
     if (_surface) CFRelease(_surface);
-    else if (!_pages) _device->_allocatedBytes -= _allocation.bytes;
-    if (_deallocator) _deallocator(_pages, _length);
+    else if (!_bytes) _device->_allocatedBytes -= _allocation.bytes;
+    if (_deallocator) _deallocator(_bytes, _length);
 }
 
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
     static_assert(MTLPurgeableStateVolatile - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Volatile) &&
                   MTLPurgeableStateEmpty - MTLPurgeableStateNonVolatile == int(adreno::Purgeable::Empty));
     // Pages that are not the driver's are never taken away, nor those that the next memoryless texture will use.
-    if (_surface || _pages || _memoryless) return MTLPurgeableStateNonVolatile;
+    if (_surface || _bytes || _memoryless) return MTLPurgeableStateNonVolatile;
     if (state == MTLPurgeableStateKeepCurrent) {
         if (_purgeable != MTLPurgeableStateVolatile) return _purgeable;     // only what is volatile changes by itself
         state = MTLPurgeableStateVolatile;

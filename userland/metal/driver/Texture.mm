@@ -324,7 +324,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const bool texelBuffer = shape.type == MTLTextureTypeTextureBuffer;
     const NSUInteger rowBytes = shape.width * info.blockBytes, bytes = texelBuffer ? rowBytes : bytesPerRow * (shape.height - 1) + rowBytes;
     if (info.format == VK_FORMAT_UNDEFINED || !info.blockBytes || info.blockWidth != 1 || shape.levels != 1 || shape.samples != 1 ||
-        (texelBuffer ? offset % buffer->_device->_gpu->limits.linearTextureAlignment != 0 : shape.type != MTLTextureType2D) ||
+        (texelBuffer ? (buffer->_address + offset) % buffer->_device->_gpu->limits.linearTextureAlignment != 0 : shape.type != MTLTextureType2D) ||
         offset + bytes > buffer->_length) {
         logRefusal([NSString stringWithFormat:@"texture over a buffer: type %lu, pixel format %lu, offset %lu, %lu bytes per row",
                                               shape.type, shape.pixelFormat, offset, bytesPerRow]);

@@ -188,11 +188,11 @@ void startThread(const char *name, std::function<void()> run) {
     memcpy(buffer.contents, bytes, length);
     return buffer;
 }
-- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pages
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)bytes
                                    length:(NSUInteger)length
                                   options:(MTLResourceOptions)options
                               deallocator:(void (^)(void *, NSUInteger))deallocator {
-    return [[AdrenoBuffer alloc] initWithDevice:self pages:pages length:length options:options deallocator:deallocator];
+    return [[AdrenoBuffer alloc] initWithDevice:self bytes:bytes length:length options:options deallocator:deallocator];
 }
 - (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface {
     AdrenoMemory *memory = [self memoryOfSurface:surface];

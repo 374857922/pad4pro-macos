@@ -97,6 +97,39 @@ CASE("memory.new-pages-at-an-old-address") {
         }
 }
 
+CASE("memory.anywhere-in-a-page") {
+    // The documentation asks for whole pages, but MPSGraph passes its constants wherever they are, some in files it may only read.
+    char *base = reserve(3);
+    mapPages(base, 3, 0);
+    for (size_t i = 0; i < 3 * page; i++) base[i] = char(i * 7 + i / page);
+    for (bool writable : {true, false}) {
+        if (!writable) mprotect(base, 3 * page, PROT_READ);
+        for (NSRange range : {NSMakeRange(8, 16), NSMakeRange(page - 24, 1024), NSMakeRange(page, 40), NSMakeRange(100, 2 * page)}) {
+            const size_t first = range.location, length = range.length;
+            NSString *where = [NSString stringWithFormat:@"%zu bytes at %zu, %s", length, first, writable ? "writable" : "read only"];
+            __block bool right = false;
+            char *bytes = base + first;
+            @autoreleasepool {
+                id<MTLBuffer> made = [device newBufferWithBytesNoCopy:bytes length:length options:0 deallocator:^(void *pointer, NSUInteger given) {
+                    right = pointer == bytes && given == length;
+                }];
+                require(made && made.contents == bytes && made.length == length, @"%@: no such buffer", where);
+                std::vector<uint8_t> seen = copiedByGpu(made);
+                expect(!memcmp(seen.data(), bytes, length), @"%@: the GPU sees something else", where);
+                if (writable) {
+                    const char before = bytes[-1], after = bytes[length];
+                    blit(^(id<MTLBlitCommandEncoder> encoder) { [encoder fillBuffer:made range:NSMakeRange(0, length) value:0x77]; });
+                    expect(bytes[0] == 0x77 && bytes[length - 1] == 0x77 && bytes[-1] == before && bytes[length] == after,
+                           @"%@: the GPU writes elsewhere", where);
+                }
+            }
+            submit(^(id<MTLCommandBuffer>) {});
+            expect(right, @"%@: the deallocator got something else", where);
+        }
+    }
+    munmap(base, 3 * page);
+}
+
 CASE("memory.pages-outlive-their-mapping") {
     char *base = reserve(8);
     mapPages(base, 8, 0x3c);

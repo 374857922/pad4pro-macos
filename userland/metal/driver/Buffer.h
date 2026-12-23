@@ -15,7 +15,7 @@ constexpr NSUInteger bufferAlignment = 256;            // any texel buffer or li
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device length:(NSUInteger)length options:(MTLResourceOptions)options;
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
-                                  pages:(void *)pages
+                                  bytes:(void *)bytes
                                  length:(NSUInteger)length
                                 options:(MTLResourceOptions)options
                             deallocator:(nullable void (^)(void *, NSUInteger))deallocator;

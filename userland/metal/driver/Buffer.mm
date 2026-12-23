@@ -30,17 +30,16 @@ constexpr VkBufferUsageFlags everyUsage =
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
-                         pages:(void *)pages
+                         bytes:(void *)bytes
                         length:(NSUInteger)length
                        options:(MTLResourceOptions)options
                    deallocator:(void (^)(void *, NSUInteger))deallocator {
-    const NSUInteger page = device.limits->minBufferNoCopyAlignmentBytes;
     const MTLStorageMode storage = storageMode(options);
-    if (!length || uintptr_t(pages) % page || length % page || (storage != MTLStorageModeShared && storage != MTLStorageModeManaged)) {
-        logRefusal([NSString stringWithFormat:@"a buffer over %lu bytes at %p, storage mode %lu", length, pages, storage]);
+    if (!length || (storage != MTLStorageModeShared && storage != MTLStorageModeManaged)) {
+        logRefusal([NSString stringWithFormat:@"a buffer over %lu bytes, storage mode %lu", length, storage]);
         return nil;
     }
-    AdrenoMemory *memory = [AdrenoMemory importPages:pages
+    AdrenoMemory *memory = [AdrenoMemory importBytes:bytes
                                               length:length
                                              tracked:isTracked(options)
                                          deallocator:deallocator
