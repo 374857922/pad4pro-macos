@@ -308,10 +308,16 @@ class ErhaiTouchHID : public IOService {
             : "memory");
         return v;
     }
-    void waitHalfCycle() const {
-        __builtin_arm_dsb(0xf);
+    // For edges only the controller samples. Device-nGnRnE writes reach the TLMM in order, and it takes one in 56 ns, more than the
+    // 41.7 ns half cycle of 12 MHz, so edges that queue up on the way stay far enough apart; a DSB for each costs 506 ns (both
+    // measured on an OPD2413 with cntvct_el0).
+    void waitHalfCycleQueued() const {
         const uint64_t start = readCntvct();
         while (readCntvct() - start < halfCycleTicks) {}
+    }
+    void waitHalfCycle() const {
+        __builtin_arm_dsb(0xf);
+        waitHalfCycleQueued();
     }
     void waitHalfCycleAfterLoad(uint32_t dep) const {
         const uint64_t start = readCntvctAfter(dep);
@@ -325,6 +331,10 @@ class ErhaiTouchHID : public IOService {
         void paceLow() const { self->waitHalfCycle(); }
         void paceHigh() const { self->waitHalfCycle(); }
         void paceHighAfterLoad(uint32_t dep) const { self->waitHalfCycleAfterLoad(dep); }
+    };
+    struct FastSpiTxOps : FastSpiOps {
+        void paceLow() const { self->waitHalfCycleQueued(); }
+        void paceHigh() const { self->waitHalfCycleQueued(); }
     };
     void begin() { bus[cs-miso].set(false); IODelay(2); }
     void end() { waitHalfCycle(); bus[cs-miso].set(true); IODelay(2); }
@@ -356,7 +366,7 @@ class ErhaiTouchHID : public IOService {
     }
     void selectPage(uint32_t address) {
         begin();
-        FastSpiOps ops{this};
+        FastSpiTxOps ops{{this}};
         bool mosiHigh = true;
         bus[mosi-miso].setRaw(true);
         spiWriteByte(ops, 0xff, mosiHigh);
@@ -367,7 +377,7 @@ class ErhaiTouchHID : public IOService {
     void write(uint32_t addr, const uint8_t *data, unsigned size) {
         selectPage(addr);
         begin();
-        FastSpiOps ops{this};
+        FastSpiTxOps ops{{this}};
         bool mosiHigh = true;
         bus[mosi-miso].setRaw(true);
         spiWriteByte(ops, uint8_t(0x80u | (addr & 0x7fu)), mosiHigh);
