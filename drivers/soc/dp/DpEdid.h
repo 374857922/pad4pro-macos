@@ -1,6 +1,6 @@
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro, 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// EDID 1.4, CTA-861 and DisplayID timing model. No allocation or I/O.
+// EDID 1.3 and 1.4, CTA-861 and DisplayID timing model. No allocation or I/O.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -46,8 +46,6 @@ constexpr bool validDpTiming(const DpTiming &timing)
 }
 
 constexpr unsigned kDpRgb8BitsPerPixel = 24;
-constexpr unsigned kDpTuSize = 64, kDpTuMaxValidSymbols = kDpTuSize - 2; // reserve FS and FE
-constexpr uint32_t kDpNvid = 0x8000;
 
 constexpr bool edidModeFits(const DpTiming &timing, DpLink link)
 {
@@ -55,15 +53,10 @@ constexpr bool edidModeFits(const DpTiming &timing, DpLink link)
          modeFits(timing.pixelKhz, kDpRgb8BitsPerPixel, link.lanes, link.rateKhz / 100);
 }
 
-constexpr uint32_t dpLinkPayloadKbps(DpLink link) { return link.rateKhz * link.lanes * 8; }
-
 constexpr bool dpStreamFits(const DpTiming &timing, DpLink link)
 {
   return edidModeFits(timing, link) && !timing.interlaced && timing.separateSync &&
-         timing.hSyncWidth <= 0x7fff && timing.vSyncWidth <= 0x7fff &&
-         uint64_t(timing.pixelKhz) * kDpNvid + link.rateKhz / 2 >= link.rateKhz &&
-         uint64_t(timing.pixelKhz) * kDpRgb8BitsPerPixel * kDpTuSize <=
-             uint64_t(dpLinkPayloadKbps(link)) * kDpTuMaxValidSymbols;
+         timing.hSyncWidth <= 0x7fff && timing.vSyncWidth <= 0x7fff;
 }
 
 struct EdidMode {
@@ -86,6 +79,10 @@ struct EdidInfo {
   static constexpr size_t kMaxModes = 4 + (kEdidMaxBlocks - 1) * 6 + 8;
   char manufacturer[4]{};
   uint16_t productCode = 0;
+  uint32_t serial = 0;
+  uint8_t week = 0;
+  uint16_t year = 0;
+  char name[14]{};              // the 0xfc descriptor's
   uint16_t widthMm = 0, heightMm = 0;  // both zero when the base block gives only an aspect ratio or no size
   uint8_t extensionCount = 0;
   size_t modeCount = 0;
@@ -335,7 +332,7 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
   if (!edidHeaderOk(bytes)) return EdidStatus::BadHeader;
   for (size_t offset = 0; offset < length; offset += kEdidBlockBytes)
     if (!edidChecksumOk(bytes + offset)) return EdidStatus::BadChecksum;
-  if (bytes[18] != 1 || bytes[19] != 4) return EdidStatus::UnsupportedVersion;
+  if (bytes[18] != 1 || bytes[19] < 3) return EdidStatus::UnsupportedVersion;
 
   EdidInfo parsed;
   const unsigned pnp = (unsigned(bytes[8]) << 8) | bytes[9];
@@ -346,6 +343,9 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
     parsed.manufacturer[i] = char('A' + letter - 1);
   }
   parsed.productCode = le16(bytes + 10);
+  parsed.serial = uint32_t(le16(bytes + 12)) | uint32_t(le16(bytes + 14)) << 16;
+  parsed.week = bytes[16] <= 54 ? bytes[16] : 0;   // 0xff: the year is a model year
+  parsed.year = uint16_t(1990 + bytes[17]);
   if (bytes[21] && bytes[22]) {
     parsed.widthMm = uint16_t(bytes[21] * 10);
     parsed.heightMm = uint16_t(bytes[22] * 10);
@@ -353,7 +353,12 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
   parsed.extensionCount = bytes[126];
   for (size_t i = 0; i < 4; ++i) {
     const uint8_t *descriptor = bytes + 54 + i * kDescriptorBytes;
-    if (i && isDisplayDescriptor(descriptor)) continue;
+    if (i && isDisplayDescriptor(descriptor)) {
+      if (descriptor[3] == 0xfc)
+        for (size_t c = 0; c < sizeof parsed.name - 1 && descriptor[5 + c] >= 0x20 && descriptor[5 + c] < 0x7f; ++c)
+          parsed.name[c] = char(descriptor[5 + c]);
+      continue;
+    }
     const EdidStatus status = appendDtd(parsed, descriptor);
     if (status != EdidStatus::Ok) return status;
   }
@@ -380,19 +385,6 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
   if (displayIdSectionsLeft) return EdidStatus::BadExtension;
   info = parsed;
   return EdidStatus::Ok;
-}
-
-// Prefer detailed timings in EDID order, then VICs in advertisement order.
-inline const EdidMode *preferredFittingMode(const EdidInfo &info, DpLink link)
-{
-  if (info.modeCount > EdidInfo::kMaxModes || info.tile.multiTile()) return nullptr;
-  for (unsigned source = 0; source < 2; ++source) {
-    for (size_t i = 0; i < info.modeCount; ++i) {
-      const auto &mode = info.modes[i];
-      if (unsigned(mode.vic != 0) == source && mode.rgb && dpStreamFits(mode.timing, link)) return &mode;
-    }
-  }
-  return nullptr;
 }
 
 } // namespace sm8750dp

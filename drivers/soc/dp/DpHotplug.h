@@ -1,6 +1,6 @@
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro, 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Offline hotplug model for one routed SST sink. Events are serialized.
+// Hotplug of one routed SST sink. Events are serialized.
 #pragma once
 #include "DpExternalModes.h"
 
@@ -54,6 +54,8 @@ class DpHotplug {
   DpHotplugStatus status() const { return status_; }
   DpLink link() const { return link_; }
   const DpExternalModes &modes() const { return modes_; }
+  size_t mode() const { return mode_; }   // the one streaming, an index of modes()
+  const EdidInfo &edid() const { return edid_; }
   // The service vector is diagnostic. This model handles topology and link status.
   const DpHpdIrq &lastIrq() const { return lastIrq_; }
 
@@ -63,28 +65,34 @@ class DpHotplug {
     if (!high) {
       disconnect(io);
       lastIrq_ = {};
+      chosen_ = {};
       return status_;
     }
     if (pinLanes_ != pinLanes) lastIrq_ = {};
     if (status_ != DpHotplugStatus::Disconnected && pinLanes_ == pinLanes) {
-      if (!irq) return status_;
-      if (status_ == DpHotplugStatus::Active && readIrq(io)) {
+      bool keep = !irq;
+      if (irq && status_ == DpHotplugStatus::Active && readIrq(io)) {
         if (caps_.hasSinkCount() && lastIrq_.sinkCount != 1) {
           disconnect(io);
           pinLanes_ = pinLanes;
           return status_ = branchStatus(lastIrq_.sinkCount);
         }
-        if (lastIrq_.linkHealthy && !(caps_.hasSinkCount() && lastIrq_.downstreamChanged)) return status_;
+        keep = lastIrq_.linkHealthy && !(caps_.hasSinkCount() && lastIrq_.downstreamChanged);
       }
+      if (keep && (status_ != DpHotplugStatus::Active || pick(modes_) == mode_)) return status_;
     }
 
-    disconnect(io);
-    pinLanes_ = pinLanes;
-    if (!validDpLaneCount(pinLanes)) return status_ = DpHotplugStatus::InvalidPinLanes;
+    return restart(io, pinLanes);
+  }
 
-    status_ = activate(io);
-    if (status_ != DpHotplugStatus::Active) io.teardown();
-    return status_;
+  // The mode the next hpd() streams, and later ones for as long as the sink stays and offers it.
+  void choose(const Sm8750DpuTiming &timing) { chosen_ = timing; }
+
+  // The stream ends with the sink still there: the next hpd() starts it again.
+  template <typename Io>
+  void suspend(Io &io)
+  {
+    disconnect(io);
   }
 
  private:
@@ -92,6 +100,9 @@ class DpHotplug {
   unsigned pinLanes_ = 0;
   DpLink link_{};
   DpExternalModes modes_{};
+  size_t mode_ = 0;
+  Sm8750DpuTiming chosen_{};
+  EdidInfo edid_{};
   DpReceiverCaps caps_{};
   DpHpdIrq lastIrq_{};
 
@@ -107,10 +118,30 @@ class DpHotplug {
     const bool wasActive = status_ == DpHotplugStatus::Active;
     link_ = {};
     modes_ = {};
+    mode_ = 0;
+    edid_ = {};
     caps_ = {};
     status_ = DpHotplugStatus::Disconnected;
     pinLanes_ = 0;
     if (wasActive) io.teardown();
+  }
+
+  size_t pick(const DpExternalModes &modes) const
+  {
+    size_t mode = modes.count - 1;
+    while (mode && dpuTiming(modes.modes[mode]) != chosen_) --mode;
+    return mode;
+  }
+
+  template <typename Io>
+  DpHotplugStatus restart(Io &io, unsigned pinLanes)
+  {
+    disconnect(io);
+    pinLanes_ = pinLanes;
+    if (!validDpLaneCount(pinLanes)) return status_ = DpHotplugStatus::InvalidPinLanes;
+    status_ = activate(io);
+    if (status_ != DpHotplugStatus::Active) io.teardown();
+    return status_;
   }
 
   template <typename Io>
@@ -153,15 +184,22 @@ class DpHotplug {
     }
 
     EdidInfo edid;
-    if (parseEdid(bytes, length, edid) != EdidStatus::Ok) return DpHotplugStatus::BadEdid;
+    if (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
+      bytes[127] = uint8_t(bytes[127] + bytes[126]);
+      bytes[126] = 0;
+      if (parseEdid(bytes, kEdidBlockBytes, edid) != EdidStatus::Ok) return DpHotplugStatus::BadEdid;
+    }
     const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps);
     if (training.status != DpTrainStatus::Trained) return DpHotplugStatus::TrainFailed;
 
     const DpExternalModes modes = buildDpExternalModes(edid, training.link, DpPixelFormat::Rgb8);
     if (!modes.count) return DpHotplugStatus::NoMode;
-    if (!io.startStream(training.link, modes.modes[0])) return DpHotplugStatus::StreamFailed;
+    const size_t mode = pick(modes);
+    if (!io.startStream(training.link, modes.modes[mode])) return DpHotplugStatus::StreamFailed;
     link_ = training.link;
     modes_ = modes;
+    mode_ = mode;
+    edid_ = edid;
     caps_ = caps;
     return DpHotplugStatus::Active;
   }

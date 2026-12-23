@@ -17,6 +17,7 @@ struct Sm8750DpuTiming {
   uint32_t height, vfp, vsync, vbp;
   uint32_t pixelKhz;
   bool hsyncLow, vsyncLow;   // the pulse is low
+  constexpr bool operator==(const Sm8750DpuTiming &) const = default;
   constexpr uint32_t htotal() const { return width + hfp + hsync + hbp; }
   constexpr uint32_t vtotal() const { return height + vfp + vsync + vbp; }
 };
@@ -34,7 +35,7 @@ constexpr unsigned sm8750DpuMixers(const Sm8750DpuTiming &t)
 }
 
 enum Sm8750DpuOutputOp : uint32_t {
-  kSm8750DpuOutputHold = 0,    // waits for the panel's path, whose translation the output shares
+  kSm8750DpuOutputHold = 0,    // waits a second for the panel's path, whose translation the output shares: kIOReturnNotReady
   kSm8750DpuOutputStart,       // the timing
   kSm8750DpuOutputStop,        // every window let go when it returns
   kSm8750DpuOutputRelease,

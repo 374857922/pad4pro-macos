@@ -421,15 +421,16 @@ name = "dp-d0"
 paths = ["drivers/soc/dp/"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "dp-d6-handoff"
-paths = ["drivers/soc/dp/"]
+paths = ["drivers/soc/dp/", "drivers/common/include/Sm8750DpClient.h", "drivers/common/include/Sm8750DpuOutput.h"]
 run = '''
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
+python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -438,7 +439,7 @@ name = "dp-edid-aux-stress"
 paths = ["drivers/soc/dp/"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -1143,7 +1144,7 @@ run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "drivers/common/include/SurfacePixels.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
+paths = ["drivers/soc/display/", "drivers/common/include/SurfacePixels.h", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
 run = "bash drivers/soc/display/tests/run-host.sh"
 
 [[test]]

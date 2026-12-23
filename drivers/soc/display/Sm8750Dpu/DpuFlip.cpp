@@ -759,7 +759,7 @@ static bool externalRunning() { return gExternal.state == flip::State::ready; }
 bool externalHeld() { return __atomic_load_n(&gExternalHeld, __ATOMIC_ACQUIRE); }
 
 // Once the panel's path serves and is not asleep: the display's power stays from here on (sleepScanoutPreSleep looks after it paused
-// the path). The ladder of a boot takes seconds, a panel's wake less than one.
+// the path). The caller asks again for as long as it has a display to show.
 static IOReturn holdPath(uint32_t ms)
 {
   const uint64_t until = nowUs() + uint64_t(ms) * 1000;
@@ -784,7 +784,7 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
   if (r->op == kSm8750DpuOutputStart && !sm8750DpuMixers(r->timing)) return kIOReturnUnsupported;
   IOLock *lock = externalLock();
   if (!lock) return kIOReturnNoMemory;
-  if (r->op == kSm8750DpuOutputHold) return holdPath(30000);
+  if (r->op == kSm8750DpuOutputHold) return holdPath(1000);
   IOReturn result = kIOReturnSuccess;
   IOLockLock(lock);
   switch (r->op) {

@@ -6,7 +6,7 @@ CC_BIN="${CC:-cc}"
 CXX_BIN="${CXX:-c++}"
 WARN="-Wall -Wextra -Werror"
 SAN="${SAN_FLAGS--fsanitize=address,undefined -fno-sanitize-recover=all}"
-FLAGS="$WARN $SAN -Idrivers/soc/gpu"
+FLAGS="$WARN $SAN -Idrivers/soc/gpu -Idrivers/common/include"
 
 python3 drivers/soc/display/dpu/board-header.py boards/erhai/board.toml "$OUT/ErhaiDpuBoard.h"
 

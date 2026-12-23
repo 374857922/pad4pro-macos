@@ -1,237 +1,365 @@
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro, 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// D6 handoff model. AUX, the work loop, scanout, and IOMFB callbacks are simulated.
-// DpHotplug supplies the EDID, link training, IRQ recovery, and timing admission.
+// DpOutput and DpSource against the register model: what each step needs has to be on when it runs, the words of a stream are
+// Linux's, and whatever ends a plug leaves everything off.
 #include "DpHandoffModel.h"
 
 namespace {
 using namespace sm8750dp;
 using namespace sm8750dp::test;
 
-void testDebounceAndIrqStorm()
+void testPlug()
 {
-  Handoff h;
-  const auto panel = h.panel.framebuffer;
-  CHECK(h.panel.submit(1) && h.panel.submit(2));
-  const Flip panelFlip = h.panel.begin();
+  Rig r;
+  CHECK(r.run().empty());
+  r.port(true);
+  CHECK(r.run() == kUp && r.out.status() == Hotplug::Active);
+  CHECK(r.out.link().rateKhz == kDpHbr3Khz && r.out.link().lanes == 2 && r.m.sbuUsb && r.m.trained && !r.m.sinkPattern);
+  // 4K60 CVT-RB: the words Linux writes for it on two HBR3 lanes.
+  CHECK(r.link(kLinkConfigCtrl) == 0x4157 && r.link(kLinkTotalHorVer) == (2222u << 16 | 4000) && r.link(kLinkStart) == (59u << 16 | 112));
+  CHECK(r.link(kLinkSync) == (0x80000000u | 5u << 16 | 32) && r.link(kLinkActiveHorVer) == (2160u << 16 | 3840));
+  CHECK(uint64_t(r.link(kLinkMvid)) * kDpHbr3Khz == uint64_t(533250) * r.link(kLinkNvid));
+  CHECK(r.link(kLinkTu) == 0x1f && r.link(kLinkValidBoundary) == 0xc0020 && r.link(kLinkValidBoundary2) == 0x23003f);
+  CHECK(r.link(kLinkMisc) == 0x21 && r.link(kLinkLaneMap) == 0xe4 && r.link(kLinkMainlinkCtrl) == 0x3800001);
+  CHECK(r.m.reg(DpBlock::DispCc, kCcDpPixel0Rcg + kRcgM) == 79 && r.m.reg(DpBlock::DispCc, kCcDpPixel0Rcg + kRcgN) == (~121u & 0xffff));
+  CHECK(r.m.reg(DpBlock::DispCc, kCcDpPixel0Rcg + kRcgCfg) == 0x2200);
+  // Two lanes the plain way round: the pair away from USB.
+  CHECK(r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl) == 0x75 && r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyMode) == 0x5c);
+  CHECK(r.m.reg(DpBlock::Qmp, kComMode) == 3);
 
-  h.signal(true);
-  h.advance(Handoff::kDebounceMs - 1);
-  CHECK(!h.probes);
-  unplug(h); // bounce just before the first deadline
-  h.signal(true);
-  for (unsigned i = 0; i < 1024; ++i) h.signal(true, true);
-  h.advance(Handoff::kDebounceMs - 1);
-  CHECK(!h.probes && !h.irqReads && h.notices.empty());
-  h.advance(1);
-  active(h, kDpHbr3Khz, 4, 1920, 1080, 148500000);
-  CHECK(h.probes == 1 && h.phyAttempts == 1 && h.edidReads == 8);
+  const Sm8750DpDisplay &s = r.m.shown;
+  CHECK(std::string(s.vendor) == "TST" && std::string(s.name) == "UHD 60" && s.serial == 7 && s.widthMm == 600 && s.heightMm == 340);
+  CHECK(s.count == 3 && !s.current && s.modes[0].timing == dpuTiming(kTest2160p60) && s.modes[0].refresh == kTest2160p60.refresh16_16);
+  CHECK(s.modes[1].timing == dpuTiming(kTest1440p60) && s.modes[1].refresh == kTest1440p60.refresh16_16 && s.modes[2].timing.width == 1920);
+  CHECK(s.modes[0].id == 1000 && s.modes[2].id == 1002);
 
-  CHECK(h.external.submit(1) && h.external.submit(2) && h.external.submit(3));
-  CHECK(h.vblank(h.external.begin())); // normal completion
-  const Flip old = h.external.begin();
-  const std::weak_ptr<Framebuffer> retired = h.external.framebuffer;
-  for (unsigned turn = 1; turn <= 3; ++turn) {
-    for (unsigned i = 0; i < 1024; ++i) h.signal(true, true);
-    h.run();
-    CHECK(h.irqReads == turn && h.probes == 1 && h.streamStarts == 1 && !h.teardowns);
-    CHECK(h.external.pending == old && h.notices.size() == 1 && h.port.lastIrq().linkHealthy);
-  }
-
-  for (unsigned i = 0; i < 1024; ++i) h.signal(true, true);
-  h.signal(false, true); // HPD-low wins over the queued IRQ and the in-flight external flip
-  CHECK(!h.vblank(old));
-  h.run();
-  parked(h);
-  CHECK(h.irqReads == 3 && h.teardowns == 1 && h.notices.size() == 2 && retired.expired());
-  CHECK((h.notices.back() == Notice{old.generation, false, kPanelPath, false, false, false, 0}));
-  CHECK((h.external.completed == std::vector<Completion>{
-      {{old.generation, 1}, true}, {old, false}, {{old.generation, 3}, false}}));
-  CHECK(!h.vblank(old) && !h.external.submit(4));
-  CHECK(h.panel.framebuffer == panel && h.panel.pending == panelFlip && h.panel.completed.empty());
-  CHECK(h.panel.present(panelFlip) && h.panel.present(h.panel.begin()) && panel->lastSwap == 2);
-
-  for (unsigned i = 0; i < 1024; ++i) h.signal(false, true);
-  h.run();
-  CHECK(h.teardowns == 1 && h.notices.size() == 2 && h.external.completed.size() == 3);
-  plug(h);
-  CHECK(h.external.submit(old.swap));
-  const Flip fresh = h.external.begin();
-  CHECK(fresh.generation != old.generation && !h.vblank(old) && h.vblank(fresh));
-
-  // A storm with lost alignment still services one IRQ and makes one fresh link.
-  h.healthy = false;
-  CHECK(h.external.submit(4));
-  const Flip interrupted = h.external.begin();
-  for (unsigned i = 0; i < 1024; ++i) h.signal(true, true);
-  h.run();
-  active(h, kDpHbr3Khz, 4, 1920, 1080, 148500000);
-  CHECK(h.irqReads == 4 && h.probes == 3 && h.streamStarts == 3 && h.teardowns == 2);
-  CHECK(h.notices.size() == 5 && h.notices[3].generation == interrupted.generation && !h.notices[3].connected);
-  CHECK((h.external.completed.back() == Completion{interrupted, false}) && !h.vblank(interrupted));
-  CHECK(h.panel.framebuffer == panel && panel->lastSwap == 2 && h.panel.completed.size() == 2);
-  unplug(h);
-  parked(h);
+  CHECK(r.run().empty());
+  r.port(false);
+  CHECK(r.run() == kDown);
+  r.m.off();
+  const unsigned quiet = r.m.transfers;
+  CHECK(r.run().empty() && r.m.transfers == quiet);
 }
 
-void testTrainingUnplugAndStreamRollback()
+void testSidesAndLanes()
 {
-  for (Pattern phase : {Pattern::Tps1, Pattern::Tps2}) {
-    Handoff h;
-    CHECK(h.panel.submit(1));
-    const Flip panelFlip = h.panel.begin();
-    h.unplugDuring = phase;
-    plug(h);
-    parked(h);
-    CHECK(h.probes == 1 && h.edidReads == 8 && h.phyAttempts == 1 && !h.streamStarts);
-    CHECK(h.trainingReads == (phase == Pattern::Tps1 ? 0u : 1u) && h.blockedAux == 2);
-    CHECK(h.teardowns == 1 && h.notices.empty() && h.external.completed.empty());
-    CHECK(h.panel.present(panelFlip));
-    plug(h);
-    active(h, kDpHbr3Khz, 4, 1920, 1080, 148500000);
-    unplug(h);
-    parked(h);
-  }
-
-  Handoff h;
-  constexpr DpuClaims busyIntf{kPanelPath.ctl, kBothPaths.intf, kPanelPath.dsc};
-  h.claims = busyIntf; // another client owns INTF0
-  plug(h);
-  parked(h, Hotplug::StreamFailed, busyIntf);
-  unplug(h);
-  h.claims = kPanelPath;
-  h.failStart = true; // failure after reserving CTL1 and INTF0
-  plug(h);
-  parked(h, Hotplug::StreamFailed);
-  CHECK(h.streamStarts == 2 && h.teardowns == 2 && h.notices.empty() && !h.registrations);
-  unplug(h);
-  h.failStart = false;
-  plug(h);
-  active(h, kDpHbr3Khz, 4, 1920, 1080, 148500000);
-  unplug(h);
-  parked(h);
+  Rig r;
+  r.port(true, false, 3, 1);   // four lanes, turned over
+  CHECK(r.run() == kUp && r.out.link().lanes == 4 && !r.m.sbuUsb && r.m.sbuSide == 1);
+  CHECK(r.m.reg(DpBlock::Qmp, kComMode) == 2 && r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl) == 0x7d &&
+        r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyMode) == 0x4c);
+  // Turned round and changed to two lanes between two passes: another plug.
+  r.port(false, false, 3, 1);
+  r.port(true, false, 4, 0);
+  Log both = kDown;
+  both.insert(both.end(), kUp.begin(), kUp.end());
+  CHECK(r.run() == both && r.out.link().lanes == 2 && r.m.sbuSide == 0);
+  // A cable that carries less: the next rate down, and the modes that fit it.
+  r.port(false);
+  r.run();
+  r.m.goodRate = kDpHbr2Khz;
+  r.port(true);
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}) && r.out.link().rateKhz == kDpHbr2Khz && r.m.shown.count == 2);
 }
 
+void testModes()
+{
+  Rig r;
+  r.port(true);
+  r.run();
+  r.d.mode = r.m.shown.modes[1].timing;
+  CHECK((r.run() == Log{"stop", "start 2560", "plugged"}) && r.link(kLinkActiveHorVer) == (1440u << 16 | 2560));
+  CHECK(r.link(kLinkTu) == 0x23 && r.link(kLinkValidBoundary) == 0x260011 && r.link(kLinkValidBoundary2) == 0x910021);
+  CHECK(r.run().empty());
+  // It outlives the display's sleep, which is no unplugging.
+  r.d.on = false;
+  CHECK((r.run() == Log{"stop", "sbu usb", "power off", "release"}));
+  r.m.off();
+  CHECK(r.run().empty());
+  r.d.on = true;
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}) && r.m.shown.current == 1);
+  // The system's sleep is the same; another display found on the way back is another plug.
+  r.d.awake = false;
+  r.run();
+  r.m.off();
+  r.m.edid = uhdMonitor(8);
+  r.d.awake = true;
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "unplugged", "plugged"}) && r.m.shown.serial == 8 && r.m.shown.current == 1);
+  // It does not outlive a plug.
+  r.d.mode = {};
+  r.port(false);
+  r.run();
+  r.port(true);
+  CHECK(r.run() == kUp && !r.m.shown.current);
+}
+
+// What the wire makes of an EDID's later blocks.
+void testBlocks()
+{
+  Rig r;
+  r.m.edid = makeEdid(kHd60, {kCta, Block{2, 3, 4}, displayId()});   // the last in E-DDC's second segment
+  r.port(true);
+  CHECK(r.run().back() == "plugged" && r.m.shown.modes[1].timing.pixelKhz == 241500);
+  r.port(false);
+  r.run();
+  r.m.edid = makeEdid(kUhd60Rb, {Block{2, 3, 5, 0, 0x5f}});   // a data block past its end
+  r.port(true);
+  CHECK(r.run() == kUp && r.m.shown.count == 1);
+}
+
+void testIrq()
+{
+  Rig r;
+  r.port(true);
+  r.run();
+  r.port(true, true);
+  CHECK(r.run().empty());
+  r.m.linkLost = true;
+  r.port(true, true);
+  CHECK((r.run() == Log{"stop", "unplugged"}) && r.out.status() == Hotplug::TrainFailed);
+  r.m.linkLost = false;
+  r.port(true, true);
+  CHECK((r.run() == Log{"start 3840", "plugged"}));
+
+  Rig q;   // an adapter first, its display later
+  q.m.caps[5] = 5;
+  q.m.sinks = 0;
+  q.port(true);
+  CHECK((q.run() == Log{"hold", "power", "sbu dp"}) && q.out.status() == Hotplug::NoSink);
+  q.m.sinks = 1;
+  q.port(true, true);
+  CHECK((q.run() == Log{"start 3840", "plugged"}));
+  q.m.sinks = 0;
+  q.port(true, true);
+  q.m.log.clear();
+  q.port(false);
+  CHECK(q.run() == kDown);
+  q.m.off();
+}
+
+void testRefusals()
+{
+  Rig r;
+  r.m.holdFails = true;
+  r.port(true);
+  CHECK(r.run() == Log{"hold"} && r.run().empty());
+  r.m.holdFails = false;
+  r.port(false);
+  r.port(true);
+  r.m.startFails = true;
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 3840"}) && r.out.status() == Hotplug::StreamFailed);
+  r.port(false);
+  CHECK((r.run() == Log{"sbu usb", "power off", "release"}));
+  r.m.off();
+  r.m.silent = true;
+  r.port(true);
+  const uint64_t since = r.m.us;
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "sbu usb", "power off", "release"}) && r.m.us - since < 5000000);
+  r.m.off();
+}
+
+// However many interrupts wait, one look at the display answers them; HPD low goes before them.
+void testIrqStorm()
+{
+  Rig r;
+  r.port(true);
+  CHECK(r.run() == kUp);
+  for (unsigned turn = 0; turn < 3; ++turn) {
+    const unsigned before = r.m.transfers;
+    for (unsigned i = 0; i < 1024; ++i) r.port(true, true);
+    CHECK(r.run().empty() && r.m.transfers == before + 1);
+    CHECK(r.run().empty() && r.m.transfers == before + 1);
+  }
+  const unsigned before = r.m.transfers;
+  for (unsigned i = 0; i < 1024; ++i) r.port(true, true);
+  r.port(false, true);
+  CHECK(r.run() == kDown && r.m.transfers == before);
+  r.m.off();
+  for (unsigned i = 0; i < 1024; ++i) r.port(false, true);
+  CHECK(r.run().empty());
+
+  // Out of lock: one new training, the same picture.
+  r.port(true);
+  CHECK(r.run() == kUp);
+  const unsigned plls = r.m.plls;
+  r.m.slipped = true;
+  for (unsigned i = 0; i < 1024; ++i) r.port(true, true);
+  CHECK((r.run() == Log{"stop", "start 3840", "plugged"}) && r.m.plls == plls + 1);
+  CHECK(r.run().empty() && r.out.status() == Hotplug::Active);
+}
+
+void testTrainingUnplug()
+{
+  for (uint8_t pattern : {uint8_t(1), uint8_t(2)}) {
+    Rig r;
+    r.m.pullAt = pattern;
+    r.port(true, false, 3);
+    r.m.log.clear();
+    r.out.reconcile(r.d);
+    CHECK(r.m.stale && !r.m.pullAt && r.m.plls == 1);
+    CHECK((r.m.log == Log{"hold", "power", "sbu dp", "sbu usb", "power off", "release"}));
+    r.m.off();
+    r.port(false, false, 3);
+    CHECK(r.run().empty() && r.out.status() == Hotplug::Disconnected);
+    r.port(true, false, 3);
+    CHECK(r.run() == kUp && r.out.link().lanes == 4);
+  }
+}
+
+// What a display offers, the lanes the port gives and the link the cable carries.
 void testModeAdmission()
 {
-  Handoff h;
-  h.sinkEdid = makeEdid(kUhd60, {kCta, displayId()});
-  plug(h);
-  active(h, kDpHbr3Khz, 4, 3840, 2160, 594000000);
-  CHECK(h.port.modes().count == 5); // duplicate UHD60 DTD and VIC share a timing
-  unplug(h);
+  Rig r;
+  const auto streams = [&r](uint32_t rate, unsigned lanes, unsigned width, uint32_t khz, unsigned count) {
+    CHECK(r.out.status() == Hotplug::Active && r.m.announced && r.m.scanning);
+    CHECK(r.out.link().rateKhz == rate && r.out.link().lanes == lanes);
+    CHECK(r.m.scanned.width == width && r.m.scanned.pixelKhz == khz);
+    CHECK(r.m.shown.count == count);
+  };
+  const auto replug = [&r](uint8_t pin) {
+    r.port(false, false, pin);
+    r.run();
+    r.m.off();
+    r.port(true, false, pin);
+    r.run();
+  };
+  r.m.edid = makeEdid(kUhd60, {kCta, displayId()});
+  replug(3);
+  streams(kDpHbr3Khz, 4, 3840, 594000, 5);   // the DTD and the VIC of UHD60 are one mode
 
-  plug(h, 4); // pin D leaves two lanes for DP
-  active(h, kDpHbr3Khz, 2, 3840, 2160, 297000000);
-  CHECK(h.port.modes().count == 4 && h.port.modes().modes[0].pixelHz == 241500000);
-  CHECK(h.port.modes().modes[1].pixelHz == 148500000 && h.port.modes().modes[2].refresh16_16 == (24u << 16));
-  CHECK(h.selected == h.port.modes().modes[3] && h.selected.refresh16_16 == (30u << 16));
-  unplug(h);
+  replug(4);   // 594 MHz is past two lanes: the first of the display's modes that fits
+  streams(kDpHbr3Khz, 2, 2560, 241500, 4);
+  CHECK(r.m.shown.modes[1].timing.pixelKhz == 148500);
+  CHECK(r.m.shown.modes[2].refresh == 24u << 16);
+  CHECK(r.m.shown.modes[3].timing.pixelKhz == 297000 && r.m.shown.modes[3].refresh == 30u << 16);
 
-  h.maxTrainedLanes = 2;
-  h.maxTrainedRate = kDpHbrKhz;
-  const unsigned attempts = h.phyAttempts;
-  plug(h); // four lanes routed, but the sink trains at HBR on two lanes
-  active(h, kDpHbrKhz, 2, 1920, 1080, 148500000);
-  CHECK(h.phyAttempts == attempts + 7 && h.port.modes().count == 1);
-  unplug(h);
+  r.m.goodLanes = 2;
+  r.m.goodRate = kDpHbrKhz;
+  unsigned plls = r.m.plls;
+  replug(3);   // Linux's order: each rate on four lanes, then on two
+  streams(kDpHbrKhz, 2, 1920, 148500, 1);
+  CHECK(r.m.plls == plls + 7);
 
-  h.maxTrainedRate = kDpHbr2Khz;
-  h.sinkEdid = makeEdid(kUhd60, {displayId(1)});
-  plug(h, 4);
-  active(h, kDpHbr2Khz, 2, 2560, 1440, 241500000);
-  CHECK(h.port.modes().count == 1);
-  unplug(h);
+  r.m.goodRate = kDpHbr2Khz;
+  r.m.edid = makeEdid(kUhd60, {displayId(1)});
+  replug(4);
+  streams(kDpHbr2Khz, 2, 2560, 241500, 1);
 
-  const size_t notices = h.notices.size();
-  const unsigned starts = h.streamStarts;
-  h.sinkEdid = makeEdid(kUhd60);
-  plug(h, 4);
-  parked(h, Hotplug::NoMode); // preferred timing exceeds the actual budget, with no fallback
-  unplug(h);
-  h.maxTrainedLanes = 4;
-  h.sinkEdid = makeEdid(kHd60, {kCta, displayId(2)});
-  plug(h);
-  parked(h, Hotplug::NoMode); // multi-tile: reject the entire SST publication, even the 1080p DTD
-  CHECK(h.notices.size() == notices && h.streamStarts == starts);
+  r.m.edid = makeEdid(kUhd60);
+  replug(4);
+  CHECK(r.out.status() == Hotplug::NoMode && !r.m.announced);
+  CHECK(!r.m.scanning);
+  r.m.goodLanes = 4;
+  r.m.edid = makeEdid(kHd60, {kCta, displayId(2)});
+  replug(3);   // half of a tiled display
+  CHECK(r.out.status() == Hotplug::NoMode && !r.m.announced);
 }
 
 void testSleepAndWake()
 {
-  using Sleep = Handoff::Sleep;
-  Handoff h;
-  const auto panel = h.panel.framebuffer;
-  for (Sleep domain : {Sleep::Display, Sleep::System}) {
-    h.sinkEdid = makeEdid(kHd60, {kCta});
-    plug(h);
-    active(h, kDpHbr3Khz, 4, 1920, 1080, 148500000); // admitted base DTD stays preferred over UHD
-    CHECK(h.panel.submit(1) && h.external.submit(1) && h.external.submit(2));
-    const Flip panelFlip = h.panel.begin();
-    const Flip stale = h.external.begin();
-    const std::weak_ptr<Framebuffer> retired = h.external.framebuffer;
-    const size_t completions = h.external.completed.size();
-    h.signal(true, true); // sleep must cancel the pending IRQ
-    h.power(domain, true);
-    parked(h);
-    CHECK(retired.expired() && !h.vblank(stale));
-    CHECK((h.notices.back() == Notice{stale.generation, false, kPanelPath, false, false, false, 0}));
-    CHECK(h.external.completed.size() == completions + 2);
-    CHECK((h.external.completed[completions] == Completion{stale, false}));
-    CHECK((h.external.completed.back() == Completion{{stale.generation, 2}, false}));
+  for (const bool system : {false, true}) {
+    Rig r;
+    r.m.edid = makeEdid(kHd60, {kCta});
+    r.port(true, false, 3);
+    CHECK(r.run().back() == "plugged" && r.m.scanned.width == 1920);
+    r.port(true, true, 3);   // goes unanswered
+    (system ? r.d.awake : r.d.on) = false;
+    const unsigned before = r.m.transfers;
+    CHECK((r.run() == Log{"stop", "sbu usb", "power off", "release"}) && r.m.announced);
+    CHECK(r.m.transfers == before);
+    r.m.off();
+    const unsigned asleep = r.m.transfers;
+    r.d.awake = false;
+    CHECK(r.run().empty());
+    r.d.on = true;           // the system still sleeps
+    CHECK(r.run().empty() && r.m.transfers == asleep);
 
-    const unsigned probes = h.probes, reads = h.edidReads, teardowns = h.teardowns;
-    const size_t notices = h.notices.size();
-    h.power(Sleep::System, true);
-    h.advance(5 * Handoff::kDebounceMs);
-    CHECK(h.teardowns == teardowns && h.notices.size() == notices && !h.irqReads);
-    if (domain == Sleep::Display) {
-      h.power(Sleep::Display, false); // system sleep is still holding the link down
-      h.advance(2 * Handoff::kDebounceMs);
-      CHECK(h.probes == probes);
-    }
-    h.sinkEdid = makeEdid(kUhd60, {displayId()});
-    h.signal(true, true, 4); // current pin assignment can change while asleep
-    h.power(Sleep::System, false);
-    h.advance(Handoff::kDebounceMs - 1);
-    CHECK(h.probes == probes && h.edidReads == reads && h.notices.size() == notices);
-    h.advance(1);
-    active(h, kDpHbr3Khz, 2, 2560, 1440, 241500000);
-    CHECK(h.probes == probes + 1 && h.edidReads == reads + 16 && !h.irqReads);
-    CHECK(h.external.submit(stale.swap));
-    const Flip fresh = h.external.begin();
-    CHECK(fresh.generation != stale.generation && !h.vblank(stale) && h.vblank(fresh));
-    CHECK(h.panel.framebuffer == panel && h.panel.present(panelFlip));
-    unplug(h);
-    parked(h);
+    r.m.edid = makeEdid(kUhd60, {displayId()});
+    r.port(true, true, 4);   // another display on other pins, seen while asleep
+    CHECK(r.run() == Log{"unplugged"});
+    r.d.awake = true;
+    CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}));
+    CHECK(r.out.link().lanes == 2 && r.m.shown.count == 1);
+    r.port(false);
+    CHECK(r.run() == kDown);
+    r.m.off();
   }
 
-  h.signal(true);
-  h.advance(Handoff::kDebounceMs - 1);
-  h.power(Sleep::System, true); // sleep cancels a pending plug, too
-  h.advance(1);
-  h.signal(false, true);
-  const unsigned probes = h.probes;
-  h.power(Sleep::System, false);
-  h.advance(2 * Handoff::kDebounceMs);
-  parked(h);
-  CHECK(h.probes == probes);
+  Rig r;   // a plug that came and went while the system slept
+  r.d.awake = false;
+  r.port(true);
+  CHECK(r.run().empty());
+  r.port(false);
+  r.d.awake = true;
+  CHECK(r.run().empty() && !r.m.transfers);
 
-  plug(h);
-  h.power(Sleep::Display, true);
-  const size_t notices = h.notices.size();
-  h.sinkEdid[127] ^= 1; // fresh EDID is corrupt, so the old mode must not reappear
-  h.power(Sleep::Display, false);
-  h.advance(Handoff::kDebounceMs);
-  parked(h, Hotplug::BadEdid);
-  CHECK(h.probes == probes + 2 && h.notices.size() == notices);
+  r.port(true);
+  CHECK(r.run() == kUp);
+  r.d.on = false;
+  r.run();
+  r.m.edid[127] ^= 1;   // what was known of the display is not used again
+  r.d.on = true;
+  CHECK((r.run() == Log{"hold", "power", "sbu dp", "unplugged"}));
+  CHECK(r.out.status() == Hotplug::BadEdid && !r.m.announced);
 }
-} // namespace
+
+// The plug pulled at every AUX transfer of a bring-up: the rest is cut short and all of it ends.
+void testPulled()
+{
+  Rig whole;
+  whole.port(true);
+  whole.run();
+  const unsigned total = whole.m.transfers;
+  CHECK(total > 20);
+  for (unsigned at = 1; at <= total; ++at) {
+    Rig r;
+    r.port(true);
+    r.m.dropAt = at;
+    r.m.log.clear();
+    r.out.reconcile(r.d);
+    CHECK(r.m.stale && r.m.transfers <= at + 1);
+    r.m.stale = false;
+    r.port(false);
+    r.out.reconcile(r.d);
+    r.m.off();
+    CHECK(!r.m.announced);
+    r.m.dropAt = ~0u;
+    r.port(true);
+    CHECK(r.run() == kUp);
+  }
+}
+
+void testOpenLink()
+{
+  for (const DpExternalTiming *timing : {&kTest1440p60, &kTest2160p60}) {
+    Rig r;
+    r.out.test = timing;
+    CHECK((r.run() == Log{"hold", "power", "start " + std::to_string(timing->horizontal.active), "plugged"}));
+    CHECK(!r.m.transfers && r.m.scanned == dpuTiming(*timing) && r.m.shown.count == 1 && r.out.status() == Hotplug::Active);
+    CHECK(r.run().empty());
+    r.d.on = false;
+    CHECK((r.run() == Log{"stop", "power off", "release"}));
+    r.m.off();
+    r.d.on = true;
+    CHECK(r.run().size() == 4);
+  }
+}
+
+}  // namespace
 
 int main()
 {
-  testDebounceAndIrqStorm();
-  testTrainingUnplugAndStreamRollback();
+  testPlug();
+  testSidesAndLanes();
+  testModes();
+  testBlocks();
+  testIrq();
+  testRefusals();
+  testIrqStorm();
+  testTrainingUnplug();
   testModeAdmission();
   testSleepAndWake();
+  testPulled();
+  testOpenLink();
   std::puts("Sm8750Dp D6 handoff host tests: passed");
 }

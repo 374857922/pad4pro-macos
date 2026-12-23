@@ -345,12 +345,12 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Each extra driver counts only what it reads of board.toml: [usb.host] for dp, [camera] for camera.
+    # Each extra driver counts only what it reads of board.toml: [usb.host] and an external display for dp, [camera] for camera.
     spec = None
     if name == 'camera':
         spec = board()['camera']
     elif name == 'dp':
-        spec = board()['usb']['host']
+        spec = [board()['usb']['host'], 'external' in board()['display']]
     return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu', REPO / 'drivers/common/usbss')
 
 
