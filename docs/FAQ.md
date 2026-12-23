@@ -69,6 +69,22 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 安装器出错就停下，写盘之前已经把分区表和启动分区备份到 ESP 上。原厂引导程序不会被改动，平板总能进 fastboot，总能再运行一次 `fastboot boot installer.img`，中断的安装从停下的地方接着做。按平板现在的状态，在[恢复](INSTALL.md#恢复)里找对应的一节；出错屏怎么看见[出错时](INSTALL.md#出错时)。自己解决不了时，带上出错屏的原因和 `EFI/erhai-installer/install.log` 提 Issue，见[怎么取日志](#怎么取日志)。
 
+## 开机停在 fastboot，或者没有启动菜单、直接进了 Android
+
+启动菜单在 A 槽的 `boot_a` 里，引导程序不启动 A 槽时就看不到它。[进入 fastboot](INSTALL.md#进入-fastboot)，运行 `fastboot getvar current-slot` 和 `fastboot getvar slot-unbootable:a`：
+
+- **当前是 `a`，`slot-unbootable:a` 是 `yes`**：平板停在 fastboot，`fastboot boot installer.img` 也报 `Load Error`。从电脑写 `boot_a` 会清掉 A 槽“启动成功”的标记，没有这个标记时引导程序只启动 A 槽 7 次。
+- **当前是 `b`**：每次开机直接进原厂 Android。有用户从启动菜单进过一次 Android 之后，活动槽就变成了 B。
+
+已经装好 macOS 的平板，两种情况都这样恢复，数据和 `boot_a` 不受影响：
+
+```sh
+fastboot --set-active=a
+fastboot reboot
+```
+
+第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，再停在 fastboot 时重新运行这两条命令。
+
 ## 哪些不能用，有哪些限制
 
 不能用：

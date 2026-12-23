@@ -25,7 +25,7 @@ Developers who want to build a bundle on a computer and install from there, see 
 
 Ubuntu does not need to be installed first. Unlocking the bootloader itself erases the tablet, so back up before unlocking; this project does not describe how to unlock. On a tablet already updated to ColorOS 17, first make sure it can still enter bootloader fastboot (see [Entering fastboot](#entering-fastboot)).
 
-If slot B is active (common on a tablet that has taken a system update), do not switch with `fastboot --set-active=a`: it does not swap the vbmeta partitions' types, so the installer refuses, and slot A still holds the older Android. Instead, in the stock system on slot B, install the full package of the same version from Settings → Software update → Local install; the system writes it to slot A and restarts from slot A. Start once `current-slot` reads `a`.
+If slot B is active before installation (common on a tablet that has taken a system update), do not switch with `fastboot --set-active=a`: slot A's boot partitions are still the older Android's and do not match the updated system, so Android in the menu would not boot afterwards. Instead, in the stock system on slot B, install the full package of the same version from Settings → Software update → Local install; the system writes it to slot A and restarts from slot A. Start once `current-slot` reads `a`. If the active slot becomes B after installation, see the [FAQ](FAQ.en.md#the-tablet-stops-in-fastboot-or-starts-android-without-the-boot-menu).
 
 ### Computer, network and charger
 
@@ -209,6 +209,7 @@ The stock bootloaders are never changed, so the tablet can always [enter fastboo
 
 - **macOS fails twice in a row**: the boot firmware first falls back to the previous `BOOT.PREV.BIN`; if that fails too, it stops in the boot menu with the notice `macOS failed twice in a row; Install and update selected`, "Install and update" selected, and starts it after a short idle wait. There you can choose "Reinstall macOS" or "Restore Android", or pick another system in the menu.
 - **The menu does not appear**: hold the power key to force a restart, [enter fastboot](#entering-fastboot), run `fastboot -s SERIAL boot installer.img` and choose an operation on the welcome screen.
+- **It stops in fastboot and `fastboot boot` fails with `Load Error`, or it starts Android without the menu**: make the bootloader start slot A again, as the [FAQ](FAQ.en.md#the-tablet-stops-in-fastboot-or-starts-android-without-the-boot-menu) describes.
 - **An installation or update stopped midway**: see [Power loss or reset midway](#power-loss-or-reset-midway).
 
 **Do not erase `boot_a` yourself**: this tablet's ABL refuses `fastboot boot` when `boot_a` has no AVB footer (`Load Error`), and the installation environment cannot start.

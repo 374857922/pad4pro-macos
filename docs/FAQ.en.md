@@ -69,6 +69,22 @@ After installation, change the password by running `passwd` in Terminal. On the 
 
 The installer stops at an error, and it has backed up the partition table and the boot partitions to the ESP before writing. The stock bootloaders are never changed, so the tablet can always enter fastboot and run `fastboot boot installer.img` again, and a stopped installation carries on where it stopped. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); how to read the error screen is under [When something goes wrong](INSTALL.en.md#when-something-goes-wrong). If you cannot solve it, open an issue with the error screen's reason and `EFI/erhai-installer/install.log`; see [How to collect logs](#how-to-collect-logs).
 
+## The tablet stops in fastboot, or starts Android without the boot menu
+
+The boot menu is in slot A's `boot_a`: when the bootloader does not start slot A, the menu does not appear. [Enter fastboot](INSTALL.en.md#entering-fastboot) and run `fastboot getvar current-slot` and `fastboot getvar slot-unbootable:a`:
+
+- **The slot is `a` and `slot-unbootable:a` is `yes`**: the tablet stops in fastboot, and `fastboot boot installer.img` fails with `Load Error` too. Writing `boot_a` from a computer clears slot A's "successful" mark, and without that mark the bootloader starts slot A only 7 times.
+- **The slot is `b`**: every start goes straight to stock Android. Users have seen the active slot become B after starting Android once from the boot menu.
+
+On a tablet with macOS installed, both are recovered this way; data and `boot_a` are not touched:
+
+```sh
+fastboot --set-active=a
+fastboot reboot
+```
+
+In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, run the two commands again when it next stops in fastboot.
+
 ## What does not work, and what are the limitations
 
 Not available:
