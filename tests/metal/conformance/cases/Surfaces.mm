@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // IOSurfaces as textures: what the GPU, the CPU and other processes see of each other's work.
 #import "../Gpu.h"
+#import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
 #include <time.h>
 #include <unistd.h>
@@ -217,6 +218,37 @@ kernel void run(texture2d<float, access::write> image [[texture(0)]]) { image.wr
             uint32_t want = x >= width ? 0x5a5a5a5a : x == 32 && y == 6 ? 0xff0000ff : x == 5 && y == 4 ? 0xff00ff00 : 0xffff0000;
             require(bytes.at<uint32_t>(x, y) == want, @"the word at (%zu, %zu) is %#x, not %#x", x, y, bytes.at<uint32_t>(x, y), want);
         }
+}
+
+CASE("surface.compressed") {
+    // Laid out as the GPU likes, so only textures show what is in it: one draws, others over the same surface see the same colours.
+    constexpr int width = 330, height = 201;
+    if (!CVIsCompressedPixelFormatAvailable(kCVPixelFormatType_Lossless_32BGRA)) refused(@"no compressed pixel buffers here");
+    CVPixelBufferRef pixels = nullptr;
+    CVPixelBufferCreate(nullptr, width, height, kCVPixelFormatType_Lossless_32BGRA,
+                        (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &pixels);
+    require(pixels, @"no compressed pixel buffer");
+    IOSurfaceRef compressed = CVPixelBufferGetIOSurface(pixels);
+    id<MTLTexture> image = textureOf(compressed, MTLPixelFormatBGRA8Unorm);
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment float4 f(float4 position [[position]]) { return float4(uint2(position.xy) % 251, 51, 255) / 255; }
+)metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm; });
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    const Expected want = ^Color(int x, int y) { return {float(x % 251) / 255, float(y % 251) / 255, 0.2f, 1}; };
+    expectPixels(image, @"the texture that drew", want, 0.001f);
+    expectPixels(textureOf(compressed, MTLPixelFormatBGRA8Unorm), @"another texture of the surface", want, 0.001f);
+    std::vector<uint32_t> bytes(width * height);
+    [image getBytes:bytes.data() bytesPerRow:width * 4 fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) {
+            const uint32_t got = bytes[size_t(y * width + x)], word = 0xff000033 | uint32_t(x % 251) << 16 | uint32_t(y % 251) << 8;
+            require(got == word, @"the word at (%d, %d) is %#x, not %#x", x, y, got, word);
+        }
+    CVPixelBufferRelease(pixels);
 }
 
 CASE("surface.extended-range") {

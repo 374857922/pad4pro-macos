@@ -12,6 +12,7 @@
 
 #include <mach/mach_time.h>
 #include "darwin/backend/adreno.h"
+#include "../../../drivers/common/include/SurfacePixels.h"
 #include "streams.h"
 
 #define CHECK(condition) \
@@ -423,6 +424,85 @@ static void onlyTilesOfTheRenderAreaAreDrawn(Queue *queue) {
     destroy(target);
 }
 
+// A picture of WIDTH x HEIGHT in the compression that the display reads too, as Texture.mm makes them: over a surface when LAYOUT places it
+// there.
+static VkImage compressedImage(uint32_t width, uint32_t height, const VkSubresourceLayout *layout) {
+    const VkImageDrmFormatModifierExplicitCreateInfoEXT placed = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT, .drmFormatModifier = 5ull << 56 | 1,
+        .drmFormatModifierPlaneCount = 1, .pPlaneLayouts = layout};
+    const VkFormat twins[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB};
+    const VkImageFormatListCreateInfo list = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, .pNext = layout ? &placed : nullptr,
+                                              .viewFormatCount = 2, .pViewFormats = twins};
+    const VkImageCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &list, .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+        .imageType = VK_IMAGE_TYPE_2D, .format = twins[0], .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = layout ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VkImage image;
+    CHECK(vkCreateImage(device->handle, &info, nullptr, &image) == VK_SUCCESS);
+    return image;
+}
+
+static SurfacePixels compressedPixels(uint64_t offset, uint32_t width, uint32_t height, uint64_t surfaceBytes) {
+    const SurfacePixels pixels = surfacePixels({.offset = offset, .width = width, .height = height, .bytesPerElement = 1024, .elementPixels = 256,
+                                                .compressionType = SurfaceCompressionUniversal, .planes = 1, .surfaceBytes = surfaceBytes});
+    CHECK(pixels.flagsBytesPerRow);
+    return pixels;
+}
+
+static void aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(Queue *queue) {
+    // gop-shot lays the display's bytes under a private texture of its size.
+    VkMemoryRequirements needs;
+    const VkImage screen = compressedImage(3392, 2400, nullptr);
+    vkGetImageMemoryRequirements(device->handle, screen, &needs);
+    vkDestroyImage(device->handle, screen, nullptr);
+    CHECK(needs.size == 32718848 && needs.size == compressedPixels(0, 3392, 2400, needs.size).flagsBytes + 13568ull * 2400);
+
+    constexpr uint32_t width = 330, height = 201;
+    Allocation surface;
+    CHECK(!importSurface(device, 42, &surface));
+    const SurfacePixels pixels = compressedPixels(8192, width, height, surface.bytes);
+    const VkSubresourceLayout layout = {.offset = pixels.offset - pixels.flagsBytes, .rowPitch = pixels.bytesPerRow};
+    Picture target = {.image = compressedImage(width, height, &layout), .memory = surface};
+    CHECK(vkBindImageMemory(device->handle, target.image, surface.memory, 0) == VK_SUCCESS);
+
+    VkPipeline pipeline = graphics("fragment0");
+    for (const VkFormat format : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB}) {
+        const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = target.image,
+                                            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+                                            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        CHECK(vkCreateImageView(device->handle, &view, nullptr, &target.view) == VK_SUCCESS);
+        VkCommandBuffer buffer = commands();
+        beginPass(buffer, target, {{0, 0}, {width, height}});
+        draw(buffer, pipeline, {width, height});
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+        bool drawn = false;
+        Streams streams([&](const Packet &packet) {
+            if (packet.opcode != CP_DRAW_INDX_OFFSET && packet.opcode != CP_DRAW_AUTO) return;
+            const auto word = [&](uint32_t reg) { return uint64_t(packet.registers.count(reg) ? packet.registers.at(reg) : 0); };
+            const auto address = [&](uint32_t reg) { return word(reg) | word(reg + 1) << 32; };
+            const uint32_t info = word(REG_A6XX_RB_MRT(0) + 2), pitches = word(REG_A6XX_RB_COLOR_FLAG_BUFFER_PITCH(0));
+            CHECK((info & A7XX_RB_MRT_BUF_INFO_COLOR_FORMAT__MASK) >> A7XX_RB_MRT_BUF_INFO_COLOR_FORMAT__SHIFT == FMT6_8_8_8_8_UNORM);
+            CHECK((info & A7XX_RB_MRT_BUF_INFO_COLOR_SWAP__MASK) >> A7XX_RB_MRT_BUF_INFO_COLOR_SWAP__SHIFT == WZYX);     // R, G, B, A
+            CHECK((info & (A7XX_RB_MRT_BUF_INFO_LOSSLESSCOMPEN | A7XX_RB_MRT_BUF_INFO_MUTABLEEN)) == A7XX_RB_MRT_BUF_INFO_LOSSLESSCOMPEN);
+            CHECK(address(REG_A6XX_RB_MRT_BASE(0)) == surface.address + pixels.offset);
+            CHECK(address(REG_A6XX_RB_COLOR_FLAG_BUFFER_ADDR(0)) == surface.address + pixels.offset - pixels.flagsBytes);
+            CHECK(word(REG_A6XX_RB_MRT_PITCH(0)) << 6 == pixels.bytesPerRow);
+            CHECK((pitches & A6XX_RB_COLOR_FLAG_BUFFER_PITCH_PITCH__MASK) << 6 == pixels.flagsBytesPerRow);
+            drawn = true;
+        });
+        streams.run(fake::jobs.back());
+        CHECK(drawn);
+        recycle(device, buffer);
+        vkDestroyImageView(device->handle, target.view, nullptr);
+    }
+    vkDestroyPipeline(device->handle, pipeline, nullptr);
+    vkDestroyImage(device->handle, target.image, nullptr);
+    free(device, surface);
+}
+
 // ---- dispatching
 
 struct Launch {
@@ -662,6 +742,7 @@ int main(int, char **arguments) {
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     memorylessPicturesTakeNoMemory(queue);
     onlyTilesOfTheRenderAreaAreDrawn(queue);
+    aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
     aJobNamesWhatItTouches(queue);
