@@ -2,8 +2,19 @@
 #include "Adreno830Status.h"
 #include <string.h>
 
+namespace {
+constexpr Adreno830Status initialStatus()
+{
+    Adreno830Status s{};
+    s.magic=Adreno830StatusMagic;
+    s.version=Adreno830StatusVersion;
+    s.bytes=uint16_t(sizeof(Adreno830Status));
+    return s;
+}
+}
+
 extern "C" {
-Adreno830Status adreno830_status={.magic=Adreno830StatusMagic,.version=Adreno830StatusVersion,.bytes=uint16_t(sizeof(Adreno830Status))};
+Adreno830Status adreno830_status=initialStatus();
 /* Weak empty defaults for a build without the board (the host tests). */
 __attribute__((weak)) void boot_progress_gpu_rows(const char (*)[Adreno830StatusRowBytes],unsigned) {}
 __attribute__((weak)) void boot_progress_display_status(const char *,uint64_t) {}
