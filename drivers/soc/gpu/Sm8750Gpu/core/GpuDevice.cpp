@@ -8,7 +8,8 @@ template<class T> static T read(const uint8_t *&at) {T v;memcpy(&v,at,sizeof v);
 IOReturn GpuDevice::start(const GpuDeviceConfig &config)
 {
     config_=config;
-    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.ring) || !(sweeper_=a830CallAllocate(sweepCall,this)))
+    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.ring) || !(sweeper_=a830CallAllocate(sweepCall,this)) ||
+        !(worker_=a830CallAllocate(workCall,this)))
         return kIOReturnNoMemory;
     __atomic_store_n(&started_,true,__ATOMIC_RELEASE);
     return kIOReturnSuccess;
@@ -304,6 +305,7 @@ uint64_t GpuDevice::enqueueLocked(GpuConnection *c,GpuJob *job,const uint32_t *a
         if(s->written.timeline)s->written.timeline->release();
         s->written={job->queue,job->value};
     }
+    for(unsigned i=0;i<job->surfaces;++i)if(GpuSurface *s=job->surface()[i];s->pages!=GpuSurfacePages::Wired) {++job->cold;askLocked(s);}
     scheduler_.add(job);
     return job->value;
 }
@@ -317,6 +319,7 @@ void GpuDevice::letGoLocked(GpuJob *job)
 }
 IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint64_t *value)
 {
+    const uint64_t began=a830Now();
     const auto *at=static_cast<const uint8_t *>(input);
     if(bytes<sizeof(GpuSubmit) || bytes>GpuMaxInput)return kIOReturnBadArgument;
     const auto request=read<GpuSubmit>(at);
@@ -325,35 +328,34 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
     GpuJob *job=newJob(request.ibs,request.surfaces,size_t(request.surfaces)+request.waits,request.signals);
     uint32_t few[16],*access=request.surfaces<=16?few:IONewData(uint32_t,request.surfaces);
     IOReturn status=job && access?kIOReturnSuccess:kIOReturnNoMemory;
-    bool cold=false;
     if(!status) {
         GpuHeld held(lock_);
         status=resolveLocked(c,job,request,at,access);
-        for(unsigned i=0;!status && i<job->surfaces;++i)cold=cold || !job->surface()[i]->wired;
-    }
-    if(!status && cold) {
-        GpuHeld pages(pages_);
-        for(unsigned i=0;!status && i<job->surfaces;++i)status=pin(job->surface()[i]);
-    }
-    if(!status) {
-        GpuHeld held(lock_);
-        if(c->closed)status=kIOReturnAborted;
+        if(status)letGoLocked(job);
         else {job->marking=true;*value=enqueueLocked(c,job,access);}
     }
+    const uint64_t placed=a830Now();
     if(!status) {
         /* After the job counts as their last write, so that a lock which takes a mark off waits for it. */
         for(unsigned i=0;i<job->surfaces;++i)if(access[i]&GpuSurfaceWrite)config_.services.surface_written(job->surface()[i]->watch);
         __atomic_store_n(&job->marking,false,__ATOMIC_RELEASE);
-    }
-    if(status && job) {
-        GpuHeld held(lock_);
-        letGoLocked(job);
-        deleteJob(job);
-    }
+    } else if(job)deleteJob(job);
     if(access && access!=few)IODeleteData(access,uint32_t,request.surfaces);
     if(status)return status;
-    drive();
+    const uint64_t marked=a830Now();
+    /* The caller goes on with its next frame while a surface's pages come or the GPU wakes. */
+    if(config_.services.awake(config_.services.context))drive();
+    else a830CallEnter(worker_);
     config_.services.submitted(config_.services.context);
+    const uint64_t done=a830Now();
+    const auto us=[](uint64_t ticks) {return uint32_t(a830AbsToNs(ticks)/1000);};
+    if(const uint32_t took=us(done-began);submits_.add(took)) {
+        GpuHeld held(lock_);
+        if(took>submits_.longest) {
+            submits_.longest=took;
+            longest_[0]=us(placed-began);longest_[1]=us(marked-placed);longest_[2]=us(done-marked);
+        }
+    }
     return kIOReturnSuccess;
 }
 void GpuDevice::drive()
@@ -467,11 +469,21 @@ size_t GpuDevice::describe(char *out,size_t size)
     if(!started_)return 0;
     GpuHeld held(lock_);
     unsigned surfaces=0,wired=0;
-    for(const GpuSurface *s=surfaces_;s;s=s->next) {++surfaces;wired+=s->wired;}
+    for(const GpuSurface *s=surfaces_;s;s=s->next) {++surfaces;wired+=s->pages==GpuSurfacePages::Wired;}
     line("wired %llu MiB of %llu, surfaces %u wired %u %llu MiB, tables %llu KiB, faults %u%s\n",
         static_cast<unsigned long long>(wired_>>20),static_cast<unsigned long long>(config_.info.budget_bytes>>20),surfaces,wired,
         static_cast<unsigned long long>(surface_bytes_>>20),static_cast<unsigned long long>(config_.space->tableBytes()>>10),faults_,
         lost_?", LOST":"");
+    const auto times=[&](const char *what,GpuTimes &t) {
+        const uint32_t *n=t.counts;
+        line("%s: %u under 50 us, %u under 200, %u under 1000, %u under 5000, %u longer; longest since the last look %u us\n",what,n[0],n[1],n[2],
+            n[3],n[4],t.longest);
+        t.longest=0;
+    };
+    times("surfaces' pages",arrivals_);
+    times("submissions",submits_);
+    line("  of that %u for its place in the line, %u for the surfaces' marks, %u for the ring\n",longest_[0],longest_[1],longest_[2]);
+    longest_[0]=longest_[1]=longest_[2]=0;
     for(const GpuConnection *c=connections_;c;c=c->next)
         line("%s[%d]%s %llu MiB, jobs %llu unfinished %llu\n",c->name,c->pid,c->closed?" closed":"",
             static_cast<unsigned long long>(c->bytes>>20),static_cast<unsigned long long>(c->submitted),

@@ -31,14 +31,15 @@ IOReturn GpuMemory::lookUp(IOMemoryDescriptor *descriptor,bool contiguous)
     span_capacity_=bytes_/GpuPageSize;
     spans_=NEW_SPANS(span_capacity_);
     if(!spans_) {span_capacity_=0;return kIOReturnNoMemory;}
-    for(size_t offset=0;offset<bytes_;offset+=GpuPageSize) {
+    for(size_t offset=0,bytes;offset<bytes_;offset+=bytes) {
         IOByteCount run=0;
         const uint64_t physical=descriptor->getPhysicalSegment(first_+offset,&run,kIOMemoryMapperNone);
-        if(!physical || physical%GpuPageSize || run<GpuPageSize || physical>limit-GpuPageSize) {forgetSpans();return kIOReturnUnsupported;}
+        bytes=size_t(run<bytes_-offset?run:bytes_-offset)&~size_t(GpuPageSize-1);
+        if(!physical || physical%GpuPageSize || !bytes || physical>limit-bytes) {forgetSpans();return kIOReturnUnsupported;}
         GpuSpan *last=span_count_?&spans_[span_count_-1]:nullptr;
-        if(last && physical==last->physical+last->bytes)last->bytes+=GpuPageSize;
+        if(last && physical==last->physical+last->bytes)last->bytes+=bytes;
         else if(last && contiguous) {forgetSpans();return kIOReturnUnsupported;}
-        else spans_[span_count_++]={offset,physical,GpuPageSize};
+        else spans_[span_count_++]={offset,physical,bytes};
     }
     return kIOReturnSuccess;
 }

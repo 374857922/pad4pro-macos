@@ -1801,6 +1801,7 @@ IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
 /* ===== S9: the service =============================================================================================== */
 IOReturn gpuAcquire(void *) {return g830.power_state.acquire();}
 void gpuRelease(void *) {g830.power_state.release();}
+bool gpuReady(void *) {return g830.power_state.phase()==A830PowerActive && !g830.power_state.suspended();}
 void gpuSubmitted(void *)
 {
     adreno830_status_add64(&adreno830_status.submits,1);
@@ -1832,7 +1833,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     GpuDeviceConfig config{};
     config.ring=&d->ring;config.space=&d->gpu_context.space();config.info=info;config.output_bits=d->gpu_context.outputBits();
     config.render_reserve=uint64_t(b->render_reserve_mib)<<20;
-    config.services={nullptr,gpuAcquire,gpuRelease,gpuSubmitted,gpuPolled,gpuRingFailed,boot_progress_gpu_event,
+    config.services={nullptr,gpuAcquire,gpuRelease,gpuReady,gpuSubmitted,gpuPolled,gpuRingFailed,boot_progress_gpu_event,
                      nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
     A830ClockPair clocks{};
     IOReturn r=pairClocks(&clocks);

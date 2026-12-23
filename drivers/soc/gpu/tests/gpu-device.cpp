@@ -132,10 +132,9 @@ static void surfaces()
     GpuBoCreated refused{};
     CHECK(stranger.create(&refused,{7,0,GpuBoSurface,0})==kIOReturnNotFound);
     CHECK(in_a.iova==in_b.iova && in_a.iova%Page==0x100 && in_a.bytes==3*Page && s->references==1);
-    /* Its pages are the GPU's only while a job needs them. */
-    CHECK(!pages.wired && !rig.reach(in_a.iova));
     const auto q=a.queue();
     a.submit(q.handle,{{a.ib(1)},{{in_a.handle,GpuSurfaceWrite,0}}});
+    rig.settle();
     CHECK(pages.wired==1 && ram.at(rig.reach(in_a.iova,true))==pages.bytes+Page+0x100);
     CHECK(!rig.reach(in_a.iova+4*Page));
     for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
@@ -144,6 +143,7 @@ static void surfaces()
     for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
     CHECK(!pages.wired && !rig.reach(in_a.iova) && rig.device.wiredBytes()==Page);
     b.submit(b.queue().handle,{{b.ib(2)},{{in_b.handle,GpuSurfaceRead,0}}});
+    rig.settle();
     CHECK(pages.wired==1 && rig.reach(in_b.iova));
     /* The owner empties it while the GPU holds it: the pages go once it lets go. */
     IOOptionBits before;
@@ -157,6 +157,55 @@ static void surfaces()
     CHECK(s->references==1);
     b.quit();
     CHECK(s->references==0);
+}
+
+/* No program waits while a surface's pages come and go: its jobs do. */
+static void surfacePages()
+{
+    Rig rig;
+    Client a(rig,"a"),b(rig,"b");
+    Pages &pages=*Rig::surface(7,3*Page,{&a.task})->memory->pages;
+    pages.contiguous=true;
+    const GpuBoCreated s=a.import(7);
+    const auto q=a.queue(),theirs=b.queue();
+    const std::vector<GpuSurfaceUse> uses={{s.handle,GpuSurfaceWrite,0}};
+    a.submit(q.handle,{{a.ib(1)},uses});
+    CHECK(!pages.wired && !rig.onRing());
+    b.submit(theirs.handle,{{b.ib(2)}});
+    CHECK(rig.onRing()==1);
+    rig.run();
+    CHECK((rig.ran==Tags{2,1}));
+    for(uint64_t at=0;at<3*Page;at+=Page)CHECK(ram.at(rig.reach(s.iova+at))==pages.bytes+at);
+    CHECK(!rig.reach(s.iova+3*Page));
+    /* A job that comes while the sweeper gives the pages back gets them again. */
+    pages.unwired=[&] {a.submit(q.handle,{{a.ib(3)},uses});CHECK(!rig.onRing());};
+    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    CHECK(!pages.unwired && pages.wired==1 && rig.onRing()==1);
+    rig.run();
+    CHECK((rig.ran==Tags{2,1,3}) && !a.slot(q.fault_slot));
+    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    CHECK(!pages.wired);
+    /* Pages that cannot be had fail the jobs that need them and nothing else. */
+    Pages &others=*Rig::surface(8,Page,{&a.task})->memory->pages;
+    const auto other=a.import(8);
+    rig.settle();
+    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    pages.refused=true;
+    a.submit(q.handle,{{a.ib(4)},{uses[0],{other.handle,GpuSurfaceRead,0}}});
+    CHECK(!pages.wired && !others.wired);
+    a.submit(q.handle,{{a.ib(5)}});
+    rig.run();
+    CHECK((rig.ran==Tags{2,1,3,5}) && a.slot(q.fault_slot)==3 && a.slot(q.value_slot)==4 && rig.lines.size()==1);
+    pages.refused=false;
+    a.submit(q.handle,{{a.ib(6)},uses});
+    rig.run();
+    CHECK(rig.ran.back()==6 && a.slot(q.fault_slot)==3);
+    /* The program goes before they came. */
+    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    a.submit(q.handle,{{a.ib(7)},uses});
+    a.quit();
+    rig.run();
+    CHECK(rig.ran.back()==6 && !pages.wired && !Rig::surfaces()[7].references);
 }
 
 static void order()
@@ -415,6 +464,8 @@ static void asleep()
     CHECK(!rig.device.closeHandle(a.c,b.handle));
     rig.settle();
     a.submit(q.handle,{{a.ib(1)}});
+    CHECK(rig.asleep && !rig.onRing());                /* the caller does not wait for the GPU to wake */
+    rig.settle();
     CHECK(!rig.asleep && rig.reach(b.iova)!=physical && !rig.space.dead());
     rig.run();
     CHECK(rig.ran==Tags{1} && !rig.holders);
@@ -496,7 +547,7 @@ static void clocks()
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    memory();closing();imports();budget();purgeable();surfaces();
+    memory();closing();imports();budget();purgeable();surfaces();surfacePages();
     order();surfaceOrder();fairness();zeros();cpuLocks();waiting();sharedEvents();dying();recovery();asleep();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");

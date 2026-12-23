@@ -18,7 +18,7 @@ bool GpuScheduler::init(NativeAdrenoRing *ring)
 bool GpuScheduler::runnable(GpuJob *job)
 {
     const GpuTimeline &queue=*job->queue;
-    if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || job->value!=queue.promised+1 || __atomic_load_n(&queue.on_ring,__ATOMIC_RELAXED)>=RingDepth)return false;
+    if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || (job->cold && !job->skipped) || job->value!=queue.promised+1 || __atomic_load_n(&queue.on_ring,__ATOMIC_RELAXED)>=RingDepth)return false;
     for(unsigned i=0;!job->skipped && i<job->waits;++i) {
         const GpuMoment &moment=job->wait()[i];
         if(moment.timeline && moment.timeline->promised<moment.value && moment.timeline->reached()<moment.value)return false;

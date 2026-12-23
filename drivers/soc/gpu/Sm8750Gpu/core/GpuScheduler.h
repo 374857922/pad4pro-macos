@@ -17,6 +17,7 @@ struct GpuJob {
     uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
     int pid=0;
     bool marking=false;                                /* its caller still marks the surfaces it writes: not on the ring yet */
+    uint32_t cold=0;                                   /* of its surfaces, those whose pages are not the GPU's yet; under the scheduler's lock */
     bool skipped=false;                                /* it runs nothing and waits for nothing, and still signals */
     bool stood=false;                                  /* the GPU was in it when a recovery that blamed nobody began */
     uint16_t ibs=0,surfaces=0,waits=0,signals=0;       /* waits: the caller's and one per write of a surface it follows */

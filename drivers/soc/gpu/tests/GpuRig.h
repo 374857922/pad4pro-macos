@@ -110,7 +110,7 @@ public:
         GpuDeviceConfig config{};
         config.ring=&ring;config.space=&space;config.output_bits=36;config.render_reserve=reserve;
         config.info.budget_bytes=budget;config.info.max_bo_bytes=GpuMemoryMaxBytes;config.info.chip_id=0x44050001;
-        config.services={this,acquire,releasePower,[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
+        config.services={this,acquire,releasePower,[](void *c) {return !self(c)->asleep;},[](void *) {},[](void *c) {return self(c)->polled;},[](void *c) {++self(c)->ring_failures;},
             [](const char *line) {current()->lines.push_back(line);},
             look,[](void *s) -> void * {auto &surface=*static_cast<Surface *>(s);surface.watch={&surface,false};return &surface.watch;},written,
             [](void *s,void *watch) {
@@ -180,7 +180,7 @@ public:
     /* The fence interrupt, its thread and the calls it kicks. */
     void interrupt() {device.completed();device.retired();settle();}
     void settle() {while(a830HostRunCalls(true)) {}}
-    void run() {while(step())interrupt();}
+    void run() {for(settle();step();)interrupt();}
     void recover(bool blame)
     {
         uint32_t replayed=0;

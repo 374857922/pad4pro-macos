@@ -13,6 +13,7 @@ struct GpuServices {
     /* Held while jobs go on the ring; acquire wakes the GPU and fails while it is lost or the system sleeps. */
     IOReturn (*acquire)(void *);
     void (*release)(void *);
+    bool (*awake)(void *);                             /* acquire would not have to wait */
     void (*submitted)(void *);                         /* a job was submitted: the governor's sign of work */
     bool (*polled)(void *);                            /* no fence interrupt comes */
     void (*ring_failed)(void *);                       /* the ring takes nothing until a recovery */
@@ -50,14 +51,18 @@ struct GpuBuffer {
     uint64_t after=0;                                  /* idle once the jobs up to this one are done */
     GpuBuffer *next=nullptr;
 };
+/* Cold, Asked (soon wired, by GpuDevice::work), Wired, Leaving (the sweeper unwires them). */
+enum class GpuSurfacePages : uint8_t {Cold,Asked,Wired,Leaving};
 struct GpuSurface {
     void *surface=nullptr;
     GpuMemory memory;
     GpuRange range;
     void *watch=nullptr;
-    uint32_t handles=0,jobs=0;                         /* unfinished jobs that name it; the sweeper counts as one while it unwires */
-    bool wired=false;
+    uint32_t handles=0,jobs=0;                         /* unfinished jobs that name it, and one while its pages are Asked or Leaving */
+    GpuSurfacePages pages=GpuSurfacePages::Cold;
     uint32_t idle_since=0;                             /* the tick its last job ended in */
+    uint64_t asked=0;                                  /* when its pages were asked for */
+    GpuSurface *next_asked=nullptr;
     GpuMoment written;                                 /* the newest write submitted, by any process */
     GpuSurface *next=nullptr;
 };
@@ -83,6 +88,21 @@ struct GpuConnection {
     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
     uint64_t bytes=0;                                  /* of wired buffers */
     GpuConnection *next=nullptr;
+};
+
+/* How long something took, for describe(). */
+struct GpuTimes {
+    static constexpr uint32_t Below[]={50,200,1000,5000,UINT32_MAX};   /* us */
+    uint32_t counts[5]={};                             /* since the start */
+    uint32_t longest=0;                                /* us, since the last describe() */
+    /* True when it is the longest yet. */
+    bool add(uint32_t us)
+    {
+        unsigned i=0;
+        while(us>=Below[i] && i<4)++i;
+        __atomic_fetch_add(&counts[i],1u,__ATOMIC_RELAXED);
+        return us>__atomic_load_n(&longest,__ATOMIC_RELAXED);
+    }
 };
 
 class GpuDevice final {
@@ -135,12 +155,16 @@ public:
 private:
     enum : uint32_t {MaxHandles=65536,MaxIbDwords=0xfffff};   /* CP_INDIRECT_BUFFER's IB_SIZE, bits 0..19 (adreno_pm4.xml) */
     GpuDeviceConfig config_{};
-    /* pages_ serializes what wires and unwires; lock_ everything else. pages_ comes first, then lock_, the scheduler's and the space's. */
+    /* pages_ serializes what wires buffers and what gives pages back; lock_ everything else. pages_ comes first, then lock_, the scheduler's
+     * and the space's. */
     GpuMutex pages_,lock_;
     GpuScheduler scheduler_;
-    A830Call *sweeper_=nullptr;
+    A830Call *sweeper_=nullptr,*worker_=nullptr;
     GpuConnection *connections_=nullptr;
     GpuSurface *surfaces_=nullptr;
+    GpuSurface *asked_=nullptr,**asked_last_=&asked_;  /* in the order they were asked for */
+    GpuTimes submits_,arrivals_;                       /* of a submission's call; from asking for a surface's pages until they are the GPU's */
+    uint32_t longest_[3]={};                           /* the longest submission's parts, us: its place in the line, the marks, the ring */
     uint32_t next_id_=1,ticks_=0,faults_=0;
     uint64_t wired_=0,surface_bytes_=0;                /* all pages the GPU holds, and the surfaces' part */
     uint64_t gpu_epoch_=0,cpu_epoch_=0;
@@ -164,6 +188,7 @@ private:
     void unback(GpuBuffer *);
     void destroy(GpuBuffer *);
     IOReturn importSurface(GpuConnection *,void *task,uint32_t id,GpuBoCreated *);
+    void askLocked(GpuSurface *);
     IOReturn pin(GpuSurface *);
     void unpin(GpuSurface *);
     void destroy(GpuSurface *);
@@ -174,9 +199,12 @@ private:
     void letGoLocked(GpuJob *);
     void retireLocked(GpuJob *);
     void drive();
+    void work();
+    bool giveBack();
     void sweep();
     IOReturn waitMoment(const GpuMoment &,uint64_t deadline,GpuRun *run);
     static void sweepCall(void *self,void *);
+    static void workCall(void *self,void *) {static_cast<GpuDevice *>(self)->work();}
     /* deadline: mach_absolute_time, UINT64_MAX for none. ready() is looked at once the thread is counted and about to sleep, so a wake in
      * between is not lost. Aborted when *closed or the GPU is gone. Signals end only a program's own waits, those with closed: nobody
      * calls the others again. */
