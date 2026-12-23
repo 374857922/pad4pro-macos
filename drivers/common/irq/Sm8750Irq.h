@@ -17,7 +17,7 @@
 // IOInterruptEventSource that the SPI handler triggers (workLoopSource below).
 //
 // Parts: the facts (INTIDs, the PDC map, the TLMM interrupt registers and their INTR_CFG encoding); the pure state machines the host
-// tests run (Backoff, StormGuard, MissGuard, WakeStats); and with KERNEL: a wake-up word (Waiter), one SPI line with a storm guard
+// tests run (StormGuard, MissGuard, Earliest, WakeStats); and with KERNEL: a wake-up word (Waiter), one SPI line with a storm guard
 // that disables it at the distributor (SpiLine), and TLMM GPIO interrupts through the summary SPI shared by every kext (tlmm::Pin).
 // Everything has internal linkage (an anonymous namespace): the KC's native linker does not coalesce weak definitions, and the
 // summary dispatcher's state must be the owning kext's own.
@@ -112,34 +112,6 @@ constexpr unsigned resolveWakeSlot(unsigned slot, uint32_t wakeSlot, unsigned ma
 }  // namespace tlmm
 
 // -------------------------------------------------------------------------------------------------- the pure state machines
-// Activity-driven polling period: fastMs while the last activity is less than holdMs old, then midMs until idleAfterMs more have
-// passed, then idleMs. Before the first activity: idleMs.
-struct Backoff {
-  uint32_t fastMs, midMs, idleMs, holdMs, idleAfterMs;
-  uint64_t lastMs;
-  bool seen;
-  void activity(uint64_t nowMs)
-  {
-    lastMs = nowMs;
-    seen = true;
-  }
-  unsigned tier(uint64_t nowMs) const   // 0 fast, 1 mid, 2 idle
-  {
-    if (!seen) return 2;
-    const uint64_t since = nowMs >= lastMs ? nowMs - lastMs : 0;
-    return since < holdMs ? 0 : since < uint64_t(holdMs) + idleAfterMs ? 1 : 2;
-  }
-  uint32_t periodMs(uint64_t nowMs) const
-  {
-    const unsigned t = tier(nowMs);
-    return t == 0 ? fastMs : t == 1 ? midMs : idleMs;
-  }
-};
-constexpr Backoff backoff(uint32_t fastMs, uint32_t midMs, uint32_t idleMs, uint32_t holdMs, uint32_t idleAfterMs)
-{
-  return Backoff{fastMs, midMs, idleMs, holdMs, idleAfterMs, 0, false};
-}
-
 // Interrupt-context storm guard: more than `limit` entries that found nothing to do within `window` (clock ticks) trips it; the
 // caller then disables the line at the distributor and everyone polls. Single writer: the handler runs on the boot CPU only.
 struct StormGuard {
