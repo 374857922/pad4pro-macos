@@ -6,6 +6,7 @@ Usage:
   boot-hook.py --android ANDROID_V4.img --stage0 STAGE0.bin --uefi UEFI_IMAGE -o OUT.img
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi UEFI_IMAGE [--dtb DTB] -o OUT.img
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi ESP_LOADER.img --bundle BOOT.BIN --boot-manager UniXNU.efi -o RAM.img
+  boot-hook.py --no-android --stage0 STAGE0.bin --uefi UEFI_WITH_BUNDLE.img --ram -o RAM.img
 
 Both modes fill Stage 0's metadata block from boards/<board>/board.toml, align BootShim
 to 2 MiB, and seal the output to the board's boot partition capacity with a deterministic
@@ -15,7 +16,11 @@ cleanly unhooks and produces byte-for-byte identical output for identical inputs
 
 With --bundle, the no-Android image is a development RAM image for `fastboot boot` only: the ESP loader's BootShim is
 followed by the Darwin bundle and the boot manager that boots it (boot/darwin/Handoff.h), unsealed and at most
-240 MiB, so a temporary boot reads nothing but the tablet's identity and menu from the ESP.
+240 MiB, so a temporary boot reads nothing but the tablet's identity and menu from the ESP. --ram packs a UEFI image
+that already carries its bundle (tools/build boot without --esp) the same way.
+
+A no-Android image has the Android v2 header and a device tree on a board that names one ([boot] device_tree), and the v4
+header without either a ramdisk or a device tree on the others.
 """
 import argparse
 import hashlib
@@ -39,6 +44,7 @@ PAGE = 4096
 SHIM_ALIGN = 2 << 20
 BRANCH_LIMIT = 1 << 27
 V4_HEADER_BYTES = 1584
+OS_VERSION = (15 << 25) | ((2026 - 2000) << 4) | 7  # Android 15, 2026-07: ABL refuses a header with 0 (seal_boot_version)
 STAGE0_LIMIT = 65536
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
 STAGE0_META_BYTES = 272
@@ -198,6 +204,7 @@ def load_board_config(board_path, gop_path=None):
         initrd_top=pick('initrd_top'),
         dtb_window=pick('dtb_window'),
         boot_bytes=pick('boot_bytes'),
+        device_tree=boot.get('device_tree'),
         spmi_core=spmi[0],
         spmi_cnfg=spmi[1],
         spmi_obsv=spmi[2],
@@ -473,6 +480,14 @@ def write_android_v4(header, kernel, ramdisk):
         if section:
             out += section + bytes((-len(section)) % PAGE)
     return bytes(out)
+
+
+def write_v4_boot(kernel):
+    """KERNEL alone behind a v4 header; ramdisk, command line and device tree are the ones in the bootloader's own flash."""
+    header = bytearray(V4_HEADER_BYTES)
+    struct.pack_into('<8s4I', header, 0, b'ANDROID!', 0, 0, OS_VERSION, V4_HEADER_BYTES)
+    struct.pack_into('<I', header, 40, 4)
+    return write_android_v4(header, kernel, b'')
 
 
 def read_v2_boot(data):
@@ -844,16 +859,17 @@ def seal_boot_version(image_path, source_path, avbtool, output_path):
 
 def hook_boot_image(*, android_path=None, no_android=False, stage0_path, uefi_path, output_path,
                     dtb_path=None, board_path=DEFAULT_BOARD, gop_path=None, avbtool_path=DEFAULT_AVBTOOL,
-                    bundle_path=None, manager_path=None):
+                    bundle_path=None, manager_path=None, ram=False):
     need(bool(android_path) != bool(no_android), 'specify exactly one of --android or --no-android')
     need(bool(bundle_path) == bool(manager_path), '--bundle and --boot-manager go together')
-    need(not (bundle_path and android_path), '--bundle builds a --no-android RAM image')
+    ram = ram or bool(bundle_path)
+    need(not (ram and android_path), '--bundle and --ram build a --no-android RAM image')
     board = load_board_config(board_path, gop_path)
     capacity = board['boot_bytes']
 
     stage0 = read_regular(stage0_path, STAGE0_LIMIT)
     meta_pos = validate_stage0_template(stage0)
-    uefi = read_uefi_input(read_regular(uefi_path, capacity))
+    uefi = read_uefi_input(read_regular(uefi_path, RAM_IMAGE_BYTES if ram else capacity))
     shim = uefi['shim']
     need(len(shim) >= 64, 'BootShim payload is empty or invalid')
 
@@ -871,14 +887,20 @@ def hook_boot_image(*, android_path=None, no_android=False, stage0_path, uefi_pa
         return output_path
 
     raw_dtb = read_regular(dtb_path, board['dtb_window']) if dtb_path else uefi['dtb']
-    need(bool(raw_dtb), '--no-android requires a DTB in --uefi (Android v2 ESP loader) or via --dtb')
-    dtb = ensure_splash_dtb(raw_dtb, board['splash_base'], board['splash_size'])
-    need(len(dtb) <= board['dtb_window'], f'DTB ({len(dtb)} bytes) exceeds dtb_window ({board["dtb_window"]})')
+    if board['device_tree']:
+        need(bool(raw_dtb), '--no-android requires a DTB in --uefi (Android v2 ESP loader) or via --dtb')
+        dtb = ensure_splash_dtb(raw_dtb, board['splash_base'], board['splash_size'])
+        need(len(dtb) <= board['dtb_window'], f'DTB ({len(dtb)} bytes) exceeds dtb_window ({board["dtb_window"]})')
+    else:
+        need(not raw_dtb, f'{board_path}: [boot] names no device_tree, so the image cannot carry one')
     if bundle_path:
         shim = embed_bundle(shim, read_regular(bundle_path, RAM_IMAGE_BYTES), read_regular(manager_path, 16 << 20))
     standalone_kernel = compose_standalone(stage0, meta_pos, shim, board)
-    payload = write_v2_boot(standalone_kernel, b'', dtb, b'', uefi['version'], uefi['addresses'])
-    if bundle_path:
+    if board['device_tree']:
+        payload = write_v2_boot(standalone_kernel, b'', dtb, b'', uefi['version'], uefi['addresses'])
+    else:
+        payload = write_v4_boot(standalone_kernel)
+    if ram:
         need(len(payload) <= RAM_IMAGE_BYTES, f'RAM image ({len(payload)} bytes) exceeds {RAM_IMAGE_BYTES} bytes')
         write_file(payload, output_path)
         return output_path
@@ -899,6 +921,7 @@ def main(argv=None):
     parser.add_argument('--avbtool', type=Path, default=DEFAULT_AVBTOOL, help='avbtool.py (default: %(default)s)')
     parser.add_argument('--bundle', type=Path, help='--no-android: embed this BOOT.BIN for a development RAM image')
     parser.add_argument('--boot-manager', type=Path, help='with --bundle: the UniXNU.efi that boots it')
+    parser.add_argument('--ram', action='store_true', help='--no-android: a RAM image of a --uefi that carries its bundle')
     parser.add_argument('-o', '--output', type=Path, required=True, help='boot.img path to write')
     args = parser.parse_args(argv)
 
@@ -915,6 +938,7 @@ def main(argv=None):
             avbtool_path=args.avbtool,
             bundle_path=args.bundle,
             manager_path=args.boot_manager,
+            ram=args.ram,
         )
         digest = sha256_hex(Path(out).read_bytes())
         print(f'{digest}  {out}')

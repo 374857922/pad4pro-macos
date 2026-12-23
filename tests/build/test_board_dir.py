@@ -16,6 +16,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 ERHAI = REPO / 'boards/erhai'
 ABSENT = {'keyboard', 'keyboard.layout', 'stylus.charger', 'power.pump', 'rtc', 'reset', 'sleep'}
+# How the tablet's no-Android image gets its device tree: this board says nothing.
+DEVICE_TREE = re.compile(r'(?m)^device_tree = .*\n')
 SDAM = re.compile(r'(?m)^(?:trace_sdam_offset|sdam_(?:offset|stage_offset|header_offset|header_value)) *=.*\n')
 MANIFEST = '''
 drivers = "../drivers"
@@ -36,6 +38,7 @@ print(json.dumps({
     'groups': build['driver_groups'](), 'keys': build['driver_versions'](), 'boot': build['boot_board'](),
     'kernel': build['kernel_version'](), 'stage0': build['stage0_version'](), 'firmware': build['firmware_version'](True),
     'arguments': build['boot_arguments'](Path('/none'), True).split(),
+    'device tree': build['boot_device_tree'](Path('/none'), Path('/none')),
     'modules': runpy.run_path(sys.argv[1] + '/tools/build-support/collection.py')['MODULES'],
     'lamp': str(board['container_path'](board['DRIVERS'] / 'lamp/compile.py')), 'docker': board['docker_args'](),
     'boot chain': {k: hook['load_board_config'](board['TOML'])[k] for k in ('sdam_offset', 'sdam_stage_offset')}}))
@@ -53,7 +56,7 @@ class BoardDirectory(unittest.TestCase):
         # The tablet's parameters without the sections of what this board lacks.
         sections = re.split(r'(?m)^(?=\[)', (ERHAI / 'board.toml').read_text())
         (self.board / 'board.toml').write_text(''.join(
-            SDAM.sub('', text) for text in sections if text.partition(']')[0].strip('[') not in ABSENT))
+            DEVICE_TREE.sub('', SDAM.sub('', text)) for text in sections if text.partition(']')[0].strip('[') not in ABSENT))
         shutil.copy(ERHAI / 'gop.toml', self.board)
         shutil.copy(ERHAI / 'erhai.dts', self.board / 'example.dts')
         (self.board / 'modules.toml').write_text(MANIFEST)
@@ -77,6 +80,7 @@ class BoardDirectory(unittest.TestCase):
         arguments = dict(a.partition('=')[::2] for a in found['arguments'])
         self.assertEqual((arguments['sm8750-sleep-wake'], arguments['sm8750-policy-lid']), ('0x1', '0'))
         self.assertEqual(found['boot chain'], {'sdam_offset': 0, 'sdam_stage_offset': 0})
+        self.assertIsNone(found['device tree'])
         for name in ('sm8750-rtc', 'sm8750-rtc-sdam-offset', 'erhai-reset-cause-sdam', 'erhai-panic-record', 'sm8750-sleep-hall-gpio',
                      'sm8750-sleep-kbd-gpio'):
             self.assertNotIn(name, arguments)

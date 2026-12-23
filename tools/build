@@ -79,6 +79,21 @@ def linux_release(inputs, directory):
     return parts
 
 
+def boot_device_tree(output, inputs):
+    """The device tree of this board's no-Android boot image, or None where the bootloader uses the one in flash."""
+    source = board_files()['CONFIG']['boot'].get('device_tree')
+    if source is None:
+        return None
+    if source != 'linux_boot':
+        sys.exit(f'board.toml: [boot] device_tree {source!r} names no pinned boot image')
+    directory = output / 'boot-inputs'
+    directory.mkdir(exist_ok=True)
+    path = directory / 'erhai-abl.dtb'
+    if not (path.is_file() and digest(path) == PIN[source]['dtb_sha256']):
+        path.write_bytes(linux_release(inputs, directory)['dtb'])
+    return path
+
+
 def checkout(name, pin, inputs, destination, *, objects_only=False):
     source = inputs / 'git' / name
     git = ['git', '-C', destination]
@@ -1072,14 +1087,12 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
               project=None, boot_args=()):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
-    abl_dtb = directory / 'erhai-abl.dtb'
-    if not (abl_dtb.is_file() and digest(abl_dtb) == PIN['linux_boot']['dtb_sha256']):
-        abl_dtb.write_bytes(linux_release(inputs, directory)['dtb'])
+    abl_dtb = boot_device_tree(output, inputs)
     suffix = '-persistent' if persistent else ''
     variant = '-esp' if esp else ''
     filename = f'boot{variant}{suffix}.img'
     command = [REPO / 'tools/boot-build-kc.py', '--kc', output / f'kernelcollection{suffix}.bin',
-               '--fd', output / f'erhai{variant}.fd', '--dtb', abl_dtb, '--abl-splash-region']
+               '--fd', output / f'erhai{variant}.fd', *(['--dtb', abl_dtb, '--abl-splash-region'] if abl_dtb else [])]
     if esp:
         shim, board_dtb = boot_parts(output, inputs)
         command += ['--shim', shim, '--board-dtb', board_dtb]

@@ -334,6 +334,26 @@ class Stage0AndBootHookTests(unittest.TestCase):
                            '--boot-manager', str(self.work / 'UniXNU.efi'), '-o', str(self.work / 'x.img'))
         self.assertIn('not a Darwin bundle', bad.stderr)
 
+    def test_board_without_a_device_tree_gets_a_v4_header(self):
+        self.board_path.write_text(re.sub(r'(?m)^device_tree = .*\n', '', self.board_path.read_text()))
+        shim = make_bootshim()
+        (self.work / 'uefi-bundle.img').write_bytes(HOOK['write_v4_boot'](shim))
+        ram = self.work / 'ram.img'
+        res = self.run_cli('--no-android', '--ram', '--uefi', str(self.work / 'uefi-bundle.img'), '-o', str(ram))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = ram.read_bytes()
+        image = HOOK['read_uefi_input'](data)
+        self.assertEqual((image['shim'], image['dtb']), (shim, b''))
+        magic, kernel, ramdisk, os_version, header = struct.unpack_from('<8s4I', data)
+        self.assertEqual((magic, ramdisk, header, struct.unpack_from('<I', data, 40)[0]), (b'ANDROID!', 0, 1584, 4))
+        self.assertTrue(os_version, 'ABL refuses a header without an OS version')
+        self.assertEqual(len(data), PAGE + -(-kernel // PAGE) * PAGE)
+        self.assertIsNone(HOOK['parse_avb_footer'](data), 'a RAM image is not sealed for boot_a')
+
+        (self.work / 'v2.img').write_bytes(HOOK['write_v2_boot'](shim, b'', make_fdt(), b'', 0, (0x8000, 0, 0x100, 0x1F00000)))
+        bad = self.run_cli('--no-android', '--uefi', str(self.work / 'v2.img'), '-o', str(self.work / 'x.img'))
+        self.assertIn('names no device_tree', bad.stderr)
+
     def test_refusals(self):
         shim = make_bootshim()
         uefi_v2 = self.work / 'esp-loader.img'

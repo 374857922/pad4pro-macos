@@ -346,9 +346,8 @@ def _ensure_source_products(output, inputs, build):
     build['stage0'](output, inputs)
     boot_inputs = output / 'boot-inputs'
     boot_inputs.mkdir(exist_ok=True)
-    abl_dtb = boot_inputs / 'erhai-abl.dtb'
-    if not (abl_dtb.is_file() and sha256_file(abl_dtb) == build['PIN']['linux_boot']['dtb_sha256']):
-        abl_dtb.write_bytes(build['linux_release'](inputs, boot_inputs)['dtb'])
+    if build['boot_device_tree'](output, inputs) is None:
+        raise SystemExit('The release archives carry the boot image\'s device tree, and board.toml names none ([boot] device_tree)')
     build['graphics'](output, inputs)
     runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](output, inputs, build, development=False)
     runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))['artifacts'](output, inputs, build)

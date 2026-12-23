@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Package a fileset KC and its board ADT for a temporary v2 boot."""
+"""Package a fileset KC and its board ADT for a temporary boot: Android header v2 with a device tree, v4 without one."""
 import argparse
 import json
 import os
@@ -29,8 +29,7 @@ PLACEHOLDER_ECID = "0000000000000001"
 ESP_SHIM = "esp-shim.bin"
 BOARD_DTB = "erhai-hw.dtb"
 
-def abl_dtb(path, work, splash_region):
-    hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
+def abl_dtb(hook, path, splash_region):
     dtb = hook["list_socs"](path.read_bytes())
     if not splash_region:
         return dtb
@@ -189,8 +188,9 @@ def write_identity_with_tail(src, dst, tail, persistent=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("kc", "fd", "dtb", "output"):
+    for name in ("kc", "fd", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--dtb", type=Path, help="the device tree for the bootloader, on a board whose image carries one")
     parser.add_argument("--adt-tools", type=Path, default=ADT)
     parser.add_argument("--board-config", type=Path, default=BOARD["TOML"])
     parser.add_argument("--root-volume-uuid")
@@ -210,6 +210,8 @@ def main():
     parser.add_argument("--unique-chip-id", default=PLACEHOLDER_ECID, metavar="HEX",
                         help="ECID in the device tree (default: a placeholder the loader replaces from the ESP)")
     args = parser.parse_args()
+    if bool(args.dtb) != ("device_tree" in BOARD["CONFIG"]["boot"]):
+        parser.error("--dtb goes with [boot] device_tree in board.toml")
     if args.root_image and not args.root_volume_uuid:
         parser.error("--root-image needs --root-volume-uuid: the kernel mounts that volume as root")
     if args.data_seed and not (args.trust_inventory and args.root_image):
@@ -268,7 +270,8 @@ def main():
                 parser.error(f"Data seed and project image together ({len(fields[2])} bytes) exceed the 256 MiB RAM disk field")
         bundle = struct.pack("<4I1024s", *map(len, fields), command) + b"".join(fields)
         fd = args.fd.read_bytes()
-        dtb = abl_dtb(args.dtb, work, args.abl_splash_region)
+        hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
+        dtb = abl_dtb(hook, args.dtb, args.abl_splash_region) if args.dtb else b""
         embedded = b"" if args.esp_bundle else bundle
         prefix = args.shim.read_bytes() if args.shim else loader_shim(work, len(fd), len(embedded))
         kernel_size = len(prefix) + len(fd) + len(embedded)
@@ -276,7 +279,10 @@ def main():
         if total > 240 * 1024 * 1024:
             parser.error(f"{total} bytes exceeds 240 MiB (shim {len(prefix)}, FD {len(fd)}, KC/ADT/seed/trust {list(map(len,fields))}, DTB {len(dtb)})")
         candidate = work / "boot.img"
-        tools["write_v2"](candidate, prefix, fd + embedded, dtb)
+        if dtb:
+            tools["write_v2"](candidate, prefix, fd + embedded, dtb)
+        else:
+            candidate.write_bytes(hook["write_v4_boot"](prefix + fd + embedded))
         if args.esp_bundle:
             payload_path = work / "BOOT.BIN"
             payload_path.write_bytes(bundle)
