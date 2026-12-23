@@ -102,6 +102,11 @@ int main() {
     policy.onDisconnect();
     assert(!policy.userDisabled && policy.shouldAutoEnable(true, false));
 
+    // A silent cover: 2 s after power-on at the earliest, then 500 ms after its last byte.
+    assert(erhaiwire::silentAt(1000, 1000) == 3000);
+    assert(erhaiwire::silentAt(1000, 2499) == 3000 && erhaiwire::silentAt(1000, 2501) == 3001);
+    assert(erhaiwire::silentAt(1000, 60000) == 60500);
+
     // Idle / detect / recheck state machine matching oneplus-pogo-keyboard.c:
     // - Detached idle stays armed on the detect falling-edge IRQ without polling.
     // - Already-attached low in idle (or a falling edge) enters 20 ms DETECT debounce (6 lows / 3 highs).

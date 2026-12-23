@@ -65,6 +65,7 @@ Pin txPin,rxPin,direction,supply,detect,hall;
 sm8750irq::tlmm::Pin detectPin{},hallPin{};
 unsigned savedClkSel,savedMClk,savedSClk,rcg[4],rxDepth,votesAdded,serialInterrupts,detectInterrupts,hallInterrupts;
 volatile uint32_t *wakeWord;
+sm8750irq::WakeStats waits;
 bool clocked,originalClockSaved,programmedRcg,irqAttached,receiver,transmitting;
 IOSimpleLock *irqLock;
 RxIrqObservation observedRxIrqs;
@@ -170,7 +171,11 @@ unsigned detectIrqCount(){return __atomic_load_n(&detectInterrupts,__ATOMIC_RELA
 unsigned hallIrqCount(){return __atomic_load_n(&hallInterrupts,__ATOMIC_RELAXED);}
 RxIrqObservation rxIrqs(){return observedRxIrqs;}
 void wait(unsigned observed,unsigned timeoutMs) {
-    sm8750irq::waitFor(wakeWord,observed,timeoutMs);
+    waits.count(sm8750irq::waitFor(wakeWord,observed,timeoutMs)?sm8750irq::Woke::kick:sm8750irq::Woke::timeout);
+    sm8750irq::WakeStats::Window w;
+    if(waits.due(milliseconds(),&w))
+        IOLog("ErhaiKeyboard: idle: %u wakeups in %u s, irq or kick %u, timer %u; uart %u detect %u hall %u\n",
+              w.wakeups,w.seconds,w.kicks,w.timeouts,irqCount(),detectIrqCount(),hallIrqCount());
 }
 void armDetect(){detectPin.clear();detectPin.arm();}
 void disarmDetect(){detectPin.mask();detectPin.clear();}
@@ -224,6 +229,7 @@ bool setupPins(IOService *owner) {
         return fail();
     }
     wakeWord=&detectPin.s->gen[detectPin.slot];
+    waits=sm8750irq::wakeStats(sm8750irq::wakeLogMs());
     if(owner){
         owner->setProperty("DetectIrqAttached",kOSBooleanTrue);
         owner->setProperty("HallIrqAttached",kOSBooleanTrue);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
+#include <stdint.h>
 namespace erhaiwire {
 // Combines live pogo attach state with an optional development-only override (-1 hardware, 0 detached, 1 attached).
 struct AttachState {
@@ -29,6 +30,13 @@ struct AttachState {
         return true;
     }
 };
+
+// When a powered cover that says nothing counts as gone: POGO_KB_GRACE_MS after the supply came on and POGO_KB_SILENCE_MS after its
+// last byte (oneplus-pogo-keyboard.c, after the vendor's pogo_keyboard).
+constexpr uint64_t silentAt(uint64_t poweredMs, uint64_t lastRxMs) {
+    const uint64_t grace = poweredMs + 2000, silence = lastRxMs + 500;
+    return grace > silence ? grace : silence;
+}
 
 // Supply-off attach sensing on the line the cover pulls low, with the states, sample counts and periods of the Linux
 // driver (oneplus-pogo-keyboard.c POGO_KB_IDLE/DETECT/RECHECK, POGO_KB_DETECT_*, POGO_KB_RECHECK_*).

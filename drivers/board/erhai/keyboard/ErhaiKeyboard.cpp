@@ -23,6 +23,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
+#include <Sm8750Irq.h>
 
 extern "C" void sm8750_cpu_input_boost(void);
 extern "C" void sm8750_gpu_input_boost(void);
@@ -1127,7 +1128,7 @@ void worker(void *,wait_result_t) {
             }
             sense.reset(session.online);nextSample=0;
             __atomic_store_n(&sleepDone,1u,__ATOMIC_RELEASE);
-            erhaiuart::wait(seen,200);continue;
+            erhaiuart::wait(seen,sm8750irq::kLongestWaitMs);continue;
         }
         syncAttachSim();
         drainInject();
@@ -1228,7 +1229,8 @@ void worker(void *,wait_result_t) {
             const uint64_t generation=request>>1;
             const bool caps=request&1;
             if(generation!=seenLeds || (session.heartbeat && session.capsSeen!=caps && now-lastLed>=1000)){
-                if(leds(generation,caps,generation!=seenLeds)){seenLeds=generation;lastLed=now;}
+                if(leds(generation,caps,generation!=seenLeds))seenLeds=generation;
+                lastLed=now;   // a refused one too: what refused it ends with a frame or a charger change
             }
             // A confirmed awake exchange proves the line carries host frames; respect an explicit user disable.
             if(session.touchpadPolicy.shouldAutoEnable(session.knownAwake,session.touchpadOnSent)){
@@ -1236,8 +1238,7 @@ void worker(void *,wait_result_t) {
             }
         }
         now=erhaiuart::milliseconds();
-        // POGO_KB_GRACE_MS and POGO_KB_SILENCE_MS of the Linux driver (oneplus-pogo-keyboard.c, after the vendor's pogo_keyboard).
-        if(now-poweredAt>=2000 && now-session.lastRx>=500){
+        if(now>=erhaiwire::silentAt(poweredAt,session.lastRx)){
             if(session.online)removeHids();
             setCoverAttached(false);session.touchpadPolicy.onDisconnect();clearControls("disconnected");
             erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
@@ -1251,7 +1252,12 @@ void worker(void *,wait_result_t) {
             phase("waiting for unpowered attach sense");continue;
         }
         if(now-lastStats>=1000){counts();lastStats=now;}
-        erhaiuart::wait(seen,50);
+        // Frames, the charger and macOS's reports wake the worker; the clock alone ends a silent cover's session and repeats a Caps
+        // Lock command the cover did not take.
+        sm8750irq::Earliest due{};
+        due.add(erhaiwire::silentAt(poweredAt,session.lastRx));
+        if(session.online && session.charger.ready && session.heartbeat && session.capsSeen!=bool(capsRequest()&1))due.add(lastLed+1000);
+        erhaiuart::wait(seen,due.waitMs(now));
     }
 }
 }
