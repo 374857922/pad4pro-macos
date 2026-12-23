@@ -335,7 +335,7 @@ extern "C" {
 /* Kernel services (IOLock, IOSleep/IODelay, assert_wait_deadline/thread_block, thread_wakeup) for one service thread.
  * Returns a static environment; nullptr when the mutex cannot be allocated. Not built in host tests. */
 const A830PowerEnv *a830_kernel_power_env(void);
-/* The power state the rest of the driver consults (NativeAdrenoTimer: accessBegin(false) before reading the GMU AO
+/* The power state the rest of the driver consults (accessBegin(false) before reading a GMU
  * counter, which is unreadable once CX collapsed; A830Irq: ifpcActive() for the KEEPALIVE of P2). Set by
  * A830PowerState::start(); nullptr before. */
 A830PowerState *adreno830_power_state(void);

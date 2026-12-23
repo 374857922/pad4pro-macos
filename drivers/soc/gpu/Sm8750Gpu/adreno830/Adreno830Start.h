@@ -100,7 +100,7 @@ enum : uint16_t {
 enum : uint16_t {
     A830S8StepStart=0x10,      /* A830Irq / A830Fence objects (thread calls) */
     A830S8StepCxHost=0x11,     /* 112 attach (record only) */
-    A830S8StepTimer=0x12,      /* GMU AO counter attached */
+    A830S8StepTimer=0x12,      /* the CP's counter paired with the CPU's (A830Clock.h) */
 };
 /* S9: the service; S10: DCVS. */
 enum : uint16_t {

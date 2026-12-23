@@ -574,7 +574,7 @@ run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --mac
 [[test]]
 name = "gpu-a830-units"
 paths = ["drivers/soc/gpu/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830cxgate test_hwinit test_pwrup test_sha256 test_timer'
+run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830cxgate test_hwinit test_pwrup test_sha256'
 
 [[test]]
 name = "gpu-sm8750-platform"

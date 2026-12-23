@@ -14,8 +14,7 @@ struct NativeAdrenoKernelTime {
     static void spin_us(unsigned microseconds);
     /* Monotonic microseconds. */
     static uint64_t monotonic_us();
-    /* CPU generic timer count, 19.2 MHz: what the GMU's always-on counter shows, and so what the CX timer, whose copy the CP writes
-     * as timestamps, is seeded with. mach_absolute_time began to count some 20 s later and stands still during sleep. */
+    /* CPU generic timer count, 19.2 MHz: the seed of the CX timer. */
     static uint64_t counter();
     /* Interrupts off on this CPU; returns the previous state for interruptsRestore. */
     static uintptr_t interruptsOff();

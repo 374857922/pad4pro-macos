@@ -313,6 +313,8 @@
 #define A8XX_PM4_CP_WAIT_FOR_IDLE       0x26u
 #define A8XX_PM4_CP_WAIT_REG_MEM        0x3Cu
 #define A8XX_PM4_CP_MEM_WRITE           0x3Du
+#define A8XX_PM4_CP_REG_TO_MEM          0x3Eu
+#define A8XX_CP_REG_TO_MEM_64(reg)      ((uint32_t)(reg) | 2u << 18 | 1u << 30)   /* two registers in one 64-bit read */
 #define A8XX_PM4_CP_INDIRECT_BUFFER     0x3Fu
 #define A8XX_PM4_CP_EVENT_WRITE7        0x46u
 #define A8XX_PM4_CP_ME_INIT             0x48u

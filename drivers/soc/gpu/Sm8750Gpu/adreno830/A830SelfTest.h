@@ -11,8 +11,7 @@
  *   1. attach the GPU interrupt 332 (A830Irq::attach; refused -> reason 19);
  *   2. CP_MEM_WRITE of 0x08750830 to the scratch page with the ring's IRQ fence: the scratch reads it back, the fence
  *      interrupt count grows, the waiter is woken by it (not by the 16 ms safety slice), all within 100 ms;
- *   3. CP_ALWAYS_ON_COUNTER against the GMU AO counter (record only);
- *   4. what the driver's mappings rely on: V4 (the SMMU's walk sees table writes that are only ordered), V9a (CPU write -> GPU read
+ *   3. what the driver's mappings rely on: V4 (the SMMU's walk sees table writes that are only ordered), V9a (CPU write -> GPU read
  *      through a write-back inner-shareable mapping), V9b (GPU write -> CPU read) and V9c (the 2D engine writes such a target). One that
  *      fails or does not complete within 100 ms stops S8: there is no mode without coherence.
  * The results go to the status block (S8 page). */
@@ -81,8 +80,6 @@ struct A830SelfTestEnv {
     volatile uint32_t *scratch;   /* CPU view of the scratch page (write-combined) */
     uint64_t scratch_iova;        /* A830_GPU_VA_SCRATCH */
     A830SelfTestVm vm;
-    void *timer;
-    uint64_t (*ao_counter)(void *timer);    /* GMU AO counter, 19.2 MHz (NativeAdrenoTimer); null: 0 */
     uint32_t timeout_us;          /* 0: A830_T_SELFTEST_US (100 ms) */
 };
 
@@ -95,7 +92,6 @@ struct A830SelfTestReport {
     uint32_t wake_us;             /* fence interrupt -> waiter running */
     uint32_t scratch;             /* CP_MEM_WRITE readback */
     uint32_t fence;               /* the CP_MEM_WRITE fence */
-    uint64_t cp_counter,ao_counter;
     A830CoherenceResult coherence;
 };
 struct A830SelfTestFailure {uint16_t step,reason;uint64_t reg,value,expect;};
@@ -119,8 +115,6 @@ public:
     IOReturn memWrite(uint64_t iova,volatile uint32_t *cpu,uint32_t value,A830SelfTestReport *report,A830SelfTestFailure *failure);
     /* Step 4. */
     IOReturn coherence(A830CoherenceResult *result,A830SelfTestFailure *failure);
-    /* Step 3: CP_ALWAYS_ON_COUNTER (hi-lo-hi) and the GMU AO counter. */
-    void timestamps(uint64_t *cp,uint64_t *ao);
     /* The whole S8 sequence; the S8 page is written. */
     IOReturn run(uint32_t gpu_intid,A830SelfTestReport *report,A830SelfTestFailure *failure);
     /* S8 page (Adreno830Status.h): aux[0] readback | wake us << 32, aux[1] 332 count, aux[2] V4/V9a/V9b/V9c (2 bits each),

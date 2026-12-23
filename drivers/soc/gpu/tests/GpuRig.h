@@ -73,6 +73,7 @@ public:
     GpuDevice device;
     bool asleep=false,down=false,polled=false;
     int holders=0,ring_failures=0,pages_done=0;
+    uint64_t cp_ahead=0;                               /* the CP's always-on counter over the CPU's */
     uint32_t hang_at=0;                                /* the CP stops in a submission that runs an IB at this address */
     std::vector<uint32_t> ran;                         /* the first dword of every IB, in the order the CP ran them */
     std::vector<uint64_t> faults;
@@ -161,6 +162,11 @@ public:
                 if(hang_at && first==hang_at)return false;
                 ran.push_back(first);
             }
+            if(opcode==A8XX_PM4_CP_REG_TO_MEM) {
+                CHECK(payload[0]==(A8XX_CP_ALWAYS_ON_COUNTER|2u<<18|1u<<30));
+                const uint64_t count=a830Now()+cp_ahead;
+                std::memcpy(cpu(payload[1]|uint64_t(payload[2])<<32,true),&count,8);
+            }
             if(opcode==A8XX_PM4_CP_EVENT_WRITE7 && payload[0]&A8XX_CP_EVENT_WRITE7_IRQ) {
                 CHECK((payload[1]|uint64_t(payload[2])<<32)==MemptrsIova+A830_MEMPTRS_FENCE);
                 __atomic_store_n(&memptrs[0],at,__ATOMIC_RELEASE);
@@ -168,6 +174,7 @@ public:
                 return true;
             }
         }
+        __atomic_store_n(&memptrs[0],at,__ATOMIC_RELEASE);
         return false;
     }
     /* The fence interrupt, its thread and the calls it kicks. */

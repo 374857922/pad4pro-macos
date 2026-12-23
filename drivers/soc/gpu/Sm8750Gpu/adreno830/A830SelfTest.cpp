@@ -174,21 +174,6 @@ IOReturn A830SelfTest::memWrite(uint64_t iova,volatile uint32_t *cpu,uint32_t va
     return kIOReturnSuccess;
 }
 
-void A830SelfTest::timestamps(uint64_t *cp,uint64_t *ao)
-{
-    *cp=0;*ao=0;
-    if(env_.irq && env_.irq->gpuMmio().valid()) {
-        const A830Mmio &gpu=env_.irq->gpuMmio();
-        /* hi - lo - hi (KGSL gen8_read_alwayson): a carry between the reads re-reads lo. */
-        uint32_t hi=gpu.read32(gpu.cookie,A830_GPU_REG_BYTE(A8XX_CP_ALWAYS_ON_COUNTER_HI));
-        uint32_t lo=gpu.read32(gpu.cookie,A830_GPU_REG_BYTE(A8XX_CP_ALWAYS_ON_COUNTER));
-        const uint32_t again=gpu.read32(gpu.cookie,A830_GPU_REG_BYTE(A8XX_CP_ALWAYS_ON_COUNTER_HI));
-        if(again!=hi) {lo=gpu.read32(gpu.cookie,A830_GPU_REG_BYTE(A8XX_CP_ALWAYS_ON_COUNTER));hi=again;}
-        *cp=uint64_t(hi)<<32|lo;
-    }
-    if(env_.ao_counter)*ao=env_.ao_counter(env_.timer);
-}
-
 /* V4: a new leaf, published with dsb ishst only; the CP copies 16 dwords through it. The data itself was cleaned first, so only the
  * table walk is under test. */
 uint8_t A830SelfTest::checkV4(A830CoherenceResult *result,A830SelfTestFailure *failure)
@@ -332,8 +317,6 @@ void A830SelfTest::record(const A830SelfTestReport &report)
     s.aux[0]=report.readback|uint64_t(report.wake_us)<<32;
     s.aux[1]=report.irq_count;
     s.aux[2]=uint64_t(c.v4&3)|uint64_t(c.v9a&3)<<2|uint64_t(c.v9b&3)<<4|uint64_t(c.v9c&3)<<6;
-    s.aux[3]=report.cp_counter;
-    s.aux[4]=report.ao_counter;
     s.aux[5]=report.scratch|uint64_t(report.fence)<<32;
 }
 
@@ -360,8 +343,6 @@ IOReturn A830SelfTest::run(uint32_t gpu_intid,A830SelfTestReport *report,A830Sel
     if(result==kIOReturnSuccess)
         result=memWrite(env_.scratch_iova+A830SelfTestScratchMemWrite,env_.scratch+A830SelfTestScratchMemWrite/4,
                         A830SelfTestScratchValue,&rep,&f);
-    /* 3. both always-on counters, record only (ARCHITECTURE 1.3 item 5, 9.2 item 5). */
-    if(env_.irq)timestamps(&rep.cp_counter,&rep.ao_counter);
     if(result==kIOReturnSuccess)result=coherence(&rep.coherence,&f);
     if(env_.irq)rep.irq_count=env_.irq->count();
     record(rep);

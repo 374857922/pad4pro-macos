@@ -78,9 +78,6 @@ KNOWN = {
     'test_poolbypass': (SUBMIT + ['NativeAdrenoUserClient.cpp', 'NativeAdrenoTimer.cpp'], ['smmu', 'pm4', 'proc'], None, 'GPU-PAGED P0b'),
     'test_a830gputier': ([], [], None, 'RAM16G R1'),
     'test_tier_boalloc': (SUBMIT + ['NativeAdrenoUserClient.cpp', 'NativeAdrenoTimer.cpp'], ['smmu', 'pm4', 'proc'], None, 'RAM16G R1'),
-    'test_timer': (['NativeAdrenoTimer.cpp'], [],
-        'PASS: GMU AO counter at gmu +0x47100/+0x47104 and CP 0x8E7/0x8E8, 19 high-low-high reads (rollovers included), 12 '
-        'refusals over a software counter peer', 'M6'),
     'test_client': (SUBMIT + ['NativeAdrenoUserClient.cpp', 'NativeAdrenoTimer.cpp', 'NativeAdrenoClient.cpp'],
                     ['smmu', 'pm4', 'proc'],
         'PASS: 1 userspace-to-kernel round trip including CPU mapping leases, queue lifecycle and a wait_fence validated '

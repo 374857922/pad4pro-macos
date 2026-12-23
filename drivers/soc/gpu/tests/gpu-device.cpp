@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* What a program may rely on (Sm8750Gpu/gpu_abi.h), against a modelled SMMU and CP. */
 #include "GpuRig.h"
+#include "A830Clock.h"
 #include <thread>
 
 using Tags=std::vector<uint32_t>;
@@ -473,6 +474,23 @@ static void clocks()
     CHECK(a.page->cpu_ticks-a.page->gpu_ticks==4000);
     rig.device.setClock(3000,3000);                    /* the counter was seeded again */
     CHECK(a.page->cpu_ticks==a.page->gpu_ticks);
+
+    /* What the CP writes, 10 s ahead of the CPU, against the moment it wrote it. */
+    rig.cp_ahead=UINT64_C(10000000000);
+    const uint64_t iova=a.bo().iova;
+    auto *slot=reinterpret_cast<volatile uint64_t *>(rig.cpu(iova,true));
+    A830ClockPair pair{};
+    unsigned looks=0;
+    const uint64_t before=now();
+    const auto look=[&] {
+        if(++looks%3==0)rig.step();                    /* the CP answers a while after it was asked */
+        return now();
+    };
+    CHECK(!a830PairClocks(rig.ring,slot,iova,1000000000,look,&pair));
+    CHECK(pair.cpu>=before && pair.cpu<=now());
+    const int64_t off=int64_t(pair.gpu-pair.cpu-rig.cp_ahead);
+    CHECK(off<1000000 && off>-1000000);
+    CHECK(a830PairClocks(rig.ring,slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
 }
 
 int main()

@@ -12,6 +12,7 @@
 #include "A830GmuFirmware.h"
 #include "A830Gmu.h"
 #include "A830Hfi.h"
+#include "A830Clock.h"
 #include "A830Cp.h"
 #include "A830Zap.h"
 #include "A830Irq.h"
@@ -32,7 +33,6 @@
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoKernelTime.h"
 #include "NativeAdrenoRing.h"
-#include "NativeAdrenoTimer.h"
 #include "Sm8750AossQmp.h"
 #include "Sm8750Llcc.h"
 #include "Sm8750Tsens.h"
@@ -141,8 +141,6 @@ struct Adreno830Device {
     A830Irq irq;
     A830TraceMmio irq_windows[3];       /* pagani-gpu-trace: the GPU, GMU and CX_MISC windows A830Irq gets, as bound */
     A830Fence fence;
-    NativeAdrenoTimeIo time_io;
-    NativeAdrenoTimer timer;
     GpuMemory probe;                    /* the self-test's page */
     GpuRange probe_range;
     A830SelfTestReport selftest;
@@ -771,13 +769,6 @@ void cpDelay(void *,uint32_t us) {os().delay_us(us);}
 uint64_t cpNow(void *) {return nowUs();}
 void mmioLock(void *) {os().mutex_lock(g830.mmio_mutex);}
 void mmioUnlock(void *) {os().mutex_unlock(g830.mmio_mutex);}
-/* The callers hold the GPU awake: the counter is a CX register. */
-int timeRead(void *,uint32_t address,uint32_t *value)
-{
-    if(!mapped(A830WinGmu) || uint64_t(address)+4>g830.win[A830WinGmu].bytes)return 1;
-    *value=rd(A830WinGmu,address);
-    return 0;
-}
 /* HFI (A830HfiIo): GMU dwords, the HFI mutex (ARCHITECTURE 2.3), the fatal bits the GMU top halves saw. */
 uint32_t hfiRead(void *,uint32_t dword) {uint32_t v=0;readDword(dword,&v);return v;}
 void hfiWrite(void *,uint32_t dword,uint32_t value) {writeDword(dword,value);}
@@ -1765,11 +1756,6 @@ IOReturn ringSubmit(void *ring,const uint32_t *words,size_t count,uint32_t *fenc
 {
     return static_cast<NativeAdrenoRing *>(ring)->submit(words,count,fence);
 }
-uint64_t aoCounter(void *timer)
-{
-    uint64_t ticks=0;
-    return static_cast<NativeAdrenoTimer *>(timer)->read(&ticks)==kIOReturnSuccess?ticks:0;
-}
 void bindPower(Adreno830Device *d);
 /* A830Fence::signal (interrupt context): whoever waits for a job wakes, and so does a suspend that waits for the work in flight. */
 void fenceSignalled(void *context)
@@ -1794,11 +1780,6 @@ IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
     const A830FenceConfig fence={static_cast<volatile uint32_t *>(const_cast<void *>(d->buffers[GpuBufferMemptrs].cpu)),&d->irq,
                                  fenceSignalled,d};
     if((r=d->fence.start(fence))!=kIOReturnSuccess)return refuse(f,A830S8StepStart,A830ReasonNoMemory,1,r,0,r);
-    /* The GMU AO counter: the clients' clock (GpuPage) and the S8 comparison (1.3 #5). */
-    adreno830_status_step(A830S8StepTimer);
-    d->time_io={nullptr,timeRead};
-    if(!d->timer.attached() && (r=d->timer.attach(&d->time_io,NativeAdrenoTimeGmu))!=kIOReturnSuccess)
-        return refuse(f,A830S8StepTimer,A830ReasonArgument,b->gmu.phys+NativeAdrenoTimer::gmuLowOffset(),r,0,r);
     bindPower(d);
     /* 332 (the only hard interrupt dependency), CP_MEM_WRITE with an IRQ fence, the counters, the coherence probes (4.14.2). */
     A830SelfTestEnv env={};
@@ -1806,7 +1787,6 @@ IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
     env.scratch=static_cast<volatile uint32_t *>(const_cast<void *>(d->buffers[GpuBufferScratch].cpu));
     env.scratch_iova=GpuScratchIova;
     env.vm={nullptr,probeAllocate,probeRelease,probeMap,probeUnmap,probeMaintain,probeFaults};
-    env.timer=&d->timer;env.ao_counter=aoCounter;
     A830SelfTest test(env);
     A830SelfTestFailure failure={};
     r=test.run(b->irq_gpu,&d->selftest,&failure);
@@ -1830,15 +1810,13 @@ bool gpuPolled(void *) {return g830.fence.polling();}
 void gpuRingFailed(void *) {g830.recovery.report(A830FaultWptrFence,g830.ring.wptrStats().failures);}
 bool gpuAwake(void *) {return g830.power_state.accessBegin(false);}
 void gpuAwakeEnd(void *) {g830.power_state.accessEnd(false);}
-/* The GPU's counter was seeded, or the CPU's stood still while the system slept. The GPU is awake. */
-void noteClock()
+/* After every start of the CP, with the ring idle and nobody else on it: a wake or a recovery that is not over, or S9 before a program can
+ * open the device. */
+IOReturn pairClocks(A830ClockPair *pair)
 {
-    uint64_t gpu=0;
-    const uintptr_t state=os().irq_disable?os().irq_disable():0;
-    const IOReturn r=g830.timer.read(&gpu);
-    const uint64_t cpu=a830Now();
-    if(os().irq_restore)os().irq_restore(state);
-    if(r==kIOReturnSuccess)g830.gpu.setClock(gpu,cpu);
+    constexpr size_t at=GpuPageSize-sizeof(uint64_t);      /* past what the self-test used */
+    auto *slot=reinterpret_cast<volatile uint64_t *>(static_cast<volatile uint8_t *>(const_cast<void *>(g830.buffers[GpuBufferScratch].cpu))+at);
+    return a830PairClocks(g830.ring,slot,GpuScratchIova+at,a830NsToAbs(10000000),a830Now,pair);
 }
 IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
 {
@@ -1856,9 +1834,11 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     config.render_reserve=uint64_t(b->render_reserve_mib)<<20;
     config.services={nullptr,gpuAcquire,gpuRelease,gpuSubmitted,gpuPolled,gpuRingFailed,boot_progress_gpu_event,
                      nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
-    const IOReturn r=GpuPublish(&d->gpu,config);
-    if(r!=kIOReturnSuccess)return refuse(f,A830S9StepPublish,A830ReasonPublish,0,r,0,r);
-    noteClock();
+    A830ClockPair clocks{};
+    IOReturn r=pairClocks(&clocks);
+    if(r!=kIOReturnSuccess)return refuse(f,A830S8StepTimer,A830ReasonTimeout,A8XX_CP_ALWAYS_ON_COUNTER,r,0,r);
+    if((r=GpuPublish(&d->gpu,config))!=kIOReturnSuccess)return refuse(f,A830S9StepPublish,A830ReasonPublish,0,r,0,r);
+    d->gpu.setClock(clocks.gpu,clocks.cpu);
     d->published=true;   /* the service owns the address space and the ring from here on */
     return kIOReturnSuccess;
 }
@@ -2014,7 +1994,6 @@ IOReturn opGmuStart(void *,const A830GmuStartArgs *args,uint16_t *step)
     g830.level=args->level;g830.bus=args->bus;
     /* P2: with IFPC on (FEATURE_CTRL{IFPC,1,0x1680}) the GPU top half keeps GX up and polls the AHB fence (4.12.1, 4.17). */
     g830.irq.setIfpc(args->ifpc);
-    noteClock();
     return scope.end(kIOReturnSuccess);
 }
 /* The last CX gate check's words, for the low-failed console line (the exit journal holds them too, but it dies with a reset;
@@ -2157,6 +2136,9 @@ IOReturn opSecureResume(void *,uint16_t *step)
         if(step)*step=g830.cp.failure().step;
         return scope.end(r);
     }
+    A830ClockPair clocks{};
+    if((r=pairClocks(&clocks))!=kIOReturnSuccess) {if(step)*step=A830S8StepTimer;return scope.end(r);}
+    g830.gpu.setClock(clocks.gpu,clocks.cpu);
     g830.gmu.oobClear();
     return scope.end(kIOReturnSuccess);
 }

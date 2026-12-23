@@ -179,7 +179,7 @@ def compile_graphics(root):
     kits = root / 'kits'
     board = root / 'board'
     core = root / 'core'
-    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Timer Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
+    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
     sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
     sources += [a / ('A830' + n + '.cpp') for n in
