@@ -29,6 +29,8 @@ struct Segment {
 
 - (VkCommandBuffer)commands;                           // to record in, outside any render pass
 - (void)fail:(NSString *)reason;                       // may be called on any thread
+- (void)failWithoutMemoryFor:(NSString *)what;         // the same
+- (void)failWith:(NSError *)error;                     // the same
 
 - (void)updateFence:(AdrenoFence *)fence after:(Units)units;
 - (void)waitForFence:(AdrenoFence *)fence before:(Units)units;
@@ -36,5 +38,7 @@ struct Segment {
 - (void)close;                                         // before it is submitted
 - (void)finishWithError:(nullable NSError *)error;     // once the GPU is done with it
 @end
+
+NSError *commandBufferError(MTLCommandBufferError code, NSString *text);
 
 NS_ASSUME_NONNULL_END

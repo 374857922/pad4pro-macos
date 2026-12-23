@@ -87,10 +87,10 @@ NSError *driverError(NSString *text) {
     VkCommandBuffer commands = adreno::begin(_gpu, VK_COMMAND_BUFFER_LEVEL_PRIMARY, nullptr);
     if (!commands) return false;
     record(commands);
-    vkEndCommandBuffer(commands);
+    const bool recorded = vkEndCommandBuffer(commands) == VK_SUCCESS;
     const adreno::SurfaceUse surface = {memory->_allocation.memory, true};
     std::lock_guard lock(_queueLock);
-    const uint64_t value = adreno::submit(_gpu, _queue, {&commands, 1}, {&surface, memory->_surface ? 1u : 0u}, {}, {});
+    const uint64_t value = recorded ? adreno::submit(_gpu, _queue, {&commands, 1}, {&surface, memory->_surface ? 1u : 0u}, {}, {}) : 0;
     const bool done = value && adreno::wait(_gpu, _queue, value, UINT64_MAX) && adreno::newestFault(_queue) != value;
     adreno::recycle(_gpu, commands);
     return done;

@@ -15,21 +15,26 @@ std::vector<ArgumentBlock> &pool() {
     return *blocks;
 }
 
-bool makeBlock(adreno::Device *gpu, size_t bytes, ArgumentBlock *block) {
-    if (!adreno::allocate(gpu, bytes, 4096, adreno::Storage::Shared, &block->memory)) return false;
+ArgumentBlock makeBlock(adreno::Device *gpu, size_t bytes) {
+    ArgumentBlock block = {};
     const VkBufferCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                  VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
     };
-    return vkCreateBuffer(gpu->handle, &info, nullptr, &block->buffer) == VK_SUCCESS &&
-           vkBindBufferMemory(gpu->handle, block->buffer, block->memory.memory, block->memory.offset) == VK_SUCCESS;
+    vkCreateBuffer(gpu->handle, &info, nullptr, &block.buffer);
+    if (adreno::allocate(gpu, bytes, 4096, adreno::Storage::Shared, &block.memory))
+        vkBindBufferMemory(gpu->handle, block.buffer, block.memory.memory, block.memory.offset);
+    else
+        block.memory = {.bytes = bytes, .contents = operator new(bytes)};
+    return block;
 }
 
 void freeBlock(adreno::Device *gpu, const ArgumentBlock &block) {
     vkDestroyBuffer(gpu->handle, block.buffer, nullptr);
-    adreno::free(gpu, block.memory);
+    if (block.isOfGpu()) adreno::free(gpu, block.memory);
+    else operator delete(block.memory.contents);
 }
 
 }  // namespace
@@ -50,9 +55,7 @@ Slice Upkeep::allocate(size_t bytes, size_t alignment) {
             pool().pop_back();
         }
         os_unfair_lock_unlock(&poolLock);
-        // Without memory for the arguments there is nothing to draw with and no way to say so to the caller of a draw.
-        if (!pooled && !makeBlock(_device->_gpu, std::max(bytes, blockBytes), &block)) abort();
-        _blocks.push_back(block);
+        _blocks.push_back(pooled ? block : makeBlock(_device->_gpu, std::max(bytes, blockBytes)));
         at = 0;
     }
     _used = at + bytes;
@@ -65,6 +68,8 @@ Slice Upkeep::copy(const void *bytes, size_t length) {
     memcpy(slice.contents, bytes, length);
     return slice;
 }
+
+bool Upkeep::lacksMemory() const { return !std::ranges::all_of(_blocks, &ArgumentBlock::isOfGpu); }
 
 void Upkeep::absorb(Upkeep &&other) {
     std::ranges::move(other._objects, std::back_inserter(_objects));
@@ -86,7 +91,7 @@ void Upkeep::release() {
     for (VkQueryPool queries : _queries) vkDestroyQueryPool(gpu->handle, queries, nullptr);
     os_unfair_lock_lock(&poolLock);
     std::erase_if(_blocks, [](const ArgumentBlock &block) {
-        const bool keep = block.memory.bytes <= blockBytes && pool().size() < blocksKept;
+        const bool keep = block.isOfGpu() && block.memory.bytes <= blockBytes && pool().size() < blocksKept;
         if (keep) pool().push_back(block);
         return keep;
     });

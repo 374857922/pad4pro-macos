@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 struct ArgumentBlock {
     adreno::Allocation memory;
     VkBuffer buffer;
+    bool isOfGpu() const { return memory.memory; }
 };
 
 struct Slice {
@@ -38,8 +39,10 @@ public:
     void retain(VkCommandBuffer commands) { _commands.push_back(commands); }
     void retain(VkQueryPool queries) { _queries.push_back(queries); }
 
+    // Without GPU memory this is the process's own: a draw has no way to say so, and the command buffer fails when it closes.
     Slice allocate(size_t bytes, size_t alignment = 16);
     Slice copy(const void *bytes, size_t length);
+    bool lacksMemory() const;
 
     void absorb(Upkeep &&other);                       // from another thread, which is done with it
     void release();

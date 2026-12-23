@@ -50,7 +50,7 @@ public:
     bool make(MTLRenderPassDescriptor *descriptor, NSString *_Nullable *_Nonnull problem);
 
     // The command buffer an encoder records its draws in.
-    VkCommandBuffer _Nullable beginPart(adreno::Device *) const;
+    VkCommandBuffer beginPart(adreno::Device *) const;
     void setStoreAction(MTLStoreAction, unsigned color);
     void setDepthStoreAction(MTLStoreAction action) { _depth.store = action; }
     void setStencilStoreAction(MTLStoreAction action) { _stencil.store = action; }

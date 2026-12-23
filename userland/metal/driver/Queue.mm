@@ -10,9 +10,7 @@
 
 namespace {
 
-NSError *commandBufferError(MTLCommandBufferError code, NSString *text) {
-    return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: text}];
-}
+NSError *gpuIsGone() { return commandBufferError(MTLCommandBufferErrorDeviceRemoved, @"The GPU is gone"); }
 
 struct QueueTimeline {
     adreno::Device *gpu;
@@ -32,7 +30,7 @@ struct Submitted {
         @autoreleasepool {
             NSError *error = refusal;
             const uint64_t fault = adreno::newestFault(timeline.queue);
-            if (!error && timeline.completed() < value) error = commandBufferError(MTLCommandBufferErrorDeviceRemoved, @"The GPU is gone");
+            if (!error && timeline.completed() < value) error = gpuIsGone();
             else if (!error && fault >= first && fault <= value)
                 error = commandBufferError(MTLCommandBufferErrorInternal, @"The GPU hung or faulted in this command buffer");
             [commandBuffer finishWithError:error];
@@ -145,9 +143,13 @@ void startThread(std::shared_ptr<QueueRetirement> retirement, QueueTimeline time
     const uint64_t start = mach_absolute_time();
     const auto submit = [&] {
         const uint64_t value = adreno::submit(_device->_gpu, _queue, batch.commands, batch.surfaces, batch.waits, batch.signals);
-        NSError *refusal = value ? nil : commandBufferError(MTLCommandBufferErrorNotPermitted, @"The GPU did not take the work");
-        if (!value)
+        NSError *refusal = nil;
+        if (!value) {
+            const bool lost = adreno::lost(_device->_gpu);
+            refusal = lost ? gpuIsGone() : commandBufferError(MTLCommandBufferErrorNotPermitted, @"The GPU did not take the work");
+            logRefusal(refusal.localizedDescription);
             for (const adreno::EventPoint &point : batch.signals) adreno::signal(_device->_gpu, point.event, point.value);
+        }
         for (Submitted &one : batch.finished) {
             if (!one.first) one.first = value;
             one.value = one.commandBuffer->_value = value;

@@ -83,7 +83,7 @@ VkIndexType indexType(MTLIndexType type) { return type == MTLIndexTypeUInt16 ? V
     _pass = pass;
     _part = part;
     _upkeep = upkeep;
-    if (!(_commands = _part->commands = pass->beginPart(_device->_gpu))) abort();       // see Upkeep::allocate
+    _commands = _part->commands = pass->beginPart(_device->_gpu);
     _upkeep->retain(_commands);
     [self setInitialState];
     return self;
@@ -109,7 +109,7 @@ VkIndexType indexType(MTLIndexType type) { return type == MTLIndexTypeUInt16 ? V
 
 - (void)endEncoding {
     [self endQuery];
-    if (vkEndCommandBuffer(_commands) != VK_SUCCESS) [_owner fail:@"out of memory for commands"];
+    if (vkEndCommandBuffer(_commands) != VK_SUCCESS) [_owner failWithoutMemoryFor:@"commands"];
     if (_ownPass) {
         PassPart *parts[] = {_part};
         if (!_owner->_failure) _pass->record(_owner, parts);
@@ -626,7 +626,7 @@ STAGE(Fragment, _fragment)
             .queryType = VK_QUERY_TYPE_OCCLUSION,
             .queryCount = queriesPerPool,
         };
-        if (vkCreateQueryPool(_device->_gpu->handle, &info, nullptr, &_queries) != VK_SUCCESS) return [_owner fail:@"out of memory for queries"];
+        if (vkCreateQueryPool(_device->_gpu->handle, &info, nullptr, &_queries) != VK_SUCCESS) return [_owner failWithoutMemoryFor:@"queries"];
         _upkeep->retain(_queries);
         _queriesUsed = 0;
     }

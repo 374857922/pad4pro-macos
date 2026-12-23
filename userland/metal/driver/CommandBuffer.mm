@@ -54,6 +54,10 @@ Timestamps &timestamps() {
 
 }  // namespace
 
+NSError *commandBufferError(MTLCommandBufferError code, NSString *text) {
+    return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: text}];
+}
+
 @implementation AdrenoCommandBuffer {
     uint32_t _times;                                   // the first of its two queries
 }
@@ -77,7 +81,6 @@ Timestamps &timestamps() {
     VkCommandBuffer &commands = _segments.back().commands;
     if (commands) return commands;
     commands = adreno::begin(_device->_gpu, VK_COMMAND_BUFFER_LEVEL_PRIMARY, nullptr);
-    if (!commands) abort();                            // see Upkeep::allocate
     _upkeep.retain(commands);
     if (_times == Timestamps::none && (_times = timestamps().take(_device->_gpu)) != Timestamps::none) {
         vkCmdResetQueryPool(commands, timestamps().pool(), _times, 2);
@@ -86,14 +89,15 @@ Timestamps &timestamps() {
     return commands;
 }
 
-- (void)fail:(NSString *)reason {
-    logRefusal(reason);
-    @synchronized(self) {
-        if (!_failure)
-            _failure = [NSError errorWithDomain:MTLCommandBufferErrorDomain
-                                           code:MTLCommandBufferErrorInvalidResource
-                                       userInfo:@{NSLocalizedDescriptionKey: reason}];
-    }
+- (void)failWith:(NSError *)error {
+    logRefusal(error.localizedDescription);
+    @synchronized(self) { _failure = _failure ?: error; }
+}
+- (void)fail:(NSString *)reason { [self failWith:commandBufferError(MTLCommandBufferErrorInvalidResource, reason)]; }
+- (void)failWithoutMemoryFor:(NSString *)what {
+    const bool lost = adreno::lost(_device->_gpu);     // which gives nobody memory
+    [self failWith:commandBufferError(lost ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorOutOfMemory,
+                                      [@"out of memory for " stringByAppendingString:what])];
 }
 
 - (void)refuse:(SEL)method { [self fail:NSStringFromSelector(method)]; }
@@ -115,8 +119,9 @@ Timestamps &timestamps() {
     for (const Segment &segment : _segments) {
         if (!segment.commands) continue;
         record(segment.commands, everything);
-        if (vkEndCommandBuffer(segment.commands) != VK_SUCCESS) [self fail:@"out of memory for commands"];
+        if (vkEndCommandBuffer(segment.commands) != VK_SUCCESS) [self failWithoutMemoryFor:@"commands"];
     }
+    if (_upkeep.lacksMemory()) [self failWithoutMemoryFor:@"arguments"];
     // From here until it is done, and no longer, or their owners would find no surface free for the next frame.
     _hazards.forEach([](AdrenoMemory *memory, bool) { if (memory->_surface) IOSurfaceIncrementUseCount(memory->_surface); });
 }
