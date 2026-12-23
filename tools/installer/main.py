@@ -62,6 +62,7 @@ MEMORY_RULES = REPO / 'tools/erhai-memory.py'
 HOOK_TOOL = REPO / 'tools/boot-hook.py'
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 BOARD = runpy.run_path(str(REPO / 'tools/board.py'))
+HAS_SENSORS = 'Sm8750Sensors' in BOARD['MODULES']
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
 GUARD_RECORD_BYTES = 64
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
@@ -460,7 +461,8 @@ class Installer:
             with tempfile.TemporaryDirectory() as temporary:
                 self.keep_installed_files(self.work / 'kept' if self.apply else Path(temporary))
         self.preview('installer-device boot-info')
-        self.preview_sensor_read()
+        if HAS_SENSORS:
+            self.preview_sensor_read()
         self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
         self.preview('download /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
         self.preview('sha256sum /run/gpt.bin')
@@ -661,8 +663,11 @@ class Installer:
 
     def sensor_pack(self):
         """This tablet's sensor pack, built on the host from its persist registry and SoC identity; the RAM
-        environment mounts persist read-only and ends the read within its own deadline. None, with a warning,
-        when the pack cannot be built: macOS still installs and runs, without automatic brightness and rotation."""
+        environment mounts persist read-only and ends the read within its own deadline. None for a board without the
+        sensor driver; None, with a warning, when the pack cannot be built: macOS still installs and runs, without
+        automatic brightness and rotation."""
+        if not HAS_SENSORS:
+            return None
         stage = self.work / 'sensors'
         try:
             text = self.channel.run('installer-device sensors', timeout=120)
@@ -756,8 +761,9 @@ class Installer:
 
     def preview_device_files(self, table):
         esp = CFG['disk'] + str(table.part('macos_esp').number)
-        files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE),
-                 (str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK)]
+        files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE)]
+        if HAS_SENSORS:
+            files.append((str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK))
         self.preview('fastboot boot installer.img')
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
@@ -1051,8 +1057,9 @@ class Installer:
             self.preview(f'if [ -f /run/esp/{rel} ]; then sha256sum /run/esp/{rel}; fi')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
         self.preview('umount /run/esp')
-        self.preview('when the ESP has no sensor pack:')
-        self.preview_sensor_read()
+        if HAS_SENSORS:
+            self.preview('when the ESP has no sensor pack:')
+            self.preview_sensor_read()
         for role, rel, prev_rel in managed:
             name = PurePosixPath(rel).name
             self.preview(f'upload {self.file(role)} -> /run/{name}.NEW; sha256sum /run/{name}.NEW')

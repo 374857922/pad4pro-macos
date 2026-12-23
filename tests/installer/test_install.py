@@ -1970,6 +1970,17 @@ class Acceptance(unittest.TestCase):
             flashes = [c[-2] for c in app.fb.commands if 'flash' in c]
             self.assertEqual(flashes[-1], 'boot_a')
 
+    def test_a_board_without_the_sensor_driver_reads_no_sensors(self):
+        self.log = io.StringIO()
+        app = self.app(apply=True, layout='macos', table=stock_table())
+        app.args.work = app.work = self.root / 'no-sensor-driver'
+        with patch.object(main, 'HAS_SENSORS', False):
+            self.run_app(app)
+        self.assertNotIn('installer-device sensors', app.channel.commands)
+        self.assertNotIn('sensors', self.log.getvalue())
+        self.assertNotIn('No sensor pack was built', self.log.getvalue())
+        self.assertIn('flash-boot:boot_a', app.state['completed'])
+
     def test_install_continues_without_a_sensor_pack(self):
         for layout in ('macos', 'linux-macos'):
             with self.subTest(layout=layout):
