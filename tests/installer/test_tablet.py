@@ -1048,8 +1048,9 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='mode', value='reinstall-macos'))
         server.handle(dict(action='layout', id='macos'))
         self.assertEqual(server.current()['screen'], 'account')
-        server.handle(dict(action='account', user='root', password='a', confirm='a'))
-        self.assertEqual(server.current()['error'], 'reserved')
+        for name in ('root', 'www', 'calendar'):
+            server.handle(dict(action='account', user=name, password='a', confirm='a'))
+            self.assertEqual(server.current()['error'], 'reserved')
         server.handle(dict(action='account', user='local', password='', confirm=''))
         self.assertEqual(server.current()['error'], 'password')
         server.handle(dict(action='account', user='local', password='first', confirm='first'))
