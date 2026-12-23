@@ -22,6 +22,7 @@ REFUSED(setColorAttachmentMap:(MTLLogicalToPhysicalColorAttachmentMap *)map)
 
 // Tile functions.
 REFUSED(dispatchThreadsPerTile:(MTLSize)threads)
+REFUSED(dispatchThreadsPerTile:(MTLSize)threads inRegion:(MTLRegion)region)
 REFUSED(setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index)
 
 // Object and mesh functions.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The Metal driver against the macOS it is loaded into: every method that a protocol of its objects requires is one the driver
-implements, one its base class answers, or one the driver refuses by name (REFUSED in Device.h); every method has the argument types
-the system calls it with; and everything the driver imports is there.
+implements, one its base class answers, or one the driver refuses by name (REFUSED in Device.h), and so is every optional one that is
+not in UNANSWERED below; every method has the argument types the system calls it with; and everything the driver imports is there.
 
   driver_contract.py SHARED_CACHE_DIRECTORY NATIVE_ADRENO_METAL [--list]
 
@@ -43,6 +43,58 @@ OBJECTS = {
     'AdrenoIndirectRenderCommand': ('_MTLIndirectRenderCommand', 'MTLIndirectRenderCommand'),
     'AdrenoIndirectComputeCommand': ('_MTLIndirectComputeCommand', 'MTLIndirectComputeCommand'),
 }
+# Optional methods that are left out. A client that asks respondsToSelector: takes its other way, which a refusal would keep it from, and
+# no framework of the desktop sends one of these to a driver's object without asking: only wrappers, which pass on what they are sent.
+UNANSWERED = {
+    # Resource groups, fixed addresses, captures, OpenGL, and shaders from compiled graphs.
+    'AdrenoDevice': """
+        getSurfaceMode:width:height:forId: indirectArgumentBufferDecodingData isSystemDefaultDevice
+        mapShaderSampleBufferWithBuffer:capacity:size: newBufferWithBytes:length:options:gpuAddress:
+        newBufferWithBytesNoCopy:length:options:gpuAddress:deallocator: newBufferWithDescriptor: newBufferWithLength:options:gpuAddress:
+        newGLDrawable newIndirectArgumentEncoderWithArguments: newLibraryWithCIFiltersForComputePipeline:imageFilterFunctionInfo:error:
+        newLibraryWithGraphs:functions:error: newLibraryWithGraphsSPI:functions:error: newMotionEstimationPipelineWithDescriptor:
+        newRenderPipelineStateWithTileDescriptor:completionHandler: newRenderPipelineStateWithTileDescriptor:error:
+        newResourceGroupFromResources:count: newTextureLayoutWithDescriptor:isHeapOrBufferBacked: reserveGPUAddressRange:
+        reserveResourceIndicesForResourceType:indices:indexCount: resourcePatchingTypeForResourceType:
+        setIndirectArgumentBufferDecodingData: setupMPSFunctionTable: tileSizeWithSparsePageSize:textureType:pixelFormat:sampleCount:
+        unmapShaderSampleBuffer""",
+    'AdrenoQueue': 'availableCountersAndDict getRequestedCounters',
+    'AdrenoCommandBuffer': """
+        computeCommandEncoderWithDispatchType:substreamCount: doCorruptCBSPI: dropResourceGroups:count:
+        encodeCacheHintFinalize:resourceGroups:count: encodeCacheHintTag:resourceGroups:count: setResourceGroups:count:
+        videoCommandEncoder""",
+    # What OpenGL has and Metal does not, and tile functions.
+    'AdrenoRenderEncoder': """
+        dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:
+        dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition: dispatchThreadsPerTile:withCondition:
+        enableNullBufferBinds: resetTileCondition setAlphaTestReferenceValue: setClipPlane:p2:p3:p4:atIndex:
+        setColorResolveTexture:slice:depthPlane:level:atIndex: setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:
+        setCommandDataCorruptModeSPI: setDepthCleared setDepthResolveTexture:slice:depthPlane:level:
+        setDepthResolveTexture:slice:depthPlane:level:yInvert: setFragmentSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:
+        setPointSize: setPrimitiveRestartEnabled: setPrimitiveRestartEnabled:index: setProvokingVertexMode: setStencilCleared
+        setStencilResolveTexture:slice:depthPlane:level: setStencilResolveTexture:slice:depthPlane:level:yInvert:
+        setTransformFeedbackState: setTriangleFrontFillMode:backFillMode: setVertexSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:
+        setViewportTransformEnabled: useResourceGroup:usage:stages:""",
+    'AdrenoComputeEncoder': """
+        beginVirtualSubstream dispatchThreadsWithIndirectBuffer:indirectBufferOffset: enableNullBufferBinds:
+        encodeEndDoWhile:offset:comparison:referenceValue: encodeStartDoWhile encodeStartElse endVirtualSubstream
+        insertCompressedTextureReinterpretationFlush insertUncompressedToCompressedFlush nextVirtualSubstream setSubstream:
+        signalProgress: useResourceGroup:usage: waitForProgress: waitForVirtualSubstream:""",
+    'AdrenoBlitEncoder': """
+        getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset:
+        resetTextureAccessCounters:region:mipLevel:slice:""",
+    'AdrenoBuffer': """
+        detachBacking parentGPUAddress parentGPUSize replaceBackingWithBytesNoCopy:length:deallocator: replaceBackingWithRanges:readOnly:
+        resourceIndex setParentGPUAddress: setParentGPUSize:""",
+    # gpuAddress: a texture's layout is the driver's own.
+    'AdrenoTexture': """
+        canGenerateMipmapLevels generateMipmapLevel:slice: gpuAddress newCompressedTextureViewWithPixelFormat:textureType:level:slice:
+        newTextureViewWithPixelFormat:resourceIndex: newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:
+        newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex: resourceIndex uniqueIdentifier writeAccessPattern""",
+    'AdrenoHeap': 'detachBacking replaceBackingWithRanges:readOnly:',
+    'AdrenoResidencySet': 'currentGeneration expiredGeneration generationForAllocation: setCurrentGeneration: setExpiredGeneration:',
+    'AdrenoIndirectCommands': 'gpuAddress resourceIndex',
+}
 PARENTS = {'AdrenoBuffer': 'AdrenoResource', 'AdrenoTexture': 'AdrenoResource'}
 
 
@@ -53,15 +105,23 @@ class Contract:
         self.protocols = {**cache.protocols(cache.image(TOOLS)), **cache.protocols(metal)}
         self.classes = {name: (parent, methods) for name, parent, methods in cache.classes(metal)}
 
-    def required(self, name, seen=()):
-        """{selector: encoding} of a protocol and the ones it inherits."""
-        if name == 'NSObject' or name not in self.protocols or name in seen:
-            return {}
-        parents, methods, _ = self.protocols[name]
-        found = {selector: encoding for selector, encoding, _ in methods}
-        for parent in parents:
-            found = {**self.required(parent, (*seen, name)), **found}
+    def ancestry(self, name):
+        """A protocol and the ones it inherits, but NSObject's."""
+        pending, found = [name], []
+        while pending:
+            name = pending.pop()
+            if name in self.protocols and name != 'NSObject' and name not in found:
+                found.append(name)
+                pending += self.protocols[name][0]
         return found
+
+    def methods(self, name):
+        """{selector: encoding} of a protocol and the ones it inherits: what is required, and what is optional."""
+        required, optional = {}, {}
+        for one in self.ancestry(name):
+            required.update({selector: encoding for selector, encoding, _ in self.protocols[one][1]})
+            optional.update({selector: encoding for selector, encoding, _ in self.protocols[one][2]})
+        return required, {selector: encoding for selector, encoding in optional.items() if selector not in required}
 
     def base_methods(self, name):
         """{selector: (encoding, implementation)} of a class and its ancestors in Metal.framework."""
@@ -107,15 +167,19 @@ def coverage(contract, driver, listing):
     for owner, (base, protocol) in OBJECTS.items():
         own = {**driver.get(PARENTS.get(owner), {}), **driver.get(owner, {})}
         inherited = contract.base_methods(base)
-        required = contract.required(protocol)
+        required, optional = contract.methods(protocol)
         if not required:
             problems.append(f'{owner}: the system has no protocol {protocol}')
+        unanswered = set(UNANSWERED.get(owner, '').split())
+        problems += [f'{owner}: {selector} need not be in UNANSWERED' for selector in sorted(unanswered - optional.keys() | unanswered & own.keys())]
         counts = Counter()
-        for selector in sorted(required):
+        for selector in sorted({**required, **optional}):
             if selector in own:
                 kind = 'refused' if own[selector] else 'implemented'
             elif selector in inherited and not contract.raises(inherited[selector][1]):
                 kind = 'inherited'
+            elif selector in unanswered:
+                kind = 'unanswered'
             else:
                 kind = 'missing'
                 problems.append(f'{owner}: {selector} is {"left raising" if selector in inherited else "missing"}')
@@ -128,27 +192,17 @@ def coverage(contract, driver, listing):
 
 def encodings(contract, image):
     problems = []
-    for owner, methods in LinkedImage(image).methods_by_class().items():
+    for owner, own in LinkedImage(image).methods_by_class().items():
         base, protocol = OBJECTS.get(owner, (None, None))
         if not base:
             continue
         system = {selector: encoding for selector, (encoding, _) in contract.base_methods(base).items()}
-        for _, required, optional in (contract.protocols[p] for p in ancestry(contract, protocol)):
-            system.update({selector: encoding for selector, encoding, _ in required + optional})
-        for selector, encoding in methods.items():
+        for methods in contract.methods(protocol):
+            system.update(methods)
+        for selector, encoding in own.items():
             if selector in system and normalized(encoding) != normalized(system[selector]):
                 problems.append(f'-[{owner} {selector}] is {encoding}, the system has {system[selector]}')
     return problems
-
-
-def ancestry(contract, protocol):
-    pending, found = [protocol], []
-    while pending:
-        name = pending.pop()
-        if name in contract.protocols and name not in found:
-            found.append(name)
-            pending += contract.protocols[name][0]
-    return found
 
 
 def imports(cache, image):

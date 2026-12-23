@@ -98,6 +98,13 @@ enum Setting : uint32_t {
 - (NSUInteger)heapOffset { return 0; }
 - (void)makeAliasable {}
 - (BOOL)isAliasable { return NO; }
+- (BOOL)doesAliasResource:(id<MTLResource>)resource { return NO; }
+- (BOOL)doesAliasAnyResources:(const id<MTLResource> __unsafe_unretained [])resources count:(NSUInteger)count { return NO; }
+- (BOOL)doesAliasAllResources:(const id<MTLResource> __unsafe_unretained [])resources count:(NSUInteger)count { return NO; }
+// The GPU never holds it: its commands are copied into those of the encoder that executes them.
+- (BOOL)isComplete { return YES; }
+- (BOOL)isWriteComplete { return YES; }
+- (void)waitUntilComplete {}
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return KERN_NOT_SUPPORTED; }
 

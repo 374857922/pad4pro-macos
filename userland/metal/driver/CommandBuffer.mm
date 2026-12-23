@@ -196,6 +196,7 @@ Timestamps &timestamps() {
 - (void)encodeSignalEventScheduled:(id<MTLSharedEvent>)event value:(uint64_t)value {
     [self addScheduledHandler:^(id<MTLCommandBuffer>) { event.signaledValue = value; }];
 }
+REFUSED_OBJECT(debugCommandEncoder)
 REFUSED(encodeConditionalAbortEvent:(id<MTLEvent>)event)
 REFUSED(encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value timeout:(uint32_t)timeout)
 

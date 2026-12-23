@@ -229,7 +229,9 @@ NSError *driverError(NSString *text) {
 
 - (void)refuse:(SEL)method { logRefusal(NSStringFromSelector(method)); }
 
-// Apple's tiled layout.
+// Apple's tiled layout, in which Core Animation and RenderBox have compressed images ready; they do without when it is refused.
+REFUSED_OBJECT(newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)descriptor
+                             deallocator:(void (^)(void *, NSUInteger))deallocator)
 REFUSED_OBJECT(newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length deallocator:(void (^)(void *, NSUInteger))deallocator
                                    descriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow)
 REFUSED_OBJECT(newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)descriptor

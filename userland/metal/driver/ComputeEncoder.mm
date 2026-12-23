@@ -244,6 +244,12 @@ REFUSED(setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atB
 REFUSED(setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range)
 REFUSED(setAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
 
+// Dispatches that run while, or if, a value in memory says so.
+REFUSED(encodeStartWhile:(id<MTLBuffer>)buffer offset:(NSUInteger)offset comparison:(NSUInteger)comparison referenceValue:(uint32_t)value)
+REFUSED(encodeStartIf:(id<MTLBuffer>)buffer offset:(NSUInteger)offset comparison:(NSUInteger)comparison referenceValue:(uint32_t)value)
+- (BOOL)encodeEndWhile { return NO; }
+- (BOOL)encodeEndIf { return NO; }
+
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index)
 REFUSED_OBJECT(newKernelDebugInfo)
 

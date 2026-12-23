@@ -42,6 +42,7 @@ struct Range {
 - (NSUInteger)currentAllocatedSize { return _memory->_allocation.bytes; }
 - (NSUInteger)allocatedSize { return _memory->_allocation.bytes; }
 - (uint64_t)gpuAddress { return _memory->_allocation.address; }
+- (uint64_t)globalTraceObjectID { return _memory->_allocation.address; }
 - (MTLHazardTrackingMode)hazardTrackingMode {
     return _memory->_tracked ? MTLHazardTrackingModeTracked : MTLHazardTrackingModeUntracked;
 }
