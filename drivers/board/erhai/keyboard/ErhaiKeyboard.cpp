@@ -1134,6 +1134,7 @@ void worker(void *,wait_result_t) {
         drainInject();
         if(hallArmed && erhaiuart::consumeHallIrq()){
             hallArmed=false;
+            IOSleep(5);   // the contact settles: gpio_keys.c's debounce interval without a debounce-interval property
             count("HallInterrupts",erhaiuart::hallIrqCount());
         }
         pollHall();
