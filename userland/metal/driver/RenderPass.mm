@@ -189,6 +189,18 @@ void RenderPass::leaveOutUnused(uint8_t usedColors) {
     }
 }
 
+// The GPU moves blocks between memory and its tile memory fast, and anything else by drawing it.
+VkRect2D RenderPass::inWholeBlocks(VkRect2D area, const adreno::Device *gpu) const {
+    const VkRenderingAreaInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_AREA_INFO};
+    VkExtent2D block;
+    vkGetRenderingAreaGranularity(gpu->handle, &info, &block);
+    const uint32_t x = uint32_t(area.offset.x) / block.width * block.width, y = uint32_t(area.offset.y) / block.height * block.height;
+    const uint32_t right = uint32_t(area.offset.x) + area.extent.width, bottom = uint32_t(area.offset.y) + area.extent.height;
+    return {{int32_t(x), int32_t(y)},
+            {std::min(_width, (right + block.width - 1) / block.width * block.width) - x,
+             std::min(_height, (bottom + block.height - 1) / block.height * block.height) - y}};
+}
+
 void RenderPass::record(AdrenoCommandBuffer *commandBuffer, std::span<PassPart *const> parts) {
     if (NSString *problem = problemWithResolves()) return [commandBuffer fail:[@"render pass: " stringByAppendingString:problem]];
     Hazards &hazards = commandBuffer->_hazards;
@@ -234,7 +246,8 @@ void RenderPass::record(AdrenoCommandBuffer *commandBuffer, std::span<PassPart *
             .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
             .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
             // What is not drawn to need not be loaded and stored again, if the pass does nothing else to it.
-            .renderArea = partial && drawn.extent.width && drawn.extent.height ? drawn : VkRect2D{{0, 0}, {_width, _height}},
+            .renderArea = partial && drawn.extent.width && drawn.extent.height ? inWholeBlocks(drawn, commandBuffer->_device->_gpu)
+                                                                               : VkRect2D{{0, 0}, {_width, _height}},
             .layerCount = _layers,
             .colorAttachmentCount = _colors,
             .pColorAttachments = colors,

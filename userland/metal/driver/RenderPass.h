@@ -73,6 +73,7 @@ private:
     NSString *_Nullable describe(MTLRenderPassDescriptor *descriptor);  // or why it cannot be a pass
     NSString *_Nullable problemWithResolves() const;
     void leaveOutUnused(uint8_t usedColors);
+    VkRect2D inWholeBlocks(VkRect2D area, const adreno::Device *gpu) const;
     bool onlyLoads();                                  // drawing nothing in this pass changes nothing
 
     Attachment _color[8] = {}, _depth = {}, _stencil = {};
