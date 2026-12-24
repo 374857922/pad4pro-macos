@@ -105,6 +105,7 @@ Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, ch
 - **Tested hardware**: OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`, 16 GB RAM + 512 GB UFS) on stock ColorOS 17 (`OPD2409_17.0.0.103(CN01)` / `OPD2409_11.F.33`) with stock ABL.
 - **Verified geometry**: `#14 super` ends at LBA `3643623`, `#15 userdata` starts at LBA `3643624`; 512 GB `android-macos`/`macos` system disk size is `453474 MiB` (`418659 MiB` with `--android-gib 50`).
 - **Verified `v0.14.0` in-place upgrade**: Confirmed end-to-end `v0.13.1` → `v0.14.0` data-preserving upgrade on `android-macos` (`--android-gib 50`) via Windows + WSL2 (`usbipd-win`) with `--prebuilt auto` and `tools/install-opd2409 update --execute` (~7m49s, Data volume & Android untouched, full ESP and `boot_a` readback verification).
+- **Verified `v0.15.0` in-place upgrade**: Confirmed end-to-end `v0.14.0` → `v0.15.0` data-preserving upgrade (`boot_a: unchanged`, ~1m24s; updated TurnipMetal `BOOT.BIN` to 137 MB with `BOOT.PREV.BIN` backup and marked slot A as started successfully in both GPT copies; Data volume and `boot_a` untouched).
 - **`v0.15.0` highlights**: TurnipMetal driver, 0.8 W lower idle power, custom account setup, slot A boot-success marking, rear system camera, USB audio/iPhone/Magic Keyboard/Trackpad drivers, Night Shift & continuous scaled display grid, speaker rotation, faster touch firmware reload (2.2 → 0.6 s), Secure Enclave software keys, and ErhaiStatus menu bar app.
 
 ## OPD2409 Additions Kept Here
