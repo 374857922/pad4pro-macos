@@ -117,10 +117,18 @@ on_commands = [
   [0x91, 0x89, 0xa8, 0x00, 0x14, 0xd2, 0x00, 0x00, 0x00, 0x02, 0x38, 0x00, 0x0b, 0x05, 0x7a, 0x03, 0x37], [0x92, 0x10, 0xe0],
 ]
 
+# OnePlus dsi_panel_XN242_P_D_A0024_dsc_vid.dtsi: qcom,dsi-supported-dfps-list and its hfp, hpw, hbp, vfp, vpw and vbp lists, front
+# porch, sync and back porch here. Every mode runs on the link clock of qcom,mdss-dsi-panel-clockrate (1362553947), and the panel is
+# told nothing. The boot loader starts the first one, which macOS prefers.
 [[display.panel.modes]]
 hz = 120
 horizontal_per_link = [50, 32, 64]
 vertical = [26, 2, 230]
+
+[[display.panel.modes]]
+hz = 144
+horizontal_per_link = [34, 16, 20]
+vertical = [26, 2, 52]
 
 [[display.panel.modes]]
 hz = 90

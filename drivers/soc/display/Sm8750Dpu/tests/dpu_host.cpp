@@ -480,23 +480,28 @@ static void testTiming()
   CHECK(dt.enabled && dt.video && !dt.command && dt.lanes == 4 && dt.clockLane && dt.compression);
   CHECK(dt.hfp == 50 && dt.hsync == 32 && dt.hbp == 64 && dt.hactive == 566 && dt.htotal == 712);
   CHECK(dt.vfp == 26 && dt.vsync == 2 && dt.vbp == 230 && dt.vactive == 2400 && dt.vtotal == 2658);
-  CHECK(sizeof kModes / sizeof kModes[0] == 2);
+  CHECK(sizeof kModes / sizeof kModes[0] == 3);
   CHECK(matchMode(dt, true) == 0 && kModes[0].hz == 120);
   CHECK(matchMode(dt, false) == -1);   // a single link would be HFP 50, not the pair's 100
+  dt.hfp = 34;
+  dt.hsync = 16;
+  dt.hbp = 20;
+  dt.vbp = 52;
+  dt.vtotal = 2480;
+  CHECK(matchMode(dt, true) == 1 && kModes[1].hz == 144);
   dt.hfp = 210;
   dt.hsync = 80;
   dt.hbp = 160;
-  dt.vbp = 52;
-  dt.vtotal = 2480;
-  CHECK(matchMode(dt, true) == 1 && kModes[1].hz == 90);
+  CHECK(matchMode(dt, true) == 2 && kModes[2].hz == 90);
   dt.hfp = 211;
   CHECK(matchMode(dt, true) == -1);
   // CSOT XN242 mode totals and pixel clocks (linux-sm8750 csot_xn242_modes): 3684x2658@120 Hz (1 175 048 kHz), 4292x2480@90 Hz (957 974 kHz).
   CHECK(modeHtotal(kModes[0]) == 3684 && modeVtotal(kModes[0]) == 2658);
   CHECK(scanoutKbps(kModes[0]) == 5193179);   // Linux's vote for the same panel at 120 Hz
   CHECK(uint64_t(modeHtotal(kModes[0])) * modeVtotal(kModes[0]) * 120 / 1000 == 1175048);
-  CHECK(modeHtotal(kModes[1]) == 4292 && modeVtotal(kModes[1]) == 2480);
-  CHECK(uint64_t(modeHtotal(kModes[1])) * modeVtotal(kModes[1]) * 90 / 1000 == 957974);
+  CHECK(modeHtotal(kModes[2]) == 4292 && modeVtotal(kModes[2]) == 2480);
+  CHECK(uint64_t(modeHtotal(kModes[2])) * modeVtotal(kModes[2]) * 90 / 1000 == 957974);
+  CHECK(scanoutKbps(kModes[1]) == 5814484 && scanoutKbps(kModes[2]) == 3634053);
 }
 
 static void testRefresh()
