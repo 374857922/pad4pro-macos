@@ -59,7 +59,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 可以。Apple 账户、App Store 和基础 iCloud 服务（推送、日历、查找、iCloud 云盘等）都能用。平板没有 Apple 的安全芯片，依赖它的 iCloud 高级数据保护和 FileVault 不支持。
 
-系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，用电脑路线的 `tools/install update` 换系统并保留数据，或者只重装 macOS，见[升级](INSTALL.md#升级)。
+系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，新版本安装环境里的“更新”会连 macOS 一起换并保留数据，见[换 macOS 版本](INSTALL.md#换-macos-版本)。
 
 应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
 
@@ -95,7 +95,7 @@ fastboot --set-active=a
 fastboot reboot
 ```
 
-第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的版本更新一次，它会写上这个标记，数据保留。从电脑安装的平板，欢迎屏上没有“更新”，要用电脑上的 `tools/install update`，见[构建：从电脑升级](BUILD.md#从电脑升级)；欢迎屏上有“更新”的，在平板上更新。
+第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的版本[更新](INSTALL.md#升级)一次，它会写上这个标记，数据保留。
 
 ## 哪些不能用，有哪些限制
 

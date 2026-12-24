@@ -59,7 +59,7 @@ When the network provides no DNS server, the Wi‑Fi screen says so. An HTTP pro
 
 Yes. The Apple Account, the App Store and core iCloud services (push, Calendar, Find My, iCloud Drive and others) work. The tablet has no Apple security chip, so iCloud Advanced Data Protection and FileVault, which depend on it, are not supported.
 
-Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, the computer route's `tools/install update` replaces the system and keeps the data, or macOS is reinstalled; see [Upgrade](INSTALL.en.md#upgrade).
+Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, "Update" in the new version's installer replaces macOS and keeps the data; see [Changing the macOS version](INSTALL.en.md#changing-the-macos-version).
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
@@ -95,7 +95,7 @@ fastboot --set-active=a
 fastboot reboot
 ```
 
-In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, update once to 0.15.0 or later, which sets the mark and keeps the data. A tablet installed from a computer has no "Update" on the welcome screen: use `tools/install update` on the computer, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer). Where the welcome screen offers "Update", update on the tablet.
+In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, [update](INSTALL.en.md#upgrade) once to 0.15.0 or later, which sets the mark and keeps the data.
 
 ## What does not work, and what are the limitations
 

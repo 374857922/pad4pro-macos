@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The four transactions of the installer that runs on the tablet: install, reinstall macOS (Android and Linux kept),
-update to this version (macOS and its data kept) and restore Android. They are the host installer's checks, plan and
+update to this version (the data kept, and macOS too when it is this version's) and restore Android. They are the host installer's checks, plan and
 steps (main.Installer) over the local backend (transport.LocalSerial, LocalFastboot), with what the tablet does
 differently:
 
@@ -9,12 +9,14 @@ differently:
 - boot_a is not parked and nothing is trial-booted: boot_a is written once, last, sealed with the AVB boot version of
   the boot_a ABL accepts now; a reset before then starts what boot_a held, and the installer, started again, carries
   on from the state on the ESP;
-- the system disk is assembled in place in the macos partition, the ESP files come from that assembly, and the ESP
-  carries the installer and its boot menu entry.
+- the system disk is assembled in place in the macos partition, or for an update to another macOS beside the installed one, in
+  blocks its container has free; the ESP files come from that assembly, and the ESP carries the installer and its boot menu
+  entry.
 """
 import argparse
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -118,6 +120,7 @@ class TabletInstaller(main.Installer):
         self.outputs = {}
         self.env_bytes = 0
         self.resumed = False
+        self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
             serial=fastboot.variable('serialno'), fastboot='local', bundle=None, installer_image=None, port=None,
@@ -215,9 +218,6 @@ class TabletInstaller(main.Installer):
                     found['systems'] = main.menu_config.parse_unixnu_toml(menu)['systems']
                 except (OSError, ValueError):
                     pass   # none, or one edited into something the boot menu does not read either
-                # What an update rebuilds BOOT.BIN from without reading the system disk; an installation or an update from a
-                # computer before 0.16.0 did not record it.
-                found['scan'] = (root / main.SCAN / 'disk.json').is_file()
                 if 'backup' in found:
                     android = root / BACKUP / 'android'
                     found['android'] = all((android / (name + '.img')).is_file() for name in main.TRIPLET)
@@ -254,7 +254,7 @@ class TabletInstaller(main.Installer):
         esp = self.read_esp() if esp is None else esp
         installed = self.installed_layout()
         found = []
-        if installed and esp.get('version') and esp.get('identity') and esp.get('scan'):
+        if installed and esp.get('version') and esp.get('identity'):
             found.append('update')
         if installed and esp.get('identity'):
             found.append('reinstall-macos')
@@ -507,15 +507,13 @@ class TabletInstaller(main.Installer):
         self.fb.flash('macos_nvram', image)
 
     def assemble(self, table):
-        downloads = self.work / 'downloads'
-        downloads.mkdir(exist_ok=True)
         recipe_path = self.work / 'recipe.toml'
         try:
             DESKTOP['save_private'](recipe_path, recipe(self.region, **self.account))
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
-                downloads=downloads, progress=self.transferred, model=self.model['name'],
+                downloads=self.downloads(), progress=self.transferred, model=self.model['name'],
                 prebuilt_source=assets())
         finally:
             recipe_path.unlink(missing_ok=True)
@@ -595,68 +593,149 @@ class TabletInstaller(main.Installer):
         print('Installation written; boot_a written last and read back.', flush=True)
         self.fb.run('reboot')
 
-    def check_system(self):
-        """This version's boot files are for its macOS and an update keeps the installed one: they must be the same, by what the
-        ESP records of the installation and by the System volume on the disk itself. Called before anything is written."""
-        release = macos_release.release()
+    def macos_device(self):
+        return CFG['disk'] + str(self.table.part(MACOS_NAME).number)
+
+    def macos_change(self, version):
+        """The free pieces assemble_beside() works in, and what the interface shows of a change from VERSION's macOS."""
+        assembly = self.assembly()
+        sizes = dict(disk=assembly['BESIDE'], scratch=assembly['SCRATCH'])
+        return sizes, {'from': version.get('macos'), 'to': macos_release.release()['macos'],
+                       'gib': max(sizes.values()) // assembly['GIB']}
+
+    def new_macos(self):
+        """What an update to this version does to macOS: None when it keeps the installed one, the same by what the ESP records of
+        the installation and by the System volume on the disk itself; otherwise the change, dict('from', 'to', 'gib': the size
+        of each of the two pieces it takes, 'place': where the new system is assembled, build-support/tablet.py assemble_beside). Refused when there
+        is no place for it. Reads only."""
+        release, system = macos_release.release(), self.installed_system()
+        staged, version = self.staged_files(system, self.esp_device())
         with self.esp() as root:
-            version = main.version_fields((root / 'EFI/DARWIN/VERSION').read_text())
-            disk, inventory = (json.loads((root / main.SCAN / name).read_text()) for name in ('disk.json', 'root-inventory.json'))
-        system = next(volume['uuid'] for volume in disk['main']['volumes'] if volume['role'] == system_disk.SYSTEM_SLOTS[0])
-        need(version.get('root_code_sha256') == macos_release.system_code(inventory['records']) == release['root_code_sha256']
-             and self.installed_system().installed[0][1] == system,
-             f'macOS {version.get("macos", "of an earlier version")} is installed, and this version is for macOS '
-             f'{release["macos"]}. Updating on the tablet does not change macOS: run tools/install update with the installation '
-             'bundle on a computer, which keeps your files; nothing was written')
+            def read(rel):
+                path = root / (rel + '.NEW' if rel in staged else rel)
+                return main.version_fields(path.read_text()) if path.is_file() else {}
+            version = version or read('EFI/DARWIN/VERSION')
+            disk, inventory = (read(f'{main.SCAN}/{name}') for name in ('disk.json', 'root-inventory.json'))
+        if version.get('root_code_sha256') == macos_release.system_code(inventory.get('records', [])) == \
+                release['root_code_sha256'] and system_disk.system_volumes(disk) == system.system(system.installed):
+            return None
+        sizes, change = self.macos_change(version)
+        runs = system.set_aside(sizes.values())
+        if not runs:
+            free = sorted((blocks * system_disk.PAGE for _, blocks in system.free_runs()), reverse=True) + [0, 0]
+            total, first, second = (f'{size * 10 // main.GIB / 10} GiB' for size in (sum(free), *free[:2]))
+            computer = ('run tools/install update with the installation bundle on a computer, which takes about 20 GiB, not in one '
+                        'piece, and keeps your files')
+            raise ValueError(
+                f'This version changes macOS{" " + change["from"] if change["from"] else ""} to {change["to"]}, which takes two '
+                f'unbroken pieces of {change["gib"]} GiB of free space. This disk has {total} free, the largest pieces '
+                f'{first} and {second}: {"" if sum(free) >= sum(sizes.values()) else "free some space in macOS, or "}{computer}. '
+                'Nothing was written')
+        place = {name: (first * system_disk.PAGE, blocks * system_disk.PAGE) for name, (first, blocks) in zip(sizes, runs)}
+        return dict(change, place=dict(place, checkpoint=system.xid))
 
     def update(self):
-        self.check_system()
+        change = self.new_macos()
         self.events.step('check')
         self.check_power()
         self.assembly()['preflight']()
         layout = self.installed_layout()
         need(layout is not None, 'macOS is not installed here')
         self.args.layout = layout
+        self.name_staged(self.installed_system(), self.esp_device())
         self.events.step('download')
         self.fetch_env(self.table)
-        downloads = self.work / 'downloads'
-        downloads.mkdir(exist_ok=True)
-        with self.esp() as root:
-            result = self.assembly()['update'](esp=root, layout=layout, downloads=downloads,
-                                               progress=self.transferred, model=self.model['name'],
-                                               prebuilt_source=assets())
-        self.outputs.update(result['files'])
-        version = json.loads(self.file('version').read_text())
-        files = {}
-        for role, path in result['files'].items():
-            files[role] = dict(name=Path(path).name, bytes=Path(path).stat().st_size, sha256=main.digest(path))
-        self.manifest = dict(version, layout=layout, store_bytes=self.table.part(MACOS_NAME).size, files=files)
-        self.events.step('boot')
-        if not self.inspect_boot(self.work / 'live-boot_a.img')[0]:
-            self.write_boot(False)
-        super().update()
         with self.esp(write=True) as root:
             menu = root / main.MENU
             if menu.is_file() and 'id = "installer"' not in menu.read_text():
                 self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
+        self.outputs.update(self.assemble_beside(change['place']) if change else self.boot_components())
+        version = json.loads(self.file('version').read_text())
+        files = {role: dict(name=Path(path).name, bytes=Path(path).stat().st_size, sha256=main.digest(path))
+                 for role, path in self.outputs.items()}
+        self.manifest = dict(version, layout=layout, store_bytes=self.table.part(MACOS_NAME).size, files=files)
+        if not change:
+            self.events.step('boot')
+        if not self.inspect_boot(self.work / 'live-boot_a.img')[0]:
+            self.write_boot(False)
+        super().update()
+
+    def downloads(self):
+        path = self.work / 'downloads'
+        path.mkdir(exist_ok=True)
+        return path
+
+    def boot_components(self):
+        """This version's files for the installed macOS."""
+        with self.esp() as root:
+            return self.assembly()['update'](
+                esp=root, layout=self.args.layout, downloads=self.downloads(), progress=self.transferred,
+                model=self.model['name'], prebuilt_source=assets())['files']
+
+    def assemble_beside(self, place):
+        """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
+        region = self.work / 'recipe.toml'
+        with self.esp() as root:
+            installed = root / main.SCAN / 'recipe.toml'
+            if installed.is_file():
+                shutil.copyfile(installed, region)
+        assembly = self.assembly()
+        result = assembly['assemble_beside'](
+            device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
+            downloads=self.downloads(), progress=self.transferred, model=self.model['name'], prebuilt_source=assets())
+        print('Assembly: ' + json.dumps(result['stats']), flush=True)
+        self.beside = result['layout'], place['disk']
+        return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES
+                                        if (result['esp'] / rel).is_file()})
 
     def read_macos(self, blocks):
-        with self.path(CFG['disk'] + str(self.table.part(MACOS_NAME).number)).open('rb') as disk:
-            return {block: os.pread(disk.fileno(), system_disk.PAGE, block * system_disk.PAGE) for block in set(blocks)}
+        blocks = set(blocks)
+        self.blocks_read = getattr(self, 'blocks_read', 0) + len(blocks)
+        with self.path(self.macos_device()).open('rb') as disk:
+            return {block: os.pread(disk.fileno(), system_disk.PAGE, block * system_disk.PAGE) for block in blocks}
+
+    def macos_digest(self, blocks):
+        digest, data = hashlib.sha256(), self.read_macos(blocks)
+        for block in blocks:
+            digest.update(data[block])
+        return digest.hexdigest()
 
     def installed_system(self):
-        """The installed system disk; an update on the tablet carries none of its own."""
-        return system_disk.SystemUpdate(self.read_macos, system_disk.store_pages(self.table.part(MACOS_NAME).size))
+        """The installed system disk, against the one assembled beside it if any."""
+        record = disk = None
+        held = []
+        if self.beside:
+            record, (offset, size) = self.beside
+            disk = system_disk.PlainDisk(self.path(self.macos_device()), offset)
+            held = [(offset // system_disk.PAGE, size // system_disk.PAGE)]
+        return system_disk.SystemUpdate(self.read_macos, system_disk.store_pages(self.table.part(MACOS_NAME).size), record, disk, held)
+
+    def put_system(self, update, steps):
+        """Write STEPS of a StoreUpdate to the partition, each on the disk before the next, and forget this kernel's copy of it."""
+        device, assembly, done = self.macos_device(), self.assembly(), 0
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        with self.path(device).open('r+b', buffering=0) as disk:
+            for step in steps:
+                for block, data in update.blocks(step):
+                    need(os.pwrite(disk.fileno(), data, block * system_disk.PAGE) == len(data), f'Short write to {device}')
+                    if step == 'pages':
+                        done += len(data) // system_disk.PAGE
+                        before, stages = assembly['BESIDE_STAGES'], assembly['STAGES']
+                        self.transferred('assemble', before * update.pages + (stages - before) * done, stages * update.pages)
+                os.fsync(disk.fileno())
+        self.channel.run(f'blockdev --flushbufs {device}')
+        if 'pages' in steps:
+            self.events.step('boot')
 
     def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
         """boot_a re-hooked for this release, sealed with the boot version of the boot_a it replaces; on a failed write,
-        boot_a and the ESP files as they were."""
+        boot_a as it was, and the ESP files unless the system they go with was REPLACED."""
         sealed = runpy.run_path(str(main.HOOK_TOOL))['seal_boot_version'](
             boot_target, backup / 'boot_a.img', main.AVBTOOL, self.work / 'boot-sealed.img')
         try:
             self.fb.flash('boot_a', sealed)
         except ValueError:
-            if backed_up:
+            if backed_up and not replaced:
                 self.install_files(backed_up, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')
             raise

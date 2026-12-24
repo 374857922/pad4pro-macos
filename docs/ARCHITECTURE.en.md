@@ -137,7 +137,7 @@ Packing checks entry by entry that the trust cache in the boot payload covers ev
 
 This project's own components (the user-space parts of the drivers, the graphics plug-in, the Wi‑Fi and Bluetooth services, the camera app, command-line tools, peripheral firmware, startup scripts) are packed into a read-only project image inside `BOOT.BIN`. At boot it is shown read-only over the project's own directories, such as `/opt/erhai`, `/Library/Application Support/onepluspad-2pro-macos` and a few firmware directories; the list is `PROJECT_MOUNTS` in `tools/build-support/desktop.py`. Shared directories such as `/usr/local/bin` and Applications stay writable and hold only links into `/opt/erhai`, checked at every boot.
 
-The reason: `update` replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
+The reason: an update that keeps macOS replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
 
 ## Graphics
 
@@ -200,7 +200,19 @@ The tablet has no room for a whole system disk image, so the disk is assembled d
 5. `apfsck` checks both containers;
 6. the **bitmap** is [0, W) plus the pages recorded in step 4; the bitmap is written first and the header last.
 
-A clear page reads as zeros, as a hole in the host route's image file does, so the driver reads the same system disk as the host assembles. The installer keeps the trust cache scan in `EFI/DARWIN/scan/` on the ESP; later updates on the tablet do not read the system disk again, and download only the one Apple file of the kernel collection and the prebuilt archives to make a new `BOOT.BIN`.
+A clear page reads as zeros, as a hole in the host route's image file does, so the driver reads the same system disk as the host assembles. The installer keeps the trust cache scan in `EFI/DARWIN/scan/` on the ESP; from it, later updates on the tablet with the same macOS make a new `BOOT.BIN` and download only the one Apple file of the kernel collection and the prebuilt archives.
+
+### Replacing macOS
+
+An update to another macOS version replaces the System and Preboot volumes and keeps the container's other volumes, Data among them. Both routes run the same code (`image/system_disk.py` `SystemUpdate`, `tools/installer/main.py` `write_system`), and only one write takes effect:
+
+1. every block the new volumes take is free in the installed container; free is what the space manager says, and its free counts have to agree with its bitmaps, or nothing is written;
+2. the pages are written, then the store's bitmap blocks that mark them present; the metadata pages and bitmap blocks are read back;
+3. the new `BOOT.BIN`, `VERSION`, `UniXNU.efi` and scan are already on the ESP as `.NEW`;
+4. the checkpoint superblock commits the new volumes and frees the old ones' blocks; its copy in block 0 follows;
+5. the ESP files take their names, the scan's `disk.json` last. An update that finds the System volume of a staged `disk.json` on the disk goes on here.
+
+The computer route brings the new system disk in the installation bundle. The tablet assembles it in the container's own free space, in two runs of 24 GiB, one for a system disk of that size and one for the downloads, the last ones that hold them; the downloads go before the volumes are copied, and the replacement keeps clear of the other run. The downloads are kept for the next attempt as long as the container's checkpoint is the same, that is, until macOS has run.
 
 ### Installation environment
 
@@ -237,7 +249,7 @@ The installer assumes any step can be interrupted, so after every step the table
 
 **Resumable**: every finished step is recorded in `EFI/erhai-installer/state.json` on the ESP, and the log is copied to `install.log`. Started again, the environment puts the stopped operation first on the welcome screen. If the partition table matches the saved plan and the layout is the same, only the unfinished steps are done; otherwise the installation is planned anew. Another region, or an account of your own entered then or now, assembles the system disk again. The state file is removed at the end.
 
-**Updates**: files on the ESP are first written as `.NEW`, synced, then renamed into place; the old `BOOT.BIN` and `UniXNU.efi` stay as `.PREV`. When `boot_a` has to change, it inherits the AVB properties the same way and is read back after writing; on failure the original `boot_a` and ESP files are restored.
+**Updates**: files on the ESP are first all written as `.NEW`, synced and read back, then renamed into place; the old `BOOT.BIN` and `UniXNU.efi` stay as `.PREV`. Another macOS version is put on the disk in between; see [Replacing macOS](#replacing-macos). When `boot_a` has to change, it inherits the AVB properties the same way and is read back after writing; on failure the original `boot_a` and ESP files are restored.
 
 **Restoring Android**: the three stock boot partitions are written first, then the partition table is restored and `userdata` and `metadata` are erased. The backup lives on the ESP, which restoring the partition table overwrites, hence this order: a reset after the boot partitions and before the partition table leaves the ESP in place to try again.
 
