@@ -2,6 +2,7 @@
 // What a fragment function is given and what becomes of its results.
 #import "../Gpu.h"
 #include "../expect/Raster.h"
+#include <limits>
 
 using expect::centre;
 using expect::Triangle;
@@ -38,6 +39,79 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.perspective, in.screen
         double inverse = interpolate(triangle, even, {1 / w[0], 1 / w[1], 1 / w[2]}, p);
         return {float(interpolate(triangle, w, value, p)), float(interpolate(triangle, even, value, p)), 10, float(inverse)};
     }, 0.01f);
+}
+
+CASE("fragment.infinite-varyings") {
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float positive;
+    float negative;
+    half narrowed;
+};
+vertex Out v(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]]) {
+    float4 corner = corners[id];
+    Out out;
+    out.position = place(corner.xy, 64, 0.5, corner.z);
+    out.positive = as_type<float>(0x7F800000u);
+    out.negative = as_type<float>(0xFF800000u);
+    out.narrowed = as_type<half>(ushort(0x7C00));
+    return out;
+}
+fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative, float(in.narrowed), 1); }
+)metal");
+    Triangle triangle = {{{2, 3}, {60, 10}, {20, 62}}};
+    std::vector<Color> corners;
+    for (size_t i = 0; i < 3; i++) corners.push_back({float(triangle[i].x), float(triangle[i].y), 1, 0});
+    id<MTLBuffer> vertices = buffer(corners);
+    id<MTLTexture> image = target(64, 64);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setVertexBuffer:vertices offset:0 atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    const float most = std::numeric_limits<float>::max(), infinity = std::numeric_limits<float>::infinity();
+    expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
+        if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
+        return {most, -most, infinity, 1};
+    });
+}
+
+CASE("fragment.infinite-varyings-perspective") {
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float positive;
+    float negative;
+    half narrowed;
+};
+vertex Out v(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]]) {
+    float4 corner = corners[id];
+    Out out;
+    out.position = place(corner.xy, 64, 0.5, corner.z);
+    out.positive = as_type<float>(0x7F800000u);
+    out.negative = as_type<float>(0xFF800000u);
+    out.narrowed = as_type<half>(ushort(0x7C00));
+    return out;
+}
+fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative, float(in.narrowed), 1); }
+)metal");
+    Triangle triangle = {{{2, 3}, {60, 10}, {20, 62}}};
+    std::array<double, 3> w = {1, 4, 2};
+    std::vector<Color> corners;
+    for (size_t i = 0; i < 3; i++) corners.push_back({float(triangle[i].x), float(triangle[i].y), float(w[i]), 0});
+    id<MTLBuffer> vertices = buffer(corners);
+    id<MTLTexture> image = target(64, 64);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setVertexBuffer:vertices offset:0 atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    const float most = std::numeric_limits<float>::max(), infinity = std::numeric_limits<float>::infinity();
+    expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
+        if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
+        return {most, -most, infinity, 1};
+    });
 }
 
 CASE("fragment.position-and-derivatives") {

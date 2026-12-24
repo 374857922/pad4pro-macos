@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """What connects stages with each other and with a draw: varyings, attachments, patches, linked functions."""
+import math
 import struct
 import unittest
 
@@ -87,6 +88,103 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         target = Target(lab.Heap())
         draw(vertex, shade, [target])
         self.assertEqual({(1.0, 2.0, 3.0, 4.0)}, set(target.pixels()))
+
+    def test_infinite_float_varyings_are_signed_max_finite(self):
+        """Metal interpolates an infinite varying as the largest finite value of its sign; Adreno's bary.f returns NaN."""
+        vertex = corners([('float', '0x7FF0000000000000', 0),
+                          ('<3 x float>', '<float 0xFFF0000000000000, float 1.5, float 2.25>', 1)])
+        shade = fragment('''%a0 = insertelement <4 x float> undef, float %a, i32 0
+%b0 = extractelement <3 x float> %b, i32 0
+%b1 = extractelement <3 x float> %b, i32 1
+%b2 = extractelement <3 x float> %b, i32 2
+%a1 = insertelement <4 x float> %a0, float %b0, i32 1
+%a2 = insertelement <4 x float> %a1, float %b1, i32 2
+%r = insertelement <4 x float> %a2, float %b2, i32 3
+ret <4 x float> %r''', [('float %a', varying(0, 0)), ('<3 x float> %b', varying(1, 1))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        for pixel in target.pixels():
+            self.assertEqual((3.4028234663852886e+38, -3.4028234663852886e+38, 1.5, 2.25), pixel)
+
+    def test_infinite_half_varyings_are_infinite(self):
+        vertex = corners([('half', '0xH7C00', 0), ('<2 x half>', '<half 0xH7C00, half 0xHFC00>', 1)])
+        shade = fragment('''%f = fpext half %h to float
+%v0 = extractelement <2 x half> %v, i32 0
+%v1 = extractelement <2 x half> %v, i32 1
+%f0 = fpext half %v0 to float
+%f1 = fpext half %v1 to float
+%r0 = insertelement <4 x float> undef, float %f, i32 0
+%r1 = insertelement <4 x float> %r0, float %f0, i32 1
+%r = insertelement <4 x float> %r1, float %f1, i32 2
+ret <4 x float> %r''', [('half %h', varying(0, 0)), ('<2 x half> %v', varying(1, 1))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        for pixel in target.pixels():
+            self.assertEqual((math.inf, math.inf, -math.inf), pixel[:3])
+
+    def test_finite_half_varying_rounds_nearest(self):
+        vertex = '''define <{ <4 x float>, half }> @v(i32 %id) {
+%one = icmp eq i32 %id, 1
+%two = icmp eq i32 %id, 2
+%x = select i1 %one, float 3.0, float -1.0
+%y = select i1 %two, float 3.0, float -1.0
+%p0 = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %x, i32 0
+%p = insertelement <4 x float> %p0, float %y, i32 1
+%r0 = insertvalue <{ <4 x float>, half }> undef, <4 x float> %p, 0
+%high = icmp eq i32 %id, 0
+%h = select i1 %high, half 0xH3C01, half 0xH3C00
+%r = insertvalue <{ <4 x float>, half }> %r0, half %h, 1
+ret <{ <4 x float>, half }> %r
+}
+!air.vertex = !{!0}
+!0 = !{ptr @v, !{!{!"air.position"}, !{!"air.vertex_output", !"v0", !"air.location", i32 0}}, !{!{i32 0, !"air.vertex_id"}}}
+'''
+        shade = fragment('%f = fpext half %h to float\n%r = insertelement <4 x float> undef, float %f, i32 0\nret <4 x float> %r',
+                         [('half %h', varying(0, 0))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        self.assertEqual(1.0009765625, max(pixel[0] for pixel in target.pixels()))
+
+    def test_infinite_integer_varying_is_unchanged(self):
+        vertex = corners([('i32', '-8388608', 0)])
+        shade = fragment('%f = sitofp i32 %k to float\n%r = insertelement <4 x float> undef, float %f, i32 0\nret <4 x float> %r',
+                         [('i32 %k', varying(0, 0))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        self.assertEqual({-8388608.0}, {pixel[0] for pixel in target.pixels()})
+
+    def test_finite_half_attribute_rounds_nearest(self):
+        vertex = '''define <{ <4 x float>, float }> @v(i32 %id, half %a) {
+%one = icmp eq i32 %id, 1
+%two = icmp eq i32 %id, 2
+%x = select i1 %one, float 3.0, float -1.0
+%y = select i1 %two, float 3.0, float -1.0
+%p0 = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %x, i32 0
+%p = insertelement <4 x float> %p0, float %y, i32 1
+%f = fpext half %a to float
+%r0 = insertvalue <{ <4 x float>, float }> undef, <4 x float> %p, 0
+%r = insertvalue <{ <4 x float>, float }> %r0, float %f, 1
+ret <{ <4 x float>, float }> %r
+}
+!air.vertex = !{!0}
+!0 = !{ptr @v, !{!{!"air.position"}, !{!"air.vertex_output", !"v0", !"air.location", i32 0}}, !{!{i32 0, !"air.vertex_id"}, !{i32 1, !"air.vertex_input", !"air.location_index", i32 0, i32 1}}}
+'''
+        shade = fragment('%r = insertelement <4 x float> undef, float %a, i32 0\nret <4 x float> %r',
+                         [('float %a', '!"air.fragment_input", !"v0", !"air.flat", !"air.location", i32 0')])
+        heap = lab.Heap()
+        target = Target(heap)
+        vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX)
+        shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT)
+        records = [lab.record(vertex_header, heap)[0], lab.record(shade_header, heap)[0]]
+        d = lab.Draw(vertices=3, instances=1, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=-1, depthCompare=0)
+        for i in range(8):
+            d.colours[i] = target.slot if i == 0 else -1
+        d.records[0], d.records[1] = records[0].address, records[1].address
+        data = lab.Buffer(struct.pack('<3f', *([1.00091552734375] * 3)))
+        d.attributes, d.stride, d.formats[0], d.offsets[0] = 1, 4, R32F, 0
+        d.vertexData, d.vertexBytes = data.address, data.size
+        lab.gpu().gpu_draw(vertex_nir, len(vertex_nir), shade_nir, len(shade_nir), d)
+        self.assertEqual({1.0009765625}, {pixel[0] for pixel in target.pixels()})
 
     def test_a_name_is_no_attribute(self):
         ramp = VERTEX.format(types='<4 x float>, float', parameters='', outputs=', !{!"air.vertex_output", !"v0", !"air.location", i32 0}',
