@@ -44,10 +44,8 @@ public:
     /* A queue's next job waits in software while two of its jobs are on the rings: one runs, one is ready behind it, and a process that
      * submits many stands in front of everyone else's work with no more than that. */
     enum : unsigned {RingDepth=2};
-    /* While the desktop is at work, everybody else together has one job on the ring, so its next frame waits for no more than that. The GPU
-     * cannot leave a job half done: one that took a while has the next wait RestWaits times as long, which leaves them a tenth of the GPU
-     * when the desktop always has work, and nothing to wait for when it has none. */
-    enum : unsigned {RestWaits=9};
+    /* While the desktop is at work, everybody else together has one job on their ring: what the desktop waits for, and shares a queue or a
+     * surface with a job there, has no more than that in front of it. */
     static constexpr uint64_t DesktopNs=33333333;      /* at work: since its last job no more than two refreshes, of a 60 Hz screen */
     /* The caller's lock serializes everything but complete() and takeDone(). */
     bool init(A830Rings *);
@@ -78,12 +76,10 @@ private:
     static unsigned ringOf(const GpuJob *job) {return job->rank==GpuJob::Rest?A830Rings::Low:A830Rings::High;}
     GpuSpin completion_;
     GpuJobList pending_;                               /* the line */
-    Lane lanes_[A830Rings::Count];                     /* under completion_, as the next two */
+    Lane lanes_[A830Rings::Count];                     /* under completion_, as the next one */
     GpuJobList done_;
-    uint64_t ended_=0;                                 /* when the last of the rest's jobs did */
     uint32_t desktop_=0,rest_=0;                       /* the desktop's jobs in the line and on its ring; the rest's on theirs */
     uint64_t desktop_at_=0;                            /* when the desktop's last job came */
-    uint64_t rest_after_=0;                            /* written under completion_ */
     uint64_t placed_=0;                                /* jobs put on the rings */
     bool halted_=false;
     uint32_t words_[MaxIbs*(4+NativeAdrenoRingBetweenWords)]{};

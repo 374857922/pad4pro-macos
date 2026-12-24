@@ -466,19 +466,16 @@ static void desktop()
     CHECK(rig.onRing(A830Rings::High)==1 && rig.onRing(A830Rings::Low)==1);
     server.submit(sq.handle,{{server.ib(2)}});
     CHECK(rig.onRing(A830Rings::High)==2);
-    /* The desktop never pauses. Each of the others' jobs still gets its time, and leaves the desktop nine times as much. */
+    /* The desktop never pauses. The others still get their turns, and a job of theirs is followed by the next. */
     const uint64_t end=now()+UINT64_C(20000000000);
-    uint64_t ran=0;
     size_t others=0;
     while(others<6 && now()<end) {
         server.submit(sq.handle,{{server.ib(3)}});
         CHECK(rig.step());
-        if(rig.ran.back()>=100) {
-            if(others++)CHECK(now()-ran>=UINT64_C(18000000));
-            std::this_thread::sleep_for(milliseconds(2));
-            ran=now();
-        }
+        const bool other=rig.ran.back()>=100;
+        others+=other;
         rig.interrupt();
+        if(other)CHECK(rig.onRing(A830Rings::Low)==(others<6));
     }
     Tags order;
     std::copy_if(rig.ran.begin(),rig.ran.end(),std::back_inserter(order),[](uint32_t tag) {return tag>=100;});

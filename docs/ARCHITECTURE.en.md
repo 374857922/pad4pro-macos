@@ -165,7 +165,7 @@ A frame goes like this:
 3. when the GPU is done, the kernel writes the progress into a shared page that each process maps read-only; a waiting thread sees it there and finishes the work itself, and with no thread waiting the queue's background thread does;
 4. WindowServer composes the whole screen in the same way, and the display driver waits until the GPU has written that picture before it goes on the screen.
 
-While the desktop has work, the kernel puts WindowServer's jobs and the jobs those wait for on the GPU first, and the jobs of all other programs one at a time, so a long computation does not stand in front of the next picture with more than one job. Other programs still get at least a tenth of the GPU's time; with the desktop idle nothing is held back.
+The GPU has two rings. WindowServer's jobs and the jobs those wait for go on the first, all others on the second, and the GPU leaves a job on the second in the middle when the first has work, so a long computation does not hold up the next picture; it goes on where it stopped once the desktop's work is done. The GPU can leave a computation only between its workgroups: a single one that runs for long still holds the picture up. When the desktop always has work, the second ring gets its turn every 100 ms.
 
 Only the kernel decides when memory can be taken back: what a process frees while the GPU still uses it goes once the GPU is done.
 

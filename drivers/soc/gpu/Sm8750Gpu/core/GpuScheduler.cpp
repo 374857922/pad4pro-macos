@@ -100,10 +100,8 @@ IOReturn GpuScheduler::emit(GpuJob *job)
 /* in_turn: the queues take turns, for there is one place for all of them. */
 bool GpuScheduler::restMayGo(bool *in_turn) const
 {
-    const bool work=__atomic_load_n(&desktop_,__ATOMIC_RELAXED);
-    const uint64_t now=a830Now();
-    *in_turn=work || now-desktop_at_<a830NsToAbs(DesktopNs);
-    return !*in_turn || (!__atomic_load_n(&rest_,__ATOMIC_RELAXED) && (!work || now>=__atomic_load_n(&rest_after_,__ATOMIC_RELAXED)));
+    *in_turn=__atomic_load_n(&desktop_,__ATOMIC_RELAXED) || a830Now()-desktop_at_<a830NsToAbs(DesktopNs);
+    return !*in_turn || !__atomic_load_n(&rest_,__ATOMIC_RELAXED);
 }
 
 static bool sooner(const GpuJob *job,const GpuJob *than,bool in_turn)
@@ -142,15 +140,9 @@ void GpuScheduler::finish(GpuJob *job,const Lane &lane)
 {
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
-    const uint64_t now=a830Now();
     if(job->rank==GpuJob::Desktop)__atomic_fetch_sub(&desktop_,1,__ATOMIC_RELAXED);
-    if(job->rank==GpuJob::Rest) {
-        const uint64_t began=lane.busy_since>ended_?lane.busy_since:ended_;
-        ended_=now;
-        __atomic_store_n(&rest_after_,now+RestWaits*(now-began),__ATOMIC_RELAXED);
-        __atomic_fetch_sub(&rest_,1,__ATOMIC_RELAXED);
-    }
-    queue.run={job->seq,lane.busy_since,now};
+    if(job->rank==GpuJob::Rest)__atomic_fetch_sub(&rest_,1,__ATOMIC_RELAXED);
+    queue.run={job->seq,lane.busy_since,a830Now()};
     queue.advance(job->value);
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
     __atomic_fetch_sub(&queue.on_ring,1,__ATOMIC_RELAXED);
