@@ -8,7 +8,7 @@ namespace sm8750dp {
 
 enum class DpHotplugStatus : uint8_t {
   Disconnected, Active, InvalidPinLanes, EdidAuxError, BadEdid, TrainFailed, NoMode, StreamFailed,
-  NoSink, UnsupportedTopology,
+  NoSink,
 };
 
 constexpr uint32_t kDpSinkCount = 0x200;
@@ -78,12 +78,6 @@ class DpHotplug {
   DpReceiverCaps caps_{};
   uint8_t sinkStatus_[kDpSinkStatusBytes]{};
 
-  static constexpr DpHotplugStatus branchStatus(unsigned sinks)
-  {
-    if (!sinks) return DpHotplugStatus::NoSink;
-    return sinks == 1 ? DpHotplugStatus::Active : DpHotplugStatus::UnsupportedTopology;
-  }
-
   template <typename Io>
   void disconnect(Io &io)
   {
@@ -124,11 +118,11 @@ class DpHotplug {
     bool changed = false;   // a downstream port; reading it clears it
     for (unsigned ms = 0;; ms += kDpSettleStepMs) {
       const bool answered = io.auxRead(kDpSinkCount, sinkStatus_, sizeof sinkStatus_) == DpAuxStatus::Ack;
-      const bool present = answered && (!caps_.hasSinkCount() || dpSinkCount(sinkStatus_[0], caps_.revision) == 1);
+      const bool present = answered && (!caps_.hasSinkCount() || dpSinkCount(sinkStatus_[0], caps_.revision));
       changed |= answered && caps_.hasSinkCount() && (sinkStatus_[4] & 0x40);
       if (present && dp_train_detail::linkEqualized(sinkStatus_ + 2, link_.lanes)) {
         EdidInfo now;
-        return !changed || (readDisplay(io, now) == DpHotplugStatus::Active && now == edid_);
+        return !changed || readDisplay(io, now) != DpHotplugStatus::Active || now == edid_;   // unread is not another display
       }
       if (ms >= (present ? kDpRelockMs : kDpGoneMs) || !io.wanted()) return false;
       io.delayUs(kDpSettleStepMs * 1000);
@@ -143,8 +137,8 @@ class DpHotplug {
     for (size_t offset = 0; offset < length; offset += kDpEdidAuxChunk) {
       if (io.readEdid(offset, bytes + offset, kDpEdidAuxChunk) != DpAuxStatus::Ack) return DpHotplugStatus::EdidAuxError;
       if (offset + kDpEdidAuxChunk == kEdidBlockBytes) {
-        if (!edid_detail::edidHeaderOk(bytes) || !edid_detail::edidChecksumOk(bytes) || bytes[126] >= kEdidMaxBlocks)
-          return DpHotplugStatus::BadEdid;
+        if (!edid_detail::edidHeaderOk(bytes) || !edid_detail::edidChecksumOk(bytes)) return DpHotplugStatus::BadEdid;
+        for (; bytes[126] >= kEdidMaxBlocks; ++bytes[127]) --bytes[126];
         length = (size_t(bytes[126]) + 1) * kEdidBlockBytes;
       }
     }
@@ -166,8 +160,7 @@ class DpHotplug {
     if (caps.hasSinkCount()) {
       uint8_t count = 0;
       if (io.auxRead(kDpSinkCount, &count, 1) != DpAuxStatus::Ack) return DpHotplugStatus::TrainFailed;
-      const DpHotplugStatus topology = branchStatus(dpSinkCount(count, caps.revision));
-      if (topology != DpHotplugStatus::Active) return topology;
+      if (!dpSinkCount(count, caps.revision)) return DpHotplugStatus::NoSink;   // with several, the branch shows the one stream
     }
 
     EdidInfo edid;

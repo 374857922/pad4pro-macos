@@ -148,7 +148,7 @@ class DpOutput {
     if (test) return true;
     // msm_dp_display_process_hpd_high; msm_dp_aux_link_power_up.
     uint8_t revision = 0, power = 0;
-    for (unsigned i = 0; source_.auxRead(0, &revision, 1) != DpAuxStatus::Ack; ++i) {
+    for (unsigned i = 0; source_.auxRead(0, &revision, 1) != DpAuxStatus::Ack || !revision; ++i) {
       if (i == kCapsTries || !host_.wanted()) return false;
       host_.sleepMs(kCapsRetryMs);
     }

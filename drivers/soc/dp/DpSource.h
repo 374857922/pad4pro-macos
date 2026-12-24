@@ -105,14 +105,18 @@ class DpSource {
   {
     return transfer(true, false, address, const_cast<uint8_t *>(bytes), size);
   }
-  // E-DDC: the segment, the offset, then the bytes; a sink that loses its place between two reads is told again every time.
+  // E-DDC: the segment, the offset, then the bytes; a sink that loses its place between two reads is told again every time, and one
+  // whose answer was lost is past those bytes.
   DpAuxStatus readEdid(size_t offset, uint8_t *bytes, size_t size)
   {
     uint8_t segment = uint8_t(offset >> 8), start = uint8_t(offset);
-    DpAuxStatus status = DpAuxStatus::Ack;
-    if (segment) status = transfer(false, false, 0x30, &segment, 1);
-    if (status == DpAuxStatus::Ack) status = transfer(false, false, 0x50, &start, 1);
-    return status == DpAuxStatus::Ack ? transfer(false, true, 0x50, bytes, size) : status;
+    for (unsigned i = 0;; ++i) {
+      DpAuxStatus status = segment ? transfer(false, false, 0x30, &segment, 1) : DpAuxStatus::Ack;
+      if (status == DpAuxStatus::Ack) status = transfer(false, false, 0x50, &start, 1);
+      if (status != DpAuxStatus::Ack) return status;
+      status = transfer(false, true, 0x50, bytes, size);
+      if (!lost(status) || i == kAuxTries || !hw_.wanted()) return status;
+    }
   }
   void delayUs(unsigned us) { hw_.delayUs(us); }
 
@@ -315,13 +319,19 @@ class DpSource {
   // A status bit is acknowledged one bit up; the enable bit another one up stays clear.
   void ackVideo() { wr(DpBlock::Dp, kAhbIntrStatus2, (rd(DpBlock::Dp, kAhbIntrStatus2) & kIntVideo) << 1); }
 
+  // Without a whole answer nobody knows whether the sink served the bytes.
+  static bool lost(DpAuxStatus status)
+  {
+    return status == DpAuxStatus::IoError || status == DpAuxStatus::ShortTransfer || status == DpAuxStatus::Timeout;
+  }
   // Whatever went wrong, the same again, as drm_dp_dpcd_access does: the controller has one bit for a sink's no and its not yet, and a
-  // dock that starts up answers late or garbled.
+  // dock that starts up answers late or garbled. An I2C read that was lost starts over at its offset instead.
   DpAuxStatus transfer(bool native, bool read, uint32_t address, uint8_t *bytes, size_t size)
   {
     if (!open_ || !size || size > 16) return DpAuxStatus::IoError;
     DpAuxStatus status = DpAuxStatus::Nack;
     for (unsigned i = 0; status != DpAuxStatus::Ack && i < kAuxTries && hw_.wanted(); ++i) {
+      if (i && !native && read && lost(status)) break;
       if (i) hw_.delayUs(kAuxRetryUs);
       if (!auxOn_ && !phyOn()) return DpAuxStatus::IoError;
       status = transferOnce(native, read, address, bytes, size);

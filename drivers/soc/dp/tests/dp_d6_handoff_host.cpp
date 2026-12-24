@@ -110,6 +110,11 @@ void testBlocks()
   r.m.edid = makeEdid(kUhd60Rb, {Block{2, 3, 6, 0, 0x41, 16}, Block{0x70, 0x12, 2, 3, 0, 0x7f}});   // the block before it still counts
   r.port(true);
   CHECK(r.run() == kUp && r.m.shown.count == 2);
+  r.port(false);
+  r.run();
+  r.m.edid = makeEdid(kUhd60Rb, {Block{2, 3, 6, 0, 0x41, 16}, Block{0x70}, Block{0x70}, Block{0x70}, Block{0x70}});   // more than are read
+  r.port(true);
+  CHECK(r.run() == kUp && r.m.shown.count == 2);
 }
 
 // A dock that starts up: every word of the controller's but the sink's yes is followed by the same transfer.
@@ -124,6 +129,16 @@ void testAuxRetries()
     uint8_t byte = 0;
     CHECK(r.out.auxRead(0x200, &byte, 1) != Aux::Ack && r.m.faults.empty());
     CHECK(r.out.source().auxErrors == 1 && r.out.source().auxFault.address == 0x200 && r.out.source().auxFault.interrupts == word);
+  }
+  Rig r;
+  r.m.starting = 3;
+  r.port(true);
+  CHECK(r.run() == kUp && !r.m.starting);
+  for (const uint32_t word : {kIntAuxError, kIntTimeout}) {   // the sink is past the bytes whose answer was lost
+    uint8_t bytes[16];
+    r.m.lostEdid = word;
+    CHECK(r.out.readEdid(32, bytes, sizeof bytes) == Aux::Ack && !r.m.lostEdid);
+    CHECK(std::equal(bytes, bytes + sizeof bytes, r.m.edid.begin() + 32));
   }
 }
 

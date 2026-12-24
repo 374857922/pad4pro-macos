@@ -130,6 +130,8 @@ struct Model {
   bool stale = false;
   uint32_t intr = 0, intr2 = 0;
   std::vector<uint32_t> faults;   // what the controller says of the next transfers
+  uint32_t lostEdid = 0;          // and of the next EDID bytes, which the sink did send
+  unsigned starting = 0;          // reads of a dock that answers with nothing in it yet
   std::vector<uint8_t> fifo;
   std::vector<uint8_t> reply;
   int replyAt = -1;
@@ -263,6 +265,11 @@ struct Model {
         for (size_t i = 0; i < size; ++i) reply.push_back(edid.at(size_t(edidSegment) * 256 + edidOffset + i));
         edidOffset = uint8_t(edidOffset + size);
         edidSegment = 0;
+        if (lostEdid) {
+          intr |= lostEdid;
+          lostEdid = 0;
+          return;
+        }
       }
     } else if (read) {
       CHECK(control == kAuxGo);
@@ -285,6 +292,7 @@ struct Model {
   {
     if (address == 0) {
       reply.assign(caps.begin(), caps.begin() + std::ptrdiff_t(size));
+      if (starting && starting--) reply.assign(size, 0);
     } else if (address == 0x600) {
       reply = {sinkPower};
     } else if (address == 0x202) {

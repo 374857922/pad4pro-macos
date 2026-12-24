@@ -169,7 +169,6 @@ const char *name(DpHotplugStatus status)
         case DpHotplugStatus::NoMode: return "no mode fits";
         case DpHotplugStatus::StreamFailed: return "stream not started";
         case DpHotplugStatus::NoSink: return "adapter without a display";
-        case DpHotplugStatus::UnsupportedTopology: return "several displays";
     }
     return "?";
 }
