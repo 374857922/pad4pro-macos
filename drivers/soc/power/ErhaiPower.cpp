@@ -46,7 +46,6 @@ static uint64_t chargeState;
 static bool inputSuspend;
 static bool pdStop;
 static bool refreshNow;
-static uint64_t asleep;            // s2idle time; the charge model runs on awake time
 static IOPMDriverAssertionID awake; // held while the AP supervises a charge
 static uint64_t relinkAt, relinkMs; // UCSI quarantine recovery
 static uint32_t relinks;
@@ -138,6 +137,17 @@ static uint64_t uptimeMs() {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000000;
+}
+// Time asleep since the last call. uptimeMs() stands still meanwhile, so no deadline or time stamp moves.
+static uint64_t sleptMs() {
+    static uint64_t seen;
+    const uint64_t awakeFor = mach_absolute_time();
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_continuous_time() - awakeFor, &ns);
+    const uint64_t total = ns / 1000000, slept = total - seen;
+    if (slept < 100) return 0;   // the clocks are read one after the other
+    seen = total;
+    return slept;
 }
 static void signal() {
     runtime.wake = true;
@@ -625,14 +635,13 @@ static void charge(uint64_t now) {
     Session &s = session;
     PbmState &b = s.battery;
     ChargeModel &m = s.model;
-    const uint64_t clock = now - asleep;
     if (b.last_set_done != s.setDone) {
         s.setDone = b.last_set_done;
         const PbmSet &w = b.last_set;
         const LeverAddress &a = leverAddress[m.levers.pending.lever];
         const bool ours = m.levers.inFlight && w.tag == m.levers.pending.lever + 1 &&
             w.opcode == a.opcode && w.property == a.property && w.value == m.levers.pending.value;
-        if (ours) m.ack(b.last_set_result, clock);
+        if (ours) m.ack(b.last_set_result, now);
         s.decideAfter = b.cycles_done + (b.refresh_wanted ? 2 : 1);
     }
     if (m.levers.inFlight || b.queued || b.set_in_flight || s.readingPdos ||
@@ -640,15 +649,15 @@ static void charge(uint64_t now) {
     s.decided = b.cycles_done;
     const Facts f = facts(now);
     const bool wasOnline = m.online;
-    const Write w = m.decide(f, clock);
+    const Write w = m.decide(f, now);
     if (f.usb.known) usbDecided = true;
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
-        if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
+        if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, now);
     }
     keepAwake(!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held);
     if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
-    telemetry(clock);
+    telemetry(now);
 }
 
 static void pump(uint64_t now) {
@@ -879,7 +888,6 @@ static void worker(void *, wait_result_t) {
             // A pump session's refresh comes on time, without DarkWake timer coalescing (timer_call.c).
             if (pumping && session.refresh > now && session.refresh - now < delay)
                 delay = unsigned(session.refresh - now);
-            uint64_t sleepStart = uptimeMs();
             clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
             if (pumping || penWait) {
                 assert_wait_deadline_with_leeway(reinterpret_cast<event_t>(&runtime.wake), THREAD_UNINT,
@@ -890,21 +898,9 @@ static void worker(void *, wait_result_t) {
             } else {
                 IOLockSleepDeadline(runtime.lock, &runtime.wake, deadline, THREAD_UNINT);
             }
-            uint64_t wokeAt = uptimeMs();
-            if (wokeAt > sleepStart + delay + 1500) {
-                // mach_absolute_time advances across s2idle retention; shift active
-                // command timestamps by the suspended interval so neither UCSI nor
-                // battery queries falsely time out or quarantine across sleep.
-                uint64_t slept = wokeAt - sleepStart;
-                if (session.deadline) session.deadline += slept;
-                asleep += slept;
+            if (const uint64_t slept = sleptMs()) {
                 session.model.wake(slept);
                 Sm8750ChargeContract &c = session.contract;
-                if (c.sent_ms) c.sent_ms += slept;
-                if (c.command_ms) c.command_ms += slept;
-                if (c.poll_ms) c.poll_ms += slept;
-                if (c.notify_ms) c.notify_ms += slept;
-                if (c.reset_ms) c.reset_ms += slept;
                 if (ready && c.quarantined) {
                     sm8750_contract_link(&c, true);
                     c.connector = ERHAI_UCSI_CONNECTOR;
