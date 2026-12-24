@@ -452,7 +452,7 @@ static void fairness()
     CHECK(rig.ran.size()==11 && std::find(rig.ran.begin(),rig.ran.end(),1u)-rig.ran.begin()<=2);
 }
 
-/* While the desktop is at work, the others share one place on the ring and take turns at it. */
+/* While the desktop is at work, the others share one place on their ring and take turns at it. */
 static void desktop()
 {
     using std::chrono::milliseconds;
@@ -463,9 +463,9 @@ static void desktop()
     std::vector<GpuQueueCreated> queues;
     for(uint32_t i=0;i<3;++i)queues.push_back(heavy.queue());
     for(uint32_t i=0;i<6;++i)heavy.submit(queues[i/2].handle,{{heavy.ib(100+i)}});
-    CHECK(rig.onRing()==2);
+    CHECK(rig.onRing(A830Rings::High)==1 && rig.onRing(A830Rings::Low)==1);
     server.submit(sq.handle,{{server.ib(2)}});
-    CHECK(rig.onRing()==3);
+    CHECK(rig.onRing(A830Rings::High)==2);
     /* The desktop never pauses. Each of the others' jobs still gets its time, and leaves the desktop nine times as much. */
     const uint64_t end=now()+UINT64_C(20000000000);
     uint64_t ran=0;
@@ -482,7 +482,7 @@ static void desktop()
     }
     Tags order;
     std::copy_if(rig.ran.begin(),rig.ran.end(),std::back_inserter(order),[](uint32_t tag) {return tag>=100;});
-    CHECK((order==Tags{100,102,104,101,103,105}) && rig.ran[2]==2);
+    CHECK((order==Tags{100,102,104,101,103,105}) && rig.ran[1]==2);
     rig.run();
     /* The desktop is idle again. */
     std::this_thread::sleep_for(milliseconds(40));
@@ -510,19 +510,45 @@ static void awaited()
     CHECK(rig.onRing()==2);
     server.submit(sq.handle,{{server.ib(2)},{{read.handle,GpuSurfaceRead,0}}});
     rig.run();
-    CHECK(rig.ran.size()==10 && (Tags(rig.ran.begin(),rig.ran.begin()+7)==Tags{1,100,10,11,12,13,2}));
+    CHECK(rig.ran.size()==10 && (Tags(rig.ran.begin(),rig.ran.begin()+6)==Tags{1,10,11,12,13,2}));
 
-    /* Still so when all of it was on the ring and a recovery brings it back. */
-    heavy.submit(hq.handle,{{heavy.ib(200)}});
-    CHECK(rig.step());
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));   /* the next of the others' waits for much longer than this test takes */
-    rig.interrupt();
+    /* What is on the others' ring already stays there, until a recovery brings it back. */
+    rig.pause_at=15;
     app.submit(q.handle,{{app.ib(15)},{{written.handle,GpuSurfaceWrite,0}}});
-    server.submit(sq.handle,{{server.ib(3)},{{read.handle,GpuSurfaceRead,0}}});
-    CHECK(rig.onRing()==2);
-    rig.recover(false);
     rig.run();
-    CHECK(rig.ran.size()==13 && rig.ran[11]==15 && rig.ran[12]==3);
+    server.submit(sq.handle,{{server.ib(3)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(!rig.onRing(A830Rings::High) && rig.onRing(A830Rings::Low)==1);
+    rig.recover(false);
+    CHECK(rig.onRing(A830Rings::High)==2);
+    rig.run();
+    CHECK(rig.ran.size()==12 && rig.ran[10]==15 && rig.ran[11]==3);
+}
+
+/* The desktop's job goes in the middle of another's, unless it needs what that one makes. A queue's jobs stay in order on two rings, too. */
+static void across()
+{
+    Rig rig;
+    Client app(rig,"app"),server(rig,"server",true);
+    Rig::surface(1,Page,{&app.task,&server.task});
+    const auto written=app.import(1),read=server.import(1);
+    const auto q=app.queue(),sq=server.queue(),other=server.queue();
+    rig.settle();
+    rig.pause_at=10;
+    app.submit(q.handle,{{app.ib(10)},{{written.handle,GpuSurfaceWrite,0}}});
+    rig.run();
+    server.submit(sq.handle,{{server.ib(1)},{{read.handle,GpuSurfaceRead,0}}});
+    app.submit(q.handle,{{app.ib(11)},{{written.handle,GpuSurfaceWrite,0}}});
+    server.submit(sq.handle,{{server.ib(2)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(!rig.onRing(A830Rings::High));
+    server.submit(other.handle,{{server.ib(3)}});
+    CHECK(rig.onRing(A830Rings::High)==1 && rig.step());
+    CHECK(rig.ran==Tags{3});
+    rig.interrupt();
+    CHECK(rig.step() && !rig.onRing(A830Rings::High));
+    rig.interrupt();
+    CHECK(rig.onRing(A830Rings::High)==3);             /* what follows one of its own ring's jobs need not wait for it */
+    rig.run();
+    CHECK((rig.ran==Tags{3,10,1,11,2}));
 }
 
 /* The governor hears of a job when the GPU gets it, whoever let it go. */
@@ -963,7 +989,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
     recovery();lostWriters();asleep();recovering();refusals();clocks();switching();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");

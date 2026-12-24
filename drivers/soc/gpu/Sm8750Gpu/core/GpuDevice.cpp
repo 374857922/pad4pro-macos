@@ -189,7 +189,7 @@ IOReturn GpuDevice::createEvent(GpuConnection *c,GpuTimeline *shared,uint64_t in
     *out={};
     GpuTimeline *t=shared;
     if(t)t->retain();
-    else if((t=new GpuTimeline))t->value=t->promised=initial;
+    else if((t=new GpuTimeline))t->value=initial;
     else return kIOReturnNoMemory;
     IOReturn status;
     {

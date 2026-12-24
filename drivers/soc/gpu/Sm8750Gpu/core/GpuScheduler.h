@@ -2,7 +2,6 @@
 #ifndef GPU_SCHEDULER_H
 #define GPU_SCHEDULER_H
 #include "GpuTimeline.h"
-#include "A830Rings.h"
 struct GpuConnection;
 struct GpuSurface;
 
@@ -37,12 +36,12 @@ struct GpuJob {
 inline void GpuJobList::add(GpuJob *job) {job->next=nullptr;*last=job;last=&job->next;}
 inline GpuJob *GpuJobList::pop() {GpuJob *job=first;if(job && !(first=job->next))last=&first;return job;}
 
-/* Which job of the line goes on the ring next, and what is done. The ring runs jobs one after another with the caches flushed between them,
- * so a job whose turn waits for work already on the ring may follow it there. */
+/* Which job of the line goes on a ring next, and what is done. The desktop's jobs and what they wait for go on the ring that can interrupt
+ * the other; nobody can ask for it. A ring runs jobs one after another with the caches flushed between them. */
 class GpuScheduler final {
 public:
     enum : size_t {MaxIbs=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)};
-    /* A queue's next job waits in software while two of its jobs are on the ring: one runs, one is ready behind it, and a process that
+    /* A queue's next job waits in software while two of its jobs are on the rings: one runs, one is ready behind it, and a process that
      * submits many stands in front of everyone else's work with no more than that. */
     enum : unsigned {RingDepth=2};
     /* While the desktop is at work, everybody else together has one job on the ring, so its next frame waits for no more than that. The GPU
@@ -54,12 +53,15 @@ public:
     bool init(A830Rings *);
     void add(GpuJob *,bool desktop);
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
-    /* Puts every job that can run on the ring; placed: whether there was one. The GPU is held awake. */
+    /* Puts every job that can run on its ring; placed: whether there was one. The GPU is held awake. */
     IOReturn place(bool *placed);
     void halt(bool halted) {halted_=halted;}
-    /* Any context, the fence interrupt's included: publishes what the ring finished; whether that was anything. */
+    /* Any context, the fence interrupt's included: publishes what the rings finished; whether that was anything. */
     bool complete();
-    bool running() const {return __atomic_load_n(&running_.first,__ATOMIC_RELAXED)!=nullptr;}
+    bool running() const
+    {
+        return __atomic_load_n(&lanes_[0].running.first,__ATOMIC_RELAXED) || __atomic_load_n(&lanes_[1].running.first,__ATOMIC_RELAXED);
+    }
     GpuJob *takeDone();
     /* False when the timeline has moved on since. */
     bool ran(const GpuMoment &,GpuRun *);
@@ -71,22 +73,24 @@ public:
 
 private:
     A830Rings *rings_=nullptr;
-    NativeAdrenoRing *ring_=nullptr;
+    /* A ring's jobs, in its order; since when it has had any; its fence at the last look, for the trace. */
+    struct Lane {GpuJobList running;uint64_t busy_since=0;uint32_t seen=0;};
+    static unsigned ringOf(const GpuJob *job) {return job->rank==GpuJob::Rest?A830Rings::Low:A830Rings::High;}
     GpuSpin completion_;
     GpuJobList pending_;                               /* the line */
-    GpuJobList running_,done_;                         /* under completion_; running_ in ring order */
-    uint64_t busy_since_=0,ended_=0;                   /* under completion_; ended_: when the last job did */
-    uint32_t desktop_=0,rest_=0;                       /* the desktop's jobs in the line and on the ring; the rest's on the ring */
+    Lane lanes_[A830Rings::Count];                     /* under completion_, as the next two */
+    GpuJobList done_;
+    uint64_t ended_=0;                                 /* when the last of the rest's jobs did */
+    uint32_t desktop_=0,rest_=0;                       /* the desktop's jobs in the line and on its ring; the rest's on theirs */
     uint64_t desktop_at_=0;                            /* when the desktop's last job came */
     uint64_t rest_after_=0;                            /* written under completion_ */
-    uint64_t placed_=0;                                /* jobs put on the ring */
+    uint64_t placed_=0;                                /* jobs put on the rings */
     bool halted_=false;
-    uint32_t seen_=0;                                  /* the ring's fence at the last look, for the trace */
     uint32_t words_[MaxIbs*4]{};
     bool runnable(GpuJob *);
     bool restMayGo(bool *in_turn) const;
     void hurry(GpuJob *);
     IOReturn emit(GpuJob *);
-    void finish(GpuJob *);
+    void finish(GpuJob *,const Lane &);
 };
 #endif
