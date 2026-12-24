@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -326,6 +327,14 @@ class SessionProxy(unittest.TestCase):
         self.assertEqual([line.split()[:2] for line in self.proxy.lines], [
             ['HEAD', 'http://captive.apple.com/hotspot-detect.html'], ['CONNECT', 'release.example:443'],
             ['CONNECT', 'updates.cdn-apple.com:443'], ['CONNECT', 'wkms-public.apple.com:443']])
+
+    def test_the_clock_counts_the_age_of_a_cached_answer(self):
+        reply = mock.MagicMock(headers={'Date': 'Thu, 24 Dec 2026 03:38:31 GMT', 'Age': '40291'})
+        reply.__enter__.return_value = reply
+        with mock.patch('urllib.request.urlopen', return_value=reply), mock.patch('time.clock_settime') as settime, \
+                mock.patch('time.time', return_value=0):
+            erhai_net().set_clock()
+        settime.assert_called_once_with(time.CLOCK_REALTIME, 1798123802)
 
     def test_an_empty_field_takes_the_proxy_away(self):
         self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')

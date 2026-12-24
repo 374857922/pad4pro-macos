@@ -165,11 +165,12 @@ def set_clock():
     request = urllib.request.Request('http://captive.apple.com/hotspot-detect.html', method='HEAD')
     try:
         with urllib.request.urlopen(request, timeout=10) as reply:
-            stamp = email.utils.parsedate_to_datetime(reply.headers['Date'])
+            # A cache answers with the date of its copy, days old, and says how old it is.
+            now = email.utils.parsedate_to_datetime(reply.headers['Date']).timestamp() + int(reply.headers.get('Age', 0))
+        if abs(now - time.time()) > 60:
+            time.clock_settime(time.CLOCK_REALTIME, now)
     except (OSError, TypeError, ValueError, http.client.HTTPException):
-        return
-    if abs(stamp.timestamp() - time.time()) > 60:
-        subprocess.run(['date', '-u', '-s', stamp.strftime('%Y-%m-%d %H:%M:%S')], stdout=subprocess.DEVNULL)
+        pass
 
 
 def main():
