@@ -1018,6 +1018,7 @@ HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 # with a pin is a git object store fetched with that commit; one without is set by a host that has it, as that of a
 # release does.
 INPUTS = {
+    'APFSPROGS': {'pin': ('pins/image-tools.lock.toml', 'apfsprogs'), 'about': 'a git store of the apfsprogs commit'},
     'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of TurnipMetal's Mesa commit"},
     'MACOS_SHARED_CACHE': {'about': 'the directory of dyld_shared_cache_arm64e in the macOS this project installs'},
     'METAL_DRIVER': {'about': 'TurnipMetal as tools/build-support/metal_driver.py links it from the tested commit'},
@@ -1071,10 +1072,11 @@ def fetch_input(rev, name, pin):
     present = subprocess.run(['git', '-C', store, 'cat-file', '-e', entry['commit'] + '^{commit}'],
                              capture_output=True).returncode == 0
     if not present:
-        done = subprocess.run(['git', '-C', store, 'fetch', '-q', '--depth', '1', '--no-tags', entry['url'],
-                               entry['commit']], capture_output=True, text=True, errors='replace')
+        url = entry.get('url') or entry['git']
+        done = subprocess.run(['git', '-C', store, 'fetch', '-q', '--depth', '1', '--no-tags', url, entry['commit']],
+                              capture_output=True, text=True, errors='replace')
         if done.returncode:
-            raise RuntimeError(f'git fetch {entry["url"]} {entry["commit"]}: {done.stderr.strip()}')
+            raise RuntimeError(f'git fetch {url} {entry["commit"]}: {done.stderr.strip()}')
     return str(store)
 
 

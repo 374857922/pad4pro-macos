@@ -349,14 +349,27 @@ def zero_runs(data, bits):
         position += run
 
 
+def without(runs, held):
+    """RUNS less the blocks of HELD, both (start, count) in block order."""
+    for start, count in runs:
+        end = start + count
+        for first, length in held:
+            if first < end and start < first + length:
+                if start < first:
+                    yield start, first - start
+                start = first + length
+        if start < end:
+            yield start, end - start
+
+
 class Transaction:
     """The next checkpoint of the container read through SOURCE (read()). Changes are collected, not written: put() objects,
     copy() file data, free() blocks; commit() lays out the checkpoint and returns what to write (writes), apart from what
     commits it (the checkpoint superblock and block 0's copy). XID_FLOOR: the transaction id must exceed it (the objects moved
-    in keep theirs)."""
+    in keep theirs). HELD: runs of free blocks in block order that hold something else until the commit: nothing is placed there."""
 
-    def __init__(self, source, xid_floor=0):
-        self.source = source
+    def __init__(self, source, xid_floor=0, held=()):
+        self.source, self.held = source, held
         block0 = object_block(source.read([0])[0], 0, OBJECT_TYPE_NXSB)
         self.desc_blocks, self.data_blocks = struct.unpack_from('<II', block0, NX_DESC_BLOCKS)
         self.desc_base, self.data_base = struct.unpack_from('<qq', block0, NX_DESC_BASE)
@@ -424,11 +437,18 @@ class Transaction:
 
     @property
     def bitmaps(self):
-        """The chunk bitmaps, read when first wanted: a chunk without one is all free."""
+        """The chunk bitmaps, read when first wanted: a chunk without one is all free. They must agree with the space manager's
+        counts, as apfsck requires: what is placed in a block wrongly read as free overwrites a file."""
         if self._bitmaps is None:
-            addresses = [self.chunk(c)[4] for c in range(len(self.chunks))]
-            maps = self.source.read([a for a in addresses if a])
-            self._bitmaps = [bytearray(maps[a]) if a else bytearray(PAGE) for a in addresses]
+            chunks = [self.chunk(c) for c in range(len(self.chunks))]
+            maps = self.source.read([address for *_, address in chunks if address])
+            self._bitmaps = [bytearray(maps[address]) if address else bytearray(PAGE) for *_, address in chunks]
+            for (_, start, count, free, _), bitmap in zip(chunks, self._bitmaps):
+                found = sum(n for _, n in zero_runs(bitmap, count))
+                if found != free:
+                    raise SystemExit(f'the container counts {free} free blocks from block {start} on and its bitmap has {found}')
+            if (total := sum(free for *_, free, _ in chunks)) != u64(self.sm, SM_DEV_FREE):
+                raise SystemExit(f'the container counts {u64(self.sm, SM_DEV_FREE)} free blocks and its chunks {total}')
         return self._bitmaps
 
     def sm16(self, field, index):
@@ -473,6 +493,10 @@ class Transaction:
         return oid
 
     def free_runs(self):
+        """The runs of free blocks that are not held, in block order."""
+        return without(self.unused_runs(), self.held)
+
+    def unused_runs(self):
         """The runs of free blocks, in block order, joined across chunks."""
         run = None
         for c in range(len(self.chunks)):
@@ -771,21 +795,26 @@ def add_volumes(image, specs, grow_to=None, group_with=None):
     print(f'{len(specs)} volumes added in checkpoint {txn.xid}, {len(txn.writes) + 2} blocks written')
 
 
-def replace_volumes(target, sources):
-    """A transaction of the container read through TARGET that puts each volume of SOURCES {slot index: Volume read with its
-    file-system tree} in that slot in place of the volume there, which is freed; the slot keeps its object id. The volumes the
-    replaced ones held stay where they are. Returns the Transaction, not yet committed."""
-    floor = max(volume.max_xid() for volume in sources.values())
-    txn = Transaction(target, xid_floor=floor)
-    current = {index: (oid, block, apsb) for index, oid, block, apsb in txn.volumes()}
-    if txn.reaping({current[index][0] for index in sources}):
+def replaceable(txn, slots):
+    """{slot index: (object id, Volume)} of the volumes in SLOTS of TXN's container; refused when they cannot be replaced."""
+    current = {index: (oid, block, apsb) for index, oid, block, apsb in txn.volumes() if index in slots}
+    if txn.reaping({oid for oid, _, _ in current.values()}):
         raise SystemExit('the container\'s reaper is still deleting objects of the volumes to replace: start macOS once and '
                          'let it finish')
-    old = {index: Volume(target, current[index][1], current[index][2]) for index in sources}
+    return {index: (oid, Volume(txn.source, block, apsb)) for index, (oid, block, apsb) in current.items()}
+
+
+def replace_volumes(target, sources, held=()):
+    """A transaction of the container read through TARGET that puts each volume of SOURCES {slot index: Volume read with its
+    file-system tree} in that slot in place of the volume there, which is freed; the slot keeps its object id. The other volumes
+    stay where they are, and nothing is placed in the runs HELD. Returns the Transaction, not yet committed."""
+    floor = max(volume.max_xid() for volume in sources.values())
+    txn = Transaction(target, xid_floor=floor, held=held)
+    old = replaceable(txn, sources)
     next_oid = u64(txn.sb, NX_NEXT_OID)
     for index, volume in sorted(sources.items()):
-        next_oid = move_volume(volume, txn, index, current[index][0], next_oid)
-        txn.free(old[index].runs())
+        next_oid = move_volume(volume, txn, index, old[index][0], next_oid)
+        txn.free(old[index][1].runs())
     struct.pack_into('<Q', txn.sb, NX_NEXT_OID, next_oid)
     return txn
 

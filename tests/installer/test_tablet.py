@@ -226,6 +226,8 @@ class FakeShell(LocalSerial):
                 t.sysfs()
                 t.events.append(('table', 'gpt'))
             return ''
+        if words[0] == 'cat':
+            return self.read(words[1]).decode()
         if words[0] == 'sha256sum':
             return host.sha(self.read(words[1])) + '  ' + words[1]
         if words[0] == 'if' and '-f' in words:
@@ -290,7 +292,7 @@ class FakeAssembly:
         esp = out / 'esp'
         for rel, data in [('EFI/DARWIN/BOOT.BIN', b'payload ' + version.encode()),
                           ('EFI/DARWIN/VERSION', json.dumps(dict(MACOS, version=version, disk_bytes=1)).encode()),
-                          (main.SCAN + '/disk.json', json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=SYSTEM)]))).encode()),
+                          (main.SCAN + '/disk.json', json.dumps(dict(main=dict(volumes=[dict(index=0, role=1, uuid=SYSTEM)]))).encode()),
                           (main.SCAN + '/root-inventory.json', json.dumps(dict(records=RECORDS)).encode()),
                           ('EFI/UniXNU/UniXNU.efi', b'unixnu ' + version.encode()),
                           ('EFI/BOOT/BOOTAA64.EFI', b'loader')] + (

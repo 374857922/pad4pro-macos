@@ -441,7 +441,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ### 用 update 升级
 
-`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`）和平板更新要用的系统扫描结果，必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同、卷不同）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
+`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`）和平板更新要用的系统扫描结果，必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同，或者 System、Preboot 卷不在这一版更换的位置）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
 
 换系统要用带系统盘的安装包 `bundle-<布局>`，容器里要有新系统那么大的空闲空间（约 20 GiB），主机上要有安装包里 `disk.sparse` 那么大的空间。`tools/build bundle` 加 `--update-only` 输出的 `update-<布局>` 不含系统盘，只能更新同一个系统的启动组件。平板进 fastboot，先预览：
 
@@ -459,14 +459,14 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 | 内容 | 升级时 |
 | --- | --- |
-| System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间并读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
-| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
+| System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间，它的元数据和存储位图读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
+| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，新的再换上来；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
 | ESP 上的 `VERSION`、`Ext4Dxe.efi`、`EFI/DARWIN/scan/`（系统扫描结果） | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
-被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令：在换完系统、写 ESP 之前断的，它再换一次系统，接着写完 ESP；在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
+被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令。新的 ESP 文件在切换系统之前就以 `.NEW` 放在旧文件旁边；切换之后断的，下一次 `update` 找到它们，只需改名。在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
 
 `--reinstall-system` 即使系统与安装包相同也换掉 System 卷和 Preboot 卷，保留 Data 卷，用于修复。
 
@@ -474,7 +474,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 **含 Linux 的布局**：启动守卫的计数从 0.14.0 起存在 `macos_nvram` 分区，Ubuntu 里的 `boot-switch` 要跟着更新，否则 Ubuntu 连续开两次后会停在启动菜单。升级后在平板的 Ubuntu 里取得同一版本的源码，执行 `sudo apt install gcc python3`，再在源码目录执行 `sudo tools/boot-switch/linux/install`。
 
-**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到 macOS 版本相同的旧版本，用它的安装包再运行一次 `update`，保留 Data 卷。不支持换回更老的 macOS 版本：新系统用过的 Data 卷可能与旧系统不兼容，要全新安装。
+**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到旧版本，用它的安装包再运行一次 `update`：保留 Data 卷，旧版本的 macOS 不同时连 macOS 一起换回去。新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开。
 
 ### 只重装 macOS
 
@@ -539,7 +539,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
   ```
 
   它启动 RAM 安装环境，打印当前分区表，检查内存表，然后回到 fastboot。
-- 刚升级完出的问题：用旧安装包再运行一次 `update`（只限系统盘相同的版本之间）。
+- 刚升级完出的问题：用旧版本的安装包再运行一次 `update`。
 - 回到原厂 Android：见[恢复 Android](#从电脑恢复-android)，会清空数据。
 - 重新安装：按[安装](#从电脑安装)重来，用新的 `--work`，会清空数据。
 
@@ -694,7 +694,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 | 信息 | 含义 | 怎么办 |
 | --- | --- | --- |
-| `the installed system disk is laid out otherwise than this one …: install anew`、`the installed system disk has … pages …: install anew` | 新版本的系统盘布局与已装的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
+| `the installed system disk has no System and Preboot volume in slots …: install anew`、`the installed system disk has … pages …: install anew` | 已装系统盘的布局与这一版能更换的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
 | `The installed system is not this bundle's and an update bundle carries none` | 新版本带来另一个系统，而 `update-<布局>` 不含系统盘 | 改用安装包 `bundle-<布局>` |
 | `not enough free space in the container` | Data 卷剩下的空闲空间不够放新系统 | 在 macOS 里腾出空间，或只重装 macOS |
 | `macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建 |

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import zlib
@@ -349,8 +350,14 @@ class FakeSerial:
         test = re.fullmatch(r'if \[ -f (\S+) \]; then echo present; fi', command)
         if test:
             return 'present' if test[1] in self.files else ''
-        for src, dst in re.findall(r'cp (\S+) (\S+)\.NEW && sync && mv \2\.NEW \2', command):
-            self.files[dst] = self.files[src]
+        for name, *paths in (shlex.split(simple) for simple in command.split(' && ')):
+            if name in ('cp', 'mv'):
+                self.files[paths[1]] = self.files[paths[0]] if name == 'cp' else self.files.pop(paths[0])
+            elif name == 'rm':
+                for path in paths[1:]:
+                    self.files.pop(path, None)
+        if command.startswith('cat '):
+            return self.files[command.removeprefix('cat ')].decode()
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
         elif command.startswith('sgdisk --set-alignment='):
@@ -376,8 +383,6 @@ class FakeSerial:
             return 'No problems found. 1230 free sectors available.'
         elif command.endswith('done < /run/blocks | sha256sum'):
             return FakeSystem.readback + '  -'
-        elif command.startswith('rm -f /run/esp/'):
-            self.files.pop(shlex.split(command)[2], None)
         elif command.startswith('sha256sum '):
             path = shlex.split(command)[1]
             name = path.removeprefix('/dev/disk/by-partlabel/')
@@ -412,7 +417,7 @@ class FakeSystem:
     def __init__(self, installer):
         if FakeSystem.refusal:
             raise ValueError(FakeSystem.refusal)
-        self.image = installer.file('disk') if 'disk' in installer.manifest['files'] else None
+        self.disk = installer.file('disk') if 'disk' in installer.manifest['files'] else None
         self.installed = {0: 'OLD-SYSTEM' if FakeSystem.changed else 'SYSTEM', 2: 'PREBOOT'}
         self.new = {0: 'SYSTEM', 2: 'PREBOOT'}
         installer.blocks_read = 3
@@ -423,15 +428,12 @@ class FakeSystem:
     def differs(self):
         return self.installed != self.new
 
-    def replace(self, partition_bytes):
+    def replace(self):
         plan = dict(installed=self.installed, new=self.new, xid=(7, 8), metadata_blocks=2, data_blocks=3, freed_blocks=5,
                     preboot_writers=['linux-apfs'])
-
-        def write(destination):
-            for name in main.system_disk.UPDATE_IMAGES:
-                (destination / name).write_bytes(name.encode())
-            return dict(plan, bitmap_blocks=1, pages=5, check=([1, 2, 9], FakeSystem.written))
-        return plan, write
+        return plan, types.SimpleNamespace(STEPS=main.system_disk.StoreUpdate.STEPS, pages=5, bitmap=[1],
+                                           check=([1, 2, 9], FakeSystem.written),
+                                           image=lambda step, path, partition_bytes: path.write_bytes(step.encode()))
 
 
 class FakeFastboot:
@@ -1729,7 +1731,7 @@ class Acceptance(unittest.TestCase):
                 elif case == 'identity':
                     app.channel.project_id = 'other'
                 elif case in ('layout', 'exit failure'):
-                    FakeSystem.refusal = 'the installed system disk is laid out otherwise than this one: install anew'
+                    FakeSystem.refusal = 'the installed system disk has no System and Preboot volume in slots [0, 2]: install anew'
                 else:
                     FakeSystem.refusal = None
                 if case == 'exit failure':
@@ -2370,7 +2372,7 @@ class Acceptance(unittest.TestCase):
                         app.channel.files[f'/run/esp/{main.SCAN}/{name}'] = app.file(role).read_bytes()
                     self.run_app(app)
                     self.assertEqual([c for c in app.channel.commands if c.startswith('UPLOAD ')],
-                                     ['UPLOAD /run/BOOT.BIN.NEW', 'UPLOAD /run/VERSION.NEW'])
+                                     ['UPLOAD /run/BOOT.BIN', 'UPLOAD /run/VERSION'])
                     self.assertEqual(app.channel.files['/run/esp/' + identity.FILE], INSTALLED_IDENTITY)
                     self.assertEqual(app.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
                     self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
@@ -2743,6 +2745,42 @@ class Acceptance(unittest.TestCase):
             self.run_app(app)
         self.assertEqual([Path(c[-1]).name for c in app.fb.commands if 'flash' in c], ['pages.sparse', 'bitmap.sparse'])
         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'], b'older payload')
+
+    def test_an_update_goes_on_from_the_files_staged_before_its_commit(self):
+        FakeSystem.changed = True
+        volumes = lambda system: json.dumps(dict(main=dict(volumes=[   # noqa: E731
+            dict(index=0, uuid=system), dict(index=2, uuid='PREBOOT')]))).encode()
+        for role, data in (('scan_disk', volumes('SYSTEM')), ('version', b'{"root_code_sha256": "%s"}' % (b'c' * 64))):
+            (self.bundle / role).write_bytes(data)
+            self.manifest['files'][role].update(bytes=len(data), sha256=sha(data))
+        (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
+        app = self.app(action='update', apply=True)
+        files = app.channel.files
+        files[f'/run/esp/{main.SCAN}/disk.json'] = volumes('OLD-SYSTEM')
+        files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'] = b'older payload'
+        flash = app.fb.flash
+
+        def cut(name, path):
+            if path.name == 'copy.sparse':
+                raise KeyboardInterrupt
+            flash(name, path)
+        app.fb.flash = cut
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_app(app)
+        managed = {f'/run/esp/{rel}': app.file(role).read_bytes() for role, rel, _ in main.ESP_FILES if role != 'ext4_dxe'}
+        self.assertEqual({path: files[path + '.NEW'] for path in managed}, managed)
+        self.assertEqual((files['/run/esp/EFI/DARWIN/BOOT.BIN'], files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN']),
+                         (b'old payload', b'older payload'))
+        # The next update, of a bundle without a system disk, finds the new system on the disk and its files staged.
+        FakeSystem.changed = False
+        again = self.app(action='update', apply=True, bundle=self.update_bundle(self.bundle))
+        again.channel.files = files
+        again.channel.version = dict(version='test-old', root_code_sha256='d' * 64)
+        self.run_app(again)
+        self.assertFalse([c for c in again.fb.commands if 'flash' in c])
+        managed['/run/esp/EFI/DARWIN/VERSION'] = again.file('version').read_bytes()
+        self.assertEqual({path: files[path] for path in managed}, managed)
+        self.assertFalse([path for path in files if path.endswith('.NEW')])
 
     def test_a_bundle_takes_the_inventory_of_its_own_disk(self):
         inventory = runpy.run_path(str(REPO / 'tools/installer-pack'))['inventory']
