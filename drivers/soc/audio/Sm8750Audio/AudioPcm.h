@@ -44,6 +44,8 @@ typedef struct Sm8750PcmDisplay {
     uint32_t serial;
     char vendor[4], name[14];    /* EDID's; the name may be empty */
 } Sm8750PcmDisplay;
+/* The one there is and its transport, or null. */
+const Sm8750PcmTransport *sm8750_pcm_display(Sm8750PcmDisplay *display);
 /* 0 not tried, 1 transport set, 2 family loaded, 3 classes linked, 4 published; negative: failed there. */
 int sm8750_audio_devices_stage(void);
 
