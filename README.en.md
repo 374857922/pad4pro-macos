@@ -71,7 +71,7 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz by default with 90 Hz and 144 Hz to choose in the Displays pane of System Settings, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt, once it is [turned on](docs/FAQ.en.md#what-if-the-stylus-does-not-write) in Terminal after each start; charges the stylus while it is attached to the tablet |
@@ -94,7 +94,7 @@ All captured on the tablet; click one to enlarge it.
 | :---: | --- | --- |
 | ✅ | Battery and charging | Battery level, with low-battery warnings and automatic sleep before the battery runs out; SUPERVOOC chargers (up to 80 W) and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Low Power Mode | When turned on in System Settings, both CPU clusters run at up to about 2.4 GHz (the prime cluster about 2.25 GHz) and the GPU at up to 342 MHz |
-| 🟡 | Sleep and wake | Deep sleep, with the chip's core power domain off; the display and its link are powered off in sleep; Wi‑Fi reconnects after wake; closing the cover turns the screen off. Only the power key wakes the tablet from sleep; wakes scheduled by the system do not fire yet |
+| 🟡 | Sleep and wake | Deep sleep, with the chip's core power domain off; the display and its link are powered off in sleep; Wi‑Fi reconnects after wake; closing the keyboard cover puts the tablet to sleep. The power key, opening the cover, plugging in a charger, and a time scheduled by an app or `pmset` wake it; the system does not update data in the background during sleep |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
 
 ### Audio and video
@@ -107,7 +107,7 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
 
-**Roadmap**: scheduled wake; external displays.
+**Roadmap**: external displays.
 
 ## Install
 

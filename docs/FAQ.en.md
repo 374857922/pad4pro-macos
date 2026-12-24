@@ -109,13 +109,13 @@ Not available:
 
 Known limitations:
 
-- Only the power key wakes the tablet from sleep; wakes scheduled by the system do not happen yet.
+- The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
 - Some USB-C docks and wired keyboards or mice can trigger a hardware reset (#13).
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
-Planned, roughly in this order and without a committed version: scheduled wake; external displays.
+Planned, roughly in this order and without a committed version: external displays.
 
 ## Why does AirDrop fail between devices using the same Apple Account
 
