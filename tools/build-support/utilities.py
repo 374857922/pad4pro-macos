@@ -19,7 +19,8 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus', 'Applications/ErhaiPen.app/Contents/MacOS/ErhaiPen',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
-            'usr/local/libexec/erhai-osk', 'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-thermald',
+            'usr/local/libexec/erhai-osk', 'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard',
+            'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
@@ -31,6 +32,10 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Applications/ErhaiStatus.app/Contents/Resources/zh-Hant.lproj/Localizable.strings',
                     'Applications/ErhaiPen.app/Contents/Info.plist',
                     'Applications/ErhaiPen.app/Contents/_CodeSignature/CodeResources',
+                    'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/Info.plist',
+                    'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/_CodeSignature/CodeResources',
+                    'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/Resources/en.lproj/InfoPlist.strings',
+                    'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
                     'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',

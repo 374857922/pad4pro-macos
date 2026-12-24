@@ -70,7 +70,7 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
                          ('/private/var/db/com.apple.xpc.launchd', tmp / 'db'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                         ('"$root"/usr/local/bin/* "$root"/Applications/*', ''),
+                         ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', ''),
                          ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
             assert str(old) in text, old
             text = text.replace(str(old), str(new))
@@ -146,7 +146,7 @@ def boot(tmp, build):
                      ('/System/Library/Templates/Data', tmp / 'template'), ('/System/Volumes/Data', tmp / 'data'),
                      ('/private/var/db/erhai-data-template', tmp / 'stamp'), ('/usr/share/firmlinks', tmp / 'firmlinks'),
                      ('/opt/erhai/share/disabled-jobs', tmp / 'jobs'), ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                     ('"$root"/usr/local/bin/* "$root"/Applications/*', '')]:
+                     ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', '')]:
         assert str(old) in text, old
         text = text.replace(str(old), str(new))
     for tool in ('/usr/bin/grep', '/usr/bin/find', '/usr/bin/sort', '/usr/bin/readlink', '/usr/bin/sed', '/usr/bin/tr', '/bin/cat',
@@ -166,6 +166,23 @@ def tree(root, files):
             path.mkdir()
         else:
             path.write_text(text)
+
+
+class Links(unittest.TestCase):
+    def test_links_follow_the_list_and_a_program_that_is_gone_loses_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'root'
+            keyboard, gone, mine = (root / 'Library/Input Methods' / name for name in ('Ours.app', 'Gone.app', 'Mine.app'))
+            tree(root, {'opt/erhai/Applications/Ours.app/x': '', 'Library/Input Methods/Mine.app/x': 'the user\'s'})
+            gone.symlink_to('/opt/erhai/Applications/Gone.app')
+            (Path(tmp) / 'list').write_text('Library/Input Methods/Ours.app\topt/erhai/Applications/Ours.app\n')
+            text = SCRIPT.read_text()
+            for tool in ('/usr/bin/readlink', '/usr/bin/dirname', '/bin/mkdir', '/bin/ln', '/bin/rm'):
+                text = text.replace(tool, shutil.which(Path(tool).name))
+            subprocess.run(['sh', '-c', text, 'project-links', f'{tmp}/list', str(root)], check=True, capture_output=True)
+            self.assertEqual(str(keyboard.readlink()), '/opt/erhai/Applications/Ours.app')
+            self.assertFalse(gone.is_symlink())
+            self.assertTrue((mine / 'x').is_file())
 
 
 class DataTemplate(unittest.TestCase):

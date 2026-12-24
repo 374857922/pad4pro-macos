@@ -43,6 +43,7 @@ RELOCATED = (
     ('usr/local/libexec/', 'opt/erhai/libexec/', False),
     ('Library/PrivilegedHelperTools/', 'opt/erhai/libexec/', False),
     ('Applications/', 'opt/erhai/Applications/', True),
+    ('Library/Input Methods/', 'opt/erhai/Applications/', True),
     ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
     ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
     ('Library/Displays/', 'opt/erhai/share/Displays/', True),
@@ -74,14 +75,15 @@ def relocate(files, work):
                 target = new + item['path'][len(old):]
                 moved['/' + item['path']] = '/' + target
                 if link:
-                    # An application bundle is one entry: the bundle directory.
-                    parts = 2 if old == 'Applications/' else None
+                    # An application is one entry, its bundle. It cannot be a mount of its own: the system takes the root of a mount
+                    # for a volume, not for an application.
+                    parts = old.count('/') + 1 if new == 'opt/erhai/Applications/' else None
                     head = '/'.join(item['path'].split('/')[:parts])
                     links[head] = new + head[len(old):]
                 item['path'] = target
                 break
-    if any(any(c in path for c in ' \t\n') for path in links):
-        raise ValueError('relocated paths must not contain white space')
+    if any(any(c in path for c in '\t\n') for path in links):
+        raise ValueError('relocated paths must not contain a tab or a line break')
     staging = work / 'relocated'
     for index, item in enumerate(files):
         if item['volume'] != 'Project':

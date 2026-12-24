@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// erhai-osk: event-driven LaunchAgent that shows macOS's native Accessibility
-// Keyboard when neither the magnetic keyboard cover nor an external physical
-// keyboard is attached, and hides it when a physical keyboard is attached.
+// erhai-osk decides which on-screen keyboard there is, by the rules of OskPolicy.h: none beside the magnetic cover or an external
+// keyboard, else ErhaiTouchKeyboard, and the system's Accessibility Keyboard at the login window, on the lock screen and whenever
+// ErhaiTouchKeyboard cannot type.
 //
 // Runs in both LoginWindow and Aqua sessions via org.erhai.osk.plist. Event-driven, with zero polling:
 //   - ErhaiKeyboard's "erhai-keyboard-attached" property (kIOMessageServicePropertyChange)
-//   - External keyboard IOHIDDevice arrival/termination (PrimaryUsage 0x01/0x06)
+//   - IOHIDDevice arrival/termination: external keyboards (PrimaryUsage 0x01/0x06) and ErhaiTouchKeyboard's
 //   - Universal Access's Assistive Control settings change, also posted when the user closes the keyboard
+//   - The screen locking and unlocking
 //
 // Diagnostics:
 //   erhai-osk --probe | --once | --stderr
+#import <Carbon/Carbon.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOMessage.h>
@@ -40,6 +43,10 @@ _Static_assert(ERHAI_OSK_HID_PAGE_GENERIC_DESKTOP == kHIDPage_GenericDesktop &&
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
 
+// Exported by HIToolbox. TISEnableInputSource asks the user for an input method that is not the system's; option 2 enables it
+// directly (macOS 27.3, TSMEnableInputSourceWithOptions).
+extern OSStatus TISEnableInputSourceWithOptions(TISInputSourceRef source, uint32_t options);
+
 typedef Boolean (*UABoolGetFn)(void);
 typedef void (*UAVirtualKeyboardSetFn)(Boolean enabled,
                                        Boolean dwell,
@@ -52,7 +59,6 @@ typedef struct {
     UABoolGetFn isEnabled;
     UAVirtualKeyboardSetFn setEnabled;
     UABoolGetFn switchControlEnabled;
-    UABoolGetFn outsideLoginWindow;
     char error[160];
 } UaBackend;
 
@@ -65,13 +71,14 @@ typedef struct {
     char ioClass[128];
     char transport[64];
     char product[128];
+    char serial[16];
 } ExternalKeyboard;
 
 static os_log_t gLog;
 static bool gStderr = false;
 static bool gRunning = false;
 static UaBackend gUa;
-static ErhaiOskPolicy gPolicy;
+static enum ErhaiOskState gSystemWanted = ERHAI_OSK_LEAVE;
 
 static IONotificationPortRef gPort = NULL;
 static io_iterator_t gCoverMatchIter = 0;
@@ -84,6 +91,8 @@ static io_iterator_t gHidTermIter = 0;
 enum { kMaxExternalKeyboards = 32 };
 static ExternalKeyboard gExternals[kMaxExternalKeyboards];
 static unsigned gExternalCount = 0;
+static uint64_t gTouchKeyboard = 0;  // registry ID of its HID device
+static bool gLocked = false;
 
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void note(const char *fmt, ...) {
@@ -114,7 +123,6 @@ static bool loadUaBackend(void) {
         gUa.isEnabled = isEn;
         gUa.setEnabled = setEn;
         gUa.switchControlEnabled = (UABoolGetFn)dlsym(handle, "UASwitchControlIsEnabled");
-        gUa.outsideLoginWindow = (UABoolGetFn)dlsym(handle, "UAIsRunningOutsideLoginWindowSession");
         return true;
     }
     snprintf(gUa.error, sizeof(gUa.error),
@@ -122,10 +130,8 @@ static bool loadUaBackend(void) {
     return false;
 }
 
-static const char *sessionName(void) {
-    if (!gUa.outsideLoginWindow) return "unknown";
-    return gUa.outsideLoginWindow() ? "aqua" : "loginwindow";
-}
+// launchd runs an agent of the login window as root and one of a desktop as its user.
+static bool atLoginWindow(void) { return geteuid() == 0; }
 
 static bool readBoolProperty(io_service_t service, CFStringRef key, bool *out) {
     if (!service) return false;
@@ -229,6 +235,7 @@ static void inspectHidDevice(io_service_t service, ExternalKeyboard *info, bool 
     readUint32Property(service, CFSTR(kIOHIDProductIDKey), &info->productId);
     readStringProperty(service, CFSTR(kIOHIDTransportKey), true, info->transport, sizeof(info->transport));
     readStringProperty(service, CFSTR(kIOHIDProductKey), false, info->product, sizeof(info->product));
+    readStringProperty(service, CFSTR(kIOHIDSerialNumberKey), false, info->serial, sizeof(info->serial));
     hidInspectUsages(service, &info->primaryUsagePage, &info->primaryUsage, hasUsage);
     bool builtIn = false;
     readBoolProperty(service, CFSTR(kIOHIDBuiltInKey), &builtIn);
@@ -238,6 +245,13 @@ static void inspectHidDevice(io_service_t service, ExternalKeyboard *info, bool 
                                                  info->transport,
                                                  info->primaryUsagePage,
                                                  info->primaryUsage);
+}
+
+// The one of this login session.
+static bool isTouchKeyboard(const ExternalKeyboard *info) {
+    char user[16];
+    snprintf(user, sizeof(user), "%u", getuid());
+    return strcmp(info->product, TOUCH_KEYBOARD_PRODUCT) == 0 && strcmp(info->serial, user) == 0;
 }
 
 static bool addExternalKeyboard(const ExternalKeyboard *info) {
@@ -272,30 +286,45 @@ static void refreshCoverAttached(void) {
     }
 }
 
+static ErhaiOskFacts facts(void) {
+    return (ErhaiOskFacts){
+        .switchControl = gUa.switchControlEnabled && gUa.switchControlEnabled(),
+        .keyboard = gCoverAttached || gExternalCount > 0,
+        .loginOrLocked = gLocked || atLoginWindow(),
+        .touchKeyboard = gTouchKeyboard != 0,
+    };
+}
+
+static const char *stateName(enum ErhaiOskState state) {
+    return state == ERHAI_OSK_ON ? "on" : state == ERHAI_OSK_OFF ? "off" : "leave";
+}
+
+static void setTouchKeyboard(bool on) {
+    NSDictionary *ours = @{(__bridge id)kTISPropertyBundleID: @TOUCH_KEYBOARD_ID};
+    NSArray *sources = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)ours, true));
+    if (!sources.count && on) {
+        const OSStatus error = TISRegisterInputSource((__bridge CFURLRef)[NSURL fileURLWithPath:@TOUCH_KEYBOARD_APP]);
+        if (error) note("registering %s: %d", TOUCH_KEYBOARD_APP, (int)error);
+        sources = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)ours, true));
+    }
+    TISInputSourceRef source = (__bridge TISInputSourceRef)sources.firstObject;
+    if (!source || CFBooleanGetValue(TISGetInputSourceProperty(source, kTISPropertyInputSourceIsSelected)) == on) return;
+    OSStatus error = on ? TISEnableInputSourceWithOptions(source, 2) : TISDeselectInputSource(source);
+    if (on && !error) error = TISSelectInputSource(source);
+    note("touch keyboard %s: %d", on ? "on" : "off", (int)error);
+}
+
 static void reconcile(const char *trigger) {
     if (!gUa.ready) return;
-    const bool enabled = gUa.isEnabled() != false;
-    const bool switchControl = gUa.switchControlEnabled ? (gUa.switchControlEnabled() != false) : false;
-    const ErhaiOskDecision d = erhai_osk_evaluate(&gPolicy, gCoverAttached, gExternalCount, enabled, switchControl);
+    const ErhaiOskFacts now = facts();
+    const ErhaiOskTarget target = erhai_osk_target(now);
+    if (target.touch != ERHAI_OSK_LEAVE) setTouchKeyboard(target.touch == ERHAI_OSK_ON);
 
-    if (d.action == ERHAI_OSK_SHOW) {
-        gUa.setEnabled(true, false, true, true);
-        const bool after = gUa.isEnabled() != false;
-        note("trigger=%s cover=%d ext=%u -> SHOW (%s) enabled=%d->%d",
-             trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
-             enabled ? 1 : 0, after ? 1 : 0);
-    } else if (d.action == ERHAI_OSK_HIDE) {
-        gUa.setEnabled(false, false, true, true);
-        const bool after = gUa.isEnabled() != false;
-        note("trigger=%s cover=%d ext=%u -> HIDE (%s) enabled=%d->%d",
-             trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
-             enabled ? 1 : 0, after ? 1 : 0);
-    } else if (strcmp(trigger, "startup") == 0 ||
-               strcmp(d.reason, "switch-control-active") == 0) {
-        note("trigger=%s cover=%d ext=%u -> NONE (%s) switch=%d enabled=%d",
-             trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
-             switchControl ? 1 : 0, enabled ? 1 : 0);
-    }
+    const bool enabled = gUa.isEnabled();
+    if (!erhai_osk_switches(&gSystemWanted, target.system, enabled)) return;
+    gUa.setEnabled(!enabled, false, true, true);
+    note("trigger=%s keyboard=%d login-or-locked=%d touch-keyboard=%d -> system keyboard %s, enabled=%d->%d", trigger, now.keyboard,
+         now.loginOrLocked, now.touchKeyboard, stateName(target.system), enabled, gUa.isEnabled());
 }
 
 static void coverInterestCallback(void *ctx, io_service_t service, natural_t messageType, void *argument) {
@@ -339,6 +368,24 @@ static void uaChangedCallback(CFNotificationCenterRef center, void *observer, CF
     if (gRunning) reconcile("ua-changed");
 }
 
+#define SCREEN_LOCKED CFSTR("com.apple.screenIsLocked")
+#define SCREEN_UNLOCKED CFSTR("com.apple.screenIsUnlocked")
+
+static void lockCallback(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object,
+                         CFDictionaryRef userInfo) {
+    (void)center;
+    (void)observer;
+    (void)object;
+    (void)userInfo;
+    gLocked = CFEqual(name, SCREEN_LOCKED);
+    reconcile(gLocked ? "locked" : "unlocked");
+}
+
+static void readLocked(void) {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    gLocked = [session[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
 static void drainCoverIterator(io_iterator_t iterator, bool notifyReconcile) {
     bool foundNew = false;
     for (io_service_t s; (s = IOIteratorNext(iterator));) {
@@ -367,6 +414,10 @@ static void drainHidMatched(io_iterator_t iterator, bool notifyReconcile) {
         bool isExternal = false;
         inspectHidDevice(s, &info, NULL, &isExternal);
         IOObjectRelease(s);
+        if (isTouchKeyboard(&info)) {
+            gTouchKeyboard = info.regId;
+            changed = true;
+        }
         if (isExternal && addExternalKeyboard(&info)) {
             note("external keyboard added: reg=%#llx class=%s vid=%#06x pid=%#06x primary=%u/%u transport=%s product=%s (total=%u)",
                  (unsigned long long)info.regId, info.ioClass, info.vendorId, info.productId,
@@ -384,6 +435,10 @@ static void drainHidTerminated(io_iterator_t iterator, bool notifyReconcile) {
         uint64_t regId = 0;
         IORegistryEntryGetRegistryEntryID(s, &regId);
         IOObjectRelease(s);
+        if (regId == gTouchKeyboard) {
+            gTouchKeyboard = 0;
+            changed = true;
+        }
         ExternalKeyboard removed;
         if (removeExternalKeyboard(regId, &removed)) {
             note("external keyboard removed: reg=%#llx class=%s vid=%#06x pid=%#06x (total=%u)",
@@ -407,6 +462,8 @@ static void hidTerminatedCallback(void *ctx, io_iterator_t iterator) {
 static void scanSnapshot(bool verboseProbe) {
     gCoverAttached = false;
     gExternalCount = 0;
+    gTouchKeyboard = 0;
+    readLocked();
 
     io_service_t cover = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(COVER_SERVICE));
     bool coverFound = false;
@@ -418,7 +475,7 @@ static void scanSnapshot(bool verboseProbe) {
 
     if (verboseProbe) {
         printf("erhai-osk --probe\n");
-        printf("  session: %s\n", sessionName());
+        printf("  session: %s\n", atLoginWindow() ? "loginwindow" : "aqua");
         printf("  backend: %s\n", gUa.ready ? gUa.library : gUa.error);
         if (gUa.ready) {
             printf("  osk: enabled=%d switch-control=%d\n",
@@ -437,6 +494,7 @@ static void scanSnapshot(bool verboseProbe) {
             inspectHidDevice(s, &info, verboseProbe ? &hasUsage : NULL, &isExternal);
             IOObjectRelease(s);
             if (isExternal) addExternalKeyboard(&info);
+            if (isTouchKeyboard(&info)) gTouchKeyboard = info.regId;
             if (verboseProbe && hasUsage) {
                 printf("    reg=%#llx class=%s vid=%#06x pid=%#06x primary=%u/%u transport=%s product=\"%s\" external=%s\n",
                        (unsigned long long)info.regId, info.ioClass, info.vendorId, info.productId,
@@ -449,15 +507,11 @@ static void scanSnapshot(bool verboseProbe) {
     }
 
     if (verboseProbe) {
-        ErhaiOskPolicy preview;
-        erhai_osk_init(&preview);
-        const bool enabled = gUa.ready ? (gUa.isEnabled() != false) : false;
-        const bool switchControl = (gUa.ready && gUa.switchControlEnabled) ? (gUa.switchControlEnabled() != false) : false;
-        const ErhaiOskDecision d = erhai_osk_evaluate(&preview, gCoverAttached, gExternalCount, enabled, switchControl);
-        const char *act = d.action == ERHAI_OSK_SHOW ? "show" : d.action == ERHAI_OSK_HIDE ? "hide" : "none";
+        const ErhaiOskFacts now = facts();
+        const ErhaiOskTarget target = erhai_osk_target(now);
         printf("  external-keyboards: %u\n", gExternalCount);
-        printf("  decision: %s (reason=%s has-keyboard=%d)\n",
-               act, d.reason, d.hasKeyboard ? 1 : 0);
+        printf("  login-or-locked=%d touch-keyboard=%d\n", now.loginOrLocked, now.touchKeyboard);
+        printf("  target: touch=%s system=%s\n", stateName(target.touch), stateName(target.system));
     }
 }
 
@@ -487,7 +541,6 @@ int main(int argc, char **argv) {
             return doOnce ? 1 : 0;
         }
 
-        erhai_osk_init(&gPolicy);
         if (doOnce) {
             scanSnapshot(false);
             reconcile("startup");
@@ -521,10 +574,16 @@ int main(int argc, char **argv) {
 
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, uaChangedCallback, UA_CHANGED,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        // The state after the observers, so that no change falls between the two.
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, lockCallback, SCREEN_LOCKED,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, lockCallback, SCREEN_UNLOCKED,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        readLocked();
 
         gRunning = true;
-        note("started (session=%s cover=%d ext=%u)",
-             sessionName(), gCoverAttached ? 1 : 0, gExternalCount);
+        note("started (session=%s cover=%d ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
+             atLoginWindow() ? "loginwindow" : "aqua", gCoverAttached, gExternalCount, gTouchKeyboard != 0, gLocked, gUa.isEnabled());
         reconcile("startup");
         // The distributed center delivers on the main run loop, which also drains the main queue.
         CFRunLoopRun();

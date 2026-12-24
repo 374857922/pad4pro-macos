@@ -834,6 +834,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(len(r0), 64)
         self.assertIn('usr/local/libexec/erhai-osk', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.osk.plist', util['REQUIRED'])
+        self.assertIn('Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard', util['BINARIES'])
         self.assertIn('usr/local/libexec/erhai-panel-rate', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.panel-rate.plist', util['REQUIRED'])
         self.assertIn('usr/local/libexec/erhai-thermald', util['BINARIES'])
@@ -858,6 +859,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/torch/erhai-torch.c',
             'userland/usb-shell/sm8750-usb-shell.c',
             'userland/osk/erhai-osk.m',
+            'userland/osk/TouchKeyboard.m',
             'userland/thermald/erhai-thermald.m',
             'userland/thermald/build.py',
             'userland/bt-probe/erhai-bt-probe.m',

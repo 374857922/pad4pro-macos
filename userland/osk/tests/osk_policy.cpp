@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests for erhai-osk automatic Accessibility Keyboard policy and HID keyboard classification.
+// Host tests for the choice of the on-screen keyboard and HID keyboard classification.
 #include "../OskPolicy.h"
 #include <cassert>
 #include <cstdio>
-#include <cstring>
 
 static void testDeviceClassification() {
     // Non-keyboard HID devices and boundary usages are ignored.
@@ -46,100 +45,48 @@ static void testDeviceClassification() {
     assert(erhai_osk_is_external_keyboard(false, 0x22d9, 0x3869, "BluetoothLowEnergy", 1u, 6u));
 }
 
-static void testStartupAndCoverTransitions() {
-    // Boot with cover attached and seeded OSK enabled -> hides OSK immediately.
-    ErhaiOskPolicy p;
-    erhai_osk_init(&p);
-    ErhaiOskDecision d = erhai_osk_evaluate(&p, true, 0, true, false);
-    assert(d.action == ERHAI_OSK_HIDE && d.hasKeyboard);
-    assert(std::strcmp(d.reason, "startup-keyboard-present") == 0);
-
-    // Duplicate attached notification does not override manual user toggle (user opened OSK manually).
-    d = erhai_osk_evaluate(&p, true, 0, true, false);
-    assert(d.action == ERHAI_OSK_NONE && std::strcmp(d.reason, "unchanged") == 0);
-
-    // Cover detaches while OSK is currently off -> shows OSK.
-    d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW && !d.hasKeyboard);
-    assert(std::strcmp(d.reason, "keyboard-removed") == 0);
-
-    // Closed by the user with no physical keyboard -> shown again (the only way to type, also at the login window).
-    d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW && !d.hasKeyboard);
-    assert(std::strcmp(d.reason, "closed-without-keyboard") == 0);
-
-    // The OSK reported on again after that -> nothing to do.
-    d = erhai_osk_evaluate(&p, false, 0, true, false);
-    assert(d.action == ERHAI_OSK_NONE && std::strcmp(d.reason, "unchanged") == 0);
-
-    // Cover re-attaches while OSK is on -> hides OSK.
-    d = erhai_osk_evaluate(&p, true, 0, true, false);
-    assert(d.action == ERHAI_OSK_HIDE && d.hasKeyboard);
-    assert(std::strcmp(d.reason, "keyboard-present") == 0);
-
-    // Boot with no cover and OSK off -> shows OSK on startup.
-    erhai_osk_init(&p);
-    d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW && !d.hasKeyboard);
-    assert(std::strcmp(d.reason, "startup-no-keyboard") == 0);
-
-    // Boot with no cover and OSK already on -> leaves it alone.
-    erhai_osk_init(&p);
-    d = erhai_osk_evaluate(&p, false, 0, true, false);
-    assert(d.action == ERHAI_OSK_NONE && !d.hasKeyboard);
-    assert(std::strcmp(d.reason, "startup-already-shown") == 0);
+static void testRules() {
+    // Every row of the rules, with each of the facts a row does not look at both ways.
+    for (unsigned bits = 0; bits < 16; ++bits) {
+        const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4, touchKeyboard = bits & 8;
+        ErhaiOskTarget want;
+        if (switchControl) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
+        else if (keyboard) want = {ERHAI_OSK_OFF, ERHAI_OSK_OFF};
+        else if (loginOrLocked) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_ON};
+        else if (touchKeyboard) want = {ERHAI_OSK_ON, ERHAI_OSK_OFF};
+        else want = {ERHAI_OSK_ON, ERHAI_OSK_ON};
+        const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, loginOrLocked, touchKeyboard});
+        assert(target.touch == want.touch && target.system == want.system);
+    }
 }
 
-static void testExternalKeyboardInteraction() {
-    ErhaiOskPolicy p;
-    erhai_osk_init(&p);
+// The system's keyboard through SEQUENCE: what is wanted, whether the keyboard is on, whether it has to be switched.
+struct Step {
+    ErhaiOskState wanted;
+    bool enabled, switches;
+};
 
-    // Start detached with no external keyboard -> OSK shown.
-    ErhaiOskDecision d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW);
-
-    // Plug in USB keyboard -> hides OSK.
-    d = erhai_osk_evaluate(&p, false, 1, true, false);
-    assert(d.action == ERHAI_OSK_HIDE && d.hasKeyboard);
-
-    // Attach cover while USB keyboard is still plugged -> still has keyboard, no-op.
-    d = erhai_osk_evaluate(&p, true, 1, false, false);
-    assert(d.action == ERHAI_OSK_NONE && d.hasKeyboard);
-
-    // Detach cover while USB keyboard remains plugged -> stays hidden!
-    d = erhai_osk_evaluate(&p, false, 1, false, false);
-    assert(d.action == ERHAI_OSK_NONE && d.hasKeyboard);
-
-    // With a keyboard, closing the OSK and opening it by hand are both left alone.
-    d = erhai_osk_evaluate(&p, false, 1, true, false);
-    assert(d.action == ERHAI_OSK_NONE && d.hasKeyboard);
-    d = erhai_osk_evaluate(&p, false, 1, false, false);
-    assert(d.action == ERHAI_OSK_NONE && d.hasKeyboard);
-
-    // Unplug USB keyboard with cover detached -> shows OSK.
-    d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW && !d.hasKeyboard);
-}
-
-static void testSwitchControl() {
-    // Switch Control must never be clobbered on startup, attach, or detach.
-    ErhaiOskPolicy p;
-    erhai_osk_init(&p);
-    ErhaiOskDecision d = erhai_osk_evaluate(&p, false, 0, false, true);
-    assert(d.action == ERHAI_OSK_NONE && std::strcmp(d.reason, "switch-control-active") == 0);
-    d = erhai_osk_evaluate(&p, true, 0, true, true);
-    assert(d.action == ERHAI_OSK_NONE && std::strcmp(d.reason, "switch-control-active") == 0);
-
-    // Once Switch Control is turned off, subsequent keyboard transitions resume normal OSK handling.
-    d = erhai_osk_evaluate(&p, false, 0, false, false);
-    assert(d.action == ERHAI_OSK_SHOW && std::strcmp(d.reason, "keyboard-removed") == 0);
+static void testSystemKeyboard() {
+    const Step sequence[] = {
+        {ERHAI_OSK_OFF, true, true},      // at startup with a keyboard attached, still on from the last session
+        {ERHAI_OSK_OFF, true, false},     // the user opened it
+        {ERHAI_OSK_OFF, false, false},    // and closed it
+        {ERHAI_OSK_ON, false, true},      // the only way to type
+        {ERHAI_OSK_ON, true, false},
+        {ERHAI_OSK_ON, false, true},      // the user closed it: it comes back
+        {ERHAI_OSK_OFF, true, true},      // the touch keyboard or a real one is there
+        {ERHAI_OSK_LEAVE, false, false},  // Switch Control is on
+        {ERHAI_OSK_LEAVE, true, false},
+        {ERHAI_OSK_ON, false, true},
+    };
+    ErhaiOskState last = ERHAI_OSK_LEAVE;
+    for (const Step &step : sequence) assert(erhai_osk_switches(&last, step.wanted, step.enabled) == step.switches);
 }
 
 int main() {
     testDeviceClassification();
-    testStartupAndCoverTransitions();
-    testExternalKeyboardInteraction();
-    testSwitchControl();
+    testRules();
+    testSystemKeyboard();
     std::puts("osk policy PASS");
     return 0;
 }
