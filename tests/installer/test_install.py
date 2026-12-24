@@ -1905,6 +1905,125 @@ class Acceptance(unittest.TestCase):
         backup, = (timeout.work / 'update-backup').glob('*/boot_a.img')
         self.assertEqual(backup.read_bytes(), live_before)
 
+    def rehook_bundle(self, layout='android-macos'):
+        """A bundle whose board UEFI is not the installed one, with a RAM installer sealed as installer-build seals it."""
+        bundle, manifest = self.make_bundle(layout, self.root / 'bundle-rehook')
+        other_shim = make_arm64_image(b'other-bootshim', size=4096, image_size=4096, efi_stub=False)
+        (bundle / 'uefi_esp').write_bytes(HOOK['write_v2_boot'](
+            other_shim, b'', HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000), b'', 0, (0xA8000000, 0, 0, 0)))
+        HOOK['seal_boot_image'](
+            HOOK['write_v2_boot'](make_arm64_image(b'installer'), b'', make_arm64_image(b'dtb'),
+                                  b'rdinit=/init ' + main.INSTALLER_MARK, 0, (0xA8000000, 0, 0, 0)),
+            BOOT_BYTES, None, AVBTOOL, bundle / 'installer')
+        (bundle / 'version').write_text(json.dumps(dict(version='test-new', root_code_sha256=manifest['root_code_sha256'])))
+        for role in ('uefi_esp', 'installer', 'version'):
+            data = (bundle / role).read_bytes()
+            manifest['files'][role].update(bytes=len(data), sha256=sha(data))
+        (bundle / 'install.json').write_text(json.dumps(manifest))
+        return bundle
+
+    def cut_update(self, bundle, name, at, part=0):
+        """An update cut off when PART of the image it writes to boot_a AT 'park' or 'write' is there, or as the trial starts."""
+        app = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        app.args.work = app.work = self.root / name
+        run, writes = app.fb.run, []
+
+        def cut(*args):
+            if args[0] == 'boot' and at == 'trial' and Path(args[1]).name == 'boot-target.img':
+                raise subprocess.CalledProcessError(1, 'fastboot')
+            if 'flash' in args and args[-2] == 'boot_a':
+                writes.append(args)
+                if len(writes) == dict(park=1, write=2).get(at):
+                    data, live = Path(args[-1]).read_bytes(), app.channel.live['boot_a']
+                    end = int(len(data) * part)
+                    app.channel.live['boot_a'] = data[:end] + live[end:]
+                    raise subprocess.CalledProcessError(1, 'fastboot')
+            return run(*args)
+
+        with patch.object(app.fb, 'run', cut), patch.object(main.time, 'strftime', return_value='20260101T000000Z'), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.run_app(app)
+        return app
+
+    def again(self, cut, bundle, work=None):
+        """The same update run again on the tablet CUT left."""
+        app = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        app.args.work = app.work = work or cut.work
+        app.channel.live, app.channel.files, app.channel.guard = dict(cut.channel.live), dict(cut.channel.files), cut.channel.guard
+        app.channel.version = json.loads(app.channel.files['/run/esp/EFI/DARWIN/VERSION'])
+        return app
+
+    @both_formats
+    def test_update_goes_on_after_it_was_cut_off_with_boot_a_in_hand(self):
+        bundle = self.rehook_bundle()
+        esp = '/run/esp/EFI/'
+        whole = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        installed = whole.channel.live['boot_a']
+        whole.args.work = whole.work = self.root / 'whole'
+        self.run_app(whole)
+        for at, part, goes_on in (('park', 0, False), ('park', .5, True), ('trial', 0, True), ('write', 0, True),
+                                  ('write', .5, True), ('write', 1, False)):
+            with self.subTest(at=at, part=part):
+                cut = self.cut_update(bundle, f'cut {at} {part}', at, part)
+                self.assertEqual(main.TRIAL_BOOT_ARGS in cut.channel.files[esp + 'UniXNU/unixnu.toml'].decode(), at == 'trial')
+                again = self.again(cut, bundle)
+                self.run_app(again)
+                self.assertEqual(again.channel.live['boot_a'], whole.channel.live['boot_a'])
+                for file, data in (('UniXNU/unixnu.toml', b'# customized unixnu.toml\n'),
+                                   ('DARWIN/BOOT.BIN', whole.file('payload').read_bytes()),
+                                   ('DARWIN/BOOT.PREV.BIN', b'old payload'), ('UniXNU/UniXNU.prev.efi', b'old unixnu efi')):
+                    self.assertEqual(again.channel.files[esp + file], data, file)
+                first = min((cut.work / 'update-backup').iterdir())
+                self.assertEqual((first / 'boot_a.img').read_bytes(), installed)
+                self.assertEqual((first / 'BOOT.BIN').read_bytes(), b'old payload')
+                self.assertEqual((first / 'unixnu.toml').read_bytes(), b'# customized unixnu.toml\n')
+                self.assertEqual(f'going on from {first}' in self.log.getvalue(), goes_on)
+                self.assertEqual(again.fb.trial_boots, part != 1)
+
+    @both_formats
+    def test_a_resumed_update_that_fails_puts_back_what_was_there_before_the_first(self):
+        bundle = self.rehook_bundle()
+        for name, code in (('same system', 'c' * 64), ('replaced system', 'd' * 64)):
+            with self.subTest(case=name):
+                cut = self.cut_update(bundle, name, 'trial')
+                backup, = (cut.work / 'update-backup').iterdir()
+                (backup / 'VERSION').write_text(json.dumps(dict(root_code_sha256=code)))
+                again = self.again(cut, bundle)
+                again.channel.trial_boot_mode = 'xnu_hang'
+                with self.assertRaisesRegex(ValueError, 'the system was replaced' if code[0] == 'd' else 'were rolled back'):
+                    self.run_app(again)
+                self.assertEqual(again.channel.live['boot_a'], self.hooked_android_boot)
+                self.assertEqual(again.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'],
+                                 again.file('payload').read_bytes() if code[0] == 'd' else b'old payload')
+                self.assertEqual(again.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
+
+    @both_formats
+    def test_update_refuses_an_unfinished_boot_a_without_this_tablets_backup(self):
+        bundle = self.rehook_bundle()
+        for name, at in (('parked', 'trial'), ('part written', 'write')):
+            cut = self.cut_update(bundle, name, at, .5)
+            backup, = (cut.work / 'update-backup').iterdir()
+            record = json.loads((backup / 'backup.json').read_text())
+            for case, other in (('another tablet', dict(serial='OTHER')), ('another disk', dict(disk_guid='OTHER')),
+                                ('no record', None), ('another directory', None)):
+                with self.subTest(boot_a=name, case=case):
+                    (backup / 'backup.json').write_text(json.dumps(record | (other or {})))
+                    if case == 'no record':
+                        (backup / 'backup.json').unlink()
+                    again = self.again(cut, bundle, self.root / 'elsewhere' if case == 'another directory' else None)
+                    with self.assertRaisesRegex(ValueError, 'has no boot_a of this tablet(.|\n)*flash boot_a EARLIER_WORK/update-b'):
+                        self.run_app(again)
+                    self.assertFalse(self.writes(again))
+
+            # As the refusal says: the saved boot_a written back, then update; the menu of a trial goes.
+            cut.channel.live['boot_a'] = (backup / 'boot_a.img').read_bytes()
+            again = self.again(cut, bundle, self.root / f'by hand {name}')
+            self.run_app(again)
+            self.assertEqual(again.channel.live['boot_a'], (again.work / 'boot-target.img').read_bytes())
+            self.assertEqual(again.channel.files['/run/esp/' + main.MENU].decode(),
+                             menu_config.generate_unixnu_toml(('android', 'macos'), board_config=self.board_toml)
+                             if at == 'trial' else '# customized unixnu.toml\n')
+
     def test_256gb_and_custom_android_linux_allocations(self):
         from layout import DISK_PRESETS
         s512, s256 = DISK_PRESETS[512], DISK_PRESETS[256]

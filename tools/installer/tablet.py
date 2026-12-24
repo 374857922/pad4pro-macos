@@ -638,7 +638,7 @@ class TabletInstaller(main.Installer):
             installed = None
         return Same()
 
-    def update_boot(self, boot_target, backup, backed_up, replace, has_toml, esp_device, expected_boot):
+    def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
         """boot_a re-hooked for this release, sealed with the boot version of the boot_a it replaces; on a failed write,
         boot_a and the ESP files as they were."""
         sealed = runpy.run_path(str(main.HOOK_TOOL))['seal_boot_version'](

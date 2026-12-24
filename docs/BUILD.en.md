@@ -466,7 +466,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
 | Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
-The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops after replacing the system but before the ESP, run the same command again: it finds the new system in place and finishes the ESP.
+The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops midway, run the same command again. Stopped after replacing the system but before the ESP, it finds the new system in place and finishes the ESP. Stopped while replacing `boot_a`, which then holds the RAM installer or part of an image, it takes the previous `boot_a` from the backup in the same `--work` and finishes. With another `--work` it refuses and prints how to write the backup back.
 
 `--reinstall-system` replaces the System and Preboot volumes even when they are the bundle's, keeping the Data volume: a repair.
 
@@ -524,7 +524,7 @@ Nearly every recovery needs the backups the installer left on the computer. Find
 | `backup/android/` | The three stock Android boot partitions | Restoring Android; `--android-backup` for later reinstallations of layouts without Linux |
 | `install-state.json` | How far the installation got | `resume` after an interruption |
 | `identity/IDENTITY.BIN` | The identity generated for this tablet | Record |
-| `update-backup/<time>/` | The ESP files before each upgrade, and a replaced `boot_a.img` | Going back after an upgrade |
+| `update-backup/<time>/` | The ESP files before each upgrade; when `boot_a` was replaced, the previous `boot_a.img` and its record, `backup.json` | Going on after an interrupted upgrade; going back after an upgrade |
 
 Keep the whole `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its `installer.img`). These backups hold only the partition table and the boot partitions, not your files. Slot B is not a fallback.
 

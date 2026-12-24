@@ -466,7 +466,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
-被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。如果在换完系统、写 ESP 之前中断，再运行一次同样的命令：它发现新系统已就位，接着写完 ESP。
+被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令：在换完系统、写 ESP 之前断的，它发现新系统已就位，接着写完 ESP；在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
 
 `--reinstall-system` 即使系统与安装包相同也换掉 System 卷和 Preboot 卷，保留 Data 卷，用于修复。
 
@@ -524,7 +524,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；以后在没有 Linux 的布局上重装时作 `--android-backup` |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后 `resume` |
 | `identity/IDENTITY.BIN` | 安装时为这台平板生成的身份 | 记录 |
-| `update-backup/<时间>/` | 每次升级前的 ESP 文件，以及换过的 `boot_a.img` | 升级后出问题时回退 |
+| `update-backup/<时间>/` | 每次升级前的 ESP 文件；换过 `boot_a` 的，还有原来的 `boot_a.img` 和它的记录 `backup.json` | 升级中断后接着做；升级后出问题时回退 |
 
 请保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用其中的 `installer.img`）。这些备份只有分区表和启动分区，不含你的文件。B 槽不是回退方案。
 
