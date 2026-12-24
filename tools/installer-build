@@ -607,7 +607,7 @@ def main():
         jobs = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
-            boot_bytes=build['boot_board']()['boot_bytes'], jobs=int(jobs), revision=revision(),
+            boot_bytes=build['board']()['boot']['stage0']['boot_bytes'], jobs=int(jobs), revision=revision(),
             sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or
             runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))

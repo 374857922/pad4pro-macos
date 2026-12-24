@@ -35,7 +35,7 @@ board = build['board_files']()
 build['boot_arguments'].__globals__['wifi_country'] = lambda output: 'CN'
 hook = runpy.run_path(sys.argv[1] + '/tools/boot-hook.py')
 print(json.dumps({
-    'groups': build['driver_groups'](), 'keys': build['driver_versions'](), 'boot': build['boot_board'](),
+    'groups': build['driver_groups'](), 'keys': build['driver_versions'](),
     'kernel': build['kernel_version'](), 'stage0': build['stage0_version'](),
     'stage0 to bootloader': build['stage0_version'](build['stage0_bootloader_flags']()),
     'firmware': build['firmware_version'](True),
