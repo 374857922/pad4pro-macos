@@ -83,7 +83,7 @@ class BoardDirectory(unittest.TestCase):
         self.assertEqual(found['lamp'], '/board/drivers/lamp/compile.py')
         self.assertIn('BOARD_DIR=/board/board', found['docker'])
         arguments = dict(a.partition('=')[::2] for a in found['arguments'])
-        self.assertEqual((arguments['sm8750-sleep-wake'], arguments['sm8750-policy-lid']), ('0x1', '0'))
+        self.assertEqual((arguments['sm8750-sleep-wake'], arguments['sm8750-policy-lid']), ('0x5', '0'))
         self.assertEqual(found['boot chain'], {'sdam_offset': 0, 'sdam_stage_offset': 0})
         self.assertIsNone(found['device tree'])
         for name in ('sm8750-rtc', 'sm8750-rtc-sdam-offset', 'erhai-reset-cause-sdam', 'erhai-panic-record', 'sm8750-sleep-hall-gpio',

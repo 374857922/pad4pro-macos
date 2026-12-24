@@ -13,6 +13,7 @@
 #include "PumpLink.h"
 #include "PenLink.h"
 #include "UsbcWake.h"
+#include <Sm8750PowerContract.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
@@ -868,6 +869,7 @@ static void worker(void *, wait_result_t) {
             usbcWake.notify();
             IOLockLock(runtime.lock);
         }
+        bool plugged = false;
         if (!runtime.count && !runtime.wake) {
             uint64_t deadline;
             unsigned delay = !ready ? 1000 : session.contract.stage != Sm8750ContractIdle ? 100 : 1000;
@@ -910,10 +912,13 @@ static void worker(void *, wait_result_t) {
                 session.refresh = 0;
                 session.slowRefresh = 0;
                 session.contractRefresh = 0;
+                plugged = !strcmp(sm8750_s2idle_reason_name(sm8750_s2idle_last_reason()), "usb");
             }
         }
         runtime.wake = false;
         IOLockUnlock(runtime.lock);
+        // A charger plugged in asleep woke the tablet, maybe with its cover closed: no sleep before charge() has decided about it.
+        if (plugged) keepAwake(true);
         if (dropped) number("DroppedMessages", dropped);
     }
 }

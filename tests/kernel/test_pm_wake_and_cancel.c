@@ -87,10 +87,39 @@ test_rtc_feed_and_final_wake(void)
 	assert(!sm8750_s2idle_rtc_is_feed(1010u, 1060u, false));
 }
 
+/* The USB-C port's status byte: a PC or charger reads 0x29, a dock we supply 0x69, an empty port 0. */
+static void
+test_usb_power_wake(void)
+{
+	struct sm8750_pm_wake b;
+	const uint32_t src = SM8750_SRC_USB;
+
+	/* A charger comes to an empty port. */
+	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, true, 0u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, false, 0x29u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == SM8750_PM_WAKE_USB);
+	/* It was there before: it leaves without a word, and comes back. */
+	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, true, 0x29u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == SM8750_PM_WAKE_USB);
+	/* A dock we supply: it is pulled, or a charger on it takes over. */
+	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, true, 0x69u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x69u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x60u) == SM8750_PM_WAKE_USB);
+	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, true, 0x69u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == SM8750_PM_WAKE_USB);
+	/* No reading before the suspend: not a source. */
+	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, false, 0u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == 0);
+}
+
 int
 main(void)
 {
 	test_pon_known_and_kbd_latch_wake();
+	test_usb_power_wake();
 	test_lid_reopen_cancel_and_consume();
 	test_rtc_feed_and_final_wake();
 	puts("test_pm_wake_and_cancel: OK");
