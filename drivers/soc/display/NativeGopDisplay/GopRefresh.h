@@ -115,6 +115,16 @@ constexpr uint64_t fenceDeadlineAbs(uint64_t nowAbs, uint64_t lastVsyncAbs, uint
     return targetVsync > marginAbs ? targetVsync - marginAbs : 0;
 }
 
+// Whether the GPU's clock follows this display's frames: of the lit ones (hz: their refresh rates, 0 for a dark one) the fastest, as
+// WindowServer keeps time with that one; the first of two equals.
+template <unsigned N> constexpr bool setsGpuClock(const uint32_t (&hz)[N], unsigned display)
+{
+    for (unsigned i = 0; i < N; ++i)
+        if (hz[i] > hz[display] || (hz[i] == hz[display] && i < display))
+            return false;
+    return hz[display] != 0;
+}
+
 // Track true panel VBlank period across a 64-frame span so intermediate interrupt latencies cancel out,
 // smoothing successive spans with a 3:1 exponential moving average.
 struct VblankPeriodTracker {

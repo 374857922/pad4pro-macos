@@ -114,6 +114,8 @@ static void unregisterNativeGopCopyThreadsSysctl()
     gCopyThreadsRegistered = false;
 }
 
+static bool gFrameTimed;     // a frame is under way whose deadline the GPU's clock follows: one at a time, also as the other display takes over
+
 // The panel's frame timeline (FrameTrace.h): swap submitted, programmed with its GPU fence, fence seen by the copy thread, flip call
 // and its latch, content counted as shown.
 static ErhaiTraceRing gDisplayTrace = {0, 16384, 0, nullptr}, gDisplayTraceIdle = {0, 1, 0, nullptr};
@@ -367,6 +369,8 @@ public:
 private:
     Sm8750DpuOutputId fOutput;   // the panel, or the display on the USB-C port
     bool isExternal() const { return fOutput == kSm8750DpuExternal; }
+    static inline NativeGopDisplay *sDisplays[2];   // by output
+    uint32_t litHz() const { return fDisplayOn && (!isExternal() || fPlugged) ? fRefreshHz : 0; }
     // The external display, the work loop's.
     Sm8750DpDisplay fExternal;
     bool fPlugged;
@@ -1073,6 +1077,7 @@ bool NativeGopDisplay::start(IOService *provider)
     setProperty("frames-shown-definition", "distinct content: DPU target latched or completed framebuffer copy; not full panel scan");
     if (isExternal() ? !startExternal() : !startPanel(provider))
         return false;
+    __atomic_store_n(&sDisplays[fOutput], this, __ATOMIC_RELEASE);
     fCopyLock = IOLockAlloc();
     fSwapWaitLock = IOLockAlloc();
     fSwapTimeline.reset();
@@ -1121,6 +1126,7 @@ bool NativeGopDisplay::start(IOService *provider)
 void NativeGopDisplay::stop(IOService *provider)
 {
     GOPLOG("stop\n");
+    __atomic_store_n(&sDisplays[fOutput], nullptr, __ATOMIC_RELEASE);
     if (fDisplayPortFound)
         fDisplayPortFound->remove();
     fDisplayPortFound = nullptr;
@@ -2871,9 +2877,17 @@ IOReturn NativeGopDisplay::waitGpu(const Job &job, uint32_t *fence)
     uint64_t marginAbs = 0;
     nanoseconds_to_absolutetime(500000ULL, &marginAbs);
     const uint64_t period = effectivePeriodAbs();
+    uint32_t lit[2] = {};
+    for (unsigned i = 0; i < 2; ++i)
+        if (const NativeGopDisplay *display = __atomic_load_n(&sDisplays[i], __ATOMIC_ACQUIRE))
+            lit[i] = display->litHz();
+    const bool timed = goprefresh::setsGpuClock(lit, fOutput) && !__atomic_exchange_n(&gFrameTimed, true, __ATOMIC_ACQUIRE);
     GpuFrame frame = {{job.base, job.overlay}, job.refresh ? start : UINT64_MAX,
-                      goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs), period, 0, 0};
+                      timed ? goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs) : 0,
+                      period, 0, 0};
     const IOReturn status = service->callPlatformFunction(fGpuFrameSymbol, false, &frame, nullptr, nullptr, nullptr);
+    if (timed)
+        __atomic_store_n(&gFrameTimed, false, __ATOMIC_RELEASE);
     *fence = frame.fence;
     if (frame.done > start) {
         uint64_t waited = 0;

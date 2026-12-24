@@ -2221,6 +2221,11 @@ static void testVsyncPacing()
     CHECK(fenceDeadlineAbs(1000000 + 125 * P, 1000000, P, M) == 1000000 + 126 * P - M);
     CHECK(fenceDeadlineAbs(100, 0, P, P + 5000) == 0);  // no underflow
 
+    // One display sets the GPU's clock: the fastest lit one, and never two or none while one is lit.
+    const struct {uint32_t hz[2]; int one;} lit[] = {{{120, 0}, 0}, {{0, 60}, 1}, {{120, 60}, 0}, {{90, 120}, 1}, {{120, 120}, 0}, {{0, 0}, -1}};
+    for (const auto &l : lit)
+        CHECK(setsGpuClock(l.hz, 0) == (l.one == 0) && setsGpuClock(l.hz, 1) == (l.one == 1));
+
     // swap_wait packing preserves 16-bit IOReturns, 24-bit swapID, options bits [6:0] and bit 31.
     const uint32_t b = packSwapWaitB(static_cast<int32_t>(0xe00002d1u), 0);
     CHECK((b & 0xffffu) == 0x02d1u && (b >> 16) == 0u);
