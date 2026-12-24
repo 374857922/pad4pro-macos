@@ -942,7 +942,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 | `status-profile.json5` | 菜单栏程序的设备描述 |
 | `uefi.patch` | 可选，打在 `firmware/erhai/uefi-erhai.patch` 之后 |
 
-板上没有的硬件，在 `board.toml` 里整节不写，在 `modules.toml` 里不列它的驱动：键盘盖（`[keyboard]`）、手写笔（`[stylus.charger]`）、电荷泵（`[power.pump]`）、合盖的霍尔传感器（`[sleep]` 的 `hall_gpio`）、USB-C 口上的显示器（`[display.external]`，它能用的两个混合器）。没有给出的 PMIC SDAM 字节既不读也不写。
+板上没有的硬件，在 `board.toml` 里整节不写，在 `modules.toml` 里不列它的驱动：键盘盖（`[keyboard]`）、手写笔（`[stylus.charger]`）、电荷泵（`[power.pump]`）、合盖的霍尔传感器（`[sleep]` 的 `hall_gpio`）、USB-C 口上的显示器（`[display.external]`，它能用的两个混合器）、启动菜单能启动的触控芯片 NT36536（`[touch]`，不写时启动菜单只用按键）。没有给出的 PMIC SDAM 字节既不读也不写。
 
 `[boot]` 的 `device_tree` 指定不含 Android 的启动镜像给引导程序哪份设备树（Android v2 头）。不写这一项，镜像用 v4 头，不带设备树，引导程序用闪存里的那份。`arguments` 列出这块板的桌面内核启动参数，替换同名的默认值，没有同名的就追加。
 

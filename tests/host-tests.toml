@@ -1103,7 +1103,7 @@ from pathlib import Path
 stage = runpy.run_path('tools/boot-stage-darwin.py')
 out = Path(sys.argv[1])
 (out / 'ErhaiBootBoard.h').write_text(stage['render_boot_board_header'](tomllib.loads(Path('boards/erhai/board.toml').read_text())))
-(out / 'TouchFirmware.h').write_text(stage['render_touch_firmware'](Path.cwd()))
+(out / 'TouchFirmware.h').write_text(stage['render_touch_firmware'](runpy.run_path('tools/board.py')))
 for name in ('Internal.h', 'Checkpoint.h', 'TouchSpiTlmm.h'):   # test_touch.c defines what ErhaiTouch.c takes from them
     (out / name).write_text('')
 PY

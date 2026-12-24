@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""tools/build --board-dir: a board outside this repository, without a keyboard cover, a pen, a charge pump, a hall
-sensor or SDAM bytes of its own, configures and links only the drivers it lists."""
+"""tools/build --board-dir: a board outside this repository, without the tablet's touch controller, a keyboard cover, a pen,
+a charge pump, a hall sensor or SDAM bytes of its own, configures and links only the drivers it lists."""
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 ERHAI = REPO / 'boards/erhai'
-ABSENT = {'keyboard', 'keyboard.layout', 'stylus.charger', 'power.pump', 'rtc', 'reset', 'sleep'}
+ABSENT = {'touch', 'keyboard', 'keyboard.layout', 'stylus.charger', 'power.pump', 'rtc', 'reset', 'sleep'}
 # How the tablet's no-Android image gets its device tree: this board says nothing.
 DEVICE_TREE = re.compile(r'(?m)^device_tree = .*\n')
 SDAM = re.compile(r'(?m)^(?:trace_sdam_offset|sdam_(?:offset|stage_offset|header_offset|header_value)) *=.*\n')

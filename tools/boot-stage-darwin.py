@@ -22,9 +22,6 @@ def render_boot_board_header(board_cfg):
     sdam_offset = stage0.get("sdam_offset", 0)
     sdam_stage_offset = stage0.get("sdam_stage_offset", 0)
     reason = boot.get("menu", {})
-    touch = board_cfg["touch"]
-    miso, mosi, clk, cs = touch["spi_pins"]
-    width, height = board_cfg["display"]["panel"]["active"]
     values = [
         ("ERHAI_SPMI_CORE", spmi["spmi-core"], "UL"),
         ("ERHAI_SPMI_CONFIG", spmi["spmi-config"], "UL"),
@@ -45,27 +42,32 @@ def render_boot_board_header(board_cfg):
         ("ERHAI_REBOOT_REASON_OFFSET", reason.get("reboot_reason_offset", 0), "U"),
         ("ERHAI_REBOOT_REASON_SHIFT", reason.get("reboot_reason_shift", 0), "U"),
         ("ERHAI_REBOOT_MODE_BOOTLOADER", reason.get("reboot_mode_bootloader", 0), "U"),
-        ("ERHAI_TOUCH_TLMM", touch["tlmm"], "UL"),
-        ("ERHAI_TOUCH_MISO_GPIO", miso, "U"),
-        ("ERHAI_TOUCH_MOSI_GPIO", mosi, "U"),
-        ("ERHAI_TOUCH_CLK_GPIO", clk, "U"),
-        ("ERHAI_TOUCH_CS_GPIO", cs, "U"),
-        ("ERHAI_TOUCH_IRQ_GPIO", touch["irq"], "U"),
-        ("ERHAI_TOUCH_SPI_MAX_HZ", touch["spi_max_hz"], "U"),
-        ("ERHAI_PANEL_WIDTH", width, "U"),
-        ("ERHAI_PANEL_HEIGHT", height, "U"),
     ]
+    if touch := board_cfg.get("touch"):
+        miso, mosi, clk, cs = touch["spi_pins"]
+        width, height = board_cfg["display"]["panel"]["active"]
+        values += [
+            ("ERHAI_TOUCH_TLMM", touch["tlmm"], "UL"),
+            ("ERHAI_TOUCH_MISO_GPIO", miso, "U"),
+            ("ERHAI_TOUCH_MOSI_GPIO", mosi, "U"),
+            ("ERHAI_TOUCH_CLK_GPIO", clk, "U"),
+            ("ERHAI_TOUCH_CS_GPIO", cs, "U"),
+            ("ERHAI_TOUCH_IRQ_GPIO", touch["irq"], "U"),
+            ("ERHAI_TOUCH_SPI_MAX_HZ", touch["spi_max_hz"], "U"),
+            ("ERHAI_PANEL_WIDTH", width, "U"),
+            ("ERHAI_PANEL_HEIGHT", height, "U"),
+        ]
     return "/* SPDX-License-Identifier: BSD-2-Clause-Patent */\n#pragma once\n" + "".join(
         f"#define {name:<30} {value:#x}{suffix}\n" for name, value, suffix in values)
 
 
-def render_touch_firmware(repo):
+def render_touch_firmware(board):
     """The NT36536 image, which the menu downloads as the system driver does: the controller has no flash."""
-    name = "novatek/nt36536-xn242.bin"
-    pin = next(f for f in tomllib.loads((repo / "pins/vendor-firmware.lock.toml").read_text())["file"] if f["path"] == name)
-    image = (repo / "firmware/vendor/erhai" / name).read_bytes()
+    name, = board["GROUPS"]["touch"]["firmware"]
+    pin = next(f for f in tomllib.loads((board["PINS"] / "vendor-firmware.lock.toml").read_text())["file"] if f["path"] == name)
+    image = (board["FIRMWARE"] / name).read_bytes()
     if hashlib.sha256(image).hexdigest() != pin["sha256"]:
-        raise ValueError(f"{name} does not match pins/vendor-firmware.lock.toml")
+        raise ValueError(f"{name} does not match vendor-firmware.lock.toml")
     rows = (",".join(map(str, image[n:n + 32])) for n in range(0, len(image), 32))
     return ("/* SPDX-License-Identifier: " + pin["license"] + " */\nSTATIC CONST UINT8 mTouchFirmware[] = {\n"
             + ",\n".join(rows) + "\n};\n")
@@ -86,9 +88,10 @@ def check_mailbox_mapping(memory_map_c, base):
 
 def main():
     repo = Path(__file__).resolve().parents[1]
+    board_files = runpy.run_path(str(repo / "tools/board.py"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path)
-    parser.add_argument("--board-config", type=Path, default=runpy.run_path(str(repo / "tools/board.py"))["TOML"])
+    parser.add_argument("--board-config", type=Path, default=board_files["TOML"])
     parser.add_argument("--esp-name", required=True, help="GPT name of the ESP that holds UniXNU.efi")
     args = parser.parse_args()
     if not re.fullmatch("[A-Za-z0-9_-]{1,35}", args.esp_name):
@@ -172,10 +175,13 @@ def main():
     shutil.copyfile(bm_src / "ErhaiBootTerminal.h", unixnu_lib / "ErhaiBootTerminal.h")
     shutil.copyfile(bm_src / "LinuxFdtTransplant.h", unixnu_lib / "LinuxFdtTransplant.h")
     shutil.copyfile(bm_src / "ErhaiBootBridge.c", unixnu_lib / "ErhaiBootBridge.c")
-    shutil.copyfile(bm_src / "ErhaiTouch.c", unixnu_lib / "ErhaiTouch.c")
-    for name in ("common/touch/TouchSpiTiming.h", "common/touch/TouchSpiTlmm.h", "board/erhai/touch/Nt36536Protocol.h"):
-        shutil.copyfile(repo / "drivers" / name, unixnu_lib / Path(name).name)
-    (unixnu_lib / "TouchFirmware.h").write_text(render_touch_firmware(repo))
+    if "touch" in board_cfg:
+        shutil.copyfile(bm_src / "ErhaiTouch.c", unixnu_lib / "ErhaiTouch.c")
+        for name in ("common/touch/TouchSpiTiming.h", "common/touch/TouchSpiTlmm.h", "board/erhai/touch/Nt36536Protocol.h"):
+            shutil.copyfile(repo / "drivers" / name, unixnu_lib / Path(name).name)
+        (unixnu_lib / "TouchFirmware.h").write_text(render_touch_firmware(board_files))
+    else:
+        shutil.copyfile(bm_src / "NoTouch.c", unixnu_lib / "ErhaiTouch.c")
     shutil.copyfile(bm_src / "PickerLogic.h", unixnu_lib / "PickerLogic.h")
     shutil.copyfile(bm_src / "UiPicker.c", unixnu_lib / "UiPicker.c")
     shutil.copyfile(bm_src / "generated/PickerAssets.h", unixnu_lib / "PickerAssets.h")

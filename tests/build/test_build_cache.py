@@ -984,6 +984,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/boot-manager').iterdir())
               if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch')),
             'firmware/boot-manager/generated/PickerAssets.h',
+            'firmware/vendor/erhai/novatek/nt36536-xn242.bin',
+            'drivers/common/touch/TouchSpiTiming.h',
+            'drivers/common/touch/TouchSpiTlmm.h',
+            'drivers/board/erhai/touch/Nt36536Protocol.h',
         ]
         for rel in shared_fw_files:
             p = repo / rel
