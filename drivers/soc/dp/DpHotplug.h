@@ -12,37 +12,20 @@ enum class DpHotplugStatus : uint8_t {
 };
 
 constexpr uint32_t kDpSinkCount = 0x200;
-constexpr size_t kDpHpdIrqBytes = 8; // DPCD 0x200–0x207
+constexpr size_t kDpSinkStatusBytes = 8;   // DPCD 0x200-0x207
 constexpr size_t kDpEdidAuxChunk = 16;
 static_assert(kEdidBlockBytes % kDpEdidAuxChunk == 0);
-constexpr unsigned kDpEdidAuxAttempts = 4, kDpEdidAuxRetryDelayUs = 400;
+// A dock pulses and drops its lock while its own output changes mode, on an SM8550 for over 1.5 s with an HDMI one: what it says in that
+// time is neither an unplug nor another display. A sink that is there and stays unlocked is trained again sooner.
+constexpr unsigned kDpSettleStepMs = 100, kDpRelockMs = 200, kDpGoneMs = 1500;
 
 constexpr unsigned dpSinkCount(uint8_t byte, uint8_t revision)
 {
   return (byte & 0x3f) | (revision >= 0x12 ? (byte & 0x80) >> 1 : 0);
 }
 
-struct DpHpdIrq {
-  unsigned sinkCount = 0;
-  uint8_t serviceVector = 0;
-  bool contentProtectionReady = false, downstreamChanged = false, linkStatusUpdated = false, linkHealthy = false;
-};
-
-inline bool parseDpHpdIrq(const uint8_t *bytes, size_t length, uint8_t revision, unsigned lanes, DpHpdIrq &irq)
-{
-  irq = {};
-  if (!bytes || length < kDpHpdIrqBytes || !validDpLaneCount(lanes)) return false;
-  irq.sinkCount = dpSinkCount(bytes[0], revision);
-  irq.serviceVector = bytes[1] & (revision >= 0x12 ? 0x7f : 0x4f);
-  irq.contentProtectionReady = bytes[0] & 0x40;
-  irq.downstreamChanged = bytes[4] & 0x40;
-  irq.linkStatusUpdated = bytes[4] & 0x80;
-  irq.linkHealthy = dp_train_detail::linkEqualized(bytes + 2, lanes);
-  return true;
-}
-
 // Io supplies the trainDpLink callbacks plus readEdid(offset, bytes, size),
-// startStream(link, timing) and teardown(). readEdid maps a linear EDID offset
+// startStream(link, timing), teardown() and wanted(), false once the port moved on. readEdid maps a linear EDID offset
 // to a complete I2C-over-AUX read; Ack promises the full chunk. teardown clears
 // adapter state after any attempted plug, including failed AUX probes and partially started streams.
 class DpHotplug {
@@ -56,32 +39,21 @@ class DpHotplug {
   const DpExternalModes &modes() const { return modes_; }
   size_t mode() const { return mode_; }   // the one streaming, an index of modes()
   const EdidInfo &edid() const { return edid_; }
-  // The service vector is diagnostic. This model handles topology and link status.
-  const DpHpdIrq &lastIrq() const { return lastIrq_; }
+  // What the sink said after the last pulse, DPCD 0x200 on.
+  const uint8_t (&sinkStatus() const)[kDpSinkStatusBytes] { return sinkStatus_; }
 
   template <typename Io>
   DpHotplugStatus hpd(Io &io, bool high, bool irq, unsigned pinLanes)
   {
     if (!high) {
       disconnect(io);
-      lastIrq_ = {};
       chosen_ = {};
       return status_;
     }
-    if (pinLanes_ != pinLanes) lastIrq_ = {};
-    if (status_ != DpHotplugStatus::Disconnected && pinLanes_ == pinLanes) {
-      bool keep = !irq;
-      if (irq && status_ == DpHotplugStatus::Active && readIrq(io)) {
-        if (caps_.hasSinkCount() && lastIrq_.sinkCount != 1) {
-          disconnect(io);
-          pinLanes_ = pinLanes;
-          return status_ = branchStatus(lastIrq_.sinkCount);
-        }
-        keep = lastIrq_.linkHealthy && !(caps_.hasSinkCount() && lastIrq_.downstreamChanged);
-      }
-      if (keep && (status_ != DpHotplugStatus::Active || pick(modes_) == mode_)) return status_;
-    }
-
+    const bool active = status_ == DpHotplugStatus::Active;
+    if (status_ != DpHotplugStatus::Disconnected && pinLanes_ == pinLanes && (!irq || (active && settled(io))) &&
+        (!active || pick(modes_) == mode_))
+      return status_;
     return restart(io, pinLanes);
   }
 
@@ -104,7 +76,7 @@ class DpHotplug {
   Sm8750DpuTiming chosen_{};
   EdidInfo edid_{};
   DpReceiverCaps caps_{};
-  DpHpdIrq lastIrq_{};
+  uint8_t sinkStatus_[kDpSinkStatusBytes]{};
 
   static constexpr DpHotplugStatus branchStatus(unsigned sinks)
   {
@@ -121,6 +93,7 @@ class DpHotplug {
     mode_ = 0;
     edid_ = {};
     caps_ = {};
+    for (uint8_t &byte : sinkStatus_) byte = 0;
     status_ = DpHotplugStatus::Disconnected;
     pinLanes_ = 0;
     if (wasActive) io.teardown();
@@ -144,13 +117,43 @@ class DpHotplug {
     return status_;
   }
 
+  // After a pulse: whether the stream stands.
   template <typename Io>
-  bool readIrq(Io &io)
+  bool settled(Io &io)
   {
-    lastIrq_ = {};
-    uint8_t bytes[kDpHpdIrqBytes]{};
-    return io.auxRead(kDpSinkCount, bytes, sizeof bytes) == DpAuxStatus::Ack &&
-           parseDpHpdIrq(bytes, sizeof bytes, caps_.revision, link_.lanes, lastIrq_);
+    bool changed = false;   // a downstream port; reading it clears it
+    for (unsigned ms = 0;; ms += kDpSettleStepMs) {
+      const bool answered = io.auxRead(kDpSinkCount, sinkStatus_, sizeof sinkStatus_) == DpAuxStatus::Ack;
+      const bool present = answered && (!caps_.hasSinkCount() || dpSinkCount(sinkStatus_[0], caps_.revision) == 1);
+      changed |= answered && caps_.hasSinkCount() && (sinkStatus_[4] & 0x40);
+      if (present && dp_train_detail::linkEqualized(sinkStatus_ + 2, link_.lanes)) {
+        EdidInfo now;
+        return !changed || (readDisplay(io, now) == DpHotplugStatus::Active && now == edid_);
+      }
+      if (ms >= (present ? kDpRelockMs : kDpGoneMs) || !io.wanted()) return false;
+      io.delayUs(kDpSettleStepMs * 1000);
+    }
+  }
+
+  template <typename Io>
+  DpHotplugStatus readDisplay(Io &io, EdidInfo &edid)
+  {
+    uint8_t bytes[kEdidMaxBytes]{};
+    size_t length = kEdidBlockBytes;
+    for (size_t offset = 0; offset < length; offset += kDpEdidAuxChunk) {
+      if (io.readEdid(offset, bytes + offset, kDpEdidAuxChunk) != DpAuxStatus::Ack) return DpHotplugStatus::EdidAuxError;
+      if (offset + kDpEdidAuxChunk == kEdidBlockBytes) {
+        if (!edid_detail::edidHeaderOk(bytes) || !edid_detail::edidChecksumOk(bytes) || bytes[126] >= kEdidMaxBlocks)
+          return DpHotplugStatus::BadEdid;
+        length = (size_t(bytes[126]) + 1) * kEdidBlockBytes;
+      }
+    }
+    if (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
+      bytes[127] = uint8_t(bytes[127] + bytes[126]);
+      bytes[126] = 0;
+      if (parseEdid(bytes, kEdidBlockBytes, edid) != EdidStatus::Ok) return DpHotplugStatus::BadEdid;
+    }
+    return DpHotplugStatus::Active;
   }
 
   template <typename Io>
@@ -166,29 +169,9 @@ class DpHotplug {
       if (topology != DpHotplugStatus::Active) return topology;
     }
 
-    uint8_t bytes[kEdidMaxBytes]{};
-    size_t length = kEdidBlockBytes;
-    for (size_t offset = 0; offset < length; offset += kDpEdidAuxChunk) {
-      for (unsigned attempt = 1;; ++attempt) {
-        const DpAuxStatus reply = io.readEdid(offset, bytes + offset, kDpEdidAuxChunk);
-        if (reply == DpAuxStatus::Ack) break;
-        if (attempt == kDpEdidAuxAttempts || (reply != DpAuxStatus::Defer && reply != DpAuxStatus::Timeout))
-          return DpHotplugStatus::EdidAuxError;
-        io.delayUs(kDpEdidAuxRetryDelayUs);
-      }
-      if (offset + kDpEdidAuxChunk == kEdidBlockBytes) {
-        if (!edid_detail::edidHeaderOk(bytes) || !edid_detail::edidChecksumOk(bytes) || bytes[126] >= kEdidMaxBlocks)
-          return DpHotplugStatus::BadEdid;
-        length = (size_t(bytes[126]) + 1) * kEdidBlockBytes;
-      }
-    }
-
     EdidInfo edid;
-    if (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
-      bytes[127] = uint8_t(bytes[127] + bytes[126]);
-      bytes[126] = 0;
-      if (parseEdid(bytes, kEdidBlockBytes, edid) != EdidStatus::Ok) return DpHotplugStatus::BadEdid;
-    }
+    const DpHotplugStatus read = readDisplay(io, edid);
+    if (read != DpHotplugStatus::Active) return read;
     const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps);
     if (training.status != DpTrainStatus::Trained) return DpHotplugStatus::TrainFailed;
 

@@ -21,7 +21,7 @@ constexpr DpExternalTiming kTest1440p60{{2720, 2560, 32, 80, 48, true}, {1481, 1
 constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2160, 5, 54, 3, false}, 533250000, 3931939};
 
 // Host supplies DpSource's Hw and
-//   hold()                                        the display subsystem's power, waited for while wanted(); false: no DPU yet
+//   hold()                                        the display subsystem's power; false: not yet, another pass comes for it
 //   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
 //   power(on)                                     the PHY's rails and the controller's
 //   plugged(display), unplugged()                 the client
@@ -38,6 +38,7 @@ class DpOutput {
   DpLink link() const { return test ? kTestLink : hotplug_.link(); }
   const DpSource<Host> &source() const { return source_; }
   const Sm8750DpDisplay &display() const { return shown_; }
+  const uint8_t (&sinkStatus() const)[kDpSinkStatusBytes] { return hotplug_.sinkStatus(); }
   // A new client knows no display.
   void clientChanged() { announced_ = false; }
 
@@ -68,7 +69,7 @@ class DpOutput {
     }
     if (!up_) {
       if (failed_ && !irq) return;
-      if (!host_.hold()) return withdraw();   // not the sink's failure: the DPU's coming is another pass
+      if (!host_.hold()) return withdraw();   // not the sink's failure
       if (!up()) {
         withdraw();
         down();
@@ -97,6 +98,7 @@ class DpOutput {
   }
   void setPattern(DpTrainingPattern pattern) { source_.setPattern(pattern); }
   void delayUs(unsigned us) { source_.delayUs(us); }
+  bool wanted() { return host_.wanted(); }
   bool startStream(DpLink link, const DpExternalTiming &timing)
   {
     const Sm8750DpuTiming scanned = dpuTiming(timing);

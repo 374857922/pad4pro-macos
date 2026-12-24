@@ -107,6 +107,21 @@ void testBlocks()
   CHECK(r.run() == kUp && r.m.shown.count == 1);
 }
 
+// A dock that starts up: every word of the controller's but the sink's yes is followed by the same transfer.
+void testAuxRetries()
+{
+  for (const uint32_t word : {kIntNackDefer, kIntNackDefer | kIntAuxDone, kIntAuxError, kIntTimeout, kIntWrongAddress}) {
+    Rig r;
+    r.m.faults.assign(31, word);
+    r.port(true);
+    CHECK(r.run() == kUp && r.m.faults.empty() && !r.out.source().auxErrors);
+    r.m.faults.assign(32, word);
+    uint8_t byte = 0;
+    CHECK(r.out.auxRead(0x200, &byte, 1) != Aux::Ack && r.m.faults.empty());
+    CHECK(r.out.source().auxErrors == 1 && r.out.source().auxFault.address == 0x200 && r.out.source().auxFault.interrupts == word);
+  }
+}
+
 void testIrq()
 {
   Rig r;
@@ -410,6 +425,7 @@ int main()
   testSidesAndLanes();
   testModes();
   testBlocks();
+  testAuxRetries();
   testIrq();
   testRefusals();
   testIrqStorm();

@@ -71,10 +71,11 @@ struct DpHost {
     bool wanted() { return !sm8750_port_stale(); }
 
     bool scanout(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing) { return request(op, timing) == kIOReturnSuccess; }
+    // One wait, of a second at most: the panel may stay dark for long, and the port has a USB session to look after.
     bool hold()
     {
-        IOReturn r;
-        while ((r = request(kSm8750DpuOutputHold, nullptr)) == kIOReturnNotReady && wanted()) {}
+        const IOReturn r = request(kSm8750DpuOutputHold, nullptr);
+        if (r == kIOReturnNotReady) sm8750_port_kick();
         return r == kIOReturnSuccess;
     }
     IOReturn request(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing)
@@ -245,13 +246,17 @@ void Sm8750Dp::publish()
     const DpLink link = output->link();
     const Sm8750DpDisplay &d = output->display();
     const char *failure = output->source().failure;
-    char text[160];
+    const auto &fault = output->source().auxFault;
+    const uint8_t (&s)[kDpSinkStatusBytes] = output->sinkStatus();
+    char text[200];
     if (active) {
         const Sm8750DpuTiming &t = d.modes[d.current].timing;
-        snprintf(text, sizeof text, "%s: %s %ux%u, %u kHz, %u lanes at %u Mbit/s", name(status), d.name, t.width, t.height, t.pixelKhz,
-                 link.lanes, link.rateKhz / 100);
+        snprintf(text, sizeof text, "%s: %s %ux%u, %u kHz, %u lanes at %u Mbit/s, sink %02x %02x %02x %02x %02x", name(status), d.name,
+                 t.width, t.height, t.pixelKhz, link.lanes, link.rateKhz / 100, s[0], s[1], s[2], s[3], s[4]);
+    } else if (status == DpHotplugStatus::Disconnected && !failure && !fault.address) {
+        snprintf(text, sizeof text, "%s", name(status));
     } else {
-        snprintf(text, sizeof text, "%s%s%s", name(status), failure ? ": " : "", failure ? failure : "");
+        snprintf(text, sizeof text, "%s: %s, AUX %#x %#x", name(status), failure ? failure : "no step", fault.address, fault.interrupts);
     }
     OSObject *was = copyProperty("sm8750-dp");
     OSString *before = OSDynamicCast(OSString, was);

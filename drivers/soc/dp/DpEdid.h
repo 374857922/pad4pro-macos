@@ -33,6 +33,7 @@ struct DpTiming {
   uint16_t vActive = 0, vBlank = 0, vSyncOffset = 0, vSyncWidth = 0;
   bool hSyncPositive = false, vSyncPositive = false;
   bool separateSync = true, interlaced = false;
+  constexpr bool operator==(const DpTiming &) const = default;
 };
 
 constexpr bool validDpTiming(const DpTiming &timing)
@@ -64,6 +65,7 @@ struct EdidMode {
   DpTiming timing;
   uint8_t vic = 0; // zero for a detailed timing, otherwise a CTA or CTA-equivalent HDMI VIC
   bool rgb = true;
+  constexpr bool operator==(const EdidMode &) const = default;
 };
 
 struct EdidTile {
@@ -73,6 +75,7 @@ struct EdidTile {
   uint8_t topologyId[9]{};
 
   constexpr bool multiTile() const { return columns > 1 || rows > 1; }
+  constexpr bool operator==(const EdidTile &) const = default;
 };
 
 struct EdidInfo {
@@ -98,6 +101,7 @@ struct EdidInfo {
   {
     return vic >= 1 && vic <= 64 && ((nativeVicBits >> (vic - 1)) & 1);
   }
+  constexpr bool operator==(const EdidInfo &) const = default;
 };
 
 enum class EdidStatus : uint8_t {

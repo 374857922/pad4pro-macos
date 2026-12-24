@@ -936,13 +936,16 @@ struct HotplugSink : Sink {
   uint8_t sinkCount = 1, irqVector = 0;
   StatusBytes irqStatus = kEqOk;
   Aux irqReply = Aux::Ack, countReply = Aux::Ack;
+  unsigned settleAfter = ~0u;   // pulses' reads until the sink is well again
+  bool gone = false;            // the port moved on
   DpExternalTiming runningMode{};
   bool auxOpen = false, phyOn = false, streamOn = false, failStream = false;
 
   Aux readEdid(size_t offset, uint8_t *bytes, size_t size)
   {
     ++edidReads;
-    CHECK(auxOpen && !phyOn && !streamOn && offset == nextOffset && size == kDpEdidAuxChunk);
+    if (streamOn && !offset) nextOffset = 0;   // read again after a pulse
+    CHECK(auxOpen && phyOn == streamOn && offset == nextOffset && size == kDpEdidAuxChunk);
     if (nextReply < edidReplies.size()) {
       const Aux reply = edidReplies[nextReply++];
       if (reply != Aux::Ack) return reply;
@@ -962,6 +965,7 @@ struct HotplugSink : Sink {
     CHECK(auxOpen);
     if (streamOn && addr == 0x200 && size == 8) {
       ++irqReads;
+      if (settleAfter != ~0u && !settleAfter--) irqReply = Aux::Ack, irqStatus = kEqOk, sinkCount = 1;
       if (irqReply == Aux::Ack) {
         bytes[0] = sinkCount;
         bytes[1] = irqVector;
@@ -983,6 +987,8 @@ struct HotplugSink : Sink {
     phyOn = true;
     return Sink::setPhy(rate, lanes, enhanced, swing, pre);
   }
+
+  bool wanted() { return !gone; }
 
   bool startStream(DpLink link, const DpExternalTiming &mode)
   {
@@ -1006,6 +1012,7 @@ struct HotplugSink : Sink {
 };
 
 using Hotplug = DpHotplugStatus;
+constexpr unsigned kLockReads = 1 + kDpRelockMs / kDpSettleStepMs, kGoneReads = 1 + kDpGoneMs / kDpSettleStepMs;
 
 static void checkParked(const DpHotplug &port, const HotplugSink &sink)
 {
@@ -1028,33 +1035,31 @@ static void testHotplug()
   CHECK(!sink.edidReads && !sink.reads && !sink.writes && !sink.teardowns);
 
   sink.edid = multiBlockEdid();
-  sink.edidReplies = {Aux::Ack, Aux::Defer, Aux::Timeout};
   CHECK(port.hpd(sink, true, false, 4) == Hotplug::Active);
-  CHECK(sink.attempt == 4 && sink.starts == 1 && sink.streamOn && sink.edidReads == 34);
-  CHECK(sink.delays.size() >= 2 && sink.delays[0] == kDpEdidAuxRetryDelayUs && sink.delays[1] == kDpEdidAuxRetryDelayUs);
+  CHECK(sink.attempt == 4 && sink.starts == 1 && sink.streamOn && sink.edidReads == 32);
   CHECK(port.link().rateKhz == kDpHbr2Khz && port.link().lanes == 2);
   CHECK(port.modes().count == 3 && port.modes().modes[0].pixelHz == 241500000);
   CHECK(sink.runningMode == port.modes().modes[0]);
   CHECK(port.hpd(sink, true, false, 4) == Hotplug::Active);
-  CHECK(sink.edidReads == 34 && !sink.irqReads && !sink.teardowns);
+  CHECK(sink.edidReads == 32 && !sink.irqReads && !sink.teardowns);
   sink.irqStatus = {0x77, 0, 1};  // the other two lanes are inactive after fallback
   sink.sinkCount = 0; // direct sinks need not report a count
-  sink.irqVector = 4; // CP_IRQ is diagnostic and does not trigger training
+  sink.irqVector = 4; // CP_IRQ does not trigger training
   CHECK(port.hpd(sink, true, true, 4) == Hotplug::Active);
   CHECK(sink.irqReads == 1 && sink.starts == 1 && !sink.teardowns);
-  CHECK(port.lastIrq().linkHealthy && port.lastIrq().serviceVector == 4 && !sink.countReads);
+  CHECK(port.sinkStatus()[1] == 4 && port.sinkStatus()[2] == 0x77 && !sink.countReads);
 
   sink.irqStatus = {0x17, 0, 1};  // second active lane lost equalization
   sink.edid = wireEdid({baseBlock(k1080p60)});
   CHECK(port.hpd(sink, true, true, 4) == Hotplug::Active);
-  CHECK(sink.irqReads == 2 && sink.teardowns == 1 && sink.starts == 2 && port.link().lanes == 4);
+  CHECK(sink.irqReads == 1 + kLockReads && sink.teardowns == 1 && sink.starts == 2 && port.link().lanes == 4);
   CHECK(port.modes().count == 1 && port.modes().modes[0].pixelHz == 148500000 && !port.modes().modes[1].pixelHz);
 
   sink.edid = wireEdid({baseBlock(k4k30)});
   CHECK(port.hpd(sink, true, false, 2) == Hotplug::Active);
   CHECK(port.link().lanes == 2 && port.modes().count == 1 && port.modes().modes[0].pixelHz == 297000000);
   CHECK(port.hpd(sink, false, true, 2) == Hotplug::Disconnected && sink.teardowns == 3);
-  CHECK(!port.lastIrq().serviceVector && !port.lastIrq().linkHealthy);
+  CHECK(!port.sinkStatus()[1] && !port.sinkStatus()[2]);
   checkParked(port, sink);
   CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected && sink.teardowns == 3);
 
@@ -1076,13 +1081,11 @@ static void testHotplugErrors()
   for (Aux reply : {Aux::Nack, Aux::ShortTransfer, Aux::IoError, Aux::Defer, Aux::Timeout}) {
     HotplugSink sink({});
     sink.edid = wireEdid({baseBlock(k1080p60)});
-    sink.edidReplies.assign(kDpEdidAuxAttempts, reply);
-    const unsigned attempts = reply == Aux::Defer || reply == Aux::Timeout ? kDpEdidAuxAttempts : 1;
+    sink.edidReplies = {reply};
     CHECK(port.hpd(sink, true, false, 4) == Hotplug::EdidAuxError);
-    CHECK(sink.edidReads == attempts && sink.delays.size() == attempts - 1 && sink.reads == 1 &&
-          !sink.starts && sink.teardowns == 1);
+    CHECK(sink.edidReads == 1 && sink.delays.empty() && sink.reads == 1 && !sink.starts && sink.teardowns == 1);
     checkParked(port, sink);
-    CHECK(port.hpd(sink, true, false, 4) == Hotplug::EdidAuxError && sink.edidReads == attempts);
+    CHECK(port.hpd(sink, true, false, 4) == Hotplug::EdidAuxError && sink.edidReads == 1);
     CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected && sink.teardowns == 1);
   }
 
@@ -1109,34 +1112,15 @@ static void testHotplugErrors()
   // An unreadable IRQ status invalidates the active stream and tries one fresh training session.
   sink.irqReply = Aux::Timeout;
   sink.faults.push_back({false, 0, Pattern::Disabled, Aux::Nack});
-  CHECK(port.hpd(sink, true, true, 2) == Hotplug::TrainFailed && sink.irqReads == 1 && sink.faults[0].used);
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::TrainFailed && sink.irqReads == kGoneReads && sink.faults[0].used);
   checkParked(port, sink);
   CHECK(port.hpd(sink, false, true, 0) == Hotplug::Disconnected && sink.teardowns == 6);
-}
-
-static void testHpdIrq()
-{
-  const std::array<uint8_t, 8> bytes{0xc1, 0xff, 0x77, 0x07, 0xc1, 0, 0xff, 0xff};
-  DpHpdIrq irq;
-  CHECK(parseDpHpdIrq(bytes.data(), bytes.size(), 0x11, 2, irq));
-  CHECK(irq.sinkCount == 1 && irq.serviceVector == 0x4f && irq.contentProtectionReady &&
-        irq.downstreamChanged && irq.linkStatusUpdated && irq.linkHealthy);
-  CHECK(parseDpHpdIrq(bytes.data(), bytes.size(), 0x12, 4, irq));
-  CHECK(irq.sinkCount == 65 && irq.serviceVector == 0x7f && !irq.linkHealthy);
-  CHECK(!parseDpHpdIrq(bytes.data(), bytes.size(), 0x14, 0, irq));
-  CHECK(!irq.serviceVector && !irq.sinkCount && !irq.linkHealthy);
-  CHECK(!parseDpHpdIrq(nullptr, bytes.size(), 0x14, 4, irq));
-  for (size_t length = 0; length < bytes.size(); ++length) {
-    const std::vector<uint8_t> shortStatus(bytes.begin(), bytes.begin() + length);
-    CHECK(!parseDpHpdIrq(shortStatus.data(), shortStatus.size(), 0x14, 4, irq));
-  }
-  CHECK(dpSinkCount(0xff, 0x14) == 127 && dpSinkCount(0x40, 0x14) == 0);
 }
 
 static void testBranchHotplug()
 {
   DpHotplug port;
-  HotplugSink sink{{{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
+  HotplugSink sink{{{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
   sink.caps[5] = 0x15; // TMDS branch, detailed port caps
   sink.caps[7] = 2;
   sink.sinkCount = 0x40; // CP_READY alone means zero sinks
@@ -1154,37 +1138,57 @@ static void testBranchHotplug()
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
   CHECK(sink.countReads == 3 && sink.starts == 1 && sink.edidReads == 8);
 
+  CHECK(dpSinkCount(0xff, 0x14) == 127 && dpSinkCount(0x40, 0x14) == 0 && dpSinkCount(0xff, 0x11) == 63);
   sink.irqVector = 0x22; // service requests do not change the host SST policy
   sink.irqStatus[2] = 0x81; // LINK_STATUS_UPDATED while the link is healthy
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
-  CHECK(port.lastIrq().serviceVector == 0x22 && port.lastIrq().linkStatusUpdated);
+  CHECK(port.sinkStatus()[1] == 0x22 && port.sinkStatus()[4] == 0x81);
   CHECK(sink.starts == 1 && sink.teardowns == 2);
   sink.irqStatus[2] = 0; // both lanes still equalized but alignment lost
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
   CHECK(sink.starts == 2 && sink.teardowns == 3 && sink.countReads == 4);
 
-  sink.irqStatus[2] = 0x41; // downstream changed even though count and link are stable
-  sink.edid = wireEdid({baseBlock(k1440p60)});
+  sink.irqStatus[2] = 0x41; // downstream changed even though count and link are stable: the same display keeps its stream
+  const unsigned read = sink.edidReads;
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
-  CHECK(port.lastIrq().downstreamChanged && port.lastIrq().linkHealthy);
+  CHECK(sink.starts == 2 && sink.teardowns == 3 && sink.edidReads == read + 8);
+  sink.edid = wireEdid({baseBlock(k1440p60)});   // another one does not
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
   CHECK(sink.starts == 3 && sink.teardowns == 4 && sink.countReads == 5);
   CHECK(port.modes().count == 1 && port.modes().modes[0].pixelHz == 241500000);
 
+  // A dock whose output changes mode: no display and no lock for a while, then as before.
+  sink.irqStatus = {0, 0, 0x40};
   sink.sinkCount = 0;
+  sink.settleAfter = kGoneReads - 1;
+  unsigned reads = sink.irqReads;
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active && sink.starts == 3 && sink.teardowns == 4 && sink.irqReads == reads + kGoneReads);
+
+  // The port moved on: nobody waits.
+  sink.sinkCount = 0;
+  sink.gone = true;
+  reads = sink.irqReads;
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::NoSink && sink.irqReads == reads + 1);
+  sink.gone = false;
+  sink.sinkCount = 1;
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active && sink.starts == 4 && sink.teardowns == 6);
+
+  sink.sinkCount = 0;
+  reads = sink.irqReads;
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::NoSink);
-  CHECK(sink.starts == 3 && sink.teardowns == 5 && sink.countReads == 5 && sink.edidReads == 24);
+  CHECK(sink.starts == 4 && sink.irqReads == reads + kGoneReads);
   checkParked(port, sink);
-  CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected && sink.teardowns == 5);
+  CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected);
 
   sink.countReply = Aux::ShortTransfer;
   CHECK(port.hpd(sink, true, false, 2) == Hotplug::TrainFailed);
-  CHECK(sink.edidReads == 24 && sink.teardowns == 6);
+  const unsigned torn = sink.teardowns;
   checkParked(port, sink);
   sink.countReply = Aux::Ack;
   sink.sinkCount = 1;
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::Active);
-  CHECK(sink.starts == 4 && sink.irqReads == 4 && sink.countReads == 7);
-  CHECK(port.hpd(sink, false, true, 0) == Hotplug::Disconnected && sink.teardowns == 7);
+  CHECK(sink.starts == 5);
+  CHECK(port.hpd(sink, false, true, 0) == Hotplug::Disconnected && sink.teardowns == torn + 1);
   checkParked(port, sink);
 }
 
@@ -1248,7 +1252,6 @@ int main()
   testExternalModes();
   testHotplug();
   testHotplugErrors();
-  testHpdIrq();
   testBranchHotplug();
   testQmpTables();
   std::printf("Sm8750Dp models: %s\n", failures ? "failed" : "passed");

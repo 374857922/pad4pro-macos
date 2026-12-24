@@ -123,6 +123,7 @@ struct Model {
   unsigned transfers = 0, dropAt = ~0u;
   bool stale = false;
   uint32_t intr = 0, intr2 = 0;
+  std::vector<uint32_t> faults;   // what the controller says of the next transfers
   std::vector<uint8_t> fifo;
   std::vector<uint8_t> reply;
   int replyAt = -1;
@@ -238,6 +239,11 @@ struct Model {
     CHECK(!(reg(DpBlock::Dp, kLink + kLinkStateCtrl) & kStateSendVideo) || scanning);
     if (silent || stale) {
       intr |= kIntTimeout;
+      return;
+    }
+    if (!faults.empty()) {
+      intr |= faults.back();
+      faults.pop_back();
       return;
     }
     CHECK(fifo.size() >= 4);

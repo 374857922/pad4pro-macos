@@ -623,6 +623,8 @@ private:
     bool fBuiltin;
     IOService *fDpu;                  // retained once found
     const OSSymbol *fDpuFlipSymbol;
+    uint64_t fLayout;                 // the last flipped format logged, how many were, and how many refusals
+    unsigned fLayouts, fRefusals;
     uint64_t fDpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fFlips, fFlipCopies;
     IOSurface *fFlippedSurface = nullptr;         // copy thread: last flipped base surface (retained while DPU scans it)
@@ -2420,12 +2422,10 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
         const bool own = format == gopcompose::kFormatBGRALossless && planes == 1;   // laid out as SurfacePixels.h says
         const SurfacePixels pixels = own ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
-        static uint64_t layout;
-        static unsigned layouts;
-        if (const uint64_t now = uint64_t(format) << 32 | pixels.flagsBytesPerRow; now != layout && layouts++ < 8) {
-            layout = now;
-            GOPLOG("frames: %llux%llu format %#x, compression type %u, %llu bytes: %s\n", ioSurfaceWidth(surface), ioSurfaceHeight(surface),
-                   format, own ? ioSurfaceCompressionTypeOfPlane(surface, 0) : 0, ioSurfaceAllocSize(surface),
+        if (const uint64_t now = uint64_t(format) << 32 | pixels.flagsBytesPerRow; now != fLayout && fLayouts++ < 8) {
+            fLayout = now;
+            GOPLOG("%s frames: %llux%llu format %#x, compression type %u, %llu bytes: %s\n", isExternal() ? "external display" : "panel",
+                   ioSurfaceWidth(surface), ioSurfaceHeight(surface), format, own ? ioSurfaceCompressionTypeOfPlane(surface, 0) : 0, ioSurfaceAllocSize(surface),
                    pixels.flagsBytesPerRow ? "compressed" : "plain rows");
         }
         request->surface = surface;
@@ -2469,9 +2469,8 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
     void *handoff = producerComplete ? reinterpret_cast<void *>(kSm8750DpuFlipProducerComplete) : nullptr;
     if (fDpu->callPlatformFunction(fDpuFlipSymbol, false, request, handoff, nullptr, nullptr) != kIOReturnSuccess)
         return false;
-    static unsigned refusals;
     const bool idle = isExternal() && request->result == kSm8750DpuFlipPaused;
-    if ((surface || keepBase) && request->result != kSm8750DpuFlipShown && !idle && refusals++ < 8)
+    if ((surface || keepBase) && request->result != kSm8750DpuFlipShown && !idle && fRefusals++ < 8)
         GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s; %s\n", sm8750DpuFlipResultName(request->result),
               request->width, request->height, request->rowBytes, request->format, keepBase ? " (cursor-only)" : "",
               isExternal() ? "external display, tried again at the next tick"
@@ -3823,7 +3822,8 @@ static constexpr Primaries kPanelPrimaries = {sm8750dpu::kPanelRedX, sm8750dpu::
                                               sm8750dpu::kPanelBlueX, sm8750dpu::kPanelBlueY, sm8750dpu::kPanelWhiteX, sm8750dpu::kPanelWhiteY};
 static constexpr Primaries kSrgb = {41943, 21627, 19661, 39322, 9830, 3932, 20493, 21561};   // what a display without colour data takes
 
-// IOAV Default RGB (16) uses the display's primaries. ColorSync builds the display profile from DisplayAttributes.
+// The panel's colour is IOAV Default RGB (16), the display's own primaries. An external display says ITU-R BT.709 (1): with 16 macOS 27.3
+// draws a display that is not the main one into two-plane 'b3a8' surfaces, which the DPU does not flip. ColorSync builds the display profile from DisplayAttributes.
 bool NativeGopDisplay::createDisplayAttributes()
 {
     // IOMFBDisplayRefresh first: WindowServer reads it once (AppleDisplay::update_display_limits), before any timing.
@@ -3846,7 +3846,7 @@ bool NativeGopDisplay::createDisplayAttributes()
     OSDictionary *transport = OSDictionary::withCapacity(2), *sourceLimits = OSDictionary::withCapacity(5);
     OSDictionary *scalingLimits = OSDictionary::withCapacity(2), *numLayers = OSDictionary::withCapacity(1);
     OSArray *colors = OSArray::withCapacity(1), *timings = OSArray::withCapacity(1), *timingColors = OSArray::withCapacity(1);
-    OSObject *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, 16, false, nullptr, nullptr, nullptr, nullptr);
+    OSObject *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, isExternal() ? 1 : 16, false, nullptr, nullptr, nullptr, nullptr);
     do {
         if (!attributes || !product || !chromaticity || !whitePoint || !transport || !sourceLimits || !scalingLimits || !numLayers || !colors ||
             !timings || !timingColors || !color)

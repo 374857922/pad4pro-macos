@@ -56,6 +56,7 @@ class DpSource {
   DpSource &operator=(const DpSource &) = delete;
 
   uint32_t auxTransfers = 0, auxErrors = 0;
+  struct { uint32_t address, interrupts; } auxFault = {};   // the last transfer on this connection that never succeeded; 0: no answer at all
   const char *failure = nullptr;   // the last step that did not finish
 
   // With MDSS and the PHY's rails up: the clocks AUX needs. usb3: two lanes stay the USB half's.
@@ -63,6 +64,8 @@ class DpSource {
   {
     usb3_ = usb3;
     reverse_ = reverse;
+    auxFault = {};
+    failure = nullptr;
     wr(DpBlock::DispCc, kCcDpAuxRcg + kRcgCfg, 0);   // the crystal
     if (!rcgUpdate(kCcDpAuxRcg) || !clockOn(DpBlock::DispCc, kCcDpAux)) return fail("AUX clock");
     open_ = true;
@@ -198,6 +201,7 @@ class DpSource {
 
  private:
   Hw &hw_;
+  uint32_t interrupts_ = 0;   // the last transfer's
   bool usb3_ = false, reverse_ = false, open_ = false, auxOn_ = false, linkOn_ = false, pixelOn_ = false;
   DpLink link_{};
   uint32_t vcoDivKhz_ = 0;
@@ -272,18 +276,22 @@ class DpSource {
   // A status bit is acknowledged one bit up; the enable bit another one up stays clear.
   void ackVideo() { wr(DpBlock::Dp, kAhbIntrStatus2, (rd(DpBlock::Dp, kAhbIntrStatus2) & kIntVideo) << 1); }
 
+  // Whatever went wrong, the same again, as drm_dp_dpcd_access does: the controller has one bit for a sink's no and its not yet, and a
+  // dock that starts up answers late or garbled.
   DpAuxStatus transfer(bool native, bool read, uint32_t address, uint8_t *bytes, size_t size)
   {
     if (!open_ || !size || size > 16) return DpAuxStatus::IoError;
     DpAuxStatus status = DpAuxStatus::Nack;
-    for (unsigned i = 0; i < kAuxTries && hw_.wanted(); ++i) {
+    for (unsigned i = 0; status != DpAuxStatus::Ack && i < kAuxTries && hw_.wanted(); ++i) {
       if (i) hw_.delayUs(kAuxRetryUs);
       if (!auxOn_ && !phyOn()) return DpAuxStatus::IoError;
       status = transferOnce(native, read, address, bytes, size);
       ++auxTransfers;
-      if (status != DpAuxStatus::Timeout && status != DpAuxStatus::Defer) break;
     }
-    if (status != DpAuxStatus::Ack) ++auxErrors;
+    if (status != DpAuxStatus::Ack) {
+      ++auxErrors;
+      auxFault = {address, interrupts_};
+    }
     return status;
   }
   // msm_dp_aux_transfer and msm_dp_aux_isr.
@@ -303,6 +311,7 @@ class DpSource {
       hw_.delayUs(20);
       status = rd(DpBlock::Dp, kAhbIntrStatus) & kIntAux;
     }
+    interrupts_ = status;
     if (!status) {   // msm_dp_aux_reset
       const uint32_t control = rd(DpBlock::Dp, kAux + kAuxCtrl);
       wr(DpBlock::Dp, kAux + kAuxCtrl, control | 2);

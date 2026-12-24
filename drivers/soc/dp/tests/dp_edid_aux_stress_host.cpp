@@ -231,11 +231,10 @@ struct StressSink {
   FaultAt faultAt = FaultAt::None;
   Aux fault = Aux::Ack;
   std::span<const uint8_t> edid;
-  std::span<const Aux> burst;
-  std::optional<size_t> burstOffset; // absent means repeat the burst at each chunk
-  size_t edidOffset = 0, burstReplies = 0;
+  std::optional<size_t> edidFaultAt;
+  size_t edidOffset = 0;
   uint32_t expectedPixelHz = 148500000;
-  unsigned edidReads = 0, retryDelays = 0, probeReads = 0, nativeCalls = 0, statusDelays = 0;
+  unsigned edidReads = 0, probeReads = 0, nativeCalls = 0, statusDelays = 0;
   unsigned starts = 0, teardowns = 0;
   bool streaming = false;
   Pattern pattern = Pattern::Disabled;
@@ -243,17 +242,13 @@ struct StressSink {
 
   Aux readEdid(size_t offset, uint8_t *bytes, size_t size)
   {
-    CHECK(++edidReads <= 128);
+    CHECK(++edidReads <= 32);
     CHECK(probeReads == 1 && attempts.empty() && size == 16 && offset == edidOffset);
     CHECK(offset + size <= edid.size());
-    const Aux reply = !burstOffset || offset == *burstOffset ? burstAtOffset() : Aux::Ack;
-    if (reply == Aux::Ack || reply == Aux::ShortTransfer)
-      std::copy_n(edid.data() + offset, reply == Aux::Ack ? size : size - 1, bytes);
-    if (reply == Aux::Ack) {
-      edidOffset += size;
-      chunkReplies = 0;
-    }
-    return reply;
+    if (offset == edidFaultAt) return fault;
+    std::copy_n(edid.data() + offset, size, bytes);
+    edidOffset += size;
+    return Aux::Ack;
   }
 
   Aux auxRead(uint32_t address, uint8_t *bytes, size_t size)
@@ -348,9 +343,6 @@ struct StressSink {
   void delayUs(unsigned us)
   {
     switch (pattern) {
-      case Pattern::Disabled:
-        CHECK(us == 400 && ++retryDelays <= 96);
-        break;
       case Pattern::Tps1:
       case Pattern::Tps2:
         CHECK(us == (pattern == Pattern::Tps1 ? 100u : 400u) && ++statusDelays <= 16 * kFallback.size());
@@ -369,6 +361,8 @@ struct StressSink {
     return true;
   }
 
+  bool wanted() { return true; }
+
   void teardown()
   {
     CHECK(++teardowns == 1 && pattern == Pattern::Disabled);
@@ -376,16 +370,6 @@ struct StressSink {
   }
 
  private:
-  size_t chunkReplies = 0;
-
-  Aux burstAtOffset()
-  {
-    if (burst.empty()) return Aux::Ack;
-    CHECK(chunkReplies < burst.size());
-    ++burstReplies;
-    return burst[chunkReplies++];
-  }
-
   template <size_t N>
   Aux readReply(FaultAt at, const std::array<uint8_t, N> &reply, uint8_t *bytes) const
   {
@@ -396,39 +380,24 @@ struct StressSink {
   }
 };
 
-void testEdidRetries()
+// Retries are the transfer's (DpSource): what comes back here is final.
+void testEdidErrors()
 {
   const auto edid = fourBlockEdid(true);
   const size_t chunks = edid.size() / 16;
-  unsigned cases = 0;
   for (size_t chunk = 0; chunk < chunks; ++chunk) {
-    for (Aux terminal : {Aux::Ack, Aux::Nack, Aux::ShortTransfer, Aux::Defer, Aux::Timeout}) {
-      for (unsigned prefix : {0u, 1u, 3u}) {
-        if ((terminal == Aux::Defer || terminal == Aux::Timeout) && prefix != 3) continue;
-        std::array<Aux, 4> script{Aux::Defer, Aux::Timeout, Aux::Defer, Aux::Ack};
-        if (chunk % 2) script = {Aux::Timeout, Aux::Defer, Aux::Timeout, Aux::Ack};
-        script[prefix] = terminal;
-        StressSink sink;
-        sink.edid = edid;
-        sink.burstOffset = chunk * 16;
-        sink.burst = script;
-        DpHotplug port;
-        const bool success = terminal == Aux::Ack;
-        const auto expected = success ? Hotplug::Active : Hotplug::EdidAuxError;
-        CHECK(port.hpd(sink, true, false, 4) == expected);
-        CHECK(sink.burstReplies == prefix + 1 && sink.retryDelays == prefix);
-        CHECK(sink.edidReads == (success ? chunks + prefix : chunk + prefix + 1));
-        CHECK(sink.edidOffset == (success ? edid.size() : *sink.burstOffset));
-        CHECK(sink.streaming == success && sink.starts == unsigned(success));
-        CHECK(sink.attempts.size() == unsigned(success) && sink.teardowns == unsigned(!success));
-        CHECK((port.modes().count > 0) == success);
-        CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected);
-        CHECK(!sink.streaming && sink.teardowns == 1 && !port.link().lanes && !port.modes().count);
-        ++cases;
-      }
+    for (Aux reply : {Aux::Nack, Aux::ShortTransfer, Aux::Defer, Aux::Timeout, Aux::IoError}) {
+      StressSink sink;
+      sink.edid = edid;
+      sink.edidFaultAt = chunk * 16;
+      sink.fault = reply;
+      DpHotplug port;
+      CHECK(port.hpd(sink, true, false, 4) == Hotplug::EdidAuxError);
+      CHECK(sink.edidReads == chunk + 1 && sink.edidOffset == chunk * 16);
+      CHECK(!sink.streaming && !sink.starts && sink.attempts.empty() && sink.teardowns == 1 && !port.modes().count);
+      CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected && sink.teardowns == 1 && !port.link().lanes);
     }
   }
-  CHECK(cases == 352);
 }
 
 void testNativeAuxErrors()
@@ -440,7 +409,7 @@ void testNativeAuxErrors()
       sink.fault = reply;
       const auto result = trainDpLink(sink, 4);
       CHECK(result.status == DpTrainStatus::AuxError && result.auxStatus == reply);
-      CHECK(sink.pattern == Pattern::Disabled && sink.probeReads == 1 && !sink.retryDelays);
+      CHECK(sink.pattern == Pattern::Disabled && sink.probeReads == 1);
       const bool probed = stage != FaultAt::Caps;
       CHECK(sink.attempts.size() == unsigned(probed) && result.attempts == unsigned(probed));
       if (probed) {
@@ -466,20 +435,17 @@ void checkFallback(const StressSink &sink)
 
 void testFallbackAndQmp()
 {
-  // Every EDID chunk reaches the last permitted attempt before the EQ fallback matrix runs.
   const auto edid = fourBlockEdid(true, kVga60);
-  constexpr std::array burst{Aux::Defer, Aux::Timeout, Aux::Defer, Aux::Ack};
   for (unsigned swing = 0; swing <= 3; ++swing) {
     for (unsigned preemphasis = 0; preemphasis <= 3 - swing; ++preemphasis) {
       StressSink sink(Training::Fallback);
       sink.request = {swing, preemphasis};
       sink.edid = edid;
-      sink.burst = burst;
       sink.expectedPixelHz = 25170000;
       DpHotplug port;
       CHECK(port.hpd(sink, true, false, 4) == Hotplug::Active);
       CHECK(port.link().rateKhz == kDpRbrKhz && port.link().lanes == 1 && port.modes().count == 1);
-      CHECK(sink.edidReads == 128 && sink.burstReplies == 128 && sink.retryDelays == 96 && sink.edidOffset == edid.size());
+      CHECK(sink.edidReads == 32 && sink.edidOffset == edid.size());
       checkFallback(sink);
       for (const auto &attempt : sink.attempts) {
         CHECK(attempt.crPolls == 1 && attempt.eqPolls == 6 && attempt.drive == sink.request);
@@ -574,9 +540,9 @@ int main()
   testEdidFraming();
   testCtaFraming();
   testAdmission();
-  testEdidRetries();
+  testEdidErrors();
   testNativeAuxErrors();
   testFallbackAndQmp();
   testHpdStorm();
-  std::puts("Sm8750Dp EDID/AUX stress: passed (352 EDID retry scripts, 20 native AUX faults, 40 QMP settings, 256 HPD cycles)");
+  std::puts("Sm8750Dp EDID/AUX stress: passed (160 EDID faults, 20 native AUX faults, 40 QMP settings, 256 HPD cycles)");
 }
