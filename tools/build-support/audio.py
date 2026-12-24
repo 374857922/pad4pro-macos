@@ -138,14 +138,10 @@ def compiler_inputs(group=None):
 
 def version():
     board = tomllib.loads((PROJECT/'boards/erhai/board.toml').read_text())
-    digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
+    digest = hashlib.sha256(json.dumps([board['audio'], board['adsp']], sort_keys=True).encode())
     digest.update(compiler_inputs('audio'))
-    files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',
-             PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h']
-    power = PROJECT/'drivers/soc/power'
-    sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']
-    for folder in (AUDIO, ADSP, CAPTURE, PROJECT/'drivers/soc/audio-output', power/'Sm8750Power'):
-        files.extend(p for p in sources(folder) if p.suffix in ('.cpp', '.c', '.h', '.py', '.json', '.patch', '.toml'))
-    for path in files:
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    return pc['hash_paths'](digest, PROJECT, [
+        LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',
+        PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, ADSP, CAPTURE, PROJECT/'drivers/soc/audio-output',
+        PROJECT/'drivers/soc/power/Sm8750Power']).hexdigest()

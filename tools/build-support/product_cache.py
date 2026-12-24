@@ -394,16 +394,27 @@ def _sources():
     return sorted({os.fsdecode(name) for name in listing.split(b'\0') if name}, key=lambda name: name.split('/'))
 
 
+# What git tracks for people and for the host tests; no build reads it.
+UNBUILT = ('.md', '.license')
+
+
+def built(name):
+    """Whether a build may read the repository file name. The keys of the products and the release's own checks go by
+    this one rule, so that an edited README rebuilds nothing and keeps a release's prebuilt archives usable."""
+    return 'tests' not in name.split('/')[:-1] and not name.endswith(UNBUILT)
+
+
 def sources(directory, pattern='*', recursive=True):
-    """The files under directory that git tracks or would track, ordered as sorted(directory.rglob(pattern)).
-    A file git ignores, such as a host-test output, is not a source: counted in a key, it would make a clone that
-    ran the host tests refuse the prebuilt release of its own commit."""
+    """The files under directory that a build may read, ordered as sorted(directory.rglob(pattern)); a pattern that is a
+    file's own name takes it whatever its kind. A file git ignores, such as a host-test output, is not a source:
+    counted in a key, it would make a clone that ran the host tests refuse the prebuilt release of its own commit."""
     prefix = Path(directory).relative_to(ROOT).as_posix() + '/'
     found = []
     for name in _sources():
         rest = name[len(prefix):]
-        if (name.startswith(prefix) and (recursive or '/' not in rest)
-                and fnmatch.fnmatchcase(rest.rpartition('/')[2], pattern) and (ROOT / name).is_file()):
+        base = rest.rpartition('/')[2]
+        if (name.startswith(prefix) and (recursive or '/' not in rest) and (built(name) or base == pattern)
+                and fnmatch.fnmatchcase(base, pattern) and (ROOT / name).is_file()):
             found.append(ROOT / name)
     return found
 

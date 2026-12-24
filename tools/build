@@ -62,14 +62,6 @@ def stage_file(pin, inputs, destination):
         shutil.copyfile(destination, source)
 
 
-def boot_board():
-    """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
-    stage0 = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['stage0']
-    gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
-    return dict(kernel_load=stage0['kernel_load'], initrd_top=stage0['initrd_top'], dtb_window=stage0['dtb_window'],
-                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=stage0['boot_bytes'])
-
-
 def linux_release(inputs, directory):
     """The released Linux Image and DTB, with the OS version and load addresses of its boot header, from the
     pinned Ubuntu setup boot image (tools/boot-hook.py read_v2_boot)."""
@@ -148,9 +140,8 @@ def display_abi_version():
         'desktop_collection': (pin['build'], pin['member'], pin['sha256'], member['sha256']),
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    for tool in ('decompress-kernelcache.py', 'kc/gen-iomfb-abi.py'):
-        p = REPO / 'tools/build-support' / tool
-        state.update(p.relative_to(REPO).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
+    product_cache_tools()['hash_paths'](state, REPO, [REPO / 'tools/build-support/decompress-kernelcache.py',
+                                                      REPO / 'tools/build-support/kc/gen-iomfb-abi.py'])
     audio = audio_tools()
     state.update(b'drivers.py\0' + audio['drivers_py_digest']('display-abi') + b'\0')
     audio['hash_kernel_abi_patches'](state, REPO)
@@ -234,81 +225,54 @@ def ensure_collection_env(output, inputs):
     ensure_display_abi(output, inputs, need_header=False)
 
 
+def product_key(spec, *paths):
+    """The key of a product: spec, the settings it is built with, and the sources at paths."""
+    state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
+    return product_cache_tools()['hash_paths'](state, REPO, paths).hexdigest()
+
+
+def driver_key(group, spec, *paths):
+    """The key of a driver group, which every kext's compiler inputs are part of."""
+    return product_key([spec, audio_tools()['compiler_inputs'](group).hex()], *paths)
+
+
+def board():
+    return tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+
+
 def storage_version():
-    # Storage and common drivers share headers and kext compiler inputs.
-    state = hashlib.sha256(audio_tools()['compiler_inputs']('storage'))
-    files = [REPO / 'boot/stage0/handoff.h', REPO / 'boot/guard/boot_guard.h']
-    for folder in ('drivers/common', 'drivers/soc/ufs'):
-        files += [f for f in sources(REPO / folder)
-                  if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json', '.py')]
-    for f in files:
-        state.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('storage', None, REPO / 'boot/stage0/handoff.h', REPO / 'boot/guard/boot_guard.h',
+                      REPO / 'drivers/common', REPO / 'drivers/soc/ufs')
 
 
 def gpu_version():
-    root = REPO / 'drivers/soc/gpu'
-    policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
-    state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('gpu'))
-    state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
-    for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
-        state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('gpu', board()['gpu'], REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu')
 
 
 def usb_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
-    state = hashlib.sha256(json.dumps({'usb': board['usb'], 'wifi': board['wifi']}, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('usb'))
     # The host driver includes the upstream Sm8750Power and include headers of drivers/soc/power, Sm8750Dwc3 its UsbcWake.h
     # and the shared WCN rails header generated from [wifi].
-    for root in (REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power'):
-        for path in (p for p in sources(root) if 'tests' not in p.relative_to(root).parts):
-            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    for path in (REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
-                 REPO / 'drivers/soc/wifi/board-header.py'):
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    spec = {name: board()[name] for name in ('usb', 'wifi')}
+    return driver_key('usb', spec, REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power',
+                      REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
+                      REPO / 'drivers/soc/wifi/board-header.py')
 
 
 def keyboard_version():
-    cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
-    board = dict(cfg['keyboard'], hall_gpio=cfg['sleep']['hall_gpio'], hall_active_low=cfg['sleep']['hall_active_low'])
-    state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('keyboard'))
-    directory = REPO / 'drivers/board/erhai/keyboard'
-    files = [p for p in sources(directory, recursive=False) if p.suffix in ('.cpp', '.h', '.py', '.json')]
-    for path in [REPO / 'pins/keyboard.lock.toml', REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', *files]:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    sleep = board()['sleep']
+    spec = dict(board()['keyboard'], hall_gpio=sleep['hall_gpio'], hall_active_low=sleep['hall_active_low'])
+    return driver_key('keyboard', spec, REPO / 'pins/keyboard.lock.toml',
+                      REPO / 'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', REPO / 'drivers/board/erhai/keyboard')
 
 
 def backlight_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']
-    state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('backlight'))
-    state.update(display_abi_version().encode())
-    folder = REPO / 'drivers/board/erhai/backlight'
-    files = [p for p in sources(folder) if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json')]
-    display_root = REPO / 'drivers/soc/display'
-    files += [p for p in sources(display_root) if 'tests' not in p.relative_to(display_root).parts]
-    files += [REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
-              REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h']
-    for path in files:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('backlight', [board()['display'], display_abi_version()], REPO / 'drivers/board/erhai/backlight',
+                      REPO / 'drivers/soc/display', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
+                      REPO / 'drivers/soc/frametrace/FrameTrace.h', REPO / 'drivers/soc/gpu/GpuFrame.h')
 
 
 def touch_version():
-    panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']
-    state = hashlib.sha256(json.dumps(panel, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('touch'))
-    folder = REPO / 'drivers/board/erhai/touch'
-    files = [p for p in sources(folder, recursive=False) if p.suffix in ('.cpp', '.h', '.json', '.py')]
-    for path in files:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('touch', board()['display']['panel'], REPO / 'drivers/board/erhai/touch')
 
 
 def rotate_tools():
@@ -316,34 +280,19 @@ def rotate_tools():
 
 
 def input_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['input']
-    state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('input'))
-    for tree in (REPO / 'drivers/board/erhai/input',):
-        for path in (p for p in sources(tree) if 'tests' not in p.relative_to(tree).parts):
-            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('input', board()['input'], REPO / 'drivers/board/erhai/input')
 
 
 def power_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
     # [power] includes [power.pump]; the pump driver also reads [usb.host] and checks [thermal] connector names;
     # the board pen charger driver reads [stylus.charger] and links ErhaiPower.
-    inputs = {
-        'power': board['power'],
-        'usb_host': board['usb']['host'],
-        'thermal_connectors': sorted(c['name'] for c in board['thermal']['connectors']),
-        'stylus_charger': board['stylus']['charger'],
+    spec = {
+        'power': board()['power'],
+        'usb_host': board()['usb']['host'],
+        'thermal_connectors': sorted(c['name'] for c in board()['thermal']['connectors']),
+        'stylus_charger': board()['stylus']['charger'],
     }
-    state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
-    files = []
-    for root in (REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger'):
-        files += [p for p in sources(root)
-                  if 'tests' not in p.relative_to(root).parts and p.suffix in ('.cpp', '.c', '.h', '.json', '.py')]
-    state.update(audio_tools()['compiler_inputs']('power'))
-    for path in files:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('power', spec, REPO / 'drivers/soc/power', REPO / 'drivers/board/erhai/pen-charger')
 
 
 def audio_tools():
@@ -355,74 +304,33 @@ def wifi_tools():
 
 
 def thermal_version():
-    state = hashlib.sha256(audio_tools()['compiler_inputs']('thermal'))
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
-    state.update(json.dumps(board, sort_keys=True).encode())
-    for path in sources(REPO / 'drivers/soc/thermal'):
-        if path.suffix in ('.cpp', '.h', '.inc', '.json', '.py'):
-            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('thermal', board()['thermal'], REPO / 'drivers/soc/thermal')
 
 
 def policy_version():
-    state = hashlib.sha256(audio_tools()['compiler_inputs']('policy'))
-    tree = REPO / 'drivers/common/policy'
-    for path in (p for p in sources(tree) if 'tests' not in p.relative_to(tree).parts):
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('policy', None, REPO / 'drivers/common/policy')
 
 
 def video_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['video']
     pins = tomllib.loads((REPO / 'pins/vendor-firmware.lock.toml').read_text())['file']
-    fw_pin = next(entry for entry in pins if entry['path'] == board['firmware_path'])
-    state = hashlib.sha256(json.dumps([board, fw_pin], sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('video'))
-    video = REPO / 'drivers/soc/video'
-    files = [p for p in sources(video) if 'tests' not in p.relative_to(video).parts and p.suffix != '.license']
-    for path in [REPO / 'drivers/soc/gpu/GpuFrame.h', *files]:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    firmware = next(entry for entry in pins if entry['path'] == board()['video']['firmware_path'])
+    return driver_key('video', [board()['video'], firmware], REPO / 'drivers/soc/gpu/GpuFrame.h', REPO / 'drivers/soc/video')
 
 
 def sensors_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
-    inputs = [board['sensors'], board['audio']['smmu'], board['audio']['smmu_size']]
-    state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('sensors'))
-    for folder in (REPO / 'drivers/soc/sensors',):
-        for path in (p for p in sources(folder) if 'tests' not in p.relative_to(folder).parts):
-            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    audio = board()['audio']
+    return driver_key('sensors', [board()['sensors'], audio['smmu'], audio['smmu_size']], REPO / 'drivers/soc/sensors')
 
 
 def bluetooth_version():
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['wifi']
-    state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
-    state.update(audio_tools()['compiler_inputs']('bluetooth'))
-    bt_dir = REPO / 'drivers/soc/bluetooth'
-    files = [p for p in sources(bt_dir) if 'tests' not in p.relative_to(bt_dir).parts and p.suffix != '.license']
-    for path in [REPO / 'pins/kernel.lock.toml', REPO / 'drivers/soc/wifi/board-header.py', *files]:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return driver_key('bluetooth', board()['wifi'], REPO / 'pins/kernel.lock.toml', REPO / 'drivers/soc/wifi/board-header.py',
+                      REPO / 'drivers/soc/bluetooth')
 
 
 def extra_version(name):
-    # Each extra driver hashes only the board.toml section it reads: torch and dp read none at compile time;
-    # camera reads [camera] only (drivers/soc/camera/board-header.py).
-    state = hashlib.sha256(audio_tools()['compiler_inputs'](name))
-    files = []
-    if name == 'camera':
-        cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
-        state.update(json.dumps(cam_cfg, sort_keys=True).encode())
-        files += [REPO / 'drivers/soc/camera/Sm8750Camera.json.license']
-    else:
-        pass
-    for root in (REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu'):
-        files += [p for p in sources(root) if p.suffix in ('.cpp', '.h', '.py', '.json', '.tbl')]
-    for path in files:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    # Torch and dp read nothing of board.toml when they compile, camera only [camera] (drivers/soc/camera/board-header.py).
+    return driver_key(name, board()['camera'] if name == 'camera' else None, REPO / 'drivers/soc' / name,
+                      REPO / 'drivers/common/smmu')
 
 
 def driver_versions():
@@ -487,14 +395,12 @@ def _driver_artifacts(output, group, persistent=False):
         items.append((f'{n}.json', objects / f'{n}.json'))
     if group == 'usb':
         items.append(('Sm8750UsbHostStackA2.json', objects / 'Sm8750UsbHostStackA2.json'))
-    if group == 'camera':
-        items.append(('Sm8750Camera.json.license', objects / 'Sm8750Camera.json.license'))
     return items
 
 
 def _artifacts_present(items):
     for _, path in items:
-        if path.suffix in ('.json', '.license'):
+        if path.suffix == '.json':
             if not path.is_file():
                 return False
         elif not path.is_dir() or not any(path.rglob('*.o')):
@@ -580,20 +486,11 @@ def collection_link_version(persistent, kernel_macho_sha, versions):
         'desktop_collection': PIN['desktop_collection'],
         'mac17j_segments': PIN['mac17j_segments'],
     }
-    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    files = [
-        REPO / 'tools/build-support/collection.py',
-        REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
-        REPO / 'tools/build-support/compact-kc-linkedit.py',
-        *sources(REPO / 'tools/build-support/kc', '*.py', recursive=False),
-        REPO / 'kernel/config/desktop-kc-keep.txt',
-        REPO / 'VERSION',
-        REPO / 'tools/project_identity.py',
-        *sources(REPO / 'drivers', '*.json'),
-    ]
-    for f in files:
-        state.update(f.relative_to(REPO).as_posix().encode() + b'\0' + f.read_bytes() + b'\0')
-    return state.hexdigest()
+    return product_key(
+        meta, REPO / 'tools/build-support/collection.py', REPO / 'tools/build-support/normalize-bluetooth-codeless.py',
+        REPO / 'tools/build-support/compact-kc-linkedit.py', *sources(REPO / 'tools/build-support/kc', '*.py'),
+        REPO / 'kernel/config/desktop-kc-keep.txt', REPO / 'VERSION', REPO / 'tools/project_identity.py',
+        *sources(REPO / 'drivers', '*.json'))
 
 
 def collection(output, inputs, persistent):
@@ -630,35 +527,18 @@ def collection(output, inputs, persistent):
 def kernel_version():
     root = REPO / 'kernel/patches/xnu-12377.121.6'
     meta = {k: PIN[k] for k in ('builder', 'container', 'kdk', 'sdk', 'mac17j_segments')}
-    meta['sdam_poll_offset'] = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['sleep']['sdam_poll_offset']
-    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    paths = [
-        REPO / 'pins/kernel.lock.toml',
-        root / 'series',
-        *sources(root, '*.patch'),
-        REPO / 'tools/build-support/kernel.py',
-        REPO / 'tools/build-support/kdk-headers.py',
-        REPO / 'tools/xnu-tree',
-        REPO / 'tools/project_identity.py',
-        REPO / 'VERSION',
-    ]
-    for path in paths:
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    meta['sdam_poll_offset'] = board()['sleep']['sdam_poll_offset']
+    return product_key(meta, REPO / 'pins/kernel.lock.toml', root / 'series', *sources(root, '*.patch'),
+                       REPO / 'tools/build-support/kernel.py', REPO / 'tools/build-support/kdk-headers.py', REPO / 'tools/xnu-tree',
+                       REPO / 'tools/project_identity.py', REPO / 'VERSION')
 
 
 def kernel_toolchain_version():
     """Subset of kernel inputs built only on a fresh build (kernel.py --incremental skips tools and headers)."""
     meta = {k: PIN[k] for k in ('builder', 'container', 'kdk', 'sdk')}
     meta['xnu'] = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())['xnu']
-    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    for path in (
-        REPO / 'tools/build-support/kernel.py',
-        REPO / 'tools/build-support/kdk-headers.py',
-        REPO / 'kernel/patches/xnu-12377.121.6/platform/armdt-options.patch',
-    ):
-        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return product_key(meta, REPO / 'tools/build-support/kernel.py', REPO / 'tools/build-support/kdk-headers.py',
+                       REPO / 'kernel/patches/xnu-12377.121.6/platform/armdt-options.patch')
 
 
 def has_local_kernel_tree(output):
@@ -794,11 +674,7 @@ def ensure_kernel_sdk(output, inputs):
 
 def kernel_kdk_version():
     """Inputs of the extracted KDK header subset reused across XNU builds."""
-    meta = {k: PIN[k] for k in ('container', 'kdk')}
-    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    path = REPO / 'tools/build-support/kdk-headers.py'
-    state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    return state.hexdigest()
+    return product_key({k: PIN[k] for k in ('container', 'kdk')}, REPO / 'tools/build-support/kdk-headers.py')
 
 
 def build_kernel_fresh(output, inputs, *, replace=False):
@@ -940,8 +816,7 @@ def _layout_names():
 
 
 def firmware_version(esp, board_config=None):
-    board_config = board_config or REPO / 'boards/erhai/board.toml'
-    board_cfg = tomllib.loads(board_config.read_text())
+    board_cfg = tomllib.loads((board_config or REPO / 'boards/erhai/board.toml').read_text())
     layout = _layout_names()
     fw_board = {
         'adsp_image': [board_cfg['adsp']['image_base'], board_cfg['adsp']['image_size']],
@@ -952,29 +827,17 @@ def firmware_version(esp, board_config=None):
         'esp_name': layout['ESP_NAME'],
         'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
     }
-    version = hashlib.sha256(json.dumps([esp, PIN['container'], fw_board], sort_keys=True).encode())
-    files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
+    paths = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
              'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
              'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
-             'tools/erhai-memory.py']
-    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/erhai', recursive=False)
-              if p.suffix in ('.c', '.h', '.inc', '.inf', '.patch')]
-    files += ['boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
-                                                 'DarwinBundle.c', 'DarwinBundle.h',
-                                                 'ErhaiMemoryFdt.h', 'ErhaiMemoryFdt.c')]
-    files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/boot-manager', recursive=False)
-              if p.suffix in ('.c', '.h', '.inf', '.patch')]
-    files += ['firmware/boot-manager/generated/PickerAssets.h']
-    files += ['boot/darwin/DarwinBoot/' + name for name in ('Entry.S', 'BootArgs.h', 'WindowSize.h', 'DarwinBoot.c')]
+             'tools/erhai-memory.py', 'firmware/erhai', 'firmware/boot-manager', 'boot/darwin/DarwinBoot',
+             *('boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
+                                                  'DarwinBundle.c', 'DarwinBundle.h', 'ErhaiMemoryFdt.h', 'ErhaiMemoryFdt.c'))]
     if esp:
-        files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h',
-                  'drivers/common/smmu/SmmuAsid.h']
-        files += [p.relative_to(REPO).as_posix() for p in sources(REPO / 'firmware/ufs-loader', recursive=False)
-                  if p.suffix in ('.c', '.cpp', '.h', '.inf')]
-    for name in files:
-        version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
-    return version.hexdigest()
+        paths += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h',
+                  'drivers/common/smmu/SmmuAsid.h', 'firmware/ufs-loader']
+    return product_key([esp, PIN['container'], fw_board], *(REPO / path for path in paths))
 
 
 def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml'):
@@ -1126,12 +989,10 @@ def merge_boot_args(args, extra):
 
 def boot_parts_version():
     """What the ESP loader and the board DTB are compiled from, including the ESP firmware the loader is sized for."""
-    state = hashlib.sha256(json.dumps([PIN['container']['image'], firmware_version(True)]).encode())
-    product_cache_tools()['hash_paths'](state, REPO, [
-        REPO / 'tools/boot-build-kc.py', REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c',
-        REPO / 'boot/diagnostic', REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml',
-        REPO / 'boards/erhai/erhai.dts', REPO / 'boards/erhai/PanelReset.h', REPO / 'boot/adt/dts'])
-    return state.hexdigest()
+    return product_key([PIN['container']['image'], firmware_version(True)], REPO / 'tools/boot-build-kc.py',
+                       REPO / 'tools/boot-build-diagnostics.py', REPO / 'boot/darwin/shim.c', REPO / 'boot/diagnostic',
+                       REPO / 'firmware/diagnostic', REPO / 'pins/firmware.lock.toml', REPO / 'boards/erhai/erhai.dts',
+                       REPO / 'boards/erhai/PanelReset.h', REPO / 'boot/adt/dts')
 
 
 def boot_parts(output, inputs):
@@ -1335,8 +1196,7 @@ def graphics_compile(output, inputs, script, image):
 def graphics_versions(*, image=''):
     """What each stage of the Metal driver is built from. One whose stamp differs is rebuilt; a file that exists is not thereby current."""
     def key(*paths, after=()):
-        state = hashlib.sha256(json.dumps([PIN['mac_sdk'], PIN['container']['image'], image, *after], sort_keys=True).encode())
-        return product_cache_tools()['hash_paths'](state, REPO, paths).hexdigest()
+        return product_key([PIN['mac_sdk'], PIN['container']['image'], image, *after], *paths)
 
     metal, support = REPO / 'userland/metal', REPO / 'tools/build-support'
     mesa = [REPO / 'pins/mesa.lock.toml', support / 'metal_backend.py', metal / 'mesa', metal / 'shader_abi.h']
@@ -1460,12 +1320,8 @@ def graphics(output, inputs):
 
 
 def stage0_version():
-    """Content key covering every source and pin that builds boot/stage0/stage0.bin."""
-    meta = {'container': PIN['container']['image'], 'board': boot_board()}
-    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    pc = product_cache_tools()
-    pc['hash_paths'](state, REPO, [REPO / 'boot/stage0', REPO / 'boards/erhai/board.toml', REPO / 'boards/erhai/gop.toml'])
-    return state.hexdigest()
+    """Stage 0 is compiled from its own directory alone; it takes the board's values from the boot image it starts."""
+    return product_key(PIN['container']['image'], REPO / 'boot/stage0')
 
 
 def stage0(output, inputs):

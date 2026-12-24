@@ -705,9 +705,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                         'def main(', "'sdk-headers'", "'display-abi'"):
             self.assertNotIn(removed, source, f'drivers.py still contains removed code {removed!r}')
 
-    def test_keys_count_sources_not_ignored_files(self):
+    def test_keys_count_what_a_build_reads(self):
         # A clone that ran the host tests holds their ignored outputs and must still match a prebuilt release.
-        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        copied = ['tools', 'drivers', 'userland', 'boot', 'boards', 'firmware', 'kernel', 'pins']
+        repo = cloned_repo(self.root, copied)
 
         def keys():
             build = runpy.run_path(str(repo / 'tools/build'))
@@ -716,6 +717,11 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                     'collection': build['collection_link_version'](False, '0' * 64, build['driver_versions']())}
 
         before = keys()
+        # What git tracks for people and for the host tests is in no build.
+        for path in [p for folder in copied for p in (repo / folder).rglob('*') if p.is_file() and p.name != 'NOTICE.md'
+                     and (p.suffix in ('.md', '.license') or 'tests' in p.relative_to(repo).parts)]:
+            path.write_bytes(path.read_bytes() + b'\n')
+        self.assertEqual(keys(), before)
         ignored = [repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/build/Sm8750Gpu.json',
                    repo / 'drivers/soc/usb/host/tooling/k27/__pycache__/xhci-abi.cpython-312.pyc',
                    repo / 'drivers/common/include/__pycache__/stale.h']
@@ -733,7 +739,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         (repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/A830New.h').write_text('#pragma once\n')
         self.assertNotEqual(keys()['drivers']['gpu'], edited['drivers']['gpu'])
 
-    def test_usb_key_tracks_the_device_and_host_trees_and_ignores_tests(self):
+    def test_usb_key_tracks_the_device_and_host_trees(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         u0 = build_mod['usb_version']()
@@ -749,9 +755,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['usb_version'](), u0, f'{rel} did not invalidate usb_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/usb/Sm8750Dwc3/tests/usb_gadget_host.cpp'
-        test_file.write_text(test_file.read_text() + '\n')
-        self.assertEqual(build_mod['usb_version'](), u0)
 
     def test_touch_key_tracks_board_header_script(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
@@ -779,7 +782,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(build_mod['usb_version'](), u0)
         self.assertNotEqual(build_mod['storage_version'](), st0)
 
-    def test_bluetooth_key_tracks_sources_and_ignores_tests(self):
+    def test_bluetooth_key_tracks_sources(self):
         repo = cloned_repo(self.root, ['tools', 'drivers', 'pins'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         b0 = build_mod['bluetooth_version']()
@@ -793,14 +796,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['bluetooth_version'](), b0, f'{rel} did not invalidate bluetooth_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/bluetooth/tests/hci_shim.cpp'
-        orig_test = test_file.read_text()
-        test_file.write_text(orig_test + '\n')
-        self.assertEqual(build_mod['bluetooth_version'](), b0)
-        test_file.write_text(orig_test)
-        self.assertEqual(build_mod['bluetooth_version'](), b0)
 
-    def test_video_key_tracks_sources_and_ignores_tests(self):
+    def test_video_key_tracks_sources(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         v0 = build_mod['video_version']()
@@ -814,11 +811,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['video_version'](), v0, f'{rel} did not invalidate video_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/video/tests/bringup_host.cpp'
-        orig_test = test_file.read_text()
-        test_file.write_text(orig_test + '\n')
-        self.assertEqual(build_mod['video_version'](), v0)
-        test_file.write_text(orig_test)
 
     def test_userland_keys_track_their_inputs(self):
         repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])

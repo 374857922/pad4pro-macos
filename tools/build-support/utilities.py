@@ -103,7 +103,7 @@ def version():
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
-        *(p for p in pc['sources'](PROJECT / 'drivers/soc/video') if 'tests' not in p.relative_to(PROJECT).parts),
+        PROJECT / 'drivers/soc/video',
     ]
     pc['hash_paths'](state, PROJECT, paths)
     return state.hexdigest()

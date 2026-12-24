@@ -665,9 +665,8 @@ def verify_clean_prebuilt(dist):
                                 obj_arc = obj.removeprefix('/build/')
                                 if obj_arc not in members:
                                     violations.append(f'{filename}: missing object {obj_arc} referenced by {objs_arc}')
-                    for extra in ('native-kexts/Sm8750UsbHostStackA2.json', 'native-kexts/Sm8750Camera.json.license'):
-                        if extra not in members:
-                            violations.append(f'{filename}: missing {extra}')
+                    if 'native-kexts/Sm8750UsbHostStackA2.json' not in members:
+                        violations.append(f'{filename}: missing native-kexts/Sm8750UsbHostStackA2.json')
 
                 elif role == 'host_tools':
                     guest_rel = manifest.get('guest_release', '')

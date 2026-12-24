@@ -364,7 +364,6 @@ def extra_driver(name):
     spec = json.loads((OUTPUT / 'Sm8750Camera/Sm8750Camera.json').read_text())
     spec.pop('SPDX-License-Identifier', None)
     (OUTPUT / 'Sm8750Camera.json').write_text(json.dumps(spec, indent=2) + '\n')
-    shutil.copyfile(DRIVERS / 'soc/camera/Sm8750Camera.json.license', OUTPUT / 'Sm8750Camera.json.license')
 
 
 def thermal_driver():

@@ -102,7 +102,6 @@ def _populate_synthetic_output(output, build):
         spec = {'name': mod, 'bundle': f'org.erhai.driver.{mod}', 'objects': f'/build/{prefix}/{mod}/objects.json'}
         (output / prefix / f'{mod}.json').write_text(json.dumps(spec) + '\n')
     (output / 'native-kexts/Sm8750UsbHostStackA2.json').write_text('{"name":"Sm8750UsbHostStackA2","bundle":"org.erhai.driver.Sm8750UsbHostStackA2"}\n')
-    (output / 'native-kexts/Sm8750Camera.json.license').write_text('BSD-2-Clause-Patent\n')
 
     # Host APFS tools
     identity = prebuilt['_host_tools_identity']()

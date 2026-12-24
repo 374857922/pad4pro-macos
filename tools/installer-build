@@ -497,14 +497,13 @@ def revision():
 
 
 def source_files():
-    """The P files under /opt/erhai/src: those git tracks (or would) in SOURCES without tests, and DRIVER_FILES.
+    """The P files under /opt/erhai/src: the sources in SOURCES, and DRIVER_FILES.
     Listed on the host, where git is: the container that copies them has the tree without its .git."""
     files = []
     for source in SOURCES:
         path = REPO / source
         files += [path] if path.is_file() else [
-            f for f in PRODUCT_CACHE['sources'](path) if not {'__pycache__', 'tests'} & set(f.relative_to(path).parts)
-            and not fnmatch.fnmatchcase(f.name, 'test_*.py')]
+            f for f in PRODUCT_CACHE['sources'](path) if not fnmatch.fnmatchcase(f.name, 'test_*.py')]
     for pattern in DRIVER_FILES:
         files += PRODUCT_CACHE['sources'](REPO / 'drivers', pattern)
     return sorted(set(files))

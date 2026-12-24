@@ -49,16 +49,12 @@ def place_firmware(root, model=None):
 def kext_version():
     digest = hashlib.sha256()
     digest.update(runpy.run_path(str(PROJECT / 'tools/build-support/audio.py'))['compiler_inputs']('wifi'))
-    sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']
-    shared = PROJECT / 'drivers/common/include'
-    for path in [PROJECT / 'tools/build-support/wifi-kexts.py',
-                 *(p for p in sources(KEXT) if 'tests' not in p.relative_to(KEXT).parts),
-                 *(p for p in sources(shared) if 'tests' not in p.relative_to(shared).parts)]:
-        digest.update(path.relative_to(PROJECT).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     own = [f for v in tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['variants']
            for f in v.get('wifi_firmware', [])]
     digest.update(json.dumps([board(), own], sort_keys=True).encode())
-    return digest.hexdigest()
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    return pc['hash_paths'](digest, PROJECT, [PROJECT / 'tools/build-support/wifi-kexts.py', KEXT,
+                                              PROJECT / 'drivers/common/include']).hexdigest()
 
 
 def artifacts_version():
@@ -72,7 +68,7 @@ def artifacts_version():
         PROJECT / 'tools/build-support/wifi.py',
         KEXT / 'Sm8750Wifi/Sm8750WifiNet.h',
         KEXT / 'Sm8750Wifi/WifiProfile.h',
-        *(p for p in pc['sources'](SERVICES) if p.suffix != '.license'),
+        SERVICES,
     ]
     pc['hash_paths'](state, PROJECT, paths)
     return state.hexdigest()
