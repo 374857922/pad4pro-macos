@@ -1071,7 +1071,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # (sm8750-llcc-early=0 skips that).
         args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
                  f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake={0x7 if lid else 0x5:#x}'
-                 f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])} sm8750-policy-lid-sleep-ac=1')
+                 f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])}')
         args += ''.join(f' sm8750-sleep-{pin}-gpio={sleep_cfg[f"{pin}_gpio"]}' for pin in ('hall', 'kbd') if f'{pin}_gpio' in sleep_cfg)
         args += (' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
                  ' bt_pcie_srs=2 bt-transport-override=3')

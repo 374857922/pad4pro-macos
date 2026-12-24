@@ -87,7 +87,7 @@ namespace {
 
 struct Args {
   uint32_t level, lid, powerKey, kbd, holdoffMs, displayTick, keyboardLid, thermal, thermalGpuMhz, sleep,
-      sleepWake, lidSleepAC;
+      sleepWake;
 };
 Args gArgs;
 
@@ -103,7 +103,6 @@ uint32_t clampArg(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v
 void readArgs()
 {
   gArgs.level = clampArg(bootArg("sm8750-policy", 0), 0, 2);
-  gArgs.lidSleepAC = bootArg("sm8750-policy-lid-sleep-ac", 0);
   gArgs.lid = bootArg("sm8750-policy-lid", 0);
   gArgs.powerKey = bootArg("sm8750-policy-powerkey", 1);
   gArgs.kbd = bootArg("sm8750-policy-kbd", 1);
@@ -311,8 +310,6 @@ bool Sm8750Policy::start(IOService *provider)
   __atomic_store_n(&gLidArm,bootArg("sm8750-policy-lid-arm",1)?1u:0u,__ATOMIC_RELEASE);
   fConfig.act = gArgs.level >= 2;
   fConfig.lid = gArgs.lid != 0;
-  fConfig.lidSleepAC = gArgs.lidSleepAC == 1;
-  note("sleep-contract1: AC lid demand-sleep %s (real AC preserved)", fConfig.lidSleepAC ? "opted in" : "off");
   fConfig.lidConflict = gArgs.keyboardLid != 0;
   fConfig.thermalOwnsGpu = gArgs.thermal >= 2;
   fConfig.thermalGpuKhz = gArgs.thermalGpuMhz * 1000u;

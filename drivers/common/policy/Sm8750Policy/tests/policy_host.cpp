@@ -89,10 +89,10 @@ static void table()
                     in.sleepOn = sleep > 0;
                     in.wakeMask = kWakePowerKey | kWakeKeyboard | (sleep == 2 ? kWakeLid : 0);
                     const View v = view(c, in, seen);
-                    // The cover: acted on only with the opt-in and a hall reading; sleeps only on battery with sleep, the
-                    // cover-open wake and the cover seen open; every other case locks only.
+                    // The cover: acted on only with the opt-in and a hall reading; macOS's clamshell rule only with sleep, the
+                    // cover-open wake, the cover seen open and a known power source; every other case locks only.
                     if (!lidOn || lid == Lid::unknown) CHECK(v.close == Close::none);
-                    else if (power == Power::battery && sleep == 2 && seen) CHECK(v.close == Close::sleep);
+                    else if (power != Power::unknown && sleep == 2 && seen) CHECK(v.close == Close::sleep);
                     else CHECK(v.close == Close::lock);
                     CHECK(*v.closeWhy);
                     // The profile: Power Saver with Low Power Mode (the user's choice) whatever the power source; its GPU ceiling
@@ -139,22 +139,19 @@ static void coverOnBattery()
   // Open after the wake: the state and a user-active request.
   in.lid = Lid::open;
   CHECK(run(e, in) == "root:kIOPMClamshellOpened user");
-  // Plug in with the cover open: clamshell sleep refused before the adaptor shows.
+  // Plug in, close, unplug and plug in again with the cover closed: the adaptor and the state only. Whether it sleeps is macOS's.
   in.power = Power::external;
-  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (connected)");
-  // Close on power: the state only (lock, no sleep).
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (connected)");
   in.lid = Lid::closed;
   CHECK(run(e, in) == "root:kIOPMClamshellClosed");
-  CHECK(view(e.config(), in, e.seenOpen()).close == Close::lock);
-  // Unplug with the cover closed: the adaptor gone, then clamshell sleep allowed: IOPMrootDomain re-evaluates and sleeps.
+  CHECK(view(e.config(), in, e.seenOpen()).close == Close::sleep);
   in.power = Power::battery;
-  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell");
-  // Plug in while closed (a USB-C wake): refused first.
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none)");
   in.power = Power::external;
-  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (connected)");
-  // The power source disappears: nothing about the adaptor; clamshell sleep refused (it already is).
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (connected)");
+  // The power source disappears: nothing about the adaptor; clamshell sleep refused.
   in.power = Power::unknown;
-  CHECK(run(e, in) == "");
+  CHECK(run(e, in) == "root:kIOPMDisableClamshell");
 }
 
 static void bootClosed()
@@ -197,20 +194,20 @@ static void coverRecovery()
   // Keep clamshell sleep disabled through an unplug while disarmed, then re-arm as the cover opens.
   in.power = Power::external;
   in.lid = Lid::closed;
-  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (connected) root:kIOPMClamshellClosed");
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (connected) root:kIOPMClamshellClosed");
   in.lidSleepArmed = false;
   in.power = Power::battery;
-  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none)");
+  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (none)");
   in.lidSleepArmed = true;
   in.lid = Lid::open;
   CHECK(run(e, in) == "root:kIOPMClamshellOpened user root:kIOPMEnableClamshell");
   in.lid = Lid::closed;
   CHECK(run(e, in) == "root:kIOPMClamshellClosed");
   in.power = Power::external;
-  CHECK(run(e, in) == "root:kIOPMDisableClamshell root:kIOPMSetACAdaptorConnected (connected)");
+  CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (connected)");
   in.power = Power::battery;
   in.lid = Lid::open;
-  CHECK(run(e, in) == "root:kIOPMClamshellOpened user root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell");
+  CHECK(run(e, in) == "root:kIOPMClamshellOpened user root:kIOPMSetACAdaptorConnected (none)");
 }
 
 static void noSleep()
@@ -688,38 +685,9 @@ static void resolve()
   CHECK(view(c, in, true).close == Close::lock);
 }
 
-static void acDemandSleep()
-{
-  Config c = actLid(); c.lidSleepAC = true;
-  for (Power power : {Power::unknown, Power::battery, Power::external})
-    for (bool on : {false, true}) for (bool wake : {false, true}) for (bool seen : {false, true}) {
-      Inputs in = base(); in.power = power; in.sleepOn = on; in.wakeMask = wake ? kWakeLid : 0;
-      CHECK((view(c, in, seen).close == Close::sleep) == (power != Power::unknown && on && wake && seen));
-    }
-  Engine e(c); Inputs in = base(); in.power = Power::external;
-  in.lidSleepArmed=false; CHECK(view(c,in,true).close==Close::lock);
-  in.lidSleepArmed=true;
-  CHECK(run(e, in).find("kIOPMSleepNow") == std::string::npos);
-  in.lid = Lid::closed;
-  const Actions closeActs = e.step(in, 0);
-  const std::string close = str(closeActs);
-  CHECK(close.find("kIOPMClamshellClosed") < close.find("kIOPMSleepNow"));
-  CHECK(closeActs.n >= 2 && closeActs.a[closeActs.n - 1].kind == Kind::root &&
-        closeActs.a[closeActs.n - 1].value == kLidSleepNow);
-  CHECK(run(e, in).empty());
-  in.lid = Lid::open; run(e, in); in.lid = Lid::closed;
-  const Actions reopenCloseActs = e.step(in, 0);
-  CHECK(str(reopenCloseActs).find("kIOPMSleepNow") != std::string::npos);
-  CHECK(reopenCloseActs.n >= 2 && reopenCloseActs.a[reopenCloseActs.n - 1].kind == Kind::root &&
-        reopenCloseActs.a[reopenCloseActs.n - 1].value == kLidSleepNow);
-  c.lidConflict = true; Engine conflict(c); in.lid = Lid::open; run(conflict, in); in.lid = Lid::closed;
-  CHECK(run(conflict, in).empty());
-}
-
 int main()
 {
   table();
-  acDemandSleep();
   coverOnBattery();
   coverRecovery();
   bootClosed();
