@@ -30,7 +30,7 @@ class Rig {
     std::map<uint64_t,uint64_t> tlb_;                  /* page -> physical */
     uint64_t root_=0;
     /* The CP: its registers, and what it knows of the ring it runs, or left. */
-    struct Ring {uint32_t at=0,wptr=0;uint64_t save=0;bool inside=false;};
+    struct Ring {uint32_t at=0,wptr=0;uint64_t save=0;bool inside=false;uint32_t opcode=0;};
     Ring rings_[2];
     unsigned loaded_=0;
     uint32_t cntl_=0,keepalive_=0,dropped_=0;
@@ -68,8 +68,22 @@ class Rig {
     struct Record {uint32_t magic,info,error,data,cntl,rptr,wptr,pad;uint64_t rptr_addr,rbase,counter,bv_rptr_addr;};
     uint32_t *memptrs(unsigned ring) {return static_cast<uint32_t *>(memory_[GpuBufferMemptrs+ring].mapping());}
     uint8_t &lastByte(unsigned ring) {return static_cast<uint8_t *>(records_[ring].get())[A830_PREEMPT_RECORD_BYTES-1];}
-    /* The ring asked for takes the other's place, and says so. */
+    /* Within the IBs BR leaves only while BV waits for it on the ring; BV may be ahead, and wait in the IB that begins the next command buffer. */
+    bool mayLeave(const Ring &r,const uint32_t *words)
+    {
+        if(r.at==r.wptr || !r.inside)return r.at==r.wptr;
+        for(uint32_t at=r.at;;) {
+            at=(at+1+(words[at]>>28==4?words[at]&0x7f:words[at]&0x3fff))%RingWords;
+            const uint32_t opcode=words[at]>>28==7?words[at]>>16&0x7f:0;
+            if(at==r.wptr || opcode==A8XX_PM4_CP_THREAD_CONTROL)return true;
+            uint32_t tag=0;
+            if(opcode==A8XX_PM4_CP_INDIRECT_BUFFER)
+                std::memcpy(&tag,cpu(words[(at+1)%RingWords]|uint64_t(words[(at+2)%RingWords])<<32),4);
+            if(opcode==A8XX_PM4_CP_INDIRECT_BUFFER && !(tag&Continued))return false;
+        }
+    }
     bool leaving() const {return cntl_&0x11;}
+    /* The ring asked for takes the other's place, and says so. */
     void change()
     {
         Ring &from=rings_[loaded_],&to=rings_[!loaded_];
@@ -116,6 +130,7 @@ class Rig {
         return new IOMemoryMap(memory);
     }
 public:
+    enum : uint32_t {Continued=1u<<31};                /* in a tag: not the first IB of its command buffer */
     A830Rings rings;
     GpuSpace space;
     GpuDevice device;
@@ -216,7 +231,7 @@ public:
             uint32_t *const shadow=memptrs(loaded_);
             const auto *words=static_cast<const uint32_t *>(memory_[GpuBufferRing+loaded_].mapping());
             __atomic_store_n(&shadow[0],r.at,__ATOMIC_RELEASE);
-            if(leaving() && (r.at==r.wptr || r.inside)) {
+            if(leaving() && mayLeave(r,words)) {
                 cntl_=0x350;                           /* it takes the request and saves */
                 if(slow_switch)return false;
                 change();
@@ -237,10 +252,11 @@ public:
                     if(const uint8_t *ib=cpu(p)) {if(p==address(0))std::memcpy(&first,ib,4);} else missed.push_back(p);
                 if(hang_at && first==hang_at) {r.inside=false;return false;}   /* a shader without an end */
                 if(pause_at && first==pause_at) {pause_at=0;return false;}
+                CHECK(!(first&Continued) || r.opcode==opcode);   /* it goes on with the threads the one before left on */
                 faults.insert(faults.end(),missed.begin(),missed.end());
                 ran.push_back(first);
             }
-            r.at=at;
+            r.at=at;r.opcode=opcode;
             if(opcode==A8XX_PM4_CP_RESET_CONTEXT_STATE)r.save=0;
             if(opcode==A8XX_PM4_CP_SET_PSEUDO_REG) {
                 CHECK(n==12 && payload[3]==1);
@@ -344,7 +360,7 @@ struct Client {
     {
         const GpuBoCreated b=bo();
         *reinterpret_cast<uint32_t *>(b.cpu)=tag;
-        return {b.iova,16,0};
+        return {b.iova,16,tag&Rig::Continued?0:uint32_t(GpuIbBegins)};
     }
     GpuQueueCreated queue() {GpuQueueCreated q{};CHECK(!rig.device.createQueue(c,&q));return q;}
     GpuEventCreated event(uint64_t initial=0,GpuTimeline *shared=nullptr)

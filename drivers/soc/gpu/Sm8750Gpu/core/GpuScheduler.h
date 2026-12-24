@@ -86,7 +86,7 @@ private:
     uint64_t rest_after_=0;                            /* written under completion_ */
     uint64_t placed_=0;                                /* jobs put on the rings */
     bool halted_=false;
-    uint32_t words_[MaxIbs*4]{};
+    uint32_t words_[MaxIbs*(4+NativeAdrenoRingBetweenWords)]{};
     bool runnable(GpuJob *);
     bool restMayGo(bool *in_turn) const;
     void hurry(GpuJob *);

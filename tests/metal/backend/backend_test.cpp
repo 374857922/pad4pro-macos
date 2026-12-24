@@ -762,15 +762,16 @@ static void aJobEndsWhereACommandBufferDoes(Queue *queue) {
         const EventPoint waits[] = {{event, 0}}, signals[] = {{event, count}};
         const size_t before = fake::jobs.size();
         CHECK(submit(device, queue, buffers, {}, waits, signals) == fake::jobs.back().value);
-        size_t streams = 0;
+        size_t streams = 0, begins = 0;
         for (size_t i = before; i < fake::jobs.size(); i++) {
             const fake::Job &job = fake::jobs[i];
             streams += job.ibs.size();
             CHECK(job.waits.size() == (i == before) && job.signals.size() == (i == fake::jobs.size() - 1));
             const fake::Bo *bo = fake::find(job.ibs[0].iova);
             CHECK((*reinterpret_cast<uint32_t *>(bo->memory + (job.ibs[0].iova - bo->iova)) >> 16 & 0x7f) == CP_THREAD_CONTROL);
+            begins += std::ranges::count(job.ibs, uint32_t(GpuIbBegins), &GpuIb::flags);
         }
-        CHECK(streams > count && fake::jobs.size() - before == (streams + 2 > 255 ? 2 : 1));
+        CHECK(streams > count && begins == count && fake::jobs.size() - before == (streams + 2 > 255 ? 2 : 1));
         for (VkCommandBuffer buffer : buffers)
             recycle(device, buffer);
     }

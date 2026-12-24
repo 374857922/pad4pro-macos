@@ -276,7 +276,7 @@ IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &
     job->queue=queue->timeline;job->queue->retain();
     for(unsigned i=0;i<request.ibs;++i) {
         const auto ib=job->ib()[i]=read<GpuIb>(at);
-        if(ib.zero || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
+        if(ib.flags&~unsigned(GpuIbBegins) || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
             return kIOReturnBadArgument;
     }
     for(unsigned i=0,reads=0;i<request.surfaces;++i) {

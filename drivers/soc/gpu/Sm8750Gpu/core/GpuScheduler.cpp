@@ -64,15 +64,16 @@ bool GpuScheduler::runnable(GpuJob *job)
 
 IOReturn GpuScheduler::emit(GpuJob *job)
 {
+    const unsigned on=ringOf(job);
+    NativeAdrenoRing &ring=(*rings_)[on];
     size_t count=0;
     for(unsigned i=0;!job->skipped && i<job->ibs;++i) {
         const GpuIb &ib=job->ib()[i];
+        if(i && ib.flags&GpuIbBegins)count+=ring.between(words_+count);
         AdrenoPM4Type7(A8XX_PM4_CP_INDIRECT_BUFFER,3,&words_[count++]);
         words_[count++]=uint32_t(ib.iova);words_[count++]=uint32_t(ib.iova>>32);words_[count++]=ib.dwords;
     }
     if(!count) {AdrenoPM4Type7(A8XX_PM4_CP_NOP,1,&words_[count++]);words_[count++]=0;}
-    const unsigned on=ringOf(job);
-    NativeAdrenoRing &ring=(*rings_)[on];
     ring.useContext(job->context);
     const IOReturn status=ring.submitFramed(words_,count,&job->seq);
     if(status)return status;

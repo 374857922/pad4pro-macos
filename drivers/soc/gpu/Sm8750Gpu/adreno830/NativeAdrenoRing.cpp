@@ -267,6 +267,18 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     *fence=kind==RingFenceNone?end:seq;
     return io_.more(io_.more_cookie);
 }
+/* A command buffer of Turnip's turns concurrent binning on and off again, and BR and BV meet each time. BV gets there while BR still works on
+ * the command buffer before, and only while BV waits on the ring, not in an IB, does the SQE let BR leave (CP_THREAD_CONTROL in the BV half
+ * of gen80000_sqe.fw). So they meet here first, outside the list of IBs, as between two submissions. */
+size_t NativeAdrenoRing::between(uint32_t *words) const
+{
+    if(!switch_.anywhere)return 0;
+    const uint32_t stop=A830_CP_SET_MARKER_IB1LIST_END,br=RingSyncThreads|RingThreadBr,both=RingThreadBoth,start=A830_CP_SET_MARKER_IB1LIST_START;
+    size_t n=packet(words,0,RingSetMarker,&stop,1);
+    if(n)n=packet(words,n,RingThreadControl,&br,1);
+    if(n)n=packet(words,n,RingThreadControl,&both,1);
+    return n?packet(words,n,RingSetMarker,&start,1):0;
+}
 IOReturn NativeAdrenoRing::begin()
 {
     uint32_t words[2+NativeAdrenoRingSwitchWords+NativeAdrenoRingYieldWords],wptr;

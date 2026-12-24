@@ -549,6 +549,19 @@ static void across()
     CHECK(rig.onRing(A830Rings::High)==3);             /* what follows one of its own ring's jobs need not wait for it */
     rig.run();
     CHECK((rig.ran==Tags{3,10,1,11,2}));
+
+    /* A job of several command buffers can be left in each of them. */
+    enum : uint32_t {More=Rig::Continued|20};
+    rig.ran.clear();
+    rig.pause_at=20;
+    app.submit(q.handle,{{app.ib(20),app.ib(More),app.ib(21),app.ib(22)}});
+    rig.run();
+    server.submit(other.handle,{{server.ib(4)}});
+    rig.pause_at=21;
+    while(rig.step())rig.interrupt();
+    server.submit(other.handle,{{server.ib(5)}});
+    rig.run();
+    CHECK((rig.ran==Tags{4,20,More,5,21,22}));
 }
 
 /* The governor hears of a job when the GPU gets it, whoever let it go. */
@@ -844,7 +857,7 @@ static void refusals()
     uint64_t value=0;
     const auto refused=[&](uint64_t queue,const Client::Job &job) {return a.submit(queue,job,&value)==kIOReturnBadArgument;};
     CHECK(refused(e.handle,{{ib}}) && refused(q.handle+1,{{ib}}) && refused(0,{{ib}}));
-    CHECK(refused(q.handle,{{{ib.iova,0,0}}}) && refused(q.handle,{{{ib.iova+2,1,0}}}) && refused(q.handle,{{{ib.iova,16,1}}}));
+    CHECK(refused(q.handle,{{{ib.iova,0,0}}}) && refused(q.handle,{{{ib.iova+2,1,0}}}) && refused(q.handle,{{{ib.iova,16,2}}}));
     CHECK(refused(q.handle,{{{ib.iova,Page/4+1,0}}}) && refused(q.handle,{{{ib.iova+(UINT64_C(1)<<33),1,0}}}));
     CHECK(refused(q.handle,{{theirs}}));               /* another program's commands */
     CHECK(refused(q.handle,{{},{{s.handle,0,0}}}) && refused(q.handle,{{},{{s.handle,4,0}}}) && refused(q.handle,{{},{{bo.handle,1,0}}}));

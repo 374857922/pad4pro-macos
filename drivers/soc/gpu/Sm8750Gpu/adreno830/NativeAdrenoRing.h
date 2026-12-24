@@ -62,6 +62,7 @@ enum : uint32_t {
     NativeAdrenoRingSwitchWords = 17,        /* CP_SET_PSEUDO_REG and CP_SET_AMBLE (a6xx_emit_set_pseudo_reg) */
     NativeAdrenoRingYieldWords = 5,          /* CP_CONTEXT_SWITCH_YIELD (a6xx_flush_yield) */
     NativeAdrenoRingMarkerWords = 2,         /* before and after the user words the CP may leave in the middle */
+    NativeAdrenoRingBetweenWords = 8,        /* two markers and two CP_THREAD_CONTROL */
     NativeAdrenoRingPrologueWords = 11+NativeAdrenoRingSwitchWords,   /* framed prologue without the context entry */
     NativeAdrenoRingResetWords = 28,         /* a6xx_set_pagetable()'s A8XX context entry (two SRAM init writes) */
     NativeAdrenoRingFenceWords = 7,          /* kernel submissions: CP_SCRATCH_GLOBAL[2] + CACHE_CLEAN|IRQ timestamp */
@@ -107,6 +108,8 @@ public:
     /* User command buffers: Linux a7xx_submit() framing (BR/BV threads, CCU invalidates, BV timestamp, BR wait) and, on a
      * context change, the A8XX context entry of a6xx_set_pagetable() with both SRAM init writes and the 0x19F wait. */
     IOReturn submitFramed(const uint32_t *words,size_t word_count,uint32_t *fence);
+    /* For the user words, in front of an IB that begins a command buffer and is not the first; returns how many words it wrote. */
+    size_t between(uint32_t *words) const;
     /* Packets without a timestamp fence (CP_ME_INIT, CP_SET_SECURE_MODE: KGSL/Linux spin on RPTR == WPTR instead). wptr
      * receives the new write index, which the CP has consumed everything at when CP_RB_RPTR equals it (A830Cp::waitIdle). */
     IOReturn submitRaw(const uint32_t *words,size_t word_count,uint32_t *wptr);
