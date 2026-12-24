@@ -5,7 +5,6 @@
 #ifndef SM8750_TOUCH_STYLUS_HID_MODEL_H
 #define SM8750_TOUCH_STYLUS_HID_MODEL_H
 
-#include "TouchRotation.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -204,15 +203,11 @@ inline void put16(uint8_t *out, int32_t value)
 }
 }  // namespace detail
 
-// Clamp in panel space, then rotate clockwise as ErhaiTouch does. Scale the
-// rotated desktop onto the descriptor's fixed logical bounds, rounding to the
-// nearest integer. The signed tilt components follow the same clockwise transform.
+// WindowServer turns the position of a digitizer with the display (SkyLight, WSHIDUpdateCursorLocationToDeviceScaledPoint) and
+// passes the tilt on as it is, so the position stays in the panel's axes and only the tilt turns here, clockwise.
 inline PenSample mapPen(PenSample sample, uint32_t degrees)
 {
-  const PatPoint p = pat_rotate(degrees, sample.point.x, sample.point.y, kPanelW, kPanelH);
-  const int32_t xmax = p.width - 1, ymax = p.height - 1;
-  sample.point = {int32_t((int64_t(p.x) * kXMax + xmax / 2) / xmax),
-                  int32_t((int64_t(p.y) * kYMax + ymax / 2) / ymax)};
+  sample.point = {clamp(sample.point.x, int32_t{0}, kXMax), clamp(sample.point.y, int32_t{0}, kYMax)};
   PenAxes &a = sample.axes;
   a.flags &= kFlags;
   if (!(a.flags & kInRange)) {
@@ -249,7 +244,6 @@ inline bool packPenReport(PenSample sample, uint32_t degrees, uint8_t *out, size
 
 inline bool decodePenReport(const uint8_t *data, size_t len, PenSample &out)
 {
-  // The decoded position is in descriptor coordinates after rotation.
   if (!data || len != kPenReportBytes || data[0] != kPenReportId) return false;
   const PenSample p{{le16(data + 2), le16(data + 4)}, detail::decodeAxes(data[1], data + 6)};
   if (p.point.x > kXMax || p.point.y > kYMax || !detail::validAxes(p.axes)) return false;

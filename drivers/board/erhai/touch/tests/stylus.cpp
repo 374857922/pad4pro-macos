@@ -16,15 +16,13 @@ int main(){
         assert(decodePenReport(report,10,decoded));assert(decoded.axes.pressure==16384);
         int tx[]={-30,-45,30,45},ty[]={45,-30,-45,30};
         assert(decoded.axes.tiltX==tx[angle/90] && decoded.axes.tiltY==ty[angle/90]);
-        auto expected=pat_rotate(angle,16960,12000,33920,24000);
-        assert(decoded.point.x==(int64_t(expected.x)*33919+(expected.width-1)/2)/(expected.width-1));
+        assert(decoded.point.x==16960 && decoded.point.y==12000);
     }
     for(unsigned angle=0;angle<360;angle+=90){
         PenSample corner{{0,0},{kInRange|kTip,10,20,-30}};
         auto mapped=mapSensorPen(corner,angle);
-        int x[]={0,0,33919,33919},y[]={23999,0,0,23999};
         int tx[]={-30,20,30,-20},ty[]={-20,-30,20,30};
-        assert(mapped.point.x==x[angle/90] && mapped.point.y==y[angle/90]);
+        assert(mapped.point.x==0 && mapped.point.y==23999);
         assert(mapped.axes.tiltX==tx[angle/90] && mapped.axes.tiltY==ty[angle/90]);
     }
     auto opposite=mapSensorPen({{23999,33919},{kInRange,0,0,0}},0);
