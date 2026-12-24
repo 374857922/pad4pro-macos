@@ -116,6 +116,16 @@ inline unsigned start(const Curve *curve, int mv) {
     return i;
 }
 
+// The most the cell may draw at this SOC and voltage, at any temperature.
+inline unsigned mostMa(int soc, int mv) {
+    unsigned most = 0;
+    for (int temp = 0; const Curve *curve = select(soc, temp); temp += 10) {
+        const unsigned ma = curve->steps[start(curve, mv)].ma;
+        if (ma > most) most = ma;
+    }
+    return most;
+}
+
 // oplus_spec,full_voltage: the sustained (second) threshold per region.
 inline int cellCv(int temp) {
     if (temp >= 440) return 4130;
