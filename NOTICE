@@ -613,7 +613,7 @@ USB host controller and Type-C observations
   matching rules of the later revision
   8fa8179666fd38049727f390d1f693808b3cbe77. See the
   original PianoUsbHost/UPSTREAM and PianoXhciHost/UPSTREAM for credits.
-  The power provider uses PortEvents, the PAN codec and UsbcObservation from
+  The power provider uses the PAN codec and UsbcObservation from
   the existing audio/power source at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
 
 SM8750 Iris video decoding

@@ -33,7 +33,7 @@
 #include <Sm8750PowerContract.h>
 #include <Sm8750UsbcContract.h>   // ErhaiPower's connector status
 #include <Sm8750UsbcPort.h>
-#include <Sm8750AdspContract.h>   // and its port notifications
+#include <Sm8750AdspContract.h>   // and the DSP's port notifications
 
 using namespace sm8750usbhost;
 using sm8750spmi::Window;
@@ -698,7 +698,8 @@ void appleDown(const Xhci &x)
 // --------------------------------------------------------------------------------------------------------------- the port
 struct Port {
   IOSimpleLock *lock;
-  PortPins pins;               // under the lock, as the next two
+  PortPins pins;               // under the lock, as the next three
+  bool answer;                 // the firmware waits for the switches
   bool asleep, sleepPending;   // sleepPending: the power tree waits for the thread's answer
   volatile bool stale;         // the port changed since the pass began
   sm8750irq::Waiter wake;
@@ -715,15 +716,17 @@ void portKick(bool stale)
 
 extern "C" bool sm8750_usbc_wake_attach(void (*wake)(void *), void *ctx);
 void usbcWake(void *) { portKick(false); }
-// ErhaiPower's port events (Sm8750AdspContract.h), on its DSP thread.
-void portEvent(void *, const Sm8750PortEvent *e)
+// ErhaiPower's port notifications (Sm8750AdspContract.h), on its DSP thread. An interrupt alone moves no switch.
+bool portEvent(void *, const uint8_t *data, uint32_t length)
 {
   PortNotification n;
-  if (!decodePort(e->data, e->length, n)) return;
+  if (!decodePort(data, length, n)) return false;
   IOSimpleLockLock(gPort.lock);
   const bool changed = gPort.pins.take(n);
+  gPort.answer |= changed;
   IOSimpleLockUnlock(gPort.lock);
   portKick(changed);
+  return changed;
 }
 
 // Sleeps until woken or the deadline (ms since boot; 0: none), and ten minutes at most: nothing is lost by looking again.
@@ -879,8 +882,7 @@ void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortP
 void portThread(IOService *self)
 {
   using sm8750usbss::Aux;
-  static const Sm8750PortClient portClient = {portEvent};
-  if (sm8750_port_events(&portClient, nullptr) < 0) note("no slot for the port events");
+  sm8750_port_events(portEvent, nullptr);
   sm8750_usbc_wake_attach(usbcWake, nullptr);
   // Resolved while the gadget still runs: a missing class must never cost it.
   const bool hostable = controllerClassPresent();
@@ -892,8 +894,8 @@ void portThread(IOService *self)
     __atomic_store_n(&gPort.stale, false, __ATOMIC_RELEASE);
     IOSimpleLockLock(gPort.lock);
     const PortPins pins = gPort.pins;
-    const bool asleep = gPort.asleep, sleeping = gPort.sleepPending;
-    gPort.sleepPending = false;
+    const bool asleep = gPort.asleep, sleeping = gPort.sleepPending, answer = gPort.answer;
+    gPort.sleepPending = gPort.answer = false;
     IOSimpleLockUnlock(gPort.lock);
 
     const Sm8750PortDisplay shown = pins.display(!asleep);
@@ -904,6 +906,7 @@ void portThread(IOService *self)
       routed = !e;
       sbu = aux;
     }
+    if (answer) sm8750_port_done();
     if (const auto display = __atomic_load_n(&gPort.display, __ATOMIC_ACQUIRE)) display(gPort.displayContext, &shown);
     if (sleeping) self->acknowledgeSetPowerState();
 

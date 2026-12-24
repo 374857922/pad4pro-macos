@@ -5,7 +5,6 @@
 #include "ErhaiPowerBoard.h"
 #include "Sm8750AdspContract.h"
 #include "UsbcObservation.h"
-#include "PortEvents.h"
 #include "UsbcPan.h"
 #include "ChargeModel.h"
 #include "ChargeControls.h"
@@ -40,7 +39,6 @@ struct Runtime {
     Frame inbox[slots];
 };
 static Runtime runtime;
-static bool portEvents;
 // Low 32 bits hold the charge limit; high 32 bits hold CHLS byte 1. One atomic
 // keeps the SMC pair in one snapshot.
 static uint64_t chargeState;
@@ -214,6 +212,22 @@ extern "C" void erhai_power_pen_hboost_state(PenHboostState *out) {
     *out = penLink.bridge.snapshot();
     IOLockUnlock(lock);
 }
+// The USB-C port's owner (Sm8750AdspContract.h).
+static struct {
+    bool (*event)(void *context, const uint8_t *data, uint32_t length);
+    void *context;
+    bool done;
+} portOwner;
+extern "C" void sm8750_port_events(bool (*event)(void *context, const uint8_t *data, uint32_t length), void *context) {
+    portOwner.context = context;
+    __atomic_store_n(&portOwner.event, event, __ATOMIC_RELEASE);
+}
+extern "C" void sm8750_port_done(void) {
+    __atomic_store_n(&portOwner.done, true, __ATOMIC_RELEASE);
+    IOLockLock(runtime.lock);
+    signal();
+    IOLockUnlock(runtime.lock);
+}
 static void link(void *, int up) {
     IOLockLock(runtime.lock);
     if (runtime.up != bool(up)) { runtime.up = up; ++runtime.epoch; }
@@ -224,7 +238,7 @@ static void receive(void *, const uint8_t *bytes, uint32_t size) {
     if (!bytes || size < 12 || size > sizeof(Frame::bytes)) return;
     uint32_t owner = pbat_le32(bytes), generation;
     if ((owner != PBM_OWNER && owner != SM8750_CONTRACT_OWNER &&
-         !(portEvents && owner == USBC_PAN_OWNER) && owner != kPenHboostOwner) ||
+         owner != USBC_PAN_OWNER && owner != kPenHboostOwner) ||
         sm8750_qrtr_charger_pd(&generation) != pdUp) return;
     IOLockLock(runtime.lock);
     if (runtime.up && runtime.count < slots) {
@@ -246,7 +260,7 @@ struct Session {
     uint64_t readAt[PbmFields];    // when each battery manager field was last answered
     PbmState battery;
     Sm8750ChargeContract contract;
-    UsbcPanState port;
+    UsbcPan port;
     ChargeModel model;
 };
 static Session session;
@@ -276,7 +290,7 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     sm8750_contract_allow_firmware_pdos(&session.contract, 1);
     sm8750_contract_link(&session.contract, ready);
     session.contract.connector = ERHAI_UCSI_CONNECTOR;
-    session.port.enable = ready && portEvents;
+    session.port.enable = ready;
     ++observationGeneration;
     session.subscribe = ready; session.firstQuery = true;
     flag("ChargerServiceReady", ready);
@@ -425,9 +439,10 @@ static void dispatch(const Frame &f, uint64_t now) {
     }
     Sm8750ChargeContract &c = session.contract;
     if (pbat_le32(f.bytes) == USBC_PAN_OWNER) {
-        if (usbc_pan_receive(&session.port, f.bytes, f.size) == UsbcPanNotified) {
+        if (session.port.receive(f.bytes, f.size)) {
             sm8750_contract_refresh(&c);
-            sm8750_port_publish(f.bytes, f.size);
+            const auto event = __atomic_load_n(&portOwner.event, __ATOMIC_ACQUIRE);
+            if (!event || !event(portOwner.context, f.bytes, f.size)) session.port.acknowledge(f.bytes[12]);
         }
         return;
     }
@@ -647,16 +662,8 @@ static void pump(uint64_t now) {
     refreshNow = false;
     IOLockUnlock(runtime.lock);
     if (recheck) s.refresh = 0;
-    if (portEvents) {
-        uint8_t pending = s.port.pending;
-        uint8_t enable = s.port.enable;
-        unsigned n = usbc_pan_next(&s.port, bytes);
-        if (n && sm8750_adsp_send(runtime.channel, bytes, n)) {
-            s.port.in_flight = 0;
-            s.port.pending = pending;
-            s.port.enable = enable;
-        }
-    }
+    if (__atomic_exchange_n(&portOwner.done, false, __ATOMIC_ACQ_REL)) s.port.acknowledge(0);
+    if (s.port.next(now, bytes) && sm8750_adsp_send(runtime.channel, bytes, UsbcPan::kRequestBytes)) s.port.unsent();
     if (s.subscribe) {
         unsigned size = pagani_bm_enable_request(bytes);
         if (sm8750_adsp_send(runtime.channel, bytes, size)) return;
@@ -839,7 +846,7 @@ static void worker(void *, wait_result_t) {
         publishPresence();
         IOLockLock(runtime.lock);
         bool notifyUsbc = false;
-        if (portEvents && runtime.epoch == session.epoch) {
+        if (runtime.epoch == session.epoch) {
             observation = sm8750_usbc_observe(&session.contract, true, ready, now);
             observation.generation = observationGeneration;
             observationPD = session.pd;
@@ -914,9 +921,6 @@ static bool start(IOService *service) {
     if (runtime.service) return false;
     runtime.lock = IOLockAlloc();
     if (!runtime.lock) return false;
-    uint32_t events = 1;
-    PE_parse_boot_argn("erhai-port-events", &events, sizeof(events));
-    portEvents = events != 0;
     unsigned bootLimit = 0;
     PE_parse_boot_argn("erhai-charge-limit", &bootLimit, sizeof(bootLimit));
     chargeState = packSmcChargeState(validSmcChargeLimit(bootLimit) ? bootLimit : 0, 0);

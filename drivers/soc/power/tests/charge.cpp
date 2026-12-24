@@ -837,10 +837,25 @@ int main() {
         assert(s.find(Icl, Supply::releaseUA, at) >= 0 && !s.m.supply.suspended);
         assert(s.find(Pdo, 9000, at) > s.find(Icl, Supply::releaseUA, at));
     }
-    UsbcPanState pan = {1, 0, 0, 0}; uint8_t wire[32] = {};
-    assert(usbc_pan_next(&pan, wire) == 24);
-    pbat_put32(wire, USBC_PAN_OWNER); pbat_put32(wire + 4, 2); pbat_put32(wire + 8, 0x16);
-    assert(usbc_pan_receive(&pan, wire, 32) == UsbcPanNotified);
+    {   // The port's notifications: enabled, and every one acknowledged, also one that comes while a request is out or its answer is lost.
+        UsbcPan pan; uint8_t out[UsbcPan::kRequestBytes], note[32] = {}, answer[16] = {};
+        for (uint8_t *m : {note, answer}) pbat_put32(m, USBC_PAN_OWNER);
+        pbat_put32(note + 4, 2); pbat_put32(note + 8, 0xff01u << 16 | 0x16); pbat_put32(answer + 4, 1); pbat_put32(answer + 8, 0x15);
+        assert(!pan.next(0, out));
+        pan.enable = true;
+        assert(pan.next(10, out) && out[12] == 0x10 && !pan.next(1009, out));
+        assert(pan.next(1010, out) && out[12] == 0x10);
+        assert(pan.receive(note, 32)); pan.acknowledge(0);
+        assert(!pan.next(1020, out) && !pan.receive(answer, 16));
+        assert(pan.next(1030, out) && out[12] == 0x11 && !out[16]);
+        assert(pan.receive(note, 32)); pan.acknowledge(0);          // the first acknowledgement's answer is still out
+        assert(!pan.receive(answer, 16) && pan.next(1040, out) && out[12] == 0x11);
+        pan.unsent();                                               // the channel's queue was full
+        assert(pan.next(1050, out) && out[12] == 0x11 && pan.next(2050, out) && out[12] == 0x11);
+        assert(!pan.receive(answer, 16) && !pan.next(9000, out));
+        assert(!pan.receive(note, 12) && !pan.receive(note, 11));
+        note[0] ^= 1; assert(!pan.receive(note, 32));
+    }
     puts("PASS: source paths, 9 V fallback and backoff, cell supervision, warm full, hold, refused and lost writes, readback, transport and removal, "
          "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports, "
          "QC detection, rise and failure, PPS entry, requests, buck, 3 A and 5 A sources, revert and hand-over, retry slot, "

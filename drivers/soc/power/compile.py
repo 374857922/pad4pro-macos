@@ -59,8 +59,7 @@ def main():
     limit = drivers['BOARD']['DRIVERS'] / 'charge' if 'pump' in board else here / 'wired'
     drivers['compile_driver'](
         'ErhaiPower',
-        [here / 'ErhaiPower.cpp', here / 'AppleSMCBridge.cpp', here / 'PowerSource.cpp', here / 'protocol/BatteryBattmgr.c',
-         here / 'Sm8750Power/PortEvents.c'],
+        [here / 'ErhaiPower.cpp', here / 'AppleSMCBridge.cpp', here / 'PowerSource.cpp', here / 'protocol/BatteryBattmgr.c'],
         [here, here / 'protocol', work, here / 'Sm8750Power', limit],
         descriptor=here / 'ErhaiPower.json')
 
