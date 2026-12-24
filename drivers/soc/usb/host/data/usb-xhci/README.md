@@ -3,7 +3,7 @@
 `abi-26C62-mac17j.json` is what `Sm8750XhciHost` (`package/Sm8750XhciHost`, path **A2** of `docs/drivers/usb-host.md` §5) needs in
 order to be a direct subclass of the generic Apple xHCI driver of **one** kernel collection: the class's 427 virtual slots with the
 PAC diversity and the symbol each slot must reach, the instance size `0xf88`, synthetic declarations for the private slots, the
-four slots the subclass implements and the offset of the one field it writes. It holds **numbers and names only**: no Apple code, no
+four private slots the subclass implements and the offset of the one field it writes. It holds **numbers and names only**: no Apple code, no
 Apple bytes.
 Nothing generated from it is committed either — the declaration header `OriginalUsbXhciABI.h` is a build output under
 `out/native-kexts/Sm8750XhciHost/`.
@@ -37,7 +37,8 @@ every build. The `slots` column with the symbol names is ours, from that read.
   then traps (the collection builder's own vtable check compares inherited targets only: not diversities, not the slot count, not
   the instance size).
 - `xhci-abi.py check-object OBJECT.o` refuses a compiled subclass whose vtable is not exactly the original's 427 slots, whose
-  entries are not IA + address-diversified with the original diversities, or which implements any slot other than 292, 395, 419 and 421.
+  entries are not IA + address-diversified with the original diversities, or which implements any slot other than 260, 292, 395, 419 and
+  421.
 - `xhci-abi.py self-test` (also run by the build) proves on synthetic objects that those gates refuse a changed diversity, an added
   virtual method, a stolen slot, a missing slot, another signing key, an unsigned pointer, a foreign binding, and a changed
   collection.
