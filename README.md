@@ -132,15 +132,17 @@ python3 tools/install-opd2409 update \
 
 ## 全新安装（平板端一键触控安装）
 
-如果是**首次安装**，或不需要保留原 macOS 数据，从 `v0.14.0` 起不再需要 x86_64 Linux 电脑或本地构建，任意系统（Windows / macOS / Linux）只需一条 `fastboot boot` 命令：
+> **实测边界说明**：本仓已实测通过的是 OPD2409（F.33、16 GB / 512 GB）使用电脑从 `v0.13.1` 保留数据升级到 `v0.14.0`，**不是**平板端全新安装。上游自 `v0.14.1` 起修复了 `v0.14.0` 平板端全新安装时的分区错误（`Error converting to codepage 850`）。下方平板端流程仅作上游参考，不代表 OPD2409 平板端全新安装已完成实机验证。
+
+如果是**首次安装**，或不需要保留原 macOS 数据，上游从 `v0.14.0` 起提供无需 x86_64 Linux 电脑或本地构建的平板端触控安装流程：
 
 1. 从上游 [`v0.15.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v0.15.0) 下载 `installer.img`；
 2. 平板进入 bootloader fastboot（核对 `is-userspace: no`、`current-slot: a`、`unlocked: yes`），连接电脑运行：
    ```sh
    fastboot -s <DEVICE_SERIAL> boot installer.img
    ```
-3. 拔掉数据线并接上充电器，在平板触控界面确认识别型号为 **OPPO Pad 4 Pro（OPD2409）**，选择布局、语言地区与自定义管理员账户，连接 Wi-Fi、按住确认即可由平板自行下载并完成安装。
-4. 之后新版本发布（小版本或同路线更新），可直接在电脑执行 `fastboot boot <新版>/installer.img` 选择“更新”保留数据升级。完整说明见 [docs/INSTALL.md](docs/INSTALL.md)。
+3. 拔掉数据线并接上充电器，在平板触控界面确认识别型号为 **OPPO Pad 4 Pro（OPD2409）**，选择布局、语言地区与自定义管理员账户，连接 Wi‑Fi、按住确认即可由平板自行下载并完成安装。
+4. 开机菜单中的**“安装与更新”**使用的是当前已安装版本的安装环境，不能直接跨版本升级（例如从 `v0.14.x` 升级至 `v0.15.0` 必须在电脑上对新版本 `installer.img` 运行 `fastboot boot`，或走电脑路线 `tools/install update`）。完整说明见 [docs/INSTALL.md](docs/INSTALL.md)。
 
 > **ColorOS 17 特别提示**：`installer.img` 为 Android v2 引导镜像，在 ColorOS 17（`F.33`）原厂 ABL 上可直接 `fastboot boot` 启动。不要升级尚未验证能否进 fastboot 的更高版本原厂固件（详见 [docs/INSTALL.md#不要接收-android-的系统更新](docs/INSTALL.md#不要接收-android-的系统更新)）。
 

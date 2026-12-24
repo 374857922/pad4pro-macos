@@ -90,13 +90,15 @@ After rebooting into macOS, verify the firmware version with `ioreg -p IODeviceT
 
 ## Fresh Install (On-Tablet Touch Installer)
 
+> **Validation note**: This repository has verified computer-assisted data-preserving upgrades on an F.33 OPD2409 (16 GB / 512 GB), not a clean install via the tablet UI. Upstream `v0.14.1+` fixes the partitioning error in `v0.14.0` clean installs. The workflow below is retained for reference only and is not proof of OPD2409 clean-install validation.
+
 For a clean install, download `installer.img` from the upstream [`v0.15.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v0.15.0) and run one command from Windows, macOS, or Linux:
 
 ```sh
 fastboot -s <DEVICE_SERIAL> boot installer.img
 ```
 
-Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, choose layout, region, and your own administrator account, join Wi‑Fi, and hold to start. See [docs/INSTALL.en.md](docs/INSTALL.en.md).
+Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, choose layout, region, and your own administrator account, join Wi‑Fi, and hold to start. The boot menu's **"Install and update"** entry uses the installed version's environment and cannot upgrade across versions; run `fastboot boot` with the new release's `installer.img` (or use `tools/install update` on a computer). See [docs/INSTALL.en.md](docs/INSTALL.en.md).
 
 ## Hardware Verification Status
 
