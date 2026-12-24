@@ -116,7 +116,7 @@ Before writing, the installer backs up the partition table and slot A's `boot_a`
 
 ### Power loss or reset midway
 
-`boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; how far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
+`boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; after a power loss while `boot_a` itself is being written the tablet cannot start from it, and the steps are the same. How far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
 
 1. [enter fastboot](#entering-fastboot) and run `fastboot -s SERIAL boot installer.img` again;
 2. the first option on the welcome screen is the operation that stopped; choose it, go through the following screens again and hold to start;
@@ -160,7 +160,9 @@ The update downloads only the one Apple file the kernel collection needs and thi
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 
-The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have.
+The system disk stays as it is, and so do the accounts on it: on a system installed with 0.14.x or earlier, the account created during installation still cannot pass the password check of Find My Mac after an update. An administrator created in Users & Groups can; after reinstalling macOS, so can the account created during installation.
+
+The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have. A system installed from a computer, whatever its version, has no "Update" on the welcome screen: upgrade it with `tools/install update` on the computer, which also keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer).
 
 ### Upgrading from 0.13.x
 

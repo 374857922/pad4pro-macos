@@ -48,7 +48,7 @@ None of these is a fault in one function; they come from the structure. So inste
 1. **One owner for each fact.** Only the kernel decides when memory can be reclaimed; only one header defines the state that affects machine code; there is one table of what the device supports.
 2. **Do not write what the system or upstream has.** State machines, reflection and caching belong to Metal.framework, shader parsing to LLVM, and the details of Adreno hardware to Mesa. This project writes only the layer missing between them.
 3. **Refuse what cannot be done.** A query for an unsupported feature answers no; if the feature is reached all the same, that command buffer ends with an error naming the method. There is no silent downgrade and no empty implementation.
-4. **One path.** No runtime switches, and no branches by model or application name. A given symptom can only come from one piece of code.
+4. **One path.** No runtime switches in user space, and no branches by model or application name. The one exception is the compositor, WindowServer: its picture goes straight to the display controller, so it uses compressed frames and no extended-range formats, and every other process the reverse. A given symptom can only come from one piece of code.
 5. **Data first, then the decision.** What each trade-off rests on is given below where it applies.
 
 ## Structure
@@ -79,7 +79,7 @@ flowchart TB
 | Driver `userland/metal/driver/` | Metal's semantics: resources, encoders, read and write conflicts | registers, kernel calls, shader intermediate code | about 7,500 lines |
 | Back end `userland/metal/backend/` | turning what is to be drawn into Adreno commands | Metal's objects | about 1,500 lines |
 | Compiler `userland/metal/compiler/` | translating shaders | devices, processes, caches | about 3,400 lines |
-| Kernel `drivers/soc/gpu/` | memory, timelines, order, power and clocks | shaders, render passes | see [Graphics](ARCHITECTURE.en.md#graphics) |
+| Kernel `drivers/soc/gpu/` | Memory, timelines, order, power and frequency | Shaders, render passes | Memory, timelines and order (`Sm8750Gpu/core/`) about 2,600 lines; the rest is the hardware layer |
 
 Only three headers lie between the modules, about 380 lines together. Whoever changes a module has one or two headers beside it to read, and no other outside contract.
 
@@ -89,7 +89,7 @@ Only three headers lie between the modules, about 380 lines together. Whoever ch
 
 Metal.framework has a set of base classes for GPU drivers (`_MTLDevice`, `_MTLCommandBuffer`, `_MTLRenderPipelineState` and others), from which Apple's own drivers inherit too. With them, the system handles a command buffer's states, completion callbacks, labels, function libraries and function constants, and the driver has about 390 methods to implement instead of more than a thousand.
 
-The host test `tests/metal/driver_contract.py` checks the built driver one by one against the system's protocols: each method is either implemented or registered as refused, none may be missing, and the argument types have to agree.
+The host test `tests/metal/driver_contract.py` checks the built driver one by one against the system's protocols: each required method is either implemented or registered as refused; an optional one may also be left unanswered on purpose, but then has to be listed in the test's `UNANSWERED`. None may be missing, and the argument types have to agree.
 
 ### The compiler lives in the system's compiler service
 
@@ -99,9 +99,9 @@ When an application creates a pipeline, Metal.framework first looks in the syste
 - a compiler error affects that one compilation and does not take the application with it;
 - there is no compiler in the application's process, so the driver itself is less than half the size and has nothing of it to initialize at launch.
 
-In the plug-in, upstream LLVM reads Metal's intermediate code, AIR, and specializes its constants; a layer of about three thousand lines translates it to Mesa's NIR; and Mesa's ir3 compiler generates machine code. Parsing, optimization, the reconstruction of control flow and register allocation are all mature upstream code.
+In the plug-in, upstream LLVM reads Metal's intermediate code, AIR, whose function constants the system has already specialized; a layer of about three thousand lines translates it to Mesa's NIR; and Mesa's ir3 compiler generates machine code. Parsing, optimization, the reconstruction of control flow and register allocation are all mature upstream code.
 
-The compiler's version is computed from the digest of its source, the Mesa commit and `shader_abi.h`, and is part of the cache's identity. When it changes, old machine code is no longer found. There is no version number to maintain by hand, and no way to use the wrong code.
+The compiler's identity is the digest of the built plug-in and `shader_abi.h`, and is part of the cache's identity. When the source, Mesa, its patches or LLVM change, the plug-in changes with them and old machine code is no longer found. There is no version number to maintain by hand, and no way to use the wrong code.
 
 ### Turnip as a library, not as a Vulkan driver
 
@@ -125,16 +125,16 @@ The kernel's interface has ten methods and three kinds of object: memory, timeli
 
 - A process may free memory at any time; the kernel reclaims it once the GPU is done with it. User space has no deferred freeing and no cache keyed by address, so the structure leaves no room for stale pictures and leaked memory;
 - a submission names the IOSurfaces it uses and whether it reads or writes them. The kernel runs a reader after the writer, across processes too, and the display driver waits for a picture to be finished by the same rule;
-- when a job is done, the kernel writes the progress to a page that every process has mapped read-only. A waiting thread sees it directly, without a system call;
-- when a program hangs the GPU, only its own jobs end. The GPU is back in about 7 ms, and other applications' unfinished jobs are run again.
+- when a job is done, the kernel writes the progress to a page of memory; each process has a page of its own, mapped read-only. A waiting thread sees it directly, without a system call;
+- when a program hangs the GPU, only its own jobs end. The GPU is back in about 7 ms, and other applications' unfinished jobs are run again. A job whose shader never ends counts as hung only after 10 seconds, and other applications wait until then. A program that hangs the GPU three times, each within a minute of the last, gets no more of it; the compositor is exempt.
 
 ### How a picture reaches the screen
 
-The compositor writes its picture in Qualcomm's bandwidth compression format (UBWC), and the display controller reads that format directly, with no decompression or copy in between. The extended-range formats that HDR and wide-gamut layers use have no direct counterpart on Adreno; the driver draws them in a private half-precision copy and writes them back.
+The compositor writes its picture in Qualcomm's bandwidth compression format (UBWC), and the display controller reads that format directly, with no decompression or copy in between. Of the extended-range formats that HDR and wide-gamut layers use, those with no direct counterpart on Adreno are drawn by the driver in a private half-precision copy and written back.
 
 ### Fast, and sparing with power
 
-- Whether a render pass uses tile memory or writes to memory directly is decided by the measured time of each kind of pass, not by a fixed rule;
+- Whether a render pass uses tile memory or writes to memory directly is decided by Turnip from the memory traffic it estimates for each kind of pass, corrected by the number of samples earlier runs really drew; a multisampled attachment that is not stored always uses tile memory;
 - the GPU's clock follows the time each frame really takes. The first frame of an animation starts at a clock that is high enough, and content with a fixed frame rate, such as video, may use its whole refresh interval instead of raising the clock;
 - the display, the CPU and the GPU each say how much memory bandwidth they need, and it drops to a low level when nobody does.
 
@@ -174,7 +174,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 
 ## Verification
 
-- **Conformance**: 198 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
+- **Conformance**: 201 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
 - **Shaders**: of the 27,578 vertex, fragment and compute functions in the 186 shader libraries on the system volume of macOS 27.3, 24,749 compile (89.7%); without those that use instructions of newer Apple GPUs or ray tracing it is 98.2%. Every function that is refused says why;
 - **The system's compute libraries**: about 480 operations of MPSGraph, Metal Performance Shaders, Core Image, Vision and Core ML, each compared with a reference on the CPU and with the previous version;
 - **Host tests**: conflicts, the return of memory, the command streams the back end records and the kernel's scheduling each have tests that need no tablet; `tools/pr-check` runs them when a file they cover changes;
@@ -183,6 +183,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 ## Not supported
 
 - Tile shaders, imageblocks beyond programmable blending, function pointers, dynamic libraries, ray tracing and sparse textures. The queries for them answer no, and the system's own components take other paths;
+- Mesh shaders, vertex amplification, rasterization rate maps, GPU counter sampling, and tessellation whose arguments the GPU writes. The GPU families reported are Apple 1–3, Mac 1–2 and Common 1–3 only; the queries for the Metal 3 and Metal 4 families answer no;
 - raster order groups outside the framebuffer;
 - WebGPU in Safari.
 

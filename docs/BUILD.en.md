@@ -496,11 +496,11 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 
 | Content | When reinstalling macOS only |
 | --- | --- |
-| Partition table | Not changed |
+| Partition layout | Not changed |
 | Android and Linux data (`userdata`, `metadata`, `linux_*`) | Kept |
 | macOS system disk, ESP, NVRAM | Rewritten as in a fresh installation: **all files and settings on macOS are erased** |
 | The tablet's identity and the menu configuration `EFI/UniXNU/unixnu.toml` | Read from the ESP first and written back after the ESP is rewritten |
-| `boot_a` | Left alone when it already holds this bundle's boot image; otherwise trial-booted and written as by `update` |
+| `boot_a` | Left alone when it already holds this bundle's boot image; otherwise trial-booted and written as by `update`. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 
 Conditions:
 
@@ -625,6 +625,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `Prebuilt directory not found` | The local directory given to `--prebuilt` does not exist | Fix the path |
 | `Prebuilt compliance gate failed` | The prebuilt archives' content is not what it must be | Do not use these files; open an issue |
 | `…: the download keeps failing (…); run again to resume`, `…: incomplete download; run again to resume` | A download from Apple was interrupted | Run the same command again; the download resumes |
+| `cannot download the decryption key of Apple's system image from …` | Apple's key server cannot be reached, after about 4 minutes of automatic retries; the downloaded system image is kept | Check that the network reaches the server named in the message, or set a proxy, and run the same command again; if you have the key file, place it as in [Reuse encrypted Apple images](#reuse-encrypted-apple-images) |
 | `…: not enough free space in … for N MiB` | Not enough space to download or decrypt | Free space and run again |
 | `…: no local header at …: the IPSW no longer has the pinned layout` | The file on Apple's server changed | Open an issue; the files can also be placed in `--inputs` as the [build guide](#inputs) describes |
 | `set language and locale`, `desktop options require a user`, `invalid local account name`, `supply a nonempty account password` | The `[settings]` of `--recipe` are wrong | Fix them as the [build guide](#custom-account-and-files) describes |
@@ -637,7 +638,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `--execute applies to update and install --keep-android-linux; …`, `update erases nothing and executes with --execute`, `--keep-android-linux applies to install, …` | The wrong execute option | A fresh installation, `resume` and `restore-android` use `--erase-android`; `update` and reinstalling macOS only use `--execute` |
 | `--android-gib and --linux-gib apply to install`, `--linux-gib requires a Linux layout` | A size option in the wrong place | Give them to an installation (not `update`) only, and `--linux-gib` only with a Linux layout |
 | `--next-boot … is not in layout …` | The layout does not have that system | Pick a system of the layout |
-| `Only active slot A is supported` | Slot B is active | Return to slot A as described under [Tablet](INSTALL.en.md#tablet) |
+| `Only active slot A is supported` | Slot B is active | Without this project installed, return to slot A as described under [Tablet](INSTALL.en.md#tablet); with it installed, run `fastboot --set-active=a` |
 | `Use bootloader fastboot, not fastbootd` | The tablet is in fastbootd | `fastboot -s SERIAL reboot bootloader` |
 | `Unlock the tablet before installation` | The bootloader is locked | Unlock it first |
 | `TimeoutExpired` (stopped at `HOST fastboot … getvar`) | The tablet is not in fastboot, or the serial number is wrong | Check `fastboot devices` |
@@ -686,6 +687,8 @@ When the installer fails after starting the RAM installer environment (a preview
 | `This installation erases userdata and metadata; resume it with --erase-android` | The wrong option to resume a fresh installation | Use `--erase-android` |
 | `subprocess.CalledProcessError: … fastboot …` | A fastboot command failed; the reason is in the output above it | Check the cable and USB port, then `resume` |
 | `WARNING No sensor pack was built` | The sensor calibration could not be read; installation goes on | Run `update` once with the same bundle after installation |
+| `WARNING boot_a is not marked as started successfully: …` | The installation or update is complete, but `boot_a` could not be marked as started successfully in the partition table, so the bootloader starts slot A only 7 times | Use the tablet as usual. If it later stops in fastboot, run `fastboot --set-active=a && fastboot reboot` |
+| `Do not restart or power off the tablet: …` | One copy of the partition table on the disk of `boot_a` could not be restored; the other is complete. The installer stops, and the tablet stays in the installer environment without returning to fastboot after 900 seconds | Do not restart, power off or hold the power key; keep the tablet powered and open an issue with the full output |
 
 ### While upgrading
 
@@ -718,7 +721,7 @@ When the installer fails after starting the RAM installer environment (a preview
 On top of the [build computer](#build-computer) requirements:
 
 - Docker, usable by the current user (in the `docker` group). Every compiler runs in the build container `erhai-macos-build`, an ordinary unprivileged container whose CPU limit follows the host's available CPUs; with `ERHAI_PULL_IMAGE=1` the pinned image is pulled from GHCR, otherwise it is built locally from `tools/build-support/Dockerfile`;
-- compilers and tools: on Ubuntu 24.04, `sudo apt install git patch tar cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`;
+- compilers and tools: on Ubuntu 24.04, `sudo apt install git patch tar xz-utils cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`;
 - space: 75 GiB for the output directory and 8 GiB on Docker's file system, plus the SDKs and KDK in `--inputs`.
 
 Parallelism defaults to the host's available CPUs; the environment variable `ERHAI_BUILD_JOBS` changes it.
@@ -727,7 +730,7 @@ Parallelism defaults to the host's available CPUs; the environment variable `ERH
 
 The stock firmware shipped with the repository is in `firmware/vendor/erhai/`: the C.34 UEFI configuration, four Adreno firmware files, six WCN7860 files, the NT36536 touch firmware and the Iris VPU video firmware. The build reads and checks them directly. Their stock partitions, member paths and SHA-256 are in the [firmware manifest](../pins/vendor-firmware.lock.toml). Other firmware is not packed but read by the drivers from the tablet's stock partitions: the ADSP firmware from `modem_a` (`modem_b` if that fails) and the Bluetooth firmware from `bluetooth_a`; the installer reads the sensor calibration from `persist` and generates a pack per tablet.
 
-Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
+Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`; Mesa and LLVM, for graphics, are in `pins/mesa.lock.toml` and `pins/metal-compiler.lock.toml`.
 
 | Path in `--inputs` | Source and use |
 | --- | --- |
@@ -739,7 +742,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives (`pins/metal-compiler.lock.toml`) go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
 
 ### Apple SDKs on Linux
 
@@ -936,6 +939,15 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 ## Checks
 
 `tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`); the inputs pinned in `pins/` it fetches itself.
+
+A change to `userland/metal/compiler`, `userland/metal/mesa` or `shader_abi.h` first needs the shader compiler's test environment, or the `metal-compiler` test is skipped. It also takes `llvm-21-dev` and `libdrm-dev`:
+
+```sh
+python3 tests/metal/compiler/build.py MESA_STORE /usr/lib/llvm-21 /path/to/lab
+METAL_COMPILER_LAB=/path/to/lab tools/pr-check
+```
+
+`MESA_STORE` is a Mesa Git repository that holds the commit named in `pins/mesa.lock.toml`.
 
 Offline regressions do not touch devices:
 

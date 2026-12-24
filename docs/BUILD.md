@@ -496,11 +496,11 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 
 | 内容 | 只重装 macOS 时 |
 | --- | --- |
-| 分区表 | 不改 |
+| 分区布局 | 不改 |
 | Android 和 Linux 的数据（`userdata`、`metadata`、`linux_*`） | 保留 |
 | macOS 的系统盘、ESP、NVRAM | 和全新安装一样重写，**macOS 上的文件和设置都会清空** |
 | 本机身份和菜单配置 `EFI/UniXNU/unixnu.toml` | 先从 ESP 读出，重写 ESP 后写回 |
-| `boot_a` | 已是新安装包的启动镜像时不动，否则和 `update` 一样先试启动再写入 |
+| `boot_a` | 已是新安装包的启动镜像时不动，否则和 `update` 一样先试启动再写入。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
 
 条件：
 
@@ -625,6 +625,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `Prebuilt directory not found` | `--prebuilt` 给的本地目录不存在 | 改正路径 |
 | `Prebuilt compliance gate failed` | 预构建包的内容不符合要求 | 不要使用这份文件，提 Issue |
 | `…: the download keeps failing (…); run again to resume`、`…: incomplete download; run again to resume` | 从 Apple 下载中断 | 重新运行同一条命令，会接着下载 |
+| `cannot download the decryption key of Apple's system image from …` | 连不上 Apple 的密钥服务器，已自动重试约 4 分钟；下载好的系统镜像保留 | 确认网络能访问信息里的服务器，或设置代理，再运行同一条命令；已有密钥文件时按[复用 Apple 加密镜像](#复用-apple-加密镜像)放好 |
 | `…: not enough free space in … for N MiB` | 下载或解密的空间不够 | 腾出空间后重新运行 |
 | `…: no local header at …: the IPSW no longer has the pinned layout` | Apple 服务器上的文件变了 | 提 Issue；可以按[构建说明](#输入)把文件放进 `--inputs` |
 | `set language and locale`、`desktop options require a user`、`invalid local account name`、`supply a nonempty account password` | `--recipe` 的 `[settings]` 写得不对 | 按[构建说明](#自定义账户与文件)改 |
@@ -637,7 +638,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `--execute applies to update and install --keep-android-linux; …`、`update erases nothing and executes with --execute`、`--keep-android-linux applies to install, …` | 执行参数用错了 | 全新安装、`resume`、`restore-android` 用 `--erase-android`；`update` 和只重装 macOS 用 `--execute` |
 | `--android-gib and --linux-gib apply to install`、`--linux-gib requires a Linux layout` | 容量参数用错了地方 | 只在安装（不含 `update`）时给，`--linux-gib` 只用于含 Linux 的布局 |
 | `--next-boot … is not in layout …` | 这个布局里没有该系统 | 换一个布局里有的系统 |
-| `Only active slot A is supported` | 活动槽是 B | 按[平板](INSTALL.md#平板)里的办法回到 A 槽 |
+| `Only active slot A is supported` | 活动槽是 B | 没装过本项目的，按[平板](INSTALL.md#平板)里的办法回到 A 槽；已经装好的，运行 `fastboot --set-active=a` |
 | `Use bootloader fastboot, not fastbootd` | 平板在 fastbootd | `fastboot -s SERIAL reboot bootloader` |
 | `Unlock the tablet before installation` | Bootloader 没解锁 | 先解锁 |
 | `TimeoutExpired`（停在 `HOST fastboot … getvar`） | 平板不在 fastboot，或序列号写错 | 核对 `fastboot devices` |
@@ -686,6 +687,8 @@ python3 tools/install restore-android --serial SERIAL \
 | `This installation erases userdata and metadata; resume it with --erase-android` | 全新安装的续跑用错了参数 | 用 `--erase-android` |
 | `subprocess.CalledProcessError: … fastboot …` | 一条 fastboot 命令失败，原因在它上面的输出里 | 检查数据线和 USB 口，然后 `resume` |
 | `WARNING No sensor pack was built` | 没读到传感器校准，安装继续 | 装好后用同一个安装包运行一次 `update` |
+| `WARNING boot_a is not marked as started successfully: …` | 安装或更新已完成，但没能在分区表里把 `boot_a` 标记为“启动成功”，引导程序只启动 A 槽 7 次 | 照常使用。以后如果停在 fastboot，运行 `fastboot --set-active=a && fastboot reboot` |
+| `Do not restart or power off the tablet: …` | `boot_a` 所在磁盘的分区表有一份没能恢复，另一份完整。安装器停下，平板留在安装环境，900 秒后也不会自动回到 fastboot | 不要重启、关机或长按电源键，保持供电，带完整输出提 Issue |
 
 ### 升级时
 
@@ -718,7 +721,7 @@ python3 tools/install restore-android --serial SERIAL \
 在[构建用的电脑](#构建用的电脑)的要求之外，还需要：
 
 - Docker，当前用户能使用（在 `docker` 组里）。编译器都在构建容器 `erhai-macos-build` 里运行。它是普通的非特权容器，CPU 限额按主机可用核数设置；设置 `ERHAI_PULL_IMAGE=1` 时从 GHCR 拉取锁定的镜像，否则用 `tools/build-support/Dockerfile` 在本地构建；
-- 编译工具：Ubuntu 24.04 上运行 `sudo apt install git patch tar cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`；
+- 编译工具：Ubuntu 24.04 上运行 `sudo apt install git patch tar xz-utils cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`；
 - 空间：输出目录 75 GiB，Docker 所在的文件系统 8 GiB，`--inputs` 里的 SDK 和 KDK 另算。
 
 并行度默认是主机可用的 CPU 核数，用环境变量 `ERHAI_BUILD_JOBS` 可以改。
@@ -727,7 +730,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 随仓提供的原厂固件在 `firmware/vendor/erhai/`：C.34 的 UEFI 配置、四个 Adreno 固件、六个 WCN7860 文件、NT36536 触控固件和 Iris VPU 视频固件。构建直接读取并核对它们。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。另有一些固件不打包，由驱动在平板上从原厂分区读取：ADSP 固件来自 `modem_a`（读不到时用 `modem_b`），蓝牙固件来自 `bluetooth_a`；传感器校准由安装器从 `persist` 读取后为每台平板生成。
 
-其余输入放在 `--inputs` 指定的目录，缺少的固定依赖由构建按需下载。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
+其余输入放在 `--inputs` 指定的目录，缺少的固定依赖由构建按需下载。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`；图形用的 Mesa 和 LLVM 见 `pins/mesa.lock.toml` 和 `pins/metal-compiler.lock.toml`。
 
 | `--inputs` 里的路径 | 来源和用途 |
 | --- | --- |
@@ -739,7 +742,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 SDK 只按锁文件里 `settings_sha256` 核对 `SDKSettings.json`，不核对整个 SDK。
 
-离线构建时，把其余锁定文件按 `filename` 放进输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
+离线构建时，把其余锁定文件按 `filename` 放进输入目录；LLVM 的三个源码包（`pins/metal-compiler.lock.toml`）按下载地址里的文件名放：`llvm-21.1.8.src.tar.xz`、`cmake-21.1.8.src.tar.xz` 和 `third-party-21.1.8.src.tar.xz`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
 
 ### 在 Linux 上取得 Apple SDK
 
@@ -936,6 +939,15 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 ## 检查
 
 `tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`）；`pins/` 中锁定的输入由它自行取得。
+
+改动 `userland/metal/compiler`、`userland/metal/mesa` 或 `shader_abi.h` 时，要先编出着色器编译器的测试环境，否则 `metal-compiler` 测试会跳过。另需 `llvm-21-dev` 和 `libdrm-dev`：
+
+```sh
+python3 tests/metal/compiler/build.py MESA_STORE /usr/lib/llvm-21 /path/to/lab
+METAL_COMPILER_LAB=/path/to/lab tools/pr-check
+```
+
+`MESA_STORE` 是含有 `pins/mesa.lock.toml` 所列提交的 Mesa Git 仓库。
 
 离线回归不触碰设备：
 

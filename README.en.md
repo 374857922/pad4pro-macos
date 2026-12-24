@@ -36,7 +36,7 @@ Currently supports 256 GB and 512 GB OnePlus Pad 2 Pro (OPD2413) models with 12 
 
 Current limitations are listed under [Status](#status).
 
-Technical details are in the article [“安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？”](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA) (in Chinese) on the WeChat official account 熵减矩阵.
+Technical details are in the article [“安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？”](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA), and recent progress in [“开源 20 天连更 35 版：安卓平板移植原生 macOS 最新进展！”](https://mp.weixin.qq.com/s/rrhk9ibBdNiO0-_27TwEnw), both in Chinese on the WeChat official account 熵减矩阵.
 
 Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](https://xhslink.cn/o/7ioJZ8wAado).
 
@@ -71,7 +71,7 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, the TurnipMetal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz refresh rate, hardware cursor and five HiDPI scales |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; shows the on-screen keyboard automatically when the keyboard cover is detached with no external keyboard connected, hides it when reattached, and works on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt, once it is [turned on](docs/FAQ.en.md#what-if-the-stylus-does-not-write) in Terminal after each start; charges the stylus while it is attached to the tablet |
@@ -92,7 +92,7 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Battery and charging | Battery level, with low-battery warnings and automatic sleep before the battery runs out; SUPERVOOC chargers (up to 80 W) and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
+| ✅ | Battery and charging | Battery level, with low-battery warnings and automatic sleep before the battery runs out; SUPERVOOC chargers (up to 80 W) and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature, and the direct charging current stepping down as the shell warms. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Low Power Mode | When turned on in System Settings, both CPU clusters run at up to about 2.4 GHz (the prime cluster about 2.25 GHz) and the GPU at up to 342 MHz |
 | 🟡 | Sleep and wake | Deep sleep, with the chip's core power domain off; the display and its link are powered off in sleep; Wi‑Fi reconnects after wake; closing the cover turns the screen off. Only the power key wakes the tablet from sleep; wakes scheduled by the system do not fire yet |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
@@ -113,7 +113,7 @@ All captured on the tablet; click one to enlarge it.
 
 ### Install or upgrade with an AI agent
 
-If you work with an AI coding assistant, paste the prompt below (full Chinese contract in [AI agent install and upgrade guide](docs/AGENT-INSTALL.md)):
+If you work with an AI coding assistant, paste the prompt below (full procedure in the [AI assistant install procedure](docs/AGENT-INSTALL.en.md)):
 
 ```text
 请先完整阅读 https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/main/docs/AGENT-INSTALL.md，逐项向我确认机型容量（256/512 GB、12/16 GB）、安装还是无损升级、目标系统布局与自定义分区大小，确认后再帮我在当前主机构建并刷入一加平板 2 Pro 原生 macOS。
@@ -139,7 +139,7 @@ Put the tablet in fastboot mode and connect it to the computer with the cable. `
 
 2. **Install on the tablet**: on the touch interface, choose a layout (macOS only, Android + macOS, Ubuntu + macOS or Android + Ubuntu + macOS) and a language and region, set an administrator account, join Wi‑Fi, and hold for 2 seconds on the confirmation screen. The tablet downloads, assembles and writes by itself; layouts with Ubuntu only reserve its partitions, and Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). Before writing, the installer backs up the partition table and boot partitions to the ESP.
 
-3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after first login. "Install and update" in the boot menu updates, reinstalls macOS and restores Android.
+3. **First boot**: boots macOS by default (multi-boot layouts display the UniXNU menu; on macOS only, hold a Volume key at power-on to open the menu). See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after first login. "Install and update" in the boot menu reinstalls macOS and restores Android; upgrading to a new version needs that version's `installer.img`, see [Upgrade](docs/INSTALL.en.md#upgrade).
 
 Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md); building and installing from a computer in [Building](docs/BUILD.en.md).
 
@@ -149,7 +149,7 @@ Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and 
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; "Restore Android" in "Install and update" goes back to stock Android)
 - [Why is there no system image to download](docs/FAQ.en.md#why-is-there-no-system-image-to-download) (the tablet downloads Apple's files itself during installation and assembles them on the device; the result contains Apple files and GPL/APSL-linked code and cannot be distributed; the Release provides the installation environment and prebuilt archives without Apple files)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
-- [How to upgrade](docs/INSTALL.en.md#upgrade) (choose "Update" in "Install and update", keeping user files and settings; from 0.13.x or to a new macOS version, use `tools/install update` on a computer)
+- [How to upgrade](docs/INSTALL.en.md#upgrade) (start the new version's `installer.img` and choose "Update", keeping user files and settings; for a system installed from a computer, or to a new macOS version, use `tools/install update` on a computer)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact, so fastboot can always start the installer again, with automatic fallback and resume support)
 
 More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).

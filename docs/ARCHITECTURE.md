@@ -227,11 +227,13 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/` 下的 `Image`、
 
 **不再先写安装环境、不再试启动**：`boot_a` 在最后一步才写，写完整分区读回核对。在那之前复位，平板启动 `boot_a` 里原来的内容，再运行一次 `fastboot boot installer.img` 就能接着装。
 
-**AVB 属性继承**：最终的 `boot_a` 封装时，`os_version` 和 `security_patch` 取自写之前的 `boot_a`（`tools/boot-hook.py` 的 `seal_boot_version`）。ABL 是否接受启动镜像只看这些字段，所以不用再试启动一次。剩下的失败只有 ABL 拒绝或 Stage 0 本身坏了，两种都停在 fastboot，再运行同一条 `fastboot boot` 就能修。
+**AVB 属性继承**：最终的 `boot_a` 封装时，`os_version` 和 `security_patch` 取自写之前的 `boot_a`（`tools/boot-hook.py` 的 `seal_boot_version`）。ABL 是否接受启动镜像只看这些字段，所以不用再试启动一次。剩下的失败有三种：ABL 拒绝、Stage 0 本身坏了、写 `boot_a` 时断电。处理办法相同：进 fastboot，再运行同一条 `fastboot boot`。写了一半的 `boot_a` 不能用来继承属性，这时布局从 ESP 上的记录读出，属性取自 ESP 备份里的原厂 `boot_a`；ESP 上没有这份备份时安装器拒绝写，要改走电脑路线并加 `--android-backup`。
+
+**标记 A 槽**：两条路线的安装和更新，最后都在 `boot_a` 所在磁盘的 GPT 里把它标记为“启动成功”，这次没有写 `boot_a` 也一样；没有这个标记，ABL 只启动 A 槽 7 次，之后停在 fastboot。只改 `boot_a` 这一项的 8 个 A/B 属性位和两处 CRC（`tools/installer/boot_slot.py`）。动手前核对两份分区表完整且一致、`boot_a` 的位置和内核看到的相同、A 槽是活动槽，并把要改的扇区存进 ESP 的 `EFI/erhai-installer/backup/lun4-gpt/`；两份一前一后写，前一份读回无误才写后一份。核对不通过就不写，安装照样算完成，并提示怎样处理。
 
 **写系统盘**：就地组装，存储的头块最后写，见[就地组装系统盘](#就地组装系统盘)。
 
-**可以续跑**：做完的每一步记在 ESP 的 `EFI/erhai-installer/state.json`，日志同步到 `install.log`。重新启动安装环境后，欢迎屏把中断的操作放在第一项；续跑要求平板的分区表和保存的计划完全一致，只做没做完的步骤，最后删掉状态文件。
+**可以续跑**：做完的每一步记在 ESP 的 `EFI/erhai-installer/state.json`，日志同步到 `install.log`。重新启动安装环境后，欢迎屏把中断的操作放在第一项。分区表和保存的计划一致、布局没有改选时，只做没做完的步骤，否则从头计划；改选了地区，或上次、这次填了自己的账户，会重新组装系统盘。最后删掉状态文件。
 
 **更新**：ESP 上的文件先写成 `.NEW`、同步，再改名替换；旧的 `BOOT.BIN` 和 `UniXNU.efi` 留作 `.PREV`。要换 `boot_a` 时同样继承 AVB 属性、写入后读回，失败就还原原来的 `boot_a` 和 ESP 文件。
 

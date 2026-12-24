@@ -36,7 +36,7 @@
 
 当前的功能限制见[支持状态](#支持状态)。
 
-技术细节见公众号文章[《安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？》](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA)。
+技术细节见公众号文章[《安卓平板移植 macOS：你的下一台 Mac，何必是 Mac？》](https://mp.weixin.qq.com/s/4pZE2k48yLtNTpnrZCMwJA)，最新进展见[《开源 20 天连更 35 版：安卓平板移植原生 macOS 最新进展！》](https://mp.weixin.qq.com/s/rrhk9ibBdNiO0-_27TwEnw)。
 
 实机演示与开发进展发布在小红书 [yzddmr6](https://xhslink.cn/o/7ioJZ8wAado)，欢迎关注。
 
@@ -71,7 +71,7 @@
 
 | 状&#8288;态 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;功&#8288;能&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | 说明 |
 | :---: | --- | --- |
-| ✅ | 显示与图形 | Adreno 830 硬件加速，TurnipMetal 驱动，120 Hz 刷新率，支持硬件光标与五档 HiDPI 缩放 |
+| ✅ | 显示与图形 | Adreno 830 硬件加速，Metal 驱动为本项目自研的 [TurnipMetal](docs/METAL.md)，120 Hz 刷新率，支持硬件光标与五档 HiDPI 缩放 |
 | ✅ | 亮度与旋转 | 支持亮度调节、原生自动亮度与四个方向自动旋转，触控方向随之调整；状态栏面板顶部可以一键开关自动旋转 |
 | ✅ | 触控屏 | 原生多点触控，支持手指直接操作、惯性滚动、双指缩放与多指手势；取下键盘盖且无外接键盘时自动显示屏幕键盘，接回时自动收起，锁屏和登录窗口也可用 |
 | ✅ | 手写笔 | 支持书写、压感与倾斜，每次开机后先在终端[打开](docs/FAQ.md#手写笔写不出来怎么办)；吸附在平板上时为手写笔充电 |
@@ -92,7 +92,7 @@
 
 | 状&#8288;态 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;功&#8288;能&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | 说明 |
 | :---: | --- | --- |
-| ✅ | 电池与充电 | 显示电量，低电量时提示并在电量耗尽前自动进入睡眠；SUPERVOOC 充电器（最高 80 W）与支持 PPS 的 USB PD 充电器经两颗电荷泵直充，其他 USB PD 与 QC 充电器以 9 V 充电；充满后自动停止，充电电压与电流随电芯温度调整。电脑 USB 口供电不足，连接时电量仍会下降 |
+| ✅ | 电池与充电 | 显示电量，低电量时提示并在电量耗尽前自动进入睡眠；SUPERVOOC 充电器（最高 80 W）与支持 PPS 的 USB PD 充电器经两颗电荷泵直充，其他 USB PD 与 QC 充电器以 9 V 充电；充满后自动停止，充电电压与电流随电芯温度调整，外壳变热时直充电流分档下调。电脑 USB 口供电不足，连接时电量仍会下降 |
 | ✅ | 低电量模式 | 在系统设置里打开后，CPU 两簇最高约 2.4 GHz（超大核约 2.25 GHz），GPU 最高 342 MHz |
 | 🟡 | 睡眠与唤醒 | 支持深度睡眠，睡眠时芯片核心电源域断电，屏幕和显示链路关闭；唤醒后 Wi‑Fi 自动重连；合上键盘盖时熄屏。睡眠时只能用电源键唤醒，系统安排的定时唤醒暂不生效 |
 | ✅ | 温度保护 | 读取硬件温度，过热时自动降频 |
@@ -139,7 +139,7 @@
 
 2. **在平板上安装**：在触控界面上依次选择布局（仅 macOS、Android + macOS、Ubuntu + macOS 或 Android + Ubuntu + macOS）与语言地区、设置管理员账户、连接 Wi‑Fi，确认屏按住 2 秒开始。平板自行下载、组装并写入；含 Ubuntu 的布局只预留 Ubuntu 的分区，Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。写入前，安装器将分区表与启动分区备份到 ESP。
 
-3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于更新、重装 macOS 与恢复 Android。
+3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于重装 macOS 与恢复 Android；升级到新版本要用新版本的 `installer.img`，见[升级](docs/INSTALL.md#升级)。
 
 多系统、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)；在电脑上构建与安装，见[构建](docs/BUILD.md)。
 
@@ -149,7 +149,7 @@
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可在“安装与更新”中选择“恢复 Android”）
 - [为什么不提供系统镜像下载](docs/FAQ.md#为什么不提供系统镜像下载)（Apple 的文件由平板在安装时自行下载并本机组装；组装结果含 Apple 文件与 GPL/APSL 链接限制，不可分发；Release 提供不含 Apple 文件的安装环境与预构建包）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）
-- [如何升级到新版本](docs/INSTALL.md#升级)（在“安装与更新”中选择“更新”，保留用户文件与设置；0.13.x 与更换 macOS 版本时用电脑上的 `tools/install update`）
+- [如何升级到新版本](docs/INSTALL.md#升级)（用新版本的 `installer.img` 启动安装环境，选择“更新”，保留用户文件与设置；从电脑安装的系统与更换 macOS 版本时用电脑上的 `tools/install update`）
 - [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot 重新启动安装环境，并有自动回退与续跑恢复）
 
 完整问答见 [FAQ](docs/FAQ.md)。遇到问题请提交 [Issue](../../issues)；参与开发请阅读 [CONTRIBUTING](CONTRIBUTING.md)；安全问题请见 [SECURITY](SECURITY.md)。
