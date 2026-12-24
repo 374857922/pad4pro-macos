@@ -56,7 +56,7 @@ class Stop(Exception):
 
 
 class Tablet:
-    """A tablet's storage and kernel interfaces as files under ROOT: partitions in dev/, their names in
+    """A tablet's storage and kernel interfaces as files under ROOT: partitions in dev/, linked as init does, their names in
     sys/class/block, each ESP's files in espfs/<device>, mounted by a symlink at tablet.ESP_MOUNT."""
 
     def __init__(self, root, table, boot, aux):
@@ -77,6 +77,8 @@ class Tablet:
         self.power(80, False)
         for name, data in [('boot_a', boot), ('init_boot_a', aux[0]), ('vendor_boot_a', aux[1])]:
             (self.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
+        for number in range(1, 129):
+            (self.root / f'{CFG["disk"]}{number}'.lstrip('/')).symlink_to(f'../sda{number}')
         self.sysfs()
 
     def power(self, capacity, online):
@@ -118,7 +120,7 @@ class Tablet:
         (node / 'uevent').write_text(f'DEVNAME=sde{BOOT_PARTN["boot_b"]}\nPARTN={BOOT_PARTN["boot_b"]}\nPARTNAME=boot_b\n')
 
     def name(self, device):
-        number = int(re.fullmatch(r'/dev/sda(\d+)', device)[1])
+        number = int(re.fullmatch(rf'(?:/dev/sda|{CFG["disk"]})(\d+)', device)[1])
         return next(p.name for p in self.table.parts if p.number == number)
 
 
@@ -147,7 +149,7 @@ class FakeShell(LocalSerial):
         return '\n'.join(o for o in out if o).strip()
 
     def esp_store(self, device):
-        return self.root / 'espfs' / Path(device).name
+        return self.root / 'espfs' / self.path(device).resolve().name
 
     def simple(self, command, data):
         t = self.tablet
@@ -157,20 +159,20 @@ class FakeShell(LocalSerial):
             command = shlex.join(words)
         if command == 'installer-device inspect':
             words_ = t.root.joinpath('proc/cmdline').read_text().strip()
-            mounted = f'/dev/sda1 {tablet.ESP_MOUNT} vfat rw 0 0\n' if self.path(tablet.ESP_MOUNT).is_symlink() else ''
+            mounted = f'{CFG["disk"]}1 {tablet.ESP_MOUNT} vfat rw 0 0\n' if self.path(tablet.ESP_MOUNT).is_symlink() else ''
             return (f'MODEL=OnePlus Pad 2 Pro\nCMDLINE={words_}\nSECTOR=4096\nTABLE\n' + host.captured(t.table) +
                     '\nMOUNTS\nproc /proc proc rw 0 0\n' + mounted)
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}'
                              for n in main.TRIPLET)
         if command == 'installer-device android-archive':
-            raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
+            raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
         if command == 'installer-device sensors':
             (self.root / 'run/sensors').mkdir(parents=True, exist_ok=True)
             (self.root / 'run/sensors/persist.tar').write_bytes(host.registry_tar())
             return host.SOCINFO
         if command == 'installer-device version':
-            esp = self.esp_store(f'/dev/sda{t.table.part("macos_esp").number}') / 'EFI/DARWIN/VERSION'
+            esp = self.esp_store(f'{CFG["disk"]}{t.table.part("macos_esp").number}') / 'EFI/DARWIN/VERSION'
             return esp.read_text() if esp.is_file() else 'unknown'
         if words[0] == 'installer-device' and words[1] == 'set-next-boot':
             t.events.append(('next-boot', words[2]))
@@ -525,7 +527,7 @@ class TabletFlows(unittest.TestCase):
                 esp = t.table.part('macos_esp')
                 self.assertEqual(t.format_command, [
                     'mkfs.fat', '-F', '32', '-S', '4096', '-s', '1', '-g', '1/1',
-                    '-h', str(esp.first), '-n', 'MACOS_ESP', f'/dev/sda{esp.number}',
+                    '-h', str(esp.first), '-n', 'MACOS_ESP', f'{CFG["disk"]}{esp.number}',
                 ])
 
     def test_region_sets_language_and_time_zone(self):

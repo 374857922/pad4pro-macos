@@ -657,7 +657,7 @@ render_reserve_mib = 1536
 # 512 GB stock geometry; prepare-dualboot.py at the installer source pin. Where super ends, and userdata starts, is the
 # model's ([[variants]]). Existing userdata is deliberately not moved to a new alignment.
 [installer]
-disk = "/dev/sda"
+disk = "/dev/disk/internal"   # boot/installer/init links it to the disk with super
 sector_bytes = 4096
 disk_sectors = 124196864
 other_disk_sectors = [60817408]   # the 256 GB models

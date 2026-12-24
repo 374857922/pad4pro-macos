@@ -81,11 +81,11 @@ AUX_BYTES = 5 * 4096
 
 def mark_boot(app):
     """The command that marks boot_a in the GPT, with the ESP it keeps the sectors on."""
-    return f'python3 {main.boot_slot.TOOL} /dev/sda{app.channel.table.part("macos_esp").number}'
+    return f'python3 {main.boot_slot.TOOL} {CFG["disk"]}{app.channel.table.part("macos_esp").number}'
 
 
 def captured(table):
-    lines = [f'Disk /dev/sda: {table.sectors} sectors, 473.8 GiB',
+    lines = [f'Disk {CFG["disk"]}: {table.sectors} sectors, 473.8 GiB',
              'Sector size (logical/physical): 4096/4096 bytes',
              'Disk identifier (GUID): ' + table.guid,
              f'First usable sector is 6, last usable sector is {table.last}']
@@ -322,7 +322,7 @@ class FakeSerial:
             return json.dumps(self.version)
         if command == 'installer-device android-archive':
             if self.android_archive_fail:
-                raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
+                raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
             return ''
         if command == 'installer-device sensors':
             if self.sensors_fail:
@@ -2087,7 +2087,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK], expected)
             self.assertIn('blockdev --setro /dev/disk/by-partlabel/persist', (REPO / 'boot/installer/device').read_text())
             commands = app.channel.commands
-            self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin /dev/sda'))
+            self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin ' + CFG['disk']))
             flashes = [c[-2] for c in app.fb.commands if 'flash' in c]
             self.assertEqual(flashes[-1], 'boot_a')
 
@@ -2844,6 +2844,16 @@ class Models(unittest.TestCase):
                         table.parts[13:])
         with self.assertRaisesRegex(ValueError, 'Protected partition 13 differs'):
             validate(moved)
+
+    def test_a_refused_disk_is_named_by_its_numbers(self):
+        # Another logical unit of the UFS, a disk with a shortened table, and a USB disk.
+        table = model_stock_table(MODEL_SUPER_LAST['opd2413'])
+        for sectors, last in ((634880, 634874), (table.sectors, table.last - 1)):
+            with self.assertRaisesRegex(ValueError, f'has {sectors} sectors of 4096 bytes, the last usable one {last}$'):
+                validate(replace(table, sectors=sectors, last=last))
+        usb = captured(table).replace('4096/4096', '512/512')
+        with self.assertRaisesRegex(ValueError, f'has {table.sectors} sectors of 512 bytes, the last usable one {table.last}$'):
+            parse(usb)
 
     def test_vbmeta_pairs_in_either_order(self):
         for model, super_last in MODEL_SUPER_LAST.items():

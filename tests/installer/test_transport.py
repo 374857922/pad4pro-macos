@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import unittest.mock
 
@@ -220,6 +221,41 @@ class TransportTest(unittest.TestCase):
             commands = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(commands, [['-s', 'FIXTURE', 'getvar', 'current-slot'],
                               ['-s', 'FIXTURE', '-S', '256M', 'flash', 'macos', str(root / 'disk image.sparse')]])
+
+    def test_init_finds_the_disk_whatever_name_it_got(self):
+        init = (REPO / 'boot/installer/init').read_text()
+        init = init[init.index('has_partitions() {'):init.index('# Only an explicit write transaction')]
+        board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['installer']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dev/disk/by-partlabel').mkdir(parents=True)
+            (root / 'udc/a600000.usb').mkdir(parents=True)
+
+            def disk(name, *partitions):
+                (root / 'block' / name).mkdir(parents=True)
+                (root / 'block' / name / 'uevent').write_text(f'DEVNAME={name}\nDEVTYPE=disk\n')
+                for number, label in partitions:
+                    node = root / 'block' / f'{name}{number}'
+                    node.mkdir()
+                    (node / 'uevent').write_text(f'DEVNAME={name}{number}\nPARTN={number}\nPARTNAME={label}\n')
+            # A small unit of the UFS and a USB disk answered first; the one with the boot partitions is still being probed.
+            disk('sda', (1, 'ALIGN_TO_128K_1'))
+            disk('sdb', (1, 'Ventoy'))
+            disk('sdc', (2, 'persist'), (14, 'super'), (15, 'userdata'), (16, 'macos_esp'))
+            disk('late', (12, 'boot_a'), (20, 'init_boot_a'), (30, 'vendor_boot_a'))
+            block, late = root / 'block', root / 'late'
+            late.mkdir()
+            for node in block.glob('late*'):
+                node.rename(late / node.name)
+            script = (f'sleep() {{ mv {shlex.quote(str(late))}/* {shlex.quote(str(block))}/; }}\n'
+                      f'DISK={root}{board["disk"]}\n' +
+                      init.replace('/sys/class/block', str(block)).replace('/sys/class/udc', f'{root}/udc')
+                      .replace(' /dev/disk', f' {root}/dev/disk').replace('"/dev/disk', f'"{root}/dev/disk'))
+            subprocess.run(['sh', '-c', script], check=True)
+            self.assertEqual(os.readlink(f'{root}{board["disk"]}'), '/dev/sdc')
+            self.assertEqual(os.readlink(f'{root}{board["disk"]}16'), '/dev/sdc16')
+            self.assertEqual({p.name: os.readlink(p) for p in (root / 'dev/disk/by-partlabel').glob('*boot_a')},
+                             {'boot_a': '/dev/late12', 'init_boot_a': '/dev/late20', 'vendor_boot_a': '/dev/late30'})
 
     def test_init_keeps_pid1_alive_across_tty_hangup(self):
         init_src = (REPO / 'boot/installer/init').read_text()

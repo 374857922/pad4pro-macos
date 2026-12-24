@@ -110,6 +110,10 @@ class Table:
         return found[0]
 
 
+def geometry(sectors, sector, last):
+    return f'{sectors} sectors of {sector} bytes, the last usable one {last}'
+
+
 def parse(text):
     """Accept print + info records, optionally followed by a lsblk capture."""
     def field(pattern, source=text):
@@ -118,8 +122,8 @@ def parse(text):
         return match[1]
     sectors = int(field(r'Disk \S+: (\d+) sectors'))
     sector = int(field(r'Sector size \(logical/physical\): (\d+)/'))
-    need(sector == SECTOR, 'Expected 4096-byte logical sectors')
     last = int(field(r'last usable sector is (\d+)'))
+    need(sector == SECTOR, f'Expected {SECTOR}-byte logical sectors; the disk has {geometry(sectors, sector, last)}')
     guid = field(r'Disk identifier \(GUID\): ([A-Fa-f0-9-]+)').upper()
     rows = re.findall(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+.*?\s+[0-9A-Fa-f]{4}\s+(\S+)\s*$', text, re.M)
     infos = {}
@@ -145,7 +149,8 @@ def validate(table):
     """The kind of layout TABLE has. Its partitions may have been resized since plan() made them: whole GiB, alignment
     and adjacency are plan()'s, not asked here."""
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
-         'Only supported UFS disk geometries (>= 256 GB) are accepted')
+         'Only supported UFS disk geometries (>= 256 GB) are accepted; the disk has '
+         + geometry(table.sectors, SECTOR, table.last))
     need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
     need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
     model = identify(table)

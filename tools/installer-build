@@ -50,7 +50,7 @@ LINKS = {'mkfs.ext4': 'mke2fs', 'fsck.ext4': 'e2fsck', 'mkfs.vfat': 'mkfs.fat', 
          'python3': '../usr/bin/python3.12', 'python3.12': '../usr/bin/python3.12'}
 APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip '
            'sha256sum stat cp mv rm printf reboot poweroff insmod rmmod lsmod readlink ls ip udhcpc date chown du '
-           'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free').split()
+           'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free seq').split()
 # Kernel modules this environment loads, built from the released kernel's source and configuration.
 MODULES = ('drivers/soc/qcom/socinfo.ko',)
 # Kconfig symbols that record a capability of the build host, not of the kernel, and may differ in the module tree:
