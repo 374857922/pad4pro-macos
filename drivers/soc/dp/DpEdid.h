@@ -95,6 +95,7 @@ struct EdidInfo {
   uint64_t nativeVicBits = 0;   // only VICs 1–64 can carry the SVD native flag
   uint8_t hdmiVicBits = 0;     // HDMI VICs 1–4 from the HDMI VSDB
   EdidTile tile{};
+  bool audio = false;
 
   constexpr bool hasVic(uint8_t vic) const { return (vicBits[vic / 32] >> (vic % 32)) & 1; }
   constexpr bool nativeVic(uint8_t vic) const
@@ -221,6 +222,7 @@ inline EdidStatus parseCta(EdidInfo &info, const uint8_t *block)
   const unsigned revision = block[1];
   const size_t start = block[2];
   if (!revision || revision > 3 || (revision == 1 && block[3])) return EdidStatus::BadExtension;
+  info.audio |= block[3] & 0x40;   // basic audio
   if (!start) return allZero(block + 4, end - 4) ? EdidStatus::Ok : EdidStatus::BadExtension;
   if (start < 4 || start > end) return EdidStatus::BadExtension;
 
@@ -242,6 +244,7 @@ inline EdidStatus parseCta(EdidInfo &info, const uint8_t *block)
     const size_t length = header & 31;
     const unsigned tag = header >> 5;
     if (!length || length > start - offset || !tag) return EdidStatus::BadExtension;
+    if (tag == 1) info.audio = true;   // drm_edid.c _drm_detect_monitor_audio: whatever its descriptors say
     if (tag == 2) {
       for (size_t i = 0; i < length; ++i) {
         const EdidStatus status = appendSvd(info, block[offset + i]);

@@ -25,6 +25,7 @@ constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2
 //   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
 //   power(on)                                     the controller's
 //   plugged(display), unplugged()                 the client
+//   sound(Sm8750DpSound, display), soundAsked()   the client of its sound
 template <class Host>
 class DpOutput {
  public:
@@ -38,9 +39,11 @@ class DpOutput {
   DpLink link() const { return test ? kTestLink : hotplug_.link(); }
   const DpSource<Host> &source() const { return source_; }
   const Sm8750DpDisplay &display() const { return shown_; }
+  Sm8750DpSound sound() const { return sound_; }
   const uint8_t (&sinkStatus() const)[kDpSinkStatusBytes] { return hotplug_.sinkStatus(); }
   // A new client knows no display.
   void clientChanged() { announced_ = false; }
+  void soundClientChanged() { sound_ = kSm8750DpSoundNone; }
 
   void reconcile(const DpDemand &demand)
   {
@@ -83,7 +86,13 @@ class DpOutput {
       if (mode.width) hotplug_.choose(mode);
       status_ = hotplug_.hpd(*this, true, irq, lanes_);
     }
-    if (status_ == DpHotplugStatus::Active) return announce();
+    if (status_ == DpHotplugStatus::Active) {
+      announce();
+      if (!shown_.audio) return;
+      const bool asked = host_.soundAsked();
+      asked ? source_.audioOn() : source_.audioOff();
+      return soundIs(asked ? kSm8750DpSoundOn : kSm8750DpSoundReady);
+    }
     withdraw();
     if (!host_.wanted()) down();   // cut short: the next pass begins anew
   }
@@ -104,9 +113,11 @@ class DpOutput {
     const Sm8750DpuTiming scanned = dpuTiming(timing);
     return black_ = scanning_ = source_.videoOn(link, timing) && host_.scanout(kSm8750DpuOutputStart, &scanned);
   }
-  // msm's order: the sink told, the DPU stopped at a frame's end, then the clocks it ran on.
+  // msm's order: the sound stopped while the link still takes it, the sink told, the DPU stopped at a frame's end, then the clocks it ran on.
   void teardown()
   {
+    if (sound_ > kSm8750DpSoundSilent) soundIs(kSm8750DpSoundSilent);
+    source_.audioOff();
     source_.videoIdle();
     if (scanning_) host_.scanout(kSm8750DpuOutputStop, nullptr);
     scanning_ = false;
@@ -127,6 +138,7 @@ class DpOutput {
   uint8_t orientation_ = 0, lanes_ = 0;
   bool up_ = false, failed_ = false, scanning_ = false, announced_ = false;
   bool black_ = false;   // started, and the client does not know yet
+  Sm8750DpSound sound_ = kSm8750DpSoundNone;   // as its client knows it
 
   // Everything AUX needs, and an answer on it.
   bool up()
@@ -170,8 +182,15 @@ class DpOutput {
     return false;
   }
 
+  void soundIs(Sm8750DpSound sound)
+  {
+    if (sound != sound_) host_.sound(sound, shown_);
+    sound_ = sound;
+  }
+
   void withdraw()
   {
+    soundIs(kSm8750DpSoundNone);
     if (announced_) host_.unplugged();
     announced_ = false;
   }
@@ -181,7 +200,7 @@ class DpOutput {
     Sm8750DpDisplay d{};
     auto add = [&d](const DpExternalTiming &t, uint32_t id) { d.modes[d.count++] = {dpuTiming(t), id, t.refresh16_16}; };
     if (test) {
-      d = {.vendor = "TST", .name = "DisplayPort"};
+      d = {.vendor = "TST", .name = "DisplayPort", .audio = true};
       add(*test, DpExternalModes::kFirstTimingId);
     } else {
       const EdidInfo &e = hotplug_.edid();
@@ -193,6 +212,7 @@ class DpOutput {
       d.serial = e.serial;
       d.week = e.week;
       d.year = e.year;
+      d.audio = e.audio;
       d.widthMm = e.widthMm;
       d.heightMm = e.heightMm;
       for (size_t i = 0; i < m.count; ++i) add(m.modes[i], m.timingId(i));

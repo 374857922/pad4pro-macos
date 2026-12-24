@@ -33,11 +33,35 @@ constexpr uint32_t kConfigEnhanced = 1u << 6;
 constexpr uint32_t kLinkMvid = 0x10, kLinkNvid = 0x18, kLinkStart = 0x20, kLinkSync = 0x24, kLinkValidBoundary = 0x30,
                    kLinkValidBoundary2 = 0x34;
 constexpr uint32_t kMiscDepth = 7u << 5, kMisc8BitSynchronous = 0x21;
+// Sound (dp_reg.h MMSS_DP_AUDIO_*, MMSS_DP_SDP_CFG*).
+constexpr uint32_t kLinkAudioConfig = 0x200, kLinkAudioStatus = 0x204, kLinkAudioAcr = 0x210, kLinkSdpConfig = 0x228, kLinkSdpConfig2 = 0x22c;
+constexpr uint32_t kAudioEnable = 1u << 0, kSdpAudio = 1u << 1 | 1u << 2 | 1u << 5 | 1u << 6 | 1u << 20, kSdpFromRegisters = 3u;
+constexpr uint32_t kLevelsKept = 0xfe0;
+// dp_audio.c msm_dp_audio_setup_sdp for two channels: stream, time stamp, infoframe, copy management and ISRC.
+struct DpSdp {
+  uint32_t offset;
+  uint8_t header[4];
+};
+constexpr DpSdp kAudioSdps[] = {
+  {0x240, {0, 0x02, 0, 1}}, {0x230, {0, 0x01, 0x17, 0x44}}, {0x2a8, {0, 0x84, 0x1b, 0x44}}, {0x278, {0, 0x05, 0x0f, 0}}, {0x290, {0, 0x06, 0x0f, 0}},
+};
 constexpr uint32_t kP0DscDto = 0x7c, kP0WideBus = 1u << 4;
 // The PHY's words neither DpHw.h nor the tables name.
 constexpr uint32_t kSerdesBiasEn = 0xdc, kSerdesResetSm = 0x118, kPhyAuxIntMask = 0x54, kPhyLaneCtl01 = 0x78, kPhyLaneCtl23 = 0x9c;
 constexpr uint32_t kQmpDpTx[] = {kQmpDpTxA, kQmpDpTxB}, kTxEmphasis = 0x0c, kTxDrive = 0x14, kTxBias = 0x54, kTxHighZ = 0x58, kTxPolarity = 0x5c;
 constexpr unsigned kAuxTries = 32, kAuxRetryUs = 500;   // drm_dp_helper.c drm_dp_dpcd_access, AUX_RETRY_INTERVAL
+
+// DisplayPort's parity of one header byte, a nibble at a time (dp_utils.c msm_dp_utils_calculate_parity).
+constexpr uint8_t dpSdpParity(uint8_t byte)
+{
+  unsigned x0 = 0, x1 = 0;
+  for (unsigned shift = 0; shift < 8; shift += 4) {
+    const unsigned c = (byte >> shift & 15) ^ x1, top = c >> 3;
+    x1 = x0 ^ ((c ^ c << 1 ^ top * 3) & 15);
+    x0 = (c << 1 & 15) ^ top * 3;
+  }
+  return uint8_t(x1 | x0 << 4);
+}
 
 // Hw supplies rd(DpBlock, offset), wr(DpBlock, offset, value), delayUs(us), sleepMs(ms), phy(on, lanes, reverse), the PHY its DP half
 // can run on (sm8750_port_phy), and wanted(): false once the sink this works for is gone, which ends AUX retries.
@@ -165,6 +189,28 @@ class DpSource {
     ackVideo();
     return ready || fail("ready for video");
   }
+  // msm_dp_audio_prepare, while the stream runs.
+  void audioOn()
+  {
+    if (audioOn_) return;
+    wr(DpBlock::Dp, kLink + kLinkSdpConfig, rd(DpBlock::Dp, kLink + kLinkSdpConfig) | kSdpAudio);
+    wr(DpBlock::Dp, kLink + kLinkSdpConfig2, rd(DpBlock::Dp, kLink + kLinkSdpConfig2) & ~kSdpFromRegisters);
+    for (const DpSdp &s : kAudioSdps)
+      for (unsigned i = 0; i < 4; i += 2)
+        wr(DpBlock::Dp, kLink + s.offset + 2 * i, s.header[i] | uint32_t(dpSdpParity(s.header[i])) << 8 | uint32_t(s.header[i + 1]) << 16 |
+                                                      uint32_t(dpSdpParity(s.header[i + 1])) << 24);
+    const uint32_t rate = link_.rateKhz == kDpHbr3Khz ? 3 : link_.rateKhz == kDpHbr2Khz ? 2 : link_.rateKhz == kDpHbrKhz ? 1 : 0;
+    wr(DpBlock::Dp, kLink + kLinkAudioAcr, 1u << 31 | 1u << 14 | 1u << 8 | rate << 4);
+    const uint32_t safeToExit = link_.lanes == 4 ? 5 : link_.lanes == 2 ? 8 : 14;
+    wr(DpBlock::Dp, kLink + kLinkLevels, (rd(DpBlock::Dp, kLink + kLinkLevels) & kLevelsKept) | safeToExit);
+    wr(DpBlock::Dp, kLink + kLinkAudioConfig, rd(DpBlock::Dp, kLink + kLinkAudioConfig) | kAudioEnable);
+    audioOn_ = true;
+  }
+  void audioOff()
+  {
+    if (audioOn_) wr(DpBlock::Dp, kLink + kLinkAudioConfig, rd(DpBlock::Dp, kLink + kLinkAudioConfig) & ~kAudioEnable);
+    audioOn_ = false;
+  }
   // msm_dp_ctrl_push_idle, while the DPU still sends.
   void videoIdle()
   {
@@ -195,7 +241,7 @@ class DpSource {
   Hw &hw_;
   uint32_t interrupts_ = 0;   // the last transfer's
   uint8_t lanes_ = 0;
-  bool reverse_ = false, open_ = false, auxOn_ = false, linkOn_ = false, pixelOn_ = false;
+  bool reverse_ = false, open_ = false, auxOn_ = false, linkOn_ = false, pixelOn_ = false, audioOn_ = false;
   DpLink link_{};
   uint32_t vcoDivKhz_ = 0;
 

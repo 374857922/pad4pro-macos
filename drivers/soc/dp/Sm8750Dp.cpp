@@ -40,6 +40,9 @@ struct DpHost {
     IOLock *lock = nullptr;
     Sm8750DpClient client = {};
     void *context = nullptr;
+    Sm8750DpSoundClient soundClient = {};
+    void *soundContext = nullptr;
+    volatile bool soundOn = false;
     void (*withdrawn)(IOService *) = nullptr;
     IOService *owner = nullptr;
     // DpBlock's order.
@@ -89,6 +92,14 @@ struct DpHost {
     {
         client.unplugged(context);
         withdrawn(owner);
+    }
+    bool soundAsked() { return __atomic_load_n(&soundOn, __ATOMIC_ACQUIRE); }
+    void sound(Sm8750DpSound sound, const Sm8750DpDisplay &display)
+    {
+        IOLockLock(lock);
+        const Sm8750DpSoundClient to = soundClient;
+        IOLockUnlock(lock);
+        if (to.changed) to.changed(soundContext, sound, &display);
     }
 };
 
@@ -178,7 +189,7 @@ private:
     DpOutput<DpHost> *output;
     // Under host.lock.
     DpDemand demand;
-    bool clientFresh;
+    bool clientFresh, soundClientFresh;
 
     static bool dpuPublished(void *self, void *, IOService *dpu, IONotifier *);
     static void withdrawn(IOService *self);
@@ -215,10 +226,11 @@ void Sm8750Dp::pass(void *context, const Sm8750PortDisplay *port)
     DpDemand demand = self->demand;
     demand.port = *port;
     demand.client = self->host.client.plugged;
-    const bool fresh = self->clientFresh;
-    self->clientFresh = false;
+    const bool fresh = self->clientFresh, soundFresh = self->soundClientFresh;
+    self->clientFresh = self->soundClientFresh = false;
     IOLockUnlock(self->host.lock);
     if (fresh) self->output->clientChanged();
+    if (soundFresh) self->output->soundClientChanged();
     self->output->reconcile(demand);
     self->publish();
 }
@@ -247,6 +259,13 @@ void Sm8750Dp::publish()
     if (!before || !before->isEqualTo(text)) IOLog("Sm8750Dp: %s\n", text);
     OSSafeReleaseNULL(was);
     setProperty("sm8750-dp", text);
+    constexpr const char *kSound[] = {"none", "silent", "ready", "on"};
+    if (output->sound() == kSm8750DpSoundOn) {
+        const auto word = [this](uint32_t offset) { return host.rd(DpBlock::Dp, kLink + offset); };
+        snprintf(text, sizeof text, "on: config %x, status %x, clock %x, packets %x, levels %x", word(kLinkAudioConfig), word(kLinkAudioStatus),
+                 word(kLinkAudioAcr), word(kLinkSdpConfig), word(kLinkLevels));
+    }
+    setProperty("sm8750-dp-sound", output->sound() == kSm8750DpSoundOn ? text : kSound[output->sound()]);
     setProperty("sm8750-dp-aux", output->source().auxTransfers, 32);
     setProperty("sm8750-dp-aux-errors", output->source().auxErrors, 32);
 }
@@ -267,6 +286,12 @@ IOReturn Sm8750Dp::callPlatformFunction(const OSSymbol *function, bool wait, voi
             break;
         case kSm8750DpSelect: demand.mode = r->timing; break;
         case kSm8750DpPower: demand.on = r->on; break;
+        case kSm8750DpAttachSound:
+            host.soundClient = *r->soundClient;
+            host.soundContext = r->context;
+            soundClientFresh = true;
+            break;
+        case kSm8750DpSoundRun: __atomic_store_n(&host.soundOn, r->on, __ATOMIC_RELEASE); break;
         default: result = kIOReturnBadArgument;
     }
     IOLockUnlock(host.lock);

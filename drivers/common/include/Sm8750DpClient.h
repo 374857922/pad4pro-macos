@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750Dp's display, header only: no link dependency. The display driver finds the service by its class name and calls
+// Sm8750Dp's display and its sound, header only: no link dependency. Their drivers find the service by its class name and call
 //   service->callPlatformFunction("Sm8750DpDisplay", false, request, nullptr, nullptr, nullptr)
-// Nothing of DisplayPort is powered before a client attached. Its two calls come from Sm8750Dp's thread with no lock held; the
-// stream stops once `unplugged` returned. What the client asks for returns at once.
+// Nothing of DisplayPort is powered before a client attached. The calls back come from Sm8750Dp's thread with no lock held; the
+// stream stops once `unplugged` returned. What a client asks for returns at once.
 #ifndef SM8750_DP_CLIENT_H
 #define SM8750_DP_CLIENT_H
 #include <Sm8750DpuOutput.h>
@@ -36,6 +36,7 @@ struct Sm8750DpDisplay {
   uint16_t product = 0, year = 0;
   uint32_t serial = 0;
   uint8_t week = 0;
+  bool audio = false;           // it plays sound
   uint16_t widthMm = 0, heightMm = 0;   // zero when the display has none to tell
   uint32_t count = 0, current = 0;
   Mode modes[kModes] = {};   // the preferred one first
@@ -49,16 +50,30 @@ struct Sm8750DpClient {
   void (*unplugged)(void *context);
 };
 
+enum Sm8750DpSound : uint32_t {
+  kSm8750DpSoundNone = 0,   // no display that plays any
+  kSm8750DpSoundSilent,     // the display's stream is down: its sleep, a new training, another mode
+  kSm8750DpSoundReady,      // the link takes sound once asked
+  kSm8750DpSoundOn,         // asked, and the link carries it: 48 kHz, two channels
+};
+struct Sm8750DpSoundClient {
+  // Down from Ready or On the link stops once this returned, and with it the clock of whoever feeds the controller.
+  void (*changed)(void *context, Sm8750DpSound sound, const Sm8750DpDisplay *display);
+};
+
 enum Sm8750DpDisplayOp : uint32_t {
   kSm8750DpAttach = 0,   // for good; a display already there is reported again
   kSm8750DpSelect,       // timing: one of the display's modes
   kSm8750DpPower,        // on: false while the display sleeps. Every plug starts awake
+  kSm8750DpAttachSound,  // for good; what there is is reported again
+  kSm8750DpSoundRun,     // on: until taken back
 };
 struct Sm8750DpDisplayRequest {
   uint32_t size, version, op;
   bool on;
   Sm8750DpuTiming timing;
   const Sm8750DpClient *client;
+  const Sm8750DpSoundClient *soundClient;
   void *context;
 };
 

@@ -122,6 +122,9 @@ struct Model {
   bool holdFails = false, startFails = false;
   Sm8750DpuTiming scanned{};
   Sm8750DpDisplay shown{};
+  bool soundAskedFor = false;
+  Sm8750DpSound heard = kSm8750DpSoundNone;
+  std::vector<std::pair<uint32_t, uint32_t>> linkWrites;
   uint64_t us = 0;
   unsigned transfers = 0, dropAt = ~0u;
   bool stale = false;
@@ -222,6 +225,7 @@ struct Model {
           intr2 |= kIntReadyForVideo;
         }
         if (o == kLink + kLinkStateCtrl && (v & kStatePushIdle)) intr2 |= kIntIdleSent;
+        if (o >= kLink && o < kP0) linkWrites.push_back({o - kLink, v});
         break;
     }
     reg(b, o) = v;
@@ -430,6 +434,22 @@ struct Model {
     CHECK(announced);
     log.push_back("unplugged");
     announced = false;
+  }
+
+  bool soundAsked() { return soundAskedFor; }
+  void sound(Sm8750DpSound now, const Sm8750DpDisplay &display)
+  {
+    constexpr const char *kNames[]{"none", "silent", "ready", "on"};
+    CHECK(now != heard && display.audio);
+    log.push_back(std::string("sound ") + kNames[now]);
+    const bool enabled = linkClocks() && (reg(DpBlock::Dp, kLink + kLinkAudioConfig) & 1);
+    if (now >= kSm8750DpSoundReady) CHECK(scanning && announced && display == shown && enabled == (now == kSm8750DpSoundOn));
+    else {
+      // Whoever feeds the controller stops here, on its clock.
+      CHECK(!enabled || (heard == kSm8750DpSoundOn && scanning && (reg(DpBlock::Dp, kLink + kLinkStateCtrl) & kStateSendVideo)));
+      soundAskedFor = false;
+    }
+    heard = now;
   }
 
   void off()
