@@ -81,6 +81,16 @@ int main(){
                                [&](){return seq[reads++];},[](unsigned ms){assert(ms==20);}));
         assert(writes==2 && reads==3);
     }
+    {
+        // One lost frame changes nothing; frames that stop end the pen once, and the wait before that is bounded.
+        PenRange range;
+        assert(!range.expire(5000) && range.waitMs(5000,60000)==60000);
+        range.frame(1000);range.frame(1008);range.frame(1024);
+        assert(range.longestGapMs==16 && !range.expire(1123) && range.waitMs(1100,60000)==24 && range.waitMs(1100,2)==2);
+        assert(range.expire(1124) && !range.near && !range.expire(9000) && range.lost==1);
+        range.frame(9000);
+        assert(range.near && range.longestGapMs==16);
+    }
     unsigned polls=0;assert(!scanModeCommand(1,[](uint16_t){},[&](){++polls;return 0x7f;},[](unsigned){}));assert(polls==5);
     puts("stylus descriptor, frame, rotation and scan command PASS");
 }

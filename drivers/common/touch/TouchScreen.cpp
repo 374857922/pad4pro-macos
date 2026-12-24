@@ -156,3 +156,10 @@ bool TouchScreen::cancel() {
     nativeCancel(router, out);
     return deliver(out);
 }
+
+bool TouchScreen::hold(unsigned count) {
+    if (!device) return false;
+    NativeOut out;
+    nativeHold(router, count, out);
+    return deliver(out);
+}

@@ -55,6 +55,7 @@ struct TouchScreen {
     bool sync(IOService *owner);
     bool update(const NativeContact *contacts, unsigned count, int32_t width, int32_t height);
     bool cancel();
+    bool hold(unsigned count);
     // A display's UUID, true: the driver's thread must call sync().
     bool displayed(IOService *display) { return uuid.record(display, lock, &device); }
 

@@ -35,7 +35,7 @@ struct NativeNote {
 
 struct NativeRouter {
   NativeSlotRec slot[kScreenSlots];
-  bool blocked = false;        // after a palm cancel: nothing until every contact is up
+  bool blocked = false;        // after a palm or a pen: nothing until every contact is up
   uint32_t reports = 0, downs = 0, ups = 0, cancels = 0, palms = 0, full = 0, maxFingers = 0;
 };
 
@@ -97,6 +97,14 @@ inline void nativeCancel(NativeRouter &r, NativeOut &o)
   o = NativeOut{};
   detail::nativeCancelAll(r, o);
   r.blocked = false;
+}
+
+// A pen is near and its hand rests on the glass: touches end as cancelled, and the n contacts down count again only after all lift.
+inline void nativeHold(NativeRouter &r, unsigned n, NativeOut &o)
+{
+  o = NativeOut{};
+  detail::nativeCancelAll(r, o);
+  r.blocked = n > 0;
 }
 
 inline void nativeUpdate(NativeRouter &r, const NativeContact *c, unsigned n, int32_t panelW, int32_t panelH,

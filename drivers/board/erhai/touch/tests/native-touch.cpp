@@ -454,6 +454,27 @@ static void testPalmsAndCancel() {
         rig.lift();
         CHECK(rig.r.downs == 3 && rig.m.overloads == 0);
     }
+    // A pen comes near: the resting hand's touch is cancelled, and stays out after the pen left until it lifts.
+    {
+        Rig rig;
+        rig.frame({{1, false, 1000, 1200}});
+        NativeOut o;
+        nativeHold(rig.r, 1, o);
+        rig.take(o);
+        CHECK(rig.count(NativeNoteKind::cancel) == 1 && !rig.events.back().children[0].touch);
+        nativeHold(rig.r, 2, o);
+        CHECK(o.count == 0);
+        rig.frame({{1, false, 1010, 1200}, {2, false, 1400, 1200}});
+        CHECK(rig.r.downs == 1);
+        rig.lift();
+        rig.frame({{1, false, 1000, 1200}});
+        CHECK(rig.r.downs == 2);
+        // The hand lifted while the pen was near: the first finger after it counts.
+        nativeHold(rig.r, 0, o);
+        rig.take(o);
+        rig.frame({{1, false, 1000, 1200}});
+        CHECK(rig.r.downs == 3);
+    }
     // ESD / mode-switch nativeCancel releases active contacts cleanly and is a no-op when idle.
     {
         Rig rig;

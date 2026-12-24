@@ -302,6 +302,35 @@ struct NtPen {
     }
 };
 
+// Without a frame for this long the pen is gone: the report of its leaving was lost. Linux gives a tablet that never reports the
+// leaving the same time (drivers/hid/hid-uclogic-core.c, inrange_timer).
+constexpr uint32_t kPenGoneMs = 100;
+
+struct PenRange {
+    bool near = false;
+    uint64_t lastMs = 0;
+    uint32_t longestGapMs = 0, lost = 0;
+
+    void frame(uint64_t nowMs) {
+        if (near && nowMs - lastMs > longestGapMs) longestGapMs = uint32_t(nowMs - lastMs);
+        near = true;
+        lastMs = nowMs;
+    }
+    // True once, when the frames stopped.
+    bool expire(uint64_t nowMs) {
+        if (!near || nowMs - lastMs < kPenGoneMs) return false;
+        near = false;
+        ++lost;
+        return true;
+    }
+    // The wait for the next frame, at most `idleMs`.
+    uint32_t waitMs(uint64_t nowMs, uint32_t idleMs) const {
+        if (!near) return idleMs;
+        const uint64_t past = nowMs - lastMs, left = past < kPenGoneMs ? kPenGoneMs - past : 1;
+        return left < idleMs ? uint32_t(left) : idleMs;
+    }
+};
+
 constexpr uint8_t kPenTypeOff = 0;
 constexpr uint8_t kPenTypeMax = 6;
 

@@ -164,6 +164,7 @@ class ErhaiTouchHID : public IOService {
     bool contactsDown = false;
     ErhaiStylusHID *pen=nullptr;
     erhaitouch::stylus::NtPen penCodec{};
+    erhaitouch::stylus::PenRange penRange{};
     uint32_t penWanted=0;
     uint8_t penApplied=0;
     bool penKnown=false;
@@ -207,6 +208,7 @@ class ErhaiTouchHID : public IOService {
         return ok;
     }
     bool releasePen(){
+        penRange.near=false;
         if(!penReport[1] && !penReport[6] && !penReport[7] && !penReport[8] && !penReport[9])return false;
         penReport[1]=0;penReport[6]=penReport[7]=penReport[8]=penReport[9]=0;
         sendPen();
@@ -455,7 +457,7 @@ void ErhaiTouchHID::nativeStatus(char *out, size_t size) {
              "downs=%u ups=%u cancels=%u palms=%u full=%u maxfingers=%u "
              "phase=%u wakes=%u reloads=%u skips=%u drained=%u "
              "irqlive=%u irqarmed=%u irqlatched=%u gpiolvl=%u intrcfg=%#x edges=%llu badcsum=%u "
-             "pentype=%u penframes=%llu penrel=%u penf0=%u penbad=%u",
+             "pentype=%u penframes=%llu penrel=%u penf0=%u penbad=%u pengap=%u penlost=%u",
              published ? 1u : 0u, screen.eventDriver, screen.displayIntegrated, screen.builtIn, screen.collection,
              screen.usagePage, screen.usage, uuid[0] ? uuid : "none", screen.uuidOnService,
              screen.router.reports,
@@ -473,7 +475,7 @@ void ErhaiTouchHID::nativeStatus(char *out, size_t size) {
              (unsigned long long)__atomic_load_n(&penFrames, __ATOMIC_RELAXED),
              __atomic_load_n(&penReleases, __ATOMIC_RELAXED),
              __atomic_load_n(&penIdFrames, __ATOMIC_RELAXED),
-             __atomic_load_n(&penBadChecksums, __ATOMIC_RELAXED));
+             __atomic_load_n(&penBadChecksums, __ATOMIC_RELAXED), penRange.longestGapMs, penRange.lost);
 }
 
 void ErhaiTouchHID::injectStatusLine(char *out, size_t size) {
@@ -513,6 +515,10 @@ void ErhaiTouchHID::processContacts(const InjectPoint *pts, unsigned count) {
         nc[outCount++] = NativeContact{uint8_t(id), pts[i].palm, pts[i].px, pts[i].py};
     }
     contactsDown = outCount != 0;
+    if (penRange.near) {
+        if (screen.hold(outCount)) publishNativeProps();
+        return;
+    }
     if (outCount) { sm8750_cpu_input_boost(); sm8750_gpu_input_boost(); }
     if (screen.update(nc, outCount, height, width)) publishNativeProps();
 }
@@ -720,6 +726,7 @@ bool ErhaiTouchHID::report() {
         const auto kind = penCodec.decodeFrame(frame, sizeof(frame), sample);
         if (kind == erhaitouch::stylus::PenDecode::Sample) {
             if(!penReport[1]) penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
+            penRange.frame(nowMs());
             __atomic_add_fetch(&penFrames, 1u, __ATOMIC_RELAXED);
             sample = erhaitouch::stylus::mapSensorPen(sample, penAngle);
             erhaitouch::stylus::packPenReport(sample, 0, penReport, sizeof(penReport));
@@ -818,6 +825,7 @@ bool ErhaiTouchHID::reloadCascadeFirmware() {
 // Both execution paths serialize SPI transfers on their sole worker through TouchWakeMachine.
 uint32_t ErhaiTouchHID::serviceStep() {
     if (screen.sync(this)) publishNativeProps();
+    if (penRange.expire(nowMs())) releasePen();
     struct Ops {
         ErhaiTouchHID *self;
         void onSleep() {
@@ -870,7 +878,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
         setProperty("TouchIrqLive", irqPin.live());
         setProperty("TouchIrqArmed", irqHwArmed());
     }
-    return waitMs;
+    return penRange.waitMs(nowMs(), waitMs);
 }
 
 void ErhaiTouchHID::pollTick(OSObject *owner, IOTimerEventSource *timer) {
