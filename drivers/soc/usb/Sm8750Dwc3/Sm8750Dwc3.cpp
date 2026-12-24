@@ -2211,6 +2211,7 @@ void handoffPark()
       note("hand-off: reclaim %u: the core is back from Sm8750UsbHost%s", gHandoffReclaims, clocked ? "" : ", unclocked: a cold start");
       repeaterMode(false);
       gWatch.disarm();   // the controller has two users now: no cold start behind Sm8750UsbHost's back
+      gWatch.colds = 0;  // a boot without a computer on the port spent them on looking for one
       if (gArgs.smmu == 2 && gDomain.borrow()) {
         // A DMA fault while the controller was lent: reported and cleared as Linux's arm_smmu_context_fault does
         // (drivers/iommu/arm/arm-smmu/arm-smmu.c), so the domain verifies again for the device role.

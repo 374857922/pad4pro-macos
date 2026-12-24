@@ -774,6 +774,7 @@ struct LiveHost {
   Xhci x;
   uint64_t start = 0;
   unsigned sessions = 0;
+  bool returned = true;   // the last one's controller runs the gadget again
 };
 LiveHost gLive;
 
@@ -825,37 +826,50 @@ void liveDown(LiveHost &h)
   deviceRole(h.sw);
 }
 
-// The controller borrowed from Sm8750Dwc3 and run as a host. Whether it does; otherwise it went back.
-bool hostStart(IOService *self, int vbus)
+// The controller given back to Sm8750Dwc3. Whether the gadget runs again.
+bool giveBack()
 {
+  gLive.returned = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
+  if (gLive.returned) gTrace.end();
+  return gLive.returned;
+}
+
+// The controller borrowed from Sm8750Dwc3 and run as a host.
+enum class Start : uint8_t { host, failed, busy };   // failed: it went back; busy: Sm8750Dwc3 has it in the middle of something
+Start hostStart(IOService *self, int vbus)
+{
+  using namespace sm8750usb;
+  if (!sharedDomain()) return Start::busy;
   traceBegin(vbus);
   traceStep(trace::kRelease);
-  uint32_t st = dwc3Ask(sm8750usb::kAskRelease, 2000);
+  uint32_t st = dwc3Ask(kAskRelease, 2000);
   // Not done in time: cancelled. A release the USB thread already took is waited out, and a released controller is lent (or reclaimed
   // below when the start fails), never left parked.
-  if (st == sm8750usb::kHoDevice || st == sm8750usb::kHoReleasing) st = dwc3Ask(sm8750usb::kAskCancel, 5000);
-  const char *failure = sm8750usb::handoffCoreFree(true, st) ? nullptr : sm8750usb::handoffStateName(st);
+  if (st == kHoDevice || st == kHoReleasing) st = dwc3Ask(kAskCancel, 5000);
+  if (st == kHoDevice || st == kHoStarting || st == kHoReclaiming) {
+    gTrace.end();
+    note("no host session yet: %s", handoffStateName(st));
+    return Start::busy;
+  }
+  const char *failure = handoffCoreFree(true, st) ? nullptr : handoffStateName(st);
   if (!failure) {
     traceStep(trace::kReleased);
     failure = liveUp(gLive);
   }
-  if (!failure) return true;
-  const bool reclaimed = st == sm8750usb::kHoDevice || dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-  if (reclaimed) gTrace.end();
-  note("host session %u FAILED: %s; %s", gLive.sessions, failure, reclaimed ? "device mode again" : "no role");
-  publishLoan(self, "failed", reclaimed ? "device" : "no role");
-  return false;
+  if (!failure) return Start::host;
+  const char *role = giveBack() ? "device" : "no role";
+  note("host session %u FAILED: %s; %s", gLive.sessions, failure, role);
+  publishLoan(self, "failed", role);
+  return Start::failed;
 }
 
-// The controller given back. Whether the gadget runs again.
 bool hostStop(IOService *self, const char *end)
 {
   liveDown(gLive);
-  const bool reclaimed = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-  if (reclaimed) gTrace.end();
-  note("host session %u: END %s, %s", gLive.sessions, end, reclaimed ? "device mode again" : "no role");
-  publishLoan(self, end, reclaimed ? "device" : "no role");
-  return reclaimed;
+  const char *role = giveBack() ? "device" : "no role";
+  note("host session %u: END %s, %s", gLive.sessions, end, role);
+  publishLoan(self, end, role);
+  return gLive.returned;
 }
 
 // What the port's facts say, in the log and the registry when it changed.
@@ -920,10 +934,13 @@ void portThread(IOService *self)
       const uint32_t presence = usbc ? usbc->read() : 0;
       const PortSession::Step step = hostable ? session.step(status, usbc ? &presence : nullptr, now) : PortSession::Step::none;
       if (step == PortSession::Step::start) {
-        if (sharedDomain()) session.done(step, hostStart(self, status ? int(status->provider) : -1));
-        else session.later(now + 2000);   // Sm8750Dwc3 is still starting
+        const Start started = hostStart(self, status ? int(status->provider) : -1);
+        if (started == Start::busy) session.later(nowMs() + 2000);
+        else session.done(step, started == Start::host);
       } else if (step == PortSession::Step::stop) {
         session.done(step, hostStop(self, session.ended ? "unplug" : "role"));
+      } else if (session.ended && !gLive.returned) {
+        note("the controller asked back again: %s", giveBack() ? "device" : "no role");
       }
       portLine(self, status, pins, session.hosting);
     }
