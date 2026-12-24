@@ -62,7 +62,7 @@ inline bool knownIp(uint32_t gsnpsid)
 }
 
 struct CoreWords {
-  uint32_t gctl = 0, gsts = 0, guctl = 0, guctl1 = 0, gusb2 = 0, gusb3 = 0, gevntsiz = 0, dctl = 0, dsts = 0, qsGeneral = 0, qsHs = 0, qsSs = 0;
+  uint32_t gctl = 0, gsts = 0, guctl1 = 0, gusb2 = 0, gusb3 = 0, gevntsiz = 0, dctl = 0, dsts = 0, qsGeneral = 0, qsHs = 0, qsSs = 0;
 };
 template <class Hal> CoreWords readCoreWords(Hal &h)
 {
@@ -70,7 +70,6 @@ template <class Hal> CoreWords readCoreWords(Hal &h)
   CoreWords w;
   w.gctl = h.rd(kDwc3 + kGctl);
   w.gsts = h.rd(kDwc3 + kGsts);
-  w.guctl = h.rd(kDwc3 + kGuctl);
   w.guctl1 = h.rd(kDwc3 + kGuctl1);
   w.gusb2 = h.rd(kDwc3 + kGusb2PhyCfg);
   w.gusb3 = h.rd(kDwc3 + kGusb3PipeCtl);
@@ -122,7 +121,7 @@ template <class Hal> bool selectPipeClock(Hal &h, bool usb3, unsigned &stores, u
 // Device (the firmware's, or Sm8750Dwc3's before a timed hand-off) -> host. Order: the device controller stopped and its event
 // interrupt masked; the glue (VBUS/session override off: the host role; the PIPE clock, from the USB 3 PHY when it runs, before the
 // soft reset, which needs it); the device-side soft reset (DCTL.CSFTRST, as Linux's core init from a non-host role); GCTL.CORESOFTRESET
-// by Linux's rule; the PHY suspend bits off; PRTCAPDIR = host (with the clock gating off on DWC_usb31 2.00a), HSTINAUTORETRY and
+// by Linux's rule; the PHY suspend bits off; PRTCAPDIR = host (with the clock gating off on DWC_usb31 2.00a) and
 // RESUME_OPMODE_HS_HOST; GSTS.CURMOD read back as host.
 template <class Hal> SwitchResult hostSwitch(Hal &h, bool usb3)
 {
@@ -196,7 +195,6 @@ template <class Hal> SwitchResult hostSwitch(Hal &h, bool usb3)
   const uint32_t gating = needsClockGatingOff(r.gsnpsid, r.gversion) ? kGctlDsblClkGtng : 0;
   r.clockGatingOff = gating && !(rd(kGctl) & kGctlDsblClkGtng);
   wr(kGctl, (rd(kGctl) & ~kGctlPrtcapMask) | kPrtcapHost << kGctlPrtcapShift | gating);
-  wr(kGuctl, rd(kGuctl) | kGuctlHstInAutoRetry);
   wr(kGuctl1, rd(kGuctl1) | kGuctl1ResumeOpmodeHsHost);
   r.hostMode = waitBits(h, kDwc3 + kGsts, kGstsCurmodMask, 1, 10000, 100, &r.curmodUs);
   r.now = readCoreWords(h);
@@ -250,7 +248,6 @@ template <class Hal> BackResult backToDevice(Hal &h, const SwitchResult &sw)
   wr(kGctl, (rd(kGctl) & ~kGctlPrtcapMask) | back << kGctlPrtcapShift);
   wr(kGusb2PhyCfg, sw.found.gusb2);
   wr(kGusb3PipeCtl, sw.found.gusb3);
-  wr(kGuctl, sw.found.guctl);
   wr(kGuctl1, sw.found.guctl1);
   if (sw.clockGatingOff) wr(kGctl, rd(kGctl) & ~kGctlDsblClkGtng);   // as found, once the core no longer reads host
   if (sw.overrideCleared) {

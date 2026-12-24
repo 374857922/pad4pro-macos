@@ -25,7 +25,7 @@ struct Model {
   int dropClockAfterStores = -1;   // the aggre clock goes off after this many stores (-1: never)
   // DWC3
   uint32_t gsnpsid = 0x33310000, gversion = 0x3230302a;   // DWC_usb31 2.00a: no GCTL soft reset by Linux's rule
-  uint32_t gctl = kPrtcapDevice << kGctlPrtcapShift, gsts = 0, guctl = 0x0c808010, guctl1 = 0x00040000, gusb2 = kGusb2PhySusphy | kGusb2PhyEnblslpm | 0x1400,
+  uint32_t gctl = kPrtcapDevice << kGctlPrtcapShift, gsts = 0, guctl1 = 0x00040000, gusb2 = kGusb2PhySusphy | kGusb2PhyEnblslpm | 0x1400,
            gusb3 = kGusb3PipeSusphy | 0x0100000, gevntsiz = 0x1000, dctl = kDctlRunStop, dsts = 0;
   int csftrstReads = 0, haltReads = 0;
   bool deviceCanHalt = true;
@@ -63,7 +63,6 @@ struct Model {
     if (pa == kDwc3 + kGversion) return gversion;
     if (pa == kDwc3 + kGctl) return gctl;
     if (pa == kDwc3 + kGsts) return gsts;
-    if (pa == kDwc3 + kGuctl) return guctl;
     if (pa == kDwc3 + kGuctl1) return guctl1;
     if (pa == kDwc3 + kGusb2PhyCfg) return gusb2;
     if (pa == kDwc3 + kGusb3PipeCtl) return gusb3;
@@ -107,7 +106,6 @@ struct Model {
       gsts = (gsts & ~kGstsCurmodMask) | (prtcap(v) == kPrtcapHost ? 1u : 0u);
       return;
     }
-    if (pa == kDwc3 + kGuctl) { guctl = v; return; }
     if (pa == kDwc3 + kGuctl1) { guctl1 = v; return; }
     if (pa == kDwc3 + kGusb2PhyCfg) { gusb2 = v; return; }
     if (pa == kDwc3 + kGusb3PipeCtl) { gusb3 = v; return; }
@@ -167,7 +165,6 @@ void testSwitch()
   CHECK(prtcap(m.gctl) == kPrtcapHost && (m.gsts & 3) == 1);
   CHECK((m.gctl & kGctlDsblClkGtng) && sw.clockGatingOff && (sw.now.gctl & kGctlDsblClkGtng));   // DWC_usb31 2.00a: STAR 4846132
   CHECK(!(m.gusb2 & (kGusb2PhySusphy | kGusb2PhyEnblslpm)) && (m.gusb2 & 0x1400) && !(m.gusb3 & kGusb3PipeSusphy));
-  CHECK(m.guctl & kGuctlHstInAutoRetry);
   CHECK(m.guctl1 == (0x00040000 | kGuctl1ResumeOpmodeHsHost));
   CHECK(!(m.qsHs & kOverrideHs) && (m.qsHs & 0x10) && !(m.qsSs & kOverrideSs));
   CHECK(utmiAsPipeBits(m.qsGeneral) && !(m.qsGeneral & kQsPipeUtmiClkDis));
@@ -190,7 +187,7 @@ void testSwitch()
   // Back to device: PRTCAPDIR device, the PHY words and the override as found.
   const BackResult b = backToDevice(h, sw);
   CHECK(b.ok && b.overrideRestored && !b.gctlReset);
-  CHECK(prtcap(m.gctl) == kPrtcapDevice && m.gusb2 == sw.found.gusb2 && m.gusb3 == sw.found.gusb3 && m.guctl == sw.found.guctl);
+  CHECK(prtcap(m.gctl) == kPrtcapDevice && m.gusb2 == sw.found.gusb2 && m.gusb3 == sw.found.gusb3);
   CHECK(m.guctl1 == sw.found.guctl1 && m.guctl1 == 0x00040000);
   CHECK(!(m.gctl & kGctlDsblClkGtng) && !(b.now.gctl & kGctlDsblClkGtng));   // as found
   {   // the clock gating comes back only after PRTCAPDIR reads device

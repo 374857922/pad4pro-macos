@@ -201,9 +201,9 @@ bool hostSwitchLogged(SwitchResult &sw, bool usb3)
        unsigned((f.qsHs & sm8750hw::kQsUtmiOtgVbusValid) != 0) + unsigned((f.qsHs & sm8750hw::kQsSwSessvldSel) != 0) +
            unsigned((f.qsSs & sm8750hw::kQsLane0PwrPresent) != 0),
        utmiAsPipeBits(n.qsGeneral) ? "UTMI" : "the USB 3 PHY", sw.csftrst ? "cleared" : "-", sw.csftrstUs, sw.gctlReset ? "pulsed 100 ms" : "not needed");
-  note("host switch: now GCTL %08x (PRTCAPDIR %u) GSTS %08x (CURMOD %u after %u us) GUSB2PHYCFG %08x GUSB3PIPECTL %08x GUCTL %08x; "
+  note("host switch: now GCTL %08x (PRTCAPDIR %u) GSTS %08x (CURMOD %u after %u us) GUSB2PHYCFG %08x GUSB3PIPECTL %08x; "
        "QSCRATCH general %08x hs %08x ss %08x; %u stores (%u QSCRATCH, each after the clocks read on): %s",
-       n.gctl, prtcap(n.gctl), n.gsts, n.gsts & 3u, sw.curmodUs, n.gusb2, n.gusb3, n.guctl, n.qsGeneral, n.qsHs, n.qsSs, sw.stores,
+       n.gctl, prtcap(n.gctl), n.gsts, n.gsts & 3u, sw.curmodUs, n.gusb2, n.gusb3, n.qsGeneral, n.qsHs, n.qsSs, sw.stores,
        sw.glueStores, sw.ok ? "host mode" : sw.why);
   note("host switch: as Linux's host: GCTL clock gating %s%s, GUCTL1 %08x (RESUME_OPMODE_HS_HOST %u), GUSB2PHYCFG SUSPHY %u ENBLSLPM %u",
        (n.gctl & kGctlDsblClkGtng) ? "off" : "ON", sw.clockGatingOff ? " (turned off here)" : "", n.guctl1,
@@ -215,9 +215,9 @@ bool hostSwitchLogged(SwitchResult &sw, bool usb3)
 void deviceRole(const SwitchResult &sw)
 {
   const BackResult b = backToDevice(gHal, sw);
-  note("back: GCTL %08x GUSB2PHYCFG %08x GUSB3PIPECTL %08x GUCTL %08x GUCTL1 %08x QSCRATCH hs %08x ss %08x; GCTL soft reset %u, "
+  note("back: GCTL %08x GUSB2PHYCFG %08x GUSB3PIPECTL %08x GUCTL1 %08x QSCRATCH hs %08x ss %08x; GCTL soft reset %u, "
        "override restored %u; %u stores: %s",
-       b.now.gctl, b.now.gusb2, b.now.gusb3, b.now.guctl, b.now.guctl1, b.now.qsHs, b.now.qsSs, b.gctlReset, b.overrideRestored,
+       b.now.gctl, b.now.gusb2, b.now.gusb3, b.now.guctl1, b.now.qsHs, b.now.qsSs, b.gctlReset, b.overrideRestored,
        b.stores, b.ok ? "device role (Sm8750Dwc3's takeover programs the rest)" : b.why);
 }
 
@@ -660,6 +660,8 @@ bool appleUp()
   return !strcmp(client, kControllerClass);
 }
 
+PortPins portSwitch();   // with the port, below: the two long waits of a session go on serving the firmware
+
 volatile uint32_t gAppleStarted;
 void appleStartThread(void *, wait_result_t)
 {
@@ -677,6 +679,7 @@ bool appleUpTraced(const Xhci &x)
   while (!__atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE)) {
     IOSleep(10);
     traceSample(x);
+    portSwitch();
   }
   return __atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE) == 1;
 }
@@ -713,7 +716,10 @@ void appleDown(const Xhci &x)
     if (kernel_thread_start(appleTerminate, gNub, &thread) == KERN_SUCCESS) {
       thread_deallocate(thread);
       const uint64_t end = nowMs() + kAppleStopMs;
-      while (!__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) && nowMs() < end) IOSleep(10);
+      while (!__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) && nowMs() < end) {
+        IOSleep(10);
+        portSwitch();
+      }
     } else {
       gNub->release();
     }
@@ -756,6 +762,29 @@ bool portEvent(void *, const uint8_t *data, uint32_t length)
   IOSimpleLockUnlock(gPort.lock);
   portKick(changed);
   return changed;
+}
+
+// The port's facts, with the AUX switch set to them and the firmware answered: its port state machine stands until then.
+PortPins portSwitch()
+{
+  using sm8750usbss::Aux;
+  static bool routed;   // sbu is what the switch has
+  static Aux sbu;
+  IOSimpleLockLock(gPort.lock);
+  const PortPins pins = gPort.pins;
+  const bool answer = gPort.answer;
+  gPort.answer = false;
+  IOSimpleLockUnlock(gPort.lock);
+  const Sm8750PortDisplay shown = pins.display(true);
+  const Aux aux = !shown.lanes ? Aux::off : shown.orientation ? Aux::reverse : Aux::normal;
+  if (!routed || aux != sbu) {
+    const int e = routeSbu(aux);
+    if (e) note("the SBU switch: error %d", e);
+    routed = !e;
+    sbu = aux;
+  }
+  if (answer) sm8750_port_done();
+  return pins;
 }
 
 // Sleeps until woken or the deadline (ms since boot; 0: none), and ten minutes at most: nothing is lost by looking again.
@@ -877,7 +906,7 @@ bool giveBack()
 }
 
 // The controller borrowed from Sm8750Dwc3 and run as a host.
-enum class Start : uint8_t { host, failed, busy };   // failed: it went back; busy: Sm8750Dwc3 has it in the middle of something
+enum class Start : uint8_t { host, failed, busy };   // failed: not again on this connection; busy: ask again
 Start hostStart(IOService *self, int vbus, int orientation)
 {
   using namespace sm8750usb;
@@ -893,7 +922,8 @@ Start hostStart(IOService *self, int vbus, int orientation)
     note("no host session yet: %s", handoffStateName(st));
     return Start::busy;
   }
-  const char *failure = handoffCoreFree(true, st) ? nullptr : handoffStateName(st);
+  const bool lent = handoffCoreFree(true, st);
+  const char *failure = lent ? nullptr : handoffStateName(st);
   if (!failure) {
     traceStep(trace::kReleased);
     failure = liveUp(gLive, orientation);
@@ -902,7 +932,8 @@ Start hostStart(IOService *self, int vbus, int orientation)
   const char *role = giveBack() ? "device" : "no role";
   note("host session %u FAILED: %s; %s", gLive.sessions, failure, role);
   publishLoan(self, "failed", role);
-  return Start::failed;
+  // Never lent: Sm8750Dwc3 itself had failed, which the return has just repaired.
+  return !lent && gLive.returned ? Start::busy : Start::failed;
 }
 
 bool hostStop(IOService *self, const char *end)
@@ -948,32 +979,21 @@ void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortP
 // stop take seconds: a display never waits for one that has not begun.
 void portThread(IOService *self)
 {
-  using sm8750usbss::Aux;
   sm8750_port_events(portEvent, nullptr);
   sm8750_usbc_wake_attach(usbcWake, nullptr);
   // Resolved while the gadget still runs: a missing class must never cost it.
   const bool hostable = controllerClassPresent();
   PortSession session;
-  bool routed = false;   // sbu is what the switch has
-  Aux sbu = Aux::off;
   for (;;) {
     const uint32_t seen = gPort.wake.now();
     __atomic_store_n(&gPort.stale, false, __ATOMIC_RELEASE);
     IOSimpleLockLock(gPort.lock);
-    const PortPins pins = gPort.pins;
-    const bool asleep = gPort.asleep, sleeping = gPort.sleepPending, answer = gPort.answer;
-    gPort.sleepPending = gPort.answer = false;
+    const bool asleep = gPort.asleep, sleeping = gPort.sleepPending;
+    gPort.sleepPending = false;
     IOSimpleLockUnlock(gPort.lock);
 
+    const PortPins pins = portSwitch();
     const Sm8750PortDisplay shown = pins.display(!asleep);
-    const Aux aux = !shown.lanes ? Aux::off : shown.orientation ? Aux::reverse : Aux::normal;
-    if (!routed || aux != sbu) {
-      const int e = routeSbu(aux);
-      if (e) note("the SBU switch: error %d", e);
-      routed = !e;
-      sbu = aux;
-    }
-    if (answer) sm8750_port_done();
     // A display on lanes a USB 3 session has, or on the other side of the plug: the session ends first, and begins again without them.
     if (gLive.usb3 && shown.awake && shown.lanes && !gPhy.fits(shown.lanes == 4, shown.orientation == 1)) {
       session.done(PortSession::Step::stop, hostStop(self, "the display's lanes"));

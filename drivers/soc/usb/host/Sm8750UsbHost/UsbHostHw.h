@@ -32,14 +32,13 @@ constexpr uint32_t portSpeed(uint32_t portsc) { return (portsc >> 10) & 0xfu; }
 // which clears itself; DWC_usb31 1.90a and later may take > 50 ms, before 1.90a 50 ms more are needed before the PHY is touched);
 // GCTL.CORESOFTRESET is pulsed for 100 ms on a role change only for DWC_usb3 and DWC_usb31 before 1.90a (GVERSION 0x3139302a);
 // GUSB2PHYCFG.SUSPHY/ENBLSLPM and GUSB3PIPECTL.SUSPHY off (snps,dis_u2_susphy_quirk, snps,dis_enblslpm_quirk on piano); then
-// GCTL.PRTCAPDIR = 1. GUCTL.HSTINAUTORETRY (bit 14, a non-terminating retry on IN transaction errors): SUN's host session sets it
-// with the stock UsbConfigDxe values, after mainline dwc3's host/OTG core init; the Ubuntu tree read here has no such write.
-constexpr uint32_t kGsbusCfg0 = 0xc100, kGctl = 0xc110, kGsts = 0xc118, kGsnpsid = 0xc120, kGuctl = 0xc12c, kGversion = 0xc1a0,
+// GCTL.PRTCAPDIR = 1. GUCTL.HSTINAUTORETRY stays off: with it a core that meets transaction errors can stop answering endpoint
+// commands, and the controller is dead then (LNX 734ae15ab95a).
+constexpr uint32_t kGsbusCfg0 = 0xc100, kGctl = 0xc110, kGsts = 0xc118, kGsnpsid = 0xc120, kGversion = 0xc1a0,
                    kGusb2PhyCfg = 0xc200, kGusb3PipeCtl = 0xc2c0, kGevntSiz = 0xc408, kDctl = 0xc704, kDsts = 0xc70c;
 constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30, kDctlUlstChngReqMask = 0xfu << 5;
 constexpr uint32_t kDstsDevCtrlHlt = 1u << 22;
 constexpr uint32_t kGevntSizIntMask = 1u << 31;
-constexpr uint32_t kGuctlHstInAutoRetry = 1u << 14;
 // GUCTL1.RESUME_OPMODE_HS_HOST (bit 10): the host keeps high-speed terminations through a resume, or the first packets after
 // it can be sent with a bad CRC (LNX dwc3 core.c, snps,resume-hs-terminations, which sm8750.dtsi sets). Host role only.
 constexpr uint32_t kGuctl1 = 0xc11c, kGuctl1ResumeOpmodeHsHost = 1u << 10;

@@ -48,9 +48,7 @@ docs/archive/storage-usb/usb-host-port-plan.md (sha256 8f6e2f6b57d3f9cd9b1adb1ed
 docs/devel/boot/uefi-console.md (sha256 cf929a24a8053ec04d5a924e176d6a717ff7057b084b49d9ff3f32de4a92d193): the xHCI window
 (0xa600000, 32 KiB), the hi-lo 64-bit write order of the DWC3 xHCI, the No-Op command as the host-mode acceptance test, the Type-C
 block's MODE_CFG reading 0x02 (sink only) when UEFI starts, the repeater's host tuning overrides, DP_COM TYPEC_CTRL at 0x088e8010, no
-VBUS control in the stock UEFI; uefi/components/usb-host/PianoUsbHost.c (sha256
-b037dc7803d371bbc5947f6836e41ea9f87d981fd341b1b61a7f56f455462745): GUCTL.HSTINAUTORETRY (bit 14) in its host session with the stock
-UsbConfigDxe host values (the others, GSBUSCFG1/RXTHRCFG/GUCTL1/GUCTL3 bits, are not applied at level 5: docs/drivers/usb-host.md).
+VBUS control in the stock UEFI.
 
 The piano boot DT (out/inputs/piano-boot.dtb, sha256 50636effb5f54306ec0ab9a3061cd163d7f003d8797e04585a33205918856840; the running
 Ubuntu DT): every address, pin, bus address and power domain of UsbHostHw.h.
