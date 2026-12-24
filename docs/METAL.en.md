@@ -134,7 +134,7 @@ The compositor writes its picture in Qualcomm's bandwidth compression format (UB
 
 ### OpenGL and OpenCL
 
-On Macs with Apple silicon, macOS's OpenGL and OpenCL are applications of Metal: the system's renderer turns their calls into Metal, and their shaders become the same AIR. TurnipMetal adds only what they use and Metal has no public word for: logic operations on colours, sample masks, which way a point's coordinates go, and the images of windows.
+On Macs with Apple silicon, macOS's OpenGL and OpenCL are applications of Metal: the system's renderer turns their calls into Metal, and their shaders become the same AIR. TurnipMetal adds only what they use and Metal has no public word for: logic operations on colours, sample masks, which way a point's coordinates go, the width of lines, and the images of windows. The driver connects OpenGL's vertex and fragment functions by the names of their variables.
 
 The kernel brings the two sides of a window together. The window server's library, in the application's process, says how big the window is; the driver leaves the image it drew under that window; and when the application flushes, the library takes the image to show it. Several OpenGL contexts may draw in one window, and all draw in the same image.
 
@@ -180,7 +180,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 
 ## Verification
 
-- **Conformance**: 207 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
+- **Conformance**: 212 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
 - **Shaders**: of the 27,578 vertex, fragment and compute functions in the 186 shader libraries on the system volume of macOS 27.3, 24,749 compile (89.7%); without those that use instructions of newer Apple GPUs or ray tracing it is 98.2%. Every function that is refused says why;
 - **The system's compute libraries**: about 480 operations of MPSGraph, Metal Performance Shaders, Core Image, Vision and Core ML, each compared with a reference on the CPU and with the previous version;
 - **Host tests**: conflicts, the return of memory, the command streams the back end records and the kernel's scheduling each have tests that need no tablet; `tools/pr-check` runs them when a file they cover changes;

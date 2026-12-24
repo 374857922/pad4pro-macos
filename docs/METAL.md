@@ -134,7 +134,7 @@ Metal 允许应用不写屏障，由驱动保证先后。`Hazards.h`（约 200 �
 
 ### OpenGL 和 OpenCL
 
-苹果芯片的 Mac 上，macOS 的 OpenGL 和 OpenCL 都是 Metal 的应用：系统的渲染器把调用译成 Metal，着色器也编成同样的 AIR。TurnipMetal 只需补上它们用到、而 Metal 没有公开的几样：颜色的逻辑运算、采样掩码、点坐标的方向，以及窗口的图像。
+苹果芯片的 Mac 上，macOS 的 OpenGL 和 OpenCL 都是 Metal 的应用：系统的渲染器把调用译成 Metal，着色器也编成同样的 AIR。TurnipMetal 只需补上它们用到、而 Metal 没有公开的几样：颜色的逻辑运算、采样掩码、点坐标的方向、线宽，以及窗口的图像。OpenGL 的顶点和片元函数由驱动按变量名连接。
 
 窗口由内核牵线：窗口服务器的库在应用进程里登记窗口的大小，驱动把画好的图像放在这个窗口名下，应用刷新时，那个库取走图像去显示。同一个窗口可以有几个 OpenGL 上下文，它们画在同一张图像上。
 
@@ -180,7 +180,7 @@ Snapintosh 的 [SnapMetal](https://github.com/Snapintosh/SnapMetal) 介于后两
 
 ## 验证
 
-- **一致性测试**：207 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
+- **一致性测试**：212 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
 - **着色器**：macOS 27.3 系统卷里 186 个着色器库共 27,578 个顶点、片元和计算函数，编过 24,749 个（89.7%）；除去只为更新的 Apple GPU 写的指令和光线追踪，是 98.2%。拒绝的函数都写明原因；
 - **系统计算库**：MPSGraph、Metal Performance Shaders、Core Image、Vision 和 Core ML 的约 480 项运算，与 CPU 参考和上一版逐项比较；
 - **主机测试**：读写冲突、内存归还、后端录制的命令流和内核的调度各有不需要平板的测试，改动相关文件时由 `tools/pr-check` 运行；
