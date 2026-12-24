@@ -214,6 +214,13 @@ class ErhaiTouchHID : public IOService {
         sendPen();
         return true;
     }
+    void movePen(const erhaitouch::stylus::PenSample &sensor){
+        if(!penReport[1])penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
+        penRange.frame(nowMs());
+        __atomic_add_fetch(&penFrames,1u,__ATOMIC_RELAXED);
+        erhaitouch::stylus::packPenReport(erhaitouch::stylus::mapSensorPen(sensor,penAngle),0,penReport,sizeof(penReport));
+        sendPen();
+    }
     void sendPen(){
         if(!pen)return;
         if(penReport[1]){sm8750_cpu_input_boost();sm8750_gpu_input_boost();}
@@ -564,7 +571,15 @@ void ErhaiTouchHID::playInject() {
             for (unsigned j = 0; j < n; ++j)
                 if (pts[j].px != first[j].px || pts[j].py != first[j].py) { moveAbs = mach_absolute_time(); break; }
         }
-        processContacts(pts, n);
+        unsigned fingers = 0;
+        for (unsigned j = 0; j < n; ++j) {
+            if (!pts[j].pen) { pts[fingers++] = pts[j]; continue; }
+            using namespace erhaitouch::stylus;
+            movePen({{kPanelH - 1 - 10 * pts[j].py, 10 * pts[j].px},
+                     {uint8_t(kInRange | (pts[j].pressure ? kTip : 0)), pts[j].pressure, 0, 0}});
+        }
+        if (penRange.expire(nowMs())) releasePen();
+        processContacts(pts, fingers);
         ++frames;
         if (t >= sc.totalMs) break;
         // Pace synthetic keyframes to script timestamps (lenzhang/UniXNU-xiaomipad8pro@ba3f4c8).
@@ -725,12 +740,7 @@ bool ErhaiTouchHID::report() {
         erhaitouch::stylus::PenSample sample;
         const auto kind = penCodec.decodeFrame(frame, sizeof(frame), sample);
         if (kind == erhaitouch::stylus::PenDecode::Sample) {
-            if(!penReport[1]) penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
-            penRange.frame(nowMs());
-            __atomic_add_fetch(&penFrames, 1u, __ATOMIC_RELAXED);
-            sample = erhaitouch::stylus::mapSensorPen(sample, penAngle);
-            erhaitouch::stylus::packPenReport(sample, 0, penReport, sizeof(penReport));
-            sendPen();
+            movePen(sample);
         } else if (kind == erhaitouch::stylus::PenDecode::Release) {
             if (releasePen()) __atomic_add_fetch(&penReleases, 1u, __ATOMIC_RELAXED);
         } else if (penId == 0xf0) {

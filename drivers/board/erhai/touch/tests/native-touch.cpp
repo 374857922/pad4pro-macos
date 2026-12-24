@@ -517,6 +517,16 @@ static void testInjectParserAndPlayback() {
     CHECK(injectParse("10001:100,100", 13, kPanelW, kPanelH, sc) != 0);  // duration > max
     CHECK(injectParse("100:100,100,0", 13, kPanelW, kPanelH, sc) != 0);  // area < 1
 
+    CHECK(injectParse("100:p100,100,16385", 18, kPanelW, kPanelH, sc) != 0);  // pressure beyond the pen's range
+
+    // The pen hovers, then presses, beside a finger.
+    const char *pen = "40:p1000,1200 40:p1000,1200,4000;500,600 40:";
+    InjectPoint p[kInjectMaxContacts];
+    CHECK(injectParse(pen, unsigned(std::strlen(pen)), kPanelW, kPanelH, sc) == 0);
+    CHECK(injectAt(sc, 10, p) == 1 && p[0].pen && !p[0].pressure && !p[0].palm);
+    CHECK(injectAt(sc, 50, p) == 2 && p[0].pen && p[0].pressure == 4000 && !p[0].palm && !p[1].pen && p[1].px == 500);
+    CHECK(injectAt(sc, 100, p) == 0);
+
     // Two-finger spread (pinch zoom) script with clean lift.
     const char *pinch = "80:1400,1200;1992,1200 400:800,1200;2592,1200 80:";
     CHECK(injectParse(pinch, unsigned(std::strlen(pinch)), kPanelW, kPanelH, sc) == 0);
