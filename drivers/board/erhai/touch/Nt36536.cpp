@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // HID integration derived from ErhaiTouch, copyright 2026 Leo Zhang and macOS-DroidVM contributors.
 // Origin: lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311 (native touch screen and injection).
-// Register sequence references drivers/input/touchscreen/nt36536 (linux-sm8750
-// 658c139dd9f3f51acd019545febb65f7a7956be2) and the XN242 cascade SRAM layout in
-// linux0922/UniXNU-erhai@5d1f305549cb2c5376f583e08a628546efca064b.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
@@ -33,12 +30,12 @@
 #include <libkern/crypto/sha2.h>
 #include "ErhaiBoard.h"
 #include "TouchFirmware.h"
-#include "Nt36536Frame.h"
 #include "TouchWake.h"
 #include "TouchRotation.h"
 #include "TouchScreen.h"
 #include "TouchInject.h"
 #include "TouchSpi.h"
+#include "Nt36536Protocol.h"
 #include "StylusHid.h"
 
 using namespace erhai;
@@ -127,6 +124,8 @@ OSDefineMetaClassAndStructors(ErhaiStylusHID,IOHIDDevice)
 class ErhaiTouchHID : public IOService {
     OSDeclareDefaultStructors(ErhaiTouchHID)
     SpiBus spi{};
+    // From the trim reads, for the log of a failed one.
+    touch_spi_levels busLevels{};
     Pin interrupt{};
     sm8750tlmm::Pin irqPin{};
     IOBufferMemoryDescriptor *firmware = nullptr;
@@ -196,8 +195,8 @@ class ErhaiTouchHID : public IOService {
         if(current && current!=wanted)releasePen();
         // Stock nvt_enable_pen_mode sends the target 0x7f sub-command directly in one transaction.
         const bool ok=erhaitouch::stylus::scanModeCommand(wanted,
-            [&](uint16_t command){word(0x130950,command,2);},
-            [&](){uint8_t value;read(0x130950,&value,1);return value;},
+            [&](uint16_t command){nt36536_write_word(&spi,NT36536_HOST_COMMAND,command,2);},
+            [&](){uint8_t value;nt36536_read(&spi,NT36536_HOST_COMMAND,&value,1);return value;},
             [](unsigned ms){IOSleep(ms);});
         penKnown=true;
         const uint8_t applied=ok?wanted:current;
@@ -243,68 +242,6 @@ class ErhaiTouchHID : public IOService {
             pollTimer->setTimeoutMS(1);
     }
     IOReturn requestRotation(uint64_t degrees);
-    // Physical input samples during the trim address byte, including idle CS.
-    // Each bit corresponds to MISO, MOSI, CLK or CS in ascending pin order.
-    unsigned seenHigh = 0, seenLow = 0, mismatched = 0;
-    void sampleBus(unsigned expectedOutputs) {
-        unsigned levels = 0;
-        for (unsigned n = 0; n < 4; ++n) levels |= unsigned(spi.pin[n].high()) << n;
-        seenHigh |= levels;
-        seenLow |= ~levels & 0xf;
-        mismatched |= (levels ^ expectedOutputs) & 0xe;
-    }
-    template<bool trace = false> uint8_t byte(uint8_t tx) {
-        uint8_t rx = 0;
-        for (unsigned i = 0; i < 8; ++i) {
-            spi.pin[SpiBus::kMosi].setRaw((tx & 0x80) != 0);
-            spi.waitHalfCycle();
-            if (trace) sampleBus((tx & 0x80) ? 2 : 0);
-            spi.pin[SpiBus::kClock].setRaw(true);
-            spi.waitHalfCycle();
-            if (trace) sampleBus((tx & 0x80) ? 6 : 4);
-            rx = (rx << 1) | (spi.pin[SpiBus::kMiso].regs[1] & 1);
-            spi.pin[SpiBus::kClock].setRaw(false);
-            tx <<= 1;
-        }
-        return rx;
-    }
-    void selectPage(uint32_t address) {
-        spi.begin();
-        const SpiBus::Tx ops{{&spi}};
-        bool mosiHigh = true;
-        spi.pin[SpiBus::kMosi].setRaw(true);
-        spiWriteByte(ops, 0xff, mosiHigh);
-        spiWriteByte(ops, uint8_t(address >> 15), mosiHigh);
-        spiWriteByte(ops, uint8_t(address >> 7), mosiHigh);
-        spi.end();
-    }
-    void write(uint32_t addr, const uint8_t *data, unsigned size) {
-        selectPage(addr);
-        spi.begin();
-        const SpiBus::Tx ops{{&spi}};
-        bool mosiHigh = true;
-        spi.pin[SpiBus::kMosi].setRaw(true);
-        spiWriteByte(ops, uint8_t(0x80u | (addr & 0x7fu)), mosiHigh);
-        for (unsigned n = 0; n < size; ++n) spiWriteByte(ops, data[n], mosiHigh);
-        spi.end();
-    }
-    void word(uint32_t addr, uint32_t value, unsigned size = 1) {
-        uint8_t data[4];
-        for (unsigned i = 0; i < size; ++i) data[i] = value >> (8*i);
-        write(addr, data, size);
-    }
-    void read(uint32_t addr, uint8_t *data, unsigned size) {
-        selectPage(addr);
-        spi.begin();
-        const SpiBus::Rx ops{&spi};
-        bool mosiHigh = false;
-        spi.pin[SpiBus::kMosi].setRaw(false);
-        spiWriteByte(ops, uint8_t(addr & 0x7fu), mosiHigh);
-        spiWriteByte(ops, 0u, mosiHigh);
-        spi.waitHalfCycle();
-        for (unsigned n = 0; n < size; ++n) data[n] = spiReadByte(ops);
-        spi.end();
-    }
     static bool readFailed(const char *stage, const uint8_t *data, size_t length) {
         char hex[3*38 + 1]{};
         size_t used = 0;
@@ -643,63 +580,29 @@ IOReturn ErhaiTouchHID::callPlatformFunction(const OSSymbol *name, bool wait, vo
 
 bool ErhaiTouchHID::download(const uint8_t *image) {
     // The active GOP panel owns the rails and the shared reset GPIO (nt36536.c msleep(500)).
-    IOSleep(500);
+    IOSleep(NT36536_SETTLE_MS);
     const uint64_t dlStartMs = nowMs();
     if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || shouldSleep()) return false;
-    word(0x1fb43e, 0x69); IOSleep(5);
-    const uint8_t zeros[6]{}, expected[] = {0x15,0x0e,0x00,0x23,0x65,0x03};
-    uint8_t id[6];
-    write(0x1fb104, zeros, sizeof(zeros));
-    // Linux leaves the trim page selected between the dummy write and read.
-    sampleBus(8);
-    spi.begin();
-    uint8_t addressRx = byte<true>(0x04);
-    uint8_t dummyRx = byte(0);
-    for (auto &v : id) v = byte(0);
-    spi.end();
+    nt36536_trim trim;
+    const bool known = nt36536_read_trim(&spi, &trim, &busLevels);
+    const uint8_t *id = trim.id;
     IOLog("ErhaiTouch: trim %02x %02x %02x %02x %02x %02x\n", id[0],id[1],id[2],id[3],id[4],id[5]);
-    // Byte two is unmasked in the silicon trim table.
-    if (id[0]!=expected[0] || id[1]!=expected[1] || memcmp(id+3,expected+3,3)) {
+    if (!known) {
         IOLog("ErhaiTouch: trim prefix RX %02x %02x; GPIO48..51 high mask=%x low mask=%x output mismatch=%x\n",
-              addressRx, dummyRx, seenHigh, seenLow, mismatched);
+              trim.address_rx, trim.dummy_rx, busLevels.high, busLevels.low, busLevels.mismatched);
         return false;
     }
-    uint8_t cascadeMode;
-    read(0x1fb12c,&cascadeMode,1);
-    if (cascadeMode&1) return readFailed("cascade", &cascadeMode, 1);
-    word(0x1fb43e, 0x69); IOSleep(5);
-    struct Part { uint32_t addr, offset, size, crc; };
-    constexpr Part parts[] = {
-        {0,0x250,0x1fe44,0xa6b863ae}, {0x100000,0x22000,0x159f8,0xdf14ad7e},
-        {0x1159f8,0,0x100,0}, {0x115af8,0x100,0x100,0}
-    };
-    for (unsigned i=0; i<2; ++i) {
-        uint32_t reg = 0x1fcc30 + 16*i;
-        word(reg, parts[i].addr, 3); word(reg+4, parts[i].size-1, 3); word(reg+8, parts[i].crc, 4);
-    }
-    word(0x1fc825, 0x56);
-    for (const auto &part : parts)
-        for (unsigned n=0; n<part.size; n+=1024)
-            write(part.addr+n, image+part.offset+n, MIN(1024u,part.size-n));
-    uint8_t state = 0xff;
-    for (unsigned n=0; n<200 && state; ++n) { read(0x1fc825,&state,1); if (state) IOSleep(1); }
-    if (state) return readFailed("SRAM copy", &state, 1);
-    word(0x130960,0); word(0x130950,0xae); word(0x1fb50d,1);
-    for (unsigned n=0; n<11; ++n) {
-        IOSleep(10); read(0x130960,&state,1);
-        if (state>=0xa0 && state<=0xaf) break;
-    }
-    if (state<0xa0 || state>0xaf) return readFailed("boot state", &state, 1);
-    uint8_t info[38];
-    read(0x130978,info,sizeof(info));
-    if (unsigned(info[0])+info[1]!=255) return readFailed("firmware info", info, sizeof(info));
+    nt36536_reply reply;
+    if (const char *failed = nt36536_load(&spi, image, &reply)) return readFailed(failed, reply.bytes, reply.length);
+    const uint8_t *info = reply.bytes;
     bootFwVer = info[0];
-    wide = info[12] == 0xf1;
+    wide = nt36536_wide_contacts(info);
     IOLog("ErhaiTouch: firmware %02x, %u-bit coordinates (%llu ms)\n",
           info[0], wide ? 16 : 12, (unsigned long long)(nowMs() - dlStartMs));
     IOSleep(35);
-    word(0x130950,0x017b,2);
-    for (unsigned n=0; n<10; ++n) { IOSleep(10); read(0x130950,&state,1); if (!state) {penKnown=false;applyPenScan();return true;} }
+    nt36536_write_word(&spi,NT36536_HOST_COMMAND,0x017b,2);
+    uint8_t state = 0xff;
+    for (unsigned n=0; n<10; ++n) { IOSleep(10); nt36536_read(&spi,NT36536_HOST_COMMAND,&state,1); if (!state) {penKnown=false;applyPenScan();return true;} }
     return readFailed("pen mailbox", &state, 1);
 }
 
@@ -707,9 +610,9 @@ bool ErhaiTouchHID::report() {
     uint8_t frame[120];
     // Touch contacts + checksum occupy bytes 0..64; read the 120-byte tail only while pen scan is active.
     const bool penActive = __atomic_load_n(&penApplied, __ATOMIC_RELAXED) != 0;
-    const unsigned frameBytes = penActive ? sizeof(frame) : 65u;
+    const unsigned frameBytes = penActive ? sizeof(frame) : NT36536_TOUCH_BYTES;
     const uint64_t t0 = mach_absolute_time();
-    read(0x130900, frame, frameBytes);
+    nt36536_read(&spi, NT36536_REPORT, frame, frameBytes);
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
     const uint32_t readUs = uint32_t(ns / 1000);
@@ -720,8 +623,7 @@ bool ErhaiTouchHID::report() {
         setProperty("TouchSpiReadMeanUs", uint64_t(spiReadTotalUs / spiReadCount), 32);
         setProperty("TouchSpiReadMaxUs", uint64_t(spiReadMaxUs), 32);
     }
-    // Linux nt36536.c nvt_fw_recovery: six 0x77 bytes request firmware recovery.
-    if (erhaitouch::isRecoveryFrame(frame, frameBytes)) {
+    if (nt36536_recovery_report(frame)) {
         recoveryPending = true;
         releasePen();
         cancelAllTouches();
@@ -729,9 +631,7 @@ bool ErhaiTouchHID::report() {
     }
     // Validate the 65-byte touch half before parsing fingers or pen (yzddmr6/linux-sm8750@e87020348141
     // drivers/input/touchscreen/nt36536/nt36536.c:892-898, 1006).
-    uint8_t sum=0;
-    for (unsigned i=0; i<65; ++i) sum+=frame[i];
-    if (sum) {
+    if (!nt36536_touch_checksum_ok(frame)) {
         ++badChecksums;
         return true;
     }
@@ -749,18 +649,10 @@ bool ErhaiTouchHID::report() {
             __atomic_add_fetch(&penBadChecksums, 1u, __ATOMIC_RELAXED);
         }
     }
-    InjectPoint pts[10];
-    unsigned count = 0, mask = 0;
-    for (unsigned slot = 0; slot < 10; ++slot) {
-        const auto *p = frame + 6 * slot;
-        unsigned id = p[0] >> 3, status = p[0] & 7;
-        if (!id || id > 10 || (status != 1 && status != 2) || (mask & (1u << (id - 1)))) continue;
-        int x = wide ? ((p[1] << 8) | p[2]) / 10 : (p[1] << 4) | (p[3] >> 4);
-        int y = wide ? ((p[3] << 8) | p[4]) / 10 : (p[2] << 4) | (p[3] & 15);
-        if (x >= width || y >= height) continue;
-        mask |= 1u << (id - 1);
-        pts[count++] = InjectPoint{uint8_t(id), false, y, width - 1 - x};
-    }
+    nt36536_contact contacts[NT36536_MAX_CONTACTS];
+    InjectPoint pts[NT36536_MAX_CONTACTS];
+    const unsigned count = nt36536_contacts(frame, wide, width, height, contacts);
+    for (unsigned i = 0; i < count; ++i) pts[i] = InjectPoint{contacts[i].id, false, contacts[i].x, contacts[i].y};
     processContacts(pts, count);
     return true;
 }
@@ -813,10 +705,10 @@ void ErhaiTouchHID::ackPendingSleep() {
 
 bool ErhaiTouchHID::checkFirmwareAlive() {
     uint8_t resetState = 0;
-    read(0x130960, &resetState, 1);
+    nt36536_read(&spi, NT36536_RESET_STATE, &resetState, 1);
     uint8_t fwPair[2]{};
-    read(0x130978, fwPair, sizeof(fwPair));
-    return erhaitouch::bootSignatureOk(resetState, fwPair[0], fwPair[1], nullptr, bootFwVer);
+    nt36536_read(&spi, NT36536_FIRMWARE_INFO, fwPair, sizeof(fwPair));
+    return nt36536_running(resetState, fwPair[0], fwPair[1], bootFwVer);
 }
 
 bool ErhaiTouchHID::reloadCascadeFirmware() {
@@ -1000,7 +892,7 @@ bool ErhaiTouchHID::start(IOService *provider) {
     char why[160]{};
     bool irqOk=false;
     bool ready=interrupt.open(irq);
-    for (unsigned i=0; ready && i<4; ++i) ready=spi.pin[i].open(miso+i);
+    for (unsigned i=0; ready && i<4; ++i) ready=spi.open(i,miso+i);
     if (ready) {
         configured=true;
         // Claim the GPIO mux as inputs, preload CS inactive first, then enable outputs.
@@ -1010,10 +902,10 @@ bool ErhaiTouchHID::start(IOService *provider) {
             spi.pin[i].regs[2] = spi.pin[i].intr & ~0x81u;
         }
         __builtin_arm_dsb(0xf);
-        spi.pin[SpiBus::kSelect].set(true); spi.pin[SpiBus::kClock].set(false); spi.pin[SpiBus::kMosi].set(false);
-        spi.pin[SpiBus::kSelect].configure(1,true);
-        spi.pin[SpiBus::kClock].configure(2,true);
-        spi.pin[SpiBus::kMosi].configure(1,true);
+        spi.pin[TOUCH_SPI_CS].set(true); spi.pin[TOUCH_SPI_CLK].set(false); spi.pin[TOUCH_SPI_MOSI].set(false);
+        spi.pin[TOUCH_SPI_CS].configure(1,true);
+        spi.pin[TOUCH_SPI_CLK].configure(2,true);
+        spi.pin[TOUCH_SPI_MOSI].configure(1,true);
         interrupt.configure(3,false);
         __builtin_arm_dsb(0xf);
         // This publishes the interrupt table that the keyboard, the charge pump and the pen charger match on. They must not go
