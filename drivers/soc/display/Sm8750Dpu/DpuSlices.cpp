@@ -175,8 +175,6 @@ struct KernelIo {
   void beforeFlush() { gLink.beforeFlush(); }
   void afterFlush() { gLink.afterFlush(); }
 #endif
-  // Firmware owns the fixed XN242 mode; no foreign-panel bandwidth transaction.
-  bool voteModeBandwidth(const Mode &) { return false; }
   uint32_t rd(uint64_t pa)
   {
     const uintptr_t va = pa & 3u ? 0 : pageVa(pa);

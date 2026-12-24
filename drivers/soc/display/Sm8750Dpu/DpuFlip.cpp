@@ -31,6 +31,9 @@
 #include <vm/memory_types.h>
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
+#if !SM8750_DPU_COMMAND_PANEL
+#include "DpuTiming.h"
+#endif
 #include <Sm8750Bandwidth.h>
 #include <Sm8750DpClient.h>
 #include "Sm8750Irq.h"
@@ -172,7 +175,7 @@ IOSimpleLock *ensureIntrLock()
 
 // What the outputs' hardware objects have in common.
 struct Block {
-  // The MDSS block (0xae00000) and the DPU behind it, one mapping: kMdss .. kMdp + kMdpBytes.
+  // The MDSS block (0xae00000), the DPU behind it and the DSI hosts, one mapping. KernelHw reaches the first two.
   uintptr_t mdss = 0;
   // The apps SMMU: page 0 (IDR0/IDR2) and the DPU bank's page (the only page ever stored to).
   uintptr_t smmu0 = 0, bank = 0;
@@ -726,6 +729,48 @@ void flipCrash()
 }
 #endif
 
+#if !SM8750_DPU_COMMAND_PANEL
+namespace {
+struct TimingIo {
+  uint32_t rd(uint64_t pa) { return rd32(gBlock.mdss + uintptr_t(pa - kMdss)); }
+  void wr(uint64_t pa, uint32_t v)
+  {
+    storeRaw(pa, v);
+    dsb();
+  }
+  void delayUs(uint32_t us) { IODelay(us); }
+  void sleepMs(uint32_t ms) { IOSleep(ms); }
+  uint64_t nowUs() { return sm8750dpu::nowUs(); }
+  uintptr_t irqOff() { return uintptr_t(ml_set_interrupts_enabled(FALSE)); }
+  void irqRestore(uintptr_t s) { ml_set_interrupts_enabled(boolean_t(s)); }
+  bool bandwidth(uint32_t kbps)
+  {
+    panelBandwidth(kbps);
+    return !sm8750_bandwidth_settle();
+  }
+};
+}  // namespace
+
+IOReturn modeFunction(unsigned mode)
+{
+  if (mode >= sizeof kModes / sizeof kModes[0]) return kIOReturnBadArgument;
+  if (!__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
+  IOLockLock(gLock);
+  const unsigned from = gFlipper.mode;
+  const bool asleep = gPanelPaused;
+  const char *why = nullptr;
+  if (!asleep && mode != from) {
+    TimingIo io;
+    why = timing::change(io, unsigned(gFlipper.path.ctl), kModes[from], kModes[mode]);
+    if (!why) gFlipper.mode = mode;
+  }
+  IOLockUnlock(gLock);
+  if (asleep) return kIOReturnNotReady;
+  note("panel: %u Hz -> %u Hz: %s", kModes[from].hz, kModes[mode].hz, why ? why : "done");
+  return why ? kIOReturnIOError : kIOReturnSuccess;
+}
+#endif
+
 #if SM8750_DPU_EXTERNAL
 static IOLock *externalLock()
 {
@@ -1107,7 +1152,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   stage(6, "B1b: zero-copy flips (docs/drivers/dpu.md section 8)");
   note("B1b: sm8750-dpu-flip=%u irq=%u flush=%#x underrun-stops-ladder=%u latch=%u ms watch=%u s smmu=%u cadence=%u s", cfg.level,
        cfg.irq, cfg.flush, cfg.underrun, cfg.latchMs, cfg.watchS, smmuLevel, cfg.cadenceS);
-  IOMemoryMap *mdss = mapIo(kMdss, kMdp + kMdpBytes - kMdss);
+  IOMemoryMap *mdss = mapIo(kMdss, kDsi[1] + kDsiBytes - kMdss);
   if (!mdss) {
     stage(-6, "B1b: the MDSS/DPU block does not map");
     publish("failed: no mapping");

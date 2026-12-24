@@ -62,17 +62,29 @@ volatile int32_t sm8750_dpu_stage = 0;
 extern volatile uint32_t sm8750_gcc_vote_owner;
 }
 
-// The DRAM bandwidth of the scanout, by the mode it runs in: before the survey knows that, the most demanding one.
+// The DRAM bandwidth of the panel's scanout, by the mode it runs in: before the survey knows that, the most demanding one. The panel's
+// worker says when it stops and starts, whoever changes the mode what it needs.
+static IOLock *gBandwidthLock;
 static bool gScanning = true;
 static constinit uint32_t gScanoutKbps = [] {
   uint32_t most = 0;
   for (const Mode &m : kModes) most = scanoutKbps(m) > most ? scanoutKbps(m) : most;
   return most;
 }();
+static void voteScanout() { sm8750_bandwidth(SM8750_BANDWIDTH_DISPLAY, gScanning ? gScanoutKbps : 0, gScanning ? kScanoutPeakKbps : 0); }
 void scanoutBandwidth(bool on)
 {
-  __atomic_store_n(&gScanning, on, __ATOMIC_RELEASE);
-  sm8750_bandwidth(SM8750_BANDWIDTH_DISPLAY, on ? __atomic_load_n(&gScanoutKbps, __ATOMIC_ACQUIRE) : 0, on ? kScanoutPeakKbps : 0);
+  IOLockLock(gBandwidthLock);
+  gScanning = on;
+  voteScanout();
+  IOLockUnlock(gBandwidthLock);
+}
+void sm8750dpu::panelBandwidth(uint32_t kbps)
+{
+  IOLockLock(gBandwidthLock);
+  gScanoutKbps = kbps;
+  voteScanout();
+  IOLockUnlock(gBandwidthLock);
 }
 #if SM8750_DPU_EXTERNAL
 void sm8750dpu::externalBandwidth(const Sm8750DpuTiming &t)
@@ -741,6 +753,8 @@ IOService *Sm8750Dpu::probe(IOService *provider, SInt32 *score)
 bool Sm8750Dpu::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
+  gBandwidthLock = IOLockAlloc();
+  if (!gBandwidthLock) return false;
   note("start: sm8750-dpu=%u smmu=%u measure=%u ms delay=%u repeat=%u samples=%u (MDSS %#llx, DPU %#llx, DSI %#llx/%#llx)", gArgs.level,
        gArgs.smmu, gArgs.measure, gArgs.delay, gArgs.repeat, gArgs.samples, (unsigned long long)kMdss, (unsigned long long)kMdp,
        (unsigned long long)kDsi[0], (unsigned long long)kDsi[1]);
@@ -781,6 +795,9 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   if (vsyncFunction(name, p1, &result)) return result;
   if (name && name->isEqualTo(kSm8750DpuScanoutFunction))
     return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1));
+#if !SM8750_DPU_COMMAND_PANEL
+  if (name && name->isEqualTo(kSm8750DpuModeFunction)) return modeFunction(unsigned(uintptr_t(p1)));
+#endif
 #if SM8750_DPU_EXTERNAL
   if (name && name->isEqualTo(kSm8750DpuOutputFunction)) return outputFunction(static_cast<Sm8750DpuOutputRequest *>(p1));
 #endif
@@ -835,9 +852,8 @@ void Sm8750Dpu::run()
     reportColdImage(s);
     reportColdWords(s);
 #endif
-    if (const int m = s.dsiRead[0] ? matchMode(viewDsi(s.dsi[0]), true) : -1; m >= 0)
-      __atomic_store_n(&gScanoutKbps, scanoutKbps(kModes[m]), __ATOMIC_RELEASE);
-    scanoutBandwidth(__atomic_load_n(&gScanning, __ATOMIC_ACQUIRE));
+    const int m = s.dsiRead[0] ? matchMode(viewDsi(s.dsi[0]), true) : -1;
+    panelBandwidth(m >= 0 ? scanoutKbps(kModes[m]) : gScanoutKbps);
   } else {
     stage(2, "MDSS, DPU and DSI skipped: the gate is closed (docs/drivers/dpu.md section 8: the next step)");
   }

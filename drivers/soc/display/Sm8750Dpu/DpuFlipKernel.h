@@ -29,6 +29,10 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
 bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result);
 bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result);
 IOReturn scanoutRead(Sm8750DpuScanoutRequest *request);
+void panelBandwidth(uint32_t kbps);                         // Sm8750Dpu.cpp: of its mode
+#if !SM8750_DPU_COMMAND_PANEL
+IOReturn modeFunction(unsigned mode);                       // Sm8750DpuFlipClient.h
+#endif
 #if SM8750_DPU_EXTERNAL
 IOReturn outputFunction(Sm8750DpuOutputRequest *request);   // Sm8750DpuOutput.h
 bool externalHeld();         // it needs the display's power

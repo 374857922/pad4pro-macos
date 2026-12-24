@@ -444,6 +444,7 @@ class Flipper {
   cursor::PipeDefaults cursorDefaults{};
   cursor::Plane plane = Out::kPanel ? cursor::kPanelPlane : cursor::Plane{};
   output::Layout layout;      // the external output's
+  unsigned mode = 0;          // the panel's, of kModes; the boot loader starts the first
   Target current;             // what the pipes fetch (latched)
   Target programmed;          // shadow register state, including a flush that has not latched
   bool programmedValid = false;
@@ -529,9 +530,9 @@ class Flipper {
     }
     return bits;
   }
-  uint32_t refresh() const   // Hz: the panel runs its first mode
+  uint32_t refresh() const   // Hz
   {
-    if constexpr (Out::kPanel) return kModes[0].hz;
+    if constexpr (Out::kPanel) return kModes[mode].hz;
     else return uint32_t(uint64_t(layout.timing.pixelKhz) * 1000 / layout.timing.htotal() / layout.timing.vtotal());
   }
   uint32_t fsr() { return shared.smmuOn ? hw.smmuRd(shared.plan.cb + smmu::kFsr) : 0; }
@@ -566,9 +567,9 @@ class Flipper {
   // ------------------------------------------------------------------------------------------------- program and latch
   // Vertical downscaling raises the per-pipe clock floor by src_h / dst_h (Linux dpu_plane.c _dpu_plane_calc_clk and
   // dpu_core_perf.c dpu_core_perf_adjusted_mode_clk, clk_inefficiency_factor = 105 in catalog/dpu_12_0_sm8750.h).
-  // On Erhai (dst_w = 848 per pipe, vtotal = 2658, 120 Hz), 150% (src_h = 3200 -> dst_h = 2400) needs 360.64 MHz raw /
-  // 378.67 MHz adjusted. Boot leaves DISP_CC_MDSS_MDP_CLK fixed at SM8750's top OPP of 575 MHz (disp_cc_pll0 = 1725 MHz
-  // div 3, MMCX NOM_L1), leaving 34.1% headroom with no runtime clock vote change required.
+  // On Erhai (dst_w = 848 per pipe, vtotal = 2480, 144 Hz), 150% (src_h = 3200 -> dst_h = 2400) needs 403.78 MHz raw /
+  // 423.97 MHz adjusted. Boot leaves DISP_CC_MDSS_MDP_CLK fixed at SM8750's top OPP of 575 MHz (disp_cc_pll0 = 1725 MHz
+  // div 3, MMCX NOM_L1), leaving 26.3% headroom with no runtime clock vote change required.
   void programBase(const Target &t)
   {
     const bool scaleChanged = !programmedValid || !sameScale(programmed, t);
