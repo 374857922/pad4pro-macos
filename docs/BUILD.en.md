@@ -779,7 +779,7 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `boot` | A boot image; without a system disk, a diagnostic kernel boot |
 | `volumes` | The system disk and the project image |
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
-| `graphics` | The Metal driver `graphics/NativeAdrenoMetal.bundle`, the GPU firmware loader and the probe |
+| `graphics` | The Metal driver `graphics/TurnipMetal.bundle`, the GPU firmware loader and the probe |
 | `utilities`, `wifi`, `rotate`, `torch`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
@@ -848,7 +848,7 @@ In the build container it takes three steps, each checked against its own inputs
 
 1. **Backend**: takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two static libraries under `metal-backend/`: `driver/libadreno.a` for the driver, without the shader compiler, and `compiler/libturnip.a` for the compiler. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler;
 2. **Compiler**: builds `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`);
-3. **Driver**: compiles `userland/metal/driver`, links it with `libadreno.a`, puts it into `NativeAdrenoMetal.bundle` with the compiler and signs both, then compiles the firmware loader and the probe.
+3. **Driver**: compiles `userland/metal/driver`, links it with `libadreno.a`, puts it into `TurnipMetal.bundle` with the compiler and signs both, then compiles the firmware loader and the probe.
 
 A change to `userland/metal/driver` repeats only step 3; one to `userland/metal/compiler` steps 2 and 3; one to `userland/metal/backend` steps 1 and 3; one to Mesa's patches, its commit or `shader_abi.h` all three. The compiler and the driver must come from one Mesa, since compiled shaders are Turnip's structures as they lie in memory; the build makes both libraries from one patched source tree. `git/mesa` can serve as a local mirror of Mesa.
 

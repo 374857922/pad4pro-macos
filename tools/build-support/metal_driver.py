@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build NativeAdrenoMetal.bundle from userland/metal/driver: compile it, link it with the backend's static libraries, put the compiler
+"""Build TurnipMetal.bundle from userland/metal/driver: compile it, link it with the backend's static libraries, put the compiler
 plug-in beside it with the identity Metal's shader cache knows it by, and sign both. Runs in the build container.
 
 Without --backend and --compiler it stops after a link that leaves the backend out, and checks that nothing else is missing."""
@@ -19,7 +19,7 @@ SDK = Path(os.environ.get('MACOS_SDK', '/macos-sdk'))
 LLVM = Path('/usr/lib/llvm-21/bin')
 LD = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
 DEPLOYMENT, SDK_VERSION = '26.0', '26.1'
-PRINCIPAL = '_OBJC_CLASS_$_NativeAdrenoMetalDevice'
+PRINCIPAL = '_OBJC_CLASS_$_TurnipMetalDevice'
 
 FLAGS = ['-target', f'arm64e-apple-macos{DEPLOYMENT}', '-isysroot', SDK, '-std=c++20', '-O2', '-fobjc-arc', '-fno-exceptions',
          '-fvisibility=hidden', '-fstack-protector-strong', '-Wall', '-Werror']
@@ -80,14 +80,14 @@ def compiler_identity(plugin):
 
 def assemble(executable, plugin, output):
     signer = ['rcodesign', 'sign', '--config-file', '/dev/null']
-    bundle = output / 'assembled/NativeAdrenoMetal.bundle'
+    bundle = output / 'assembled/TurnipMetal.bundle'
     shutil.rmtree(bundle.parent, ignore_errors=True)
     contents, resources = bundle / 'Contents', bundle / 'Contents/Resources'
     (contents / 'MacOS').mkdir(parents=True)
     resources.mkdir()
     shutil.copyfile(METAL / 'driver/Info.plist', contents / 'Info.plist')
-    shutil.copyfile(executable, contents / 'MacOS/NativeAdrenoMetal')
-    (contents / 'MacOS/NativeAdrenoMetal').chmod(0o755)
+    shutil.copyfile(executable, contents / 'MacOS/TurnipMetal')
+    (contents / 'MacOS/TurnipMetal').chmod(0o755)
     shutil.copyfile(plugin, resources / 'libAdrenoCompiler.dylib')
     (resources / 'libAdrenoCompiler.dylib').chmod(0o755)
     (resources / 'compiler.identity').write_bytes(compiler_identity(plugin))
@@ -110,7 +110,7 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     objects = compile_units(args.vulkan, args.output / 'objects')
-    executable = args.output / 'NativeAdrenoMetal'
+    executable = args.output / 'TurnipMetal'
     if not args.backend:
         link(objects, [], args.output / 'frameworks', executable, '-undefined', 'dynamic_lookup')
         if missing := missing_symbols(executable):

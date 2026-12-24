@@ -150,7 +150,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 | 编译器 | `userland/metal/compiler/` | 把着色器的 AIR 翻译成 GPU 机器码。它是插件，由系统的 Metal 编译服务在自己的进程里加载 |
 | 内核 | `drivers/soc/gpu/` | 内存归谁、任务做完没有、谁先运行 |
 
-驱动和后端链接成 `NativeAdrenoMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
+驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
 
 - `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
 - `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十个方法，三种对象，即内存、时间线和队列；

@@ -779,7 +779,7 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 | `boot` | 启动镜像；不带系统盘时是诊断内核启动 |
 | `volumes` | 系统盘和项目映像 |
 | `desktop` | 完整桌面：图形、工具、系统盘、内核集合和启动载荷 |
-| `graphics` | Metal 驱动 `graphics/NativeAdrenoMetal.bundle`、GPU 固件加载程序和探针 |
+| `graphics` | Metal 驱动 `graphics/TurnipMetal.bundle`、GPU 固件加载程序和探针 |
 | `utilities`、`wifi`、`rotate`、`torch`、`dp`、`camera` | 单独的用户态组件或驱动组，用于调试 |
 | `prebuilt` | 预构建包，见[预构建包](#预构建包) |
 
@@ -848,7 +848,7 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 
 1. **后端**：取 `pins/mesa.lock.toml` 锁定的上游 Mesa，按 `userland/metal/mesa/series` 打补丁，把 `userland/metal/backend` 放进 Turnip 的源码树，编出 `metal-backend/` 下的两个静态库：驱动用的 `driver/libadreno.a`（不含着色器编译器）和编译器用的 `compiler/libturnip.a`。Turnip 自用的内置着色器由宿主机版的同一个编译器先编好；
 2. **编译器**：用 `userland/metal/compiler`、`libturnip.a` 和 LLVM 读位码的部分（`pins/metal-compiler.lock.toml`）编出 `metal-compiler/libMetalCompiler.dylib`；
-3. **驱动**：编译 `userland/metal/driver`，链接 `libadreno.a`，和编译器一起装进 `NativeAdrenoMetal.bundle` 并签名，再编译固件加载程序和探针。
+3. **驱动**：编译 `userland/metal/driver`，链接 `libadreno.a`，和编译器一起装进 `TurnipMetal.bundle` 并签名，再编译固件加载程序和探针。
 
 改 `userland/metal/driver` 只重做第 3 步；改 `userland/metal/compiler` 重做第 2、3 步；改 `userland/metal/backend` 重做第 1、3 步；改 Mesa 的补丁、它的提交或 `shader_abi.h`，三步都重做。编译器和驱动必须出自同一份 Mesa，因为编译好的着色器就是 Turnip 内存里的结构体；构建用同一棵打过补丁的源码树编两个库。`git/mesa` 可以作 Mesa 的本地镜像。
 

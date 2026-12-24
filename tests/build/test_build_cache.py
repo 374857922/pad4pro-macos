@@ -1090,13 +1090,13 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         # LaunchAgent plist is staged into the Project volume and invalidates project_cache_key.
         fake_out = self.root / 'desk-out'
-        for sub in ('wifi/install', 'rotate/install', 'utilities/install', 'graphics/NativeAdrenoMetal.bundle'):
+        for sub in ('wifi/install', 'rotate/install', 'utilities/install', 'graphics/TurnipMetal.bundle'):
             (fake_out / sub).mkdir(parents=True)
         for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install')):
             for entry_path, _ in runpy.run_path(str(repo / 'tools/build-support' / mod_name))['install_entries'](fake_out / sub):
                 entry_path.parent.mkdir(parents=True, exist_ok=True)
                 entry_path.write_bytes(b'stub')
-        (fake_out / 'graphics/NativeAdrenoMetal.bundle/Info.plist').write_bytes(b'plist')
+        (fake_out / 'graphics/TurnipMetal.bundle/Info.plist').write_bytes(b'plist')
         for helper in ('adreno-firmware', 'erhai-metal-probe'):
             (fake_out / 'graphics' / helper).write_bytes(b'bin')
         tools_lock = tomllib.loads((repo / 'pins/image-tools.lock.toml').read_text())

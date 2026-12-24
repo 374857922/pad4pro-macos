@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the static libraries of the native Metal driver that come from Mesa.
+"""Build the static libraries of TurnipMetal, the Metal driver, that come from Mesa.
 
 driver/libadreno.a       userland/metal/backend over Turnip without its shader compiler, and every vk* function that implements; needs -lz
 compiler/libturnip.a     Turnip with its shader compiler and no kernel backend: tu_compiler.h and NIR

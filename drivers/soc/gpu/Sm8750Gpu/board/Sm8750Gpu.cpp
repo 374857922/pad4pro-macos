@@ -8,7 +8,7 @@
 //    kernel thread of their own, never in matching.
 //  - AGXAccelerator: the macOS accelerator, an ordinary IOAccelerator subclass of IOGraphicsFamily. Its personality matches the
 //    NativeAdrenoGpuPublished service the driver's S9 registers (only after S0..S8 passed) and carries MetalPluginName
-//    NativeAdrenoMetal / MetalPluginClassName NativeAdrenoMetalDevice, the VM's plugin contract; opens go to
+//    TurnipMetal / MetalPluginClassName TurnipMetalDevice, the VM's plugin contract; opens go to
 //    core/GpuUserClient.cpp. Without a starter class or virtio-gpu paths (provenance:
 //    ../UPSTREAM).
 //  - The BootProgress hooks the driver calls (strong definitions; tooling/k27/coalesce-weak.py drops the driver's weak defaults):
@@ -1786,7 +1786,7 @@ bool AGXAccelerator::start(IOService *provider)
 {
   if (!IOAccelerator::start(provider)) return false;
   registerService();
-  sm8750_a830_note("Metal accelerator AGXAccelerator on %s (MetalPluginName NativeAdrenoMetal)", provider->getName());
+  sm8750_a830_note("Metal accelerator AGXAccelerator on %s (MetalPluginName TurnipMetal)", provider->getName());
   return true;
 }
 

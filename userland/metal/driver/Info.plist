@@ -4,9 +4,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>NativeAdrenoMetal</string>
+	<string>TurnipMetal</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.erhai.NativeAdrenoMetal</string>
+	<string>org.erhai.TurnipMetal</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
@@ -20,6 +20,6 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSPrincipalClass</key>
-	<string>NativeAdrenoMetalDevice</string>
+	<string>TurnipMetalDevice</string>
 </dict>
 </plist>

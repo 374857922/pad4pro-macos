@@ -1179,9 +1179,9 @@ HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 # with a pin is a git object store fetched with that commit; one without is set by a host that has it, as that of a
 # release does.
 INPUTS = {
-    'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of the native Metal driver's Mesa commit"},
+    'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of TurnipMetal's Mesa commit"},
     'MACOS_SHARED_CACHE': {'about': 'the directory of dyld_shared_cache_arm64e in the macOS this project installs'},
-    'METAL_DRIVER': {'about': 'NativeAdrenoMetal as tools/build-support/metal_driver.py links it from the tested commit'},
+    'METAL_DRIVER': {'about': 'TurnipMetal as tools/build-support/metal_driver.py links it from the tested commit'},
     'KERNEL_COLLECTION': {'about': 'the kernel collection tools/build links from the tested commit, with its .natives.json beside it'},
     'METAL_COMPILER_LAB': {'about': 'what tests/metal/compiler/build.py builds from the tested commit'},
 }

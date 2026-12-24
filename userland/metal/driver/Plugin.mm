@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 __attribute__((visibility("default")))
-@interface NativeAdrenoMetalDevice : IOGPUMetalDevice
+@interface TurnipMetalDevice : IOGPUMetalDevice
 - (id)initWithAcceleratorPort:(io_service_t)port;
 @end
 
@@ -23,7 +23,7 @@ void keepApplicationSurfacesPlain() {
 
 }  // namespace
 
-@implementation NativeAdrenoMetalDevice
+@implementation TurnipMetalDevice
 
 - (id)initWithAcceleratorPort:(io_service_t)port {
     static AdrenoDevice *device;

@@ -102,7 +102,7 @@ static void checkDiscovery(io_service_t target, const char *domain)
     IONotificationPortDestroy(port);
     // The same read-only path resolver used by this Metal build. A refusal is reported verbatim.
     NSString *name = property(target, CFSTR("MetalPluginName"));
-    if (![name isEqualToString:@"NativeAdrenoMetal"]) return;
+    if (![name isEqualToString:@"TurnipMetal"]) return;
     typedef int (*FindBundle)(const char *, char *, size_t);
     FindBundle resolve = (FindBundle)dlsym(RTLD_DEFAULT, "gpu_bundle_find_trusted");
     if (!resolve) { fprintf(stderr, "METAL-MATCH domain=%s resolver unavailable: %s\n", domain, dlerror()); return; }
@@ -202,7 +202,7 @@ static NSString *shaderCompiler(NSBundle *bundle) { return [bundle pathForResour
 
 static void validateInstalledBundle(void)
 {
-    NSString *path = @"/System/Library/Extensions/NativeAdrenoMetal.bundle";
+    NSString *path = @"/System/Library/Extensions/TurnipMetal.bundle";
     fprintf(stderr, "METAL-PACKAGE begin domain=system\n");
     validateInstalledCode(@"bundle", path);
     NSBundle *bundle = [NSBundle bundleWithPath:path];
@@ -232,7 +232,7 @@ static void inspect(io_service_t service)
     IORegistryEntryGetPath(service, kIOServicePlane, ioPath);
     fprintf(stderr, "METAL-PROBE accelerator path=%s registry=%#llx IOAccelerator=%d MetalPluginName=%s MetalPluginClassName=%s\n",
             ioPath, (unsigned long long)registry, IOObjectConformsTo(service, "IOAccelerator"), text(name), text(driver));
-    if (![name isEqualToString:@"NativeAdrenoMetal"]) {
+    if (![name isEqualToString:@"TurnipMetal"]) {
         fprintf(stderr, "METAL-PROBE unexpected plugin name, skipping manual load\n");
         return;
     }
@@ -288,7 +288,7 @@ static void traceFramework(pid_t pid)
     size_t size = 0;
     unsigned matches = 0;
     while (getline(&line, &size, trace) >= 0) {
-        if (strstr(line, "/GPUBundles") || strstr(line, "NativeAdrenoMetal") ||
+        if (strstr(line, "/GPUBundles") || strstr(line, "TurnipMetal") ||
             strstr(line, "/Library/Extensions/")) {
             if (++matches <= 32) fprintf(stderr, "METAL-PROBE lookup %s", line);
         }

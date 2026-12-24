@@ -1455,7 +1455,7 @@ def graphics(output, inputs):
         directory.mkdir()
         graphics_compile(output, inputs, 'graphics.py', image)
 
-    items = [(name, directory / name) for name in ('NativeAdrenoMetal.bundle', 'adreno-firmware', 'erhai-metal-probe')]
+    items = [(name, directory / name) for name in ('TurnipMetal.bundle', 'adreno-firmware', 'erhai-metal-probe')]
     graphics_product(output, inputs, 'graphics', items, None, build)
 
 

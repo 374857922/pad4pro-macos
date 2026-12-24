@@ -150,7 +150,7 @@ Applications draw through the system's Metal.framework; this project supplies th
 | Compiler | `userland/metal/compiler/` | Translating a shader's AIR into the GPU's machine code. It is a plug-in that the system's Metal compiler service loads into its own process |
 | Kernel | `drivers/soc/gpu/` | Who owns memory, which jobs are done, which job runs first |
 
-The driver and the backend link into the executable of `NativeAdrenoMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
+The driver and the backend link into the executable of `TurnipMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
 
 - `userland/metal/backend/adreno.h` (driver and backend): drawing commands are Vulkan functions, called directly; the header holds only what Vulkan has no word for;
 - `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): ten methods and three kinds of object, namely memory, timelines and queues;
