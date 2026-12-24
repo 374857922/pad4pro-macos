@@ -42,7 +42,7 @@ uint32_t speakerDegrees;
 bool wakeup, requested, mute, available, inputAvailable, servicePublished;
 // This predicate is shared with a free worker function, not IOService's PM state.
 bool gChannelRegistrationComplete;
-ArSpeakerPlan plan;
+ArPlaybackPlan plan;
 ArSeq seq;
 ArPump pump;
 GprSpfProbe probe;
@@ -192,7 +192,7 @@ void speakerPlan() {
     ar_speaker_defaults(&plan);
     plan.buffer_phys=pcmIova;
     plan.buffer_bytes=pcmDirectionBytes;
-    plan.amps_on=ampsOnJob; plan.amps_off=ampsOffJob;
+    plan.sink_on=ampsOnJob; plan.sink_off=ampsOffJob;
 }
 // One build per open; a failed one is tried again at the next open.
 bool beginGraph(uint32_t epoch) {
@@ -307,7 +307,7 @@ void advance(uint64_t now,bool output,bool allowCommand,uint32_t currentEpoch) {
     if(!cleaning && seq.state==ArSeqUp && !streaming && output) {
         uint64_t address;
         if(ar_dsp_address(pcmIova,plan.stream_id,&address) ||
-           ar_pump_init(&pump,address,seq.handle,AR_PORT_DATA,slots,periodBytes,depth,500)) {
+           ar_pump_init(&pump,plan.graph->shmem,address,seq.handle,AR_PORT_DATA,slots,periodBytes,depth,500)) {
             abortGraph(ArSeqErrBuild,false); return;
         }
         pump.token_base=0x4000u+((generation-1)&0xffu)*slots;
