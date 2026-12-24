@@ -9,9 +9,9 @@ extern "C" ErhaiTraceRing erhai_trace_gpu;
 
 static bool passed(uint32_t fence,uint32_t seq) {return int32_t(fence-seq)>=0;}
 
-bool GpuScheduler::init(NativeAdrenoRing *ring)
+bool GpuScheduler::init(A830Rings *rings)
 {
-    ring_=ring;
+    rings_=rings;ring_=&(*rings)[A830Rings::High];
     return completion_.init();
 }
 
@@ -152,6 +152,7 @@ void GpuScheduler::finish(GpuJob *job)
 
 bool GpuScheduler::complete()
 {
+    rings_->look();
     GpuHeld held(completion_);
     const uint32_t fence=__atomic_load_n(const_cast<const uint32_t *>(&ring_->memptrs()[A830_MEMPTRS_FENCE/4]),__ATOMIC_ACQUIRE);
 #ifndef ADRENO830_HOST_TEST

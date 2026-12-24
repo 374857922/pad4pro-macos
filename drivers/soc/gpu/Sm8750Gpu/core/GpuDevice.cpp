@@ -8,7 +8,7 @@ template<class T> static T read(const uint8_t *&at) {T v;memcpy(&v,at,sizeof v);
 IOReturn GpuDevice::start(const GpuDeviceConfig &config)
 {
     config_=config;
-    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.ring) || !(sweeper_=a830CallAllocate(sweepCall,this)) ||
+    if(!pages_.init() || !lock_.init() || !scheduler_.init(config.rings) || !(sweeper_=a830CallAllocate(sweepCall,this)) ||
         !(worker_=a830CallAllocate(workCall,this)))
         return kIOReturnNoMemory;
     __atomic_store_n(&started_,true,__ATOMIC_RELEASE);
@@ -468,6 +468,7 @@ void GpuDevice::halt(bool halted)
 {
     if(!started_)return;
     GpuHeld held(lock_);
+    if(halted)config_.rings->stop();
     scheduler_.halt(halted);
 }
 uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
@@ -556,6 +557,7 @@ size_t GpuDevice::describe(char *out,size_t size)
         static_cast<unsigned long long>(a830AbsToNs(a830Now()-clock_at_)/1000000),clock_drift_<0?"-":"",static_cast<unsigned long long>(drift),
         static_cast<unsigned long long>(a830AbsToNs(clock_span_)/1000000));
     times("surfaces' pages",arrivals_);
+    times("ring switches",config_.rings->switches());
     times("submissions",submits_);
     line("  of that %u for its place in the line, %u for the surfaces' marks, %u for the ring\n",longest_[0],longest_[1],longest_[2]);
     longest_[0]=longest_[1]=longest_[2]=0;

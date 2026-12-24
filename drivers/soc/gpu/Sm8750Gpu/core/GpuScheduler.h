@@ -2,7 +2,7 @@
 #ifndef GPU_SCHEDULER_H
 #define GPU_SCHEDULER_H
 #include "GpuTimeline.h"
-#include "NativeAdrenoRing.h"
+#include "A830Rings.h"
 struct GpuConnection;
 struct GpuSurface;
 
@@ -51,7 +51,7 @@ public:
     enum : unsigned {RestWaits=9};
     static constexpr uint64_t DesktopNs=33333333;      /* at work: since its last job no more than two refreshes, of a 60 Hz screen */
     /* The caller's lock serializes everything but complete() and takeDone(). */
-    bool init(NativeAdrenoRing *);
+    bool init(A830Rings *);
     void add(GpuJob *,bool desktop);
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
     /* Puts every job that can run on the ring; placed: whether there was one. The GPU is held awake. */
@@ -70,6 +70,7 @@ public:
     GpuSpin &completion() {return completion_;}
 
 private:
+    A830Rings *rings_=nullptr;
     NativeAdrenoRing *ring_=nullptr;
     GpuSpin completion_;
     GpuJobList pending_;                               /* the line */

@@ -2,6 +2,7 @@
 /* What a program may rely on (Sm8750Gpu/gpu_abi.h), against a modelled SMMU and CP. */
 #include "GpuRig.h"
 #include "A830Clock.h"
+#include "AdrenoPM4.h"
 #include <atomic>
 #include <thread>
 
@@ -839,7 +840,7 @@ static void refusals()
     CHECK(rig.device.signal(a.c,{q.handle,5})==kIOReturnBadArgument && rig.device.signal(b.c,{e.handle+(UINT64_C(7)<<32),5})==kIOReturnBadArgument);
     CHECK(a.wait({},0)==kIOReturnBadArgument && a.wait({{bo.handle,1}},0)==kIOReturnBadArgument && a.wait({{e.handle,0}},0,2)==kIOReturnBadArgument);
     rig.run();
-    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==2+4);
+    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==6+4);
 }
 
 static void clocks()
@@ -863,7 +864,7 @@ static void clocks()
         if(++looks%3==0)rig.step();                    /* the CP answers a while after it was asked */
         return now();
     };
-    CHECK(!a830PairClocks(rig.ring,slot,iova,1000000000,look,&pair));
+    CHECK(!a830PairClocks(rig.rings[A830Rings::High],slot,iova,1000000000,look,&pair));
     CHECK(pair.cpu>=before && pair.cpu<=now());
     /* The two run at different rates: a job a minute later is as well placed as one right away. */
     rig.device.setClock(pair.gpu,pair.cpu);
@@ -871,7 +872,91 @@ static void clocks()
         const int64_t off=int64_t(a.page->clock_zero+GpuTicksToNs(rig.counter(pair.cpu+later))-pair.cpu-later);
         CHECK(off<1000000 && off>-1000000);
     }
-    CHECK(a830PairClocks(rig.ring,slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
+    CHECK(a830PairClocks(rig.rings[A830Rings::High],slot,iova,1000,now,&pair)==kIOReturnTimeout);   /* a CP that stands still */
+}
+
+/* The CP between its two rings, without a scheduler: the machine checks who writes what and when. */
+static void switching()
+{
+    enum : unsigned {High=A830Rings::High,Low=A830Rings::Low};
+    Rig rig;
+    Client a(rig);
+    A830Rings &rings=rig.rings;
+    std::map<uint32_t,GpuIb> ibs;
+    const auto put=[&](unsigned ring,uint32_t tag) {
+        const GpuIb ib=ibs.try_emplace(tag,ibs.count(tag)?ibs[tag]:a.ib(tag)).first->second;
+        uint32_t words[4]={0,uint32_t(ib.iova),uint32_t(ib.iova>>32),ib.dwords},seq;
+        CHECK(AdrenoPM4Type7(A8XX_PM4_CP_INDIRECT_BUFFER,3,words)==AdrenoPM4Success);
+        return rings[ring].submitFramed(words,4,&seq);
+    };
+    const auto done=[&](Tags tags) {
+        const bool same=rig.ran==tags && !rig.onRing() && rings.retired()==rings.submitted();
+        rig.ran.clear();
+        return same;
+    };
+    CHECK(!put(High,1) && !put(Low,2) && rings.current()==High);
+    rig.run();
+    CHECK(done({1,2}) && rings.current()==Low && rig.changes==1);
+
+    /* High's jobs go in the middle of Low's. What comes during the switch waits for its end, and the GPU counts as busy until then. */
+    rig.pause_at=3;
+    CHECK(!put(Low,3) && !put(Low,4));
+    rig.run();
+    rig.slow_switch=true;
+    CHECK(!put(High,5) && !put(High,6) && !put(Low,7) && !rig.step());
+    rings.look();
+    CHECK(rig.ran.empty() && rings.current()==Low && rings.submitted()-rings.retired()==6);
+    rig.slow_switch=false;
+    rig.run();
+    CHECK(done({5,6,3,4,7}) && rig.changes==3);
+
+    /* A job ends while the CP is on its way out: nothing of it is lost. */
+    CHECK(!put(Low,8) && rig.step() && !put(High,9));
+    rig.run();
+    CHECK(done({8,9}));
+
+    /* High's jobs are never left in the middle, nor for Low before it has waited long enough. Its turn ends by itself, in the middle, too. */
+    rig.pause_at=10;
+    CHECK(!put(High,10));
+    rig.run();
+    CHECK(!put(Low,20) && !put(Low,21));
+    const unsigned changes=rig.changes;
+    const uint64_t began=now(),end=began+UINT64_C(10000000000);
+    while(rig.onRing(Low) && now()<end) {
+        if(rig.onRing(High)<2)CHECK(!put(High,11));
+        if(rig.changes<changes+2)rig.pause_at=20;     /* it takes longer than its turn */
+        if(rig.step())rig.interrupt();else rig.settle();
+    }
+    const auto at20=std::find(rig.ran.begin(),rig.ran.end(),20u);
+    CHECK(now()-began>=2*A830Rings::PatienceNs+A830Rings::TurnNs && rig.ran[0]==10 && at20[1]==21 && rig.changes>=changes+3);
+    rig.run();
+    CHECK(rings.current()==High && rig.ran.back()==11);
+    rig.ran.clear();
+
+    /* Writes the GMU's fence dropped are given again. */
+    CHECK(!put(Low,29));
+    rig.run();
+    CHECK(done({29}) && rings.current()==Low);
+    rig.drops=3;
+    CHECK(!put(High,30));
+    rig.drops=3;
+    rig.run();
+    CHECK(done({30}) && !rings.failed());
+
+    /* A switch that never ends, then a write that never arrives: only a recovery helps, and it starts with High. */
+    rig.slow_switch=true;
+    CHECK(!put(Low,40) && !rig.step() && !rings.overdue(now()) && rings.overdue(now()+A830Rings::SwitchNs) && !rings.failed());
+    rig.slow_switch=false;
+    rig.recover(false);
+    CHECK(rings.current()==High && !rings.overdue(UINT64_MAX) && !put(High,41));
+    rig.drops=~0u;
+    CHECK(put(High,42) && rings.failed());
+    rig.drops=0;
+    rig.recover(false);
+    rig.ran.clear();
+    CHECK(!put(Low,43) && !put(High,44));
+    rig.run();
+    CHECK(done({44,43}) && !rings.failed() && rig.faults.empty());
 }
 
 int main()
@@ -879,7 +964,7 @@ int main()
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
     order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
-    recovery();lostWriters();asleep();recovering();refusals();clocks();
+    recovery();lostWriters();asleep();recovering();refusals();clocks();switching();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;
