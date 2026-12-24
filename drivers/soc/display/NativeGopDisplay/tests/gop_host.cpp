@@ -2077,6 +2077,7 @@ static void testRefreshContract()
 static void testModes()
 {
     using namespace goprefresh;
+    CHECK(timingScore(3, 0) > timingScore(3, 1) && timingScore(3, 1) > timingScore(3, 2) && timingScore(3, 2) > 0);
     const ModeBlock mode = {0, 100, 1001, {}};
     uint8_t bytes[44];
     memcpy(bytes, &mode, sizeof mode);

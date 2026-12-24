@@ -387,14 +387,15 @@ private:
     void plug_gated(const Sm8750DpDisplay &);
     void unplug_gated();
     void setExternalMode_gated(const Sm8750DpDisplay::Mode &);
+    void setRefresh_gated(uint32_t hz);
     IOReturn selectMode_gated(unsigned int timingID);
     IOReturn publishMode(unsigned int timingID);
     void askDisplayPort(Sm8750DpDisplayOp, bool on = false);
     void flipExternal(const Job &, bool finished, bool covered, bool *settled);
     void countShown(const Job &, bool latched, uint64_t latchAbs);
     void releaseLayers();
-    // The rate the panel scans out at (the board's first mode), told through every interface WindowServer reads
-    // (GopRefresh.h): the timing element, get_timing_attributes_gated, IOMFBDisplayRefresh and the VBL tick's grid.
+    // The rate the display scans out at, told through every interface WindowServer reads (GopRefresh.h): the timing element,
+    // get_timing_attributes_gated, IOMFBDisplayRefresh and the VBL tick's grid.
     uint32_t fRefreshHz;
     mutable uint32_t fTimingAttributeCalls = 0;
     // The panel's physical size (ADT panel-width-mm / panel-height-mm, boot-arg native-gop-display-mm=WIDTHxHEIGHT; default piano's
@@ -402,6 +403,8 @@ private:
     uint32_t fWidthMM, fHeightMM;
     static constexpr uint32_t kColorID = 100, kTimingID = 1000;  // AppleParavirtDisplay's IDs of its first color and timing element
     uint32_t fTimingID = kTimingID;   // of the mode it runs in
+    // The panel's modes, the board's in order. A command-mode panel runs the first.
+    static constexpr uint32_t kPanelModes = sm8750dpu::kPanelCommand ? 1 : sizeof sm8750dpu::kModes / sizeof sm8750dpu::kModes[0];
 
     bool readFramebuffer();
     bool clean_queue_gated();
@@ -1278,9 +1281,14 @@ void NativeGopDisplay::setExternalMode_gated(const Sm8750DpDisplay::Mode &mode)
     fExternal.current = uint32_t(&mode - fExternal.modes);
     fVideo.v_width = mode.timing.width;
     fVideo.v_height = mode.timing.height;
-    fRefreshHz = gopexternal::hertz(mode);
     fWidthMM = fExternal.widthMm;
     fHeightMM = fExternal.heightMm;
+    setRefresh_gated(gopexternal::hertz(mode));
+}
+
+void NativeGopDisplay::setRefresh_gated(uint32_t hz)
+{
+    fRefreshHz = hz;
     fPeriodTracker.reset();
     __atomic_store_n(&fCalibratedPeriodAbs, 0ull, __ATOMIC_RELEASE);
 }
@@ -1291,7 +1299,8 @@ bool NativeGopDisplay::start_hardware()
     if (!createDisplayAttributes())
         return false;
     if (!isExternal())
-        GOPLOG("display attributes published (one %lux%lu@%u timing, 8-bit SDR, panel primaries)\n", fVideo.v_width, fVideo.v_height, fRefreshHz);
+        GOPLOG("display attributes published (%lux%lu at %u Hz, %u timings, 8-bit SDR, panel primaries)\n", fVideo.v_width, fVideo.v_height,
+               fRefreshHz, kPanelModes);
     fVBL = IOTimerEventSource::timerEventSource(this, vblFired);
     if (!fVBL || getWorkLoop()->addEventSource(fVBL) != kIOReturnSuccess) {   // the work loop of the family's command gate
         GOPLOG("Failed to create VBL timer\n");
@@ -3875,16 +3884,22 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         if (isExternal()) {
             const Sm8750DpDisplay &d = fExternal;
-            uint32_t i = 0;   // the preferred one scores highest
-            while (i < d.count && appendTiming(timings, timingColors, d.modes[i].id, kTimingID + d.count - i, d.modes[i].timing,
+            uint32_t i = 0;
+            while (i < d.count && appendTiming(timings, timingColors, d.modes[i].id, goprefresh::timingScore(d.count, i), d.modes[i].timing,
                                                d.modes[i].refresh, d.modes[i].timing.pixelKhz * 1000))
                 ++i;
             if (i < d.count)
                 break;
         } else {
-            const sm8750dpu::Mode &m = sm8750dpu::kModes[0];
-            const Sm8750DpuTiming t = {width, m.hfp, m.hsync, m.hbp, height, m.vfp, m.vsync, m.vbp, 0, false, false};
-            if (!appendTiming(timings, timingColors, kTimingID, kTimingID, t, fRefreshHz << 16, t.htotal() * t.vtotal() * fRefreshHz))
+            uint32_t i = 0;
+            for (; i < kPanelModes; ++i) {
+                const sm8750dpu::Mode &m = sm8750dpu::kModes[i];
+                const Sm8750DpuTiming t = {width, m.hfp, m.hsync, m.hbp, height, m.vfp, m.vsync, m.vbp, 0, false, false};
+                if (!appendTiming(timings, timingColors, kTimingID + i, goprefresh::timingScore(kPanelModes, i), t, m.hz << 16,
+                                  t.htotal() * t.vtotal() * m.hz))
+                    break;
+            }
+            if (i < kPanelModes)
                 break;
         }
         // The serial number is the size: WindowServer keeps the chosen mode per display identity. LegacyManufacturerID is the EDID
@@ -3996,7 +4011,7 @@ bool NativeGopDisplay::createDisplayAttributes()
     OSSafeReleaseNULL(timings);
     OSSafeReleaseNULL(timingColors);
     OSSafeReleaseNULL(color);
-    if (!done || set_digital_out_mode(kColorID, isExternal() ? fExternal.modes[fExternal.current].id : kTimingID) != kIOReturnSuccess) {
+    if (!done || set_digital_out_mode(kColorID, isExternal() ? fExternal.modes[fExternal.current].id : fTimingID) != kIOReturnSuccess) {
         GOPLOG("createDisplayAttributes failed (%s)\n", done ? "set_digital_out_mode" : "an element or a property");
         return false;
     }
@@ -4026,26 +4041,43 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
 {
     if (colorID != kColorID)
         return kIOReturnBadArgument;
-    if (isExternal())
-        return getWorkLoop()->runAction([](OSObject *owner, void *id, void *, void *, void *) -> IOReturn {
-            return static_cast<NativeGopDisplay *>(owner)->selectMode_gated(unsigned(reinterpret_cast<uintptr_t>(id)));
-        }, this, reinterpret_cast<void *>(uintptr_t(timingID)));
-    return timingID == kTimingID ? publishMode(timingID) : kIOReturnBadArgument;
+    if (!isExternal() && timingID != fTimingID) {
+        const uintptr_t mode = timingID - kTimingID;
+        if (mode >= kPanelModes)
+            return kIOReturnBadArgument;
+        // Outside the work loop's gate: it takes a few frames, and swaps go on meanwhile.
+        IOService *dpu = dpuService(true);
+        const IOReturn result = dpu ? dpu->callPlatformFunction(kSm8750DpuModeFunction, false, reinterpret_cast<void *>(mode), nullptr,
+                                                                nullptr, nullptr)
+                                    : kIOReturnNotReady;
+        if (result != kIOReturnSuccess) {
+            GOPLOG("the panel stays at %u Hz, not %u (%#x)\n", fRefreshHz, sm8750dpu::kModes[mode].hz, result);
+            return result;
+        }
+    }
+    return getWorkLoop()->runAction([](OSObject *owner, void *id, void *, void *, void *) -> IOReturn {
+        return static_cast<NativeGopDisplay *>(owner)->selectMode_gated(unsigned(reinterpret_cast<uintptr_t>(id)));
+    }, this, reinterpret_cast<void *>(uintptr_t(timingID)));
 }
 
-// The display is black until the stream runs in the new mode, and plug_gated() brings the first frame then.
+// The panel runs in the mode by now. An external display is black until the stream runs in it, and plug_gated() brings the first frame then.
 IOReturn NativeGopDisplay::selectMode_gated(unsigned int timingID)
 {
-    const Sm8750DpDisplay::Mode *mode = gopexternal::findMode(fExternal, timingID);
-    if (!mode)
-        return kIOReturnBadArgument;
-    if (mode != &fExternal.modes[fExternal.current]) {
+    if (isExternal()) {
+        const Sm8750DpDisplay::Mode *mode = gopexternal::findMode(fExternal, timingID);
+        if (!mode)
+            return kIOReturnBadArgument;
+        if (mode == &fExternal.modes[fExternal.current])
+            return publishMode(timingID);
         setExternalMode_gated(*mode);
         askDisplayPort(kSm8750DpSelect);
-        if (!iomfbSetDisplayRefreshProperties(this))
-            return kIOReturnNoResources;
+    } else {
+        if (timingID == fTimingID)
+            return publishMode(timingID);
+        setRefresh_gated(sm8750dpu::kModes[timingID - kTimingID].hz);
     }
-    return publishMode(timingID);
+    const IOReturn result = publishMode(timingID);
+    return iomfbSetDisplayRefreshProperties(this) ? result : kIOReturnNoResources;
 }
 
 IOReturn NativeGopDisplay::publishMode(unsigned int timingID)

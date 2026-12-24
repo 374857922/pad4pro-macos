@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The fixed refresh contract of NativeGopDisplay: the numbers the driver gives macOS 27.3 for the panel's one rate, so that every
-// interface WindowServer reads tells the same rate.
+// The fixed refresh contract of NativeGopDisplay: the numbers the driver gives macOS 27.3 for the rate of the display's mode, so that
+// every interface WindowServer reads tells the same rate.
 //   - the timing element (TimingElements, raw +56 = Hz << 16): QuartzCore's mode refresh, CGDisplayModeGetRefreshRate;
 //   - IOMobileFramebufferLegacy::get_timing_attributes_gated (27.3 vtable slot 423): the family's own one returns 1/60 s whatever the
 //     mode (min interval 0x04444444 in 32.32 seconds, max the same or 1/24 s); its setDisplayRefreshProperties() publishes what the
@@ -253,6 +253,9 @@ constexpr uint32_t packSwapWaitC(uint32_t lastCompleted, uint32_t options)
 {
     return (lastCompleted & 0x00ffffffu) | ((options & 0x7fu) << 24) | (options & 0x80000000u);
 }
+
+// The timing elements list the preferred mode first; WindowServer starts a display it has no choice for in the one that scores highest.
+constexpr uint32_t timingScore(uint32_t count, uint32_t place) { return 1000 + count - place; }
 
 // IOMobileFramebufferGetDigitalOutMode's block: the color and timing element a display runs in. With several timing elements WindowServer
 // asks for it as the display wakes, and without an answer goes back to the one that scores highest.
