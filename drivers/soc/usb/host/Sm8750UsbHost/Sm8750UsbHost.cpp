@@ -960,6 +960,7 @@ void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortP
 {
   using namespace sm8750ucsi;
   static char last[240];
+  if (!s && last[0]) return;   // the status is being read again after a notification: the next pass has it
   char line[sizeof last], partner[96] = "status not known", display[48] = "";
   if (s && !s->connected) strlcpy(partner, "empty", sizeof partner);
   else if (s)
