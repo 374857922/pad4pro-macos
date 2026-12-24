@@ -523,11 +523,11 @@ void testHpdStorm()
     r.m.pullAt = i % 2 ? 2 : 1;
     r.port(true, false, pin);
     r.m.log.clear();
-    r.out.reconcile(r.d);
+    r.pass();
     CHECK(r.m.stale);
     CHECK(!r.m.pullAt);
     CHECK(r.m.plls == plls + 1);
-    CHECK((r.m.log == Log{"hold", "power", "sbu dp", "sbu usb", "power off", "release"}));
+    CHECK((r.m.log == Log{"hold", "power", "power off", "release"}));
     CHECK(r.out.status() == Hotplug::Disconnected);
     CHECK(!r.m.announced);
     r.m.off();
@@ -538,7 +538,7 @@ void testHpdStorm()
     r.m.goodLanes = 2;
     r.m.goodRate = kDpHbrKhz;
     r.port(true, false, pin);
-    CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 1920", "plugged"}));
+    CHECK((r.run() == Log{"hold", "power", "start 1920", "plugged"}));
     CHECK(r.out.status() == Hotplug::Active);
     CHECK(r.out.link().rateKhz == kDpHbrKhz);
     CHECK(r.out.link().lanes == 2);
@@ -548,7 +548,7 @@ void testHpdStorm()
     CHECK(r.link(kLinkActiveHorVer) == (1080u << 16 | 1920));
     if (pin == 3) CHECK(r.m.shown.count == 1);
     for (size_t mode = 0; mode < r.m.shown.count; ++mode) CHECK(r.m.shown.modes[mode].timing.pixelKhz <= 180000);
-    CHECK(r.m.sbuUsb == (pin == 4));
+    CHECK(r.usb3() == (pin == 4));
 
     const unsigned streaming = r.m.transfers;
     for (unsigned irq = 0; irq < 16; ++irq) r.port(true, true, pin);

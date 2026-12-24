@@ -4,7 +4,7 @@
 // interrupt handler runs with interrupts masked on the thread's CPU, so the I2C of one frame is never interrupted.
 // Hardware reference: linux-sm8750 923afcd8b90b809a1a2925408b03434fe92df3ce, drivers/power/supply/sc8547a.c (the
 // threaded interrupt, the suspend), drivers/pinctrl/qcom/pinctrl-sm8750.c and arch/arm64/boot/dts/qcom/sm8750-erhai.dts.
-// The D+/D- switch is Sm8750Dp's (Sm8750Usbss.h): it refuses the pump's route while DisplayPort holds the switch.
+// The D+/D- switch is Sm8750UsbHost's (Sm8750Usbss.h), which lends it to the pump.
 #include <IOKit/IOService.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>

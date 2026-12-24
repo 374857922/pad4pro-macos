@@ -4,7 +4,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include "DpPort.h"
+#include "DpHw.h"
 
 namespace sm8750dp {
 
@@ -49,8 +49,9 @@ constexpr unsigned kDpRgb8BitsPerPixel = 24;
 
 constexpr bool edidModeFits(const DpTiming &timing, DpLink link)
 {
+  // 8b/10b: a lane carries rate x 8 / 10 of payload. The blanking is in the pixel clock.
   return validDpTiming(timing) && validDpLink(link) &&
-         modeFits(timing.pixelKhz, kDpRgb8BitsPerPixel, link.lanes, link.rateKhz / 100);
+         uint64_t(timing.pixelKhz) * kDpRgb8BitsPerPixel <= uint64_t(link.lanes) * link.rateKhz * 8;
 }
 
 constexpr bool dpStreamFits(const DpTiming &timing, DpLink link)

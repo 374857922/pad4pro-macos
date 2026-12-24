@@ -444,11 +444,6 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 '''
 
 [[test]]
-name = "dp-wcd-port"
-paths = ["drivers/soc/dp/", "drivers/common/usbss/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/usbss -Idrivers/common/usbss/tests drivers/soc/dp/tests/wcd_port.cpp -o $OUT/t && $OUT/t"
-
-[[test]]
 name = "gpu-sm8750-power"
 paths = ["drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750GpuPower.", "drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_power.c"]
 run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_power.c drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750GpuPower.c -o $OUT/t && $OUT/t"
@@ -870,9 +865,9 @@ needs = ["KERNEL_COLLECTION"]
 run = 'PYTHONDONTWRITEBYTECODE=1 python3 drivers/soc/usb/host/tests/isochronous_completion.py "$KERNEL_COLLECTION"'
 
 [[test]]
-name = "usb-host-lifecycle"
-paths = ["drivers/soc/usb/host/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/lifecycle.cpp -o $OUT/t && $OUT/t"
+name = "usb-host-port-notification"
+paths = ["drivers/soc/usb/host/", "drivers/common/include/Sm8750UsbcPort.h"]
+run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/port_notification.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "usb-host-trace"
@@ -885,26 +880,9 @@ paths = ["drivers/soc/usb/host/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/nub_interrupt.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "usb-host-dock-power"
-paths = ["drivers/soc/usb/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
-  drivers/soc/usb/host/tests/dock_power.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
 name = "usb-host-session"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
-  drivers/soc/usb/host/tests/host_session.cpp -o "$OUT/t"
-"$OUT/t"
-'''
+paths = ["drivers/soc/usb/host/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/"]
+run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/power/Sm8750Power drivers/soc/usb/host/tests/host_session.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "usb-host-lpm-ucsi"
@@ -1903,17 +1881,6 @@ run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 name = "usb-host-common-irq"
 paths = ["drivers/common/irq/", "drivers/soc/usb/host/common/tests/"]
 run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/irq drivers/soc/usb/host/common/tests/irq_host.cpp -o $OUT/t && $OUT/t"
-
-[[test]]
-name = "usb-host-ucsi"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/common/include/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 \
-  drivers/soc/usb/host/Sm8750UsbHost/tests/ucsi_host.cpp -o "$OUT/t"
-"$OUT/t"
-'''
 
 [[test]]
 name = "usb-host-smmu-identity"

@@ -23,31 +23,20 @@ constexpr uint8_t kSelectPump = 0x28;          // DNL=2, DPR=2 (charge pump)
 constexpr uint8_t kSelectDpdmMask = 0x3c;      // DNL bits 5:4, DPR bits 3:2
 constexpr uint8_t kSelectSbuNormal = 0x40;     // SBU1/SBU2 normal orientation
 constexpr uint8_t kSelectSbuReverse = 0x80;    // SBU1/SBU2 flipped orientation
-constexpr uint8_t kUsbSsModeMask = 0x07;
-constexpr uint8_t kUsbSsModeUsb = 0x05;
+constexpr uint8_t kSelectSbuMask = 0xc0;
 constexpr uint8_t kUsbSsUsbModeFull = 0x0d;    // RCO_EN | USB mode, never standby
 
 constexpr uint16_t kRegSbu1 = 0x25;
 constexpr uint16_t kRegSbu2 = 0x29;
 constexpr uint16_t kRegDpCtrl0 = 0x80;
 constexpr uint16_t kRegDpCtrl1 = 0x81;
-constexpr uint16_t kRegEqualizer1 = 0x415;
-constexpr uint16_t kRegAudioFsmStart = 0x433;
 
-// wcd939x-usbss.c wcd939x_usbss_switch_update settling windows: usleep_range(35, 45)
-// after opening switches and usleep_range(15, 25) after closing the new route.
-constexpr uint32_t kSwitchOffDelayUs = 35;
-constexpr uint32_t kSwitchOnDelayUs = 15;
-
-constexpr int kErrBusy = -16;
 constexpr int kErrNoDev = -19;
-constexpr int kErrInval = -22;
 
 struct UsbssIo {
     void *ctx;
     int (*read)(void *ctx, uint16_t reg, uint8_t *value);
     int (*write)(void *ctx, uint16_t reg, uint8_t value);
-    void (*delayUs)(void *ctx, uint32_t us);
 };
 
 inline bool isPumpRouted(uint8_t enable, uint8_t select0)
@@ -58,90 +47,49 @@ inline bool isPumpRouted(uint8_t enable, uint8_t select0)
 
 inline int updateBits(const UsbssIo &io, uint16_t reg, uint8_t mask, uint8_t value)
 {
-    if (mask == 0xff) return io.write(io.ctx, reg, value);
     uint8_t cur = 0;
     const int ret = io.read(io.ctx, reg, &cur);
     if (ret) return ret;
     return io.write(io.ctx, reg, uint8_t((cur & ~mask) | (value & mask)));
 }
 
-// wcd939x_usbss_dpdm_switch_fast_charge: refuses pump routing while DisplayPort holds
-// the SBU/AUX switch; returning to SoC while DisplayPort holds the switch is a no-op.
+// D+/D- to the charge pump or the SoC (wcd939x_usbss_dpdm_switch_fast_charge); the SBU pair keeps what it carries.
 inline int routeDpdm(const UsbssIo &io, bool pump)
 {
-    uint8_t enable = 0;
+    uint8_t enable = 0, select = 0;
     int ret = io.read(io.ctx, kSwitchEnable, &enable);
-    if (ret) return ret;
-    if (enable & kSwitchDpAux) return pump ? kErrBusy : 0;
-    ret = io.write(io.ctx, kSwitchEnable, kSwitchDeviceEnable);
-    if (!ret) ret = io.write(io.ctx, kSwitchSelect0, pump ? kSelectPump : kSelectSoc);
-    if (!ret) ret = io.write(io.ctx, kSwitchEnable, kSwitchDpdmOn);
+    if (!ret) ret = io.read(io.ctx, kSwitchSelect0, &select);
+    const uint8_t aux = enable & kSwitchDpAux, sbu = select & kSelectSbuMask;
+    if (!ret) ret = io.write(io.ctx, kSwitchEnable, uint8_t(kSwitchDeviceEnable | aux));
+    if (!ret) ret = io.write(io.ctx, kSwitchSelect0, uint8_t((pump ? kSelectPump : kSelectSoc) | sbu));
+    if (!ret) ret = io.write(io.ctx, kSwitchEnable, uint8_t(kSwitchDpdmOn | aux));
     if (!ret) ret = io.write(io.ctx, kUsbSsCntl, kUsbSsUsbModeFull);
     return ret;
 }
 
-// Best-effort recovery to safe SoC USB-only routing if an I2C transfer fails mid-sequence
-// after the switches were opened, so D+/D- are not left disconnected.
-inline void rollbackToSocUsb(const UsbssIo &io)
+// DisplayPort's AUX on the SBU pair, or nothing; D+/D- keep what they carry (only the AUX switches open, change and
+// close, as in OnePlus's wcd_usbss_display_port_switch_update; one write on the bus takes longer than they need to settle). Nothing is written when it is so already.
+enum class Aux : uint8_t { off = 0, normal = kSelectSbuNormal, reverse = kSelectSbuReverse };
+inline int routeAux(const UsbssIo &io, Aux aux)
 {
-    (void)io.write(io.ctx, kSwitchEnable, kSwitchDeviceEnable);
-    io.delayUs(io.ctx, kSwitchOffDelayUs);
-    (void)updateBits(io, kSwitchSelect1, 0x01, 0);
-    (void)io.write(io.ctx, kSwitchSelect0, kSelectSoc);
-    (void)updateBits(io, kUsbSsCntl, kUsbSsModeMask, kUsbSsModeUsb);
-    (void)io.write(io.ctx, kSwitchEnable, kSwitchDpdmOn);
-    io.delayUs(io.ctx, kSwitchOnDelayUs);
-}
-
-// wcd939x_usbss_switch_update: switches WCD939x-USBSS between normal USB and DP Alt-Mode.
-// Refuses switching with -EBUSY while D+/D- are on the charge pump (a SUPERVOOC session).
-inline int applyDpMode(const UsbssIo &io, bool dp, bool usb, uint8_t orientation)
-{
-    if (orientation > 1) return kErrInval;
-
-    uint8_t enable = 0, select0 = 0;
+    const uint8_t want = uint8_t(aux);
+    uint8_t enable = 0, select = 0;
     int ret = io.read(io.ctx, kSwitchEnable, &enable);
+    if (!ret) ret = io.read(io.ctx, kSwitchSelect0, &select);
     if (ret) return ret;
-    ret = io.read(io.ctx, kSwitchSelect0, &select0);
-    if (ret) return ret;
-
-    if (isPumpRouted(enable, select0) && (dp || !(enable & kSwitchDpAux))) return kErrBusy;
-
-    const uint8_t nextSelect = uint8_t((usb ? kSelectSoc : 0) |
-                                       (dp ? (orientation ? kSelectSbuReverse : kSelectSbuNormal) : 0));
-    const uint8_t nextEnable = uint8_t(kSwitchDeviceEnable |
-                                       (usb ? kSwitchDpdmMask : 0) |
-                                       (dp ? kSwitchDpAux : 0));
-    // Short-circuit unchanged notifications (e.g. HPD pulses or UCSI status polls) without opening live switches.
-    if (enable == nextEnable && select0 == nextSelect) return 0;
-
-    ret = io.write(io.ctx, kSwitchEnable, kSwitchDeviceEnable);
-    if (ret) return ret;
-
-    auto fail = [&](int err) {
-        rollbackToSocUsb(io);
-        return err;
-    };
-
-    if ((ret = io.write(io.ctx, kSwitchSelect0, 0))) return fail(ret);
-    if ((ret = updateBits(io, kSwitchSelect1, 0x01, 0))) return fail(ret);
-    if ((ret = updateBits(io, kRegSbu1, 0x08, 0x08))) return fail(ret);
-    if ((ret = updateBits(io, kRegSbu2, 0x08, 0x08))) return fail(ret);
-    if ((ret = updateBits(io, kRegEqualizer1, 0x80, 0))) return fail(ret);
-    if ((ret = updateBits(io, kRegAudioFsmStart, 0x01, 0x01))) return fail(ret);
-    io.delayUs(io.ctx, kSwitchOffDelayUs);
-
-    if ((ret = updateBits(io, kUsbSsCntl, kUsbSsModeMask, kUsbSsModeUsb))) return fail(ret);
-    if (usb && (ret = updateBits(io, kRegEqualizer1, 0x80, 0x80))) return fail(ret);
-    if (dp) {
-        if ((ret = updateBits(io, kRegDpCtrl1, 0x07, 0x05))) return fail(ret);
-        if ((ret = updateBits(io, kRegDpCtrl0, 0xe0, 0xe0))) return fail(ret);
+    if ((enable & kSwitchDpAux) == (want ? kSwitchDpAux : 0) && (select & kSelectSbuMask) == want) return 0;
+    const uint8_t rest = uint8_t((enable & ~kSwitchDpAux) | kSwitchDeviceEnable);
+    ret = io.write(io.ctx, kSwitchEnable, rest);
+    if (want) {
+        if (!ret) ret = updateBits(io, kSwitchSelect1, 0x01, 0);
+        if (!ret) ret = updateBits(io, kRegSbu1, 0x08, 0x08);
+        if (!ret) ret = updateBits(io, kRegSbu2, 0x08, 0x08);
+        if (!ret) ret = updateBits(io, kRegDpCtrl1, 0x07, 0x05);
+        if (!ret) ret = updateBits(io, kRegDpCtrl0, 0xe0, 0xe0);
     }
-
-    if ((ret = io.write(io.ctx, kSwitchSelect0, nextSelect))) return fail(ret);
-    if ((ret = io.write(io.ctx, kSwitchEnable, nextEnable))) return fail(ret);
-    io.delayUs(io.ctx, kSwitchOnDelayUs);
-    return 0;
+    if (!ret) ret = io.write(io.ctx, kSwitchSelect0, uint8_t((select & ~kSelectSbuMask) | want));
+    if (!ret && want) ret = io.write(io.ctx, kSwitchEnable, uint8_t(rest | kSwitchDpAux));
+    return ret;
 }
 
 }  // namespace sm8750usbss

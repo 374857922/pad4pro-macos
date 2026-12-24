@@ -4,6 +4,7 @@
 #pragma once
 #include "DpOutput.h"
 #include "../../usb/Sm8750Dwc3/UsbSleep.h"
+#include "../../usb/host/Sm8750UsbHost/PortNotification.h"
 
 #include <algorithm>
 #include <array>
@@ -113,8 +114,8 @@ struct Model {
   // ---- the board
   std::map<std::pair<DpBlock, uint32_t>, uint32_t> regs;
   Log log;
-  bool held = false, powered = false, scanning = false, announced = false, sbuDp = false, sbuUsb = true;
-  uint8_t sbuSide = 0xff;
+  bool held = false, powered = false, scanning = false, announced = false;
+  Sm8750PortDisplay port{};   // what the port's owner made of the pins, AUX on the SBU pair with it
   bool holdFails = false, startFails = false;
   Sm8750DpuTiming scanned{};
   Sm8750DpDisplay shown{};
@@ -233,7 +234,7 @@ struct Model {
     if (++transfers == dropAt) stale = true;
     CHECK(reg(DpBlock::Dp, kAux + kAuxCtrl) & 1);
     CHECK((reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl) & (kPdPwrdn | kPdAux)) == (kPdPwrdn | kPdAux));
-    CHECK(sbuDp && sbuSide == (reg(DpBlock::Qmp, kComTypec) & 1));
+    CHECK(port.lanes && port.orientation == (reg(DpBlock::Qmp, kComTypec) & 1));
     CHECK(!(reg(DpBlock::Dp, kLink + kLinkStateCtrl) & kStateSendVideo) || scanning);
     if (silent || stale) {
       intr |= kIntTimeout;
@@ -349,14 +350,6 @@ struct Model {
     powered = want;
     return true;
   }
-  bool sbu(bool dp, bool usb, uint8_t side)
-  {
-    log.push_back(dp ? "sbu dp" : "sbu usb");
-    sbuDp = dp;
-    sbuUsb = usb;
-    sbuSide = side;
-    return true;
-  }
   bool scanout(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing)
   {
     if (op == kSm8750DpuOutputStart) {
@@ -394,7 +387,7 @@ struct Model {
 
   void off()
   {
-    CHECK(!held && !powered && !scanning && !sbuDp && !pll);
+    CHECK(!held && !powered && !scanning && !pll);
     for (uint32_t branch : {kCcDpAux, kCcDpLink, kCcDpLinkIntf, kCcDpPixel0}) CHECK(!on(DpBlock::DispCc, branch));
     CHECK(!(intr2 & kIntVideo));
   }
@@ -405,27 +398,39 @@ struct Rig {
   DpOutput<Model> out{m};
   DpDemand d;
 
-  Rig() { d.awake = true; }
+  sm8750usbhost::PortPins pins;
+  bool awake = true;
+
+  Rig() { d.client = true; }
   // The DSP's notification, as ErhaiPower hands it on.
   void port(bool high, bool irq = false, uint8_t pin = 4, uint8_t side = 0)
   {
-    std::array<uint8_t, kNotifyBytes> wire{0x0c, 0x80, 0, 0, 2, 0, 0, 0, 0x16, 0, 1, 0xff};
+    std::array<uint8_t, sm8750usbhost::kNotifyBytes> wire{0x0c, 0x80, 0, 0, 2, 0, 0, 0, 0x16, 0, 1, 0xff};
     wire[13] = side;
-    wire[14] = pin == 4 ? kMuxUsb3Dp : kMuxDp4;
+    wire[14] = pin == 4 ? sm8750usbhost::kMuxUsb3Dp : sm8750usbhost::kMuxDp4;
     wire[20] = uint8_t(pin | (high ? 0x40 : 0) | (irq ? 0x80 : 0));
-    portStep(d.port, decodePortEvent(wire.data(), wire.size()));
+    sm8750usbhost::PortNotification n;
+    CHECK(decodePort(wire.data(), wire.size(), n));
+    pins.take(n);
   }
+  // One pass of the port's thread.
+  void pass()
+  {
+    m.stale = false;
+    d.port = m.port = pins.display(awake);
+    out.reconcile(d);
+  }
+  bool usb3() { return m.reg(DpBlock::Qmp, kComMode) & kComUsb3Mode; }
   Log run()
   {
     m.log.clear();
-    m.stale = false;
-    out.reconcile(d);
-    if (m.stale) out.reconcile((m.stale = false, d));
+    pass();
+    if (m.stale) pass();
     return m.log;
   }
   uint32_t link(uint32_t offset) { return m.reg(DpBlock::Dp, kLink + offset); }
 };
 
-inline const Log kUp{"hold", "power", "sbu dp", "start 3840", "plugged"}, kDown{"unplugged", "stop", "sbu usb", "power off", "release"};
+inline const Log kUp{"hold", "power", "start 3840", "plugged"}, kDown{"unplugged", "stop", "power off", "release"};
 
 } // namespace sm8750dp::test

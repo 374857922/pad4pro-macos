@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750UsbHost: USB host mode of the SM8750's USB-C port (the DWC3 at usb@a600000 as an xHCI), native at EL1. The port manager
-// follows the DSP's connector status, borrows the controller from Sm8750Dwc3 while the partner is a peripheral, a hub or a dock,
-// switches it to host mode and lets our subclass of Apple's AppleUSBXHCI (Sm8750XhciHost) run it on Sm8750UsbHostNub: usb-host0, the
-// core's first 32 KiB, interrupt source 0 over SPI 133, with the SMMU stream 0x40 on Sm8750Dwc3's identity map.
+// Sm8750UsbHost: the one owner of the SM8750's USB-C port, and the port's USB host mode (the DWC3 at usb@a600000 as an xHCI), native at
+// EL1. One thread follows the DSP's port notifications and connector status, sets the port's switch, runs the external display's pass
+// (Sm8750UsbcPort.h), and borrows the controller from Sm8750Dwc3 while the partner is a peripheral, a hub or a dock: switched to host
+// mode, our subclass of Apple's AppleUSBXHCI (Sm8750XhciHost) runs it on Sm8750UsbHostNub: usb-host0, the core's first 32 KiB,
+// interrupt source 0 over SPI 133, with the SMMU stream 0x40 on Sm8750Dwc3's identity map.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -19,16 +20,19 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include "ControllerLoan.h"
 #include "HostTrace.h"
 #include "NubInterrupt.h"
+#include "PortNotification.h"
 #include "PortRole.h"
 #include "Sm8750Irq.h"
 #include <Sm8750SpmiObserver.h>
+#include "Usbss.h"
 #include "UsbDomain.h"
 #include "UsbHandoff.h"           // Sm8750Dwc3's side of the hand-off
 #include "XhciHost.h"
+#include <Sm8750PowerContract.h>
 #include <Sm8750UsbcContract.h>   // ErhaiPower's connector status
+#include <Sm8750UsbcPort.h>
 #include <Sm8750AdspContract.h>   // and its port notifications
 
 using namespace sm8750usbhost;
@@ -61,8 +65,7 @@ uint64_t nowMs()
   return ns / 1000000;
 }
 
-// Explicit ldr/str, as the other piano kexts (a store's value always in a register, never the zero register: Qualcomm's trapped
-// MMIO). At levels 1 and 2 the only str is the SPMI observer command (ioWr below); levels 5 and 6 store through store().
+// Explicit ldr/str (a store's value always in a register, never the zero register: Qualcomm's trapped MMIO).
 inline uint32_t rd32(uintptr_t a)
 {
   uint32_t v;
@@ -455,7 +458,6 @@ struct TraceStore {
   }
 };
 trace::Writer<TraceStore> gTrace;
-const char *gLoanEndReason = "none";   // the last loan's END reason (loanEndName)
 uint8_t gPonPos = 0xff;   // the PON log's push position at this boot's start
 thread_call_t gTraceTick;
 uint64_t gTraceFastUntil;   // root ports sampled every 20 ms until a device enumerated or this time
@@ -476,18 +478,17 @@ void traceTick(thread_call_param_t, thread_call_param_t)
 void traceBegin(int vbus)
 {
   gTrace.begin(nowMs(), vbus, gPonPos);
-  gLoanEndReason = "none";
   gTraceFastUntil = 0;
   if (gTraceTick) traceArm();
 }
 void traceStep(trace::Step s) { gTrace.advance(s, nowMs()); }
-// The loan just ended: its steps with their times, the END reason and how it came back, in the registry, where a reader finds
-// them after the return (the log has lost the loan's first lines by then).
-void publishLoan(IOService *self, const char *result)
+// The loan just ended: its steps with their times, why it ended and how it came back, in the registry, where a reader finds them after
+// the return (the log has lost the loan's first lines by then).
+void publishLoan(IOService *self, const char *end, const char *result)
 {
   char line[3 * trace::kLineMax];
   const size_t n = trace::loanLine(line, sizeof line, gTrace);
-  snprintf(line + n, sizeof line - n, "; END %s; RETURN %s", gLoanEndReason, result);
+  snprintf(line + n, sizeof line - n, "; END %s; RETURN %s", end, result);
   self->setProperty("sm8750-usbhost-last-loan", line);
 }
 // What Apple's driver does with the attached device, from our side: the root ports' state and the enumerated devices (reads only).
@@ -653,8 +654,8 @@ bool appleUpTraced(const Xhci &x)
 
 // The end of Apple's session: the nub terminated (Apple's family stops its devices and the controller), then halted and reset.
 volatile uint32_t gAppleTerminated;
-// How long Apple's stack gets to let its devices go, with no gadget on the port meanwhile. A choice; no stop was seen to take it.
-constexpr uint32_t kAppleStopMs = 30000;
+// How long Apple's stack gets to let its devices go; neither the gadget nor a display is served meanwhile. A choice: no stop took it.
+constexpr uint32_t kAppleStopMs = 5000;
 void appleTerminate(void *arg, wait_result_t)
 {
   auto *nub = static_cast<Sm8750UsbHostNub *>(arg);
@@ -694,59 +695,43 @@ void appleDown(const Xhci &x)
   note("xHCI stop: USBSTS %08x: %s", st.usbsts, st.ok ? "ok" : st.why);
 }
 
-// --------------------------------------------------------------------------------------------------------------- the port manager
-struct RelayMessage {
-  uint32_t length;
-  uint8_t data[SM8750_PORT_EVENT_MAX];
-};
-constexpr unsigned kRelayRing = 8;
-struct RelayRx {
+// --------------------------------------------------------------------------------------------------------------- the port
+struct Port {
   IOSimpleLock *lock;
-  RelayMessage ring[kRelayRing];
-  unsigned head, count;
+  PortPins pins;               // under the lock, as the next two
+  bool asleep, sleepPending;   // sleepPending: the power tree waits for the thread's answer
+  volatile bool stale;         // the port changed since the pass began
+  sm8750irq::Waiter wake;
+  void (*display)(void *context, const Sm8750PortDisplay *port);
+  void *displayContext;
 };
-RelayRx gRx;
-sm8750irq::Waiter gPortWake;
+Port gPort;
+
+void portKick(bool stale)
+{
+  if (stale) __atomic_store_n(&gPort.stale, true, __ATOMIC_RELEASE);
+  gPort.wake.kick();
+}
 
 extern "C" bool sm8750_usbc_wake_attach(void (*wake)(void *), void *ctx);
-void usbcWake(void *) { gPortWake.kick(); }
-// ErhaiPower's port events (Sm8750AdspContract.h): each port notification as received (at most its first 32 bytes, the whole of it).
+void usbcWake(void *) { portKick(false); }
+// ErhaiPower's port events (Sm8750AdspContract.h), on its DSP thread.
 void portEvent(void *, const Sm8750PortEvent *e)
 {
-  IOSimpleLockLock(gRx.lock);
-  if (gRx.count < kRelayRing) {
-    RelayMessage &m = gRx.ring[(gRx.head + gRx.count) % kRelayRing];
-    m.length = e->length < sizeof m.data ? e->length : sizeof m.data;
-    memcpy(m.data, e->data, m.length);
-    gRx.count++;
-  }
-  IOSimpleLockUnlock(gRx.lock);
-  gPortWake.kick();
-}
-bool rxPop(RelayMessage &out)
-{
-  IOSimpleLockLock(gRx.lock);
-  const bool any = gRx.count != 0;
-  if (any) {
-    out = gRx.ring[gRx.head];
-    gRx.head = (gRx.head + 1) % kRelayRing;
-    gRx.count--;
-  }
-  IOSimpleLockUnlock(gRx.lock);
-  return any;
+  PortNotification n;
+  if (!decodePort(e->data, e->length, n)) return;
+  IOSimpleLockLock(gPort.lock);
+  const bool changed = gPort.pins.take(n);
+  IOSimpleLockUnlock(gPort.lock);
+  portKick(changed);
 }
 
-// Sleeps until woken or the deadline (ms since boot; 0: no timeout at all).
+// Sleeps until woken or the deadline (ms since boot; 0: none), and ten minutes at most: nothing is lost by looking again.
 void portWait(uint32_t seen, uint64_t deadline)
 {
-  if (deadline) {
-    const uint64_t now = nowMs();
-    gPortWake.wait(seen, deadline > now ? uint32_t(deadline - now < 600000 ? deadline - now : 600000) : 1);
-    return;
-  }
-  assert_wait((event_t)(uintptr_t)&gPortWake.gen, THREAD_UNINT);
-  if (gPortWake.now() != seen) clear_wait(current_thread(), THREAD_AWAKENED);
-  else thread_block(THREAD_CONTINUE_NULL);
+  constexpr uint64_t kMost = 600000;
+  const uint64_t now = nowMs();
+  gPort.wake.wait(seen, uint32_t(!deadline || deadline > now + kMost ? kMost : deadline > now ? deadline - now : 1));
 }
 
 // ---- Sm8750Dwc3 (UsbHandoff.h)
@@ -779,8 +764,6 @@ bool sharedDomain()
   return ok;
 }
 
-ControllerLoan gLoan;
-
 // ---- the live host session (the switch's "host")
 struct LiveHost {
   bool active = false;
@@ -796,8 +779,6 @@ const char *liveUp(LiveHost &h)
 {
   h.sessions++;
   if (!appleGone()) return "the last session's stack is still stopping";
-  if (!sharedDomain()) return "no SMMU domain";
-  if (!controllerClassPresent()) return "no driver class";
   traceStep(trace::kSwitch);
   if (!hostSwitchLogged(h.sw)) {
     if (h.sw.stores) deviceRole(h.sw);
@@ -827,7 +808,6 @@ const char *liveUp(LiveHost &h)
   gTraceFastUntil = nowMs() + 10000;
   h.active = true;
   h.start = nowMs();
-  gLoan.started();
   return nullptr;
 }
 
@@ -842,119 +822,115 @@ void liveDown(LiveHost &h)
   deviceRole(h.sw);
 }
 
-const char *orientationWord(unsigned o) { return o == 1 ? "normal" : o == 2 ? "reverse" : "-"; }
-
-void portLine(const PortWitnesses &w, const PortView &v, Role controller, char *line, size_t size)
+// The controller borrowed from Sm8750Dwc3 and run as a host. Whether it does; otherwise it went back.
+bool hostStart(IOService *self, int vbus)
 {
-  using namespace sm8750ucsi;
-  snprintf(line, size, "%s%s%s, %s, %s; orientation %s%s; role %s (%s); controller %s",
-           !v.known ? "unknown" : !v.connected ? "empty" : w.ucsiReady ? partnerTypeName(w.ucsi.partnerType) : "a partner",
-           w.ucsiReady && (w.ucsi.partnerFlags & kPartnerFlagUsb) ? " (USB)" : "",
-           w.ucsiReady && (w.ucsi.partnerFlags & kPartnerFlagAltMode) ? " (alt mode)" : "",
-           v.vbus == 1 ? "we source" : v.vbus == 0 ? "we sink" : "power direction unknown",
-           w.ucsiReady ? powerModeName(w.ucsi.powerMode) : w.panSeen ? muxName(w.pan.mux) : "-", orientationWord(v.orientation),
-           v.agree ? "" : " (UCSI and the notification disagree)", roleName(v.role.role), v.role.why, roleName(controller));
+  traceBegin(vbus);
+  traceStep(trace::kRelease);
+  uint32_t st = dwc3Ask(sm8750usb::kAskRelease, 2000);
+  // Not done in time: cancelled. A release the USB thread already took is waited out, and a released controller is lent (or reclaimed
+  // below when the start fails), never left parked.
+  if (st == sm8750usb::kHoDevice || st == sm8750usb::kHoReleasing) st = dwc3Ask(sm8750usb::kAskCancel, 5000);
+  const char *failure = sm8750usb::handoffCoreFree(true, st) ? nullptr : sm8750usb::handoffStateName(st);
+  if (!failure) {
+    traceStep(trace::kReleased);
+    failure = liveUp(gLive);
+  }
+  if (!failure) return true;
+  const bool reclaimed = st == sm8750usb::kHoDevice || dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
+  if (reclaimed) gTrace.end();
+  note("host session %u FAILED: %s; %s", gLive.sessions, failure, reclaimed ? "device mode again" : "no role");
+  publishLoan(self, "failed", reclaimed ? "device" : "no role");
+  return false;
 }
 
-// Runs for the rest of the boot.
-void portManager(IOService *self)
+// The controller given back. Whether the gadget runs again.
+bool hostStop(IOService *self, const char *end)
+{
+  liveDown(gLive);
+  const bool reclaimed = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
+  if (reclaimed) gTrace.end();
+  note("host session %u: END %s, %s", gLive.sessions, end, reclaimed ? "device mode again" : "no role");
+  publishLoan(self, end, reclaimed ? "device" : "no role");
+  return reclaimed;
+}
+
+// What the port's facts say, in the log and the registry when it changed.
+void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortPins &pins, bool hosting)
 {
   using namespace sm8750ucsi;
-  gRx.lock = IOSimpleLockAlloc();
-  // Resolve the driver's class while the gadget still runs: a missing one must never cost it.
-  if (!gRx.lock || !controllerClassPresent()) return;
+  static char last[240];
+  char line[sizeof last], partner[96] = "status not known", display[48] = "";
+  if (s && !s->connected) strlcpy(partner, "empty", sizeof partner);
+  else if (s)
+    snprintf(partner, sizeof partner, "%s%s%s, %s, %s", partnerTypeName(s->partnerType), s->partnerFlags & kPartnerFlagUsb ? " (USB)" : "",
+             s->partnerFlags & kPartnerFlagAltMode ? " (alt mode)" : "", s->provider ? "we source" : "we sink", powerModeName(s->powerMode));
+  if (pins.now.pin) snprintf(display, sizeof display, ", DisplayPort pin %c%s", '@' + (pins.now.pin & 7), pins.hpd ? ", HPD" : "");
+  snprintf(line, sizeof line, "%s; pins: %s%s%s; controller: %s", partner, muxName(pins.now.mux),
+           pins.now.orientation == 0 ? ", normal" : pins.now.orientation == 1 ? ", reverse" : "", display, hosting ? "host" : "device");
+  if (!strcmp(line, last)) return;
+  strlcpy(last, line, sizeof last);
+  note("port: %s", line);
+  self->setProperty("sm8750-usbhost-port", line);
+}
+
+// Runs for the rest of the boot. A pass takes the facts, then sets the switch, then the display, then the USB session, whose start and
+// stop take seconds: a display never waits for one that has not begun.
+void portThread(IOService *self)
+{
+  using sm8750usbss::Aux;
   static const Sm8750PortClient portClient = {portEvent};
   if (sm8750_port_events(&portClient, nullptr) < 0) note("no slot for the port events");
   sm8750_usbc_wake_attach(usbcWake, nullptr);
-  RoleSwitch rs;
-  PortWitnesses w;
-  PortView v;
+  // Resolved while the gadget still runs: a missing class must never cost it.
+  const bool hostable = controllerClassPresent();
   PortSession session;
-  bool ready = false;
-  uint32_t generation = 0;
-  char line[400], lastLine[400] = "";
+  bool routed = false;   // sbu is what the switch has
+  Aux sbu = Aux::off;
   for (;;) {
-    const uint32_t seen = gPortWake.now();
-    const uint64_t now = nowMs();
-    RelayMessage msg;
-    while (rxPop(msg)) {
-      const PortNotification p = decodePort(msg.data, msg.length);
-      if (!p.ok || p.port != 0) continue;
-      w.panSeen = true;
-      w.pan = p;
-      note("port notification: orientation %u, mux %u (%s), SVID %#06x", p.orientation, p.mux, muxName(p.mux), p.svid);
+    const uint32_t seen = gPort.wake.now();
+    __atomic_store_n(&gPort.stale, false, __ATOMIC_RELEASE);
+    IOSimpleLockLock(gPort.lock);
+    const PortPins pins = gPort.pins;
+    const bool asleep = gPort.asleep, sleeping = gPort.sleepPending;
+    gPort.sleepPending = false;
+    IOSimpleLockUnlock(gPort.lock);
+
+    const Sm8750PortDisplay shown = pins.display(!asleep);
+    const Aux aux = !shown.lanes ? Aux::off : shown.orientation ? Aux::reverse : Aux::normal;
+    if (!routed || aux != sbu) {
+      const int e = routeSbu(aux);
+      if (e) note("the SBU switch: error %d", e);
+      routed = !e;
+      sbu = aux;
     }
-    Sm8750UsbcObservation observed = {};
-    sm8750_usbc_observation(&observed);
-    ready = observePort(w, observed, now);
-    if (observed.generation != generation) w.panSeen = false;
-    generation = observed.generation;
-    v = portView(w);
-    portLine(w, v, rs.current, line, sizeof line);
-    if (strcmp(line, lastLine)) {
-      note("port: %s", line);
-      self->setProperty("sm8750-usbhost-port", line);
-      strlcpy(lastLine, line, sizeof lastLine);
-    }
-    // The switch and the loan act on the session's view (PortSession): a status in flight leaves it, a confirmed detach ends the
-    // connection.
-    const erhaipower::UsbcPort *usbc = erhaipower::UsbcPort::find();
-    const uint32_t presence = usbc ? usbc->read() : 0;
-    const bool detached = session.follow(ready, v, usbc ? &presence : nullptr);
-    if (detached) {
-      rs.detached(now);
-      note("USB-C detach %u (UCSI)%s", session.detaches, gLive.active ? ": the host session ends" : "");
-    }
-    const bool connected = session.connected && !detached;
-    SwitchAction a = rs.step(session.host ? Role::host : Role::device, connected, now);
-    if (gLive.active) {
-      const LoanEnd ended = gLoan.end(connected, session.host);
-      if (ended != LoanEnd::none) {
-        gLoanEndReason = loanEndName(ended);
-        a = SwitchAction::toDevice;
+    if (const auto display = __atomic_load_n(&gPort.display, __ATOMIC_ACQUIRE)) display(gPort.displayContext, &shown);
+    if (sleeping) self->acknowledgeSetPowerState();
+
+    if (!asleep && !sm8750_port_stale()) {
+      const uint64_t now = nowMs();
+      Sm8750UsbcObservation observed = {};
+      sm8750_usbc_observation(&observed);
+      const sm8750ucsi::ConnectorStatus read = sm8750ucsi::decodeStatus(observed.status, observed.status_bytes);
+      const sm8750ucsi::ConnectorStatus *status = sm8750_usbc_observation_fresh(&observed, now) ? &read : nullptr;
+      const erhaipower::UsbcPort *usbc = erhaipower::UsbcPort::find();
+      const uint32_t presence = usbc ? usbc->read() : 0;
+      const PortSession::Step step = hostable ? session.step(status, usbc ? &presence : nullptr, now) : PortSession::Step::none;
+      if (step == PortSession::Step::start) {
+        if (sharedDomain()) session.done(step, hostStart(self, status ? int(status->provider) : -1));
+        else session.later(now + 2000);   // Sm8750Dwc3 is still starting
+      } else if (step == PortSession::Step::stop) {
+        session.done(step, hostStop(self, session.ended ? "unplug" : "role"));
       }
+      portLine(self, status, pins, session.hosting);
     }
-    if (a == SwitchAction::toHost) {
-      if (!sharedDomain()) {
-        rs.defer(nowMs() + 2000);
-      } else if (gLoan.begin()) {
-        traceBegin(v.vbus);
-        traceStep(trace::kRelease);
-        uint32_t st = dwc3Ask(sm8750usb::kAskRelease, 2000);
-        // Not done in time: cancelled. A release the USB thread already took is waited out, and a released controller is lent
-        // (or reclaimed below when the start fails), never left parked.
-        if (st == sm8750usb::kHoDevice || st == sm8750usb::kHoReleasing) st = dwc3Ask(sm8750usb::kAskCancel, 5000);
-        const char *failure = sm8750usb::handoffCoreFree(true, st) ? nullptr : sm8750usb::handoffStateName(st);
-        if (!failure) {
-          traceStep(trace::kReleased);
-          failure = liveUp(gLive);
-        }
-        if (failure) {
-          gLoan.returning();
-          const bool reclaimed = st == sm8750usb::kHoDevice || dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-          gLoan.returned(reclaimed);
-          if (reclaimed) gTrace.end();
-          note("host session %u FAILED: %s; %s", gLive.sessions, failure, reclaimed ? "device mode again" : "no role");
-          publishLoan(self, reclaimed ? "device after a failed start" : "no role");
-        }
-        rs.done(a, !failure);
-      } else {
-        rs.done(a, false);
-      }
-    } else if (a == SwitchAction::toDevice && gLoan.returning()) {
-      liveDown(gLive);
-      const bool reclaimed = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-      gLoan.returned(reclaimed);
-      if (reclaimed) gTrace.end();
-      rs.done(a, reclaimed);
-      if (!reclaimed) rs.failedThisConnection = true;   // not again until the partner goes away
-      note("host session %u: END %s, %s", gLive.sessions, gLoanEndReason, reclaimed ? "device mode again" : "no role");
-      publishLoan(self, reclaimed ? "device" : "no role");
+
+    // The start of an attached device, sampled for the trace.
+    while (gLive.active && gPort.wake.now() == seen && nowMs() < gTraceFastUntil && (gTrace.step & trace::kStepMask) < trace::kDevice) {
+      traceSample(gLive.x);
+      gPort.wake.wait(seen, 20);
     }
-    if (!connected) gLoan.disconnected();   // after a return: a detach's own pass frees the next connection
-    const bool sampling = gLive.active && nowMs() < gTraceFastUntil && (gTrace.step & trace::kStepMask) < trace::kDevice;
-    if (sampling) traceSample(gLive.x);
-    portWait(seen, sampling ? nowMs() + 20 : rs.deadline());
+    portWait(seen, asleep ? 0 : session.deadline());
   }
 }
 
@@ -964,15 +940,26 @@ void portManager(IOService *self)
 class Sm8750UsbHost : public IOService {
   OSDeclareDefaultStructors(Sm8750UsbHost)
   static void thread(void *self, wait_result_t);
+  static bool usbPublished(void *self, void *, IOService *usb, IONotifier *);
 
  public:
   IOService *probe(IOService *provider, SInt32 *score) override;
   bool start(IOService *provider) override;
+  IOReturn setPowerState(unsigned long state, IOService *device) override;
   IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
                                 void *param4) override;
 };
 
 OSDefineMetaClassAndStructors(Sm8750UsbHost, IOService)
+
+void sm8750_port_display(void (*pass)(void *context, const Sm8750PortDisplay *port), void *context)
+{
+  gPort.displayContext = context;
+  __atomic_store_n(&gPort.display, pass, __ATOMIC_RELEASE);
+  portKick(false);
+}
+void sm8750_port_kick() { portKick(false); }
+bool sm8750_port_stale() { return __atomic_load_n(&gPort.stale, __ATOMIC_ACQUIRE); }
 
 // The platform's halt/restart and panic actions (IOPlatformActions.cpp; the property's number is the priority): an orderly halt or
 // restart, or a panic, during a loan is marked in the trace before the reset, so the next boot tells them from a reset of its own.
@@ -1004,16 +991,42 @@ IOService *Sm8750UsbHost::probe(IOService *provider, SInt32 *score)
 bool Sm8750UsbHost::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
+  IOSimpleLock *lock = IOSimpleLockAlloc();
+  if (!lock) return false;
+  gPort.lock = lock;
   setProperty(kPanicAction, 1000, 32);
   setProperty(kHaltRestartAction, 1000, 32);
-  registerService();   // installs the two actions
   thread_t t = nullptr;
-  if (kernel_thread_start(&Sm8750UsbHost::thread, this, &t) != KERN_SUCCESS) {
-    note("no thread");
-    return true;
-  }
+  if (kernel_thread_start(&Sm8750UsbHost::thread, this, &t) != KERN_SUCCESS) return false;
   thread_deallocate(t);
+  sm8750power::join(this);
+  if (OSDictionary *usb = serviceMatching("Sm8750Dwc3")) {
+    addMatchingNotification(gIOPublishNotification, usb, usbPublished, this);
+    usb->release();
+  }
+  registerService();   // installs the two actions
   return true;
+}
+
+// Sm8750Dwc3 gates the PHY's clocks when the system sleeps: a power child has acknowledged its own way down before that.
+bool Sm8750UsbHost::usbPublished(void *self, void *, IOService *usb, IONotifier *)
+{
+  usb->addPowerChild(static_cast<Sm8750UsbHost *>(self));
+  return true;
+}
+
+// The display lets go of the port's PHY before the system sleeps. The thread may be in a session's start or stop.
+IOReturn Sm8750UsbHost::setPowerState(unsigned long state, IOService *)
+{
+  constexpr IOReturn kWorstUs = 30000000;
+  const bool asleep = state == sm8750power::kOff;
+  IOSimpleLockLock(gPort.lock);
+  const bool changed = asleep != gPort.asleep;
+  gPort.asleep = asleep;
+  if (changed) gPort.sleepPending = asleep;
+  IOSimpleLockUnlock(gPort.lock);
+  if (changed) portKick(true);
+  return changed && asleep ? kWorstUs : sm8750power::kAckNow;
 }
 
 void Sm8750UsbHost::thread(void *self, wait_result_t)
@@ -1023,5 +1036,5 @@ void Sm8750UsbHost::thread(void *self, wait_result_t)
   unmapRegion(gCore);
   unmapRegion(gCnfg);
   unmapRegion(gObsv);
-  portManager(static_cast<Sm8750UsbHost *>(self));
+  portThread(static_cast<Sm8750UsbHost *>(self));
 }

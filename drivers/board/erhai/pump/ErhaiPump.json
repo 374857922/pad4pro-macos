@@ -15,7 +15,7 @@
     "com.apple.kpi.unsupported": "18.0.0",
     "org.erhai.driver.Sm8750Thermal": "1.0.0",
     "org.erhai.driver.ErhaiPower": "1.0.0",
-    "org.erhai.driver.Sm8750Dp": "1.0.0"
+    "org.erhai.driver.Sm8750UsbHost": "1.0.0"
   },
   "personalities": {
     "ErhaiPump": {

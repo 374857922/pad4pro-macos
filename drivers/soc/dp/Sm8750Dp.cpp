@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The SM8750 DisplayPort driver: the USB-C port's notifications, the client's wishes and the system's sleep in, DpOutput.h's sequences
-// out on one thread. Boot argument sm8750-dp (Sm8750DpClient.h): at 0, or on a board without an external display, it publishes the
-// port's state and writes no register.
+// The SM8750 DisplayPort driver: what the USB-C port has for a display and the client's wishes in, DpOutput.h's sequences out, in the
+// port's passes (Sm8750UsbcPort.h). Boot argument sm8750-dp (Sm8750DpClient.h): at 0, or on a board without an external display, it
+// writes no register.
 // Copyright (c) 2026 hvp4cjj6yj
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
-#include <kern/thread.h>
-#include <Sm8750AdspContract.h>
 #include <Sm8750DpClient.h>
 #include <Sm8750MmVotes.h>
-#include <Sm8750PowerContract.h>
-#include <Sm8750Usbss.h>
+#include <Sm8750UsbcPort.h>
 #include "CmdDb.h"
 #include "DpBoard.h"
 #include "DpOutput.h"
@@ -31,7 +28,6 @@ constexpr uint64_t kCmdDb = 0x81c60000;
 constexpr uint32_t kCmdDbBytes = 0x20000;
 constexpr uint32_t kMmTag = 0x44505458;     // "DPTX"
 constexpr uint32_t kMmcxNeed = 0x140;       // NOM_L1, the display subsystem's own (DpuSlices.cpp kMmcxNeed)
-constexpr IOReturn kSleepAckUs = 10000000;  // a link training cut short, and the way down
 
 struct Window {
     uint64_t base;
@@ -49,7 +45,6 @@ struct Rail {
 struct DpHost {
     IOService *volatile dpu = nullptr;
     IOLock *lock = nullptr;
-    volatile bool stale = false;   // what the thread works on changed: AUX and the waits end
     Sm8750DpClient client = {};
     void *context = nullptr;
     void (*withdrawn)(IOService *) = nullptr;
@@ -73,7 +68,7 @@ struct DpHost {
     }
     void delayUs(unsigned us) { us < 1000 ? IODelay(us) : IOSleep((us + 999) / 1000); }
     void sleepMs(unsigned ms) { IOSleep(ms); }
-    bool wanted() { return !__atomic_load_n(&stale, __ATOMIC_ACQUIRE); }
+    bool wanted() { return !sm8750_port_stale(); }
 
     bool scanout(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing) { return request(op, timing) == kIOReturnSuccess; }
     bool hold()
@@ -93,7 +88,6 @@ struct DpHost {
         if (timing) r.timing = *timing;
         return service->callPlatformFunction(kSm8750DpuOutputFunction, false, &r, nullptr, nullptr, nullptr);
     }
-    bool sbu(bool dp, bool usb, uint8_t orientation) { return sm8750_usbss_set_dp(dp, usb, orientation) == 0; }
     bool power(bool on);
     bool prepare();
     void plugged(const Sm8750DpDisplay &display) { client.plugged(context, &display); }
@@ -191,72 +185,31 @@ class Sm8750Dp : public IOService {
 
 public:
     bool start(IOService *provider) override;
-    IOReturn setPowerState(unsigned long state, IOService *device) override;
     IOReturn callPlatformFunction(const OSSymbol *function, bool wait, void *p1, void *p2, void *p3, void *p4) override;
 
 private:
     Sm8750DpMode mode;
-    PortState ports[kPorts];
     DpHost host;
     DpOutput<DpHost> *output;
     // Under host.lock.
     DpDemand demand;
-    bool work, asleep, sleepPending, clientFresh;
+    bool clientFresh;
 
     static bool dpuPublished(void *self, void *, IOService *dpu, IONotifier *);
-    static void event(void *context, const Sm8750PortEvent *raw);
     static void withdrawn(IOService *self);
-    static void run(void *self, wait_result_t);
-    void kick(bool stale);
+    static void pass(void *self, const Sm8750PortDisplay *port);
     void publish();
 };
 OSDefineMetaClassAndStructors(Sm8750Dp, IOService)
 
-// USB gates the PHY's clocks when the system sleeps: a power child of its driver has acknowledged its own way down before that.
-static bool usbPublished(void *self, void *, IOService *usb, IONotifier *)
-{
-    usb->addPowerChild(static_cast<Sm8750Dp *>(self));
-    return true;
-}
-
 bool Sm8750Dp::dpuPublished(void *context, void *, IOService *dpu, IONotifier *)
 {
     auto *self = static_cast<Sm8750Dp *>(context);
-    IOLockLock(self->host.lock);
-    if (!self->host.dpu) {
-        dpu->retain();
-        __atomic_store_n(&self->host.dpu, dpu, __ATOMIC_RELEASE);
-        self->kick(false);
-    }
-    IOLockUnlock(self->host.lock);
+    IOService *none = nullptr;
+    dpu->retain();
+    if (__atomic_compare_exchange_n(&self->host.dpu, &none, dpu, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) sm8750_port_kick();
+    else dpu->release();
     return true;
-}
-
-// ErhaiPower's DSP thread: must not block.
-void Sm8750Dp::event(void *context, const Sm8750PortEvent *raw)
-{
-    auto *self = static_cast<Sm8750Dp *>(context);
-    const PortEvent e = decodePortEvent(raw->data, raw->length);
-    if (!e.valid) return;
-    PortState &state = self->ports[e.port];
-    const PortStep step = portStep(state, e);
-    self->setProperty("HPD", state.hpd ? kOSBooleanTrue : kOSBooleanFalse);
-    self->setProperty("AltMode", state.dp ? kOSBooleanTrue : kOSBooleanFalse);
-    self->setProperty("LaneCount", plugPlan(state).lanes, 32);
-    self->setProperty("Orientation", state.orientation, 32);
-    if (self->mode != kSm8750DpHotplug || e.port || (step.changes & kChRepeat)) return;
-    IOLockLock(self->host.lock);
-    self->demand.port = state;
-    self->kick(step.changes & ~(kChIrqHpd | kChIrqLow));
-    IOLockUnlock(self->host.lock);
-}
-
-// Under host.lock.
-void Sm8750Dp::kick(bool stale)
-{
-    if (stale) __atomic_store_n(&host.stale, true, __ATOMIC_RELEASE);
-    work = true;
-    IOLockWakeup(host.lock, &work, true);
 }
 
 // The client's wishes went with its display.
@@ -269,24 +222,20 @@ void Sm8750Dp::withdrawn(IOService *service)
     IOLockUnlock(self->host.lock);
 }
 
-void Sm8750Dp::run(void *context, wait_result_t)
+// On the port's thread.
+void Sm8750Dp::pass(void *context, const Sm8750PortDisplay *port)
 {
     auto *self = static_cast<Sm8750Dp *>(context);
-    for (;;) {
-        IOLockLock(self->host.lock);
-        while (!self->work) IOLockSleep(self->host.lock, &self->work, THREAD_UNINT);
-        self->work = false;
-        __atomic_store_n(&self->host.stale, false, __ATOMIC_RELEASE);
-        DpDemand demand = self->demand;
-        demand.awake = self->host.client.plugged && !self->asleep;
-        const bool fresh = self->clientFresh, sleeping = self->sleepPending;
-        self->clientFresh = self->sleepPending = false;
-        IOLockUnlock(self->host.lock);
-        if (fresh) self->output->clientChanged();
-        self->output->reconcile(demand);
-        self->publish();
-        if (sleeping) self->acknowledgeSetPowerState();
-    }
+    IOLockLock(self->host.lock);
+    DpDemand demand = self->demand;
+    demand.port = *port;
+    demand.client = self->host.client.plugged;
+    const bool fresh = self->clientFresh;
+    self->clientFresh = false;
+    IOLockUnlock(self->host.lock);
+    if (fresh) self->output->clientChanged();
+    self->output->reconcile(demand);
+    self->publish();
 }
 
 void Sm8750Dp::publish()
@@ -313,20 +262,6 @@ void Sm8750Dp::publish()
     setProperty("sm8750-dp-aux-errors", output->source().auxErrors, 32);
 }
 
-// Sm8750PowerContract.h: every vote and clock is given back before the system sleeps.
-IOReturn Sm8750Dp::setPowerState(unsigned long state, IOService *)
-{
-    if (!output) return sm8750power::kAckNow;
-    IOLockLock(host.lock);
-    const bool sleep = state == sm8750power::kOff;
-    const bool changed = sleep != asleep;
-    asleep = sleep;
-    sleepPending = sleep && changed;
-    if (changed) kick(true);
-    IOLockUnlock(host.lock);
-    return sleep && changed ? kSleepAckUs : sm8750power::kAckNow;
-}
-
 IOReturn Sm8750Dp::callPlatformFunction(const OSSymbol *function, bool wait, void *p1, void *p2, void *p3, void *p4)
 {
     if (!function || !function->isEqualTo(kSm8750DpDisplayFunction)) return IOService::callPlatformFunction(function, wait, p1, p2, p3, p4);
@@ -345,8 +280,8 @@ IOReturn Sm8750Dp::callPlatformFunction(const OSSymbol *function, bool wait, voi
         case kSm8750DpPower: demand.on = r->on; break;
         default: result = kIOReturnBadArgument;
     }
-    if (result == kIOReturnSuccess) kick(false);
     IOLockUnlock(host.lock);
+    if (result == kIOReturnSuccess) sm8750_port_kick();
     return result;
 }
 
@@ -364,21 +299,12 @@ bool Sm8750Dp::start(IOService *provider)
         new (output) DpOutput<DpHost>(host);
         if (mode == kSm8750DpTest1440p60) output->test = &kTest1440p60;
         if (mode == kSm8750DpTest2160p60) output->test = &kTest2160p60;
-    }
-    static const Sm8750PortClient client = {event};
-    if (sm8750_port_events(&client, this) < 0) return false;
-    retain();   // the port's events have no end, nor has the thread
-    if (output) {
-        thread_t thread;
-        if (kernel_thread_start(run, this, &thread) != KERN_SUCCESS) return false;
-        thread_set_thread_name(thread, "Sm8750Dp");
-        thread_deallocate(thread);
-        sm8750power::join(this);
-        OSDictionary *usb = serviceMatching("Sm8750Dwc3"), *dpu = serviceMatching("Sm8750Dpu");
-        addMatchingNotification(gIOPublishNotification, usb, usbPublished, this);
-        addMatchingNotification(gIOPublishNotification, dpu, dpuPublished, this);
-        OSSafeReleaseNULL(usb);
-        OSSafeReleaseNULL(dpu);
+        retain();   // the port's passes have no end
+        sm8750_port_display(pass, this);
+        if (OSDictionary *dpu = serviceMatching("Sm8750Dpu")) {
+            addMatchingNotification(gIOPublishNotification, dpu, dpuPublished, this);
+            dpu->release();
+        }
     }
     registerService();
     return true;

@@ -275,6 +275,7 @@ def usb_version():
     # and the shared WCN rails header generated from [wifi].
     spec = [board()['usb'], board()['wifi'], board()['boot']['stage0']['sdam_ppid']]
     return driver_key('usb', spec, REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power',
+                      REPO / 'drivers/common/usbss',
                       REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
                       REPO / 'drivers/soc/wifi/board-header.py')
 
@@ -345,13 +346,13 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Each extra driver counts only what it reads of board.toml: [usb.host] and an external display for dp, [camera] for camera.
+    # Each extra driver counts only what it reads of board.toml: whether there is an external display for dp, [camera] for camera.
     spec = None
     if name == 'camera':
         spec = board()['camera']
     elif name == 'dp':
-        spec = [board()['usb']['host'], 'external' in board()['display']]
-    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu', REPO / 'drivers/common/usbss')
+        spec = 'external' in board()['display']
+    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu')
 
 
 # The shared drivers, by what is compiled together: the key of the sources and the modules.

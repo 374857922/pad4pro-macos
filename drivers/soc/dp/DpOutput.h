@@ -3,14 +3,15 @@
 // order and go down in the reverse one, after the client let go of the display. One thread; no allocation.
 #pragma once
 #include <Sm8750DpClient.h>
+#include <Sm8750UsbcPort.h>
 #include "DpHotplug.h"
 #include "DpSource.h"
 
 namespace sm8750dp {
 
 struct DpDemand {
-  PortState port;
-  bool awake = false;      // a client, and no system sleep under way
+  Sm8750PortDisplay port{};
+  bool client = false;     // one to show the display to
   bool on = true;          // the client's display does not sleep
   Sm8750DpuTiming mode{};  // the one it chose
 };
@@ -23,7 +24,6 @@ constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2
 //   hold()                                        the display subsystem's power, waited for while wanted(); false: no DPU yet
 //   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
 //   power(on)                                     the PHY's rails and the controller's
-//   sbu(dp, usb, orientation)                     the port's switch
 //   plugged(display), unplugged()                 the client
 template <class Host>
 class DpOutput {
@@ -43,11 +43,11 @@ class DpOutput {
 
   void reconcile(const DpDemand &demand)
   {
-    const PlugPlan plan = test ? PlugPlan{.drive = true, .lanes = kTestLink.lanes, .usb3 = true} : plugPlan(demand.port);
-    const PortState &port = demand.port;
+    Sm8750PortDisplay port = demand.port;
+    if (test) port = {.lanes = kTestLink.lanes, .orientation = 0, .hpd = true, .awake = port.awake, .plugs = 0, .irqs = 0};
     bool on = demand.on;
     Sm8750DpuTiming mode = demand.mode;
-    if (!plan.drive || (!test && !port.hpd) || port.plugs != plugs_ || port.orientation != orientation_ || port.pin != pin_) {
+    if (!port.hpd || port.plugs != plugs_ || port.orientation != orientation_ || port.lanes != lanes_) {
       withdraw();
       down();
       hotplug_.hpd(*this, false, false, 0);
@@ -57,11 +57,11 @@ class DpOutput {
     }
     plugs_ = port.plugs;
     orientation_ = port.orientation;
-    pin_ = port.pin;
+    lanes_ = port.lanes;
     const bool irq = port.irqs != irqs_;
     irqs_ = port.irqs;
-    if (!plan.drive || (!test && !port.hpd)) return;
-    if (!on || !demand.awake) {
+    if (!port.hpd) return;
+    if (!on || !demand.client || !port.awake) {
       down();
       failed_ = false;
       return;
@@ -69,7 +69,7 @@ class DpOutput {
     if (!up_) {
       if (failed_ && !irq) return;
       if (!host_.hold()) return withdraw();   // not the sink's failure: the DPU's coming is another pass
-      if (!up(plan)) {
+      if (!up()) {
         withdraw();
         down();
         failed_ = host_.wanted();
@@ -80,7 +80,7 @@ class DpOutput {
       if (status_ != DpHotplugStatus::Active) status_ = testStream() ? DpHotplugStatus::Active : DpHotplugStatus::StreamFailed;
     } else {
       if (mode.width) hotplug_.choose(mode);
-      status_ = hotplug_.hpd(*this, true, irq, plan.lanes);
+      status_ = hotplug_.hpd(*this, true, irq, lanes_);
     }
     if (status_ == DpHotplugStatus::Active) return announce();
     withdraw();
@@ -122,18 +122,16 @@ class DpOutput {
   DpHotplugStatus status_ = DpHotplugStatus::Disconnected;
   Sm8750DpDisplay shown_{};
   uint32_t plugs_ = 0, irqs_ = 0;
-  uint8_t orientation_ = 0xff, pin_ = 0;
+  uint8_t orientation_ = 0, lanes_ = 0;
   bool up_ = false, failed_ = false, scanning_ = false, announced_ = false;
   bool black_ = false;   // started, and the client does not know yet
 
   // Everything AUX needs, and an answer on it.
-  bool up(const PlugPlan &plan)
+  bool up()
   {
     up_ = true;
-    const uint8_t side = test ? 0 : orientation_;
-    if (!host_.power(true) || !source_.open(plan.usb3, side == 1)) return false;
+    if (!host_.power(true) || !source_.open(lanes_ != 4, orientation_ == 1)) return false;
     if (test) return true;
-    if (!host_.sbu(true, plan.usb3, side)) return false;
     // msm_dp_display_process_hpd_high; msm_dp_aux_link_power_up.
     uint8_t revision = 0, power = 0;
     for (unsigned i = 0; source_.auxRead(0, &revision, 1) != DpAuxStatus::Ack; ++i) {
@@ -158,7 +156,6 @@ class DpOutput {
     else hotplug_.suspend(*this);
     status_ = DpHotplugStatus::Disconnected;
     source_.close();
-    if (!test) host_.sbu(false, true, orientation_);
     host_.power(false);
     host_.scanout(kSm8750DpuOutputRelease, nullptr);
     up_ = false;

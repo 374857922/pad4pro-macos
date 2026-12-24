@@ -14,7 +14,7 @@ void testPlug()
   CHECK(r.run().empty());
   r.port(true);
   CHECK(r.run() == kUp && r.out.status() == Hotplug::Active);
-  CHECK(r.out.link().rateKhz == kDpHbr3Khz && r.out.link().lanes == 2 && r.m.sbuUsb && r.m.trained && !r.m.sinkPattern);
+  CHECK(r.out.link().rateKhz == kDpHbr3Khz && r.out.link().lanes == 2 && r.usb3() && r.m.trained && !r.m.sinkPattern);
   // 4K60 CVT-RB: the words Linux writes for it on two HBR3 lanes.
   CHECK(r.link(kLinkConfigCtrl) == 0x4157 && r.link(kLinkTotalHorVer) == (2222u << 16 | 4000) && r.link(kLinkStart) == (59u << 16 | 112));
   CHECK(r.link(kLinkSync) == (0x80000000u | 5u << 16 | 32) && r.link(kLinkActiveHorVer) == (2160u << 16 | 3840));
@@ -45,7 +45,7 @@ void testSidesAndLanes()
 {
   Rig r;
   r.port(true, false, 3, 1);   // four lanes, turned over
-  CHECK(r.run() == kUp && r.out.link().lanes == 4 && !r.m.sbuUsb && r.m.sbuSide == 1);
+  CHECK(r.run() == kUp && r.out.link().lanes == 4 && !r.usb3() && r.m.port.orientation == 1);
   CHECK(r.m.reg(DpBlock::Qmp, kComMode) == 2 && r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl) == 0x7d &&
         r.m.reg(DpBlock::Qmp, kQmpDpPhy + kDpPhyMode) == 0x4c);
   // Turned round and changed to two lanes between two passes: another plug.
@@ -53,13 +53,13 @@ void testSidesAndLanes()
   r.port(true, false, 4, 0);
   Log both = kDown;
   both.insert(both.end(), kUp.begin(), kUp.end());
-  CHECK(r.run() == both && r.out.link().lanes == 2 && r.m.sbuSide == 0);
+  CHECK(r.run() == both && r.out.link().lanes == 2 && r.m.port.orientation == 0);
   // A cable that carries less: the next rate down, and the modes that fit it.
   r.port(false);
   r.run();
   r.m.goodRate = kDpHbr2Khz;
   r.port(true);
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}) && r.out.link().rateKhz == kDpHbr2Khz && r.m.shown.count == 2);
+  CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged"}) && r.out.link().rateKhz == kDpHbr2Khz && r.m.shown.count == 2);
 }
 
 void testModes()
@@ -73,18 +73,18 @@ void testModes()
   CHECK(r.run().empty());
   // It outlives the display's sleep, which is no unplugging.
   r.d.on = false;
-  CHECK((r.run() == Log{"stop", "sbu usb", "power off", "release"}));
+  CHECK((r.run() == Log{"stop", "power off", "release"}));
   r.m.off();
   CHECK(r.run().empty());
   r.d.on = true;
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}) && r.m.shown.current == 1);
+  CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged"}) && r.m.shown.current == 1);
   // The system's sleep is the same; another display found on the way back is another plug.
-  r.d.awake = false;
+  r.awake = false;
   r.run();
   r.m.off();
   r.m.edid = uhdMonitor(8);
-  r.d.awake = true;
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "unplugged", "plugged"}) && r.m.shown.serial == 8 && r.m.shown.current == 1);
+  r.awake = true;
+  CHECK((r.run() == Log{"hold", "power", "start 2560", "unplugged", "plugged"}) && r.m.shown.serial == 8 && r.m.shown.current == 1);
   // It does not outlive a plug.
   r.d.mode = {};
   r.port(false);
@@ -125,7 +125,7 @@ void testIrq()
   q.m.caps[5] = 5;
   q.m.sinks = 0;
   q.port(true);
-  CHECK((q.run() == Log{"hold", "power", "sbu dp"}) && q.out.status() == Hotplug::NoSink);
+  CHECK((q.run() == Log{"hold", "power"}) && q.out.status() == Hotplug::NoSink);
   q.m.sinks = 1;
   q.port(true, true);
   CHECK((q.run() == Log{"start 3840", "plugged"}));
@@ -146,10 +146,10 @@ void testRefusals()
   r.m.off();
   r.m.holdFails = false;   // the DPU came after the display: the same plug
   CHECK(r.run() == kUp);
-  r.d.awake = false;
+  r.awake = false;
   r.run();
   r.m.holdFails = true;
-  r.d.awake = true;
+  r.awake = true;
   CHECK((r.run() == Log{"hold", "unplugged"}));
   r.m.holdFails = false;
   CHECK(r.run() == kUp);
@@ -157,14 +157,14 @@ void testRefusals()
   CHECK(r.run() == kDown);
   r.port(true);
   r.m.startFails = true;
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 3840"}) && r.out.status() == Hotplug::StreamFailed);
+  CHECK((r.run() == Log{"hold", "power", "start 3840"}) && r.out.status() == Hotplug::StreamFailed);
   r.port(false);
-  CHECK((r.run() == Log{"sbu usb", "power off", "release"}));
+  CHECK((r.run() == Log{"power off", "release"}));
   r.m.off();
   r.m.silent = true;
   r.port(true);
   const uint64_t since = r.m.us;
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "sbu usb", "power off", "release"}) && r.m.us - since < 5000000);
+  CHECK((r.run() == Log{"hold", "power", "power off", "release"}) && r.m.us - since < 5000000);
   r.m.off();
 }
 
@@ -205,9 +205,9 @@ void testTrainingUnplug()
     r.m.pullAt = pattern;
     r.port(true, false, 3);
     r.m.log.clear();
-    r.out.reconcile(r.d);
+    r.pass();
     CHECK(r.m.stale && !r.m.pullAt && r.m.plls == 1);
-    CHECK((r.m.log == Log{"hold", "power", "sbu dp", "sbu usb", "power off", "release"}));
+    CHECK((r.m.log == Log{"hold", "power", "power off", "release"}));
     r.m.off();
     r.port(false, false, 3);
     CHECK(r.run().empty() && r.out.status() == Hotplug::Disconnected);
@@ -273,13 +273,13 @@ void testSleepAndWake()
     r.port(true, false, 3);
     CHECK(r.run().back() == "plugged" && r.m.scanned.width == 1920);
     r.port(true, true, 3);   // goes unanswered
-    (system ? r.d.awake : r.d.on) = false;
+    (system ? r.awake : r.d.on) = false;
     const unsigned before = r.m.transfers;
-    CHECK((r.run() == Log{"stop", "sbu usb", "power off", "release"}) && r.m.announced);
+    CHECK((r.run() == Log{"stop", "power off", "release"}) && r.m.announced);
     CHECK(r.m.transfers == before);
     r.m.off();
     const unsigned asleep = r.m.transfers;
-    r.d.awake = false;
+    r.awake = false;
     CHECK(r.run().empty());
     r.d.on = true;           // the system still sleeps
     CHECK(r.run().empty() && r.m.transfers == asleep);
@@ -287,8 +287,8 @@ void testSleepAndWake()
     r.m.edid = makeEdid(kUhd60, {displayId()});
     r.port(true, true, 4);   // another display on other pins, seen while asleep
     CHECK(r.run() == Log{"unplugged"});
-    r.d.awake = true;
-    CHECK((r.run() == Log{"hold", "power", "sbu dp", "start 2560", "plugged"}));
+    r.awake = true;
+    CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged"}));
     CHECK(r.out.link().lanes == 2 && r.m.shown.count == 1);
     r.port(false);
     CHECK(r.run() == kDown);
@@ -296,11 +296,11 @@ void testSleepAndWake()
   }
 
   Rig r;   // a plug that came and went while the system slept
-  r.d.awake = false;
+  r.awake = false;
   r.port(true);
   CHECK(r.run().empty());
   r.port(false);
-  r.d.awake = true;
+  r.awake = true;
   CHECK(r.run().empty() && !r.m.transfers);
 
   r.port(true);
@@ -309,7 +309,7 @@ void testSleepAndWake()
   r.run();
   r.m.edid[127] ^= 1;   // what was known of the display is not used again
   r.d.on = true;
-  CHECK((r.run() == Log{"hold", "power", "sbu dp", "unplugged"}));
+  CHECK((r.run() == Log{"hold", "power", "unplugged"}));
   CHECK(r.out.status() == Hotplug::BadEdid && !r.m.announced);
 }
 
@@ -323,11 +323,11 @@ void testPhyUnclocked()
     r.port(true);
     r.run();
     r.m.usbSleeps();
-    r.d.awake = false;
-    CHECK(r.run() == (streaming ? Log{"stop", "sbu usb", "power off", "release"} : Log{"sbu usb", "power off", "release"}));
+    r.awake = false;
+    CHECK(r.run() == (streaming ? Log{"stop", "power off", "release"} : Log{"power off", "release"}));
     r.m.off();
     r.m.sinks = 1;
-    r.d.awake = true;
+    r.awake = true;
     CHECK(r.run() == kUp && r.out.status() == Hotplug::Active);
   }
 
@@ -336,12 +336,12 @@ void testPhyUnclocked()
     Rig r;
     r.port(true);
     CHECK(r.run() == kUp);
-    r.d.awake = false;
+    r.awake = false;
     r.run();
     r.m.usbSleeps();
     r.m.off();
     if (usbFirst) r.m.usbWakes();
-    r.d.awake = true;
+    r.awake = true;
     CHECK(r.run() == kUp);
     if (!usbFirst) r.m.usbWakes();
     r.port(true, true);
@@ -352,7 +352,7 @@ void testPhyUnclocked()
   r.m.domainStuck = true;
   for (const uint32_t branch : {kPhyAuxClk, kPhyComAuxClk}) r.m.reg(DpBlock::Gcc, branch) = kClkEnable;   // as USB has them
   r.port(true);
-  CHECK((r.run() == Log{"hold", "power", "sbu usb", "power off", "release"}) && r.out.source().failure);
+  CHECK((r.run() == Log{"hold", "power", "power off", "release"}) && r.out.source().failure);
   r.m.off();
   r.m.domainStuck = false;
   r.port(false);
@@ -373,11 +373,11 @@ void testPulled()
     r.port(true);
     r.m.dropAt = at;
     r.m.log.clear();
-    r.out.reconcile(r.d);
+    r.pass();
     CHECK(r.m.stale && r.m.transfers <= at + 1);
     r.m.stale = false;
     r.port(false);
-    r.out.reconcile(r.d);
+    r.pass();
     r.m.off();
     CHECK(!r.m.announced);
     r.m.dropAt = ~0u;

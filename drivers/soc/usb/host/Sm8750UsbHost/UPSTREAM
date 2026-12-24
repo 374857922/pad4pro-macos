@@ -36,11 +36,11 @@ QcomQmpUsb3.h, which are GPL-2.0-only and were not read for this). QcomDwc3.cpp 
     our kernel) is replaced by the distributor's set/clear-enable bits. NOT used: its QcomDwc3Xhci subclass (three vtable overrides
     of AppleUSBXHCI: path A2, the owner's decision), its PHY sequences.
   setCoreRole(): the role change shape (a core soft reset, PRTCAPDIR, the PHY suspend bits) as one witness besides Linux.
-  QcomUcsi.h (sha256 5c688feeddd335ddc3e2f06baa9909fc7fbd1712285b6216d23bb85a60cf94b3): the GLINK framing facts of Ucsi.h (owner
+  QcomUcsi.h (sha256 5c688feeddd335ddc3e2f06baa9909fc7fbd1712285b6216d23bb85a60cf94b3): the GLINK framing facts of ErhaiPower (owner
   32779, opcodes 0x11/0x12/0x13, the read answer as header + mailbox + return code, the write as a whole mailbox image). Its state
   machine is not used.
 
-The UCSI specification (Intel, USB Type-C Connector System Software Interface, revisions 1.2 and 2.0; public): the mailbox layout
+The UCSI specification (Intel, USB Type-C Connector System Software Interface, revision 1.2; public): the mailbox layout
 and the connector status Ucsi.h decodes.
 
 Project-SunUEFI (unixnu-research/Project-SunUEFI, main 4ef87402e9d58465af871e4c4f4a5de87599d81c), BSD-2-Clause-Patent, facts only:
@@ -61,7 +61,7 @@ xhci-hub.c,xhci-plat.c} (the reset, the rings, the port write-back mask, the 64-
 {phy-qcom-qmp-combo.c,phy-qcom-qmp-dp-com-v3.h,phy-qcom-qmp-pcs-v8.h,phy-qcom-eusb2-repeater.c},
 drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c, drivers/usb/typec/ucsi/{ucsi.h,ucsi.c,ucsi_glink.c} (ucsi_handle_connector_change,
 ucsi_partner_change's roles), drivers/soc/qcom/
-{pmic_glink.c,pmic_glink_altmode.c} (the port notification's layout, Ucsi.h decodePort), drivers/usb/typec/mux/fsa4480.c, drivers/power/supply/{xiaomi_mca.c,sc8541_charger.c}; the xHCI
+{pmic_glink.c,pmic_glink_altmode.c} (the port notification's layout, PortNotification.h), drivers/usb/typec/mux/fsa4480.c, drivers/power/supply/{xiaomi_mca.c,sc8541_charger.c}; the xHCI
 1.2 specification (registers, TRBs, the programming model); the ARM SMMUv2 / MMU-500 programming model (context bank registers). Not
 read and not used for anything: any Apple binary beyond the kernel collection's kext names, class names, Info.plist matching
 dictionaries and the KC link report's symbol names (docs/drivers/usb-host.md section 5), any Qualcomm binary.
@@ -70,5 +70,5 @@ USB A2b shared-domain transaction (2026-11-17), new code by Leo Zhang:
   package/PianoVideo/VideoSmmu.h at UniXNU-piano 3cdda11e5f (BSD-2-Clause-Patent): studied the
   verified apps-SMMU contract (required SCTLR bits, TCR2 field mask, bank-number ASID, valid
   FSR bits and keeping legal S1 configuration on release); re-expressed in SmmuIdentity.h.
-  UsbDomain.h and ControllerLoan.h are new portable owner/borrower and bounded-loan models.
+  UsbDomain.h is a new portable owner/borrower model.
   No third-party Linux source text or Apple binary payload was copied.

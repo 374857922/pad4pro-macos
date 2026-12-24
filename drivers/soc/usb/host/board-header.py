@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Generate the board facts of the USB host driver's reset trace."""
+"""Generate the board facts of the USB host driver: the port's switch and the reset trace."""
 import argparse
 from pathlib import Path
 import tomllib
@@ -32,6 +32,8 @@ def main():
         "#pragma once",
         "#include <stdint.h>",
         "namespace erhaiusb {",
+        "constexpr unsigned usbssPins[2] = {%d, %d};" % tuple(host["sbu_i2c_pins"]),
+        f"constexpr uint8_t usbssAddress = {host['sbu_i2c_address']:#x};",
         f"constexpr uint16_t traceSdamPpid = {stage0['sdam_ppid']:#x};",
         f"constexpr uint8_t traceSdamOffset = {trace:#x};",
         f"constexpr uint16_t ponLogPpids[] = {{{', '.join(f'{v:#x}' for v in host['pon_log_ppids'])}}};",

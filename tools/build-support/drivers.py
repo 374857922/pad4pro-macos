@@ -230,8 +230,9 @@ def usb_host():
     host = DRIVERS / 'soc/usb/host'
     power = DRIVERS / 'soc/power'
     run(sys.executable, host / 'board-header.py', BOARD['TOML'], INCLUDE / 'ErhaiUsbHostBoard.h')
-    compile_driver('Sm8750UsbHost', [host / 'Sm8750UsbHost/Sm8750UsbHost.cpp'],
-                   [host / 'Sm8750UsbHost', DRIVERS / 'soc/usb/Sm8750Dwc3', power / 'Sm8750Power', INCLUDE],
+    compile_driver('Sm8750UsbHost', [host / 'Sm8750UsbHost' / n for n in ('Sm8750UsbHost.cpp', 'Usbss.cpp')],
+                   [host / 'Sm8750UsbHost', DRIVERS / 'soc/usb/Sm8750Dwc3', power / 'Sm8750Power', INCLUDE,
+                    DRIVERS / 'common/tlmm', DRIVERS / 'common/usbss'],
                    descriptor=host / 'Sm8750UsbHost.json')
     abi = host / 'tooling/k27/xhci-abi.py'
     base = INPUTS / 'desktop_collection.bin'

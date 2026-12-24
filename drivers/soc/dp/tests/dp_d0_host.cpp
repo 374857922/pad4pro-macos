@@ -425,9 +425,8 @@ static void testModeBudget()
   const auto bytes = multiBlockEdid();
   EdidInfo info;
   CHECK(parseEdid(bytes.data(), bytes.size(), info) == Edid::Ok);
-  for (unsigned pin : {3, 4, 5, 6}) {
-    const DpLink link{kDpHbr2Khz, pinInfo(uint8_t(pin)).lanes};
-    const bool fourLanes = pin == 3 || pin == 5;
+  for (const bool fourLanes : {false, true}) {
+    const DpLink link{kDpHbr2Khz, fourLanes ? 4u : 2u};
     CHECK(edidModeFits(k4k60Rb, link) == fourLanes && edidModeFits(k4k60Cta, link) == fourLanes);
     for (const auto &mode : {k1440p60, k4k30, k1080p60}) CHECK(edidModeFits(mode, link));
     CHECK(buildDpExternalModes(info, link, DpPixelFormat::Rgb8).modes[0].pixelHz == (fourLanes ? 533250000u : 241500000u));

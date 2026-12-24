@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* The piano audio DSP (ADSP) client contract: what Sm8750Power offers the other native kexts that talk to the running DSP (Sm8750Audio's
- * adsp_apps, Sm8750Sensors' fastrpcglink-apps-dsp and its sensor QMI client, Sm8750Dp's USB-C port events), and the rules they keep. Include it as
+ * adsp_apps, Sm8750Sensors' fastrpcglink-apps-dsp and its sensor QMI client, Sm8750UsbHost's USB-C port events), and the rules they keep. Include it as
  * <Sm8750AdspContract.h> (tooling/k27/build-native-kext.py puts package/include on every kext's include path); name
  * "org.erhai.driver.Sm8750Power" among the libraries of the client's descriptor and list the client after Sm8750Power in
  * configs/k27-native-kexts.txt, so the KC links these functions by name to Sm8750Power's single copy. docs/drivers/charging.md §9.
@@ -98,7 +98,7 @@ uint32_t sm8750_qrtr_charger_pd(uint32_t *ups);
  * The DSP's port notifications (PMIC GLINK owner 0x800c, opcode 0x16: the Type-C/PD state machine's attach, orientation, mux, alt
  * mode SVID, DP pin assignment and HPD), as Sm8750Power receives them on PMIC_RTR_ADSP_APPS at level 2 after it enabled them. Sm8750Power
  * does not decode them and stays their only owner: it acknowledges every one (the firmware holds its state machine until then); a
- * client only watches (the decoder is the client's: package/Sm8750Dp/DpPort.h). Each notification is handed to every registered client
+ * client only watches (the decoder is the client's: Sm8750UsbHost/PortNotification.h). Each notification is handed to every registered client
  * as the bytes that arrived (the GLINK
  * header and payload; 32 bytes for the DisplayPort notifications Linux decodes, pmic_glink_altmode.c), after Sm8750Power queued its
  * acknowledgement. The event() callback runs on Sm8750Power's thread ("sm8750-power", which also runs the charger), no lock held, with
