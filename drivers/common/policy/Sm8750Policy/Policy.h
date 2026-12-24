@@ -392,6 +392,15 @@ inline SleepSource resolveSleep(int err, const char *s, uint32_t argSleep, uint3
   return SleepSource::bootArgs;
 }
 
+// The second (UTC) of the root domain's wake-by-date setting; a year of 0 is none.
+inline uint32_t wakeSecond(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second)
+{
+  if (year < 1970 || month < 1 || month > 12) return 0;
+  const uint32_t y = month <= 2 ? year - 1 : year, m = (month + 9) % 12;   // the year from March: a leap day is its last
+  const uint32_t days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719468;
+  return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
 inline const char *lidName(Lid l) { return l == Lid::open ? "open" : l == Lid::closed ? "closed" : "unknown"; }
 inline const char *powerName(Power p) { return p == Power::external ? "external power" : p == Power::battery ? "battery" : "unknown"; }
 inline const char *screenName(Screen s) { return s == Screen::on ? "on" : s == Screen::off ? "off" : "unknown"; }

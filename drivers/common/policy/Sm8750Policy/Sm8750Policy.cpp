@@ -24,6 +24,7 @@
 //                     kIOPMDisableClamshell (closing sleeps or only locks), kIOPMSetACAdaptorConnected (the power source, so its
 //                     clamshell rules see it), kIOPMSleepNow (the power key); requestUserActive (display wake: cover open, power
 //                     key with the display off, gpio95)
+//   the kernel        sm8750_sleep_alarm: the wake that pmset or an application scheduled (the root domain's wake-by-date setting)
 //   Sm8750Thermal      callPlatformFunction("sm8750-thermal-profile", mode): 1 Power Saver with Low Power Mode, 2 Balanced without
 //   Sm8750Gpu         callPlatformFunction("sm8750-gpu-ceiling", kHz, client): Power Saver's ceiling (342 MHz, Ubuntu's power-saver),
 //                     0 clears; Sm8750Gpu applies the lower of it and its own maximum. With Sm8750Gpu's slots client 1 (the lowest slot wins: Sm8750Thermal's
@@ -50,6 +51,7 @@
 #include <IOKit/IOLib.h>
 #include <LogLine.h>
 #include <Sm8750BoardServices.h>
+#include <Sm8750PowerContract.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -244,6 +246,7 @@ class Sm8750Policy : public IOService {
   static bool published(void *target, void *ref, IOService *service, IONotifier *notifier);
   static IOReturn interest(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
   static IOReturn rootInterest(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
+  static IOReturn wakeDate(OSObject *target, const OSSymbol *type, OSObject *value, uintptr_t);
   void run();
   void adoptDisplay(IOService *service);
   IOService *copyDisplay(bool *marked);
@@ -257,6 +260,7 @@ class Sm8750Policy : public IOService {
   Config fConfig;
   Engine fEngine{Config()};
   IOLock *fLock = nullptr;
+  OSObject *fWakeDates = nullptr;   // the root domain's handle
   uint32_t fPending = 0;
   IOService *fKeyboard = nullptr, *fPowerSource = nullptr, *fGpu = nullptr;   // retained once found
   // NativeGopDisplay (the panel's): retained once found, its messages listened to; one with sm8750-display-power-messages replaces
@@ -295,6 +299,18 @@ IOService *Sm8750Policy::probe(IOService *provider, SInt32 *score)
   readArgs();
   if (!gArgs.level || !OSDynamicCast(IOPlatformExpertDevice, provider)) return nullptr;
   return IOService::probe(provider, score);
+}
+
+IOReturn Sm8750Policy::wakeDate(OSObject *, const OSSymbol *, OSObject *value, uintptr_t)
+{
+  OSData *data = OSDynamicCast(OSData, value);
+  if (!data || data->getLength() != sizeof(IOPMCalendarStruct)) return kIOReturnBadArgument;
+  const auto *c = static_cast<const IOPMCalendarStruct *>(data->getBytesNoCopy());
+  const uint32_t utc = sm8750policy::wakeSecond(c->year, c->month, c->day, c->hour, c->minute, c->second);
+  sm8750_sleep_alarm(utc);
+  if (utc) note("wake scheduled: %u-%02u-%02u %02u:%02u:%02u UTC", unsigned(c->year), c->month, c->day, c->hour, c->minute, c->second);
+  else note("no wake scheduled");
+  return kIOReturnSuccess;
 }
 
 bool Sm8750Policy::start(IOService *provider)
@@ -375,7 +391,14 @@ bool Sm8750Policy::start(IOService *provider)
     IOService::addMatchingNotification(gIOPublishNotification, match, &Sm8750Policy::published, this, reinterpret_cast<void *>(ref));
     match->release();
   }
-  if (IOPMrootDomain *root = getPMRootDomain()) root->registerInterest(gIOGeneralInterest, &Sm8750Policy::rootInterest, this, nullptr);
+  if (IOPMrootDomain *root = getPMRootDomain()) {
+    root->registerInterest(gIOGeneralInterest, &Sm8750Policy::rootInterest, this, nullptr);
+    // The system's own maintenance wakes have other keys: not served, a sleeping tablet stays asleep for them.
+    const OSSymbol *settings[] = {OSSymbol::withCString(kIOPMSettingAutoWakeCalendarKey), nullptr};
+    const IOReturn r = root->registerPMSettingController(settings, &Sm8750Policy::wakeDate, this, 0, &fWakeDates);
+    if (r != kIOReturnSuccess) note("scheduled wakes: not registered (%#x)", r);
+    OSSafeReleaseNULL(settings[0]);
+  }
   registerService();
   kick(kService);   // the first turn, whatever is published yet
   thread_t t = nullptr;

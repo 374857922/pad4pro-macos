@@ -685,6 +685,16 @@ static void resolve()
   CHECK(view(c, in, true).close == Close::lock);
 }
 
+// `date -u -d ... +%s`
+static void wakeDates()
+{
+  CHECK(wakeSecond(1970, 1, 1, 0, 0, 0) == 0);
+  CHECK(wakeSecond(2026, 12, 24, 18, 51, 56) == 1798138316u);
+  CHECK(wakeSecond(2028, 2, 29, 23, 59, 59) == 1835481599u);
+  CHECK(wakeSecond(2028, 3, 1, 0, 0, 0) == 1835481600u);
+  CHECK(wakeSecond(0, 0, 0, 0, 0, 0) == 0);
+}
+
 int main()
 {
   table();
@@ -703,6 +713,7 @@ int main()
   observe();
   parse();
   resolve();
+  wakeDates();
   if (failures) {
     std::printf("policy_host: %d of %d checks FAILED\n", failures, checks);
     return 1;

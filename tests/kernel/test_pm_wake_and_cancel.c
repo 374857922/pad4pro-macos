@@ -145,9 +145,23 @@ test_cover_wake(void)
 	assert(b.src == 0u);
 }
 
+/* A wake scheduled for second 1060 of the calendar, with and without sm8750-sleep-max. */
+static void
+test_scheduled_wake(void)
+{
+	assert(sm8750_pm_timer(0u, 1060u, 1000u) == 60u);
+	assert(sm8750_pm_timer(30u, 1060u, 1000u) == 30u);
+	assert(sm8750_pm_timer(90u, 1060u, 1000u) == 60u);
+	/* It has rung, or there is none. */
+	assert(sm8750_pm_timer(0u, 1060u, 1060u) == 0u);
+	assert(sm8750_pm_timer(30u, 1060u, 2000u) == 30u);
+	assert(sm8750_pm_timer(0u, 0u, 1000u) == 0u);
+}
+
 int
 main(void)
 {
+	test_scheduled_wake();
 	test_cover_wake();
 	test_pon_known_and_kbd_latch_wake();
 	test_usb_power_wake();

@@ -45,6 +45,8 @@ void sm8750_cpuidle_latency_release(int handle);
 
 // sm8750-sleep=1: system sleep is suspend-to-idle (false: the ADT's sleep-disabled holds and macOS never sleeps).
 bool sm8750_sleep_enabled(void);
+// A sleep ends at this second of wall time at the latest, 0 none.
+void sm8750_sleep_alarm(uint32_t utc);
 // The last wake's source, as a name ("power-key", "lid", "usb", "volume-down", "timer", "irq", "keyboard", "aborted"; with 0064
 // "cancelled": a driver cancelled the suspend).
 int sm8750_s2idle_last_reason(void);
