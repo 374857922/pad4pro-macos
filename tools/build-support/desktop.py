@@ -350,6 +350,14 @@ def _final_trustcache(work, inputs, cache_stage):
         trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
 
 
+def region_recipe(recipe, path):
+    """The part of RECIPE an update reads, at PATH: the region. The ESP keeps this one, without the account's password."""
+    settings = tomllib.loads(Path(recipe).read_text())['settings']
+    lines = [f'{k} = {json.dumps(settings[k])}' for k in ('language', 'locale', 'time_zone') if k in settings]
+    path.write_text('[settings]\n' + '\n'.join(lines) + '\n')
+    return path
+
+
 def _recipe_volume_digests(profile_path):
     cfg = tomllib.loads(profile_path.read_text())
     hashes = {}

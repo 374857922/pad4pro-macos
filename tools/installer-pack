@@ -13,7 +13,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
-from main import UPDATE_FORMAT, digest, update_files
+from main import SCAN, SCAN_FILES, UPDATE_FORMAT, digest, update_files
 from layout import (DEFAULT_DISK, DEFAULT_MODEL, DISK_PRESETS, GIB, LAYOUT_SYSTEMS, LAYOUTS, MIB, SECTOR, VARIANTS, need, disk_capacity_mib,
                     macos_bytes)
 sys.path.insert(0, str(REPO / 'boot/menu'))
@@ -121,9 +121,17 @@ def main():
         add('ext4_dxe', args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi')
     store_bytes = macos_bytes(args.layout, **sizes)
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
-    version = macos_release.version_record(args.version, inventory(args.disk), disk_bytes, *payload_disks(args.payload)[1:])
+    records = inventory(args.disk)
+    version = macos_release.version_record(args.version, records, disk_bytes, *payload_disks(args.payload)[1:])
     (out / 'VERSION').write_text(json.dumps(version, sort_keys=True) + '\n')
     add('version', out / 'VERSION')
+    # The scan of this system, for a later update on the tablet: without the build's own binding, which would differ each time.
+    add('scan_disk', args.disk.with_name('disk.json'))
+    (out / 'root-inventory.json').write_text(json.dumps(dict(records=records)) + '\n')
+    add('scan_inventory', out / 'root-inventory.json')
+    add('scan_trust', args.disk.with_name('apple.trustcache'))
+    desktop = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
+    add('scan_region', desktop['region_recipe'](args.disk.parent.parent / 'desktop.toml', out / 'recipe.toml'))
     if not args.update_only:
         toml_text = menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[args.layout])
         (out / 'unixnu.toml').write_text(toml_text, encoding='utf-8')
@@ -138,7 +146,7 @@ def main():
         subprocess.run(['mformat', '-i', image, '-C', '-F', '-S', '5', '-M', '4096',
                         '-T', str(GIB // SECTOR), '-h', '1', '-s', '1', '-c', '1', '-H', '0',
                         '-v', 'MACOS_ESP', '::'], check=True)
-        for directory in ('::/EFI', '::/EFI/DARWIN', '::/EFI/UniXNU'):
+        for directory in ('::/EFI', '::/EFI/DARWIN', '::/' + SCAN, '::/EFI/UniXNU'):
             subprocess.run(['mmd', '-i', image, directory], check=True)
         if args.esp_files:
             for entry in sorted(args.esp_files.iterdir()):
@@ -146,6 +154,7 @@ def main():
         subprocess.run(['mcopy', '-i', image, '-o', out / 'unixnu.toml', '::/EFI/UniXNU/unixnu.toml'], check=True)
         for name in ('BOOT.BIN', 'VERSION'):
             subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
+        subprocess.run(['mcopy', '-i', image, *(out / name for name in SCAN_FILES.values()), '::/' + SCAN], check=True)
         add('esp', image)
     manifest = dict(format=UPDATE_FORMAT if args.update_only else 2, layout=args.layout, model=args.model, **version,
                     store_bytes=store_bytes, files=files)

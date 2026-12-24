@@ -37,7 +37,6 @@ from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
 STATE = DIR + '/state.json'
-SCAN = 'EFI/DARWIN/scan'   # what an update needs of the installed system's trust (tools/build-support/tablet.py)
 BACKUP = DIR + '/backup'
 SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
@@ -216,9 +215,9 @@ class TabletInstaller(main.Installer):
                     found['systems'] = main.menu_config.parse_unixnu_toml(menu)['systems']
                 except (OSError, ValueError):
                     pass   # none, or one edited into something the boot menu does not read either
-                # What an update rebuilds BOOT.BIN from without reading the system disk; an installation from a
-                # computer before 0.14.0 did not record it.
-                found['scan'] = (root / SCAN / 'disk.json').is_file()
+                # What an update rebuilds BOOT.BIN from without reading the system disk; an installation or an update from a
+                # computer before 0.16.0 did not record it.
+                found['scan'] = (root / main.SCAN / 'disk.json').is_file()
                 if 'backup' in found:
                     android = root / BACKUP / 'android'
                     found['android'] = all((android / (name + '.img')).is_file() for name in main.TRIPLET)
@@ -602,7 +601,7 @@ class TabletInstaller(main.Installer):
         release = macos_release.release()
         with self.esp() as root:
             version = main.version_fields((root / 'EFI/DARWIN/VERSION').read_text())
-            disk, inventory = (json.loads((root / SCAN / name).read_text()) for name in ('disk.json', 'root-inventory.json'))
+            disk, inventory = (json.loads((root / main.SCAN / name).read_text()) for name in ('disk.json', 'root-inventory.json'))
         system = next(volume['uuid'] for volume in disk['main']['volumes'] if volume['role'] == system_disk.SYSTEM_SLOTS[0])
         need(version.get('root_code_sha256') == macos_release.system_code(inventory['records']) == release['root_code_sha256']
              and self.installed_system().installed[0][1] == system,
@@ -629,10 +628,8 @@ class TabletInstaller(main.Installer):
         self.outputs.update(result['files'])
         version = json.loads(self.file('version').read_text())
         files = {}
-        for role in main.update_files(layout):
-            if role != 'installer':
-                path = Path(self.file(role))
-                files[role] = dict(name=path.name, bytes=path.stat().st_size, sha256=main.digest(path))
+        for role, path in result['files'].items():
+            files[role] = dict(name=Path(path).name, bytes=Path(path).stat().st_size, sha256=main.digest(path))
         self.manifest = dict(version, layout=layout, store_bytes=self.table.part(MACOS_NAME).size, files=files)
         self.events.step('boot')
         if not self.inspect_boot(self.work / 'live-boot_a.img')[0]:

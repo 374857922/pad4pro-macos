@@ -413,14 +413,14 @@ class FakeSystem:
             raise ValueError(FakeSystem.refusal)
         self.image = installer.file('disk') if 'disk' in installer.manifest['files'] else None
         self.installed = {0: 'OLD-SYSTEM' if FakeSystem.changed else 'SYSTEM', 2: 'PREBOOT'}
-        self.new = {0: 'SYSTEM', 2: 'PREBOOT'} if self.image else None
+        self.new = {0: 'SYSTEM', 2: 'PREBOOT'}
         installer.blocks_read = 3
 
     def system(self, volumes):
         return volumes
 
     def differs(self):
-        return self.new is not None and self.installed != self.new
+        return self.installed != self.new
 
     def replace(self, partition_bytes):
         plan = dict(installed=self.installed, new=self.new, xid=(7, 8), metadata_blocks=2, data_blocks=3, freed_blocks=5,
@@ -742,7 +742,7 @@ class Acceptance(unittest.TestCase):
         bundle.mkdir(parents=True, exist_ok=True)
         systems = LAYOUT_SYSTEMS[layout]
         roles = ['installer', 'disk', 'disk_header', 'esp', 'payload', 'version', 'stage0', 'uefi_esp', 'uni_xnu_efi',
-                 'unixnu_toml']
+                 'unixnu_toml', *main.SCAN_FILES]
         if 'linux' in systems:
             roles.append('ext4_dxe')
         files = {}
@@ -2365,6 +2365,8 @@ class Acceptance(unittest.TestCase):
                     for role in ('uni_xnu_efi', 'ext4_dxe'):
                         name = main.update_files(layout)[role]
                         app.channel.files['/run/esp/EFI/UniXNU/' + name] = app.file(role).read_bytes()
+                    for role, name in main.SCAN_FILES.items():
+                        app.channel.files[f'/run/esp/{main.SCAN}/{name}'] = app.file(role).read_bytes()
                     self.run_app(app)
                     self.assertEqual([c for c in app.channel.commands if c.startswith('UPLOAD ')],
                                      ['UPLOAD /run/BOOT.BIN.NEW', 'UPLOAD /run/VERSION.NEW'])
@@ -2401,7 +2403,9 @@ class Acceptance(unittest.TestCase):
             shutil.copyfile(pack_dir / 'esp-files/EFI/UniXNU/UniXNU.efi', esp_dir / 'EFI/UniXNU/UniXNU.efi')
             if 'linux' in LAYOUT_SYSTEMS[layout]:
                 shutil.copyfile(pack_dir / 'esp-files/EFI/UniXNU/Ext4Dxe.efi', esp_dir / 'EFI/UniXNU/Ext4Dxe.efi')
-            disk = out_dir / 'disk.img'
+            volumes = self.root / f'desktop-{layout}/volumes'
+            volumes.mkdir(parents=True)
+            disk = volumes / 'disk.img'
             with disk.open('wb') as stream:
                 stream.truncate(disk_capacity_mib(layout) * 1024 ** 2)
                 stream.seek(5 * 4096)
@@ -2410,8 +2414,11 @@ class Acceptance(unittest.TestCase):
             seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
             payload = out_dir / 'BOOT.BIN'
             payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
-            # What the desktop build records beside disk.img: its code inventory.
-            (out_dir / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            # What the desktop build records of disk.img: its layout, its code inventory, Apple's trust cache and the recipe.
+            (volumes / 'disk.json').write_text('{}')
+            (volumes / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            (volumes / 'apple.trustcache').write_bytes(b'apple')
+            (volumes.parent / 'desktop.toml').write_text('[settings]\nuser = "erhai"\npassword = "private"\nlocale = "ja_JP"\n')
             subprocess.run([
                 sys.executable, str(REPO / 'tools/installer-pack'), '--output', str(out_dir),
                 '--layout', layout, '--version', '0.4.0-test', '--disk', str(disk),
@@ -2443,6 +2450,11 @@ class Acceptance(unittest.TestCase):
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
+            # The scan of this system goes on the ESP: no stat of the build's disk in it, and of the recipe the region only.
+            for name, data in [('disk.json', '{}'), ('root-inventory.json', '{"records": []}\n'), ('apple.trustcache', 'apple'),
+                               ('recipe.toml', '[settings]\nlocale = "ja_JP"\n')]:
+                self.assertEqual(subprocess.check_output(['mtype', '-i', str(out_dir / 'esp.fat'), f'::/{main.SCAN}/{name}'],
+                                                         text=True), data)
             # A disk built for another allocation, or a BOOT.BIN built for another disk, is not packed.
             command = [sys.executable, str(REPO / 'tools/installer-pack'),
                        '--layout', layout, '--version', '0.4.0-test', '--esp-files', str(esp_dir), '--stage0', str(stage0),
@@ -2685,8 +2697,7 @@ class Acceptance(unittest.TestCase):
     def test_update_replaces_another_system_and_keeps_the_same(self):
         # The same system: the macos partition is not written. Another one (its System volume, or the programs VERSION records, or
         # none recorded, or --reinstall-system): an update bundle refuses; the installation bundle writes the system images from
-        # fastboot, then the ESP, and the previous BOOT.BIN, which was for the replaced system, goes. An update bundle has no
-        # System volume to compare: it goes by the programs alone.
+        # fastboot, then the ESP with the scan of the new system, and the previous BOOT.BIN, which was for the replaced system, goes.
         cases = [('same', None), ('volume', None), ('code', dict(root_code_sha256='d' * 64)), ('absent', {}),
                  ('reinstall', None)]
         for i, (case, version) in enumerate(cases):
@@ -2700,13 +2711,16 @@ class Acceptance(unittest.TestCase):
                         app.channel.version = dict(version, version='test-old', disk_bytes=self.manifest['disk_bytes'])
                     app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'] = b'older payload'
                     flashed = lambda: [c[-1] for c in app.fb.commands if 'flash' in c and MACOS_NAME in c]  # noqa: E731
-                    if case not in ('same', 'volume') and self.update_only:
+                    if case != 'same' and self.update_only:
                         with self.assertRaisesRegex(ValueError, 'update bundle carries none'):
                             self.run_app(app)
                         self.assertFalse(self.writes(app))
                         continue
                     self.run_app(app)
-                    if case == 'same' or not apply or self.update_only:
+                    for role, name in main.SCAN_FILES.items():
+                        self.assertEqual(app.channel.files.get(f'/run/esp/{main.SCAN}/{name}'),
+                                         app.file(role).read_bytes() if apply else None)
+                    if case == 'same' or not apply:
                         self.assertFalse(flashed())
                         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'],
                                          b'old payload' if apply else b'older payload')

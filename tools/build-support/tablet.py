@@ -418,14 +418,6 @@ def boot_a(output, boot, out):
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
 
 
-def region_recipe(recipe, path):
-    """The part of RECIPE an update reads, at PATH: the region. The ESP keeps this one, without the account's password."""
-    settings = tomllib.loads(Path(recipe).read_text())['settings']
-    lines = [f'{k} = {json.dumps(settings[k])}' for k in ('language', 'locale', 'time_zone') if k in settings]
-    path.write_text('[settings]\n' + '\n'.join(lines) + '\n')
-    return path
-
-
 def esp_tree(esp, layout_name, output, payload, version, scan):
     """The files the ESP holds (tools/installer-pack esp.fat), and SCAN {name: path} under EFI/DARWIN/scan."""
     menu = runpy.run_path(str(REPO / 'boot/menu/config.py'))
@@ -547,7 +539,8 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
             else:
                 decrypt(member, archive, key, disk, main[0], steps)
         # 3. The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
-        profile = runpy.run_path(str(SUPPORT / 'desktop.py'))['desktop_recipe'](output, recipe, desktop_dir(output))
+        desktop = runpy.run_path(str(SUPPORT / 'desktop.py'))
+        profile = desktop['desktop_recipe'](output, recipe, desktop_dir(output))
         recipe_data = tomllib.loads(profile.read_text())
         recipe_data['base'] = profile.parent
         layout_record = build_volumes.system(tools, Path(disk), logical, images.get, recipe_data, False, tmp=work,
@@ -581,7 +574,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
                 'disk.json': anchor}
         if recipe:
-            scan['recipe.toml'] = region_recipe(recipe, work / 'region.toml')
+            scan['recipe.toml'] = desktop['region_recipe'](recipe, work / 'region.toml')
         esp_tree(out / 'esp', layout, output, payload, record, scan)
         files = boot_a(output, boot, out)
         stats['assemble_s'] = round(time.monotonic() - assembling)

@@ -441,7 +441,7 @@ Then, as the new version's changelog says, [upgrade with update](#upgrading-with
 
 ### Upgrading with update
 
-`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
+`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux) with the scan of the system that an update on the tablet needs, and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
 
 Replacing the system needs the installation bundle `bundle-<layout>`, which carries the system disk, and as much free space in the container as the new system takes (about 20 GiB), and on the host as much as the bundle's `disk.sparse`. `--update-only` on `tools/build bundle` writes `update-<layout>`, without the system disk: it updates the boot components of the same system only. Put the tablet in fastboot and preview:
 
@@ -461,7 +461,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | --- | --- |
 | System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, read back, and takes over in one step at the end; stopped before that step, the old system is still there and starts |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
-| `VERSION`, `Ext4Dxe.efi` on the ESP | Replaced |
+| `VERSION`, `Ext4Dxe.efi`, `EFI/DARWIN/scan/` (the scan of the system) on the ESP | Replaced |
 | `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
 | Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
@@ -892,6 +892,7 @@ python3 tools/installer-pack \
 - `disk-header.sparse`: only the header block, which the installer flashes last;
 - `esp.fat`: a 1 GiB FAT ESP, adjusted to its actual position and converted to sparse at installation;
 - `BOOT.BIN`, `VERSION`, `stage0.bin`, `uefi-esp.img`, `UniXNU.efi`, `unixnu.toml` (and `Ext4Dxe.efi` with Linux), `installer.img`;
+- `disk.json`, `root-inventory.json`, `apple.trustcache`, `recipe.toml`: the scan of this system and the recipe's region, written to `EFI/DARWIN/scan/` on the ESP, from which the tablet's "Update" makes a new `BOOT.BIN`;
 - `install.json`: format version 2, with each file's size and SHA-256.
 
 `VERSION` records the version, the macOS version and build, the system disk size and the system's program identity (`root_code_sha256`, one for each macOS build, the programs on the Data volume left out). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system. The identity is also pinned in `[macos_system]` of `pins/kernel-build.lock.toml`, which the tablet's "Update" goes by; a new macOS changes both, and the desktop build checks them and stops with the new value when they differ.

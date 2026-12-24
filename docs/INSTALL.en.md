@@ -162,7 +162,7 @@ The project's own components (graphics driver, Wi‑Fi and Bluetooth services, c
 
 The system disk stays as it is, and so do the accounts on it: on a system installed with 0.14.x or earlier, the account created during installation still cannot pass the password check of Find My Mac after an update. An administrator created in Users & Groups can; after reinstalling macOS, so can the account created during installation.
 
-The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have. A system installed from a computer, whatever its version, has no "Update" on the welcome screen: upgrade it with `tools/install update` on the computer, which also keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer).
+The tablet's "Update" needs the scan of the system on the ESP (`EFI/DARWIN/scan/`). Every system installed with the tablet installer on this page has it; one installed from a computer has it once a computer has installed or upgraded it with 0.16.0 or later. Until then there is no "Update" on the welcome screen: upgrade with `tools/install update` on the computer, which also keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer).
 
 ### Upgrading from 0.13.x
 

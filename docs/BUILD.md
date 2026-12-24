@@ -441,7 +441,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ### 用 update 升级
 
-`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`），必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同、卷不同）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
+`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`）和平板更新要用的系统扫描结果，必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同、卷不同）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
 
 换系统要用带系统盘的安装包 `bundle-<布局>`，容器里要有新系统那么大的空闲空间（约 20 GiB），主机上要有安装包里 `disk.sparse` 那么大的空间。`tools/build bundle` 加 `--update-only` 输出的 `update-<布局>` 不含系统盘，只能更新同一个系统的启动组件。平板进 fastboot，先预览：
 
@@ -461,7 +461,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | --- | --- |
 | System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间并读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
 | ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
-| ESP 上的 `VERSION`、`Ext4Dxe.efi` | 换成新的 |
+| ESP 上的 `VERSION`、`Ext4Dxe.efi`、`EFI/DARWIN/scan/`（系统扫描结果） | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
@@ -892,6 +892,7 @@ python3 tools/installer-pack \
 - `disk-header.sparse`：只写头块，安装器最后刷它；
 - `esp.fat`：1 GiB 的 FAT ESP，安装时按实际位置修正后转成 sparse；
 - `BOOT.BIN`、`VERSION`、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（含 Linux 时还有 `Ext4Dxe.efi`）、`installer.img`；
+- `disk.json`、`root-inventory.json`、`apple.trustcache`、`recipe.toml`：这套系统的扫描结果和配方里的地区，写到 ESP 的 `EFI/DARWIN/scan/`，平板上的“更新”据此重新生成 `BOOT.BIN`；
 - `install.json`：格式版本 2，记录每个文件的大小和 SHA-256。
 
 `VERSION` 记录版本、macOS 版本和构建号、系统盘大小和系统的程序标识（`root_code_sha256`，每个 macOS 构建一个，不算 Data 卷里的程序）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。这个标识也固定在 `pins/kernel-build.lock.toml` 的 `[macos_system]`，平板上的“更新”靠它认系统；换 macOS 时两者一起改，构建桌面时会核对，不符就停下并打印新的值。

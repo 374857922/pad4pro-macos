@@ -115,13 +115,17 @@ def save_json(path, obj):
 
 
 UPDATE_FORMAT = 'update-1'
+SCAN = 'EFI/DARWIN/scan'
+# What an update on the tablet takes BOOT.BIN's trust from instead of the system disk: it goes with the system on the disk.
+SCAN_FILES = dict(scan_disk='disk.json', scan_inventory='root-inventory.json', scan_trust='apple.trustcache',
+                  scan_region='recipe.toml')
 # An update that replaced the system and then could not write boot_a keeps the ESP files that go with the new system.
 REPLACED_ROLLBACK = ('was restored; the system was replaced, so the ESP keeps this bundle\'s BOOT.BIN, which goes with it. To go '
                      'back, run update with the previous installation bundle: it puts that system back and keeps the Data volume')
 
 
 UPDATE_FILES = dict(installer='installer.img', payload='BOOT.BIN', version='VERSION', stage0='stage0.bin',
-                    uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi', ext4_dxe='Ext4Dxe.efi')
+                    uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi', ext4_dxe='Ext4Dxe.efi', **SCAN_FILES)
 
 
 def update_files(layout):
@@ -383,7 +387,7 @@ class Installer:
         for role in ('disk', 'disk_header'):
             need(logical_size(self.file(role)) == self.manifest['store_bytes'], 'System disk store size differs')
         need(self.file('esp').stat().st_size == GIB, 'Expected a 1 GiB ESP')
-        for role in ('stage0', 'uefi_esp', 'uni_xnu_efi', 'unixnu_toml'):
+        for role in ('stage0', 'uefi_esp', 'uni_xnu_efi', 'unixnu_toml', *SCAN_FILES):
             need(role in self.manifest['files'], f'Bundle is missing {role}')
         if 'linux' in LAYOUT_SYSTEMS[self.manifest['layout']]:
             need('ext4_dxe' in self.manifest['files'], 'Linux layout bundle is missing ext4_dxe')
@@ -1040,7 +1044,8 @@ class Installer:
     def installed_system(self):
         """The installed system disk, read from the macos partition, against this bundle's (system_disk.SystemUpdate)."""
         image = self.file('disk') if 'disk' in self.manifest['files'] else None
-        return system_disk.SystemUpdate(self.read_macos, self.manifest['disk_bytes'] // system_disk.PAGE, image)
+        return system_disk.SystemUpdate(self.read_macos, self.manifest['disk_bytes'] // system_disk.PAGE,
+                                        json.loads(self.file('scan_disk').read_text()), image)
 
     def update(self):
         """Upgrade ESP components in place, replace the System and Preboot volumes when the bundle's system is another (the
@@ -1086,6 +1091,7 @@ class Installer:
         ]
         if has_ext4:
             managed.append(('ext4_dxe', 'EFI/UniXNU/Ext4Dxe.efi', None))
+        managed += [(role, f'{SCAN}/{name}', None) for role, name in SCAN_FILES.items() if role in self.manifest['files']]
 
         backup = self.work / 'update-backup' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         self.preview('download /dev/disk/by-partlabel/boot_a (verify Stage 0 and board UEFI match bundle; '
@@ -1186,7 +1192,7 @@ class Installer:
                          f'{rel} transfer mismatch')
                 self.channel.run('blockdev --setrw ' + CFG['disk'])
                 self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
-                self.channel.run('mkdir -p /run/esp/EFI/DARWIN /run/esp/EFI/UniXNU')
+                self.channel.run(f'mkdir -p /run/esp/{SCAN} /run/esp/EFI/UniXNU')
                 for role, rel, prev_rel in changed:
                     staged = '/run/' + PurePosixPath(rel).name + '.NEW'
                     if prev_rel and role in live and rel not in before:

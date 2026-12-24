@@ -535,17 +535,18 @@ def volumes_of(txn, tools):
 
 class SystemUpdate:
     """The installed system disk, read from its store on the macos partition through READ(partition blocks) -> {block: bytes},
-    and the system disk of a bundle's store image IMAGE (None for a bundle that carries none), both of PAGES pages. The layout
-    is checked on the disks themselves: the store's size and kind, the main container's size, and the volumes the update keeps
-    (Data, VM) the same volumes, in the same slots; the System and Preboot volumes where it puts them."""
+    and the system disk of a bundle, both of PAGES pages: RECORD what the build wrote of it (disk.json) and IMAGE its store
+    image, None for a bundle that carries none. The layout is checked: the store's size and kind, the main container's size, and
+    the volumes the update keeps (Data, VM) the same volumes, in the same slots; the System and Preboot volumes where it puts
+    them."""
 
-    def __init__(self, read, pages, image=None):
+    def __init__(self, read, pages, record=None, image=None):
         try:
-            self._open(read, pages, image)
+            self._open(read, pages, record, image)
         except SystemExit as refusal:   # what apfs-add-volumes.py refuses is a refusal of this update
             raise ValueError(f'{refusal}; nothing was written') from None
 
-    def _open(self, read, pages, image):
+    def _open(self, read, pages, record, image):
         self.tools = volume_tools()
         self.store = Store(read, pages)
         self.first = main_window()
@@ -555,14 +556,14 @@ class SystemUpdate:
         # apfs_modified_by: the programs that last wrote each volume, newest first
         self.writers = {index: [bytes(apsb[at:at + 32]).split(b'\0')[0].decode(errors='replace') for at in range(320, 704, 48)
                                 if apsb[at]] for index, _, _, apsb in installed.volumes()}
-        self.new = self.image = None
+        self.new = record and {v['index']: (v['role'], v['uuid']) for v in record['main']['volumes']}
+        self.image = None
         if any(self.installed.get(slot, (None,))[0] != role for slot, role in SYSTEM_SLOTS.items()):
             raise ValueError(f'the installed system disk has no System and Preboot volume in slots {sorted(SYSTEM_SLOTS)}: '
                              'install anew')
         if image:
             self.image = StoreImage(image, pages).window(self.first)
             new = self.tools.Transaction(self.image)
-            self.new = volumes_of(new, self.tools)
             kept = [slot for slot in self.new if slot not in SYSTEM_SLOTS]
             blocks = [self.tools.u64(t.sb, 40) for t in (installed, new)]
             if blocks[0] != blocks[1] or any(self.installed.get(s) != self.new[s] for s in kept):

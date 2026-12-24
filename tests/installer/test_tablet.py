@@ -288,8 +288,8 @@ class FakeAssembly:
         esp = out / 'esp'
         for rel, data in [('EFI/DARWIN/BOOT.BIN', b'payload ' + version.encode()),
                           ('EFI/DARWIN/VERSION', json.dumps(dict(MACOS, version=version, disk_bytes=1)).encode()),
-                          (tablet.SCAN + '/disk.json', json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=SYSTEM)]))).encode()),
-                          (tablet.SCAN + '/root-inventory.json', json.dumps(dict(records=RECORDS)).encode()),
+                          (main.SCAN + '/disk.json', json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=SYSTEM)]))).encode()),
+                          (main.SCAN + '/root-inventory.json', json.dumps(dict(records=RECORDS)).encode()),
                           ('EFI/UniXNU/UniXNU.efi', b'unixnu ' + version.encode()),
                           ('EFI/BOOT/BOOTAA64.EFI', b'loader')] + (
                 [('EFI/UniXNU/Ext4Dxe.efi', b'ext4 ' + version.encode())] if 'linux' in LAYOUT_SYSTEMS[layout] else []):
@@ -873,9 +873,9 @@ class TabletFlows(unittest.TestCase):
                 if version:
                     esp(t, 'EFI/DARWIN/VERSION').write_text(json.dumps(dict(macos='27.4 (26D1)', root_code_sha256=version)))
                 if scan:
-                    esp(t, tablet.SCAN + '/disk.json').write_text(
+                    esp(t, main.SCAN + '/disk.json').write_text(
                         json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=other)]))))
-                    esp(t, tablet.SCAN + '/root-inventory.json').write_text(json.dumps(dict(records=[])))
+                    esp(t, main.SCAN + '/root-inventory.json').write_text(json.dumps(dict(records=[])))
                 before, boot = self.esp_files(t), self.boot_a(t)
                 t.events.clear()
                 sent = []

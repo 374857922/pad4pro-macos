@@ -10,7 +10,6 @@ import runpy
 import sys
 import tempfile
 import time
-import tomllib
 import types
 import unittest
 from unittest import mock
@@ -24,16 +23,6 @@ import system_disk  # noqa: E402
 TABLET = runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))
 FETCH = runpy.run_path(str(REPO / 'tools/fetch-inputs.py'))
 PAGE = 4096
-
-
-class UpdateRecipe(unittest.TestCase):
-    def test_the_esp_keeps_the_region_without_the_account(self):
-        with tempfile.TemporaryDirectory() as folder:
-            work = Path(folder)
-            recipe = work / 'recipe.toml'
-            recipe.write_text('[settings]\nuser = "local"\npassword = "private"\nlocale = "en_US"\n')
-            kept = TABLET['region_recipe'](recipe, work / 'region.toml')
-            self.assertEqual(tomllib.loads(kept.read_text()), {'settings': {'locale': 'en_US'}})
 
 
 class StoreCommit(unittest.TestCase):
