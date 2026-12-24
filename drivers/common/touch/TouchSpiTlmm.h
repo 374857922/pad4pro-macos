@@ -25,6 +25,13 @@ static inline void touch_spi_barrier(struct touch_spi *spi)
     __builtin_arm_dsb(0xf);
 }
 
+/* A pin's control word: GPIO, no pull, drive in the register's steps; the other bits stay as found. Bits 11 and 12: a pin
+ * another subsystem can own is taken for this one. */
+static inline uint32_t touch_tlmm_gpio(uint32_t found, unsigned drive, int output)
+{
+    return (found & ~0x3ffu) | (drive << 6) | (output ? 1u << 9 : 0u) | ((found & (1u << 11)) ? (1u << 12) : 0u);
+}
+
 static inline uint64_t touch_cntvct(void)
 {
     uint64_t v;

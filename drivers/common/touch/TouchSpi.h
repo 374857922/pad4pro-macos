@@ -26,11 +26,7 @@ struct Pin {
         control = regs[0]; output = regs[1] & 2; intr = regs[2];
         return true;
     }
-    // The GPIO function without a pull. Bits 11 and 12: a pin another subsystem can own is taken for this one.
-    void configure(unsigned drive, bool out) {
-        regs[0] = (control & ~0x3ffu) | (drive << 6) | (unsigned(out) << 9) |
-                  ((control & (1u << 11)) ? (1u << 12) : 0u);
-    }
+    void configure(unsigned drive, bool out) { regs[0] = touch_tlmm_gpio(control, drive, out); }
     void restore() { regs[1] = output; regs[0] = control; }
     bool high() const { return regs[1] & 1u; }
     void set(bool high) {
