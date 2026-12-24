@@ -16,6 +16,8 @@ struct GpuJob {
     uint64_t value=0;                                  /* the queue's value once it is done */
     uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
     int pid=0;
+    enum Rank : uint8_t {Rest,Awaited,Desktop} rank=Rest;   /* the render server's go first, then what one of those waits for */
+    GpuJob *next_awaited=nullptr;                      /* jobs whose own waits are to be looked at */
     GpuTimeline *held_by=nullptr;                      /* not in the line yet: on this timeline's list */
     GpuJob *next_marked=nullptr;                       /* jobs whose surfaces one thread marks */
     bool marking=false;                                /* that is not done: not on the ring yet */
@@ -43,9 +45,14 @@ public:
     /* A queue's next job waits in software while two of its jobs are on the ring: one runs, one is ready behind it, and a process that
      * submits many stands in front of everyone else's work with no more than that. */
     enum : unsigned {RingDepth=2};
+    /* While the desktop is at work, everybody else together has one job on the ring, so its next frame waits for no more than that. The GPU
+     * cannot leave a job half done: one that took a while has the next wait RestWaits times as long, which leaves them a tenth of the GPU
+     * when the desktop always has work, and nothing to wait for when it has none. */
+    enum : unsigned {RestWaits=9};
+    static constexpr uint64_t DesktopNs=33333333;      /* at work: since its last job no more than two refreshes, of a 60 Hz screen */
     /* The caller's lock serializes everything but complete() and takeDone(). */
     bool init(NativeAdrenoRing *);
-    void add(GpuJob *job) {pending_.add(job);}
+    void add(GpuJob *,bool desktop);
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
     /* Puts every job that can run on the ring; placed: whether there was one. The GPU is held awake. */
     IOReturn place(bool *placed);
@@ -67,11 +74,17 @@ private:
     GpuSpin completion_;
     GpuJobList pending_;                               /* the line */
     GpuJobList running_,done_;                         /* under completion_; running_ in ring order */
-    uint64_t busy_since_=0;                            /* under completion_ */
+    uint64_t busy_since_=0,ended_=0;                   /* under completion_; ended_: when the last job did */
+    uint32_t desktop_=0,rest_=0;                       /* the desktop's jobs in the line and on the ring; the rest's on the ring */
+    uint64_t desktop_at_=0;                            /* when the desktop's last job came */
+    uint64_t rest_after_=0;                            /* written under completion_ */
+    uint64_t placed_=0;                                /* jobs put on the ring */
     bool halted_=false;
     uint32_t seen_=0;                                  /* the ring's fence at the last look, for the trace */
     uint32_t words_[MaxIbs*4]{};
     bool runnable(GpuJob *);
+    bool restMayGo(bool *in_turn) const;
+    void hurry(GpuJob *);
     IOReturn emit(GpuJob *);
     void finish(GpuJob *);
 };

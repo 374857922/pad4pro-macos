@@ -330,7 +330,7 @@ GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
             }
             if(job->writes) {job->marking=true;job->next_marked=marked;marked=job;}
         }
-        scheduler_.add(job);
+        scheduler_.add(job,job->owner->render_server);
         const auto comes=[&](GpuTimeline *t,uint64_t value) {
             if(t->coming>=value)return;
             t->coming=value;

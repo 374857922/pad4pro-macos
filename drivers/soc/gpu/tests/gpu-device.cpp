@@ -352,7 +352,7 @@ static void promises()
     CHECK(!settled(1) && !settled(2));
     server.submit(sq.handle,{{server.ib(8)},{{server1.handle,GpuSurfaceRead,0}}});
     rig.run();
-    CHECK(rig.ran.size()==8 && rig.ran.back()==8);
+    CHECK((rig.ran==Tags{2,3,1,7,4,6,8,5}));
     /* A program dies with such jobs, and another one waits for their events. */
     GpuTimeline *port=rig.device.copyEvent(app.c,next.handle);
     const auto theirs=server.event(0,port);
@@ -449,6 +449,79 @@ static void fairness()
     light.submit(lq.handle,{{light.ib(1)}});
     rig.run();
     CHECK(rig.ran.size()==11 && std::find(rig.ran.begin(),rig.ran.end(),1u)-rig.ran.begin()<=2);
+}
+
+/* While the desktop is at work, the others share one place on the ring and take turns at it. */
+static void desktop()
+{
+    using std::chrono::milliseconds;
+    Rig rig;
+    Client heavy(rig,"heavy"),server(rig,"server",true);
+    const auto sq=server.queue();
+    server.submit(sq.handle,{{server.ib(1)}});
+    std::vector<GpuQueueCreated> queues;
+    for(uint32_t i=0;i<3;++i)queues.push_back(heavy.queue());
+    for(uint32_t i=0;i<6;++i)heavy.submit(queues[i/2].handle,{{heavy.ib(100+i)}});
+    CHECK(rig.onRing()==2);
+    server.submit(sq.handle,{{server.ib(2)}});
+    CHECK(rig.onRing()==3);
+    /* The desktop never pauses. Each of the others' jobs still gets its time, and leaves the desktop nine times as much. */
+    const uint64_t end=now()+UINT64_C(20000000000);
+    uint64_t ran=0;
+    size_t others=0;
+    while(others<6 && now()<end) {
+        server.submit(sq.handle,{{server.ib(3)}});
+        CHECK(rig.step());
+        if(rig.ran.back()>=100) {
+            if(others++)CHECK(now()-ran>=UINT64_C(18000000));
+            std::this_thread::sleep_for(milliseconds(2));
+            ran=now();
+        }
+        rig.interrupt();
+    }
+    Tags order;
+    std::copy_if(rig.ran.begin(),rig.ran.end(),std::back_inserter(order),[](uint32_t tag) {return tag>=100;});
+    CHECK((order==Tags{100,102,104,101,103,105}) && rig.ran[2]==2);
+    rig.run();
+    /* The desktop is idle again. */
+    std::this_thread::sleep_for(milliseconds(40));
+    for(uint32_t i=0;i<9;++i)heavy.submit(queues[i/3].handle,{{heavy.ib(200+i)}});
+    CHECK(rig.onRing()==6);
+}
+
+/* What the desktop waits for goes with it: by a surface or an event, with its queue's earlier jobs and with what those wait for. */
+static void awaited()
+{
+    Rig rig;
+    Client heavy(rig,"heavy"),app(rig,"app"),server(rig,"server",true);
+    Rig::surface(1,Page,{&app.task,&server.task});
+    const auto written=app.import(1),read=server.import(1);
+    const auto hq=heavy.queue(),q=app.queue(),other=app.queue(),sq=server.queue();
+    const auto e=app.event();
+    rig.settle();
+    server.submit(sq.handle,{{server.ib(1)}});
+    for(uint32_t i=0;i<3;++i)heavy.submit(hq.handle,{{heavy.ib(100+i)}});
+    app.submit(other.handle,{{app.ib(10)}});
+    app.submit(other.handle,{{app.ib(11)},{},{},{{e.handle,1}}});
+    app.submit(q.handle,{{app.ib(12)},{},{{e.handle,1}}});
+    app.submit(q.handle,{{app.ib(13)},{{written.handle,GpuSurfaceWrite,0}}});
+    app.submit(q.handle,{{app.ib(14)}});
+    CHECK(rig.onRing()==2);
+    server.submit(sq.handle,{{server.ib(2)},{{read.handle,GpuSurfaceRead,0}}});
+    rig.run();
+    CHECK(rig.ran.size()==10 && (Tags(rig.ran.begin(),rig.ran.begin()+7)==Tags{1,100,10,11,12,13,2}));
+
+    /* Still so when all of it was on the ring and a recovery brings it back. */
+    heavy.submit(hq.handle,{{heavy.ib(200)}});
+    CHECK(rig.step());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   /* the next of the others' waits for much longer than this test takes */
+    rig.interrupt();
+    app.submit(q.handle,{{app.ib(15)},{{written.handle,GpuSurfaceWrite,0}}});
+    server.submit(sq.handle,{{server.ib(3)},{{read.handle,GpuSurfaceRead,0}}});
+    CHECK(rig.onRing()==2);
+    rig.recover(false);
+    rig.run();
+    CHECK(rig.ran.size()==13 && rig.ran[11]==15 && rig.ran[12]==3);
 }
 
 /* The governor hears of a job when the GPU gets it, whoever let it go. */
@@ -805,7 +878,7 @@ int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
     recovery();lostWriters();asleep();recovering();refusals();clocks();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");

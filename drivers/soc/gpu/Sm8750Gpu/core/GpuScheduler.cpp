@@ -15,6 +15,40 @@ bool GpuScheduler::init(NativeAdrenoRing *ring)
     return completion_.init();
 }
 
+void GpuScheduler::add(GpuJob *job,bool desktop)
+{
+    pending_.add(job);
+    if(!desktop)return;
+    job->rank=GpuJob::Desktop;
+    __atomic_fetch_add(&desktop_,1,__ATOMIC_RELAXED);
+    desktop_at_=a830Now();
+    hurry(job);
+}
+
+/* The desktop is as late as what it waits for, whoever's that is and whatever that waits for in turn. All of it is in the line already. */
+void GpuScheduler::hurry(GpuJob *job)
+{
+    GpuJob *todo=nullptr;
+    const auto need=[&](GpuMoment moment) {
+        for(GpuJob *other=pending_.first;other && moment.timeline->promised<moment.value && moment.timeline->reached()<moment.value;) {
+            bool signals=false;
+            for(unsigned i=0;i<other->signals;++i)
+                signals|=other->signal()[i].timeline==moment.timeline && other->signal()[i].value>=moment.value;
+            if((signals || (other->queue==moment.timeline && other->value<=moment.value)) && other->rank==GpuJob::Rest) {
+                other->rank=GpuJob::Awaited;
+                other->next_awaited=todo;todo=other;
+            }
+            if(signals)moment={other->queue,other->value-1},other=pending_.first;   /* it runs after its queue's earlier ones */
+            else other=other->next;
+        }
+    };
+    for(;job;) {
+        for(unsigned i=0;!job->skipped && i<job->waits;++i)if(job->wait()[i].timeline)need(job->wait()[i]);
+        job=todo;
+        if(todo)todo=todo->next_awaited;
+    }
+}
+
 bool GpuScheduler::runnable(GpuJob *job)
 {
     const GpuTimeline &queue=*job->queue;
@@ -44,6 +78,8 @@ IOReturn GpuScheduler::emit(GpuJob *job)
         if(moment.value>moment.timeline->promised)moment.timeline->promised=moment.value;
     }
     __atomic_fetch_add(&job->queue->on_ring,1,__ATOMIC_RELAXED);
+    if(job->rank==GpuJob::Rest)__atomic_fetch_add(&rest_,1,__ATOMIC_RELAXED);
+    job->queue->served=++placed_;
 #ifndef ADRENO830_HOST_TEST
     ERHAI_TRACE(&erhai_trace_gpu,kErhaiTraceGpuSubmit,job->seq,uint32_t(job->pid),job->context);
 #endif
@@ -55,22 +91,41 @@ IOReturn GpuScheduler::emit(GpuJob *job)
     return kIOReturnSuccess;
 }
 
+/* in_turn: the queues take turns, for there is one place for all of them. */
+bool GpuScheduler::restMayGo(bool *in_turn) const
+{
+    const bool work=__atomic_load_n(&desktop_,__ATOMIC_RELAXED);
+    const uint64_t now=a830Now();
+    *in_turn=work || now-desktop_at_<a830NsToAbs(DesktopNs);
+    return !*in_turn || (!__atomic_load_n(&rest_,__ATOMIC_RELAXED) && (!work || now>=__atomic_load_n(&rest_after_,__ATOMIC_RELAXED)));
+}
+
+static bool sooner(const GpuJob *job,const GpuJob *than,bool in_turn)
+{
+    if(job->rank!=than->rank)return job->rank>than->rank;
+    return in_turn && job->rank==GpuJob::Rest && job->queue->served<than->queue->served;
+}
+
 IOReturn GpuScheduler::place(bool *placed)
 {
     *placed=false;
     if(halted_)return kIOReturnSuccess;
     IOReturn status=kIOReturnSuccess;
-    for(bool again=true;again;) {
-        again=false;                                   /* a job placed can be what an earlier one waits for */
-        for(GpuJob **at=&pending_.first;*at;) {
+    for(;;) {                                          /* a job placed can be what an earlier one waits for */
+        bool in_turn;
+        const bool rest=restMayGo(&in_turn);
+        GpuJob **best=nullptr;
+        for(GpuJob **at=&pending_.first;*at;at=&(*at)->next) {
             GpuJob *job=*at;
-            if(!runnable(job)) {at=&job->next;continue;}
-            GpuJob *const next=job->next;
-            if((status=emit(job))) {again=false;break;}
-            *at=next;
-            if(!next)pending_.last=at;
-            again=*placed=true;
+            if((job->rank==GpuJob::Rest && !rest) || !runnable(job))continue;
+            if(!best || sooner(job,*best,in_turn))best=at;
         }
+        if(!best)break;
+        GpuJob *const job=*best,*const next=job->next;
+        if((status=emit(job)))break;
+        *best=next;
+        if(!next)pending_.last=best;
+        *placed=true;
     }
     complete();                                        /* a short one may have passed before it was on running_ */
     return status==kIOReturnBusy?kIOReturnSuccess:status;   /* a full ring: its next completion places more */
@@ -81,7 +136,14 @@ void GpuScheduler::finish(GpuJob *job)
 {
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
-    queue.run={job->seq,busy_since_,a830Now()};
+    const uint64_t now=a830Now(),began=busy_since_>ended_?busy_since_:ended_;
+    ended_=now;
+    if(job->rank==GpuJob::Desktop)__atomic_fetch_sub(&desktop_,1,__ATOMIC_RELAXED);
+    if(job->rank==GpuJob::Rest) {
+        __atomic_store_n(&rest_after_,now+RestWaits*(now-began),__ATOMIC_RELAXED);
+        __atomic_fetch_sub(&rest_,1,__ATOMIC_RELAXED);
+    }
+    queue.run={job->seq,busy_since_,now};
     queue.advance(job->value);
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
     __atomic_fetch_sub(&queue.on_ring,1,__ATOMIC_RELAXED);
@@ -148,6 +210,8 @@ GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
         if(!pending_.first)pending_.last=last;
         pending_.first=rest;
     }
+    __atomic_store_n(&rest_,0,__ATOMIC_RELAXED);
+    eachPending([this](GpuJob *job) {if(job->rank==GpuJob::Desktop)hurry(job);});   /* what they wait for was on the ring */
     *replayed=count;
     return skipped;
 }

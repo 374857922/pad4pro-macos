@@ -63,6 +63,7 @@ struct GpuTimeline {
     /* Of a queue. */
     uint64_t submitted=0;                              /* the value of its newest job */
     uint32_t on_ring=0;
+    uint64_t served=0;                                 /* the number, among all, of its last job that went on the ring */
     GpuView faults{};                                  /* where the newest job skipped shows; under the completion lock */
     GpuRun run{};                                      /* of the job that brought it to value; under the completion lock */
 
