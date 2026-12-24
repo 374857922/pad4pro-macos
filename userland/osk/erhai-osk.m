@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // erhai-osk decides which on-screen keyboard there is, by the rules of OskPolicy.h: none beside the magnetic cover or an external
-// keyboard, else ErhaiTouchKeyboard, and the system's Accessibility Keyboard at the login window, on the lock screen and whenever
-// ErhaiTouchKeyboard cannot type.
+// keyboard, else ErhaiTouchKeyboard, and the system's Accessibility Keyboard at the login window, on the lock screen and when
+// ErhaiTouchKeyboard does not start or dies. The system starts an input method when a text first has the focus, so the daemon starts it.
 //
 // Runs in both LoginWindow and Aqua sessions via org.erhai.osk.plist. Event-driven, with zero polling:
 //   - ErhaiKeyboard's "erhai-keyboard-attached" property (kIOMessageServicePropertyChange)
@@ -11,6 +11,7 @@
 //
 // Diagnostics:
 //   erhai-osk --probe | --once | --stderr
+#import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -91,7 +92,8 @@ static io_iterator_t gHidTermIter = 0;
 enum { kMaxExternalKeyboards = 32 };
 static ExternalKeyboard gExternals[kMaxExternalKeyboards];
 static unsigned gExternalCount = 0;
-static uint64_t gTouchKeyboard = 0;  // registry ID of its HID device
+static enum ErhaiTouchKeyboard gTouchKeyboard = ERHAI_TOUCH_ABSENT;
+static uint64_t gTouchDevice = 0;  // registry ID of its HID device
 static bool gLocked = false;
 
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -291,12 +293,38 @@ static ErhaiOskFacts facts(void) {
         .switchControl = gUa.switchControlEnabled && gUa.switchControlEnabled(),
         .keyboard = gCoverAttached || gExternalCount > 0,
         .loginOrLocked = gLocked || atLoginWindow(),
-        .touchKeyboard = gTouchKeyboard != 0,
+        .touchKeyboard = gTouchKeyboard,
     };
 }
 
 static const char *stateName(enum ErhaiOskState state) {
     return state == ERHAI_OSK_ON ? "on" : state == ERHAI_OSK_OFF ? "off" : "leave";
+}
+
+static void reconcile(const char *trigger);
+
+static void touchKeyboardFailed(const char *trigger) {
+    gTouchKeyboard = ERHAI_TOUCH_FAILED;
+    reconcile(trigger);
+}
+
+static void startTouchKeyboard(void) {
+    NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
+    how.activates = how.addsToRecentItems = NO;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:@TOUCH_KEYBOARD_APP] configuration:how
+        completionHandler:^(NSRunningApplication *app, NSError *error) {
+            if (error) note("starting %s: %s", TOUCH_KEYBOARD_APP, error.description.UTF8String);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (error) return touchKeyboardFailed("not-started");
+                static dispatch_source_t exits;
+                exits = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, app.processIdentifier, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+                dispatch_source_set_event_handler(exits, ^{
+                    dispatch_source_cancel(exits);
+                    if (gTouchKeyboard == ERHAI_TOUCH_STARTING) touchKeyboardFailed("exited");
+                });
+                dispatch_activate(exits);
+            });
+        }];
 }
 
 static void setTouchKeyboard(bool on) {
@@ -308,23 +336,27 @@ static void setTouchKeyboard(bool on) {
         sources = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)ours, true));
     }
     TISInputSourceRef source = (__bridge TISInputSourceRef)sources.firstObject;
+    if (!source && on) gTouchKeyboard = ERHAI_TOUCH_FAILED;
     if (!source || CFBooleanGetValue(TISGetInputSourceProperty(source, kTISPropertyInputSourceIsSelected)) == on) return;
     OSStatus error = on ? TISEnableInputSourceWithOptions(source, 2) : TISDeselectInputSource(source);
     if (on && !error) error = TISSelectInputSource(source);
     note("touch keyboard %s: %d", on ? "on" : "off", (int)error);
+    if (on && error) gTouchKeyboard = ERHAI_TOUCH_FAILED;
 }
 
 static void reconcile(const char *trigger) {
     if (!gUa.ready) return;
+    const enum ErhaiOskState touch = erhai_osk_target(facts()).touch;
+    if (touch != ERHAI_OSK_LEAVE) setTouchKeyboard(touch == ERHAI_OSK_ON);
+    if (erhai_osk_starts_touch(&gTouchKeyboard, touch == ERHAI_OSK_ON)) startTouchKeyboard();
+
     const ErhaiOskFacts now = facts();
     const ErhaiOskTarget target = erhai_osk_target(now);
-    if (target.touch != ERHAI_OSK_LEAVE) setTouchKeyboard(target.touch == ERHAI_OSK_ON);
-
     const bool enabled = gUa.isEnabled();
     if (!erhai_osk_switches(&gSystemWanted, target.system, enabled)) return;
     gUa.setEnabled(!enabled, false, true, true);
     note("trigger=%s keyboard=%d login-or-locked=%d touch-keyboard=%d -> system keyboard %s, enabled=%d->%d", trigger, now.keyboard,
-         now.loginOrLocked, now.touchKeyboard, stateName(target.system), enabled, gUa.isEnabled());
+         now.loginOrLocked, now.touchKeyboard == ERHAI_TOUCH_THERE, stateName(target.system), enabled, gUa.isEnabled());
 }
 
 static void coverInterestCallback(void *ctx, io_service_t service, natural_t messageType, void *argument) {
@@ -415,7 +447,8 @@ static void drainHidMatched(io_iterator_t iterator, bool notifyReconcile) {
         inspectHidDevice(s, &info, NULL, &isExternal);
         IOObjectRelease(s);
         if (isTouchKeyboard(&info)) {
-            gTouchKeyboard = info.regId;
+            gTouchDevice = info.regId;
+            gTouchKeyboard = ERHAI_TOUCH_THERE;
             changed = true;
         }
         if (isExternal && addExternalKeyboard(&info)) {
@@ -435,8 +468,9 @@ static void drainHidTerminated(io_iterator_t iterator, bool notifyReconcile) {
         uint64_t regId = 0;
         IORegistryEntryGetRegistryEntryID(s, &regId);
         IOObjectRelease(s);
-        if (regId == gTouchKeyboard) {
-            gTouchKeyboard = 0;
+        if (regId == gTouchDevice) {
+            gTouchDevice = 0;
+            gTouchKeyboard = ERHAI_TOUCH_FAILED;
             changed = true;
         }
         ExternalKeyboard removed;
@@ -462,7 +496,7 @@ static void hidTerminatedCallback(void *ctx, io_iterator_t iterator) {
 static void scanSnapshot(bool verboseProbe) {
     gCoverAttached = false;
     gExternalCount = 0;
-    gTouchKeyboard = 0;
+    gTouchKeyboard = ERHAI_TOUCH_FAILED;
     readLocked();
 
     io_service_t cover = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(COVER_SERVICE));
@@ -494,7 +528,7 @@ static void scanSnapshot(bool verboseProbe) {
             inspectHidDevice(s, &info, verboseProbe ? &hasUsage : NULL, &isExternal);
             IOObjectRelease(s);
             if (isExternal) addExternalKeyboard(&info);
-            if (isTouchKeyboard(&info)) gTouchKeyboard = info.regId;
+            if (isTouchKeyboard(&info)) gTouchKeyboard = ERHAI_TOUCH_THERE;
             if (verboseProbe && hasUsage) {
                 printf("    reg=%#llx class=%s vid=%#06x pid=%#06x primary=%u/%u transport=%s product=\"%s\" external=%s\n",
                        (unsigned long long)info.regId, info.ioClass, info.vendorId, info.productId,
@@ -510,7 +544,7 @@ static void scanSnapshot(bool verboseProbe) {
         const ErhaiOskFacts now = facts();
         const ErhaiOskTarget target = erhai_osk_target(now);
         printf("  external-keyboards: %u\n", gExternalCount);
-        printf("  login-or-locked=%d touch-keyboard=%d\n", now.loginOrLocked, now.touchKeyboard);
+        printf("  login-or-locked=%d touch-keyboard=%d\n", now.loginOrLocked, now.touchKeyboard == ERHAI_TOUCH_THERE);
         printf("  target: touch=%s system=%s\n", stateName(target.touch), stateName(target.system));
     }
 }
@@ -583,7 +617,7 @@ int main(int argc, char **argv) {
 
         gRunning = true;
         note("started (session=%s cover=%d ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
-             atLoginWindow() ? "loginwindow" : "aqua", gCoverAttached, gExternalCount, gTouchKeyboard != 0, gLocked, gUa.isEnabled());
+             atLoginWindow() ? "loginwindow" : "aqua", gCoverAttached, gExternalCount, gTouchKeyboard == ERHAI_TOUCH_THERE, gLocked, gUa.isEnabled());
         reconcile("startup");
         // The distributed center delivers on the main run loop, which also drains the main queue.
         CFRunLoopRun();

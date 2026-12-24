@@ -3,6 +3,7 @@
 #include "../OskPolicy.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 static void testDeviceClassification() {
     // Non-keyboard HID devices and boundary usages are ignored.
@@ -47,16 +48,29 @@ static void testDeviceClassification() {
 
 static void testRules() {
     // Every row of the rules, with each of the facts a row does not look at both ways.
-    for (unsigned bits = 0; bits < 16; ++bits) {
-        const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4, touchKeyboard = bits & 8;
-        ErhaiOskTarget want;
-        if (switchControl) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
-        else if (keyboard) want = {ERHAI_OSK_OFF, ERHAI_OSK_OFF};
-        else if (loginOrLocked) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_ON};
-        else if (touchKeyboard) want = {ERHAI_OSK_ON, ERHAI_OSK_OFF};
-        else want = {ERHAI_OSK_ON, ERHAI_OSK_ON};
-        const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, loginOrLocked, touchKeyboard});
-        assert(target.touch == want.touch && target.system == want.system);
+    for (unsigned bits = 0; bits < 8; ++bits) {
+        for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
+            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4;
+            ErhaiOskTarget want;
+            if (switchControl) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
+            else if (keyboard) want = {ERHAI_OSK_OFF, ERHAI_OSK_OFF};
+            else if (loginOrLocked) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_ON};
+            else if (touchKeyboard == ERHAI_TOUCH_FAILED) want = {ERHAI_OSK_ON, ERHAI_OSK_ON};
+            else want = {ERHAI_OSK_ON, ERHAI_OSK_OFF};
+            const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, loginOrLocked, touchKeyboard});
+            assert(target.touch == want.touch && target.system == want.system);
+        }
+    }
+}
+
+// The daemon starts the touch keyboard once, and only where it is wanted: after a failure the system does.
+static void testStart() {
+    ErhaiTouchKeyboard touch = ERHAI_TOUCH_ABSENT;
+    assert(!erhai_osk_starts_touch(&touch, false) && touch == ERHAI_TOUCH_ABSENT);
+    assert(erhai_osk_starts_touch(&touch, true) && touch == ERHAI_TOUCH_STARTING);
+    for (const auto state : {ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
+        touch = state;
+        assert(!erhai_osk_starts_touch(&touch, true) && touch == state);
     }
 }
 
@@ -86,6 +100,7 @@ static void testSystemKeyboard() {
 int main() {
     testDeviceClassification();
     testRules();
+    testStart();
     testSystemKeyboard();
     std::puts("osk policy PASS");
     return 0;

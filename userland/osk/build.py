@@ -41,7 +41,7 @@ def build(work):
         subprocess.run([signer, 'sign', '--config-file', '/dev/null', *options, '--entitlements-xml-file', rights, target], check=True)
 
     agent = root / 'usr/local/libexec/erhai-osk'
-    link('erhai-osk', agent)
+    link('erhai-osk', agent, 'AppKit')
     sign(agent, 'com.apple.private.accessibility.visuals', '--binary-identifier', 'org.erhai.osk')
     launch = root / 'Library/LaunchAgents/org.erhai.osk.plist'
     launch.parent.mkdir(parents=True, exist_ok=True)

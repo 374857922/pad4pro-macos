@@ -37,11 +37,25 @@ static inline bool erhai_osk_is_external_keyboard(bool builtIn,
     return !erhai_osk_streq(transport, "Virtual");
 }
 
+// ErhaiTouchKeyboard's application, as far as it has been heard of.
+enum ErhaiTouchKeyboard {
+    ERHAI_TOUCH_ABSENT,    // the system starts it only when a text first has the focus, so the daemon does
+    ERHAI_TOUCH_STARTING,
+    ERHAI_TOUCH_THERE,     // its HID device is
+    ERHAI_TOUCH_FAILED,    // until its device is there after all
+};
+
+static inline bool erhai_osk_starts_touch(enum ErhaiTouchKeyboard *touch, bool wanted) {
+    if (!wanted || *touch != ERHAI_TOUCH_ABSENT) return false;
+    *touch = ERHAI_TOUCH_STARTING;
+    return true;
+}
+
 typedef struct {
     bool switchControl;  // it draws a keyboard of its own
     bool keyboard;       // the cover's or an external one
     bool loginOrLocked;  // no input method runs there, the system's keyboard does
-    bool touchKeyboard;  // ErhaiTouchKeyboard's HID device is there: it can type
+    enum ErhaiTouchKeyboard touchKeyboard;
 } ErhaiOskFacts;
 
 enum ErhaiOskState { ERHAI_OSK_LEAVE, ERHAI_OSK_ON, ERHAI_OSK_OFF };
@@ -58,7 +72,8 @@ static inline ErhaiOskTarget erhai_osk_target(ErhaiOskFacts now) {
         target.touch = target.system = ERHAI_OSK_OFF;
     } else {
         if (!now.loginOrLocked) target.touch = ERHAI_OSK_ON;
-        target.system = !now.loginOrLocked && now.touchKeyboard ? ERHAI_OSK_OFF : ERHAI_OSK_ON;
+        // Not while ours is starting: the system's would stand on the desktop after every login.
+        target.system = now.loginOrLocked || now.touchKeyboard == ERHAI_TOUCH_FAILED ? ERHAI_OSK_ON : ERHAI_OSK_OFF;
     }
     return target;
 }
