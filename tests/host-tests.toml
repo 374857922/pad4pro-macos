@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # The host tests: tools/pr-check runs, at each commit of a pull request, every test whose paths (repository-relative
-# prefixes) the commit changes. "run" is a shell command run from the repository root with bash -e -o pipefail;
-# $OUT is a fresh empty directory. "needs" names environment variables the test reads, each one of the inputs
-# INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it keeps under
-# ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is set by a host
-# that has it, and elsewhere the test is skipped with a NOTE.
+# prefixes; a document only by its full name) the commit changes. "run" is a shell command run from the repository
+# root with bash -e -o pipefail; $OUT is a fresh empty directory. "needs" names environment variables the test reads,
+# each one of the inputs INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it
+# keeps under ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is
+# set by a host that has it, and elsewhere the test is skipped with a NOTE.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # llvm and Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev
@@ -996,7 +996,7 @@ run = "python3 tests/tools/test_apple_sdk.py"
 
 [[test]]
 name = "pr-check"
-paths = ["tests/tools/test_pr_check.py", "tools/pr-check"]
+paths = ["tests/tools/test_pr_check.py", "tools/pr-check", "CONTRIBUTING.en.md", "docs/contributing-examples.en.md", ".github/pull_request_template.md", ".github/review-prompt.md"]
 run = "python3 tests/tools/test_pr_check.py"
 
 [[test]]

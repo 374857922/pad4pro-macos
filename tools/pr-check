@@ -13,8 +13,8 @@ that may or may not be a defect, does not affect the exit status, and goes to th
 rewrite the commits and run it again until none is left. The host tests of tests/host-tests.toml that the commits
 touch run per commit in a temporary worktree; an input they need that is pinned in pins/ is fetched into
 ~/.cache/onepluspad-2pro-macos, and a NOTE line names a test skipped because this host lacks an input no public host
-can fetch. --release, for a version, adds the release gate (version, changelog, pending documentation), runs every host
-test once at HEAD instead, and fails on every skipped test.
+can fetch. --release, for a version, adds the release gate (version, changelog, pending documentation), runs each host
+test the range touches once, at HEAD, instead, and fails on every skipped test.
 
 The second form prints the prompt of the adversarial self-review: the rules of CONTRIBUTING.en.md, the prompt of
 .github/review-prompt.md, the pull request description, the CHECK lines, the commits and the diff. Give its whole
@@ -1239,17 +1239,23 @@ def fetch_input(rev, name, pin):
     return str(store)
 
 
+def touches(test, path):
+    """Whether a change of path can change the result of test: it lies under one of its paths, and a document or a licence
+    note only counts when they name it."""
+    return path in test['paths'] or path.startswith(tuple(test['paths'])) and not path.endswith(('.md', '.license'))
+
+
 def check_tests(commits, diffs, release):
-    # A pull request runs what each commit touches, at that commit; a release runs every test once, at the tree it ships.
+    # A pull request runs what each commit touches, at that commit; a release what they all touch, once, at the tree it ships.
     jobs, skipped, fetched = [], defaultdict(list), {}
     for rev, short, _ in commits[-1:] if release else commits:
         text = git('show', f'{rev}:tests/host-tests.toml', check=False)
         if text is None:
             continue
         table = tomllib.loads(text)
-        changed = {p for f in diffs[rev] for p in (f.old, f.new)}
+        changed = {p for r in (diffs if release else [rev]) for f in diffs[r] for p in (f.old, f.new)}
         for test in table.get('test', []):
-            if not release and not any(p.startswith(tuple(test['paths'])) for p in changed):
+            if not any(touches(test, p) for p in changed):
                 continue
             env, missing = {}, []
             for need in test.get('needs', []):
@@ -1276,7 +1282,7 @@ def check_tests(commits, diffs, release):
                 jobs.append((rev, short, test, env))
     for (name, missing, why), shorts in skipped.items():
         report('FAIL' if release else 'NOTE', 'tests', name, f'skipped at {", ".join(shorts)}: this host has no {why}; '
-               f'set {missing} to run it' + ('; a release runs every test' if release else ''))
+               f'set {missing} to run it' + ('; a release skips none' if release else ''))
     global tests_run
     tests_run = len(jobs)
     if not jobs:
