@@ -115,9 +115,40 @@ test_usb_power_wake(void)
 	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == 0);
 }
 
+/* The hall line: 0 closed, 1 open. */
+static void
+test_cover_wake(void)
+{
+	struct sm8750_pm_wake b;
+
+	/* Closed at the start: two open readings in a row. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_LID, true, true, 0u, true, 0u, false, 0u, false, 0u);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 1u, 0u, false, 0u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 1u, 0u, false, 0u) == SM8750_PM_WAKE_LID);
+	/* Open at the start: it stays asleep until the cover has closed and opens again. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_LID, true, true, 0u, true, 1u, false, 0u, false, 0u);
+	assert(b.src == SM8750_SRC_LID && !b.closed);
+	for (int i = 0; i < 4; i++) {
+		assert(sm8750_pm_wake_check(&b, true, 0u, 1u, 0u, false, 0u) == 0);
+	}
+	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, false, 0u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 1u, 0u, false, 0u) == 0);
+	assert(sm8750_pm_wake_check(&b, true, 0u, 1u, 0u, false, 0u) == SM8750_PM_WAKE_LID);
+	/* With the interrupt armed: one that comes as it is armed wakes nothing, closing neither, opening does. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_LID, true, true, 0u, true, 1u, false, 0u, false, 0u);
+	assert(!sm8750_pm_wake_cover(&b, 1u));
+	assert(!sm8750_pm_wake_cover(&b, 0u));
+	assert(sm8750_pm_wake_check(&b, true, 0u, !b.closed, 0u, false, 0u) == 0);
+	assert(sm8750_pm_wake_cover(&b, 1u));
+	/* No hall line: not a source. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_LID, true, true, 0u, false, 0u, false, 0u, false, 0u);
+	assert(b.src == 0u);
+}
+
 int
 main(void)
 {
+	test_cover_wake();
 	test_pon_known_and_kbd_latch_wake();
 	test_usb_power_wake();
 	test_lid_reopen_cancel_and_consume();

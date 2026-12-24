@@ -165,3 +165,4 @@ local/vm-preserve-transient-shared-cache-page-faults.patch
 local/arm64-wake-the-reader-of-the-ramoops-console-ring.patch
 local/arm64-let-a-driver-hold-a-wake-interrupt-line-while-awake.patch
 local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch
+local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch
