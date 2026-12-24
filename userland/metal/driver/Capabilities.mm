@@ -101,6 +101,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsSharedStorageTextures { return YES; }
 - (BOOL)supportsSharedStorageHeapResources { return YES; }
 - (BOOL)supportsNonPrivateDepthStencilTextures { return YES; }
+- (BOOL)supportsSeparateDepthStencil { return YES; }
 - (BOOL)supportsNonPrivateMSAATextures { return YES; }
 - (BOOL)supportsRenderToLinearTextures { return YES; }
 - (BOOL)supportsBufferWithIOSurface { return YES; }
