@@ -2114,7 +2114,7 @@ IOReturn opHfiSend(void *,uint8_t id,const uint32_t *payload,uint8_t dwords)
     TraceScope scope("hfiSend");
     return scope.end(g830.hfi.send(id,payload,dwords,nullptr));
 }
-IOReturn opCpStart(void *,uint32_t,uint16_t *step)
+IOReturn opCpStart(void *,uint16_t *step)
 {
     TraceScope scope("cpStart");
     Adreno830Failure f={};

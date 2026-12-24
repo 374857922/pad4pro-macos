@@ -775,6 +775,35 @@ static void recovery()
     CHECK(status==kIOReturnAborted && good.page->lost && good.submit(gq.handle,{{}},&value)==kIOReturnNotResponding);
 }
 
+/* The GPU stops with work on both rings. The job it stood in pays for it, not the desktop's, which could not interrupt that. */
+static void recoveryOfBoth()
+{
+    enum : unsigned {High=A830Rings::High,Low=A830Rings::Low};
+    Rig rig;
+    Client bad(rig,"bad"),good(rig,"good"),server(rig,"server",true);
+    const auto bq=bad.queue(),gq=good.queue(),sq=server.queue();
+    bad.submit(bq.handle,{{bad.ib(10)}});
+    good.submit(gq.handle,{{good.ib(20)}});
+    rig.hang_at=10;
+    rig.run();
+    server.submit(sq.handle,{{server.ib(1)}});
+    CHECK(!rig.step() && rig.onRing(High)==1 && rig.rings.current()==Low && rig.rings.overdue(now()+A830Rings::SwitchNs));
+    rig.recover(true);
+    CHECK(rig.rings.current()==High && bad.slot(bq.fault_slot)==1);
+    rig.run();
+    CHECK((rig.ran==Tags{1,20}) && !server.slot(sq.fault_slot) && !good.slot(gq.fault_slot));
+
+    /* No job stands on the ring that the CP does not get away from. */
+    rig.slow_switch=true;
+    server.submit(sq.handle,{{server.ib(2)}});
+    CHECK(!rig.step() && !rig.onRing(Low) && rig.rings.current()==Low);
+    rig.slow_switch=false;
+    rig.recover(true);
+    good.submit(gq.handle,{{good.ib(21)}});
+    rig.run();
+    CHECK((rig.ran==Tags{1,20,2,21}) && server.slot(sq.value_slot)==2 && !server.slot(sq.fault_slot) && !good.slot(gq.fault_slot));
+}
+
 /* The GPU is lost while the kernel waits for a write that is no longer its surface's newest. */
 static void lostWriters()
 {
@@ -824,6 +853,16 @@ static void asleep()
     rig.interrupt();
     rig.run();
     CHECK((rig.ran==Tags{1,2}));
+    /* It left the rest's ring behind. Nobody touches either before it runs again, and then it begins with the desktop's. */
+    CHECK(rig.rings.current()==A830Rings::Low && rig.rings.retired()==rig.rings.submitted());
+    rig.asleep=true;
+    rig.interrupt();
+    CHECK(!rig.rings.failed());
+    rig.asleep=false;
+    rig.restart();
+    a.submit(q.handle,{{a.ib(3)}});
+    rig.run();
+    CHECK((rig.ran==Tags{1,2,3}) && !rig.rings.failed());
 }
 
 /* A recovery begins while the job that hung still runs: what it reaches stays until the GPU stopped, and no longer. */
@@ -1003,7 +1042,7 @@ int main()
     std::setvbuf(stdout,nullptr,_IONBF,0);
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
     order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
-    recovery();lostWriters();asleep();recovering();refusals();clocks();switching();
+    recovery();recoveryOfBoth();lostWriters();asleep();recovering();refusals();clocks();switching();
     a830HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;
