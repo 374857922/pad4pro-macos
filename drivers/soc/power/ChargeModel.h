@@ -157,7 +157,9 @@ struct ChargeModel {
         // pump path's votes only once released (a suspension that outlived
         // the removal would stop the next charge).
         if (pendingOffline && w.lever == Icl) supply.iclTouched = false;
-        if (pendingOffline && w.lever == Icl && !result && w.value != Supply::suspendUA) supply.suspended = supply.vote = false;
+        if (pendingOffline && w.lever == Icl && !result && w.value != Supply::suspendUA) {
+            supply.suspended = false; supply.vote = Supply::NoVote;
+        }
         if (pendingOffline && w.lever == Pdo) supply.pdoTouched = false;
         if (pendingOffline && w.lever == Qc) supply.qcTouched = false;
     }
@@ -667,7 +669,7 @@ private:
             supply.ppsDirty = supply.ppsReverted = false;
             supply.ppsRevertTries = 0;
             // The revert released the buck input: nothing waits for it.
-            if (levers.same(Icl, Supply::releaseUA)) supply.suspended = supply.vote = false;
+            if (levers.same(Icl, Supply::releaseUA)) { supply.suspended = false; supply.vote = Supply::NoVote; }
             return true;
         }
         if (now < supply.ppsRevertAt) return false;

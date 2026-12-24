@@ -255,7 +255,7 @@ int main() {
         s.f.usb.vbusUV = 5000000; s.tick();
         assert(s.find(Icl, 1500000, at) > five && s.find(Fcc, 4000000, at) >= 0);
     }
-    { // Computer port: one AICL rerun, never ICL or PDO; not before APSD named it.
+    { // Computer port: one AICL rerun, never PDO; not before APSD named it. No ICL without the firmware's maximum.
         Sim s; s.f.usb.adapterType = 0; s.f.port.pd = false; s.f.port.pdos = 0;
         s.run(12000); assert(s.count(Aicl) == 0);
         s.f.usb.adapterType = 1; s.run(60000);
@@ -264,6 +264,30 @@ int main() {
         assert(c.count(Aicl) == 1 && c.count(Icl) == 0 && c.count(Pdo) == 0);
         Sim h; h.f.port.sink = false; h.run(20000);                    // the tablet is the host
         assert(h.mark() == 0);
+        // The firmware's maximum for the port, asked once and before AICL. It is gone with the attachment.
+        const auto port = [](Sim &p) {
+            p.dcp(); p.f.usb.adapterType = 1; p.f.usb.maxKnown = true; p.f.usb.maxUA = 900000; p.run(60000);
+            assert(p.count(Icl) == 1 && p.find(Icl, 900000) >= 0 && p.find(Icl, 900000) < p.find(Aicl, 0) && p.m.computerPort(p.f));
+        };
+        Sim p; port(p);
+        size_t at = p.mark(); p.f.usb.online = false; p.f.usb.vbusUV = 0; p.run(5000);
+        assert(p.find(Icl, Supply::releaseUA, at) >= 0 && !p.m.supply.vote);
+        at = p.mark(); p.dcp(); p.f.usb.online = true; p.f.usb.vbusUV = 5000000; p.run(60000);
+        assert(p.find(Icl, 900000, at) < 0);
+        // Named a charger later, or found to be a pump source that does not answer: the port's limit is released.
+        Sim n; port(n); at = n.mark(); n.f.usb.adapterType = 2; n.run(5000);
+        assert(n.find(Icl, Supply::releaseUA, at) >= 0 && !n.m.supply.vote);
+        Sim e; port(e); at = e.mark(); e.m.supply.pump.evidence = true; e.run(2000);
+        assert(e.find(Icl, Supply::releaseUA, at) >= 0 && !e.m.supply.vote);
+        // A sample without the maximum changes nothing. One that comes late has AICL run again, after the limit.
+        Sim l; port(l); at = l.mark(); l.f.usb.maxKnown = false; l.run(5000); l.f.usb.maxKnown = true; l.run(5000);
+        assert(l.find(Icl, 900000, at) < 0 && l.find(Icl, Supply::releaseUA, at) < 0);
+        Sim t; t.dcp(); t.f.usb.adapterType = 1; t.run(60000); assert(t.count(Aicl) == 1);
+        at = t.mark(); t.f.usb.maxKnown = true; t.f.usb.maxUA = 900000; t.run(5000);
+        assert(t.find(Icl, 900000, at) >= 0 && t.find(Aicl, 0, at) > t.find(Icl, 900000, at));
+        // A USB-C port that offers 3 A.
+        Sim u; port(u); at = u.mark(); u.f.usb.offerUA = 3000000; u.run(5000);
+        assert(u.find(Icl, 3000000, at) >= 0 && u.find(Icl, 900000, at) < 0);
     }
     { // Full above the cut-off at low current, recharge below the recharge voltage.
         Sim s; s.dcp(); s.tick();

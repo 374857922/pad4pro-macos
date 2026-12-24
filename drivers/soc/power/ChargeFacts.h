@@ -28,6 +28,7 @@ struct Facts {
         int32_t ibusUA = 0;          // USB property 3, USB_CURR_NOW
         uint32_t realType = 0, cid = 0; // USB property 11; OPLUS USB property 21, plug detection
         bool maxKnown = false, ppsMaxKnown = false;
+        uint32_t offerUA = 0;        // the source's USB-C current above the USB default: 1.5 A or 3 A
         uint32_t maxUA = 0;          // USB property 4, USB_CURR_MAX: the PMIC's maximum for the detected source
         uint32_t ppsMaxMa = 0;       // USB property 36, USB_GET_PPS_MAX_CURR: the source's PPS grant, mA
     } usb;

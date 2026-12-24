@@ -169,10 +169,10 @@ struct Supply {
     uint32_t caps = 0, adapter = ~0u;
     bool qcProbed = false;            // HVDCP detection was asked during this attachment
     uint64_t qcProbedAt = 0;
-    // Input votes of the pump path. They outlive a removal like the other
-    // ICL votes and are released once while offline.
+    // Input votes at 5 V. They outlive a removal like the other ICL votes
+    // and are released once while offline.
     bool suspended = false;           // the buck input may be suspended (ICL 0)
-    bool vote = false;                // the 5 V vote for a known pump source
+    enum Vote : uint8_t { NoVote, PumpVote, PortVote } vote = NoVote; // for a known pump source, for a computer port
     // The PPS revert (pps_revert) is owed from the first entry write until
     // it ran in full with VBUS back at 5 V, or offline. It outlives the
     // attachment and a charger service restart.
@@ -242,7 +242,7 @@ struct Supply {
             takenAt = 0;
             // The 5 V pump-source vote is released, not restored, on the way back.
             if (!iclTouched) { iclSaved = vote ? releaseUA : f.usb.iclUA; iclTouched = true; }
-            vote = false;
+            vote = NoVote;
         }
         reason = !s.online ? Offline : raisedPath() ? InUse : !allowed ? CellGate :
             !s.portKnown ? NoSourceList : !s.pd && !qcSource(s) ? NotPd : s.pd && !s.fixedUA ? NoFixedObject :
@@ -255,6 +255,19 @@ struct Supply {
     bool serialVote(const Facts &f) const {
         return path == Base && !iclTouched && !suspended && pump.answered &&
             f.usb.vbusUV >= PumpRoute::idleMinUV && f.usb.vbusUV <= PumpRoute::idleMaxUV;
+    }
+    // On a computer port (SDP) the firmware takes 500 mA, less than the
+    // tablet draws in use. The port gives what it offers over USB-C, or else
+    // the 900 mA the firmware names as its maximum.
+    static uint32_t portUA(const Facts &f) {
+        return f.usb.offerUA ? f.usb.offerUA : f.usb.maxKnown ? f.usb.maxUA : 0;
+    }
+    bool portVote(const Facts &f) const {
+        return path == Base && !iclTouched && !suspended && !pump.evidence && f.usb.adapterType == 1 &&
+            portUA(f) > standbyUA;
+    }
+    bool voteEnded(const Facts &f) const {
+        return vote == PortVote ? pump.evidence || f.usb.adapterType != 1 : vote && !pump.evidence;
     }
 
     // The input levers this path wants. Lowering to 5 V reverses raising:
@@ -289,7 +302,8 @@ struct Supply {
         if (qcTouched) p.qc = {true, defaultMv};
         if (iclTouched) p.icl = {true, pdoTouched || qcTouched ? standby() : iclSaved};
         else if (serialVote(f)) p.icl = {true, pumpSourceUA};
-        else if (vote && !pump.evidence) p.icl = {true, releaseUA};    // left from an earlier attachment
+        else if (portVote(f)) p.icl = {true, portUA(f)};
+        else if (voteEnded(f)) p.icl = {true, releaseUA};    // left from an earlier attachment or adapter type
         // Let the PMIC find what a weak non-PD port can carry, once per
         // attachment and adapter type, after APSD has named the type.
         p.aicl = !aiclDone && (serialVote(f) || (f.usb.adapterType && (s.computerPort || (s.portKnown && !s.pd))));
@@ -298,9 +312,13 @@ struct Supply {
     // After the levers moved: a finished return to 5 V releases the votes.
     void settle(const Facts &f, const Source &s, const Levers &l, uint32_t fixedMv, uint64_t now) {
         if (!s.online) return;
-        if (suspended && l.same(Icl, releaseUA)) { suspended = vote = false; aiclDone = false; }
-        if (vote && !pump.evidence && l.same(Icl, releaseUA)) vote = false;
-        if (serialVote(f)) vote = true;
+        if (suspended && l.same(Icl, releaseUA)) { suspended = false; vote = NoVote; aiclDone = false; }
+        if (voteEnded(f) && l.same(Icl, releaseUA)) vote = NoVote;
+        if (serialVote(f)) vote = PumpVote;
+        else if (portVote(f)) {
+            if (vote != PortVote) aiclDone = false;
+            vote = PortVote;
+        }
         if (raisedPath()) {
             if (!takenAt && l.same(contract().lever, raisedMv(fixedMv))) takenAt = now;
             return;
