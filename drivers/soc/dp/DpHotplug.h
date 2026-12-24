@@ -148,10 +148,11 @@ class DpHotplug {
         length = (size_t(bytes[126]) + 1) * kEdidBlockBytes;
       }
     }
-    if (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
-      bytes[127] = uint8_t(bytes[127] + bytes[126]);
-      bytes[126] = 0;
-      if (parseEdid(bytes, kEdidBlockBytes, edid) != EdidStatus::Ok) return DpHotplugStatus::BadEdid;
+    while (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
+      if (length == kEdidBlockBytes) return DpHotplugStatus::BadEdid;
+      length -= kEdidBlockBytes;
+      --bytes[126];
+      ++bytes[127];
     }
     return DpHotplugStatus::Active;
   }

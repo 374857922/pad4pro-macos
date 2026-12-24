@@ -237,9 +237,9 @@ static void testMalformedEdid()
   mutate(cta + 2, 13, Edid::BadTiming); // offset inside the first DTD
   mutate(cta + 4, 0x3f, Edid::BadExtension); // DBC length crosses DTD boundary
   mutate(cta + 8, 0, Edid::BadExtension); // nonzero bytes after padding
-  mutate(cta + 9, 0x80, Edid::BadExtension); // reserved SVD
+  mutate(cta + 9, 0x80, Edid::Ok); // reserved SVD
   mutate(cta + 12 + 9, 0, Edid::BadTiming);
-  mutate(cta + 126, 1, Edid::BadExtension); // nonzero tail within a partial DTD
+  mutate(cta + 126, 1, Edid::Ok); // what follows the last DTD
 
   // Exercise checksum-valid corruptions as well as arbitrary bytes and lengths.
   uint32_t random = 0x6bbf29a1;

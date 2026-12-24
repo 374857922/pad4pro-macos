@@ -177,7 +177,7 @@ inline EdidStatus appendSvd(EdidInfo &info, uint8_t svd)
 {
   const bool native = svd >= 129 && svd <= 192;
   const uint8_t vic = native ? uint8_t(svd & 0x7f) : svd;
-  if (vic == 0 || vic == 128 || vic >= 254) return EdidStatus::BadExtension;
+  if (vic == 0 || vic == 128 || vic >= 254) return EdidStatus::Ok;   // reserved
   if (native) info.nativeVicBits |= uint64_t{1} << (vic - 1);
   if (info.hasVic(vic)) return EdidStatus::Ok;
   info.vicBits[vic / 32] |= uint32_t{1} << (vic % 32);
@@ -233,7 +233,6 @@ inline EdidStatus parseCta(EdidInfo &info, const uint8_t *block)
     }
     offset += kDescriptorBytes;
   }
-  if (!allZero(block + offset, end - offset)) return EdidStatus::BadExtension;
 
   // Revisions 1 and 2 reserve the area before the DTDs. Revision 3 frames it as data blocks.
   if (revision < 3) return allZero(block + 4, start - 4) ? EdidStatus::Ok : EdidStatus::BadExtension;

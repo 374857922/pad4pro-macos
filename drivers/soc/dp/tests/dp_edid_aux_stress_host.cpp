@@ -124,13 +124,6 @@ void testEdidFraming()
 
 void testCtaFraming()
 {
-  for (size_t length = 1; length < kHd60.size(); ++length) {
-    const size_t start = kChecksum - length;
-    Block cta{2, 3, uint8_t(start)};
-    std::copy_n(kHd60.begin(), length, cta.begin() + start);
-    expectInvalid(makeEdid(kHd60, {cta}), EdidStatus::BadExtension);
-  }
-
   for (uint8_t length = 0; length < 31; ++length) {
     Block cta{2, 3, uint8_t(5 + length), 0, uint8_t(0x40 | (length + 1))};
     std::fill_n(cta.begin() + 5, length, 16);

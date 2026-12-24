@@ -105,6 +105,11 @@ void testBlocks()
   r.m.edid = makeEdid(kUhd60Rb, {Block{2, 3, 5, 0, 0x5f}});   // a data block past its end
   r.port(true);
   CHECK(r.run() == kUp && r.m.shown.count == 1);
+  r.port(false);
+  r.run();
+  r.m.edid = makeEdid(kUhd60Rb, {Block{2, 3, 6, 0, 0x41, 16}, Block{0x70, 0x12, 2, 3, 0, 0x7f}});   // the block before it still counts
+  r.port(true);
+  CHECK(r.run() == kUp && r.m.shown.count == 2);
 }
 
 // A dock that starts up: every word of the controller's but the sink's yes is followed by the same transfer.
