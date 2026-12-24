@@ -132,29 +132,6 @@ inline const Step *entry(int soc, int temp, int mv) {
     return &curve->steps[start(curve, mv)];
 }
 
-// The pumps' bus current by shell temperature: a row is left upward above heat, downward at or below cool, and a
-// session starts at the first row whose heat is not exceeded. Origin: OnePlusOSS cc463675855a,
-// charger/v2/strategy/oplus_strategy_cgcl.c (cgcl_strategy_get_index, cgcl_strategy_get_data).
-struct ShellRow { int cool, heat; unsigned ma; };
-// oplus-chg-export.dtsi (project 24976) general_strategy_data: 15, 12.6, 8 and 6 A of battery current through the 2:1
-// pumps (cp_curr_table of oplus_chg_vooc.c), and temperature_strategy_data of its pps_charge, which votes the bus current.
-static constexpr ShellRow svoocShell[] = {{0, 385, 7500}, {375, 395, 6300}, {385, 420, 4000}, {410, 440, 3000}};
-static constexpr ShellRow ppsShell[] = {
-    {0, 385, 7300}, {375, 405, 5000}, {395, 420, 4000}, {410, 430, 3500}, {420, 440, 2000},
-};
-template <unsigned N>
-unsigned shellLimit(const ShellRow (&rows)[N], unsigned &row, int temp) {
-    while (row + 1 < N && temp > rows[row].heat) row++;
-    while (row && temp <= rows[row].cool) row--;
-    return rows[row].ma;
-}
-// The temperature those rows go by: the shell's only while the cell is above 32 C and within 15 C of it, else the
-// cell's. Origin: the same commit, charger/v2/oplus_chg_comm.c (oplus_comm_check_shell_temp,
-// oplus_comm_override_by_shell_temp; their upper bound, a cell at 53 C, lies past the end of every session).
-inline int shellTemp(int cell, int shell) {
-    return cell > 320 && shell - cell < 150 && cell - shell < 150 ? shell : cell;
-}
-
 // The battery curve a SUPERVOOC adapter asks for (ASK_BAT_MODEL): six 7-bit
 // rows sent last row first. Origin: the same commit,
 // drivers/power/supply/sc8547a.c svooc_batt_sys_curve, from

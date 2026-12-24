@@ -35,8 +35,8 @@
 #include "ErhaiUsbss.h"
 #include "UsbssSwitch.h"
 
-// Sm8750Thermal: the last good reading of a thermistor by its name, with its uptime in ms; 0 or negative.
-extern "C" int sm8750_thermal_thermistor(const char *name, int32_t *milliC, uint64_t *atMs);
+// Sm8750Thermal: the last good reading of a connector thermistor by its name, with its uptime in ms; 0 or negative.
+extern "C" int sm8750_thermal_connector(const char *name, int32_t *milliC, uint64_t *atMs);
 // Kernel PSCI cpuidle exit-latency hold (sm8750_pm.c / sm8750_pm.h, matched with NativeUfs.cpp).
 extern "C" int sm8750_cpuidle_latency_hold(uint32_t max_exit_us);
 extern "C" void sm8750_cpuidle_latency_release(int handle);
@@ -56,7 +56,7 @@ using sm8750tlmm::kCtlPullUp;
 using Bus = sm8750tlmm::I2cBus;
 
 constexpr uint8_t kRxDataDone = 0x02;     // the RX status byte (0x2f) of the primary
-constexpr uint64_t kThermistorMaxAgeMs = 3000;    // three periods of Sm8750Thermal.cpp kXoPollTicks
+constexpr uint64_t kConnectorMaxAgeMs = 3000;     // Sm8750Thermal reads the thermistors about once a second
 constexpr uint32_t kSleepAckUs = 5000000;         // the answer to a sleep notification comes within this
 constexpr uint64_t kSleepRetryMs = 1100;          // a failed stop is over once the pumps' 1 s watchdog ran out
 constexpr uint32_t kTelemetryMs = 1000;
@@ -372,22 +372,14 @@ extern "C" int erhai_usbss_set_dp_mode(bool dp, bool usb, uint8_t orientation)
     return ret;
 }
 
-static int thermistor(const char *name, int *mc)
+int ErhaiPump::connectorTemp(unsigned which, int *mc)
 {
     int32_t milliC = 0;
     uint64_t at = 0;
-    const int ret = sm8750_thermal_thermistor(name, &milliC, &at);
-    if (ret) return ret;
-    if (uptimeMs() > at + kThermistorMaxAgeMs) return kENODATA;
-    *mc = milliC;
-    return 0;
-}
-
-int ErhaiPump::connectorTemp(unsigned which, int *mc)
-{
-    const int ret = thermistor(kConnectors[which & 1], mc);
+    int ret = sm8750_thermal_connector(kConnectors[which & 1], &milliC, &at);
+    if (!ret && uptimeMs() > at + kConnectorMaxAgeMs) ret = kENODATA;
     connectorResult[which & 1] = ret;
-    if (!ret) connectorMc[which & 1] = *mc;
+    if (!ret) *mc = connectorMc[which & 1] = milliC;
     return ret;
 }
 
@@ -426,7 +418,6 @@ Hardware ErhaiPump::hardware()
         },
         [](void *ctx, bool pump) { return static_cast<ErhaiPump *>(ctx)->routeDpdm(pump); },
         [](void *ctx, unsigned which, int *mc) { return static_cast<ErhaiPump *>(ctx)->connectorTemp(which, mc); },
-        [](void *, int *mc) { return thermistor("skin", mc); },
         [](void *) { return uptimeMs(); },
         // Drawn before the frame path from the kernel's generator; read_random is not called with interrupts masked.
         [](void *ctx) {

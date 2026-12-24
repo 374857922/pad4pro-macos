@@ -54,8 +54,8 @@ struct ChannelDesc {
 };
 
 constexpr ChannelDesc xo={"xo","xo-therm","xo",0x44,Gen::gen3,1360,200,Role::board};
-// sm8750-erhai.dts pmk8550_vadc channel@144: PM8550 (SID 1) skin NTC, set up as xo-therm. The charge pump's current
-// follows it; the stock zone on it (sys-therm-2, 60 C) skips GPU snapshots and cools nothing.
+// sm8750-erhai.dts pmk8550_vadc channel@144: PM8550 (SID 1) skin NTC, set up as xo-therm. Telemetry only: the stock
+// zone on it (sys-therm-2, 60 C) skips GPU snapshots and cools nothing.
 constexpr ChannelDesc skin={"skin","skin-therm","skin",0x144,Gen::gen3,1360,200,Role::board};
 constexpr uint16_t kDecimations[3] = {85, 340, 1360};
 constexpr uint32_t kSettleUs[16] = {15, 100, 200, 300, 400, 500, 600, 700, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000};

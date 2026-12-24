@@ -95,7 +95,6 @@ struct Sim {
     std::vector<Access> log;
     bool routed = false;
     int temps[2] = {30000, 30000};
-    int shellMc = 30000;        // 0: no reading
     uint64_t now = 1000, nextStep = 1000;
     uint16_t rnd = 0x2a55;
     int failChip = -2;          // NACK writes of this chip and register while set
@@ -146,7 +145,6 @@ struct Sim {
                 return 0;
             },
             [](void *c, unsigned which, int *mc) { *mc = of(c)->temps[which]; return 0; },
-            [](void *c, int *mc) { *mc = of(c)->shellMc; return of(c)->shellMc ? 0 : -61; },
             [](void *c) { return of(c)->now; },
             [](void *c) { return of(c)->rnd; }};
     }
@@ -1302,66 +1300,6 @@ void eightyWatts() {
     }
     printf("  80 W: 80/100 W models 73 to 4050 mV, then the 67 W ladder; 67 W unchanged\n");
 }
-
-// 32. The shell temperature's current rows (24976 general_strategy_data and the PPS temperature_strategy_data), warming
-// and cooling: a row ends above its upper bound and is left again only at its lower one.
-void shell() {
-    struct Row { int mc; unsigned code; };
-    {
-        Sim sim;
-        sim.in.gauge.temp = 340;
-        sim.deliver(0x4b, 73);
-        const auto expect = [&](unsigned code) {
-            sim.flow(500);
-            assert(msbFirst(sim.frame(svooc(AskCurrent))) == code);
-            sim.pump[0].ibusMa = sim.pump[1].ibusMa = int(code) * 50;
-            sim.flow(1000);
-            assert(sim.out.status.delivering && sim.s.rehandshakes == 0);
-        };
-        for (const Row &r : {Row{38500, 73}, Row{38600, 63}, Row{39500, 63}, Row{39600, 40}, Row{38600, 40},
-                             Row{38500, 63}, Row{37600, 63}, Row{37500, 73}, Row{42000, 40}, Row{42100, 30},
-                             Row{47000, 30}, Row{41100, 30}, Row{41000, 40}, Row{36000, 73}}) {
-            sim.shellMc = r.mc;
-            expect(r.code);
-        }
-        // The cell's temperature decides instead where the thermistor does not speak for the shell: a cell at or below
-        // 32 C, 15 C between them, no reading.
-        struct Pair { int cell, mc; unsigned code; };
-        for (const Pair &p : {Pair{321, 42100, 30}, Pair{320, 42100, 73}, Pair{340, 48900, 30}, Pair{340, 49000, 73},
-                              Pair{340, 0, 73}, Pair{396, 0, 40}, Pair{396, 38500, 61}}) {
-            sim.in.gauge.temp = p.cell;
-            sim.shellMc = p.mc;
-            expect(p.code);
-        }
-    }
-    {   // Opened warm, the first request is the source's ceiling: a new handshake raises it once the shell has cooled.
-        Sim sim;
-        sim.in.gauge.temp = 340;
-        sim.shellMc = 41000;
-        sim.deliver(0x4b, 40);
-        sim.shellMc = 38600;
-        sim.flow(500);
-        assert(sim.s.rehandshakes == 0);
-        sim.shellMc = 38500;
-        sim.flow(500);
-        assert(sim.s.rehandshakes == 1 && !strcmp(sim.s.lastRetry, "temperature-ceiling"));
-    }
-    {
-        Bench b;
-        b.sim.in.gauge.temp = 340;
-        b.open(5000);
-        b.run(30000);
-        for (const Row &r : {Row{40500, 5000}, Row{40600, 4000}, Row{42100, 3500}, Row{43100, 2000}, Row{42100, 2000},
-                             Row{42000, 3500}, Row{41000, 4000}, Row{39600, 4000}, Row{39500, 5000}}) {
-            b.sim.shellMc = r.mc;
-            b.run(1000);
-            assert(b.sim.out.status.ppsTargetMa == r.code && b.sim.in.want.ppsMa <= r.code);
-            b.run(20000);
-            assert(b.sim.out.status.end == PumpStatus::Running && b.total() <= int(r.code) + 100);
-        }
-    }
-    printf("  shell: SUPERVOOC 73/63/40/30, PPS 5/4/3.5/2 A, with their hysteresis; the cell's where it speaks for it\n");
-}
 }  // namespace
 
 int main() {
@@ -1396,6 +1334,5 @@ int main() {
     declinedAsk();
     suspendStatus();
     eightyWatts();
-    shell();
-    puts("pump session: 32 scenarios ok");
+    puts("pump session: 31 scenarios ok");
 }
