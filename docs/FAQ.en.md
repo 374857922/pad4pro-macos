@@ -174,13 +174,13 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 A stylus sends nothing to the screen until it gets a command from the tablet over Bluetooth. ErhaiPen, an application that runs once you log in, does this:
 
-1. The first time, attach the pen to the tablet. When the system asks whether Erhai Pen may use Bluetooth, allow it, then lift the pen off. For a pen that does not attach, keep it beside the tablet and open ErhaiPen once from Applications.
+1. The first time, attach the pen to the tablet, then lift it off. For a pen that does not attach, keep it beside the tablet and open ErhaiPen once from Applications.
 2. From then on the pen writes once you lift it off. While it is attached, the screen does not scan for a stylus.
 3. For another pen, repeat step 1.
 
-If it still does not write, run `erhai-pen status` in Terminal, without `sudo`. It lists every step from the Bluetooth permission to the screen receiving the pen; include all of its output when you open an issue. The common cases:
+If it still does not write, run `erhai-pen status` in Terminal, without `sudo`. It lists every step from the Bluetooth connection to the screen receiving the pen; include all of its output when you open an issue. The common cases:
 
-- `permission denied`: turn on Erhai Pen in System Settings > Privacy & Security > Bluetooth.
+- `bluetooth  off`: turn Bluetooth on in System Settings > Bluetooth.
 - `no command service`: the pen may have been paired again in another system. Forget it in System Settings > Bluetooth, then attach it once more and lift it off.
 - `firmware none` with `scan type 0`: the pen's model could not be read. Set the type with `erhai-pen on 3`; the number runs from 1 to 6, and if you are not sure, try them in turn. The setting is kept across restarts. `erhai-pen on` goes back to choosing automatically, and `erhai-pen off` turns the stylus off.
 

@@ -48,16 +48,14 @@ static const char *text(CFDictionaryRef state, CFStringRef key, char *out, size_
 }
 
 static void status(io_service_t touch) {
-    static const char *const permission[] = {"not asked yet", "restricted", "denied, allow ErhaiPen in Privacy & Security", "allowed"};
-    static const char *const radio[] = {"unknown", "resetting", "unsupported", "unauthorized", "off", "on"};
+    static const char *const radio[] = {"not used yet", "resetting", "unsupported", "unauthorized", "off", "on"};
     CFDictionaryRef state = CFPreferencesCopyAppValue(CFSTR("State"), APP);
     char a[512], b[512], name[2 * MAXCOMLEN + 1] = "";
     if (state) {
-        const unsigned allowed = (unsigned)number(CFDictionaryGetValue(state, CFSTR("Bluetooth")), 0);
         const unsigned power = (unsigned)number(CFDictionaryGetValue(state, CFSTR("Radio")), 0);
         proc_name(number(CFDictionaryGetValue(state, CFSTR("Process")), 0), name, sizeof(name));
         printf("app        %s\n", strcmp(name, "ErhaiPen") ? "not running, the next four lines are its last" : "running");
-        printf("bluetooth  permission %s; radio %s\n", permission[allowed & 3], power < 6 ? radio[power] : "unknown");
+        printf("bluetooth  %s\n", power < 6 ? radio[power] : "unknown");
         printf("pen        %s: %s\n", text(state, CFSTR("Name"), a, sizeof(a)), text(state, CFSTR("Stage"), b, sizeof(b)));
         printf("firmware   %s, scan type %d\n", text(state, CFSTR("Firmware"), a, sizeof(a)), preference(CFSTR("PenType"), 0));
         printf("commands   %d acknowledged; last error: %s\n", number(CFDictionaryGetValue(state, CFSTR("Acknowledged")), 0),

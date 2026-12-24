@@ -174,13 +174,13 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 手写笔要先经蓝牙收到平板的指令，才向屏幕发信号。登录后运行的应用 ErhaiPen 负责这一步：
 
-1. 第一次使用时，把笔吸附到平板上。系统询问是否允许 Erhai Pen 使用蓝牙，点“允许”，再取下笔。不能吸附的笔放在平板旁边，在“应用程序”里打开一次 ErhaiPen。
+1. 第一次使用时，把笔吸附到平板上，再取下。不能吸附的笔放在平板旁边，在“应用程序”里打开一次 ErhaiPen。
 2. 以后取下笔就能写。笔吸附在平板上时，屏幕不扫描手写笔。
 3. 换一支笔，重复第 1 步。
 
-还是写不出来时，在终端运行 `erhai-pen status`，不用 `sudo`。它列出从蓝牙授权到屏幕收到笔信号的每一步，提交 issue 时请附上全部输出。常见的几种：
+还是写不出来时，在终端运行 `erhai-pen status`，不用 `sudo`。它列出从蓝牙连接到屏幕收到笔信号的每一步，提交 issue 时请附上全部输出。常见的几种：
 
-- `permission denied`：在“系统设置 → 隐私与安全性 → 蓝牙”里打开 Erhai Pen。
+- `bluetooth  off`：在“系统设置 → 蓝牙”里打开蓝牙。
 - `no command service`：笔可能在另一个系统里重新配对过。在“系统设置 → 蓝牙”里忽略这支笔，再吸附一次并取下。
 - `firmware none` 且 `scan type 0`：没有读到笔的型号。用 `erhai-pen on 3` 指定类型，数字从 1 到 6，不确定时逐个试；设定会保留到下次开机之后。`erhai-pen on` 恢复自动选择，`erhai-pen off` 关闭手写笔。
 

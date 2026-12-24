@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Turns the pen on: connects to it over Bluetooth, sends the commands PenSession.h describes and sets the touch controller's scan
-// type. Bluetooth is first used once a pen was attached or the app is opened, so nobody without a pen is asked to allow it.
+// type. Bluetooth is first used once a pen was attached or the app is opened, so a tablet without a pen never looks for one.
 #import <AppKit/AppKit.h>
 #import <CoreBluetooth/CoreBluetooth.h>
 #include <IOKit/IOKitLib.h>
@@ -89,7 +89,7 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
     if (now) stage = now;
     if (error) failure = error.localizedDescription;
     [NSUserDefaults.standardUserDefaults setObject:@{
-        @"Process": @(getpid()), @"Bluetooth": @(CBManager.authorization), @"Radio": @(central.state), @"Stage": stage,
+        @"Process": @(getpid()), @"Radio": @(central.state), @"Stage": stage,
         @"Name": peer.name ?: @"", @"Firmware": @(session.firmware), @"Acknowledged": @(acknowledged), @"Error": failure ?: @"",
     } forKey:@"State"];
 }

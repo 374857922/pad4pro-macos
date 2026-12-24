@@ -31,8 +31,6 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Applications/ErhaiStatus.app/Contents/Resources/zh-Hant.lproj/Localizable.strings',
                     'Applications/ErhaiPen.app/Contents/Info.plist',
                     'Applications/ErhaiPen.app/Contents/_CodeSignature/CodeResources',
-                    'Applications/ErhaiPen.app/Contents/Resources/en.lproj/InfoPlist.strings',
-                    'Applications/ErhaiPen.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
                     'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
