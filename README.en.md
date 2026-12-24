@@ -77,7 +77,7 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Stylus | Writing with pressure and tilt; attach it once on [first use](docs/FAQ.en.md#what-if-the-stylus-does-not-write) and it connects by itself from then on; charges the stylus while it is attached to the tablet |
 | ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
-| ❌ | External displays | Video output is not yet supported |
+| ✅ | External displays | Picture over a USB-C cable or a dock, extended or mirrored, up to 4K at 60 Hz and 1440p at 144 Hz; with the keyboard cover closed and power connected, only the external display is used; sound through the display |
 
 ### Network and peripherals
 
@@ -86,7 +86,7 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
 | 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, only in Everyone mode with a 6-digit code; when the other device uses the same Apple Account, sign out on the tablet first |
-| 🟡 | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, class-compliant digital headsets and sound cards, serial devices) and wired iPhones, including 5 V OTG power and powered docks; plugging in some docks or wired keyboards and mice can trigger a hardware reset |
+| ✅ | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, class-compliant digital headsets and sound cards, serial devices) and wired iPhones, at USB 3 speed, with 5 V OTG power; on a powered dock the picture, the peripherals and charging work at once |
 
 ### Power
 
@@ -106,8 +106,6 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal; no administrator rights are needed |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
-
-**Roadmap**: external displays.
 
 ## Install
 

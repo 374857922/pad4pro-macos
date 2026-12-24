@@ -14,12 +14,13 @@
 #define kSm8750DpDisplayFunction "Sm8750DpDisplay"
 #define kSm8750DpDisplayVersion 1u
 
-// Boot argument sm8750-dp. The two tests run the whole path with no display: an open link, and a display made up for the client.
+// Boot argument sm8750-dp, on without it. The two tests run the whole path with no display: an open link, and a display made up for
+// the client.
 enum Sm8750DpMode : uint32_t { kSm8750DpOff = 0, kSm8750DpHotplug, kSm8750DpTest1440p60, kSm8750DpTest2160p60, kSm8750DpModes };
 #ifdef KERNEL
 inline Sm8750DpMode sm8750DpMode()
 {
-  uint32_t mode = kSm8750DpOff;
+  uint32_t mode = kSm8750DpHotplug;
   PE_parse_boot_argn("sm8750-dp", &mode, sizeof mode);
   return mode < kSm8750DpModes ? Sm8750DpMode(mode) : kSm8750DpOff;
 }

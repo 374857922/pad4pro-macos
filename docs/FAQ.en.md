@@ -67,7 +67,7 @@ Apps can be installed as arm64 downloads from their developers' websites, includ
 
 Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
 
-- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port. USB runs at USB 2 speed for now, so the first backup takes long, and some docks can trigger a hardware reset; see [known limitations](#what-does-not-work-and-what-are-the-limitations).
+- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port.
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
 - **When you need it**: “Update” on the tablet keeps the user data of macOS. “Reinstall macOS” and a fresh installation erase it; back up first.
 
@@ -104,18 +104,15 @@ Not available:
 - iCloud Advanced Data Protection, which depends on Apple's security chip (core iCloud services work; see [above](#can-i-use-the-app-store-and-icloud));
 - over-the-air system updates;
 - FileVault disk encryption;
-- x86 apps;
-- picture output to an external display.
+- x86 apps.
 
 Known limitations:
 
 - The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
-- Some USB-C docks and wired keyboards or mice can trigger a hardware reset (#13).
+- An external display runs at up to 4K at 60 Hz, not 4K at 120 Hz. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
-
-Planned, roughly in this order and without a committed version: external displays.
 
 ## Why does AirDrop fail between devices using the same Apple Account
 
