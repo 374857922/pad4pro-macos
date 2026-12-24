@@ -515,15 +515,21 @@ def update_images(store, first, writes, copies, commit, partition_bytes, destina
 # The volumes a system update replaces, by their slot in the main container (build_volumes.VOLUME): the System and Preboot
 # volumes. The Data and VM volumes, and any volume macOS added (its Update volume), stay as they are.
 SYSTEM_SLOTS = {0: 0x1, 2: 0x10}
+# The incompatible features of a volume that are known: linux-apfs-rw's APFS_SUPPORTED_INCOMPAT_MASK (apfs_raw.h). macOS turns
+# some on as a volume is used (dataless snapshots, preallocated extents), so an installed volume has others than a new one.
+KNOWN_INCOMPAT = 0x1ff
 
 
 def volumes_of(txn, tools):
-    """{slot: (role, UUID text, incompatible features)} of the volumes of a container's latest checkpoint."""
+    """{slot: (role, UUID text)} of the volumes of a container's latest checkpoint; one with an incompatible feature that is not
+    known is refused."""
     result = {}
     for index, _, _, apsb in txn.volumes():
+        if unknown := tools.u64(apsb, tools.APSB_INCOMPAT) & ~KNOWN_INCOMPAT:
+            raise ValueError(f'volume {index} of the system disk has incompatible features {unknown:#x}, which this '
+                             'version does not know; nothing was written')
         role, = struct.unpack_from('<H', apsb, tools.APSB_ROLE)
-        result[index] = (role, str(uuid.UUID(bytes=bytes(apsb[tools.APSB_UUID:tools.APSB_UUID + 16]))).upper(),
-                         tools.u64(apsb, tools.APSB_INCOMPAT))
+        result[index] = (role, str(uuid.UUID(bytes=bytes(apsb[tools.APSB_UUID:tools.APSB_UUID + 16]))).upper())
     return result
 
 
@@ -531,7 +537,7 @@ class SystemUpdate:
     """The installed system disk, read from its store on the macos partition through READ(partition blocks) -> {block: bytes},
     and the system disk of a bundle's store image IMAGE (None for a bundle that carries none), both of PAGES pages. The layout
     is checked on the disks themselves: the store's size and kind, the main container's size, and the volumes the update keeps
-    (Data, VM) the same volumes, in the same slots, of the same format; the System and Preboot volumes where it puts them."""
+    (Data, VM) the same volumes, in the same slots; the System and Preboot volumes where it puts them."""
 
     def __init__(self, read, pages, image=None):
         try:
