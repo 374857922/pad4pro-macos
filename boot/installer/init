@@ -20,12 +20,13 @@ exec </dev/console >/dev/console 2>&1
 # or one host command has run that long: installer-server marks as each command starts and ends, erhai-setup
 # (installer-mark) on every action and progress step, so a slow but working transfer never ends it. A session
 # a host has driven returns to fastboot, where the host can start again; an on-screen session left idle
-# restarts the tablet normally. A kernel hang is covered by the Gunyah watchdog when the platform exposes it.
+# restarts the tablet normally. A damaged partition table (tools/installer/boot_slot.py) holds the session open.
+# A kernel hang is covered by the Gunyah watchdog when the platform exposes it.
 installer-mark
 (
     while sleep 10; do
         read -r up _ </proc/uptime; read -r last </run/installer-active || last=
-        [ -z "$last" ] || [ "$((${up%.*} - last))" -lt "$SESSION_SECONDS" ] || break
+        [ -e /run/installer-hold ] || [ -z "$last" ] || [ "$((${up%.*} - last))" -lt "$SESSION_SECONDS" ] || break
     done
     sync
     if [ -e /run/installer-host ] || ! pidof erhai-installer-ui >/dev/null; then
@@ -79,6 +80,13 @@ echo 'Installer ACM' >"$g/configs/c.1/strings/0x409/configuration"
 echo 100 >"$g/configs/c.1/MaxPower"
 mkdir "$g/functions/acm.GS0"
 ln -s "$g/functions/acm.GS0" "$g/configs/c.1/acm.GS0"
+# Bind once the Type-C stack has registered the host: UCSI sets the cable orientation, and with it the USB-SS switch,
+# before it registers the partner. Switching it under a bound gadget drops the SuperSpeed link, so the host would see
+# the installer twice and lose the serial port it opened first. Without a cable there is no partner and no host.
+i=0
+until [ -e /sys/class/typec/port0-partner ] || [ "$i" -ge 15 ]; do
+    i=$((i+1)); sleep 1
+done
 set -- /sys/class/udc/*
 echo "${1##*/}" >"$g/UDC"
 # The host installer's channel. PID 1 stays here; a host that reconnects gets a fresh server. Raw framing (no

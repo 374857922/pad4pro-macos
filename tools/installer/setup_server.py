@@ -2,24 +2,32 @@
 """The main process of the installer on the tablet. It starts the touch interface, drives it with one JSON
 message a line (the interface holds every text; this side sends identifiers and numbers), joins Wi-Fi with erhai-net and
 runs the transaction chosen (tablet.TabletInstaller). The log is kept in memory and copied to
-EFI/erhai-installer/install.log once the ESP can be written."""
+EFI/erhai-installer/install.log once the ESP can be written. An HTTP proxy typed on the Wi-Fi screen carries
+every request of the session."""
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import re
+import socket
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.request
 
 import tablet
-from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, plan
+from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
+import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
 UI = '/bin/erhai-installer-ui'
 # Init returns the tablet to fastboot after a while without a mark: each user action and progress update makes one.
 MARK = '/bin/installer-mark'
+# installer-server leaves this once a computer has run a command in this session.
+HOST = '/run/installer-host'
 STEPS = {
     'install': ('check', 'partition', 'download', 'assemble', 'boot'),
     'reinstall-macos': ('check', 'partition', 'download', 'assemble', 'boot'),
@@ -31,7 +39,15 @@ NOMINAL_BYTES = dict(check=64 << 20, partition=1 << 30, download=13 * GIB, assem
 UPDATE_DOWNLOAD_BYTES = 2 * GIB
 WRITE_RATE = 300e6
 DOWNLOAD_RATE = 20e6
+# A 25 KB/s link (#428) delivers one of _get's 256 KiB reads in about 10 s: a shorter window reads 0 between them.
+RATE_WINDOW = 10
+# Under 2 s a step's span is mostly its first request's setup (name, TCP, TLS, then again after the redirect).
+RATE_MIN_SPAN = 2
 REBOOT_SECONDS = 10
+# host:port, the host a name, an IPv4 address or a bracketed IPv6 one.
+PROXY = re.compile(r'(?:http://)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})')
+# Linux sends a SYN at 0, 1 and 3 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): three tries.
+PROXY_TIMEOUT = 5
 
 
 class Log(io.TextIOBase):
@@ -51,6 +67,10 @@ class Log(io.TextIOBase):
             return ''.join(self.lines)
 
 
+def nominal_rate(name):
+    return DOWNLOAD_RATE if name == 'download' else WRITE_RATE
+
+
 class Progress:
     """Step states, byte counts and the remaining time of one transaction."""
 
@@ -60,6 +80,7 @@ class Progress:
         self.done = {name: 0 for name in self.steps}
         self.total = {name: totals.get(name, NOMINAL_BYTES.get(name, 1 << 20)) for name in self.steps}
         self.started = {}
+        self.samples = {}
         self.shown = 0
 
     def activate(self, name):
@@ -71,7 +92,9 @@ class Progress:
                 self.state[earlier] = 'done'
                 self.done[earlier] = self.total[earlier]
         self.state[name] = 'active'
-        self.started.setdefault(name, (time.monotonic(), self.done[name]))
+        if name not in self.started:
+            self.started[name] = (time.monotonic(), self.done[name])
+            self.samples[name] = [self.started[name]]
 
     def update(self, name, done, total):
         if name not in self.state:
@@ -81,6 +104,12 @@ class Progress:
         if total:
             self.total[name] = total
         self.done[name] = min(done, self.total[name])
+        now = time.monotonic()
+        samples = self.samples[name]
+        samples.append((now, self.done[name]))
+        # The first sample kept is the count at the start of any window rate() can still ask for.
+        while len(samples) > 1 and samples[1][0] <= now - RATE_WINDOW:
+            samples.pop(0)
 
     def finish(self):
         for name in self.steps:
@@ -88,25 +117,40 @@ class Progress:
             self.done[name] = self.total[name]
 
     def rate(self, name):
-        if name in self.started:
-            start, base = self.started[name]
-            elapsed = time.monotonic() - start
-            if elapsed > 2 and self.done[name] > base:
-                return (self.done[name] - base) / elapsed
-        return DOWNLOAD_RATE if name == 'download' else WRITE_RATE
+        """Bytes a second of a running step. The download's over the last RATE_WINDOW seconds up to now (or since it
+        began), so a stall or a slower network shows at once. The local steps report in a few coarse stages, minutes
+        apart: their average since they began, the nominal rate until they first move."""
+        if name not in self.started:
+            return None
+        now = time.monotonic()
+        began, at_start = self.started[name]
+        elapsed = now - began
+        if name != 'download':
+            return (self.done[name] - at_start) / elapsed if elapsed > 0 and self.done[name] > at_start else nominal_rate(name)
+        if elapsed < RATE_MIN_SPAN:
+            return None
+        start = max(now - RATE_WINDOW, began)
+        base = [done for at, done in self.samples[name] if at <= start][-1]
+        return (self.done[name] - base) / (now - start)
 
     def message(self):
         total = sum(self.total.values())
         # Totals become known as steps report them; what was shown is not taken back.
         self.shown = percent = max(self.shown, int(100 * sum(self.done.values()) / total) if total else 0)
-        eta = sum((self.total[n] - self.done[n]) / self.rate(n) for n in self.steps if self.state[n] != 'done')
+        eta = 0
         steps = []
         for name in self.steps:
-            step = dict(id=name, state=self.state[name])
-            if name == 'download' and self.state[name] == 'active':
-                step.update(done_bytes=self.done[name], total_bytes=self.total[name], rate_bps=int(self.rate(name)))
+            state = self.state[name]
+            step = dict(id=name, state=state)
+            if state != 'done':
+                # The running step at its measured rate, those not started at their nominal ones.
+                rate = self.rate(name) if state == 'active' else nominal_rate(name)
+                eta = eta + (self.total[name] - self.done[name]) / rate if eta is not None and rate else None
+            if name == 'download' and state == 'active':
+                step.update(done_bytes=self.done[name], total_bytes=self.total[name],
+                            rate_bps=None if rate is None else int(rate))
             steps.append(step)
-        return dict(screen='progress', percent=percent, eta_s=int(eta), steps=steps)
+        return dict(screen='progress', percent=percent, eta_s=None if eta is None else int(eta), steps=steps)
 
 
 class Server(tablet.Events):
@@ -123,6 +167,7 @@ class Server(tablet.Events):
         self.history = []
         self.mode = self.layout = None
         self.region = 'zh_CN'
+        self.account = {}
         self.lang = 'zh'
         self.worker = None
         self.progress = None
@@ -162,6 +207,8 @@ class Server(tablet.Events):
                 self.probe.connect()
                 self.esp = self.probe.read_esp()
                 self.esp_ready = bool(self.esp)
+                self.stopped = self.esp.get('state') or {}
+                self.region = self.stopped.get('region', self.region)
                 self.send(self.welcome())
             except Exception as error:
                 self.fail('check', error)
@@ -198,7 +245,7 @@ class Server(tablet.Events):
                 parts.append(['linux', gib(table.part('linux_rootfs').size + table.part('linux_data').size)])
             parts.append(['macos', gib(table.part(MACOS_NAME).size)])
             options.append(dict(id=name, parts=parts))
-        selected = self.layout if self.layout in names else names[0]
+        selected = next(name for name in (self.layout, self.stopped.get('layout'), names[0]) if name in names)
         return dict(screen='layouts', disk_gb=probe.table.sectors * 4096 // GIB, options=options, selected=selected,
                     region=self.region, regions=list(tablet.REGIONS))
 
@@ -235,20 +282,43 @@ class Server(tablet.Events):
             self.report(f'Wi-Fi scan failed: {error}')
         return networks
 
-    def connect(self, ssid, psk):
+    def connect(self, ssid, psk, proxy):
+        typed, proxy = proxy.strip(), PROXY.fullmatch(proxy.strip())
+        if typed and not (proxy and 1 <= int(proxy[2]) <= 65535):
+            self.send(self.wifi(error='proxy'))
+            return
+        self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
         self.send(self.wifi(connecting=ssid))
         try:
             self.erhai_net('connect', ssid, psk)
         except RuntimeError as error:
             reason = str(error).split()[0] if str(error).split() else 'timeout'
-            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'timeout') else 'timeout'))
+            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
             return
         except subprocess.TimeoutExpired:
             self.send(self.wifi(error='timeout'))
             return
+        if typed:
+            try:
+                socket.create_connection((proxy[1].strip('[]'), int(proxy[2])), timeout=PROXY_TIMEOUT).close()
+            except OSError as error:
+                self.report(f'HTTP proxy: {error}')
+                self.send(self.wifi(error='proxy'))
+                return
         # Back from the next screen shows the list, not the connection that has finished.
         self.history[-1] = self.wifi()
         self.send(self.confirm())
+
+    def use_proxy(self, url):
+        """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
+        for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+            if url:
+                os.environ[name] = url
+            else:
+                os.environ.pop(name, None)
+        # urlopen keeps the opener, and with it the proxies, it built at its first call.
+        urllib.request.install_opener(None)
+        self.report(f'HTTP proxy: {url or "none"}')
 
     def confirm(self):
         probe = self.probe
@@ -279,8 +349,8 @@ class Server(tablet.Events):
                     size = table.part(name).size + (table.part('linux_rootfs').size if system == 'linux' else 0)
                     sizes.append([system, size // GIB])
         progress = self.new_progress()
-        seconds = sum(progress.total[n] / progress.rate(n) for n in progress.steps)
-        return dict(screen='confirm', erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
+        seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
+        return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
                     reserved=self.reserved(layout))
 
     def reserved(self, layout):
@@ -293,6 +363,9 @@ class Server(tablet.Events):
             totals['boot'] = 200 << 20
         return Progress(STEPS[self.mode], totals)
 
+    def show_progress(self):
+        self.send(dict(self.progress.message(), mode=self.mode))
+
     # Events from the transaction (tablet.Events).
 
     def step(self, name):
@@ -300,10 +373,9 @@ class Server(tablet.Events):
         self.progress.activate(name)
         self.mark()
         self.flush_log()
-        self.send(self.progress.message())
+        self.show_progress()
 
     def transferred(self, name, done, total):
-        name = name if name == 'download' else ('assemble' if self.mode != 'update' else 'download')
         if name == 'assemble' and total:
             # The assembly counts its stages, not bytes: weigh them as the step's nominal bytes.
             done, total = NOMINAL_BYTES['assemble'] * done // total, NOMINAL_BYTES['assemble']
@@ -312,7 +384,7 @@ class Server(tablet.Events):
         if now - self.last_sent >= 0.5:
             self.last_sent = now
             self.mark()
-            self.send(self.progress.message())
+            self.show_progress()
 
     def flush_log(self):
         """Copy the log to the ESP once it holds the installer's directory."""
@@ -334,22 +406,28 @@ class Server(tablet.Events):
 
     def run(self):
         self.progress = self.new_progress()
-        self.send(self.progress.message())
+        self.show_progress()
         try:
+            need(not self.probe.path(HOST).exists(), 'A computer is working on this tablet over USB (tools/install). '
+                 'Finish there, or restart the tablet to install here')
             with contextlib.redirect_stdout(self.log):
                 options = dict(self.options, events=self)
                 options['layout'] = self.layout
                 options['region'] = self.region
+                if self.account:
+                    options['account'] = self.account
                 self.installer = self.make(self.mode, **options)
                 self.installer.run()
         except Exception as error:
             self.fail(self.active_step(), error)
             return
         self.progress.finish()
-        self.send(self.progress.message())
+        self.show_progress()
         self.flush_log()
-        # The interface sends reboot when its countdown ends or the button is pressed.
-        self.send(dict(screen='done', reboot_in=REBOOT_SECONDS, reserved=self.reserved(self.installer.args.layout)))
+        # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
+        unmarked = self.installer.boot_unmarked
+        self.send(dict(screen='done', mode=self.mode, reboot_in=0 if unmarked else REBOOT_SECONDS,
+                       reserved=self.reserved(self.installer.args.layout), unmarked=unmarked))
 
     def active_step(self):
         if self.progress is None:
@@ -384,6 +462,7 @@ class Server(tablet.Events):
             self.lang = action.get('value', self.lang)
         elif kind == 'mode':
             self.mode = action['value']
+            self.account = {}
             self.layout = None
             if self.mode in ('install', 'reinstall-macos'):
                 self.send(self.layouts())
@@ -392,14 +471,26 @@ class Server(tablet.Events):
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:
                 self.send(self.confirm())
-        elif kind == 'layout':
+        elif kind == 'layout' and screen == 'layouts':
             self.layout = action['id']
             self.region = action.get('region', self.region)
+            self.send(dict(screen='account', error=None))
+        elif kind in ('account', 'default_account') and screen == 'account':
+            self.account = {}
+            if kind == 'account':
+                user, password = action['user'], action['password']
+                fault = seed_settings.account_fault(user, password) or (password != action['confirm'] and 'password')
+                if fault:
+                    self.send(dict(screen='account', error=fault))
+                    return
+                self.account = dict(user=user, password=password)
+            # Back from the next screen shows the fields, not a fault that has been corrected.
+            self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
         elif kind == 'wifi_scan':
             self.send(self.wifi(networks=self.scan()))
         elif kind == 'wifi_connect':
-            self.connect(action['ssid'], action.get('psk', ''))
+            self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
@@ -445,7 +536,7 @@ def main():
         try:
             action = json.loads(line)
         except json.JSONDecodeError:
-            server.report('Unreadable message from the interface: ' + line.strip())
+            server.report('Unreadable message from the interface')
             continue
         server.handle(action)
     sys.exit(ui.wait())

@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 import tomllib
+import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-pen',
@@ -33,8 +35,7 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-                    'Library/LaunchAgents/org.erhai.osk.plist',
-                    'Library/LaunchAgents/org.erhai.status.plist')
+                    'Library/LaunchAgents/org.erhai.osk.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -49,6 +50,25 @@ def install_entries(directory, development=False):
             continue
         entries.append((p, 0o755 if rel in executables else 0o644))
     return entries
+
+
+def erhaistatus_pin():
+    """The pinned ErhaiStatus release: url, filename, sha256 and version."""
+    return tomllib.loads((PROJECT / 'pins/erhaistatus.lock.toml').read_text())['erhaistatus']
+
+
+def stage_erhaistatus(work, root, signer):
+    """The pinned release, unpacked into Applications and re-signed with Accessibility for the scroll-direction event
+    tap, granted by the signature as userland/bt-probe gets Bluetooth."""
+    app = root / 'Applications/ErhaiStatus.app'
+    shutil.rmtree(app, ignore_errors=True)
+    with zipfile.ZipFile(work / erhaistatus_pin()['filename']) as archive:
+        archive.extractall(root / 'Applications')
+    entitlements = work / 'ErhaiStatus.entitlements.plist'
+    entitlements.write_bytes(plistlib.dumps({'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']}))
+    (app / 'Contents/MacOS/ErhaiStatus').chmod(0o755)
+    subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--entitlements-xml-file', entitlements, app],
+                   check=True)
 
 
 def version():
@@ -67,6 +87,7 @@ def version():
             'sdam_header_value': board['boot']['stage0']['sdam_header_value'],
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
+        'erhaistatus': erhaistatus_pin(),
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -78,7 +99,7 @@ def version():
         PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'menubar', 'video-service')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
@@ -96,20 +117,24 @@ def _container_compile():
     cc = '/usr/lib/ccache/clang'
     ld = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
     signer = '/usr/local/bin/rcodesign'
-    for name, folder, src_file, frameworks in [
-        ('gop-shot', 'gop-shot', 'gop-shot.c', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
-        ('erhai-torch', 'torch', 'erhai-torch.c', ('CoreFoundation', 'IOKit')),
-        ('erhai-pen', 'stylus', 'erhai-pen.c', ('CoreFoundation', 'IOKit')),
-        ('erhai-bench', 'bench', 'erhai-bench.c', ('CoreFoundation', 'CoreGraphics', 'IOKit')),
+    for name, folder, src_files, frameworks in [
+        ('gop-shot', 'gop-shot', ('gop-shot.c', 'Decompress.m'),
+         ('CoreFoundation', 'CoreGraphics', 'ImageIO', 'Foundation', 'Metal')),
+        ('erhai-torch', 'torch', ('erhai-torch.c',), ('CoreFoundation', 'IOKit')),
+        ('erhai-pen', 'stylus', ('erhai-pen.c',), ('CoreFoundation', 'IOKit')),
+        ('erhai-bench', 'bench', ('erhai-bench.c',), ('CoreFoundation', 'CoreGraphics', 'IOKit')),
     ]:
         source = PROJECT / 'userland' / folder
-        obj = work / (name + '.o')
-        subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
-                        '-D_DARWIN_C_SOURCE', '-O2', '-I', source, '-c', source / src_file, '-o', obj], check=True)
+        objects = [work / (name + Path(src).suffix + '.o') for src in src_files]
+        for src, obj in zip(src_files, objects):
+            subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
+                            *(['-fobjc-arc'] if src.endswith('.m') else []),
+                            '-D_DARWIN_C_SOURCE', '-O2', '-I', source, '-c', source / src, '-o', obj], check=True)
         binary = root / 'usr/local/bin' / name
         subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
-                        '-syslibroot', sdk, '-o', binary, obj,
-                        *(v for f in frameworks for v in ('-framework', f)), '-lSystem'], check=True)
+                        '-syslibroot', sdk, '-o', binary, *objects,
+                        *(v for f in frameworks for v in ('-framework', f)), '-lSystem',
+                        *(['-lobjc'] if any(src.endswith('.m') for src in src_files) else [])], check=True)
         subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier',
                         'org.erhai.' + name, binary], check=True)
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
@@ -122,8 +147,7 @@ def _container_compile():
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/thermald/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
-    subprocess.run([sys.executable, PROJECT / 'userland/menubar/build.py', work], check=True,
-                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    stage_erhaistatus(work, root, signer)
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/video-service/build.py', work], check=True,
@@ -162,6 +186,9 @@ def artifacts(output, inputs, build, development=False):
             return root
         pc['evict'](cache_root, 'utilities', key)
     shutil.rmtree(root, ignore_errors=True)
+    # The container has no network: the pinned release is staged here.
+    pin = erhaistatus_pin()
+    build['stage_file'](pin, inputs, work / pin['filename'])
     build['graphics_compile'](output, inputs, 'utilities.py', build['container_image'](inputs, output))
     tar_tmp = work / 'install.tar.tmp'
     with tarfile.open(tar_tmp, 'w') as tar:

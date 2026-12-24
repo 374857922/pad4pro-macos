@@ -675,6 +675,34 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('kept.c', res.stdout)
             self.assertNotIn('gone.c', res.stdout)
 
+    def test_removing_a_test_with_the_header_it_imports_is_not_a_deleted_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            (repo / 'drivers/soc/a/tests').mkdir(parents=True)
+            for name in ('Gone', 'Kept'):
+                (repo / f'drivers/soc/a/{name}.h').write_text(spdx + f'static inline int {name.lower()}(void) {{ return 0; }}\n',
+                                                             encoding='utf-8')
+                (repo / f'drivers/soc/a/tests/{name.lower()}.m').write_text(
+                    spdx + f'#import "{name}.h"\nint main(void) {{ return {name.lower()}(); }}\n', encoding='utf-8')
+            run_entry(repo, 'cc drivers/soc/a/tests/gone.m', 'cc drivers/soc/a/tests/kept.m')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: two headers and their Objective-C tests')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            run_git(repo, 'rm', '-q', 'drivers/soc/a/Gone.h', 'drivers/soc/a/tests/gone.m')
+            message = ['-m', 'a: remove gone', '-m', 'Nothing imports Gone.h.']
+            run_git(repo, 'commit', '-q', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertNotIn('FAIL dead ', res.stdout)
+
+            # The test of a header that stays is still a deleted test.
+            run_git(repo, 'rm', '-q', 'drivers/soc/a/tests/kept.m')
+            run_git(repo, 'commit', '-q', '--amend', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL dead ', res.stdout)
+            self.assertIn('kept.m', res.stdout)
+            self.assertNotIn('gone.m', res.stdout)
+
     def test_removing_the_checks_of_removed_code_keeps_the_test(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_sample_repo(tmp)
@@ -789,6 +817,39 @@ class PrCheckTests(unittest.TestCase):
             self.assertIn('FAIL dead ', res.stdout)
             self.assertIn('test_kept.py', res.stdout)
             self.assertNotIn('test_gone.py', res.stdout)
+
+    def test_removing_a_module_with_its_tests_is_not_a_deleted_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            spdx = '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            for name in ('gone', 'kept'):
+                (repo / f'drivers/soc/{name}/tests').mkdir(parents=True)
+                (repo / f'drivers/soc/{name}/View.m').write_text(spdx + 'int view(void) { return 0; }\n', encoding='utf-8')
+                # Neither test names what it checks in a form the checker follows.
+                (repo / f'drivers/soc/{name}/tests/view_test.m').write_text(
+                    spdx + '#import "View.h"\nint main(void) { return view(); }\n', encoding='utf-8')
+                (repo / f'drivers/soc/{name}/tests/strings_test.py').write_text(
+                    '# SPDX-License-Identifier: BSD-2-Clause-Patent\nfrom pathlib import Path\n'
+                    "assert list(Path(__file__).resolve().parents[1].glob('*.m'))\n", encoding='utf-8')
+            run_entry(repo, *(f'cc drivers/soc/{name}/tests/view_test.m && python3 drivers/soc/{name}/tests/strings_test.py'
+                              for name in ('gone', 'kept')))
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'base: two modules and their tests')
+            run_git(repo, 'checkout', '-q', '-b', 'remove')
+            run_git(repo, 'rm', '-q', '-r', 'drivers/soc/gone')
+            message = ['-m', 'gone: remove the module', '-m', 'It moved to its own repository.']
+            run_git(repo, 'commit', '-q', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertNotIn('FAIL dead ', res.stdout)
+
+            # The tests of a module that stays are still deleted tests.
+            run_git(repo, 'rm', '-q', '-r', 'drivers/soc/kept/tests')
+            run_git(repo, 'commit', '-q', '--amend', *message)
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertIn('FAIL dead ', res.stdout)
+            self.assertIn('kept/tests/view_test.m', res.stdout)
+            self.assertIn('kept/tests/strings_test.py', res.stdout)
+            self.assertNotIn('gone/tests', res.stdout)
 
     def test_removing_a_test_nothing_runs_is_not_a_deleted_test(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -913,7 +974,7 @@ class PrCheckTests(unittest.TestCase):
                                               text=True).stdout.strip())
             repo = init_sample_repo(Path(tmp) / 'repo')
             run_git(repo, 'checkout', '-q', '-b', 'feat')
-            lock = repo / 'pins/metal2vulkan.lock.toml'
+            lock = repo / 'pins/mesa.lock.toml'
 
             def pin(commit, value):
                 lock.write_text('# SPDX-License-Identifier: BSD-2-Clause-Patent\n[source]\n'
@@ -922,15 +983,14 @@ class PrCheckTests(unittest.TestCase):
                                                     encoding='utf-8')
 
             (repo / 'tests').mkdir()
-            reader = 'commit=$(sed -n \'s/^commit = \\"\\\\(.*\\\\)\\"/\\\\1/p\' pins/metal2vulkan.lock.toml)\\n' \
-                     'test \\"$(git -C \\"$METAL2VULKAN_SOURCE\\" show $commit:value)\\" = \\"$(tail -1 pins/expected)\\"'
+            reader = 'commit=$(sed -n \'s/^commit = \\"\\\\(.*\\\\)\\"/\\\\1/p\' pins/mesa.lock.toml)\\n' \
+                     'test \\"$(git -C \\"$METAL_MESA_SOURCE\\" show $commit:value)\\" = \\"$(tail -1 pins/expected)\\"'
             # No [input] here: how an input is obtained is the checker's, which commit to fetch the tested commit's.
             (repo / 'tests/host-tests.toml').write_text(
                 '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
-                f'[[test]]\nname = "pinned"\npaths = ["pins/"]\nneeds = ["METAL2VULKAN_SOURCE"]\nrun = "{reader}"\n'
-                '[[test]]\nname = "apple"\npaths = ["pins/"]\nneeds = ["BUILD"]\nrun = "ls $BUILD"\n'
-                '[[test]]\nname = "mac"\npaths = ["pins/"]\nneeds = ["METAL_SDK"]\nrun = "ls $METAL_SDK"\n'
-                '[[test]]\nname = "unused"\npaths = ["x/"]\nneeds = ["METAL_SDK"]\nrun = "true"\n'
+                f'[[test]]\nname = "pinned"\npaths = ["pins/"]\nneeds = ["METAL_MESA_SOURCE"]\nrun = "{reader}"\n'
+                '[[test]]\nname = "apple"\npaths = ["pins/"]\nneeds = ["METAL_DRIVER"]\nrun = "ls $METAL_DRIVER"\n'
+                '[[test]]\nname = "unused"\npaths = ["x/"]\nneeds = ["METAL_DRIVER"]\nrun = "true"\n'
                 '[[test]]\nname = "undescribed"\npaths = ["x/"]\nneeds = ["NONE"]\nrun = "ls $NONE"\n',
                 encoding='utf-8')
             pin(commits[0], '42')
@@ -939,26 +999,24 @@ class PrCheckTests(unittest.TestCase):
             pin(commits[1], '43')
             run_git(repo, 'commit', '-q', '-a', '-m', 'pins: move to the next value')
             env = {**os.environ, 'XDG_CACHE_HOME': str(Path(tmp) / 'cache')}
-            for name in ('METAL2VULKAN_SOURCE', 'BUILD', 'METAL_SDK'):
+            for name in ('METAL_MESA_SOURCE', 'METAL_DRIVER'):
                 env.pop(name, None)
             res = self.run_check(repo, '--base', 'main', env=env)
-            self.assertTrue((Path(tmp) / 'cache/onepluspad-2pro-macos/METAL2VULKAN_SOURCE.git').is_dir())
+            self.assertTrue((Path(tmp) / 'cache/onepluspad-2pro-macos/METAL_MESA_SOURCE.git').is_dir())
             self.assertNotIn('pinned', res.stdout)
             self.assertIn('(2 host test runs)', res.stdout)
             self.assertIn('NOTE tests apple: skipped at', res.stdout)
-            self.assertIn('NOTE tests mac: skipped at', res.stdout)
-            self.assertIn('FAIL tests unused: needs METAL_SDK, but neither its run nor a script it names reads',
+            self.assertIn('FAIL tests unused: needs METAL_DRIVER, but neither its run nor a script it names reads',
                           res.stdout)
             self.assertIn('FAIL tests undescribed: needs NONE, which tools/pr-check does not describe', res.stdout)
 
             res = self.run_check(repo, '--base', 'main', '--release', env=env)
             self.assertIn('FAIL tests apple: skipped at', res.stdout)
-            self.assertIn('NOTE tests mac: skipped at', res.stdout)
 
             pin('f' * 40, '43')
             run_git(repo, 'commit', '-q', '-a', '--amend', '--no-edit')
             res = self.run_check(repo, '--base', 'main', env=env)
-            self.assertIn(f'FAIL tests {self.head(repo)}:METAL2VULKAN_SOURCE: cannot fetch the pinned input',
+            self.assertIn(f'FAIL tests {self.head(repo)}:METAL_MESA_SOURCE: cannot fetch the pinned input',
                           res.stdout)
 
     def head(self, repo):

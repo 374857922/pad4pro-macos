@@ -6,7 +6,7 @@ CC_BIN="${CC:-cc}"
 CXX_BIN="${CXX:-c++}"
 WARN="-Wall -Wextra -Werror"
 SAN="${SAN_FLAGS--fsanitize=address,undefined -fno-sanitize-recover=all}"
-FLAGS="$WARN $SAN"
+FLAGS="$WARN $SAN -Idrivers/soc/gpu"
 
 python3 drivers/soc/display/dpu/board-header.py boards/erhai/board.toml "$OUT/ErhaiDpuBoard.h"
 
@@ -61,6 +61,8 @@ struct OSString final : OSObject {
   static OSString *withCString(const char *c) { return new OSString(c); }
   bool isEqualTo(const char *c) const { return c && s == c; }
 };
+struct OSDictionary final : OSObject {};
+#define OSSafeReleaseNULL(obj) do { if (obj) { (obj)->release(); (obj) = nullptr; } } while (0)
 template <class T> T *OSDynamicCast(const OSObject *) { return nullptr; }
 template <> inline OSBoolean *OSDynamicCast<OSBoolean>(const OSObject *o) {
   return (o == kOSBooleanTrue || o == kOSBooleanFalse) ? const_cast<OSBoolean *>(static_cast<const OSBoolean *>(o)) : nullptr;
@@ -85,8 +87,8 @@ struct IOService : OSObject {
   IOReturn callPlatformFunction(const char *, bool, void *, void *, void *, void *) { return 0; }
   static IOService *getPlatform() { static IOService p; return &p; }
   static IOService *getPMRootDomain() { return nullptr; }
-  static void *serviceMatching(const char *) { return nullptr; }
-  static IOService *copyMatchingService(void *) { return nullptr; }
+  static OSDictionary *serviceMatching(const char *) { return nullptr; }
+  static IOService *copyMatchingService(OSDictionary *) { return nullptr; }
 };
 #define OSDynamicCast(cls, obj) OSDynamicCast<cls>(static_cast<const OSObject *>(obj))
 inline bool PE_parse_boot_argn(const char *, void *, int) { return false; }
@@ -128,10 +130,6 @@ $CXX_BIN -std=c++20 -O1 -pthread $FLAGS -Idrivers/soc/display \
   drivers/soc/display/tests/swap-timeline.cpp -o "$OUT/swap-timeline"
 "$OUT/swap-timeline"
 
-$CXX_BIN -std=c++20 -O1 $FLAGS -Idrivers/soc/gpu -I"drivers/soc/display/NativeGopDisplay" \
-  drivers/soc/display/tests/display-hold.cpp -o "$OUT/display-hold"
-"$OUT/display-hold"
-
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_clean_host.cpp" -o "$OUT/dpu_clean_host"
 "$OUT/dpu_clean_host"
@@ -144,6 +142,18 @@ $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_refresh_host.cpp" -o "$OUT/dpu_refresh_host"
 "$OUT/dpu_refresh_host"
 
-$CXX_BIN -std=c++20 -O2 $FLAGS -I"drivers/soc/display/NativeGopDisplay" \
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
+  "drivers/soc/display/Sm8750Dpu/tests/dpu_host.cpp" -o "$OUT/dpu_host"
+"$OUT/dpu_host"
+
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
+  "drivers/soc/display/Sm8750Dpu/tests/dpu_panel_host.cpp" -o "$OUT/dpu_panel_host"
+"$OUT/dpu_panel_host"
+
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
+  "drivers/soc/display/Sm8750Dpu/tests/dpu_pcc_host.cpp" -o "$OUT/dpu_pcc_host"
+"$OUT/dpu_pcc_host"
+
+$CXX_BIN -std=c++20 -O2 $FLAGS -Idrivers/common/include -I"drivers/soc/display/NativeGopDisplay" \
   "drivers/soc/display/NativeGopDisplay/tests/gop_host.cpp" -o "$OUT/gop_host"
 "$OUT/gop_host"

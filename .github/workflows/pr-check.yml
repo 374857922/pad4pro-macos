@@ -23,8 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu llvm \
-            mesa-vulkan-drivers libvulkan1 meson ninja-build bison flex python3-mako python3-yaml python3-packaging \
-            zlib1g-dev pkgconf
+            meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools
       - name: Fetch the base branch and its checker
         env:
           BASE: ${{ github.base_ref }}

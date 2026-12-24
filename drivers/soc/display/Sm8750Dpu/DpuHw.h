@@ -108,8 +108,8 @@ constexpr uint32_t kMisrFrameCount = 0x1u, kMisrEnable = 1u << 8, kMisrStatus = 
 
 // ------------------------------------------------------------------------------------------------------------------- DSPP
 // DSPP0..3 at 0x54000 + 0x2000 n (len 0x1800). PCC v6 at +0x1700, enable bit 0.
-// Qualcomm SDE groups coefficients by input R, G, B, with outputs R, G, B at +0/+4/+8 in each group.
-// See docs/drivers/dpu-m4-pcc-colour.md for the Linux CTM comparison and the signed 18-bit word evidence.
+// Qualcomm SDE groups coefficients by input R, G, B, with outputs R, G, B at +0/+4/+8 in each group
+// (verified on SM8750 DPU 12.0 silicon: +0x14 maps in-R to out-G and +0x1c maps in-G to out-R; signed 18-bit S3.15).
 // GC v2 at +0x17c0: enable bit 0, LUT swap +0x1c, indexed LUT uploads through REGDMA.
 constexpr uint32_t kDsppBase = 0x54000, kDsppStride = 0x2000;
 constexpr unsigned kDsppCount = 4;
@@ -168,5 +168,9 @@ constexpr uint32_t kDsiTimingWords[3] = {0x1e4, 0x1e8, 0x1ec};
 // ------------------------------------------------------------------------------------------------------- the panel's modes
 constexpr unsigned modeHtotal(const Mode &m) { return kPanelWidth + m.hfp + m.hsync + m.hbp; }
 constexpr unsigned modeVtotal(const Mode &m) { return kPanelHeight + m.vfp + m.vsync + m.vbp; }
+// What the scanout reads of the DRAM, kB/s over all its channels, as Linux votes it: dpu_plane.c _dpu_plane_calc_bw for a frame of
+// 4 bytes a pixel, and sm8750_perf_data's bw_inefficiency_factor. A compressed frame may compress nothing.
+constexpr uint32_t scanoutKbps(const Mode &m) { return uint32_t(uint64_t(kPanelWidth) * modeVtotal(m) * m.hz * 4 * 120 / 100 / 1000); }
+constexpr uint32_t kScanoutPeakKbps = 800000;   // of each channel: its min_dram_ib
 
 }  // namespace sm8750dpu

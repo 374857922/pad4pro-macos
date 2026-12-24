@@ -299,6 +299,15 @@ speaker_mix = [
     0x00000000, 0x00000000, 0x20000000, 0x20000000,
     0x00002000, 0x00002000, 0x00000000, 0x00000000,
 ]
+# Stereo source each playback PCM channel carries at a CGDisplayRotation angle (0 left, 1 right),
+# for the MFC input's FL (top-left), FR (top-right), LS (bottom-left), RS (bottom-right) corner
+# speakers: the Ubuntu speaker-rotation routes (FL/RL left, FR/RR right) against Speaker.conf's slot map.
+speaker_route = [
+    [0, 1, 0, 1],  # 0 degrees
+    [1, 1, 0, 0],  # 90
+    [1, 0, 1, 0],  # 180
+    [0, 0, 1, 1],  # 270
+]
 
 [power]
 battery_layout = "oplus"
@@ -596,18 +605,10 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
          ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
 
 [gpu]
-# GPU memory model (sm8750-gpu-mem): "paged" maps each buffer with one record and builds the
-# page tables on demand, so neither a fixed buffer pool nor a range table bounds the desktop.
-memory = "paged"
-# Paged mode's two budgets (sm8750-gpu-mem-cap-mib, sm8750-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap
+# What the GPU may hold (sm8750-gpu-mem-cap-mib, sm8750-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap
 # to 75% of physical RAM (leaving >= 2 GiB for XNU) across 8/12/16 GB SKUs; render_reserve_mib reserves memory for WindowServer.
 mapped_cap_mib = 0
 render_reserve_mib = 1536
-# GPU idle power management (sm8750-gpu-idle, sm8750-gpu-idle-ddr): mode 2 enables GMU slumber and drops
-# host DDR/CX/MX votes when idle. The 3392x2400@120 Hz dual-DSI panel needs a minimum DDR floor of level 8
-# while lit to avoid DPU scanout underruns; the driver's default slumber and rail floor (0x140) apply.
-idle_mode = 2
-idle_ddr_level = 8
 
 # 512 GB stock geometry; prepare-dualboot.py at the installer source pin. Where super ends, and userdata starts, is the
 # model's ([[variants]]). Existing userdata is deliberately not moved to a new alignment.
@@ -760,6 +761,12 @@ name = "bdwlan.elf"
 path = "opd2415/bdwlan.elf"
 size = 125264
 sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
+
+[boot]
+# The SoCs this board exists with, as (SMEM SoC id, revision): the root qcom,msm-id every erhai overlay of the stock dtbo has.
+# 0x26a SM8750, 0x27f SM8750P; bit 24 marks the part with the alternative thermal profile.
+socs = [[0x27f, 0x10000], [0x27f, 0x20000], [0x100027f, 0x10000], [0x100027f, 0x20000],
+        [0x26a, 0x10000], [0x26a, 0x20000], [0x100026a, 0x10000], [0x100026a, 0x20000]]
 
 [boot.stage0]
 # First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
