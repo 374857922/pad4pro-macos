@@ -850,7 +850,6 @@ void liveBack(LiveHost &h)
 const char *liveUp(LiveHost &h, int orientation)
 {
   h.sessions++;
-  if (!appleGone()) return "the last session's stack is still stopping";
   h.usb3 = orientation >= 0 && gPhy.on(kPhyUsb3, false, orientation == 1);
   note("host session %u: %s%s", h.sessions, h.usb3 ? orientation ? "USB 3, reverse" : "USB 3, normal" : "high speed: ",
        h.usb3 ? "" : orientation < 0 ? "no lanes for USB 3" : gPhy.failure);
@@ -910,7 +909,7 @@ enum class Start : uint8_t { host, failed, busy };   // failed: not again on thi
 Start hostStart(IOService *self, int vbus, int orientation)
 {
   using namespace sm8750usb;
-  if (!sharedDomain()) return Start::busy;
+  if (!sharedDomain() || !appleGone()) return Start::busy;   // XNU ends a terminate after 15 s at most
   traceBegin(vbus);
   traceStep(trace::kRelease);
   uint32_t st = dwc3Ask(kAskRelease, 2000);
@@ -1001,7 +1000,10 @@ void portThread(IOService *self)
       session.later(nowMs());
     }
     if (const auto display = __atomic_load_n(&gPort.display, __ATOMIC_ACQUIRE)) display(gPort.displayContext, &shown);
-    if (sleeping) self->acknowledgeSetPowerState();
+    if (sleeping) {
+      session.barred = false;   // a start that failed on the way to sleep says nothing about the connection
+      self->acknowledgeSetPowerState();
+    }
 
     if (!asleep && !sm8750_port_stale()) {
       const uint64_t now = nowMs();
