@@ -172,16 +172,17 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 ## What if the stylus does not write
 
-The touch controller does not scan for a stylus when the tablet starts. Turn that on once after every start, in Terminal and without `sudo`:
+A stylus sends nothing to the screen until it gets a command from the tablet over Bluetooth. ErhaiPen, an application that runs once you log in, does this:
 
-```sh
-erhai-pen on 3
-```
+1. The first time, attach the pen to the tablet. When the system asks whether Erhai Pen may use Bluetooth, allow it, then lift the pen off. For a pen that does not attach, keep it beside the tablet and open ErhaiPen once from Applications.
+2. From then on the pen writes once you lift it off. While it is attached, the screen does not scan for a stylus.
+3. For another pen, repeat step 1.
 
-`erhai-pen status` shows the current state and `erhai-pen off` turns it off. The number is the pen's type, from 1 to 6; if you are not sure, try them in turn. What users have reported:
+If it still does not write, run `erhai-pen status` in Terminal, without `sudo`. It lists every step from the Bluetooth permission to the screen receiving the pen; include all of its output when you open an issue. The common cases:
 
-- the OnePlus Pencil Pro and the OPPO Pencil 2 write with type 3;
-- the OnePlus Pencil (non-Pro), the OnePlus Stylo 2 and the OPPO Pencil 2 Pro do not write, or not reliably. Some of them were measured to send nothing to the screen until they get a command over Bluetooth, a step macOS does not have here yet (#245).
+- `permission denied`: turn on Erhai Pen in System Settings > Privacy & Security > Bluetooth.
+- `no command service`: the pen may have been paired again in another system. Forget it in System Settings > Bluetooth, then attach it once more and lift it off.
+- `firmware none` with `scan type 0`: the pen's model could not be read. Set the type with `erhai-pen on 3`; the number runs from 1 to 6, and if you are not sure, try them in turn. The setting is kept across restarts. `erhai-pen on` goes back to choosing automatically, and `erhai-pen off` turns the stylus off.
 
 ## How to check the version
 

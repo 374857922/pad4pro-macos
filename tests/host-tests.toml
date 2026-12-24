@@ -905,6 +905,11 @@ paths = ["userland/torch/"]
 run = "bash userland/torch/test-cli.sh --sanitize"
 
 [[test]]
+name = "pen-session"
+paths = ["userland/stylus/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/stylus/tests/pen_session.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "osk-policy"
 paths = ["userland/osk/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o $OUT/t && $OUT/t"

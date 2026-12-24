@@ -17,7 +17,7 @@ import zipfile
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bin/erhai-pen',
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
-            'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus',
+            'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus', 'Applications/ErhaiPen.app/Contents/MacOS/ErhaiPen',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
             'usr/local/libexec/erhai-osk', 'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
@@ -29,6 +29,10 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Applications/ErhaiStatus.app/Contents/Resources/en.lproj/Localizable.strings',
                     'Applications/ErhaiStatus.app/Contents/Resources/zh-Hans.lproj/Localizable.strings',
                     'Applications/ErhaiStatus.app/Contents/Resources/zh-Hant.lproj/Localizable.strings',
+                    'Applications/ErhaiPen.app/Contents/Info.plist',
+                    'Applications/ErhaiPen.app/Contents/_CodeSignature/CodeResources',
+                    'Applications/ErhaiPen.app/Contents/Resources/en.lproj/InfoPlist.strings',
+                    'Applications/ErhaiPen.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/Info.plist',
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
                     'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
@@ -36,7 +40,8 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-                    'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist')
+                    'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist',
+                    'Library/LaunchAgents/org.erhai.pen.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -146,6 +151,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/camera-extension/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/usb-shell/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/stylus/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/osk/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
