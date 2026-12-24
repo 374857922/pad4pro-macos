@@ -19,7 +19,7 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
-            'usr/local/libexec/erhai-osk', 'usr/local/libexec/erhai-thermald',
+            'usr/local/libexec/erhai-osk', 'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
@@ -36,7 +36,7 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-                    'Library/LaunchAgents/org.erhai.osk.plist')
+                    'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -97,7 +97,7 @@ def version():
         PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'panel-rate', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         PROJECT / 'drivers/common/include/Sm8750BoardServices.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
@@ -122,6 +122,7 @@ def _container_compile():
         ('erhai-torch', 'torch', ('erhai-torch.c',), ('CoreFoundation', 'IOKit')),
         ('erhai-pen', 'stylus', ('erhai-pen.c',), ('CoreFoundation', 'IOKit')),
         ('erhai-bench', 'bench', ('erhai-bench.c',), ('CoreFoundation', 'CoreGraphics', 'IOKit')),
+        ('erhai-panel-rate', 'panel-rate', ('erhai-panel-rate.c',), ('CoreFoundation', 'CoreGraphics', 'ColorSync')),
     ]:
         source = PROJECT / 'userland' / folder
         objects = [work / (name + Path(src).suffix + '.o') for src in src_files]
@@ -129,13 +130,17 @@ def _container_compile():
             subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
                             *(['-fobjc-arc'] if src.endswith('.m') else []),
                             '-D_DARWIN_C_SOURCE', '-O2', '-I', source, '-c', source / src, '-o', obj], check=True)
-        binary = root / 'usr/local/bin' / name
+        binary, = (root / path for path in BINARIES if path.endswith('/' + name))
+        binary.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([ld, '-arch', 'arm64e', '-platform_version', 'macos', '14.0', '26.1',
                         '-syslibroot', sdk, '-o', binary, *objects,
                         *(v for f in frameworks for v in ('-framework', f)), '-lSystem',
                         *(['-lobjc'] if any(src.endswith('.m') for src in src_files) else [])], check=True)
         subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier',
                         'org.erhai.' + name, binary], check=True)
+    agents = root / 'Library/LaunchAgents'
+    agents.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PROJECT / 'userland/panel-rate/org.erhai.panel-rate.plist', agents / 'org.erhai.panel-rate.plist')
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/camera-extension/build.py', work], check=True,

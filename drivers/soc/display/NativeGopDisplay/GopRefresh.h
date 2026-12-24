@@ -254,7 +254,8 @@ constexpr uint32_t packSwapWaitC(uint32_t lastCompleted, uint32_t options)
     return (lastCompleted & 0x00ffffffu) | ((options & 0x7fu) << 24) | (options & 0x80000000u);
 }
 
-// The timing elements list the preferred mode first; WindowServer starts a display it has no choice for in the one that scores highest.
+// The timing elements list the preferred mode first; the one that scores highest is what WindowServer starts a display in, before it
+// applies a stored choice or, without one, its own default: the highest rate (userland/panel-rate).
 constexpr uint32_t timingScore(uint32_t count, uint32_t place) { return 1000 + count - place; }
 
 // IOMobileFramebufferGetDigitalOutMode's block: the color and timing element a display runs in. With several timing elements WindowServer
