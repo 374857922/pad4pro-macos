@@ -68,8 +68,6 @@ constexpr uint32_t kPdPoweredOff = kPdPsr;
 // The bring-up polls (qmp_v456_configure_dp_phy): C_READY_STATUS bit 0, CMN_STATUS bit 0 then bit 1, DP_PHY STATUS bit 0 (and bit 1
 // once the lanes are configured, qmp_v4_configure_dp_phy).
 constexpr uint32_t kCReady = 1u << 0, kCmnFreqDone = 1u << 0, kCmnPllLocked = 1u << 1, kPhyTsyncDone = 1u << 0, kPhyReady = 1u << 1;
-// DP_COM (UsbHostHw.h offsets): RESET_OVRD_CTRL bits (qmp): DP PHY reset 0, its mux 1, USB3 PHY reset 2, its mux 3.
-constexpr uint32_t kOvrdDpReset = 1u << 0, kOvrdDpResetMux = 1u << 1, kOvrdUsbReset = 1u << 2, kOvrdUsbResetMux = 1u << 3;
 
 // --------------------------------------------------------------------------- the DPU's DP interfaces (msm catalog, dpu_kms.c)
 // INTF0 (+0x34000) is DP controller 0's stream interface, INTF3 (+0x37000) its MST pair; TOP0 interrupt bits 24/25 (INTF0 underrun /

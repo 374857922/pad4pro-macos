@@ -21,6 +21,9 @@ void sm8750_port_display(void (*pass)(void *context, const struct Sm8750PortDisp
 void sm8750_port_kick(void);
 // In a pass: whether the port changed since it began, so that waiting any longer is for nothing.
 bool sm8750_port_stale(void);
+// In a pass: what the display needs of the USB-C PHY it shares with USB 3, on or off. The PHY stays as it is while USB 3 runs beside
+// the display. False: it did not come up, or USB 3 runs on other pins.
+bool sm8750_port_phy(bool on, uint8_t lanes, uint8_t orientation);
 #ifdef __cplusplus
 }
 #endif

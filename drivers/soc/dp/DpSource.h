@@ -12,16 +12,12 @@
 
 namespace sm8750dp {
 
-enum class DpBlock : uint8_t { Gcc, Tcsr, DispCc, Qmp, Dp };   // 0x100000, 0xf207000, 0xaf00000, 0x88e8000, 0xaf54000
+enum class DpBlock : uint8_t { DispCc, Qmp, Dp };   // 0xaf00000, 0x88e8000, 0xaf54000
 
-// gcc-sm8750.c and tcsrcc-sm8750.c.
-constexpr uint32_t kPhyBcr = 0x50000, kPhyCommonBcr = 0x50008, kPhyGdsc = 0x50018, kPhyAuxClk = 0x39064, kPhyComAuxClk = 0x39068,
-                   kPhyPipeClk = 0x3906c, kUsb3ClkRef = 0x8;
-constexpr uint32_t kGdscCollapse = 1u << 0, kGdscHwControl = 1u << 1, kGdscSwOverride = 1u << 2, kGdscRetain = 1u << 11,
-                   kGdscPowerUpComplete = 1u << 16;   // the last in CFG_GDSCR, +4
+// dispcc-sm8750.c, its parent maps 8 and 5.
 constexpr uint32_t kClkEnable = 1u << 0, kClkOff = 1u << 31;
 constexpr uint32_t kRcgUpdate = 1u << 0, kRcgSource = 7u << 8, kRcgMode = 3u << 12, kRcgDivider = 0x1f, kRcgDualEdge = 2u << 12;
-constexpr uint32_t kRcgPhyLink = 1u << 8, kRcgPhyVcoDiv = 2u << 8;   // dispcc-sm8750.c parent maps 8 and 5
+constexpr uint32_t kRcgPhyLink = 1u << 8, kRcgPhyVcoDiv = 2u << 8;
 // The controller's blocks and the words DpHw.h does not name (dp_reg.h).
 constexpr uint32_t kAux = 0x200, kLink = 0x1000, kP0 = 0x2000;
 constexpr uint32_t kAuxPhyIntClear = 0x4c, kAuxPhyIntStatus = 0xbc;
@@ -39,15 +35,12 @@ constexpr uint32_t kLinkMvid = 0x10, kLinkNvid = 0x18, kLinkStart = 0x20, kLinkS
 constexpr uint32_t kMiscDepth = 7u << 5, kMisc8BitSynchronous = 0x21;
 constexpr uint32_t kP0DscDto = 0x7c, kP0WideBus = 1u << 4;
 // The PHY's words neither DpHw.h nor the tables name.
-constexpr uint32_t kComMode = 0x00, kComSwReset = 0x04, kComPowerDown = 0x08, kComSwi = 0x0c, kComTypec = 0x10, kComResetOverride = 0x1c;
-constexpr uint32_t kComResets = 0x3f;       // the DP, USB3 and USB4 halves, each with its mux
-constexpr uint32_t kComDpMode = 2, kComUsb3Mode = 1, kComUsb3Reset = kOvrdUsbReset | kOvrdUsbResetMux, kComDpReset = kOvrdDpReset | kOvrdDpResetMux;
 constexpr uint32_t kSerdesBiasEn = 0xdc, kSerdesResetSm = 0x118, kPhyAuxIntMask = 0x54, kPhyLaneCtl01 = 0x78, kPhyLaneCtl23 = 0x9c;
 constexpr uint32_t kQmpDpTx[] = {kQmpDpTxA, kQmpDpTxB}, kTxEmphasis = 0x0c, kTxDrive = 0x14, kTxBias = 0x54, kTxHighZ = 0x58, kTxPolarity = 0x5c;
 constexpr unsigned kAuxTries = 32, kAuxRetryUs = 500;   // drm_dp_helper.c drm_dp_dpcd_access, AUX_RETRY_INTERVAL
 
-// Hw supplies rd(DpBlock, offset), wr(DpBlock, offset, value), delayUs(us), sleepMs(ms), and wanted(): false once the sink this works
-// for is gone, which ends AUX retries.
+// Hw supplies rd(DpBlock, offset), wr(DpBlock, offset, value), delayUs(us), sleepMs(ms), phy(on, lanes, reverse), the PHY its DP half
+// can run on (sm8750_port_phy), and wanted(): false once the sink this works for is gone, which ends AUX retries.
 template <class Hw>
 class DpSource {
  public:
@@ -59,27 +52,27 @@ class DpSource {
   struct { uint32_t address, interrupts; } auxFault = {};   // the last transfer on this connection that never succeeded; 0: no answer at all
   const char *failure = nullptr;   // the last step that did not finish
 
-  // With MDSS and the PHY's rails up: the clocks AUX needs. usb3: two lanes stay the USB half's.
-  bool open(bool usb3, bool reverse)
+  // With MDSS up: the clocks and the PHY AUX needs. lanes: the connector's for the display, 4, or 2 beside USB 3's.
+  bool open(uint8_t lanes, bool reverse)
   {
-    usb3_ = usb3;
+    lanes_ = lanes;
     reverse_ = reverse;
     auxFault = {};
     failure = nullptr;
     wr(DpBlock::DispCc, kCcDpAuxRcg + kRcgCfg, 0);   // the crystal
-    if (!rcgUpdate(kCcDpAuxRcg) || !clockOn(DpBlock::DispCc, kCcDpAux)) return fail("AUX clock");
+    if (!rcgUpdate(kCcDpAuxRcg) || !clockOn(kCcDpAux)) return fail("AUX clock");
     open_ = true;
     return phyOn();
   }
 
-  // After linkOff(). The PHY's own clocks and power domain stay: USB shares them.
+  // After linkOff().
   void close()
   {
     if (!open_) return;
     wr(DpBlock::Dp, kAux + kAuxCtrl, rd(DpBlock::Dp, kAux + kAuxCtrl) & ~1u);
     phyOff();
     clockOff(kCcDpAux);
-    open_ = auxOn_ = false;
+    open_ = false;
   }
 
   // ------------------------------------------------------------------------------------------------------------------ AUX
@@ -111,7 +104,7 @@ class DpSource {
     if (linkOn_) {   // msm_dp_ctrl_reinitialize_mainlink
       mainlinkOff();
       linkClocksOff();
-      phyOff();
+      wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
       hw_.sleepMs(20);
     }
     link_ = {rateKhz, lanes};
@@ -196,13 +189,13 @@ class DpSource {
     controllerReset();
     linkClocksOff();
     phyOff();
-    auxOn_ = false;
   }
 
  private:
   Hw &hw_;
   uint32_t interrupts_ = 0;   // the last transfer's
-  bool usb3_ = false, reverse_ = false, open_ = false, auxOn_ = false, linkOn_ = false, pixelOn_ = false;
+  uint8_t lanes_ = 0;
+  bool reverse_ = false, open_ = false, auxOn_ = false, linkOn_ = false, pixelOn_ = false;
   DpLink link_{};
   uint32_t vcoDivKhz_ = 0;
 
@@ -228,10 +221,10 @@ class DpSource {
     wr(DpBlock::DispCc, rcg, rd(DpBlock::DispCc, rcg) | kRcgUpdate);
     return poll(DpBlock::DispCc, rcg, kRcgUpdate, 0, 500, 1);   // clk-rcg2.c update_config
   }
-  bool clockOn(DpBlock block, uint32_t branch)
+  bool clockOn(uint32_t branch)
   {
-    wr(block, branch, rd(block, branch) | kClkEnable);
-    return poll(block, branch, kClkOff, 0, 200, 1);   // clk-branch.c clk_branch_wait
+    wr(DpBlock::DispCc, branch, rd(DpBlock::DispCc, branch) | kClkEnable);
+    return poll(DpBlock::DispCc, branch, kClkOff, 0, 200, 1);   // clk-branch.c clk_branch_wait
   }
   void clockOff(uint32_t branch) { wr(DpBlock::DispCc, branch, rd(DpBlock::DispCc, branch) & ~kClkEnable); }
   bool linkClocksOn()
@@ -239,7 +232,7 @@ class DpSource {
     wr(DpBlock::DispCc, kCcDpLinkRcg + kRcgCfg,
        (rd(DpBlock::DispCc, kCcDpLinkRcg + kRcgCfg) & ~(kRcgSource | kRcgMode | kRcgDivider)) | kRcgPhyLink | 1);   // undivided
     linkOn_ = true;
-    return (rcgUpdate(kCcDpLinkRcg) && clockOn(DpBlock::DispCc, kCcDpLink) && clockOn(DpBlock::DispCc, kCcDpLinkIntf)) || fail("link clock");
+    return (rcgUpdate(kCcDpLinkRcg) && clockOn(kCcDpLink) && clockOn(kCcDpLinkIntf)) || fail("link clock");
   }
   void mainlinkOff() { wr(DpBlock::Dp, kLink + kLinkMainlinkCtrl, rd(DpBlock::Dp, kLink + kLinkMainlinkCtrl) & ~kMainlinkEnable); }
   void linkClocksOff()
@@ -262,7 +255,7 @@ class DpSource {
     wr(DpBlock::DispCc, kCcDpPixel0Rcg + kRcgCfg, (rd(DpBlock::DispCc, kCcDpPixel0Rcg + kRcgCfg) & ~(kRcgSource | kRcgMode)) |
                                                       kRcgPhyVcoDiv | (divided ? kRcgDualEdge : 0));
     pixelOn_ = true;
-    return rcgUpdate(kCcDpPixel0Rcg) && clockOn(DpBlock::DispCc, kCcDpPixel0);
+    return rcgUpdate(kCcDpPixel0Rcg) && clockOn(kCcDpPixel0);
   }
 
   // ------------------------------------------------------------------------------------------------------------ controller
@@ -349,8 +342,7 @@ class DpSource {
   }
 
   // ------------------------------------------------------------------------------------------------------------------- PHY
-  // msm_dp_display_host_init, then msm_dp_ctrl_phy_init: qmp_combo_com_init and qmp_v4_dp_aux_init. The whole PHY is reset: USB runs
-  // on its high-speed PHY with the UTMI clock in the PIPE clock's place, so nothing uses the other half.
+  // msm_dp_display_host_init, then msm_dp_ctrl_phy_init: qmp_combo_com_init, the port's, and qmp_v4_dp_aux_init.
   bool phyOn()
   {
     controllerReset();
@@ -362,28 +354,7 @@ class DpSource {
     hw_.delayUs(1000);
     wr(DpBlock::Dp, kAhbPhyCtrl, 0);
 
-    wr(DpBlock::Tcsr, kUsb3ClkRef, rd(DpBlock::Tcsr, kUsb3ClkRef) | 1);
-    wr(DpBlock::Gcc, kPhyGdsc, (rd(DpBlock::Gcc, kPhyGdsc) & ~(kGdscHwControl | kGdscSwOverride | kGdscCollapse)) | kGdscRetain);
-    if (!poll(DpBlock::Gcc, kPhyGdsc + 4, kGdscPowerUpComplete, kGdscPowerUpComplete, 1500, 1)) return fail("PHY power domain");
-    constexpr uint32_t kBcrs[] = {kPhyBcr, kPhyCommonBcr};
-    for (unsigned asserted = 2; asserted--;)
-      for (const uint32_t bcr : kBcrs) {
-        wr(DpBlock::Gcc, bcr, (rd(DpBlock::Gcc, bcr) & ~1u) | asserted);
-        rd(DpBlock::Gcc, bcr);
-        hw_.delayUs(1);
-      }
-    if (!clockOn(DpBlock::Gcc, kPhyAuxClk) || !clockOn(DpBlock::Gcc, kPhyComAuxClk)) return fail("PHY clocks");
-    wr(DpBlock::Gcc, kPhyPipeClk, rd(DpBlock::Gcc, kPhyPipeClk) | kClkEnable);
-
-    auto set = [&](uint32_t offset, uint32_t clear, uint32_t bits) { wr(DpBlock::Qmp, offset, (rd(DpBlock::Qmp, offset) & ~clear) | bits); };
-    set(kComPowerDown, 0, 1);
-    set(kComResetOverride, 0, kComResets);
-    wr(DpBlock::Qmp, kComTypec, 2u | (reverse_ ? 1 : 0));   // the port select by software
-    wr(DpBlock::Qmp, kComMode, kComDpMode | (usb3_ ? kComUsb3Mode : 0));
-    set(kComResetOverride, kComDpReset | (usb3_ ? kComUsb3Reset : 0), 0);
-    set(kComSwi, 3, 0);
-    set(kComSwReset, 1, 0);
-
+    if (!hw_.phy(true, lanes_, reverse_)) return fail("PHY");
     wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPwrdn | kPdPsr | kPdAux | kPdPll | kPdClamp);
     wr(DpBlock::Qmp, kQmpDpSerdes + kSerdesBiasEn, 0x17);
     for (const auto &entry : sm8750_dp_qmp_aux_dp_phy) wr(DpBlock::Qmp, kQmpDpPhy + entry.offset, entry.value);
@@ -391,10 +362,10 @@ class DpSource {
     auxOn_ = true;
     return true;
   }
-  // A PHY that did not come up, or that USB took down with itself, has no clock, and a write to it hangs the machine.
   void phyOff()
   {
-    if (!((rd(DpBlock::Gcc, kPhyAuxClk) | rd(DpBlock::Gcc, kPhyComAuxClk)) & kClkOff)) wr(DpBlock::Qmp, kQmpDpPhy + kDpPhyPdCtl, kPdPoweredOff);
+    hw_.phy(false, lanes_, reverse_);
+    auxOn_ = false;
   }
   void drive(const DpQmpPhySettings &s)   // qmp_v4_configure_dp_tx
   {

@@ -34,6 +34,7 @@ def main():
         "namespace erhaiusb {",
         "constexpr unsigned usbssPins[2] = {%d, %d};" % tuple(host["sbu_i2c_pins"]),
         f"constexpr uint8_t usbssAddress = {host['sbu_i2c_address']:#x};",
+        f"constexpr int orientationGpio = {host.get('orientation_gpio', -1)};   // high for the reverse; -1: none",
         f"constexpr uint16_t traceSdamPpid = {stage0['sdam_ppid']:#x};",
         f"constexpr uint8_t traceSdamOffset = {trace:#x};",
         f"constexpr uint16_t ponLogPpids[] = {{{', '.join(f'{v:#x}' for v in host['pon_log_ppids'])}}};",

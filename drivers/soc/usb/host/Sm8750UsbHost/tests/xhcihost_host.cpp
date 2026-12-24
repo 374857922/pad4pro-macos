@@ -30,6 +30,7 @@ struct Model {
   int csftrstReads = 0, haltReads = 0;
   bool deviceCanHalt = true;
   bool pipeClock = true;   // false: DCTL.CSFTRST never clears (no PIPE clock)
+  bool usb3Phy = false;    // it runs, and gives the PIPE clock when the UTMI clock is not in its place
   uint32_t qsGeneral = 0, qsHs = kQsUtmiOtgVbusValid | kQsSwSessvldSel | 0x10, qsSs = kQsLane0PwrPresent;
   // xHCI: running, as Apple's driver leaves it
   uint32_t cap[8] = {0x01100020, 0x02000140, 0x0, 0x0, 0x0220fe6d, 0x480, 0x440, 0x0};   // 2 ports, PPC 1
@@ -68,7 +69,7 @@ struct Model {
     if (pa == kDwc3 + kGusb3PipeCtl) return gusb3;
     if (pa == kDwc3 + kGevntSiz) return gevntsiz;
     if (pa == kDwc3 + kDctl) {
-      if ((dctl & kDctlCsftrst) && pipeClock && --csftrstReads <= 0) dctl &= ~kDctlCsftrst;
+      if ((dctl & kDctlCsftrst) && pipeClock && (usb3Phy || utmiAsPipeBits(qsGeneral)) && --csftrstReads <= 0) dctl &= ~kDctlCsftrst;
       return dctl;
     }
     if (pa == kDwc3 + kDsts) {
@@ -160,9 +161,9 @@ void testSwitch()
   // The firmware's device mode (RUN_STOP set, override on, SUSPHY set): to host.
   Model m;
   TestHal h{m};
-  const SwitchResult sw = hostSwitch(h);
+  const SwitchResult sw = hostSwitch(h, false);
   CHECK(sw.ok);
-  CHECK(sw.wasRunning && sw.devHalted && sw.csftrst && !sw.gctlReset && sw.overrideCleared && sw.utmiSelected && sw.hostMode);
+  CHECK(sw.wasRunning && sw.devHalted && sw.csftrst && !sw.gctlReset && sw.overrideCleared && sw.hostMode);
   CHECK(prtcap(m.gctl) == kPrtcapHost && (m.gsts & 3) == 1);
   CHECK((m.gctl & kGctlDsblClkGtng) && sw.clockGatingOff && (sw.now.gctl & kGctlDsblClkGtng));   // DWC_usb31 2.00a: STAR 4846132
   CHECK(!(m.gusb2 & (kGusb2PhySusphy | kGusb2PhyEnblslpm)) && (m.gusb2 & 0x1400) && !(m.gusb3 & kGusb3PipeSusphy));
@@ -209,7 +210,7 @@ void testSwitch()
   Model g;
   g.gctl |= kGctlDsblClkGtng;
   TestHal hg{g};
-  const SwitchResult sg = hostSwitch(hg);
+  const SwitchResult sg = hostSwitch(hg, false);
   CHECK(sg.ok && !sg.clockGatingOff && (g.gctl & kGctlDsblClkGtng));
   CHECK(backToDevice(hg, sg).ok && prtcap(g.gctl) == kPrtcapDevice && (g.gctl & kGctlDsblClkGtng));
   CHECK(needsClockGatingOff(0x33310000, 0x3230302a) && !needsClockGatingOff(0x33310000, 0x3139302a) &&
@@ -219,7 +220,7 @@ void testSwitch()
   Model o;
   o.gversion = 0x3138302a;
   TestHal ho{o};
-  const SwitchResult so = hostSwitch(ho);
+  const SwitchResult so = hostSwitch(ho, false);
   CHECK(so.ok && so.gctlReset && o.timeUs >= 150000 && !so.clockGatingOff && !(o.gctl & kGctlDsblClkGtng));   // not 2.00a
   CHECK(backToDevice(ho, so).gctlReset);
   CHECK(needsGctlSoftReset(0x5533290a, 0) && needsGctlSoftReset(0x33310000, 0x3138302a) && !needsGctlSoftReset(0x33310000, 0x3139302a) &&
@@ -228,13 +229,26 @@ void testSwitch()
   Model u;
   u.qsGeneral = kQsPipeUtmiClkSel | kQsPipe3PhystatusSw;
   TestHal hu{u};
-  CHECK(hostSwitch(hu).ok && u.glueStores == 2);
+  CHECK(hostSwitch(hu, false).ok && u.glueStores == 2);
+  // On the USB 3 PHY: its PIPE clock before the soft reset, and the UTMI clock back before anything else, so that the PHY may stop.
+  Model p;
+  p.qsGeneral = kUtmiAsPipe | 4;
+  p.gusb3 |= kGusb3PipeUxExitPx;
+  p.usb3Phy = true;
+  TestHal hp{p};
+  const SwitchResult sp = hostSwitch(hp, true);
+  CHECK(sp.ok && p.qsGeneral == 4 && !(p.gusb3 & (kGusb3PipeSusphy | kGusb3PipeUxExitPx)));
+  const size_t forward = p.stores.size();
+  CHECK(backToDevice(hp, sp).ok && p.stores[forward].first == kQscratch + kQsGeneralCfg && p.qsGeneral == (kUtmiAsPipe | 4) &&
+        p.gusb3 == sp.found.gusb3);
+  p.usb3Phy = false;
+  CHECK(hostSwitch(hp, false).ok && clean(p));
   // The firmware left the device controller stopped: no RUN_STOP store, the soft reset still.
   Model s;
   s.dctl = 0;
   s.dsts = kDstsDevCtrlHlt;
   TestHal hs{s};
-  const SwitchResult ss = hostSwitch(hs);
+  const SwitchResult ss = hostSwitch(hs, false);
   CHECK(ss.ok && !ss.wasRunning && ss.devHalted && ss.csftrst);
   CHECK(clean(s));
 }
@@ -245,19 +259,19 @@ void testGates()
   Model m;
   m.master = false;
   TestHal h{m};
-  const SwitchResult sw = hostSwitch(h);
+  const SwitchResult sw = hostSwitch(h, false);
   CHECK(!sw.ok && m.stores.empty() && std::strstr(sw.why, "not powered") != nullptr);
   CHECK(clean(m));
   // The sleep clock off (the glue's): the whole switch refuses (the gate reads all four branches).
   Model s;
   s.sleep = false;
   TestHal hs{s};
-  CHECK(!hostSwitch(hs).ok && s.stores.empty());
+  CHECK(!hostSwitch(hs, false).ok && s.stores.empty());
   // A clock that drops after the first stores: the switch stops before the glue store; the model sees no glue store off-clock.
   Model d;
   d.dropClockAfterStores = 2;   // GEVNTSIZ, DCTL (RUN_STOP off): then aggre off
   TestHal hd{d};
-  const SwitchResult sd = hostSwitch(hd);
+  const SwitchResult sd = hostSwitch(hd, false);
   CHECK(!sd.ok && std::strstr(sd.why, "K:7dffd78b342d") != nullptr);
   CHECK(d.glueStores == 0);
   bool offClockStore = false;
@@ -267,17 +281,17 @@ void testGates()
   Model i;
   i.gsnpsid = 0x12345678;
   TestHal hi{i};
-  CHECK(!hostSwitch(hi).ok && i.stores.empty());
+  CHECK(!hostSwitch(hi, false).ok && i.stores.empty());
   // No PIPE clock: the device soft reset never clears; reported, PRTCAPDIR not touched.
   Model n;
   n.pipeClock = false;
   TestHal hn{n};
-  const SwitchResult sn = hostSwitch(hn);
+  const SwitchResult sn = hostSwitch(hn, false);
   CHECK(!sn.ok && std::strstr(sn.why, "CSFTRST") != nullptr && prtcap(n.gctl) == kPrtcapDevice && n.xhciStores == 0);
   // The back path with the clocks off: nothing.
   Model b;
   TestHal hb{b};
-  const SwitchResult sb = hostSwitch(hb);
+  const SwitchResult sb = hostSwitch(hb, false);
   b.cfgNoc = false;
   const size_t before = b.stores.size();
   CHECK(!backToDevice(hb, sb).ok && b.stores.size() == before);
@@ -287,7 +301,7 @@ void testStop()
 {
   Model m;
   TestHal h{m};
-  const SwitchResult sw = hostSwitch(h);
+  const SwitchResult sw = hostSwitch(h, false);
   const Xhci x = readCaps(h);
   CHECK(sw.ok && x.sane && x.maxPorts == 2 && x.ppc && portscAt(x, 2) == kXhci + 0x20 + 0x410);
   CHECK(xhciStop(h, x).ok && (m.usbsts & kUsbStsHalted) && m.resets == 1);
@@ -297,7 +311,7 @@ void testStop()
   Model n;   // does not halt: reported, and no reset under a running controller
   n.xhciCanHalt = false;
   TestHal hn{n};
-  CHECK(hostSwitch(hn).ok);
+  CHECK(hostSwitch(hn, false).ok);
   CHECK(!xhciStop(hn, readCaps(hn)).ok && !n.resets && clean(n));
 
   Model z;
@@ -314,7 +328,7 @@ int main()
     Model m;
     m.deviceCanHalt = false;
     TestHal h{m};
-    const SwitchResult sw = hostSwitch(h);
+    const SwitchResult sw = hostSwitch(h, false);
     CHECK(!sw.ok && !sw.devHalted && m.glueStores == 0);
     CHECK(prtcap(m.gctl) == kPrtcapDevice && m.xhciStores == 0);
   }

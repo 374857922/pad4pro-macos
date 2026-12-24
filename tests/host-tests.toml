@@ -427,19 +427,23 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "dp-d6-handoff"
-paths = ["drivers/soc/dp/", "drivers/common/include/Sm8750DpClient.h", "drivers/common/include/Sm8750DpuOutput.h"]
+paths = ["drivers/soc/dp/", "drivers/soc/usb/host/Sm8750UsbHost/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/host/board-header.py", "drivers/common/include/Sm8750DpClient.h", "drivers/common/include/Sm8750DpuOutput.h"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
+python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include \
+  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -I"$OUT" drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "dp-edid-aux-stress"
-paths = ["drivers/soc/dp/"]
+paths = ["drivers/soc/dp/", "drivers/soc/usb/host/Sm8750UsbHost/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/host/board-header.py"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
+python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include \
+  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 

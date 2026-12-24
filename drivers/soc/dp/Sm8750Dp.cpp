@@ -10,7 +10,6 @@
 #include <Sm8750DpClient.h>
 #include <Sm8750MmVotes.h>
 #include <Sm8750UsbcPort.h>
-#include "CmdDb.h"
 #include "DpBoard.h"
 #include "DpOutput.h"
 #include "Sm8750RpmhVote.h"
@@ -35,12 +34,6 @@ struct Window {
     uintptr_t va = 0;
 };
 
-// The two supplies of the QMP PHY, Linux's qcom,sm8750-qmp-usb3-dp-phy vdda-pll and vdda-phy.
-struct Rail {
-    const char *name;
-    uint32_t mv, address = 0;
-};
-
 // DpOutput's Host.
 struct DpHost {
     IOService *volatile dpu = nullptr;
@@ -50,11 +43,10 @@ struct DpHost {
     void (*withdrawn)(IOService *) = nullptr;
     IOService *owner = nullptr;
     // DpBlock's order.
-    Window windows[5] = {{0x00100000, 0x51000}, {0x0f207000, 0x1000}, {0x0af00000, 0x9000}, {0x088e8000, 0x4000}, {0x0af54000, 0x3000}};
-    Rail rails[2] = {{"ldog3", 1200}, {"ldod2", 880}};
+    Window windows[3] = {{0x0af00000, 0x9000}, {0x088e8000, 0x4000}, {0x0af54000, 0x3000}};
     Sm8750MmArc mmcx = {};
     Sm8750MmVotes votes = {};
-    bool prepared = false, railsOn = false;
+    bool prepared = false;
 
     uint32_t rd(DpBlock block, uint32_t offset)
     {
@@ -69,6 +61,7 @@ struct DpHost {
     void delayUs(unsigned us) { us < 1000 ? IODelay(us) : IOSleep((us + 999) / 1000); }
     void sleepMs(unsigned ms) { IOSleep(ms); }
     bool wanted() { return !sm8750_port_stale(); }
+    bool phy(bool on, uint8_t lanes, bool reverse) { return sm8750_port_phy(on, lanes, reverse); }
 
     bool scanout(Sm8750DpuOutputOp op, const Sm8750DpuTiming *timing) { return request(op, timing) == kIOReturnSuccess; }
     // One wait, of a second at most: the panel may stay dark for long, and the port has a USB session to look after.
@@ -114,7 +107,7 @@ const Sm8750MmVotesOps kMmOps = {
     nullptr,
 };
 
-// Once: the register windows, and the RPMh addresses from AOP's command database.
+// Once: the register windows, and MMCX's levels from AOP's command database.
 bool DpHost::prepare()
 {
     for (Window &w : windows) {
@@ -132,8 +125,7 @@ bool DpHost::prepare()
     if (db) {
         const auto *words = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
         for (uint32_t i = 0; i < kCmdDbBytes / 4; ++i) reinterpret_cast<uint32_t *>(db)[i] = words[i];
-        for (Rail &r : rails) found &= sm8750_rpmh::cmdDbFind(db, kCmdDbBytes, r.name, &r.address) == 0;
-        found &= sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &mmcx) == 0;
+        found = sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &mmcx) == 0;
         IOFreeData(db, kCmdDbBytes);
     }
     OSSafeReleaseNULL(map);
@@ -145,21 +137,13 @@ bool DpHost::prepare()
     return found;
 }
 
-// MMCX, the controller's and DISPCC's domain, while the display runs; the PHY's two rails for good, USB's PHYs and others share them.
+// MMCX, the controller's and DISPCC's domain, while the display runs.
 bool DpHost::power(bool on)
 {
     if (on && !prepared && !(prepared = prepare())) return false;
     if (!prepared) return true;
     const uint32_t need[SM8750_MM_RESOURCES] = {0, on ? kMmcxNeed : 0, 0};
-    if (sm8750_mm_votes_update(&votes, 1u << SM8750_MM_MMCX, need)) return false;
-    for (const Rail &r : rails) {
-        if (railsOn || !on) break;
-        // qcom-rpmh-regulator.c: mode (7, high power), voltage, enable.
-        const sm8750_rpmh_cmd c[] = {{r.address + 8, 7, 1}, {r.address, r.mv, 1}, {r.address + 4, 1, 1}};
-        if (sm8750_rpmh_write_batch(0, c, 3)) return false;
-    }
-    railsOn |= on;
-    return true;
+    return !sm8750_mm_votes_update(&votes, 1u << SM8750_MM_MMCX, need);
 }
 
 const char *name(DpHotplugStatus status)

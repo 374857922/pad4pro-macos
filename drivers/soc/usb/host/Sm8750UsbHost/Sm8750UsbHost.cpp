@@ -20,11 +20,14 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
+#include "CmdDb.h"
+#include "ComboPhy.h"
 #include "HostTrace.h"
 #include "NubInterrupt.h"
 #include "PortNotification.h"
 #include "PortRole.h"
 #include "Sm8750Irq.h"
+#include "Sm8750RpmhVote.h"
 #include <Sm8750SpmiObserver.h>
 #include "Usbss.h"
 #include "UsbDomain.h"
@@ -159,19 +162,45 @@ struct KernelHal {
     return gdscOn(load(kGcc + kGccUsb30Gdsc)) && branchOn(load(kGcc + kGccUsb30Master)) && branchOn(load(kGcc + kGccUsb30Sleep)) &&
            branchOn(load(kGcc + kGccCfgNocUsb3Axi)) && branchOn(load(kGcc + kGccAggreUsb3Axi));
   }
+  // The combo PHY's supplies, Linux's vdda-pll and vdda-phy, voted once and for good: USB's high-speed PHY and others share them.
+  bool rails()
+  {
+    static bool on = false;
+    if (!on) on = voteRail("ldog3", 1200) && voteRail("ldod2", 880);
+    return on;
+  }
+
+ private:
+  static bool voteRail(const char *name, uint32_t mv);
 };
 KernelHal gHal;
+ComboPhy<KernelHal> gPhy(gHal);
 
-bool hostSwitchLogged(SwitchResult &sw)
+bool KernelHal::voteRail(const char *name, uint32_t mv)
 {
-  sw = hostSwitch(gHal);
+  constexpr uint64_t kCmdDb = 0x81c60000;   // AOP's command database
+  constexpr uint32_t kCmdDbBytes = 0x20000;
+  IODeviceMemory *memory = IODeviceMemory::withRange(kCmdDb, kCmdDbBytes);
+  IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+  OSSafeReleaseNULL(memory);
+  uint32_t address = 0;
+  const bool found = map && !sm8750_rpmh::cmdDbFind(reinterpret_cast<const uint8_t *>(map->getVirtualAddress()), kCmdDbBytes, name, &address);
+  OSSafeReleaseNULL(map);
+  // qcom-rpmh-regulator.c: mode (7, high power), voltage, enable.
+  const sm8750_rpmh_cmd c[] = {{address + 8, 7, 1}, {address, mv, 1}, {address + 4, 1, 1}};
+  return found && !sm8750_rpmh_write_batch(0, c, 3);
+}
+
+bool hostSwitchLogged(SwitchResult &sw, bool usb3)
+{
+  sw = hostSwitch(gHal, usb3);
   const CoreWords &f = sw.found, &n = sw.now;
   note("host switch: GSNPSID %08x GVERSION %08x; found GCTL %08x (PRTCAPDIR %u) DCTL %08x (run/stop %u, halted %u in %u us) GEVNTSIZ "
-       "%08x, override %u of 3, UTMI as PIPE %u; DCTL.CSFTRST %s in %u us, GCTL soft reset %s",
+       "%08x, override %u of 3, PIPE clock from %s; DCTL.CSFTRST %s in %u us, GCTL soft reset %s",
        sw.gsnpsid, sw.gversion, f.gctl, prtcap(f.gctl), f.dctl, sw.wasRunning, sw.devHalted, sw.haltUs, f.gevntsiz,
        unsigned((f.qsHs & sm8750hw::kQsUtmiOtgVbusValid) != 0) + unsigned((f.qsHs & sm8750hw::kQsSwSessvldSel) != 0) +
            unsigned((f.qsSs & sm8750hw::kQsLane0PwrPresent) != 0),
-       unsigned(utmiAsPipeBits(f.qsGeneral)), sw.csftrst ? "cleared" : "-", sw.csftrstUs, sw.gctlReset ? "pulsed 100 ms" : "not needed");
+       utmiAsPipeBits(n.qsGeneral) ? "UTMI" : "the USB 3 PHY", sw.csftrst ? "cleared" : "-", sw.csftrstUs, sw.gctlReset ? "pulsed 100 ms" : "not needed");
   note("host switch: now GCTL %08x (PRTCAPDIR %u) GSTS %08x (CURMOD %u after %u us) GUSB2PHYCFG %08x GUSB3PIPECTL %08x GUCTL %08x; "
        "QSCRATCH general %08x hs %08x ss %08x; %u stores (%u QSCRATCH, each after the clocks read on): %s",
        n.gctl, prtcap(n.gctl), n.gsts, n.gsts & 3u, sw.curmodUs, n.gusb2, n.gusb3, n.guctl, n.qsGeneral, n.qsHs, n.qsSs, sw.stores,
@@ -770,6 +799,7 @@ bool sharedDomain()
 // ---- the live host session (the switch's "host")
 struct LiveHost {
   bool active = false;
+  bool usb3 = false;   // on the combo PHY's USB 3 half as well
   SwitchResult sw;
   Xhci x;
   uint64_t start = 0;
@@ -778,14 +808,26 @@ struct LiveHost {
 };
 LiveHost gLive;
 
-// Host mode now: the switch, then Apple's xHCI on the nub. Null, or what did not work; the controller is stopped then.
-const char *liveUp(LiveHost &h)
+// The core in the device role on the UTMI clock, and then nothing needs the USB 3 PHY.
+void liveBack(LiveHost &h)
+{
+  if (h.sw.stores) deviceRole(h.sw);
+  gPhy.off(kPhyUsb3);
+  h.usb3 = false;
+}
+
+// Host mode now: the PHY, the switch, then Apple's xHCI on the nub. Null, or what did not work; the controller is stopped then.
+// orientation: the plug's when USB 3 may have two lanes; -1 without. High speed needs no PHY of ours, so it remains when that fails.
+const char *liveUp(LiveHost &h, int orientation)
 {
   h.sessions++;
   if (!appleGone()) return "the last session's stack is still stopping";
+  h.usb3 = orientation >= 0 && gPhy.on(kPhyUsb3, false, orientation == 1);
+  note("host session %u: %s%s", h.sessions, h.usb3 ? orientation ? "USB 3, reverse" : "USB 3, normal" : "high speed: ",
+       h.usb3 ? "" : orientation < 0 ? "no lanes for USB 3" : gPhy.failure);
   traceStep(trace::kSwitch);
-  if (!hostSwitchLogged(h.sw)) {
-    if (h.sw.stores) deviceRole(h.sw);
+  if (!hostSwitchLogged(h.sw, h.usb3)) {
+    liveBack(h);
     return "the role switch";
   }
   const char *failure = nullptr;
@@ -805,7 +847,7 @@ const char *liveUp(LiveHost &h)
     if (failure) appleDown(h.x);
   }
   if (failure) {
-    deviceRole(h.sw);
+    liveBack(h);
     return failure;
   }
   traceStep(trace::kAppleUp);
@@ -823,7 +865,7 @@ void liveDown(LiveHost &h)
   note("host session %u ends after %llu s", h.sessions, (unsigned long long)((nowMs() - h.start) / 1000));
   appleLine(h.x, "at the end");
   appleDown(h.x);
-  deviceRole(h.sw);
+  liveBack(h);
 }
 
 // The controller given back to Sm8750Dwc3. Whether the gadget runs again.
@@ -836,7 +878,7 @@ bool giveBack()
 
 // The controller borrowed from Sm8750Dwc3 and run as a host.
 enum class Start : uint8_t { host, failed, busy };   // failed: it went back; busy: Sm8750Dwc3 has it in the middle of something
-Start hostStart(IOService *self, int vbus)
+Start hostStart(IOService *self, int vbus, int orientation)
 {
   using namespace sm8750usb;
   if (!sharedDomain()) return Start::busy;
@@ -854,7 +896,7 @@ Start hostStart(IOService *self, int vbus)
   const char *failure = handoffCoreFree(true, st) ? nullptr : handoffStateName(st);
   if (!failure) {
     traceStep(trace::kReleased);
-    failure = liveUp(gLive);
+    failure = liveUp(gLive, orientation);
   }
   if (!failure) return Start::host;
   const char *role = giveBack() ? "device" : "no role";
@@ -872,6 +914,16 @@ bool hostStop(IOService *self, const char *end)
   return gLive.returned;
 }
 
+// The plug's side for USB 3's two lanes: 0, 1, or -1 when a display has all four or nobody knows. The firmware tells it with an
+// alternate mode only; the PMIC's pin says it for any plug.
+int usb3Orientation(const PortPins &pins)
+{
+  const uint8_t lanes = pins.displayLanes();
+  if (lanes) return lanes == 4 ? -1 : pins.now.orientation;
+  if (erhaiusb::orientationGpio < 0) return -1;
+  return int(load(sm8750hw::kTlmm + 0x1000ull * unsigned(erhaiusb::orientationGpio) + 4) & 1);
+}
+
 // What the port's facts say, in the log and the registry when it changed.
 void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortPins &pins, bool hosting)
 {
@@ -884,7 +936,8 @@ void portLine(IOService *self, const sm8750ucsi::ConnectorStatus *s, const PortP
              s->partnerFlags & kPartnerFlagAltMode ? " (alt mode)" : "", s->provider ? "we source" : "we sink", powerModeName(s->powerMode));
   if (pins.now.pin) snprintf(display, sizeof display, ", DisplayPort pin %c%s", '@' + (pins.now.pin & 7), pins.hpd ? ", HPD" : "");
   snprintf(line, sizeof line, "%s; pins: %s%s%s; controller: %s", partner, muxName(pins.now.mux),
-           pins.now.orientation == 0 ? ", normal" : pins.now.orientation == 1 ? ", reverse" : "", display, hosting ? "host" : "device");
+           pins.now.orientation == 0 ? ", normal" : pins.now.orientation == 1 ? ", reverse" : "", display,
+           !hosting ? "device" : gLive.usb3 ? "USB 3 host" : "high-speed host");
   if (!strcmp(line, last)) return;
   strlcpy(last, line, sizeof last);
   note("port: %s", line);
@@ -921,6 +974,11 @@ void portThread(IOService *self)
       sbu = aux;
     }
     if (answer) sm8750_port_done();
+    // A display on lanes a USB 3 session has, or on the other side of the plug: the session ends first, and begins again without them.
+    if (gLive.usb3 && shown.awake && shown.lanes && !gPhy.fits(shown.lanes == 4, shown.orientation == 1)) {
+      session.done(PortSession::Step::stop, hostStop(self, "the display's lanes"));
+      session.later(nowMs());
+    }
     if (const auto display = __atomic_load_n(&gPort.display, __ATOMIC_ACQUIRE)) display(gPort.displayContext, &shown);
     if (sleeping) self->acknowledgeSetPowerState();
 
@@ -934,7 +992,7 @@ void portThread(IOService *self)
       const uint32_t presence = usbc ? usbc->read() : 0;
       const PortSession::Step step = hostable ? session.step(status, usbc ? &presence : nullptr, now) : PortSession::Step::none;
       if (step == PortSession::Step::start) {
-        const Start started = hostStart(self, status ? int(status->provider) : -1);
+        const Start started = hostStart(self, status ? int(status->provider) : -1, usb3Orientation(pins));
         if (started == Start::busy) session.later(nowMs() + 2000);
         else session.done(step, started == Start::host);
       } else if (step == PortSession::Step::stop) {
@@ -980,6 +1038,13 @@ void sm8750_port_display(void (*pass)(void *context, const Sm8750PortDisplay *po
 }
 void sm8750_port_kick() { portKick(false); }
 bool sm8750_port_stale() { return __atomic_load_n(&gPort.stale, __ATOMIC_ACQUIRE); }
+bool sm8750_port_phy(bool on, uint8_t lanes, uint8_t orientation)
+{
+  if (!on) gPhy.off(kPhyDisplay);
+  else if (!gPhy.on(kPhyDisplay, lanes == 4, orientation == 1)) note("the display's PHY: %s", gPhy.failure);
+  else return true;
+  return !on;
+}
 
 // The platform's halt/restart and panic actions (IOPlatformActions.cpp; the property's number is the priority): an orderly halt or
 // restart, or a panic, during a loan is marked in the trace before the reset, so the next boot tells them from a reset of its own.

@@ -365,7 +365,7 @@ void testPhyUnclocked()
 
   Rig r;
   r.m.domainStuck = true;
-  for (const uint32_t branch : {kPhyAuxClk, kPhyComAuxClk}) r.m.reg(DpBlock::Gcc, branch) = kClkEnable;   // as USB has them
+  for (const uint32_t branch : {sm8750hw::kGccUsb3PhyAux, sm8750hw::kGccUsb3PhyComAux}) r.m.gcc(branch) = 1;   // as USB has them
   r.port(true);
   CHECK((r.run() == Log{"hold", "power", "power off", "release"}) && r.out.source().failure);
   r.m.off();
@@ -373,6 +373,60 @@ void testPhyUnclocked()
   r.port(false);
   r.port(true);
   CHECK(r.run() == kUp);
+}
+
+// The display and USB 3 on one PHY: neither's coming and going disturbs the other.
+void testBesideUsb3()
+{
+  for (const uint8_t side : {0, 1})
+    for (const bool usbFirst : {true, false}) {
+      Rig r;
+      auto usb3 = [&] { CHECK(r.m.combo.on(kPhyUsb3, false, side) && r.m.usb3Runs()); };
+      if (usbFirst) usb3();
+      r.port(true, false, 4, side);
+      CHECK(r.run() == kUp && r.out.link().lanes == 2);
+      if (!usbFirst) usb3();
+      CHECK(r.m.resets == 1 && r.m.usb3Runs() && r.m.lock());
+      if (usbFirst) {
+        r.port(false, false, 4, side);
+        CHECK(r.run() == kDown && r.m.usb3Runs());
+        r.port(true, false, 4, side);
+        CHECK(r.run() == kUp && r.m.usb3Runs() && r.m.resets == 1);
+      }
+      r.m.combo.off(kPhyUsb3);
+      CHECK(!r.m.usb3Runs() && r.m.lock());
+      r.port(true, true, 4, side);
+      CHECK(r.run().empty() && r.out.status() == Hotplug::Active);
+      r.port(false, false, 4, side);
+      CHECK(r.run() == kDown);
+      r.m.off();
+    }
+
+  Rig r;   // all four lanes, and a plug the other way round
+  CHECK(r.m.combo.on(kPhyUsb3, false, false) && !r.m.combo.fits(true, false) && !r.m.combo.fits(false, true) && r.m.combo.fits(false, false));
+  r.port(true, false, 3);
+  CHECK((r.run() == Log{"hold", "power", "power off", "release"}) && r.m.usb3Runs() && r.m.resets == 1);
+  r.m.combo.off(kPhyUsb3);
+  r.port(false);
+  r.port(true, false, 3);
+  CHECK(r.run() == kUp && r.out.link().lanes == 4);
+  CHECK(!r.m.combo.on(kPhyUsb3, false, false) && !r.m.combo.on(kPhyUsb3, true, false) && r.m.combo.failure && r.m.lock());
+
+  Rig stuck;   // a USB 3 half that does not start leaves the display alone, and the next session tries again
+  stuck.port(true);
+  CHECK(stuck.run() == kUp);
+  stuck.m.usb3Stuck = true;
+  CHECK(!stuck.m.combo.on(kPhyUsb3, false, false) && stuck.m.combo.failure && stuck.m.lock() && stuck.m.resets == 1);
+  stuck.m.usb3Stuck = false;
+  CHECK(stuck.m.combo.on(kPhyUsb3, false, false) && stuck.m.usb3Runs() && stuck.m.lock());
+
+  stuck.m.usbSleeps();   // nothing is written without the clocks, and the next user sets all of it up again
+  stuck.m.combo.off(kPhyUsb3);
+  stuck.awake = false;
+  stuck.run();
+  stuck.m.off();
+  stuck.awake = true;
+  CHECK(stuck.run() == kUp && stuck.m.resets == 2);
 }
 
 // The plug pulled at every AUX transfer of a bring-up: the rest is cut short and all of it ends.
@@ -433,6 +487,7 @@ int main()
   testModeAdmission();
   testSleepAndWake();
   testPhyUnclocked();
+  testBesideUsb3();
   testPulled();
   testOpenLink();
   std::puts("Sm8750Dp D6 handoff host tests: passed");

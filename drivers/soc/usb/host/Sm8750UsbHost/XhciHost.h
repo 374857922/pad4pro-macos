@@ -41,10 +41,8 @@ inline bool gdscOn(uint32_t v) { return (v & sm8750hw::kGdscPwrOn) != 0; }
 inline bool branchOn(uint32_t v) { return (v & sm8750hw::kCbcrClkOff) == 0; }
 inline uint32_t prtcap(uint32_t gctl) { return (gctl & kGctlPrtcapMask) >> kGctlPrtcapShift; }
 // The UTMI clock stands in for the PIPE clock: high speed only, no SuperSpeed PHY needed.
-inline bool utmiAsPipeBits(uint32_t general)
-{
-  return (general & sm8750hw::kQsPipeUtmiClkSel) && (general & sm8750hw::kQsPipe3PhystatusSw);
-}
+constexpr uint32_t kUtmiAsPipe = sm8750hw::kQsPipeUtmiClkSel | sm8750hw::kQsPipe3PhystatusSw;
+inline bool utmiAsPipeBits(uint32_t general) { return (general & kUtmiAsPipe) == kUtmiAsPipe; }
 
 // ---------------------------------------------------------------------------------------------- DWC3: device -> host -> device
 inline bool needsGctlSoftReset(uint32_t gsnpsid, uint32_t gversion)
@@ -91,8 +89,7 @@ struct SwitchResult {
   const char *why = "";
   uint32_t gsnpsid = 0, gversion = 0;
   CoreWords found, now;
-  bool wasRunning = false, devHalted = false, csftrst = false, gctlReset = false, overrideCleared = false, utmiSelected = false,
-       hostMode = false, clockGatingOff = false;   // clockGatingOff: GCTL.DSBLCLKGTNG set by the switch (it was found clear)
+  bool wasRunning = false, devHalted = false, csftrst = false, gctlReset = false, overrideCleared = false, hostMode = false, clockGatingOff = false;   // clockGatingOff: GCTL.DSBLCLKGTNG set by the switch (it was found clear)
   uint32_t haltUs = 0, csftrstUs = 0, curmodUs = 0;
   unsigned stores = 0, glueStores = 0;
 };
@@ -106,25 +103,28 @@ template <class Hal> bool glueStore(Hal &h, uint32_t off, uint32_t v, unsigned &
   ++glueStores;
   return true;
 }
-// The UTMI clock as the PIPE clock (dwc3-qcom's sequence: the PIPE clock off, both selects, the PIPE clock on, 100 us each).
-template <class Hal> bool selectUtmiAsPipe(Hal &h, unsigned &stores, unsigned &glueStores)
+// The core's PIPE clock: the USB 3 PHY's, or the UTMI clock in its place (dwc3-qcom's sequence: the PIPE clock off, both selects, the
+// PIPE clock on, 100 us each).
+template <class Hal> bool selectPipeClock(Hal &h, bool usb3, unsigned &stores, unsigned &glueStores)
 {
   using namespace sm8750hw;
   const uint64_t cfg = kQscratch + kQsGeneralCfg;
+  const uint32_t selects = usb3 ? 0 : kUtmiAsPipe;
+  if ((h.rd(cfg) & kUtmiAsPipe) == selects) return true;
   if (!glueStore(h, kQsGeneralCfg, h.rd(cfg) | kQsPipeUtmiClkDis, stores, glueStores)) return false;
   h.delayUs(100);
-  if (!glueStore(h, kQsGeneralCfg, h.rd(cfg) | kQsPipeUtmiClkSel | kQsPipe3PhystatusSw, stores, glueStores)) return false;
+  if (!glueStore(h, kQsGeneralCfg, (h.rd(cfg) & ~kUtmiAsPipe) | selects, stores, glueStores)) return false;
   h.delayUs(100);
   if (!glueStore(h, kQsGeneralCfg, h.rd(cfg) & ~kQsPipeUtmiClkDis, stores, glueStores)) return false;
   return true;
 }
 
 // Device (the firmware's, or Sm8750Dwc3's before a timed hand-off) -> host. Order: the device controller stopped and its event
-// interrupt masked; the glue (VBUS/session override off: the host role; the UTMI clock as PIPE clock, before the soft reset so the
-// PIPE domain has a clock); the device-side soft reset (DCTL.CSFTRST, as Linux's core init from a non-host role); GCTL.CORESOFTRESET
+// interrupt masked; the glue (VBUS/session override off: the host role; the PIPE clock, from the USB 3 PHY when it runs, before the
+// soft reset, which needs it); the device-side soft reset (DCTL.CSFTRST, as Linux's core init from a non-host role); GCTL.CORESOFTRESET
 // by Linux's rule; the PHY suspend bits off; PRTCAPDIR = host (with the clock gating off on DWC_usb31 2.00a), HSTINAUTORETRY and
 // RESUME_OPMODE_HS_HOST; GSTS.CURMOD read back as host.
-template <class Hal> SwitchResult hostSwitch(Hal &h)
+template <class Hal> SwitchResult hostSwitch(Hal &h, bool usb3)
 {
   using namespace sm8750hw;
   SwitchResult r;
@@ -170,13 +170,10 @@ template <class Hal> SwitchResult hostSwitch(Hal &h)
     }
     r.overrideCleared = true;
   }
-  if (!utmiAsPipeBits(r.found.qsGeneral)) {
-    if (!selectUtmiAsPipe(h, r.stores, r.glueStores)) {
-      r.why = "the glue clocks read off before a QSCRATCH store: not written (K:7dffd78b342d)";
-      r.now = readCoreWords(h);
-      return r;
-    }
-    r.utmiSelected = true;
+  if (!selectPipeClock(h, usb3, r.stores, r.glueStores)) {
+    r.why = "the glue clocks read off before a QSCRATCH store: not written (K:7dffd78b342d)";
+    r.now = readCoreWords(h);
+    return r;
   }
   if (mode != kPrtcapHost) {
     wr(kDctl, (rd(kDctl) & ~(kDctlRunStop | kDctlUlstChngReqMask)) | kDctlCsftrst);
@@ -195,7 +192,7 @@ template <class Hal> SwitchResult hostSwitch(Hal &h)
     r.gctlReset = true;
   }
   wr(kGusb2PhyCfg, rd(kGusb2PhyCfg) & ~(kGusb2PhySusphy | kGusb2PhyEnblslpm));
-  wr(kGusb3PipeCtl, rd(kGusb3PipeCtl) & ~kGusb3PipeSusphy);
+  wr(kGusb3PipeCtl, rd(kGusb3PipeCtl) & ~(kGusb3PipeSusphy | kGusb3PipeUxExitPx));   // dwc3_ss_phy_setup
   const uint32_t gating = needsClockGatingOff(r.gsnpsid, r.gversion) ? kGctlDsblClkGtng : 0;
   r.clockGatingOff = gating && !(rd(kGctl) & kGctlDsblClkGtng);
   wr(kGctl, (rd(kGctl) & ~kGctlPrtcapMask) | kPrtcapHost << kGctlPrtcapShift | gating);
@@ -223,8 +220,9 @@ struct BackResult {
   unsigned stores = 0, glueStores = 0;
 };
 // Host -> device, the xHCI halted first (xhciStop): GCTL.CORESOFTRESET by Linux's rule, PRTCAPDIR = device, the PHY and GUCTL words,
-// the clock gating and the VBUS/session override as the switch found them (the glue store behind its gate). The UTMI-as-PIPE selection stays
-// (Sm8750Dwc3 selects it for its device mode too). Sm8750Dwc3's takeover then resets and programs the device side itself.
+// the clock gating and the VBUS/session override as the switch found them (the glue store behind its gate). First the UTMI clock as the
+// PIPE clock, Sm8750Dwc3's choice too: the USB 3 PHY may stop after this, and the core's registers read 0 without either.
+// Sm8750Dwc3's takeover then resets and programs the device side itself.
 template <class Hal> BackResult backToDevice(Hal &h, const SwitchResult &sw)
 {
   using namespace sm8750hw;
@@ -236,6 +234,10 @@ template <class Hal> BackResult backToDevice(Hal &h, const SwitchResult &sw)
   };
   if (!h.glueClocked()) {
     b.why = "the core is not powered/clocked: nothing written";
+    return b;
+  }
+  if (!selectPipeClock(h, false, b.stores, b.glueStores)) {
+    b.why = "the glue clocks read off before a QSCRATCH store: not written (K:7dffd78b342d)";
     return b;
   }
   if (needsGctlSoftReset(sw.gsnpsid, sw.gversion)) {

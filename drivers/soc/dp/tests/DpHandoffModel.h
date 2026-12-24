@@ -3,8 +3,9 @@
 // Shared host fixtures: EDID blocks, and a register model of the PHY, the clocks and the controller with a display on the wire.
 #pragma once
 #include "DpOutput.h"
-#include "../../usb/Sm8750Dwc3/UsbSleep.h"
-#include "../../usb/host/Sm8750UsbHost/PortNotification.h"
+#include "ComboPhy.h"
+#include "PortNotification.h"
+#include "UsbSleep.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,8 @@ namespace sm8750dp::test {
 using Aux = DpAuxStatus;
 using Pattern = DpTrainingPattern;
 using Hotplug = DpHotplugStatus;
+using sm8750usbhost::kComMode, sm8750usbhost::kComTypec, sm8750usbhost::kComResetOverride, sm8750usbhost::kModeDp, sm8750usbhost::kModeUsb3;
+using sm8750usbhost::kPhyDisplay, sm8750usbhost::kPhyUsb3;
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); std::abort(); } } while (0)
 
@@ -130,22 +133,21 @@ struct Model {
   bool pll = false;
   unsigned plls = 0;          // times the PHY was set up
   bool domainStuck = false;   // the PHY's power domain does not come up
+  bool usb3Stuck = false;     // nor its USB 3 half
+  unsigned resets = 0;        // of the whole PHY
 
   uint32_t &reg(DpBlock b, uint32_t o) { return regs[{b, o}]; }
   bool on(DpBlock b, uint32_t branch) { return reg(b, branch) & kClkEnable; }
-  static bool phyBranch(uint32_t o) { return o == kPhyAuxClk || o == kPhyComAuxClk || o == kPhyPipeClk; }
   bool linkClocks() { return on(DpBlock::DispCc, kCcDpLink) && on(DpBlock::DispCc, kCcDpLinkIntf); }
 
   // A register read or written without its clock hangs the machine.
   void reachable(DpBlock b, uint32_t o)
   {
     switch (b) {
-      case DpBlock::Gcc:
-      case DpBlock::Tcsr: return;
       case DpBlock::DispCc: CHECK(held && powered); return;
       case DpBlock::Qmp:
-        CHECK((reg(DpBlock::Gcc, kPhyGdsc + 4) & kGdscPowerUpComplete) && on(DpBlock::Gcc, kPhyAuxClk) && on(DpBlock::Gcc, kPhyComAuxClk));
-        CHECK(on(DpBlock::Tcsr, kUsb3ClkRef));
+        CHECK(phyPowered() && (gcc(sm8750hw::kGccUsb3PhyAux) & 1) && (gcc(sm8750hw::kGccUsb3PhyComAux) & 1));
+        CHECK(usbWords[sm8750hw::kTcsrUsb3ClkRef] & 1);
         return;
       case DpBlock::Dp:
         CHECK(held && powered && on(DpBlock::DispCc, kCcDpAux));
@@ -157,7 +159,6 @@ struct Model {
   uint32_t rd(DpBlock b, uint32_t o)
   {
     reachable(b, o);
-    if (b == DpBlock::Gcc && phyBranch(o)) return reg(b, o) | (on(b, o) && (reg(b, kPhyGdsc + 4) & kGdscPowerUpComplete) ? 0 : kClkOff);
     if (b == DpBlock::Dp) {
       if (o == kAhbIntrStatus) return intr;
       if (o == kAhbIntrStatus2) return intr2;
@@ -171,6 +172,7 @@ struct Model {
       }
     }
     if (b == DpBlock::Qmp) {
+      if (o == sm8750usbhost::kPcsStatus) return usb3Runs() ? 0 : sm8750usbhost::kPcsPhyStatus;
       if (o == kQmpDpSerdes + kSerdesCReadyStatus) return pll ? kCReady : 0;
       if (o == kQmpDpSerdes + kSerdesCmnStatus) return pll ? kCmnFreqDone | kCmnPllLocked : 0;
       if (o == kQmpDpPhy + kDpPhyStatus) return pll && reg(b, kQmpDpPhy + kDpPhyCfg) == 0x19 ? kPhyTsyncDone | kPhyReady : 0;
@@ -182,11 +184,6 @@ struct Model {
   {
     reachable(b, o);
     switch (b) {
-      case DpBlock::Gcc:
-        if (phyBranch(o)) v &= ~kClkOff;
-        if (o == kPhyGdsc) reg(b, kPhyGdsc + 4) = (v & kGdscCollapse) || domainStuck ? 0 : kGdscPowerUpComplete;
-        break;
-      case DpBlock::Tcsr: break;
       case DpBlock::DispCc:
         if (o == kCcDpAuxRcg || o == kCcDpLinkRcg || o == kCcDpPixel0Rcg) v &= ~kRcgUpdate;
         if (o == kCcDpPixel0 && !(v & 1)) CHECK(!scanning);
@@ -197,7 +194,7 @@ struct Model {
       case DpBlock::Qmp:
         if (o == kQmpDpSerdes + kSerdesResetSm) {
           pll = v == 0x20 && (reg(b, kQmpDpPhy + kDpPhyPdCtl) & kPdPll) && reg(b, kQmpDpPhy + kDpPhyCfg) == 0x09 &&
-                reg(b, kComMode) & kComDpMode && !(reg(b, kComResetOverride) & kComDpReset);
+                reg(b, kComMode) & kModeDp && !(reg(b, kComResetOverride) & sm8750usbhost::kResetsDp);
           plls += v == 0x20;
         }
         if (o == kQmpDpPhy + kDpPhyPdCtl && !(v & kPdPll)) pll = false;
@@ -311,32 +308,76 @@ struct Model {
     else CHECK(address == 0x103 || address == 0x107);
   }
 
-  // ---- the USB driver across a system sleep (UsbSleep.h)
+  // ---- the port owner's PHY, and the USB driver across a system sleep (UsbSleep.h)
+  std::map<uint64_t, uint32_t> usbWords;   // GCC and TCSR by address
+  uint32_t &gcc(uint32_t o) { return usbWords[sm8750hw::kGcc + o]; }
+  bool phyPowered() { return gcc(sm8750hw::kGccUsb3PhyGdsc + sm8750hw::kGdscCfgOff) & sm8750hw::kGdscPowerUpComplete; }
+  bool usb3Runs()
+  {
+    using namespace sm8750usbhost;
+    return !usb3Stuck && (reg(DpBlock::Qmp, kPcsStart) & 3) == 3 && !(reg(DpBlock::Qmp, kPcsSwReset) & 1) && (reg(DpBlock::Qmp, kPcsPowerDown) & 1) &&
+           (reg(DpBlock::Qmp, kComMode) & kModeUsb3) && !(reg(DpBlock::Qmp, kComResetOverride) & kResetsUsb3) &&
+           reg(DpBlock::Qmp, kUsb3SerdesAt + kUsb3Serdes[0].offset) == kUsb3Serdes[0].value;
+  }
   struct Usb {
     Model &m;
-    uint32_t tcsr = 1;
+    uint32_t rd(uint64_t pa)
+    {
+      if (pa >= sm8750usbhost::kQmp && pa < sm8750usbhost::kQmp + 0x4000) return m.rd(DpBlock::Qmp, uint32_t(pa - sm8750usbhost::kQmp));
+      return pa == sm8750hw::kTcsrUsb3ClkRef ? m.usbWords[pa] : gcc(uint32_t(pa - sm8750hw::kGcc));
+    }
+    void wr(uint64_t pa, uint32_t v)
+    {
+      if (pa >= sm8750usbhost::kQmp && pa < sm8750usbhost::kQmp + 0x4000) m.wr(DpBlock::Qmp, uint32_t(pa - sm8750usbhost::kQmp), v);
+      else if (pa == sm8750hw::kTcsrUsb3ClkRef) m.usbWords[pa] = v;
+      else gccWrite(uint32_t(pa - sm8750hw::kGcc), v);
+    }
+    bool rails() { return true; }
+    void delayUs(unsigned) {}
+    void sleepMs(unsigned) {}
+    void udelay(unsigned) {}
+
+    static bool phyBranch(uint32_t o)
+    {
+      return o == sm8750hw::kGccUsb3PhyAux || o == sm8750hw::kGccUsb3PhyComAux || o == sm8750hw::kGccUsb3PhyPipe;
+    }
     uint32_t gcc(uint32_t o)
     {
-      if (o == sm8750hw::kGccUsb30Gdsc + sm8750hw::kGdscCfgOff) return sm8750hw::kGdscPowerUpComplete;
-      const uint32_t v = m.rd(DpBlock::Gcc, o);
-      return v & kClkEnable ? v : v | kClkOff;
+      using namespace sm8750hw;
+      if (o == kGccUsb30Gdsc + kGdscCfgOff) return kGdscPowerUpComplete;
+      const uint32_t v = m.gcc(o);
+      return (v & kCbcrClkEnable) && (!phyBranch(o) || m.phyPowered()) ? v : v | kCbcrClkOff;
     }
-    void gccWrite(uint32_t o, uint32_t v) { m.wr(DpBlock::Gcc, o, v & ~kClkOff); }
+    void gccWrite(uint32_t o, uint32_t v)
+    {
+      using namespace sm8750hw;
+      m.gcc(o) = v & ~kCbcrClkOff;
+      if (o == kGccUsb3PhyGdsc) m.gcc(o + kGdscCfgOff) = (v & kGdscSwCollapse) || m.domainStuck ? 0 : kGdscPowerUpComplete;
+      if (o != sm8750usbhost::kGccPhyBcr || !(v & 1)) return;
+      ++m.resets;
+      m.pll = false;
+      std::erase_if(m.regs, [](const auto &r) { return r.first.first == DpBlock::Qmp; });
+    }
+    uint32_t tcsr = 1;
     uint32_t tcsrUsb2() { return tcsr; }
     void tcsrUsb2Write(uint32_t v) { tcsr = v; }
-    uint32_t tcsrUsb3() { return m.reg(DpBlock::Tcsr, kUsb3ClkRef); }
-    void tcsrUsb3Write(uint32_t v) { m.wr(DpBlock::Tcsr, kUsb3ClkRef, v); }
-    void udelay(unsigned) {}
-  };
+    uint32_t tcsrUsb3() { return rd(sm8750hw::kTcsrUsb3ClkRef); }
+    void tcsrUsb3Write(uint32_t v) { wr(sm8750hw::kTcsrUsb3ClkRef, v); }
+  } usb{*this};
+  sm8750usbhost::ComboPhy<Usb> combo{usb};
+  bool phy(bool want, uint8_t lanes, bool reverse)
+  {
+    if (want) return combo.on(kPhyDisplay, lanes == 4, reverse);
+    combo.off(kPhyDisplay);
+    return true;
+  }
   void usbSleeps()
   {
-    Usb usb{*this};
     CHECK(sm8750usb::sleepPowerDown(usb).ok());
     pll = false;
   }
   void usbWakes()
   {
-    Usb usb{*this};
     CHECK(sm8750usb::sleepPowerUp(usb).ok());
   }
 
@@ -426,7 +467,7 @@ struct Rig {
     d.port = m.port = pins.display(awake);
     out.reconcile(d);
   }
-  bool usb3() { return m.reg(DpBlock::Qmp, kComMode) & kComUsb3Mode; }
+  bool usb3() { return m.reg(DpBlock::Qmp, kComMode) & kModeUsb3; }
   Log run()
   {
     m.log.clear();

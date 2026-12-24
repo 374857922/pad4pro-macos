@@ -23,7 +23,7 @@ constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2
 // Host supplies DpSource's Hw and
 //   hold()                                        the display subsystem's power; false: not yet, another pass comes for it
 //   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
-//   power(on)                                     the PHY's rails and the controller's
+//   power(on)                                     the controller's
 //   plugged(display), unplugged()                 the client
 template <class Host>
 class DpOutput {
@@ -132,7 +132,7 @@ class DpOutput {
   bool up()
   {
     up_ = true;
-    if (!host_.power(true) || !source_.open(lanes_ != 4, orientation_ == 1)) return false;
+    if (!host_.power(true) || !source_.open(lanes_, orientation_ == 1)) return false;
     if (test) return true;
     // msm_dp_display_process_hpd_high; msm_dp_aux_link_power_up.
     uint8_t revision = 0, power = 0;
