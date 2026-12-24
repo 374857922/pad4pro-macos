@@ -1533,7 +1533,7 @@ class ProgressRate(unittest.TestCase):
         self.receive(setup.RATE_WINDOW, 40e6)
         rate, eta = self.shown()
         self.assertEqual(rate, 40_000_000)
-        later = sum(setup.NOMINAL_BYTES[n] for n in ('assemble', 'boot')) / setup.WRITE_RATE
+        later = sum(setup.NOMINAL_BYTES[n] / setup.nominal_rate(n) for n in ('assemble', 'boot'))
         self.assertAlmostEqual(eta, (self.TOTAL - self.done) / 40e6 + later, delta=1)
 
     def test_a_stall_longer_than_the_window_shows_zero_and_no_remaining_time(self):
@@ -1561,7 +1561,7 @@ class ProgressRate(unittest.TestCase):
         # First update activates assemble at the same monotonic timestamp (elapsed == 0): must not divide by zero.
         self.progress.update('assemble', total // 8, total)
         eta = self.progress.message()['eta_s']
-        want = (total - total // 8 + setup.NOMINAL_BYTES['boot']) / setup.WRITE_RATE
+        want = (total - total // 8) / setup.ASSEMBLE_RATE + setup.NOMINAL_BYTES['boot'] / setup.WRITE_RATE
         self.assertEqual(eta, int(want))
 
 

@@ -40,6 +40,8 @@ NOMINAL_BYTES = dict(check=64 << 20, partition=1 << 30, download=13 * GIB, assem
 UPDATE_DOWNLOAD_BYTES = 2 * GIB
 WRITE_RATE = 300e6
 DOWNLOAD_RATE = 20e6
+# On the tablet the assembly's 24 GiB take 11 minutes.
+ASSEMBLE_RATE = 40e6
 # A 25 KB/s link (#428) delivers one of _get's 256 KiB reads in about 10 s: a shorter window reads 0 between them.
 RATE_WINDOW = 10
 # Under 2 s a step's span is mostly its first request's setup (name, TCP, TLS, then again after the redirect).
@@ -69,7 +71,7 @@ class Log(io.TextIOBase):
 
 
 def nominal_rate(name):
-    return DOWNLOAD_RATE if name == 'download' else WRITE_RATE
+    return dict(download=DOWNLOAD_RATE, assemble=ASSEMBLE_RATE).get(name, WRITE_RATE)
 
 
 class Progress:
