@@ -466,8 +466,8 @@ int main() {
         assert(!s.m.full() && s.find(SetFull, 0, at) >= 0 && s.find(ChgEn, 1, at) > s.find(SetFull, 0, at) &&
                s.lastEnable() == 1 && s.log.back().lever == ChgEn && s.m.pumpWant.session);
     }
-    { // The adapter's reset after a session: 1.2 s without VBUS is no removal, 4 s is. With the plug
-      // detected the tail and the attachment stay; without it the attachment ends at once.
+    { // The adapter's reset after a session: 1.2 s without VBUS is no removal; with the plug detected the tail and the
+      // attachment stay. Without the plug both end at once.
         Sim s; s.brick(); s.tail(); s.tick(); size_t at = s.mark();
         const uint32_t attachment = s.m.pumpWant.attachment;
         s.f.usb.cidKnown = true; s.f.usb.cid = 1;
@@ -477,16 +477,16 @@ int main() {
         assert(s.find(ChgEn, 0, at) == int(at) && s.find(Icl, 2000000, at) > int(at) && s.count(Aicl, at) == 1);
         assert(s.m.cell.phase == Cell::FfcWait && s.m.supply.pump.tail && s.m.supply.pump.evidence);
         assert(s.m.pumpWant.attachment == attachment);
-        at = s.mark(); s.f.usb.cid = 0; s.f.usb.online = false; s.f.usb.vbusUV = 200000; s.run(2800, 400);
-        assert(s.mark() == at && s.m.online && s.m.pumpWant.attachment == attachment + 1 && !s.m.supply.pump.tail);
         assert(!s.m.lastCharge.durationMs);
-        s.run(1200, 400);
+        at = s.mark(); s.f.usb.cid = 0; s.f.usb.online = false; s.f.usb.vbusUV = 200000; s.run(400, 400);
         assert(s.m.lastCharge.path == Supply::Pump && s.m.lastCharge.durationMs > 0);
         assert(!s.m.online && s.find(Fv, 4490, at) >= 0 && s.find(Icl, 0xffffffffu, at) >= 0 && !s.m.supply.pump.evidence);
         assert(s.m.pumpWant.attachment == attachment + 1 && !s.m.pumpWant.online);
         Sim c; c.brick(); c.tail(); c.f.usb.online = false; c.f.usb.vbusUV = 0; c.f.usb.cidKnown = true; c.f.usb.cid = 1;
-        c.run(2000, 1000); assert(c.m.online && !c.m.unpowered(c.now));
-        c.run(8000, 1000); assert(c.m.online && c.m.unpowered(c.now));   // the plug is still detected, without power
+        c.run(2000, 1000); assert(c.m.online && c.m.supply.pump.tail);
+        // Still without power after 3 s, the plug in: a removal. What comes back later starts over.
+        c.run(2000, 1000); assert(!c.m.online && !c.m.supply.pump.tail && !c.m.supply.pump.evidence && !c.m.rising(c.f));
+        c.f.usb.online = true; c.f.usb.vbusUV = 5000000; c.run(4000, 1000); assert(c.m.pumpWant.session);
     }
     { // Removal during a delivery: the hold runs out, the suspended input is released (retried until
       // taken), everything learnt about the attachment goes, the next one starts clean.
@@ -507,15 +507,14 @@ int main() {
         assert(s.m.pumpWant.session && s.count(Icl, at) == 0 && s.lastEnable() == 1);   // no suspension carried over
     }
     { // Issue #105: 3 s vooc_online_keep across SUPERVOOC handshake/tail VBUS dips (0.2-0.6 V for
-      // 1.15-1.56 s) preserves SUPERVOOC evidence across SDP reclassification (adapterType 1), while
-      // genuine Type-C / UCSI disconnect cancels vooc_online_keep immediately without lingering 3 s.
+      // 1.15-1.56 s) preserves SUPERVOOC evidence across SDP reclassification (adapterType 1).
         Sim h; h.brick(); h.tick(1000);
         assert(h.m.pumpWant.session && h.m.pumpWant.kind == PumpWant::Svooc);
         // Handshake completes right as the adapter drops VBUS to 0.4 V for 1.56 s.
         h.f.pump.responded = true; h.f.pump.end = PumpStatus::Failed; h.f.pump.sourceLost = true;
         h.f.usb.online = false; h.f.usb.vbusUV = 400000;
         h.run(1560, 390);
-        assert(h.m.online && !h.m.unpowered(h.now) && h.m.supply.pump.failures == 0 && !h.m.supply.pump.backoff);
+        assert(h.m.online && h.m.supply.pump.failures == 0 && !h.m.supply.pump.backoff);
         assert(h.m.supply.pump.evidence);
         // VBUS returns at 5 V reclassified by ADSP battmgr as SDP (adapterType 1, 4 W): SUPERVOOC reopens.
         h.f.usb.online = true; h.f.usb.vbusUV = 5000000; h.f.usb.adapterType = 1;
@@ -534,21 +533,39 @@ int main() {
         bt.tick(1000);
         assert(bt.find(Icl, 2000000, tailAt) >= 0 && !bt.m.computerPort(bt.f));
 
-        // Genuine Type-C unplug during active delivery cancels vooc_online_keep immediately once pumps close.
-        Sim u; u.brick(); u.tick(1000);
-        u.f.pump.responded = u.f.pump.delivering = u.f.pump.needsBuckOff = true; u.tick(1000);
-        const size_t unplugAt = u.mark();
-        u.f.usb.online = false; u.f.usb.vbusUV = 0; u.f.port.connected = false;
-        u.tick(200);   // withdraw -> pump stops in Sim::step()
-        u.tick(200);   // 400 ms total << 3000 ms: immediately offline and ICL released
-        assert(!u.m.online && !u.m.supply.pump.evidence && u.find(Icl, 0xffffffffu, unplugAt) >= 0);
+        // A USB-A brick's cable pulls CC up from VBUS, so its reset empties the port too: with the plug detected that
+        // is no removal within 3 s. Without the plug it is one as soon as the pumps are off.
+        for (bool out : {false, true}) {
+            Sim u; u.brick(); u.f.usb.cidKnown = true; u.f.usb.cid = 1; u.tick(1000);
+            u.f.pump.responded = u.f.pump.delivering = u.f.pump.needsBuckOff = true; u.tick(1000);
+            const size_t at = u.mark();
+            u.f.usb.online = false; u.f.usb.vbusUV = 0; u.f.port.connected = false; u.f.usb.cid = !out;
+            u.run(400, 200);
+            assert(u.m.online != out && u.m.supply.pump.evidence != out && (u.find(Icl, 0xffffffffu, at) >= 0) == out);
+            u.run(2400, 200); assert(u.m.online != out);
+            u.run(600, 200); assert(!u.m.online && !u.m.supply.pump.evidence && u.find(Icl, 0xffffffffu, at) >= 0);
 
-        // Genuine Type-C unplug during buck tail drops online in 0 ms (first decision) even if cid lingered.
-        Sim ut; ut.brick(); ut.tail(); ut.tick(500);
-        ut.f.usb.cidKnown = true; ut.f.usb.cid = 1;
-        ut.f.usb.online = false; ut.f.usb.vbusUV = 400000; ut.f.port.connected = false;
-        ut.tick(100);
-        assert(!ut.m.online && !ut.m.supply.pump.tail && !ut.m.supply.pump.evidence);
+            Sim t; t.brick(); t.f.usb.cidKnown = true; t.f.usb.cid = 1; t.tail(); t.tick(500);
+            t.f.usb.online = false; t.f.usb.vbusUV = 400000; t.f.port.connected = false; t.f.usb.cid = !out;
+            t.tick(100);
+            assert(t.m.online != out && t.m.supply.pump.tail != out && t.m.supply.pump.evidence != out);
+        }
+        // A USB device in place of the brick, the plug detected again: OTG ends the hold.
+        Sim o; o.m.otgBoostMa = 1250; o.brick(); o.f.usb.cidKnown = true; o.f.usb.cid = 1; o.tick(1000);
+        o.f.pump.responded = o.f.pump.delivering = o.f.pump.needsBuckOff = true; o.tick(1000);
+        o.f.usb.online = false; o.f.usb.vbusUV = 0; o.run(400, 200);
+        assert(o.m.online && o.m.supply.pump.evidence);
+        o.m.otgRequest = true; o.run(200, 200);
+        assert(!o.m.online && !o.m.supply.pump.evidence);
+        // The cable's far end moved to a computer within the hold: one silent session, then its evidence is gone.
+        Sim f; f.brick(); f.f.usb.cidKnown = true; f.f.usb.cid = 1; f.tick(1000);
+        f.f.pump.responded = true; f.f.pump.end = PumpStatus::Failed; f.f.pump.sourceLost = true;
+        f.f.usb.online = false; f.f.usb.vbusUV = 0; f.run(1600, 400);
+        f.f.usb.online = true; f.f.usb.vbusUV = 5000000; f.f.usb.adapterType = 1; f.f.pump.sourceLost = false; f.tick(1000);
+        assert(f.m.pumpWant.session && f.m.supply.pump.evidence && !f.m.levers.same(Icl, 2000000));
+        f.f.pump.end = PumpStatus::Declined; f.run(4000, 1000);
+        assert(!f.m.supply.pump.evidence && f.m.computerPort(f.f) && !f.m.pumpWant.session);
+        f.run(600000); assert(!f.m.pumpWant.session && f.m.supply.path == Supply::Base);
     }
     { // Unknown or Type-C current without PD: one try once BC1.2 detection is over, none after no answer.
       // A computer port named after a moment of unknown type is never tried.

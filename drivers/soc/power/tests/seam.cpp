@@ -95,6 +95,9 @@ struct World {
     uint64_t lastCurAsk = 0;
     bool needCur = false;
     bool adapterSvooc = true;
+    bool ccFromVbus = false;               // a USB-A brick: the cable pulls CC up from VBUS, so a cut reads as unplugged
+    uint64_t quitMs = 0, runAt = 0;        // the adapter goes silent this long into a session, 0 never
+    unsigned cuts = 0;
     bool cutAtTail = false;                // the adapter cuts VBUS the moment the pump reports its tail
     // PD list: 5 V, 9 V when fixed9, an APDO when apdoMa (3.3-11 V by default). USB property 36 is ppsGrantMa (0:
     // unknown). The firmware's PPS contract is USB properties 49, 34 and 35: the source holds the requested voltage
@@ -228,7 +231,7 @@ struct World {
         f.usb.maxKnown = usbMaxUA != 0; f.usb.maxUA = usbMaxUA;
         f.usb.ibusKnown = true; f.usb.ibusUA = buckActive() ? 1200000 : 1000;
         f.usb.cidKnown = true; f.usb.cid = plugged;
-        f.port.known = true; f.port.connected = plugged; f.port.sink = plugged;
+        f.port.known = true; f.port.connected = f.port.sink = plugged && (!ccFromVbus || online());
         if (pd && online()) {
             f.port.pd = true;
             f.port.pdo[f.port.pdos++] = (5000 / 50) << 10 | 300;
@@ -340,7 +343,7 @@ struct World {
     }
     void cutVbus() {
         ev("adapter: link lost, VBUS cut 1150 ms");
-        cutUntil = now + 1150; vbusMv = 5000;
+        cutUntil = now + 1150; vbusMv = 5000; cuts++;
         chip[0].ibusMa = chip[1].ibusMa = 0;
     }
     uint16_t frame(uint8_t rx) {
@@ -358,7 +361,9 @@ struct World {
             as = AIdle; nextFrame = now + 20; return;
         }
         if (armGen != armSeen) {
-            armSeen = armGen; as = AHand; si = 0; nextFrame = now + 100;
+            armSeen = armGen;
+            if (as == ARun || as == ACur || as == AVbus) { cutVbus(); as = AIdle; return; }   // it resets from a raised VBUS
+            as = AHand; si = 0; nextFrame = now + 100;
             vbusMv = 5000;
             chip[0].ibusMa = chip[1].ibusMa = 0;
             return;
@@ -393,6 +398,8 @@ struct World {
         }
         case ACur:
         case ARun: {
+            if (as == ACur) runAt = now;
+            if (quitMs && now >= runAt + quitMs) { nextFrame = now + 50; return; }
             if (as == ACur || needCur || now >= lastCurAsk + 1000) {
                 curCode = msbFirst(frame(svooc(AskCurrent)));
                 lastCurAsk = now; needCur = false;
@@ -565,8 +572,8 @@ int main(int argc, char **argv) {
                "overlap %llu ms, pump off at %llu, ICL back at %llu, CHG_EN %d, session %d", (unsigned long long)w.overlapMs,
                (unsigned long long)pumpOff, (unsigned long long)iclBack, w.chgEn, w.m.pumpWant.session);
     }
-    if (want("reset")) {   // The adapter drops its link mid-CC (VBUS cut 1.15 s): no backoff, the pump starts again.
-        World w;
+    if (want("reset")) {   // A USB-A brick drops its link mid-CC (VBUS cut 1.15 s): no backoff, the pump starts again.
+        World w; w.ccFromVbus = true;
         w.delivering();
         w.run(2000);
         const uint32_t attachment = w.m.pumpWant.attachment;
@@ -582,6 +589,18 @@ int main(int argc, char **argv) {
                "delivering again %llu ms after the cut, backoff %d, failures %u, attachment +%u, online %d, overlap %llu ms",
                (unsigned long long)back, w.m.supply.pump.backoff, w.m.supply.pump.failures,
                w.m.pumpWant.attachment - attachment, w.m.online, (unsigned long long)w.overlapMs);
+    }
+    // A USB-A brick that goes silent 1 s into every session: its resets do not renew the retries, the pump path backs off.
+    if (want("collapse")) {
+        World w; w.ccFromVbus = true; w.quitMs = 1000;
+        w.delivering();
+        const uint64_t at = w.now;
+        const bool off = w.until([&] { return w.m.supply.pump.backoff; }, 60000);
+        const uint64_t took = w.now - at;
+        w.quitMs = 0;
+        const bool again = w.until([&] { return w.chip[0].on() && w.as == World::ARun && !w.m.supply.pump.backoff; }, 40000);
+        report("collapse", off && w.cuts <= 6 && again, "the backoff after at most 6 resets, then charging again",
+               "backoff %d after %llu ms and %u resets, charging again %d", off, (unsigned long long)took, w.cuts, again);
     }
     if (want("reset_sdp")) {   // Issue #105: VBUS cut 1.56 s returning reclassified as SDP (adapterType 1) re-enters SUPERVOOC.
         World w;

@@ -317,6 +317,7 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"USBType", PbmUsbType, false},
     {"USBAdapterType", PbmUsbAdapter, false},
     {"USBRealType", PbmUsbRealType, false},
+    {"USBPlugDetected", PbmUsbCid, false},
     {"FirmwareChargeLimitUA", PbmChargeLimit, false},
     {"PPSStatusRaw", PbmUsbPpsStatus, false},
     {"PPSGrantMA", PbmUsbPpsMax, false},
@@ -377,12 +378,11 @@ static void sample(uint64_t now) {
     connector(now);
     const ChargeModel &m = session.model;
     const Levers::Applied &enable = m.levers.applied[ChgEn];
-    const uint64_t clock = now - asleep;
     ChargeView view;
-    // A source the model holds through its reset stays online until it has been without power for 3 s.
+    // The model holds a source online through its own reset, for 3 s.
     view.modelKnown = usbDecided;
-    view.online = m.online && !m.unpowered(clock);
-    view.holding = m.holdSince && !m.unpowered(clock);
+    view.online = m.online;
+    view.holding = m.holdSince;
     view.limitHeld = m.held;
     static_assert(uint8_t(Supply::Base) == PathBase && uint8_t(Supply::Fixed9) == PathFixed9 &&
                   uint8_t(Supply::Pump) == PathPump && uint8_t(Supply::Pps) == PathPps &&
@@ -628,7 +628,7 @@ static void charge(uint64_t now) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
     }
-    keepAwake(!f.stop && !f.inputSuspend && m.online && !m.unpowered(clock) && !m.computerPort(f) && !m.full() && !m.held);
+    keepAwake(!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held);
     if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
     telemetry(clock);
 }

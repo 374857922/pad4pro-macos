@@ -153,6 +153,8 @@ public:
             if (detached()) return output();
             attachment_ = in.want.attachment;
         }
+        // The source's own reset ends the attachment too, still online: its retries count on.
+        if (!in.want.online) reservoCount_ = 0;
         // sc8547a_probe_status: a wired source starts the connector monitor.
         if (in.want.online && !btb_.online) {
             btb_.online = true;
@@ -558,7 +560,6 @@ private:
         identRetries_ = 0;
         serialClearSample();
         modelReceived_ = false;
-        reservoCount_ = 0;
         slaveLowCount_ = 0;
         tail_ = false;
         started_ = true;
@@ -1337,7 +1338,7 @@ private:
             resetVoocphy(m);
             slaveReset();
             hw_.routeDpdm(hw_.ctx, false);
-            state_ = Declined;
+            state_ = Done;   // says nothing about the source
             serialEnd("phy-arm-failed");
             return;
         }
@@ -1379,6 +1380,7 @@ private:
             return;
         }
         if (reservoCount_ >= kReservoMax) {
+            reservoCount_ = 0;   // the model waits before the next session
             autoFinish("retry-exhausted");
             return;
         }
@@ -1387,7 +1389,7 @@ private:
         rehandshakes++;
         enable_ = deliver_ = false;
         voocArmHw();
-        if (state_ == Declined) return;
+        if (state_ == Done) return;
         state_ = Identify;
         identifyDeadline_ = now_ + kIdentifyMs;
     }
@@ -1397,7 +1399,7 @@ private:
         if (!responded_ && !sawAny_) return false;
         identRetries_++;
         voocArmHw();
-        if (state_ == Declined) return false;
+        if (state_ == Done) return false;
         state_ = Identify;
         identifyDeadline_ = now_ + kIdentifyMs;
         return true;

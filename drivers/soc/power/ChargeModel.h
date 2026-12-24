@@ -90,16 +90,14 @@ struct ChargeModel {
             holdSince != 0 || supply.ppsDirty ||
             (online && (r.open || r.closing || r.reserved || r.pps.reserved || pumpFirst));
     }
-    // Genuine Type-C / UCSI disconnect or OTG host role cancels vooc_online_keep immediately.
-    bool typecDisconnected(const Facts &f) const {
-        return (f.port.known && (!f.port.connected || !f.port.sink)) || (otgBoostMa != 0 && otgRequest);
+    // The connector's own plug detection decides, as in the stock driver (oplus_wired_get_hw_detect). The port cannot: a
+    // USB-A brick's cable pulls CC up from VBUS, so it reads empty whenever the brick cuts VBUS. OTG ends a source too.
+    bool unplugged(const Facts &f) const {
+        return (f.usb.cidKnown && !f.usb.cid) || (otgBoostMa != 0 && otgRequest);
     }
     bool voocKeepActive(const Facts &f, uint64_t now) const {
-        return voocOnlineKeepUntil != 0 && now < voocOnlineKeepUntil && !typecDisconnected(f);
+        return voocOnlineKeepUntil != 0 && now < voocOnlineKeepUntil && !unplugged(f);
     }
-    // A kept pump tail outlives the source's power: the plug is detected,
-    // nothing arrives. Past the reset window that source charges nothing.
-    bool unpowered(uint64_t now) const { return holdSince && now >= holdSince + PumpRoute::voocOnlineKeepMs; }
     // A computer port needs no wake lock; a pump source that came back from
     // its reset as one, or a pump tail, does.
     bool computerPort(const Facts &f) const {
@@ -178,7 +176,7 @@ struct ChargeModel {
         // session closes, nothing is written.
         const bool hold = edges(f, s, now);
         if (detaching && f.usb.known && !supply.pump.open && !supply.pump.closing) {
-            if (!keepTail(f, now)) endAttachment(f, now);
+            if (!keepTail()) endAttachment(f, now);
             else if (!holdSince) detaching = false;    // back, with its tail
         }
         ppsCaps(f, s);
@@ -370,6 +368,8 @@ private:
             if (st.end == PumpStatus::Tail) startTail(now);
             else if (!svooc) r.pps.fellBack = true;
             else if (!st.sourceLost) r.fail(now);
+            // The far end of the cable can move to another port within the hold: one that stays silent is not the brick.
+            if (svooc && st.end == PumpStatus::Declined && !st.responded) r.evidence = false;
         }
         if (r.open) {
             if (st.seen == r.openSeq && st.end != PumpStatus::Running) withdraw(now);
@@ -394,7 +394,6 @@ private:
         r.tail = r.tailServed = true;
         r.tailOff = false;
         r.tailKind = r.kind;
-        r.tailAt = now;
         if (cell.phase == Cell::Off) cell.start(now);
         cell.pumpDone(now);
     }
@@ -416,16 +415,10 @@ private:
         if (supply.path == Supply::Pump || supply.path == Supply::Pps) supply.leave();
         supply.aiclDone = false;
     }
-    // qcom_battmgr_keep_serial_tail: a reset after a normal SUPERVOOC end is
-    // no removal while the plug is detected or VBUS is above 2.5 V, unless
-    // Type-C / UCSI reports an actual disconnect.
-    bool keepTail(const Facts &f, uint64_t now) const {
-        if (typecDisconnected(f)) return false;
-        const PumpRoute &r = supply.pump;
-        return r.tail && r.tailKind == PumpWant::Svooc &&
-            (now < r.tailAt + PumpRoute::voocOnlineKeepMs || (f.usb.cidKnown && f.usb.cid) ||
-             f.usb.vbusUV >= PumpRoute::presentUV);
-    }
+    // qcom_battmgr_keep_serial_tail: the reset after a normal SUPERVOOC end
+    // is no removal. One that outlasts the hold is, also with the plug in: a
+    // source without power may come back as another one, hours later.
+    bool keepTail() const { return supply.pump.tail && supply.pump.tailKind == PumpWant::Svooc; }
     void noteSvoocEvidence(const Facts &f) {
         if (!online) return;
         PumpRoute &r = supply.pump;
@@ -433,13 +426,13 @@ private:
         const bool fresh = st.seen == pumpWant.sequence || (r.open && st.seen == r.openSeq);
         // Only the PHY can confirm a SUPERVOOC source for this attachment.
         if (st.ready && fresh && (st.responded || (r.kind == PumpWant::Svooc && st.delivering)))
-            r.evidence = true;
+            r.evidence = r.answered = true;
     }
     // Linux's offline pass, here once the session is closed: what was learnt
     // about this attachment goes, so evidence never reaches the next source.
     // Kept until removal: a protection lock, failures with their backoff, and
-    // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while Type-C
-    // remains connected (c4a700495bb7).
+    // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while the
+    // plug stays in (c4a700495bb7).
     void endAttachment(const Facts &f, uint64_t now) {
         const PumpRoute old = supply.pump;
         PumpRoute &r = supply.pump;
@@ -492,9 +485,6 @@ private:
         // A report from before the session saw the current want may still
         // describe the previous attachment.
         const bool fresh = st.seen == pumpWant.sequence;
-        // Only the PHY can confirm a SUPERVOOC source for this attachment.
-        if (st.ready && fresh && (st.responded || (svooc && st.delivering)))
-            r.evidence = true;
         // One protection latch in the session ends both profiles.
         if (fresh && (st.ready || st.ppsReady) && st.faulted) r.blocked = true;
         // Another adapter type is another chance, unless it is a known pump
@@ -795,8 +785,8 @@ private:
         if (f.battery.fccKnown && fcc.known && fcc.value != f.battery.fccUA && now >= correctAt[1]) {
             fcc = {}; correctAt[1] = now + Levers::retryMs;
         }
-        const bool disconnected = typecDisconnected(f);
-        if (disconnected) voocOnlineKeepUntil = 0;
+        const bool out = unplugged(f);
+        if (out) voocOnlineKeepUntil = 0;
         if (!f.usb.known) return holdSince != 0;
         if (s.online == online) {
             // VBUS is back after a pump source's reset; the firmware saw a removal.
@@ -812,10 +802,10 @@ private:
         // A SUPERVOOC adapter cuts VBUS to 0.2-0.6 V for 1.15-1.56 s during
         // handshake -> fast-charge, re-handshake or fast-charge -> buck tail
         // transitions (OnePlus Linux c4a700495bb7). Keep online for the 3 s
-        // vooc_online_keep window unless Type-C / UCSI disconnected; while a
+        // vooc_online_keep window unless the plug came out; while a
         // session is closing, hold only until its pumps turn off.
         const PumpRoute &r = supply.pump;
-        const bool svoocHold = !disconnected &&
+        const bool svoocHold = !out &&
             (r.evidence || ((r.open || r.closing) && r.kind == PumpWant::Svooc) ||
              (r.tail && r.tailKind == PumpWant::Svooc));
         if (online && !holdSince && (svoocHold || r.open || r.closing)) {
@@ -825,7 +815,7 @@ private:
             detaching = true;
             withdraw(now);
         }
-        if (online && holdSince && (voocKeepActive(f, now) || keepTail(f, now) || r.closing)) return true;
+        if (online && holdSince && (voocKeepActive(f, now) || r.closing)) return true;
         holdSince = 0;
         voocOnlineKeepUntil = 0;
         levers.forget();

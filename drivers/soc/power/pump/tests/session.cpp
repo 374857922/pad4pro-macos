@@ -389,6 +389,10 @@ void delivering() {
         }
         assert(sim.out.status.end == PumpStatus::Failed && !strcmp(sim.s.lastExit, "retry-exhausted"));
         assert(sim.s.rehandshakes == 4 && !sim.routed && !sim.pump[0].on());
+        sim.close();   // the model waited: the next session has its own four
+        sim.deliver();
+        sim.run(460);
+        assert(sim.s.rehandshakes == 5 && sim.out.status.end == PumpStatus::Running);
     }
     {   // L2766-2783: three 100 ms samples of one leg over 4.5 A cap the code at 30.
         Sim sim;
