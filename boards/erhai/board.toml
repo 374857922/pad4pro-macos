@@ -740,7 +740,7 @@ super_last_lba = 3617585
 
 # Community port, not verified by the maintainer: super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
 # DEVICE_AUDIT.md 3.2). Every other board parameter and the stock firmware the build carries match the OPD2413 (its
-# HARDWARE_DIFF.md 1 and 2).
+# HARDWARE_DIFF.md 1 and 2). Some OPD2413 carry this partition table, so its project IDs are accepted here too.
 [[variants]]
 name = "opd2409"
 product = "OPPO Pad 4 Pro"

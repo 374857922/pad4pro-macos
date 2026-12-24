@@ -11,6 +11,8 @@ The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, no
 
 How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and a system update does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
+Some OnePlus Pad 2 Pro tablets carry the OPD2409's partition table. The installer recognizes them as the OPPO Pad 4 Pro, and they can be installed as usual: the two models share every other parameter and the firmware, and only the model name shown differs.
+
 | Model | Project ID | Last sector of `super` |
 | --- | --- | --- |
 | OnePlus Pad 2 Pro (OPD2413) | 24926, 24976 | 3617585 |
