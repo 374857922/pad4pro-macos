@@ -1307,11 +1307,12 @@ void eightyWatts() {
         fast[0].mv = 3900;
         assert(fast == before);
     }
-    // The row is in the little_cool_high column (16-21 C) up to 35 % and the normal_low column (21-35 C) up to 55 %:
-    // one step either side of each boundary.
+    // From 21 to 35 C the voltage alone picks the step, below and above it the SOC at plug-in too: either side of each
+    // boundary.
     struct Edge { int soc, temp; unsigned eighty, sixtySeven; };
     for (const Edge &e : {Edge{30, 159, 48, 48}, Edge{30, 160, 73, 61}, Edge{50, 209, 40, 40}, Edge{50, 210, 73, 61},
-                          Edge{50, 349, 73, 61}, Edge{50, 350, 61, 61}, Edge{55, 250, 73, 61}, Edge{56, 250, 30, 30},
+                          Edge{50, 349, 73, 61}, Edge{50, 350, 61, 61}, Edge{56, 250, 73, 61}, Edge{100, 250, 73, 61},
+                          Edge{56, 349, 73, 61}, Edge{56, 350, 35, 35}, Edge{56, 200, 30, 30},
                           Edge{35, 200, 73, 61}, Edge{36, 200, 40, 40}}) {
         assert(entryCode(0x4b, e.soc, e.temp) == e.eighty);
         assert(entryCode(0x6c, e.soc, e.temp) == e.sixtySeven);
@@ -1365,7 +1366,7 @@ void temperature() {
         }
         assert(sim.s.rehandshakes == 0);
     }
-    // Cold and warm take the row of the SOC they are met at (56-75 %), which then stays.
+    // Cold and warm take the row of the SOC they are met at (56-75 %).
     struct Tight { int temp; unsigned code; };
     for (const Tight &e : {Tight{119, 15}, Tight{40, 15}, Tight{440, 10}}) {
         Sim sim;
@@ -1379,7 +1380,7 @@ void temperature() {
         assert(code(sim) == e.code);
         sim.in.gauge.temp = 250;
         sim.flow(1000);
-        assert(code(sim) == 30 && sim.s.rehandshakes == 0);
+        assert(code(sim) == 73 && sim.s.rehandshakes == 0);
     }
     {   // What a trouble took away stays taken in another table.
         Sim sim;
