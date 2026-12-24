@@ -55,6 +55,7 @@ from layout import (  # noqa: E402
     validate,
 )
 from sparse import MAGIC, logical_size, zero_image  # noqa: E402
+from transport import LocalSerial  # noqa: E402
 sys.path.insert(0, str(REPO / 'image'))
 import root_inputs  # noqa: E402
 
@@ -2856,6 +2857,35 @@ class Models(unittest.TestCase):
                 bad = replace(table, parts=[replace(p, kind=kind) if p.number == number else p for p in table.parts])
                 with self.assertRaisesRegex(ValueError, f'Protected partition {number} differs'):
                     validate(bad)
+
+
+class ReadMacos(unittest.TestCase):
+    def test_reads_in_pieces_and_asks_again_for_a_damaged_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            page = main.system_disk.PAGE
+            pages = [n.to_bytes(4, 'little') * (page // 4) for n in range(3000)]
+            (root / 'macos').write_bytes(b''.join(pages))
+            app = main.Installer.__new__(main.Installer)
+            app.table = plan(stock_table(), 'macos', 0)
+            device = CFG['disk'] + str(app.table.part('macos').number)
+            replies = []
+
+            def run(command, **options):
+                command = command.replace('/run/blocks', str(root / 'blocks')).replace(device, str(root / 'macos'))
+                reply = LocalSerial().run(command, **options)
+                if 'base64' in command:
+                    replies.append(reply)
+                    if len(replies) == 2:
+                        return reply[:100] + reply[101:]
+                return reply
+            app.channel = argparse.Namespace(run=run)
+            blocks = [*range(700, 2000), 5, 2999]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(app.read_macos(blocks), {block: pages[block] for block in blocks})
+            # 1302 blocks are two pieces; the second came damaged once.
+            self.assertEqual(len(replies), 3)
+            self.assertEqual(replies[1], replies[2])
 
 
 class ZeroImage(unittest.TestCase):

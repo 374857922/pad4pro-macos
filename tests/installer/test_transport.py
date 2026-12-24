@@ -80,11 +80,32 @@ class TransportTest(unittest.TestCase):
                     self.assertEqual(serial.sequence - before, 1 + 3)
                     self.assertEqual(upload.read_bytes(), source.read_bytes())
                     self.assertEqual(serial.run('echo after'), 'after')
+                    before = serial.sequence
                     serial.download(str(upload), output)
+                    # One command for the size, then one per piece.
+                    self.assertEqual(serial.sequence - before, 1 + 3)
                     self.assertEqual(source.read_bytes(), output.read_bytes())
+                    # The line loses a newline of the first piece, which base64 does not need, a character of the second
+                    # and half of the third: the last two are asked for again.
+                    damage = {1: lambda t: t.replace('\n', '', 1), 2: lambda t: t[:500] + t[501:], 4: lambda t: t[:len(t) // 2]}
+                    skips = []
+
+                    def lossy(command, run=serial.run, **options):
+                        reply = run(command, **options)
+                        if not command.startswith('dd '):
+                            return reply
+                        skips.append(int(command.partition(' skip=')[2].split()[0]))
+                        return damage.get(len(skips), lambda t: t)(reply)
+                    with unittest.mock.patch.object(serial, 'run', lossy):
+                        serial.download(str(upload), root / 'again.bin')
+                        self.assertEqual(source.read_bytes(), (root / 'again.bin').read_bytes())
+                        self.assertEqual(skips, [0, 1024, 1024, 2048, 2048])
+                        damage.update(dict.fromkeys(range(6, 99), lambda t: t[:-9]))
+                        with self.assertRaisesRegex(RuntimeError, f'Download of .* at byte 0 failed {transport.TRIES} times'):
+                            serial.download(str(upload), root / 'broken.bin')
                     with self.assertRaises(RuntimeError):
                         serial.run('exit 7')
-                    with self.assertRaisesRegex(RuntimeError, 'Download of .* failed'):
+                    with self.assertRaisesRegex(RuntimeError, 'missing'):
                         serial.download(str(root / 'missing'), root / 'missing.out')
                     serial.close()
                 # The log names the transfer once and then reports progress only.

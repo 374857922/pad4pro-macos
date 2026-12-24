@@ -6,7 +6,6 @@
 import argparse
 import base64
 import binascii
-import gzip
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -48,7 +47,7 @@ import boot_slot
 import identity
 import sensors
 from sparse import encode, logical_size, zero_image
-from transport import Fastboot, Serial, preflight, quote
+from transport import CHUNK, Fastboot, Serial, intact, preflight, quote
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'boot/menu'))
@@ -1029,15 +1028,14 @@ class Installer:
                                 f'done < /run/blocks | {into}', timeout=600, quiet=True)
 
     def read_macos(self, blocks):
-        """Blocks of the macos partition, read on the tablet in one command: {block: data}."""
+        """Blocks of the macos partition, read on the tablet in pieces as a download is: {block: data}."""
         blocks = sorted(set(blocks))
-        encoded = self.macos_blocks(blocks, 'gzip -c | base64')
-        try:
-            data = gzip.decompress(base64.b64decode(encoded))
-        except (binascii.Error, EOFError, OSError, zlib.error) as error:
-            raise RuntimeError(f'Reading the macos partition failed: {error}') from None
         page = system_disk.PAGE
-        need(len(data) == page * len(blocks), 'Short read of the macos partition')
+        data = b''
+        for i in range(0, len(blocks), CHUNK // page):
+            piece = blocks[i:i + CHUNK // page]
+            data += intact(lambda: self.macos_blocks(piece, 'gzip | base64'), page * len(piece),
+                           f'Reading the macos partition at block {piece[0]}')
         self.blocks_read = getattr(self, 'blocks_read', 0) + len(blocks)
         return {block: data[i * page:(i + 1) * page] for i, block in enumerate(blocks)}
 
