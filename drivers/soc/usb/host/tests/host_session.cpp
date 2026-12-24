@@ -80,11 +80,6 @@ struct Manager {
   bool fresh = false;
   bool startOk = true;
   bool returnOk = true;
-  Manager()
-  {
-    rs.enabled = true;
-    rs.debounceMs = 1000;
-  }
   SwitchAction pass(const Sm8750UsbcObservation &o, const uint32_t *presence, uint64_t now)
   {
     fresh = observePort(w, o, now);
@@ -95,11 +90,11 @@ struct Manager {
     SwitchAction a = rs.step(session.host ? Role::host : Role::device, connected, now);
     ended = LoanEnd::none;
     if (loan.phase == LoanPhase::host) {
-      ended = loan.end(now, connected, session.host, true);
+      ended = loan.end(connected, session.host);
       if (ended != LoanEnd::none) a = SwitchAction::toDevice;
     }
     if (a == SwitchAction::toHost) {
-      if (loan.begin(now, 0, false)) {
+      if (loan.begin()) {
         if (startOk) {
           loan.started();
           rs.done(a, true);
@@ -114,7 +109,7 @@ struct Manager {
     } else if (a == SwitchAction::toDevice && loan.returning()) {
       loan.returned(returnOk);
       rs.done(a, returnOk);
-      if (loanEndBars(ended) || !returnOk) rs.failedThisConnection = true;
+      if (!returnOk) rs.failedThisConnection = true;
     }
     if (!connected) loan.disconnected();
     return a;
@@ -128,7 +123,7 @@ struct Manager {
 void enter(Power &p, Manager &m, const char *what)
 {
   m.pass(p);
-  p.now += m.rs.debounceMs;
+  p.now += RoleSwitch::kDebounceMs;
   check(m.pass(p) == SwitchAction::toHost && m.hosting(), what);
 }
 
@@ -191,8 +186,8 @@ void testDetach()
   p.status(kUfp);
   check(m.pass(p) == SwitchAction::toDevice && m.ended == LoanEnd::unplug,
         "unplugged and plugged in again within one status read: the detach ends the session");
-  check(m.pass(p) == SwitchAction::none && m.rs.deadline() == p.now + m.rs.debounceMs, "the new connection waits its own debounce");
-  p.now += m.rs.debounceMs;
+  check(m.pass(p) == SwitchAction::none && m.rs.deadline() == p.now + RoleSwitch::kDebounceMs, "the new connection waits its own debounce");
+  p.now += RoleSwitch::kDebounceMs;
   check(m.pass(p) == SwitchAction::toHost && m.hosting(), "the new connection: host mode again");
 
   p.link(false);
@@ -217,24 +212,11 @@ void testRole()
             m.loan.phase == LoanPhase::device && !m.loan.latched,
         "the partner a DFP by a committed status: device mode, clean return unlatches for the same connection");
   p.status(kUfp);
-  check(m.pass(p) == SwitchAction::none && m.rs.deadline() == p.now + m.rs.debounceMs,
+  check(m.pass(p) == SwitchAction::none && m.rs.deadline() == p.now + RoleSwitch::kDebounceMs,
         "swapped back to UFP on the same connection: waits the debounce");
-  p.now += m.rs.debounceMs;
+  p.now += RoleSwitch::kDebounceMs;
   check(m.pass(p) == SwitchAction::toHost && m.hosting() && m.rs.toHost == 2,
         "after the debounce on the same connection: step() returns toHost and begin() succeeds");
-
-  // Timeout still bars another session until unplug.
-  m.loan.deadline = p.now + 500;
-  p.now += 500;
-  check(m.pass(p) == SwitchAction::toDevice && m.ended == LoanEnd::timeout && m.rs.failedThisConnection && m.loan.latched,
-        "a timed-out session bars the connection and stays latched");
-  p.now += m.rs.debounceMs;
-  check(m.pass(p) == SwitchAction::none && !m.hosting() && m.rs.deadline() == 0,
-        "after a timeout on the same connection: no new session and no past deadline");
-  p.status(0);
-  m.pass(p);
-  p.status(kUfp);
-  enter(p, m, "after detach following a timeout, the next plug: host mode");
 
   // Startup failure still bars another session until unplug.
   p.status(0);
@@ -242,10 +224,10 @@ void testRole()
   m.startOk = false;
   p.status(kUfp);
   m.pass(p);
-  p.now += m.rs.debounceMs;
+  p.now += RoleSwitch::kDebounceMs;
   check(m.pass(p) == SwitchAction::toHost && !m.hosting() && m.rs.failedThisConnection && m.rs.deadline() == 0,
         "a failed host start bars the connection and leaves no past deadline");
-  p.now += m.rs.debounceMs;
+  p.now += RoleSwitch::kDebounceMs;
   check(m.pass(p) == SwitchAction::none && !m.hosting() && m.rs.deadline() == 0,
         "after a failed start on the same connection: stays in device mode");
   p.status(0);
@@ -261,9 +243,9 @@ void testRole()
     rp.link(true);
     rp.status(kUfp);
     rm.loan.latched = true;
-    check(rm.pass(rp) == SwitchAction::none && rm.rs.deadline() == rp.now + rm.rs.debounceMs,
+    check(rm.pass(rp) == SwitchAction::none && rm.rs.deadline() == rp.now + RoleSwitch::kDebounceMs,
           "before debounce with a latched loan: normal debounce deadline");
-    rp.now += rm.rs.debounceMs;
+    rp.now += RoleSwitch::kDebounceMs;
     check(rm.pass(rp) == SwitchAction::toHost && !rm.hosting() && rm.rs.failedThisConnection && rm.rs.deadline() == 0,
           "when begin() refuses: connection barred and deadline is 0 (not in the past)");
     rp.now += 1;
@@ -283,19 +265,16 @@ void testRole()
     check(fm.pass(fp) == SwitchAction::toDevice && fm.ended == LoanEnd::role && fm.loan.latched && fm.rs.failedThisConnection && fm.rs.deadline() == 0,
           "role swap with failed reclaim: connection barred, deadline 0");
     fp.status(kUfp);
-    fp.now += fm.rs.debounceMs;
+    fp.now += RoleSwitch::kDebounceMs;
     check(fm.pass(fp) == SwitchAction::none && !fm.hosting() && fm.rs.deadline() == 0,
           "same connection after failed role return: no host retry and no past deadline");
     fp.status(0);
     fm.pass(fp);
     fp.status(kUfp);
     fm.pass(fp);
-    fp.now += fm.rs.debounceMs;
+    fp.now += RoleSwitch::kDebounceMs;
     check(fm.pass(fp) == SwitchAction::toHost && fm.hosting(), "the next plug after a failed reclaim: host mode is tried again");
   }
-
-  check(loanEndBars(LoanEnd::timeout) && loanEndBars(LoanEnd::failure) && !loanEndBars(LoanEnd::unplug) && !loanEndBars(LoanEnd::role),
-        "timeout and failure bar the connection; unplug and data-role swap do not");
 }
 
 void testNoUcsi()

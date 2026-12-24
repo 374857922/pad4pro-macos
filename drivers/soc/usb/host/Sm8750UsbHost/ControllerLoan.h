@@ -1,47 +1,45 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Copyright (c) 2026 Leo Zhang. A loan's budget starts BEFORE changing roles.
+// Copyright (c) 2026 Leo Zhang. The controller lent to host mode, from the release asked of Sm8750Dwc3 to the reclaim.
 #pragma once
 #include <stdint.h>
 namespace sm8750usbhost {
-enum class LoanPhase:uint8_t { idle, starting, host, returning, device };
-enum class LoanEnd:uint8_t { none, timeout, unplug, role, failure };
+enum class LoanPhase : uint8_t { idle, starting, host, returning, device };
+enum class LoanEnd : uint8_t { none, unplug, role };
 struct ControllerLoan {
-  LoanPhase phase=LoanPhase::idle;
-  uint64_t deadline=0;
-  LoanEnd endReason=LoanEnd::none;
-  bool diagnostic=false,sawDevice=false,latched=false;
-  bool begin(uint64_t now,uint32_t budgetMs,bool test) {
-    if((test && (!budgetMs || budgetMs>3600000)) || latched || (phase!=LoanPhase::idle && phase!=LoanPhase::device))return false;
-    diagnostic=test;deadline=test ? now+budgetMs : 0;endReason=LoanEnd::none;sawDevice=false;latched=true;phase=LoanPhase::starting;return true;
+  LoanPhase phase = LoanPhase::idle;
+  LoanEnd endReason = LoanEnd::none;
+  bool latched = false;   // this connection had its loan
+  bool begin()
+  {
+    if (latched || (phase != LoanPhase::idle && phase != LoanPhase::device)) return false;
+    endReason = LoanEnd::none;
+    latched = true;
+    phase = LoanPhase::starting;
+    return true;
   }
-  void started() {if(phase==LoanPhase::starting)phase=LoanPhase::host;}
+  void started() { if (phase == LoanPhase::starting) phase = LoanPhase::host; }
   // connected and hostRole: the port as the session holds it (PortRole.h PortSession), which a status in flight leaves standing.
-  LoanEnd end(uint64_t now,bool connected,bool hostRole,bool devicePresent) {
-    if(phase!=LoanPhase::starting && phase!=LoanPhase::host)return LoanEnd::none;
-    LoanEnd e=LoanEnd::none;
-    if(deadline && now>=deadline)e=LoanEnd::timeout;
-    else if(diagnostic) {if(devicePresent)sawDevice=true;e=sawDevice&&!devicePresent?LoanEnd::unplug:LoanEnd::none;}
-    else if(!connected)e=LoanEnd::unplug;
-    else if(!hostRole)e=LoanEnd::role;
-    if(e!=LoanEnd::none)endReason=e;
+  LoanEnd end(bool connected, bool hostRole)
+  {
+    if (phase != LoanPhase::starting && phase != LoanPhase::host) return LoanEnd::none;
+    const LoanEnd e = !connected ? LoanEnd::unplug : !hostRole ? LoanEnd::role : LoanEnd::none;
+    if (e != LoanEnd::none) endReason = e;
     return e;
   }
-  bool returning() {
-    if(phase!=LoanPhase::starting && phase!=LoanPhase::host)return false;
-    phase=LoanPhase::returning;return true;
+  bool returning()
+  {
+    if (phase != LoanPhase::starting && phase != LoanPhase::host) return false;
+    phase = LoanPhase::returning;
+    return true;
   }
-  // reclaimed: the gadget runs again. When it does not, the next connection's loan asks for it once more.
-  void returned(bool reclaimed) {
-    phase=LoanPhase::device;deadline=0;
-    if(reclaimed && endReason==LoanEnd::role)latched=false;
+  // reclaimed: the gadget runs again. When it does not, the next connection's loan asks for it once more. A data-role swap may swap
+  // back on the same connection (ucsi.c ucsi_partner_change).
+  void returned(bool reclaimed)
+  {
+    phase = LoanPhase::device;
+    if (reclaimed && endReason == LoanEnd::role) latched = false;
   }
-  void disconnected() {if(phase==LoanPhase::device || phase==LoanPhase::idle)latched=false;}
+  void disconnected() { if (phase == LoanPhase::device || phase == LoanPhase::idle) latched = false; }
 };
-inline const char *loanEndName(LoanEnd e) {
-  switch(e) {case LoanEnd::timeout:return "deadline";case LoanEnd::unplug:return "unplug";
-    case LoanEnd::role:return "role";case LoanEnd::failure:return "failure";default:return "none";}
-}
-// Whether a loan's end bars its connection from another loan until the partner goes away (RoleSwitch::failedThisConnection): an
-// unplug is the partner gone, and a data-role swap may swap back on the same connection (ucsi.c ucsi_partner_change).
-inline bool loanEndBars(LoanEnd e) { return e != LoanEnd::unplug && e != LoanEnd::role; }
-} // namespace sm8750usbhost
+inline const char *loanEndName(LoanEnd e) { return e == LoanEnd::unplug ? "unplug" : e == LoanEnd::role ? "role" : "none"; }
+}  // namespace sm8750usbhost

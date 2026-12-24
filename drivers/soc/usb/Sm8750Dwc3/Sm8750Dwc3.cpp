@@ -152,8 +152,7 @@ void readArgs()
 {
   gArgs.level = bootArg("sm8750-usb", 0);
   gArgs.phy = bootArg("sm8750-usb-phy", 0);
-  gArgs.smmu = bootArg("sm8750-usb-smmu",
-      bootArg("sm8750-usb-handoff", 0) && bootArg("sm8750-usbhost-handoff", 0) == 6 ? 2 : 1);
+  gArgs.smmu = bootArg("sm8750-usb-smmu", 1);
   gArgs.utmi = bootArg("sm8750-usb-utmi", 1);
   gArgs.delay = bootArg("sm8750-usb-delay", 0);
   gArgs.shell = bootArg("sm8750-usb-shell", 0);

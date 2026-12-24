@@ -26,8 +26,8 @@
 // unless the collection is the one that data file was made from and the compiled vtable is slot for slot the original's with only
 // these four entries ours (tooling/k27/build-native-sm8750-xhcihost.sh).
 //
-// Linked only with SM8750_USBHOST_A2=1 (tooling/k27/build-native-image.sh); it matches nothing until Sm8750UsbHost's level 6 makes
-// the nub (`sm8750-usbhost=6 sm8750-usbhost-a2=1`), because its only personality's provider class is Sm8750UsbHostNub.
+// Linked only with SM8750_USBHOST_A2=1 (tooling/k27/build-native-image.sh); it matches nothing until Sm8750UsbHost makes
+// the nub, because its only personality's provider class is Sm8750UsbHostNub.
 #include "OriginalUsbXhciABI.h"
 #include "Reg64.h"
 #include <IOKit/IOLib.h>
@@ -116,7 +116,7 @@ extern "C" {
 kern_return_t sm8750_xhcihost_start(kmod_info_t *, void *)
 {
   IOLog("Sm8750XhciHost: linked (AppleUSBXHCI subclass, 4 overrides: desired power, primary interrupt, read64, write64; instance size "
-        "%u bytes, the original's); it matches only Sm8750UsbHostNub (sm8750-usbhost=6 sm8750-usbhost-a2=1)\n", unsigned(sizeof(Sm8750XhciHost)));
+        "%u bytes, the original's); it matches only Sm8750UsbHostNub\n", unsigned(sizeof(Sm8750XhciHost)));
   return KERN_SUCCESS;
 }
 

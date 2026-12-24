@@ -72,9 +72,7 @@ sub-product-type = "Mac17,11"
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
 [usb.host]
-# SBU and D+/D- switch on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B. Orientation comes from PMIC GLINK.
-sbu_mux = "qcom,wcd9395-usbss"
-sbu_i2c_bus = 3
+# SBU and D+/D- switch (qcom,wcd9395-usbss) on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B. Orientation comes from PMIC GLINK.
 sbu_i2c_address = 0x0e
 sbu_i2c_pins = [44, 45]
 # PMIC SDAM2 ([boot.stage0] sdam_ppid): the host hand-off's 4-byte trace across a reset (Sm8750UsbHost HostTrace.h).

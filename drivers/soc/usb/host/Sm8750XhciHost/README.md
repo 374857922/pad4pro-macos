@@ -27,8 +27,7 @@ anyway.
 - Linked only with `SM8750_USBHOST_A2=1 tooling/k27/build-native-image.sh` (descriptor `tooling/k27/kext/Sm8750XhciHost.json`,
   which names `com.apple.driver.usb.AppleUSBXHCI` and `com.apple.iokit.IOUSBHostFamily`; that collection carries
   `Sm8750UsbHostStackA2` instead of `Sm8750UsbHostStack`, so path A1's codeless personality is **not** in it and only one
-  automatic client can match the nub). It matches nothing until `sm8750-usbhost=6 sm8750-usbhost-a2=1` makes
-  `Sm8750UsbHostNub`.
+  automatic client can match the nub). It matches nothing until a host session makes `Sm8750UsbHostNub`.
 
 Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent). Design, the first tablet checklist and the results:
 `docs/drivers/usb-host.md` §5.4 and §8.4.

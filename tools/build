@@ -1079,7 +1079,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
         args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
-        args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=4 sm8750-usbhost-handoff=6 sm8750-usbhost-a2=1'
+        args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=1'
         args = merge_boot_args(args, board['boot'].get('arguments', ()))
     else:
         args = f'-v pstore-console={console:#x} pstore-console-size={config["console_size"]:#x}'

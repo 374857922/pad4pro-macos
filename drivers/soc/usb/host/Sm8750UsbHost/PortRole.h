@@ -1,25 +1,40 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750UsbHost levels 3 and 4 (docs/drivers/usb-host.md H3/H4): what the port's witnesses say together, and the role switch between
-// Sm8750Dwc3's device mode and our host mode. Portable, no I/O (host tests in tests/ucsi_host.cpp).
-//   witnesses  UCSI's GET_CONNECTOR_STATUS (UcsiClient.h: connected, partner type, power direction, the 2.x orientation bit), the
-//              DSP's port notification (owner 0x800c: orientation and mux state), gpio61 (pmic-glink's orientation line, read at each
-//              status as ucsi_glink reads it: high = reverse, meaningful only with a cable in), the PMIC's Type-C block when SPMI is
-//              ours (not with Sm8750Power running: one observer channel serves one reader). The role is decideRole()'s
-//              (UsbHostSurvey.h): UCSI's partner type first, a UFP (or a powered cable + UFP) -> host, a DFP -> device, nothing ->
-//              device (the debug cable always finds Sm8750Dwc3 armed).
-//   switch     default off (sm8750-usbhost-handoff=0: the decision is published and logged as "would switch", nothing is written).
-//              On: host once the decision has read host for the debounce (1 s: a dock's data-role swap settles first), device at
-//              once when it reads anything else (an unplug gives the port back to the debug cable without delay); a failed host
-//              attempt is not repeated until the partner goes away.
+// What the port's witnesses say together, and the role switch between Sm8750Dwc3's device mode and our host mode. Portable, no I/O.
+//   witnesses  UCSI's connector status (connected, partner type, power direction, the 2.x orientation bit) and the DSP's port
+//              notification (orientation and mux state). The role follows the partner type: a UFP (or a powered cable + UFP) ->
+//              host, anything else and nothing -> device (the debug cable always finds Sm8750Dwc3 armed).
+//   switch     host once the decision has read host for the debounce (1 s: a dock's data-role swap settles first), device at once
+//              when it reads anything else (an unplug gives the port back to the debug cable without delay); a failed host attempt
+//              is not repeated until the partner goes away.
 //   session    what the switch acts on (PortSession): the committed status, held while a status is in flight; a detach UCSI
 //              confirmed ends the connection.
 #pragma once
-#include "UsbHostSurvey.h"
 #include "Ucsi.h"
 #include "Sm8750UsbcContract.h"
 #include "../../../power/UsbcWake.h"   // ErhaiPower's USB-C presence word
 
 namespace sm8750usbhost {
+
+enum class Role : uint8_t { none, device, host };
+inline const char *roleName(Role r) { return r == Role::host ? "host" : r == Role::device ? "device" : "none"; }
+struct RoleDecision {
+  Role role = Role::none;
+  const char *why = "";
+};
+inline RoleDecision decideRole(const sm8750ucsi::ConnectorStatus &s)
+{
+  using namespace sm8750ucsi;
+  if (!s.valid) return {Role::device, "no connector status: device mode (the debug cable's default)"};
+  if (!s.connected) return {Role::device, "nothing connected (device mode stays armed for the debug cable)"};
+  switch (s.partnerType) {
+    case kPartnerUfp:
+    case kPartnerCableUfp: return {Role::host, "the partner is a UFP (a peripheral, a hub or a dock's data side)"};
+    case kPartnerDfp: return {Role::device, "the partner is a DFP (a computer)"};
+    case kPartnerDebug: return {Role::device, "a debug accessory"};
+    case kPartnerAudio: return {Role::none, "an audio accessory (no USB data)"};
+    default: return {Role::device, "no USB partner on the data lines"};
+  }
+}
 
 struct PortWitnesses {
   bool ucsiReady = false;            // the UCSI client is ready and its status valid
@@ -27,9 +42,6 @@ struct PortWitnesses {
   sm8750ucsi::ConnectorStatus ucsi;
   bool panSeen = false;              // a port notification for port 0 since the generation began
   sm8750ucsi::PortNotification pan;
-  bool gpioRead = false, gpioHigh = false;
-  bool typecValid = false;
-  TypecView typec;
 };
 
 // Use only the owner's committed snapshot; expired/invalid data cannot leave
@@ -47,10 +59,10 @@ struct PortView {
   RoleDecision role;
   bool known = false;                // some witness says whether a cable is in
   bool connected = false;
-  int vbus = -1;                     // 1 we source VBUS (UCSI: provider; PMIC: source mode), 0 we sink, -1 unknown
-  unsigned ucsiO = 0, panO = 0, gpioO = 0, pmicO = 0;   // each witness: 0 unknown, 1 normal, 2 reverse
-  unsigned orientation = 0;          // the first known of UCSI (2.x), the port notification, gpio61, the PMIC
-  bool orientationKnown = false, agree = true;
+  int vbus = -1;                     // 1 we source VBUS (UCSI's provider), 0 we sink, -1 unknown
+  unsigned ucsiO = 0, panO = 0;      // each witness: 0 unknown, 1 normal, 2 reverse
+  unsigned orientation = 0;          // UCSI's (2.x), else the port notification's
+  bool agree = true;
 };
 
 inline unsigned witness(int o) { return o == 0 ? 1 : o == 1 ? 2 : 0; }
@@ -58,37 +70,20 @@ inline unsigned witness(int o) { return o == 0 ? 1 : o == 1 ? 2 : 0; }
 inline PortView portView(const PortWitnesses &w)
 {
   PortView v;
-  RoleInput in;
-  in.ucsiValid = w.ucsiReady && w.ucsi.valid;
-  in.ucsiConnected = w.ucsi.connected;
-  in.ucsiPartner = w.ucsi.partnerType;
-  in.typecValid = w.typecValid;
-  in.typec = w.typec;
-  v.role = decideRole(in);
-  if (in.ucsiValid) {
+  v.role = decideRole(w.ucsi);
+  if (w.ucsi.valid) {
     v.known = true;
     v.connected = w.ucsi.connected;
     if (v.connected) v.vbus = w.ucsi.provider ? 1 : 0;
-  } else if (w.typecValid) {
-    v.known = true;
-    v.connected = w.typec.attached;
-    if (v.connected) v.vbus = w.typec.sourceMode ? 1 : 0;
   } else if (w.panSeen) {
     v.known = true;
     v.connected = w.pan.mux != sm8750ucsi::kMuxNone;
   }
   if (!v.connected) return v;
-  v.ucsiO = in.ucsiValid ? witness(w.ucsi.orientation) : 0;
+  v.ucsiO = w.ucsi.valid ? witness(w.ucsi.orientation) : 0;
   v.panO = w.panSeen && w.pan.mux != sm8750ucsi::kMuxNone ? witness(sm8750ucsi::portOrientation(w.pan.orientation)) : 0;
-  v.gpioO = w.gpioRead ? (w.gpioHigh ? 2 : 1) : 0;
-  v.pmicO = w.typecValid && w.typec.attached ? w.typec.cc : 0;
-  const unsigned seen[4] = {v.ucsiO, v.panO, v.gpioO, v.pmicO};
-  for (unsigned s : seen) {
-    if (!s) continue;
-    if (!v.orientation) v.orientation = s;
-    else if (s != v.orientation) v.agree = false;
-  }
-  v.orientationKnown = v.orientation != 0;
+  v.orientation = v.ucsiO ? v.ucsiO : v.panO;
+  v.agree = !v.ucsiO || !v.panO || v.ucsiO == v.panO;
   return v;
 }
 
@@ -132,21 +127,15 @@ struct PortSession {
 
 // ------------------------------------------------------------------------------------------------------------ the switch
 enum class SwitchAction : uint8_t { none, toHost, toDevice };
-inline const char *actionName(SwitchAction a)
-{
-  return a == SwitchAction::toHost ? "to host" : a == SwitchAction::toDevice ? "to device" : "none";
-}
-
 struct RoleSwitch {
-  bool enabled = false;
-  uint32_t debounceMs = 1000;
+  static constexpr uint32_t kDebounceMs = 1000;
   Role current = Role::device;       // the controller's role as we left it (device: Sm8750Dwc3's or the firmware's)
   Role wanted = Role::device;
   uint64_t wantedSince = 0;
   bool failedThisConnection = false; // a host attempt failed: not again until the partner goes away
   bool deferred = false;             // the device side asked us to wait (Sm8750Dwc3 still starting): retry at deferUntil
   uint64_t deferUntil = 0;
-  uint32_t toHost = 0, toDevice = 0, failures = 0, wouldSwitch = 0;
+  uint32_t toHost = 0, toDevice = 0, failures = 0;
 
   // The decision of this moment (none: device mode stays armed, as device), whether a cable is in. Returns what to do now.
   SwitchAction step(Role decided, bool connected, uint64_t now)
@@ -155,11 +144,10 @@ struct RoleSwitch {
     if (want != wanted) {
       wanted = want;
       wantedSince = now;
-      if (want == Role::host && current == Role::device && !enabled) wouldSwitch++;
     }
     if (!connected) failedThisConnection = false;
     if (current == Role::host && wanted != Role::host) return SwitchAction::toDevice;
-    if (current == Role::device && wanted == Role::host && enabled && !failedThisConnection && now - wantedSince >= debounceMs &&
+    if (current == Role::device && wanted == Role::host && !failedThisConnection && now - wantedSince >= kDebounceMs &&
         (!deferred || now >= deferUntil))
       return SwitchAction::toHost;
     return SwitchAction::none;
@@ -198,8 +186,8 @@ struct RoleSwitch {
   // When step() must run again on its own (the debounce's end, a deferred retry); 0 none.
   uint64_t deadline() const
   {
-    if (!enabled || current != Role::device || wanted != Role::host || failedThisConnection) return 0;
-    const uint64_t t = wantedSince + debounceMs;
+    if (current != Role::device || wanted != Role::host || failedThisConnection) return 0;
+    const uint64_t t = wantedSince + kDebounceMs;
     return deferred && deferUntil > t ? deferUntil : t;
   }
 };
