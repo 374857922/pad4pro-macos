@@ -2074,6 +2074,16 @@ static void testRefreshContract()
     CHECK(prev == P * 1200 && due == P * 1201);
 }
 
+static void testModes()
+{
+    using namespace goprefresh;
+    const ModeBlock mode = {0, 100, 1001, {}};
+    uint8_t bytes[44];
+    memcpy(bytes, &mode, sizeof mode);
+    for (unsigned i = 0; i < sizeof bytes; ++i)
+        CHECK(bytes[i] == (i == 4 ? 100 : i == 8 ? 1001 & 0xff : i == 9 ? 1001 >> 8 : 0));
+}
+
 // The Night Shift observer's helpers (GopColorLog.h): two's-complement S31.32 as QuartzCore sends set_matrix's words, 16.16 corrections.
 #include "../GopColorLog.h"
 static void testColorLog()
@@ -2396,6 +2406,7 @@ int main()
 {
     testPresentationContent();
     testRefreshContract();
+    testModes();
     testVsyncPacing();
     testPeriodTracker();
     testTimedPresent();

@@ -344,6 +344,9 @@ public:
     IOReturn surface_layer_unmap(IOMFB::AP::DisplayedData *, unsigned int) override;
     IOReturn set_display_device(unsigned int) override;
     IOReturn set_digital_out_mode(unsigned int, unsigned int) override;
+    IOReturn get_block(task *, unsigned int, unsigned int, unsigned long long const *, unsigned int, unsigned char *,
+                       unsigned long) const override;
+    IOReturn get_block_size(task *, unsigned int, unsigned int *) override;
     IOReturn get_dot_pitch(unsigned int *) override;
     IOReturn get_gamma_table(IOMFBGammaTable *) override;
     IOReturn set_gamma_table(IOMFBGammaTable *) override;
@@ -398,6 +401,7 @@ private:
     // 239x163 mm, about 340 dpi at 3200x2136). macOS offers its HiDPI ("looks like" half the pixels) modes by the density these give.
     uint32_t fWidthMM, fHeightMM;
     static constexpr uint32_t kColorID = 100, kTimingID = 1000;  // AppleParavirtDisplay's IDs of its first color and timing element
+    uint32_t fTimingID = kTimingID;   // of the mode it runs in
 
     bool readFramebuffer();
     bool clean_queue_gated();
@@ -4050,10 +4054,31 @@ IOReturn NativeGopDisplay::publishMode(unsigned int timingID)
     at<uint32_t>(this, kDisplayHeight) = static_cast<uint32_t>(fVideo.v_height);
     setProperty("DisplayWidth", fVideo.v_width, 32);
     setProperty("DisplayHeight", fVideo.v_height, 32);
+    __atomic_store_n(&fTimingID, timingID, __ATOMIC_RELEASE);
     if (!setProperty("DPTimingModeId", timingID, 32))
         return kIOReturnNoResources;
     if (fDpuNightShift)
         nightShiftCall("Sm8750DpuNightShiftModeSet");
+    return kIOReturnSuccess;
+}
+
+IOReturn NativeGopDisplay::get_block_size(task *, unsigned int block, unsigned int *bytes)
+{
+    if (block != goprefresh::kModeBlock)
+        return kIOReturnUnsupported;
+    *bytes = sizeof(goprefresh::ModeBlock);
+    return kIOReturnSuccess;
+}
+
+IOReturn NativeGopDisplay::get_block(task *, unsigned int block, unsigned int offset, unsigned long long const *, unsigned int,
+                                     unsigned char *out, unsigned long bytes) const
+{
+    const goprefresh::ModeBlock mode = {0, kColorID, __atomic_load_n(&fTimingID, __ATOMIC_ACQUIRE), {}};
+    if (block != goprefresh::kModeBlock)
+        return kIOReturnUnsupported;
+    if (offset || bytes != sizeof mode)
+        return kIOReturnBadArgument;
+    memcpy(out, &mode, sizeof mode);
     return kIOReturnSuccess;
 }
 

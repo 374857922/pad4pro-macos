@@ -254,4 +254,12 @@ constexpr uint32_t packSwapWaitC(uint32_t lastCompleted, uint32_t options)
     return (lastCompleted & 0x00ffffffu) | ((options & 0x7fu) << 24) | (options & 0x80000000u);
 }
 
+// IOMobileFramebufferGetDigitalOutMode's block: the color and timing element a display runs in. With several timing elements WindowServer
+// asks for it as the display wakes, and without an answer goes back to the one that scores highest.
+constexpr unsigned kModeBlock = 0x41;
+struct ModeBlock {
+    uint32_t zero, colorID, timingID, rest[8];
+};
+static_assert(sizeof(ModeBlock) == 44, "the size WindowServer asks for");
+
 }   // namespace goprefresh
