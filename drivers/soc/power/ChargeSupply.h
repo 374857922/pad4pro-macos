@@ -85,6 +85,8 @@ struct PumpRoute {
     uint64_t reserveUntil = 0;
     // The buck tail after a normal end, until a recharge or a removal.
     bool tail = false, tailServed = false;
+    bool tailWarm = false;            // the cell was warm at the end, by the session's own hysteresis (44, back at 43 C)
+    static constexpr int warmTemp = 430, cooledTemp = 400;
     bool tailOff = false;             // the buck output off was acknowledged after it
     PumpWant::Kind tailKind = PumpWant::Svooc;
     uint32_t detected = ~0u;          // the adapter type a failure count belongs to

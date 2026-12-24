@@ -466,6 +466,17 @@ int main() {
         assert(!s.m.full() && s.find(SetFull, 0, at) >= 0 && s.find(ChgEn, 1, at) > s.find(SetFull, 0, at) &&
                s.lastEnable() == 1 && s.log.back().lever == ChgEn && s.m.pumpWant.session);
     }
+    { // A session that ended at the warm cell's voltage: the pumps come back below 40 C, not at 43 C. A cell above the
+      // recharge voltage, or one that ended at its normal temperature, keeps its tail.
+        for (int temp : {445, 435, 425}) for (int mv : {4120, 4395}) {
+            Sim s; s.brick(); s.f.battery.temp = temp; s.f.battery.mv = mv; s.f.battery.capacity = 7000; s.tail();
+            assert(!s.m.pumpWant.session && s.m.supply.pump.tail);
+            s.f.battery.ma = 1500; s.f.battery.temp = 420; s.run(20000);
+            s.f.battery.temp = 400; s.run(20000); assert(!s.m.pumpWant.session && s.m.supply.pump.tail);
+            s.f.battery.temp = 390; s.run(8000);
+            assert(s.m.pumpWant.session == (temp >= 430 && mv < 4390) && s.m.supply.pump.tail != s.m.pumpWant.session);
+        }
+    }
     { // The adapter's reset after a session: 1.2 s without VBUS is no removal; with the plug detected the tail and the
       // attachment stay. Without the plug both end at once.
         Sim s; s.brick(); s.tail(); s.tick(); size_t at = s.mark();

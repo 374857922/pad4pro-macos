@@ -365,7 +365,7 @@ private:
             // A failure that the source's own reset caused is no failure of
             // the pump path; one the session had before is kept through it.
             // PPS has no backoff: the fixed contract takes over.
-            if (st.end == PumpStatus::Tail) startTail(now);
+            if (st.end == PumpStatus::Tail) startTail(f, now);
             else if (!svooc) r.pps.fellBack = true;
             else if (!st.sourceLost) r.fail(now);
             // The far end of the cable can move to another port within the hold: one that stays silent is not the brick.
@@ -389,8 +389,9 @@ private:
         else if (now >= r.closingAt + PumpRoute::closeMs(r.kind)) { pumpCloseTimeouts++; closed(); }
     }
     // A normal pump end hands the cell to the buck tail (qcom_battmgr_tail_owned).
-    void startTail(uint64_t now) {
+    void startTail(const Facts &f, uint64_t now) {
         PumpRoute &r = supply.pump;
+        r.tailWarm = f.battery.temp >= PumpRoute::warmTemp;
         r.tail = r.tailServed = true;
         r.tailOff = false;
         r.tailKind = r.kind;
@@ -851,6 +852,11 @@ private:
         if (now < cell.nextSample) return;
         stallOff = false;
         if (!held) {
+            // A pump session at a warm cell ends at 4.13 V, short of full: the pumps come back once it has cooled
+            // (WARM_FULL_VOTER). Not at the stock 43 C, as full current alone lifts the reading by 4 C.
+            if (supply.pump.tail && supply.pump.tailWarm && cell.phase != Cell::FfcWait && cell.phase != Cell::Full &&
+                sample.temp < PumpRoute::cooledTemp && sample.mv <= cell.rechargeMv)
+                cell.recharge(now);
             cell.update(sample, now);
             cell.chargeTime(now);
         } else {
