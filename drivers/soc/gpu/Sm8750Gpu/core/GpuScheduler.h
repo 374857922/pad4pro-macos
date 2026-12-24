@@ -46,7 +46,7 @@ public:
     enum : unsigned {RingDepth=2};
     /* While the desktop is at work, everybody else together has one job on their ring: what the desktop waits for, and shares a queue or a
      * surface with a job there, has no more than that in front of it. */
-    static constexpr uint64_t DesktopNs=33333333;      /* at work: since its last job no more than two refreshes, of a 60 Hz screen */
+    static constexpr uint64_t DesktopNs=33333333;      /* at work: until two refreshes of a 60 Hz screen after its last job */
     /* The caller's lock serializes everything but complete() and takeDone(). */
     bool init(A830Rings *);
     void add(GpuJob *,bool desktop);
@@ -79,7 +79,7 @@ private:
     Lane lanes_[A830Rings::Count];                     /* under completion_, as the next one */
     GpuJobList done_;
     uint32_t desktop_=0,rest_=0;                       /* the desktop's jobs in the line and on its ring; the rest's on theirs */
-    uint64_t desktop_at_=0;                            /* when the desktop's last job came */
+    uint64_t desktop_at_=0;                            /* when the desktop's last job was done: it may have waited long */
     uint64_t placed_=0;                                /* jobs put on the rings */
     bool halted_=false;
     uint32_t words_[MaxIbs*(4+NativeAdrenoRingBetweenWords)]{};

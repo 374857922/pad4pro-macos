@@ -485,6 +485,15 @@ static void desktop()
     std::this_thread::sleep_for(milliseconds(40));
     for(uint32_t i=0;i<9;++i)heavy.submit(queues[i/3].handle,{{heavy.ib(200+i)}});
     CHECK(rig.onRing()==6);
+    rig.run();
+    /* It was at work until its last job was done, however long that took. */
+    rig.pause_at=4;
+    server.submit(sq.handle,{{server.ib(4)}});
+    rig.run();
+    std::this_thread::sleep_for(milliseconds(40));
+    rig.run();
+    for(const auto &queue:queues)heavy.submit(queue.handle,{{heavy.ib(300)}});
+    CHECK(rig.ran.back()==4 && rig.onRing()==1);
 }
 
 /* What the desktop waits for goes with it: by a surface or an event, with its queue's earlier jobs and with what those wait for. */

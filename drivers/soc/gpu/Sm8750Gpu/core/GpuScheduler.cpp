@@ -21,7 +21,6 @@ void GpuScheduler::add(GpuJob *job,bool desktop)
     if(!desktop)return;
     job->rank=GpuJob::Desktop;
     __atomic_fetch_add(&desktop_,1,__ATOMIC_RELAXED);
-    desktop_at_=a830Now();
     hurry(job);
 }
 
@@ -100,7 +99,7 @@ IOReturn GpuScheduler::emit(GpuJob *job)
 /* in_turn: the queues take turns, for there is one place for all of them. */
 bool GpuScheduler::restMayGo(bool *in_turn) const
 {
-    *in_turn=__atomic_load_n(&desktop_,__ATOMIC_RELAXED) || a830Now()-desktop_at_<a830NsToAbs(DesktopNs);
+    *in_turn=__atomic_load_n(&desktop_,__ATOMIC_ACQUIRE) || a830Now()-__atomic_load_n(&desktop_at_,__ATOMIC_RELAXED)<a830NsToAbs(DesktopNs);
     return !*in_turn || !__atomic_load_n(&rest_,__ATOMIC_RELAXED);
 }
 
@@ -140,7 +139,10 @@ void GpuScheduler::finish(GpuJob *job,const Lane &lane)
 {
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
-    if(job->rank==GpuJob::Desktop)__atomic_fetch_sub(&desktop_,1,__ATOMIC_RELAXED);
+    if(job->rank==GpuJob::Desktop) {
+        __atomic_store_n(&desktop_at_,a830Now(),__ATOMIC_RELAXED);
+        __atomic_fetch_sub(&desktop_,1,__ATOMIC_RELEASE);
+    }
     if(job->rank==GpuJob::Rest)__atomic_fetch_sub(&rest_,1,__ATOMIC_RELAXED);
     queue.run={job->seq,lane.busy_since,a830Now()};
     queue.advance(job->value);
