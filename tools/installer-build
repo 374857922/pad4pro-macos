@@ -433,11 +433,9 @@ def native(work):
                        ('passwd', 'root:x:0:0:root:/root:/bin/sh\n'), ('group', 'root:x:0:\n')]:
         (root / 'etc' / name).write_text(text)
     (root / 'etc/resolv.conf').symlink_to('/run/resolv.conf')
-    pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['desktop_collection']['build']
-    product = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())['source'][pin]['product']
     release = (REPO / 'VERSION').read_text().strip()
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
-        version=release, macos=f'{product.removeprefix("macOS ")} ({pin})',
+        version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')

@@ -39,6 +39,7 @@ SUPPORT = REPO / 'tools/build-support'
 sys.path.insert(0, str(REPO / 'image'))
 import apfs_vm  # noqa: E402
 import build_volumes  # noqa: E402
+import macos_release  # noqa: E402
 import system_disk  # noqa: E402
 import trust_gate  # noqa: E402
 
@@ -400,14 +401,6 @@ def bind(path, anchor):
     return record
 
 
-def version_record(records, logical, project):
-    """EFI/DARWIN/VERSION, as tools/installer-pack writes it."""
-    roots = sorted(records, key=lambda r: (r['path'], r['cpu'], r['subtype']))
-    return dict(version=(REPO / 'VERSION').read_text().strip(), disk_bytes=logical,
-                root_code_sha256=hashlib.sha256(json.dumps(roots, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-                project_sha256=hashlib.sha256(Path(project).read_bytes()).hexdigest())
-
-
 def _layouts():
     return runpy.run_path(str(REPO / 'boot/menu/config.py'))['LAYOUTS']
 
@@ -584,7 +577,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
         steps.add(stage)
         roots = json.loads((work / 'root-inventory.json').read_text())['records']
-        record = version_record(roots, logical, project)
+        record = macos_release.version_record(version, roots, logical, project.read_bytes())
         scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
                 'disk.json': anchor}
         if recipe:
@@ -666,7 +659,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     collection(output)
     payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
     roots = json.loads((work / 'root-inventory.json').read_text())['records']
-    record = version_record(roots, installed['disk_bytes'], project)
+    record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes())
     files = boot_a(output, boot, out)
     shutil.copyfile(payload, out / 'BOOT.BIN')
     (out / 'VERSION').write_text(json.dumps(record, sort_keys=True) + '\n')

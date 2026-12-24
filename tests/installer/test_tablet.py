@@ -33,6 +33,10 @@ sys.path.insert(0, str(REPO / 'image'))
 import seed_settings  # noqa: E402
 
 HOOK = host.HOOK
+# The installed macOS of these tests: its System volume, its program records, and the release's pin for it.
+SYSTEM = 'A1F403C5-3F35-493E-9265-223E2549ECF9'
+RECORDS = [dict(path='/image/OS/sbin/launchd', cpu=1, subtype=2, filetype=2, hash_type=2, cdhash='11')]
+MACOS = dict(macos='27.3 (26C62)', root_code_sha256=tablet.macos_release.system_code(RECORDS))
 ASSEMBLY = runpy.run_path(str(tablet.ASSEMBLY))
 ABL = ('rdinit=/init erhai.installer=1 oplusboot.prjname=24926 oplusboot.serialno=FIXTURE androidboot.serialno=FIXTURE '
        'androidboot.slot_suffix=_a androidboot.vbmeta.device_state=unlocked')
@@ -60,6 +64,7 @@ class Tablet:
         self.table = table
         self.events = []
         self.mark_report = 'boot_a marked'
+        self.system = SYSTEM   # the System volume in the macos partition
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
             (self.root / path).mkdir(parents=True, exist_ok=True)
         (self.root / 'etc').mkdir()
@@ -282,8 +287,9 @@ class FakeAssembly:
         shutil.rmtree(out, ignore_errors=True)
         esp = out / 'esp'
         for rel, data in [('EFI/DARWIN/BOOT.BIN', b'payload ' + version.encode()),
-                          ('EFI/DARWIN/VERSION', json.dumps(dict(version=version, disk_bytes=1,
-                                                                 root_code_sha256='c' * 64)).encode()),
+                          ('EFI/DARWIN/VERSION', json.dumps(dict(MACOS, version=version, disk_bytes=1)).encode()),
+                          (tablet.SCAN + '/disk.json', json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=SYSTEM)]))).encode()),
+                          (tablet.SCAN + '/root-inventory.json', json.dumps(dict(records=RECORDS)).encode()),
                           ('EFI/UniXNU/UniXNU.efi', b'unixnu ' + version.encode()),
                           ('EFI/BOOT/BOOTAA64.EFI', b'loader')] + (
                 [('EFI/UniXNU/Ext4Dxe.efi', b'ext4 ' + version.encode())] if 'linux' in LAYOUT_SYSTEMS[layout] else []):
@@ -378,6 +384,13 @@ class TabletFlows(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
         self.log = io.StringIO()
+        for target, name, value in [
+                (tablet.macos_release, 'release', lambda: MACOS),
+                (tablet.TabletInstaller, 'installed_system', lambda app: types.SimpleNamespace(
+                    image=None, installed={0: (1, app.channel.tablet.system)}, differs=lambda: False, system=lambda volumes: volumes))]:
+            patched = mock.patch.object(target, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
 
     def tablet(self, table=None, boot=None, name='tablet'):
         t = Tablet(self.dir / name, table or host.stock_table(), boot or self.android_boot, self.aux)
@@ -628,16 +641,13 @@ class TabletFlows(unittest.TestCase):
         self.assertFalse([name for name in self.esp_files(t) if 'installer.img' in name])
 
         # The ESP holds this version's environment now: neither route fetches it again.
-        scan = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'EFI/DARWIN/scan/disk.json'
-        scan.parent.mkdir(parents=True)
-        scan.write_text('{}')
         t.assembly.network = False
         for mode in ('update', 'reinstall-macos'):
             self.run_installer(self.installer(t, mode, run=2))
             self.check_installed(t, 'android-macos')
 
         # Another version's: an update stops before it has written anything of its own.
-        image = scan.parents[2] / 'erhai-installer/Image'
+        image = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / tablet.DIR / 'Image'
         image.write_bytes(b'an older kernel')
         before = self.esp_files(t)
         with self.assertRaises(OSError), contextlib.redirect_stdout(self.log):
@@ -675,9 +685,6 @@ class TabletFlows(unittest.TestCase):
                         t.assembly.fixtures = type('F', (), dict(
                             stage0_bytes=self.fx.stage0_bytes,
                             uefi_esp_bytes=HOOK['write_v2_boot'](shim, b'', dtb, b'', 0, (0xA8000000, 0, 0, 0))))
-                    scan = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'EFI/DARWIN/scan/disk.json'
-                    scan.parent.mkdir(parents=True)
-                    scan.write_text('{}')
                 self.cut_boot_write(self.installer(t, mode, layout if mode == 'install' else None, run=1))
                 with self.assertRaises(ValueError):
                     HOOK['inspect_hooked_boot'](self.boot_a(t))
@@ -853,6 +860,34 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(self.boot_a(t), boot)
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
+
+    def test_an_update_stops_at_another_macos_before_anything_is_written(self):
+        esp = lambda t, rel: t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / rel   # noqa: E731
+        other = 'B' * 8 + SYSTEM[8:]
+        # What the tablet has of another macOS: all of it; the disk alone (a replacement stopped before the ESP was written); the
+        # disk and VERSION (one that left the scan as it was).
+        for index, (disk, version, scan) in enumerate([(other, 'd' * 64, True), (other, None, False), (other, 'd' * 64, False)]):
+            with self.subTest(disk=disk, version=version, scan=scan):
+                t, _ = self.install('android-macos', self.tablet(name=f'other-{index}'))
+                t.system = disk
+                if version:
+                    esp(t, 'EFI/DARWIN/VERSION').write_text(json.dumps(dict(macos='27.4 (26D1)', root_code_sha256=version)))
+                if scan:
+                    esp(t, tablet.SCAN + '/disk.json').write_text(
+                        json.dumps(dict(main=dict(volumes=[dict(role=1, uuid=other)]))))
+                    esp(t, tablet.SCAN + '/root-inventory.json').write_text(json.dumps(dict(records=[])))
+                before, boot = self.esp_files(t), self.boot_a(t)
+                t.events.clear()
+                sent = []
+                server = setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None, net='/nonexistent',
+                                      installer=lambda m, **k: self.installer(t, m, run=1, **k))
+                server.start()
+                server.handle(dict(action='mode', value='update'))
+                self.assertEqual(sent[-1]['screen'], 'error')
+                self.assertIn('this version is for macOS 27.3 (26C62)', sent[-1]['detail'])
+                with self.assertRaisesRegex(ValueError, 'nothing was written'):
+                    self.run_installer(self.installer(t, 'update', run=2))
+                self.assertEqual((self.esp_files(t), self.boot_a(t), t.events), (before, boot, []))
 
     def test_a_stop_before_the_mark_resumes_with_it(self):
         t = self.tablet()
@@ -1174,7 +1209,7 @@ class Protocol(unittest.TestCase):
         sent = []
         server = setup.Server(sent.append, net='/nonexistent/erhai-net', release={}, reboot=lambda a: None,
                               installer_options={}, mark=lambda: None)
-        server.probe = type('Probe', (), {'installed_layout': lambda self: 'macos'})()
+        server.probe = type('Probe', (), {'installed_layout': lambda self: 'macos', 'check_system': lambda self: None})()
         server.handle(dict(action='mode', value='update'))
         error = self.check(sent[-1])
         self.assertEqual((error['screen'], error['step']), ('error', 'check'))

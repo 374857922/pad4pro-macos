@@ -466,7 +466,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
-被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令：在换完系统、写 ESP 之前断的，它发现新系统已就位，接着写完 ESP；在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
+被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令：在换完系统、写 ESP 之前断的，它再换一次系统，接着写完 ESP；在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
 
 `--reinstall-system` 即使系统与安装包相同也换掉 System 卷和 Preboot 卷，保留 Data 卷，用于修复。
 
@@ -894,7 +894,7 @@ python3 tools/installer-pack \
 - `BOOT.BIN`、`VERSION`、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（含 Linux 时还有 `Ext4Dxe.efi`）、`installer.img`；
 - `install.json`：格式版本 2，记录每个文件的大小和 SHA-256。
 
-`VERSION` 记录版本、系统盘大小和系统的程序标识（`root_code_sha256`）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。
+`VERSION` 记录版本、macOS 版本和构建号、系统盘大小和系统的程序标识（`root_code_sha256`，每个 macOS 构建一个，不算 Data 卷里的程序）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。这个标识也固定在 `pins/kernel-build.lock.toml` 的 `[macos_system]`，平板上的“更新”靠它认系统；换 macOS 时两者一起改，构建桌面时会核对，不符就停下并打印新的值。
 
 ### 通过 USB NCM 向平板传文件
 

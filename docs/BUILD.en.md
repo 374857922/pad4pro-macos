@@ -466,7 +466,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
 | Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
-The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops midway, run the same command again. Stopped after replacing the system but before the ESP, it finds the new system in place and finishes the ESP. Stopped while replacing `boot_a`, which then holds the RAM installer or part of an image, it takes the previous `boot_a` from the backup in the same `--work` and finishes. With another `--work` it refuses and prints how to write the backup back.
+The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops midway, run the same command again. Stopped after replacing the system but before the ESP, it replaces the system once more and finishes the ESP. Stopped while replacing `boot_a`, which then holds the RAM installer or part of an image, it takes the previous `boot_a` from the backup in the same `--work` and finishes. With another `--work` it refuses and prints how to write the backup back.
 
 `--reinstall-system` replaces the System and Preboot volumes even when they are the bundle's, keeping the Data volume: a repair.
 
@@ -894,7 +894,7 @@ python3 tools/installer-pack \
 - `BOOT.BIN`, `VERSION`, `stage0.bin`, `uefi-esp.img`, `UniXNU.efi`, `unixnu.toml` (and `Ext4Dxe.efi` with Linux), `installer.img`;
 - `install.json`: format version 2, with each file's size and SHA-256.
 
-`VERSION` records the version, the system disk size and the system's program identity (`root_code_sha256`). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system.
+`VERSION` records the version, the macOS version and build, the system disk size and the system's program identity (`root_code_sha256`, one for each macOS build, the programs on the Data volume left out). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system. The identity is also pinned in `[macos_system]` of `pins/kernel-build.lock.toml`, which the tablet's "Update" goes by; a new macOS changes both, and the desktop build checks them and stops with the new value when they differ.
 
 ### Transfer files to the tablet over USB NCM
 

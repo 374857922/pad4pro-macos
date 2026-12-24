@@ -174,7 +174,7 @@ The tablet's "Update" needs the scan of the system that the installer keeps on t
 
 ### Changing the macOS version
 
-For a new version that brings another macOS version, the tablet's "Update" does not apply: it does not replace the system disk, and when the system differs it stops and points to an installation bundle. To change the system and keep the data, use the computer route's `tools/install update`, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer); when the macOS data need not be kept, choose "Reinstall macOS" on the tablet.
+For a new version that brings another macOS version, the tablet's "Update" does not apply: it does not replace the system disk; chosen, it first checks the installed system, and stops with nothing written when that is not the one the new version is for. To change the system and keep the data, use the computer route's `tools/install update`, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer); when the macOS data need not be kept, choose "Reinstall macOS" on the tablet.
 
 ## Multi-boot
 

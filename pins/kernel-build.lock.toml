@@ -29,6 +29,11 @@ build = "26C62"
 member = "kernelcache.release.mac17j"
 sha256 = "7e467fe71f477b9ccdb9aa6381f0531cf604d407d7df9cbdf69d4e95937b109e"
 
+# The identity of that macOS (image/macos_release.py system_code), which tells an update whether the tablet already has it.
+# The desktop build checks it and prints the one it finds.
+[macos_system]
+root_code_sha256 = "2bb59d256f20e3c9e073290069bd54c157e6f2980c5e763602fd95dfa39f9117"
+
 # The released Ubuntu setup boot image (Android v2). Its Linux Image, DTB and firmware start the installer
 # environment, whose modules are built from `source` at `commit` with the configuration the Image carries; the
 # DTB, with the splash reservation, is the bootloader DTB of the macOS boot images. Release assets of a version

@@ -28,6 +28,8 @@ import uuid
 import zlib
 
 import main
+import macos_release
+import system_disk
 from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
@@ -35,6 +37,7 @@ from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
 STATE = DIR + '/state.json'
+SCAN = 'EFI/DARWIN/scan'   # what an update needs of the installed system's trust (tools/build-support/tablet.py)
 BACKUP = DIR + '/backup'
 SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
@@ -215,7 +218,7 @@ class TabletInstaller(main.Installer):
                     pass   # none, or one edited into something the boot menu does not read either
                 # What an update rebuilds BOOT.BIN from without reading the system disk; an installation from a
                 # computer before 0.14.0 did not record it.
-                found['scan'] = (root / 'EFI/DARWIN/scan/disk.json').is_file()
+                found['scan'] = (root / SCAN / 'disk.json').is_file()
                 if 'backup' in found:
                     android = root / BACKUP / 'android'
                     found['android'] = all((android / (name + '.img')).is_file() for name in main.TRIPLET)
@@ -593,7 +596,22 @@ class TabletInstaller(main.Installer):
         print('Installation written; boot_a written last and read back.', flush=True)
         self.fb.run('reboot')
 
+    def check_system(self):
+        """This version's boot files are for its macOS and an update keeps the installed one: they must be the same, by what the
+        ESP records of the installation and by the System volume on the disk itself. Called before anything is written."""
+        release = macos_release.release()
+        with self.esp() as root:
+            version = main.version_fields((root / 'EFI/DARWIN/VERSION').read_text())
+            disk, inventory = (json.loads((root / SCAN / name).read_text()) for name in ('disk.json', 'root-inventory.json'))
+        system = next(volume['uuid'] for volume in disk['main']['volumes'] if volume['role'] == system_disk.SYSTEM_SLOTS[0])
+        need(version.get('root_code_sha256') == macos_release.system_code(inventory['records']) == release['root_code_sha256']
+             and self.installed_system().installed[0][1] == system,
+             f'macOS {version.get("macos", "of an earlier version")} is installed, and this version is for macOS '
+             f'{release["macos"]}. Updating on the tablet does not change macOS: run tools/install update with the installation '
+             'bundle on a computer, which keeps your files; nothing was written')
+
     def update(self):
+        self.check_system()
         self.events.step('check')
         self.check_power()
         self.assembly()['preflight']()
@@ -625,18 +643,13 @@ class TabletInstaller(main.Installer):
             if menu.is_file() and 'id = "installer"' not in menu.read_text():
                 self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
 
+    def read_macos(self, blocks):
+        with self.path(CFG['disk'] + str(self.table.part(MACOS_NAME).number)).open('rb') as disk:
+            return {block: os.pread(disk.fileno(), system_disk.PAGE, block * system_disk.PAGE) for block in set(blocks)}
+
     def installed_system(self):
-        class Same:
-            """Updating on the tablet keeps the installed system (no system disk is downloaded)."""
-            image = None
-
-            def differs(self):
-                return False
-
-            def system(self, volumes):
-                return ('the installed system',)
-            installed = None
-        return Same()
+        """The installed system disk; an update on the tablet carries none of its own."""
+        return system_disk.SystemUpdate(self.read_macos, system_disk.store_pages(self.table.part(MACOS_NAME).size))
 
     def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
         """boot_a re-hooked for this release, sealed with the boot version of the boot_a it replaces; on a failed write,

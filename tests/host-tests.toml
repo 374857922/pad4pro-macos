@@ -974,6 +974,11 @@ paths = ["tests/image/test_tablet_assembly.py", "image/apfs_vm.py", "image/syste
 run = "python3 tests/image/test_tablet_assembly.py"
 
 [[test]]
+name = "macos-release"
+paths = ["tests/image/test_macos_release.py", "image/macos_release.py", "pins/kernel-build.lock.toml", "pins/apple.lock.toml"]
+run = "python3 tests/image/test_macos_release.py"
+
+[[test]]
 name = "system-update"
 paths = ["tests/image/test_system_update.py", "image/system_disk.py", "image/apfs-tools/scripts/apfs-add-volumes.py"]
 run = "python3 tests/image/test_system_update.py"

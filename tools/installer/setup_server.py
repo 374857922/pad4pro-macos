@@ -467,6 +467,7 @@ class Server(tablet.Events):
             if self.mode in ('install', 'reinstall-macos'):
                 self.send(self.layouts())
             elif self.mode == 'update':
+                self.probe.check_system()
                 self.layout = self.probe.installed_layout()
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:

@@ -771,6 +771,7 @@ class Acceptance(unittest.TestCase):
             version='test-new',
             disk_bytes=disk_capacity_mib(layout, **sizes) * 1024 ** 2,
             store_bytes=macos_bytes(layout, **sizes),
+            macos='27.3 (26C62)',
             root_code_sha256='c' * 64,
             files=files,
         )
@@ -2276,15 +2277,15 @@ class Acceptance(unittest.TestCase):
         original = manifest.read_text()
         version = bundle / 'VERSION'
         before = version.read_text()
-        for key in ('version', 'disk_bytes', 'root_code_sha256', 'project_sha256'):
+        for key in ('version', 'macos', 'disk_bytes', 'root_code_sha256', 'project_sha256'):
             for target in ('manifest', 'version', 'both', 'mismatch', 'invalid'):
                 with self.subTest(key=key, target=target):
                     m, v = json.loads(original), json.loads(before)
                     m['project_sha256'] = v['project_sha256'] = 'b' * 64
                     if target == 'invalid':
-                        m[key] = v[key] = {'version': ' ', 'disk_bytes': True}.get(key, 'z' * 64)
+                        m[key] = v[key] = {'version': ' ', 'macos': '', 'disk_bytes': True}.get(key, 'z' * 64)
                     elif target == 'mismatch':
-                        v[key] = {'version': 'other', 'disk_bytes': 1}.get(key, 'f' * 64)
+                        v[key] = {'version': 'other', 'macos': 'other', 'disk_bytes': 1}.get(key, 'f' * 64)
                     else:
                         if target != 'manifest':
                             del v[key]
@@ -2728,30 +2729,18 @@ class Acceptance(unittest.TestCase):
         self.assertEqual([Path(c[-1]).name for c in app.fb.commands if 'flash' in c], ['pages.sparse', 'bitmap.sparse'])
         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'], b'older payload')
 
-    def test_root_code_identity(self):
-        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+    def test_a_bundle_takes_the_inventory_of_its_own_disk(self):
+        inventory = runpy.run_path(str(REPO / 'tools/installer-pack'))['inventory']
         root = self.root / 'volumes/disk.img'
         root.parent.mkdir()
         root.write_bytes(b'apfs')
-        records = [dict(path='/image/OS/b', cpu=1, subtype=2, filetype=2, hash_type=2, cdhash='11'),
-                   dict(path='/image/OS/a', cpu=1, subtype=3, filetype=2, hash_type=2, cdhash='22'),
-                   dict(path='/image/OS/a', cpu=1, subtype=2, filetype=6, hash_type=2, cdhash='33')]
         st = root.stat()
-        inventory = root.parent / 'root-inventory.json'
-        inventory.write_text(json.dumps(dict(root_stat=[st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns],
-                                            root_platform=sys.platform,
-                                            root_sha256=hashlib.sha256(root.read_bytes()).hexdigest(), records=records)))
-        expected = hashlib.sha256(json.dumps([records[2], records[1], records[0]], sort_keys=True,
-                                             separators=(',', ':')).encode()).hexdigest()
-        self.assertEqual(pack['root_code'](root), expected)
+        records = [dict(path='/image/OS/a', cpu=1, subtype=2, filetype=6, hash_type=2, cdhash='33')]
+        (root.parent / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(root), records=records)))
+        self.assertEqual(inventory(root), records)
         os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
         with self.assertRaisesRegex(ValueError, 'does not describe this disk.img'):
-            pack['root_code'](root)
-        if sys.platform == 'darwin':
-            root.write_bytes(b'APFS')
-            os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns))
-            with self.assertRaisesRegex(ValueError, 'does not describe this disk.img'):
-                pack['root_code'](root)
+            inventory(root)
 
     def test_restore_and_readonly_restore(self):
         app = self.app(apply=True)

@@ -18,6 +18,7 @@ DEFAULT_PASSWORD = 'yzddmr6'
 PROJECT = Path(__file__).resolve().parents[2]
 SUPPORT = PROJECT / 'tools/build-support'
 sys.path.insert(0, str(PROJECT / 'image'))
+import macos_release
 import root_inputs
 BUNDLE = 'TurnipMetal.bundle'
 # Directories of the project image shown read-only over the same path at boot (System/... over the system, others over the Data
@@ -412,4 +413,6 @@ def build(output, inputs, recipe, size, development=False, cryptex_in_system=Fal
     # disk.img now holds what these inputs make: kept only when they had not changed, built from them otherwise.
     root_inputs.record(work, root_identity)
     final_trustcache(work, inputs)
+    if not cryptex_in_system:   # a debug build whose System volume is not Apple's
+        macos_release.check_release(json.loads((work / 'root-inventory.json').read_text())['records'])
     return work

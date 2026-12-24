@@ -367,12 +367,13 @@ class Installer:
         if 'project_sha256' in manifest or 'project_sha256' in version:
             hashes.append('project_sha256')
         for record in (manifest, version):
-            need(isinstance(record.get('version'), str) and record['version'].strip(), 'Invalid version')
+            for key in ('version', 'macos'):
+                need(isinstance(record.get(key), str) and record[key].strip(), f'Invalid {key}')
             need(type(record.get('disk_bytes')) is int and record['disk_bytes'] > 0, 'Invalid disk_bytes')
             for key in hashes:
                 val = record.get(key)
                 need(isinstance(val, str) and re.fullmatch('[0-9a-fA-F]{64}', val), f'Invalid {key}')
-        for key in ('version', 'disk_bytes', *hashes):
+        for key in ('version', 'macos', 'disk_bytes', *hashes):
             need(version[key] == manifest[key], f'VERSION differs from install.json for {key}')
 
     def validate_bundle(self):
