@@ -63,9 +63,10 @@ ASIDPNE and observed TCR2 TBI readback are reported without false rejection.
 The loan budget starts before the host switch. A detach UCSI confirmed, a
 committed status whose partner is no UFP, or the deadline ends it; after a role
 loss or expiry the same connection cannot re-enter, after a detach the next
-connection can. Device halt,
-Apple stop, xHCI reset, device role and gadget reclaim must each be confirmed.
-An unconfirmed stop pins DMA/controller ownership for the image's boot guard.
+connection can. The controller goes back to Sm8750Dwc3 at every end: when Apple's
+stack does not stop within 30 s, the xHCI is halted and reset under it, and no
+host session starts before that stack is gone. A takeover that fails goes on with
+cold starts (block reset, rails, PHY).
 The gadget then enumerates CDC and its network function afresh and replays its
 console. Their recovery is a tablet acceptance condition, not implied by host
 model tests.

@@ -2182,6 +2182,20 @@ bool handoffRelease()
   return true;
 }
 
+// A takeover that failed: more cold starts (sm8750-usb-cold=1|auto), kRetryMs apart, while the boot's budget (kColdTries) lasts. True
+// once one went through.
+bool takeoverRetry(bool coldStart, bool prepared = false)
+{
+  bool ok = takeover(coldStart, false, prepared);
+  while (!ok && gArgs.cold != cold::Mode::inherited && gWatch.colds < cold::kColdTries) {
+    note("takeover failed: a cold start in %u ms (cold start %u of at most %u this boot)", cold::kRetryMs, gWatch.colds + 1, cold::kColdTries);
+    IOSleep(cold::kRetryMs);
+    waitAwake();
+    ok = takeover(true);
+  }
+  return ok;
+}
+
 // Parked (released, or a takeover that failed): waits for a reclaim; returns once a takeover after one went through. gRunning is
 // false meanwhile, so a system sleep is answered by setPowerState itself without touching the core (UsbSleep.h's early state).
 void handoffPark()
@@ -2194,14 +2208,9 @@ void handoffPark()
       gIrqLine.disable();
       __atomic_store_n(&gBorrower, nullptr, __ATOMIC_RELEASE);
       waitAwake();   // a system sleep while the controller was lent: the takeover waits for the wake
-      if (!glueClocked()) {
-        note("hand-off: reclaim %u: the core's power domain or clocks read off: no takeover (idle until asked again)", gHandoffReclaims);
-        handoffSet(kHoFailed);
-        continue;
-      }
-      note("hand-off: reclaim %u: the core is back from Sm8750UsbHost: the takeover again", gHandoffReclaims);
+      const bool clocked = glueClocked();
+      note("hand-off: reclaim %u: the core is back from Sm8750UsbHost%s", gHandoffReclaims, clocked ? "" : ", unclocked: a cold start");
       repeaterMode(false);
-      gCoreClocked = true;
       gWatch.disarm();   // the controller has two users now: no cold start behind Sm8750UsbHost's back
       if (gArgs.smmu == 2 && gDomain.borrow()) {
         // A DMA fault while the controller was lent: reported and cleared as Linux's arm_smmu_context_fault does
@@ -2215,7 +2224,7 @@ void handoffPark()
           dsb();
         }
       }
-      if ((gArgs.smmu != 2 || identityVerify()) && takeover(false)) {
+      if ((gArgs.smmu != 2 || identityVerify()) && takeoverRetry(!clocked)) {
         gRunning = true;
         handoffSet(kHoDevice);
         return;
@@ -2226,20 +2235,6 @@ void handoffPark()
     }
     gWake.wait(seen, sm8750irq::kLongestWaitMs);   // the ask kicks
   }
-}
-
-// A takeover that failed: more cold starts (sm8750-usb-cold=1|auto), kRetryMs apart, while the boot's budget (kColdTries) lasts. True
-// once one went through.
-bool takeoverRetry(bool coldStart, bool prepared = false)
-{
-  bool ok = takeover(coldStart, false, prepared);
-  while (!ok && gArgs.cold != cold::Mode::inherited && gWatch.colds < cold::kColdTries) {
-    note("takeover failed: a cold start in %u ms (cold start %u of at most %u this boot)", cold::kRetryMs, gWatch.colds + 1, cold::kColdTries);
-    IOSleep(cold::kRetryMs);
-    waitAwake();
-    ok = takeover(true);
-  }
-  return ok;
 }
 
 // The link watch's or the monitor's cold start, on the USB thread between passes (awake, not lent): the device controller stopped (a

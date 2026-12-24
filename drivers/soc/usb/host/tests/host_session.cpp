@@ -105,14 +105,14 @@ struct Manager {
           rs.done(a, true);
         } else {
           loan.returning();
-          loan.returned(true, true, true);
+          loan.returned(true);
           rs.done(a, false);
         }
       } else {
         rs.done(a, false);
       }
     } else if (a == SwitchAction::toDevice && loan.returning()) {
-      loan.returned(returnOk, returnOk, returnOk);
+      loan.returned(returnOk);
       rs.done(a, returnOk);
       if (loanEndBars(ended) || !returnOk) rs.failedThisConnection = true;
     }
@@ -271,7 +271,7 @@ void testRole()
           "next pass after begin() refusal: no retry and no 1 ms spin");
   }
 
-  // Failed reclaim after a role swap holds the controller and bars the connection without a past deadline.
+  // A failed reclaim after a role swap bars the connection without a past deadline; the next plug tries again.
   {
     Power fp;
     Manager fm;
@@ -280,9 +280,8 @@ void testRole()
     enter(fp, fm, "a UFP before a failed role return: host mode");
     fm.returnOk = false;
     fp.status(kDfp);
-    check(fm.pass(fp) == SwitchAction::toDevice && fm.ended == LoanEnd::role && fm.loan.phase == LoanPhase::held &&
-              fm.loan.latched && fm.rs.failedThisConnection && fm.rs.deadline() == 0,
-          "role swap with failed reclaim: controller held, connection barred, deadline 0");
+    check(fm.pass(fp) == SwitchAction::toDevice && fm.ended == LoanEnd::role && fm.loan.latched && fm.rs.failedThisConnection && fm.rs.deadline() == 0,
+          "role swap with failed reclaim: connection barred, deadline 0");
     fp.status(kUfp);
     fp.now += fm.rs.debounceMs;
     check(fm.pass(fp) == SwitchAction::none && !fm.hosting() && fm.rs.deadline() == 0,
@@ -292,9 +291,7 @@ void testRole()
     fp.status(kUfp);
     fm.pass(fp);
     fp.now += fm.rs.debounceMs;
-    check(fm.pass(fp) == SwitchAction::toHost && !fm.hosting() && fm.loan.phase == LoanPhase::held &&
-              fm.rs.failedThisConnection && fm.rs.deadline() == 0,
-          "next plug while controller stays held: begin() refuses and deadline is 0");
+    check(fm.pass(fp) == SwitchAction::toHost && fm.hosting(), "the next plug after a failed reclaim: host mode is tried again");
   }
 
   check(loanEndBars(LoanEnd::timeout) && loanEndBars(LoanEnd::failure) && !loanEndBars(LoanEnd::unplug) && !loanEndBars(LoanEnd::role),

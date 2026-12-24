@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 namespace sm8750usbhost {
-enum class LoanPhase:uint8_t { idle, starting, host, returning, device, held };
+enum class LoanPhase:uint8_t { idle, starting, host, returning, device };
 enum class LoanEnd:uint8_t { none, timeout, unplug, role, failure };
 struct ControllerLoan {
   LoanPhase phase=LoanPhase::idle;
@@ -30,9 +30,10 @@ struct ControllerLoan {
     if(phase!=LoanPhase::starting && phase!=LoanPhase::host)return false;
     phase=LoanPhase::returning;return true;
   }
-  void returned(bool stopped,bool deviceRole,bool reclaimed) {
-    phase=stopped&&deviceRole&&reclaimed?LoanPhase::device:LoanPhase::held;deadline=0;
-    if(phase==LoanPhase::device && endReason==LoanEnd::role)latched=false;
+  // reclaimed: the gadget runs again. When it does not, the next connection's loan asks for it once more.
+  void returned(bool reclaimed) {
+    phase=LoanPhase::device;deadline=0;
+    if(reclaimed && endReason==LoanEnd::role)latched=false;
   }
   void disconnected() {if(phase==LoanPhase::device || phase==LoanPhase::idle)latched=false;}
 };

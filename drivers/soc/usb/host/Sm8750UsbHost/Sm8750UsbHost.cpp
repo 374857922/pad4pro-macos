@@ -1397,22 +1397,19 @@ void appleStartThread(void *, wait_result_t)
   const bool ok = appleUp();
   __atomic_store_n(&gAppleStarted, ok ? 1u : 2u, __ATOMIC_RELEASE);
 }
-// Returns -1 while a start is still executing: caller must retain the controller. The root ports are traced meanwhile: Apple's
-// driver resets and enumerates an attached device as soon as it runs.
-int appleUpBounded(uint64_t deadline, const Xhci &x)
+// appleUp() with the root ports traced meanwhile: Apple's driver resets and enumerates an attached device as soon as it runs. It is
+// waited for to its own end (its two waits take 21 s at most): a start left behind would put Apple's driver on a returned controller.
+bool appleUpTraced(const Xhci &x)
 {
   __atomic_store_n(&gAppleStarted, 0u, __ATOMIC_RELEASE);
   thread_t t = nullptr;
-  if (kernel_thread_start(appleStartThread, nullptr, &t) != KERN_SUCCESS) return 0;
+  if (kernel_thread_start(appleStartThread, nullptr, &t) != KERN_SUCCESS) return false;
   thread_deallocate(t);
-  const uint64_t local = nowMs() + 25000;
-  const uint64_t end = deadline < local ? deadline : local;
-  while (!__atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE) && nowMs() < end) {
+  while (!__atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE)) {
     IOSleep(10);
     traceSample(x);
   }
-  const uint32_t result = __atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE);
-  return result == 1 ? 1 : result == 2 ? 0 : -1;
+  return __atomic_load_n(&gAppleStarted, __ATOMIC_ACQUIRE) == 1;
 }
 
 struct AppleWatch {
@@ -1448,6 +1445,8 @@ void appleTick(const Xhci &x, AppleWatch &w)
 }
 // The end of Apple's session: the nub terminated (Apple's family stops its devices and the controller), then halted and reset.
 volatile uint32_t gAppleTerminated;
+// How long Apple's stack gets to let its devices go, with no gadget on the port meanwhile. A choice; no stop was seen to take it.
+constexpr uint32_t kAppleStopMs = 30000;
 void appleTerminate(void *arg, wait_result_t)
 {
   auto *nub = static_cast<Sm8750UsbHostNub *>(arg);
@@ -1455,37 +1454,36 @@ void appleTerminate(void *arg, wait_result_t)
   __atomic_store_n(&gAppleTerminated, ok ? 1u : 2u, __ATOMIC_RELEASE);
   nub->release();
 }
-// Apple's driver is stopped with its interrupt still delivered (a device's slots and endpoints are torn down with commands whose
-// completions are events), and the session's delivery is closed after it; an unconfirmed stop closes it too.
-bool appleDown(const Xhci &x)
+// Whether Apple's stack let the last session's nub go; no session starts before it did.
+bool appleGone()
 {
-  const auto closed = [](bool ok) {
-    if (!nubClose()) {
-      note("usb-a2b interrupt delivery drain unconfirmed; controller held");
-      return false;
-    }
-    return ok;
-  };
+  if (!gNub) return true;
+  if (__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) != 1) return false;
+  OSSafeReleaseNULL(gAppleXhci);
+  OSSafeReleaseNULL(gNub);
+  return true;
+}
+// Apple's driver is stopped with its interrupt still delivered (a device's slots and endpoints are torn down with commands whose
+// completions are events), and the session's delivery is closed after it. The controller is halted and reset whatever Apple's stack
+// answers: the port goes back to the device role in any case.
+void appleDown(const Xhci &x)
+{
   if (gNub) {
     __atomic_store_n(&gAppleTerminated, 0u, __ATOMIC_RELEASE);
     thread_t thread = nullptr;
     gNub->retain();
-    if (kernel_thread_start(appleTerminate, gNub, &thread) != KERN_SUCCESS) { gNub->release(); return closed(false); }
-    thread_deallocate(thread);
-    const uint64_t end = nowMs() + 5000;
-    while (!__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) && nowMs() < end) IOSleep(10);
-    if (__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) != 1) {
-      note("usb-a2b Apple termination unconfirmed; controller/DMA held for boot guard");
-      return closed(false);
+    if (kernel_thread_start(appleTerminate, gNub, &thread) == KERN_SUCCESS) {
+      thread_deallocate(thread);
+      const uint64_t end = nowMs() + kAppleStopMs;
+      while (!__atomic_load_n(&gAppleTerminated, __ATOMIC_ACQUIRE) && nowMs() < end) IOSleep(10);
+    } else {
+      gNub->release();
     }
-    note("usb-a2b nub terminated: Apple stop completed");
-    OSSafeReleaseNULL(gNub);
+    note("usb-a2b Apple's stack %s", appleGone() ? "stopped" : "did NOT stop: the controller is taken from it");
   }
-  if (!closed(true)) return false;
-  OSSafeReleaseNULL(gAppleXhci);
+  if (!nubClose()) note("usb-a2b interrupt delivery drain unconfirmed");
   const StopResult st = xhciStop(gHal, x);
   note("xHCI stop: USBSTS %08x: %s", st.usbsts, st.ok ? "ok" : st.why);
-  return st.ok;
 }
 
 void appleStack(const Xhci &x, uint32_t seconds)
@@ -1680,7 +1678,6 @@ void registerLoanSysctl()
   sysctl_register_oid(&gLoanOid);
 }
 ControllerLoan gLoan;
-bool gReturnSafe = true;
 const char *gLoanFailure = "none";
 
 void loanFailure(const char *step)
@@ -1703,11 +1700,11 @@ struct LiveHost {
 };
 LiveHost gLive;
 
-// Host mode now (the switch, then our probe or Apple's xHCI). False: it did not work and the core is back in device mode.
+// Host mode now (the switch, then our probe or Apple's xHCI). False: it did not work and the controller is stopped.
 bool liveUp(LiveHost &h)
 {
   h.sessions++;
-  gReturnSafe = true;
+  if (!appleGone()) { loanFailure("apple-still-stopping"); return false; }
   if (gLoan.deadline && nowMs() >= gLoan.deadline) { loanFailure("loan-deadline"); return false; }
   if (gArgs.handoff == 6) {
     if (!sharedDomain(false)) { loanFailure("shared-domain"); return false; }
@@ -1719,7 +1716,7 @@ bool liveUp(LiveHost &h)
   traceStep(trace::kSwitch);
   if (!hostSwitchLogged(h.sw)) {
     loanFailure("dwc3-role-switch");
-    if (h.sw.stores) gReturnSafe = hostEnd(nullptr, h.sw, true);
+    if (h.sw.stores) hostEnd(nullptr, h.sw, true);
     return false;
   }
   if (gArgs.handoff == 6) {
@@ -1727,7 +1724,7 @@ bool liveUp(LiveHost &h)
     if (!h.x.sane) {
       stage(-11, "the capability words are not an xHCI's");
       loanFailure("xhci-capabilities");
-      gReturnSafe = hostEnd(nullptr, h.sw, true);
+      hostEnd(nullptr, h.sw, true);
       return false;
     }
     protocolLines(h.x);
@@ -1738,22 +1735,21 @@ bool liveUp(LiveHost &h)
       if (pr.running) {
         const StopResult st = xhciStop(gHal, pr.x);
         note("xHCI stop before Apple's driver: halted and reset: USBSTS %08x: %s", st.usbsts, st.ok ? "ok" : st.why);
-        if (!st.ok) { loanFailure("h5-stop"); gReturnSafe = false; return false; }
+        if (!st.ok) { loanFailure("h5-stop"); return false; }
         pr.running = false;
         traceStep(trace::kProbeStopped);
       }
       if (!ok) {
         loanFailure("h5-probe");
-        gReturnSafe = hostEnd(&pr, h.sw, true);
+        hostEnd(&pr, h.sw, true);
         return false;
       }
     }
     traceStep(trace::kApple);
-    const int started = nowMs() >= gHostDeadline ? 0 : appleUpBounded(gHostDeadline, h.x);
-    if (started != 1) {
-      loanFailure(started < 0 ? "apple-start-unconfirmed" : "apple-start");
-      if (started < 0) { gReturnSafe = false; note("usb-a2b Apple start unconfirmed; held for boot guard"); }
-      else gReturnSafe = appleDown(h.x) && hostEnd(nullptr, h.sw, true);
+    if (!appleUpTraced(h.x)) {
+      loanFailure("apple-start");
+      appleDown(h.x);
+      hostEnd(nullptr, h.sw, true);
       return false;
     }
     const XhciAt at = xhciAt(h.x);
@@ -1771,7 +1767,8 @@ bool liveUp(LiveHost &h)
     if (notReady) {
       note("usb-a2d Apple ready USBCMD %08x USBSTS %08x ports %u PPC %u powered %u", cmd, sts, h.x.maxPorts, h.x.ppc, portsPowered);
       loanFailure(notReady);
-      gReturnSafe = appleDown(h.x) && hostEnd(nullptr, h.sw, true);
+      appleDown(h.x);
+      hostEnd(nullptr, h.sw, true);
       return false;
     }
     const AppleDmaReadback dma = appleDmaReadback(gHal, h.x);
@@ -1780,7 +1777,8 @@ bool liveUp(LiveHost &h)
          !dmaFailure, (unsigned long long)dma.dcbaap, (unsigned long long)dma.erstba, (unsigned long long)dma.erdp, (unsigned long long)dma.crcr);
     if (dmaFailure) {
       loanFailure(dmaFailure);
-      gReturnSafe = appleDown(h.x) && hostEnd(nullptr, h.sw, true);
+      appleDown(h.x);
+      hostEnd(nullptr, h.sw, true);
       return false;
     }
     traceStep(trace::kAppleUp);
@@ -1790,7 +1788,7 @@ bool liveUp(LiveHost &h)
     h.pr = Probe();
     if (!xhciProbe(h.pr)) {
       loanFailure("h5-probe");
-      gReturnSafe = hostEnd(&h.pr, h.sw, true);
+      hostEnd(&h.pr, h.sw, true);
       return false;
     }
     char ports[96];
@@ -1843,9 +1841,9 @@ void livePoll(LiveHost &h)
 }
 
 // Device mode again: the controller halted and reset, the core back in the device role (each glue store behind its clock gate).
-bool liveDown(LiveHost &h)
+void liveDown(LiveHost &h)
 {
-  if (!h.active) return true;
+  if (!h.active) return;
   h.active = false;
   traceStep(trace::kReturn);
   note("hand-off: host session %u ends after %llu s (%u port changes): back to device mode", h.sessions,
@@ -1853,11 +1851,11 @@ bool liveDown(LiveHost &h)
   if (gArgs.handoff == 6) {
     appleLine("at the end", appleState(h.x));
     applePmLine("at the end");
-    gReturnSafe = appleDown(h.x) && hostEnd(nullptr, h.sw, true);
+    appleDown(h.x);
+    hostEnd(nullptr, h.sw, true);
   } else {
-    gReturnSafe = hostEnd(&h.pr, h.sw, true);
+    hostEnd(&h.pr, h.sw, true);
   }
-  return gReturnSafe;
 }
 
 // ---- the published view
@@ -2033,27 +2031,25 @@ void portManager(IOService *self)
         const bool ok = free && liveUp(gLive);
         if (!ok) {
           gLoan.returning();
-          bool reclaimed = st == sm8750usb::kHoDevice;
-          if ((free && gReturnSafe) || st == sm8750usb::kHoUnsafe)
-            reclaimed = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-          gLoan.returned(gReturnSafe, gReturnSafe, reclaimed);
-          if (gLoan.phase == LoanPhase::device) gTrace.end();
-          note("usb-a2b loan FAILED return %s step=%s", gLoan.phase == LoanPhase::device ? "device" : "HELD for boot guard", gLoanFailure);
-          publishLoan(self, gLoan.phase == LoanPhase::device ? "device after a failed start" : "held for the boot guard");
+          const bool reclaimed = st == sm8750usb::kHoDevice || dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
+          gLoan.returned(reclaimed);
+          if (reclaimed) gTrace.end();
+          note("usb-a2b loan FAILED return %s step=%s", reclaimed ? "device" : "FAILED", gLoanFailure);
+          publishLoan(self, reclaimed ? "device after a failed start" : "no role");
         }
         rs.done(a, ok);
       } else {
         rs.done(a, false);
       }
     } else if (a == SwitchAction::toDevice && gLoan.returning()) {
-      const bool stopped = liveDown(gLive);
-      const bool reclaimed = stopped && dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
-      gLoan.returned(stopped, stopped, reclaimed);
+      liveDown(gLive);
+      const bool reclaimed = dwc3Ask(sm8750usb::kAskReclaim, 5000) == sm8750usb::kHoDevice;
+      gLoan.returned(reclaimed);
       if (reclaimed) gTrace.end();
       rs.done(a, reclaimed);
       if (loanEndBars(ended) || !reclaimed) rs.failedThisConnection = true; // not again until the partner goes away
-      note("usb-a2b loan RETURN %s domain-pinned %u", reclaimed ? "device" : "FAILED held for boot guard", sharedDomain(false));
-      publishLoan(self, reclaimed ? "device" : "held for the boot guard");
+      note("usb-a2b loan RETURN %s domain-pinned %u", reclaimed ? "device" : "FAILED", sharedDomain(false));
+      publishLoan(self, reclaimed ? "device" : "no role");
     }
     if (!connected && !diagnostic) gLoan.disconnected();   // after a return: a detach's own pass frees the next connection
     if (gLive.active && nowMs() >= gLive.nextPoll) {
