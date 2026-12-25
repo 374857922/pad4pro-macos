@@ -33,16 +33,23 @@ std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescr
     return std::nullopt;
 }
 
-shader::CompileKey compileKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor) {
-    shader::CompileKey key = {.stage = stage, .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1))};
-    if (stage == shader::Stage::Fragment) {
-        key.samples = uint8_t(descriptor.rasterSampleCount);
-        key.flipsPointCoord = descriptor.pointCoordLowerLeft;
-        for (unsigned i = 0; i < 8; i++)
-            key.colorCodes |= unsigned(colorCode(descriptor.colorAttachments[i]).value_or(shader::ColorCode::Plain)) << 2 * i;
-        key.codedTextures = wantedCodedTextures;
-        return key;
-    }
+static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor) {
+    return {.stage = stage, .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1))};
+}
+
+shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor) {
+    auto key = stageKey(shader::Stage::Fragment, descriptor);
+    key.samples = uint8_t(descriptor.rasterSampleCount);
+    key.flipsPointCoord = descriptor.pointCoordLowerLeft;
+    for (unsigned i = 0; i < 8; i++)
+        key.colorCodes |= unsigned(colorCode(descriptor.colorAttachments[i]).value_or(shader::ColorCode::Plain)) << 2 * i;
+    key.codedTextures = wantedCodedTextures;
+    return key;
+}
+
+shader::CompileKey vertexKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunctionVariant *fragment) {
+    auto key = stageKey(shader::Stage::Vertex, descriptor);
+    if (fragment) std::ranges::copy(fragment->_compiled.varyings, key.varyings);
     id<MTLFunction> function = descriptor.vertexFunction;
     if (function.patchType == MTLPatchTypeNone) return key;
     key.tessellation = {
@@ -74,7 +81,7 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 @implementation AdrenoDevice (Compiler)
 
-- (MTLCompiler *)newCompiler {
+- (MTLCompiler *)newCompilerWithFlags:(uint64_t)flags {
     NSBundle *bundle = [NSBundle bundleForClass:AdrenoDevice.class];
     NSString *plugin = [bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"];
     // Metal's cache key covers the function, the pipeline and the driver's key; this identity covers the compiler. See metal_driver.py.
@@ -86,7 +93,7 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                          cacheUUID:static_cast<const uint8_t *>(identity.bytes)
                                         pluginPath:plugin
                                             device:self
-                                     compilerFlags:shader::serviceFlags];
+                                     compilerFlags:flags];
 }
 
 - (int)llvmVersion { return shader::bitcodeVersion; }
@@ -105,7 +112,7 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                 options:(NSUInteger)options
                                        nextStageVariant:(MTLFunctionVariant *)next
                                           vertexKeySize:(NSUInteger *)size {
-    return copyKey(compileKey(shader::Stage::Vertex, descriptor), size);
+    return copyKey(vertexKey(descriptor, (AdrenoFunctionVariant *)next), size);
 }
 - (void)freeVertexFunctionKey:(void *)key vertexKeySize:(NSUInteger)size { free(key); }
 
@@ -113,7 +120,7 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                   options:(NSUInteger)options
                                      previousStateVariant:(MTLFunctionVariant *)previous
                                           fragmentKeySize:(NSUInteger *)size {
-    return copyKey(compileKey(shader::Stage::Fragment, descriptor), size);
+    return copyKey(fragmentKey(descriptor), size);
 }
 - (void)freeFragmentFunctionKey:(void *)key fragmentKeySize:(NSUInteger)size { free(key); }
 

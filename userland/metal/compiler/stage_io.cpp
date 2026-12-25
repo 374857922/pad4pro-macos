@@ -5,6 +5,7 @@
 
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Support/xxhash.h"
 
 #include "compiler/nir/nir_deref.h"
 
@@ -354,6 +355,17 @@ nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *i
     return fit(nir_load_var(&b, v), t);
 }
 
+// The service numbers what connects the two stages. Where it does not, the fragment function does, and the vertex function follows.
+std::optional<unsigned> Translator::varying(const Item &item) {
+    if (auto location = item.value("location")) return *location < 0 ? std::nullopt : std::optional<unsigned>(*location);
+    const bool numbers = entry.stage == shader::Stage::Fragment;
+    auto &names = numbers ? stage.varyings : stage.key.varyings;
+    const auto name = uint32_t(llvm::xxHash64(item.semantic()));
+    auto *found = llvm::find(names, name);
+    if (found == std::end(names) && numbers && (found = llvm::find(names, 0u)) != std::end(names)) *found = name;
+    return found == std::end(names) ? std::nullopt : std::optional<unsigned>(found - std::begin(names));
+}
+
 nir_def *Translator::attachment(unsigned index, llvm::Type *t) {
     if (index > 7) throw Refusal("The function reads colour attachment " + std::to_string(index) + ", above Metal's limit");
     const bool multisampled = key.samples > 1, isFloat = t->isFPOrFPVectorTy();
@@ -382,8 +394,8 @@ Value Translator::argument(const Input &input) {
         return {shaderInput(VERT_ATTRIB_GENERIC0 + input.location(), t, &input)};
     }
     if (kind == "fragment_input") {
-        auto slot = input.value("location");           // the service numbers what connects the two stages
-        if (!slot || *slot < 0) throw Refusal("The fragment input " + input.name() + " has no location");
+        auto slot = varying(input);
+        if (!slot) throw Refusal("The fragment input " + input.name() + " has no location");
         return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
     }
     if (kind == "render_target") return {attachment(input.integer(0), t)};
@@ -431,8 +443,8 @@ void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
     nir_def *x = value.def;
     if (!x) throw Refusal("The output attribute " + kind.str() + " is not supported");
     if (kind == "vertex_output") {                     // without a location, no fragment function reads it
-        if (auto slot = item.value("location").value_or(-1); slot >= 0)
-            outputVariable(VARYING_SLOT_VAR0 + slot, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? number(x) : index(x));
+        if (auto slot = varying(item))
+            outputVariable(VARYING_SLOT_VAR0 + *slot, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? number(x) : index(x));
     } else if (kind == "position") {
         auto *v = nir_variable_create(shader, nir_var_shader_out, glsl_vec4_type(), "position");
         v->data.location = VARYING_SLOT_POS;

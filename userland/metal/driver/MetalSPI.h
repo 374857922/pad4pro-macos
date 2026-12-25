@@ -166,6 +166,7 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @property (nonatomic, readonly) float sampleCoverage;
 @property (nonatomic, readonly) BOOL sampleCoverageInvert;
 @property (nonatomic, readonly, getter=isPointCoordLowerLeft) BOOL pointCoordLowerLeft;
+@property (nonatomic, readonly) BOOL openGLModeEnabled;
 @end
 
 @interface _MTLRenderPipelineState : NSObject <MTLRenderPipelineState>
@@ -182,6 +183,11 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
                                  pluginPath:(NSString *)pluginPath
                                      device:(id<MTLDevice>)device
                               compilerFlags:(NSUInteger)flags;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                                    options:(MTLPipelineOption)options
+                                                                 reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                                      error:(NSError **)error
+                                                          completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
 @end
 
 // ---- argument buffers

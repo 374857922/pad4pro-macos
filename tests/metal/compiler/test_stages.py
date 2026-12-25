@@ -61,8 +61,8 @@ class Target:
 def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0):
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
-    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation)
     shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes)
+    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings)
     records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers)[0]]
     d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
@@ -97,8 +97,21 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         self.assertAlmostEqual(-1 + 1 / SIZE, target.pixels()[0][0], 5)
         self.assertAlmostEqual(1 - 1 / SIZE, target.pixels()[SIZE - 1][0], 5)
 
+    def test_names_connect_what_has_no_location(self):
+        """As OpenGL's stages are: here the fragment function reads the vertex function's third output, then its first."""
+        named = lambda n, how: f'!"air.fragment_input", !"v{n}", !"air.center", !"air.{how}"'
+        vertex = corners([('float', '1.0', None), ('float', '9.0', None), ('<2 x i32>', '<i32 -2, i32 3>', None)])
+        shade = fragment('''%f = sitofp <2 x i32> %b to <2 x float>
+%w = shufflevector <2 x float> %f, <2 x float> undef, <4 x i32> <i32 0, i32 1, i32 2, i32 2>
+%r = insertelement <4 x float> %w, float %a, i32 2
+%s = insertelement <4 x float> %r, float 4.0, i32 3
+ret <4 x float> %s''', [('<2 x i32> %b', named(2, 'flat')), ('float %a', named(0, 'perspective'))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        self.assertEqual({(-2.0, 3.0, 1.0, 4.0)}, set(target.pixels()))
+
     def test_an_input_nothing_connects_is_refused(self):
-        shade = fragment('ret <4 x float> %a', [('<4 x float> %a', '!"air.fragment_input", !"v0", !"air.center", !"air.perspective", !"air.arg_name", !"tint"')])
+        shade = fragment('ret <4 x float> %a', [('<4 x float> %a', varying(0, -1) + ', !"air.arg_name", !"tint"')])
         with self.assertRaisesRegex(lab.Refused, 'tint has no location'):
             lab.compile(air.assemble(shade), lab.FRAGMENT)
 

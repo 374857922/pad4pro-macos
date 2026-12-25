@@ -214,10 +214,10 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _device = device;
     _descriptor = [descriptor copy];
     NSString *problem = linkProblem(descriptor.vertexLinkedFunctions) ?: linkProblem(descriptor.fragmentLinkedFunctions);
-    if (!problem) problem = stageProblem(vertex->_output, compileKey(shader::Stage::Vertex, descriptor));
+    if (!problem) problem = stageProblem(vertex->_output, vertexKey(descriptor, fragment));
     if (!problem && fragment) {
         // The coded textures were asked for on another thread than this, if Metal chose to.
-        shader::CompileKey key = compileKey(shader::Stage::Fragment, descriptor);
+        shader::CompileKey key = fragmentKey(descriptor);
         key.codedTextures = fragment->_compiled.key.codedTextures;
         problem = stageProblem(fragment->_output, key);
     }
@@ -366,7 +366,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 - (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands {
     if (codedTextures == _fragment.arguments.codedTextures) return self;
     return findVariant(_coded, codedTextures, codedTextures, uncoded, commands, [&](NSError **error) {
-        AdrenoRenderPipeline *made = (id)[self->_device newRenderPipelineStateWithDescriptor:self->_descriptor error:error];
+        AdrenoRenderPipeline *made = (id)[self->_device newRenderPipelineStateWithDescriptor:self->_descriptor options:MTLPipelineOptionNone reflection:nil error:error];
         return made && made->_fragment.arguments.codedTextures == codedTextures ? made : nil;
     });
 }
