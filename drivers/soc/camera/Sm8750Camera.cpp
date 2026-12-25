@@ -22,6 +22,7 @@
 #include "Sm8750SpmiObserver.h"
 #include "CameraReset.h"
 #include "CameraLease.h"
+#include <Sm8750Irq.h>
 #include <Sm8750SmmuLock.h>
 extern "C" boolean_t pmap_valid_address(uint64_t);
 
@@ -48,6 +49,11 @@ namespace {
 constexpr uint32_t kTag = 0x43414d31u;   // camera lock owner tag
 // 4 KiB-aligned physical address mask within the TFE Write Master's 40-bit address limit (kWmAddressLimit, CameraHw.h:398).
 constexpr uint64_t kDmaPhysicalMask = (kWmAddressLimit - 1) & ~uint64_t(kIovaPageBytes - 1);
+
+// The receiver's interrupt only wakes the stream's thread, which reads and clears the status.
+sm8750irq::SpiLine gCsidLine;
+sm8750irq::Waiter gCsidWait;
+void csidInterrupt(void *) { gCsidWait.kick(); }
 
 IOLock *gServeLock;
 bool gServing;
@@ -555,6 +561,8 @@ class Ops {
     else IODelay(us);
   }
   void msleep(unsigned ms) { IOSleep(ms); }
+  uint32_t interrupts() { return gCsidWait.now(); }
+  void awaitInterrupt(uint32_t seen, uint32_t ms) { (void)gCsidWait.wait(seen, ms); }
   int vrm(unsigned rail, const VrmCmd *cmds, unsigned n)
   {
     if (sharedRail(rail)) for (unsigned i=0;i<n;++i)
@@ -912,6 +920,10 @@ bool Sm8750Camera::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
   note("start: Sm8750CameraUserClient live ABI 2");
+  if (gCsidLine.attach(sm8750irq::intid(kCsidLite0Spi), true, csidInterrupt, nullptr) != kIOReturnSuccess) {
+    note("no interrupt from the receiver (%#x); no camera", gCsidLine.result);
+    return false;
+  }
   setProperty("IOUserClientClass", "Sm8750CameraUserClient");
   gSequenceLock = IOLockAlloc();
   gServeLock = IOLockAlloc();
@@ -979,12 +991,13 @@ void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
   gLiveStatus.state = !result || result->ok ? kSm8750CameraStopped : kSm8750CameraFailed;
   if (!gLiveStatus.cleanOff || gLiveStatus.guardFault || gLiveStatus.smmuFault) gHardwareUnsafe = true;
   note("abi2 live stopped sensor=%u state=%u clean=%u guard=%u smmu=%#x frames=%llu drops=%llu paced=%llu ae=%u failedStep=%d "
-       "sof=%u bufdone=%u missed=%llu slotfull=%llu drained=%u targets=%u",
+       "sof=%u bufdone=%u missed=%llu slotfull=%llu drained=%u targets=%u passes=%u",
        sensor, gLiveStatus.state, gLiveStatus.cleanOff, gLiveStatus.guardFault, gLiveStatus.smmuFault,
        (unsigned long long)gLiveStatus.produced, (unsigned long long)gLiveStatus.dropped,
        (unsigned long long)gLiveStatus.paced, gLiveStatus.aeSamples, int(gLiveStatus.failedStep),
        result ? result->sof : 0u, result ? result->bufDone : 0u, (unsigned long long)gLiveMissed,
-       (unsigned long long)gLiveSlotFull, result ? result->liveDrained : 0u, result ? result->liveTargets : 0u);
+       (unsigned long long)gLiveSlotFull, result ? result->liveDrained : 0u, result ? result->liveTargets : 0u,
+       result ? result->passes : 0u);
   IOBufferMemoryDescriptor *mem = gLiveMemory;
   gLiveMemory = nullptr;
   gLiveActive = false;

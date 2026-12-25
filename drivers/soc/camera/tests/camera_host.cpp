@@ -856,6 +856,15 @@ struct Board {
     }
     mem[size_t(cachedPageIdx) * 4096u + size_t(bus & 0xfffu)] = byte;
   }
+  unsigned interrupts = 0;
+  // An edge-triggered line: a status set while another is uncleared raises nothing.
+  void raise(uint32_t top)
+  {
+    const uint64_t c = kCsidLite0;
+    const bool high = v(c + kCsidTopStatus) & v(c + kCsidTopMask);
+    r[c + kCsidTopStatus] |= top;
+    if (!high && (top & v(c + kCsidTopMask))) ++interrupts;
+  }
   // One frame: the colour bars (the rear's test pattern) or a flat grey scene, RAW10 MIPI-packed, the lines unpadded (or padded to
   // 16 bytes with framePadded), written through the SMMU at the latched address; SOF/EOF, BUF_DONE, RUP_DONE.
   void produceFrame()
@@ -868,6 +877,7 @@ struct Board {
     unsigned height = (unsigned(sensor.at(0x320a))<<8 | sensor.at(0x320b));
     if (!extraLinesAtFrame || frame == extraLinesAtFrame) height += extraLines;
     r[c + kCsidRdiStatus] |= kRdiInputSof | kRdiCamifSof;
+    if (v(c + kCsidRdiMask) & kRdiInputSof) raise(kCsidTopRdi0);
     if (rupPending) {
       r[c + kCsidRdiStatus] |= kRdiRupDone;
       rupPending = false;
@@ -902,7 +912,7 @@ struct Board {
       }
     r[c + kCsidRdiStatus] |= kRdiInputEof | kRdiCamifEof;
     r[c + kCsidBufStatus] |= kCsidBufRdi0;
-    r[c + kCsidTopStatus] |= kCsidTopBufDone;
+    raise(kCsidTopBufDone);
     ++framesWritten;
     if (frameHook) frameHook(frame, false);
   }
@@ -915,6 +925,7 @@ struct Board {
     if (staleBufDoneAtStart && !staleSeen) {   // a BUF_DONE at once, no frame behind it
       staleSeen = true;
       r[kCsidLite0 + kCsidBufStatus] |= kCsidBufRdi0;
+      raise(kCsidTopBufDone);
     }
     if (!nextFrameAt) nextFrameAt = now + 33333;
     while (now >= nextFrameAt) {
@@ -1129,6 +1140,11 @@ struct TestOps {
     b.syncSlave(true);
     b.syncSlave(false);
     b.tick();
+  }
+  uint32_t interrupts() { return b.interrupts; }
+  void awaitInterrupt(uint32_t seen, uint32_t ms)
+  {
+    for (unsigned us = 0; us < ms * 1000 && b.interrupts == seen; us += 100) udelay(100);
   }
   // Level 3's additions.
   std::vector<bool> mmBusCalls;
@@ -1568,6 +1584,7 @@ static void testLiveTargets() {
     CHECK(l.r.ops.liveFrames == 8 && l.r.ops.liveSkips == 0 && l.r.ops.missingSum == 0);
     CHECK(l.r.b.framesDropped == 0 && l.r.b.aupWhilePending == 0 && res.liveDrained == 1);
     CHECK(aupChecked == 9);
+    CHECK(res.passes <= 3 * (res.bufDone + res.liveDrained) + 3);   // the thread sleeps between a frame's interrupts
     verify(l.r.b);
   }
   {   // T6a: two targets absorb a single 40 ms liveFrame delay without dropping the next sensor frame
@@ -1702,9 +1719,8 @@ static void testLiveTargets() {
     CHECK(l.r.ops.liveFrames == 5 && res.bufDone == 5 && res.liveDrained == 0);
     verifyFenced(l.r.b);
   }
-  {   // T15: a stale BUF_DONE at stream-on (poll inside opt.staleUs = 1000 us)
+  {   // T15: a stale BUF_DONE at stream-on (inside opt.staleUs = 1000 us)
     LiveRun l(false);
-    l.opt.pollUs = 500;
     l.r.b.staleBufDoneAtStart = true;
     l.r.ops.contiguous = true;
     l.r.ops.liveLimit = 4;
@@ -1819,7 +1835,6 @@ static void testAntiBanding() {
       LiveRun l(front);
       l.opt.ae = true;
       l.opt.antiBandingHz = hz;
-      l.opt.pollUs = 100;
       l.r.b.scene[front ? 1 : 0] = 160;
       l.r.ops.liveLimit = 36;
       const auto &res = l.run();
