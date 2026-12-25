@@ -44,7 +44,12 @@ def main():
                for step in (m, *({'tap': label} for label in labels))]
     feed = [
         first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': '开始'},
-        welcome_installed, {'tap': '重装 macOS'},
+        welcome_installed, {'tap': '检查新版本'},
+        dict(welcome_installed, update_check={'state': 'up_to_date', 'version': '0.14.0'}),
+        {'tap': '当前已是最新版本 (0.14.0)'},
+        dict(welcome_installed, update_check={'state': 'error', 'detail': 'network unreachable'}),
+        {'tap': '无法检查更新：network unreachable'},
+        {'tap': '重装 macOS'},
         first['layouts'], {'tap': 'Android + Ubuntu + macOS'}, {'tap': 'English · US'}, {'tap': '继续'}, {'tap': '返回'},
         first['account'], key(2, 357), {'tap': [2400, 470]}, key(0, 340),
         {'tap': [2400, 670]}, key(0, 340), {'tap': '继续'},
@@ -67,7 +72,12 @@ def main():
         {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
           for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})),
-        *restore, errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
+        *restore,
+        {'screen': 'confirm', 'mode': 'update-installer', 'erase': [], 'keep': ['macos_data'], 'sizes': [], 'minutes': 1, 'reserved': [], 'target_version': '0.17.0'},
+        {'tap': '更新安装环境到 0.17.0'},
+        {'screen': 'done', 'mode': 'update-installer', 'reboot_in': 0, 'reserved': [], 'unmarked': False, 'target_version': '0.17.0'},
+        {'tap': '安装环境已更新'}, {'tap': '重启'},
+        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
         {'screen': 'progress', 'percent': 'x', 'steps': [{'id': None}, 5, {'state': 'active', 'total_bytes': 1e12}]},
@@ -78,12 +88,14 @@ def main():
     got = [json.loads(line) for line in run.stdout.splitlines()]
     want = [
         {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'mode', 'value': 'install'},
+        {'action': 'check_update'},
         {'action': 'mode', 'value': 'reinstall-macos'},
         {'action': 'layout', 'id': 'android-linux-macos', 'region': 'en_US'}, {'action': 'back'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
         {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
         {'action': 'back'}, {'action': 'confirm'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
+        {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},
     ]
     if run.returncode or got != want:

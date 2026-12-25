@@ -36,10 +36,11 @@ enum {
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
-    S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_ERASE, S_KEEP,
+    S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
-    S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_REBOOT, S_REBOOT_ANDROID, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
-    S_POWEROFF, S_COUNT
+    S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
+    S_REBOOT_MENU, S_REBOOT_IN, S_UNMARKED, S_CHECK_UPDATE, S_UP_TO_DATE, S_CHECK_ERR, S_ERR_TITLE, S_ERR_STEP,
+    S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -97,6 +98,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERR_TIMEOUT] = { "连接超时。", "The connection timed out." },
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
     [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
+    [S_CONFIRM_INSTALLER] = { "更新安装环境到 %s", "Update installer to %s" },
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
@@ -114,9 +116,16 @@ static const char *const STR[S_COUNT][2] = {
     [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
+    [S_DONE_INSTALLER] = { "安装环境已更新", "Installer updated" },
+    [S_INSTALLER_REBOOT_NOTE] = { "重启后在启动菜单选择「安装与更新」继续升级。",
+                                  "Restart and choose \"Install and update\" in the boot menu to continue." },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
+    [S_REBOOT_MENU] = { "重启", "Restart" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
+    [S_CHECK_UPDATE] = { "检查新版本", "Check for update" },
+    [S_UP_TO_DATE] = { "当前已是最新版本 (%s)", "Already on the latest version (%s)" },
+    [S_CHECK_ERR] = { "无法检查更新：%s", "Could not check for updates: %s" },
     [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。平板照常启动；以后如果停在 fastboot，在电脑上运行：\n"
                      "fastboot --set-active=a\nfastboot reboot",
                      "Slot A could not be marked as started successfully. The tablet starts as usual; if it later stops "
@@ -447,7 +456,18 @@ static void build_welcome(const cJSON *m)
             lv_obj_set_pos(l, 56, 112);
         }
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
-        button(left, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
+        lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 32);
+        button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
+        button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
+        const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
+        const char *st = jstr(uc, "state");
+        if (st && !strcmp(st, "up_to_date")) {
+            snprintf(a, sizeof a, T(S_UP_TO_DATE), jstr(uc, "version") ? jstr(uc, "version") : version);
+            text(left, a, F44, C_MUTED, 1500);
+        } else if (st && !strcmp(st, "error")) {
+            snprintf(a, sizeof a, T(S_CHECK_ERR), jstr(uc, "detail") ? jstr(uc, "detail") : "");
+            text(left, a, F44, C_AMBER, 1500);
+        }
     }
 
     lv_obj_t *card = box(root, 0, 0, 1192, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
@@ -934,7 +954,12 @@ static void build_confirm(const cJSON *m)
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 24, 0);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
-    text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : S_CONFIRM_TITLE), F96, C_FG, 0);
+    if (mode_is(m, "update-installer")) {
+        snprintf(a, sizeof a, T(S_CONFIRM_INSTALLER), jstr(m, "target_version") ? jstr(m, "target_version") : "");
+        text(card, a, F96, C_FG, 0);
+    } else {
+        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : S_CONFIRM_TITLE), F96, C_FG, 0);
+    }
     box(card, 0, 0, 1, 20, -1, -1, 0, 0);
     const cJSON *erase = cJSON_GetObjectItemCaseSensitive(m, "erase");
     if (cJSON_GetArraySize(erase)) {
@@ -1052,7 +1077,8 @@ static void update_progress(const cJSON *m)
 
 static void build_progress(const cJSON *m)
 {
-    int title = mode_is(m, "restore-android") ? S_RESTORING : mode_is(m, "update") ? S_UPDATING : S_INSTALLING;
+    int title = mode_is(m, "restore-android") ? S_RESTORING :
+                (mode_is(m, "update") || mode_is(m, "update-installer")) ? S_UPDATING : S_INSTALLING;
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
     lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
     text(left, T(title), F52, C_MUTED, 0);
@@ -1104,13 +1130,18 @@ static void build_done(const cJSON *m)
 {
     char a[128];
     int restored = mode_is(m, "restore-android");
+    int installer = mode_is(m, "update-installer");
     lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
     lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_center(col);
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(restored ? S_RESTORED : S_DONE), F128, C_FG, 0);
+    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : S_DONE), F128, C_FG, 0);
+    if (installer) {
+        lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, 2400);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
     if (countdown > 0) {
         snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
         text(col, a, F52, C_MUTED, 0);
@@ -1124,7 +1155,7 @@ static void build_done(const cJSON *m)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    button(col, 720, 150, T(restored ? S_REBOOT_ANDROID : S_REBOOT), 1, on_reboot, NULL);
+    button(col, 720, 150, T(restored ? S_REBOOT_ANDROID : installer ? S_REBOOT_MENU : S_REBOOT), 1, on_reboot, NULL);
 }
 
 /* ---- error ---- */

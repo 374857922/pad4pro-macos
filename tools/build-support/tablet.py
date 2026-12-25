@@ -239,15 +239,21 @@ def download(url, destination, progress, check):
     return destination
 
 
+def parse_sha256sums(text):
+    """Parse a SHA256SUMS file (64 hex digits, two spaces or space+*, filename) into {name: sha256}."""
+    want = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', line.strip())
+        if match:
+            want[match[2]] = match[1]
+    return want
+
+
 def prebuilt(source, sums, cache, output, progress=None):
     """The release's prebuilt archives from SOURCE (a release download URL or a directory), checked against SUMS (the
     installation environment's list), unpacked into OUTPUT as tools/build's hydrate leaves them."""
     module = runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-    want = {}
-    for line in Path(sums).read_text().splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', line.strip())
-        if match:
-            want[match[2]] = match[1]
+    want = parse_sha256sums(Path(sums).read_text())
     names = list(module['ARCHIVE_NAMES'].values())
     if missing := [n for n in names if n not in want]:
         raise ValueError(f'{sums} lists no {", ".join(missing)}')

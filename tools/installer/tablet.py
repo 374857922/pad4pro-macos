@@ -26,6 +26,7 @@ import shlex
 import shutil
 import struct
 import tempfile
+import urllib.request
 import uuid
 import zlib
 
@@ -49,7 +50,10 @@ ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
 SAVED_FILES = ('identity/IDENTITY.BIN', 'sensors/erhai-sensors.pack', 'kept/unixnu.toml')
 MIN_BATTERY = 30
-MODES = ('update', 'reinstall-macos', 'install', 'restore-android')
+MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
+RELEASES_API = 'https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases'
+# Same socket timeout as tools/build-support/tablet.py:199 (download() urlopen timeout=120).
+HTTP_TIMEOUT = 120
 # Language, locale and time zone of each region the installer offers; the Wi-Fi country code is the locale's region.
 REGIONS = {
     'zh_CN': ('zh-Hans', 'zh_CN', 'Asia/Shanghai'),
@@ -83,6 +87,45 @@ def assets():
     """Where this version's release assets are, as the environment records it; None leaves the published release."""
     return json.loads(RELEASE.read_text()).get('assets') if RELEASE.is_file() else None
 
+
+def parse_version(text):
+    """Parse a release tag or version string ('v0.16.0' or '0.16.0') into (major, minor, patch), or None."""
+    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', (text or '').strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def latest_release(releases_url=RELEASES_API, timeout=HTTP_TIMEOUT):
+    """Newest non-draft release from the GitHub Releases list (all releases are pre-releases, so /releases/latest
+    skips them) that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
+    request = urllib.request.Request(
+        releases_url,
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        entries = json.loads(response.read().decode('utf-8'))
+    best = None
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict) or entry.get('draft'):
+            continue
+        tag = entry.get('tag_name') or ''
+        parsed = parse_version(tag)
+        if not parsed:
+            continue
+        by_name = {a.get('name'): a for a in entry.get('assets') or () if isinstance(a, dict)}
+        sums, img = by_name.get('PREBUILT-SHA256SUMS'), by_name.get('installer.img')
+        if not (sums and img and sums.get('browser_download_url') and img.get('browser_download_url')):
+            continue
+        candidate = (parsed, dict(
+            version='.'.join(str(n) for n in parsed),
+            tag=tag,
+            sums_url=sums['browser_download_url'],
+            image_url=img['browser_download_url'],
+            image_size=img.get('size') or 0,
+        ))
+        if best is None or candidate[0] > best[0]:
+            best = candidate
+    return best[1] if best else None
+
 def attribute(path):
     """A sysfs attribute's text, '' where it cannot be read: qcom_battmgr's reads fail with EAGAIN while the ADSP is
     down, which Python's buffered reader turns into a TypeError."""
@@ -108,13 +151,15 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None):
+                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
+                 target_release=None):
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
         self.mode = mode
         self.region = region
         self.account = account or {}
+        self.target_release = target_release
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
@@ -351,6 +396,71 @@ class TabletInstaller(main.Installer):
             for name in ENV:
                 self.put(root, f'{DIR}/{name}', staged / name)
             Path(image).unlink()
+
+    def stage_env_files(self, root, staged):
+        """Write all ENV files into sibling EFI/erhai-installer.new/, fsync and verify every file by readback, then
+        rename each into EFI/erhai-installer/ without touching EFI/erhai-installer/backup/."""
+        env = root / DIR
+        env.mkdir(parents=True, exist_ok=True)
+        staging = root / (DIR + '.new')
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True, exist_ok=True)
+        digests = {}
+        for name in ENV:
+            source = staged / name
+            digests[name] = main.digest(source)
+            target = staging / name
+            with source.open('rb') as src, target.open('wb') as dst:
+                shutil.copyfileobj(src, dst, 4 << 20)
+                dst.flush()
+                os.fsync(dst.fileno())
+        for name in ENV:
+            need(main.digest(staging / name) == digests[name], f'{DIR}.new/{name} reads back differently')
+        for name in ENV:
+            (staging / name).replace(env / name)
+        shutil.rmtree(staging, ignore_errors=True)
+
+    def update_installer(self):
+        """Download a newer release's installer.img into RAM, verify against PREBUILT-SHA256SUMS, unpack with
+        erhai-self-image --any, and stage into EFI/erhai-installer/ on the ESP. Does not set a one-time boot."""
+        self.events.step('check')
+        self.check_power()
+        need(self.has_esp(), 'No macOS ESP on this tablet')
+        need(self.target_release, 'No target release selected')
+        self.events.step('download')
+        module = self.assembly()
+        request = urllib.request.Request(
+            self.target_release['sums_url'],
+            headers={'User-Agent': 'onepluspad-2pro-macos'},
+        )
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            sums = module['parse_sha256sums'](response.read().decode('utf-8'))
+        expected = sums.get('installer.img')
+        need(expected, 'PREBUILT-SHA256SUMS lists no installer.img')
+        staged = self.work / 'installer-env'
+        shutil.rmtree(staged, ignore_errors=True)
+        total = self.target_release.get('image_size') or int(self.fb.variable('partition-size:boot_a'), 16)
+
+        def check_and_unpack(part):
+            got = main.digest(part)
+            if got != expected:
+                raise ValueError(f'installer.img: SHA-256 {got}, expected {expected}')
+            self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)} --any')
+
+        image = module['download'](
+            self.target_release['image_url'], self.work / 'installer-update.img',
+            module['Progress'](self.events.transferred, 'download', total),
+            check_and_unpack)
+        try:
+            self.events.step('boot')
+            with self.esp(write=True) as root:
+                self.stage_env_files(root, staged)
+                menu = root / main.MENU
+                if menu.is_file() and 'id = "installer"' not in menu.read_text():
+                    self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
+        finally:
+            Path(image).unlink(missing_ok=True)
+        print(f'Installer environment updated to {self.target_release["version"]}.', flush=True)
 
     def transferred(self, name, done, total):
         """The assembly's progress, its download counted on from fetch_env's."""
