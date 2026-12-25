@@ -137,7 +137,7 @@
 
 2. **在平板上安装**：在触控界面上依次选择布局（仅 macOS、Android + macOS、Ubuntu + macOS 或 Android + Ubuntu + macOS）与语言地区、设置管理员账户、连接 Wi‑Fi，确认屏按住 2 秒开始。平板自行下载、组装并写入；含 Ubuntu 的布局只预留 Ubuntu 的分区，Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。写入前，安装器将分区表与启动分区备份到 ESP。
 
-3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于重装 macOS 与恢复 Android；升级到新版本要用新版本的 `installer.img`，见[升级](docs/INSTALL.md#升级)。
+3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。启动菜单中的“安装与更新”用于升级到新版本、重装 macOS 与恢复 Android；从 0.16.0 或更早的版本升级还要用一次电脑，见[升级](docs/INSTALL.md#升级)。
 
 多系统、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)；在电脑上构建与安装，见[构建](docs/BUILD.md)。
 
@@ -147,7 +147,7 @@
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可在“安装与更新”中选择“恢复 Android”）
 - [为什么不提供系统镜像下载](docs/FAQ.md#为什么不提供系统镜像下载)（Apple 的文件由平板在安装时自行下载并本机组装；组装结果含 Apple 文件与 GPL/APSL 链接限制，不可分发；Release 提供不含 Apple 文件的安装环境与预构建包）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）
-- [如何升级到新版本](docs/INSTALL.md#升级)（用新版本的 `installer.img` 启动安装环境，选择“更新”，保留用户文件与设置，新版本更换 macOS 版本时也一样）
+- [如何升级到新版本](docs/INSTALL.md#升级)（在“安装与更新”中选择“检查新版本”，保留用户文件与设置，新版本更换 macOS 版本时也一样；从 0.16.0 或更早的版本升级还要用一次电脑）
 - [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot 重新启动安装环境，并有自动回退与续跑恢复）
 
 完整问答见 [FAQ](docs/FAQ.md)。遇到问题请提交 [Issue](../../issues)；参与开发请阅读 [CONTRIBUTING](CONTRIBUTING.md)；安全问题请见 [SECURITY](SECURITY.md)。
