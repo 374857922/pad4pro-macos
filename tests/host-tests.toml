@@ -329,6 +329,11 @@ paths = ["userland/camera/", "userland/camera-extension/", "drivers/soc/camera/C
 run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Iuserland/camera -Iuserland/camera-extension userland/camera-extension/tests/isp_host.c -lm -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "camera-focus"
+paths = ["userland/camera-extension/tests/focus_host.c", "drivers/soc/camera/ErhaiCameraFocus.h", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/Sm8750CameraABI.h"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/camera userland/camera-extension/tests/focus_host.c -lm -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "audio-data-source"
 paths = ["drivers/soc/audio/Sm8750Audio/AudioDataSource.h", "drivers/soc/audio/Sm8750Audio/AudioControl.h", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/tests/data_source.cpp"]
 run = '''

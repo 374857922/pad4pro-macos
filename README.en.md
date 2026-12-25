@@ -102,7 +102,7 @@ All captured on the tablet; click one to enlarge it.
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
-| 🟡 | Camera | Both cameras are system cameras that FaceTime, Photo Booth, browsers and other apps can select, the front one by default; one of them can be used at a time; fixed focus |
+| 🟡 | Camera | Both cameras are system cameras that FaceTime, Photo Booth, browsers and other apps can select, the front one by default; one of them can be used at a time; the rear one focuses by itself |
 | ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal; no administrator rights are needed |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
