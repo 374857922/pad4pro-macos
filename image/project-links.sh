@@ -145,6 +145,14 @@ for job in $listed; do
     done
 done
 echo $listed > "$applied.new" && /bin/mv -f "$applied.new" "$applied"
+# Installers up to 0.14.1 kept the account they created (UID 501) out of SecureToken. Without one, a password dialog that checks
+# through LocalAuthentication (Open Anyway, Find My Mac) refuses the right password. Once the mark is gone, opendirectoryd gives
+# an administrator the system's first token at its next authentication; when another account has one, that account has to.
+mark=';DisabledTags;SecureToken'
+user=$(/usr/bin/dscl . -search /Users UniqueID 501 2>/dev/null | /usr/bin/sed -n '1s/[[:space:]].*//p')
+[ -n "$user" ] && /usr/bin/dscl . -read "/Users/$user" AuthenticationAuthority 2>/dev/null | /usr/bin/grep -qF "$mark" &&
+    /usr/bin/dscl . -delete "/Users/$user" AuthenticationAuthority "$mark" &&
+    echo 'project-links: the account from the installation can have a SecureToken'
 bt=/Library/Preferences/com.apple.MobileBluetooth.debug
 /usr/bin/defaults read "$bt" ScanEnhancements 2>/dev/null | /usr/bin/grep -q DisableScanEnhancements &&
     /usr/bin/defaults delete "$bt" ScanEnhancements && printf 'project-links: %s ScanEnhancements removed\n' "$bt"

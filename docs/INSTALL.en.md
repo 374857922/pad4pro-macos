@@ -160,7 +160,7 @@ With the same macOS version, the update downloads only the one Apple file the ke
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 
-The system disk stays as it is, and so do the accounts on it: on a system installed with 0.14.x or earlier, the account created during installation still cannot pass the password check of Find My Mac after an update. An administrator created in Users & Groups can; after reinstalling macOS, so can the account created during installation.
+The system disk stays as it is, and so do the accounts, passwords and files on it. On a system updated from 0.14.x or earlier where another administrator was created in Users & Groups, the account created during installation still cannot pass the password checks of Find My Mac and Open Anyway; that administrator can enable it in Terminal: `sysadminctl -secureTokenOn INSTALLED_ACCOUNT -password - -adminUser ADMINISTRATOR -adminPassword -`.
 
 The new boot payload is made from the scan of the system on the ESP (`EFI/DARWIN/scan/`). Every system installed with the tablet installer on this page has it; one installed from a computer has it once a computer has installed or upgraded it with 0.16.0 or later. Without it, "Update" puts the system on the disk anew, as it does for [another macOS version](#changing-the-macos-version).
 

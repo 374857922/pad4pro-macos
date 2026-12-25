@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, and for the entries of Apple's
-Data template it adds to the Data volume."""
+"""Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, for the entries of Apple's Data
+template it adds to the Data volume, and for the account an old installer kept out of SecureToken."""
 from pathlib import Path
 import plistlib
 import shutil
@@ -166,6 +166,42 @@ def tree(root, files):
             path.mkdir()
         else:
             path.write_text(text)
+
+
+# dscl on a directory with one file per account: its UID on the first line, an authentication authority on each other line.
+DSCL = r'''#!/bin/sh
+shift
+case $1 in
+-search) grep -lx "$4" "$ACCOUNTS"/* | while read -r f; do printf '%s\t\tUniqueID = (\n    %s\n)\n' "${f##*/}" "$4"; done ;;
+-read) printf 'AuthenticationAuthority:'; sed '1d;s/^/ /' "$ACCOUNTS/${2##*/}" | tr -d '\n'; echo ;;
+-delete) grep -vxF -e "$4" "$ACCOUNTS/${2##*/}" > "$ACCOUNTS.new"; mv "$ACCOUNTS.new" "$ACCOUNTS/${2##*/}" ;;
+esac
+'''
+HASH, MARK = ';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'
+
+
+def accounts_after_boot(accounts):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        tree(tmp / 'accounts', {name: ''.join(f'{line}\n' for line in lines) for name, lines in accounts.items()})
+        (tmp / 'dscl').write_text(DSCL)
+        (tmp / 'dscl').chmod(0o755)
+        text = SCRIPT.read_text()
+        text = text[text.index("mark='"):text.index('bt=/Library')].replace('/usr/bin/dscl', str(tmp / 'dscl'))
+        for tool in ('/usr/bin/sed', '/usr/bin/grep'):
+            text = text.replace(tool, shutil.which(Path(tool).name))
+        subprocess.run(['sh', '-uc', text], env={'PATH': '/usr/bin:/bin', 'ACCOUNTS': str(tmp / 'accounts')}, capture_output=True)
+        return {f.name: f.read_text().splitlines() for f in (tmp / 'accounts').iterdir()}
+
+
+class InstalledAccount(unittest.TestCase):
+    def test_the_account_from_an_old_installation_loses_the_mark_and_keeps_its_password(self):
+        after = accounts_after_boot({'owner': ['501', HASH, MARK], 'other': ['502', HASH, MARK]})
+        self.assertEqual(after, {'owner': ['501', HASH], 'other': ['502', HASH, MARK]})
+
+    def test_an_account_without_the_mark_is_left_alone(self):
+        accounts = {'owner': ['501', HASH, ';SecureToken;'], 'other': ['502', HASH]}
+        self.assertEqual(accounts_after_boot(accounts), accounts)
 
 
 class Links(unittest.TestCase):
