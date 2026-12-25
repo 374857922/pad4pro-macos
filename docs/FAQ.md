@@ -59,7 +59,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 可以。Apple 账户、App Store 和基础 iCloud 服务（推送、日历、查找、iCloud 云盘等）都能用。平板没有 Apple 的安全芯片，依赖它的 iCloud 高级数据保护和 FileVault 不支持。
 
-系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，新版本安装环境里的“更新”会连 macOS 一起换并保留数据，见[换 macOS 版本](INSTALL.md#换-macos-版本)。
+系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，新版本安装环境里的“更新”会连 macOS 一起换并保留数据，见[换 macOS 版本](INSTALL.md#换-macos-版本)。所以系统也不再用红点和通知提示有新的 macOS；XProtect 等安全数据照常在后台更新。
 
 应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
 
@@ -140,7 +140,7 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 隔空投送的配对码 | 关闭 | 用配对码时，同一个 Apple 账户的设备互相看不到，见[上文](#登录了-apple-账户隔空投送和接力能用吗) |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
-| 后台服务：watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd，以及下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent | 关闭 | 前五个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
+| 后台服务：watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd，下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent，以及提示 macOS 更新的 SoftwareUpdateNotificationManager | 关闭 | 前五个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。macOS 的更新在这里装不了，所以不提示。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
 
 新账户的默认壁纸是系统自带的静态壁纸 Mac Blue：动态壁纸常驻约 164 MB 内存，其中约 100 MB 是显存。动态壁纸都还在，可以在系统设置里换回。屏幕保护程序、唤醒时要不要密码和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
 

@@ -151,7 +151,7 @@ def files(settings, originals):
         yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})
     # macOS updates need Apple's personalised boot, which this hardware cannot take; security data files stay on.
     yield updated('Library/Preferences/com.apple.SoftwareUpdate.plist', {
-        'AutomaticCheckEnabled': False, 'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,
+        'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,
         'ConfigDataInstall': True, 'CriticalUpdateInstall': True})
     name = settings.get('user')
     if not name:
