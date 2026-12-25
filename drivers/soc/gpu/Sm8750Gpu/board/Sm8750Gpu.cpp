@@ -999,7 +999,7 @@ int sysctlGpuMemory(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 int sysctlBandwidth(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","external display","cpu0","cpu1"};
+  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","external display","storage","cpu0","cpu1"};
   Sm8750BandwidthVotes &votes=Sm8750Bandwidth();
   const Sm8750BandwidthVotes::Report r=votes.report();
   uint32_t cx=0,mx=0;

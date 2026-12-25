@@ -156,6 +156,21 @@ static void sums()
     q.votes.need(9,{0,UINT32_MAX});
     CHECK(q.votes.settle()==0 && q.votes.report().sent.peak==1555*4000);
 }
+/* Commands to the storage have their DRAM at once, keep it between commands, and none in a sleep. */
+static void storage()
+{
+    Quiet q;
+    q.votes.need(SM8750_BANDWIDTH_STORAGE,{0,5836800});run();
+    CHECK(sent.size()==1 && (q.votes.report().sent==Rate{Panel.average,5836800}));
+    for(unsigned i=0;i<10;++i) {
+        q.votes.need(SM8750_BANDWIDTH_STORAGE,{});pass(Hold-1);
+        q.votes.need(SM8750_BANDWIDTH_STORAGE,{0,5836800});run();
+    }
+    CHECK(sent.size()==1);
+    CHECK(!q.votes.park(true) && (q.votes.report().sent==Rate{Panel.average,Lowest}) && !q.votes.unpark());
+    q.votes.need(SM8750_BANDWIDTH_STORAGE,{});pass(Hold);
+    CHECK(q.votes.report().sent.peak==Lowest);
+}
 static void refused()
 {
     Quiet q;
@@ -209,7 +224,7 @@ static void together()
 
 int main()
 {
-    boot();moreOnceItLasts();bursts();riseThenDrop();sums();refused();sleep();together();
+    boot();moreOnceItLasts();bursts();riseThenDrop();sums();storage();refused();sleep();together();
     if(!failures)std::puts("bandwidth votes: ok");
     return failures!=0;
 }
