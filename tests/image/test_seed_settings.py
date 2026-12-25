@@ -115,6 +115,11 @@ class NativeDefaults(unittest.TestCase):
         links = (Path(__file__).resolve().parents[2] / 'image/project-links.sh').read_text()
         self.assertIn('/usr/bin/defaults write "$bt" GATT -dict-add MTU -int 512', links)
 
+    def test_airdrop_pairing_codes_are_off_unless_the_user_set_them(self):
+        links = (Path(__file__).resolve().parents[2] / 'image/project-links.sh').read_text()
+        self.assertIn('/usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||\n'
+                      '    { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false', links)
+
     def test_seeded_account_allows_software_securetoken(self):
         entries = seeded(auto_login=True)
         auth = entries[ACCOUNT][0]['authentication_authority']

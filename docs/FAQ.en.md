@@ -114,11 +114,17 @@ Known limitations:
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
-## Why does AirDrop fail between devices using the same Apple Account
+## Do AirDrop and Handoff work while signed in to an Apple Account
 
-Between devices signed in to the same Apple Account, AirDrop on macOS 27.3 first needs this device registered with Apple's servers as one of the account's devices. Registration takes a factory hardware attestation from the Secure Enclave. This tablet has none, so the server refuses (`ServerRegistrationUnsupported`, status `6001`), and no setting on the tablet changes that.
+AirDrop needs no sign-out, whether or not the other device uses the same Apple Account. On macOS 27, AirDrop recognizes devices by a 6-digit pairing code, and between two devices on the same account it looks them up in the account's device list on Apple's servers instead. Joining that list takes a factory hardware attestation from the Secure Enclave, which this tablet does not have. This project therefore turns pairing codes off by default and uses AirDrop without them: the other device appears among those nearby, one tap sends, and the other side accepts. Set AirDrop to Everyone on both devices.
 
-When the other device uses a different Apple Account, or the tablet is signed out, no registration is needed and files go both ways in Everyone mode with the 6-digit code. To move files between your own devices without signing out, use file sharing (SMB) or LocalSend.
+To bring pairing codes back, run this in Terminal and restart. Devices on the same account then no longer see each other.
+
+```sh
+sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
+```
+
+Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
 
 ## Which settings differ from native macOS
 
@@ -132,6 +138,7 @@ Only what had to change:
 | Wi‑Fi regulatory country | China (CN) | Set from the language and region chosen at installation (on the computer route, from the recipe's `locale`; see the [build guide](BUILD.en.md#custom-account-and-files)); changing the region in System Settings later does not affect it. To use the tablet in another country, choose that region at installation |
 | SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
+| AirDrop pairing codes | Off | With codes, devices on the same Apple Account do not see each other, see [above](#do-airdrop-and-handoff-work-while-signed-in-to-an-apple-account) |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
 | Background services: watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, and modelcatalogd and ModelCatalogAgent, which download Apple Intelligence's models | Off | The first five do harm when they run on this tablet: they keep restarting, keep the programs that call them waiting, or make the kernel fail when they exit. macOS counts every Mac that is not a virtual machine as supporting Apple Intelligence and would download gigabytes of models for a Neural Engine this tablet does not have, so the models are not downloaded and Apple Intelligence's features show their models as unavailable; Spotlight and Siri work as usual. Touch ID, NFC, cellular and the like run as usual and find no hardware, as on a Mac without it. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
 

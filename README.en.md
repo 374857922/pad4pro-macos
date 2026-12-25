@@ -85,7 +85,7 @@ All captured on the tablet; click one to enlarge it.
 | :---: | --- | --- |
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
 | ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
-| 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, only in Everyone mode with a 6-digit code; when the other device uses the same Apple Account, sign out on the tablet first |
+| 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, with both set to Everyone; no need to sign out of the Apple Account |
 | ✅ | USB-C peripherals | External USB devices and docks (keyboards, mice, the Magic Trackpad, flash drives, class-compliant digital headsets and sound cards, serial devices) and wired iPhones, at USB 3 speed, with 5 V OTG power; on a powered dock the picture, the peripherals and charging work at once |
 
 ### Power

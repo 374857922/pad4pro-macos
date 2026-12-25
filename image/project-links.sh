@@ -9,7 +9,9 @@
 # MTU of 517 bluetoothd hands HID only the first 516 bytes, while at 512 it reads the whole map. Screen Sharing's High
 # Performance mode needs an HEVC 4:4:4 encoder and the video encoder does Main and Main 10 only; with
 # preventHighPerformanceConnections set, screensharingd leaves High Performance out of what it offers viewers, which then
-# connect in Standard mode.
+# connect in Standard mode. AirDrop's pairing codes are off unless the user turned them on: with them on, macOS 27 lists a device
+# of the same Apple Account only through Apple's device registration, which this tablet cannot have, and drops the way that
+# recognizes it by the account's certificate.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -160,3 +162,6 @@ ss=/Library/Preferences/com.apple.ScreenSharingServer
 /usr/bin/defaults read "$ss" hostSettings 2>/dev/null | /usr/bin/grep -q 'preventHighPerformanceConnections = 1;' ||
     { /usr/bin/defaults write "$ss" hostSettings -dict-add preventHighPerformanceConnections -bool true &&
         printf 'project-links: %s preventHighPerformanceConnections\n' "$ss"; }
+airdrop=/Library/Preferences/com.apple.Sharing
+/usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||
+    { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false && printf 'project-links: %s PINPairingAirDrop\n' "$airdrop"; }
