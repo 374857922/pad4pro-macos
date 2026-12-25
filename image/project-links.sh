@@ -4,12 +4,14 @@
 # replaces as a whole; keep them to the image's list (OLD<tab>NEW, paths without the leading slash). On the running system, the
 # jobs that do harm on this tablet (the image's disabled-jobs) stay disabled in launchd's overrides, which only a new install
 # seeds: a job that is loaded but cannot start keeps its clients waiting on its services instead of failing their lookups. The
-# list as last applied is kept on the Data volume, so that a job a later image no longer lists is enabled again. And
-# bluetoothd's scan enhancements stay on: with them off (as 0.11.0 seeded) Classic inquiry and pairing fail. Its GATT MTU is
-# 512: the detached keyboard cover's HID report map is 567 bytes, over ATT's 512-byte attribute limit, and at an MTU of 517
-# bluetoothd hands HID only the first 516 bytes, while at 512 it reads the whole map. Screen Sharing's High Performance mode
-# needs an HEVC 4:4:4 encoder and the video encoder does Main and Main 10 only; with preventHighPerformanceConnections set,
-# screensharingd leaves High Performance out of what it offers viewers, which then connect in Standard mode.
+# list as last applied is kept on the Data volume, so that a job a later image no longer lists is enabled again. bluetoothd's
+# GATT MTU is 512: the detached keyboard cover's HID report map is 567 bytes, over ATT's 512-byte attribute limit, and at an
+# MTU of 517 bluetoothd hands HID only the first 516 bytes, while at 512 it reads the whole map. Screen Sharing's High
+# Performance mode needs an HEVC 4:4:4 encoder and the video encoder does Main and Main 10 only; with
+# preventHighPerformanceConnections set, screensharingd leaves High Performance out of what it offers viewers, which then
+# connect in Standard mode. AirDrop's pairing codes are off unless the user turned them on: with them on, macOS 27 lists a device
+# of the same Apple Account only through Apple's device registration, which this tablet cannot have, and drops the way that
+# recognizes it by the account's certificate.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -24,7 +26,7 @@ while IFS="$tab" read -r old new; do
     fi
 done < "$list"
 # A link to a program that a newer image no longer has.
-for entry in "$root"/usr/local/bin/* "$root"/Applications/*; do
+for entry in "$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*; do
     [ -L "$entry" ] || continue
     target=$(/usr/bin/readlink "$entry")
     case $target in
@@ -145,12 +147,21 @@ for job in $listed; do
     done
 done
 echo $listed > "$applied.new" && /bin/mv -f "$applied.new" "$applied"
+# Installers up to 0.14.1 kept the account they created (UID 501) out of SecureToken. Without one, a password dialog that checks
+# through LocalAuthentication (Open Anyway, Find My Mac) refuses the right password. Once the mark is gone, opendirectoryd gives
+# an administrator the system's first token at its next authentication; when another account has one, that account has to.
+mark=';DisabledTags;SecureToken'
+user=$(/usr/bin/dscl . -search /Users UniqueID 501 2>/dev/null | /usr/bin/sed -n '1s/[[:space:]].*//p')
+[ -n "$user" ] && /usr/bin/dscl . -read "/Users/$user" AuthenticationAuthority 2>/dev/null | /usr/bin/grep -qF "$mark" &&
+    /usr/bin/dscl . -delete "/Users/$user" AuthenticationAuthority "$mark" &&
+    echo 'project-links: the account from the installation can have a SecureToken'
 bt=/Library/Preferences/com.apple.MobileBluetooth.debug
-/usr/bin/defaults read "$bt" ScanEnhancements 2>/dev/null | /usr/bin/grep -q DisableScanEnhancements &&
-    /usr/bin/defaults delete "$bt" ScanEnhancements && printf 'project-links: %s ScanEnhancements removed\n' "$bt"
 /usr/bin/defaults read "$bt" GATT 2>/dev/null | /usr/bin/grep -q 'MTU = 512;' ||
     { /usr/bin/defaults write "$bt" GATT -dict-add MTU -int 512 && printf 'project-links: %s GATT MTU 512\n' "$bt"; }
 ss=/Library/Preferences/com.apple.ScreenSharingServer
 /usr/bin/defaults read "$ss" hostSettings 2>/dev/null | /usr/bin/grep -q 'preventHighPerformanceConnections = 1;' ||
     { /usr/bin/defaults write "$ss" hostSettings -dict-add preventHighPerformanceConnections -bool true &&
         printf 'project-links: %s preventHighPerformanceConnections\n' "$ss"; }
+airdrop=/Library/Preferences/com.apple.Sharing
+/usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||
+    { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false && printf 'project-links: %s PINPairingAirDrop\n' "$airdrop"; }

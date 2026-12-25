@@ -447,6 +447,8 @@ constexpr uint32_t kWlfwTimeoutMs = 10000;          // the service's own request
 // The firmware files level 5 reads from the same stock partition level 4 reads (never from this repository): the board file is the
 // China-region one of this unit's stock image, and the names are the stock ones (ath12k's own names in wifi.md section 2).
 constexpr const char *kBoardName = "bdwlan.elf";          // board data, an ELF: download type 1
+constexpr const char *kBoardNameSecondFoundry = "bdwlang.elf";  // the same for a chip with this identity bit
+constexpr uint32_t kChipIdSecondFoundry = 0x10;
 constexpr const char *kRegdbName = "regdb.bin";    // the regulatory database: download type 4
 constexpr const char *kM3Name = "phy_ucode20.elf";        // the PHY microcode, handed over by address
 constexpr const char *kAuxUcName = "aux_ucode20.elf";     // the auxiliary microcode, handed over by address
@@ -996,6 +998,9 @@ constexpr uint32_t kAssocFrameBuffers = 4, kAssocFrameBytes = 1024;
 // the receive decapsulation (2 = 802.3: en1 is an Ethernet interface), the stream count, three power-save parameters (wake on
 // receive, wake on every transmit, no PS-Poll limit) and power save off.
 constexpr uint32_t kWmiVdevParamTxEncapType = 0x30, kWmiVdevParamRxDecapType = 0x5b;
+// Linux ath12k_bss_assoc: awake for every DTIM beacon, which the access point's group frames follow. Otherwise the firmware dozes for
+// the listen interval, loses them and delays the rest by up to kAssocListenInterval beacons.
+constexpr uint32_t kWmiVdevParamDtimPolicy = 0x47, kWmiDtimPolicyStick = 3;
 constexpr uint32_t kWmiTxRxRaw = 0, kWmiTxRxNativeWifi = 1, kWmiTxRxEthernet = 2;
 constexpr uint32_t kWmiCmdStaPowersaveParam = 0x09002, kWmiTagStaPowersaveParamCmd = 0x06d;
 constexpr uint32_t kWmiStaPsParamRxWakePolicy = 0, kWmiStaPsParamTxWakeThreshold = 1, kWmiStaPsParamPspollCount = 2;

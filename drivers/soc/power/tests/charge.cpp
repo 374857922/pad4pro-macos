@@ -255,7 +255,7 @@ int main() {
         s.f.usb.vbusUV = 5000000; s.tick();
         assert(s.find(Icl, 1500000, at) > five && s.find(Fcc, 4000000, at) >= 0);
     }
-    { // Computer port: one AICL rerun, never ICL or PDO; not before APSD named it.
+    { // Computer port: one AICL rerun, never PDO; not before APSD named it. No ICL without the firmware's maximum.
         Sim s; s.f.usb.adapterType = 0; s.f.port.pd = false; s.f.port.pdos = 0;
         s.run(12000); assert(s.count(Aicl) == 0);
         s.f.usb.adapterType = 1; s.run(60000);
@@ -264,6 +264,30 @@ int main() {
         assert(c.count(Aicl) == 1 && c.count(Icl) == 0 && c.count(Pdo) == 0);
         Sim h; h.f.port.sink = false; h.run(20000);                    // the tablet is the host
         assert(h.mark() == 0);
+        // The firmware's maximum for the port, asked once and before AICL. It is gone with the attachment.
+        const auto port = [](Sim &p) {
+            p.dcp(); p.f.usb.adapterType = 1; p.f.usb.maxKnown = true; p.f.usb.maxUA = 900000; p.run(60000);
+            assert(p.count(Icl) == 1 && p.find(Icl, 900000) >= 0 && p.find(Icl, 900000) < p.find(Aicl, 0) && p.m.computerPort(p.f));
+        };
+        Sim p; port(p);
+        size_t at = p.mark(); p.f.usb.online = false; p.f.usb.vbusUV = 0; p.run(5000);
+        assert(p.find(Icl, Supply::releaseUA, at) >= 0 && !p.m.supply.vote);
+        at = p.mark(); p.dcp(); p.f.usb.online = true; p.f.usb.vbusUV = 5000000; p.run(60000);
+        assert(p.find(Icl, 900000, at) < 0);
+        // Named a charger later, or found to be a pump source that does not answer: the port's limit is released.
+        Sim n; port(n); at = n.mark(); n.f.usb.adapterType = 2; n.run(5000);
+        assert(n.find(Icl, Supply::releaseUA, at) >= 0 && !n.m.supply.vote);
+        Sim e; port(e); at = e.mark(); e.m.supply.pump.evidence = true; e.run(2000);
+        assert(e.find(Icl, Supply::releaseUA, at) >= 0 && !e.m.supply.vote);
+        // A sample without the maximum changes nothing. One that comes late has AICL run again, after the limit.
+        Sim l; port(l); at = l.mark(); l.f.usb.maxKnown = false; l.run(5000); l.f.usb.maxKnown = true; l.run(5000);
+        assert(l.find(Icl, 900000, at) < 0 && l.find(Icl, Supply::releaseUA, at) < 0);
+        Sim t; t.dcp(); t.f.usb.adapterType = 1; t.run(60000); assert(t.count(Aicl) == 1);
+        at = t.mark(); t.f.usb.maxKnown = true; t.f.usb.maxUA = 900000; t.run(5000);
+        assert(t.find(Icl, 900000, at) >= 0 && t.find(Aicl, 0, at) > t.find(Icl, 900000, at));
+        // A USB-C port that offers 3 A.
+        Sim u; port(u); at = u.mark(); u.f.usb.offerUA = 3000000; u.run(5000);
+        assert(u.find(Icl, 3000000, at) >= 0 && u.find(Icl, 900000, at) < 0);
     }
     { // Full above the cut-off at low current, recharge below the recharge voltage.
         Sim s; s.dcp(); s.tick();
@@ -651,6 +675,19 @@ int main() {
         // BrickID in REAL_TYPE alone is no serial response. A DCP can still be tested for QC.
         Sim n; n.dcp(); n.f.usb.realKnown = true; n.f.usb.realType = 9; n.run(60000);
         assert(n.count(QcDetect) && n.count(Qc) == 0 && !n.m.supply.pump.evidence && n.find(Icl, 2000000) < 0);
+        // A dock that charges the tablet: nothing takes its D+/D-, whatever the adapter type; a PPS source keeps its pumps.
+        for (const unsigned type : {0u, 2u, 5u, 9u, 0x81u}) {
+            Sim d; d.brick(); d.f.usb.adapterType = type; d.f.port.peripheral = true; d.run(60000);
+            assert(!d.m.pumpWant.session && d.count(QcDetect) == 0 && d.count(Qc) == 0);
+        }
+        {
+            Facts f; f.usb.known = f.usb.online = true; f.usb.adapterType = 17;
+            f.port.known = f.port.connected = f.port.sink = f.port.pd = true; f.port.pdos = 2;
+            f.port.pdo[0] = 100u << 10 | 300; f.port.pdo[1] = 0xcu << 28 | 110u << 17 | 33u << 8 | 100;
+            assert(classify(f, 9000).dedicated && classify(f, 9000).apdo);
+            f.port.peripheral = true;
+            assert(!classify(f, 9000).dedicated && classify(f, 9000).listed && classify(f, 9000).apdo);
+        }
         // An unconfirmed BrickID probe stays stopped on 9, while reclassification to DCP retains dedicated/QC routing.
         Sim r; r.brick(); r.f.usb.adapterType = 9; r.tick(1000);
         r.f.pump.end = PumpStatus::Failed; r.tick(1000);
@@ -824,10 +861,25 @@ int main() {
         assert(s.find(Icl, Supply::releaseUA, at) >= 0 && !s.m.supply.suspended);
         assert(s.find(Pdo, 9000, at) > s.find(Icl, Supply::releaseUA, at));
     }
-    UsbcPanState pan = {1, 0, 0, 0}; uint8_t wire[32] = {};
-    assert(usbc_pan_next(&pan, wire) == 24);
-    pbat_put32(wire, USBC_PAN_OWNER); pbat_put32(wire + 4, 2); pbat_put32(wire + 8, 0x16);
-    assert(usbc_pan_receive(&pan, wire, 32) == UsbcPanNotified);
+    {   // The port's notifications: enabled, and every one acknowledged, also one that comes while a request is out or its answer is lost.
+        UsbcPan pan; uint8_t out[UsbcPan::kRequestBytes], note[32] = {}, answer[16] = {};
+        for (uint8_t *m : {note, answer}) pbat_put32(m, USBC_PAN_OWNER);
+        pbat_put32(note + 4, 2); pbat_put32(note + 8, 0xff01u << 16 | 0x16); pbat_put32(answer + 4, 1); pbat_put32(answer + 8, 0x15);
+        assert(!pan.next(0, out));
+        pan.enable = true;
+        assert(pan.next(10, out) && out[12] == 0x10 && !pan.next(1009, out));
+        assert(pan.next(1010, out) && out[12] == 0x10);
+        assert(pan.receive(note, 32)); pan.acknowledge(0);
+        assert(!pan.next(1020, out) && !pan.receive(answer, 16));
+        assert(pan.next(1030, out) && out[12] == 0x11 && !out[16]);
+        assert(pan.receive(note, 32)); pan.acknowledge(0);          // the first acknowledgement's answer is still out
+        assert(!pan.receive(answer, 16) && pan.next(1040, out) && out[12] == 0x11);
+        pan.unsent();                                               // the channel's queue was full
+        assert(pan.next(1050, out) && out[12] == 0x11 && pan.next(2050, out) && out[12] == 0x11);
+        assert(!pan.receive(answer, 16) && !pan.next(9000, out));
+        assert(!pan.receive(note, 12) && !pan.receive(note, 11));
+        note[0] ^= 1; assert(!pan.receive(note, 32));
+    }
     puts("PASS: source paths, 9 V fallback and backoff, cell supervision, warm full, hold, refused and lost writes, readback, transport and removal, "
          "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports, "
          "QC detection, rise and failure, PPS entry, requests, buck, 3 A and 5 A sources, revert and hand-over, retry slot, "

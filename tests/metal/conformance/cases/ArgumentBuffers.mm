@@ -165,6 +165,27 @@ fragment float4 f(Out in [[stage_in]], constant Arguments &given [[buffer(4)]]) 
     });
 }
 
+CASE("arguments.descriptors") {
+    // An encoder made from descriptors: every element of an array has an index of its own.
+    NSMutableArray<MTLArgumentDescriptor *> *arrays = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 2; i++) {
+        MTLArgumentDescriptor *array = [MTLArgumentDescriptor argumentDescriptor];
+        array.dataType = MTLDataTypePointer;
+        array.index = i * 18;
+        array.arrayLength = 18;
+        [arrays addObject:array];
+    }
+    id<MTLArgumentEncoder> arguments = [device newArgumentEncoderWithArguments:arrays];
+    require(arguments.encodedLength == 36 * 8, @"%lu bytes, not 288", (unsigned long)arguments.encodedLength);
+    id<MTLBuffer> table = buffer(arguments.encodedLength), pointed = buffer(36 * 16);
+    [arguments setArgumentBuffer:table offset:0];
+    for (NSUInteger i = 0; i < 36; i++) [arguments setBuffer:pointed offset:i * 16 atIndex:i];
+    for (NSUInteger i = 0; i < 36; i++) {
+        uint64_t got = contents<uint64_t>(table)[i], want = pointed.gpuAddress + i * 16;
+        require(got == want, @"argument %lu is %#llx, not %#llx", (unsigned long)i, got, want);
+    }
+}
+
 CASE("arguments.every-slot") {
     // All buffers, textures and samplers a stage has, bound at once.
     NSMutableString *source = [NSMutableString stringWithString:@"kernel void run(device float *out [[buffer(0)]],\n"];

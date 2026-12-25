@@ -21,10 +21,10 @@ int main() {
     // Issue #106: OnePlus Pad 2 Pro (erhai) gpio-reserved-ranges are <36 4>, <74 1>;
     // Touch SPI4 pins GPIO48..51 (MISO, MOSI, CLK, CS) and IRQ GPIO162 are HLOS-owned.
     const auto erhaiRanges = sm8750tlmm::ReservedRanges::erhaiDefault();
-    assert(erhaiRanges.count == erhaitouchboard::tlmm_reserved_range_count);
+    assert(erhaiRanges.count == sm8750touchboard::tlmm_reserved_range_count);
     for (unsigned i = 0; i < erhaiRanges.count; ++i) {
-        assert(erhaiRanges.ranges[i].start == erhaitouchboard::tlmm_reserved_ranges[i].start);
-        assert(erhaiRanges.ranges[i].count == erhaitouchboard::tlmm_reserved_ranges[i].count);
+        assert(erhaiRanges.ranges[i].start == sm8750touchboard::tlmm_reserved_ranges[i].start);
+        assert(erhaiRanges.ranges[i].count == sm8750touchboard::tlmm_reserved_ranges[i].count);
     }
     for (unsigned g = 36; g < 40; ++g) assert(sm8750tlmm::isReservedGpio(g));
     assert(sm8750tlmm::isReservedGpio(74));

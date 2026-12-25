@@ -31,6 +31,7 @@ PROGRAMS = [
     ('dpkg-deb', 'dpkg', 'pinned Ubuntu packages', True),
     ('zstd', 'zstd', 'prebuilt release archives', True),
     ('tar', 'tar', 'source archives and the APFS helper VM', True),
+    ('xz', 'xz-utils', 'source archives', False),
     ('cpio', 'cpio', 'the APFS helper VM', True),
     ('make', 'make', 'APFS tools and module', False),
     ('cc', 'gcc', 'APFS tools (mkapfs, apfsck)', False),

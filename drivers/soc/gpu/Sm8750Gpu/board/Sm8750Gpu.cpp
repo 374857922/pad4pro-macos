@@ -72,7 +72,6 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include <sys/sysctl.h>
 #define SM8750_SCM_LOCK_KERNEL 1
 #include <Sm8750ScmLock.h>
-#include <Sm8750Spmi.h>   // the SPMI lock's words (Sm8750SpmiWords), defined below
 #include <Sm8750PowerContract.h>
 #include "A830Suspend.h"
 #include "A830RsccSnap.h"
@@ -567,13 +566,6 @@ volatile uint32_t sm8750_mm_votes_owner = 0;
 extern "C" volatile uint32_t sm8750_mm_votes[32];
 volatile uint32_t sm8750_mm_votes[32] = {};
 
-// The SPMI transaction lock (package/include/Sm8750Spmi.h, docs/spmi-lock.md): one transaction at a time on the PMIC arbiter across
-// every kext that drives it (Sm8750Power, Sm8750Thermal, Sm8750Wifi, Sm8750Bluetooth, Sm8750Camera, Sm8750Dwc3, Sm8750Torch, ErhaiButtons,
-// Sm8750UsbHost): the owner word, the holder, the nesting and every kext's counts, kept here for the same reason as the words above.
-// Sm8750Gpu itself never touches the arbiter.
-extern "C" Sm8750SpmiWords sm8750_spmi_words;
-Sm8750SpmiWords sm8750_spmi_words = {};
-
 namespace {
 __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)
 {
@@ -1007,12 +999,12 @@ int sysctlGpuMemory(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 int sysctlBandwidth(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","cpu0","cpu1"};
+  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","external display","storage","cpu0","cpu1"};
   Sm8750BandwidthVotes &votes=Sm8750Bandwidth();
   const Sm8750BandwidthVotes::Report r=votes.report();
   uint32_t cx=0,mx=0;
   adreno830_host_votes(&cx,&mx);
-  char text[320];
+  char text[400];
   int used=snprintf(text,sizeof text,"voted %u MB/s, %u in each channel%s; raised %u, lowered %u, failed %u; CX %#x MX %#x\n",r.sent.average/1000,
                     r.sent.peak/1000,r.parked?" (asleep)":"",r.raised,r.lowered,r.failed,cx,mx);
   for(unsigned user=0;user<SM8750_BANDWIDTH_USERS;++user) {

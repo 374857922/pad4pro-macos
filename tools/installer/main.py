@@ -6,7 +6,7 @@
 import argparse
 import base64
 import binascii
-import gzip
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -48,7 +48,7 @@ import boot_slot
 import identity
 import sensors
 from sparse import encode, logical_size, zero_image
-from transport import Fastboot, Serial, preflight, quote
+from transport import CHUNK, Fastboot, Serial, intact, preflight, quote
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'boot/menu'))
@@ -61,9 +61,10 @@ MENU = 'EFI/UniXNU/unixnu.toml'
 MEMORY_RULES = REPO / 'tools/erhai-memory.py'
 HOOK_TOOL = REPO / 'tools/boot-hook.py'
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
-BOARD_TOML = REPO / 'boards/erhai/board.toml'
-GOP_TOML = REPO / 'boards/erhai/gop.toml'
+BOARD = runpy.run_path(str(REPO / 'tools/board.py'))
+HAS_SENSORS = 'Sm8750Sensors' in BOARD['MODULES']
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
+INSTALLER_MARK = b'erhai.installer=1'
 GUARD_RECORD_BYTES = 64
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
 # 26,879 Data seed pages): WindowServer exec at 41 s, loginwindow at 51-53 s, full desktop at 96-99 s
@@ -96,6 +97,15 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def version_fields(text):
+    """The fields of an ESP's VERSION file; none when it is not one."""
+    try:
+        fields = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return fields if isinstance(fields, dict) else {}
+
+
 def save_json(path, obj):
     with Path(path).open('x') as stream:
         json.dump(obj, stream, indent=2)
@@ -105,13 +115,23 @@ def save_json(path, obj):
 
 
 UPDATE_FORMAT = 'update-1'
+SCAN = 'EFI/DARWIN/scan'
+# What an update on the tablet takes BOOT.BIN's trust from instead of the system disk: it goes with the system on the disk.
+SCAN_FILES = dict(scan_inventory='root-inventory.json', scan_trust='apple.trustcache', scan_region='recipe.toml',
+                  scan_disk='disk.json')
+# The ESP files an update replaces, in the order they take their names: role, path, the name the one before keeps. The scan's
+# disk.json is the last: it says which system the others go with (staged_files).
+ESP_FILES = (('payload', 'EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/BOOT.PREV.BIN'), ('version', 'EFI/DARWIN/VERSION', None),
+             ('uni_xnu_efi', 'EFI/UniXNU/UniXNU.efi', 'EFI/UniXNU/UniXNU.prev.efi'),
+             ('ext4_dxe', 'EFI/UniXNU/Ext4Dxe.efi', None),
+             *((role, f'{SCAN}/{name}', None) for role, name in SCAN_FILES.items()))
 # An update that replaced the system and then could not write boot_a keeps the ESP files that go with the new system.
 REPLACED_ROLLBACK = ('was restored; the system was replaced, so the ESP keeps this bundle\'s BOOT.BIN, which goes with it. To go '
                      'back, run update with the previous installation bundle: it puts that system back and keeps the Data volume')
 
 
 UPDATE_FILES = dict(installer='installer.img', payload='BOOT.BIN', version='VERSION', stage0='stage0.bin',
-                    uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi', ext4_dxe='Ext4Dxe.efi')
+                    uefi_esp='uefi-esp.img', uni_xnu_efi='UniXNU.efi', ext4_dxe='Ext4Dxe.efi', **SCAN_FILES)
 
 
 def update_files(layout):
@@ -122,7 +142,7 @@ def update_files(layout):
 class Installer:
     boot_unmarked = False
 
-    def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD_TOML, gop_toml=GOP_TOML):
+    def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD['TOML'], gop_toml=BOARD['GOP']):
         self.args = args
         self.fb = fastboot or Fastboot(args.serial, args.fastboot)
         self.channel = serial
@@ -185,7 +205,8 @@ class Installer:
     def read_tablet(self, raw):
         model = re.search(r'^MODEL=(.*)$', raw, re.M)
         cmdline = re.search(r'^CMDLINE=(.*)$', raw, re.M)
-        need(model and (model[1] == 'OnePlus Pad 2 Pro' or ',erhai-' in model[1]), 'Wrong tablet model')
+        product, codename = BOARD['CONFIG']['variants'][0]['product'], BOARD['DTS'].stem
+        need(model and (model[1] == product or f',{codename}-' in model[1]), 'Wrong tablet model')
         need(cmdline is not None, 'Missing bootloader identity')
         words = cmdline[1].split()
         projects = self.boot_identity(words)
@@ -301,7 +322,7 @@ class Installer:
     def check_original_boot(raw_boot):
         """A stock GPT alone does not prove a stock boot. Refuse installer, Linux and Stage 0 markers."""
         head = raw_boot[:4096]
-        need(b'erhai.installer=1' not in head,
+        need(INSTALLER_MARK not in head,
              'boot_a holds the RAM installer that an earlier installation put there before it stopped; it is not '
              'the original Android boot. Run again with that installation\'s Android backup, '
              '--android-backup EARLIER_WORK/backup/android, or first flash EARLIER_WORK/backup/current/boot_a.img '
@@ -356,12 +377,13 @@ class Installer:
         if 'project_sha256' in manifest or 'project_sha256' in version:
             hashes.append('project_sha256')
         for record in (manifest, version):
-            need(isinstance(record.get('version'), str) and record['version'].strip(), 'Invalid version')
+            for key in ('version', 'macos'):
+                need(isinstance(record.get(key), str) and record[key].strip(), f'Invalid {key}')
             need(type(record.get('disk_bytes')) is int and record['disk_bytes'] > 0, 'Invalid disk_bytes')
             for key in hashes:
                 val = record.get(key)
                 need(isinstance(val, str) and re.fullmatch('[0-9a-fA-F]{64}', val), f'Invalid {key}')
-        for key in ('version', 'disk_bytes', *hashes):
+        for key in ('version', 'macos', 'disk_bytes', *hashes):
             need(version[key] == manifest[key], f'VERSION differs from install.json for {key}')
 
     def validate_bundle(self):
@@ -371,7 +393,7 @@ class Installer:
         for role in ('disk', 'disk_header'):
             need(logical_size(self.file(role)) == self.manifest['store_bytes'], 'System disk store size differs')
         need(self.file('esp').stat().st_size == GIB, 'Expected a 1 GiB ESP')
-        for role in ('stage0', 'uefi_esp', 'uni_xnu_efi', 'unixnu_toml'):
+        for role in ('stage0', 'uefi_esp', 'uni_xnu_efi', 'unixnu_toml', *SCAN_FILES):
             need(role in self.manifest['files'], f'Bundle is missing {role}')
         if 'linux' in LAYOUT_SYSTEMS[self.manifest['layout']]:
             need('ext4_dxe' in self.manifest['files'], 'Linux layout bundle is missing ext4_dxe')
@@ -403,6 +425,29 @@ class Installer:
         need(target.stat().st_size == expected_bytes,
              f'Hooked boot_a image ({target.stat().st_size} B) differs from boot_a ({expected_bytes} B)')
         return target
+
+    def unfinished_update(self, boot):
+        """The backup directory of the update that stopped while BOOT, the live boot_a, was the RAM installer or part written
+        (its AVB digest fails); None when BOOT is an installed one."""
+        data = Path(boot).read_bytes()
+        try:
+            runpy.run_path(str(HOOK_TOOL))['parse_avb_footer'](data)
+            if INSTALLER_MARK not in data[:4096]:
+                return None
+        except (ValueError, struct.error):
+            pass
+        for path in sorted((self.work / 'update-backup').glob('*/backup.json'), reverse=True):
+            record = json.loads(path.read_text())
+            if self.owns_backup(record):
+                need(digest(path.with_name('boot_a.img')) == record['current']['boot_a']['sha256'],
+                     f'{path.with_name("boot_a.img")} differs from its record')
+                return path.parent
+        restore = shlex.join([*self.fb.base, 'flash', 'boot_a', 'EARLIER_WORK/update-backup/TIME/boot_a.img'])
+        raise ValueError(
+            f'boot_a holds the RAM installer, or part of an image, from a run that did not finish, and '
+            f'{self.work / "update-backup"} has no boot_a of this tablet. An installation goes on with resume. An update goes on '
+            'when it is run again with the --work directory it was started with; if that is refused too, put back the boot_a it '
+            f'saved there, in bootloader fastboot, and run update again:\n  {restore}')
 
     def keeps_boot(self, boot):
         """Keep a matching boot_a. Only installation can start from an unhooked image."""
@@ -460,7 +505,8 @@ class Installer:
             with tempfile.TemporaryDirectory() as temporary:
                 self.keep_installed_files(self.work / 'kept' if self.apply else Path(temporary))
         self.preview('installer-device boot-info')
-        self.preview_sensor_read()
+        if HAS_SENSORS:
+            self.preview_sensor_read()
         self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
         self.preview('download /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
         self.preview('sha256sum /run/gpt.bin')
@@ -661,8 +707,11 @@ class Installer:
 
     def sensor_pack(self):
         """This tablet's sensor pack, built on the host from its persist registry and SoC identity; the RAM
-        environment mounts persist read-only and ends the read within its own deadline. None, with a warning,
-        when the pack cannot be built: macOS still installs and runs, without automatic brightness and rotation."""
+        environment mounts persist read-only and ends the read within its own deadline. None for a board without the
+        sensor driver; None, with a warning, when the pack cannot be built: macOS still installs and runs, without
+        automatic brightness and rotation."""
+        if not HAS_SENSORS:
+            return None
         stage = self.work / 'sensors'
         try:
             text = self.channel.run('installer-device sensors', timeout=120)
@@ -707,6 +756,15 @@ class Installer:
         need(digest(local) == sha, f'{rel} backup transfer mismatch')
         return Path(local)
 
+    def fetch_menu(self, local):
+        """The menu configuration on the ESP mounted at /run/esp. The one of a trial boot that did not finish resets macOS
+        after TRIAL_RESET_SECONDS and is not the user's: the default takes its place."""
+        self.fetch_esp(MENU, local)
+        if TRIAL_BOOT_ARGS.encode() in local.read_bytes():
+            local.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[self.manifest['layout']],
+                                                              board_config=self.board_toml), encoding='utf-8')
+        return local
+
     def keep_installed_files(self, kept):
         """Before an installation that keeps Android and Linux rewrites the ESP, keep what update keeps there, the
         tablet's identity and the user's menu configuration, copied into KEPT. Every installation writes an identity, so
@@ -716,7 +774,7 @@ class Installer:
         try:
             existing = (self.fetch_esp(identity.FILE, kept / 'IDENTITY.BIN.prev').read_bytes()
                         if self.esp_has(identity.FILE) else None)
-            menu = self.fetch_esp(MENU, kept / 'unixnu.toml') if self.esp_has(MENU) else None
+            menu = self.fetch_menu(kept / 'unixnu.toml') if self.esp_has(MENU) else None
         finally:
             self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         refusal = ('The ESP {}; an installation that keeps Android and Linux keeps the tablet\'s identity, so nothing was '
@@ -756,8 +814,9 @@ class Installer:
 
     def preview_device_files(self, table):
         esp = CFG['disk'] + str(table.part('macos_esp').number)
-        files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE),
-                 (str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK)]
+        files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE)]
+        if HAS_SENSORS:
+            files.append((str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK))
         self.preview('fastboot boot installer.img')
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
@@ -781,26 +840,75 @@ class Installer:
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
 
-    def install_files(self, files, esp):
-        """Write (host file, ESP path) pairs from the RAM installer: each file is staged in RAM and checked before the
-        ESP becomes writable, then copied beside its target as .NEW, synced, renamed over it and read back."""
+    @contextmanager
+    def mounted_esp(self, esp, write=False):
+        """The ESP on the block device ESP mounted at /run/esp on the tablet."""
+        if write:
+            self.channel.run('blockdev --setrw ' + CFG['disk'])
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o {"rw" if write else "ro"} {esp} /run/esp')
+        try:
+            yield
+        finally:
+            self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
+
+    def stage_files(self, files, esp):
+        """Put (host file, ESP path) pairs on the ESP beside their names, as .NEW, and read them back: each is staged in RAM and
+        checked before the ESP becomes writable. No other file of an update stays staged."""
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
             self.channel.upload(local, staged)
             need(self.channel.run('sha256sum ' + staged).split()[0] == digest(local), f'{target} transfer mismatch')
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o rw {esp} /run/esp')
-        try:
+        with self.mounted_esp(esp, write=True):
+            self.channel.run('rm -f ' + ' '.join(f'/run/esp/{rel}.NEW' for _, rel, _ in ESP_FILES))
             for local, target in files:
                 path = '/run/esp/' + target
-                parent = str(PurePosixPath(path).parent)
-                self.channel.run(
-                    f'mkdir -p {quote(parent)} && cp /run/{PurePosixPath(target).name} {path}.NEW && '
-                    f'sync && mv {path}.NEW {path} && sync'
-                )
-                need(self.channel.run('sha256sum ' + path).split()[0] == digest(local), f'{target} readback mismatch')
-        finally:
-            self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
+                self.channel.run(f'mkdir -p {quote(str(PurePosixPath(path).parent))} && '
+                                 f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync')
+                need(self.channel.run(f'sha256sum {path}.NEW').split()[0] == digest(local), f'{target} readback mismatch')
+
+    def name_files(self, files, esp, replaced=False):
+        """Give the staged files their names: (ESP path, the name the file there keeps, or None) pairs. With the system REPLACED,
+        the previous BOOT.BIN, which was for the system before, goes first."""
+        with self.mounted_esp(esp, write=True):
+            if replaced:
+                self.channel.run('rm -f /run/esp/EFI/DARWIN/BOOT.PREV.BIN')
+            for target, previous in files:
+                path = '/run/esp/' + target
+                if previous:
+                    self.channel.run(f'mv {path} /run/esp/{previous} && sync')
+                self.channel.run(f'mv {path}.NEW {path} && sync')
+
+    def install_files(self, files, esp):
+        """Write (host file, ESP path) pairs from the RAM installer."""
+        self.stage_files(files, esp)
+        self.name_files([(target, None) for _, target in files], esp)
+
+    def staged_files(self, system, esp):
+        """What an update left staged on the ESP when it was cut off after its system was committed: the disk holds the system
+        of the staged disk.json, the last to take its name, and not that of the one in place. The paths of the files still
+        staged, and the VERSION among them or already in place; ([], None) otherwise."""
+        def read(rel):
+            return version_fields(self.channel.run('cat /run/esp/' + rel)) if self.esp_has(rel) else {}
+
+        with self.mounted_esp(esp):
+            disk = f'{SCAN}/{SCAN_FILES["scan_disk"]}'
+            staged, named = (system_disk.system_volumes(read(rel)) for rel in (disk + '.NEW', disk))
+            if not staged or staged != system.system(system.installed) or staged == named:
+                return [], None
+            files = [rel for _, rel, _ in ESP_FILES if self.esp_has(rel + '.NEW')]
+            version = 'EFI/DARWIN/VERSION'
+            return files, read(version + '.NEW' if version in files else version)
+
+    def name_staged(self, system, esp):
+        """Give the files staged_files() finds their names: the VERSION that goes with the system on the disk, None without any."""
+        staged, version = self.staged_files(system, esp)
+        if staged:
+            print(f'System: an update put {system.system(system.installed)[0]} on the disk and stopped; the ESP files that go with it '
+                  'are staged on the ESP', flush=True)
+            self.preview('give them their names: ' + ', '.join(staged))
+            if self.apply:
+                self.name_files([(rel, None) for rel in staged], esp, replaced=True)
+        return version
 
     def verify_boot_target(self, table, boot_target):
         """Boot the hooked boot_a image via `fastboot boot` first and require positive evidence in macos_nvram
@@ -955,13 +1063,9 @@ class Installer:
         text = self.channel.run('installer-device version')
         print('Installed VERSION: ' + text)
         print('Candidate VERSION: ' + self.manifest['version'])
-        try:
-            installed = json.loads(text)
-        except json.JSONDecodeError:
-            return None
+        installed = version_fields(text)
         if self.manifest.get('project_sha256'):
-            before = installed.get('project_sha256') if isinstance(installed, dict) else None
-            print('Project image: ' + (before or 'none') +
+            print('Project image: ' + (installed.get('project_sha256') or 'none') +
                   ' -> ' + self.manifest['project_sha256'])
         return installed
 
@@ -980,22 +1084,26 @@ class Installer:
                                 f'done < /run/blocks | {into}', timeout=600, quiet=True)
 
     def read_macos(self, blocks):
-        """Blocks of the macos partition, read on the tablet in one command: {block: data}."""
+        """Blocks of the macos partition, read on the tablet in pieces as a download is: {block: data}."""
         blocks = sorted(set(blocks))
-        encoded = self.macos_blocks(blocks, 'gzip -c | base64')
-        try:
-            data = gzip.decompress(base64.b64decode(encoded))
-        except (binascii.Error, EOFError, OSError, zlib.error) as error:
-            raise RuntimeError(f'Reading the macos partition failed: {error}') from None
         page = system_disk.PAGE
-        need(len(data) == page * len(blocks), 'Short read of the macos partition')
+        data = b''
+        for i in range(0, len(blocks), CHUNK // page):
+            piece = blocks[i:i + CHUNK // page]
+            data += intact(lambda: self.macos_blocks(piece, 'gzip | base64'), page * len(piece),
+                           f'Reading the macos partition at block {piece[0]}')
         self.blocks_read = getattr(self, 'blocks_read', 0) + len(blocks)
         return {block: data[i * page:(i + 1) * page] for i, block in enumerate(blocks)}
 
+    def macos_digest(self, blocks):
+        """The SHA-256 of BLOCKS of the macos partition."""
+        return self.macos_blocks(blocks, 'sha256sum').split()[0]
+
     def installed_system(self):
         """The installed system disk, read from the macos partition, against this bundle's (system_disk.SystemUpdate)."""
-        image = self.file('disk') if 'disk' in self.manifest['files'] else None
-        return system_disk.SystemUpdate(self.read_macos, self.manifest['disk_bytes'] // system_disk.PAGE, image)
+        pages = self.manifest['disk_bytes'] // system_disk.PAGE
+        disk = system_disk.StoreImage(self.file('disk'), pages) if 'disk' in self.manifest['files'] else None
+        return system_disk.SystemUpdate(self.read_macos, pages, json.loads(self.file('scan_disk').read_text()), disk)
 
     def update(self):
         """Upgrade ESP components in place, replace the System and Preboot volumes when the bundle's system is another (the
@@ -1006,15 +1114,16 @@ class Installer:
         need((self.existing == 'linux-macos') == ('linux' in systems), 'Linux presence differs from bundle layout')
         need(self.table.part(MACOS_NAME).size == self.manifest['store_bytes'], 'macos partition size differs from bundle')
         system = self.installed_system()
-        code = installed.get('root_code_sha256') if isinstance(installed, dict) else None
+        esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
+        code = (self.name_staged(system, esp_device) or installed).get('root_code_sha256')
         replace = self.args.reinstall_system or system.differs() or code != self.manifest['root_code_sha256']
         new_system = None
         if replace:
-            need(system.image is not None,
+            need(system.disk is not None,
                  'The installed system is not this bundle\'s and an update bundle carries none: run update with the '
                  'installation bundle, which replaces the system and keeps the Data volume')
             self.verify_files(['disk'])
-            plan, new_system = system.replace(self.manifest['store_bytes'])
+            plan, new_system = system.replace()
             gib = (plan['metadata_blocks'] + plan['data_blocks']) * system_disk.PAGE / GIB
             print(f'System: {plan["installed"][0]} -> {plan["new"][0]}: the System and Preboot volumes are replaced in '
                   f'checkpoint {plan["xid"][1]}; the Data volume and the other volumes are not written', flush=True)
@@ -1022,26 +1131,19 @@ class Installer:
                          f'written by {", ".join(plan["preboot_writers"])}')
             self.preview(f'write {plan["metadata_blocks"]} metadata and {plan["data_blocks"]} data blocks ({gib:.1f} GiB) '
                          f'into blocks free now, free the {plan["freed_blocks"]} blocks of the replaced volumes')
-            for name in system_disk.UPDATE_IMAGES[:2]:
-                self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', MACOS_NAME,
-                                         str(self.work / 'system-update' / name)]))
+            flash = [shlex.join([*self.fb.base, '-S', '256M', 'flash', MACOS_NAME, str(self.system_image(step))])
+                     for step in system_disk.StoreUpdate.STEPS]
+            for command in flash[:2]:
+                self.preview(command)
             self.preview('fastboot boot installer.img; the metadata pages and bitmap blocks written are read back and compared '
                          '(SHA-256); a difference stops here, before the commit, with the installed system as it was')
-            for name in system_disk.UPDATE_IMAGES[2:]:
-                self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', MACOS_NAME,
-                                         str(self.work / 'system-update' / name)]))
+            for command in flash[2:]:
+                self.preview(command)
             self.preview('remove EFI/DARWIN/BOOT.PREV.BIN (the previous BOOT.BIN is for the replaced system)')
         else:
             print(f'System: {system.system(system.installed)[0]}, this bundle\'s; the macos partition is not written', flush=True)
-        esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
-        has_ext4 = 'ext4_dxe' in self.manifest['files']
-        managed = [
-            ('payload', 'EFI/DARWIN/BOOT.BIN', None if replace else 'EFI/DARWIN/BOOT.PREV.BIN'),
-            ('version', 'EFI/DARWIN/VERSION', None),
-            ('uni_xnu_efi', 'EFI/UniXNU/UniXNU.efi', 'EFI/UniXNU/UniXNU.prev.efi'),
-        ]
-        if has_ext4:
-            managed.append(('ext4_dxe', 'EFI/UniXNU/Ext4Dxe.efi', None))
+        managed = [(role, rel, None if replace and role == 'payload' else previous)
+                   for role, rel, previous in ESP_FILES if role in self.manifest['files']]
 
         backup = self.work / 'update-backup' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         self.preview('download /dev/disk/by-partlabel/boot_a (verify Stage 0 and board UEFI match bundle; '
@@ -1051,15 +1153,18 @@ class Installer:
             self.preview(f'if [ -f /run/esp/{rel} ]; then sha256sum /run/esp/{rel}; fi')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
         self.preview('umount /run/esp')
-        self.preview('when the ESP has no sensor pack:')
-        self.preview_sensor_read()
+        if HAS_SENSORS:
+            self.preview('when the ESP has no sensor pack:')
+            self.preview_sensor_read()
         for role, rel, prev_rel in managed:
             name = PurePosixPath(rel).name
-            self.preview(f'upload {self.file(role)} -> /run/{name}.NEW; sha256sum /run/{name}.NEW')
-            if prev_rel:
-                self.preview(f'when /run/esp/{rel} changes: cp /run/esp/{rel} /run/esp/{prev_rel}.NEW && sync && '
-                             f'mv /run/esp/{prev_rel}.NEW /run/esp/{prev_rel} && sync')
-            self.preview(f'cp /run/{name}.NEW /run/esp/{rel}.NEW && sync && mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
+            self.preview(f'when /run/esp/{rel} changes: upload {self.file(role)} -> /run/{name}; sha256sum /run/{name}; '
+                         f'cp /run/{name} /run/esp/{rel}.NEW && sync; sha256sum /run/esp/{rel}.NEW')
+        if replace:
+            self.preview('the system images (above), once every file is staged')
+        for _, rel, prev_rel in managed:
+            keep = f'mv /run/esp/{rel} /run/esp/{prev_rel} && sync; ' if prev_rel else ''
+            self.preview(f'when /run/esp/{rel} changes: {keep}mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
         self.preview('when boot_a Stage 0 or board UEFI differs: re-hook boot_a, park installer.img (with the boot '
                      'version properties of the re-hooked image) in boot_a, '
                      f'trial-boot with "{TRIAL_BOOT_ARGS}", verify the boot guard counters clear, '
@@ -1070,9 +1175,12 @@ class Installer:
         with tempfile.TemporaryDirectory() as temporary:
             boot_copy = Path(temporary) / 'boot_a.img'
             self.channel.download('/dev/disk/by-partlabel/boot_a', boot_copy)
-            expected_boot = self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[0]
-            need(digest(boot_copy) == expected_boot, 'boot_a transfer mismatch while checking Stage 0')
-            boot_ok = self.keeps_boot(boot_copy)
+            need(digest(boot_copy) == self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[0],
+                 'boot_a transfer mismatch while checking Stage 0')
+            earlier = self.unfinished_update(boot_copy)
+            if earlier:
+                print(f'boot_a: an update stopped before it wrote it; going on from {earlier}', flush=True)
+            boot_ok = self.keeps_boot(earlier / 'boot_a.img' if earlier else boot_copy) and not earlier
             if not self.apply:
                 print('boot_a: unchanged' if boot_ok else 'boot_a: re-hook required')
                 print('Read-only update plan. Add --execute to apply updates; the Android partitions and the Data volume are '
@@ -1080,9 +1188,15 @@ class Installer:
                 return
             boot_target = None
             if not boot_ok:
+                if earlier:
+                    backup = earlier
+                else:
+                    backup.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(boot_copy, backup / 'boot_a.img')
+                    save_json(backup / 'backup.json', dict(
+                        serial=self.args.serial, disk_guid=self.table.guid,
+                        current={'boot_a': {'bytes': boot_copy.stat().st_size, 'sha256': digest(boot_copy)}}))
                 boot_backup = backup / 'boot_a.img'
-                backup.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(boot_copy, boot_backup)
                 have_android = 'android' in systems
                 self.work.mkdir(parents=True, exist_ok=True)
                 boot_target = self.work / 'boot-target.img'
@@ -1099,61 +1213,44 @@ class Installer:
                 need(boot_target.stat().st_size == boot_copy.stat().st_size,
                      f'Re-hooked boot_a ({boot_target.stat().st_size} B) differs from live boot_a ({boot_copy.stat().st_size} B)')
 
-        if new_system:
-            self.write_system(new_system)
         backup.mkdir(parents=True, exist_ok=True)
-        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
-        try:
-            live = {}
+        live = {}
+        with self.mounted_esp(esp_device):
             for role, rel, _ in managed:
                 if self.esp_has(rel):
                     live[role] = self.channel.run(f'sha256sum /run/esp/{rel}').split()[0]
             changed = [(role, rel, prev_rel) for role, rel, prev_rel in managed
                        if live.get(role) != self.manifest['files'][role]['sha256']]
-            has_pack, has_toml = self.esp_has(sensors.PACK), self.esp_has(MENU)
-            backed_up = []
+            has_pack = self.esp_has(sensors.PACK)
+            # What an unfinished update saved is from before it: the ESP files here now, and its trial menu, are not.
+            saved = {rel: backup / PurePosixPath(rel).name for _, rel, _ in managed}
+            before = {rel for rel, dst in saved.items() if dst.is_file()}
             for role, rel, _ in changed:
-                if role in live:
-                    dst = backup / PurePosixPath(rel).name
-                    self.channel.download('/run/esp/' + rel, dst)
-                    need(digest(dst) == live[role], f'{rel} backup transfer mismatch')
-                    backed_up.append((dst, rel))
-            if boot_target is not None and has_toml:
-                self.fetch_esp(MENU, backup / 'unixnu.toml')
-            self.channel.run('umount /run/esp')
+                if role in live and rel not in before:
+                    self.channel.download('/run/esp/' + rel, saved[rel])
+                    need(digest(saved[rel]) == live[role], f'{rel} backup transfer mismatch')
+            backed_up = [(dst, rel) for rel, dst in saved.items() if dst.is_file()]
+            if boot_target is not None and not earlier and self.esp_has(MENU):
+                self.fetch_menu(backup / 'unixnu.toml')
 
-            pack = None if has_pack else self.sensor_pack()
-            if changed:
-                for role, rel, _ in changed:
-                    staged = '/run/' + PurePosixPath(rel).name + '.NEW'
-                    self.channel.upload(self.file(role), staged)
-                    need(self.channel.run('sha256sum ' + staged).split()[0] == self.manifest['files'][role]['sha256'],
-                         f'{rel} transfer mismatch')
-                self.channel.run('blockdev --setrw ' + CFG['disk'])
-                self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
-                self.channel.run('mkdir -p /run/esp/EFI/DARWIN /run/esp/EFI/UniXNU')
-                for role, rel, prev_rel in changed:
-                    staged = '/run/' + PurePosixPath(rel).name + '.NEW'
-                    if prev_rel and role in live:
-                        self.channel.run(
-                            f'cp /run/esp/{rel} /run/esp/{prev_rel}.NEW && sync && '
-                            f'mv /run/esp/{prev_rel}.NEW /run/esp/{prev_rel} && sync'
-                        )
-                    self.channel.run(
-                        f'cp {staged} /run/esp/{rel}.NEW && sync && mv /run/esp/{rel}.NEW /run/esp/{rel} && sync'
-                    )
-                    need(self.channel.run(f'sha256sum /run/esp/{rel}').split()[0] ==
-                         self.manifest['files'][role]['sha256'], f'{rel} update readback mismatch')
-                if replace:
-                    self.channel.run('rm -f /run/esp/EFI/DARWIN/BOOT.PREV.BIN && sync')
-        finally:
-            self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
-
+        # Everything the ESP needs is on it before the system is committed: after that, a cut leaves only names to give.
+        pack = None if has_pack else self.sensor_pack()
         if pack:
             self.install_files([(pack, sensors.PACK)], esp_device)
+        if changed:
+            self.stage_files([(self.file(role), rel) for role, rel, _ in changed], esp_device)
+        if new_system:
+            self.write_system(new_system)
+        if changed:
+            self.name_files([(rel, prev_rel if role in live and rel not in before else None) for role, rel, prev_rel in changed],
+                            esp_device, replace)
 
         if boot_target is not None:
-            self.update_boot(boot_target, backup, backed_up, replace, has_toml, esp_device, expected_boot)
+            # The saved VERSION names the system the saved BOOT.BIN is for.
+            old = backup / 'VERSION'
+            replaced = replace or (old.is_file() and version_fields(old.read_text()).get('root_code_sha256') !=
+                                   self.manifest['root_code_sha256'])
+            self.update_boot(boot_target, backup, backed_up, replaced, esp_device)
 
         self.mark_boot()
         self.channel.reboot_bootloader()
@@ -1166,9 +1263,9 @@ class Installer:
                else '. boot_a and the Data volume were not written.'))
         self.fb.run('reboot')
 
-    def update_boot(self, boot_target, backup, backed_up, replace, has_toml, esp_device, expected_boot):
+    def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
         """Put the re-hooked BOOT_TARGET in boot_a once a trial boot has shown it reaches the desktop; otherwise put back
-        the boot_a and ESP files BACKUP holds."""
+        the boot_a and ESP files BACKUP holds, but no ESP files when the system they go with was REPLACED."""
         want_boot_sha = digest(boot_target)
         trial_systems = LAYOUT_SYSTEMS[self.manifest['layout']]
         trial_toml = self.work / 'unixnu-update-trial.toml'
@@ -1196,7 +1293,7 @@ class Installer:
                 f'Trial boot of updated boot_a did not return to the RAM installer within '
                 f'{TRIAL_RECONNECT_SECONDS} s ({exc}); boot_a holds the sealed RAM installer and the '
                 f'previous boot_a backup is at {backup / "boot_a.img"}. Force a reboot to bootloader '
-                'fastboot and either restore boot_a from backup or rerun update.'
+                'fastboot and run update again with the same --work: it goes on from that backup.'
             ) from None
         report = self.channel.run('installer-device check-default-boot')
         guard_match = re.search(r'^GUARD_B64=(\S*)$', report, re.M)
@@ -1205,7 +1302,7 @@ class Installer:
         except binascii.Error:
             guard = b''
         healthy = len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
-        if has_toml:
+        if (backup / 'unixnu.toml').is_file():
             self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
         else:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
@@ -1214,19 +1311,19 @@ class Installer:
                              'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         if not healthy:
             # The previous BOOT.BIN is for the system replaced: with a new system, the ESP keeps this bundle's files.
-            if backed_up and not replace:
+            if backed_up and not replaced:
                 self.install_files(backed_up, esp_device)
             self.channel.run('installer-device clear-guard')
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
             self.fb.flash('boot_a', backup / 'boot_a.img')
             self.reconnect()
-            need(self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1] == [expected_boot],
+            need(self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1] == [digest(backup / 'boot_a.img')],
                  'Failed to restore original boot_a after unhealthy trial boot')
             self.channel.reboot_bootloader()
             need(False,
                  'Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a ' +
-                 (REPLACED_ROLLBACK if replace else 'and ESP updates were rolled back'))
+                 (REPLACED_ROLLBACK if replaced else 'and ESP updates were rolled back'))
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
         self.fb.flash('boot_a', boot_target)
@@ -1234,49 +1331,53 @@ class Installer:
         got = self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1]
         if got != [want_boot_sha]:
             print('WARNING updated boot_a readback differed; restoring original boot_a.', flush=True)
-            if backed_up and not replace:
+            if backed_up and not replaced:
                 self.install_files(backed_up, esp_device)
             self.channel.reboot_bootloader()
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
             self.fb.flash('boot_a', backup / 'boot_a.img')
             self.fb.run('reboot')
             need(False, 'Updated boot_a readback mismatch; restored original boot_a ' +
-                 (REPLACED_ROLLBACK if replace else 'and ESP files'))
+                 (REPLACED_ROLLBACK if replaced else 'and ESP files'))
 
-    def write_system(self, write):
-        """Write the images that replace the System and Preboot volumes (system_disk.update_images) from fastboot: the new
-        pages, all free in the installed container, then the bitmap blocks that mark them present, which leave the container as
-        it was; once the metadata pages and bitmap blocks read back as written, the checkpoint superblock that commits the new
-        system, and block 0's copy of it. A stop before the commit leaves the installed system, and update starts anew; a stop
-        after it leaves the new system, and update with this bundle finishes the ESP."""
-        target = self.work / 'system-update'
+    def write_system(self, update):
+        """Write a system_disk.StoreUpdate, which replaces the System and Preboot volumes: the new pages, all free in the installed
+        container, then the bitmap blocks that mark them present, which leave the container as it was; once the metadata pages
+        and bitmap blocks read back as written, the checkpoint superblock that commits the new system, and block 0's copy of it.
+        A stop before the commit leaves the installed system, and update starts anew; a stop after it leaves the new system and
+        its files staged on the ESP, and update goes on from them."""
+        print(f'System: {update.pages} pages and {len(update.bitmap)} bitmap blocks', flush=True)
+        self.put_system(update, update.STEPS[:2])
+        blocks, expected = update.check
+        need(self.macos_digest(blocks) == expected, f'The macos partition does not read back what was written ({len(blocks)} '
+             'metadata and bitmap blocks); the system was not committed and the installed one is as it was. Run update again')
+        self.put_system(update, update.STEPS[2:])
+
+    def system_image(self, step):
+        return self.work / 'system-update' / (step + '.sparse')
+
+    def put_system(self, update, steps):
+        """Write STEPS of a StoreUpdate from fastboot."""
+        target = self.system_image(steps[0]).parent
         shutil.rmtree(target, ignore_errors=True)
         target.mkdir(parents=True)
-        need(shutil.disk_usage(target).free > self.file('disk').stat().st_size,
-             f'{target} needs room for the system images (as much as {self.file("disk").name}); nothing was written')
+        need(shutil.disk_usage(target).free > update.pages * system_disk.PAGE,
+             f'{target} needs room for the system images; the macos partition was not written')
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-        plan = write(target)
-        print(f'System images: {plan["pages"]} pages and {plan["bitmap_blocks"]} bitmap blocks', flush=True)
-        for name in system_disk.UPDATE_IMAGES[:2]:
-            self.fb.flash(MACOS_NAME, target / name)
-        self.reconnect()
-        blocks, expected = plan['check']
-        got = self.macos_blocks(blocks, 'sha256sum').split()[:1]
-        need(got == [expected], f'The macos partition does not read back what was written ({len(blocks)} metadata and bitmap '
-             'blocks); the system was not committed and the installed one is as it was. Run update again')
-        self.channel.reboot_bootloader()
-        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-        for name in system_disk.UPDATE_IMAGES[2:]:
-            self.fb.flash(MACOS_NAME, target / name)
+        for step in steps:
+            update.image(step, self.system_image(step), self.manifest['store_bytes'])
+            self.fb.flash(MACOS_NAME, self.system_image(step))
         shutil.rmtree(target)
         self.reconnect()
+
+    def owns_backup(self, record):
+        return record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid
 
     def original_table(self, backup, record):
         """Check that BACKUP is whole and this tablet's. The table Android goes back to: the saved one or, when macOS was
         already on the disk as it was saved, the stock one."""
-        need(record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid,
-             'Backup belongs to a different tablet or disk')
+        need(self.owns_backup(record), 'Backup belongs to a different tablet or disk')
         need(digest(backup / 'table.txt') == record['table_sha256'], 'GPT backup differs from saved record')
         saved = parse((backup / 'table.txt').read_text())
         kind = validate(saved)

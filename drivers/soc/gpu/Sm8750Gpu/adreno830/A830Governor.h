@@ -41,7 +41,7 @@ public:
         const uint32_t target=slow?BusySlow:BusyTarget;
         asks_[next_++%Windows]={busy_permille>=BusyFull?khz*2:uint32_t(uint64_t(khz)*busy_permille/target),frame};
     }
-    /* A frame the display wanted by due, or else a period later. From one thread, any. */
+    /* A frame the display wanted by due, or else a period later. From one thread at a time, any. */
     void frame(uint32_t khz,uint32_t top_khz,uint64_t since,uint64_t done,uint64_t due,uint64_t period)
     {
         if(done<=since || !period)return;

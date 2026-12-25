@@ -35,6 +35,7 @@
 #include <kern/debug.h>
 #include <stdarg.h>
 #include <LogLine.h>
+#include <Sm8750Bandwidth.h>
 #include <Sm8750PowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
 #include "Erhai.h"
 #include "../../../boot/guard/boot_guard.h"
@@ -51,6 +52,7 @@
 extern "C" {
 int sm8750_cpuidle_latency_hold (uint32_t max_exit_us);
 void sm8750_cpuidle_latency_release (int handle);
+void sm8750_cpu_storage_boost (bool busy);
 }
 
 static UfsRootDiagnostics gRootDiagnostic;
@@ -483,6 +485,9 @@ static UfsCpuQos gCpuQos;
 static IOSimpleLock *gCpuQosLock = nullptr;
 static thread_call_t gCpuQosCall = nullptr;
 
+// Each DRAM channel's, for HS-G5 rate B on two lanes: Linux ufs-qcom.c ufs_qcom_bw_table, mem_bw.
+static constexpr uint32_t kUfsMemoryKbps = 5836800;
+
 struct XnuCpuQosPort {
   uint64_t now () { return mach_absolute_time (); }
   uint64_t ticks (uint32_t us) {
@@ -490,8 +495,19 @@ struct XnuCpuQosPort {
     clock_interval_to_absolutetime_interval (us, kMicrosecondScale, &abs);
     return abs;
   }
-  int hold (uint32_t limitUs) { return sm8750_cpuidle_latency_hold (limitUs); }
-  void release (int handle) { sm8750_cpuidle_latency_release (handle); }
+  int hold (uint32_t limitUs) {
+    const int handle = sm8750_cpuidle_latency_hold (limitUs);
+    if (handle >= 0) {
+      sm8750_bandwidth (SM8750_BANDWIDTH_STORAGE, 0, kUfsMemoryKbps);
+      sm8750_cpu_storage_boost (true);
+    }
+    return handle;
+  }
+  void release (int handle) {
+    sm8750_cpu_storage_boost (false);
+    sm8750_bandwidth (SM8750_BANDWIDTH_STORAGE, 0, 0);
+    sm8750_cpuidle_latency_release (handle);
+  }
   bool wanted () { return hostInterruptMode (); }
   void arm (uint64_t delayTicks) {
     if (gCpuQosCall) thread_call_enter_delayed (gCpuQosCall, mach_absolute_time () + delayTicks);

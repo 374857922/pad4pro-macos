@@ -23,6 +23,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
+#include <Sm8750BoardServices.h>
 #include <Sm8750Irq.h>
 
 extern "C" void sm8750_cpu_input_boost(void);
@@ -1288,6 +1289,7 @@ public:
         if(auto *plat=IOService::getPlatform())plat->PMRegisterDevice(provider,this);
         if(registerPowerDriver(this,states,2)==kIOReturnSuccess)changePowerStateTo(1);
         else PMstop();
+        setName(SM8750_KEYBOARD_SERVICE);
         registerService();return true;
     }
     IOReturn setPowerState(unsigned long state,IOService *) override {

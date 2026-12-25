@@ -11,7 +11,7 @@ Computer (any system, Google platform-tools)
                        │
                        ▼
 Installation environment (installer.img, running in the tablet's memory)
-│  Inputs: members of Apple's macOS 27.3 (26C62) restore image from Apple's servers; the Release's prebuilt archives
+│  Inputs: members of Apple's macOS 27.3.1 (26C91) restore image from Apple's servers; the Release's prebuilt archives
 └─▶ assembles the system disk in place on the macos partition, writes the ESP, then boot_a last; layouts with Linux only get the Linux partitions
                        │
                        ▼
@@ -45,7 +45,7 @@ The image is sealed with an AVB footer to the size of `boot_a`. This tablet's AB
 
 The board UEFI gives the boot menu and DarwinLoader a standard environment: UFS reads, FAT reads and writes, display and keys. It finds `macos_esp` by GPT type and name and starts `EFI/UniXNU/UniXNU.efi` on it, falling back to the previous version, `UniXNU.prev.efi`.
 
-UniXNU is a bilingual (Chinese/English) boot menu that works by touch and with the keys. It reads the systems, the default and the countdown from `EFI/UniXNU/unixnu.toml`:
+UniXNU is a bilingual (Chinese/English) boot menu that works by touch and with the keys. The touch controller has no flash, so the menu downloads its firmware during the countdown, over the protocol code the system driver uses (`drivers/board/erhai/touch/Nt36536Protocol.h`); when that fails, the keys still work. It reads the systems, the default and the countdown from `EFI/UniXNU/unixnu.toml`:
 
 - macOS: hands over to DarwinLoader with the payload `EFI/DARWIN/BOOT.BIN`;
 - Ubuntu: reads the kernel, initrd, device tree and command line in `/boot/erhai/` on `linux_rootfs` through `Ext4Dxe.efi`, carries the calibration data and memory information over from ABL's live device tree, and starts the kernel through its EFI stub; when any of the four files cannot be read, the menu does not list Ubuntu and the automatic boot does not pick it;
@@ -88,7 +88,7 @@ The 12 GB and 16 GB models differ in memory size and reserved regions, and all o
 
 ## Kernel collection
 
-macOS loads its kernel and kernel extensions as one kernel collection. Here the kernel collection is based on Apple's 26C62 `kernelcache.release.mac17j`:
+macOS loads its kernel and kernel extensions as one kernel collection. Here the kernel collection is based on Apple's 26C91 `kernelcache.release.mac17j`:
 
 - closed-source Apple kernel extensions such as APFS, AMFI, sandbox, IOHIDFamily and IOUSBHostFamily are kept where they were; the list is `kernel/config/desktop-kc-keep.txt`. Their code is changed in one place only: `AppleUSBXHCI` sends transfer completion events to interrupters 1 and 2, SM8750 wires only interrupter 0 to the interrupt controller, so the build sets those interrupter numbers to 0 (`drivers/soc/usb/host/tooling/k27/xhci-abi.py route-ir0`), and the handler of interrupter 0 also hands back completed isochronous transfers, those of sound cards and cameras (`Sm8750XhciHost`);
 - Apple's kernel is replaced by the self-built XNU, and the rest of the base is dropped;
@@ -118,7 +118,7 @@ Partitions:
 
 | Partition | Type | Content |
 | --- | --- | --- |
-| `macos_esp` | EFI System, FAT32, 1 GiB | `EFI/DARWIN/BOOT.BIN`, `VERSION`, the tablet's identity, the sensor calibration pack, and the boot menu with its configuration under `EFI/UniXNU/`; when installed on the tablet, also `EFI/DARWIN/scan/` (the trust cache scan) and `EFI/erhai-installer/` (the installation environment, the backup, the resume state and the log) |
+| `macos_esp` | EFI System, FAT32, 1 GiB | `EFI/DARWIN/BOOT.BIN`, `VERSION`, the tablet's identity, the sensor calibration pack, `EFI/DARWIN/scan/` (the trust cache scan, for updates on the tablet), and the boot menu with its configuration under `EFI/UniXNU/`; when installed on the tablet, also `EFI/erhai-installer/` (the installation environment, the backup, the resume state and the log) |
 | `macos_nvram` | A fixed project-defined type GUID, 8 MiB | The first 8 KiB hold the boot guard counters, the rest is reserved for NVRAM; zeroed at installation |
 | `macos` | Apple APFS type, at least 64 GiB | The system disk's store |
 
@@ -137,7 +137,7 @@ Packing checks entry by entry that the trust cache in the boot payload covers ev
 
 This project's own components (the user-space parts of the drivers, the graphics plug-in, the Wi‑Fi and Bluetooth services, the camera app, command-line tools, peripheral firmware, startup scripts) are packed into a read-only project image inside `BOOT.BIN`. At boot it is shown read-only over the project's own directories, such as `/opt/erhai`, `/Library/Application Support/onepluspad-2pro-macos` and a few firmware directories; the list is `PROJECT_MOUNTS` in `tools/build-support/desktop.py`. Shared directories such as `/usr/local/bin` and Applications stay writable and hold only links into `/opt/erhai`, checked at every boot.
 
-The reason: `update` replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
+The reason: an update that keeps macOS replaces only files on the ESP and never writes the system disk. With the components in `BOOT.BIN`, replacing `BOOT.BIN` replaces them together with their trust cache, and the user data on the system disk is not touched.
 
 ## Graphics
 
@@ -164,6 +164,8 @@ A frame goes like this:
 2. a submission names the IOSurfaces it uses and how, and the kernel runs a job that reads one after the jobs that write it, across processes too;
 3. when the GPU is done, the kernel writes the progress into a shared page that each process maps read-only; a waiting thread sees it there and finishes the work itself, and with no thread waiting the queue's background thread does;
 4. WindowServer composes the whole screen in the same way, and the display driver waits until the GPU has written that picture before it goes on the screen.
+
+The GPU has two rings. WindowServer's jobs and the jobs those wait for go on the first, all others on the second, and the GPU leaves a job on the second in the middle when the first has work, so a long computation does not hold up the next picture; it goes on where it stopped once the desktop's work is done. The GPU can leave a computation only between its workgroups: a single one that runs for long still holds the picture up. When the desktop always has work, the second ring gets its turn every 100 ms.
 
 Only the kernel decides when memory can be taken back: what a process frees while the GPU still uses it goes once the GPU is done.
 
@@ -192,13 +194,25 @@ Both backends take the same checks, partition plan and write steps of `tools/ins
 The tablet has no room for a whole system disk image, so the disk is assembled directly on the `macos` partition. The partition holds the system disk's store (header, bitmap, pages; see [System disk](#system-disk)); the installer maps the page area after the header and bitmap as a loop device and runs the host's assembly steps on it:
 
 1. the header is written as zeros first, so a store stopped midway is never opened by the driver;
-2. the **workspace** [0, W) (W = 40 GiB; 26C62 with the default account ends at about 22.2 GiB) is zeroed: first by punching a hole with `fallocate` (which the kernel guarantees reads back as zeros), and by writing zeros with `BLKZEROOUT` where the device does not support that; the main container grows only within W;
+2. the **workspace** [0, W) (W = 40 GiB; 26C91 with the default account ends at about 22.2 GiB) is zeroed: first by punching a hole with `fallocate` (which the kernel guarantees reads back as zeros), and by writing zeros with `BLKZEROOUT` where the device does not support that; the main container grows only within W;
 3. the **scratch area** for the downloads is a temporary ext4 at the end of the partition, [W, end) (at least 24 GiB). Apple's OS image is decrypted as it is downloaded straight to the main container's place on the system disk, with no intermediate file;
 4. after the assembly the scratch area goes, the container grows to the whole partition and the end of the partition table is written, and the pages this step wrote are recorded;
 5. `apfsck` checks both containers;
 6. the **bitmap** is [0, W) plus the pages recorded in step 4; the bitmap is written first and the header last.
 
-A clear page reads as zeros, as a hole in the host route's image file does, so the driver reads the same system disk as the host assembles. The installer keeps the trust cache scan in `EFI/DARWIN/scan/` on the ESP; later updates on the tablet do not read the system disk again, and download only the one Apple file of the kernel collection and the prebuilt archives to make a new `BOOT.BIN`.
+A clear page reads as zeros, as a hole in the host route's image file does, so the driver reads the same system disk as the host assembles. The installer keeps the trust cache scan in `EFI/DARWIN/scan/` on the ESP; from it, later updates on the tablet with the same macOS make a new `BOOT.BIN` and download only the one Apple file of the kernel collection and the prebuilt archives.
+
+### Replacing macOS
+
+An update to another macOS version replaces the System and Preboot volumes and keeps the container's other volumes, Data among them. Both routes run the same code (`image/system_disk.py` `SystemUpdate`, `tools/installer/main.py` `write_system`), and only one write takes effect:
+
+1. every block the new volumes take is free in the installed container; free is what the space manager says, and its free counts have to agree with its bitmaps, or nothing is written;
+2. the pages are written, then the store's bitmap blocks that mark them present; the metadata pages and bitmap blocks are read back;
+3. the new `BOOT.BIN`, `VERSION`, `UniXNU.efi` and scan are already on the ESP as `.NEW`;
+4. the checkpoint superblock commits the new volumes and frees the old ones' blocks; its copy in block 0 follows;
+5. the ESP files take their names, the scan's `disk.json` last. An update that finds the System volume of a staged `disk.json` on the disk goes on here.
+
+The computer route brings the new system disk in the installation bundle. The tablet assembles it in the container's own free space, in two runs of 24 GiB, one for a system disk of that size and one for the downloads, the last ones that hold them; the downloads go before the volumes are copied, and the replacement keeps clear of the other run. The downloads are kept for the next attempt as long as the container's checkpoint is the same, that is, until macOS has run.
 
 ### Installation environment
 
@@ -235,7 +249,7 @@ The installer assumes any step can be interrupted, so after every step the table
 
 **Resumable**: every finished step is recorded in `EFI/erhai-installer/state.json` on the ESP, and the log is copied to `install.log`. Started again, the environment puts the stopped operation first on the welcome screen. If the partition table matches the saved plan and the layout is the same, only the unfinished steps are done; otherwise the installation is planned anew. Another region, or an account of your own entered then or now, assembles the system disk again. The state file is removed at the end.
 
-**Updates**: files on the ESP are first written as `.NEW`, synced, then renamed into place; the old `BOOT.BIN` and `UniXNU.efi` stay as `.PREV`. When `boot_a` has to change, it inherits the AVB properties the same way and is read back after writing; on failure the original `boot_a` and ESP files are restored.
+**Updates**: files on the ESP are first all written as `.NEW`, synced and read back, then renamed into place; the old `BOOT.BIN` and `UniXNU.efi` stay as `.PREV`. Another macOS version is put on the disk in between; see [Replacing macOS](#replacing-macos). When `boot_a` has to change, it inherits the AVB properties the same way and is read back after writing; on failure the original `boot_a` and ESP files are restored.
 
 **Restoring Android**: the three stock boot partitions are written first, then the partition table is restored and `userdata` and `metadata` are erased. The backup lives on the ESP, which restoring the partition table overwrites, hence this order: a reset after the boot partitions and before the partition table leaves the ESP in place to try again.
 
@@ -247,7 +261,7 @@ The installer assumes any step can be interrupted, so after every step the table
 | --- | --- | --- |
 | Board UEFI and boot menu | `firmware/` | Board UEFI patches and the `UniXNU.efi` boot menu; the stock XBL, TZ, Gunyah and ABL are not modified |
 | Boot and device tree | `boot/` | Stage 0, DarwinLoader, Apple device tree generation, boot menu configuration and the installation environment (`boot/installer/`, the touch interface in `ui/`) |
-| Board parameters | `boards/<board>/board.toml` | The single source of fixed addresses, GPIOs, buses, voltages and timings; never constants in shared code |
+| Board parameters | `boards/<board>/` | `board.toml` is the single source of fixed addresses, GPIOs, buses, voltages and timings; never constants in shared code. `modules.toml` lists the drivers the board links. Build code takes the board's paths and parameters only from `tools/board.py`; for a board in another repository see [Building for another board](BUILD.en.md#building-for-another-board) |
 | XNU kernel (EL1, 4 KiB pages) | `kernel/patches/<xnu version>/` | One topic-named patch per change; order is only that of `series` |
 | SoC-common drivers and shared infrastructure | `drivers/soc/`, `drivers/common/` | `drivers/soc/` depends only on the SM8750 SoC; infrastructure shared by drivers is in `drivers/common/` |
 | Board device drivers | `drivers/board/<board>/` | Drivers for devices found only on this board |
@@ -262,23 +276,23 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | --- | --- | --- | --- |
 | CPU, memory and thermal | macOS: XNU, `IOPlatformExpert`; Linux: `scmi-cpufreq`, `tsens-v2`, `qcom-spmi-adc5-gen3` | All eight CPU cores enabled; usable memory follows the memory map computed at boot, about 14.8 GiB on the 16 GB model (see [Memory map at boot](#memory-map-at-boot)); Sm8750Thermal reads hardware temperatures, scales frequency with load and keeps thermal protection | `kernel/`, `boot/darwin/`, `drivers/soc/thermal/` |
 | System root volume | macOS: `IOBlockStorageDevice`; Linux: `ufs-qcom` | macOS is read from internal UFS storage | `drivers/soc/ufs/`, `drivers/common/ramblock/` |
-| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; measured panel scan rate about 119.876 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/metal/` |
+| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; the panel's refresh rate is chosen in System Settings, 120, 144 or 90 Hz, 120 by default (measured about 119.876 Hz; `userland/panel-rate` starts a new combination of displays at 120 or the rate the panel had) | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/metal/`, `userland/panel-rate/` |
 | Applications | macOS: XNU, AppKit | Command-line programs and AppKit graphical apps, including ad-hoc signed applications | `kernel/`, `image/` |
-| Touchscreen | macOS: `IOHIDDevice`; Linux: `nt36536` | Controller initialization, firmware communication, native multi-touch HID input and the automatic `erhai-osk` on-screen keyboard | `drivers/board/erhai/touch/`, `userland/osk/` |
-| Active pen | macOS: `IOHIDDevice`; Linux: `nt36536` | HID pen input, pressure, tilt and scan controls | `drivers/board/erhai/touch/`, `userland/stylus/` |
+| Touchscreen | macOS: `IOHIDDevice`; Linux: `nt36536` | Controller initialization, firmware communication and native multi-touch HID input; without a physical keyboard the desktop has the on-screen keyboard `ErhaiTouchKeyboard` (an input method of the palette kind that rises when the focus enters a text field and types through a virtual HID keyboard), the login window and the lock screen have the system's Accessibility Keyboard, and `erhai-osk` chooses between them | `drivers/common/touch/`, `drivers/board/erhai/touch/`, `userland/osk/` |
+| Active pen | macOS: `IOHIDDevice`; Linux: `nt36536` | HID pen input, pressure, tilt and scan type; `ErhaiPen` connects to the pen over Bluetooth after login and activates it | `drivers/board/erhai/touch/`, `userland/stylus/` |
 | Keyboard cover | macOS: `IOHIDDevice`; Linux: `oneplus-pogo-keyboard`, `hid-magicmouse` | Keyboard, media keys, Caps state synchronization and sleep quiescing; the cover MCU's touchpad switch is turned on at each control session; a separate HID child delivers five absolute slots and mechanical clicks in MT2 USB format through AppleMultitouchTrackpadHIDEventDriver and AppleMultitouchDevice to WindowServer for gesture recognition | `drivers/board/erhai/keyboard/` |
 | Wi‑Fi | macOS: CoreWLAN; Linux: `ath12k` | Sm8750Wifi, WCN7860 firmware, supplicant, desktop toggle and CoreWLAN join program; open, WPA2, WPA3 and enterprise (802.1X) networks on 5 GHz, association through the system interface, DHCP, DNS and HTTPS access | `drivers/soc/wifi/`, `userland/wifi-services/` |
 | Bluetooth | macOS: `IOBluetooth`; Linux: `hci_qca` | WCN7860 firmware loaded from the stock `bluetooth_a` partition, connected through an in-kernel POSIX H4 UART compatibility shim to stock `BlueTool` and `bluetoothd` (Classic and BLE discovery, pairing and A2DP audio transport) | `drivers/soc/bluetooth/`, `userland/bt-probe/` |
 | Sound | macOS: CoreAudio; Linux: `qdsp6`, `aw88261`, `wcd939x` | Native system audio output, six AW88261 amplifiers; ADSP firmware loaded read-only from the stock `modem_a` partition; WCD9390 dual microphones with 48 kHz stereo recording | `drivers/soc/adsp/`, `drivers/soc/audio/`, `drivers/soc/audio-output/`, `drivers/soc/audio-input/` |
-| Battery and charging | macOS: `IOPMPowerSource`; Linux: `qcom_battmgr`, `sc8547a` | System battery level, external power connection and net charging/discharging state; a charging path chosen by source: the stock SUPERVOOC charger and PPS charge directly through the two SC8547A charge pumps, standard PD and QC at a fixed 9 V, back to 5 V with a backoff when a path fails; cell supervision: full and recharge detection, charge voltage and current by temperature, over-voltage stop; the System Settings charge limit, served by an AppleSMC endpoint in `ErhaiPower` (the `CHLS` key only): charging stops at the limit while the source powers the system, and resumes 5 % below it; the system stays awake while it charges | `drivers/soc/power/`, `drivers/soc/adsp/` |
+| Battery and charging | macOS: `IOPMPowerSource`; Linux: `qcom_battmgr`, `sc8547a` | System battery level, external power connection and net charging/discharging state; a charging path chosen by source: the stock SUPERVOOC charger and PPS charge directly through the two SC8547A charge pumps, standard PD and QC at a fixed 9 V, back to 5 V with a backoff when a path fails; cell supervision: full and recharge detection, charge voltage and current by temperature, over-voltage stop; the System Settings charge limit, served by an AppleSMC endpoint in `ErhaiPower` (the `CHLS` key only): charging stops at the limit while the source powers the system, and resumes 5 % below it; the system stays awake while it charges | `drivers/soc/power/`, `drivers/board/erhai/pump/`, `drivers/soc/adsp/` |
 | Backlight | Linux: `ktz8866` | System brightness control, synchronized dual backlights (two KTZ8868) and display off/on | `drivers/board/erhai/backlight/` |
 | Sensors (auto-brightness and auto-rotation) | macOS: `IOHIDEventService` | Ambient-light sensor exposed as a native HID event service to CoreBrightness for automatic brightness; accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping | `drivers/soc/sensors/`, `drivers/soc/adsp/` |
 | Low Power Mode | macOS: Low Power Mode; Linux: the power-saver profile of Ubuntu on the same tablet | With Low Power Mode on in System Settings, Sm8750Policy switches to its power-saving profile: Sm8750Thermal caps both CPU clusters at about 2.4 GHz (the prime cluster at its nearest level, about 2.25 GHz) and Sm8750Gpu caps the GPU at 342 MHz, as Ubuntu's power-saver profile on the same tablet does | `drivers/common/policy/`, `drivers/soc/thermal/`, `drivers/soc/gpu/` |
-| Memory bandwidth | Linux: `drivers/interconnect/qcom`, `dpu_core_perf.c`, `icc-bwmon.c`; the vendor device tree's `qcom,memlat` | Each user of the memory says how much it needs: the display by its refresh rate, the two CPU clusters by their frequencies. Sm8750Gpu adds the averages up and takes the highest peak as one vote for the memory controller; more for the display is voted at once, more for a cluster once it has lasted 8 ms, less after 64 ms. The GPU's GMU votes for the GPU itself. `sysctl machdep.sm8750_bandwidth` shows what each needs and the current vote | `drivers/common/include/Sm8750Bandwidth.h`, `drivers/soc/gpu/`, `drivers/soc/thermal/`, `drivers/soc/display/` |
-| Sleep and wake | macOS: `IOPMrootDomain`; Linux: `pm8941-pwrkey` | `s2idle` deep sleep (core power domain off) with power-key wake, hall-lid screen-off and automatic Wi‑Fi rejoin; wakes scheduled by the system do not fire yet | `kernel/`, `drivers/board/erhai/input/`, `drivers/soc/power/` |
-| USB-C | macOS: `IOUSBHostFamily`; Linux: `ucsi_glink`, `dwc3` | Type-C UCSI role notifications and xHCI host controller loan/return switching; CDC-NCM networking and kernel logs are on by default, while the USB root shell, input injection and `erhai-bt-probe` require `--development`, see [Security](../SECURITY.en.md) | `drivers/soc/usb/`, `drivers/soc/power/`, `userland/usb-shell/` |
+| Memory bandwidth | Linux: `drivers/interconnect/qcom`, `dpu_core_perf.c`, `ufs-qcom.c`, `icc-bwmon.c`; the vendor device tree's `qcom,memlat` | Each user of the memory says how much it needs: the display by its refresh rate, the storage by its link's speed while commands run, the two CPU clusters by their frequencies. Sm8750Gpu adds the averages up and takes the highest peak as one vote for the memory controller; more for the display or the storage is voted at once, more for a cluster once it has lasted 8 ms, less after 64 ms. The GPU's GMU votes for the GPU itself. `sysctl machdep.sm8750_bandwidth` shows what each needs and the current vote | `drivers/common/include/Sm8750Bandwidth.h`, `drivers/soc/gpu/`, `drivers/soc/thermal/`, `drivers/soc/display/`, `drivers/soc/ufs/` |
+| Sleep and wake | macOS: `IOPMrootDomain`; Linux: `pm8941-pwrkey` | `s2idle` deep sleep (core power domain off). What wakes it: the power key, opening the cover, a change of the USB-C port's power, and a time the user scheduled; maintenance the system schedules for itself does not. Whether a closed cover means sleep is macOS's decision, by the rule of a Mac: the drivers only report the cover and the power. Wi‑Fi rejoins after wake | `kernel/`, `drivers/soc/input/`, `drivers/soc/power/` |
+| USB-C | macOS: `IOUSBHostFamily`; Linux: `ucsi_glink`, `dwc3`, `phy-qcom-qmp-combo` | One thread runs the whole port: Type-C UCSI role notifications, the SBU switch, the combo PHY shared by USB 3 and the display, and xHCI host controller loan/return switching; CDC-NCM networking and kernel logs are on by default, while the USB root shell, input injection and `erhai-bt-probe` require `--development`, see [Security](../SECURITY.en.md) | `drivers/soc/usb/`, `drivers/soc/power/`, `userland/usb-shell/` |
 | Video codecs | macOS: VideoToolbox; Linux: `qcom/iris` | Iris VPU 3.5 driver attached to VideoToolbox by default: hardware decode for H.264, HEVC (8/10-bit), VP9 and AV1 plus hardware encode for H.264 and HEVC (8/10-bit); Chrome 158 or earlier decodes in software | `drivers/soc/video/`, `userland/video-service/` |
-| External displays | Linux: `drm/msm/dp`, `phy-qcom-qmp-combo` | USB-C port state is available; actual DP link training and external scanout remain unimplemented | `drivers/soc/dp/` |
+| External displays | Linux: `drm/msm/dp`, `phy-qcom-qmp-combo` | Sm8750Dp follows the plug, trains the link and sends the picture; Sm8750Dpu scans WindowServer's frames out on mixers of the board's `[display.external]` without a copy, the pointer on its own pipe; NativeGopDisplay is a second framebuffer with the modes of the display's EDID, up to 4K at 60 Hz and 1440p at 144 Hz, no 4K at 120 Hz. A display whose EDID says it plays sound is a sound output of its own while it is connected, 48 kHz stereo at 24 bits: the ADSP feeds the DisplayPort controller, and the volume is the display's | `drivers/soc/dp/`, `drivers/soc/display/`, `drivers/soc/audio/` |
 | Cameras | macOS: CoreMediaIO, AVFoundation; Linux: `qcom/camss`, `sc1300cs`, `sc820cs` | Front and rear cameras registered as system cameras through a CoreMediaIO extension (`ErhaiCameraExtension`, `Front Camera` as default and `Back Camera`; one active stream at a time with immediate busy reporting on the other) that any app can use, at 30 fps with 50/60 Hz anti-banding; fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; no concurrent dual-camera streaming or autofocus | `drivers/soc/camera/`, `userland/camera/`, `userland/camera-extension/` |
 | Torch | Linux: `leds-qcom-flash` | Both rear LED pairs lit steady at their rated 500 mA each (the second pair reads open on the maintainer's tablet, where only the first lights), derated by the module temperature at turn-on; controlled from the status panel and with `erhai-torch`, by root and the console user | `drivers/soc/torch/`, `userland/torch/` |
 

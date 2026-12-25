@@ -88,6 +88,10 @@ class BundleTest(unittest.TestCase):
             preview = invoke(args + ['--dry-run'])
             self.assertIn('--update-only', preview)
             self.assertIn('disk.sparse', preview)
+            self.assertIn('tools/installer-build', preview)
+            own = invoke(args + ['--dry-run', '--installer-image', str(output / 'own.img')])
+            self.assertNotIn('tools/installer-build', own)
+            self.assertIn(f'--installer-image {output}/own.img', own)
             with self.assertRaises(subprocess.CalledProcessError):
                 invoke(args, fail=True)
             self.assertTrue((update / 'original').exists())
@@ -404,7 +408,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         for name in versions:
             self.assertNotEqual(after[name], before[name])
 
-    def test_board_toml_scoping_for_torch_dp_camera_touch(self):
+    def test_board_toml_scoping_for_shared_and_board_drivers(self):
         repo = cloned_repo(self.root, ['boards', 'image', 'tools'])
         board_path = repo / 'boards/erhai/board.toml'
         original = board_path.read_text()
@@ -417,24 +421,25 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                 'dp': build_mod['extra_version']('dp'),
                 'camera': build_mod['extra_version']('camera'),
                 'thermal': build_mod['thermal_version'](),
-                'backlight': build_mod['backlight_version'](),
-                'touch': build_mod['touch_version'](),
+                'display': build_mod['display_version'](),
+                'touch': build_mod['board_driver_version']('touch'),
             }
 
         base = snap()
 
-        # 1. Changing [thermal] affects only thermal, not graphics/torch/dp/camera/touch.
+        # 1. Changing [thermal] affects thermal and the board's own drivers, which are keyed by the whole file.
         board_path.write_text(original.replace('settle_us = 200', 'settle_us = 250'))
         s = snap()
         self.assertNotEqual(s['thermal'], base['thermal'])
-        for k in ('graphics', 'torch', 'dp', 'camera', 'backlight', 'touch'):
+        self.assertNotEqual(s['touch'], base['touch'])
+        for k in ('graphics', 'torch', 'dp', 'camera', 'display'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [thermal] edit')
 
-        # 2. Changing [display.backlight] affects backlight, not graphics or touch.
+        # 2. Changing [display.backlight] affects the display drivers, not graphics.
         board_path.write_text(original.replace('default_level = 913', 'default_level = 900'))
         s = snap()
-        self.assertNotEqual(s['backlight'], base['backlight'])
-        for k in ('graphics', 'torch', 'dp', 'camera', 'touch'):
+        self.assertNotEqual(s['display'], base['display'])
+        for k in ('graphics', 'torch', 'dp', 'camera'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.backlight] edit')
 
         # 3. Changing [display.panel] active affects touch, not graphics/torch/dp/camera.
@@ -444,11 +449,11 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         for k in ('graphics', 'torch', 'dp', 'camera'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.panel] active edit')
 
-        # 4. Changing [camera] affects camera only, not graphics/torch/dp/touch.
+        # 4. Changing [camera] affects camera, not graphics/torch/dp.
         board_path.write_text(original.replace('rear_link_hz = 600000000', 'rear_link_hz = 500000000'))
         s = snap()
         self.assertNotEqual(s['camera'], base['camera'])
-        for k in ('graphics', 'torch', 'dp', 'thermal', 'touch'):
+        for k in ('graphics', 'torch', 'dp', 'thermal'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [camera] edit')
 
         # 5. Changing [desktop] keyboard types rebuilds the Data seed, which carries them.
@@ -460,7 +465,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         board_path.write_text(original.replace('"14441-8921-0" = 40', '"14441-8921-0" = 41'))
         self.assertNotEqual(desktop_mod['_recipe_volume_digests'](profile)['Data'], base_data)
 
-        # 6. Changing [display.hidpi] affects backlight and the project image's display override, not the Data seed.
+        # 6. Changing [display.hidpi] affects the display drivers and the project image's display override, not the Data seed.
         desktop_mod = runpy.run_path(str(repo / 'tools/build-support/desktop.py'))
         profile = self.root / 'profile.toml'
 
@@ -479,10 +484,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                                                'scales_percent = [150, 200, 250]'))
         s = snap()
         digests = recipe_digests()
-        self.assertNotEqual(s['backlight'], base['backlight'])
+        self.assertNotEqual(s['display'], base['display'])
         self.assertNotEqual(digests['Project'], base_digests['Project'])
         self.assertEqual(digests['Data'], base_digests['Data'])
-        for k in ('graphics', 'torch', 'dp', 'camera', 'thermal', 'touch'):
+        for k in ('graphics', 'torch', 'dp', 'camera', 'thermal'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.hidpi] edit')
 
     def test_each_part_of_the_metal_driver_rebuilds_only_what_holds_it(self):
@@ -705,9 +710,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                         'def main(', "'sdk-headers'", "'display-abi'"):
             self.assertNotIn(removed, source, f'drivers.py still contains removed code {removed!r}')
 
-    def test_keys_count_sources_not_ignored_files(self):
+    def test_keys_count_what_a_build_reads(self):
         # A clone that ran the host tests holds their ignored outputs and must still match a prebuilt release.
-        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        copied = ['tools', 'drivers', 'userland', 'boot', 'boards', 'firmware', 'kernel', 'pins']
+        repo = cloned_repo(self.root, copied)
 
         def keys():
             build = runpy.run_path(str(repo / 'tools/build'))
@@ -716,6 +722,11 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
                     'collection': build['collection_link_version'](False, '0' * 64, build['driver_versions']())}
 
         before = keys()
+        # What git tracks for people and for the host tests is in no build.
+        for path in [p for folder in copied for p in (repo / folder).rglob('*') if p.is_file() and p.name != 'NOTICE.md'
+                     and (p.suffix in ('.md', '.license') or 'tests' in p.relative_to(repo).parts)]:
+            path.write_bytes(path.read_bytes() + b'\n')
+        self.assertEqual(keys(), before)
         ignored = [repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/build/Sm8750Gpu.json',
                    repo / 'drivers/soc/usb/host/tooling/k27/__pycache__/xhci-abi.cpython-312.pyc',
                    repo / 'drivers/common/include/__pycache__/stale.h']
@@ -733,7 +744,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         (repo / 'drivers/soc/gpu/Sm8750Gpu/adreno830/A830New.h').write_text('#pragma once\n')
         self.assertNotEqual(keys()['drivers']['gpu'], edited['drivers']['gpu'])
 
-    def test_usb_key_tracks_the_device_and_host_trees_and_ignores_tests(self):
+    def test_usb_key_tracks_the_device_and_host_trees(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         u0 = build_mod['usb_version']()
@@ -749,17 +760,14 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['usb_version'](), u0, f'{rel} did not invalidate usb_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/usb/Sm8750Dwc3/tests/usb_gadget_host.cpp'
-        test_file.write_text(test_file.read_text() + '\n')
-        self.assertEqual(build_mod['usb_version'](), u0)
 
     def test_touch_key_tracks_board_header_script(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
-        t0 = build_mod['touch_version']()
-        p = repo / 'drivers/board/erhai/touch/board-header.py'
+        t0 = build_mod['board_driver_version']('touch')
+        p = repo / 'drivers/common/touch/board-header.py'
         p.write_text(p.read_text() + '\n# touch test\n')
-        self.assertNotEqual(build_mod['touch_version'](), t0)
+        self.assertNotEqual(build_mod['board_driver_version']('touch'), t0)
 
     def test_sensors_key_tracks_sources(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
@@ -779,7 +787,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(build_mod['usb_version'](), u0)
         self.assertNotEqual(build_mod['storage_version'](), st0)
 
-    def test_bluetooth_key_tracks_sources_and_ignores_tests(self):
+    def test_bluetooth_key_tracks_sources(self):
         repo = cloned_repo(self.root, ['tools', 'drivers', 'pins'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         b0 = build_mod['bluetooth_version']()
@@ -793,14 +801,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['bluetooth_version'](), b0, f'{rel} did not invalidate bluetooth_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/bluetooth/tests/hci_shim.cpp'
-        orig_test = test_file.read_text()
-        test_file.write_text(orig_test + '\n')
-        self.assertEqual(build_mod['bluetooth_version'](), b0)
-        test_file.write_text(orig_test)
-        self.assertEqual(build_mod['bluetooth_version'](), b0)
 
-    def test_video_key_tracks_sources_and_ignores_tests(self):
+    def test_video_key_tracks_sources(self):
         repo = cloned_repo(self.root, ['tools', 'drivers'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
         v0 = build_mod['video_version']()
@@ -814,11 +816,6 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig + '\n')
             self.assertNotEqual(build_mod['video_version'](), v0, f'{rel} did not invalidate video_version()')
             p.write_text(orig)
-        test_file = repo / 'drivers/soc/video/tests/bringup_host.cpp'
-        orig_test = test_file.read_text()
-        test_file.write_text(orig_test + '\n')
-        self.assertEqual(build_mod['video_version'](), v0)
-        test_file.write_text(orig_test)
 
     def test_userland_keys_track_their_inputs(self):
         repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])
@@ -837,6 +834,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(len(r0), 64)
         self.assertIn('usr/local/libexec/erhai-osk', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.osk.plist', util['REQUIRED'])
+        self.assertIn('Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard', util['BINARIES'])
+        self.assertIn('usr/local/libexec/erhai-panel-rate', util['REQUIRED'])
+        self.assertIn('Library/LaunchAgents/org.erhai.panel-rate.plist', util['REQUIRED'])
         self.assertIn('usr/local/libexec/erhai-thermald', util['BINARIES'])
         self.assertIn('usr/local/libexec/erhai-thermald', util['REQUIRED'])
         self.assertIn('Library/LaunchDaemons/org.erhai.thermald.plist', util['REQUIRED'])
@@ -859,6 +859,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/torch/erhai-torch.c',
             'userland/usb-shell/sm8750-usb-shell.c',
             'userland/osk/erhai-osk.m',
+            'userland/osk/TouchKeyboard.m',
             'userland/thermald/erhai-thermald.m',
             'userland/thermald/build.py',
             'userland/bt-probe/erhai-bt-probe.m',
@@ -983,6 +984,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/boot-manager').iterdir())
               if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch')),
             'firmware/boot-manager/generated/PickerAssets.h',
+            'firmware/vendor/erhai/novatek/nt36536-xn242.bin',
+            'drivers/common/touch/TouchSpiTiming.h',
+            'drivers/common/touch/TouchSpiTlmm.h',
+            'drivers/board/erhai/touch/Nt36536Protocol.h',
         ]
         for rel in shared_fw_files:
             p = repo / rel
@@ -1031,8 +1036,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         adsp_board = self.root / 'adsp.toml'
         adsp_board.write_text(orig_board.replace('image_size = 0x05080000', 'image_size = 0x05100000'))
-        self.assertNotEqual(build_mod['firmware_version'](False, adsp_board), fw0_ram)
-        self.assertNotEqual(build_mod['firmware_version'](True, adsp_board), fw0_esp)
+        board_file.write_text(adsp_board.read_text())
+        self.assertNotEqual(build_mod['firmware_version'](False), fw0_ram)
+        self.assertNotEqual(build_mod['firmware_version'](True), fw0_esp)
         memory = runpy.run_path(str(repo / 'tools/erhai-memory.py'))
         header = memory['render_board_reserved_header'](tomllib.loads(adsp_board.read_text()))
         self.assertIn('{0x9ee00000ULL, 0xa3f00000ULL}', header)
@@ -1154,7 +1160,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         kh.write_bytes(kh.read_bytes() + b'\n')
         self.assertNotEqual(build_mod['kernel_kdk_version'](), k0)
 
-    def test_backlight_nested_patch_and_decoupled_driver_and_kernel_abi_keys(self):
+    def test_display_nested_patch_and_decoupled_driver_and_kernel_abi_keys(self):
         repo = cloned_repo(self.root, ['tools', 'drivers', 'kernel'])
         build_mod = runpy.run_path(str(repo / 'tools/build'))
 
@@ -1162,17 +1168,17 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         base_display_abi = build_mod['display_abi_version']()
         base_kernel = build_mod['kernel_version']()
 
-        # (a) Changes in the nested in-tree display sources (drivers/soc/display/Sm8750Dpu) MUST invalidate backlight_version() only.
+        # (a) Changes in the nested in-tree display sources (drivers/soc/display/Sm8750Dpu) MUST invalidate display_version() only.
         nested_source = repo / 'drivers/soc/display/Sm8750Dpu/DpuSlices.cpp'
         orig_nested = nested_source.read_text()
         nested_source.write_text(orig_nested + '\n')
         after_nested = build_mod['driver_versions']()
-        self.assertNotEqual(after_nested['backlight'], base_versions['backlight'])
+        self.assertNotEqual(after_nested['display'], base_versions['display'])
         for grp, ver in base_versions.items():
-            if grp != 'backlight':
+            if grp != 'display':
                 self.assertEqual(after_nested[grp], ver, f'{grp} changed on nested dpu source edit')
         nested_source.write_text(orig_nested)
-        self.assertEqual(build_mod['backlight_version'](), base_versions['backlight'])
+        self.assertEqual(build_mod['display_version'](), base_versions['display'])
 
         # (b) Editing one driver's recipe in drivers.py ONLY changes that driver group's version.
         drivers_py = repo / 'tools/build-support/drivers.py'

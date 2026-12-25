@@ -469,9 +469,9 @@ void testLowPowerCap()
     CHECK(tr.domainDemandKhz(1ULL << 0, now, kPerfOpps[0], kPerfOpps[15], perf.levels[perfCap].khz, 0) == 2400000u);
     governor::SchedutilDomain ds;
     ds.maxLevel = primeCap;
-    CHECK(ds.clampLevel(scmi::slowestAtLeast(prime, governor::inputBoostTargetKhz(1))) == primeCap);
+    CHECK(ds.clampLevel(scmi::slowestAtLeast(prime, governor::boostTargetKhz(1))) == primeCap);
     ds.maxLevel = 15;
-    CHECK(prime.levels[ds.clampLevel(scmi::slowestAtLeast(prime, governor::inputBoostTargetKhz(1)))].khz == 2438400u);
+    CHECK(prime.levels[ds.clampLevel(scmi::slowestAtLeast(prime, governor::boostTargetKhz(1)))].khz == 2438400u);
 }
 
 void testUninterruptedQuantumRise()
@@ -625,7 +625,8 @@ void testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp()
 void testMemorySteps()
 {
     CHECK(governor::memoryKbps(0, 0) == 547 * 4000 && governor::memoryKbps(0, 748800) == 547 * 4000 &&
-          governor::memoryKbps(0, 748801) == 1353 * 4000 && governor::memoryKbps(0, 4000000) == 3686 * 4000);
+          governor::memoryKbps(0, 748801) == 1353 * 4000 && governor::memoryKbps(0, 3072000) == 3686 * 4000 &&
+          governor::memoryKbps(0, 3532800) == 4761 * 4000);
     CHECK(governor::memoryKbps(1, 614400) == 547 * 4000 && governor::memoryKbps(1, 3513600) == 4224 * 4000 &&
           governor::memoryKbps(1, 4473600) == 4761 * 4000);
     for (unsigned d = 0; d < 2; ++d)
@@ -664,6 +665,7 @@ int main()
     registered_callbacks::testUnregister(true, true);   // Secondary CPU with IPIs disabled
     registered_callbacks::testOldDispatchAfterRestart();
     registered_callbacks::testInputBoost();
+    registered_callbacks::testStorageBoost();
     registered_callbacks::testDropWithoutIdleAndBackgroundFloorExclusion();
     testDelayedSecondDomainWrite();
     testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp();

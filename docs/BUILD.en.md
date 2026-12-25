@@ -195,7 +195,7 @@ skip_setup = true
 | --- | --- |
 | `user`, `password` | Short name (starts with a lowercase letter; lowercase letters, digits and underscores only) and password of the local administrator account, UID 501 |
 | `auto_login` | Log in to this account automatically at startup |
-| `accessibility_keyboard` | Turn on the Accessibility Keyboard, for typing on the screen with the keyboard cover detached |
+| `accessibility_keyboard` | Turn on the Accessibility Keyboard, which types at the login window with the keyboard cover detached; on the desktop this project's own touch keyboard takes its place |
 | `reduce_transparency`, `reduce_motion` | Turn on the account's Reduce transparency and Reduce motion (Accessibility > Display); off by default, as on macOS |
 | `skip_setup` | Skip Setup Assistant; defaults to true when `user` is set |
 | `language`, `locale` | System language and region, default `zh-Hans` and `zh_CN`; with `language = "en"` the region defaults to `en_US`, other languages need `locale` too |
@@ -390,7 +390,7 @@ On an error the output ends with a Python error; the useful part is the last lin
 
 - **Boot**: the `macos` layout starts macOS directly; multi-boot layouts show the boot menu and start macOS after 5 seconds.
 - **Account**: logs in automatically as `erhai`, password `yzddmr6`, an administrator. Change the password by running `passwd` in Terminal.
-- **Version**: in Terminal, `sw_vers` must show `ProductVersion` `27.3` and `BuildVersion` `26C62`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and a 12-digit commit.
+- **Version**: in Terminal, `sw_vers` must show `ProductVersion` `27.3.1` and `BuildVersion` `26C91`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and a 12-digit commit.
 - **Sensors**: if the installation printed `WARNING No sensor pack was built`, automatic brightness and rotation are off. Running an [upgrade](#upgrading-with-update) once with the same bundle adds the pack; the warning prints that command.
 - **Backups**: keep the whole `--work` directory and this bundle. Restoring Android and resuming an installation need them.
 - **Layouts with Linux**: the Linux partitions are empty; see [Adding Ubuntu](#layouts-with-linux-adding-ubuntu).
@@ -441,7 +441,7 @@ Then, as the new version's changelog says, [upgrade with update](#upgrading-with
 
 ### Upgrading with update
 
-`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux), and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, other volumes) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
+`update` keeps your files and settings: it never writes the Data volume, which holds them, and it does not change the partition layout or touch Android or Linux. It replaces the boot components, `BOOT.BIN`, `VERSION` and `UniXNU.efi` on the ESP (and `Ext4Dxe.efi` with Linux) with the scan of the system that an update on the tablet needs, and `boot_a` when needed. When the new version brings another macOS (or another assembly of it), it also replaces the system on the `macos` partition: the System and Preboot volumes, in the same APFS container as the Data volume. It reads the installed system disk to decide: a disk laid out otherwise (another size, or System and Preboot volumes not where this version replaces them) is refused, with nothing written, and then needs [reinstalling macOS only](#reinstalling-macos-only).
 
 Replacing the system needs the installation bundle `bundle-<layout>`, which carries the system disk, and as much free space in the container as the new system takes (about 20 GiB), and on the host as much as the bundle's `disk.sparse`. `--update-only` on `tools/build bundle` writes `update-<layout>`, without the system disk: it updates the boot components of the same system only. Put the tablet in fastboot and preview:
 
@@ -459,14 +459,14 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 | Content | During an upgrade |
 | --- | --- |
-| System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, read back, and takes over in one step at the end; stopped before that step, the old system is still there and starts |
-| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
-| `VERSION`, `Ext4Dxe.efi` on the ESP | Replaced |
+| System and Preboot volumes | Replaced when the system changes: the new system is written to free space first, its metadata and the store's bitmap are read back and compared, and it takes over in one step at the end; stopped before that step, the old system is still there and starts |
+| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are renamed to `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones take their names; when the system is replaced, `BOOT.PREV.BIN` is removed instead (it is for the old system) |
+| `VERSION`, `Ext4Dxe.efi`, `EFI/DARWIN/scan/` (the scan of the system) on the ESP | Replaced |
 | `boot_a` | Left alone when it matches the new bundle; otherwise the new boot image is trial-booted first and written only once the system starts, then read back in full; on failure the old `boot_a` and ESP files are restored. Either way it is [marked as started successfully](INSTALL.en.md#partitions-written) |
 | Menu configuration `EFI/UniXNU/unixnu.toml`, the tablet's identity, the sensor calibration pack | Kept; a missing sensor calibration pack is added |
 | Data volume (your files and settings), NVRAM, Android, Linux, the partition layout | Not touched by `update`. On the first start of a new system, the Data volume follows the system's template of it: what System Integrity Protection reserves for Apple's installers (such as `/Library/Apple`) becomes the template's, and elsewhere only entries the Data volume lacks are added, nothing it has changed |
 
-The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops after replacing the system but before the ESP, run the same command again: it finds the new system in place and finishes the ESP.
+The ESP files it replaces are first saved to `--work/update-backup/<time>/`, so the same `--work` can serve every upgrade. It ends with a line such as `ESP boot components updated. boot_a and the Data volume were not written.` and restarts the tablet into the new version. If it stops midway, run the same command again. The new ESP files are put on the ESP beside the old ones, as `.NEW`, before the system is switched; stopped after the switch, the next `update` finds them there and gives them their names. Stopped while replacing `boot_a`, which then holds the RAM installer or part of an image, it takes the previous `boot_a` from the backup in the same `--work` and finishes. With another `--work` it refuses and prints how to write the backup back.
 
 `--reinstall-system` replaces the System and Preboot volumes even when they are the bundle's, keeping the Data volume: a repair.
 
@@ -474,7 +474,7 @@ The project's own components (graphics driver, Wi‑Fi and Bluetooth services, c
 
 **Layouts with Linux**: from 0.14.0 the boot guard counts live in the `macos_nvram` partition, and `boot-switch` in Ubuntu has to follow, or Ubuntu stops at the boot menu after starting twice. After the upgrade, get the same version's source in the tablet's Ubuntu, run `sudo apt install gcc python3`, then `sudo tools/boot-switch/linux/install` in the source directory.
 
-**Going back**: when a new version fails to start twice in a row, the boot firmware switches to `BOOT.PREV.BIN`, the previous version, by itself, unless the update replaced the system. To go back to an earlier version with the same macOS, run `update` with its installation bundle: it keeps the Data volume. Going back to an earlier macOS is not supported, as the Data volume the newer one has used may not suit the older one: install afresh.
+**Going back**: when a new version fails to start twice in a row, the boot firmware switches to `BOOT.PREV.BIN`, the previous version, by itself, unless the update replaced the system. To go back to an earlier version, run `update` with its installation bundle: it keeps the Data volume, and puts the earlier macOS back when that version has another. What applications of the newer macOS have upgraded, such as the Photos or Mail library, may not open in the earlier one.
 
 ### Reinstalling macOS only
 
@@ -524,7 +524,7 @@ Nearly every recovery needs the backups the installer left on the computer. Find
 | `backup/android/` | The three stock Android boot partitions | Restoring Android; `--android-backup` for later reinstallations of layouts without Linux |
 | `install-state.json` | How far the installation got | `resume` after an interruption |
 | `identity/IDENTITY.BIN` | The identity generated for this tablet | Record |
-| `update-backup/<time>/` | The ESP files before each upgrade, and a replaced `boot_a.img` | Going back after an upgrade |
+| `update-backup/<time>/` | The ESP files before each upgrade; when `boot_a` was replaced, the previous `boot_a.img` and its record, `backup.json` | Going on after an interrupted upgrade; going back after an upgrade |
 
 Keep the whole `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its `installer.img`). These backups hold only the partition table and the boot partitions, not your files. Slot B is not a fallback.
 
@@ -539,7 +539,7 @@ When a new version fails to start twice in a row, the boot firmware first switch
   ```
 
   It starts the RAM installer environment, prints the current partition table, checks the memory map and returns to fastboot.
-- After an upgrade: run `update` again with the old bundle (only between versions with the same system disk).
+- After an upgrade: run `update` again with the old installation bundle.
 - Back to stock Android: see [Restoring Android](#restoring-android-from-a-computer); this erases data.
 - Install again: follow [Installation](#installing-from-a-computer) with a new `--work`; this erases data.
 
@@ -694,7 +694,7 @@ When the installer fails after starting the RAM installer environment (a preview
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| `the installed system disk is laid out otherwise than this one …: install anew`, `the installed system disk has … pages …: install anew` | The new version's system disk is laid out otherwise than the installed one | [Reinstall macOS only](#reinstalling-macos-only) or install afresh |
+| `the installed system disk has no System and Preboot volume in slots …: install anew`, `the installed system disk has … pages …: install anew` | The installed system disk is laid out otherwise than this version replaces | [Reinstall macOS only](#reinstalling-macos-only) or install afresh |
 | `The installed system is not this bundle's and an update bundle carries none` | The new version brings another system, and `update-<layout>` has no system disk | Use the installation bundle `bundle-<layout>` |
 | `not enough free space in the container` | The Data volume leaves less free space than the new system takes | Free space in macOS, or reinstall macOS only |
 | `macos partition size differs from bundle` | The bundle's size options differ from the installation's | Build again with the `--disk-gib`, `--android-gib` and `--linux-gib` of the installation |
@@ -737,7 +737,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 | `iPhoneOS26.5.sdk/` | Source build only. The iPhoneOS SDK of Xcode 26.5, for XNU. Extract it from the `.xip` with `tools/apple-sdk` (see [below](#apple-sdks-on-linux)) |
 | `MacOSX26.1.sdk/` | Source build only. The macOS SDK of Xcode 26.1, for kernel extensions and desktop programs. Extract it with `tools/apple-sdk`; when copying from a Mac, copy the SDK directory's contents and keep its symbolic links |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Source build only. The matching KDK from Apple Developer Downloads (sign-in required), as the unchanged `.dmg`; the build reads it directly and checks its SHA-256 |
-| `apple/<build>/<file name>` | Optional members extracted from the IPSW named in the lock file. The kernel collection uses `26C62/kernelcache.release.mac17j`. If Apple's download address stops working, put 26C62's three system images (plain names in the lock file), the static trust cache and the System and App trust caches here |
+| `apple/<build>/<file name>` | Optional members extracted from the IPSW named in the lock file. The kernel collection uses `26C91/kernelcache.release.mac17j`. If Apple's download address stops working, put 26C91's three system images (plain names in the lock file), the static trust cache and the System and App trust caches here |
 | `ubuntu-pad2pro-v1.0.2-setup-boot.img` | Optional: the pinned setup boot image of the OnePlus Ubuntu release. The installation environment uses its Linux kernel, device tree and firmware, the boot image its device tree; both are checked by SHA-256 |
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
@@ -892,9 +892,10 @@ python3 tools/installer-pack \
 - `disk-header.sparse`: only the header block, which the installer flashes last;
 - `esp.fat`: a 1 GiB FAT ESP, adjusted to its actual position and converted to sparse at installation;
 - `BOOT.BIN`, `VERSION`, `stage0.bin`, `uefi-esp.img`, `UniXNU.efi`, `unixnu.toml` (and `Ext4Dxe.efi` with Linux), `installer.img`;
+- `disk.json`, `root-inventory.json`, `apple.trustcache`, `recipe.toml`: the scan of this system and the recipe's region, written to `EFI/DARWIN/scan/` on the ESP, from which the tablet's "Update" makes a new `BOOT.BIN`;
 - `install.json`: format version 2, with each file's size and SHA-256.
 
-`VERSION` records the version, the system disk size and the system's program identity (`root_code_sha256`). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system.
+`VERSION` records the version, the macOS version and build, the system disk size and the system's program identity (`root_code_sha256`, one for each macOS build, the programs on the Data volume left out). `update` compares it, and the installed system disk itself, with the bundle's to decide whether it replaces the system. The identity is also pinned in `[macos_system]` of `pins/kernel-build.lock.toml`, which the tablet's "Update" goes by; a new macOS changes both, and the desktop build checks them and stops with the new value when they differ.
 
 ### Transfer files to the tablet over USB NCM
 
@@ -929,6 +930,31 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 `--development` applies only to source builds of `boot`, `desktop` and `bundle`. It additionally opens the unauthenticated USB root shell and remote HID, touch and keyboard injection, and stages `erhai-bt-probe`; it is for debugging test devices only. Leave it off on tablets in daily use; the boundaries are in [Security](../SECURITY.en.md).
 
 A development `boot` or `desktop` build also accepts `--boot-arg NAME[=VALUE]` (repeatable), which adds a kernel boot argument or replaces the default of the same name. For example, `--boot-arg sm8750-video-vt=0` returns video to software decoding.
+
+### Building for another board
+
+`--board-dir <directory>` builds for the board that directory describes; the default is `boards/erhai`. The directory may be in another repository:
+
+| File | Contents |
+| --- | --- |
+| `board.toml`, `gop.toml`, one `.dts` | The board parameters, the boot framebuffer and the device tree |
+| `modules.toml` | The drivers the kernel collection links, in order, and the directories of the board's own drivers, vendor firmware and input lock files |
+| `status-profile.json5` | The device profile of the menu bar application |
+| `uefi.patch` | Optional; applied after `firmware/erhai/uefi-erhai.patch` |
+
+Hardware the board does not have is left out: its whole section in `board.toml` and its driver in `modules.toml`. This covers the keyboard cover (`[keyboard]`), the pen (`[stylus.charger]`), the charge pump (`[power.pump]`), the lid's hall sensor (`hall_gpio` in `[sleep]`), the display on the USB-C port (`[display.external]`, the two mixers it may use) and the NT36536 touch controller, which the boot menu can start (`[touch]`; without it the menu takes only the keys). PMIC SDAM bytes that are not given are neither read nor written.
+
+`device_tree` in `[boot]` names the device tree that a boot image without Android gives the bootloader, in an Android v2 header. Without it the image has a v4 header and no device tree, and the bootloader uses the one in flash. `arguments` lists the kernel boot arguments of this board's desktop: each replaces the default of the same name, or is added.
+
+`[display.panel]` gives the number of DSI links (`links`, 1 or 2) and how the panel takes its picture (`mode`): a `video` panel is scanned continuously, a `command` panel keeps the last frame and is sent a new one only when there is one. A command-mode panel also states the DCS registers that identify it (`identity`), the commands that switch it to each refresh rate (`switch`) and its brightness command, range and nits (`[display.panel.brightness]`); its brightness then comes from the display driver, without a backlight driver of the board. `drivers/soc/display/tests/command-panel/board.toml` is an example.
+
+`[power.cell]` gives the battery's numbers for the charge supervision, voltages per cell; `series` is the number of cells in series. A board with charge pumps has `[power.pump]`, and its charge curves and `BatteryLimit.h` are in `charge` of its drivers directory. A board without them gives the battery current by charger, battery voltage and temperature region in `[power.wired]`. `drivers/soc/power/tests/wired/board.toml` is an example.
+
+For a device without an ESP, use `tools/build boot` without `--esp`, which puts the kernel collection behind the UEFI, and then `tools/boot-hook.py --no-android --ram`, which puts Stage 0 in front. The image is for `fastboot boot` only. Its Stage 0 can be built with `tools/build stage0 --reboot-to-bootloader`: it first sets the PMIC's reboot reason to bootloader, so that every later reset stops in fastboot. Leave the option out for what goes into `boot_a`.
+
+`tools/build bundle` builds the tablet's installation environment by default. For a board that has its own, `--installer-image <file>` names it: a boot image, AVB sealed to fill `boot_a`, with `erhai.installer=1` on the kernel command line of its header and of the running system, which after `fastboot boot` runs `boot/installer/server` on its USB serial port and carries `boot/installer/device`, `boot/installer/reboot-bootloader.S` and the Python that `tools/installer/boot_slot.py` needs.
+
+The board's own drivers are in the `drivers` directory of `modules.toml`, one subdirectory with a `compile.py` per group. Backlight, touchscreen and keyboard drivers register under the service names in `drivers/common/include/Sm8750BoardServices.h`, by which the shared drivers and tools find them. Drivers of touch controllers share `drivers/common/touch`: the SPI bus on GPIO pins, the HID touch screen and the sleep and wake state machine. A group that uses it lists the directory in `uses`.
 
 ### Version identity
 

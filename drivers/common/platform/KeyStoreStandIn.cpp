@@ -15,7 +15,7 @@
 // password-less unlock succeeds. The configuration (30, 31) holds only the screen-lock grace period.
 // Software FileVault / SecureToken operations (selectors 74..78, 84, 85) wrap per-user verifiers and volume
 // access tokens using PBKDF2-HMAC-SHA512 and HMAC-SHA256 keyed from /chosen/unique-chip-id, gated on
-// com.apple.keystore.filevault (root); verified aks_fv_verify_user_opts calls carrying a 16-byte ACM handle
+// com.apple.keystore.filevault; verified aks_fv_verify_user_opts calls carrying a 16-byte ACM handle
 // add context-scoped passphrase (type 1) and FileVault/SecureToken (type 10, BootPolicy) credentials to
 // AppleCredentialManager (performCommandV3, callerPid -2); device ownership queries return kIOReturnUnsupportedMode.
 // Software reference keys (selector 43: oc/osgn/ock/okd/oke/odel/ovk/oskc, P-256/P-384 and Kyber/ML-KEM via
@@ -111,7 +111,7 @@ constexpr uint32_t kSelCreateBag = 2, kSelSaveBag = 3, kSelUnloadBag = 4, kSelSe
 constexpr uint32_t kSelLockState = 7, kSelWrapKey = 10, kSelUnwrapKey = 11, kSelUnlockBag = 12, kSelLockBag = 13;
 constexpr uint32_t kSelGetSystem = 14, kSelDeviceState = 17, kSelBagUuid = 23, kSelExtendedDeviceState = 35;
 constexpr uint32_t kSelSetConfig = 30, kSelGetConfig = 31, kSelGeneration = 40, kSelCacheFlow = 160;
-// macOS 26C62 AppleKeyStore.framework uses selector 142 for the read-only internal-state query
+// macOS 26C91 AppleKeyStore.framework uses selector 142 for the read-only internal-state query
 // (same 1-handle / bounded DER state contract as selectors 17 and 35) and selector 150 for a
 // zero-argument system-capability probe.
 constexpr uint32_t kSelInternalState = 142;
@@ -154,15 +154,16 @@ struct ClientRule {
 };
 
 // Entitlement-to-capability policy table (evaluated additively in open(); add rows here without changing structure).
-// Verified against macOS 27.3 (26C62) OS volume:
+// Verified against macOS 27.3.1 (26C91) OS volume:
 //   - access-keychain-keys: secd (UID 501 / root), securityd_system, coreauthd, ctkd
-//   - sik.access (26C62): ctkd, identityservicesd, akd (ref-key selector 43 only; hardware attestation ops rejected)
+//   - sik.access (26C91): ctkd, identityservicesd, akd (ref-key selector 43 only; hardware attestation ops rejected)
 //   - domain.select + config.set.user_uuid (root): matches only /usr/libexec/applekeystored
 //     (excludes keybagd which lacks domain.select, and opendirectoryd/loginwindow/storagekitd which lack config.set.user_uuid)
 //   - BluetoothServices (root): bluetoothd
 //   - device: the tasks AppleSEPKeyStore lets lock and unlock the device keybag (client flag 0x10)
 //   - config.set: loginwindow
-//   - filevault (root): opendirectoryd, storagekitd, authd, coreauthd, keybagd, applekeystored, syspolicyd
+//   - filevault: opendirectoryd, storagekitd, authd, coreauthd, keybagd, applekeystored, syspolicyd, and coreautha, which
+//     draws the password dialogs as the user; handle_filevault asks for the entitlement alone
 //   - domain.select (root): opendirectoryd, applekeystored (console domain opts & 2 in aks_fv_verify_user_opts)
 //   - info: AppleKeyStore read-only internal-state query (selector 142)
 //   - device.uuid: sharingd (device keybag UUID query via selector 23)
@@ -173,7 +174,7 @@ constexpr ClientRule kClientPolicy[] = {
     {"com.apple.BluetoothServices", nullptr, true, kCapState},
     {"com.apple.keystore.device", nullptr, false, kCapDevice},
     {"com.apple.keystore.config.set", nullptr, false, kCapConfig},
-    {"com.apple.keystore.filevault", nullptr, true, kCapFileVault},
+    {"com.apple.keystore.filevault", nullptr, false, kCapFileVault},
     {"com.apple.keystore.domain.select", nullptr, true, kCapDomainSelect},
     {"com.apple.keystore.info", nullptr, false, kCapInfo},
     {"com.apple.keystore.device.uuid", nullptr, false, kCapBagUuid},
@@ -861,8 +862,10 @@ class InstallationSecret {
         constexpr int kMode = FREAD | FWRITE;
         vfs_context_t ctx = vfs_context_kernel();
         vnode_t vp = NULLVP;
-        if (vnode_open(kInstallationSecretPath, kMode | O_CREAT, 0600, VNODE_LOOKUP_NOFOLLOW, &vp, ctx))
+        if (const int error = vnode_open(kInstallationSecretPath, kMode | O_CREAT, 0600, VNODE_LOOKUP_NOFOLLOW, &vp, ctx)) {
+            IOLog("AppleKeyStore: installation secret not opened: %d\n", error);
             return false;
+        }
         uint64_t size = 0;
         bool ok = rootFileSize(vp, 077, size, ctx);
         if (ok && size == 0) {
@@ -871,6 +874,8 @@ class InstallationSecret {
         } else if (ok) {
             ok = size == sizeof(fBytes) && transferFile(UIO_READ, vp, fBytes, sizeof(fBytes), ctx);
         }
+        if (!ok)
+            IOLog("AppleKeyStore: installation secret unusable, %llu bytes on disk\n", size);
         vnode_close(vp, kMode, ctx);
         return ok;
     }
@@ -1605,6 +1610,9 @@ bool parseConfigChange(const uint8_t *p, size_t n, ConfigChange &change)
 constexpr uint32_t kFvTypeAccessToken = 1, kFvTypeVerifier = 2;
 constexpr uint32_t kFvOpBindAccessToken = 3, kFvOpGrantOwnership = 16, kFvOpOwnersExist = 17;
 constexpr uint32_t kFvFlagUnbound = 1u << 27;
+// Volume owner, which LACADMUser.isDeviceOwner reads. A Mac grants it with the SecureToken of an account set up on it;
+// without it LocalAuthentication checks an application's password dialog with PAM, which adds no credential.
+constexpr uint32_t kFvStateOwner = 1u << 12;
 constexpr uint32_t kFvVerifyOptConsoleDomain = 1u << 1;
 constexpr uint32_t kFvBlobVersion = 1;
 constexpr size_t kFvUuidBytes = 16, kFvSaltBytes = 16, kFvSrBytes = 8, kFvKeyBytes = 32, kFvMacBytes = 16;
@@ -1621,7 +1629,7 @@ constexpr uint32_t kAcmCredTypePassphrase = 1;           // kACMCredentialTypePa
 constexpr uint32_t kAcmCredTypeFileVault = 10;           // SecureToken/FileVault credential (BootPolicy / policy 1014)
 constexpr uint32_t kAcmCredVersion = 1;                  // _Util_AllocCredential
 constexpr uint32_t kAcmCredDefaultTag = 0xffffffffu;     // _Util_AllocCredential (+0x0c)
-constexpr uint32_t kAcmPasscodeDataBytes = 28;           // sizeof(ACMCredentialDataPasscodeValidated) in 26C62 ACM
+constexpr uint32_t kAcmPasscodeDataBytes = 28;           // sizeof(ACMCredentialDataPasscodeValidated) in 26C91 ACM
 constexpr uint32_t kAcmPasscodeFlagValidated = 1u << 1;  // bit 1 required by _findValidCredential; bits 0 and 5 clear
 constexpr size_t kAcmPasscodeUuidOff = 12;               // keybagUuid; this call names no keybag, so the user's UUID
 constexpr uint32_t kAcmFvDataBytes = 52;                 // 0x34 payload size for credType 10 (_DeserializeCredential)
@@ -1929,11 +1937,13 @@ IOReturn fvBindAccessToken(const uint8_t devKey[SHA256_DIGEST_LENGTH], const uin
 // Encodes decode_fv_blob_state's DER SET dictionary for a validated FileVault blob.
 size_t encodeFvBlobState(const uint8_t blob[kFvBlobBytes], uint8_t *out, size_t cap)
 {
+    const uint32_t type = getLe32(blob + 4);
+    const uint32_t flags = getLe32(blob + 8) | (type == kFvTypeVerifier ? kFvStateOwner : 0);
     const DerEntry entries[] = {
-        {"kt", static_cast<int64_t>(getLe32(blob + 4))},
+        {"kt", static_cast<int64_t>(type)},
         {"kid", 0, blob + kFvKidOff, kFvUuidBytes},
         {"id", 0, blob + kFvIdOff, kFvUuidBytes},
-        {"f", static_cast<int64_t>(getLe32(blob + 8))},
+        {"f", static_cast<int64_t>(flags)},
         {"kv", static_cast<int64_t>(getLe32(blob + 12))},
         {"sr", 0, blob + kFvSaltOff, kFvSrBytes},
         {"sfa", 0}, {"sfao", 0}, {"mua", 0}, {"sb", 0}, {"sbo", 0}, {"vgsg", 0},
@@ -2017,7 +2027,7 @@ constexpr size_t kRefKeyNonceBytes = 16;
 constexpr size_t kRefKeyMacBytes = SHA256_DIGEST_LENGTH;
 constexpr size_t kRefKeyUuidBytes = 16;
 constexpr int64_t kRefKeyVersion = 1;
-// macOS 26C62 CryptoTokenKit aks_key_type values (verified against -[TKLocalSEPRefKey keyType]/[keySize]):
+// macOS 26C91 CryptoTokenKit aks_key_type values (verified against -[TKLocalSEPRefKey keyType]/[keySize]):
 // 4/5 = P-256/compact, 7/8 = P-384/compact, 9/10 = Kyber-768/1024, 13/14 = ML-KEM-768/1024.
 constexpr int64_t kRefKeyTypeEc256 = 4, kRefKeyTypeEc256Compact = 5;
 constexpr int64_t kRefKeyTypeEc384 = 7, kRefKeyTypeEc384Compact = 8;
@@ -2109,7 +2119,8 @@ bool derDictLookup(const uint8_t *p, size_t n, const char *wantKey,
     return at && at == n;
 }
 
-// CryptoTokenKit keeps a key's SecAccessControl in its external data: { "acl": { operation: true or constraint, ... } }.
+// A key's external data is a dictionary (aks_params_set_data() takes nothing else for it), in which CryptoTokenKit keeps the
+// key's SecAccessControl: { "acl": { operation: true or constraint, ... } }.
 // The Secure Enclave checks a constraint (passcode, biometrics, application password "prp") at every use; nothing does
 // here. False for an ACL that asks for one, so that the key is refused rather than usable without it.
 bool refKeyUseIsUnconstrained(const DerSlice &external)
@@ -2117,8 +2128,6 @@ bool refKeyUseIsUnconstrained(const DerSlice &external)
     bool found = false;
     uint8_t tag = 0;
     DerSlice body{}, acl{};
-    if (!external.len || external.data[0] != 0x31)
-        return true;  // no dictionary: the caller's own data
     if (!derDictLookup(external.data, external.len, "acl", found, tag, body, acl))
         return false;
     if (!found)
@@ -2607,6 +2616,9 @@ class AppleKeyStoreUserClient final : public IOUserClient {
                       found ? "the password does not match" : "no usable password record");
                 return kIOReturnNotPermitted;
             }
+            // applekeystored loads the account's keybag locked, and at login this request alone carries the password.
+            if (fStore)
+                fStore->setUnlocked(static_cast<uint64_t>(-static_cast<int64_t>(uid)), true);
         }
         return fDevice->unlock(matched);
     }
@@ -2708,7 +2720,9 @@ class AppleKeyStoreUserClient final : public IOUserClient {
 
     bool resolveCryptoKey(uint64_t handle, uint64_t keyclass, uint8_t key[SHA256_DIGEST_LENGTH]) const
     {
-        if (isSystemBag(handle))
+        int32_t h = 0;
+        // -6: the device bag, which effective_bag_handle_actual gives every holder of access-keychain-keys (securityd_system).
+        if (isSystemBag(handle) || (normHandle(handle, h) && h == kAnyCallerDeviceHandle))
             return deviceKey(key);
         uint32_t uid = 0;
         int32_t canon = 0;
@@ -3093,7 +3107,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
 
     // aks_ref_key_* (selector 43): 1 scalar (bag_handle); struct in/out: libaks DER.
     // Supports software P-256 / P-384 and Kyber / ML-KEM oc, osgn, ock, okd, oke, odel, ovk, oskc; rejects attestation.
-    // Resolves the selector 43 keybag scope (matching 26C62 AppleSEPKeyStore ImplicitHandleTranslate +
+    // Resolves the selector 43 keybag scope (matching 26C91 AppleSEPKeyStore ImplicitHandleTranslate +
     // effective_bag_handle_actual): 0 and -3 isolate UID >= 500 to their own unlocked user bag (system 0 for daemons);
     // -6 targets system scope 0 only for callers holding access-keychain-keys (kCapKeys); -2/-uid require caller's bag.
     IOReturn resolveRefKeyScope(uint64_t rawHandle, uint32_t &scopeUidOut) const
@@ -3203,9 +3217,9 @@ class AppleKeyStoreUserClient final : public IOUserClient {
             !hasBc || !reqInt(inDer, "rko", meta.hasRko, meta.rko) ||
             !derDictLookup(inDer.data, inDer.len, "ed", hasEd, edTag, edBody, meta.edTlv))
             return kIOReturnBadArgument;
-        if (hasEd && (edTag != 0x04 || meta.edTlv.len > kMaxRefKeyEdBytes))
+        if (hasEd && (edTag != 0x31 || meta.edTlv.len > kMaxRefKeyEdBytes))
             return kIOReturnBadArgument;
-        if (hasEd && !refKeyUseIsUnconstrained(edBody))
+        if (hasEd && !refKeyUseIsUnconstrained(meta.edTlv))
             return kAksUnsupported;
         ccec_const_cp_t cp = nullptr;
         size_t primeSize = 0, kemPubLen = 0, kemPrivLen = 0, kemEncLen = 0, kemSharedLen = 0;

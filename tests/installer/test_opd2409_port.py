@@ -73,7 +73,8 @@ class Opd2409UpstreamVariantTests(unittest.TestCase):
         self.assertIn('opd2409', variants)
         opd = variants['opd2409']
         self.assertEqual(opd['product'], 'OPPO Pad 4 Pro')
-        self.assertEqual(opd['project_ids'], ['24924'])
+        # Some OPD2413 units share this GPT layout. Keep the accepted IDs exact.
+        self.assertCountEqual(opd['project_ids'], ['24924', '24926', '24976'])
         self.assertEqual(opd['super_last_lba'], 3643623)
 
     def test_gpt_identification_and_512gb_layout_sizes(self):

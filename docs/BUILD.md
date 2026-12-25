@@ -195,7 +195,7 @@ skip_setup = true
 | --- | --- |
 | `user`、`password` | 本地管理员账户的短名（小写字母开头，只含小写字母、数字和下划线）和密码，UID 501 |
 | `auto_login` | 开机自动登录这个账户 |
-| `accessibility_keyboard` | 打开辅助功能键盘，取下键盘盖时可以在屏幕上打字 |
+| `accessibility_keyboard` | 打开辅助功能键盘，取下键盘盖时在登录窗口打字用；桌面上由本项目自己的触控键盘代替 |
 | `reduce_transparency`、`reduce_motion` | 打开账户的“降低透明度”和“减弱动态效果”（辅助功能 > 显示）；默认和 macOS 一样不开 |
 | `skip_setup` | 跳过设置助理；有 `user` 时默认为是 |
 | `language`、`locale` | 系统语言和区域，默认 `zh-Hans` 和 `zh_CN`；`language = "en"` 时区域默认 `en_US`，其他语言要同时写 `locale` |
@@ -390,7 +390,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 - **开机**：`macos` 布局直接进 macOS；多系统布局显示启动菜单，5 秒后进 macOS。
 - **账户**：自动登录 `erhai`，密码 `yzddmr6`，是管理员。请在“终端”里运行 `passwd` 改掉密码。
-- **核对版本**：在“终端”里运行 `sw_vers`，`ProductVersion` 应为 `27.3`，`BuildVersion` 应为 `26C62`；运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，显示本项目的版本号和 12 位提交号。
+- **核对版本**：在“终端”里运行 `sw_vers`，`ProductVersion` 应为 `27.3.1`，`BuildVersion` 应为 `26C91`；运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，显示本项目的版本号和 12 位提交号。
 - **传感器**：安装时打印过 `WARNING No sensor pack was built` 的，自动亮度和自动旋转是关的。用同一个安装包运行一次[升级](#用-update-升级)会补上，警告里给出了这条命令。
 - **备份**：保留整个 `--work` 目录和这个安装包。恢复 Android、续跑安装都要用它们。
 - **含 Linux 的布局**：Linux 分区是空的，按[装入 Ubuntu](#含-linux-的布局装入-ubuntu)处理。
@@ -441,7 +441,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ### 用 update 升级
 
-`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`），必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同、卷不同）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
+`update` 保留你的文件和设置：它从不写存放它们的 Data 卷，也不改分区布局、不动 Android 和 Linux。它换启动组件：ESP 上的 `BOOT.BIN`、`VERSION`、`UniXNU.efi`（含 Linux 时还有 `Ext4Dxe.efi`）和平板更新要用的系统扫描结果，必要时还有 `boot_a`。新版本带来另一个 macOS（或另一种组装方式）时，它还换掉 `macos` 分区上的系统：与 Data 卷同在一个 APFS 容器里的 System 卷和 Preboot 卷。它读已装的系统盘来判断：布局不同的系统盘（大小不同，或者 System、Preboot 卷不在这一版更换的位置）会被拒绝，什么都不写，这时要[只重装 macOS](#只重装-macos)。
 
 换系统要用带系统盘的安装包 `bundle-<布局>`，容器里要有新系统那么大的空闲空间（约 20 GiB），主机上要有安装包里 `disk.sparse` 那么大的空间。`tools/build bundle` 加 `--update-only` 输出的 `update-<布局>` 不含系统盘，只能更新同一个系统的启动组件。平板进 fastboot，先预览：
 
@@ -459,14 +459,14 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 | 内容 | 升级时 |
 | --- | --- |
-| System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间并读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
-| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，再写入新的；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
-| ESP 上的 `VERSION`、`Ext4Dxe.efi` | 换成新的 |
+| System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间，它的元数据和存储位图读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
+| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，新的再换上来；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
+| ESP 上的 `VERSION`、`Ext4Dxe.efi`、`EFI/DARWIN/scan/`（系统扫描结果） | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
 | Data 卷（你的文件和设置）、NVRAM、Android、Linux、分区布局 | `update` 不动。新系统第一次启动时，Data 卷跟上系统自带的 Data 模板：系统完整性保护留给 Apple 安装程序的路径（如 `/Library/Apple`）换成模板里的，其他地方只补 Data 卷还没有的条目，已有的一律不改 |
 
-被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。如果在换完系统、写 ESP 之前中断，再运行一次同样的命令：它发现新系统已就位，接着写完 ESP。
+被替换的 ESP 文件先备份到 `--work/update-backup/<时间>/`，同一个 `--work` 可以反复用于升级。完成时打印例如 `ESP boot components updated. boot_a and the Data volume were not written.`，平板重启进入新版本。中途断了，再运行一次同样的命令。新的 ESP 文件在切换系统之前就以 `.NEW` 放在旧文件旁边；切换之后断的，下一次 `update` 找到它们，只需改名。在换 `boot_a` 的途中断的，`boot_a` 里是安装环境或只写了一半的镜像，它从同一个 `--work` 的备份取回原来的 `boot_a`，接着做完。换了 `--work` 就会拒绝，并打印怎样把备份刷回去。
 
 `--reinstall-system` 即使系统与安装包相同也换掉 System 卷和 Preboot 卷，保留 Data 卷，用于修复。
 
@@ -474,7 +474,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 **含 Linux 的布局**：启动守卫的计数从 0.14.0 起存在 `macos_nvram` 分区，Ubuntu 里的 `boot-switch` 要跟着更新，否则 Ubuntu 连续开两次后会停在启动菜单。升级后在平板的 Ubuntu 里取得同一版本的源码，执行 `sudo apt install gcc python3`，再在源码目录执行 `sudo tools/boot-switch/linux/install`。
 
-**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到 macOS 版本相同的旧版本，用它的安装包再运行一次 `update`，保留 Data 卷。不支持换回更老的 macOS 版本：新系统用过的 Data 卷可能与旧系统不兼容，要全新安装。
+**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到旧版本，用它的安装包再运行一次 `update`：保留 Data 卷，旧版本的 macOS 不同时连 macOS 一起换回去。新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开。
 
 ### 只重装 macOS
 
@@ -524,7 +524,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；以后在没有 Linux 的布局上重装时作 `--android-backup` |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后 `resume` |
 | `identity/IDENTITY.BIN` | 安装时为这台平板生成的身份 | 记录 |
-| `update-backup/<时间>/` | 每次升级前的 ESP 文件，以及换过的 `boot_a.img` | 升级后出问题时回退 |
+| `update-backup/<时间>/` | 每次升级前的 ESP 文件；换过 `boot_a` 的，还有原来的 `boot_a.img` 和它的记录 `backup.json` | 升级中断后接着做；升级后出问题时回退 |
 
 请保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用其中的 `installer.img`）。这些备份只有分区表和启动分区，不含你的文件。B 槽不是回退方案。
 
@@ -539,7 +539,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
   ```
 
   它启动 RAM 安装环境，打印当前分区表，检查内存表，然后回到 fastboot。
-- 刚升级完出的问题：用旧安装包再运行一次 `update`（只限系统盘相同的版本之间）。
+- 刚升级完出的问题：用旧版本的安装包再运行一次 `update`。
 - 回到原厂 Android：见[恢复 Android](#从电脑恢复-android)，会清空数据。
 - 重新安装：按[安装](#从电脑安装)重来，用新的 `--work`，会清空数据。
 
@@ -694,7 +694,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 | 信息 | 含义 | 怎么办 |
 | --- | --- | --- |
-| `the installed system disk is laid out otherwise than this one …: install anew`、`the installed system disk has … pages …: install anew` | 新版本的系统盘布局与已装的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
+| `the installed system disk has no System and Preboot volume in slots …: install anew`、`the installed system disk has … pages …: install anew` | 已装系统盘的布局与这一版能更换的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
 | `The installed system is not this bundle's and an update bundle carries none` | 新版本带来另一个系统，而 `update-<布局>` 不含系统盘 | 改用安装包 `bundle-<布局>` |
 | `not enough free space in the container` | Data 卷剩下的空闲空间不够放新系统 | 在 macOS 里腾出空间，或只重装 macOS |
 | `macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建 |
@@ -737,7 +737,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `iPhoneOS26.5.sdk/` | 源码构建需要。Xcode 26.5 的 iPhoneOS SDK，供 XNU 使用。用 `tools/apple-sdk` 从 `.xip` 取出（见[下文](#在-linux-上取得-apple-sdk)） |
 | `MacOSX26.1.sdk/` | 源码构建需要。Xcode 26.1 的 macOS SDK，供内核扩展和桌面程序使用。用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录的内容并保留其中的符号链接 |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | 源码构建需要。Apple Developer Downloads 的同版 KDK（需要登录），`.dmg` 原样放在这里；构建直接读取它并核对 SHA-256 |
-| `apple/<构建号>/<文件名>` | 可选，从锁文件指定的 IPSW 提取的成员。内核集合用 `26C62/kernelcache.release.mac17j`。Apple 的下载地址失效时，在这里放 26C62 的三个系统镜像（明文名见锁文件）、静态信任缓存和 System、App 信任缓存 |
+| `apple/<构建号>/<文件名>` | 可选，从锁文件指定的 IPSW 提取的成员。内核集合用 `26C91/kernelcache.release.mac17j`。Apple 的下载地址失效时，在这里放 26C91 的三个系统镜像（明文名见锁文件）、静态信任缓存和 System、App 信任缓存 |
 | `ubuntu-pad2pro-v1.0.2-setup-boot.img` | 可选，锁定的一加 Ubuntu 发布版 setup boot 镜像。安装环境用其中的 Linux 内核、设备树和固件，启动镜像用其中的设备树；都核对 SHA-256 |
 
 SDK 只按锁文件里 `settings_sha256` 核对 `SDKSettings.json`，不核对整个 SDK。
@@ -892,9 +892,10 @@ python3 tools/installer-pack \
 - `disk-header.sparse`：只写头块，安装器最后刷它；
 - `esp.fat`：1 GiB 的 FAT ESP，安装时按实际位置修正后转成 sparse；
 - `BOOT.BIN`、`VERSION`、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（含 Linux 时还有 `Ext4Dxe.efi`）、`installer.img`；
+- `disk.json`、`root-inventory.json`、`apple.trustcache`、`recipe.toml`：这套系统的扫描结果和配方里的地区，写到 ESP 的 `EFI/DARWIN/scan/`，平板上的“更新”据此重新生成 `BOOT.BIN`；
 - `install.json`：格式版本 2，记录每个文件的大小和 SHA-256。
 
-`VERSION` 记录版本、系统盘大小和系统的程序标识（`root_code_sha256`）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。
+`VERSION` 记录版本、macOS 版本和构建号、系统盘大小和系统的程序标识（`root_code_sha256`，每个 macOS 构建一个，不算 Data 卷里的程序）。`update` 拿它和已装的系统盘本身与安装包比较，判断要不要换系统。这个标识也固定在 `pins/kernel-build.lock.toml` 的 `[macos_system]`，平板上的“更新”靠它认系统；换 macOS 时两者一起改，构建桌面时会核对，不符就停下并打印新的值。
 
 ### 通过 USB NCM 向平板传文件
 
@@ -929,6 +930,31 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 `--development` 只能用于源码构建的 `boot`、`desktop` 和 `bundle`。它额外打开无认证的 USB root shell 和远程 HID、触控、键盘注入，并打入 `erhai-bt-probe`，只用于调试测试机；日常使用的平板不要打开，边界见[安全说明](../SECURITY.md)。
 
 开发构建的 `boot` 和 `desktop` 还接受 `--boot-arg NAME[=VALUE]`（可重复），追加一个内核启动参数，或替换同名的默认值。例如 `--boot-arg sm8750-video-vt=0` 让视频回到软件解码。
+
+### 为别的板构建
+
+`--board-dir <目录>` 按这个目录描述的板构建，默认是 `boards/erhai`。目录可以在别的仓里：
+
+| 文件 | 内容 |
+| --- | --- |
+| `board.toml`、`gop.toml`、一个 `.dts` | 板级参数、启动画面的缓冲区和设备树 |
+| `modules.toml` | 内核集合链接哪些驱动、按什么顺序；板自己的驱动、原厂固件和输入锁文件在哪个目录 |
+| `status-profile.json5` | 菜单栏程序的设备描述 |
+| `uefi.patch` | 可选，打在 `firmware/erhai/uefi-erhai.patch` 之后 |
+
+板上没有的硬件，在 `board.toml` 里整节不写，在 `modules.toml` 里不列它的驱动：键盘盖（`[keyboard]`）、手写笔（`[stylus.charger]`）、电荷泵（`[power.pump]`）、合盖的霍尔传感器（`[sleep]` 的 `hall_gpio`）、USB-C 口上的显示器（`[display.external]`，它能用的两个混合器）、启动菜单能启动的触控芯片 NT36536（`[touch]`，不写时启动菜单只用按键）。没有给出的 PMIC SDAM 字节既不读也不写。
+
+`[boot]` 的 `device_tree` 指定不含 Android 的启动镜像给引导程序哪份设备树（Android v2 头）。不写这一项，镜像用 v4 头，不带设备树，引导程序用闪存里的那份。`arguments` 列出这块板的桌面内核启动参数，替换同名的默认值，没有同名的就追加。
+
+`[display.panel]` 写明 DSI 链路数（`links`，1 或 2）和面板怎么收画面（`mode`）：`video` 面板由显示控制器不停扫描；`command` 面板自己存着上一帧，有新画面才发给它。命令模式的面板还要写明用来识别它的 DCS 寄存器（`identity`）、切到每一档刷新率的命令（`switch`），以及亮度的命令、范围和尼特数（`[display.panel.brightness]`）；这时亮度由显示驱动提供，不需要板自己的背光驱动。例子见 `drivers/soc/display/tests/command-panel/board.toml`。
+
+`[power.cell]` 给出充电监管用的电池参数，电压按单节算，`series` 是串联的节数。有电荷泵的板写 `[power.pump]`，充电曲线和 `BatteryLimit.h` 放在板自己驱动目录的 `charge` 里；没有电荷泵的板在 `[power.wired]` 里按充电器、电池电压和温区给出电池电流。例子见 `drivers/soc/power/tests/wired/board.toml`。
+
+还没有 ESP 的设备，用不带 `--esp` 的 `tools/build boot`，内核集合跟在 UEFI 后面；再用 `tools/boot-hook.py --no-android --ram` 在前面加上 Stage 0，得到只供 `fastboot boot` 用的镜像。这种镜像的 Stage 0 可以用 `tools/build stage0 --reboot-to-bootloader` 构建：它一开始就把 PMIC 的重启原因写成 bootloader，之后任何复位都停在 fastboot。装进 `boot_a` 的不要带这个选项。
+
+`tools/build bundle` 默认构建平板的安装环境。板有自己的安装环境时，用 `--installer-image <文件>` 给出：一份 AVB 封装、填满 `boot_a` 的启动镜像，镜像头和运行时的内核命令行里都有 `erhai.installer=1`，`fastboot boot` 之后在 USB 串口上运行 `boot/installer/server`，并带有 `boot/installer/device`、`boot/installer/reboot-bootloader.S` 和运行 `tools/installer/boot_slot.py` 所需的 Python。
+
+板自己的驱动放在 `modules.toml` 的 `drivers` 目录下，每组一个子目录和一个 `compile.py`。背光、触屏和键盘驱动以 `drivers/common/include/Sm8750BoardServices.h` 里的服务名注册，共用的驱动和工具按这些名字找它们。触控芯片的驱动共用 `drivers/common/touch`：引脚上的 SPI 总线、HID 触摸屏和睡眠唤醒的状态机；用到它的组在 `uses` 里写上这个目录。
 
 ### 版本标识
 

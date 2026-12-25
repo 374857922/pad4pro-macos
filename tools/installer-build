@@ -23,14 +23,14 @@ import tomllib
 REPO = Path(__file__).resolve().parents[1]
 # The P sources the environment runs, at their repository paths under /opt/erhai/src.
 SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/menu', 'boot/adt', 'image', 'tools/build',
-           'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
+           'tools/board.py', 'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
            'tools/erhai-memory.py', 'tools/fetch-inputs.py', 'tools/apple_aea.py', 'tools/boot-build-kc.py',
            'tools/boot-build-diagnostics.py', 'firmware/vendor/erhai', 'kernel/config/desktop-kc-keep.txt',
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
-           'drivers/soc/gpu/erhai/StockFirmware.h', 'drivers/board/erhai/touch/ErhaiBoard.h',
-           'drivers/soc/usb/host/tooling/k27')
+           'drivers/board/erhai/gpu/StockFirmware.h', 'drivers/soc/usb/host/tooling/k27')
 # Driver metadata and notices the on-tablet assembly reads, as file name patterns under drivers/.
 DRIVER_FILES = ('*.json', 'ORIGIN.toml', 'LICENSE', 'NOTICE', 'NOTICE.md')
+BOARD = runpy.run_path(str(REPO / 'tools/board.py'))
 LAYOUT = runpy.run_path(str(REPO / 'tools/installer/layout.py'))
 PRODUCT_CACHE = runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
 # Python stdlib parts an installer never imports.
@@ -50,7 +50,7 @@ LINKS = {'mkfs.ext4': 'mke2fs', 'fsck.ext4': 'e2fsck', 'mkfs.vfat': 'mkfs.fat', 
          'python3': '../usr/bin/python3.12', 'python3.12': '../usr/bin/python3.12'}
 APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip '
            'sha256sum stat cp mv rm printf reboot poweroff insmod rmmod lsmod readlink ls ip udhcpc date chown du '
-           'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free').split()
+           'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free seq').split()
 # Kernel modules this environment loads, built from the released kernel's source and configuration.
 MODULES = ('drivers/soc/qcom/socinfo.ko',)
 # Kconfig symbols that record a capability of the build host, not of the kernel, and may differ in the module tree:
@@ -433,16 +433,14 @@ def native(work):
                        ('passwd', 'root:x:0:0:root:/root:/bin/sh\n'), ('group', 'root:x:0:\n')]:
         (root / 'etc' / name).write_text(text)
     (root / 'etc/resolv.conf').symlink_to('/run/resolv.conf')
-    pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['desktop_collection']['build']
-    product = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())['source'][pin]['product']
     release = (REPO / 'VERSION').read_text().strip()
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
-        version=release, macos=f'{product.removeprefix("macOS ")} ({pin})',
+        version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
-    board = REPO / 'boards/erhai/board.toml'
-    config = tomllib.loads(board.read_text())['installer']
+    board = BOARD['TOML']
+    config = BOARD['CONFIG']['installer']
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     stage0 = hook['load_board_config'](board)
     subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
@@ -497,14 +495,13 @@ def revision():
 
 
 def source_files():
-    """The P files under /opt/erhai/src: those git tracks (or would) in SOURCES without tests, and DRIVER_FILES.
+    """The P files under /opt/erhai/src: the sources in SOURCES, and DRIVER_FILES.
     Listed on the host, where git is: the container that copies them has the tree without its .git."""
     files = []
     for source in SOURCES:
         path = REPO / source
         files += [path] if path.is_file() else [
-            f for f in PRODUCT_CACHE['sources'](path) if not {'__pycache__', 'tests'} & set(f.relative_to(path).parts)
-            and not fnmatch.fnmatchcase(f.name, 'test_*.py')]
+            f for f in PRODUCT_CACHE['sources'](path) if not fnmatch.fnmatchcase(f.name, 'test_*.py')]
     for pattern in DRIVER_FILES:
         files += PRODUCT_CACHE['sources'](REPO / 'drivers', pattern)
     return sorted(set(files))
@@ -515,7 +512,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    board = BOARD['CONFIG']
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
     meta = {
         'session_seconds': session_seconds,
@@ -608,7 +605,7 @@ def main():
         jobs = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
         (stage / 'options.json').write_text(json.dumps(dict(
             session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
-            boot_bytes=build['boot_board']()['boot_bytes'], jobs=int(jobs), revision=revision(),
+            boot_bytes=build['board']()['boot']['stage0']['boot_bytes'], jobs=int(jobs), revision=revision(),
             sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or
             runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))

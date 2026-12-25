@@ -283,17 +283,35 @@ static int cmd_frequency(void) {
 #endif
 }
 
+#ifdef __APPLE__
+/* The panel's frames: the display on the USB-C port is a second NativeGopDisplay, told apart by its role. */
+static int panel_frames(uint64_t *value) {
+    io_iterator_t it = 0;
+    int missing = 1;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("NativeGopDisplay"), &it)) return 1;
+    for (io_service_t s; (s = IOIteratorNext(it)); IOObjectRelease(s)) {
+        CFTypeRef role = IORegistryEntryCreateCFProperty(s, CFSTR("NativeGopDisplayRole"), NULL, 0);
+        CFTypeRef n = role ? NULL : IORegistryEntryCreateCFProperty(s, CFSTR("frames-shown"), NULL, 0);
+        if (n) missing = !CFNumberGetValue((CFNumberRef)n, kCFNumberSInt64Type, value);
+        if (n) CFRelease(n);
+        if (role) CFRelease(role);
+    }
+    IOObjectRelease(it);
+    return missing;
+}
+#endif
+
 static int cmd_frames(double seconds) {
 #ifdef __APPLE__
     uint64_t first = 0, last = 0;
-    if (ioreg_u64("NativeGopDisplay", "frames-shown", &first)) {
+    if (panel_frames(&first)) {
         fprintf(stderr, "NativeGopDisplay frames-shown unavailable; integrate the counter patch\n");
         return 1;
     }
     double start = now_sec();
     struct timespec delay = {(time_t)seconds, (long)((seconds - (time_t)seconds) * 1e9)};
     while (nanosleep(&delay, &delay) && errno == EINTR) {}
-    if (ioreg_u64("NativeGopDisplay", "frames-shown", &last) || last < first) return 1;
+    if (panel_frames(&last) || last < first) return 1;
     double elapsed = now_sec() - start;
     printf("shown=%llu elapsed=%.6f driver_fps=%.3f\n",
            (unsigned long long)(last - first), elapsed, (double)(last - first) / elapsed);

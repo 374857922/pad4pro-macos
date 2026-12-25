@@ -349,18 +349,15 @@ static void test_messages(void)
     fw_answer(&f, request, reply);
     CHECK(pagani_bm_receive(&b, reply, 20) == PbmIgnored);   /* a property answer is 24 bytes */
     CHECK(pagani_bm_receive(&b, reply, 24) == PbmAnswer);
-    /* a notification during the cycle runs another one right after it */
+    /* a notification is the owner's to act on: it starts no cycle, neither during one nor idle */
     uint8_t note[16];
     pbat_put32(note, PBM_OWNER); pbat_put32(note + 4, PBM_TYPE_NOTIFY); pbat_put32(note + 8, PBM_OP_NOTIFY); pbat_put32(note + 12, 0x57);
-    CHECK(pagani_bm_receive(&b, note, 16) == PbmNotified && b.refresh_wanted == 1 && b.last_notification == 0x57);
+    CHECK(pagani_bm_receive(&b, note, 16) == PbmNotified && b.refresh_wanted == 0 && b.last_notification == 0x57);
     const uint32_t done = b.cycles_done;
     run_cycle(&b, &f);
-    CHECK(b.cycles_done == done + 1 && b.cursor != 0xff);   /* the layout's slow cycle or the notified one runs */
-    run_cycle(&b, &f);
-    if (b.cursor != 0xff) run_cycle(&b, &f);
-    CHECK(pagani_bm_next(&b, request) == 0);
-    /* idle: a notification starts a cycle at once; a 12-byte one too */
-    CHECK(pagani_bm_receive(&b, note, 12) == PbmNotified && b.last_notification == 0 && pagani_bm_next(&b, request) == 24);
+    CHECK(b.cycles_done == done + 1);
+    while (b.cursor != 0xff) run_cycle(&b, &f);
+    CHECK(pagani_bm_receive(&b, note, 12) == PbmNotified && b.last_notification == 0 && pagani_bm_next(&b, request) == 0);
     /* the notification enable answer */
     uint8_t enabled[PBM_NOTIFY_REQUEST_BYTES];
     pagani_bm_enable_request(enabled);

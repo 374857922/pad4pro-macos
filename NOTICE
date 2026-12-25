@@ -31,11 +31,13 @@ Source only; build outputs must not be distributed
   PogoProtocol.h, PogoContacts.h, TrackpadFeatures.h, TrackpadMT.h,
   BleContacts.h, BleReports.h),
   drivers/soc/audio/Aw88261.cpp and AwRegisters.h,
-  drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/Wcd9390.h
-  and qmp-sm8750-dp.tbl, drivers/soc/camera/SmartSens.h, SmartSensTables.h
+  drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/qmp-sm8750-dp.tbl,
+  DpSource.h and DpStreamMath.h, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
-  drivers/soc/power/ChargeCell.h and ChargeEnvelope.h,
-  drivers/soc/power/pump/PumpRegisters.h, PumpSession.h and UsbssSwitch.h,
+  drivers/soc/power/ChargeCell.h,
+  drivers/board/erhai/charge/ChargeEnvelope.h,
+  drivers/board/erhai/pump/PumpRegisters.h, PumpSession.h,
+  drivers/common/usbss/UsbssSwitch.h,
   drivers/soc/video/VideoGeometry.h and
   the backlight register table in drivers/board/erhai/backlight/vendor.
   The build outputs (BOOT.BIN, the kernel collection, the system volumes and
@@ -246,15 +248,16 @@ Native storage, input and thermal adaptations
   db63836a (BSD-2-Clause-Patent).
   GPU input tables follow this revision's generator; stock firmware is bundled.
   UniXNU-xiaomipad8pro (Leo Zhang), ba3f4c833e93e47a319d8a6668f6b2baf06d4311,
-  BSD-2-Clause-Patent: drivers/board/erhai/touch/TouchScreenHid.h,
-  TouchNative.h and TouchInject.h adapt package/PianoTouch/{TouchScreenHid.h,
-  TouchNative.h,TouchInject.h} to the Erhai panel geometry from
-  boards/erhai/board.toml, ErhaiTouchScreenHID and direct landscape contact
-  coordinates; drivers/board/erhai/touch/Nt36536.cpp and ErhaiTouch.json adapt
-  the native touch screen IOHIDDevice publication, displayUUID forwarding,
-  read-only machdep.erhai_touch_native status and dev-only
-  machdep.erhai_touch_inject playback from
-  package/PianoTouch/PianoTouch.cpp and tooling/k27/kext/PianoTouch.json.
+  BSD-2-Clause-Patent: drivers/common/touch/TouchScreenHid.h and
+  TouchNative.h and drivers/board/erhai/touch/TouchInject.h adapt
+  package/PianoTouch/{TouchScreenHid.h,TouchNative.h,TouchInject.h} to panel
+  geometry from board.toml and contact coordinates in the panel's own axes;
+  drivers/common/touch/TouchScreen.cpp and TouchScreen.h adapt the native
+  touch screen IOHIDDevice publication and displayUUID forwarding, and
+  drivers/board/erhai/touch/Nt36536.cpp and ErhaiTouch.json the read-only
+  machdep.erhai_touch_native status and dev-only machdep.erhai_touch_inject
+  playback, of package/PianoTouch/PianoTouch.cpp and
+  tooling/k27/kext/PianoTouch.json.
   drivers/board/erhai/touch/tests/native-touch.cpp adapts the HID descriptor,
   router and injection host tests of package/PianoTouch/tests/touch_native_host.cpp.
   xuqian-git/UniXNU-erhai (qian), c18858bb442308cd6ed5dcf8539fb82e8ecb8fb1,
@@ -302,7 +305,7 @@ UEFI firmware build inputs
   Resources/Configs/erhai.toml. Its files carry
   Project Mu BSD-2-Clause-Patent headers where they have one; the
   repository has no separate licence file and states that its components
-  keep their original licences. drivers/board/erhai/touch/Nt36536.cpp also
+  keep their original licences. drivers/board/erhai/touch/Nt36536Protocol.h
   follows the XN242 cascade SRAM layout at that revision.
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
@@ -417,7 +420,8 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
   stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
-  drivers/soc/power/ChargeCell.h and ChargeEnvelope.h adapt
+  drivers/soc/power/ChargeCell.h and
+  drivers/board/erhai/charge/ChargeEnvelope.h adapt
   drivers/power/supply/erhai_buck.h, erhai_cell_envelope.h and
   erhai_charge_curve.h at revision
   923afcd8b90b809a1a2925408b03434fe92df3ce (yzddmr6): the cell supervision
@@ -425,7 +429,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   ChargeEnvelope.h also takes the SUPERVOOC low-current full table of
   erhai_svooc_lcf.h and the battery curve sent to the adapter from
   sc8547a.c at that revision.
-  drivers/soc/power/pump/PumpSession.h adapts the SUPERVOOC session of
+  drivers/board/erhai/pump/PumpSession.h adapts the SUPERVOOC session of
   drivers/power/supply/sc8547a.c at that revision (Copyright (C) 2020-2023
   Oplus; ported to Linux from oplus_sc8547a.c and oplus_ap_voocphy.c in
   OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
@@ -443,10 +447,11 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
   cc463675855afb8702a263f415330a240f5cd919 (Copyright (C) 2018-2024 Oplus,
   GPL-2.0-only).
-  drivers/soc/power/pump/PumpRegisters.h takes the SC8547A registers, device
-  id and ADC scales from drivers/power/supply/sc8547a.c (Oplus) and the
-  D+/D- switch registers from drivers/usb/typec/mux/wcd939x-usbss.c
-  (Qualcomm Innovation Center, Inc.; Linaro Ltd.) at the same revision; the
+  drivers/board/erhai/pump/PumpRegisters.h takes the SC8547A registers, device
+  id and ADC scales from drivers/power/supply/sc8547a.c (Oplus) and
+  drivers/common/usbss/UsbssSwitch.h the switch registers and sequence from
+  drivers/usb/typec/mux/wcd939x-usbss.c (Qualcomm Innovation Center, Inc.;
+  Linaro Ltd.) at the same revision; the
   die temperature register and the ADC high-byte masks follow
   vendor/oplus/kernel/charger/v2/voocphy/phy/oplus_sc8547.h in OnePlusOSS
   android_kernel_modules_and_devicetree_oneplus_sm8750
@@ -551,12 +556,12 @@ Erhai built-in microphone
   and input frontend come from drivers/soc/audio/PianoAudio.
 
 Erhai physical buttons (PianoInput)
-  drivers/board/erhai/input adapts Leo Zhang's PianoInput (package/PianoInput,
+  drivers/soc/input adapts Leo Zhang's PianoInput (package/PianoInput,
   BSD-2-Clause-Patent) at the pinned native driver revision to read the board's
   PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from boards/erhai/board.toml.
-  drivers/board/erhai/input holds package/PianoInput and
+  drivers/soc/input holds package/PianoInput and
   package/common/PianoIrq.h unchanged without the package/ prefix
-  (drivers/board/erhai/input/ORIGIN.toml); the three package/include headers
+  (drivers/soc/input/ORIGIN.toml); the three package/include headers
   it uses are those of drivers/soc/power, the same files.
 
 Native DPU and display interface
@@ -608,7 +613,7 @@ USB host controller and Type-C observations
   matching rules of the later revision
   8fa8179666fd38049727f390d1f693808b3cbe77. See the
   original PianoUsbHost/UPSTREAM and PianoXhciHost/UPSTREAM for credits.
-  The power provider uses PortEvents, the PAN codec and UsbcObservation from
+  The power provider uses the PAN codec and UsbcObservation from
   the existing audio/power source at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
 
 SM8750 Iris video decoding
@@ -658,11 +663,19 @@ Native peripheral and display integration:
 - https://github.com/yzddmr6/linux-sm8750,
   658c139dd9f3f51acd019545febb65f7a7956be2 and
   91cf63eb6f80c6dec942f7bdc95cb6b031677387, GPL-2.0-only:
-  drivers/soc/dp/Wcd9390.h and qmp-sm8750-dp.tbl (from
+  drivers/soc/dp/qmp-sm8750-dp.tbl (from
   drivers/phy/qualcomm/phy-qcom-qmp-combo.c, phy-qcom-qmp-dp-phy.h,
   phy-qcom-qmp-dp-phy-v6.h, phy-qcom-qmp-qserdes-com-v6.h,
   phy-qcom-qmp-qserdes-txrx-v6.h and phy-qcom-qmp-qserdes-txrx-v8.h, and the
   DisplayPort nodes of sm8750-erhai.dts and sm8750.dtsi);
+  drivers/soc/dp/DpSource.h and DpStreamMath.h (from
+  drivers/gpu/drm/msm/dp/dp_ctrl.c, dp_aux.c and dp_panel.c, copyright
+  2012-2020 The Linux Foundation, drivers/phy/qualcomm/phy-qcom-qmp-combo.c,
+  include/drm/drm_fixed.h, copyright 2009 Red Hat Inc., MIT, and
+  lib/math/rational.c, copyright 2009 emlix GmbH and 2019 Trent Piepho, at
+  e87020348141086978e542fcd9661fbf4359e82a; DpSource.h's first form is
+  hvp4cjj6yj's DpBridge, https://github.com/yzddmr6/onepluspad-2pro-macos
+  pull request 533);
   drivers/soc/camera/SmartSens.h and SmartSensTables.h,
   adapted sc1300cs.c/sc820cs.c register sequences with the original
   MediaTek gain encoding attribution retained in the source files. The gain

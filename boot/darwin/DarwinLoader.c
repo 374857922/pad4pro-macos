@@ -310,10 +310,10 @@ TryBundle:
     }
 
     mExpectedWindowSize = memLayout.main_span;
-    UINTN pos = 0, seed = MAX_UINTN, trust = MAX_UINTN, addon = MAX_UINTN, policy = MAX_UINTN;
+    UINTN pos = 0, seed = MAX_UINTN, trust = MAX_UINTN, policy = MAX_UINTN;
     UINT64 owned = 0;
     BOOLEAN packed = FALSE;
-    if (!AdtNode(tree, tree_bytes, &pos, 0, 3, &seed, &trust, &addon,
+    if (!AdtNode(tree, tree_bytes, &pos, 0, 3, &seed, &trust,
                  &policy, &owned, &packed) || pos != tree_bytes) {
         checkpoint(box, "ADT parse failed\n");
         status = EFI_COMPROMISED_DATA;
@@ -339,10 +339,10 @@ TryBundle:
             checkpoint(box, "DarwinBoot mlb-serial-number applied\n");
         if (tree_bytes != before_root) {
             pos = 0;
-            seed = trust = addon = policy = MAX_UINTN;
+            seed = trust = policy = MAX_UINTN;
             owned = 0;
             packed = FALSE;
-            if (!AdtNode(tree, tree_bytes, &pos, 0, 3, &seed, &trust, &addon,
+            if (!AdtNode(tree, tree_bytes, &pos, 0, 3, &seed, &trust,
                          &policy, &owned, &packed) || pos != tree_bytes) {
                 checkpoint(box, "ADT identity update failed\n");
                 status = EFI_COMPROMISED_DATA;

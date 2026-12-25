@@ -1,13 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Host models of the SM8750 AOP command DB and of the apps RSC DRV-2 for Sm8750Rpmh:
- * cmd-db layout as in Linux cmd-db.c (magic 0x0c0330db, 8 slave headers from +8, 24-byte
- * entries and aux data relative to +144); the RSC with its v2/v3 register layouts, three
- * ACTIVE TCSes, busy TCSes, lost writes, late, partial or missing completion; the touch path
- * sharing the DRV-2 lock; and the host vote policy of ARCHITECTURE 4.3.3. */
-// clang -std=c11 -Wall -Wextra -Werror -pthread test_sm8750_rpmh.c ../platform/sm8750/Sm8750Rpmh.c -o /tmp/test_sm8750_rpmh && /tmp/test_sm8750_rpmh
+/* Host models of the SM8750 AOP command DB and of the kernel's RPMh transport for Sm8750Rpmh: cmd-db layout as in Linux
+ * cmd-db.c (magic 0x0c0330db, 8 slave headers from +8, 24-byte entries and aux data relative to +144), and the host vote policy
+ * of ARCHITECTURE 4.3.3. */
 #include "../platform/sm8750/Sm8750Rpmh.h"
-#include <pthread.h>
-#include <sched.h>
+#include "Sm8750RpmhVote.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,26 +15,6 @@
             abort();                                                                \
         }                                                                           \
     } while (0)
-
-volatile uint32_t sm8750_rpmh_drv2_owner;
-enum { TouchTag = 0x54434831 };
-
-static int touch_try_exchange(void)
-{
-    return __atomic_exchange_n(&sm8750_rpmh_drv2_owner, (uint32_t)TouchTag, __ATOMIC_ACQUIRE) == 0;
-}
-
-static int touch_try_cas(void)
-{
-    uint32_t expected = 0;
-    return __atomic_compare_exchange_n(&sm8750_rpmh_drv2_owner, &expected, (uint32_t)TouchTag, 0, __ATOMIC_ACQUIRE,
-        __ATOMIC_RELAXED);
-}
-
-static void touch_release(void)
-{
-    __atomic_store_n(&sm8750_rpmh_drv2_owner, 0, __ATOMIC_RELEASE);
-}
 
 /* ---- command DB image -------------------------------------------------------------------- */
 
@@ -262,186 +238,63 @@ static const uint32_t DdrKbps[12] = {0, 781250, 2136718, 5285156, 6074218, 66718
 _Static_assert(sizeof(Sm8750CmdDb) >= Sm8750CmdDbBytes && Sm8750CmdDbBytes > 4 * Sm8750RpmhKernelStackBytes,
     "the cmd-db snapshot is never a stack object");
 
-/* ---- RSC DRV-2 model --------------------------------------------------------------------- */
+/* ---- the kernel's RPMh transport --------------------------------------------------------- */
 
 typedef struct {
-    unsigned slot, n;
-    uint32_t wait, enable;
-    uint32_t msgid[16], addr[16], data[16];
+    unsigned n;
+    uint32_t wait;
+    uint32_t addr[16], data[16];
 } Sent;
 
 typedef struct {
-    uint32_t regs[0x10000 / 4];
-    uint32_t wait, control, status, enable, msg, stride;
-    uint32_t ignored;                       /* writes to this register are lost */
-    uint32_t lost_after_trigger;            /* writes to this register are lost once a TCS was triggered */
-    uint32_t lost_value;                    /* ... only writes of this value (~0u: any value) */
-    int triggered;
-    long complete_ms;                       /* completion this long after the trigger; < 0 never */
-    long status_lag_ms;                     /* STATUS turns idle this long after every CMD_STATUS completed */
-    uint64_t idle_at;
-    int suppress_irq;                       /* idle and command status without a new completion IRQ */
-    int partial;                            /* last command never gets COMPL */
-    int garbage;                            /* CMD_STATUS reads 0xffffffff after completion */
-    uint32_t read_response;
-    unsigned pending;
-    uint64_t now, triggered_at, touch_release_at;
-    uint32_t irq_poke;                      /* another IRQ_ENABLE bit set while a TCS runs */
-    unsigned reads, writes, nsent, nlog;
+    int result;                             /* what the transport answers */
+    unsigned nsent;
     Sent sent[32];
-    struct {
-        uint32_t reg, value;
-    } log[256];
 } Rsc;
 
-static uint32_t tcs(unsigned slot)
-{
-    return Sm8750RpmhTcsBase + slot * Sm8750RpmhTcsStride;
-}
-
-static uint32_t rsc_read(void *context, uint32_t reg)
-{
-    Rsc *m = context;
-    CHECK(!(reg & 3) && reg < 0x10000);
-    CHECK(Sm8750RpmhDrv2Owner() == Sm8750RpmhLockOwnerGpu);    /* DRV-2 is only touched under the lock */
-    m->reads++;
-    return m->regs[reg / 4];
-}
-
-static void rsc_write(void *context, uint32_t reg, uint32_t value)
-{
-    Rsc *m = context;
-    CHECK(!(reg & 3) && reg < 0x10000);
-    CHECK(Sm8750RpmhDrv2Owner() == Sm8750RpmhLockOwnerGpu);
-    CHECK(reg < tcs(Sm8750RpmhActiveTcs) || reg >= tcs(8));    /* sleep, wake and fast-path TCSes: never */
-    CHECK(reg != Sm8750RpmhTcsBase + 4);                        /* IRQ_STATUS is read-only: cleared via IRQ_CLEAR */
-    m->writes++;
-    if (m->nlog < 256) {
-        m->log[m->nlog].reg = reg;
-        m->log[m->nlog++].value = value;
-    }
-    int lost = m->triggered && reg == m->lost_after_trigger && (m->lost_value == ~0u || value == m->lost_value);
-    if (reg == m->ignored || lost)
-        return;
-    if (reg == Sm8750RpmhTcsBase + 8) {     /* IRQ_CLEAR */
-        m->regs[(Sm8750RpmhTcsBase + 4) / 4] &= ~value;
-        return;
-    }
-    m->regs[reg / 4] = value;
-    for (unsigned s = 0; s < 8; s++) {
-        uint32_t b = tcs(s);
-        if (reg != b + m->control || !(value & Sm8750RpmhAmcTrigger))
-            continue;
-        CHECK(s < Sm8750RpmhActiveTcs && value == (Sm8750RpmhAmcEnable | Sm8750RpmhAmcTrigger));
-        CHECK(m->regs[Sm8750RpmhTcsBase / 4] & (1u << s));         /* completion IRQ armed before triggering */
-        CHECK(m->nsent < 32);
-        m->triggered = 1;
-        Sent *t = &m->sent[m->nsent++];
-        t->slot = s;
-        t->wait = m->regs[(b + m->wait) / 4];
-        t->enable = m->regs[(b + m->enable) / 4];
-        CHECK(t->enable && !(t->wait & ~t->enable));
-        for (unsigned i = 0; i < 16 && (t->enable >> i); i++) {
-            uint32_t at = b + m->msg + i * m->stride;
-            t->msgid[i] = m->regs[at / 4];
-            t->addr[i] = m->regs[(at + 4) / 4];
-            t->data[i] = m->regs[(at + 8) / 4];
-            m->regs[(at + 12) / 4] = 0;
-            t->n = i + 1;
-        }
-        m->regs[(b + m->status) / 4] = 0;
-        m->pending = s;
-        m->triggered_at = m->now;
-    }
-}
-
-static void rsc_delay(void *context, unsigned microseconds)
-{
-    Rsc *m = context;
-    m->now += microseconds;
-    if (m->touch_release_at && m->now >= m->touch_release_at) {
-        touch_release();
-        m->touch_release_at = 0;
-    }
-    if (m->pending == ~0u)
-        return;
-    if (m->irq_poke) {
-        m->regs[Sm8750RpmhTcsBase / 4] |= m->irq_poke;
-        m->irq_poke = 0;
-    }
-    if (m->complete_ms < 0 || m->now < m->triggered_at + (uint64_t)m->complete_ms * 1000)
-        return;
-    uint32_t b = tcs(m->pending), enabled = m->regs[(b + m->enable) / 4];
-    if (!m->idle_at) {                                      /* the commands complete now, the TCS a bit later */
-        for (unsigned i = 0; i < 16; i++) {
-            if (!(enabled & (1u << i)))
-                continue;
-            int last = !(enabled >> (i + 1));
-            uint32_t v = m->partial && last ? 0x100 : 0x10100;
-            m->regs[(b + m->msg + 12 + i * m->stride) / 4] = m->garbage ? 0xffffffffu : v;
-            if (m->regs[(b + m->msg + i * m->stride) / 4] == Sm8750RpmhMsgIdRead)
-                m->regs[(b + m->msg + 16 + i * m->stride) / 4] = m->read_response;
-        }
-        m->idle_at = m->now + (uint64_t)m->status_lag_ms * 1000;
-    }
-    if (m->now < m->idle_at)
-        return;
-    m->regs[(b + m->status) / 4] = 1;
-    if (!m->suppress_irq && (m->regs[Sm8750RpmhTcsBase / 4] & (1u << m->pending)))
-        m->regs[(Sm8750RpmhTcsBase + 4) / 4] |= 1u << m->pending;
-    m->pending = ~0u;
-    m->idle_at = 0;
-}
-
-static Rsc *rsc_new(unsigned major, unsigned ncmd)
-{
-    Rsc *m = calloc(1, sizeof(*m));
-    CHECK(m);
-    m->wait = major == 2 ? 0x10 : 0x20;
-    m->control = m->wait + 4;
-    m->status = m->wait + 8;
-    m->enable = m->wait + 12;
-    m->msg = major == 2 ? 0x30 : 0x34;
-    m->stride = major == 2 ? 20 : 24;
-    m->regs[0] = major << 16 | 7u << 8;
-    /* DRV_PRNT_CHLD_CONFIG: DRV0 2 TCS, DRV1 3, DRV2 8 (3 active, 2 sleep, 2 wake, 1 fast path) */
-    m->regs[0x0c / 4] = 2u | 3u << 6 | 8u << 12 | (uint32_t)ncmd << 27;
-    m->regs[Sm8750RpmhTcsBase / 4] = 0x87;
-    for (unsigned s = 0; s < 8; s++)
-        m->regs[(tcs(s) + m->status) / 4] = 1;
-    for (unsigned s = 3; s < 7; s++)                        /* sleep and wake TCSes hold their votes */
-        m->regs[(tcs(s) + m->enable) / 4] = 0x3;
-    m->complete_ms = 1;
-    m->pending = ~0u;
-    m->lost_value = ~0u;
-    return m;
-}
-
-/* The kernel's RPMh transport, which every vote goes through; complete_ms < 0: no answer. */
 static Rsc *platform;
-struct sm8750_rpmh_cmd {
-    uint32_t addr, data, wait;
-};
-int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count);
+
 int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, unsigned count)
 {
     CHECK(state == 0 && platform->nsent < 32);
     Sent *t = &platform->sent[platform->nsent++];
-    *t = (Sent){0};
-    t->n = count;
-    t->enable = (1u << count) - 1;
+    *t = (Sent){.n = count};
     for (unsigned i = 0; i < count; i++) {
-        t->msgid[i] = 0x10108;
         t->addr[i] = cmds[i].addr;
         t->data[i] = cmds[i].data;
         t->wait |= cmds[i].wait << i;
     }
-    return platform->complete_ms < 0 ? 49 : 0;
+    return platform->result;
 }
 
-static uint32_t reg_of(const Rsc *m, uint32_t reg)
+/* DRV-2 itself belongs to the transport. */
+static uint32_t rsc_read(void *context, uint32_t reg)
 {
-    return m->regs[reg / 4];
+    (void)context;
+    (void)reg;
+    abort();
+}
+
+static void rsc_write(void *context, uint32_t reg, uint32_t value)
+{
+    (void)context;
+    (void)reg;
+    (void)value;
+    abort();
+}
+
+static void rsc_delay(void *context, unsigned microseconds)
+{
+    (void)context;
+    (void)microseconds;
+    abort();
+}
+
+static Rsc *rsc_new(void)
+{
+    Rsc *m = calloc(1, sizeof(*m));
+    CHECK(m);
+    return m;
 }
 
 static Sm8750RpmhIo rsc_io(Rsc *m)
@@ -859,37 +712,9 @@ static void test_encoding(void)
     CHECK(Sm8750RpmhHostCn0Request(&res, NULL) == Sm8750RpmhArgument);
 }
 
-static void test_tcs_read(unsigned major)
-{
-    Rsc *m = rsc_new(major, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    const uint32_t at = tcs(0) + m->msg;
-    m->regs[(at + 8) / 4] = 0xdeadbeef;
-    m->regs[(at + 16) / 4] = 0x12345678;
-    m->read_response = 0x20234567;
-    uint32_t data = 0;
-    CHECK(Sm8750RpmhReadActive(&io, 0x50000, &data, &r) == Sm8750RpmhOk);
-    CHECK(data == m->read_response && r.step == Sm8750RpmhStepDone && r.command[0] == 0x10100);
-    CHECK(m->nsent == 1 && m->sent[0].wait == 1 && m->sent[0].n == 1);
-    CHECK(m->sent[0].msgid[0] == 0x108 && m->sent[0].addr[0] == 0x50000 && m->sent[0].data[0] == 0xdeadbeef);
-    for (unsigned i = 0; i < m->nlog; ++i)
-        CHECK(m->log[i].reg != at + 8 && m->log[i].reg != at + 16);
-    CHECK(reg_of(m, 0xd00) == 0x87 && reg_of(m, tcs(0) + m->enable) == 0 && Sm8750RpmhDrv2Owner() == 0);
-
-    const unsigned writes = m->writes;
-    CHECK(Sm8750RpmhReadActive(&io, 0, &data, &r) == Sm8750RpmhArgument && m->writes == writes);
-    m->complete_ms = -1;
-    data = 0x456;
-    CHECK(Sm8750RpmhReadActive(&io, 0x30000, &data, &r) == Sm8750RpmhTimeout);
-    CHECK(data == 0x456 && r.step == Sm8750RpmhStepPoll && m->sent[1].msgid[0] == 0x108);
-    CHECK(reg_of(m, tcs(0) + m->enable) == 1 && Sm8750RpmhDrv2Owner() == 0);
-    free(m);
-}
-
 static void test_write_refusals(void)
 {
-    Rsc *m = rsc_new(3, 16);
+    Rsc *m = rsc_new();
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhResult r;
     const Sm8750RpmhCmd good = {0x5000c, 0x60000001}, slave = {0x6000c, 1}, unaligned = {0x5000e, 1};
@@ -899,103 +724,19 @@ static void test_write_refusals(void)
     CHECK(Sm8750RpmhWriteActive(&io, &good, 0, 1, &r) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhWriteActive(&io, &slave, 1, 1, &r) == Sm8750RpmhArgument);
     CHECK(Sm8750RpmhWriteActive(&io, &unaligned, 1, 1, &r) == Sm8750RpmhArgument && m->nsent == 1);
-    free(m);
-}
-
-static void test_lock(void)
-{
-    Rsc *m = rsc_new(3, 16);
-    Sm8750RpmhIo io = rsc_io(m);
-    Sm8750RpmhResult r;
-    uint32_t waits = 0;
-
-    CHECK(Sm8750RpmhDrv2Acquire(&io, 0x1234, &waits) == Sm8750RpmhOk && waits == 0);
-    CHECK(sm8750_rpmh_drv2_owner == 0x1234 && Sm8750RpmhDrv2Owner() == 0x1234);
-    Sm8750RpmhDrv2Release();
-    CHECK(sm8750_rpmh_drv2_owner == 0);
-    CHECK(Sm8750RpmhDrv2Acquire(&io, 0, &waits) == Sm8750RpmhArgument);
-    CHECK(Sm8750RpmhDrv2Acquire(NULL, 1, &waits) == Sm8750RpmhArgument);
-
-    /* Touch holds the lock for 5 ms: the read waits, then runs. The model fails any DRV-2 access made while the lock is not the GPU's. */
-    uint32_t data;
-    CHECK(touch_try_exchange());
-    m->touch_release_at = 5000;
-    CHECK(Sm8750RpmhReadActive(&io, 0x5000c, &data, &r) == Sm8750RpmhOk && r.lock_waits == 500 && m->nsent == 1);
-    CHECK(Sm8750RpmhDrv2Owner() == 0);
-
-    /* Touch never lets go: give up after 2 s without touching DRV-2 or the owner word. */
-    CHECK(touch_try_cas());
-    m->now = 0;
-    m->reads = m->writes = 0;
-    CHECK(Sm8750RpmhReadActive(&io, 0x5000c, &data, &r) == Sm8750RpmhBusy);
-    CHECK(r.step == Sm8750RpmhStepLock && r.lock_waits == Sm8750RpmhLockSteps && m->now == 2000000);
-    CHECK(m->reads == 0 && m->writes == 0 && Sm8750RpmhDrv2Owner() == TouchTag);
-    touch_release();
-    free(m);
-}
-
-/* Real threads: GPU users take the lock through Sm8750RpmhDrv2Acquire (compare-and-swap); touch
- * users with a plain exchange or a compare-and-swap. The critical sections must never overlap. */
-static unsigned in_critical, counter;
-
-static void yield_delay(void *context, unsigned microseconds)
-{
-    (void)context;
-    (void)microseconds;
-    sched_yield();
-}
-
-static void critical(void)
-{
-    CHECK(__atomic_fetch_add(&in_critical, 1, __ATOMIC_RELAXED) == 0);
-    unsigned c = counter;
-    sched_yield();
-    counter = c + 1;
-    CHECK(__atomic_fetch_sub(&in_critical, 1, __ATOMIC_RELAXED) == 1);
-}
-
-static void *gpu_user(void *arg)
-{
-    (void)arg;
-    Sm8750RpmhIo io = {NULL, NULL, NULL, yield_delay};
-    for (unsigned i = 0; i < 1000; i++) {
-        CHECK(Sm8750RpmhDrv2Acquire(&io, Sm8750RpmhLockOwnerGpu, NULL) == Sm8750RpmhOk);
-        critical();
-        Sm8750RpmhDrv2Release();
+    static const int answers[][2] = {{49, Sm8750RpmhTimeout}, {6, Sm8750RpmhBusy}, {5, Sm8750RpmhIoError}};
+    for (unsigned i = 0; i < 3; i++) {
+        m->result = answers[i][0];
+        CHECK(Sm8750RpmhWriteActive(&io, &good, 1, 1, &r) == answers[i][1] && r.step == Sm8750RpmhStepProgram);
     }
-    return NULL;
-}
-
-static void *touch_user(void *arg)
-{
-    int exchange = arg != NULL;
-    for (unsigned i = 0; i < 1000; i++) {
-        while (!(exchange ? touch_try_exchange() : touch_try_cas()))
-            sched_yield();
-        critical();
-        touch_release();
-    }
-    return NULL;
-}
-
-static void test_lock_threads(void)
-{
-    pthread_t t[4];
-    static int exchange = 1;
-    CHECK(!pthread_create(&t[0], NULL, gpu_user, NULL));
-    CHECK(!pthread_create(&t[1], NULL, gpu_user, NULL));
-    CHECK(!pthread_create(&t[2], NULL, touch_user, &exchange));
-    CHECK(!pthread_create(&t[3], NULL, touch_user, NULL));
-    for (unsigned i = 0; i < 4; i++)
-        CHECK(!pthread_join(t[i], NULL));
-    CHECK(counter == 4000 && in_critical == 0 && Sm8750RpmhDrv2Owner() == 0);
+    free(m);
 }
 
 static void check_sent(const Sent *t, unsigned n, uint32_t wait, const uint32_t *addr, const uint32_t *data)
 {
-    CHECK(t->n == n && t->enable == (1u << n) - 1 && t->wait == wait);
+    CHECK(t->n == n && t->wait == wait);
     for (unsigned i = 0; i < n; i++)
-        CHECK(t->msgid[i] == 0x10108 && t->addr[i] == addr[i] && t->data[i] == data[i]);
+        CHECK(t->addr[i] == addr[i] && t->data[i] == data[i]);
 }
 
 /* HLOS rules on everything the host put on apps DRV-2 (ARCHITECTURE 4.3.2): SH0/MC0 valid with
@@ -1026,7 +767,7 @@ static void test_host_policy(void)
     Sm8750RpmhResources res;
     load(&Default);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
-    Rsc *m = rsc_new(3, 16);
+    Rsc *m = rsc_new();
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhHost host;
     static const uint32_t rails_up[2] = {0x30010, 0x30000}, rails_down[2] = {0x30000, 0x30010};
@@ -1074,11 +815,11 @@ static void test_host_policy(void)
     m->nsent = 0;
     Sm8750RpmhHostInit(&host, &io, &res);
     CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostDdr(&host, 4 * DdrKbps[11], DdrKbps[11]));
-    m->complete_ms = -1;
+    m->result = 49;
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhTimeout);
     CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[3], DdrKbps[3]) == Sm8750RpmhTimeout);
     CHECK(host.held == (Sm8750RpmhHeldRails | Sm8750RpmhHeldDdr) && host.ddr_peak == 18597656);
-    m->complete_ms = 1;
+    m->result = 0;
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk && (host.held & Sm8750RpmhHeldCn0));
     CHECK(Sm8750RpmhHostDdr(&host, 4 * DdrKbps[3], DdrKbps[3]) == Sm8750RpmhOk && host.ddr_peak == 5285156);
     CHECK(host.sent == 6 && m->nsent == 6);
@@ -1087,7 +828,7 @@ static void test_host_policy(void)
 
     /* M11 floor adjustment: every DT level as the floor, down and back up. Each change is one
      * TCS, and no floor ever puts valid 0 on SH0/MC0/CN0 or BIT(2) on ACV. */
-    m = rsc_new(3, 16);
+    m = rsc_new();
     io = rsc_io(m);
     Sm8750RpmhHostInit(&host, &io, &res);
     CHECK(!Sm8750RpmhHostRails(&host, 1) && !Sm8750RpmhHostCn0(&host) && !Sm8750RpmhHostDdr(&host, 4 * DdrKbps[11], DdrKbps[11]));
@@ -1101,7 +842,7 @@ static void test_host_policy(void)
     free(m);
 
     /* No LOW_SVS level in a table: refused before anything is sent. */
-    m = rsc_new(3, 16);
+    m = rsc_new();
     io = rsc_io(m);
     Sm8750RpmhResources low = res;
     static const uint16_t lowcx[16] = {0x0, 0x10, 0x30, 0x38};
@@ -1109,7 +850,6 @@ static void test_host_policy(void)
     low.cx.count = 4;
     Sm8750RpmhHostInit(&host, &io, &low);
     CHECK(Sm8750RpmhHostRails(&host, 0) == Sm8750RpmhRange && host.held == 0 && host.sent == 0);
-    CHECK(m->reads == 0 && m->writes == 0);
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk);
     check_sent(&m->sent[0], 2, 3, rails_up, (const uint32_t[]){9, 3});
     CHECK(Sm8750RpmhHostRails(NULL, 1) == Sm8750RpmhArgument && Sm8750RpmhHostCn0(NULL) == Sm8750RpmhArgument);
@@ -1124,7 +864,7 @@ static void test_host_policy(void)
     load(&Default);
     put16(db.snapshot + entry_at(&image, "CN0") + 20, 0);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res) && res.cn0.present && !res.cn0.aux_len);
-    m = rsc_new(3, 16);
+    m = rsc_new();
     io = rsc_io(m);
     Sm8750RpmhHostInit(&host, &io, &res);
     CHECK(Sm8750RpmhHostCn0(&host) == Sm8750RpmhOk);
@@ -1141,7 +881,7 @@ static void test_host_idle(void)
     Sm8750RpmhResources res;
     load(&Default);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
-    Rsc *m = rsc_new(3, 16);
+    Rsc *m = rsc_new();
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhHost host;
     static const uint32_t rails_up[2] = {0x30010, 0x30000}, rails_down[2] = {0x30000, 0x30010};
@@ -1151,7 +891,7 @@ static void test_host_idle(void)
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x1c0, 0x1c0) == Sm8750RpmhOk && m->nsent == 1);
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk);
     check_sent(&m->sent[1], 2, 3, rails_down, (const uint32_t[]){11, 6});
-    CHECK(host.mx_hlvl == 6 && host.cx_hlvl == 11 && host.held == Sm8750RpmhHeldRails && Sm8750RpmhDrv2Owner() == 0);
+    CHECK(host.mx_hlvl == 6 && host.cx_hlvl == 11 && host.held == Sm8750RpmhHeldRails);
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk && m->nsent == 2);
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x180, 0x180) == Sm8750RpmhOk && m->nsent == 2);     /* never raised */
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x1c0, 0x1c0) == Sm8750RpmhOk && m->nsent == 2);     /* no such level: kept */
@@ -1161,9 +901,9 @@ static void test_host_idle(void)
     check_sent(&m->sent[3], 2, 3, rails_down, (const uint32_t[]){7, 4});
     /* A failed send: the levels held stay, and the next call tries again. */
     CHECK(Sm8750RpmhHostRails(&host, 1) == Sm8750RpmhOk && m->nsent == 5);
-    m->complete_ms = -1;
+    m->result = 49;
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhTimeout && host.mx_hlvl == 9 && host.cx_hlvl == 15);
-    m->complete_ms = 1;
+    m->result = 0;
     CHECK(Sm8750RpmhHostRailsIdle(&host, 0x100, 0x100) == Sm8750RpmhOk && host.mx_hlvl == 6 && host.cx_hlvl == 11);
     check_sent(&m->sent[m->nsent - 1], 2, 3, rails_down, (const uint32_t[]){11, 6});
     /* LOW_SVS held (pagani-gpu-rails=0): NOM is above it, nothing goes up. */
@@ -1184,7 +924,7 @@ static void test_host_suspend(void)
     Sm8750RpmhResources res;
     load(&Default);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res));
-    Rsc *m = rsc_new(3, 16);
+    Rsc *m = rsc_new();
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhHost host;
     static const uint32_t rails_up[2] = {0x30010, 0x30000}, rails_down[2] = {0x30000, 0x30010};
@@ -1196,7 +936,7 @@ static void test_host_suspend(void)
     CHECK(m->nsent == 1 && host.mx_hlvl == 9 && host.cx_hlvl == 15);
     CHECK(Sm8750RpmhHostRailsSet(&host, 0, 0) == Sm8750RpmhOk);
     check_sent(&m->sent[1], 2, 3, rails_down, (const uint32_t[]){0, 0});
-    CHECK(host.mx_hlvl == 0 && host.cx_hlvl == 0 && host.held == Sm8750RpmhHeldRails && Sm8750RpmhDrv2Owner() == 0);
+    CHECK(host.mx_hlvl == 0 && host.cx_hlvl == 0 && host.held == Sm8750RpmhHeldRails);
     CHECK(Sm8750RpmhHostRailsSet(&host, 9, 15) == Sm8750RpmhOk);
     check_sent(&m->sent[2], 2, 3, rails_up, (const uint32_t[]){9, 15});
     /* NOM_L1-like levels (mx 6, cx 11) and a mixed change (mx up, cx down): mx first. */
@@ -1205,9 +945,9 @@ static void test_host_suspend(void)
     CHECK(Sm8750RpmhHostRailsSet(&host, 7, 4) == Sm8750RpmhOk);
     check_sent(&m->sent[4], 2, 3, rails_up, (const uint32_t[]){7, 4});
     /* A failed send: the levels held stay, the next call tries again. */
-    m->complete_ms = -1;
+    m->result = 49;
     CHECK(Sm8750RpmhHostRailsSet(&host, 0, 0) == Sm8750RpmhTimeout && host.mx_hlvl == 7 && host.cx_hlvl == 4);
-    m->complete_ms = 1;
+    m->result = 0;
     CHECK(Sm8750RpmhHostRailsSet(&host, 0, 0) == Sm8750RpmhOk && host.mx_hlvl == 0 && host.cx_hlvl == 0);
     check_sent(&m->sent[m->nsent - 1], 2, 3, rails_down, (const uint32_t[]){0, 0});
     CHECK(Sm8750RpmhHostRailsSet(NULL, 0, 0) == Sm8750RpmhArgument);
@@ -1231,7 +971,7 @@ static void test_host_gx(void)
     const Sm8750RpmhArc device_gfx = {0x30050, {0x0, 0x30, 0x40}, 3, 1, 32};         /* the tablet: gfx.lvl 1 as Linux sends */
     CHECK(Sm8750RpmhArcEnableLevel(&device_gfx, &h) == Sm8750RpmhOk && h == 1);
 
-    Rsc *m = rsc_new(3, 16);
+    Rsc *m = rsc_new();
     Sm8750RpmhIo io = rsc_io(m);
     Sm8750RpmhHost host;
     const uint32_t both[2] = {res.gfx.addr, res.gmxc.addr};
@@ -1249,7 +989,7 @@ static void test_host_gx(void)
     no_gmxc.gmxc = 0;
     load(&no_gmxc);
     CHECK(!Sm8750RpmhResourcesParse(&db, &res) && !res.gmxc.present);
-    Rsc *m2 = rsc_new(3, 16);
+    Rsc *m2 = rsc_new();
     Sm8750RpmhIo io2 = rsc_io(m2);
     Sm8750RpmhHostInit(&host, &io2, &res);
     CHECK(Sm8750RpmhHostGx(&host, 1) == Sm8750RpmhOk && host.gmxc_hlvl == 0);
@@ -1267,15 +1007,11 @@ int main(void)
     test_resources();
     test_levels();
     test_encoding();
-    test_tcs_read(2);
-    test_tcs_read(3);
     test_write_refusals();
-    test_lock();
-    test_lock_threads();
     test_host_policy();
     test_host_gx();
     test_host_idle();   /* UniXNU-piano */
     test_host_suspend();
-    puts("PASS: SM8750 RPMh cmd-db lookups, DRV-2 reads, DRV-2 lock and host vote policy");
+    puts("PASS: SM8750 RPMh cmd-db lookups and host vote policy");
     return 0;
 }

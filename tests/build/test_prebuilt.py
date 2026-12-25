@@ -102,7 +102,6 @@ def _populate_synthetic_output(output, build):
         spec = {'name': mod, 'bundle': f'org.erhai.driver.{mod}', 'objects': f'/build/{prefix}/{mod}/objects.json'}
         (output / prefix / f'{mod}.json').write_text(json.dumps(spec) + '\n')
     (output / 'native-kexts/Sm8750UsbHostStackA2.json').write_text('{"name":"Sm8750UsbHostStackA2","bundle":"org.erhai.driver.Sm8750UsbHostStackA2"}\n')
-    (output / 'native-kexts/Sm8750Camera.json.license').write_text('BSD-2-Clause-Patent\n')
 
     # Host APFS tools
     identity = prebuilt['_host_tools_identity']()
@@ -163,7 +162,7 @@ class PrebuiltTests(unittest.TestCase):
 
             # Verify WCN7860 firmware was merged locally from git clone (NOT from tarball) and verified.
             wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
-            for fw in wifi['board']()['firmware']:
+            for fw in wifi['board']()['CONFIG']['wifi']['firmware']:
                 merged = hydrated / 'wifi/install/Library/Firmware/WCN7860' / fw['name']
                 self.assertTrue(merged.is_file())
                 self.assertEqual(hashlib.sha256(merged.read_bytes()).hexdigest(), fw['sha256'])

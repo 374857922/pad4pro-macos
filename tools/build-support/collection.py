@@ -19,16 +19,11 @@ REPO = SUPPORT.parents[1]
 KC_DIR = SUPPORT / 'kc'
 KEEP = REPO / 'kernel/config/desktop-kc-keep.txt'
 XHCI_ABI = REPO / 'drivers/soc/usb/host/tooling/k27/xhci-abi.py'
+BLUETOOTH = REPO / 'drivers/soc/bluetooth/Sm8750Bluetooth.json'
 # The driver build runs in a container that mounts the build directory here and records its object paths under it.
 CONTAINER_BUILD = Path('/build')
-MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay',
-           'SoftwareAES', 'ErhaiBootMailbox', 'Sm8750Gpu', 'Sm8750Video', 'Sm8750Dpu', 'ErhaiButtons',
-           'Sm8750Thermal', 'ErhaiTouch', 'Sm8750Policy', 'Sm8750Dwc3', 'Sm8750Wifi', 'Sm8750WifiEthernet', 'Sm8750AirLink',
-           'Sm8750Bluetooth', 'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'ErhaiPump', 'ErhaiPenCharger',
-           'ErhaiBacklight',
-           'ErhaiKeyboard', 'Sm8750Sensors', 'Sm8750UsbHost', 'Sm8750UsbHostStackA2', 'Sm8750XhciHost', 'Sm8750Torch',
-           'Sm8750Dp', 'Sm8750Camera')
-
+BOARD = runpy.run_path(str(REPO / 'tools/board.py'))
+MODULES = BOARD['MODULES']
 
 TOPCASE = 'com.apple.driver.AppleTopCaseDriverV2'
 MT_DRIVER = 'com.apple.driver.AppleTopCaseHIDEventDriver'
@@ -143,14 +138,15 @@ def readback(path, expected, codeless):
     print(f'{len(collection.entries)} entries and {len(segments)} private segments; all requested bundles present')
 
 
-def load_copyrights(specs, driver_root):
+def load_copyrights(specs, *driver_roots):
     # Local descriptors own bundle attribution, including imported drivers whose
     # code and link descriptors come from upstream. The upstream paths of a tree
     # imported with an ORIGIN.toml hold upstream's descriptors, not local ones.
-    upstream = [origin.parent / path.removeprefix('package/') for origin in driver_root.rglob('ORIGIN.toml')
+    upstream = [origin.parent / path.removeprefix('package/')
+                for driver_root in driver_roots for origin in driver_root.rglob('ORIGIN.toml')
                 for path in tomllib.loads(origin.read_text())['paths']]
     metadata = {}
-    for path in driver_root.rglob('*.json'):
+    for path in (path for driver_root in driver_roots for path in driver_root.rglob('*.json')):
         if any(path.is_relative_to(directory) for directory in upstream):
             continue
         descriptor = json.loads(path.read_text())
@@ -411,7 +407,9 @@ def main():
     keep = KEEP.read_text().split()
     specs = [(build / 'persistent-kexts' if persistent and name == 'NativeUfs' else objects) /
              (name + '.json') for name in MODULES]
-    copyrights = load_copyrights(specs, REPO / 'drivers')
+    if BLUETOOTH.stem not in MODULES:
+        specs.append(BLUETOOTH)
+    copyrights = load_copyrights(specs, REPO / 'drivers', BOARD['DRIVERS'])
     kernel = build / 'builder/out/k27/kernel.macho'
     base = build / 'driver-inputs/desktop_collection.bin'
     local = lambda path: build / Path(path).relative_to(CONTAINER_BUILD)  # noqa: E731
@@ -421,11 +419,17 @@ def main():
         subprocess.run([sys.executable, XHCI_ABI, 'route-ir0', base, routed], check=True)
         normalized = staging / 'desktop_collection.normalized.bin'
         subprocess.run([sys.executable, SUPPORT / 'normalize-bluetooth-codeless.py', routed, normalized], check=True)
-        # The USB profile gates these two IOResources personalities itself.
-        index = MODULES.index('Sm8750Bluetooth')
+        index = next(i for i, path in enumerate(specs) if path.name == BLUETOOTH.name)
         bluetooth = json.loads(specs[index].read_text())
-        del bluetooth['patch_personalities']['com.apple.iokit.IOUSBHostFamily']
-        specs[index] = staging / 'Sm8750Bluetooth.json'
+        if BLUETOOTH.stem not in MODULES:
+            # Its description also keeps Apple's Bluetooth stack from starting without a controller: linked without the driver.
+            for key in ('objects', 'start', 'stop'):
+                del bluetooth[key]
+            bluetooth.update(personalities={}, libraries={k: v for k, v in bluetooth['libraries'].items() if k.startswith('com.apple.')})
+        if 'Sm8750UsbHostStackA2' in MODULES:
+            # The USB profile gates these two IOResources personalities itself.
+            del bluetooth['patch_personalities']['com.apple.iokit.IOUSBHostFamily']
+        specs[index] = staging / BLUETOOTH.name
         specs[index].write_text(json.dumps(bluetooth))
         # Stamp every locally linked descriptor, including codeless bundles.
         identity = runpy.run_path(str(REPO / 'tools/project_identity.py'))

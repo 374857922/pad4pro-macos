@@ -31,13 +31,37 @@ RULE_HELP = (f'  sudo install -m 644 tools/installer/{RULE} /etc/udev/rules.d/\n
 ACCESS_HELP = 'This user cannot open the installer USB serial port. Install the udev rule once, then retry:\n' + RULE_HELP
 MODEM_HELP = ('ModemManager is running and would type AT commands into the installer shell. Install the current\n'
               'udev rule, which keeps it away from the tablet, then retry:\n' + RULE_HELP)
-# Raw bytes per upload command. Each command starts a few processes on the tablet, about a second in all
+# Raw bytes per transfer command. Each command starts a few processes on the tablet, about a second in all
 # for a 200 MB payload at this size, and one piece still crosses a slow link well within the reply timeout.
 CHUNK = 4 << 20
+# How often a piece is asked for before the link counts as broken.
+TRIES = 5
 
 
 def quote(value):
     return shlex.quote(str(value))
+
+
+def progress(verb, before, done, size):
+    """One log line per tenth of a transfer."""
+    if done * 10 // size > before * 10 // size:
+        print(f'SERIAL {verb} {done * 100 // size}% ({done} of {size} bytes)', flush=True)
+
+
+def intact(ask, size, what):
+    """The SIZE bytes, at most CHUNK, that the command run by ASK() read on the tablet and piped into gzip and base64.
+    gzip's CRC and the size show a reply that lost bytes on the way, and only that one is asked for again."""
+    for _ in range(TRIES):
+        encoded = ask()
+        try:
+            data = gzip.decompress(base64.b64decode(encoded))
+            if len(data) == size:
+                return data
+            error = f'{len(data)} bytes instead of {size}'
+        except (binascii.Error, EOFError, OSError, zlib.error) as damage:
+            error = damage
+        print(f'SERIAL {what}: damaged reply ({error})', flush=True)
+    raise RuntimeError(f'{what} failed {TRIES} times: {error}')
 
 
 def preflight():
@@ -205,15 +229,19 @@ class Serial:
             output += line + b'\n'
 
     def download(self, remote, local):
-        """Copy a tablet file or partition to the host, compressed on the tablet: partitions are mostly
-        padding and payloads mostly compressible, so a few times less crosses the line."""
-        encoded = self.run(f'gzip -c <{quote(remote)} | base64', timeout=600, label=f'download {remote} -> {local}')
-        try:
-            data = gzip.decompress(base64.b64decode(encoded))
-        except (binascii.Error, EOFError, OSError, zlib.error) as error:
-            raise RuntimeError(f'Download of {remote} failed: {error}') from None
+        """Copy a tablet file or partition to the host in CHUNK pieces, one command each as in upload: a single reply for a
+        whole partition is a stream of tens of seconds, and one byte lost in it costs all of it. The caller checks the
+        whole file's digest on the tablet."""
+        size = int(self.run(f'wc -c <{quote(remote)}', quiet=True))
+        print(f'SERIAL download {remote} -> {local} ({size} bytes)', flush=True)
         with Path(local).open('xb') as stream:
-            stream.write(data)
+            for start in range(0, size, CHUNK):
+                # A sysfs file gives at most a page per read, so dd counts pages.
+                command = (f'dd if={quote(remote)} bs=4096 skip={start // 4096} count={CHUNK // 4096} 2>/dev/null | '
+                           'gzip | base64')
+                done = stream.write(intact(lambda: self.run(command, quiet=True), min(CHUNK, size - start),
+                                           f'Download of {remote} at byte {start}'))
+                progress('download', start, start + done, size)
             stream.flush()
             os.fsync(stream.fileno())
 
@@ -225,16 +253,14 @@ class Serial:
         size = Path(local).stat().st_size
         print(f'SERIAL upload {local} -> {remote} ({size} bytes)', flush=True)
         self.run(f': > {quote(remote)}', quiet=True)
-        sent = shown = 0
+        sent = 0
         with Path(local).open('rb') as stream:
             while chunk := stream.read(CHUNK):
                 text = base64.b64encode(gzip.compress(chunk, compresslevel=1, mtime=0)) + b'\n'
                 self.run(f"printf 'READY\\n'; head -c {len(text)} | base64 -d | gunzip -c >> {quote(remote)}",
                          data=text, quiet=True)
                 sent += len(chunk)
-                if sent * 10 // size > shown:
-                    shown = sent * 10 // size
-                    print(f'SERIAL upload {sent * 100 // size}% ({sent} of {size} bytes)', flush=True)
+                progress('upload', sent - len(chunk), sent, size)
 
     def reboot_bootloader(self):
         # ACK before reboot; do not require a reply over a disappearing USB link.

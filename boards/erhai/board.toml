@@ -1,4 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# The project's repository, which also names its directory on the installed system, and the product's Chinese name; the English one is
+# [adt.product.string] product-name.
+[project]
+name = "onepluspad-2pro-macos"
+product_zh = "一加平板 2 Pro"
+
 # Mac17,11 identity for the mac17j collection; board hardware comes from erhai.dts.
 [payload.adt]
 chip_id = "6050"
@@ -66,10 +72,11 @@ sub-product-type = "Mac17,11"
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
 [usb.host]
-# SBU switch on i2c3, supplied by L15B. Orientation comes from PMIC GLINK.
-sbu_mux = "qcom,wcd9395-usbss"
-sbu_i2c_bus = 3
+# SBU and D+/D- switch (qcom,wcd9395-usbss) on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B.
 sbu_i2c_address = 0x0e
+sbu_i2c_pins = [44, 45]
+# The PMIC's orientation output, high for the reverse (Linux sm8750-erhai.dts pmic-glink orientation-gpios).
+orientation_gpio = 61
 # PMIC SDAM2 ([boot.stage0] sdam_ppid): the host hand-off's 4-byte trace across a reset (Sm8750UsbHost HostTrace.h).
 # 0x72..0x75: inside Linux's nvmem window 0x40..0x7f, after the boot-stage marker and before the stock alarm_log at 0x76.
 trace_sdam_offset = 0x72
@@ -83,8 +90,10 @@ model = "CSOT XN242"
 chromaticity = { red = [0.680, 0.320], green = [0.265, 0.690], blue = [0.150, 0.060], white = [0.3127, 0.3290] }
 # Linux panel-novatek-nt36536.c, csot_xn242_desc.
 size_mm = [274, 193]
-# Linux panel-novatek-nt36536.c, csot_xn242_modes: 1696 pixels a DSI link, two links, by 2400.
+# Linux panel-novatek-nt36536.c, csot_xn242_modes: 1696 pixels a DSI link, two links, by 2400. MIPI_DSI_MODE_VIDEO.
 active = [3392, 2400]
+links = 2
+mode = "video"
 # Linux panel-novatek-nt36536.c, csot_xn242_dsc_cfg: DSC 1.2, bits per component, compressed bits per pixel, the slice
 # (width, height) and slices a DSI link, block prediction. The panel's decoder takes these from its own on-commands (the vendor
 # 0x91 block), never from a DCS PPS.
@@ -110,10 +119,18 @@ on_commands = [
   [0x91, 0x89, 0xa8, 0x00, 0x14, 0xd2, 0x00, 0x00, 0x00, 0x02, 0x38, 0x00, 0x0b, 0x05, 0x7a, 0x03, 0x37], [0x92, 0x10, 0xe0],
 ]
 
+# OnePlus dsi_panel_XN242_P_D_A0024_dsc_vid.dtsi: qcom,dsi-supported-dfps-list and its hfp, hpw, hbp, vfp, vpw and vbp lists, front
+# porch, sync and back porch here. Every mode runs on the link clock of qcom,mdss-dsi-panel-clockrate (1362553947), and the panel is
+# told nothing. The boot loader starts the first one, which macOS prefers.
 [[display.panel.modes]]
 hz = 120
 horizontal_per_link = [50, 32, 64]
 vertical = [26, 2, 230]
+
+[[display.panel.modes]]
+hz = 144
+horizontal_per_link = [34, 16, 20]
+vertical = [26, 2, 52]
 
 [[display.panel.modes]]
 hz = 90
@@ -146,6 +163,10 @@ sleep_in_ms = 65
 vendor_id = 0x610
 product_id = 0x8750
 scales_percent = [150, 175, 200, 225, 250]
+
+# The DisplayPort output of the USB-C port. The panel has mixers 0 to 3 with their DSPPs.
+[display.external]
+mixers = [4, 5]
 
 # Linux sm8750-erhai.dts pinctrl@f100000: gpio-reserved-ranges = <36 4>, <74 1>;
 # GPIO48..51 are HLOS Touch SPI4 (MISO, MOSI, CLK, CS), not TrustZone-reserved.
@@ -322,6 +343,32 @@ otg_boost_ma = 1250
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
+[power.cell]
+# Stock oplus-chg-erhai-common.dtsi of the domestic projects 24926 and 24924 (OnePlusOSS cc463675855a), oplus,comm unless
+# named; the fields are drivers/soc/power/ChargeBoard.h's. Temperatures in 0.1 C, rows by temperature region.
+series = 1
+capacity_mah = 12140  # oplus-chg-qbg.dtsi oplus,batt_capacity_mah
+temp_bounds = [-100, 0, 50, 120, 160, 350, 450, 530]
+fv_mv = [4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130]
+full_mv = [4440, 4440, 4440, 4440, 4440, 4440, 4420, 4080, 4080]  # sw-fv-mv
+recharge_mv = [0, 4190, 4290, 4390, 4390, 4390, 4370, 4030, 0]  # wired-vbatdet-mv
+full_ma = 597  # iterm-ma
+full_count = 5  # sw_check_full_cnt is not set: the driver's default
+# The non-standard battery: non-standard-fv-mv, -sw-fv-mv, -vbatdet-mv, -ibatmax-ma.
+unqualified_fv_mv = 3980
+unqualified_full_mv = 3930
+unqualified_recharge_mv = 3680
+unqualified_ma = 500
+overvoltage_mv = 4600  # vbatt-ov-thr-mv
+aged_cycles = [400, 800]  # dec-vol-cc-full-thr and dec-vol-fv-full-mv: 20 mV up to 800, 40 mV from there on
+aged_drop_mv = [20, 40]
+ffc_temp_bounds = [120, 210, 350, 440]
+ffc_skip_mv = 4485  # full-pre-ffc-mv
+ffc_fv_mv = 4630  # wired-ffc-fv-mv, then fcc, fcc-cutoff mV and mA: both steps, by the three FFC regions
+ffc_ma = [1500, 1000]
+ffc_full_mv = [[4540, 4540, 4540], [4540, 4540, 4540]]
+ffc_full_ma = [1300, 900]
+
 [power.pump]
 # Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
 # i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt
@@ -331,9 +378,6 @@ address = 0x6f
 primary_pins = [206, 207]
 secondary_pins = [68, 69]
 irq_gpio = 163
-# The D+/D- switch (WCD939x USB subsystem) on i2c3 (gpio44/45, qup1_se3); its address is
-# [usb.host] sbu_i2c_address.
-usbss_pins = [44, 45]
 # Both pump nodes: southchip,battery-overvoltage-microvolt and southchip,input-overcurrent-microamp.
 battery_overvoltage_uv = 4850000
 input_overcurrent_ua = 4500000
@@ -479,6 +523,13 @@ gpio_ppid = 0x18d
 gpio_vol_down_bit = 0x01
 gpio_vol_up_bit = 0x00
 
+[touch]
+# Linux sm8750-erhai.dts nt36536@0: the SE4 pins (MISO, MOSI, CLK, CS), driven as GPIO, spi-max-frequency and the interrupt.
+tlmm = 0x0f100000
+spi_pins = [48, 49, 50, 51]
+irq = 162
+spi_max_hz = 12000000
+
 [rtc]
 # Linux sm8750-erhai.dts: pmk8550_sdam_2 rtc-offset@bc.
 sdam_offset = 0xbc
@@ -492,7 +543,7 @@ sdam_offset = 0xbc
 # 0xf6 after the last of those.
 cause_record = true
 # The panic string and the console before it, kept across the reset (erhai-panic-record, osfmk/arm64/erhai_panic_record.h): 0x1f800
-# bytes from this offset of pins/firmware.lock.toml's ramoops_base, Linux's ramoops dmesg zone 1 (record-size 0x20000) past
+# bytes from this offset of [boot.firmware] ramoops_base, Linux's ramoops dmesg zone 1 (record-size 0x20000) past
 # the 12-byte header Linux rewrites. Linux writes zone 1's data only on a second oops in one boot; the boot chain's own writes
 # stay in the console zone.
 panic_record_offset = 0x20100
@@ -613,9 +664,10 @@ render_reserve_mib = 1536
 # 512 GB stock geometry; prepare-dualboot.py at the installer source pin. Where super ends, and userdata starts, is the
 # model's ([[variants]]). Existing userdata is deliberately not moved to a new alignment.
 [installer]
-disk = "/dev/sda"
+disk = "/dev/disk/internal"   # boot/installer/init links it to the disk with super
 sector_bytes = 4096
 disk_sectors = 124196864
+other_disk_sectors = [60817408]   # the 256 GB models
 last_usable_lba = 124196858
 alignment_bytes = 8388608
 android_gib = 16
@@ -740,11 +792,11 @@ super_last_lba = 3617585
 
 # Community port, not verified by the maintainer: super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
 # DEVICE_AUDIT.md 3.2). Every other board parameter and the stock firmware the build carries match the OPD2413 (its
-# HARDWARE_DIFF.md 1 and 2).
+# HARDWARE_DIFF.md 1 and 2). Some OPD2413 carry this partition table, so its project IDs are accepted here too.
 [[variants]]
 name = "opd2409"
 product = "OPPO Pad 4 Pro"
-project_ids = ["24924"]
+project_ids = ["24924", "24926", "24976"]
 super_last_lba = 3643623
 
 # Community port, not verified by the maintainer: super from OPD2415_EDL.zip IMAGES/rawprogram0.xml, confirmed on the
@@ -763,6 +815,9 @@ size = 125264
 sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
 
 [boot]
+# The pin of pins/kernel-build.lock.toml with the device tree a no-Android boot image gives the bootloader, in an Android v2
+# header. A board without this key gets a v4 header and no device tree: its bootloader uses the one in flash.
+device_tree = "linux_boot"
 # The SoCs this board exists with, as (SMEM SoC id, revision): the root qcom,msm-id every erhai overlay of the stock dtbo has.
 # 0x26a SM8750, 0x27f SM8750P; bit 24 marks the part with the alternative thermal profile.
 socs = [[0x27f, 0x10000], [0x27f, 0x20000], [0x100027f, 0x10000], [0x100027f, 0x20000],
@@ -796,6 +851,17 @@ boot_bytes = 0x6000000
 # Stock Erhai ABL /chosen/bootargs tokens for off-mode charging and recovery.
 charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
 recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]
+
+[boot.firmware]
+# Where ABL loads the UEFI image (firmware/erhai/uefi-erhai.patch is built for it) and its size.
+base = 0xA7000000
+size = 0x2A8000
+# The ramoops region of erhai.dts, and the console record in it.
+ramoops_base = 0xAFFF00000
+console_offset = 0xA0000
+console_size = 0x40000
+# SecParti.cfg of the vendor firmware, as the stock UEFI holds it.
+secpart_sha256 = "6970a330bd67203e7d6c05046ad5bf2f2f5e15cb239bfbbe0f33a556339d1c5e"
 
 [boot.menu]
 # Linux pmk8550.dtsi: nvmem-reboot-mode cell pmk8550_sdam_2 (SID 0, 0x7100) reboot-reason@48,

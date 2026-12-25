@@ -179,10 +179,11 @@ def mark(disk, boot_a, keep):
     return True
 
 
-def keep_on_esp(shell, esp_device, sector, copies):
-    """Save the sectors of COPIES on the ESP, each run in a file named after its first sector, and read them back."""
-    shell.run(f'blockdev --setrw {CFG["disk"]} && mkdir -p {ESP_MOUNT} && mount -t vfat -o rw {esp_device} {ESP_MOUNT}',
-              quiet=True)
+def keep_on_esp(shell, esp_device, disk, sector, copies):
+    """Save the sectors of COPIES on the ESP, each run in a file named after its first sector, and read them back. DISK, which
+    they are from, is opened to writes with the ESP's: an environment may start with every disk read-only."""
+    shell.run(f'blockdev --setrw {disk} && blockdev --setrw {CFG["disk"]} && mkdir -p {ESP_MOUNT} && '
+              f'mount -t vfat -o rw {esp_device} {ESP_MOUNT}', quiet=True)
     try:
         directory = shell.path(ESP_MOUNT) / SAVED
         directory.mkdir(parents=True, exist_ok=True)
@@ -208,7 +209,7 @@ def mark_live(shell, esp_device):
     first, count = (int((node / key).read_text()) * 512 // sector for key in ('start', 'size'))
     with closing(Disk(shell.path('/dev/' + name), sector)) as disk:
         return mark(disk, (int(uevent['PARTN']), first, first + count - 1),
-                    lambda copies: keep_on_esp(shell, esp_device, sector, copies))
+                    lambda copies: keep_on_esp(shell, esp_device, '/dev/' + name, sector, copies))
 
 
 def request(channel, esp_device):

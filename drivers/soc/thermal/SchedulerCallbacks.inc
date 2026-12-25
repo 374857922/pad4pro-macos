@@ -118,21 +118,16 @@ void stateUpdate(perfcontrol_event event, uint32_t cpu, uint64_t timestamp, uint
     if (event == QUANTUM_EXPIRY && threadLoad(thread))
         updateFrequency(event, cpu, timestamp, nullptr, nullptr, false, 0);
 }
-void boostInputNow() {
-    CallbackScope scope;
-    if (!scope.admitted ||
-        !__atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&cpuMode, __ATOMIC_RELAXED) != 2) return;
-    const uint64_t duration = __atomic_load_n(&schedState.inputBoostDurationAbs, __ATOMIC_RELAXED);
-    if (!duration) return;
-    const uint64_t now = mach_absolute_time();
-    tracker.boostInput(now, duration);
-    __atomic_fetch_add(&schedState.inputBoosts, 1u, __ATOMIC_RELAXED);
+bool governing(const CallbackScope &scope) {
+    return scope.admitted && __atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&cpuMode, __ATOMIC_RELAXED) == 2;
+}
+void raiseToBoost(uint64_t now) {
     for (unsigned d = 0; d < 2; ++d) {
         const auto &dom = schedState.domains[d];
         if (!dom.count || !schedState.fcSet[d].ready() || !schedState.fcLock[d]) continue;
         auto &ds = schedState.sched[d];
-        const unsigned target = ds.clampLevel(scmi::slowestAtLeast(dom, governor::inputBoostTargetKhz(d)));
+        const unsigned target = ds.clampLevel(scmi::slowestAtLeast(dom, governor::boostTargetKhz(d)));
         if (target <= __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED)) continue;
         if (!ds.shouldUpdate(now)) continue;
         FcGuard guard(schedState.fcLock[d]);
@@ -147,6 +142,21 @@ void boostInputNow() {
             __atomic_fetch_add(&schedState.levelChanges[d], 1u, __ATOMIC_RELAXED);
         }
     }
+}
+void boostInputNow() {
+    CallbackScope scope;
+    const uint64_t duration = __atomic_load_n(&schedState.inputBoostDurationAbs, __ATOMIC_RELAXED);
+    if (!governing(scope) || !duration) return;
+    const uint64_t now = mach_absolute_time();
+    tracker.boostInput(now, duration);
+    __atomic_fetch_add(&schedState.inputBoosts, 1u, __ATOMIC_RELAXED);
+    raiseToBoost(now);
+}
+// The next context switches lower the clock again.
+void boostStorage(bool busy) {
+    CallbackScope scope;
+    __atomic_store_n(&tracker.storageBusy, busy, __ATOMIC_RELEASE);
+    if (busy && governing(scope)) raiseToBoost(mach_absolute_time());
 }
 struct sched_perfcontrol_callbacks callbacks;
 

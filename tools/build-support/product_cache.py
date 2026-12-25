@@ -387,24 +387,37 @@ def prune(cache_root, keep=DEFAULT_KEEP):
 
 
 @functools.cache
-def _sources():
-    listing = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+def _sources(root):
+    listing = subprocess.run(['git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
                              check=True, stdout=subprocess.PIPE).stdout
     # Ordered by path components, as Path objects sort.
     return sorted({os.fsdecode(name) for name in listing.split(b'\0') if name}, key=lambda name: name.split('/'))
 
 
+# What git tracks for people and for the host tests; no build reads it.
+UNBUILT = ('.md', '.license')
+
+
+def built(name):
+    """Whether a build may read the repository file name. The keys of the products and the release's own checks go by
+    this one rule, so that an edited README rebuilds nothing and keeps a release's prebuilt archives usable."""
+    return 'tests' not in name.split('/')[:-1] and not name.endswith(UNBUILT)
+
+
 def sources(directory, pattern='*', recursive=True):
-    """The files under directory that git tracks or would track, ordered as sorted(directory.rglob(pattern)).
-    A file git ignores, such as a host-test output, is not a source: counted in a key, it would make a clone that
-    ran the host tests refuse the prebuilt release of its own commit."""
-    prefix = Path(directory).relative_to(ROOT).as_posix() + '/'
+    """The files under directory that a build may read, ordered as sorted(directory.rglob(pattern)); a pattern that is a
+    file's own name takes it whatever its kind. A file git ignores, such as a host-test output, is not a source:
+    counted in a key, it would make a clone that ran the host tests refuse the prebuilt release of its own commit."""
+    directory = Path(directory)
+    root = ROOT if directory.is_relative_to(ROOT) else directory   # a directory of an external board lists itself
+    prefix = '' if root == directory else directory.relative_to(root).as_posix() + '/'
     found = []
-    for name in _sources():
+    for name in _sources(root):
         rest = name[len(prefix):]
-        if (name.startswith(prefix) and (recursive or '/' not in rest)
-                and fnmatch.fnmatchcase(rest.rpartition('/')[2], pattern) and (ROOT / name).is_file()):
-            found.append(ROOT / name)
+        base = rest.rpartition('/')[2]
+        if (name.startswith(prefix) and (recursive or '/' not in rest) and (built(name) or base == pattern)
+                and fnmatch.fnmatchcase(base, pattern) and (root / name).is_file()):
+            found.append(root / name)
     return found
 
 
@@ -414,6 +427,6 @@ def hash_paths(state, repo, paths):
         path = Path(path)
         items = [path] if path.is_file() else sources(path)
         for item in items:
-            relative = item.relative_to(repo).as_posix()
+            relative = os.path.relpath(item, repo)
             state.update(relative.encode() + b'\0' + item.read_bytes() + b'\0')
     return state

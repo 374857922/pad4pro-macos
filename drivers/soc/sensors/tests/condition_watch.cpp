@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host unit tests for Sm8750Sensors/SensorsWatch.h:
-// verifies NativeGopDisplay Follow integration, ErhaiKeyboard gIOFirstPublishNotification + CAS,
+// verifies NativeGopDisplay Follow integration, the board keyboard's gIOFirstPublishNotification + CAS,
 // interest registration, and filtering of erhai-keyboard-hall vs erhai-keyboard-attached.
 #include "SensorsWatch.h"
 #include <assert.h>
@@ -59,12 +59,12 @@ testDisplayAndKeyboardNotifications()
   assert(h.watch.displayState() == sm8750display::kOn);
   assert(h.wakes == wakesAfterPanel + 1);
 
-  // Late ErhaiKeyboard claimed once via gIOFirstPublishNotification and interest registered.
-  auto *kb = new IOService("ErhaiKeyboard");
+  // Late keyboard claimed once via gIOFirstPublishNotification and interest registered.
+  auto *kb = new IOService(SM8750_KEYBOARD_SERVICE);
   kb->setProp("CoverConnected", new OSBoolean(true));
   host_iokit::publishService(kb);
   assert(h.watch.keyboard() == kb && h.watch.keyboardInterested());
-  assert(h.found.size() == 2 && h.found[1].first == "ErhaiKeyboard" && h.found[1].second);
+  assert(h.found.size() == 2 && h.found[1].first == SM8750_KEYBOARD_SERVICE && h.found[1].second);
   const int wakesAfterKb = h.wakes;
   assert(wakesAfterKb == wakesAfterPanel + 2);
 
@@ -75,8 +75,8 @@ testDisplayAndKeyboardNotifications()
   kb->messagePropertyChange("erhai-keyboard-attached");
   assert(h.wakes == wakesAfterKb + 1);
 
-  // A second ErhaiKeyboard instance is rejected by CAS without leaking or re-logging.
-  auto *kb2 = new IOService("ErhaiKeyboard");
+  // A second keyboard instance is rejected by CAS without leaking or re-logging.
+  auto *kb2 = new IOService(SM8750_KEYBOARD_SERVICE);
   host_iokit::publishService(kb2);
   assert(h.watch.keyboard() == kb && h.found.size() == 2);
   assert(kb2->interestCount() == 0 && kb2->retainCount() == 1);
@@ -100,7 +100,7 @@ testAlreadyPublishedServicesAndMessageFilter()
   auto *panel = new IOService("NativeGopDisplay");
   panel->setProp(sm8750display::kMessagesKey, new OSBoolean(true));
   panel->setProp(sm8750display::kPowerKey, new OSBoolean(true));
-  auto *kb = new IOService("ErhaiKeyboard");
+  auto *kb = new IOService(SM8750_KEYBOARD_SERVICE);
   host_iokit::publishService(panel);
   host_iokit::publishService(kb);
 
@@ -109,7 +109,7 @@ testAlreadyPublishedServicesAndMessageFilter()
   assert(h.watch.startKeyboard(&SensorHarness::onWake, &SensorHarness::onFound, &h));
   assert(h.found.size() == 2);
   assert(h.found[0].first == "NativeGopDisplay" && h.found[0].second);
-  assert(h.found[1].first == "ErhaiKeyboard" && h.found[1].second);
+  assert(h.found[1].first == SM8750_KEYBOARD_SERVICE && h.found[1].second);
   assert(h.watch.displayState() == sm8750display::kOn && h.watch.keyboard() == kb);
 
   h.watch.stop();

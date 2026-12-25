@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # The host tests: tools/pr-check runs, at each commit of a pull request, every test whose paths (repository-relative
-# prefixes) the commit changes. "run" is a shell command run from the repository root with bash -e -o pipefail;
-# $OUT is a fresh empty directory. "needs" names environment variables the test reads, each one of the inputs
-# INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it keeps under
-# ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is set by a host
-# that has it, and elsewhere the test is skipped with a NOTE.
+# prefixes; a document only by its full name) the commit changes. "run" is a shell command run from the repository
+# root with bash -e -o pipefail; $OUT is a fresh empty directory. "needs" names environment variables the test reads,
+# each one of the inputs INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it
+# keeps under ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is
+# set by a host that has it, and elsewhere the test is skipped with a NOTE.
+# Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # llvm and Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev
@@ -75,33 +76,33 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "touch-stylus"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/TouchRotation.h"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "touch-native"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
+paths = ["drivers/board/erhai/touch/", "drivers/common/touch/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/include -I"$OUT" drivers/board/erhai/touch/tests/native-touch.cpp -o "$OUT/t"
+python3 drivers/common/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/touch -Idrivers/common/include -I"$OUT" drivers/board/erhai/touch/tests/native-touch.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "touch-irq"
-paths = ["drivers/board/erhai/touch/", "drivers/common/tlmm/", "drivers/common/irq/", "boards/erhai/board.toml"]
+paths = ["drivers/board/erhai/touch/", "drivers/common/touch/board-header.py", "drivers/common/tlmm/", "drivers/common/irq/", "boards/erhai/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
+python3 drivers/common/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/tlmm -Idrivers/common/irq -I"$OUT" drivers/board/erhai/touch/tests/irq.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "input-buttons"
-paths = ["drivers/board/erhai/input/", "drivers/common/include/", "boards/erhai/board.toml"]
+paths = ["drivers/soc/input/", "drivers/common/include/", "boards/erhai/board.toml"]
 run = '''
 python3 -c 'import tomllib, sys; print("#pragma once"); [print(f"#define ERHAI_INPUT_{k.upper()} {v:#x}u") for k, v in tomllib.load(open(sys.argv[1], "rb"))["input"].items()]' boards/erhai/board.toml > "$OUT/ErhaiInputBoard.h"
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" drivers/board/erhai/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/input/ErhaiButtons -Idrivers/common/include -Idrivers/common/irq -I"$OUT" drivers/soc/input/ErhaiButtons/tests/buttons_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -112,26 +113,44 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "touch-wake"
-paths = ["drivers/board/erhai/touch/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/wake.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/touch/", "drivers/common/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/touch drivers/board/erhai/touch/tests/wake.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "touch-display-sync"
-paths = ["drivers/board/erhai/touch/", "drivers/common/include/Sm8750DisplayFollow.h", "drivers/common/include/tests/display_follow_fixture.h", "boards/erhai/board.toml"]
+paths = ["drivers/common/touch/", "drivers/common/include/Sm8750DisplayFollow.h", "drivers/common/include/tests/display_follow_fixture.h", "boards/erhai/board.toml"]
 run = '''
-python3 drivers/board/erhai/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
+python3 drivers/common/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
 mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++"
 for h in IOKit/IOLib.h IOKit/IOLocks.h IOKit/IOMessage.h IOKit/IONotifier.h IOKit/IOService.h libkern/c++/OSBoolean.h libkern/c++/OSNumber.h libkern/c++/OSString.h; do
   echo '#include "display_follow_fixture.h"' > "$OUT/host/$h"
 done
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$OUT" -Idrivers/common/include/tests -Idrivers/common/include -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/display-sync.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$OUT" -Idrivers/common/include/tests -Idrivers/common/include -Idrivers/common/touch drivers/common/touch/tests/display-sync.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "touch-screen"
+paths = ["drivers/common/touch/", "drivers/common/include/tests/display_follow_fixture.h", "boards/erhai/board.toml"]
+run = '''
+python3 drivers/common/touch/board-header.py boards/erhai/board.toml "$OUT/TouchBoard.h"
+mkdir -p "$OUT/host/IOKit/hid" "$OUT/host/libkern/c++"
+for h in IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h IOKit/IOLocks.h IOKit/IONotifier.h IOKit/IOService.h IOKit/hid/IOHIDDevice.h libkern/c++/OSString.h; do
+  echo '#include "hid_device_fixture.h"' > "$OUT/host/$h"
+done
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$OUT" -Idrivers/common/include/tests -Idrivers/common/touch/tests -Idrivers/common/touch drivers/common/touch/tests/screen.cpp drivers/common/touch/TouchScreen.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "touch-spi-timing"
-paths = ["drivers/board/erhai/touch/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/spi-timing.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/common/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/touch drivers/common/touch/tests/spi-timing.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "touch-protocol"
+paths = ["drivers/board/erhai/touch/", "drivers/common/touch/"]
+run = "cc -std=c17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/touch -Idrivers/board/erhai/touch drivers/board/erhai/touch/tests/protocol.c -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "erhai-backlight"
@@ -249,7 +268,7 @@ run = "python3 drivers/soc/wifi/tests/model_firmware.py"
 
 [[test]]
 name = "wifi-datapath"
-paths = ["drivers/soc/wifi/"]
+paths = ["drivers/soc/wifi/", "drivers/common/include/"]
 run = '''
 python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
 wifi=drivers/soc/wifi/Sm8750Wifi
@@ -260,8 +279,8 @@ for test in drivers/soc/wifi/tests/datapath.cpp drivers/soc/wifi/tests/he.cpp \
             "$wifi/tests/ba_host.cpp" "$wifi/tests/apple80211_host.cpp" \
             "$wifi/tests/pmf_sae_host.cpp" "$wifi/tests/profile_host.cpp" \
             "$wifi/tests/user_control_host.cpp" "$wifi/tests/irq_host.cpp" "$wifi/tests/awdl_radio_host.cpp" \
-            "$wifi/tests/awdl_bridge_host.cpp"; do
-  c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$wifi" -Idrivers/soc/wifi/include "$test" -o "$OUT/t"
+            "$wifi/tests/awdl_bridge_host.cpp" "$wifi/tests/iouc_host.cpp" "$wifi/tests/wifi_host.cpp"; do
+  c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$wifi" -Idrivers/soc/wifi/include -Idrivers/common/include "$test" -o "$OUT/t"
   "$OUT/t"
 done
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$wifi" -c "$wifi/WifiQrtr.c" -o "$OUT/WifiQrtr.o"
@@ -314,7 +333,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "audio-output-volume"
-paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio-output/compile.py"]
+paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/Sm8750Audio/AudioLevelDictionary.h", "drivers/soc/audio-output/compile.py"]
 run = '''
 ! grep -q 'int(vol)/100' drivers/soc/audio/ErhaiAudio.cpp || exit 1
 grep -q 'erhai_output_volume_q15' drivers/soc/audio/ErhaiAudio.cpp
@@ -404,35 +423,46 @@ c++ -std=c++17 $F drivers/soc/audio/tests/recovery.cpp "$OUT/AudioSequence.o" "$
 '''
 
 [[test]]
+name = "audio-playback"
+paths = ["drivers/soc/audio/", "boards/erhai/board.toml"]
+run = '''
+python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+F="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -Idrivers/soc/audio/Sm8750Audio -I$OUT"
+for f in AudioSequence Sm8750AudioReach Sm8750Gpr; do cc -std=c11 $F -c "drivers/soc/audio/Sm8750Audio/$f.c" -o "$OUT/$f.o"; done
+c++ -std=c++17 $F drivers/soc/audio/tests/playback.cpp "$OUT/AudioSequence.o" "$OUT/Sm8750AudioReach.o" "$OUT/Sm8750Gpr.o" -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "dp-d0"
 paths = ["drivers/soc/dp/"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "dp-d6-handoff"
-paths = ["drivers/soc/dp/"]
+paths = ["drivers/soc/dp/", "drivers/soc/usb/host/Sm8750UsbHost/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/host/board-header.py", "drivers/common/include/Sm8750DpClient.h", "drivers/common/include/Sm8750DpuOutput.h"]
 run = '''
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
+python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
+python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include \
+  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -I"$OUT" drivers/soc/dp/tests/dp_d6_handoff_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
 [[test]]
 name = "dp-edid-aux-stress"
-paths = ["drivers/soc/dp/"]
+paths = ["drivers/soc/dp/", "drivers/soc/usb/host/Sm8750UsbHost/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/host/board-header.py"]
 run = '''
 python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
-c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
+python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -Idrivers/common/include \
+  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -I"$OUT" drivers/soc/dp/tests/dp_edid_aux_stress_host.cpp -o "$OUT/t"
 "$OUT/t"
 '''
-
-[[test]]
-name = "dp-wcd-port"
-paths = ["drivers/soc/dp/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/wcd_port.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "gpu-sm8750-power"
@@ -441,15 +471,15 @@ run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 
 [[test]]
 name = "gpu-sm8750-rpmh"
-paths = ["drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.", "drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_rpmh.c"]
-run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_rpmh.c drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.c -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.", "drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_rpmh.c", "drivers/common/rpmh/"]
+run = "cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/common/rpmh drivers/soc/gpu/Sm8750Gpu/adreno830/tests/test_sm8750_rpmh.c drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.c -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "gpu-bin-selection"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "drivers/board/erhai/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu -Idrivers/common/include drivers/soc/gpu/tests/bin-selection.c "$a/platform/sm8750/Sm8750SocInfo.c" -o "$OUT/t"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu -Idrivers/board/erhai/gpu -Idrivers/common/include drivers/soc/gpu/tests/bin-selection.c "$a/platform/sm8750/Sm8750SocInfo.c" -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -462,7 +492,7 @@ mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++" "$OUT/obj"
 for h in IOKit/{IOTypes,IOReturn,IOLib,IOBufferMemoryDescriptor}.h libkern/c++/OSObject.h; do echo '#include "GpuHost.h"' > "$OUT/host/$h"; done
 flags="-O1 -DADRENO830_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/soc/gpu -I$g -I$g/core -I$g/adreno830 -I$g/adreno830/tests -I$g/kits/ArmSmmu4K -I$g/kits/AdrenoPM4"
 for f in "$g"/kits/ArmSmmu4K/*.c "$g/kits/AdrenoPM4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
-for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$g"/adreno830/NativeAdreno{Ring,SmmuContext}.cpp; do
+for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$g"/adreno830/{A830Rings,NativeAdrenoRing,NativeAdrenoSmmuContext}.cpp; do
   c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
 c++ -std=c++23 $flags -c "$g/adreno830/tests/A830HostSched.cpp" -o "$OUT/obj/A830HostSched.o"
@@ -472,13 +502,13 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 
 [[test]]
 name = "gpu-bandwidth-votes"
-paths = ["drivers/soc/gpu/", "drivers/common/include/Sm8750Bandwidth.h"]
+paths = ["drivers/soc/gpu/", "drivers/common/include/Sm8750Bandwidth.h", "drivers/common/rpmh/"]
 run = '''
 g=drivers/soc/gpu/Sm8750Gpu
 p=$g/adreno830/platform/sm8750
 mkdir -p "$OUT/host/IOKit"
 echo '#include "GpuHost.h"' > "$OUT/host/IOKit/IOTypes.h"
-flags="-O1 -DADRENO830_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/common/include -I$g/core -I$g/adreno830 -I$p"
+flags="-O1 -DADRENO830_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/common/include -Idrivers/common/rpmh -I$g/core -I$g/adreno830 -I$p"
 cc -std=c11 $flags -c "$p/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
 c++ -std=c++23 $flags drivers/soc/gpu/tests/bandwidth-votes.cpp "$p/Sm8750BandwidthVotes.cpp" "$OUT/rpmh.o" -pthread -o "$OUT/t"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
@@ -487,7 +517,7 @@ ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 # Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
 [[test]]
 name = "gpu-opp-policy"
-paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/gpu/", "drivers/soc/thermal/ThermalEnvelope.h", "boards/erhai/board.toml", "drivers/board/erhai/gpu/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
@@ -496,7 +526,7 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/common/include -c "$a/platform/sm8750/Sm8750Tsens.c" -o "$OUT/tsens.o"
-c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
+c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" -Idrivers/board/erhai/gpu drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -546,7 +576,7 @@ c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/
 
 [[test]]
 name = "gpu-rscc-dump"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "drivers/common/rpmh/"]
 run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
@@ -554,7 +584,7 @@ for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -c "$a/platform/sm8750/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -Idrivers/common/rpmh -c "$a/platform/sm8750/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
 c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" -Idrivers/soc/gpu drivers/soc/gpu/tests/rscc-dump.cpp "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/rpmh.o" -o "$OUT/t"
 "$OUT/t"
 '''
@@ -592,8 +622,21 @@ run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --mac
 
 [[test]]
 name = "gpu-a830-units"
-paths = ["drivers/soc/gpu/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830cxgate test_hwinit test_pwrup test_sha256'
+paths = ["drivers/soc/gpu/", "drivers/common/rpmh/", "drivers/common/scm/"]
+run = '''
+python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" \
+    test_a830cp test_a830cxgate test_a830gmu test_a830gmufw test_a830hfi test_a830irq test_a830powerstate test_a830smmu \
+    test_a830votes test_hwinit test_pwrup test_sha256
+'''
+
+[[test]]
+name = "gpu-paged-boundaries"
+paths = ["drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K/", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c"]
+run = '''
+kit=drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$kit" drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c "$kit/ArmSmmu4KPaged.c" -o "$OUT/t"
+"$OUT/t"
+'''
 
 [[test]]
 name = "gpu-sm8750-platform"
@@ -612,18 +655,23 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "power-charge"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-controls"
-paths = ["drivers/soc/power/", "drivers/common/privilege/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/common/privilege/tests/host drivers/soc/power/tests/controls.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/common/privilege/", "drivers/board/erhai/charge/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol -Idrivers/common/privilege/tests/host drivers/soc/power/tests/controls.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-smc"
-paths = ["drivers/soc/power/SmcChargeLimit.h", "drivers/soc/power/ChargeModel.h", "drivers/soc/power/tests/smc.cpp"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power drivers/soc/power/tests/smc.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "drivers/soc/power/SmcChargeLimit.h", "drivers/soc/power/ChargeModel.h", "drivers/soc/power/tests/smc.cpp", "drivers/board/erhai/charge/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge drivers/soc/power/tests/smc.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-wired"
+paths = ["drivers/soc/power/"]
+run = "python3 drivers/soc/power/compile.py --header drivers/soc/power/tests/wired/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/wired -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/wired/wired.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-reserve"
@@ -632,18 +680,18 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "power-telemetry"
-paths = ["drivers/soc/power/PowerValues.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/tests/telemetry.cpp"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/telemetry.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/tests/telemetry.cpp", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/telemetry.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-source"
-paths = ["drivers/soc/power/PowerSource.cpp", "drivers/soc/power/PowerSource.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/BatteryWire.h", "drivers/soc/power/Sm8750Power/ChargeContract.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/power-source/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/tests/power-source -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/power-source/power_source.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/compile.py", "drivers/soc/power/ChargeBoard.h", "drivers/soc/power/PowerSource.cpp", "drivers/soc/power/PowerSource.h", "drivers/soc/power/PowerSourceMap.h", "drivers/soc/power/PowerValues.h", "drivers/soc/power/BatteryWire.h", "drivers/soc/power/Sm8750Power/ChargeContract.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/power-source/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/tests/power-source -I$OUT -Idrivers/soc/power -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/power-source/power_source.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-seam"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/pump -Idrivers/soc/power/protocol drivers/soc/power/tests/seam.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "drivers/board/erhai/pump/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/board/erhai/pump -Idrivers/soc/power/protocol drivers/soc/power/tests/seam.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-ucsi-contract"
@@ -672,15 +720,6 @@ paths = ["drivers/soc/power/Sm8750Power/QcomGlink.c", "drivers/soc/power/Sm8750P
 run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/Sm8750Power drivers/soc/power/Sm8750Power/tests/glink_return_host.c drivers/soc/power/Sm8750Power/QcomGlink.c -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "adsp-port-events"
-paths = ["drivers/soc/power/Sm8750Power/PortEvents.c", "drivers/soc/power/Sm8750Power/PortEvents.h", "drivers/soc/power/Sm8750Power/tests/port_events_host.cpp", "drivers/common/include/Sm8750AdspContract.h"]
-run = '''
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/Sm8750Power -Idrivers/common/include -DSM8750_PORT_EVENTS_TEST -c drivers/soc/power/Sm8750Power/PortEvents.c -o "$OUT/PortEvents.o"
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/Sm8750Power -Idrivers/common/include drivers/soc/power/Sm8750Power/tests/port_events_host.cpp "$OUT/PortEvents.o" -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
 name = "adsp-ports"
 paths = ["drivers/soc/power/Sm8750Power/QcomGlink.c", "drivers/soc/power/Sm8750Power/QcomGlink.h", "drivers/soc/power/Sm8750Power/QcomQrtr.c", "drivers/soc/power/Sm8750Power/QcomQrtr.h", "drivers/soc/power/Sm8750Power/QrtrPorts.c", "drivers/soc/power/Sm8750Power/QrtrPorts.h", "drivers/soc/power/Sm8750Power/AdspHealth.h",
          "drivers/soc/power/Sm8750Power/tests/ports_host.cpp", "drivers/common/include/Sm8750AdspContract.h"]
@@ -702,18 +741,18 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "pump-session"
-paths = ["drivers/soc/power/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/power drivers/soc/power/pump/tests/session.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "drivers/board/erhai/pump/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/pump -Idrivers/soc/power -Idrivers/board/erhai/charge drivers/board/erhai/pump/tests/session.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "pump-cpu-hold"
-paths = ["drivers/soc/power/pump/", "drivers/common/tlmm/", "drivers/common/irq/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/power -Idrivers/common/tlmm -Idrivers/common/irq drivers/soc/power/pump/tests/cpu_hold.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/pump/", "drivers/common/tlmm/", "drivers/common/irq/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/pump -Idrivers/soc/power -Idrivers/common/tlmm -Idrivers/common/irq drivers/board/erhai/pump/tests/cpu_hold.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "pump-usbss"
-paths = ["drivers/soc/power/pump/", "drivers/soc/dp/Wcd9390.h"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/pump -Idrivers/soc/dp drivers/soc/power/pump/tests/usbss.cpp -o $OUT/t && $OUT/t"
+name = "usbss"
+paths = ["drivers/common/usbss/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/usbss drivers/common/usbss/tests/usbss.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "sensors-lifecycle"
@@ -851,9 +890,9 @@ needs = ["KERNEL_COLLECTION"]
 run = 'PYTHONDONTWRITEBYTECODE=1 python3 drivers/soc/usb/host/tests/isochronous_completion.py "$KERNEL_COLLECTION"'
 
 [[test]]
-name = "usb-host-lifecycle"
-paths = ["drivers/soc/usb/host/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/lifecycle.cpp -o $OUT/t && $OUT/t"
+name = "usb-host-port-notification"
+paths = ["drivers/soc/usb/host/", "drivers/common/include/Sm8750UsbcPort.h"]
+run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/port_notification.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "usb-host-trace"
@@ -866,26 +905,9 @@ paths = ["drivers/soc/usb/host/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost drivers/soc/usb/host/tests/nub_interrupt.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "usb-host-dock-power"
-paths = ["drivers/soc/usb/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
-  drivers/soc/usb/host/tests/dock_power.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
 name = "usb-host-session"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/", "drivers/common/smmu/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/soc/power/Sm8750Power -Idrivers/common/smmu \
-  drivers/soc/usb/host/tests/host_session.cpp -o "$OUT/t"
-"$OUT/t"
-'''
+paths = ["drivers/soc/usb/host/", "drivers/soc/power/UsbcWake.h", "drivers/soc/power/Sm8750Power/", "drivers/common/include/"]
+run = "c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/include -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/power/Sm8750Power drivers/soc/usb/host/tests/host_session.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "usb-host-lpm-ucsi"
@@ -913,9 +935,19 @@ paths = ["userland/torch/"]
 run = "bash userland/torch/test-cli.sh --sanitize"
 
 [[test]]
+name = "pen-session"
+paths = ["userland/stylus/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/stylus/tests/pen_session.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "osk-policy"
 paths = ["userland/osk/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "touch-keys"
+paths = ["userland/osk/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/touch_keys.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "thermald-notify-map"
@@ -953,6 +985,22 @@ run = "python3 tests/image/test_seed_settings.py"
 name = "tablet-assembly"
 paths = ["tests/image/test_tablet_assembly.py", "image/apfs_vm.py", "image/system_disk.py", "image/build_volumes.py", "image/trust_gate.py", "tools/build-support/tablet.py", "tools/build-support/prebuilt.py", "tools/build"]
 run = "python3 tests/image/test_tablet_assembly.py"
+
+[[test]]
+name = "macos-release"
+paths = ["tests/image/test_macos_release.py", "image/macos_release.py", "pins/kernel-build.lock.toml", "pins/apple.lock.toml"]
+run = "python3 tests/image/test_macos_release.py"
+
+[[test]]
+name = "system-update"
+paths = ["tests/image/test_system_update.py", "image/system_disk.py", "image/apfs-tools/scripts/apfs-add-volumes.py"]
+run = "python3 tests/image/test_system_update.py"
+
+[[test]]
+name = "system-swap"
+paths = ["tests/image/test_system_swap.py", "image/system_disk.py", "image/apfs-tools/", "pins/image-tools.lock.toml"]
+needs = ["APFSPROGS"]
+run = "python3 tests/image/test_system_swap.py"
 
 [[test]]
 name = "image-project-links"
@@ -996,7 +1044,7 @@ run = "python3 tests/tools/test_apple_sdk.py"
 
 [[test]]
 name = "pr-check"
-paths = ["tests/tools/test_pr_check.py", "tools/pr-check"]
+paths = ["tests/tools/test_pr_check.py", "tools/pr-check", "CONTRIBUTING.en.md", "docs/contributing-examples.en.md", ".github/pull_request_template.md", ".github/review-prompt.md"]
 run = "python3 tests/tools/test_pr_check.py"
 
 [[test]]
@@ -1014,6 +1062,11 @@ run = "python3 -m unittest tests/build/test_desktop_collection.py"
 name = "build-cache"
 paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "boards/erhai/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
 run = "python3 tests/build/test_build_cache.py"
+
+[[test]]
+name = "board-dir"
+paths = ["tests/build/test_board_dir.py", "tools/board.py", "tools/build", "tools/build-support/", "tools/boot-hook.py", "tools/installer/layout.py", "drivers/soc/usb/host/board-header.py", "boards/erhai/"]
+run = "python3 tests/build/test_board_dir.py"
 
 [[test]]
 name = "build-keys"
@@ -1052,11 +1105,25 @@ run = "python3 boot/menu/test_config.py"
 
 [[test]]
 name = "boot-manager"
-paths = ["firmware/boot-manager/", "boot/stage0/handoff.h", "boot/guard/", "tools/gen-picker-assets.py"]
+paths = ["firmware/boot-manager/", "boot/stage0/handoff.h", "boot/guard/", "tools/gen-picker-assets.py", "tools/boot-stage-darwin.py",
+         "boards/erhai/board.toml", "drivers/board/erhai/touch/", "drivers/common/touch/"]
 run = '''
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all firmware/boot-manager/tests/test_boot_manager.c -o "$OUT/t"
 "$OUT/t"
 python3 firmware/boot-manager/tests/test_menu_watchdog.py
+python3 - "$OUT" <<'PY'
+import runpy, sys, tomllib
+from pathlib import Path
+stage = runpy.run_path('tools/boot-stage-darwin.py')
+out = Path(sys.argv[1])
+(out / 'ErhaiBootBoard.h').write_text(stage['render_boot_board_header'](tomllib.loads(Path('boards/erhai/board.toml').read_text())))
+(out / 'TouchFirmware.h').write_text(stage['render_touch_firmware'](runpy.run_path('tools/board.py')))
+for name in ('Internal.h', 'Checkpoint.h', 'TouchSpiTlmm.h'):   # test_touch.c defines what ErhaiTouch.c takes from them
+    (out / name).write_text('')
+PY
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/touch -Idrivers/board/erhai/touch \
+    -Idrivers/board/erhai/touch/tests firmware/boot-manager/tests/test_touch.c -o "$OUT/touch"
+"$OUT/touch"
 FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
 PIN_SHA=b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a
 if [ -f "$FONT" ] && [ "$(sha256sum "$FONT" | awk '{print $1}')" = "$PIN_SHA" ] && python3 -c "import PIL" 2>/dev/null; then
@@ -1120,7 +1187,7 @@ run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "drivers/common/include/SurfacePixels.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
+paths = ["drivers/soc/display/", "drivers/common/include/SurfacePixels.h", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
 run = "bash drivers/soc/display/tests/run-host.sh"
 
 [[test]]
@@ -1295,6 +1362,9 @@ name = "kernel-pm-wake-cancel"
 paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-feed-the-s2idle-watchdog-from-the-PMIC-RTC-alarm.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch",
   "tests/kernel/test_pm_wake_and_cancel.c",
 ]
 run = '''
@@ -1310,6 +1380,9 @@ grep -q 'sm8750_kbd_status\[3\] = 0u' \
 grep -q 'cover reopened before lid sleep' \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-feed-the-s2idle-watchdog-from-the-PMIC-RTC-alarm.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pm_wake_and_cancel.c -o "$OUT/t"
 "$OUT/t"
@@ -1356,7 +1429,7 @@ EOF
 cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -Idrivers/common/mdt -c drivers/common/mdt/QcomMdt.c -o "$OUT/QcomMdt.o"
 c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT/shim" -I"$OUT" -Idrivers/soc/video -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include \
+  -I"$OUT/shim" -I"$OUT" -Idrivers/soc/video -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include -Idrivers/common/rpmh \
   drivers/soc/video/tests/bringup_host.cpp "$OUT/QcomMdt.o" -lcrypto -o "$OUT/t"
 "$OUT/t"
 '''
@@ -1400,10 +1473,10 @@ c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-
 '''
 
 [[test]]
-name = "metal-coded-variants"
-paths = ["userland/metal/driver/CodedVariants.h", "tests/metal/coded_variants.cpp"]
+name = "metal-pipeline-variants"
+paths = ["userland/metal/driver/PipelineVariants.h", "tests/metal/pipeline_variants.cpp"]
 run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/coded_variants.cpp -o "$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/pipeline_variants.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -1479,7 +1552,7 @@ for t in direct_host vt_contract_host vt_sync_host geometry_host session_host he
   esac
   c++ -std=c++17 -O1 -Wall -Wextra \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include \
+    -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include -Idrivers/common/rpmh \
     "drivers/soc/video/tests/$t.cpp" $extra -o "$OUT/$t"
   "$OUT/$t"
 done
@@ -1871,31 +1944,9 @@ paths = ["drivers/common/irq/", "drivers/soc/usb/host/common/tests/"]
 run = "c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/irq drivers/soc/usb/host/common/tests/irq_host.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
-name = "usb-host-ucsi"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/power/UsbcWake.h", "drivers/common/include/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/common/include \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 \
-  drivers/soc/usb/host/Sm8750UsbHost/tests/ucsi_host.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
 name = "usb-host-smmu-identity"
 paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "drivers/common/smmu/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 -Idrivers/common/smmu drivers/soc/usb/host/Sm8750UsbHost/tests/smmu_identity_host.cpp -o $OUT/t && $OUT/t"
-
-[[test]]
-name = "usb-host-survey"
-paths = ["drivers/soc/usb/host/", "drivers/soc/usb/Sm8750Dwc3/", "boards/erhai/board.toml"]
-run = '''
-python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" \
-  -Idrivers/soc/usb/host/Sm8750UsbHost -Idrivers/soc/usb/Sm8750Dwc3 \
-  drivers/soc/usb/host/Sm8750UsbHost/tests/usbhost_host.cpp -o "$OUT/t"
-"$OUT/t"
-'''
 
 [[test]]
 name = "usb-host-xhci"
@@ -1915,13 +1966,18 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "sensors-rotate-host"
-paths = ["drivers/soc/sensors/Sm8750Rotate/", "drivers/soc/sensors/Sm8750Sensors/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
-run = "python3 drivers/soc/sensors/Sm8750Rotate/tests/run-host-tests.py --only c"
+paths = ["drivers/soc/sensors/", "drivers/common/include/", "boards/erhai/board.toml"]
+run = '''
+s=drivers/soc/sensors/Sm8750Sensors r=drivers/soc/sensors/Sm8750Rotate
+python3 drivers/soc/sensors/board-header.py boards/erhai/board.toml "$OUT/ErhaiSensorsBoard.h"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$r" -I"$s" -I"$s/tests" -Idrivers/common/include -I"$OUT" "$r/tests/auto_host.c" "$r/AutoRotate.c" "$r/AutoStream.c" "$s/SensorsPolicy.c" "$s/SensorsOrient.c" "$s/SensorsFixed.c" -o "$OUT/t"
+"$OUT/t"
+'''
 
 [[test]]
 name = "sensors-core-host"
-paths = ["drivers/soc/sensors/Sm8750Sensors/", "drivers/soc/power/Sm8750Power/QcomQrtr.c", "drivers/soc/power/Sm8750Power/QcomQrtr.h", "boards/erhai/board.toml"]
-run = "python3 drivers/soc/sensors/Sm8750Sensors/tests/run-host-tests.py --only wire --only fixed --only orient"
+paths = ["drivers/soc/sensors/", "drivers/soc/power/Sm8750Power/QcomQrtr.c", "drivers/soc/power/Sm8750Power/QcomQrtr.h", "drivers/common/include/", "drivers/common/fat/", "boards/erhai/board.toml"]
+run = "python3 drivers/soc/sensors/Sm8750Sensors/tests/run-host-tests.py"
 
 [[test]]
 name = "dynamic-memory"

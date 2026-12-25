@@ -42,6 +42,8 @@ def generate(board):
                   order, r["min_mv"], r["max_mv"], {"lpm": 4, "hpm": 7}[r["initial_mode"]]]
         rows.append("    X(" + ", ".join(map(str, fields)) + ")")
     lines.append("#define ERHAI_WIFI_RAILS(X) " + "\\\n" + " \\\n".join(rows))
+    if "firmware" not in wifi:   # A board whose Wi-Fi is not linked: the other drivers read the pins and rails above.
+        return "\n".join(lines) + "\n"
     files = {f["name"]: f for f in wifi["firmware"]}
     required = {"amss20.bin", "phy_ucode20.elf", "aux_ucode20.elf", "bdwlan.elf", "regdb.bin", "qdss_trace_config_v2.cfg"}
     missing = required.difference(files)

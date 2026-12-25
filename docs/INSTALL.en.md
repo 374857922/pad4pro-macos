@@ -130,7 +130,7 @@ If the welcome screen does not offer the stopped operation (it stopped right aft
 
 - **Booting**: the macOS-only layout boots straight into macOS; multi-boot layouts show the boot menu and enter macOS after 5 seconds.
 - **Account**: the account set during installation logs in automatically and is an administrator. With the default account, change the password by running `passwd` in Terminal. To move to another account later, first create an administrator in Users & Groups and check that it can log in, then delete the old one: its home folder goes with it, and automatic login, the Accessibility Keyboard and input sources have to be set up again in the new account.
-- **Checking the version**: in Terminal, `sw_vers` should show `ProductVersion` `27.3` and `BuildVersion` `26C62`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and 12-digit commit.
+- **Checking the version**: in Terminal, `sw_vers` should show `ProductVersion` `27.3.1` and `BuildVersion` `26C91`; `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` shows this project's version and 12-digit commit.
 - **Install and update**: the boot menu has a new entry "Install and update". It starts the same installation environment from the ESP, without a computer. Its welcome screen offers these (only those this tablet can use):
 
 | Option | What it does |
@@ -146,9 +146,9 @@ The environment `fastboot boot installer.img` starts offers the same options.
 
 ### Updating on the tablet
 
-A new version with the same macOS version is installed on the tablet: run `fastboot boot` on the new version's `installer.img` from a computer, choose "Update to N", join Wi‑Fi and hold to start. "Install and update" in the boot menu starts the installation environment of the installed version: it reinstalls macOS, restores Android or carries on an interrupted operation, and cannot move to a new version.
+A new version is installed on the tablet: run `fastboot boot` on the new version's `installer.img` from a computer, choose "Update to N", join Wi‑Fi and hold to start. The files and settings on macOS stay. When the new version brings another macOS version, the welcome screen says so under "Update to N", and more happens than this section describes; see [Changing the macOS version](#changing-the-macos-version). "Install and update" in the boot menu starts the installation environment of the installed version: it reinstalls macOS, restores Android or carries on an interrupted operation, and cannot move to a new version.
 
-The update downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, and builds the new boot payload in memory:
+With the same macOS version, the update downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, and builds the new boot payload in memory:
 
 | Item | On update |
 | --- | --- |
@@ -160,13 +160,9 @@ The update downloads only the one Apple file the kernel collection needs and thi
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 
-The system disk stays as it is, and so do the accounts on it: on a system installed with 0.14.x or earlier, the account created during installation still cannot pass the password check of Find My Mac after an update. An administrator created in Users & Groups can; after reinstalling macOS, so can the account created during installation.
+The system disk stays as it is, and so do the accounts, passwords and files on it. On a system updated from 0.14.x or earlier where another administrator was created in Users & Groups, the account created during installation still cannot pass the password checks of Find My Mac and Open Anyway; that administrator can enable it in Terminal: `sysadminctl -secureTokenOn INSTALLED_ACCOUNT -password - -adminUser ADMINISTRATOR -adminPassword -`.
 
-The tablet's "Update" needs the scan of the system that the installer keeps on the ESP (`EFI/DARWIN/scan/`), which only systems installed with the tablet installer on this page have. A system installed from a computer, whatever its version, has no "Update" on the welcome screen: upgrade it with `tools/install update` on the computer, which also keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer).
-
-### Upgrading from 0.13.x
-
-0.13.x was installed from a computer and its ESP has no scan for the tablet's update. Upgrade with `tools/install update` on the computer, which keeps your data; see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer). Choosing "Reinstall macOS" on the tablet also works, but erases the data on macOS.
+The new boot payload is made from the scan of the system on the ESP (`EFI/DARWIN/scan/`). Every system installed with the tablet installer on this page has it; one installed from a computer has it once a computer has installed or upgraded it with 0.16.0 or later. Without it, "Update" puts the system on the disk anew, as it does for [another macOS version](#changing-the-macos-version).
 
 ### Reinstalling macOS only
 
@@ -174,13 +170,18 @@ The tablet's "Update" needs the scan of the system that the installer keeps on t
 
 ### Changing the macOS version
 
-For a new version that brings another macOS version, the tablet's "Update" does not apply: it does not replace the system disk, and when the system differs it stops and points to an installation bundle. To change the system and keep the data, use the computer route's `tools/install update`, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer); when the macOS data need not be kept, choose "Reinstall macOS" on the tablet.
+For a new version that brings another macOS version, "Update to N" also replaces macOS and keeps your files, accounts, applications and settings. The welcome screen shows both versions, for example `macOS 27.3 (26C62) → 27.3.1 (26C91); needs two free pieces of 24 GiB`.
+
+- **Space**: the new system is assembled in the free space of the macOS partition, which takes two pieces of 24 GiB, each unbroken. Without them the installer stops before it writes anything and says how much is free and how large the two largest pieces are. With too little free in all, free some space in macOS or upgrade with `tools/install update` on a computer; with enough, but not in such pieces, upgrade on a computer. That takes about 20 GiB, not in one piece (see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer)).
+- **Download**: about 13 GiB, the same system files as for an installation.
+- **Stopped midway**: the new system is written completely, its metadata and the store's bitmap are read back and compared, and the last write switches from one to the other; until then the installed macOS stays as it is. Stopped before that, the tablet starts the old macOS; choose "Update to N" again. If it stopped while downloading or assembling, choose "Install and update" in the boot menu before macOS starts: what has been downloaded is still used. Once macOS has run, or the new system has begun to be written to its place, it is downloaded again. Stopped after it, choose "Install and update" and "Update to N": only the boot files are left to do.
+- **Going back**: run `fastboot boot` on the earlier version's `installer.img` and choose "Update to N", which puts the earlier macOS back in the same way. Versions before 0.16.0 cannot do this on the tablet; use `tools/install update` with their installation bundle. Your files stay, but what applications of the newer macOS have upgraded, such as the Photos or Mail library, may not open in the earlier one, so back up first.
 
 ## Multi-boot
 
 ### Boot menu
 
-Multi-boot layouts show the UniXNU boot menu at power-on and start the default system (macOS after installation) after a 5-second countdown. The volume keys move and the power key selects; the menu also has "Install and update", `Restart`, `Power off` and `Fastboot`. The macOS-only layout boots straight into macOS; hold a volume key while powering on to open the menu.
+Multi-boot layouts show the UniXNU boot menu at power-on and start the default system (macOS after installation) after a 5-second countdown. Tap an entry to start it, or move with the volume keys and select with the power key; the menu also has "Install and update", `Restart`, `Power off` and `Fastboot`. The macOS-only layout boots straight into macOS; hold a volume key while powering on to open the menu.
 
 In Ubuntu, `boot-switch list` shows the entries and `sudo boot-switch default macos|linux|android` changes the default. The countdown is `timeout` in the `[boot]` section of `EFI/UniXNU/unixnu.toml` on the ESP (seconds, 0 for none); to change it, mount `/dev/disk/by-partlabel/macos_esp` in Ubuntu and edit the file. Updates keep it. macOS cannot see this partition, so on a layout without Ubuntu the default and the countdown cannot be changed after installation: choose in the menu at each boot, or use `boot-switch next` below.
 

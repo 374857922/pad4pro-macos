@@ -411,6 +411,10 @@ static int sdam_pwrite8(void *ctx, stage0_u8 reg, stage0_u8 val)
 
 static int open_verified_sdam(const char *file_override, int flags, const char **path_out, char *resolved, size_t cap)
 {
+    if (!BOOT_SWITCH_SDAM_OFFSET) {
+        fprintf(stderr, "boot-switch: this board keeps no boot request\n");
+        return -1;
+    }
     const char *path = file_override;
     if (!path) {
         if (find_sdam_nvmem(resolved, cap) != 0) return -1;

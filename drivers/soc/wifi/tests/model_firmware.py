@@ -18,4 +18,7 @@ for model in models:
     for f in firmware(model):
         entry = f'{{"{f["name"]}", {f["size"]}, {header["digest"](f["sha256"])}}}'
         assert entry in defines['ERHAI_WIFI_IMAGES'] or entry in defines['ERHAI_WIFI_MODEL_IMAGES'], (model, f['name'])
+# The other drivers read a board's pins and rails from the header before its Wi-Fi firmware is known.
+bare = header['generate'](dict(board, wifi={k: v for k, v in board['wifi'].items() if k != 'firmware'}))
+assert header['generate'](board).startswith(bare) and 'ERHAI_WIFI_RAILS' in bare and 'ERHAI_WIFI_AMSS' not in bare
 print(f'PASS: the driver pins the Wi-Fi files of {", ".join(models)}')

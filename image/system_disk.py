@@ -15,6 +15,7 @@ two images, as the driver initialises a store: the first clears the header block
 writes only the header. An installation stopped before the second leaves no valid header, and the driver opens no store there.
 """
 import bisect
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import os
@@ -53,8 +54,8 @@ def store_pages(partition_bytes):
 
 def geometry(logical):
     """(first byte, bytes) of the iBoot system container and of the main container on a disk of LOGICAL bytes."""
-    if logical % MIB or logical < 64 * 1024 * MIB:
-        raise ValueError('the system disk must be whole MiB and at least 64 GiB')
+    if logical % MIB or logical < 24 * 1024 * MIB:   # macOS 27.3 (26C62) with the default account fills 22.2 GiB
+        raise ValueError('the system disk must be whole MiB and at least 24 GiB')
     isc = (MIB, ISC_BYTES)
     main = (MIB + ISC_BYTES, logical - MIB - ISC_BYTES - MIB)
     return isc, main
@@ -369,6 +370,33 @@ class Store:
         return Window()
 
 
+class DiskWindow:
+    """The blocks of the container whose block 0 is page FIRST of DISK (StoreImage, PlainDisk): read() by the batch, data() by
+    the run."""
+
+    def __init__(self, disk, first):
+        self.disk, self.first = disk, first
+
+    def read(self, numbers):
+        return {n: self.disk.pages(self.first + n, 1) for n in numbers}
+
+    def data(self, start, count):
+        return self.disk.pages(self.first + start, count)
+
+
+class PlainDisk:
+    """The system disk whose page 0 is at byte OFFSET of the file or device PATH."""
+
+    def __init__(self, path, offset):
+        self.handle, self.offset = open(path, 'rb', buffering=0), offset
+
+    def pages(self, page, count):
+        data = os.pread(self.handle.fileno(), count * PAGE, self.offset + page * PAGE)
+        if len(data) != count * PAGE:
+            raise OSError(f'{self.handle.name}: short read at page {page} of the disk at {self.offset}')
+        return data
+
+
 class StoreImage:
     """The system disk held by an installation's store image (store_image) of a disk of PAGES pages: page i of the disk at
     partition block 1 + bitmap blocks + i; a page the image does not hold is zero."""
@@ -409,18 +437,6 @@ class StoreImage:
             block += n
         return bytes(out)
 
-    def window(self, first):
-        """The blocks of the container whose block 0 is page FIRST of the disk: read() by the batch, data() by the run."""
-        image = self
-
-        class Window:
-            def read(self, numbers):
-                return {n: image.pages(first + n, 1) for n in numbers}
-
-            def data(self, start, count):
-                return image.pages(first + start, count)
-        return Window()
-
 
 class SparseWriter:
     """An Android sparse image of a partition of BLOCKS blocks, written block by block in increasing order: RAW chunks of up to
@@ -429,7 +445,7 @@ class SparseWriter:
     def __init__(self, path, blocks):
         self.out, self.blocks = open(path, 'xb'), blocks
         self.out.write(bytes(28))
-        self.cursor, self.chunks, self.run, self.run_start, self.written = 0, 0, [], None, 0
+        self.cursor, self.chunks, self.run, self.run_start = 0, 0, [], None
 
     def _flush(self):
         if self.run:
@@ -440,7 +456,6 @@ class SparseWriter:
             self.out.write(b''.join(self.run))
             self.chunks += 1
             self.cursor = self.run_start + len(self.run)
-            self.written += len(self.run)
             self.run = []
 
     def put(self, block, data):
@@ -460,108 +475,118 @@ class SparseWriter:
         self.out.seek(0)
         self.out.write(struct.pack('<IHHHHIIII', SPARSE_MAGIC, 1, 0, 28, 12, PAGE, self.blocks, self.chunks, 0))
         self.out.close()
-        return self.written
 
 
-# The images update_images writes, in the order they are written.
-UPDATE_IMAGES = ('pages.sparse', 'bitmap.sparse', 'commit.sparse', 'copy.sparse')
-
-
-def update_images(store, first, writes, copies, commit, partition_bytes, destination):
-    """The images that write a committed transaction of the container at page FIRST of the disk into STORE (Store) on a
-    partition of PARTITION_BYTES, each in DESTINATION, in the store's order (PersistOverlay.h: a bit never names a page not yet
-    written): pages.sparse every page the transaction writes, bitmap.sparse then the bitmap blocks that mark them present,
-    commit.sparse the checkpoint superblock, which commits the transaction, and copy.sparse block 0's copy of it. Every page
-    pages.sparse writes is free in the container, which stays as it was until commit.sparse is written. WRITES, COMMIT:
-    {container block: data}; COPIES: [(source, start, target, count)]. Returns (bitmap blocks, pages, check): CHECK is the
+class StoreUpdate:
+    """What writes a committed transaction of the container at page FIRST of the disk into STORE (Store), in the order of STEPS,
+    which is the store's (PersistOverlay.h: a bit never names a page not yet written): 'pages', every page the transaction
+    writes; 'bitmap', the bitmap blocks that mark them present; 'commit', the checkpoint superblock, which commits the
+    transaction; 'copy', block 0's copy of it. Every page of the first step is free in the container, which stays as it was
+    until 'commit' is written. WRITES, COMMIT: {container block: data}; COPIES: [(source, start, target, count)]. CHECK: the
     partition blocks of the metadata pages and bitmap blocks written before the commit, and the SHA-256 of their contents in
     block order, to read back before committing."""
-    blocks = partition_bytes // PAGE
-    destination = Path(destination)
-    before = bytes(store.bitmap)
-    # a commit page not yet in the store is written as zeros first: what the partition holds there is no superblock of ours
-    metadata = {**writes, **{b: bytes(PAGE) for b in commit if not store.has(first + b)}}
-    segments = sorted([(b, 1, None, d) for b, d in metadata.items()] + [(t, n, s, start) for s, start, t, n in copies],
-                      key=lambda segment: segment[0])
-    image = SparseWriter(destination / UPDATE_IMAGES[0], blocks)
-    for target, count, source, data in segments:
-        for page in range(first + target, first + target + count):
-            store.bitmap[page >> 3] |= 1 << (page & 7)
-        if source is None:
-            image.put(store.block(first + target), data)
-            continue
-        for at in range(0, count, RUN):
-            n = min(RUN, count - at)
-            chunk = source.data(data + at, n)
-            for k in range(n):
-                image.put(store.block(first + target + at + k), chunk[k * PAGE:(k + 1) * PAGE])
-    pages = image.close()
-    changed = {1 + i: bytes(store.bitmap[i * PAGE:(i + 1) * PAGE]) for i in range(len(before) // PAGE)
-               if before[i * PAGE:(i + 1) * PAGE] != store.bitmap[i * PAGE:(i + 1) * PAGE]}
-    image = SparseWriter(destination / UPDATE_IMAGES[1], blocks)
-    for block, data in sorted(changed.items()):
-        image.put(block, data)
-    image.close()
-    for name, group in zip(UPDATE_IMAGES[2:], ([b for b in commit if b], [b for b in commit if not b])):
-        image = SparseWriter(destination / name, blocks)
-        for b in group:
-            image.put(store.block(first + b), commit[b])
+    STEPS = ('pages', 'bitmap', 'commit', 'copy')
+
+    def __init__(self, store, first, writes, copies, commit):
+        self.store, self.first, self.commit = store, first, commit
+        before = bytes(store.bitmap)
+        # a commit page not yet in the store is written as zeros first: what the partition holds there is no superblock of ours
+        metadata = {**writes, **{b: bytes(PAGE) for b in commit if not store.has(first + b)}}
+        self.segments = sorted([(b, 1, None, d) for b, d in metadata.items()] + [(t, n, s, start) for s, start, t, n in copies],
+                               key=lambda segment: segment[0])
+        self.pages = sum(count for _, count, _, _ in self.segments)
+        for target, count, _, _ in self.segments:
+            for page in range(first + target, first + target + count):
+                store.bitmap[page >> 3] |= 1 << (page & 7)
+        self.bitmap = {1 + i: bytes(store.bitmap[i * PAGE:(i + 1) * PAGE]) for i in range(len(before) // PAGE)
+                       if before[i * PAGE:(i + 1) * PAGE] != store.bitmap[i * PAGE:(i + 1) * PAGE]}
+        check = {**self.bitmap, **{store.block(first + b): data for b, data in metadata.items()}}
+        self.check = sorted(check), hashlib.sha256(b''.join(check[block] for block in sorted(check))).hexdigest()
+
+    def blocks(self, step):
+        """What STEP writes: (first partition block, data of up to RUN blocks), in block order."""
+        if step == 'pages':
+            for target, count, source, data in self.segments:
+                for at in range(0, count, RUN):
+                    yield (self.store.block(self.first + target + at),
+                           data if source is None else source.data(data + at, min(RUN, count - at)))
+        elif step == 'bitmap':
+            yield from sorted(self.bitmap.items())
+        else:
+            for block, data in self.commit.items():
+                if (step == 'copy') == (block == 0):
+                    yield self.store.block(self.first + block), data
+
+    def image(self, step, path, partition_bytes):
+        """The Android sparse image PATH of what STEP writes, for a partition of PARTITION_BYTES."""
+        image = SparseWriter(path, partition_bytes // PAGE)
+        for block, data in self.blocks(step):
+            for k in range(0, len(data), PAGE):
+                image.put(block + k // PAGE, data[k:k + PAGE])
         image.close()
-    check = {**changed, **{store.block(first + b): data for b, data in metadata.items()}}
-    digest = hashlib.sha256(b''.join(check[block] for block in sorted(check))).hexdigest()
-    return len(changed), pages, (sorted(check), digest)
 
 
 # The volumes a system update replaces, by their slot in the main container (build_volumes.VOLUME): the System and Preboot
 # volumes. The Data and VM volumes, and any volume macOS added (its Update volume), stay as they are.
 SYSTEM_SLOTS = {0: 0x1, 2: 0x10}
+# The incompatible features of a volume that are known: linux-apfs-rw's APFS_SUPPORTED_INCOMPAT_MASK (apfs_raw.h). macOS turns
+# some on as a volume is used (dataless snapshots, preallocated extents), so an installed volume has others than a new one.
+KNOWN_INCOMPAT = 0x1ff
+
+
+def system_volumes(record):
+    """{slot: UUID text} of the volumes a system update replaces, in RECORD, what the build wrote of a system disk (disk.json)."""
+    return {v['index']: v['uuid'] for v in record.get('main', {}).get('volumes', []) if v['index'] in SYSTEM_SLOTS}
 
 
 def volumes_of(txn, tools):
-    """{slot: (role, UUID text, incompatible features)} of the volumes of a container's latest checkpoint."""
+    """{slot: (role, UUID text)} of the volumes of a container's latest checkpoint; one with an incompatible feature that is not
+    known is refused."""
     result = {}
     for index, _, _, apsb in txn.volumes():
+        if unknown := tools.u64(apsb, tools.APSB_INCOMPAT) & ~KNOWN_INCOMPAT:
+            raise ValueError(f'volume {index} of the system disk has incompatible features {unknown:#x}, which this '
+                             'version does not know; nothing was written')
         role, = struct.unpack_from('<H', apsb, tools.APSB_ROLE)
-        result[index] = (role, str(uuid.UUID(bytes=bytes(apsb[tools.APSB_UUID:tools.APSB_UUID + 16]))).upper(),
-                         tools.u64(apsb, tools.APSB_INCOMPAT))
+        result[index] = (role, str(uuid.UUID(bytes=bytes(apsb[tools.APSB_UUID:tools.APSB_UUID + 16]))).upper())
     return result
 
 
 class SystemUpdate:
     """The installed system disk, read from its store on the macos partition through READ(partition blocks) -> {block: bytes},
-    and the system disk of a bundle's store image IMAGE (None for a bundle that carries none), both of PAGES pages. The layout
-    is checked on the disks themselves: the store's size and kind, the main container's size, and the volumes the update keeps
-    (Data, VM) the same volumes, in the same slots, of the same format; the System and Preboot volumes where it puts them."""
+    a disk of PAGES pages, and the system disk to update it to: RECORD what the build wrote of it (disk.json) and DISK the disk
+    itself (StoreImage, PlainDisk), each None where there is none. The layout is checked: the store's size and kind, and the
+    System and Preboot volumes where an update puts them.
+    HELD: the runs (first partition block, blocks) of free blocks DISK is read from, when it lies in the installed one's."""
 
-    def __init__(self, read, pages, image=None):
-        try:
-            self._open(read, pages, image)
-        except SystemExit as refusal:   # what apfs-add-volumes.py refuses is a refusal of this update
-            raise ValueError(f'{refusal}; nothing was written') from None
-
-    def _open(self, read, pages, image):
-        self.tools = volume_tools()
-        self.store = Store(read, pages)
-        self.first = main_window()
-        self.live = self.store.window(self.first)
-        installed = self.tools.Transaction(self.live)
-        self.installed = volumes_of(installed, self.tools)
-        # apfs_modified_by: the programs that last wrote each volume, newest first
-        self.writers = {index: [bytes(apsb[at:at + 32]).split(b'\0')[0].decode(errors='replace') for at in range(320, 704, 48)
-                                if apsb[at]] for index, _, _, apsb in installed.volumes()}
-        self.new = self.image = None
+    def __init__(self, read, pages, record=None, disk=None, held=()):
+        with self.refusal():
+            self.tools = volume_tools()
+            self.store = Store(read, pages)
+            self.first = main_window()
+            self.live = self.store.window(self.first)
+            self.disk = disk and DiskWindow(disk, self.first)
+            base = self.store.block(self.first)
+            self.held = sorted((first - base, blocks) for first, blocks in held)
+            installed = self.tools.Transaction(self.live)
+            self.xid = installed.old_xid
+            self.installed = volumes_of(installed, self.tools)
+            # apfs_modified_by: the programs that last wrote each volume, newest first
+            self.writers = {index: [bytes(apsb[at:at + 32]).split(b'\0')[0].decode(errors='replace')
+                                    for at in range(320, 704, 48) if apsb[at]] for index, _, _, apsb in installed.volumes()}
+        self.new = record and {v['index']: (v['role'], v['uuid']) for v in record['main']['volumes']}
         if any(self.installed.get(slot, (None,))[0] != role for slot, role in SYSTEM_SLOTS.items()):
             raise ValueError(f'the installed system disk has no System and Preboot volume in slots {sorted(SYSTEM_SLOTS)}: '
                              'install anew')
-        if image:
-            self.image = StoreImage(image, pages).window(self.first)
-            new = self.tools.Transaction(self.image)
-            self.new = volumes_of(new, self.tools)
-            kept = [slot for slot in self.new if slot not in SYSTEM_SLOTS]
-            blocks = [self.tools.u64(t.sb, 40) for t in (installed, new)]
-            if blocks[0] != blocks[1] or any(self.installed.get(s) != self.new[s] for s in kept):
-                raise ValueError(f'the installed system disk is laid out otherwise than this one (container blocks {blocks}, '
-                                 f'volumes {self.installed} and {self.new}): install anew')
+
+    @staticmethod
+    @contextmanager
+    def refusal():
+        """What apfs-add-volumes.py refuses is a refusal of this update."""
+        try:
+            yield
+        except SystemExit as refusal:
+            raise ValueError(f'{refusal}; the installed system disk was not changed') from None
 
     def system(self, volumes):
         return {slot: volumes[slot][1] for slot in SYSTEM_SLOTS}
@@ -571,26 +596,38 @@ class SystemUpdate:
         for each macOS build)."""
         return self.new is not None and self.system(self.installed) != self.system(self.new)
 
-    def replace(self, partition_bytes):
+    def free_runs(self):
+        """The runs of free blocks of the installed container, [(first partition block, blocks)] in block order. Refused when the
+        installed volumes cannot be replaced at all."""
+        with self.refusal():
+            txn = self.tools.Transaction(self.live)
+            self.tools.replaceable(txn, SYSTEM_SLOTS)
+            return [(self.store.block(self.first + start), count) for start, count in txn.free_runs()]
+
+    def set_aside(self, sizes):
+        """A run of free blocks for each of SIZES (bytes), the last ones that hold them: [(first partition block, blocks)], None
+        when there are none."""
+        free, found = self.free_runs(), []
+        for size in sizes:
+            blocks = -(-size // PAGE)
+            index = next((i for i in reversed(range(len(free))) if free[i][1] >= blocks), None)
+            if index is None:
+                return None
+            start, count = free[index]
+            free[index] = start, count - blocks
+            found.append((start + count - blocks, blocks))
+        return found
+
+    def replace(self):
         """Put the bundle's System and Preboot volumes in place of the installed ones; the rest of the disk stays (the Data volume
         and its blocks, the other volumes, the partition table, the iBoot system container). Returns what it frees and writes,
-        and write(DESTINATION), which writes the images there (update_images) for a partition of PARTITION_BYTES."""
-        try:
-            sources = {}
-            for index, _, block, apsb in self.tools.Transaction(self.image).volumes():
-                if index in SYSTEM_SLOTS:
-                    sources[index] = self.tools.Volume(self.image, block, apsb, files=True)
-            txn = self.tools.replace_volumes(self.live, sources)
+        and the StoreUpdate that writes it."""
+        with self.refusal():
+            sources = {index: self.tools.Volume(self.disk, block, apsb, files=True)
+                       for index, _, block, apsb in self.tools.Transaction(self.disk).volumes() if index in SYSTEM_SLOTS}
+            txn = self.tools.replace_volumes(self.live, sources, self.held)
             writes, commit = txn.commit()
-        except SystemExit as refusal:
-            raise ValueError(f'{refusal}; nothing was written') from None
-        result = dict(installed=self.system(self.installed), new=self.system(self.new), xid=(txn.old_xid, txn.xid),
-                      preboot_writers=self.writers[2],
-                      metadata_blocks=len(writes), data_blocks=sum(count for _, _, _, count in txn.copies),
-                      freed_blocks=sum(count for _, count in txn.freed))
-
-        def write(destination):
-            result['bitmap_blocks'], result['pages'], result['check'] = update_images(
-                self.store, self.first, writes, txn.copies, commit, partition_bytes, destination)
-            return result
-        return result, write
+        return dict(installed=self.system(self.installed), new=self.system(self.new), xid=(txn.old_xid, txn.xid),
+                    preboot_writers=self.writers[2],
+                    metadata_blocks=len(writes), data_blocks=sum(count for _, _, _, count in txn.copies),
+                    freed_blocks=sum(count for _, count in txn.freed)), StoreUpdate(self.store, self.first, writes, txn.copies, commit)
