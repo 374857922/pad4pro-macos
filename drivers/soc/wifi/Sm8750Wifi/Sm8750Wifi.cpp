@@ -5863,6 +5863,8 @@ __attribute__((noinline)) void psTurn()
   WmiWriter w;
   uint32_t n = 0;
   if (want && gPs.step == 0)
+    n = assocBuildVdevSetParam(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, kWmiVdevParamDtimPolicy, kWmiDtimPolicyStick);
+  else if (want && gPs.step == 1)
     n = assocBuildStaPsParam(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, kWmiStaPsParamInactivityTime, gArgs.psIdleMs);
   else
     n = assocBuildPowersaveMode(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, want ? kWmiStaPsOn : kWmiStaPsOff);
@@ -5874,8 +5876,8 @@ __attribute__((noinline)) void psTurn()
     gPs.applied = want;   // not tried again until the next change
     return;
   }
-  if (want && gPs.step == 0) {
-    gPs.step = 1;   // the inactivity time first, then the mode
+  if (want && gPs.step < 2) {
+    ++gPs.step;   // the DTIM policy and the inactivity time first, then the mode
     return;
   }
   gPs.step = 0;

@@ -998,6 +998,9 @@ constexpr uint32_t kAssocFrameBuffers = 4, kAssocFrameBytes = 1024;
 // the receive decapsulation (2 = 802.3: en1 is an Ethernet interface), the stream count, three power-save parameters (wake on
 // receive, wake on every transmit, no PS-Poll limit) and power save off.
 constexpr uint32_t kWmiVdevParamTxEncapType = 0x30, kWmiVdevParamRxDecapType = 0x5b;
+// Linux ath12k_bss_assoc: awake for every DTIM beacon, which the access point's group frames follow. Otherwise the firmware dozes for
+// the listen interval, loses them and delays the rest by up to kAssocListenInterval beacons.
+constexpr uint32_t kWmiVdevParamDtimPolicy = 0x47, kWmiDtimPolicyStick = 3;
 constexpr uint32_t kWmiTxRxRaw = 0, kWmiTxRxNativeWifi = 1, kWmiTxRxEthernet = 2;
 constexpr uint32_t kWmiCmdStaPowersaveParam = 0x09002, kWmiTagStaPowersaveParamCmd = 0x06d;
 constexpr uint32_t kWmiStaPsParamRxWakePolicy = 0, kWmiStaPsParamTxWakeThreshold = 1, kWmiStaPsParamPspollCount = 2;
