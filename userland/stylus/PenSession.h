@@ -35,6 +35,7 @@ static const PenFrame kPenAskFirmware = {4, {0x2c, 0x06, 0x01, 0x05}};     // th
 
 typedef struct {
     bool docked, linked;
+    bool rests;             // on the table, says the pen
     int type;               // scan type of this pen, 0 while it is not known
     char firmware[16];
 } PenSession;
@@ -78,6 +79,7 @@ static inline PenFrames penActivate(PenSession *s) {
 // REMEMBERED is the type found on an earlier link to this same pen, 0 for another one.
 static inline void penLinked(PenSession *s, int remembered) {
     s->linked = true;
+    s->rests = false;
     s->type = remembered;
     s->firmware[0] = '\0';
 }
@@ -100,12 +102,14 @@ static inline PenFrames penFirmwareRead(PenSession *s, const char *version) {
 
 static inline PenFrames penDock(PenSession *s, bool docked) {
     s->docked = docked;
+    s->rests = false;
     return penActivate(s);
 }
 
 // The pen also reports kPenStart with a last byte of 1 when it is picked up and 0 when it rests. That gets no answer: written to
 // the pen, the frame that ends in 0 tells it to stop sending to the screen.
 static inline void penReceived(PenSession *s, const uint8_t *bytes, size_t size) {
+    if (size >= kPenStart.size && !memcmp(bytes, kPenStart.bytes, kPenStart.size - 1)) s->rests = !bytes[kPenStart.size - 1];
     if (size < 9 || memcmp(bytes, kPenAskFirmware.bytes, 4)) return;
     char version[sizeof(s->firmware)];
     snprintf(version, sizeof(version), "%02X%02X.%02X.%02X.%02X", bytes[4], bytes[5], bytes[6], bytes[7], bytes[8]);
@@ -116,6 +120,8 @@ static inline void penReceived(PenSession *s, const uint8_t *bytes, size_t size)
 static inline int penScanType(bool docked, int choice, int type) {
     return docked ? 0 : choice >= 0 ? choice : type;
 }
+
+static inline bool penInUse(const PenSession *s, int scanType) { return s->linked && !s->rests && scanType > 0; }
 
 #ifdef __cplusplus
 }

@@ -966,6 +966,11 @@ static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, Serving serving, Sm87
   return result;
 }
 
+static bool panelServing()
+{
+  return __atomic_load_n(&gServing, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
+}
+
 bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
 {
   if (!name) return false;
@@ -990,9 +995,19 @@ bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
     *result = kIOReturnBadArgument;
     return true;
   }
-  const auto serving = [] { return __atomic_load_n(&gServing, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE); };
-  *result = vsyncRequest<flip::PanelOutput>(gFlipper, gHw, serving, r);
+  *result = vsyncRequest<flip::PanelOutput>(gFlipper, gHw, panelServing, r);
   return true;
+}
+
+IOReturn steadyFunction(bool on)
+{
+  if (!ensureIntrLock()) return kIOReturnNoMemory;
+  const bool irqLive = gHw.irqLive();
+  gHw.withIntrLock([&] {
+    gFlipper.steady = on;
+    if (irqLive && panelServing() && !gFlipper.vblank.enabled) gFlipper.still(true);
+  });
+  return kIOReturnSuccess;
 }
 
 namespace {

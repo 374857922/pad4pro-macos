@@ -17,6 +17,7 @@
 #include "../../../common/privilege/CallerPrivilege.h"
 #include <Sm8750BoardServices.h>
 #include <Sm8750DisplayFollow.h>
+#include <Sm8750DpuSteady.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/hid/IOHIDDevice.h>
@@ -45,6 +46,7 @@ using namespace erhai;
 using namespace erhaitouch;
 using namespace sm8750touch;
 
+#define PEN_IN_USE "ErhaiPenInUse"
 extern "C" void sm8750_cpu_input_boost(void);
 extern "C" void sm8750_gpu_input_boost(void);
 
@@ -647,6 +649,20 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
         if(callerPrivilege(current_task())==CallerPrivilege::None)return kIOReturnNotPrivileged;
         __atomic_store_n(&penWanted,uint32_t(v),__ATOMIC_RELEASE);
         kickWorker();
+        return kIOReturnSuccess;
+    }
+    // ErhaiPen says when the pen is in hand. Its scan needs the panel at 120 Hz: a still picture leaves it there meanwhile, and
+    // erhai-panel-rate, which hears of it here, takes it there.
+    if(auto *inUse=OSDynamicCast(OSBoolean,dict ? dict->getObject(PEN_IN_USE) : nullptr)){
+        if(dict->getCount()!=1)return kIOReturnBadArgument;
+        if(callerPrivilege(current_task())==CallerPrivilege::None)return kIOReturnNotPrivileged;
+        setProperty(PEN_IN_USE,inUse);
+        OSDictionary *match=serviceMatching("Sm8750Dpu");
+        IOService *display=match ? copyMatchingService(match) : nullptr;
+        OSSafeReleaseNULL(match);
+        if(display)display->callPlatformFunction(kSm8750DpuSteadyFunction,false,reinterpret_cast<void *>(uintptr_t(inUse->isTrue())),nullptr,nullptr,nullptr);
+        OSSafeReleaseNULL(display);
+        messageClients(kIOMessageServicePropertyChange,const_cast<char *>(PEN_IN_USE));
         return kIOReturnSuccess;
     }
     auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;

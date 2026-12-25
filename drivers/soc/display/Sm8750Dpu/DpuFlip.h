@@ -458,6 +458,7 @@ class Flipper {
   VblankGate vblank;
   uint32_t vblankKeepFrames = 0;
   bool stretches = false;     // the timing engines are ready for still() (timing::prepareStill)
+  bool steady = false;        // no still() for now (Sm8750DpuSteady.h)
   bool rawLatch = true;       // TOP INTR_STATUS latches the vsync with its enable off
   uint32_t foundIntrEn = 0;
   uint32_t mdssBefore = 0;    // MDSS HW_INTR_STATUS after the DPU's enables went off: another block holds the line when not 0
@@ -528,7 +529,7 @@ class Flipper {
   {
     if constexpr (Out::kPanel && !Out::kCommand) {
       if (!stretches) return;
-      for (unsigned i = 1; i <= kPanelLinks; ++i) hw.wr(kMdp + kIntfBase + kIntfStride * i + kIntfAvrControl, on);
+      for (unsigned i = 1; i <= kPanelLinks; ++i) hw.wr(kMdp + kIntfBase + kIntfStride * i + kIntfAvrControl, on && !steady);
       hw.barrier();
     }
   }

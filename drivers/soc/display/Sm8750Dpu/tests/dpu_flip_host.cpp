@@ -1178,6 +1178,12 @@ static void testVblankOffDelay()
   r.hw.advance(5 * 8333);
   CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
   CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+  r.f.steady = true;   // the pen is in hand
+  r.f.still(true);
+  CHECK(!r.dpu.regs[avr1] && !r.dpu.regs[avr2]);
+  r.f.steady = false;
+  r.f.still(true);
+  CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
 
   // The next flip is flushed before it ends the still frame.
   r.dpu.writes.clear();
