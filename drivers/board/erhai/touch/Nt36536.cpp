@@ -259,7 +259,7 @@ class ErhaiTouchHID : public IOService {
     void waitWorker(volatile uint32_t *event, uint32_t seen, uint32_t waitMs);
     static void pollTick(OSObject *owner, IOTimerEventSource *timer);
     uint64_t edges = 0;
-    uint32_t badChecksums = 0;
+    uint32_t badChecksums = 0, watchdogReports = 0;
     PatRotation rotation{};
     bool contactsDown = false;
     ErhaiPenService *pen=nullptr;
@@ -724,7 +724,9 @@ bool ErhaiTouchHID::report() {
         setProperty("TouchSpiReadMeanUs", uint64_t(spiReadTotalUs / spiReadCount), 32);
         setProperty("TouchSpiReadMaxUs", uint64_t(spiReadMaxUs), 32);
     }
-    if (nt36536_recovery_report(frame)) {
+    watchdogReports = nt36536_watchdog_report(frame) ? watchdogReports + 1 : 0;
+    if (nt36536_recovery_report(frame) || watchdogReports >= NT36536_WATCHDOG_REPORTS) {
+        watchdogReports = 0;
         recoveryPending = true;
         releasePen();
         cancelAllTouches();

@@ -115,7 +115,13 @@ static void test_report(void)
         memset(report, 0x77, 6);
         assert(nt36536_recovery_report(report));
         report[5] = 0x76;
-        assert(!nt36536_recovery_report(report));
+        assert(!nt36536_recovery_report(report) && !nt36536_watchdog_report(report));
+        memset(report, 0xfd, sizeof(report));
+        assert(nt36536_watchdog_report(report) && !nt36536_recovery_report(report));
+        report[5] = 0xfe;
+        assert(nt36536_watchdog_report(report));
+        report[5] = 0;
+        assert(!nt36536_watchdog_report(report));
     }
 }
 
