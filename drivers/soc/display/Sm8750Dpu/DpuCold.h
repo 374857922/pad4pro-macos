@@ -184,7 +184,7 @@ constexpr uint32_t kPpBase = 0x69000, kPpStride = 0x1000, kPpDither = 0xe0;   //
 constexpr uint32_t kIntfWords[] = {kIntfConfig, kIntfHsyncCtl, kIntfVsyncPeriod, kIntfVsyncWidth, kIntfDispVStart, kIntfDispVEnd,
                                    kIntfActVStart, kIntfActVEnd, kIntfDispHctl, kIntfActHctl, kIntfBorder, kIntfUnderflowColor,
                                    kIntfHsyncSkew, kIntfPolarity, kIntfConfig2, kIntfDataHctl, 0x068, kIntfPanelFormat, kIntfCountEn,
-                                   kIntfProgFetch, kIntfProgDrStart, kIntfMux, kIntfIntrEn};
+                                   kIntfProgFetch, kIntfProgDrStart, kIntfMux, kIntfAvrMode, kIntfAvrVtotal, kIntfIntrEn};
 constexpr uint32_t kLmWords[] = {kLmOpMode, kLmOutSize, kLmBgSrcSel}, kLmStageWords[] = {kLmBlendOp, kLmFgSrcSel, kLmConstAlpha};
 constexpr uint32_t kDscCtlWords[] = {0x00, 0x04, 0x10, 0x14};   // DSC_CTL, DSC_CFG, DSC_4HS_MERGE_EN / _CFG
 constexpr uint32_t kCtlWords[] = {kCtlTop, kCtlMerge3dActive, kCtlDscActive, kCtlWbActive, kCtlCwbActive, kCtlIntfActive,

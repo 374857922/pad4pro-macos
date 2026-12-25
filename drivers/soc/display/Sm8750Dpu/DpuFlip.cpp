@@ -537,7 +537,10 @@ void deliver(Engine &engine, KernelHw &hw, uint32_t bits, uint64_t at)
     const uint64_t seq = hw.vsync.seq + 1;
     hw.vsync.seq = seq;
     hw.vsync.timeAbs = at;
-    if (engine.vblank.onVsyncIrq()) storeVsync<Output>(engine, false);
+    if (engine.vblank.onVsyncIrq()) {
+      storeVsync<Output>(engine, false);
+      engine.still(true);
+    }
     Sm8750DpuVsyncCallback cb = hw.vsync.callback;
     if (cb) cb(hw.vsync.context, at, seq);
     if (lock) IOSimpleLockUnlock(lock);
@@ -675,7 +678,10 @@ void flipPanelBegin()
     IOLockLock(lock);
     __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
     gHw.withIntrLock([] {
-      if (gFlipper.vblank.disable() && gBlock.mdss && gFlipper.state == flip::State::ready) storeVsync<flip::PanelOutput>(gFlipper, false);
+      const bool off = gFlipper.vblank.disable();
+      if (!gBlock.mdss || gFlipper.state != flip::State::ready) return;
+      if (off) storeVsync<flip::PanelOutput>(gFlipper, false);
+      gFlipper.still(false);
     });
     IOLockUnlock(lock);
   }
@@ -761,8 +767,11 @@ IOReturn modeFunction(unsigned mode)
   const char *why = nullptr;
   if (!asleep && mode != from) {
     TimingIo io;
+    gFlipper.vsyncOn();   // as a flip: no still picture meanwhile
+    gFlipper.still(false);
     why = timing::change(io, unsigned(gFlipper.path.ctl), kModes[from], kModes[mode]);
     if (!why) gFlipper.mode = mode;
+    gFlipper.vsyncOff();
   }
   IOLockUnlock(gLock);
   if (asleep) return kIOReturnNotReady;
@@ -924,6 +933,7 @@ static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, Serving serving, Sm87
     if (!engine.vblank.flipBusy && engine.vblank.enabled && gBlock.mdss && engine.state == flip::State::ready) {
       engine.vblank.enabled = false;
       storeVsync<Output>(engine, false);
+      engine.still(true);
     }
   };
   const bool irqLive = hw.irqLive();
@@ -936,9 +946,12 @@ static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, Serving serving, Sm87
         if (!r->callback) quiet();
         break;
       case kSm8750DpuVsyncActivity: {
-        const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffDelayMs * engine.refresh() / 1000;
+        const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffFrames;
         engine.vblankKeepFrames = frames;
-        if (live && engine.vblank.activity(frames)) storeVsync<Output>(engine, true);
+        if (live && engine.vblank.activity(frames)) {
+          storeVsync<Output>(engine, true);
+          engine.still(false);
+        }
         break;
       }
       case kSm8750DpuVsyncDisable: quiet(); break;
@@ -1008,8 +1021,12 @@ struct WatchState {
   flip::Stats st;
   uint64_t smmuFaults, refusedStores;
   bool cursorReady;
+  uint32_t frames;
 };
-WatchState watchState() { return {gFlipper.st, gFlipper.smmuFaults(), gHw.refusedStores, gFlipper.cursorReady}; }
+WatchState watchState()
+{
+  return {gFlipper.st, gFlipper.smmuFaults(), gHw.refusedStores, gFlipper.cursorReady, gPanelPaused ? 0 : gFlipper.frames()};
+}
 #if SM8750_DPU_EXTERNAL
 // The external output's watch, and its counts in the registry.
 bool watchExternal()
@@ -1046,6 +1063,7 @@ void publishWatchProperties(const WatchState &w)
   gOwner->setProperty("sm8750-dpu-cursor-flips", w.st.cursorFlips, 64);
   gOwner->setProperty("sm8750-dpu-cursor-only-flips", w.st.cursorOnlyFlips, 64);
   gOwner->setProperty("sm8750-dpu-cursor-maps", w.st.cursorMaps, 64);
+  gOwner->setProperty("sm8750-dpu-frames", w.frames, 32);
   gOwner->setProperty("sm8750-dpu-flips", w.st.flips, 64);
   gOwner->setProperty("sm8750-dpu-compressed-flips", w.st.compressedFlips, 64);
   gOwner->setProperty("sm8750-dpu-decode-errors", w.st.decodeErrors, 64);
@@ -1207,6 +1225,13 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   IOLockLock(lock);
   const bool ok = gFlipper.ladder(s, m, identity);
   const bool ready = gFlipper.state == flip::State::ready;
+#if !SM8750_DPU_COMMAND_PANEL
+  if (ready) {
+    TimingIo io;
+    gFlipper.stretches = timing::prepareStill(io, unsigned(gFlipper.path.ctl), kModes[gFlipper.mode]);
+    note("panel: a still picture %s", gFlipper.stretches ? "slows the refresh" : "keeps the refresh: the timing engines did not take the words");
+  }
+#endif
   IOLockUnlock(lock);
   note("B1b: %llu DPU stores, %llu SMMU stores (all to bank page %#x), %llu refused stores", (unsigned long long)gHw.stores,
        (unsigned long long)gHw.smmuStores, gBlock.bankOff, (unsigned long long)gHw.refusedStores);

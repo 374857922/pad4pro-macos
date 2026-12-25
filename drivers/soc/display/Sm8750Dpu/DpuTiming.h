@@ -14,6 +14,7 @@ namespace timing {
 
 using namespace slices;
 
+constexpr unsigned kStillHz = 30;      // the slowest rate of the stock device tree's dfps list
 constexpr uint32_t kLatchUs = 84000;   // msm dpu_encoder_phys.h KICKOFF_TIMEOUT_MS
 // INTF_CONFIG2 (sde_hw_intf_setup_timing_engine for DPU 12): the peripherals latch with the flush, and at INTF_PROG_DR_START's line.
 constexpr uint32_t kDynamicRefresh = 1u << 24 | 1u << 28;
@@ -88,6 +89,23 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
   if (waitFlush(io, ctl, kFlushIntf, kLatchUs) < 0) return "the timing engines did not take the mode";
   if (scanoutKbps(to) < scanoutKbps(from)) io.bandwidth(scanoutKbps(to));
   return nullptr;
+}
+
+// The engines' adaptive refresh (Qualcomm sde_hw_intf_avr_setup(), continuous): from here on a 1 in INTF_AVR_CONTROL stretches the
+// front porch up to kStillHz's frame, and a 0 starts the next frame at once. False: a 1 would stop the scanout.
+template <class Io>
+bool prepareStill(Io &io, unsigned ctl, const Mode &mode)
+{
+  cold::Image now;
+  if (!cold::image(mode, &now) || waitFlush(io, ctl, ~0u, kLatchUs) < 0) return false;
+  for (unsigned l = 0; l < kPanelLinks; ++l) io.wr(dsiReg(l, kDsiVidCfg0), io.rd(dsiReg(l, kDsiVidCfg0)) | kDsiVidAvr);
+  for (unsigned i = 1; i <= kPanelLinks; ++i) {
+    io.wr(intfReg(i, kIntfAvrMode), 0);
+    io.wr(intfReg(i, kIntfAvrVtotal), now.intf.vsyncPeriod / kStillHz * mode.hz);   // pixel clocks: the same in every mode
+  }
+  io.wr(ctlReg(ctl, kCtlIntfFlush), kIntfFlushDsi);
+  io.wr(ctlReg(ctl, kCtlFlush), kFlushIntf);
+  return waitFlush(io, ctl, kFlushIntf, kLatchUs) >= 0;
 }
 
 }  // namespace timing

@@ -146,8 +146,8 @@ constexpr uint32_t kIntfEn = 0x000, kIntfConfig = 0x004, kIntfHsyncCtl = 0x008, 
                    kIntfDispHctl = 0x03c, kIntfActHctl = 0x040, kIntfBorder = 0x044, kIntfUnderflowColor = 0x048,
                    kIntfHsyncSkew = 0x04c, kIntfPolarity = 0x050, kIntfConfig2 = 0x060, kIntfDataHctl = 0x064, kIntfActDataHctl = 0x068,
                    kIntfPanelFormat = 0x090, kIntfCountEn = 0x0a8, kIntfFrameCount = 0x0ac, kIntfLineCount = 0x0b0,
-                   kIntfProgFetch = 0x170, kIntfMux = 0x25c, kIntfStatus = 0x26c, kIntfAvrControl = 0x270, kIntfIntrEn = 0x1c0,
-                   kIntfIntrStatus = 0x1c4, kIntfProgDrStart = 0x420;
+                   kIntfProgFetch = 0x170, kIntfMux = 0x25c, kIntfStatus = 0x26c, kIntfAvrControl = 0x270, kIntfAvrMode = 0x274,
+                   kIntfAvrVtotal = 0x27c, kIntfIntrEn = 0x1c0, kIntfIntrStatus = 0x1c4, kIntfProgDrStart = 0x420;
 // INTF_CONFIG2 bit 0 wide bus, bit 4 data HCTL, bit 12 DSC data compression, bits 24 and 28 a mode change (DpuTiming.h).
 
 // -------------------------------------------------------------------------------------------------------------- DSI 6G ctrl
@@ -160,6 +160,7 @@ constexpr uint32_t kDsiHwVersion = 0x000, kDsiCtrl = 0x004, kDsiStatus0 = 0x008,
                    kDsiVsyncHpos = 0x034, kDsiVsyncVpos = 0x038, kDsiLaneStatus = 0x0a8, kDsiLaneCtrl = 0x0ac,
                    kDsiErrIntMask0 = 0x10c, kDsiIntrCtrl = 0x110, kDsiClkCtrl = 0x11c, kDsiClkStatus = 0x120,
                    kDsiVersion = 0x1f4, kDsiVidCompress = 0x2a0;
+constexpr uint32_t kDsiVidAvr = 1u << 29;   // VID_CFG0, Qualcomm dsi_ctrl_hw_cmn_setup_avr(): the host waits for a frame that comes late
 // The video timing's double buffer (Qualcomm dsi_ctrl_reg.h DSI_DSI_TIMING_FLUSH and DSI_DSI_TIMING_DB_MODE): while DB is 1 the hosts keep
 // the words above, once FLUSH is 1 they take the new ones at the next frame's start (DpuTiming.h).
 constexpr uint32_t kDsiTimingFlush = 0x1e4, kDsiTimingDb = 0x1e8;
