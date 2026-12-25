@@ -167,3 +167,4 @@ local/arm64-let-a-driver-hold-a-wake-interrupt-line-while-awake.patch
 local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch
 local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch
 local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch
+local/arm64-share-one-SPMI-lock-with-the-drivers.patch

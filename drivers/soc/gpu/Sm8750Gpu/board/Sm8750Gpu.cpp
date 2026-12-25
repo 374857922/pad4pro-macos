@@ -72,7 +72,6 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include <sys/sysctl.h>
 #define SM8750_SCM_LOCK_KERNEL 1
 #include <Sm8750ScmLock.h>
-#include <Sm8750Spmi.h>   // the SPMI lock's words (Sm8750SpmiWords), defined below
 #include <Sm8750PowerContract.h>
 #include "A830Suspend.h"
 #include "A830RsccSnap.h"
@@ -566,13 +565,6 @@ extern "C" volatile uint32_t sm8750_mm_votes_owner;
 volatile uint32_t sm8750_mm_votes_owner = 0;
 extern "C" volatile uint32_t sm8750_mm_votes[32];
 volatile uint32_t sm8750_mm_votes[32] = {};
-
-// The SPMI transaction lock (package/include/Sm8750Spmi.h, docs/spmi-lock.md): one transaction at a time on the PMIC arbiter across
-// every kext that drives it (Sm8750Power, Sm8750Thermal, Sm8750Wifi, Sm8750Bluetooth, Sm8750Camera, Sm8750Dwc3, Sm8750Torch, ErhaiButtons,
-// Sm8750UsbHost): the owner word, the holder, the nesting and every kext's counts, kept here for the same reason as the words above.
-// Sm8750Gpu itself never touches the arbiter.
-extern "C" Sm8750SpmiWords sm8750_spmi_words;
-Sm8750SpmiWords sm8750_spmi_words = {};
 
 namespace {
 __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)
