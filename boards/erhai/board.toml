@@ -66,6 +66,13 @@ fdr-product-type = "Mac17,11"
 # MobileGestalt_copy_productTypeDescForAnalytics_obj (apsd client-cert provisioning) and OSAnalytics modelCode read /product/sub-product-type.
 sub-product-type = "Mac17,11"
 
+[adt.product.audio.u32]
+# For MobileGestalt. The first two make Settings offer "Hey Siri"; the acoustic ID selects macOS's microphone tuning, and 44's
+# (Audio/Tunings/AID44, InputDSP_2mic_2refs_16KHz) is for two microphones and two speaker references, as here.
+supports-always-listening = 1
+supports-barge-in = 1
+acoustic-id = 44
+
 [usb.repeater]
 # Linux sm8750-erhai.dts: amplitude, disconnect threshold, squelch, pre-emphasis.
 # RES_FSDIF (0x52) has no board override and retains its inherited value.

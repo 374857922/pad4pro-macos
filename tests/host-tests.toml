@@ -2126,3 +2126,25 @@ for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOTypes.h IOKit/hidevent/IOHIDEve
 done
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -Idrivers/common/hid -Idrivers/common/hid/tests -Idrivers/soc/thermal -Idrivers/soc/power drivers/common/hid/tests/hid_sensor_host.cpp -o "$OUT/t" && "$OUT/t"
 '''
+
+[[test]]
+name = "aop-audio-plugin"
+paths = ["userland/aop-audio-plugin/", "drivers/soc/audio/Sm8750Audio/AudioTiming.h", "tools/build-support/desktop.py"]
+run = '''
+p=userland/aop-audio-plugin
+grep -q '(s == kProp_AVTC || s == kProp_AVTE) && !erhai_aop_platform_client(inClientPID)' "$p/ErhaiAOPAudioPlugin.m"
+for t in aop_ring_host platform_client; do
+    cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$p" -Idrivers/soc/audio/Sm8750Audio "$p/tests/$t.c" -lm -o "$OUT/$t"
+    "$OUT/$t"
+done
+python3 - "$OUT" <<'PY'
+# The image links the bundle, not its files, from the folder that coreaudiod looks in.
+import runpy, sys
+from pathlib import Path
+out, bundle = Path(sys.argv[1]), 'Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver'
+(out / 'file').write_bytes(b'')
+files = [dict(source=str(out / 'file'), path=f'Library/{bundle}/Contents/{name}', volume='Project', mode=0o644) for name in ('Info.plist', 'MacOS/ErhaiAOPAudioPlugin')]
+listing = runpy.run_path('tools/build-support/desktop.py')['relocate'](files, out)
+assert listing.read_text() == f'Library/{bundle}\topt/erhai/{bundle}\n', listing.read_text()
+PY
+'''
