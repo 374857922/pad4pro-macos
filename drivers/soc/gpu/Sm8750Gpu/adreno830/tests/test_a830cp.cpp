@@ -5,6 +5,7 @@
  * fatal), the recovery halts and the fault reads.
  * host-test: A830Cp.cpp NativeAdrenoRing.cpp NativeAdrenoPwrup.cpp */
 #include "XnuMemoryFixture.h"
+#include "A830Clock.h"
 #include "A830Cp.h"
 #include "A830HwInit.h"
 #include "A830Regs.h"
@@ -34,7 +35,9 @@ struct Model {
     bool sqeRunning=false,consume=true,secure=true,p2s=true,gxAck=true,cxAck=true,meInit=false;
     unsigned locks=0,unlocks=0,depth=0,barriers=0,sleeps=0,delays=0,failWrite=0,failRead=0;
     uint64_t clock=0;
-    uint32_t meInitWords[8]={};
+    uint32_t meInitWords[8]={},threads=A8XX_CP_THREAD_BOTH;
+    bool mayLeave=false;                                    /* the last packet was a yield, and both threads read it */
+    volatile uint64_t *clockSlot=nullptr;
 } m;
 uint32_t pipeOf(uint32_t aperture) {return (aperture>>12)&0xf;}
 void execute(uint32_t from,uint32_t to)
@@ -47,6 +50,9 @@ void execute(uint32_t from,uint32_t to)
             const uint32_t opcode=(header>>16)&0x7fu,n=header&0x3fffu;
             if(opcode==A8XX_PM4_CP_SET_SECURE_MODE && ringMem[(i+1)&8191]==0)m.secure=false;
             if(opcode==A8XX_PM4_CP_ME_INIT) {m.meInit=true;for(uint32_t k=0;k<7 && k<n;++k)m.meInitWords[k]=ringMem[(i+1+k)&8191];}
+            if(opcode==A8XX_PM4_CP_THREAD_CONTROL && ringMem[(i+1)&8191]&3u)m.threads=ringMem[(i+1)&8191]&3u;
+            if(opcode==A8XX_PM4_CP_REG_TO_MEM)*m.clockSlot=m.clock+1000;
+            m.mayLeave=opcode==A8XX_PM4_CP_CONTEXT_SWITCH_YIELD && m.threads==A8XX_CP_THREAD_BOTH;
             count=1+n;
         } else if((header>>28)==4u)count=1+(header&0x7fu);
         i=(i+count)&8191;
@@ -260,6 +266,7 @@ int main()
         /* then the ring may be left: the pseudo registers with its record, and a chance to leave */
         CHECK(((ringMem[12]>>16)&0x7fu)==0x5f && ringMem[13]==0 && ((ringMem[14]>>16)&0x7fu)==0x56);
         CHECK(r.writeIndex()==14+NativeAdrenoRingSwitchWords+NativeAdrenoRingYieldWords);
+        CHECK(m.mayLeave);
         size_t at=0;
         CHECK(m.writes[at].reg==0x807 && m.writes[at].value==12 && m.writes[at].secure);
         ++at;
@@ -291,6 +298,12 @@ int main()
         CHECK(tail.size()==8);
         for(size_t i=0;i<8;++i)CHECK(tail[i].reg==hwcg[i].reg && tail[i].value==hwcg[i].value);
         CHECK(cp.record().hwcg_timeouts==0 && cp.record().p2s_status==1 && m.aperture==0 && m.locks==m.unlocks);
+        /* The clocks are paired after that, on BR alone: the CP must still be able to leave the ring. */
+        volatile uint64_t slot=0;
+        m.clockSlot=&slot;
+        A830ClockPair clocks{};
+        CHECK(a830PairClocks(r,&slot,0x400000,10,[] {return m.clock;},&clocks)==kIOReturnSuccess && clocks.gpu==m.clock+1000);
+        CHECK(m.mayLeave);
         /* A second secure exit does not patch the list again (Linux: once). */
         CHECK(cp.exitSecure(A830_T_CP_IDLE_US)==kIOReturnSuccess && cp.record().secure_exits==2);
         ++cases;

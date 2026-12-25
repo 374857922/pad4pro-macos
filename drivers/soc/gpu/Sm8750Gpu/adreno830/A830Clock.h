@@ -31,6 +31,6 @@ IOReturn a830PairClocks(NativeAdrenoRing &ring,volatile uint64_t *slot,uint64_t 
         if(!gpu)return kIOReturnTimeout;
         if(took<quickest) {quickest=took;*out={gpu,asked+took/2};}
     }
-    return kIOReturnSuccess;
+    return ring.rest();
 }
 #endif
