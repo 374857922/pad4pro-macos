@@ -125,6 +125,25 @@ static void testStopResumeLifecycle()
     CHECK(r.after.f[0] > r.before.f[0] && r.after.f[1] > r.before.f[1]);
   }
 
+  // A dead bus must not consume the pending restart. Retry only the stalled half.
+  {
+    FakeIntf hw;
+    State st;
+    auto rd = [&](uint32_t o) { return hw.rd(o); };
+    auto wr = [&](uint32_t o, uint32_t v) { hw.wr(o, v); };
+    auto dl = [&](uint32_t us) { hw.delayUs(us); };
+    CHECK(stop(rd, wr, dl, true, "open", st).ok);
+    hw.busDead = true;
+    const Outcome dead = start(rd, wr, dl, st);
+    CHECK(!dead.ok && !dead.wroteMask && st.stoppedMask == 3u);
+    hw.busDead = false;
+    hw.stuckOff[1] = true;
+    CHECK(!start(rd, wr, dl, st).ok && st.stopped && st.stoppedMask == 2u);
+    hw.stuckOff[1] = false;
+    const Outcome retry = start(rd, wr, dl, st);
+    CHECK(retry.ok && retry.wroteMask == 2u && !st.stopped && !st.stoppedMask);
+  }
+
   // 2. Already stopped engines: zero writes on both stop and start
   {
     FakeIntf hw;

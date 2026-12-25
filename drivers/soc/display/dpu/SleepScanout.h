@@ -102,8 +102,10 @@ inline Outcome start(Rd rd, Wr wr, DelayUs delayUs, State &st)
 {
   Outcome out;
   const uint32_t mask = st.stoppedMask;
-  out.wroteMask = mask; st.stoppedMask = 0; st.stopped = false;
-  if (!mask) { out.ok = true; out.why = "nothing-to-start"; return out; }
+  if (!mask) { st.stopped = false; out.ok = true; out.why = "nothing-to-start"; return out; }
+  const IntfSample initial = sampleIntf(rd);
+  if (initial.st[0] == 0xffffffffu || initial.st[1] == 0xffffffffu) { out.why = "bus-reads-ones"; return out; }
+  out.wroteMask = mask;
   for (int i = 0; i < 2; ++i)
     if (mask & (1u << i)) wr(kIntfStride * uint32_t(i) + kIntfTe, 1u);
   for (uint32_t ms = 0; ms < kPollMaxMs; ++ms) {
@@ -115,7 +117,11 @@ inline Outcome start(Rd rd, Wr wr, DelayUs delayUs, State &st)
   delayUs(kConfirmWindowUs);
   const IntfSample b = sampleIntf(rd);
   out.before = a; out.after = b;
-  out.ok = (!(mask & 1u) || engineMoving(a, b, 0)) && (!(mask & 2u) || engineMoving(a, b, 1));
+  for (int i = 0; i < 2; ++i)
+    if (a.st[i] != 0xffffffffu && b.st[i] != 0xffffffffu && engineMoving(a, b, i))
+      st.stoppedMask &= ~(1u << i);
+  st.stopped = st.stoppedMask != 0;
+  out.ok = !st.stopped;
   out.why = out.ok ? "running" : "not-running";
   return out;
 }
