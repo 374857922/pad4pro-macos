@@ -168,3 +168,4 @@ local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch
 local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch
 local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch
 local/arm64-share-one-SPMI-lock-with-the-drivers.patch
+local/arm64-activate-the-CPU-slices-of-the-system-cache.patch
