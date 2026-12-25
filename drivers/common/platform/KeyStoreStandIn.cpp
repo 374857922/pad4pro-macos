@@ -1610,6 +1610,9 @@ bool parseConfigChange(const uint8_t *p, size_t n, ConfigChange &change)
 constexpr uint32_t kFvTypeAccessToken = 1, kFvTypeVerifier = 2;
 constexpr uint32_t kFvOpBindAccessToken = 3, kFvOpGrantOwnership = 16, kFvOpOwnersExist = 17;
 constexpr uint32_t kFvFlagUnbound = 1u << 27;
+// Volume owner, which LACADMUser.isDeviceOwner reads. A Mac grants it with the SecureToken of an account set up on it;
+// without it LocalAuthentication checks an application's password dialog with PAM, which adds no credential.
+constexpr uint32_t kFvStateOwner = 1u << 12;
 constexpr uint32_t kFvVerifyOptConsoleDomain = 1u << 1;
 constexpr uint32_t kFvBlobVersion = 1;
 constexpr size_t kFvUuidBytes = 16, kFvSaltBytes = 16, kFvSrBytes = 8, kFvKeyBytes = 32, kFvMacBytes = 16;
@@ -1934,11 +1937,13 @@ IOReturn fvBindAccessToken(const uint8_t devKey[SHA256_DIGEST_LENGTH], const uin
 // Encodes decode_fv_blob_state's DER SET dictionary for a validated FileVault blob.
 size_t encodeFvBlobState(const uint8_t blob[kFvBlobBytes], uint8_t *out, size_t cap)
 {
+    const uint32_t type = getLe32(blob + 4);
+    const uint32_t flags = getLe32(blob + 8) | (type == kFvTypeVerifier ? kFvStateOwner : 0);
     const DerEntry entries[] = {
-        {"kt", static_cast<int64_t>(getLe32(blob + 4))},
+        {"kt", static_cast<int64_t>(type)},
         {"kid", 0, blob + kFvKidOff, kFvUuidBytes},
         {"id", 0, blob + kFvIdOff, kFvUuidBytes},
-        {"f", static_cast<int64_t>(getLe32(blob + 8))},
+        {"f", static_cast<int64_t>(flags)},
         {"kv", static_cast<int64_t>(getLe32(blob + 12))},
         {"sr", 0, blob + kFvSaltOff, kFvSrBytes},
         {"sfa", 0}, {"sfao", 0}, {"mua", 0}, {"sb", 0}, {"sbo", 0}, {"vgsg", 0},

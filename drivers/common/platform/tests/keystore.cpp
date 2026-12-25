@@ -1319,7 +1319,7 @@ int main()
             assert(octs["id"] == wantId && octs["kid"].size() == 16 && octs["sr"].size() == 8);
             assert(std::memcmp(octs["sr"].data(), b.data() + kFvSaltOff, kFvSrBytes) == 0);
         };
-        checkBlobState(od, verifierA, 2, 0, uuidA);
+        checkBlobState(od, verifierA, 2, kFvStateOwner, uuidA);
         checkBlobState(od, boundToken, 1, 0, uuidTok);
         checkBlobState(od, unboundToken, 1, static_cast<int64_t>(kFvFlagUnbound), uuidTok);
         // coreautha asks as the user before it takes a password; refused, it falls back to PAM and no policy is satisfied.
@@ -1552,7 +1552,7 @@ int main()
         assert(verifyUser(od, pwA2, verifierA2, boundToken) == kIOReturnSuccess);
         assert(verifyUser(od, pwB, verifierB, boundToken) == kIOReturnSuccess);
         assert(verifyUser(od, pwWrong, verifierB, boundToken) == kIOReturnNotReadable);
-        checkBlobState(od, verifierB, 2, 0, uuidB);
+        checkBlobState(od, verifierB, 2, kFvStateOwner, uuidB);
 
         // Tampering any byte of verifier or access token is rejected; even if an attacker recomputes the outer
         // device MAC using public unique-chip-id, the Encrypt-then-MAC inner tag still rejects tampered ciphertext.
