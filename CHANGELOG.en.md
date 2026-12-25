@@ -3,6 +3,25 @@
 
 [中文](CHANGELOG.md)
 
+## 0.17.0
+
+The pen has pressure and tilt, the keyboard cover goes on typing when it is taken off, and new versions can from now on be installed on the tablet without a computer. Each start is 30 seconds shorter, a still screen uses less power, and the corners of the camera's picture are no longer dark. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.
+
+- **Pen pressure and tilt**: the pen now reaches macOS as a graphics tablet, so drawing and photo applications read its pressure, tilt, eraser and side button. Before, applications got mouse events of a fixed pressure. Thanks to @EthanSmith888 for tracing it (#655).
+- **The keyboard cover works off the tablet**: accept the system's connection request once after attaching it, and from then on it goes on typing and pointing over Bluetooth when taken off, and returns to its contacts when attached. While you do not type on it, tapping a text field brings up the on-screen keyboard as usual.
+- **Updating on the tablet**: "Install and update" in the boot menu can now check for a new version, download its installation environment over Wi‑Fi and then update the system from it, without a computer. It takes effect from the next version on. Thanks to @matyle for the design and the implementation (#624, #639).
+- **Each start is 30 seconds shorter**: macOS waited 30 seconds at every start for a system volume this project did not create. An update now adds it; no reinstallation is needed.
+- **Less power for a still picture**: while nothing on the screen changes, it is refreshed 30 instead of 120 times a second, which saves the tablet about 0.87 W. A touch, a key or a new picture brings back the full rate at once. Thanks to @Ayuilos for showing that this panel supports it (#606).
+- **No more dark corners in the camera's picture**: the lens shading of both cameras is corrected with the stock tuning data, less so in dim light to keep the noise down.
+- **Updates no longer stay at 0 KB/s**: on a tablet installed from a computer, choosing Update on the tablet stayed at 0 KB/s and finally failed, with the installation environments of 0.15.0 and 0.16.0. Thanks to @cyq1017 for tracing and fixing it (#667).
+- **Copying to USB sticks**: Finder can copy files to exFAT and FAT volumes and no longer fails with error -1426. Thanks to @Xihe3208 (#662).
+- **On-screen keyboard**: it also comes up while a first-generation OnePlus Pencil is connected. Thanks to @Xihe3208 (#669).
+- **Programs start faster**: the kernel no longer carries checks that only serve debugging, and starting a program takes about 16% less time.
+- **Stability**: about one start in fifty lost a CPU core that went to sleep and never woke. 0.16.0 let the cores sleep later and it still happened once; this version waits until the system has started, as Linux and stock Android do.
+- **Building from source**: on Ubuntu 24.04 with restricted user namespaces the build says so before it starts and no longer fails after downloading 14 GiB. Thanks to @cyq1017 (#663). An image with the system disk now requires `--esp`; without it, Bluetooth pairings were lost when switching between two ways of starting. Thanks to @wuyi-levard (#650).
+
+**Upgrading**: no reinstallation is needed. `fastboot boot` this version's `installer.img` and choose Update on the welcome screen. From `0.16.0` only the boot components are downloaded; from `0.15.0` macOS is replaced too, a download of about 13 GiB, see [Changing the macOS version](docs/INSTALL.en.md#changing-the-macos-version).
+
 ## 0.16.0
 
 2026-12-25
