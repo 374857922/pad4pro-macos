@@ -12,6 +12,9 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" size_t IOSurfaceGetOffsetOfPlane(IOSurfaceRef surface, size_t plane);
 extern "C" uint32_t IOSurfaceGetCompressionTypeOfPlane(IOSurfaceRef surface, size_t plane);
 
+// Metal's compile-time statistics flag byte, written by __MTLSetCompileTimeStatisticsEnabled.
+extern "C" uint8_t _MTLCompilePerformanceStatisticsEnabled(void);
+
 // Clients look these up by name on the objects they are given.
 @protocol MTLDeviceSPI <MTLDevice>
 @end
@@ -202,6 +205,13 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
                                                                  reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
                                                                       error:(NSError **)error
                                                           completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptorInternal:(MTLRenderPipelineDescriptor *)descriptor
+                                                                             options:(NSUInteger)options
+                                                                          reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                            destinationBinaryArchive:(nullable id<MTLBinaryArchive>)archive
+                                                                               error:(NSError **)error
+                                                                        compilerTask:(nullable id)compilerTask
+                                                                   completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
 @end
 
 // ---- argument buffers
