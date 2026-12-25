@@ -54,7 +54,7 @@ struct Model {
 };
 void sensorTests(Sensor sensor, const BoardSensor &board) {
     Model m{sensor, {}, {}}; SmartSens<Model> s(m, board, sensor);
-    assert(s.powerOn());
+    assert(s.powerOn() && s.identify());
     assert(!s.start());
     const std::vector<std::string> start={sensor==Sensor::rear ? "+5" : "+6","+7","assert","+0",sensor==Sensor::rear ? "+1" : "+2","+3","clock+","release","id"};
     assert(m.events==start);
@@ -79,7 +79,7 @@ void sensorTests(Sensor sensor, const BoardSensor &board) {
     for (unsigned fault=1;fault<=9;++fault) {
         Model broken{sensor, {}, {}}; broken.failAt=fault;
         SmartSens<Model> attempt(broken,board,sensor);
-        assert(!attempt.powerOn());
+        assert(!attempt.powerOn() || !attempt.identify());
         assert(!broken.clock && !broken.released);
         for (unsigned i=0;i<5;++i) assert(!broken.rails[i]);
     }

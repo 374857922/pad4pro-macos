@@ -7,5 +7,6 @@
 - (BOOL)open;
 - (BOOL)start:(unsigned)sensor;
 - (NSBitmapImageRep *)frame;
+- (BOOL)lens:(uint32_t)position state:(Sm8750CameraLiveLensState *)state;   // kSm8750CameraLensKeep: only read the state
 - (void)close;
 @end

@@ -642,6 +642,8 @@ rear_mclk_gpio = 90
 rear_reset_ppid = 0x88c
 rear_phy = 4
 rear_link_hz = 600000000
+rear_lens_address = 0x0c     # CN3927 focus motor
+rear_eeprom_address = 0x50
 front_address = 0x10
 front_sda = 4
 front_scl = 5
@@ -655,6 +657,7 @@ lanes = 4
 # cmd-db name, SPMI SID, LDO number, minimum millivolts
 rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
          ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
+         ["ldob9", 1, 9, 2800],
          ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
 
 [gpu]

@@ -703,6 +703,7 @@ class Stream {
       ops.note("%s %s: chip ID %#06x (expected %#06x): OK over %s after %u tr%s; MCLK %u Hz", f_->name, f_->part, id.id, f_->idValue, id.bus,
                id.tries, id.tries == 1 ? "y" : "ies", id.mclkHz);
     }
+    if (opt.live && s.viaCci()) ops.lensChanged(s.lens());
     if (!s.ownsTitan()) return fail(kStepL3Sensor, StreamFailure::refused, "TITAN_TOP was already on (someone else's CAMSS)");
     if (stopHere(kStepL3Sensor)) return false;
 
@@ -1245,6 +1246,12 @@ class Stream {
       if (opt.live && ops.liveCancelled() && !targetPending_) return false;
       if (!checkLiveDma(kStepL3Stream, false)) return false;
       const uint32_t seen = ops.interrupts();
+      if (unsigned lens; opt.live && !draining_ && ops.lensWanted(lens)) {
+        if (lens != s.lens().position() && s.lens().ready()) {
+          s.moveLens(lens);
+          ops.lensChanged(s.lens());
+        }
+      }
       ++r_.passes;
       const uint32_t top = ops.rd(c + kCsidTopStatus), buf = ops.rd(c + kCsidBufStatus), rx = ops.rd(c + kCsidRxStatus),
                      rdi = ops.rd(c + kCsidRdiStatus);

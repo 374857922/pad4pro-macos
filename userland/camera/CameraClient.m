@@ -85,6 +85,11 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     if (rc) { _lastError = rc; return nil; }
     return image;
 }
+- (BOOL)lens:(uint32_t)position state:(Sm8750CameraLiveLensState *)state {
+    Sm8750CameraLiveLensArgs args = {kSm8750CameraLiveVersion, position}; size_t size = sizeof *state;
+    _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraLiveLens, &args, sizeof args, state, &size);
+    return !_lastError;
+}
 - (void)close {
     if (_started) {
         Sm8750CameraLiveStatus status = {0}; size_t size = sizeof status;

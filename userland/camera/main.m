@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, const char **argv) { @autoreleasepool {
-    unsigned sensor = 0, frames = 1; BOOL probe = NO; NSString *path = nil;
+    unsigned sensor = 0, frames = 1, lens = kSm8750CameraLensKeep; BOOL probe = NO; NSString *path = nil;
     for (int i=1; i<argc; ++i) {
         if (!strcmp(argv[i], "--probe")) probe = YES;
         else if ((!strcmp(argv[i], "--rear") || !strcmp(argv[i], "--front")) && i+1<argc) {
@@ -15,7 +15,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
             char *end = NULL; errno = 0; unsigned long n = strtoul(argv[++i], &end, 10);
             if (errno || !end || *end || !n || n>UINT32_MAX) return 2;
             frames = (unsigned)n;
-        } else { fprintf(stderr, "Usage: erhai-camera --probe | --rear PNG | --front PNG [--frames N]\n"); return 2; }
+        } else if (!strcmp(argv[i], "--lens") && i+1<argc) {
+            char *end = NULL; errno = 0; unsigned long n = strtoul(argv[++i], &end, 10);
+            if (errno || !end || *end || n>1023) return 2;
+            lens = (unsigned)n;
+        } else { fprintf(stderr, "Usage: erhai-camera --probe | --rear PNG | --front PNG [--frames N] [--lens 0-1023]\n"); return 2; }
     }
     if (!probe && !sensor) return 2;
     CameraClient *client = [CameraClient new];
@@ -25,13 +29,17 @@ int main(int argc, const char **argv) { @autoreleasepool {
     for (unsigned s = probe ? 1 : sensor; s <= (probe ? 2 : sensor); ++s) {
         [client close];
         if (![client open] || ![client start:s]) { fprintf(stderr,"Camera start: 0x%x\n",client.lastError); return 1; }
-        NSBitmapImageRep *image = nil;
+        NSBitmapImageRep *image = nil; Sm8750CameraLiveLensState at = {0};
+        if (lens != kSm8750CameraLensKeep && ![client lens:lens state:&at]) { fprintf(stderr,"Camera lens: 0x%x\n",client.lastError); return 1; }
         for (unsigned n=0; n<(probe ? 1 : frames); ++n) {
             NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
             do { image = [client frame]; }
             while (!image && client.lastError == kIOReturnTimeout && [deadline timeIntervalSinceNow] > 0);
             if (!image) { fprintf(stderr,"Camera frame: 0x%x\n",client.lastError); return 1; }
         }
+        if (lens != kSm8750CameraLensKeep && [client lens:kSm8750CameraLensKeep state:&at])
+            printf("lens state=%u position=%u moves=%u stored=%02x%02x,%02x%02x,%02x%02x\n", at.state, at.position, at.moves,
+                   at.stored[0], at.stored[1], at.stored[2], at.stored[3], at.stored[4], at.stored[5]);
         if (probe) printf("sensor=%u frame=%ldx%ld\n",s,(long)image.pixelsWide,(long)image.pixelsHigh);
         else {
             NSError *error = nil;
