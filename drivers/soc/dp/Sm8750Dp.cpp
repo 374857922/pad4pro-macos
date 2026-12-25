@@ -248,7 +248,7 @@ void Sm8750Dp::publish()
         const Sm8750DpuTiming &t = d.modes[d.current].timing;
         snprintf(text, sizeof text, "%s: %s %ux%u, %u kHz, %u lanes at %u Mbit/s, sink %02x %02x %02x %02x %02x", name(status), d.name,
                  t.width, t.height, t.pixelKhz, link.lanes, link.rateKhz / 100, s[0], s[1], s[2], s[3], s[4]);
-    } else if (status == DpHotplugStatus::Disconnected && !failure && !fault.address) {
+    } else if (status == DpHotplugStatus::Disconnected && !failure && !fault.valid) {
         snprintf(text, sizeof text, "%s", name(status));
     } else {
         snprintf(text, sizeof text, "%s: %s, AUX %#x %#x", name(status), failure ? failure : "no step", fault.address, fault.interrupts);

@@ -422,6 +422,31 @@ void testBesideUsb3()
       r.m.off();
     }
 
+  // A powered dock keeps USB 3 while the panel sleeps. Fail the first wake at DPCD_REV,
+  // then let the dock signal readiness without unplugging its keyboard or mouse.
+  for (const uint8_t side : {0, 1}) {
+    Rig dock;
+    CHECK(dock.m.combo.on(kPhyUsb3, false, side));
+    dock.port(true, false, 4, side);
+    CHECK(dock.run() == kUp);
+    dock.d.on = false;
+    dock.run();
+    CHECK(!dock.m.scanning && dock.m.usb3Runs());
+    dock.m.silent = true;
+    dock.d.on = true;
+    dock.run();
+    CHECK(!dock.m.scanning && dock.m.usb3Runs() && !dock.m.announced);
+    CHECK(dock.out.source().auxFault.address == 0 && dock.out.source().auxFault.valid);
+    dock.m.silent = false;
+    dock.port(true, true, 4, side);
+    CHECK(dock.run() == kUp && dock.m.usb3Runs() && dock.m.resets == 1);
+    CHECK(!dock.out.source().auxFault.valid);
+    dock.port(false, false, 4, side);
+    CHECK(dock.run() == kDown);
+    dock.m.combo.off(kPhyUsb3);
+    dock.m.off();
+  }
+
   Rig r;   // all four lanes, and a plug the other way round
   CHECK(r.m.combo.on(kPhyUsb3, false, false) && !r.m.combo.fits(true, false) && !r.m.combo.fits(false, true) && r.m.combo.fits(false, false));
   r.port(true, false, 3);

@@ -73,7 +73,8 @@ class DpSource {
   DpSource &operator=(const DpSource &) = delete;
 
   uint32_t auxTransfers = 0, auxErrors = 0;
-  struct { uint32_t address, interrupts; } auxFault = {};   // the last transfer on this connection that never succeeded; 0: no answer at all
+  // DPCD_REV is at address zero and a timeout can leave the interrupt word zero too.
+  struct { uint32_t address, interrupts; bool valid; } auxFault = {};
   const char *failure = nullptr;   // the last step that did not finish
 
   // With MDSS up: the clocks and the PHY AUX needs. lanes: the connector's for the display, 4, or 2 beside USB 3's.
@@ -339,7 +340,7 @@ class DpSource {
     }
     if (status != DpAuxStatus::Ack) {
       ++auxErrors;
-      auxFault = {address, interrupts_};
+      auxFault = {address, interrupts_, true};
     }
     return status;
   }
