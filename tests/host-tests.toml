@@ -80,6 +80,11 @@ paths = ["drivers/board/erhai/touch/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "touch-pen-events"
+paths = ["drivers/board/erhai/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/pen-events.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "touch-native"
 paths = ["drivers/board/erhai/touch/", "drivers/common/touch/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
 run = '''

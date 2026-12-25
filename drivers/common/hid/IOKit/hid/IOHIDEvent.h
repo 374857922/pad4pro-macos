@@ -23,6 +23,15 @@ public:
         UInt32 ch2 = 0,
         UInt32 ch3 = 0,
         IOOptionBits options = 0);
+
+    static IOHIDEvent *vendorDefinedEvent(
+        AbsoluteTime timeStamp,
+        UInt32 usagePage,
+        UInt32 usage,
+        UInt32 version,
+        UInt8 *data,
+        UInt32 length,
+        IOOptionBits options = 0);
 };
 
 #endif /* _IOKIT_HID_IOHIDEVENT_H */
