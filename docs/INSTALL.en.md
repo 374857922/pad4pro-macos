@@ -144,7 +144,11 @@ The environment `fastboot boot installer.img` starts offers the same options.
 
 ## Upgrade
 
-### Updating on the tablet
+### Signed installer updates on OPD2409
+
+Experimental fork builds with a pinned release key can check for updates in the boot menu installer. Confirm the new installer, restart, choose Install and update again, then confirm the system update separately. See the [OTA guide](OTA.en.md). Older builds still require the computer procedure below.
+
+### Updating on the tablet using a computer to start the installer
 
 A new version is installed on the tablet: run `fastboot boot` on the new version's `installer.img` from a computer, choose "Update to N", join Wi‑Fi and hold to start. The files and settings on macOS stay. When the new version brings another macOS version, the welcome screen says so under "Update to N", and more happens than this section describes; see [Changing the macOS version](#changing-the-macos-version). "Install and update" in the boot menu starts the installation environment of the installed version: it reinstalls macOS, restores Android or carries on an interrupted operation, and cannot move to a new version.
 

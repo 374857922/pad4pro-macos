@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""The four transactions of the installer that runs on the tablet: install, reinstall macOS (Android and Linux kept),
-update to this version (the data kept, and macOS too when it is this version's) and restore Android. They are the host installer's checks, plan and
+"""The transactions of the installer that runs on the tablet: install, reinstall macOS (Android and Linux kept),
+update to this version (the data kept, and macOS too when it is this version's) restore Android, and self-update the installer. They are the host installer's checks, plan and
 steps (main.Installer) over the local backend (transport.LocalSerial, LocalFastboot), with what the tablet does
 differently:
 
@@ -26,6 +26,7 @@ import shlex
 import shutil
 import struct
 import tempfile
+import urllib.request
 import uuid
 import zlib
 
@@ -49,7 +50,11 @@ ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
 SAVED_FILES = ('identity/IDENTITY.BIN', 'sensors/erhai-sensors.pack', 'kept/unixnu.toml')
 MIN_BATTERY = 30
-MODES = ('update', 'reinstall-macos', 'install', 'restore-android')
+MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
+RELEASES_API = 'https://api.github.com/repos/374857922/pad4pro-macos/releases?per_page=100'
+# Same socket timeout as tools/build-support/tablet.py:199 (download() urlopen timeout=120).
+HTTP_TIMEOUT = 120
+FORK_BASE = 'https://github.com/374857922/pad4pro-macos/releases/download'
 # Language, locale and time zone of each region the installer offers; the Wi-Fi country code is the locale's region.
 REGIONS = {
     'zh_CN': ('zh-Hans', 'zh_CN', 'Asia/Shanghai'),
@@ -72,16 +77,58 @@ def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSW
             f'language = "{language}"\nlocale = "{locale}"\ntime_zone = "{zone}"\n')
 
 
-def menu_entry():
+def menu_entry(directory=DIR, *, previous=False):
     """The boot menu entry that starts the installer from the ESP."""
-    return (f'\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\npath = "/{DIR}/Image"\n'
-            f'initrd = "/{DIR}/initramfs.img"\ndtb = "/{DIR}/erhai.dtb"\nargs_file = "/{DIR}/cmdline"\n')
+    ident, title = ('previous', 'Previous installer') if previous else ('installer', 'Install and update')
+    return (f'\n[[entry]]\nid = "{ident}"\ntitle = "{title}"\ntype = "linux"\npath = "/{directory}/Image"\n'
+            f'initrd = "/{directory}/initramfs.img"\ndtb = "/{directory}/erhai.dtb"\nargs_file = "/{directory}/cmdline"\n')
 
 
 
 def assets():
     """Where this version's release assets are, as the environment records it; None leaves the published release."""
     return json.loads(RELEASE.read_text()).get('assets') if RELEASE.is_file() else None
+
+
+def parse_version(text):
+    """Parse a release tag or version string ('v0.16.0' or '0.16.0') into (major, minor, patch), or None."""
+    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', (text or '').strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def latest_release(releases_url=RELEASES_API, timeout=HTTP_TIMEOUT, *, preview=False, mirror=None):
+    """Consider only complete fork releases. Pre-releases require a separate opt-in."""
+    mirror = mirror.rstrip('/') if mirror else None
+    if mirror:
+        releases_url = mirror + '/ota.json'
+    request = urllib.request.Request(releases_url, headers={'Accept': 'application/vnd.github+json'})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        # A public mirror must not be able to fill the RAM installer with an unbounded index.
+        entries = json.loads(response.read(8 << 20))
+    need(isinstance(entries, list), 'Invalid release index')
+    candidates = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get('draft') or (entry.get('prerelease') and not preview):
+            continue
+        tag = entry.get('tag_name')
+        if not isinstance(tag, str):
+            continue
+        parsed = parse_version(tag)
+        if not parsed or tag != 'v' + '.'.join(map(str, parsed)):
+            continue
+        assets = {a['name']: a for a in entry.get('assets') or ()
+                  if isinstance(a, dict) and isinstance(a.get('name'), str)}
+        if not {'installer.img', 'installer.img.sig', 'PREBUILT-SHA256SUMS'} <= assets.keys():
+            continue
+        size = assets['installer.img'].get('size')
+        if type(size) is not int or size <= 0:
+            continue
+        base = f'{mirror or FORK_BASE}/{tag}/'
+        candidates[parsed] = dict(version=tag[1:], tag=tag, sums_url=base + 'PREBUILT-SHA256SUMS',
+                                  image_url=base + 'installer.img', image_size=size,
+                                  prerelease=bool(entry.get('prerelease')))
+    return candidates[max(candidates)] if candidates else None
+
 
 def attribute(path):
     """A sysfs attribute's text, '' where it cannot be read: qcom_battmgr's reads fail with EAGAIN while the ADSP is
@@ -110,7 +157,8 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None, android_gib=None):
+                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
+                 android_gib=None, target_release=None):
         need(mode in MODES, f'Unknown mode {mode}')
         need(android_gib is None or (mode == 'install' and layout == 'android-macos' and type(android_gib) is int),
              'Custom Android size is only available for fresh Android + macOS installs')
@@ -119,6 +167,7 @@ class TabletInstaller(main.Installer):
         self.mode = mode
         self.region = region
         self.account = account or {}
+        self.target_release = target_release
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
@@ -144,6 +193,9 @@ class TabletInstaller(main.Installer):
         raw = self.channel.run('installer-device inspect')
         self.read_tablet(re.sub(r'^CMDLINE=.*$', lambda _: 'CMDLINE=' + words, raw, count=1, flags=re.M))
         self.manifest = dict(layout=self.args.layout, model=self.model['name'], files={})
+        # boards/erhai/board.toml:797-800: some OPD2413 devices also have the OPD2409 GPT.
+        projects = {w.split('=', 1)[1] for w in words.split() if w.startswith('oplusboot.prjname=')}
+        self.ota_board = self.model['name'] == 'opd2409' and projects == {'24924'}
 
     def reconnect(self, timeout=None):
         pass
@@ -340,9 +392,17 @@ class TabletInstaller(main.Installer):
         """This release's installer environment in EFI/erhai-installer/, which the boot menu entry starts. It is fetched before
         the assembly, so that nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
         with self.esp(write=True, table=table) as root:
-            env = root / DIR
+            menu = root / main.MENU
+            directory = DIR
+            if menu.is_file() and menu_entry(DIR + '/ota') in menu.read_text():
+                directory += '/ota'
+            env = root / directory
             if self.channel.run(f'if erhai-self-image {quote(env)}; then echo present; fi') == 'present':
                 return
+            if menu.is_file() and 'id = "previous"' in menu.read_text():
+                fallback = root / (DIR if directory != DIR else DIR + '/ota')
+                need(self.channel.run(f'if erhai-self-image {quote(fallback)}; then echo present; fi') != 'present',
+                     'Previous installer: start Install and update to change the operating system')
             module, staged = self.assembly(), self.work / 'installer-env'
 
             def arrived(name, done, total):
@@ -353,8 +413,112 @@ class TabletInstaller(main.Installer):
                 module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16), self.events.transfer),
                 lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
             for name in ENV:
-                self.put(root, f'{DIR}/{name}', staged / name)
+                self.put(root, f'{directory}/{name}', staged / name)
             Path(image).unlink()
+
+    def stage_env_files(self, root, staged):
+        """Switch only the menu after reading back the complete inactive environment."""
+        menu = (root / main.MENU).read_text()
+        config = main.menu_config.parse_unixnu_toml(menu)
+        ids = [entry.get('id') for entry in config['entries']]
+        # firmware/boot-manager/PickerLogic.h PICKER_MAX_OS includes both installer entries.
+        systems = set(config['systems'])
+        need(len(systems) <= 2 and len(ids) == len(set(ids)) and
+             set(ids) <= systems | {'installer', 'previous', 'reset', 'shutdown', 'fastboot'},
+             'No space in the boot picker for a recovery installer')
+        active, other = DIR, DIR + '/ota'
+        if menu_entry(other) in menu:
+            active, other = other, active
+        current = menu_entry(active)
+        previous = menu_entry(other, previous=True)
+        need(ids.count('installer') == 1 and menu.count(current) == 1, 'Unrecognized installer menu entry')
+        need(ids.count('previous') == menu.count(previous) <= 1, 'Conflicting previous installer entry')
+        running = self.channel.run(f'if erhai-self-image {quote(root / active)}; then echo present; fi')
+        if running != 'present':
+            need(previous in menu and
+                 self.channel.run(f'if erhai-self-image {quote(root / other)}; then echo present; fi') == 'present',
+                 'Start an installed environment from the boot menu to update it')
+            # Recovery: keep the known running slot and replace the one that failed to start.
+            active, other = other, active
+            menu = menu.replace(current, menu_entry(active))
+            current = menu_entry(active)
+        base_menu = menu.replace(previous, '') if previous in menu else menu
+        updated = base_menu.replace(current, menu_entry(other)) + menu_entry(active, previous=True)
+        # put() needs room for each temporary file before replacing its old copy.
+        free = shutil.disk_usage(root).free
+        for name in ENV:
+            old = root / other / name
+            free -= (staged / name).stat().st_size
+            need(free > len(updated.encode()), 'Not enough ESP space for the new installer')
+            if old.is_file():
+                free += old.stat().st_size
+        # Unlist an older slot before reusing its files.
+        if previous in menu:
+            self.put_bytes(root, main.MENU, base_menu.encode())
+            self.channel.run('sync')
+        for name in ENV:
+            self.put(root, f'{other}/{name}', staged / name)
+        self.channel.run('sync')
+        self.put_bytes(root, main.MENU, updated.encode())
+
+    def update_installer(self):
+        """Download a newer release's installer.img into RAM, verify against PREBUILT-SHA256SUMS, unpack with
+        erhai-self-image --any, and stage into EFI/erhai-installer/ on the ESP. Does not set a one-time boot."""
+        self.events.step('check')
+        self.check_power()
+        need(self.has_esp(), 'No macOS ESP on this tablet')
+        need(self.target_release, 'No target release selected')
+        import ota_auth
+        need(self.ota_board, 'This OTA channel is for OPD2409 only')
+        local = json.loads(RELEASE.read_text())
+        key = bytes.fromhex(local.get('ota_public_key') or '')
+        need(len(key) == 32 and any(key), 'OTA public key unavailable')
+        version = self.target_release['version']
+        current = parse_version(local.get('version'))
+        installed = self.read_esp()
+        need(self.installed_layout() and len(installed.get('systems', ())) in (1, 2) and installed.get('identity'),
+             'A compatible installed system is required')
+        need('state' not in installed, 'Finish the interrupted installation first')
+        floor = parse_version((installed.get('version') or {}).get('version'))
+        target = parse_version(version)
+        need(current and floor and target and target > max(current, floor), 'Installer version is not newer')
+        total = self.target_release['image_size']
+        need(total == int(self.fb.variable('partition-size:boot_a'), 16), 'Unexpected installer size')
+        self.events.step('download')
+        module = self.assembly()
+        request = urllib.request.Request(self.target_release['sums_url'])
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            sums = module['parse_sha256sums'](response.read(64 << 10).decode('utf-8'))
+        expected = sums.get('installer.img')
+        need(expected, 'PREBUILT-SHA256SUMS lists no installer.img')
+        with urllib.request.urlopen(self.target_release['image_url'] + '.sig', timeout=HTTP_TIMEOUT) as response:
+            ota_auth.verify(key, response.read(65), version, expected)
+        staged = self.work / 'installer-env'
+        target_image = self.work / 'installer-update.img'
+        shutil.rmtree(staged, ignore_errors=True)
+
+        def check_and_unpack(part):
+            need(part.stat().st_size == total, 'Incomplete installer image')
+            got = main.digest(part)
+            if got != expected:
+                raise ValueError(f'installer.img: SHA-256 {got}, expected {expected}')
+            self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)} --any')
+
+        try:
+            image = module['download'](
+                self.target_release['image_url'], target_image,
+                module['Progress'](self.events.transferred, 'download', total, self.events.transfer),
+                check_and_unpack, limit=total)
+            Path(image).unlink(missing_ok=True)
+            self.check_power()
+            self.events.step('boot')
+            with self.esp(write=True) as root:
+                self.stage_env_files(root, staged)
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+            target_image.unlink(missing_ok=True)
+            target_image.with_name(target_image.name + '.part').unlink(missing_ok=True)
+        print(f'Installer environment updated to {self.target_release["version"]}.', flush=True)
 
     def transferred(self, name, done, total):
         """The assembly's progress, its download counted on from fetch_env's."""

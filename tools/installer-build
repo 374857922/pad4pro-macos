@@ -78,7 +78,10 @@ PROBES = {
 PYTHON_CHECK = '''
 import runpy, sys
 sys.path.insert(0, '/opt/erhai/src/tools/installer')
-import setup_server, tablet
+import setup_server, tablet, ota_auth
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+key = Ed25519PrivateKey.generate()
+key.public_key().verify(key.sign(b"test"), b"test")
 runpy.run_path('/opt/erhai/src/tools/build-support/tablet.py')['preflight']()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
@@ -435,7 +438,7 @@ def native(work):
     (root / 'etc/resolv.conf').symlink_to('/run/resolv.conf')
     release = (REPO / 'VERSION').read_text().strip()
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
-        version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
+        version=release, ota_public_key=options['ota_public_key'], macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
@@ -481,7 +484,9 @@ def native(work):
     (esp / 'initramfs.img').write_bytes(initramfs)
     (esp / 'erhai.dtb').write_bytes(dtb)
     (esp / 'cmdline').write_bytes(cmdline + b'\n')
-    output = dict(kernel_sha256=hashlib.sha256(kernel).hexdigest(), kernel_gz_bytes=len(kernel_gz),
+    output = dict(version=version, ota_public_key=options['ota_public_key'],
+                  image_sha256=hashlib.sha256(sealed.read_bytes()).hexdigest(),
+                  kernel_sha256=hashlib.sha256(kernel).hexdigest(), kernel_gz_bytes=len(kernel_gz),
                   dtb_bytes=len(dtb), initramfs_bytes=len(initramfs), initramfs_sha256=initramfs_sha,
                   payload_bytes=len(payload), payload_sha256=hashlib.sha256(payload).hexdigest(),
                   image_bytes=sealed.stat().st_size, boot_bytes_free=options['boot_bytes'] - len(payload),
@@ -526,6 +531,8 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,
+        'ota_public_key': os.environ.get('ERHAI_OTA_PUBLIC_KEY'),
+        'ota_mirror': os.environ.get('ERHAI_OTA_MIRROR'),
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', *source_files()]
@@ -544,6 +551,14 @@ def main():
     p.add_argument('--release-base', metavar='URL', help='where the environment fetches this version\'s release assets '
                    '(URL/vVERSION/NAME) instead of the GitHub release, to try an unpublished version')
     args = p.parse_args()
+    ota_key = os.environ.get('ERHAI_OTA_PUBLIC_KEY')
+    if ota_key is not None:
+        if not re.fullmatch('[0-9a-f]{64}', ota_key) or not int(ota_key, 16):
+            p.error('ERHAI_OTA_PUBLIC_KEY must be a raw Ed25519 public key in lowercase hex')
+        args.release_base = (args.release_base or os.environ.get('ERHAI_OTA_MIRROR') or
+                             'https://github.com/374857922/pad4pro-macos/releases/download').rstrip('/')
+        if not args.release_base.startswith(('http://', 'https://')):
+            p.error('OTA requires an HTTP(S) release base')
     if args.session_seconds <= 0:
         p.error('RAM installer needs a finite positive recovery deadline')
     work = args.output.resolve()
@@ -604,7 +619,7 @@ def main():
             (shutil.copytree if name == 'licenses' else shutil.copy2)(work / 'ui' / name, stage / 'ui' / name)
         jobs = build['build_jobs'](max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
         (stage / 'options.json').write_text(json.dumps(dict(
-            session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
+            ota_public_key=ota_key, session_seconds=args.session_seconds, version=linux['version'], addresses=linux['addresses'],
             boot_bytes=build['board']()['boot']['stage0']['boot_bytes'], jobs=int(jobs), revision=revision(),
             sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or

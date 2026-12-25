@@ -333,6 +333,31 @@ class SelfImage(unittest.TestCase):
         self.assertIn('erhai.dtb differs from the running environment', result.stderr)
         self.assertFalse((self.dir / 'env').exists())
 
+    def test_any_rejects_truncated_dtb_before_extraction(self):
+        data = self.image.read_bytes()
+        self.image.write_bytes(data[:data.index(self.files['erhai.dtb']) + 1])
+        result = self.run_tool(self.dir / 'other', '--from', self.image, '--any')
+        self.assertIn('truncated', result.stderr)
+        self.assertFalse((self.dir / 'other').exists())
+
+    def test_any_unpacks_another_release_and_checks_initrd_sha256(self):
+        env = self.dir / 'other'
+        result = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image', env, '--from', self.image, '--any'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in env.iterdir()},
+                         {**self.files, 'cmdline': self.line.encode() + b'\n'})
+        # Tampered initramfs breaks erhai.initrd_sha256 check.
+        bad = self.dir / 'bad.img'
+        raw = bytearray(self.image.read_bytes())
+        raw[raw.index(b'initrd')] ^= 1
+        bad.write_bytes(raw)
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image', self.dir / 'bad-out', '--from', bad, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('erhai.initrd_sha256', rejected.stderr)
+        self.assertFalse((self.dir / 'bad-out').exists())
+
 
 class SessionProxy(unittest.TestCase):
     def setUp(self):

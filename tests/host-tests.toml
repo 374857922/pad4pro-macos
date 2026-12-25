@@ -2029,6 +2029,11 @@ paths = ["tests/installer/test_boot_slot.py", "tools/installer/"]
 run = "python3 tests/installer/test_boot_slot.py"
 
 [[test]]
+name = "installer-ota-signatures"
+paths = ["tests/installer/test_ota_auth.py", "tests/installer/test_sign_installer_ota.py", "tools/installer/ota_auth.py", "tools/sign-installer-ota"]
+run = "python3 tests/installer/test_ota_auth.py && python3 tests/installer/test_sign_installer_ota.py"
+
+[[test]]
 name = "installer-tablet"
 paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_tablet.py"

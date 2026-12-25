@@ -189,12 +189,12 @@ def _check(url, path, sha256):
         raise ValueError(f'{url}: SHA-256 {digest}, expected {sha256}')
 
 
-def download(url, destination, progress, check):
+def download(url, destination, progress, check, *, limit=None):
     with progress.active(Path(destination).name):
-        return _download(url, destination, progress, check)
+        return _download(url, destination, progress, check, limit)
 
 
-def _download(url, destination, progress, check):
+def _download(url, destination, progress, check, limit=None):
     """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
     attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
     it is fetched once more, whole."""
@@ -235,6 +235,8 @@ def _download(url, destination, progress, check):
                 done = 0
             while block := stream.read(READ):
                 progress.checkpoint()
+                if limit is not None and done + len(block) > limit:
+                    raise ValueError('Download exceeds the target partition size')
                 if stream.status == 206 and done + len(block) > end:
                     raise OSError('response exceeds the declared byte range')
                 try:
@@ -263,20 +265,32 @@ def _download(url, destination, progress, check):
         progress.add(-done)
         if not start:
             raise
-        return _download(url, destination, progress, check)
+        return _download(url, destination, progress, check, limit)
     os.replace(part, destination)
     return destination
+
+
+def parse_sha256sums(text):
+    """Parse a SHA256SUMS file (64 hex digits, two spaces or space+*, filename) into {name: sha256}."""
+    want = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', stripped)
+        if not match:
+            raise ValueError(f'Malformed SHA256SUMS line: {stripped!r}')
+        if match[2] in want:
+            raise ValueError(f'Duplicate SHA256SUMS entry: {match[2]}')
+        want[match[2]] = match[1]
+    return want
 
 
 def prebuilt(source, sums, cache, output, progress=None):
     """The release's prebuilt archives from SOURCE (a release download URL or a directory), checked against SUMS (the
     installation environment's list), unpacked into OUTPUT as tools/build's hydrate leaves them."""
     module = runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-    want = {}
-    for line in Path(sums).read_text().splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', line.strip())
-        if match:
-            want[match[2]] = match[1]
+    want = parse_sha256sums(Path(sums).read_text())
     names = list(module['ARCHIVE_NAMES'].values())
     if missing := [n for n in names if n not in want]:
         raise ValueError(f'{sums} lists no {", ".join(missing)}')

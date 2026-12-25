@@ -269,12 +269,19 @@ class FakeShell(LocalSerial):
                 self.path(name).mkdir(parents=True, exist_ok=True)
             return ''
         if words[0] == 'erhai-self-image' and words[2] == '--from':
-            if Path(words[3]).read_bytes() != b'installer.img':
-                raise RuntimeError('downloaded installer.img: Image differs from the running environment')
+            raw = Path(words[3]).read_bytes()
+            if '--any' in words:
+                if not raw.startswith(b'installer-v'):
+                    raise RuntimeError('downloaded installer.img: invalid image')
+                prefix = raw + b' '
+            else:
+                if raw != b'installer.img':
+                    raise RuntimeError('downloaded installer.img: Image differs from the running environment')
+                prefix = b'installer '
             env = Path(words[1])
             env.mkdir(parents=True, exist_ok=True)
             for name in tablet.ENV:
-                (env / name).write_bytes(b'installer ' + name.encode())
+                (env / name).write_bytes(prefix + name.encode())
             return ''
         raise AssertionError('Unexpected command: ' + command)
 
@@ -1229,15 +1236,15 @@ class Protocol(unittest.TestCase):
 
     SCREENS = {
         'welcome': {'device': dict, 'version': (str, type(None)), 'macos': (str, type(None)),
-                    'installed': (dict, type(None)), 'modes': list, 'change': (dict, type(None))},
+                    'installed': (dict, type(None)), 'modes': list, 'can_ota': bool, 'update_check': (dict, type(None)), 'change': (dict, type(None))},
         'layouts': {'disk_gb': int, 'options': list, 'selected': str, 'region': str, 'regions': list},
         'account': {'error': (str, type(None))},
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
                  'download_gib': (int, float)},
-        'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list,
+        'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list, 'target_version': (str, type(None)),
                     'change': (dict, type(None))},
         'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list},
-        'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'unmarked': bool},
+        'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'unmarked': bool, 'target_version': (str, type(None))},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
@@ -1466,7 +1473,7 @@ class Protocol(unittest.TestCase):
         driven.unlink()
         server.handle(dict(action='confirm'))
         server.worker.join()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='install', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='install', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False, target_version=None))
         # The retry carried on from the ESP: the GPT and the ESP format were not done twice.
         self.assertEqual([e for e in t.events if e[0] in ('table', 'format')], [('table', 'gpt'), ('format', 'macos_esp',
                                                                                     str(t.table.part('macos_esp').first))])
@@ -1474,7 +1481,7 @@ class Protocol(unittest.TestCase):
         t.mark_report = 'WARNING boot_a is not marked'
         server.mode = 'update'
         server.run()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], unmarked=True))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], unmarked=True, target_version=None))
         for line in sent:
             self.check(line)
 
@@ -1599,6 +1606,325 @@ class ProgressRate(unittest.TestCase):
         eta = self.progress.message()['eta_s']
         want = (total - total // 8) / setup.ASSEMBLE_RATE + setup.NOMINAL_BYTES['boot'] / setup.WRITE_RATE
         self.assertEqual(eta, int(want))
+
+
+class SelfUpdate(unittest.TestCase):
+    """On-tablet Wi-Fi self-update of EFI/erhai-installer/ (#624): version comparison, checksum mismatch and interrupted write."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+        import ota_auth
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        self.signer = Ed25519PrivateKey.generate()
+        self.message = ota_auth.message
+        key = self.signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self.local = dict(version='0.16.0', macos='27.3', ota_public_key=key.hex())
+        meta = self.dir / 'release.json'
+        meta.write_text(json.dumps(self.local))
+        patch = mock.patch.object(tablet, 'RELEASE', meta)
+        patch.start()
+        self.addCleanup(patch.stop)
+        table = tablet.plan(host.model_stock_table(host.MODEL_SUPER_LAST['opd2409']), 'android-macos', 0)
+        table.parts = [tablet.replace(p, guid=str(tablet.uuid.uuid4()).upper()) if not p.guid else p for p in table.parts]
+        self.tablet = Tablet(self.dir / 'tablet', table, bytes(512), (b'init', b'vendor'))
+        for name in ('proc/cmdline', 'run/erhai/abl-cmdline'):
+            (self.tablet.root / name).write_text(ABL.replace('24926', '24924'))
+        self.menu_base = main.menu_config.generate_unixnu_toml(('macos', 'android'), board_config=main.BOARD['TOML'])
+        self.esp_dir = self.tablet.root / 'espfs' / f'sda{table.part("macos_esp").number}'
+        env = self.esp_dir / tablet.DIR
+        env.mkdir(parents=True, exist_ok=True)
+        for name in tablet.ENV:
+            (env / name).write_bytes(b'installer ' + name.encode())
+        backup = env / 'backup/android'
+        backup.mkdir(parents=True, exist_ok=True)
+        (backup / 'boot_a.img').write_bytes(b'stock-boot')
+        (self.esp_dir / 'EFI/DARWIN').mkdir(parents=True, exist_ok=True)
+        (self.esp_dir / 'EFI/DARWIN/VERSION').write_text('{"version":"0.16.0","macos":"27.3"}\n')
+        (self.esp_dir / main.identity.FILE).write_bytes(b'\0' * 64)
+        (self.esp_dir / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
+        (self.esp_dir / main.MENU).write_text(self.menu_base + tablet.menu_entry())
+
+    def _fake_assembly(self, payload_bytes):
+        class FakeProgress:
+            def __init__(self, cb, step, total, transfer=None):
+                self.cb, self.step, self.total = cb, step, total
+            def add(self, n):
+                pass
+
+        def fake_download(url, dest, progress, check, *, limit):
+            dest = Path(dest)
+            part = dest.with_name(dest.name + '.part')
+            part.write_bytes(payload_bytes)
+            check(part)
+            part.replace(dest)
+            return dest
+
+        real_parse = runpy.run_path(str(tablet.ASSEMBLY))['parse_sha256sums']
+        return dict(download=fake_download, Progress=FakeProgress, parse_sha256sums=real_parse)
+
+    def _mock_urlopen(self, body_bytes, signature=None):
+        def respond(request, timeout):
+            if isinstance(request, str) and request.endswith('.sig'):
+                return io.BytesIO(signature if signature is not None else self.signer.sign(
+                    self.message('0.17.0', body_bytes.decode().split()[0])))
+            return io.BytesIO(body_bytes)
+        return mock.patch.object(tablet.urllib.request, 'urlopen', side_effect=respond)
+
+    def test_version_comparison_and_latest_release_filtering(self):
+        self.assertLess(tablet.parse_version('0.15.2'), tablet.parse_version('0.15.10'))
+        self.assertEqual(tablet.parse_version('v0.16.0'), tablet.parse_version('0.16.0'))
+        self.assertIsNone(tablet.parse_version('not-a-version'))
+        assets = [{'name': n, 'size': 96} for n in ('installer.img', 'PREBUILT-SHA256SUMS', 'installer.img.sig')]
+        releases = [dict(tag_name=123, assets=assets),
+                    dict(tag_name='v0.18.1', assets=[{'name': ['bad'], 'size': 96}]),
+                    dict(tag_name='v0.18.0', draft=True, assets=assets),
+                    dict(tag_name='v0.17.2', assets=[{'name': 'installer.img', 'size': 0}, *assets[1:]]),
+                    dict(tag_name='v0.17.1', assets=assets[:-1]),
+                    dict(tag_name='v0.17.0', prerelease=True, assets=assets),
+                    dict(tag_name='v0.16.9', assets=assets)]
+        with self._mock_urlopen(json.dumps(releases).encode()):
+            got = tablet.latest_release()
+            self.assertEqual(tablet.latest_release(preview=True)['version'], '0.17.0')
+            mirror_got = tablet.latest_release(mirror='http://127.0.0.1:8080/')
+        self.assertEqual(got['version'], '0.16.9')
+        self.assertTrue(got['image_url'].endswith('/374857922/pad4pro-macos/releases/download/v0.16.9/installer.img'))
+        self.assertEqual(mirror_got['image_url'], 'http://127.0.0.1:8080/v0.16.9/installer.img')
+
+    def test_wrong_board_stale_version_and_short_image_fail_before_network(self):
+        shell = FakeShell(self.tablet)
+        for board, version, size, error in [(False, '0.17.0', 512, 'OPD2409'), (True, '0.16.0', 512, 'newer'),
+                                             (True, '0.15.9', 512, 'newer'), (True, '0.17.0', 511, 'size')]:
+            with self.subTest(error=error):
+                for name in ('proc/cmdline', 'run/erhai/abl-cmdline'):
+                    (self.tablet.root / name).write_text(ABL.replace('24926', '24924') if board else ABL)
+                inst = tablet.TabletInstaller('update-installer', shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']),
+                                              work=self.dir / 'blocked', target_release=dict(version=version, image_size=size))
+                with mock.patch.object(tablet.urllib.request, 'urlopen') as request, self.assertRaisesRegex(ValueError, error):
+                    inst.run()
+                request.assert_not_called()
+                self.assertEqual((self.esp_dir / main.MENU).read_text(), self.menu_base + tablet.menu_entry())
+
+    def test_checksum_mismatch_leaves_esp_untouched(self):
+        payload = b'installer-v0.17.0'.ljust(512, b'.')
+        wrong_sha = '0' * 64
+        sums = f'{wrong_sha}  installer.img\n'.encode()
+        release = dict(version='0.17.0', tag='v0.17.0', sums_url='https://x/sums', image_url='https://x/img', image_size=len(payload))
+        shell = FakeShell(self.tablet)
+        inst = tablet.TabletInstaller(
+            'update-installer', shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']),
+            work=self.dir / 'work', assembly=self._fake_assembly(payload), target_release=release)
+        with self._mock_urlopen(sums, b'0' * 64), self.assertRaisesRegex(ValueError, 'signature'):
+            inst.run()
+        with self._mock_urlopen(sums), self.assertRaisesRegex(ValueError, 'SHA-256'):
+            inst.run()
+        dup_sums = sums + f'{tablet.hashlib.sha256(payload).hexdigest()}  installer.img\n'.encode()
+        with self._mock_urlopen(dup_sums), self.assertRaisesRegex(ValueError, 'Duplicate'):
+            inst.run()
+        env = self.esp_dir / tablet.DIR
+        for name in tablet.ENV:
+            self.assertEqual((env / name).read_bytes(), b'installer ' + name.encode())
+        self.assertEqual((env / 'backup/android/boot_a.img').read_bytes(), b'stock-boot')
+
+    def test_interrupted_write_preserves_old_env_and_retry_succeeds(self):
+        payload = b'installer-v0.17.0'.ljust(512, b'.')
+        good_sha = tablet.hashlib.sha256(payload).hexdigest()
+        sums = f'{good_sha}  installer.img\n'.encode()
+        release = dict(version='0.17.0', tag='v0.17.0', sums_url='https://x/sums', image_url='https://x/img', image_size=len(payload))
+        shell1 = FakeShell(self.tablet)
+        inst = tablet.TabletInstaller(
+            'update-installer', shell=shell1, fastboot=RecordingFastboot(shell1, CFG['disk']),
+            work=self.dir / 'work1', assembly=self._fake_assembly(payload), target_release=release)
+        # Interrupt mid-write on the 3rd file into the inactive slot.
+        real_copy = shutil.copyfileobj
+        calls = [0]
+        def fail_third(src, dst, length=0):
+            calls[0] += 1
+            if calls[0] == 3:
+                raise OSError('simulated power cut')
+            return real_copy(src, dst, length)
+        with self._mock_urlopen(sums), mock.patch.object(shutil, 'copyfileobj', side_effect=fail_third):
+            with self.assertRaisesRegex(OSError, 'simulated power cut'):
+                inst.run()
+        env = self.esp_dir / tablet.DIR
+        # Old environment and backup are completely untouched; only the inactive slot is incomplete.
+        for name in tablet.ENV:
+            self.assertEqual((env / name).read_bytes(), b'installer ' + name.encode())
+        original = self.menu_base + tablet.menu_entry()
+        self.assertEqual((self.esp_dir / main.MENU).read_text(), original)
+        # Retry stages all four files without requesting a one-shot boot.
+        shell2 = FakeShell(self.tablet)
+        inst2 = tablet.TabletInstaller(
+            'update-installer', shell=shell2, fastboot=RecordingFastboot(shell2, CFG['disk']),
+            work=self.dir / 'work2', assembly=self._fake_assembly(payload), target_release=release)
+        with self._mock_urlopen(sums):
+            inst2.run()
+        for name in tablet.ENV:
+            self.assertEqual((env / 'ota' / name).read_bytes(), payload + b' ' + name.encode())
+            self.assertEqual((env / name).read_bytes(), b'installer ' + name.encode())
+        menu = (self.esp_dir / main.MENU).read_text()
+        self.assertEqual(menu, self.menu_base + tablet.menu_entry(tablet.DIR + '/ota') +
+                         tablet.menu_entry(previous=True))
+        self.assertEqual((env / 'backup/android/boot_a.img').read_bytes(), b'stock-boot')
+        self.assertFalse(any('set-next-boot' in cmd for cmd in shell2.commands))
+        self.assertFalse((self.dir / 'work1/installer-env').exists())
+        self.assertFalse((self.dir / 'work1/installer-update.img').exists())
+        self.assertFalse((self.dir / 'work1/installer-update.img.part').exists())
+        self.assertFalse((self.dir / 'work2/installer-env').exists())
+        self.assertFalse((self.dir / 'work2/installer-update.img').exists())
+
+    def test_signed_lan_upgrade_through_server(self):
+        import http.server
+        import threading
+        lan = runpy.run_path(str(REPO / 'tools/serve-release'))
+        data = b'installer-v0.17.0'.ljust(512, b'.')
+        digest = tablet.hashlib.sha256(data).hexdigest()
+        files = {'installer.img': data, 'installer.img.sig': self.signer.sign(self.message('0.17.0', digest)),
+                 'PREBUILT-SHA256SUMS': f'{digest}  installer.img\n'.encode()}
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), lan['Asset']) as httpd:
+            httpd.assets = {}
+            for name, content in files.items():
+                (self.dir / name).write_bytes(content)
+                httpd.assets['/v0.17.0/' + name] = self.dir / name
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                sent = []
+                shell = FakeShell(self.tablet)
+                opts = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'flow')
+                local = dict(self.local, assets=f'http://127.0.0.1:{httpd.server_port}/v0.16.0')
+                server = setup.Server(lambda line: sent.append(json.loads(line)), release=local,
+                                      installer_options=opts, mark=lambda: None)
+                server.online = lambda: True
+                server.start()
+                self.assertTrue(sent[-1]['can_ota'])
+                server.handle(dict(action='check_update'))
+                self.assertEqual(sent[-1]['screen'], 'confirm', sent[-1])
+                self.assertEqual(sent[-1]['erase'], [])
+                self.assertFalse((self.esp_dir / tablet.DIR / 'ota').exists())
+                server.handle(dict(action='confirm'))
+                server.worker.join(10)
+                self.assertEqual(sent[-1]['screen'], 'done', sent[-1])
+                self.assertEqual(sent[-1]['target_version'], '0.17.0')
+                self.assertEqual(sent[-1]['reboot_in'], 0)
+                self.assertFalse(self.tablet.events)
+                self.assertIn(tablet.menu_entry(tablet.DIR + '/ota'), (self.esp_dir / main.MENU).read_text())
+            finally:
+                httpd.shutdown()
+                thread.join()
+
+    def test_second_upgrade_and_recovery_keep_running_slot(self):
+        shell = FakeShell(self.tablet)
+        inst = tablet.TabletInstaller('update-installer', shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']),
+                                      work=self.dir / 'swap')
+        staged = self.dir / 'stage'
+        staged.mkdir()
+        menu = self.esp_dir / main.MENU
+        env = self.esp_dir / tablet.DIR
+        for name in tablet.ENV:
+            (staged / name).write_bytes(b'candidate ' + name.encode())
+        inst.stage_env_files(self.esp_dir, staged)
+        # Simulate a failed boot and another attempt from Previous installer.
+        inst.stage_env_files(self.esp_dir, staged)
+        self.assertIn(tablet.menu_entry(previous=True), menu.read_text())
+        for name in tablet.ENV:
+            self.assertEqual((env / name).read_bytes(), b'installer ' + name.encode())
+            (env / 'ota' / name).write_bytes(b'installer ' + name.encode())
+            (env / name).write_bytes(b'older')
+        # Now the OTA slot is running. Fail after all the files, before menu replacement.
+        put = inst.put_bytes
+        def stop_switch(root, rel, data):
+            if tablet.menu_entry() in data.decode():
+                raise OSError('menu interruption')
+            put(root, rel, data)
+        with mock.patch.object(inst, 'put_bytes', side_effect=stop_switch), self.assertRaises(OSError):
+            inst.stage_env_files(self.esp_dir, staged)
+        self.assertIn(tablet.menu_entry(tablet.DIR + '/ota'), menu.read_text())
+        self.assertNotIn('id = "previous"', menu.read_text())
+        inst.stage_env_files(self.esp_dir, staged)
+        self.assertIn(tablet.menu_entry(), menu.read_text())
+        self.assertIn(tablet.menu_entry(tablet.DIR + '/ota', previous=True), menu.read_text())
+        for name in tablet.ENV:
+            self.assertEqual((env / 'ota' / name).read_bytes(), b'installer ' + name.encode())
+
+    def test_server_check_update_up_to_date_and_error_keep_welcome_usable(self):
+        sent = []
+        net = self.dir / 'erhai-net'
+        net.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo \'{"state":"COMPLETED","ip":"10.0.0.2"}\'; fi\nexit 0\n')
+        net.chmod(0o755)
+        shell = FakeShell(self.tablet)
+        opts = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'w')
+        server = setup.Server(
+            sent.append, net=str(net), release=self.local,
+            reboot=lambda action: None, installer_options=opts, mark=lambda: None,
+            latest_release=lambda: {'version': '0.16.0', 'tag': 'v0.16.0', 'sums_url': '', 'image_url': '', 'image_size': 96})
+        server.start()
+        server.handle({'action': 'check_update'})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'welcome')
+        self.assertEqual(msg['update_check'], {'state': 'up_to_date', 'version': '0.16.0'})
+        self.assertEqual(len(server.history), 1)
+        self.assertIn('install', msg['modes'])
+        # Network failure shows error on welcome screen without breaking other options.
+        server.latest_release = lambda: (_ for _ in ()).throw(OSError('DNS failed'))
+        server.handle({'action': 'check_update'})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'welcome')
+        self.assertEqual(msg['update_check']['state'], 'error')
+        self.assertIn('DNS failed', msg['update_check']['detail'])
+        # Selecting another mode and going back clears the stale update_check banner.
+        server.handle({'action': 'mode', 'value': 'install'})
+        server.handle({'action': 'back'})
+        back_welcome = json.loads(sent[-1])
+        self.assertEqual(back_welcome['screen'], 'welcome')
+        self.assertIsNone(back_welcome['update_check'])
+        # Newer release transitions cleanly to confirm (mode='update-installer').
+        server.latest_release = lambda: {'version': '0.17.0', 'tag': 'v0.17.0', 'sums_url': 'https://x/s', 'image_url': 'https://x/i', 'image_size': 96}
+        server.handle({'action': 'check_update'})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'confirm')
+        self.assertEqual(msg['mode'], 'update-installer')
+        self.assertEqual(msg['target_version'], '0.17.0')
+        self.assertEqual(msg['erase'], [])
+        # When booted from Previous installer (0.16.0) with 0.17.0 already installed, up_to_date reports 0.17.0.
+        (self.esp_dir / 'EFI/DARWIN/VERSION').write_text('{"version":"0.17.0","macos":"27.3"}\n')
+        server.start()
+        server.latest_release = lambda: {'version': '0.17.0', 'tag': 'v0.17.0', 'sums_url': '', 'image_url': '', 'image_size': 96}
+        server.handle({'action': 'check_update'})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'welcome')
+        self.assertEqual(msg['update_check'], {'state': 'up_to_date', 'version': '0.17.0'})
+        # Malformed non-empty assets URL fails cleanly instead of falling back to GitHub.
+        server.release = dict(self.local, assets='http://127.0.0.1:8080/no-tag')
+        server.handle({'action': 'check_update'})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'welcome')
+        self.assertEqual(msg['update_check']['state'], 'error')
+        self.assertIn('assets URL', msg['update_check']['detail'])
+
+    def test_server_offline_check_update_joins_wifi_then_collapses_history_on_up_to_date(self):
+        sent = []
+        net = self.dir / 'erhai-net'
+        net.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo \'{"state":"DISCONNECTED"}\'; fi\nexit 0\n')
+        net.chmod(0o755)
+        shell = FakeShell(self.tablet)
+        opts = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'w2')
+        server = setup.Server(
+            sent.append, net=str(net), release=self.local,
+            reboot=lambda action: None, installer_options=opts, mark=lambda: None,
+            latest_release=lambda: {'version': '0.16.0', 'tag': 'v0.16.0', 'sums_url': '', 'image_url': '', 'image_size': 96})
+        server.start()
+        server.handle({'action': 'check_update'})
+        wifi = json.loads(sent[-1])
+        self.assertEqual(wifi['screen'], 'wifi')
+        self.assertLess(wifi['download_gib'], 1.0)
+        server.handle({'action': 'wifi_connect', 'ssid': 'Home', 'psk': 'pw', 'proxy': ''})
+        msg = json.loads(sent[-1])
+        self.assertEqual(msg['screen'], 'welcome')
+        self.assertEqual(msg['update_check'], {'state': 'up_to_date', 'version': '0.16.0'})
+        self.assertEqual(len(server.history), 1)
 
 
 if __name__ == '__main__':

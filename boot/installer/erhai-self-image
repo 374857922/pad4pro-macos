@@ -5,7 +5,8 @@ They are known by what the environment records of itself: the initramfs by erhai
 kernel and DTB by /etc/erhai-installer.json inside that initramfs.
 
   erhai-self-image DIR               exit 0 when DIR holds them, 1 when it does not
-  erhai-self-image DIR --from IMAGE  check IMAGE, this release's installer.img, segment by segment and write them to DIR"""
+  erhai-self-image DIR --from IMAGE  check IMAGE, this release's installer.img, segment by segment and write them to DIR
+  erhai-self-image DIR --from IMAGE --any  unpack another release's installer.img, check its segments and write them to DIR"""
 import argparse
 import hashlib
 import json
@@ -19,7 +20,7 @@ PAGE = 4096
 
 def segments(image):
     """kernel, ramdisk, dtb and cmdline of an Android v2 boot image (tools/boot-hook.py write_v2_boot)."""
-    if image[:8] != b'ANDROID!' or struct.unpack_from('<I', image, 40)[0] != 2:
+    if len(image) < PAGE or image[:8] != b'ANDROID!' or struct.unpack_from('<II', image, 36) != (PAGE, 2):
         sys.exit('installer.img is not an Android v2 boot image')
     ksize, rsize = struct.unpack_from('<I', image, 8)[0], struct.unpack_from('<I', image, 16)[0]
     dsize = struct.unpack_from('<I', image, 1648)[0]
@@ -28,6 +29,8 @@ def segments(image):
     roff = PAGE + up(ksize)
     ramdisk = image[roff:roff + rsize]
     doff = roff + up(rsize)
+    if not min(ksize, rsize, dsize) or doff + dsize > len(image):
+        sys.exit('installer.img contains empty or truncated segments')
     return kernel, ramdisk, image[doff:doff + dsize], image[64:576].split(b'\0', 1)[0]
 
 
@@ -45,7 +48,27 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('directory', type=Path)
     p.add_argument('--from', dest='image', type=Path)
+    p.add_argument('--any', action='store_true', help='Unpack another release image without matching the running one')
     args = p.parse_args()
+    if args.any:
+        if not args.image:
+            sys.exit('--any requires --from IMAGE')
+        kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+        try:
+            kernel = zlib.decompress(kernel_gz, wbits=31)
+        except zlib.error:
+            sys.exit('downloaded installer.img: Image is not valid gzip')
+        files = {'Image': kernel, 'initramfs.img': ramdisk, 'erhai.dtb': dtb}
+        for name, data in files.items():
+            if not data:
+                sys.exit(f'downloaded installer.img: {name} is empty')
+        initrd_sha = dict(w.split('=', 1) for w in cmdline.decode('ascii', 'replace').split() if '=' in w).get('erhai.initrd_sha256')
+        if initrd_sha != hashlib.sha256(ramdisk).hexdigest():
+            sys.exit('downloaded installer.img: cmdline erhai.initrd_sha256 does not match initramfs.img')
+        args.directory.mkdir(parents=True, exist_ok=True)
+        for name, data in {**files, 'cmdline': cmdline + b'\n'}.items():
+            (args.directory / name).write_bytes(data)
+        return
     meta = json.loads(Path('/etc/erhai-installer.json').read_text())
     words = Path('/proc/cmdline').read_text().split()
     initrd_sha = dict(w.split('=', 1) for w in words if '=' in w).get('erhai.initrd_sha256')

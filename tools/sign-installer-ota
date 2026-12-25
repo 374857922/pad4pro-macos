@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Offline Ed25519 signing CLI for OPD2409 installer OTA images."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import re
+import sys
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    PublicFormat,
+    load_pem_private_key,
+)
+
+from tools.installer import ota_auth
+
+_HEX64_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_SUM_LINE_RE = re.compile(r"^([0-9a-f]{64}) [ *](.+)$", re.ASCII)
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _check_prebuilt_sums(sums_path: pathlib.Path, expected_digest: str) -> None:
+    if not sums_path.is_file():
+        raise ValueError(f"missing {sums_path.name}")
+    matches: list[str] = []
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not raw_line.strip():
+            continue
+        match = _SUM_LINE_RE.fullmatch(raw_line)
+        if match is None:
+            raise ValueError(f"malformed line in {sums_path.name}")
+        digest, name = match.groups()
+        if name == "installer.img":
+            matches.append(digest)
+    if len(matches) != 1:
+        raise ValueError(
+            f"expected exactly 1 installer.img entry in PREBUILT-SHA256SUMS, found {len(matches)}"
+        )
+    if not hmac.compare_digest(matches[0], expected_digest):
+        raise ValueError("PREBUILT-SHA256SUMS digest does not match build.json image_sha256")
+
+
+def sign_ota(key_path: pathlib.Path, build_path: pathlib.Path, dist_dir: pathlib.Path) -> pathlib.Path:
+    repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+    try:
+        build_data = json.loads(build_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"failed to read build.json: {exc}") from exc
+    if not isinstance(build_data, dict):
+        raise ValueError("build.json must contain a JSON object")
+
+    version = build_data.get("version")
+    ota_public_key_hex = build_data.get("ota_public_key")
+    image_sha256 = build_data.get("image_sha256")
+
+    if not isinstance(version, str) or version != repo_version:
+        raise ValueError("build.json version does not match repository VERSION")
+    if not isinstance(ota_public_key_hex, str) or _HEX64_RE.fullmatch(ota_public_key_hex) is None:
+        raise ValueError("build.json ota_public_key must be 64 lowercase hex characters")
+    if not isinstance(image_sha256, str) or _HEX64_RE.fullmatch(image_sha256) is None:
+        raise ValueError("build.json image_sha256 must be 64 lowercase hex characters")
+
+    payload = ota_auth.message(version, image_sha256)
+    expected_pub = bytes.fromhex(ota_public_key_hex)
+
+    image_path = dist_dir / "installer.img"
+    if not image_path.is_file():
+        raise ValueError("missing installer.img in dist directory")
+    actual_digest = _sha256_file(image_path)
+    if not hmac.compare_digest(actual_digest, image_sha256):
+        raise ValueError("installer.img SHA256 does not match build.json image_sha256")
+
+    _check_prebuilt_sums(dist_dir / "PREBUILT-SHA256SUMS", image_sha256)
+
+    try:
+        key_bytes = key_path.read_bytes()
+        private_key = load_pem_private_key(key_bytes, password=None)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("failed to load Ed25519 PEM private key") from exc
+    if not isinstance(private_key, Ed25519PrivateKey):
+        raise ValueError("private key must be Ed25519")
+
+    derived_pub = private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    if not hmac.compare_digest(derived_pub, expected_pub):
+        raise ValueError("private key does not match build.json ota_public_key")
+
+    signature = private_key.sign(payload)
+    ota_auth.verify(expected_pub, signature, version, image_sha256)
+
+    sig_path = dist_dir / "installer.img.sig"
+    fd = os.open(sig_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(signature)
+    except BaseException:
+        try:
+            os.unlink(sig_path)
+        except OSError:
+            pass
+        raise
+
+    return sig_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Sign OPD2409 installer.img offline for OTA verification."
+    )
+    parser.add_argument("--key", required=True, type=pathlib.Path, help="Ed25519 PEM private key path")
+    parser.add_argument("--build", required=True, type=pathlib.Path, help="build.json path")
+    parser.add_argument("--dist", required=True, type=pathlib.Path, help="dist directory containing installer.img")
+    args = parser.parse_args(argv)
+
+    try:
+        sign_ota(args.key, args.build, args.dist)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

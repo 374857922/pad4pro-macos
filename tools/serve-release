@@ -4,6 +4,7 @@
 import argparse
 import http.server
 import ipaddress
+import json
 from pathlib import Path
 import re
 import runpy
@@ -19,6 +20,18 @@ class Asset(http.server.BaseHTTPRequestHandler):
         self.send_asset(True)
 
     def send_asset(self, body):
+        if self.path == '/ota.json' and any(k.endswith('/installer.img.sig') for k in self.server.assets):
+            files = self.server.assets
+            tag = next(iter(files)).split('/')[1]
+            items = [dict(name=p.rsplit('/', 1)[-1], size=f.stat().st_size) for p, f in files.items()]
+            payload = json.dumps([dict(tag_name=tag, assets=items, prerelease=getattr(self.server, 'preview', False))]).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            if body:
+                self.wfile.write(payload)
+            return
         path = self.server.assets.get(self.path)
         if not path or path.is_symlink() or not path.is_file():
             self.send_error(404)
@@ -60,6 +73,9 @@ def assets(dist, installer):
     prefix = f'/v{manifest["version"]}/'
     files = {prefix + name: dist / name for name in PRE['ARCHIVE_NAMES'].values()}
     files[prefix + 'installer.img'] = installer or dist / PRE['INSTALLER_NAME']
+    if not installer and (dist / 'installer.img.sig').is_file():
+        for name in ('PREBUILT-SHA256SUMS', 'installer.img.sig'):
+            files[prefix + name] = dist / name
     if any(p.is_symlink() or not p.is_file() for p in files.values()):
         raise ValueError('Expected regular release files')
     return files
@@ -71,12 +87,14 @@ def main():
     parser.add_argument('--installer', type=Path, help='the LAN-specific installer.img booted by the tablet')
     parser.add_argument('--bind', type=ipaddress.IPv4Address, required=True)
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--preview', action='store_true', help='list this signed release only as a prerelease')
     args = parser.parse_args()
     if not args.bind.is_private or args.bind.is_unspecified or args.bind.is_reserved or args.bind.is_link_local:
         parser.error('Bind to a private LAN IPv4 address or loopback')
     files = assets(args.dist, args.installer)
     with http.server.ThreadingHTTPServer((str(args.bind), args.port), Asset) as server:
         server.assets = files
+        server.preview = args.preview
         print(f'--release-base http://{args.bind}:{server.server_port}', flush=True)
         server.serve_forever()
 
