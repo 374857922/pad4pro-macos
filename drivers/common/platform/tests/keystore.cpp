@@ -1726,7 +1726,7 @@ int main()
         // The ACL of a key that asks for nothing but private key use, as SecAccessControlCreateWithFlags() makes it.
         const std::vector<uint8_t> yes = {0x01, 0x01, 0x01};
         auto withAcl = [&](const std::vector<std::pair<std::string, std::vector<uint8_t>>> &acl) {
-            return derOct(refDict({{"acl", refDict(acl)}}));
+            return refDict({{"acl", refDict(acl)}});
         };
         const std::vector<uint8_t> edAcl =
             withAcl({{"osgn", yes}, {"ock", yes}, {"okd", yes}, {"oa", yes}, {"odel", yes}});
@@ -2028,23 +2028,22 @@ int main()
                                  refDict({{"o", derUtf8("oc")}, {"kt", derInt(kt)}, {"bc", derInt(7)}, {"ed", ed}}), out);
             };
             assert(create(withAcl({{"dacl", yes}})) == kIOReturnSuccess);
-            assert(create(derOct({})) == kIOReturnSuccess);
+            assert(create(refDict({})) == kIOReturnSuccess);
             // .userPresence, .biometryAny, .applicationPassword, an operation switched off, a malformed ACL.
             const std::vector<uint8_t> presence = refDict({{"cpo", derUtf8("DeviceOwnerAuthentication")}});
             assert(create(withAcl({{"osgn", presence}, {"ock", presence}, {"odel", yes}})) == kIOReturnUnsupportedMode);
             assert(create(withAcl({{"osgn", refDict({{"cbio", refDict({})}})}})) == kIOReturnUnsupportedMode);
             assert(create(withAcl({{"osgn", yes}, {"prp", yes}})) == kIOReturnUnsupportedMode);
             assert(create(withAcl({{"osgn", {0x01, 0x01, 0x00}}})) == kIOReturnUnsupportedMode);
-            assert(create(derOct(refDict({{"acl", yes}}))) == kIOReturnUnsupportedMode);
-            assert(create(derOct(refDict({{"acl", refDict({})}, {"acl", refDict({{"prp", yes}})}}))) == kIOReturnUnsupportedMode);
-            assert(create(refDict({{"acl", refDict({{"osgn", yes}})}})) == kIOReturnBadArgument);
+            assert(create(refDict({{"acl", yes}})) == kIOReturnUnsupportedMode);
+            assert(create(refDict({{"acl", refDict({})}, {"acl", refDict({{"prp", yes}})}})) == kIOReturnUnsupportedMode);
+            assert(create(derOct(withAcl({{"osgn", yes}}))) == kIOReturnBadArgument);
         }
 
         // Boundary inputs: ed at 4096 B (accepted) vs 4097 B (rejected), digest len 0 / 129, off-curve / wrong-curve peer.
         {
-            // 0x04 0x82 0x0f 0xfc + 4092 bytes = exact 4096-byte TLV; + 4093 bytes = 4097-byte TLV.
-            std::vector<uint8_t> ed4096 = derOct(std::vector<uint8_t>(4092, 0x42));
-            std::vector<uint8_t> ed4097 = derOct(std::vector<uint8_t>(4093, 0x42));
+            std::vector<uint8_t> ed4096 = refDict({{"x", derOct(std::vector<uint8_t>(4081, 0x42))}});
+            std::vector<uint8_t> ed4097 = refDict({{"x", derOct(std::vector<uint8_t>(4082, 0x42))}});
             assert(ed4096.size() == 4096 && ed4097.size() == 4097);
             std::vector<uint8_t> bigBlob;
             assert(callSel43(ctkd501, -501,
