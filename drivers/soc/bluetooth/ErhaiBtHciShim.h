@@ -568,6 +568,8 @@ struct ErhaiBtHciShim {
     }
 
     if (f.hdr[0] == 0x04u && f.hdr[1] == 0x3eu && f.pos >= 3u) {
+      // Core, Vol 4 Part E 7.8.65: a single extended scan ends with LE Scan Timeout.
+      if (self && f.pos == 3u && f.total == 4u && b == 0x11u) self->leScanActive = false;
       if (f.pos == 3u && (b == 0x04u || b == 0x07u || b == 0x0cu)) {
         f.watchLeMeta = true;
         f.leMeta[0] = b;

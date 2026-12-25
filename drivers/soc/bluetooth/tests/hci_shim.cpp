@@ -826,6 +826,35 @@ static void testPlacementNewAndPassiveBle50()
   shim->~ErhaiBtHciShim();
 }
 
+static void testScanTimeout()
+{
+  for (const bool valid : {false, true}) {
+    ErhaiBtHciShim shim;
+    shim.resetController();
+    Fifo tx;
+    std::vector<std::vector<uint8_t>> sent;
+    std::vector<uint8_t> host;
+    tx.push({0x01, 0x42, 0x20, 0x06, 1, 0, 1, 0, 0, 0});
+    drainAllTx(shim, tx, sent, host);
+    assert(shim.leScanActive);
+    std::vector<uint8_t> event{0x04, 0x3e, uint8_t(valid ? 1 : 2), 0x11};
+    if (!valid) event.push_back(0);
+    for (auto b : event) {
+      assert(shim.leScanActive);
+      shim.forwardRealRx(&b, 1, [&](const uint8_t *p, size_t n) {
+        host.insert(host.end(), p, p + n);
+        return n;
+      });
+    }
+    assert(event == host);
+    assert(shim.leScanActive == !valid);
+    sent.clear();
+    tx.push({0x01, 0xd0, 0xfd, 0x0b, 0x04, 0x01, 1, 1, 0, 0, 0, 0x10, 0, 0x10, 0});
+    drainAllTx(shim, tx, sent, host);
+    assert(sent.size() == 1 && sent[0][1] == (valid ? 0x41 : 0x42));
+  }
+}
+
 static void testSrsAtomicScanTranslation()
 {
   ErhaiBtHciShim shim;
@@ -1345,6 +1374,7 @@ int main()
   testConnectionSubratingIsNotOffered();
   testLeEventMaskAndLinkReadySynthesis();
   testPlacementNewAndPassiveBle50();
+  testScanTimeout();
   testSrsAtomicScanTranslation();
   testExtAdvSetRandDeferredReplay();
   std::puts("hci_shim: Broadcom VSCs, SRS atomic scan translation, deferred ExtAdv rand-addr replay, continuous RX framer, LE address/mask/PB sanitization, ready events, HFP/SCO routing, oversized drop and A2DP MTU PASS");
