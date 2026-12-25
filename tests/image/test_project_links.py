@@ -70,6 +70,8 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
                          ('/private/var/db/com.apple.xpc.launchd', tmp / 'db'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
                          ('/private/etc/bluetool', tmp / 'bluetool'),
+                         ('/private/var/db/.AppleSetupDone', tmp / 'relocated'),
+                         ('/Library/Managed Preferences', tmp / 'managed'), ('/usr/bin/chflags uchg', 'chmod a-w'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
                          ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', ''),
                          ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
@@ -81,6 +83,8 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
                        env={'PATH': '/usr/bin:/bin', 'STATE': str(tmp / 'state')}, capture_output=True)
         # What BlueTool looks for before it updates a serial flash this controller does not have.
         assert (tmp / 'bluetool/SkipBluetoothAutomaticFirmwareUpdate').exists()
+        pages = plistlib.loads((tmp / 'managed/com.apple.SetupAssistant.managed.plist').read_bytes())
+        assert pages == {'SkipSetupItems': ['All']}
         written = {int(f.name.split('.')[1]): plistlib.loads(f.read_bytes()) for f in (tmp / 'db').glob('disabled.*.plist')}
         return (tmp / 'state/calls').read_text().splitlines(), (tmp / 'applied').read_text().split(), written
 

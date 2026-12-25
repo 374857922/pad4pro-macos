@@ -132,7 +132,7 @@ def original_settings(tools, os_image, tmp):
     """OS_IMAGE: Apple's OS container, an image path or a container window (volume_job)."""
     archive = tmp / 'originals.tar'
     empty(archive, 16 << 20)
-    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED, seed.SETUP)))
+    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED)))
     script = f'''cd System/Library/Templates/Data
 set --
 for path in {sources} {q(seed.TEMPLATE)}/*/{q(seed.GLOBAL)}; do
