@@ -22,6 +22,7 @@ bool hasOddWidth(llvm::Type *type) {
 bool leavesOddWidths(const llvm::Instruction &i) {
     using I = llvm::Instruction;
     static constexpr unsigned those[] = {I::Trunc, I::ZExt, I::UIToFP, I::And, I::Or, I::Xor, I::LShr, I::UDiv, I::URem, I::Select, I::Freeze};
+    if (auto *call = dyn_cast<llvm::CallInst>(&i)) return call->getIntrinsicID() == llvm::Intrinsic::bitreverse;
     auto *compare = dyn_cast<llvm::ICmpInst>(&i);
     return compare ? !compare->isSigned() : llvm::is_contained(those, i.getOpcode());
 }
