@@ -36,6 +36,11 @@ struct Tessellation {
 // the function reads the attachment. The hardware blends the codes, so blending decides what becomes of the added constant.
 enum class ColorCode : uint8_t { Plain, Coded, CodedTimesAlpha, CodedWithoutConstant };
 
+// A fragment function with barycentric coordinates names its last two varyings this. The vertex function then puts a number of the vertex
+// there, twice: read from the first vertex, and at each corner the rasterizer has.
+constexpr uint32_t vertexNumbers = 1;
+constexpr unsigned vertexNumberVarying = 30;
+
 // Everything outside the function itself that its machine code depends on.
 struct CompileKey {
     Stage stage;
@@ -149,7 +154,7 @@ struct CompiledStage {
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
-    uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location
+    uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers
     uint32_t codeBytes[3];                             // vertex, then tessellation control and evaluation; or the one stage
 };
 

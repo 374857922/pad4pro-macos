@@ -374,6 +374,44 @@ std::optional<unsigned> Translator::varying(const Item &item) {
     return found == std::end(names) ? std::nullopt : std::optional<unsigned>(found - std::begin(names));
 }
 
+// The rasterizer starts at any corner of a triangle, another one for each, and goes on in the vertices' order. Its weights belong to the
+// vertices from there. The corner whose number is the first vertex's says where that is.
+nir_def *Translator::vertexWeights(bool perspective) {
+    for (auto &input : entry.inputs)
+        if (input.kind() == "fragment_input" && input.value("location").value_or(0) >= int64_t(shader::vertexNumberVarying))
+            throw Refusal("A fragment function with barycentric coordinates has more than 30 inputs");
+    auto numbers = [&](unsigned varying, const glsl_type *g, glsl_interp_mode mode) {
+        stage.varyings[varying] = shader::vertexNumbers;
+        auto *v = nir_variable_create(shader, nir_var_shader_in, g, "vertex number");
+        v->data.location = VARYING_SLOT_VAR0 + varying;
+        v->data.interpolation = mode;
+        return v;
+    };
+    nir_def *first = nir_load_var(&b, numbers(shader::vertexNumberVarying, glsl_vec2_type(), INTERP_MODE_FLAT));
+    auto *corners = numbers(shader::vertexNumberVarying + 1, glsl_array_type(glsl_vec2_type(), 3, 0), INTERP_MODE_EXPLICIT);
+    corners->data.per_vertex = true;
+    nir_def *away[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        nir_def *d = nir_fabs(&b, nir_fsub(&b, nir_load_array_var_imm(&b, corners, i), first));
+        away[i] = nir_fadd(&b, nir_channel(&b, d, 0), nir_channel(&b, d, 1));
+    }
+    const auto mode = perspective ? INTERP_MODE_SMOOTH : INTERP_MODE_NOPERSPECTIVE;
+    nir_def *ij = nir_load_barycentric_pixel(&b, 32, .interp_mode = mode), *y = nir_channel(&b, ij, 0), *z = nir_channel(&b, ij, 1);
+    nir_def *x = nir_fsub(&b, nir_fsub_imm(&b, 1.0, y), z);
+    return nir_bcsel(&b, nir_flt(&b, away[0], nir_fmin(&b, away[1], away[2])), nir_vec3(&b, x, y, z),
+                     nir_bcsel(&b, nir_flt(&b, away[1], away[2]), nir_vec3(&b, y, z, x), nir_vec3(&b, z, x, y)));
+}
+
+void Translator::numberVertex() {
+    nir_def *number;
+    if (key.tessellation.vertices) number = nir_trim_vector(&b, nir_load_tess_coord(&b), 2);
+    else {
+        nir_def *id = nir_load_vertex_id(&b);          // in halves, which a float holds
+        number = nir_u2f32(&b, nir_vec2(&b, nir_iand_imm(&b, id, 0xffff), nir_ushr_imm(&b, id, 16)));
+    }
+    for (unsigned i = 0; i < 2; ++i) outputVariable(VARYING_SLOT_VAR0 + shader::vertexNumberVarying + i, GLSL_TYPE_FLOAT, number);
+}
+
 nir_def *Translator::attachment(unsigned index, llvm::Type *t) {
     if (index > 7) throw Refusal("The function reads colour attachment " + std::to_string(index) + ", above Metal's limit");
     const bool multisampled = key.samples > 1, isFloat = t->isFPOrFPVectorTy();
@@ -407,11 +445,7 @@ Value Translator::argument(const Input &input) {
         return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
     }
     if (kind == "render_target") return {attachment(input.integer(0), t)};
-    if (kind == "barycentric_coord") {
-        nir_def *ij = input.has("no_perspective") ? nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_NOPERSPECTIVE) : nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_SMOOTH);
-        nir_def *i = nir_channel(&b, ij, 0), *j = nir_channel(&b, ij, 1);
-        return {fit(nir_vec3(&b, nir_fsub(&b, nir_fsub_imm(&b, 1.0, i), j), i, j), t)};
-    }
+    if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices)
         return {nir_pack_64_2x32(&b, recordWords(stage.arguments.factorsOffset() + offsetof(shader::TessellationFactors, controlPointIndices), 2))};
     if (kind == "stage_in" || kind == "patch_input" || kind == "patch_control_point_input")

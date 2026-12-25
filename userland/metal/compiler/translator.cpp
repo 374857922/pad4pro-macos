@@ -78,6 +78,7 @@ Translation Translator::run() {
     const bool aggregate = !result.members.empty();
     for (unsigned i = 0; i < entry.outputs.size(); ++i)
         if (auto &item = entry.outputs[i]) output(*item, aggregate ? result.members.at(i) : result, aggregate ? memberType(entry.function->getReturnType(), i) : entry.function->getReturnType());
+    if (entry.stage == shader::Stage::Vertex && key.varyings[shader::vertexNumberVarying] == shader::vertexNumbers) numberVertex();
     nir_goto(&b, impl->end_block);
     finish();
     Translation translation;
