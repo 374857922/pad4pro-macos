@@ -775,7 +775,10 @@ class TabletFlows(unittest.TestCase):
                                       installer=lambda m, **k: self.installer(t, m, run=2, **k))
                 server.start()
                 self.assertEqual(sent[-1]['screen'], 'welcome')
-                self.assertEqual(sent[-1]['installed']['layout'], layout)
+                # An update or a restore starts from a finished installation and leaves no state of its own.
+                self.assertEqual({k: sent[-1]['installed'][k] for k in ('layout', 'finished')},
+                                 dict(layout=layout, finished=mode in ('update', 'restore-android')))
+                self.assertEqual(sent[-1]['device']['systems'], list(LAYOUT_SYSTEMS[layout]))
                 self.assertIn(mode, sent[-1]['modes'])
                 self.run_installer(self.installer(t, mode, layout if mode == 'install' else None, run=3))
                 if mode == 'restore-android':
@@ -1123,22 +1126,24 @@ class TabletFlows(unittest.TestCase):
         self.run_installer(self.installer(t, 'install', 'macos', run=1))
 
     def test_started_from_the_boot_menu_reads_abl_identity_from_init(self):
-        # The menu's copy of ABL's arguments has no androidboot ones: the slot comes from the GPT, and a running
-        # environment that is not the OEM's means the bootloader is unlocked (12-20: the update stopped at the check).
+        # The menu's copy of ABL's arguments has no androidboot ones: the slot comes from the GPT.
         t, _ = self.install('macos')
         (t.root / 'proc/cmdline').write_text(UEFI + '\n')
         (t.root / 'run/erhai/abl-cmdline').write_text(MENU_ABL + '\n')
         shell = FakeShell(t)
         fb = LocalFastboot(shell, CFG['disk'])
-        self.assertEqual([fb.variable(n) for n in ('current-slot', 'unlocked', 'serialno')], ['a', 'yes', 'FIXTURE'])
+        self.assertEqual([fb.variable(n) for n in ('current-slot', 'serialno')], ['a', 'FIXTURE'])
         self.assertEqual(int(fb.variable('partition-size:macos_esp'), 16), t.table.part('macos_esp').size)
         app = self.installer(t, 'update')
         self.run_installer(app)
         self.assertEqual(app.model['name'], 'opd2413')
-        # ABL's word on the unlock is not asked: this environment starts only on an unlocked bootloader.
-        (t.root / 'run/erhai/abl-cmdline').write_text(ABL.replace('unlocked', 'locked') + '\n')
-        self.assertEqual(fb.variable('unlocked'), 'yes')
 
+    def test_abl_s_word_on_the_unlock_is_not_asked(self):
+        # This environment is not the OEM's, so ABL starts it only on an unlocked bootloader (12-20: the update stopped).
+        t, _ = self.install('macos')
+        (t.root / 'run/erhai/abl-cmdline').write_text(ABL.replace('unlocked', 'locked') + '\n')
+        self.run_installer(self.installer(t, 'update'))
+        self.check_installed(t, 'macos')
 
     def test_unreadable_battery_attributes_leave_the_charge_unknown(self):
         t = self.tablet()
@@ -1205,7 +1210,7 @@ class Protocol(unittest.TestCase):
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
-              'unlocked': bool, 'systems': list}
+              'systems': list}
     IDS = dict(erase={'android_data', 'android_system', 'macos_data', 'linux_data', 'all'},
                step={'check', 'partition', 'download', 'assemble', 'boot'}, reserved={'linux'},
                state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'dns', 'proxy', 'timeout', None},

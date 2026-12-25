@@ -374,9 +374,6 @@ class LocalFastboot:
     def variable(self, name):
         if name == 'current-slot':
             return self.active_slot()
-        if name == 'unlocked':
-            # ABL starts an image that is not the OEM's, as this environment is, only with the bootloader unlocked.
-            return 'yes'
         if name == 'serialno':
             words = self.words()
             return words.get('androidboot.serialno') or words['oplusboot.serialno']

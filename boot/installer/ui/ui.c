@@ -31,7 +31,7 @@
 
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
-    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
+    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_UNFINISHED,
     S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
@@ -57,11 +57,9 @@ static const char *const STR[S_COUNT][2] = {
     [S_NONE] = { "无", "None" },
     [S_BATTERY] = { "电量", "Battery" },
     [S_CHARGING] = { "正在充电", "charging" },
-    [S_BOOTLOADER] = { "Bootloader", "Bootloader" },
-    [S_UNLOCKED] = { "已解锁", "Unlocked" },
-    [S_LOCKED] = { "未解锁", "Locked" },
     [S_MAINTAIN] = { "安装与更新", "Install and update" },
     [S_INSTALLED] = { "已安装 %s · %s", "Installed %s · %s" },
+    [S_UNFINISHED] = { "上次没有装完 · %s", "Not finished last time · %s" },
     [S_THIS_RELEASE] = { "本版 %s · macOS %s", "This release %s · macOS %s" },
     [S_LAYOUT_TITLE] = { "选择布局", "Choose a layout" },
     [S_REGION] = { "语言与地区", "Language and region" },
@@ -423,8 +421,11 @@ static void build_welcome(const cJSON *m)
         button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
     } else {
         text(left, T(S_MAINTAIN), F128, C_FG, 1560);
-        snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "",
-                 layout_text(jstr(installed, "layout"), b, sizeof b));
+        layout_text(jstr(installed, "layout"), b, sizeof b);
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(installed, "finished")))
+            snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "", b);
+        else
+            snprintf(a, sizeof a, T(S_UNFINISHED), b);
         text(left, a, F44, C_MUTED, 0);
         snprintf(a, sizeof a, T(S_THIS_RELEASE), version, macos);
         text(left, a, F44, C_MUTED, 0);
@@ -467,9 +468,6 @@ static void build_welcome(const cJSON *m)
     int charging = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "charging"));
     snprintf(a, sizeof a, charging ? "%d%% · %s" : "%d%%", (int)jnum(dev, "battery", 0), T(S_CHARGING));
     device_row(card, T(S_BATTERY), a, C_FG);
-    hline(card, 1112);
-    int unlocked = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "unlocked"));
-    device_row(card, T(S_BOOTLOADER), T(unlocked ? S_UNLOCKED : S_LOCKED), unlocked ? C_FG : C_AMBER);
 }
 
 /* ---- layouts ---- */
