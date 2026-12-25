@@ -172,7 +172,8 @@ python3 tools/install-opd2409 update \
 | UFS 几何参数 | `#14 super` 截止 LBA **`3643623`**，`#15 userdata` 起始 LBA **`3643624`**；512 GB `android-macos`/`macos` 系统盘精确容量 **`453474 MiB`**（`--android-gib 50` 为 `418659 MiB`） |
 | `v0.14.0` 实机升级 | 已于 `v0.13.1` → `v0.14.0` 完成不重装保留数据升级实机验证（Windows + WSL2 `usbipd-win`，`--prebuilt auto` 构建 + `tools/install-opd2409 update --execute`，用时约 7 分 49 秒，ESP 与 `boot_a` 全量校验通过，Data 卷与 Android 分区零写入） |
 | `v0.15.0` 实机升级 | 已于 `v0.14.0` → `v0.15.0` 完成不重装保留数据升级实机验证（`boot_a: unchanged`，用时约 1 分 24 秒；更新 TurnipMetal `BOOT.BIN` 至 137 MB 并保留 `BOOT.PREV.BIN`，完成双份 GPT A 槽启动成功标记，Data 卷与 `boot_a` 零写入） |
-| 历史验证里程碑 | 已于 `v0.10.0` ~ `v0.15.0` 完成全链路实机验证，并推动 `OPD2409` 正式合入上游主线（现已同步至 `v0.16.0`） |
+| `v0.16.0` 实机升级 | 已于 `v0.15.0` → `v0.16.0`（macOS `27.3` `26C62` → `27.3.1` `26C91`）完成电脑端不重装保留数据升级实机验证（`boot_a: unchanged`，四步原子替换 `20.1 GiB` System/Preboot 卷并读回校验通过，写入 `UniXNU.efi` 触摸菜单与 `EFI/DARWIN/scan/`，用时约 34 分钟，Data 卷与 `boot_a` 零写入） |
+| 历史验证里程碑 | 已于 `v0.10.0` ~ `v0.16.0` 完成全链路实机验证，并推动 `OPD2409` 正式合入上游主线 |
 
 ### 系统能力概览（同步上游 `v0.16.0`）
 
