@@ -354,7 +354,7 @@ def _final_trustcache(work, inputs, cache_stage):
 
 def region_recipe(recipe, path):
     """The part of RECIPE an update reads, at PATH: the region. The ESP keeps this one, without the account's password."""
-    settings = tomllib.loads(Path(recipe).read_text())['settings']
+    settings = tomllib.loads(Path(recipe).read_text()).get('settings', {})
     lines = [f'{k} = {json.dumps(settings[k])}' for k in ('language', 'locale', 'time_zone') if k in settings]
     path.write_text('[settings]\n' + '\n'.join(lines) + '\n')
     return path

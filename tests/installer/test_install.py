@@ -2953,6 +2953,17 @@ class ZeroImage(unittest.TestCase):
                     zero_image(image, bad)
 
 
+class RegionRecipe(unittest.TestCase):
+    def test_a_recipe_without_settings_and_one_with_an_account(self):
+        region_recipe = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))['region_recipe']
+        with tempfile.TemporaryDirectory() as directory:
+            recipe, out = Path(directory) / 'recipe.toml', Path(directory) / 'region.toml'
+            for text, region in [('[files]\n', '[settings]\n\n'),
+                                 ('[settings]\nuser = "a"\npassword = "secret"\nlocale = "zh_CN"\n', '[settings]\nlocale = "zh_CN"\n')]:
+                recipe.write_text(text)
+                self.assertEqual(region_recipe(recipe, out).read_text(), region)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--recorded-gpt', type=Path, help='Private sgdisk/lsblk capture; never copied into source')
