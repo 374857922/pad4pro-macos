@@ -45,7 +45,9 @@ def main():
     feed = [
         first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': '开始'},
         welcome_installed, {'tap': '重装 macOS'},
-        first['layouts'], {'tap': 'Android + Ubuntu + macOS'}, {'tap': 'English · US'}, {'tap': '继续'}, {'tap': '返回'},
+        dict(first['layouts'], selected='android-macos', options=[
+            dict(id='android-macos', parts=[['android', 16], ['macos', 442]], min_gib=16, max_gib=394)]),
+        {'tap': '+16 GiB'}, first['layouts'], {'tap': 'Android + Ubuntu + macOS'}, {'tap': 'English · US'}, {'tap': '继续'}, {'tap': '返回'},
         first['account'], key(2, 357), {'tap': [2400, 470]}, key(0, 340),
         {'tap': [2400, 670]}, key(0, 340), {'tap': '继续'},
         dict(first['account'], error='password'), {'tap': '使用默认账户'},
@@ -79,6 +81,7 @@ def main():
     want = [
         {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'mode', 'value': 'install'},
         {'action': 'mode', 'value': 'reinstall-macos'},
+        {'action': 'android_size', 'gib': 32},
         {'action': 'layout', 'id': 'android-linux-macos', 'region': 'en_US'}, {'action': 'back'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
         {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},

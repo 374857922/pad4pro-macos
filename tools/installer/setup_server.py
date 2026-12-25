@@ -19,7 +19,7 @@ import traceback
 import urllib.request
 
 import tablet
-from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
+from layout import CFG, GIB, LAYOUT_SYSTEMS, LAYOUTS, MACOS_NAME, need, plan
 import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
@@ -168,7 +168,7 @@ class Server(tablet.Events):
         self.log = Log()
         self.lock = threading.Lock()
         self.history = []
-        self.mode = self.layout = None
+        self.mode = self.layout = self.android_gib = None
         self.change = None   # what an update does to macOS (TabletInstaller.new_macos)
         self.region = 'zh_CN'
         self.account = {}
@@ -237,20 +237,31 @@ class Server(tablet.Events):
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None)
 
+    def planned(self, layout):
+        if self.mode == 'reinstall-macos':
+            return self.probe.table
+        size = self.android_gib if layout == 'android-macos' else None
+        if self.stopped.get('mode') == 'install' and self.stopped.get('layout') == layout:
+            size = self.stopped.get('android_gib')
+        return plan(self.probe.table, layout, 0, android_gib=size)
+
     def layouts(self):
         probe = self.probe
         gib = lambda size: size // GIB
         options = []
         names = [probe.installed_layout()] if self.mode == 'reinstall-macos' else list(LAYOUTS)
         for name in names:
-            table = probe.table if self.mode == 'reinstall-macos' else plan(probe.table, name, 0)
+            table = self.planned(name)
             parts = []
             if 'android' in LAYOUT_SYSTEMS[name]:
                 parts.append(['android', gib(table.part('userdata').size)])
             if 'linux' in LAYOUT_SYSTEMS[name]:
                 parts.append(['linux', gib(table.part('linux_rootfs').size + table.part('linux_data').size)])
             parts.append(['macos', gib(table.part(MACOS_NAME).size)])
-            options.append(dict(id=name, parts=parts))
+            option = dict(id=name, parts=parts)
+            if name == 'android-macos' and self.mode == 'install' and not self.stopped:
+                option.update(min_gib=CFG['android_gib'], max_gib=parts[0][1] + parts[-1][1] - CFG['macos_gib'])
+            options.append(option)
         selected = next(name for name in (self.layout, self.stopped.get('layout'), names[0]) if name in names)
         return dict(screen='layouts', disk_gb=probe.table.sectors * 4096 // GIB, options=options, selected=selected,
                     region=self.region, regions=list(tablet.REGIONS))
@@ -336,7 +347,7 @@ class Server(tablet.Events):
         if self.mode == 'install':
             erase = ['android_data'] + [f'{s}_data' for s in ('linux', 'macos') if s in had]
             keep = ['android_system'] if 'android' in LAYOUT_SYSTEMS[layout] else []
-            table = plan(probe.table, layout, 0)
+            table = self.planned(layout)
         elif self.mode == 'reinstall-macos':
             erase = ['macos_data']
             keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'))
@@ -423,6 +434,8 @@ class Server(tablet.Events):
                 options = dict(self.options, events=self)
                 options['layout'] = self.layout
                 options['region'] = self.region
+                if self.mode == 'install' and self.layout == 'android-macos' and self.android_gib is not None:
+                    options['android_gib'] = self.android_gib
                 if self.account:
                     options['account'] = self.account
                 self.installer = self.make(self.mode, **options)
@@ -473,7 +486,7 @@ class Server(tablet.Events):
             self.mode = action['value']
             self.change = None
             self.account = {}
-            self.layout = None
+            self.layout = self.android_gib = None
             if self.mode in ('install', 'reinstall-macos'):
                 self.send(self.layouts())
             elif self.mode == 'update':
@@ -482,6 +495,13 @@ class Server(tablet.Events):
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:
                 self.send(self.confirm())
+        elif kind == 'android_size' and screen == 'layouts' and self.mode == 'install' and not self.stopped:
+            size = action.get('gib')
+            need(type(size) is int, 'Expected a whole number of GiB')
+            plan(self.probe.table, 'android-macos', 0, android_gib=size)
+            self.android_gib = size
+            self.layout = 'android-macos'
+            self.send(self.layouts())
         elif kind == 'layout' and screen == 'layouts':
             self.layout = action['id']
             self.region = action.get('region', self.region)

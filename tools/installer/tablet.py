@@ -108,8 +108,10 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None):
+                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None, android_gib=None):
         need(mode in MODES, f'Unknown mode {mode}')
+        need(android_gib is None or (mode == 'install' and layout == 'android-macos' and type(android_gib) is int),
+             'Custom Android size is only available for fresh Android + macOS installs')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
         self.mode = mode
@@ -126,7 +128,7 @@ class TabletInstaller(main.Installer):
             serial=fastboot.variable('serialno'), fastboot='local', bundle=None, installer_image=None, port=None,
             layout=layout, action=mode, work=work, erase_android=True, execute=True, android_backup=None, backup=None,
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
-            android_gib=None, linux_gib=None)
+            android_gib=android_gib, linux_gib=None)
         super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
         self.work.mkdir(parents=True, exist_ok=True)
 
@@ -410,6 +412,8 @@ class TabletInstaller(main.Installer):
         table = Table(saved['sectors'], saved['last'], saved['guid'], [Partition(**p) for p in saved['parts']])
         if table != self.table:
             return None
+        need(self.args.android_gib in (None, state.get('android_gib')), 'Cannot resize an interrupted install')
+        self.args.android_gib = state.get('android_gib')
         self.args.layout = state['layout']
         return state
 
@@ -447,7 +451,7 @@ class TabletInstaller(main.Installer):
                 self.state.update(region=self.region, account=bool(self.account))
                 self.save_state()
         else:
-            new = self.table if keep else plan(self.table, self.args.layout, 0)
+            new = self.table if keep else plan(self.table, self.args.layout, 0, android_gib=self.args.android_gib)
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
             cmd = commands(self.table, new)
             if keep:
@@ -459,7 +463,7 @@ class TabletInstaller(main.Installer):
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
-                              account=bool(self.account), table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
+                              account=bool(self.account), android_gib=self.args.android_gib, table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
                               debug_channel=bool(esp.get('debug')))
         actions = [('partition', 'table', 'gpt')] if cmd else []
         actions.append(('partition', 'format', 'macos_esp'))

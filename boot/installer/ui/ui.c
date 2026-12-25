@@ -2,6 +2,7 @@
 /* Screens of the installer. Geometry is in pixels of the 3392x2400 panel (274x193 mm, about
  * 12.4 px/mm): touch targets are at least 120 px (about 9.7 mm). Colours and face follow the
  * boot menu (firmware/boot-manager/UiPicker.c mPal, Noto Sans CJK SC). */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -497,6 +498,14 @@ static void on_region(lv_event_t *e)
     redraw();
 }
 
+static void on_android_size(lv_event_t *e)
+{
+    cJSON *m = cJSON_CreateObject();
+    cJSON_AddStringToObject(m, "action", "android_size");
+    cJSON_AddNumberToObject(m, "gib", (int)(intptr_t)lv_event_get_user_data(e));
+    ui_send(m);
+}
+
 static void on_layout_go(lv_event_t *e)
 {
     (void)e;
@@ -539,6 +548,20 @@ static void build_layouts(const cJSON *m)
         l = text(card, a, F44, C_MUTED, 0);
         lv_obj_set_pos(l, 64, 170);
 
+        if (sel && !strcmp(id, "android-macos") && jnum(opt, "min_gib", 0) > 0) {
+            const cJSON *size = cJSON_GetArrayItem(cJSON_GetArrayItem(parts, 0), 1);
+            if (cJSON_IsNumber(size)) {
+                const int delta[] = {-16, -1, 1, 16};
+                for (int j = 0; j < 4; j++) {
+                    int next = size->valueint + delta[j];
+                    if (next < jnum(opt, "min_gib", 0) || next > jnum(opt, "max_gib", 0))
+                        continue;
+                    snprintf(a, sizeof a, "%+d GiB", delta[j]);
+                    lv_obj_set_pos(button(card, 302, 120, a, 0, on_android_size, (void *)(intptr_t)next),
+                                   64 + j * 340, 248);
+                }
+            }
+        }
         int bw = cw - 128, x = 0, n = cJSON_GetArraySize(parts), k = 0;
         lv_obj_t *bar = box(card, 64, ch - 64 - 64, bw, 64, C_WELL, -1, 0, 32);
         lv_obj_set_style_clip_corner(bar, true, 0);

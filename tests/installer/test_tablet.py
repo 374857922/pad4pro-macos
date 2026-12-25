@@ -784,6 +784,28 @@ class TabletFlows(unittest.TestCase):
                 else:
                     self.check_installed(t, layout)
 
+    def test_android_size_preview_and_resume(self):
+        t = self.tablet()
+        server = setup.Server(lambda line: None, mark=lambda: None)
+        server.probe = self.installer(t, 'install')
+        server.probe.connect()
+        server.mode, server.stopped = 'install', {}
+        server.send(server.layouts())
+        for invalid in (-1, True, 16.5, 9999):
+            with self.assertRaises((ValueError, RuntimeError)):
+                server.dispatch(dict(action='android_size', gib=invalid))
+        server.dispatch(dict(action='android_size', gib=128))
+        sizes = dict(server.confirm()['sizes'])
+        self.assertEqual(sizes['android'], 128)
+        app = self.installer(t, 'install', 'android-macos', run=1)
+        app.args.android_gib = server.android_gib
+        self.stop_after(app, 'flash:macos_nvram')
+        self.assertEqual(t.table.part('userdata').size, 128 << 30)
+        self.assertEqual(t.table.part('macos').size >> 30, sizes['macos'])
+        self.run_installer(self.installer(t, 'install', 'android-macos', run=2))
+        self.assertEqual(t.events.count(('table', 'gpt')), 1)
+        self.assertEqual(t.table.part('userdata').size, 128 << 30)
+
     def test_a_stopped_installation_goes_on_with_what_is_chosen_now(self):
         for index, (key, layout, region, table_writes) in enumerate([
                 ('flash:macos_nvram', 'macos', 'en_GB', 2), ('files:macos_esp', 'macos', 'zh_CN', 2),
