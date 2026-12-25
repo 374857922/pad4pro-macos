@@ -35,7 +35,7 @@ import macos_release
 import system_disk
 from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan
 from sparse import zero_image
-from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
+from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
 
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
@@ -45,15 +45,15 @@ SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
 # Not the /run/esp a host's tools/install mounts through installer-server in the same session.
 ESP_MOUNT = '/run/setup-esp'
-# The installer environment the boot menu entry starts (erhai-self-image --esp).
+# The installer environment the boot menu entry starts, in a directory of its own (env_directory).
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
 SAVED_FILES = ('identity/IDENTITY.BIN', 'sensors/erhai-sensors.pack', 'kept/unixnu.toml')
 MIN_BATTERY = 30
 MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
 RELEASES_API = 'https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases'
-# Same socket timeout as tools/build-support/tablet.py:199 (download() urlopen timeout=120).
-HTTP_TIMEOUT = 120
+# Linux sends a SYN at 0, 1, 3 and 7 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): four tries.
+RELEASE_TIMEOUT = 15
 # Language, locale and time zone of each region the installer offers; the Wi-Fi country code is the locale's region.
 REGIONS = {
     'zh_CN': ('zh-Hans', 'zh_CN', 'Asia/Shanghai'),
@@ -76,11 +76,10 @@ def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSW
             f'language = "{language}"\nlocale = "{locale}"\ntime_zone = "{zone}"\n')
 
 
-def menu_entry():
-    """The boot menu entry that starts the installer from the ESP."""
-    return (f'\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\npath = "/{DIR}/Image"\n'
-            f'initrd = "/{DIR}/initramfs.img"\ndtb = "/{DIR}/erhai.dtb"\nargs_file = "/{DIR}/cmdline"\n')
-
+def env_directory(version, cmdline):
+    """The ESP directory of the installer environment of VERSION whose kernel command line is CMDLINE. The initramfs digest there
+    covers the kernel and device tree too, so another build of the same version gets a directory of its own."""
+    return f'{DIR}/{version}-{cmdline_words(cmdline)["erhai.initrd_sha256"][:8]}'
 
 
 def assets():
@@ -94,14 +93,14 @@ def parse_version(text):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def latest_release(releases_url=RELEASES_API, timeout=HTTP_TIMEOUT):
+def latest_release(releases_url=RELEASES_API):
     """Newest non-draft release from the GitHub Releases list (all releases are pre-releases, so /releases/latest
     skips them) that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
     request = urllib.request.Request(
         releases_url,
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(request, timeout=RELEASE_TIMEOUT) as response:
         entries = json.loads(response.read().decode('utf-8'))
     best = None
     for entry in entries if isinstance(entries, list) else ():
@@ -120,11 +119,11 @@ def latest_release(releases_url=RELEASES_API, timeout=HTTP_TIMEOUT):
             tag=tag,
             sums_url=sums['browser_download_url'],
             image_url=img['browser_download_url'],
-            image_size=img.get('size') or 0,
         ))
         if best is None or candidate[0] > best[0]:
             best = candidate
     return best[1] if best else None
+
 
 def attribute(path):
     """A sysfs attribute's text, '' where it cannot be read: qcom_battmgr's reads fail with EAGAIN while the ADSP is
@@ -377,90 +376,87 @@ class TabletInstaller(main.Installer):
         return target, record
 
     def fetch_env(self, table):
-        """This release's installer environment in EFI/erhai-installer/, which the boot menu entry starts. It is fetched before
-        the assembly, so that nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
+        """This release's installer environment on the ESP, started by the boot menu. It is fetched before the assembly, so that
+        nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
+        own = json.loads(self.path('/etc/erhai-installer.json').read_text())
+        directory = env_directory(own['version'], self.path('/proc/cmdline').read_text())
         with self.esp(write=True, table=table) as root:
-            env = root / DIR
-            if self.channel.run(f'if erhai-self-image {quote(env)}; then echo present; fi') == 'present':
-                return
-            env.mkdir(parents=True, exist_ok=True)
-            module, staged = self.assembly(), self.work / 'installer-env'
+            if self.channel.run(f'if erhai-self-image {quote(root / directory)}; then echo present; fi') == 'present':
+                self.start_env(root, directory)
+            else:
+                self.download_env(root, own['version'], own['url'])
 
-            def arrived(name, done, total):
-                self.env_bytes = done
-                self.events.transferred(name, done, None)   # its total comes with the assembly's
-            image = module['download'](
-                json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
-                module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16)),
-                lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
+    def download_env(self, root, version, url, sha256=None):
+        """VERSION's installer.img from URL, put on the ESP for the boot menu: this release's, or, with its SHA256, another's."""
+        module, staged, image = self.assembly(), self.work / 'installer-env', root / DIR / 'installer.img'
+        image.parent.mkdir(parents=True, exist_ok=True)
+
+        def arrived(name, done, total):
+            self.env_bytes = done
+            self.events.transferred(name, done, None)   # its total comes with the assembly's
+
+        def check(part):
+            if sha256:
+                need(main.digest(part) == sha256, f'{url}: SHA-256 {main.digest(part)}, expected {sha256}')
+            self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}' + (' --any' if sha256 else ''))
+        size = int(self.fb.variable('partition-size:boot_a'), 16)   # installer.img is sealed to it
+        part = image.with_name(image.name + '.part')
+        self.need_room(root, [size - part.stat().st_size if part.is_file() else size])
+        module['download'](url, image, module['Progress'](arrived, 'download', size), check)
+        image.unlink()
+        self.start_env(root, env_directory(version, (staged / 'cmdline').read_text()), staged)
+
+    def start_env(self, root, directory, staged=None):
+        """Have the boot menu start the installer environment in DIRECTORY, written there first when it comes from STAGED. The
+        whole environment is on the disk and read back before the menu, one file, names it in one rename; the one before goes
+        after that. So the menu starts a whole one wherever this stops."""
+        menu = root / main.MENU
+        text = menu.read_text() if menu.is_file() else None   # write_menu() makes a fresh ESP's
+        used = text and main.menu_config.installer_directory(text)
+        self.drop_envs(root, used, None if staged else directory)
+        if staged:
+            self.need_room(root, [(staged / name).stat().st_size for name in ENV])
             for name in ENV:
-                self.put(root, f'{DIR}/{name}', staged / name)
-            Path(image).unlink()
+                self.put(root, f'{directory}/{name}', staged / name)
+            self.channel.run('sync')
+        if used != directory and text is not None:
+            self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, directory).encode())
+            self.channel.run('sync')
+        if used and used != directory:
+            for name in ENV:
+                (root / used / name).unlink(missing_ok=True)
+        self.drop_envs(root, directory)
+        self.environment = directory   # for write_menu()
 
-    def stage_env_files(self, root, staged):
-        """Write all ENV files into sibling EFI/erhai-installer.new/, fsync and verify every file by readback, then
-        rename each into EFI/erhai-installer/ without touching EFI/erhai-installer/backup/."""
-        env = root / DIR
-        env.mkdir(parents=True, exist_ok=True)
-        staging = root / (DIR + '.new')
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True, exist_ok=True)
-        digests = {}
-        for name in ENV:
-            source = staged / name
-            digests[name] = main.digest(source)
-            target = staging / name
-            with source.open('rb') as src, target.open('wb') as dst:
-                shutil.copyfileobj(src, dst, 4 << 20)
-                dst.flush()
-                os.fsync(dst.fileno())
-        for name in ENV:
-            need(main.digest(staging / name) == digests[name], f'{DIR}.new/{name} reads back differently')
-        for name in ENV:
-            (staging / name).replace(env / name)
-        shutil.rmtree(staging, ignore_errors=True)
+    @staticmethod
+    def need_room(root, sizes):
+        """Stop before anything is written when files of SIZES do not fit on the ESP beside what it holds."""
+        disk = os.statvfs(root)
+        blocks = 2 + sum(-(-size // disk.f_frsize) for size in sizes)   # and their directory and the new menu
+        need(blocks <= disk.f_bavail, f'The new installation environment takes {blocks * disk.f_frsize >> 20} MiB on macos_esp, which '
+             f'has {disk.f_bavail * disk.f_frsize >> 20} MiB free; the one there stays as it is')
+
+    @staticmethod
+    def drop_envs(root, *kept):
+        """Remove the installer environments in directories of their own on the ESP, whole or not, but KEPT."""
+        for path in sorted((root / DIR).iterdir()):
+            if path.is_dir() and path.relative_to(root).as_posix() not in (BACKUP, SAVED, *kept):
+                shutil.rmtree(path)
 
     def update_installer(self):
-        """Download a newer release's installer.img into RAM, verify against PREBUILT-SHA256SUMS, unpack with
-        erhai-self-image --any, and stage into EFI/erhai-installer/ on the ESP. Does not set a one-time boot."""
+        """Another release's installer environment in the place of this one, and the next start in the boot menu. The one-time
+        requests (boot/stage0/handoff.h) name the systems and the menu, not an entry of the menu."""
         self.events.step('check')
         self.check_power()
-        need(self.has_esp(), 'No macOS ESP on this tablet')
-        need(self.target_release, 'No target release selected')
         self.events.step('download')
-        module = self.assembly()
-        request = urllib.request.Request(
-            self.target_release['sums_url'],
-            headers={'User-Agent': 'onepluspad-2pro-macos'},
-        )
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
-            sums = module['parse_sha256sums'](response.read().decode('utf-8'))
-        expected = sums.get('installer.img')
-        need(expected, 'PREBUILT-SHA256SUMS lists no installer.img')
-        staged = self.work / 'installer-env'
-        shutil.rmtree(staged, ignore_errors=True)
-        total = self.target_release.get('image_size') or int(self.fb.variable('partition-size:boot_a'), 16)
-
-        def check_and_unpack(part):
-            got = main.digest(part)
-            if got != expected:
-                raise ValueError(f'installer.img: SHA-256 {got}, expected {expected}')
-            self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)} --any')
-
-        image = module['download'](
-            self.target_release['image_url'], self.work / 'installer-update.img',
-            module['Progress'](self.events.transferred, 'download', total),
-            check_and_unpack)
-        try:
-            self.events.step('boot')
-            with self.esp(write=True) as root:
-                self.stage_env_files(root, staged)
-                menu = root / main.MENU
-                if menu.is_file() and 'id = "installer"' not in menu.read_text():
-                    self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
-        finally:
-            Path(image).unlink(missing_ok=True)
-        print(f'Installer environment updated to {self.target_release["version"]}.', flush=True)
+        module, release, sums = self.assembly(), self.target_release, self.work / 'PREBUILT-SHA256SUMS'
+        module['download'](release['sums_url'], sums, module['Progress'](None, 'download', 0), lambda part: None)
+        sha256 = module['parse_sha256sums'](sums.read_text()).get('installer.img')
+        need(sha256, 'PREBUILT-SHA256SUMS lists no installer.img')
+        with self.esp(write=True) as root:
+            self.download_env(root, release['version'], release['image_url'], sha256)
+        self.channel.run('installer-device set-next-boot menu')
+        print(f'Installer environment updated to {release["version"]}.', flush=True)
 
     def transferred(self, name, done, total):
         """The assembly's progress, its download counted on from fetch_env's."""
@@ -472,9 +468,7 @@ class TabletInstaller(main.Installer):
         installer's entry."""
         text = main.menu_config.set_debug_channel(kept.read_text() if kept else main.menu_config.generate_unixnu_toml(
             LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml), self.state.get('debug_channel', False))
-        if 'id = "installer"' not in text:
-            text += menu_entry()
-        self.put_bytes(root, main.MENU, text.encode())
+        self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, self.environment).encode())
 
     # The backup, as the host makes it, from the ESP when an earlier installation left one there.
 
@@ -755,10 +749,6 @@ class TabletInstaller(main.Installer):
         self.name_staged(self.installed_system(), self.esp_device())
         self.events.step('download')
         self.fetch_env(self.table)
-        with self.esp(write=True) as root:
-            menu = root / main.MENU
-            if menu.is_file() and 'id = "installer"' not in menu.read_text():
-                self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
         self.outputs.update(self.assemble_beside(change['place']) if change else self.boot_components())
         version = json.loads(self.file('version').read_text())
         files = {role: dict(name=Path(path).name, bytes=Path(path).stat().st_size, sha256=main.digest(path))

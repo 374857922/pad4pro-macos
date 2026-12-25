@@ -21,9 +21,11 @@ from boot.menu import (  # noqa: E402
     MacosEntry,
     debug_channel,
     generate_unixnu_toml,
+    installer_directory,
     parse_unixnu_toml,
     set_debug_channel,
     set_default_system,
+    set_installer,
 )
 from boot.menu.config import main as cli_main  # noqa: E402
 
@@ -189,6 +191,23 @@ class MenuConfigTests(unittest.TestCase):
         self.assertFalse(debug_channel(multiline))
         with self.assertRaises(ValueError):
             set_debug_channel(multiline, True)
+
+    def test_installer_entry_added_and_moved_in_place(self):
+        plain = generate_unixnu_toml(LAYOUTS["android-linux-macos"], default="linux")
+        self.assertIsNone(installer_directory(plain))
+        first = set_installer(plain, "EFI/erhai-installer")
+        self.assertTrue(first.startswith(plain))
+        self.assertEqual(installer_directory(first), "EFI/erhai-installer")
+
+        # The user's title, comments and the entries around it stay.
+        edited = first.replace("Install and update", "Setup") + "# operator note\n[[entry]]\nid = \"last\"\ntype = \"linux\"\npath = \"/x\"\n"
+        moved = set_installer(edited, "EFI/erhai-installer/0.17.0-0123abcd")
+        self.assertEqual(moved, edited.replace("/EFI/erhai-installer/", "/EFI/erhai-installer/0.17.0-0123abcd/"))
+        entry = next(e for e in parse_unixnu_toml(moved)["entries"] if e["id"] == "installer")
+        self.assertEqual([entry[key].rpartition("/")[2] for key in ("path", "initrd", "dtb", "args_file")],
+                         ["Image", "initramfs.img", "erhai.dtb", "cmdline"])
+        with self.assertRaises(ValueError):
+            set_installer(edited.replace("initrd = \"/EFI/erhai", "# initrd = \"/EFI/erhai"), "EFI/erhai-installer/0.17.0-0123abcd")
 
     def test_debug_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

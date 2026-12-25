@@ -33,13 +33,13 @@ STEPS = {
     'reinstall-macos': ('check', 'partition', 'download', 'assemble', 'boot'),
     'update': ('check', 'download', 'boot'),
     'new-macos': ('check', 'download', 'assemble', 'boot'),   # an update whose macOS is not the installed one
-    'update-installer': ('check', 'download', 'boot'),
+    'update-installer': ('check', 'download'),
     'restore-android': ('check', 'boot', 'partition'),
 }
 # Nominal sizes and rates until the steps report their own: the progress bar weighs each step by its bytes.
 NOMINAL_BYTES = dict(check=64 << 20, partition=1 << 30, download=13 * GIB, assemble=24 * GIB, boot=256 << 20)
 UPDATE_DOWNLOAD_BYTES = 2 * GIB
-INSTALLER_DOWNLOAD_BYTES = 96 << 20   # boot_a partition size (installer.img)
+INSTALLER_DOWNLOAD_BYTES = 96 << 20   # installer.img, sealed to boot_a's size
 WRITE_RATE = 300e6
 DOWNLOAD_RATE = 20e6
 # On the tablet the assembly's 24 GiB take 11 minutes.
@@ -170,11 +170,12 @@ class Server(tablet.Events):
         self.latest_release = latest_release or tablet.latest_release
         self.log = Log()
         self.lock = threading.Lock()
+        self.turn = threading.Lock()   # one action, or one release check's result, at a time
         self.history = []
         self.mode = self.layout = None
         self.change = None   # what an update does to macOS (TabletInstaller.new_macos)
+        self.checking = None   # the thread of the release check the welcome screen waits for
         self.target_release = None
-        self.update_check = None
         self.region = 'zh_CN'
         self.account = {}
         self.lang = 'zh'
@@ -243,32 +244,42 @@ class Server(tablet.Events):
                     installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None,
-                    update_check=self.update_check)
+                    update_check=None)
 
-    def show_welcome(self, update_check=None):
-        self.update_check = update_check
-        self.history = []
-        self.send(self.welcome())
+    def show_check(self, state, version=None, detail=None):
+        """The welcome screen with a release check's state; Back to it later shows it without."""
+        welcome = self.welcome()
+        self.history = [welcome]
+        self.send(dict(welcome, update_check=dict(state=state, version=version, detail=detail)), remember=False)
 
     def check_for_update(self):
+        self.show_check('checking')
+        self.checking = threading.Thread(target=self.find_release, daemon=True)
+        self.checking.start()
+
+    def find_release(self):
+        """The release check, in a thread of its own: the buttons work while the network takes its time."""
+        latest = failure = None
         try:
             latest = self.latest_release()
         except Exception as error:
             self.report(f'Release check failed: {error}')
-            self.mode = self.target_release = None
-            detail = ' '.join(str(error).split())[:300] or type(error).__name__
-            self.show_welcome(dict(state='error', detail=detail))
+            failure = ' '.join(str(error).split())[:300] or type(error).__name__
+        self.guarded(self.checked, latest, failure)
+
+    def checked(self, latest, failure):
+        if self.checking is not threading.current_thread():   # the user has gone on
             return
-        current = tablet.parse_version(self.release.get('version'))
-        found = tablet.parse_version(latest['version']) if latest else None
-        if not found or (current and found <= current):
-            self.mode = self.target_release = None
-            self.show_welcome(dict(state='up_to_date', version=self.release.get('version') or ''))
-            return
-        self.mode = 'update-installer'
-        self.target_release = latest
-        self.update_check = None
-        self.send(self.confirm())
+        self.checking = None
+        own = self.release.get('version')
+        if failure:
+            self.show_check('error', detail=failure)
+        elif latest and tablet.parse_version(latest['version']) > (tablet.parse_version(own) or ()):
+            self.history = [self.welcome()]
+            self.mode, self.target_release = 'update-installer', latest
+            self.send(self.confirm())
+        else:
+            self.show_check('up_to_date', version=own)
 
     def layouts(self):
         probe = self.probe
@@ -290,7 +301,7 @@ class Server(tablet.Events):
 
     def download_bytes(self):
         if self.mode in ('check-update', 'update-installer'):
-            return (self.target_release or {}).get('image_size') or INSTALLER_DOWNLOAD_BYTES
+            return INSTALLER_DOWNLOAD_BYTES
         return UPDATE_DOWNLOAD_BYTES if self.mode == 'update' and not self.change else NOMINAL_BYTES['download']
 
     def wifi(self, networks=None, connecting=None, error=None):
@@ -380,14 +391,10 @@ class Server(tablet.Events):
             keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'))
                     if s in had]
             table = probe.table
-        elif self.mode == 'update':
+        elif self.mode in ('update', 'update-installer'):
             keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'),
                                    ('macos', 'macos_data')) if s in had]
-            table = probe.table
-        elif self.mode == 'update-installer':
-            keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'),
-                                   ('macos', 'macos_data')) if s in had]
-            layout, table = None, None
+            table = probe.table if self.mode == 'update' else None
         else:
             erase, keep, layout, table = ['all'], ['android_system'], None, None
         sizes = []
@@ -400,7 +407,7 @@ class Server(tablet.Events):
         seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
         return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
                     reserved=self.reserved(layout), change=self.shown_change(),
-                    target_version=(self.target_release or {}).get('version') if self.mode == 'update-installer' else None)
+                    target_version=self.target_release['version'] if self.target_release else None)
 
     def shown_change(self):
         return self.change and {key: self.change[key] for key in ('from', 'to', 'gib')}
@@ -468,7 +475,7 @@ class Server(tablet.Events):
                 options['region'] = self.region
                 if self.account:
                     options['account'] = self.account
-                if self.mode == 'update-installer' and self.target_release:
+                if self.target_release:
                     options['target_release'] = self.target_release
                 self.installer = self.make(self.mode, **options)
                 self.installer.run()
@@ -499,11 +506,15 @@ class Server(tablet.Events):
     # Actions from the interface.
 
     def handle(self, action):
+        self.guarded(self.dispatch, action)
+
+    def guarded(self, act, *args):
         # A fault in any action ends on the error screen, not a frozen one with the interface gone.
-        try:
-            self.dispatch(action)
-        except Exception as error:
-            self.fail(self.active_step(), error)
+        with self.turn:
+            try:
+                act(*args)
+            except Exception as error:
+                self.fail(self.active_step(), error)
 
     def dispatch(self, action):
         self.mark()
@@ -515,26 +526,18 @@ class Server(tablet.Events):
         if kind == 'lang':
             # The interface switches by itself; the language goes into the log only.
             self.lang = action.get('value', self.lang)
-        elif kind == 'check_update':
+            return
+        self.checking = None   # any other action leaves the welcome screen, or asks anew
+        if kind == 'check_update':
             self.mode = 'check-update'
-            self.change = None
-            self.target_release = None
-            if self.update_check is not None:
-                self.update_check = None
-                if self.history and self.history[0].get('screen') == 'welcome':
-                    self.history[0] = self.welcome()
-            if not self.online():
-                self.send(self.wifi(networks=self.scan()))
-            else:
+            self.change = self.target_release = None
+            if self.online():
                 self.check_for_update()
+            else:
+                self.send(self.wifi(networks=self.scan()))
         elif kind == 'mode':
             self.mode = action['value']
-            self.change = None
-            self.target_release = None
-            if self.update_check is not None:
-                self.update_check = None
-                if self.history and self.history[0].get('screen') == 'welcome':
-                    self.history[0] = self.welcome()
+            self.change = self.target_release = None
             self.account = {}
             self.layout = None
             if self.mode in ('install', 'reinstall-macos'):

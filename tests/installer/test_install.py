@@ -611,7 +611,8 @@ class MailboxReport(unittest.TestCase):
             seeded[0x70:0x72] = b'\xb1\xb4'
             nvmem_file.write_bytes(seeded)
 
-            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('linux', b'\x03\xfc')):
+            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('menu', b'\x04\xfb'),
+                                          ('linux', b'\x03\xfc')):
                 res = run('set-next-boot', target)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 after = nvmem_file.read_bytes()
@@ -620,7 +621,7 @@ class MailboxReport(unittest.TestCase):
                 self.assertEqual(after[0x70:0x72], b'\xb1\xb4')
                 self.assertEqual(bytes(wrong_blob), (wrong_hdr / 'nvmem').read_bytes())
 
-            for bad_args in (('set-next-boot',), ('set-next-boot', 'menu'), ('set-next-boot', 'bogus')):
+            for bad_args in (('set-next-boot',), ('set-next-boot', 'bogus')):
                 bad = run(*bad_args)
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertEqual(nvmem_file.read_bytes()[0x50:0x58], b'\x03\xfc\x01\xfe\x12\xed\x03\xfc')

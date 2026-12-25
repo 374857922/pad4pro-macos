@@ -39,7 +39,7 @@ enum {
     S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
-    S_REBOOT_MENU, S_REBOOT_IN, S_UNMARKED, S_CHECK_UPDATE, S_UP_TO_DATE, S_CHECK_ERR, S_ERR_TITLE, S_ERR_STEP,
+    S_REBOOT_MENU, S_REBOOT_IN, S_UNMARKED, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR, S_ERR_TITLE, S_ERR_STEP,
     S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_COUNT
 };
 
@@ -117,13 +117,15 @@ static const char *const STR[S_COUNT][2] = {
     [S_DONE] = { "安装完成", "Installation complete" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
     [S_DONE_INSTALLER] = { "安装环境已更新", "Installer updated" },
-    [S_INSTALLER_REBOOT_NOTE] = { "重启后在启动菜单选择「安装与更新」继续升级。",
-                                  "Restart and choose \"Install and update\" in the boot menu to continue." },
+    [S_INSTALLER_REBOOT_NOTE] = { "重启后会打开启动菜单，请选择“安装与更新”继续。没有选择时，平板照常启动默认系统。",
+                                  "The boot menu opens after the restart. Choose \"Install and update\" to continue; "
+                                  "without a choice, the default system starts as usual." },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_MENU] = { "重启", "Restart" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
     [S_CHECK_UPDATE] = { "检查新版本", "Check for update" },
+    [S_CHECKING] = { "正在检查新版本…", "Checking for a new version…" },
     [S_UP_TO_DATE] = { "当前已是最新版本 (%s)", "Already on the latest version (%s)" },
     [S_CHECK_ERR] = { "无法检查更新：%s", "Could not check for updates: %s" },
     [S_UNMARKED] = { "没能把 A 槽标记为“启动成功”。平板照常启动；以后如果停在 fastboot，在电脑上运行：\n"
@@ -431,7 +433,8 @@ static void build_welcome(const cJSON *m)
     } else {
         text(left, T(S_MAINTAIN), F128, C_FG, 1560);
         layout_text(jstr(installed, "layout"), b, sizeof b);
-        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(installed, "finished")))
+        int finished = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(installed, "finished"));
+        if (finished)
             snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "", b);
         else
             snprintf(a, sizeof a, T(S_UNFINISHED), b);
@@ -458,10 +461,13 @@ static void build_welcome(const cJSON *m)
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
         lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 32);
         button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
-        button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
+        if (finished)   /* an installation that stopped is carried on first */
+            button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
         const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
         const char *st = jstr(uc, "state");
-        if (st && !strcmp(st, "up_to_date")) {
+        if (st && !strcmp(st, "checking")) {
+            text(left, T(S_CHECKING), F44, C_MUTED, 1500);
+        } else if (st && !strcmp(st, "up_to_date")) {
             snprintf(a, sizeof a, T(S_UP_TO_DATE), jstr(uc, "version") ? jstr(uc, "version") : version);
             text(left, a, F44, C_MUTED, 1500);
         } else if (st && !strcmp(st, "error")) {

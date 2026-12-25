@@ -33,6 +33,8 @@ def main():
     for msg in samples:
         first.setdefault(msg['screen'], msg)
     welcome_installed = next(m for m in samples if m['screen'] == 'welcome' and m['installed'])
+    checks = [m for m in samples if m.get('update_check')]
+    environment = [m for m in samples if m.get('mode') == 'update-installer']
     wifi = first['wifi']
     progress = first['progress']
     errors = [m for m in samples if m['screen'] == 'error']
@@ -45,10 +47,9 @@ def main():
     feed = [
         first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': '开始'},
         welcome_installed, {'tap': '检查新版本'},
-        dict(welcome_installed, update_check={'state': 'up_to_date', 'version': '0.14.0'}),
-        {'tap': '当前已是最新版本 (0.14.0)'},
-        dict(welcome_installed, update_check={'state': 'error', 'detail': 'network unreachable'}),
-        {'tap': '无法检查更新：network unreachable'},
+        *(step for m, label in zip(checks, ('正在检查新版本…', '当前已是最新版本 (0.14.0)',
+                                            '无法检查更新：<urlopen error [Errno 101] Network unreachable>'))
+          for step in (m, {'tap': label})),
         {'tap': '重装 macOS'},
         first['layouts'], {'tap': 'Android + Ubuntu + macOS'}, {'tap': 'English · US'}, {'tap': '继续'}, {'tap': '返回'},
         first['account'], key(2, 357), {'tap': [2400, 470]}, key(0, 340),
@@ -73,10 +74,8 @@ def main():
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
           for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})),
         *restore,
-        {'screen': 'confirm', 'mode': 'update-installer', 'erase': [], 'keep': ['macos_data'], 'sizes': [], 'minutes': 1, 'reserved': [], 'target_version': '0.17.0'},
-        {'tap': '更新安装环境到 0.17.0'},
-        {'screen': 'done', 'mode': 'update-installer', 'reboot_in': 0, 'reserved': [], 'unmarked': False, 'target_version': '0.17.0'},
-        {'tap': '安装环境已更新'}, {'tap': '重启'},
+        *(step for m, label in zip(environment, ('更新安装环境到 0.15.0', '正在更新', '安装环境已更新'))
+          for step in (m, {'tap': label})), {'tap': '重启'},
         errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
