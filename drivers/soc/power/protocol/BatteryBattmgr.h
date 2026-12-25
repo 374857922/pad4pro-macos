@@ -86,7 +86,7 @@ typedef struct {
     int32_t value[PbmFields];
     uint64_t valid;                 /* bit per field: answered without error in the last cycle that read it */
     uint8_t cursor, in_flight, slow_due, layout, layout_assumed, enabled;
-    uint32_t refresh_wanted;        /* a notification or a set asked for a new cycle while one ran (2: a slow one) */
+    uint32_t refresh_wanted;        /* a set or the owner asked for a new cycle while one ran (2: a slow one) */
     uint32_t cycles_done, responses, notifications, errors, timeouts, ignored, undecided_cycles;
     int last_timeout;               /* the field the last timeout skipped, -1 none */
     uint32_t last_notification;

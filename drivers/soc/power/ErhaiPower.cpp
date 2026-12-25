@@ -81,6 +81,9 @@ static erhaipower::UsbcWakeTracker usbcWakeTracker;
 // While a pump session is wanted or closing the battery manager is read this often: the session takes the gauge
 // on its 250 ms tick (sc8547a's attach work) and counts a reading older than 1 s as failed.
 constexpr uint64_t pumpPeriodMs = 250;
+// A notification brings the next read forward, to no sooner than this after the last one: the firmware sends one for
+// every change of the input, over 40 a second on a weak source (#618).
+constexpr uint64_t notifiedPeriodMs = 250;
 
 extern "C" void sm8750_usbc_observation(Sm8750UsbcObservation *out) {
     IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
@@ -267,8 +270,8 @@ struct Session {
     bool cyclesKnown, authKnown;
     int32_t cycles, auth, hmac;
     uint32_t offerUA;              // of the source now attached, as its last fresh connector status had it
-    bool ready, subscribe, awaitingSubscription, readingPdos, attemptedPdos, firstQuery;
-    uint64_t deadline, refresh, slowRefresh, contractRefresh;
+    bool ready, subscribe, awaitingSubscription, readingPdos, attemptedPdos, firstQuery, notified;
+    uint64_t deadline, refreshed, refresh, slowRefresh, contractRefresh;
     uint64_t readAt[PbmFields];    // when each battery manager field was last answered
     PbmState battery;
     Sm8750ChargeContract contract;
@@ -476,6 +479,7 @@ static void dispatch(const Frame &f, uint64_t now) {
         int result = erhai_battery_receive(&b, f.bytes, f.size);
         if (asked < PbmFields && (result == PbmAnswer || result == PbmCycleDone) && pagani_bm_has(&b, asked))
             session.readAt[asked] = now;
+        if (result == PbmNotified) session.notified = true;
         if (result == PbmEnabled) session.awaitingSubscription = false;
         // A sink on the port wants VBUS, or it is gone (qcom_battmgr notification 0x50/0x51).
         if (result == PbmNotified && (b.last_notification == PBM_NOTIFY_OTG_ENABLE || b.last_notification == PBM_NOTIFY_OTG_DISABLE))
@@ -676,6 +680,8 @@ static void pump(uint64_t now) {
     pumpLink.recheck = false;
     refreshNow = false;
     IOLockUnlock(runtime.lock);
+    if (s.notified && s.refreshed + notifiedPeriodMs < s.refresh) s.refresh = s.refreshed + notifiedPeriodMs;
+    s.notified = false;
     if (recheck) s.refresh = 0;
     if (__atomic_exchange_n(&portOwner.done, false, __ATOMIC_ACQ_REL)) s.port.acknowledge(0);
     if (s.port.next(now, bytes) && sm8750_adsp_send(runtime.channel, bytes, UsbcPan::kRequestBytes)) s.port.unsent();
@@ -693,6 +699,7 @@ static void pump(uint64_t now) {
         pagani_bm_refresh(&b, slow);
         // Online, the cell supervisor counts in the vendor's COUNT_TIMELIMIT.
         const bool online = pagani_bm_has(&b, PbmUsbOnline) && b.value[PbmUsbOnline];
+        s.refreshed = now;
         // Waiting for VBUS after the 9 V request, look every second.
         s.refresh = now + (pumping ? pumpPeriodMs : s.model.rising(facts(now)) ? 1000 : online ? cellPeriodMs : 5000);
         if (slow) s.slowRefresh = now + 60000;
@@ -890,8 +897,8 @@ static void worker(void *, wait_result_t) {
             const uint32_t penWait = penLink.bridge.remainingTimeoutMs(now);
             if (penWait && penWait < delay) delay = penWait;
             const bool pumping = ready && (session.model.pumpWant.session || pumpLink.status.end == PumpStatus::Running);
-            // A pump session's refresh comes on time, without DarkWake timer coalescing (timer_call.c).
-            if (pumping && session.refresh > now && session.refresh - now < delay)
+            // A refresh comes on time, a pump session's without DarkWake timer coalescing (timer_call.c).
+            if (session.refresh > now && session.refresh - now < delay)
                 delay = unsigned(session.refresh - now);
             clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
             if (pumping || penWait) {

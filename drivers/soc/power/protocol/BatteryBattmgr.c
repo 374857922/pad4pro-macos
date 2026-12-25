@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Copyright (c) 2026, UniXNU contributors. All rights reserved.
- * Ported from UniXNU-sheng package/ShengBattmgr.c (https://github.com/UniXNU/UniXNU-sheng, commit 08cde20e): the request cycle, the
- * timeout handling and the notification refresh are sheng's; the property table, the layout check and the queued writes are the 13T's
+ * Ported from UniXNU-sheng package/ShengBattmgr.c (https://github.com/UniXNU/UniXNU-sheng, commit 08cde20e): the request cycle and the
+ * timeout handling are sheng's; the property table, the layout check and the queued writes are the 13T's
  * (BatteryBattmgr.h). The property numbers are facts of the OPLUS kernel's battery_property_id/usb_property_id lists and of Qualcomm's
  * charger firmware interface; no code of those drivers is used. */
 #include "BatteryBattmgr.h"
@@ -266,7 +266,6 @@ int pagani_bm_receive(PbmState *b, const uint8_t *data, uint32_t length)
     if (opcode == PBM_OP_NOTIFY) {
         b->notifications++;
         b->last_notification = length >= 16 ? pbat_le32(data + 12) : 0;
-        pagani_bm_refresh(b, 0);
         return PbmNotified;
     }
     if (opcode == PBM_OP_SET_NOTIFY) {b->enabled = 1; return PbmEnabled;}
