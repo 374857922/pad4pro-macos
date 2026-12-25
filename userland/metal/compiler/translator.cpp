@@ -4,6 +4,7 @@
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/IR/InlineAsm.h>
 
 namespace compiler {
 
@@ -315,6 +316,11 @@ Value Translator::callLinked(const llvm::CallInst &c) {
 }
 
 Value Translator::invoke(const llvm::CallInst &c) {
+    if (const auto *assembly = dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
+        // Chromium keeps the compiler from dropping its loops with an empty statement in each.
+        if (!assembly->getAsmString().empty() || !c.getType()->isVoidTy()) throw Refusal("Inline assembly is not supported");
+        return {};
+    }
     const auto *f = dyn_cast<llvm::Function>(c.getCalledOperand()->stripPointerCasts());
     if (!f) return callLinked(c);
     if (f->isDeclaration()) return emitBuiltin(*this, c, f->getName());

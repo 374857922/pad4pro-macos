@@ -288,6 +288,24 @@ call void @air.atomic.fence(i32 %r0, i32 4, i32 1)""", [I], [I], [[1, 2, 3, 4]],
                              'declare void @air.wg.barrier(i32, i32)\ndeclare i2 @llvm.bitreverse.i2(i2)\ndeclare void @air.atomic.fence(i32, i32, i32)')
         self.assertEqual([2, 1, 3, 0], got)
 
+    def test_inline_assembly(self):
+        """Chromium has an empty statement in each of its loops."""
+        loop = """br label %start
+start:
+br label %loop
+loop:
+%turn = phi i32 [ 0, %start ], [ %next, %loop ]
+call void asm sideeffect "TEXT", ""()
+%next = add i32 %turn, 1
+%more = icmp slt i32 %next, %x0
+br i1 %more, label %loop, label %after
+after:
+%r0 = add i32 %next, 0"""
+        got, = self.evaluate(loop.replace('TEXT', ''), [I], [I], [[1, 2, 5]])
+        self.assertEqual([1, 2, 5], got)
+        with self.assertRaisesRegex(lab.Refused, 'Inline assembly'):
+            self.evaluate(loop.replace('TEXT', 'nop'), [I], [I], [[1]])
+
     def test_any_and_all(self):
         rows = [(0, 0, 0), (1, 0, 1), (1, 1, 1)]
         any_, all_ = self.evaluate('%b = icmp ne <3 x i32> %x0, zeroinitializer\n%r0 = call i1 @air.any.v3i1(<3 x i1> %b)\n%r1 = call i1 @air.all.v3i1(<3 x i1> %b)', ['<3 x i32>'],

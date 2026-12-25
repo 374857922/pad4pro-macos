@@ -166,6 +166,17 @@ kernel void run(device uint4 *out [[buffer(0)]]) { *out = uint4(shared(1), share
     expectOutput(@"linked", outputOf(state), {9, 16, 0, 0});
 }
 
+CASE("function.empty-assembly") {
+    // What Chromium writes into its loops.
+    expectOutput(@"a loop with an empty statement", outputOf(kernel(@R"metal(
+kernel void run(device uint4 *out [[buffer(0)]], uint3 size [[threads_per_grid]]) {
+    uint turns = 0;
+    while (turns < size.x * 5) { __asm__(""); turns++; }
+    *out = uint4(turns, 0, 0, 0);
+}
+)metal")), {5, 0, 0, 0});
+}
+
 CASE("function.visible-tables") {
     id<MTLLibrary> functions = library(@R"metal(
 [[visible]] uint triple(uint x) { return x * 3; }
