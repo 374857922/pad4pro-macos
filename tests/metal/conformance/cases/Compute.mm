@@ -404,7 +404,7 @@ CASE("compute.threadgroups-and-registers") {
 #define VALUES(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
                   X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)
 #define LOAD(n) const uint4 v##n = in[(at * 7 + n) % 64];
-#define ADD(n) sum = sum * 31 + v##n;
+#define ADD(n) sum = sum * 31 + (v##n ^ next);
 kernel void together(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(1)]], threadgroup uint *seen [[threadgroup(0)]],
                      uint at [[thread_position_in_grid]], uint local [[thread_position_in_threadgroup]], uint size [[threads_per_threadgroup]]) {
     VALUES(LOAD)
@@ -412,21 +412,23 @@ kernel void together(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(
     seen[local] = at;
     threadgroup_barrier(mem_flags::mem_device);
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint next = seen[(local + 1) % size];
     VALUES(ADD)
-    out[at] = sum + seen[(local + 1) % size];
+    out[at] = sum;
 }
 kernel void alone(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
     VALUES(LOAD)
     uint4 sum = out[at];
+    const uint next = 0;
     VALUES(ADD)
     out[at] = sum;
 }
 )metal");
     std::vector<simd_uint4> values(64);
     for (uint32_t i = 0; i < 64; i++) values[i] = simd_uint4{1, 3, 5, 7} * (i + 1);
-    const auto sum = [&](uint32_t at) {
+    const auto sum = [&](uint32_t at, uint32_t next) {
         simd_uint4 all = {};
-        for (uint32_t n = 0; n < 32; n++) all = all * 31 + values[(at * 7 + n) % 64];
+        for (uint32_t n = 0; n < 32; n++) all = all * 31 + (values[(at * 7 + n) % 64] ^ next);
         return all;
     };
     id<MTLBuffer> in = buffer(values);
@@ -452,7 +454,7 @@ kernel void alone(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(1)]
     for (int i = 0; i < 4; i++)
         for (uint32_t at = 0; at < sizes[i] * 2; at++) {
             const uint32_t group = at / sizes[i] * sizes[i], next = group + (at - group + 1) % sizes[i];
-            const simd_uint4 got = contents<simd_uint4>(outs[i])[at], want = sum(at) + next;
+            const simd_uint4 got = contents<simd_uint4>(outs[i])[at], want = sum(at, next);
             require(simd_equal(got, want), @"dispatch %d, groups of %u: thread %u has %u, not %u", i, sizes[i], at, got.x, want.x);
         }
     id<MTLBuffer> out = buffer(1024 * 2 * sizeof(simd_uint4));
@@ -463,7 +465,7 @@ kernel void alone(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(1)]
         [encoder dispatchThreadgroups:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(1024, 1, 1)];
     });
     for (uint32_t at = 0; at < 2048; at++)
-        require(simd_equal(contents<simd_uint4>(out)[at], sum(at)), @"thread %u of a whole group is wrong", at);
+        require(simd_equal(contents<simd_uint4>(out)[at], sum(at, 0)), @"thread %u of a whole group is wrong", at);
 
     // A descriptor's limit is the one the pipeline reports.
     MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
