@@ -1129,24 +1129,19 @@ extern "C" int sm8750_video_native_prepare(uint32_t sid, const codec::Config *fo
   return nativeStatus(rc);
 }
 
-extern "C" int sm8750_video_native_submit(uint32_t sid, const uint8_t *bytes, uint32_t size, uint64_t token,
-                                         const codec::Config *format)
+extern "C" int sm8750_video_native_submit(uint32_t sid, const uint8_t *bytes, uint32_t size, uint64_t token, bool shown)
 {
-  codec::Picture pic;
-  if (!sm8750_video_native_ready() || !format || !codec::nativeAdmitted(*format) ||
-      !codec::normalized(bytes, size, *format, &pic)) return -22;
-  const bool expectNoShow = (format->isAv1() || format->isVp9()) && !pic.showFrame;
+  if (!sm8750_video_native_ready() || !bytes || !size) return -22;
   CoreHold hold;
   NativeOwner *owner = decoder(sid);
-  if (!owner || !owner->prepared || owner->error || !owner->config.same(*format) ||
-      size > owner->lease.layout.inputBytes()) return -22;
+  if (!owner || !owner->prepared || owner->error || size > owner->lease.layout.inputBytes()) return -22;
   auto &d = owner->lease.demand;
   const uint64_t cycles = d.cycles();
   d.queued(nowUs(), size);
   if (d.cycles() != cycles) (void)gBringup.retune();
   int rc = 0;
   if (!owner->tx.r.etb) {
-    if (!owner->tx.nativeInput(sid, bytes, size, token, expectNoShow)) return -22;
+    if (!owner->tx.nativeInput(sid, bytes, size, token, !shown)) return -22;
     const uint64_t inputUs = nowUs();
     rc = owner->tx.transaction();
     if (rc)
@@ -1155,7 +1150,7 @@ extern "C" int sm8750_video_native_submit(uint32_t sid, const uint8_t *bytes, ui
     if (!rc) gSessions.start(sid);
     if (rc) { owner->error = rc; nativeSnapshot(*owner, false); }
   } else {
-    rc = owner->tx.streamSubmit(bytes, size, token, expectNoShow);
+    rc = owner->tx.streamSubmit(bytes, size, token, !shown);
   }
   return rc;
 }
