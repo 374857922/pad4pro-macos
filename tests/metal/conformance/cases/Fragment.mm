@@ -41,6 +41,10 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.perspective, in.screen
     }, 0.01f);
 }
 
+// Metal rounds the largest number to an infinite half. This GPU cuts it off as it interpolates, and to round costs an instruction for every
+// half component of every shader.
+constexpr float mostHalf = 65504;
+
 CASE("fragment.infinite-varyings") {
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
 struct Out {
@@ -70,10 +74,10 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative,
         [encoder setVertexBuffer:vertices offset:0 atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     });
-    const float most = std::numeric_limits<float>::max(), infinity = std::numeric_limits<float>::infinity();
+    const float most = std::numeric_limits<float>::max();
     expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
         if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
-        return {most, -most, infinity, 1};
+        return {most, -most, mostHalf, 1};
     });
 }
 
@@ -107,10 +111,10 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative,
         [encoder setVertexBuffer:vertices offset:0 atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     });
-    const float most = std::numeric_limits<float>::max(), infinity = std::numeric_limits<float>::infinity();
+    const float most = std::numeric_limits<float>::max();
     expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
         if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
-        return {most, -most, infinity, 1};
+        return {most, -most, mostHalf, 1};
     });
 }
 

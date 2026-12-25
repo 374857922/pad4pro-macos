@@ -161,7 +161,6 @@ nir_shader *loadOne(const void *bytes, size_t size) {
     blob_reader reader;
     blob_reader_init(&reader, bytes, size);
     nir_shader *nir = nir_deserialize(nullptr, &options, &reader);
-    nir->info.float_controls_execution_mode |= FLOAT_CONTROLS_ROUNDING_MODE_RTZ_FP16;  // ir3 create_cov leaves undef f2f16 at ROUND_ZERO (ir3_compiler_nir.c:399-413)
     Heap heap;
     nir_shader_instructions_pass(nir, useSets, nir_metadata_control_flow, &heap);
     nir_shader_alu_pass(nir, useCommonOperations, nir_metadata_control_flow, nullptr);
