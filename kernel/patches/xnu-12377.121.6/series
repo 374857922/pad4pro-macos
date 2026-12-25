@@ -170,3 +170,4 @@ local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch
 local/arm64-share-one-SPMI-lock-with-the-drivers.patch
 local/arm64-activate-the-CPU-slices-of-the-system-cache.patch
 local/arm64-suspend-CPUs-only-once-every-CPU-is-up.patch
+local/arm64-activate-the-GPU-s-slices-of-the-system-cache.patch
