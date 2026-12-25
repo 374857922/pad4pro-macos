@@ -72,7 +72,7 @@ struct Session {
     unsigned featureGets, featureSets, featureFailures;
     uint8_t lastKeys[9],lastMedia[5];
     Pending pending;
-    bool synced,heartbeat,restarted,online,capsSeen;
+    bool synced,heartbeat,restarted,online,capsSeen,inUse;
     unsigned frames,syncs,heartbeats,keyPackets,touchPackets,reports,echoes,replies,attachments;
     unsigned rxBytes,failedReports,ledEchoes,ledFailures,powerCycles;
     unsigned touchOffline,touchRejected,touchDelivered,touchFailures;
@@ -458,10 +458,17 @@ erhaible::Decoder bleDecoder;
 void phase(const char *name) {
     session.owner->setProperty("CoverPhase",name);
 }
+// Attached, or detached and typed on since: one that only lies in reach must not keep the on-screen keyboard away.
+void publishKeyboardInUse(bool inUse) {
+    session.inUse=inUse;
+    session.owner->setProperty("erhai-keyboard-in-use",inUse?kOSBooleanTrue:kOSBooleanFalse);
+    session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("erhai-keyboard-in-use"));
+}
 void publishCoverAttached(bool attached) {
     session.owner->setProperty("CoverConnected",attached?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->setProperty("erhai-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("erhai-keyboard-attached"));
+    publishKeyboardInUse(attached);
 }
 void setCoverAttached(bool attached) {
     if(session.attach.setHardware(attached)) publishCoverAttached(session.attach.published);
@@ -697,6 +704,7 @@ void serviceBle(bool allow) {
 
     if (devices[0] && devices[0]->peer && (!peer || devices[0]->generation!=generation)) {
         removeHids();
+        if (session.inUse && !session.attach.published) publishKeyboardInUse(false);
         phase("BLE HID removed");
     }
     if (!peer) return;
@@ -735,6 +743,7 @@ void serviceBle(bool allow) {
         if (resetKeys) releaseKeys();
         if (resetPad) releaseTouch();
         if (!ready) break;
+        if (!session.inUse && erhaible::typed(r.bytes)) publishKeyboardInUse(true);
         if (erhaible::applyKeys(session.keys,r.bytes)) { sendKeys(); continue; }
         if (!touchEnabled()) continue;
         auto next=bleDecoder;
