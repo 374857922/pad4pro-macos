@@ -99,6 +99,12 @@ inline int tileRequirements(vtwire::Plist &p, const caps::CodecCaps &c) {
                         p.boolean(true), p.integer(kMaxCanvasSide), p.integer(kMaxCanvasSide), p.integer(kMaxCanvasSide * 2)};
   return p.dict(keys, values, sizeof(keys) / sizeof(keys[0]));
 }
+constexpr uint32_t kTileStartBytes = 2048;
+inline bool tileStart(vtwire::Writer &w, const uint8_t *uuid, uint32_t pixelFormat, const caps::CodecCaps &c, vtwire::Plist &p) {
+  const int cba = canvasAttributes(p, pixelFormat), tdr = tileRequirements(p, c);
+  w.header(vtwire::cc("TDsr"), 0, uuid, 0); w.plist(vtwire::cc(",cba"), p, cba); w.plist(vtwire::cc(",tdr"), p, tdr);
+  return w.ok();
+}
 inline bool atoms(const uint8_t *p, uint32_t n) {
   const uint8_t *at = p, *end = p + n;
   vtwire::Atom a;

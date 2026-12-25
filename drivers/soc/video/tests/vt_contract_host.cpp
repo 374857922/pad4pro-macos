@@ -715,10 +715,9 @@ static void tileTests() {
   }
   // TDsr: the canvas is the decoder's output format, and the tile requirements VideoToolbox's keys name.
   for(uint32_t format:{cc("420v"),cc("xf20")}){
-    Plist p;const int cba=vtcontract::canvasAttributes(p,format),tdr=vtcontract::tileRequirements(p,*caps::findById(codec::CodecId::Hevc));
-    const int top[]={cba,tdr};const int all=p.array(top,2);
-    uint8_t bytes[2048];const uint32_t n=p.write(all,bytes,sizeof bytes);CHECK(n&&n<sizeof bytes);
-    const std::string text(reinterpret_cast<const char *>(bytes),n);
+    const uint8_t uuid[16]={};uint8_t bytes[vtcontract::kTileStartBytes];Writer w(bytes,sizeof bytes);Plist p;
+    CHECK(vtcontract::tileStart(w,uuid,format,*caps::findById(codec::CodecId::Hevc),p));
+    const std::string text(reinterpret_cast<const char *>(bytes),w.size());
     for(const char *key:{"PixelFormatType","IOSurfaceProperties","TileWidthPixelAlignment","TileHeightPixelAlignment","TileByteAlignment",
                          "MinimumTileWidth","MaximumTileHeight","MinimumDecodableWidth","DecoderCanClipEdges","MaximumCanvasWidth",
                          "MaximumCanvasRowBytes"})CHECK(text.find(key)!=std::string::npos);

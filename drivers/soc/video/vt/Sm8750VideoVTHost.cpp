@@ -741,13 +741,11 @@ void attributes(Session *s,uint32_t codedW,uint32_t codedH) {
 int start(Session *s,const Header &h,const uint8_t *m,uint32_t n,bool tiles) {
   IOLockLock(s->lock);const bool started=s->started||s->stopping;IOLockUnlock(s->lock);if(started)return kBadState;
   contract::FormatReport r;if(!descriptor(s->client,h,m,n,r,&s->config)||s->config.format()!=s->selectedCodec)return kUnsupported;
-  uint8_t requirements[1024];Writer w(requirements,sizeof requirements);
+  uint8_t requirements[contract::kTileStartBytes];Writer w(requirements,sizeof requirements);
   if(tiles){
     Plist *p=new Plist();if(!p)return kNoMemory;
-    const int cba=contract::canvasAttributes(*p,s->config.pixelFormat());
-    const int tdr=contract::tileRequirements(*p,*sm8750video::caps::findById(s->config.codec()));
-    w.header(cc("TDsr"),0,s->uuid,0);w.plist(cc(",cba"),*p,cba);w.plist(cc(",tdr"),*p,tdr);delete p;
-    if(!w.ok())return kNoMemory;
+    const bool fits=contract::tileStart(w,s->uuid,s->config.pixelFormat(),*sm8750video::caps::findById(s->config.codec()),*p);delete p;
+    if(!fits)return kNoMemory;
   }
   const int rc=sm8750_video_native_open(&s->native);if(rc)return rc==-16?kNotAvailableNow:kDecodeError;
   if(const int prc=sm8750_video_native_prepare(s->native,&s->config)){
