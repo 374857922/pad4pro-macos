@@ -132,3 +132,14 @@ python3 tools/installer-build --board opd2409 \
      - [`tools/installer/transport.py`](tools/installer/transport.py) 升级为 **512 KiB 分片 + 逐片 SHA-256 校验下载**，确保 96 MiB `boot_a` / `vendor_boot_a` 在 Windows `usbser.sys` 下零丢包备份；
      - [`tools/installer/main.py`](tools/installer/main.py) 兼容 ColorOS 17 ABL 拒绝 v4 `fastboot boot`（`Invalid Parameter`）：自动以同份 `stage0.bin` + `uefi-esp.img` 构建匹配 v2 试跑镜像完成试跑验证。
    - 实机试跑完整进入 macOS 27.3 桌面并清零 PMIC SDAM2 守卫计数器 `(0, 0, 0, 0)`（`HEALTHY=True`），确认 8 核 CPU、Wi-Fi、USB NCM、PMIC 电源与按键驱动正常；随后写入双系统 v4 `boot-target.img` 至 `boot_a` 并通过 RAM installer 完成全量 96 MiB SHA-256 读回校验与冷启动开机。
+
+## 5. 开发分支待观察事项
+
+### BT-01 蓝牙串口发送队列接近满载时的写入等待
+
+**状态**　暂缓。基于 `integration/oppo-dp` 的 `1a11156`，仅在主机上复现了就绪判定差异，尚无实机故障证据。保留现有驱动行为。
+
+- [就绪判断](drivers/soc/bluetooth/Sm8750BtTtyState.h)在队列有空位时报告可写。[写入路径](drivers/soc/bluetooth/QbtTty.c)按最多 512 字节一块等待足够空间，出队后唤醒写入者。[实际队列容量](drivers/soc/bluetooth/qbt_transport.h)为 32768 字节。
+- 主机模拟使用容量 4096、已占 4090、设备已打开且启动完成的条件。此时 `select(FWRITE)` 返回就绪。写入 4 字节可以继续，写入 16 字节时阻塞模式进入等待，非阻塞模式返回 `EAGAIN`。可写信号并不保证任意长度的写入都能立即完成。
+- 有空安排专项测试，或收到音频断续、发送停滞、唤醒后异常或 CPU 占用过高的反馈时再排查。先记录提交号、配件、负载、复现步骤和时间点，确认实际客户端是否轮询写就绪。
+- 届时用真实容量覆盖满队列、剩余 1、6、511、512 字节和出队唤醒，分别检查阻塞与非阻塞路径。实机对照持续音频播放和睡眠唤醒，关联队列峰值、等待时长、重试次数与症状。确认存在持续忙等、漏唤醒或数据异常后再评估修复。
