@@ -5,6 +5,7 @@
 # each one of the inputs INPUTS in tools/pr-check describes: it fetches one pinned in pins/ into a git object store it
 # keeps under ~/.cache/onepluspad-2pro-macos, at the commit the tested commit pins; one built from Apple's files is
 # set by a host that has it, and elsewhere the test is skipped with a NOTE.
+# Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # llvm and Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev
@@ -267,7 +268,7 @@ run = "python3 drivers/soc/wifi/tests/model_firmware.py"
 
 [[test]]
 name = "wifi-datapath"
-paths = ["drivers/soc/wifi/"]
+paths = ["drivers/soc/wifi/", "drivers/common/include/"]
 run = '''
 python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
 wifi=drivers/soc/wifi/Sm8750Wifi
@@ -278,8 +279,8 @@ for test in drivers/soc/wifi/tests/datapath.cpp drivers/soc/wifi/tests/he.cpp \
             "$wifi/tests/ba_host.cpp" "$wifi/tests/apple80211_host.cpp" \
             "$wifi/tests/pmf_sae_host.cpp" "$wifi/tests/profile_host.cpp" \
             "$wifi/tests/user_control_host.cpp" "$wifi/tests/irq_host.cpp" "$wifi/tests/awdl_radio_host.cpp" \
-            "$wifi/tests/awdl_bridge_host.cpp"; do
-  c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$wifi" -Idrivers/soc/wifi/include "$test" -o "$OUT/t"
+            "$wifi/tests/awdl_bridge_host.cpp" "$wifi/tests/iouc_host.cpp" "$wifi/tests/wifi_host.cpp"; do
+  c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$wifi" -Idrivers/soc/wifi/include -Idrivers/common/include "$test" -o "$OUT/t"
   "$OUT/t"
 done
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$wifi" -c "$wifi/WifiQrtr.c" -o "$OUT/WifiQrtr.o"
@@ -332,7 +333,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "audio-output-volume"
-paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio-output/compile.py"]
+paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/Sm8750Audio/AudioLevelDictionary.h", "drivers/soc/audio-output/compile.py"]
 run = '''
 ! grep -q 'int(vol)/100' drivers/soc/audio/ErhaiAudio.cpp || exit 1
 grep -q 'erhai_output_volume_q15' drivers/soc/audio/ErhaiAudio.cpp
@@ -621,8 +622,21 @@ run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --mac
 
 [[test]]
 name = "gpu-a830-units"
-paths = ["drivers/soc/gpu/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830cxgate test_hwinit test_pwrup test_sha256'
+paths = ["drivers/soc/gpu/", "drivers/common/rpmh/", "drivers/common/scm/"]
+run = '''
+python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" \
+    test_a830cp test_a830cxgate test_a830gmu test_a830gmufw test_a830hfi test_a830irq test_a830powerstate test_a830smmu \
+    test_a830votes test_hwinit test_pwrup test_sha256
+'''
+
+[[test]]
+name = "gpu-paged-boundaries"
+paths = ["drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K/", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c"]
+run = '''
+kit=drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$kit" drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c "$kit/ArmSmmu4KPaged.c" -o "$OUT/t"
+"$OUT/t"
+'''
 
 [[test]]
 name = "gpu-sm8750-platform"
