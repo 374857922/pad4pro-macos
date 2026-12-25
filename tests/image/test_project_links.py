@@ -69,6 +69,7 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
                          ('/usr/libexec/PlistBuddy', tmp / 'plistbuddy'),
                          ('/private/var/db/com.apple.xpc.launchd', tmp / 'db'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
+                         ('/private/etc/bluetool', tmp / 'bluetool'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
                          ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', ''),
                          ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
@@ -78,6 +79,8 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
             text = text.replace(tool, shutil.which(Path(tool).name))
         subprocess.run(['sh', '-c', text, 'project-links', str(tmp / 'relocated')],
                        env={'PATH': '/usr/bin:/bin', 'STATE': str(tmp / 'state')}, capture_output=True)
+        # What BlueTool looks for before it updates a serial flash this controller does not have.
+        assert (tmp / 'bluetool/SkipBluetoothAutomaticFirmwareUpdate').exists()
         written = {int(f.name.split('.')[1]): plistlib.loads(f.read_bytes()) for f in (tmp / 'db').glob('disabled.*.plist')}
         return (tmp / 'state/calls').read_text().splitlines(), (tmp / 'applied').read_text().split(), written
 

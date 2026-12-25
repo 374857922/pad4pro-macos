@@ -162,6 +162,10 @@ ss=/Library/Preferences/com.apple.ScreenSharingServer
 /usr/bin/defaults read "$ss" hostSettings 2>/dev/null | /usr/bin/grep -q 'preventHighPerformanceConnections = 1;' ||
     { /usr/bin/defaults write "$ss" hostSettings -dict-add preventHighPerformanceConnections -bool true &&
         printf 'project-links: %s preventHighPerformanceConnections\n' "$ss"; }
+# BlueTool takes a UART controller for one with a serial flash to update: it does not know this one, fails, and bluetoothd starts
+# over. This is Apple's own switch for that step; the controller's firmware is the driver's to load.
+skip=/private/etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate
+[ -e "$skip" ] || { /bin/mkdir -p "${skip%/*}" && : > "$skip" && printf 'project-links: %s\n' "$skip"; }
 airdrop=/Library/Preferences/com.apple.Sharing
 /usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||
     { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false && printf 'project-links: %s PINPairingAirDrop\n' "$airdrop"; }
