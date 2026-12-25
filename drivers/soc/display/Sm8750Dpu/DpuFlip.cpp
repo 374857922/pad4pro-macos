@@ -537,10 +537,7 @@ void deliver(Engine &engine, KernelHw &hw, uint32_t bits, uint64_t at)
     const uint64_t seq = hw.vsync.seq + 1;
     hw.vsync.seq = seq;
     hw.vsync.timeAbs = at;
-    if (engine.vblank.onVsyncIrq()) {
-      storeVsync<Output>(engine, false);
-      engine.still(true);
-    }
+    if (engine.frameStarted()) storeVsync<Output>(engine, false);
     Sm8750DpuVsyncCallback cb = hw.vsync.callback;
     if (cb) cb(hw.vsync.context, at, seq);
     if (lock) IOSimpleLockUnlock(lock);
@@ -676,12 +673,12 @@ void flipPanelBegin()
 {
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     IOLockLock(lock);
-    __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
+    // Drain the current flip, then reject new ones while the panel worker runs. A panel that was on is stopped at its rate.
+    if (!__atomic_exchange_n(&gPanelPaused, true, __ATOMIC_ACQ_REL) && gBlock.mdss && gFlipper.state == flip::State::ready) gFlipper.hold();
     gHw.withIntrLock([] {
       const bool off = gFlipper.vblank.disable();
       if (!gBlock.mdss || gFlipper.state != flip::State::ready) return;
       if (off) storeVsync<flip::PanelOutput>(gFlipper, false);
-      gFlipper.still(false);
     });
     IOLockUnlock(lock);
   }
@@ -767,8 +764,7 @@ IOReturn modeFunction(unsigned mode)
   const char *why = nullptr;
   if (!asleep && mode != from) {
     TimingIo io;
-    gFlipper.vsyncOn();   // as a flip: no still picture meanwhile
-    gFlipper.still(false);
+    gFlipper.hold();
     why = timing::change(io, unsigned(gFlipper.path.ctl), kModes[from], kModes[mode]);
     if (!why) gFlipper.mode = mode;
     gFlipper.vsyncOff();
@@ -1005,7 +1001,9 @@ IOReturn steadyFunction(bool on)
   const bool irqLive = gHw.irqLive();
   gHw.withIntrLock([&] {
     gFlipper.steady = on;
-    if (irqLive && panelServing() && !gFlipper.vblank.enabled) gFlipper.still(true);
+    if (!irqLive || !panelServing()) return;
+    if (gFlipper.vblank.activity(kSm8750DpuVsyncOffFrames)) storeVsync<flip::PanelOutput>(gFlipper, true);
+    gFlipper.still(false);
   });
   return kIOReturnSuccess;
 }
@@ -1243,7 +1241,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
 #if !SM8750_DPU_COMMAND_PANEL
   if (ready) {
     TimingIo io;
-    gFlipper.stretches = timing::prepareStill(io, unsigned(gFlipper.path.ctl), kModes[gFlipper.mode]);
+    gFlipper.stretches = gHw.irqLive() && timing::prepareStill(io, unsigned(gFlipper.path.ctl), kModes[gFlipper.mode]);
     note("panel: a still picture %s", gFlipper.stretches ? "slows the refresh" : "keeps the refresh: the timing engines did not take the words");
   }
 #endif

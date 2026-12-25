@@ -1151,11 +1151,7 @@ static void testVblankOffDelay()
   // Full Flipper integration: INTF1 stays enabled across active flips and turns off after idle delay.
   Rig r;
   CHECK(r.ready());
-  r.hw.onVsyncIrq = [&] {
-    const bool off = r.f.vblank.onVsyncIrq();
-    if (off) r.f.still(true);
-    return off;
-  };
+  r.hw.onVsyncIrq = [&] { return r.f.frameStarted(); };
   r.f.vblankKeepFrames = 4;
   const uint64_t avr1 = kMdp + kIntfBase + kIntfStride + kIntfAvrControl, avr2 = avr1 + kIntfStride;
   r.f.still(true);
@@ -1178,14 +1174,23 @@ static void testVblankOffDelay()
   r.hw.advance(5 * 8333);
   CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
   CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
-  r.f.steady = true;   // the pen is in hand
+
+  // A long frame ends where the next one starts, never before; a picture still again by then keeps it.
+  r.f.still(false);
+  CHECK(r.dpu.regs[avr1] == 1 && r.f.leaving);
   r.f.still(true);
-  CHECK(!r.dpu.regs[avr1] && !r.dpu.regs[avr2]);
+  CHECK(!r.f.leaving && !r.f.frameStarted() && r.dpu.regs[avr1] == 1);
+  r.f.hold();
+  CHECK(!r.dpu.regs[avr1] && !r.dpu.regs[avr2] && !r.f.stretched && r.f.vblank.enabled);
+  r.f.steady = true;   // the pen is in hand
+  r.f.vsyncOff();
+  r.hw.advance(6 * 8333);
+  CHECK(!r.f.vblank.enabled && !r.dpu.regs[avr1]);
   r.f.steady = false;
   r.f.still(true);
   CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
 
-  // The next flip is flushed before it ends the still frame.
+  // The next flip is flushed before the still frame ends.
   r.dpu.writes.clear();
   q = req(&a);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && !r.dpu.regs[avr1] && !r.dpu.regs[avr2]);

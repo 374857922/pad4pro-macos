@@ -458,6 +458,8 @@ class Flipper {
   VblankGate vblank;
   uint32_t vblankKeepFrames = 0;
   bool stretches = false;     // the timing engines are ready for still() (timing::prepareStill)
+  bool stretched = false;     // the frames are long
+  bool leaving = false;       // until the next one starts
   bool steady = false;        // no still() for now (Sm8750DpuSteady.h)
   bool rawLatch = true;       // TOP INTR_STATUS latches the vsync with its enable off
   uint32_t foundIntrEn = 0;
@@ -523,14 +525,38 @@ class Flipper {
       }
     });
   }
-  // With nothing new to show the panel's frames are timing::kStillHz's; leaving it starts the next frame at once, so what was flushed
-  // before is on the panel without a wait for the old one's end.
+  // With nothing new to show the panel's frames are timing::kStillHz's. A long frame is never cut short: the touch controller scans in
+  // its front porch, on the same chip, and its watchdog resets it one time in fifteen when that ends early. So the interrupt of the
+  // next frame's start ends it (frameStarted()), and what was flushed meanwhile is on the panel with that frame.
   void still(bool on)
   {
+    if (on && stretches && !steady) stretch(true);
+    else leaving = stretched;
+  }
+  // The vsync interrupt, under its lock. True: nothing goes on and it can go off.
+  bool frameStarted()
+  {
+    if (leaving) stretch(false);
+    if (!vblank.onVsyncIrq()) return false;
+    still(true);
+    return true;
+  }
+  // The panel at its mode's rate until vsyncOff(), for whoever counts its lines.
+  void hold()
+  {
     if constexpr (Out::kPanel && !Out::kCommand) {
-      if (!stretches) return;
-      for (unsigned i = 1; i <= kPanelLinks; ++i) hw.wr(kMdp + kIntfBase + kIntfStride * i + kIntfAvrControl, on && !steady);
+      vsyncOn();
+      hw.withIntrLock([&] { still(false); });
+      for (uint32_t ms = 0; __atomic_load_n(&stretched, __ATOMIC_ACQUIRE) && ms < cfg.latchMs; ++ms) hw.sleepMs(1);
+    }
+  }
+  void stretch(bool on)
+  {
+    if constexpr (Out::kPanel && !Out::kCommand) {
+      for (unsigned i = 1; i <= kPanelLinks; ++i) hw.wr(kMdp + kIntfBase + kIntfStride * i + kIntfAvrControl, on);
       hw.barrier();
+      leaving = false;
+      __atomic_store_n(&stretched, on, __ATOMIC_RELEASE);
     }
   }
   // Underrun bits since the last call (the raw status, and what the handler cleared), cleared.
@@ -564,7 +590,7 @@ class Flipper {
   void afterFlush()
   {
     if constexpr (Out::kCommand) link.commit(!programmed.surface);
-    still(false);
+    hw.withIntrLock([&] { still(false); });
   }
   // The latch of mask; a frame that never started is sent the automatic way.
   Latch waitFlushed(uint64_t beforeSeq, uint32_t mask)
@@ -666,6 +692,7 @@ class Flipper {
         hw.irqDelivered();
       } else if (live && hw.nowUs() - before >= 10000 && (irqStatus() & intrEn & Out::kVsync)) {
         hw.irqMiss();   // the vsync is pending with its enable on and the handler never cleared it: the interrupt was lost
+        if (stretched && !hw.irqLive()) hw.withIntrLock([&] { stretches = false, stretch(false); });
       }
     }
   }

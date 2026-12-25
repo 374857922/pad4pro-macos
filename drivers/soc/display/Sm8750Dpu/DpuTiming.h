@@ -92,7 +92,7 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
 }
 
 // The engines' adaptive refresh (Qualcomm sde_hw_intf_avr_setup(), continuous): from here on a 1 in INTF_AVR_CONTROL stretches the
-// front porch up to kStillHz's frame, and a 0 starts the next frame at once. False: a 1 would stop the scanout.
+// front porch up to kStillHz's frame, and a 0 in it starts the next frame at once. False: a 1 would stop the scanout.
 template <class Io>
 bool prepareStill(Io &io, unsigned ctl, const Mode &mode)
 {
