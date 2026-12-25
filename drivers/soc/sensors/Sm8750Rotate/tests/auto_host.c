@@ -6,7 +6,7 @@
 //   rotate   AutoRotate.c over SensorsPolicy's ps_rotation_step: settle and interval, the cover (forced 0, held, at attach only,
 //            ignored, unknown), the detach hold and contact bounce, confirmation by reading back, refusal and backoff, giving up,
 //            rotations made by hand, the user's lock, observing only, touch retries, deadlines
-//   stream, light (stream_tests.h): AutoStream.c and AutoLight.c, the sensor streams' off/on lifecycle and the ambient light chain
+//   stream   (stream_tests.h) AutoStream.c, the sensor streams' off/on lifecycle
 #include "check.h"
 #include "TouchRotation.h"
 #include "AutoRotate.h"
