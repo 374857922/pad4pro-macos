@@ -162,11 +162,12 @@ nir_def *Translator::address(const llvm::GEPOperator &gep) {
     ++it;
     for (auto end = llvm::gep_type_end(gep); it != end; ++it) {
         auto *k = dyn_cast<llvm::ConstantInt>(it.getOperand());
+        const bool vector = glsl_type_is_vector(d->type), counted = vector || glsl_type_is_array(d->type);
         if (it.isStruct()) d = nir_build_deref_struct(&b, d, k->getZExtValue());
-        else if (k && glsl_type_is_array(d->type) && k->getZExtValue() >= glsl_get_length(d->type)) {
-            // Past the array's end, which NIR does not follow: only an address.
+        else if (k ? counted && k->getZExtValue() >= (vector ? glsl_get_vector_elements(d->type) : glsl_get_length(d->type)) : vector && !(d->modes & named)) {
+            // Past the end, which NIR does not follow: only an address. OpenGL names each float of a block as an element of its first vector.
             auto *g = glsl_get_array_element(d->type);
-            d = nir_build_deref_ptr_as_array(&b, nir_build_deref_cast(&b, &d->def, d->modes, g, it.getSequentialElementStride(layout)), index(k));
+            d = nir_build_deref_ptr_as_array(&b, nir_build_deref_cast(&b, &d->def, d->modes, g, it.getSequentialElementStride(layout)), index(it.getOperand()));
         } else d = nir_build_deref_array(&b, d, index(it.getOperand()));
     }
     return &d->def;
