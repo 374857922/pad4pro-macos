@@ -2047,3 +2047,8 @@ paths = [
   "tests/adt/test_cpu_topology.py",
 ]
 run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/adt/test_cpu_topology.py"
+
+[[test]]
+name = "installer-lan"
+paths = ["tools/serve-release", "tests/installer/test_lan.py", "tools/build-support/prebuilt.py"]
+run = "python3 tests/installer/test_lan.py"

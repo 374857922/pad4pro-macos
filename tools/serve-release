@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Serve one verified installer release to the tablet on a trusted LAN."""
+import argparse
+import http.server
+import ipaddress
+from pathlib import Path
+import re
+import runpy
+
+PRE = runpy.run_path(str(Path(__file__).resolve().parent / 'build-support/prebuilt.py'))
+
+
+class Asset(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_asset(False)
+
+    def do_GET(self):
+        self.send_asset(True)
+
+    def send_asset(self, body):
+        path = self.server.assets.get(self.path)
+        if not path or path.is_symlink() or not path.is_file():
+            self.send_error(404)
+            return
+        with path.open('rb') as source:
+            size = source.seek(0, 2)
+            start, end = 0, size
+            request = self.headers.get('Range') if body else None
+            if request is not None:
+                match = re.fullmatch(r'bytes=([0-9]{1,20})-([0-9]{0,20})', request)
+                if match:
+                    start = int(match[1])
+                    if match[2]:
+                        end = min(size, int(match[2]) + 1)
+                if not match or start >= end:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{size}')
+                    self.end_headers()
+                    return
+            self.send_response(206 if request else 200)
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(end - start))
+            if request:
+                self.send_header('Content-Range', f'bytes {start}-{end - 1}/{size}')
+            self.end_headers()
+            if body:
+                source.seek(start)
+                while start < end:
+                    data = source.read(min(1 << 20, end - start))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    start += len(data)
+
+
+def assets(dist, installer):
+    manifest = PRE['verify_clean_prebuilt'](dist)
+    prefix = f'/v{manifest["version"]}/'
+    files = {prefix + name: dist / name for name in PRE['ARCHIVE_NAMES'].values()}
+    files[prefix + 'installer.img'] = installer or dist / PRE['INSTALLER_NAME']
+    if any(p.is_symlink() or not p.is_file() for p in files.values()):
+        raise ValueError('Expected regular release files')
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dist', type=Path)
+    parser.add_argument('--installer', type=Path, help='the LAN-specific installer.img booted by the tablet')
+    parser.add_argument('--bind', type=ipaddress.IPv4Address, required=True)
+    parser.add_argument('--port', type=int, default=8080)
+    args = parser.parse_args()
+    if not args.bind.is_private or args.bind.is_unspecified or args.bind.is_reserved or args.bind.is_link_local:
+        parser.error('Bind to a private LAN IPv4 address or loopback')
+    files = assets(args.dist, args.installer)
+    with http.server.ThreadingHTTPServer((str(args.bind), args.port), Asset) as server:
+        server.assets = files
+        print(f'--release-base http://{args.bind}:{server.server_port}', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()
