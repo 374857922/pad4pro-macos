@@ -100,7 +100,7 @@ The linking has to happen on the user's own device (the installer on the tablet,
 
 macOS needs a system disk like a Mac's internal disk. `image/system_disk.py` assembles it:
 
-- its GPT holds two APFS containers: the iBoot system container (the xART and Hardware volumes, which launchd's mount phase looks for in a container of their own) and the main container;
+- its GPT holds two APFS containers: the iBoot system container (the xART, Hardware and iSCPreboot volumes, which launchd's mount phase looks for in a container of their own, waiting 30 s for one that is missing) and the main container;
 - the main container is the OS image from Apple's restore image, grown in place to the partition size, with Data, Preboot and VM volumes added and the Data volume grouped with Apple's System volume. Only the System volume's group identifier changes, as after a restore from the restore image;
 - the OS and App cryptexes go into `Cryptexes/` on the Preboot volume, where the `/System/Cryptexes` link of the System volume points;
 - the kernel mounts as root the System volume recorded at build time.

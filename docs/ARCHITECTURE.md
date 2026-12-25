@@ -100,7 +100,7 @@ macOS 的内核和内核扩展装在一个内核集合（kernel collection）里
 
 macOS 要一块像 Mac 内置磁盘那样的系统盘。`image/system_disk.py` 这样组装它：
 
-- GPT 里有两个 APFS 容器：iBoot 系统容器（xART、Hardware 卷，launchd 的挂载阶段要在单独的容器里找它们），和主容器；
+- GPT 里有两个 APFS 容器：iBoot 系统容器（xART、Hardware、iSCPreboot 卷，launchd 的挂载阶段要在单独的容器里找它们，少一个就等 30 秒），和主容器；
 - 主容器就是 Apple 恢复镜像里的 OS 映像，原地扩到分区大小，再加上 Data、Preboot、VM 卷，Data 卷和 Apple 的 System 卷组成卷组。System 卷只改了卷组标识，和从恢复镜像还原时一样；
 - OS 和 App 两个 cryptex 放进 Preboot 卷的 `Cryptexes/`，System 卷里的 `/System/Cryptexes` 链接指向那里；
 - 内核把构建时记下的 System 卷作为根卷挂载。

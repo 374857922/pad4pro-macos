@@ -11,6 +11,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 import uuid
 
 REPO = Path(__file__).resolve().parents[2]
@@ -21,7 +22,7 @@ from packed_ramdisk import data_ranges  # noqa: E402
 PAGE, GIB = system_disk.PAGE, 1 << 30
 PARTITION = 96 * GIB
 BESIDE = 24 * GIB
-UUIDS = {name: str(uuid.uuid5(uuid.NAMESPACE_OID, name)).upper() for name in ('Data', 'Preboot', 'VM', 'xART', 'Hardware')}
+UUIDS = {name: str(uuid.uuid5(uuid.NAMESPACE_OID, name)).upper() for name in ('Data', 'Preboot', 'VM', *system_disk.ISC_VOLUMES)}
 OLD, NEW = (str(uuid.uuid5(uuid.NAMESPACE_OID, name)).upper() for name in ('old', 'new'))
 
 
@@ -135,11 +136,15 @@ class Replace(unittest.TestCase):
         source.mkdir()
         archive = subprocess.run(['git', '-C', os.environ['APFSPROGS'], 'archive', pin['commit']], stdout=subprocess.PIPE, check=True)
         subprocess.run(['tar', '-x', '-C', source], input=archive.stdout, check=True)
+        for patch in pin['patches']:
+            subprocess.run(['patch', '-s', '-p1', '-d', source, '-i', REPO / 'image' / patch], check=True)
         for name in ('mkapfs', 'apfsck'):
             subprocess.run(['make', '-s', '-C', source / name], check=True, stdout=subprocess.DEVNULL)
         cls.mkapfs, cls.apfsck = source / 'mkapfs/mkapfs', source / 'apfsck/apfsck'
         cls.contents = {}   # {System volume: {slot: data}}
-        cls.record = cls.disk('installed.img', system_disk.store_pages(PARTITION) * PAGE, OLD)
+        # Installed by a version before 0.17.0.
+        with mock.patch.multiple(system_disk, ISC_VOLUMES={'xART': 'X', 'Hardware': 'H'}, ISC_SLOTS=2):
+            cls.record = cls.disk('installed.img', system_disk.store_pages(PARTITION) * PAGE, OLD)
         cls.new = cls.disk('new.img', BESIDE, NEW)
         Partition(cls.root / 'installed', cls.root / 'installed.img')
 
@@ -174,15 +179,16 @@ class Replace(unittest.TestCase):
         self.partition = Partition.__new__(Partition)
         self.partition.path, self.partition.pages = path, system_disk.store_pages(PARTITION)
 
-    def check(self):
-        """The container of the disk the store holds, as the driver serves it, is sound."""
-        system, target = self.partition.system(), self.root / 'container.img'
+    def check(self, container=1):
+        """The CONTAINER of the disk the store holds, as the driver serves it, is sound."""
+        store_of, target = self.partition.system().store, self.root / 'container.img'
+        offset, size = system_disk.geometry(self.partition.pages * PAGE)[container]
         with open(target, 'wb') as out, open(self.partition.path, 'rb') as store:
-            out.truncate(system_disk.geometry(self.partition.pages * PAGE)[1][1])
-            base = system.store.block(system.first)
+            out.truncate(size)
+            base = store_of.block(offset // PAGE)
             for start, end in data_ranges(store, PARTITION):
-                for block in range(max(start // PAGE, base), -(-end // PAGE)):
-                    if block - base < out.seek(0, os.SEEK_END) // PAGE and system.store.has(system.first + block - base):
+                for block in range(max(start // PAGE, base), min(-(-end // PAGE), base + size // PAGE)):
+                    if store_of.has(offset // PAGE + block - base):
                         os.pwrite(out.fileno(), os.pread(store.fileno(), PAGE, block * PAGE), (block - base) * PAGE)
         subprocess.run([self.apfsck, target], check=True)
 
@@ -237,6 +243,23 @@ class Replace(unittest.TestCase):
         self.assertEqual([installed[slot] for slot in (1, 3)], [system.installed[slot] for slot in (1, 3)])
         self.assertEqual({run: self.partition.read(range(run[0], sum(run))) for run in kept}, kept)
         self.assertEqual([self.partition.volumes()[slot] for slot in (1, 3)], [volumes[slot] for slot in (1, 3)])
+
+    def test_the_iboot_system_container_gets_the_volumes_it_lacks(self):
+        tools = system_disk.volume_tools()
+        roles = {tools.ROLES[letter] for letter in system_disk.ISC_VOLUMES.values()}
+        self.assertEqual({volume['role'] for volume in self.new['isc']['volumes']}, roles)
+        self.assertEqual({volume['role'] for volume in self.record['isc']['volumes']}, roles - {tools.ROLES['B']})
+        volumes = lambda: system_disk.volumes_of(tools.Transaction(self.partition.system().store.window(system_disk.MIB // PAGE)), tools)   # noqa: E731
+        before = volumes()
+        writes = self.partition.system().complete_isc(self.mkapfs, UUIDS)
+        for step in writes.STEPS:
+            for block, content in writes.blocks(step):
+                self.partition.write(block, content)
+            self.assertEqual(volumes(), before if step in ('pages', 'bitmap')
+                             else {**before, len(before): (tools.ROLES['B'], UUIDS['iSCPreboot'])})
+            self.check(0)
+        self.assertIsNone(self.partition.system().complete_isc(self.mkapfs, UUIDS))
+        self.check()
 
     def test_the_pieces_set_aside_are_the_last_that_hold_them(self):
         self.assertIsNone(self.partition.system().set_aside([BESIDE] * 5))

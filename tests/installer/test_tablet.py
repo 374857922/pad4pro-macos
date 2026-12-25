@@ -70,6 +70,7 @@ class Tablet:
         self.events = []
         self.mark_report = 'boot_a marked'
         self.free = [48]       # the free runs of the macOS container, GiB
+        self.lacks_volume = False   # the iBoot system container is an earlier version's
         self.at_commit = None  # the ESP as another macOS is committed
         self.cut = None        # what the power goes at: a step of the system's, or how many ESP files have their names
         for path in ('run', 'proc', 'sys/firmware', 'dev/disk/by-partlabel', 'espfs'):
@@ -308,6 +309,14 @@ class FakeSystem:
     def set_aside(self, sizes):
         room = sum(size // 24 for size in self.tablet.free) >= len(sizes)
         return [(1000 * i, size // BLOCK) for i, size in enumerate(sizes, 1)] if room else None
+
+    def complete_isc(self, mkapfs, uuids):
+        assert mkapfs.name == 'mkapfs' and 'iSCPreboot' in uuids
+        if not self.tablet.lacks_volume:
+            return None
+        self.tablet.lacks_volume = False
+        self.tablet.events.append(('isc',))
+        return types.SimpleNamespace(STEPS=('pages', 'commit'), pages=1, blocks=lambda step: [(3, step.encode().ljust(BLOCK, b'\0'))])
 
     def replace(self):
         page = lambda text: text.ljust(BLOCK, b'\0')   # noqa: E731
@@ -928,8 +937,11 @@ class TabletFlows(unittest.TestCase):
         t, _ = self.install('android-macos')
         boot = self.boot_a(t)
         t.events.clear()
+        t.lacks_volume = True
         app = self.installer(t, 'update')
         self.run_installer(app)
+        self.assertEqual([e for e in t.events if e[0] == 'isc'], [('isc',)])
+        self.assertTrue(t.macos().read_bytes()[3 * BLOCK:].startswith(b'commit'))
         files = self.esp_files(t)
         self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
         self.assertEqual(files['EFI/DARWIN/BOOT.PREV.BIN'], b'payload test-new')
