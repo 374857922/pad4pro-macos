@@ -330,7 +330,8 @@ GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
             }
             if(job->writes) {job->marking=true;job->next_marked=marked;marked=job;}
         }
-        scheduler_.add(job,job->owner->render_server);
+        job->desktop=job->owner->render_server;
+        scheduler_.add(job);
         const auto comes=[&](GpuTimeline *t,uint64_t value) {
             if(t->coming>=value)return;
             t->coming=value;
@@ -341,15 +342,16 @@ GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
     }
     return marked;
 }
-/* What the connection submitted and the ring does not have runs nothing, waits for nothing and still signals. */
+/* What the connection submitted and no ring has runs nothing, waits for nothing and still signals; so does what a recovery takes back from
+ * one. */
 GpuJob *GpuDevice::skipLocked(GpuConnection *c)
 {
-    scheduler_.eachPending([c](GpuJob *job) {if(job->owner==c)job->skipped=true;});
     GpuJobList released;
-    for(GpuJob *job=c->first;job;job=job->later)if(job->held_by) {
-        job->skipped=true;
-        released.add(job->held_by->held);
+    {
+        GpuHeld completion(scheduler_.completion());
+        for(GpuJob *job=c->first;job;job=job->later)job->skipped=true;
     }
+    for(GpuJob *job=c->first;job;job=job->later)if(job->held_by)released.add(job->held_by->held);
     return lineUpLocked(released);
 }
 /* Once the jobs count as their surfaces' last writes, so that a lock which takes a mark off waits for them. */

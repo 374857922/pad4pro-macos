@@ -337,5 +337,21 @@ void GpuDevice::sweepCall(void *self,void *)
 {
     auto *device=static_cast<GpuDevice *>(self);
     if(device->scheduler_.complete())device->retired();
+    device->probe();
     device->sweep();
+}
+void GpuDevice::probe()
+{
+    const uint32_t tick=__atomic_load_n(&ticks_,__ATOMIC_RELAXED);
+    if(tick==probed_)return;
+    probed_=tick;
+    const GpuServices &services=config_.services;
+    if(!scheduler_.running() || services.acquire(services.context))return;
+    bool well;
+    {
+        GpuHeld held(lock_);
+        well=scheduler_.tick();
+    }
+    services.release(services.context);
+    if(!well)services.ring_failed(services.context);
 }
