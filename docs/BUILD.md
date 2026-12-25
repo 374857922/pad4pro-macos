@@ -293,15 +293,20 @@ python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-ins
    tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/serve/v$(cat VERSION)
    ```
 
-2. 用同一份源码编测试镜像，`--release-base` 给平板能访问到的地址（不含 `v<VERSION>`），并用它替换输出目录里的 `installer.img`：
+2. 用相同源码构建测试镜像。把示例 IP 换成平板能访问的主机局域网地址，保留原发布目录以便校验。
 
    ```sh
    python3 tools/installer-build --inputs /path/to/inputs --output /path/to/test-installer \
      --prebuilt-sums /path/to/serve/v$(cat VERSION)/PREBUILT-SHA256SUMS --release-base http://192.168.1.10:8000
-   cp /path/to/test-installer/installer.img /path/to/serve/v$(cat VERSION)/installer.img
    ```
 
-3. 在主机上用任意 HTTP 服务提供 `/path/to/serve`，例如 `python3 -m http.server 8000 --directory /path/to/serve`，平板连的 Wi‑Fi 要能访问到它；
+3. 在可信局域网内提供四个归档和单独的测试镜像。服务会校验原发布目录，支持断点续传，使用明文 HTTP。安装完成前请保持服务运行。
+
+   ```sh
+   python3 tools/serve-release /path/to/serve/v$(cat VERSION) --bind 192.168.1.10 --port 8000 \
+     --installer /path/to/test-installer/installer.img
+   ```
+
 4. `fastboot boot` 这个测试镜像，按[在平板上安装](INSTALL.md#在平板上安装)操作。
 
 安装环境从 `<URL>/v<VERSION>/` 下载预构建归档（按内嵌的清单核对）和写到 ESP 上的安装环境（`installer.img`，核对它就是正在运行的这一个）。Apple 的文件照常从 Apple 下载。发布用的镜像不加 `--release-base`。

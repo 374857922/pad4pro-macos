@@ -293,15 +293,20 @@ The released `installer.img` fetches this version's assets (itself and the four 
    tools/build prebuilt --inputs /path/to/inputs --output /path/to/build --dist /path/to/serve/v$(cat VERSION)
    ```
 
-2. Build the test image from the same source, with `--release-base` set to an address the tablet can reach (without `v<VERSION>`), and put it in place of the output directory's `installer.img`:
+2. Build the test image from the same source. Use the host LAN address reachable from the tablet. Keep the original release directory intact.
 
    ```sh
    python3 tools/installer-build --inputs /path/to/inputs --output /path/to/test-installer \
      --prebuilt-sums /path/to/serve/v$(cat VERSION)/PREBUILT-SHA256SUMS --release-base http://192.168.1.10:8000
-   cp /path/to/test-installer/installer.img /path/to/serve/v$(cat VERSION)/installer.img
    ```
 
-3. Serve `/path/to/serve` from the host with any HTTP server, for example `python3 -m http.server 8000 --directory /path/to/serve`, reachable from the tablet's Wi‑Fi;
+3. Serve the four archives and the separate test image on a trusted LAN. The server verifies the original release, supports byte ranges and uses plain HTTP. Keep it running until installation completes.
+
+   ```sh
+   python3 tools/serve-release /path/to/serve/v$(cat VERSION) --bind 192.168.1.10 --port 8000 \
+     --installer /path/to/test-installer/installer.img
+   ```
+
 4. `fastboot boot` the test image and follow [Installing on the tablet](INSTALL.en.md#installing-on-the-tablet).
 
 The environment downloads the prebuilt archives (checked against the embedded list) and the installation environment it writes to the ESP (`installer.img`, checked to be the one running) from `<URL>/v<VERSION>/`. Apple's files still come from Apple. Release images are built without `--release-base`.
