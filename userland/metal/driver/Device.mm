@@ -3,6 +3,7 @@
 #import "ArgumentBuffer.h"
 #import "Buffer.h"
 #import "Events.h"
+#import "GLDrawable.h"
 #import "Heap.h"
 #import "IndirectCommands.h"
 #import "Queue.h"
@@ -296,6 +297,18 @@ void startThread(const char *name, std::function<void()> run) {
 }
 - (id<MTLArgumentEncoder>)newIndirectArgumentEncoderWithLayout:(_MTLIndirectArgumentBufferLayout *)layout {
     return [[AdrenoArgumentEncoder alloc] initWithDevice:self layout:(AdrenoArgumentLayout *)layout];
+}
+
+// ---- OpenGL
+
+- (id)newGLDrawable { return [[AdrenoGLDrawable alloc] initWithDevice:self]; }
+- (int)getSurfaceMode:(uint64_t *)mode width:(uint32_t *)width height:(uint32_t *)height forId:(uint32_t)window {
+    adreno::Window found;
+    if (!adreno::findWindow(_gpu, window, &found)) return kIOReturnNotFound;
+    *mode = found.mode;
+    *width = found.width;
+    *height = found.height;
+    return 0;
 }
 
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor { return {}; }

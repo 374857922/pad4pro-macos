@@ -37,6 +37,7 @@ shader::CompileKey compileKey(shader::Stage stage, MTLRenderPipelineDescriptor *
     shader::CompileKey key = {.stage = stage, .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1))};
     if (stage == shader::Stage::Fragment) {
         key.samples = uint8_t(descriptor.rasterSampleCount);
+        key.flipsPointCoord = descriptor.pointCoordLowerLeft;
         for (unsigned i = 0; i < 8; i++)
             key.colorCodes |= unsigned(colorCode(descriptor.colorAttachments[i]).value_or(shader::ColorCode::Plain)) << 2 * i;
         key.codedTextures = wantedCodedTextures;

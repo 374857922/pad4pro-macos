@@ -38,7 +38,7 @@ struct CompileKey {
     Stage stage;
     uint8_t samples;               // fragment: the raster sample count
     uint8_t amplification;         // vertex, fragment: the most views one vertex may go to
-    uint8_t zero;
+    uint8_t flipsPointCoord;       // fragment: a point's coordinate goes up, not down
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
     uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment

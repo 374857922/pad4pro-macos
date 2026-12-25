@@ -79,9 +79,9 @@ flowchart TB
 | Driver `userland/metal/driver/` | Metal's semantics: resources, encoders, read and write conflicts | registers, kernel calls, shader intermediate code | about 7,500 lines |
 | Back end `userland/metal/backend/` | turning what is to be drawn into Adreno commands | Metal's objects | about 1,500 lines |
 | Compiler `userland/metal/compiler/` | translating shaders | devices, processes, caches | about 3,400 lines |
-| Kernel `drivers/soc/gpu/` | Memory, timelines, order, power and frequency | Shaders, render passes | Memory, timelines and order (`Sm8750Gpu/core/`) about 2,600 lines; the rest is the hardware layer |
+| Kernel `drivers/soc/gpu/` | Memory, timelines, order, power and frequency | Shaders, render passes | Memory, timelines and order (`Sm8750Gpu/core/`) about 3,200 lines; the rest is the hardware layer |
 
-Only three headers lie between the modules, about 380 lines together. Whoever changes a module has one or two headers beside it to read, and no other outside contract.
+Only three headers lie between the modules, about 400 lines together. Whoever changes a module has one or two headers beside it to read, and no other outside contract.
 
 ## Key designs
 
@@ -121,7 +121,7 @@ Metal lets applications leave out barriers and has the driver guarantee order. `
 
 ### Memory and order belong to the kernel
 
-The kernel's interface has ten methods and three kinds of object: memory, timelines and queues.
+The kernel's interface has twelve methods and three kinds of object: memory, timelines and queues. Two of the methods are for OpenGL's windows only.
 
 - A process may free memory at any time; the kernel reclaims it once the GPU is done with it. User space has no deferred freeing and no cache keyed by address, so the structure leaves no room for stale pictures and leaked memory;
 - a submission names the IOSurfaces it uses and whether it reads or writes them. The kernel runs a reader after the writer, across processes too, and the display driver waits for a picture to be finished by the same rule;
@@ -131,6 +131,12 @@ The kernel's interface has ten methods and three kinds of object: memory, timeli
 ### How a picture reaches the screen
 
 The compositor writes its picture in Qualcomm's bandwidth compression format (UBWC), and the display controller reads that format directly, with no decompression or copy in between. Of the extended-range formats that HDR and wide-gamut layers use, those with no direct counterpart on Adreno are drawn by the driver in a private half-precision copy and written back.
+
+### OpenGL and OpenCL
+
+On Macs with Apple silicon, macOS's OpenGL and OpenCL are applications of Metal: the system's renderer turns their calls into Metal, and their shaders become the same AIR. TurnipMetal adds only what they use and Metal has no public word for: logic operations on colours, sample masks, which way a point's coordinates go, and the images of windows.
+
+The kernel brings the two sides of a window together. The window server's library, in the application's process, says how big the window is; the driver leaves the image it drew under that window; and when the application flushes, the library takes the image to show it. Several OpenGL contexts may draw in one window, and all draw in the same image.
 
 ### Fast, and sparing with power
 

@@ -301,7 +301,10 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
     } else if (entry.stage == shader::Stage::Fragment) {
         if (is("position")) return nir_load_frag_coord(&b);
         if (is("front_facing")) return nir_load_front_face(&b, 1);
-        if (is("point_coord")) return nir_load_point_coord(&b);
+        if (is("point_coord")) {
+            nir_def *at = nir_load_point_coord(&b);
+            return key.flipsPointCoord ? nir_vec2(&b, nir_channel(&b, at, 0), nir_fsub_imm(&b, 1, nir_channel(&b, at, 1))) : at;
+        }
         if (is("sample_id")) return nir_load_sample_id(&b);
         if (is("sample_mask_in")) return nir_load_sample_mask_in(&b);
         if (is("primitive_id")) return nir_load_primitive_id(&b);

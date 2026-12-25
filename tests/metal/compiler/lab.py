@@ -15,7 +15,7 @@ class Refused(Exception):
 
 
 class CompileKey(c.Structure):
-    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('zero', c.c_uint8),
+    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('flipsPointCoord', c.c_uint8),
                 ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64)]
 
 

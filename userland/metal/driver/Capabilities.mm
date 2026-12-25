@@ -28,7 +28,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxComputeBuffers = 31, .maxComputeTextures = 128, .maxComputeSamplers = 16, .maxComputeInlineDataSize = 4096,
         .maxComputeLocalMemorySizes = 31,
         .maxTotalComputeThreadsPerThreadgroup = shader::mostThreads, .maxComputeThreadgroupMemory = threadgroupMemory,
-        .maxLineWidth = 1, .maxPointSize = 511,
+        .maxLineWidth = 127.5, .maxPointSize = 511,
         .maxVisibilityQueryOffset = 262136,
         .minConstantBufferAlignmentBytes = 4, .minBufferNoCopyAlignmentBytes = uint32_t(vm_page_size),
         .maxTextureWidth1D = 16384, .maxTextureWidth2D = 16384, .maxTextureHeight2D = 16384,
@@ -140,7 +140,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (uint64_t)sharedMemorySize { return _gpu->limits.workingSetBytes; }
 - (uint64_t)dedicatedMemorySize { return 0; }
 
-- (NSString *)vendorName { return @"Qualcomm"; }
+// OpenGL knows its renderer's work-arounds by the vendor, looking for "ATI" first, and gives up on one it does not know. This name has it
+// in CORPORATION, and so gets the set that asks least of a driver.
+- (NSString *)vendorName { return @"QUALCOMM CORPORATION"; }
 - (NSString *)familyName { return @"Adreno"; }
 - (NSString *)productName { return @"830"; }
 - (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }

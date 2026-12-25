@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <math.h>
 
 namespace {
 
@@ -95,6 +96,22 @@ VkPipelineColorBlendAttachmentState blendState(MTLRenderPipelineColorAttachmentD
 static_assert(int(MTLBlendOperationAdd) == VK_BLEND_OP_ADD && int(MTLBlendOperationReverseSubtract) == VK_BLEND_OP_REVERSE_SUBTRACT &&
               int(MTLBlendOperationMin) == VK_BLEND_OP_MIN && int(MTLBlendOperationMax) == VK_BLEND_OP_MAX);
 
+VkLogicOp logicOp(MTLLogicOperation operation) {
+    static constexpr VkLogicOp all[] = {
+        VK_LOGIC_OP_CLEAR, VK_LOGIC_OP_SET, VK_LOGIC_OP_COPY, VK_LOGIC_OP_COPY_INVERTED, VK_LOGIC_OP_NO_OP, VK_LOGIC_OP_INVERT,
+        VK_LOGIC_OP_AND, VK_LOGIC_OP_NAND, VK_LOGIC_OP_OR, VK_LOGIC_OP_NOR, VK_LOGIC_OP_XOR, VK_LOGIC_OP_EQUIVALENT,
+        VK_LOGIC_OP_AND_REVERSE, VK_LOGIC_OP_AND_INVERTED, VK_LOGIC_OP_OR_REVERSE, VK_LOGIC_OP_OR_INVERTED,
+    };
+    return all[operation];
+}
+
+// GL_SAMPLE_COVERAGE and GL_SAMPLE_MASK.
+VkSampleMask sampleMask(MTLRenderPipelineDescriptor *descriptor) {
+    if (descriptor.sampleCoverage >= 1) return VkSampleMask(descriptor.sampleMask);       // also OpenGL without GL_SAMPLE_COVERAGE, whatever the inversion
+    const uint32_t covered = (1u << lroundf(descriptor.sampleCoverage * float(descriptor.rasterSampleCount))) - 1;
+    return VkSampleMask(descriptor.sampleMask) & (descriptor.sampleCoverageInvert ? ~covered : covered);
+}
+
 struct VertexInput {
     std::vector<VkVertexInputAttributeDescription> attributes;
     std::vector<VkVertexInputBindingDescription> bindings;
@@ -140,7 +157,7 @@ constexpr VkDynamicState dynamicStates[] = {
     VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
     VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT,
     VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS,
-    VK_DYNAMIC_STATE_POLYGON_MODE_EXT, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+    VK_DYNAMIC_STATE_POLYGON_MODE_EXT, VK_DYNAMIC_STATE_LINE_WIDTH, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
 };
 
 NSString *stageProblem(NSData *output, const shader::CompileKey &key) {
@@ -278,11 +295,12 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     const VkPipelineRasterizationStateCreateInfo rasterization = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .rasterizerDiscardEnable = !descriptor.rasterizationEnabled,
-        .lineWidth = 1,
     };
+    const VkSampleMask samples = sampleMask(descriptor);
     const VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = VkSampleCountFlagBits(descriptor.rasterSampleCount),
+        .pSampleMask = &samples,
         .alphaToCoverageEnable = descriptor.alphaToCoverageEnabled,
         .alphaToOneEnable = descriptor.alphaToOneEnabled,
     };
@@ -303,6 +321,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         .flags = fragment && fragment->readsAttachments
                      ? VkPipelineColorBlendStateCreateFlags(VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT)
                      : 0,
+        .logicOpEnable = descriptor.logicOperationEnabled,
+        .logicOp = logicOp(descriptor.logicOperation),
         .attachmentCount = colors,
         .pAttachments = blend,
     };
