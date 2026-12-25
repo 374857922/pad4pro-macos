@@ -31,13 +31,13 @@
 
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
-    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
+    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_UNFINISHED,
     S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_ERASE, S_KEEP,
-    S_SIZES, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_REBOOT, S_REBOOT_ANDROID, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
     S_POWEROFF, S_COUNT
 };
@@ -57,11 +57,9 @@ static const char *const STR[S_COUNT][2] = {
     [S_NONE] = { "无", "None" },
     [S_BATTERY] = { "电量", "Battery" },
     [S_CHARGING] = { "正在充电", "charging" },
-    [S_BOOTLOADER] = { "Bootloader", "Bootloader" },
-    [S_UNLOCKED] = { "已解锁", "Unlocked" },
-    [S_LOCKED] = { "未解锁", "Locked" },
     [S_MAINTAIN] = { "安装与更新", "Install and update" },
     [S_INSTALLED] = { "已安装 %s · %s", "Installed %s · %s" },
+    [S_UNFINISHED] = { "上次没有装完 · %s", "Not finished last time · %s" },
     [S_THIS_RELEASE] = { "本版 %s · macOS %s", "This release %s · macOS %s" },
     [S_LAYOUT_TITLE] = { "选择布局", "Choose a layout" },
     [S_REGION] = { "语言与地区", "Language and region" },
@@ -102,6 +100,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
+    [S_CHANGE] = { "macOS %s，需要两段各 %d GiB 的空闲空间", "macOS %s; needs two free pieces of %d GiB" },
     [S_LINUX_LATER] = { "Ubuntu：预留分区，之后用一加 Linux 项目安装\n" LINUX_URL,
                         "Ubuntu: partitions reserved; install it later with the OnePlus Linux project\n" LINUX_URL },
     [S_MINUTES] = { "预计约 %d 分钟", "About %d min" },
@@ -384,6 +383,19 @@ static void device_row(lv_obj_t *card, const char *label, const char *value, uin
     lv_obj_align(l, LV_ALIGN_RIGHT_MID, 0, 0);
 }
 
+/* What an update to another macOS says of it; NULL when it keeps the installed one. */
+static const char *change_text(const cJSON *m, char *out, size_t size)
+{
+    const cJSON *change = cJSON_GetObjectItemCaseSensitive(m, "change");
+    const char *from = jstr(change, "from"), *to = jstr(change, "to");
+    char versions[96];
+    if (!to)
+        return NULL;
+    snprintf(versions, sizeof versions, "%s%s%s", from ? from : "", from ? " → " : "", to);
+    snprintf(out, size, T(S_CHANGE), versions, (int)jnum(change, "gib", 0));
+    return out;
+}
+
 static void build_welcome(const cJSON *m)
 {
     char a[256], b[256];
@@ -409,8 +421,11 @@ static void build_welcome(const cJSON *m)
         button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
     } else {
         text(left, T(S_MAINTAIN), F128, C_FG, 1560);
-        snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "",
-                 layout_text(jstr(installed, "layout"), b, sizeof b));
+        layout_text(jstr(installed, "layout"), b, sizeof b);
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(installed, "finished")))
+            snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "", b);
+        else
+            snprintf(a, sizeof a, T(S_UNFINISHED), b);
         text(left, a, F44, C_MUTED, 0);
         snprintf(a, sizeof a, T(S_THIS_RELEASE), version, macos);
         text(left, a, F44, C_MUTED, 0);
@@ -427,7 +442,8 @@ static void build_welcome(const cJSON *m)
             snprintf(a, sizeof a, name_of(MODE_NAMES, it->valuestring), version);
             lv_obj_t *l = text(card, a, F64, C_FG, 0);
             lv_obj_set_pos(l, 56, 22);
-            l = text(card, name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
+            const char *change = strcmp(it->valuestring, "update") ? NULL : change_text(m, b, sizeof b);
+            l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
             lv_obj_set_pos(l, 56, 112);
         }
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
@@ -452,9 +468,6 @@ static void build_welcome(const cJSON *m)
     int charging = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "charging"));
     snprintf(a, sizeof a, charging ? "%d%% · %s" : "%d%%", (int)jnum(dev, "battery", 0), T(S_CHARGING));
     device_row(card, T(S_BATTERY), a, C_FG);
-    hline(card, 1112);
-    int unlocked = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "unlocked"));
-    device_row(card, T(S_BOOTLOADER), T(unlocked ? S_UNLOCKED : S_LOCKED), unlocked ? C_FG : C_AMBER);
 }
 
 /* ---- layouts ---- */
@@ -947,6 +960,8 @@ static void build_confirm(const cJSON *m)
         snprintf(a, sizeof a, T(S_SIZES), sizes);
         text(card, a, F44, C_MUTED, 0);
     }
+    if (change_text(m, a, sizeof a))
+        text(card, a, F44, C_MUTED, 1708);
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));

@@ -251,6 +251,21 @@ static int spmi_write8(const struct stage0_meta *m, int apid, stage0_u8 reg, sta
 	return rb == val ? 0 : -1;
 }
 
+#ifdef STAGE0_REBOOT_MODE
+/* A board without a disk of its own keeps no log across an Android start: send every reset from here on to the bootloader. */
+static void reboot_to_bootloader(const struct stage0_meta *m)
+{
+	int apid = spmi_find_ee0(m, STAGE0_REBOOT_PPID);
+	stage0_u8 old, mode;
+
+	if (spmi_read8(m, apid, STAGE0_REBOOT_OFFSET, &old))
+		return;
+	mode = (stage0_u8)((old & ((1u << STAGE0_REBOOT_SHIFT) - 1u)) | (STAGE0_REBOOT_MODE << STAGE0_REBOOT_SHIFT));
+	if (mode != old)
+		(void)spmi_write8(m, apid, STAGE0_REBOOT_OFFSET, mode);
+}
+#endif
+
 struct s0_sdam_ctx {
 	const struct stage0_meta *m;
 	int apid;
@@ -353,6 +368,10 @@ static __attribute__((used, noinline)) int stage0_main(const void *fdt, const st
 	sdam_io.ctx = &sdam_ctx;
 	sdam_io.base = m->sdam_offset;
 
+#ifdef STAGE0_REBOOT_MODE
+	if (in.can_run && spmi_ready(m))
+		reboot_to_bootloader(m);
+#endif
 	if (in.can_run) {
 		in.boot_mode = stage0_fdt_bootmode(
 			(const stage0_u8 *)fdt, STAGE0_FDT_MAX,

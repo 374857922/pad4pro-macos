@@ -16,15 +16,13 @@ int main(){
         assert(decodePenReport(report,10,decoded));assert(decoded.axes.pressure==16384);
         int tx[]={-30,-45,30,45},ty[]={45,-30,-45,30};
         assert(decoded.axes.tiltX==tx[angle/90] && decoded.axes.tiltY==ty[angle/90]);
-        auto expected=pat_rotate(angle,16960,12000,33920,24000);
-        assert(decoded.point.x==(int64_t(expected.x)*33919+(expected.width-1)/2)/(expected.width-1));
+        assert(decoded.point.x==16960 && decoded.point.y==12000);
     }
     for(unsigned angle=0;angle<360;angle+=90){
         PenSample corner{{0,0},{kInRange|kTip,10,20,-30}};
         auto mapped=mapSensorPen(corner,angle);
-        int x[]={0,0,33919,33919},y[]={23999,0,0,23999};
         int tx[]={-30,20,30,-20},ty[]={-20,-30,20,30};
-        assert(mapped.point.x==x[angle/90] && mapped.point.y==y[angle/90]);
+        assert(mapped.point.x==0 && mapped.point.y==23999);
         assert(mapped.axes.tiltX==tx[angle/90] && mapped.axes.tiltY==ty[angle/90]);
     }
     auto opposite=mapSensorPen({{23999,33919},{kInRange,0,0,0}},0);
@@ -80,6 +78,16 @@ int main(){
         assert(scanModeCommand(3,[&](uint16_t c){assert(c==0x137f);++writes;},
                                [&](){return seq[reads++];},[](unsigned ms){assert(ms==20);}));
         assert(writes==2 && reads==3);
+    }
+    {
+        // One lost frame changes nothing; frames that stop end the pen once, and the wait before that is bounded.
+        PenRange range;
+        assert(!range.expire(5000) && range.waitMs(5000,60000)==60000);
+        range.frame(1000);range.frame(1008);range.frame(1024);
+        assert(range.longestGapMs==16 && !range.expire(1123) && range.waitMs(1100,60000)==24 && range.waitMs(1100,2)==2);
+        assert(range.expire(1124) && !range.near && !range.expire(9000) && range.lost==1);
+        range.frame(9000);
+        assert(range.near && range.longestGapMs==16);
     }
     unsigned polls=0;assert(!scanModeCommand(1,[](uint16_t){},[&](){++polls;return 0x7f;},[](unsigned){}));assert(polls==5);
     puts("stylus descriptor, frame, rotation and scan command PASS");

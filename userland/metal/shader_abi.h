@@ -18,6 +18,9 @@ constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
 // vertex attributes, so bit 2 is off; so is bit 5, for vertex outputs that the fragment function does not read to be left out.
 constexpr int bitcodeVersion = 32023;
 constexpr uint64_t serviceFlags = 1 << 3 | 1 << 4 | 1 << 8;
+// OpenGL's translator calls every integer output of a vertex function unsigned, which the service then finds unlike the fragment function's
+// input. With bit 5 it does not compare or number them, so the driver connects the stages, as Apple's do.
+constexpr uint64_t openGLServiceFlags = serviceFlags | 1 << 5;
 
 enum class Stage : uint8_t { Vertex, Fragment, Compute };
 
@@ -38,11 +41,12 @@ struct CompileKey {
     Stage stage;
     uint8_t samples;               // fragment: the raster sample count
     uint8_t amplification;         // vertex, fragment: the most views one vertex may go to
-    uint8_t zero;
+    uint8_t flipsPointCoord;       // fragment: a point's coordinate goes up, not down
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
     uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment
     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
+    uint32_t varyings[32];         // vertex: CompiledStage::varyings of the fragment function
 
     constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 2 * attachment & 3); }
     bool operator==(const CompileKey &) const = default;
@@ -105,6 +109,8 @@ private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }
 };
 
+constexpr unsigned mostThreads = 1024;                 // of a threadgroup
+
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one.
 constexpr uint32_t pushConstantBytes = 16;
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
@@ -143,6 +149,7 @@ struct CompiledStage {
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
+    uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location
     uint32_t codeBytes[3];                             // vertex, then tessellation control and evaluation; or the one stage
 };
 

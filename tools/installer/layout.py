@@ -5,12 +5,11 @@
 """Read sgdisk reports and plan the supported board layouts. No device IO."""
 import re
 import runpy
-import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-BOARD = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+BOARD = runpy.run_path(str(REPO / 'tools/board.py'))['CONFIG']
 CFG = BOARD['installer']
 VARIANTS = {v['name']: v for v in BOARD['variants']}
 DEFAULT_MODEL = BOARD['variants'][0]['name']
@@ -19,7 +18,10 @@ MIB = 1024 ** 2
 GIB = 1024 ** 3
 ALIGN = CFG['alignment_bytes'] // SECTOR
 MIN_DISK_SECTORS = 180 * GIB // SECTOR
-DISK_PRESETS = {256: 60817408, 512: CFG['disk_sectors']}
+# The disks the board is sold with, by their nominal size in GB: the power of two above the real one.
+DISK_PRESETS = {1 << (sectors * SECTOR // 10 ** 9).bit_length(): sectors
+                for sectors in (CFG['disk_sectors'], *CFG.get('other_disk_sectors', []))}
+DEFAULT_DISK = next(iter(DISK_PRESETS))
 APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
@@ -108,6 +110,10 @@ class Table:
         return found[0]
 
 
+def geometry(sectors, sector, last):
+    return f'{sectors} sectors of {sector} bytes, the last usable one {last}'
+
+
 def parse(text):
     """Accept print + info records, optionally followed by a lsblk capture."""
     def field(pattern, source=text):
@@ -116,8 +122,8 @@ def parse(text):
         return match[1]
     sectors = int(field(r'Disk \S+: (\d+) sectors'))
     sector = int(field(r'Sector size \(logical/physical\): (\d+)/'))
-    need(sector == SECTOR, 'Expected 4096-byte logical sectors')
     last = int(field(r'last usable sector is (\d+)'))
+    need(sector == SECTOR, f'Expected {SECTOR}-byte logical sectors; the disk has {geometry(sectors, sector, last)}')
     guid = field(r'Disk identifier \(GUID\): ([A-Fa-f0-9-]+)').upper()
     rows = re.findall(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+.*?\s+[0-9A-Fa-f]{4}\s+(\S+)\s*$', text, re.M)
     infos = {}
@@ -143,7 +149,8 @@ def validate(table):
     """The kind of layout TABLE has. Its partitions may have been resized since plan() made them: whole GiB, alignment
     and adjacency are plan()'s, not asked here."""
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
-         'Only supported UFS disk geometries (>= 256 GB) are accepted')
+         'Only supported UFS disk geometries (>= 256 GB) are accepted; the disk has '
+         + geometry(table.sectors, SECTOR, table.last))
     need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
     need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
     model = identify(table)

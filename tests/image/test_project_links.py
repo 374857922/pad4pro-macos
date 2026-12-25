@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, and for the entries of Apple's
-Data template it adds to the Data volume."""
+"""Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, for the entries of Apple's Data
+template it adds to the Data volume, and for the account an old installer kept out of SecureToken."""
 from pathlib import Path
 import plistlib
 import shutil
@@ -69,8 +69,11 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
                          ('/usr/libexec/PlistBuddy', tmp / 'plistbuddy'),
                          ('/private/var/db/com.apple.xpc.launchd', tmp / 'db'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
+                         ('/private/etc/bluetool', tmp / 'bluetool'),
+                         ('/private/var/db/.AppleSetupDone', tmp / 'relocated'),
+                         ('/Library/Managed Preferences', tmp / 'managed'), ('/usr/bin/chflags uchg', 'chmod a-w'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                         ('"$root"/usr/local/bin/* "$root"/Applications/*', ''),
+                         ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', ''),
                          ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
             assert str(old) in text, old
             text = text.replace(str(old), str(new))
@@ -78,6 +81,10 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
             text = text.replace(tool, shutil.which(Path(tool).name))
         subprocess.run(['sh', '-c', text, 'project-links', str(tmp / 'relocated')],
                        env={'PATH': '/usr/bin:/bin', 'STATE': str(tmp / 'state')}, capture_output=True)
+        # What BlueTool looks for before it updates a serial flash this controller does not have.
+        assert (tmp / 'bluetool/SkipBluetoothAutomaticFirmwareUpdate').exists()
+        pages = plistlib.loads((tmp / 'managed/com.apple.SetupAssistant.managed.plist').read_bytes())
+        assert pages == {'SkipSetupItems': ['All']}
         written = {int(f.name.split('.')[1]): plistlib.loads(f.read_bytes()) for f in (tmp / 'db').glob('disabled.*.plist')}
         return (tmp / 'state/calls').read_text().splitlines(), (tmp / 'applied').read_text().split(), written
 
@@ -146,7 +153,7 @@ def boot(tmp, build):
                      ('/System/Library/Templates/Data', tmp / 'template'), ('/System/Volumes/Data', tmp / 'data'),
                      ('/private/var/db/erhai-data-template', tmp / 'stamp'), ('/usr/share/firmlinks', tmp / 'firmlinks'),
                      ('/opt/erhai/share/disabled-jobs', tmp / 'jobs'), ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                     ('"$root"/usr/local/bin/* "$root"/Applications/*', '')]:
+                     ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', '')]:
         assert str(old) in text, old
         text = text.replace(str(old), str(new))
     for tool in ('/usr/bin/grep', '/usr/bin/find', '/usr/bin/sort', '/usr/bin/readlink', '/usr/bin/sed', '/usr/bin/tr', '/bin/cat',
@@ -166,6 +173,59 @@ def tree(root, files):
             path.mkdir()
         else:
             path.write_text(text)
+
+
+# dscl on a directory with one file per account: its UID on the first line, an authentication authority on each other line.
+DSCL = r'''#!/bin/sh
+shift
+case $1 in
+-search) grep -lx "$4" "$ACCOUNTS"/* | while read -r f; do printf '%s\t\tUniqueID = (\n    %s\n)\n' "${f##*/}" "$4"; done ;;
+-read) printf 'AuthenticationAuthority:'; sed '1d;s/^/ /' "$ACCOUNTS/${2##*/}" | tr -d '\n'; echo ;;
+-delete) grep -vxF -e "$4" "$ACCOUNTS/${2##*/}" > "$ACCOUNTS.new"; mv "$ACCOUNTS.new" "$ACCOUNTS/${2##*/}" ;;
+esac
+'''
+HASH, MARK = ';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'
+
+
+def accounts_after_boot(accounts):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        tree(tmp / 'accounts', {name: ''.join(f'{line}\n' for line in lines) for name, lines in accounts.items()})
+        (tmp / 'dscl').write_text(DSCL)
+        (tmp / 'dscl').chmod(0o755)
+        text = SCRIPT.read_text()
+        text = text[text.index("mark='"):text.index('bt=/Library')].replace('/usr/bin/dscl', str(tmp / 'dscl'))
+        for tool in ('/usr/bin/sed', '/usr/bin/grep'):
+            text = text.replace(tool, shutil.which(Path(tool).name))
+        subprocess.run(['sh', '-uc', text], env={'PATH': '/usr/bin:/bin', 'ACCOUNTS': str(tmp / 'accounts')}, capture_output=True)
+        return {f.name: f.read_text().splitlines() for f in (tmp / 'accounts').iterdir()}
+
+
+class InstalledAccount(unittest.TestCase):
+    def test_the_account_from_an_old_installation_loses_the_mark_and_keeps_its_password(self):
+        after = accounts_after_boot({'owner': ['501', HASH, MARK], 'other': ['502', HASH, MARK]})
+        self.assertEqual(after, {'owner': ['501', HASH], 'other': ['502', HASH, MARK]})
+
+    def test_an_account_without_the_mark_is_left_alone(self):
+        accounts = {'owner': ['501', HASH, ';SecureToken;'], 'other': ['502', HASH]}
+        self.assertEqual(accounts_after_boot(accounts), accounts)
+
+
+class Links(unittest.TestCase):
+    def test_links_follow_the_list_and_a_program_that_is_gone_loses_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'root'
+            keyboard, gone, mine = (root / 'Library/Input Methods' / name for name in ('Ours.app', 'Gone.app', 'Mine.app'))
+            tree(root, {'opt/erhai/Applications/Ours.app/x': '', 'Library/Input Methods/Mine.app/x': 'the user\'s'})
+            gone.symlink_to('/opt/erhai/Applications/Gone.app')
+            (Path(tmp) / 'list').write_text('Library/Input Methods/Ours.app\topt/erhai/Applications/Ours.app\n')
+            text = SCRIPT.read_text()
+            for tool in ('/usr/bin/readlink', '/usr/bin/dirname', '/bin/mkdir', '/bin/ln', '/bin/rm'):
+                text = text.replace(tool, shutil.which(Path(tool).name))
+            subprocess.run(['sh', '-c', text, 'project-links', f'{tmp}/list', str(root)], check=True, capture_output=True)
+            self.assertEqual(str(keyboard.readlink()), '/opt/erhai/Applications/Ours.app')
+            self.assertFalse(gone.is_symlink())
+            self.assertTrue((mine / 'x').is_file())
 
 
 class DataTemplate(unittest.TestCase):

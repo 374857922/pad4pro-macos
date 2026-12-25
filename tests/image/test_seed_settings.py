@@ -106,15 +106,19 @@ class NativeDefaults(unittest.TestCase):
         self.assertFalse([p for p in entries if p.startswith('Library/LaunchDaemons/')])
         self.assertFalse([p for p in entries if p.startswith('Library/Scripts/')])
 
-    def test_bluetooth_scan_enhancements_stay_on(self):
+    def test_bluetooth_scan_enhancements_are_not_turned_off(self):
         # With ScanEnhancements.DisableScanEnhancements set, Classic inquiry ends in error 0x1 and pairing in 0x1f.
-        bt_debug = 'Library/Preferences/com.apple.MobileBluetooth.debug.plist'
         for auto in (True, False):
-            self.assertNotIn(bt_debug, seeded(auto_login=auto))
-        self.assertNotIn(bt_debug, seeded({bt_debug: plistlib.dumps({'ScanEnhancements': {'OtherKey': 1}})}))
+            self.assertNotIn('Library/Preferences/com.apple.MobileBluetooth.debug.plist', seeded(auto_login=auto))
+
+    def test_bluetooth_gatt_mtu_is_set_at_each_boot(self):
         links = (Path(__file__).resolve().parents[2] / 'image/project-links.sh').read_text()
-        self.assertIn('/usr/bin/defaults delete "$bt" ScanEnhancements', links)
         self.assertIn('/usr/bin/defaults write "$bt" GATT -dict-add MTU -int 512', links)
+
+    def test_airdrop_pairing_codes_are_off_unless_the_user_set_them(self):
+        links = (Path(__file__).resolve().parents[2] / 'image/project-links.sh').read_text()
+        self.assertIn('/usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||\n'
+                      '    { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false', links)
 
     def test_seeded_account_allows_software_securetoken(self):
         entries = seeded(auto_login=True)

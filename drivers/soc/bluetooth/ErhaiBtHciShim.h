@@ -9,11 +9,11 @@
 //     never reach WCN7860, full-MTU A2DP L2CAP/ACL frames stay intact, and unknown H4
 //     indicators or oversized frames are drained and dropped without losing frame sync.
 //   - Local Command Complete replies for Broadcom/Apple/SRS vendor commands (OGF 0x3f:
-//     0xfc79/0xfc5a identify BCM4388C2 0xb8, 0xfdd0 sub (0x01, 0x17) returns 0x79b8 (matching BCM4388C2 0xb8 / SRS_7932)
-//     while echoing 2-byte sub-opcodes for other 0xfdd0 VSCs so bluetoothd's _SRS_SubOpcodeChecker
-//     completes immediately instead of timing out, 0xfc01/0xfc1a acknowledge BD_ADDR, 0xfc1c/0xfc1e/0xfc7e
-//     acknowledge Broadcom SCO/PCM/WBS setup so HFP proceeds to standard HCI SCO, remaining
-//     0xfc00..0xffff return Unknown HCI Command 0x01) and Default Erroneous Data Reporting
+//     0xfc79/0xfc5a identify BCM4388C2 0xb8, 0xfdd0 sub (0x01, 0x17) returns 0x79b8 (matching BCM4388C2 0xb8 / SRS_7932),
+//     0xfc01/0xfc1a acknowledge BD_ADDR, 0xfc1c/0xfc1e/0xfc7e/0xfd02 acknowledge Broadcom SCO/PCM/WBS
+//     setup so HFP proceeds to standard HCI SCO, 0xfdd0 sub 0x04 and 0xfe29 become standard scan
+//     commands, remaining 0xfc00..0xffff return Unknown HCI Command 0x01 and the first two
+//     parameters) and Default Erroneous Data Reporting
 //     (0x0c5a -> 0x00 disabled, 0x0c5b -> 0x00 success).
 //   - Standard HCI sanitization: strips random Own_Address_Type bit 0 when no random address
 //     has been programmed yet (Bluetooth Core Spec Vol 4 Part E 7.8.10/7.8.53/7.8.64; Linux
@@ -118,6 +118,7 @@ struct ErhaiBtHciShim {
   enum class ScanTrans : uint8_t { Idle = 0, WaitDisable, WaitParams, WaitFinalEnable };
   ScanTrans scanTrans = ScanTrans::Idle;
   bool leScanActive = false;
+  uint16_t scanReplyOpcode = 0xfdd0u;
   uint8_t scanReplySub2 = 0x01u;
   uint8_t scanTargetEnable = 0;
   uint8_t scanTargetFilterDup = 0;
@@ -559,6 +560,10 @@ struct ErhaiBtHciShim {
       }
     } else if (f.patchCmdMask && f.pos == 25) {
       b = uint8_t(b | 0x0cu);
+    } else if (f.watchLeFeat && f.pos == 11) {
+      // Connection Subrating (LE feature 37): a peripheral that changes its connection parameters while a subrate factor is in
+      // use is lost a supervision timeout later, over and over. Without the feature bluetoothd keeps the plain interval.
+      b = uint8_t(b & ~0x20u);
     } else if (f.watchBufSize && f.pos == 9 && self) {
       self->scoMtu = b;
     }
@@ -630,10 +635,12 @@ struct ErhaiBtHciShim {
     synthTxLen = len;
   }
 
-  void completeSrsScanReply(uint8_t ncmd, uint8_t status)
+  void completeScanReply(uint8_t ncmd, uint8_t status)
   {
-    const uint8_t ev[9] = {0x04u, 0x0eu, 0x06u, ncmd, 0xd0u, 0xfdu, status, 0x04u, scanReplySub2};
-    (void)enqueueRx(ev, sizeof(ev));
+    const bool srs = scanReplyOpcode == 0xfdd0u;
+    const uint8_t ev[9] = {0x04u, 0x0eu, uint8_t(srs ? 0x06u : 0x04u), ncmd, uint8_t(scanReplyOpcode & 0xffu),
+                           uint8_t(scanReplyOpcode >> 8), status, 0x04u, scanReplySub2};
+    (void)enqueueRx(ev, srs ? 9u : 7u);
     scanTrans = ScanTrans::Idle;
   }
 
@@ -646,7 +653,7 @@ struct ErhaiBtHciShim {
     } else if (scanTrans == ScanTrans::WaitParams) {
       if (status != 0x00u) {
         leScanActive = false;
-        completeSrsScanReply(ncmd, status);
+        completeScanReply(ncmd, status);
       } else {
         uint8_t enCmd[10];
         buildExtScanEnable(enCmd, 1u, scanTargetFilterDup);
@@ -655,8 +662,29 @@ struct ErhaiBtHciShim {
       }
     } else if (scanTrans == ScanTrans::WaitFinalEnable) {
       leScanActive = (scanTargetEnable != 0u) && (status == 0x00u);
-      completeSrsScanReply(ncmd, status);
+      completeScanReply(ncmd, status);
     }
+  }
+
+  void sendFinalScanEnable(uint8_t enable, uint8_t filterDup)
+  {
+    buildExtScanEnable(txBuf, enable, filterDup);
+    txHave = 10u;
+    txNeed = 10u;
+    txReady = true;
+    scanTrans = ScanTrans::WaitFinalEnable;
+  }
+
+  // _BCM_OlympicLESetScanEnable (0xfe29), which bluetoothd uses from the second power-on of one process on, when it has read the
+  // chip: enable and its cores, 1 legacy or 2 extended, filter duplicates. The interval and window are zero, as it has set the
+  // parameters with 0x2041 before.
+  void startBcmScanTranslation(const uint8_t *params)
+  {
+    scanReplyOpcode = 0xfe29u;
+    scanTargetEnable = params[0] ? 1u : 0u;
+    ++scanTranslated;
+    ++vscCount;
+    sendFinalScanEnable(scanTargetEnable, params[2]);
   }
 
   // Translates SRS _SRS_LESetScanEnable (0xfdd0 sub 0x04 0x01, plen=11) and
@@ -676,6 +704,7 @@ struct ErhaiBtHciShim {
     if (window < 0x0004u) window = 0x0010u;
     if (window > interval) window = interval;
 
+    scanReplyOpcode = 0xfdd0u;
     scanReplySub2 = sub2;
     scanTargetEnable = enable;
     scanTargetFilterDup = filterDup;
@@ -683,11 +712,7 @@ struct ErhaiBtHciShim {
     ++vscCount;
 
     if (!enable) {
-      buildExtScanEnable(txBuf, 0u, 0u);
-      txHave = 10u;
-      txNeed = 10u;
-      txReady = true;
-      scanTrans = ScanTrans::WaitFinalEnable;
+      sendFinalScanEnable(0u, 0u);
       return;
     }
 
@@ -992,6 +1017,25 @@ struct ErhaiBtHciShim {
     return drained;
   }
 
+  // mSBC on this link's next voice link; enhanceScoCmd asks for it.
+  void setWideBand(bool on, const uint8_t *le16)
+  {
+    const uint16_t handle = uint16_t(le16[0] | (le16[1] & 0x0fu) << 8);
+    if (on) wbsHandle = handle;
+    else if (wbsHandle == handle) wbsHandle = kNoHandle;
+  }
+
+  // Unknown HCI Command, then the command's first two parameters: _SRS_SubOpcodeChecker and
+  // _BCM_ByteStreamEventParser drop a reply without them, and the command then waits 15 s for its timeout.
+  static void unknownVsc(const uint8_t *params, uint8_t plen, uint8_t *ev, size_t &evLen)
+  {
+    ev[2] = 6u;
+    ev[6] = 0x01u;
+    ev[7] = plen > 0u ? params[0] : 0u;
+    ev[8] = plen > 1u ? params[1] : 0u;
+    evLen = 9u;
+  }
+
   bool handleVsc(uint16_t opcode, const uint8_t *params, uint8_t plen)
   {
     uint8_t ev[16] = {};
@@ -1042,6 +1086,15 @@ struct ErhaiBtHciShim {
       ev[8] = 0x01u;
       evLen = 15u;
       break;
+    case 0xfd02u:  // _BCM_WriteWBSEnable of a chipset after the eighth: enable, codec (2 B), connection handle
+      if (plen != 5u) {
+        unknownVsc(params, plen, ev, evLen);
+        break;
+      }
+      setWideBand(params[0] != 0u, params + 3);
+      ev[2] = 4u;
+      evLen = 7u;
+      break;
     case 0xfdd0u:  // SRS multiplexed VSC: _SRS_SubOpcodeChecker requires echoing [sub1, sub2] after status.
       if (plen >= 2u && params[0] == 0x01u && params[1] == 0x17u) {
         // _SRS_ReadVerboseConfigVersionInfo: ev[9] = kBcm4388C2ChipId (0xb8) satisfies the
@@ -1055,30 +1108,17 @@ struct ErhaiBtHciShim {
         ev[11] = 0x01u;
         evLen = 12u;
       } else if (plen == 5u && params[0] == 0x07u && params[1] == 0x04u) {
-        // _SRS_WriteWBSEnable: enable, connection handle. mSBC on this link's next voice link; enhanceScoCmd asks for it.
-        const uint16_t handle = uint16_t(params[3] | (params[4] & 0x0fu) << 8);
-        if (params[2] != 0u) wbsHandle = handle;
-        else if (wbsHandle == handle) wbsHandle = kNoHandle;
+        setWideBand(params[2] != 0u, params + 3);   // _SRS_WriteWBSEnable: enable, connection handle
         ev[2] = 6u;
         ev[7] = 0x07u;
         ev[8] = 0x04u;
         evLen = 9u;
-      } else if (plen >= 2u) {
-        ev[6] = 0x01u;  // Unknown HCI Command with echoed sub-opcodes so _SRS_SubOpcodeChecker matches
-        ev[2] = 6u;
-        ev[7] = params[0];
-        ev[8] = params[1];
-        evLen = 9u;
       } else {
-        ev[6] = 0x01u;
-        ev[2] = 4u;
-        evLen = 7u;
+        unknownVsc(params, plen, ev, evLen);
       }
       break;
     default:
-      ev[6] = 0x01u;  // Unknown HCI Command
-      ev[2] = 4u;
-      evLen = 7u;
+      unknownVsc(params, plen, ev, evLen);
       break;
     }
     if (!enqueueRx(ev, evLen)) return false;
@@ -1163,6 +1203,10 @@ struct ErhaiBtHciShim {
       if (txBuf[0] == 0x01u && txNeed >= 4u) {
         const uint16_t opcode = uint16_t(txBuf[1]) | (uint16_t(txBuf[2]) << 8);
         if (opcode == 0xfdd0u && tryStartSrsScanTranslation(txBuf + 4, txBuf[3])) {
+          return 1;
+        }
+        if (opcode == 0xfe29u && txBuf[3] == 9u) {
+          startBcmScanTranslation(txBuf + 4);
           return 1;
         }
         if ((opcode >> 10) == 0x3fu || opcode == 0x0c5au || opcode == 0x0c5bu) {

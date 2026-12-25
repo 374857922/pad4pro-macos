@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Install and update on the tablet: the steps tools/build takes for a bundle from the release's prebuilt archives, run in the
-installation environment as root, with the system disk assembled in place on the macos partition.
+installation environment as root, with the system disk assembled on the macos partition: in place, or beside the installed one.
 
 The partition holds the disk as its store (image/system_disk.py): block 0 the header, then the bitmap, then page i of the disk
 at block 1 + bitmap blocks + i. Its page area is a loop device here, and the build writes the disk there the way it writes
@@ -13,7 +13,12 @@ disk.img on a host (apfs_vm.Local runs the jobs on this kernel), with two differ
 - when the scratch filesystem is gone, system_disk.finish grows the container to the whole partition and writes the end of the
   partition table, and the bitmap marks [0, WORKSPACE) and the pages finish wrote. A clear bit reads as zero, as a hole of
   disk.img does. The bitmap is written before the header, which comes last, as store_image and store_header_image write them.
+
+Beside an installed system (assemble_beside), the new disk is a small one of its own, whole, in blocks that are free in the
+installed container, and the scratch filesystem is in others: the installed store, whose bitmap does not change, reads as it
+did. tools/installer copies the new System and Preboot volumes from it and commits them.
 """
+from contextlib import contextmanager
 import ctypes
 import errno
 import fcntl
@@ -39,15 +44,18 @@ SUPPORT = REPO / 'tools/build-support'
 sys.path.insert(0, str(REPO / 'image'))
 import apfs_vm  # noqa: E402
 import build_volumes  # noqa: E402
+import macos_release  # noqa: E402
 import system_disk  # noqa: E402
 import trust_gate  # noqa: E402
 
 PAGE, MIB, GIB = 4096, 1 << 20, 1 << 30
-# The pages the system disk fills before finish(): macOS 27.3's (26C62) with the default account ends 22.2 GiB into the disk.
+# The pages the system disk fills before finish(): macOS 27.3.1's (26C91) with the default account ends 22.2 GiB into the disk.
 WORKSPACE = 40 * GIB
 # The scratch filesystem: Apple's encrypted OS image (10.5 GiB), the OS cryptex encrypted and plain (5.0 GiB), the rest of the
 # Apple files and the prebuilt archives unpacked (under 1 GiB), the scan's outputs and the filesystem's own.
 SCRATCH = 24 * GIB
+BESIDE = 24 * GIB   # the new system disk beside an installed one: what macOS 27.3's fills, and room for APFS
+STAGES, BESIDE_STAGES = 8, 5   # of an assembly's progress: beside an installed system, the rest is the copy's
 CHUNK = 128 * MIB   # an APFS chunk of 4 KiB blocks: the container grows by whole chunks
 MODULE = Path('/lib/modules/apfs.ko')
 PROGRAMS = Path('/opt/erhai/bin')         # mkapfs, apfsck and macho-inventory built for the tablet
@@ -400,14 +408,6 @@ def bind(path, anchor):
     return record
 
 
-def version_record(records, logical, project):
-    """EFI/DARWIN/VERSION, as tools/installer-pack writes it."""
-    roots = sorted(records, key=lambda r: (r['path'], r['cpu'], r['subtype']))
-    return dict(version=(REPO / 'VERSION').read_text().strip(), disk_bytes=logical,
-                root_code_sha256=hashlib.sha256(json.dumps(roots, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-                project_sha256=hashlib.sha256(Path(project).read_bytes()).hexdigest())
-
-
 def _layouts():
     return runpy.run_path(str(REPO / 'boot/menu/config.py'))['LAYOUTS']
 
@@ -423,14 +423,6 @@ def boot_a(output, boot, out):
     shutil.copyfile(boot, out / 'uefi-esp.img')
     shutil.copyfile(output / 'stage0.bin', out / 'stage0.bin')
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
-
-
-def region_recipe(recipe, path):
-    """The part of RECIPE an update reads, at PATH: the region. The ESP keeps this one, without the account's password."""
-    settings = tomllib.loads(Path(recipe).read_text())['settings']
-    lines = [f'{k} = {json.dumps(settings[k])}' for k in ('language', 'locale', 'time_zone') if k in settings]
-    path.write_text('[settings]\n' + '\n'.join(lines) + '\n')
-    return path
 
 
 def esp_tree(esp, layout_name, output, payload, version, scan):
@@ -467,21 +459,136 @@ def store_commit(partition, pages, present_pages):
     return present
 
 
-def assemble(device, layout, recipe, downloads, progress=None, *, out=None, model=None, prebuilt_source=None, sums=SUMS,
-             apple_mirror=None, module=MODULE, programs=PROGRAMS):
+@contextmanager
+def scratch_filesystem(partition, offset, size, directory, key):
+    """The scratch filesystem on SIZE bytes of the partition from OFFSET, mounted on DIRECTORY: 'reused' or 'new' (mount_scratch,
+    KEY and the place). What follows may write over it, so its marker goes with it; a failure keeps both."""
+    directory.mkdir(parents=True, exist_ok=True)
+    device = loop(partition, offset, size)
+    try:
+        state = mount_scratch(device, directory, dict(key, offset=offset, bytes=size))
+        try:
+            yield state
+            (directory / MARKER).unlink()
+            subprocess.run(['umount', directory], check=True)
+        except BaseException:
+            subprocess.run(['umount', '-l', directory], check=False)
+            raise
+    finally:
+        detach(device)
+
+
+def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None,
+                prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS):
+    """Download into DOWNLOADS (the scratch filesystem) and make the system disk of SIZE bytes on the block device DISK (GROWN:
+    build_volumes.system's), then the files that go with it on the ESP and in boot_a for a tablet whose system disk has LOGICAL
+    bytes. Returns (the disk's layout, the ESP files' directory, the boot_a parts, VERSION's record, the Progress)."""
+    build = _build()
+    _, main = system_disk.geometry(size)
+    began = time.monotonic()
+    work, output, cache = downloads / 'work', downloads / 'build', downloads / 'apple'
+    _fresh(work, output)
+    cache.mkdir(exist_ok=True)
+    tools = apfs_vm.Local(work, module, programs)
+    # Downloads: the prebuilt archives, Apple's OS image (decrypted straight into the main container's place), the rest.
+    # What a previous attempt finished is kept: the OS image (decrypted again, the zeroing cleared its place) and the
+    # other members as their plain images.
+    version = (REPO / 'VERSION').read_text().strip()
+    source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
+    ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
+    prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
+                         ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else 50 * MIB
+    fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
+    prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
+    runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
+    images, encrypted = {}, []
+    for component in ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache',
+                      'Cryptex1,AppTrustCache', 'KernelCache'):
+        member = members[component]
+        plain = cache / member['plain'] if member.get('plain') and component != 'OS' else None
+        if plain and _have(plain, member['plain_bytes'], member['plain_sha256']):
+            fetched.add(member['compressed'])
+            images[component] = plain
+            continue
+        archive = download_member(ipsw, member, cache, fetched, apple_mirror)
+        if component == 'OS' or plain:
+            encrypted.append((member, archive, decryption_key(member, archive, apple_mirror), plain))
+            images[component] = plain
+        else:
+            images[component] = archive
+    stats['downloaded'] = fetched.done
+    stats['download_s'] = round(time.monotonic() - began)
+    # The first stage is the decryption, counted in its bytes, which weigh the others.
+    assembling = time.monotonic()
+    stage = sum(member['plain_bytes'] for member, *_ in encrypted)
+    steps = Progress(progress, 'assemble', STAGES * stage)
+    for member, archive, key, plain in encrypted:
+        if plain:
+            decrypt(member, archive, key, plain, 0, steps)
+            archive.unlink()
+        else:
+            decrypt(member, archive, key, disk, main[0], steps)
+    # The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
+    desktop = runpy.run_path(str(SUPPORT / 'desktop.py'))
+    profile = desktop['desktop_recipe'](output, recipe, desktop_dir(output))
+    recipe_data = tomllib.loads(profile.read_text())
+    recipe_data['base'] = profile.parent
+    layout_record = build_volumes.system(tools, Path(disk), size, images.get, recipe_data, False, tmp=work, grown=grown)
+    steps.add(stage)
+    anchor = work / 'disk.json'
+    anchor.write_text(json.dumps(layout_record, indent=2) + '\n')
+    seed = work / 'scratch-disk.img'
+    system_disk.empty_seed(seed, logical)
+    apple = runpy.run_path(str(REPO / 'image/apple_trust.py'))['apple_bundle'](
+        cache, [m for m in members.values() if m['component'] in APPLE])
+    (work / 'apple.trustcache').write_bytes(apple)
+    project = project_image(tools, profile, work)
+    steps.add(stage)
+    # The trust scan of the final volumes, bound to disk.json (it stands for the disk), the trust cache.
+    scanner = Path(programs) / 'macho-inventory'
+    inventory = trust_gate.scan(disk, seed, work, scanner, project_image=project, tools=tools, layout=layout_record)
+    bind(work / 'root-inventory.json', anchor)
+    inventory = bind(work / 'inventory.json', anchor)
+    trust = work / 'graphics.trustcache'
+    trust.write_bytes(trust_gate.make_trust(inventory['records'], apple))
+    stats['scan_s'] = round(time.monotonic() - assembling)
+    steps.add(stage)
+    # The kernel collection and BOOT.BIN.
+    base_collection(images['KernelCache'], output)
+    collection(output)
+    payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
+    steps.add(stage)
+    roots = json.loads((work / 'root-inventory.json').read_text())['records']
+    record = macos_release.version_record(version, roots, logical, project.read_bytes())
+    scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
+            'disk.json': anchor, 'recipe.toml': desktop['region_recipe'](profile, work / 'region.toml')}
+    esp_tree(out / 'esp', layout, output, payload, record, scan)
+    files = boot_a(output, boot, out)
+    stats['assemble_s'] = round(time.monotonic() - assembling)
+    return layout_record, out / 'esp', files, record, steps
+
+
+def _out(out):
+    out = Path(out or tempfile.mkdtemp(prefix='erhai-assembly-'))
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def macos_build():
+    return _build()['PIN']['desktop_collection']['build']
+
+
+def assemble(device, layout, recipe, downloads, progress=None, *, out=None, module=MODULE, programs=PROGRAMS, **sources):
     """Download the Apple files and the prebuilt archives and assemble the system disk on the macos partition DEVICE (a
     block device) for install layout LAYOUT; RECIPE: a recipe file as tools/build --recipe takes, None for the default
     account. DOWNLOADS: an empty directory where the scratch filesystem is mounted. PROGRESS(step, done, total): 'download' in
-    bytes, then 'assemble' in its steps. MODEL: the tablet's (its Wi-Fi firmware; None: the board's). PREBUILT_SOURCE: the
-    release's download URL by default; APPLE_MIRROR: a directory of the IPSW members, for a test. MODULE: apfs.ko for this
-    kernel; PROGRAMS: the directory of mkapfs, apfsck and macho-inventory. OUT (a new directory in memory by default) receives
-    esp/, every file the ESP holds, and the boot_a parts. Returns {'esp': that tree, 'files': {'stage0', 'uefi_esp'}, 'version':
-    EFI/DARWIN/VERSION's record, 'stats': what it measured}."""
+    bytes, then 'assemble' in its steps. MODULE: apfs.ko for this kernel; PROGRAMS: the directory of mkapfs, apfsck and
+    macho-inventory. OUT (a new directory in memory by default) receives esp/, every file the ESP holds, and the boot_a parts.
+    SOURCES: MODEL, the tablet's (its Wi-Fi firmware; None: the board's); PREBUILT_SOURCE, the release's download URL by
+    default, and SUMS its digests; APPLE_MIRROR, a directory of the IPSW members, for a test. Returns {'esp': that tree,
+    'files': {'stage0', 'uefi_esp'}, 'version': EFI/DARWIN/VERSION's record, 'stats': what it measured}."""
     began = time.monotonic()
-    build = _build()
-    partition = device
-    out, downloads = Path(out or tempfile.mkdtemp(prefix='erhai-assembly-')), Path(downloads)
-    out.mkdir(parents=True, exist_ok=True)
+    partition, out, downloads = device, _out(out), Path(downloads)
     partition_bytes = system_disk.size_of(partition)
     pages = system_disk.store_pages(partition_bytes)
     logical = pages * PAGE
@@ -493,7 +600,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
     if tail < SCRATCH:
         raise ValueError(f'the macos partition of {partition_bytes} bytes leaves {tail} for the downloads, {SCRATCH} needed')
     stats = dict(partition_bytes=partition_bytes, logical=logical, workspace=workspace * PAGE, grown=grown)
-    # 1. No header (a store stopped from here on does not open), [0, WORKSPACE) zeros, the scratch filesystem on the rest.
+    # No header (a store stopped from here on does not open), [0, WORKSPACE) zeros, the scratch filesystem on the rest.
     subprocess.run(['blockdev', '--setrw', partition], check=True)   # the installation environment starts disks read-only
     fd = os.open(partition, os.O_RDWR | os.O_CLOEXEC)
     try:
@@ -503,122 +610,58 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, mode
         os.close(fd)
     stats['zeroed'] = zero(partition, first * PAGE, workspace * PAGE)
     disk = loop(partition, first * PAGE, logical)
-    scratch = loop(partition, (first + workspace) * PAGE, tail)
-    mounted = False
     try:
-        downloads.mkdir(parents=True, exist_ok=True)
-        ipsw_build = build['PIN']['desktop_collection']['build']
-        stats['scratch'] = mount_scratch(scratch, downloads, dict(offset=(first + workspace) * PAGE, bytes=tail,
-                                                                  macos=ipsw_build))
-        mounted = True
-        work, output, cache = downloads / 'work', downloads / 'build', downloads / 'apple'
-        _fresh(work, output)
-        cache.mkdir(exist_ok=True)
-        tools = apfs_vm.Local(work, module, programs)
-        # 2. Downloads: the prebuilt archives, Apple's OS image (decrypted straight into the main container's place), the rest.
-        # What a previous attempt finished is kept: the OS image (decrypted again, the zeroing cleared its place) and the
-        # other members as their plain images.
-        version = (REPO / 'VERSION').read_text().strip()
-        source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
-        ipsw, members = apple_members(ipsw_build)
-        prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-                             ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else 50 * MIB
-        fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
-        prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
-        runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
-        images, encrypted = {}, []
-        for component in ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache',
-                          'Cryptex1,AppTrustCache', 'KernelCache'):
-            member = members[component]
-            plain = cache / member['plain'] if member.get('plain') and component != 'OS' else None
-            if plain and _have(plain, member['plain_bytes'], member['plain_sha256']):
-                fetched.add(member['compressed'])
-                images[component] = plain
-                continue
-            archive = download_member(ipsw, member, cache, fetched, apple_mirror)
-            if component == 'OS' or plain:
-                encrypted.append((member, archive, decryption_key(member, archive, apple_mirror), plain))
-                images[component] = plain
-            else:
-                images[component] = archive
-        stats['downloaded'] = fetched.done
-        stats['download_s'] = round(time.monotonic() - began)
-        # The assembly's eight stages, the first of them the decryption, counted in its bytes.
-        assembling = time.monotonic()
-        stage = sum(member['plain_bytes'] for member, *_ in encrypted)
-        steps = Progress(progress, 'assemble', 8 * stage)
-        for member, archive, key, plain in encrypted:
-            if plain:
-                decrypt(member, archive, key, plain, 0, steps)
-                archive.unlink()
-            else:
-                decrypt(member, archive, key, disk, main[0], steps)
-        # 3. The system disk: the desktop's recipe, the volumes (tools/build desktop), Apple's trust cache.
-        profile = runpy.run_path(str(SUPPORT / 'desktop.py'))['desktop_recipe'](output, recipe, desktop_dir(output))
-        recipe_data = tomllib.loads(profile.read_text())
-        recipe_data['base'] = profile.parent
-        layout_record = build_volumes.system(tools, Path(disk), logical, images.get, recipe_data, False, tmp=work,
-                                             grown=grown)
+        with scratch_filesystem(partition, (first + workspace) * PAGE, tail, downloads, dict(macos=macos_build())) as state:
+            stats['scratch'] = state
+            _, esp, files, record, steps = make_system(disk, logical, grown, logical, layout, recipe, downloads, progress, out,
+                                                       stats, module=module, programs=programs, **sources)
+        stage = steps.total // STAGES
         steps.add(stage)
-        anchor = work / 'disk.json'
-        anchor.write_text(json.dumps(layout_record, indent=2) + '\n')
-        seed = work / 'scratch-disk.img'
-        system_disk.empty_seed(seed, logical)
-        apple = runpy.run_path(str(REPO / 'image/apple_trust.py'))['apple_bundle'](
-            cache, [m for m in members.values() if m['component'] in APPLE])
-        (work / 'apple.trustcache').write_bytes(apple)
-        project = project_image(tools, profile, work)
-        steps.add(stage)
-        # 4. The trust scan of the final volumes, bound to disk.json (it stands for the disk), the trust cache.
-        scanner = Path(programs) / 'macho-inventory'
-        inventory = trust_gate.scan(disk, seed, work, scanner, project_image=project, tools=tools, layout=layout_record)
-        bind(work / 'root-inventory.json', anchor)
-        inventory = bind(work / 'inventory.json', anchor)
-        trust = work / 'graphics.trustcache'
-        trust.write_bytes(trust_gate.make_trust(inventory['records'], apple))
-        stats['scan_s'] = round(time.monotonic() - assembling)
-        steps.add(stage)
-        # 5. The kernel collection and BOOT.BIN.
-        base_collection(images['KernelCache'], output)
-        collection(output)
-        payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
-        steps.add(stage)
-        roots = json.loads((work / 'root-inventory.json').read_text())['records']
-        record = version_record(roots, logical, project)
-        scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
-                'disk.json': anchor}
-        if recipe:
-            scan['recipe.toml'] = region_recipe(recipe, work / 'region.toml')
-        esp_tree(out / 'esp', layout, output, payload, record, scan)
-        files = boot_a(output, boot, out)
-        stats['assemble_s'] = round(time.monotonic() - assembling)
-        # The container takes the scratch region next: nothing there is a download any more.
-        (downloads / MARKER).unlink()
-        subprocess.run(['umount', downloads], check=True)
-        mounted = False
-        detach(scratch)
-        scratch = None
-        steps.add(stage)
-        # 6. The container grows to its partition; apfsck over the final disk; the bitmap, then the header.
-        written = system_disk.finish(disk, tools.mkapfs())
-        final = system_disk.volumes(disk, tools.mkapfs())
-        (out / 'esp' / SCAN / 'disk.json').write_text(json.dumps(final, indent=2) + '\n')
+        # The container grows to its partition; apfsck over the final disk; the bitmap, then the header.
+        mkapfs = Path(programs) / 'mkapfs'
+        written = system_disk.finish(disk, mkapfs)
+        final = system_disk.volumes(disk, mkapfs)
+        (esp / SCAN / 'disk.json').write_text(json.dumps(final, indent=2) + '\n')
         stats['finish_pages'] = len(written)
         with tempfile.TemporaryDirectory() as folder:   # the jobs' directory went with the scratch filesystem
             build_volumes.check(apfs_vm.Local(folder, module, programs), disk, final, Path(folder))
         steps.add(stage)
-        detach(disk)
-        disk = None
-        stats['present'] = store_commit(partition, pages, (workspace, {p for p in written if p >= workspace}))
-        steps.add(stage)
     finally:
-        if mounted:
-            subprocess.run(['umount', '-l', downloads], check=False)
-        for device in (scratch, disk):
-            if device:
-                detach(device)
+        detach(disk)
+    stats['present'] = store_commit(partition, pages, (workspace, {p for p in written if p >= workspace}))
+    steps.add(stage)
     stats['total_s'] = round(time.monotonic() - began)
-    return dict(esp=out / 'esp', files=files, version=record, stats=stats)
+    return dict(esp=esp, files=files, version=record, stats=stats)
+
+
+def assemble_beside(device, place, layout, recipe, downloads, progress=None, *, out=None, module=MODULE, programs=PROGRAMS,
+                    **sources):
+    """assemble() beside the system installed on the partition: PLACE names where in blocks free in its container, 'disk' and
+    'scratch' each (offset, bytes) on the partition, and 'checkpoint', the container's when they were free, so that a scratch
+    filesystem from before macOS ran again is not taken up. Writes nothing else. Returns the same, and 'layout', the new
+    disk's."""
+    began = time.monotonic()
+    out, downloads = _out(out), Path(downloads)
+    offset, size = place['disk']
+    logical = system_disk.store_pages(system_disk.size_of(device)) * PAGE
+    stats = dict(place)
+    subprocess.run(['blockdev', '--setrw', device], check=True)
+    key = dict(macos=macos_build(), checkpoint=place['checkpoint'])
+    with scratch_filesystem(device, *place['scratch'], downloads, key) as state:
+        stats['scratch'] = state
+        stats['zeroed'] = zero(device, offset, size)
+        disk = loop(device, offset, size)
+        try:
+            made, esp, files, record, _ = make_system(disk, size, None, logical, layout, recipe, downloads, progress, out, stats,
+                                                      module=module, programs=programs, **sources)
+        finally:
+            detach(disk)
+    # What the ESP keeps describes the installed disk: the volumes are the new ones, the main container's size is its own.
+    _, main = system_disk.geometry(logical)
+    made['main'].update(size=main[1])
+    (esp / SCAN / 'disk.json').write_text(json.dumps(made, indent=2) + '\n')
+    stats['total_s'] = round(time.monotonic() - began)
+    return dict(esp=esp, files=files, version=record, stats=stats, layout=made)
 
 
 def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebuilt_source=None, sums=SUMS,
@@ -629,9 +672,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     {'payload', 'version', 'uni_xnu_efi', 'stage0', 'uefi_esp', and 'ext4_dxe' for a LAYOUT with Linux}, 'version': the
     record}, the files in OUT (a new directory in memory by default). Arguments otherwise as assemble()."""
     build = _build()
-    esp, downloads = Path(esp), Path(downloads)
-    out = Path(out or tempfile.mkdtemp(prefix='erhai-update-'))
-    out.mkdir(parents=True, exist_ok=True)
+    esp, out, downloads = Path(esp), _out(out), Path(downloads)
     work, output = downloads / 'work', downloads / 'build'
     _fresh(work, output)
     tools = apfs_vm.Local(work, module, programs)
@@ -666,7 +707,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     collection(output)
     payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
     roots = json.loads((work / 'root-inventory.json').read_text())['records']
-    record = version_record(roots, installed['disk_bytes'], project)
+    record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes())
     files = boot_a(output, boot, out)
     shutil.copyfile(payload, out / 'BOOT.BIN')
     (out / 'VERSION').write_text(json.dumps(record, sort_keys=True) + '\n')

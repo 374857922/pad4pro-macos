@@ -20,12 +20,12 @@ sys.addaudithook(lambda event, args: opened.add(str(args[0])) if event == 'open'
 def keys():
     """{what is built: the function that makes its key}"""
     build = runpy.run_path(str(REPO / 'tools/build'))
-    support = {name: runpy.run_path(str(SUPPORT / f'{name}.py')) for name in ('audio', 'wifi')}
-    own = {'audio': support['audio']['version'], 'wifi': support['wifi']['kext_version']}
-    drivers = {f'drivers/{group}': own.get(group) or build.get(f'{group}_version') or partial(build['extra_version'], group)
-               for group in build['DRIVER_GROUPS']}
+    wifi = runpy.run_path(str(SUPPORT / 'wifi.py'))
+    shared = build['SHARED_DRIVERS']
+    drivers = {f'drivers/{group}': shared[group][0] if group in shared else partial(build['board_driver_version'], group)
+               for group in build['driver_groups']()}
     return {**drivers, 'graphics': build['graphics_versions'], 'firmware': partial(build['firmware_version'], True),
-            'boot parts': build['boot_parts_version'], 'stage0': build['stage0_version'], 'Wi-Fi services': support['wifi']['artifacts_version']}
+            'boot parts': build['boot_parts_version'], 'stage0': build['stage0_version'], 'Wi-Fi services': wifi['artifacts_version']}
 
 
 class BuildKeys(unittest.TestCase):

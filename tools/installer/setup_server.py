@@ -32,6 +32,7 @@ STEPS = {
     'install': ('check', 'partition', 'download', 'assemble', 'boot'),
     'reinstall-macos': ('check', 'partition', 'download', 'assemble', 'boot'),
     'update': ('check', 'download', 'boot'),
+    'new-macos': ('check', 'download', 'assemble', 'boot'),   # an update whose macOS is not the installed one
     'restore-android': ('check', 'boot', 'partition'),
 }
 # Nominal sizes and rates until the steps report their own: the progress bar weighs each step by its bytes.
@@ -39,6 +40,8 @@ NOMINAL_BYTES = dict(check=64 << 20, partition=1 << 30, download=13 * GIB, assem
 UPDATE_DOWNLOAD_BYTES = 2 * GIB
 WRITE_RATE = 300e6
 DOWNLOAD_RATE = 20e6
+# On the tablet the assembly's 24 GiB take 11 minutes.
+ASSEMBLE_RATE = 40e6
 # A 25 KB/s link (#428) delivers one of _get's 256 KiB reads in about 10 s: a shorter window reads 0 between them.
 RATE_WINDOW = 10
 # Under 2 s a step's span is mostly its first request's setup (name, TCP, TLS, then again after the redirect).
@@ -68,7 +71,7 @@ class Log(io.TextIOBase):
 
 
 def nominal_rate(name):
-    return DOWNLOAD_RATE if name == 'download' else WRITE_RATE
+    return dict(download=DOWNLOAD_RATE, assemble=ASSEMBLE_RATE).get(name, WRITE_RATE)
 
 
 class Progress:
@@ -166,6 +169,7 @@ class Server(tablet.Events):
         self.lock = threading.Lock()
         self.history = []
         self.mode = self.layout = None
+        self.change = None   # what an update does to macOS (TabletInstaller.new_macos)
         self.region = 'zh_CN'
         self.account = {}
         self.lang = 'zh'
@@ -217,6 +221,8 @@ class Server(tablet.Events):
         probe = self.probe
         battery, charging = probe.power()
         layout = probe.installed_layout()
+        if layout and self.stopped:
+            layout = self.stopped.get('layout') or layout   # boot_a does not hold it yet
         systems = list(LAYOUT_SYSTEMS[layout]) if layout else ['android'] + (
             ['linux'] if probe.existing == 'linux' else [])
         version = (self.esp.get('version') or {}).get('version') if layout else None
@@ -226,10 +232,12 @@ class Server(tablet.Events):
         disk = probe.table.sectors * 4096
         device = dict(model=probe.model['name'].upper(), ram_gb=round(ram / 1e9 / 4) * 4,
                       disk_gb=min((128, 256, 512, 1024), key=lambda size: abs(size * 1e9 - disk)), battery=battery,
-                      charging=charging, unlocked=probe.fb.variable('unlocked') == 'yes', systems=systems)
+                      charging=charging, systems=systems)
         return dict(screen='welcome', device=device, version=self.release.get('version'),
                     macos=self.release.get('macos'),
-                    installed=dict(version=version, layout=layout) if layout else None, modes=modes)
+                    installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
+                    change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
+                    self.esp['version'].get('macos') != self.release.get('macos') else None)
 
     def layouts(self):
         probe = self.probe
@@ -250,7 +258,7 @@ class Server(tablet.Events):
                     region=self.region, regions=list(tablet.REGIONS))
 
     def download_bytes(self):
-        return UPDATE_DOWNLOAD_BYTES if self.mode == 'update' else NOMINAL_BYTES['download']
+        return UPDATE_DOWNLOAD_BYTES if self.mode == 'update' and not self.change else NOMINAL_BYTES['download']
 
     def wifi(self, networks=None, connecting=None, error=None):
         previous = self.current() if self.current() and self.current()['screen'] == 'wifi' else {}
@@ -351,7 +359,10 @@ class Server(tablet.Events):
         progress = self.new_progress()
         seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
         return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
-                    reserved=self.reserved(layout))
+                    reserved=self.reserved(layout), change=self.shown_change())
+
+    def shown_change(self):
+        return self.change and {key: self.change[key] for key in ('from', 'to', 'gib')}
 
     def reserved(self, layout):
         """The systems whose partitions an installation creates empty, for their own projects to install."""
@@ -361,7 +372,7 @@ class Server(tablet.Events):
         totals = dict(download=self.download_bytes())
         if self.mode == 'restore-android':
             totals['boot'] = 200 << 20
-        return Progress(STEPS[self.mode], totals)
+        return Progress(STEPS['new-macos' if self.change else self.mode], totals)
 
     def show_progress(self):
         self.send(dict(self.progress.message(), mode=self.mode))
@@ -462,11 +473,13 @@ class Server(tablet.Events):
             self.lang = action.get('value', self.lang)
         elif kind == 'mode':
             self.mode = action['value']
+            self.change = None
             self.account = {}
             self.layout = None
             if self.mode in ('install', 'reinstall-macos'):
                 self.send(self.layouts())
             elif self.mode == 'update':
+                self.change = self.probe.new_macos()
                 self.layout = self.probe.installed_layout()
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:
@@ -509,6 +522,8 @@ class Server(tablet.Events):
             return
         if self.history and self.history[-1]['screen'] in ('confirm',) and self.progress is not None:
             self.progress = None
+            if self.mode == 'update':
+                self.change = self.probe.new_macos()   # none is left once the new system was committed
             if self.needs_network() and not self.online():
                 self.send(self.wifi(networks=self.scan()))
             else:

@@ -6,6 +6,7 @@ Usage:
   boot-hook.py --android ANDROID_V4.img --stage0 STAGE0.bin --uefi UEFI_IMAGE -o OUT.img
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi UEFI_IMAGE [--dtb DTB] -o OUT.img
   boot-hook.py --no-android --stage0 STAGE0.bin --uefi ESP_LOADER.img --bundle BOOT.BIN --boot-manager UniXNU.efi -o RAM.img
+  boot-hook.py --no-android --stage0 STAGE0.bin --uefi UEFI_WITH_BUNDLE.img --ram -o RAM.img
 
 Both modes fill Stage 0's metadata block from boards/<board>/board.toml, align BootShim
 to 2 MiB, and seal the output to the board's boot partition capacity with a deterministic
@@ -15,13 +16,18 @@ cleanly unhooks and produces byte-for-byte identical output for identical inputs
 
 With --bundle, the no-Android image is a development RAM image for `fastboot boot` only: the ESP loader's BootShim is
 followed by the Darwin bundle and the boot manager that boots it (boot/darwin/Handoff.h), unsealed and at most
-240 MiB, so a temporary boot reads nothing but the tablet's identity and menu from the ESP.
+240 MiB, so a temporary boot reads nothing but the tablet's identity and menu from the ESP. --ram packs a UEFI image
+that already carries its bundle (tools/build boot without --esp) the same way.
+
+A no-Android image has the Android v2 header and a device tree on a board that names one ([boot] device_tree), and the v4
+header without either a ramdisk or a device tree on the others.
 """
 import argparse
 import hashlib
 import hmac
 import os
 from pathlib import Path
+import runpy
 import stat
 import struct
 import subprocess
@@ -31,13 +37,14 @@ import tomllib
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_BOARD = REPO / 'boards/erhai/board.toml'
+DEFAULT_BOARD = runpy.run_path(str(REPO / 'tools/board.py'))['TOML']
 DEFAULT_AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 
 PAGE = 4096
 SHIM_ALIGN = 2 << 20
 BRANCH_LIMIT = 1 << 27
 V4_HEADER_BYTES = 1584
+OS_VERSION = (15 << 25) | ((2026 - 2000) << 4) | 7  # Android 15, 2026-07: ABL refuses a header with 0 (seal_boot_version)
 STAGE0_LIMIT = 65536
 STAGE0_META_MAGIC = b'STAGE0-META-V1\0\0'
 STAGE0_META_BYTES = 272
@@ -156,52 +163,48 @@ def load_board_config(board_path, gop_path=None):
     sdam_ppid = pick('sdam_ppid')
     need(isinstance(sdam_ppid, int) and not isinstance(sdam_ppid, bool) and 0 < sdam_ppid <= 0xFFF,
          f'{board_path}: sdam_ppid must be in 0x1..0xfff')
-    sdam_offset = pick('sdam_offset')
-    need(isinstance(sdam_offset, int) and not isinstance(sdam_offset, bool) and 0x45 <= sdam_offset <= 0x7E,
-         f'{board_path}: sdam_offset {sdam_offset!r} must place 2 bytes inside 0x45..0x7f')
-    need(not any(b in SDAM_RESERVED for b in range(sdam_offset, sdam_offset + 2)),
-         f'{board_path}: sdam_offset {sdam_offset:#x}..{sdam_offset + 1:#x} overlaps reserved SDAM bytes')
-    sdam_stage_offset = pick('sdam_stage_offset')
-    need(isinstance(sdam_stage_offset, int) and not isinstance(sdam_stage_offset, bool) and 0x45 <= sdam_stage_offset <= 0x7E,
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset!r} must lie inside 0x45..0x7e for 2 bytes')
-    stage_end = sdam_stage_offset + 1
-    need(not any(b in SDAM_RESERVED for b in range(sdam_stage_offset, sdam_stage_offset + 2)),
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps reserved SDAM bytes')
-    need(not (sdam_stage_offset < sdam_offset + 2 and sdam_offset < sdam_stage_offset + 2),
-         f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps boot request {sdam_offset:#x}..{sdam_offset + 1:#x}')
-    poll_off = raw.get('sleep', {}).get('sdam_poll_offset')
-    if poll_off is not None:
-        need(not (sdam_stage_offset < poll_off + 8 and poll_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps sleep forensics {poll_off:#x}..{poll_off + 7:#x}')
-    rtc_off = raw.get('rtc', {}).get('sdam_offset')
-    if rtc_off is not None:
-        need(not (sdam_stage_offset < rtc_off + 4 and rtc_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps RTC offset {rtc_off:#x}..{rtc_off + 3:#x}')
-    reboot_off = boot.get('menu', {}).get('reboot_reason_offset')
-    if reboot_off is not None:
-        need(not (sdam_stage_offset <= reboot_off < sdam_stage_offset + 2),
-             f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{stage_end:#x} overlaps reboot_reason {reboot_off:#x}')
+    # The two pairs of bytes the boot chain keeps in the SDAM, the boot request and the stage marker. A board without them has
+    # 0 here, at which every stage neither reads nor writes.
+    for key in ('sdam_offset', 'sdam_stage_offset'):
+        if key in stage0:
+            first = stage0[key]
+            need(isinstance(first, int) and not isinstance(first, bool) and 0x45 <= first <= 0x7E,
+                 f'{board_path}: {key} {first!r} must place 2 bytes inside 0x45..0x7f')
+            need(not SDAM_RESERVED & {first, first + 1},
+                 f'{board_path}: {key} {first:#x}..{first + 1:#x} overlaps reserved SDAM bytes')
+    sdam_offset, sdam_stage_offset = stage0.get('sdam_offset', 0), stage0.get('sdam_stage_offset', 0)
+    if sdam_stage_offset:
+        for name, first, count in (('boot request', sdam_offset, 2),
+                                   ('sleep forensics', raw.get('sleep', {}).get('sdam_poll_offset'), 8),
+                                   ('RTC offset', raw.get('rtc', {}).get('sdam_offset'), 4),
+                                   ('reboot_reason', boot.get('menu', {}).get('reboot_reason_offset'), 1)):
+            need(not first or sdam_stage_offset >= first + count or first >= sdam_stage_offset + 2,
+                 f'{board_path}: sdam_stage_offset {sdam_stage_offset:#x}..{sdam_stage_offset + 1:#x} overlaps {name}'
+                 f' {first or 0:#x}')
     sdam_of_suffix = pick('sdam_of_suffix')
     need(isinstance(sdam_of_suffix, str) and sdam_of_suffix and not sdam_of_suffix.startswith('/')
          and not any(c.isspace() for c in sdam_of_suffix),
          f'{board_path}: sdam_of_suffix must be a non-empty relative OF path suffix')
-    sdam_header_offset = pick('sdam_header_offset')
+    # Linux tells the SDAM by its header before it writes the boot request.
+    sdam_header_offset = pick('sdam_header_offset') if sdam_offset else 0
     need(isinstance(sdam_header_offset, int) and not isinstance(sdam_header_offset, bool)
-         and 0x40 <= sdam_header_offset < 0x80,
+         and (not sdam_offset or 0x40 <= sdam_header_offset < 0x80),
          f'{board_path}: sdam_header_offset must be in 0x40..0x7f')
-    sdam_header_value = pick('sdam_header_value')
+    sdam_header_value = pick('sdam_header_value') if sdam_offset else 0
     need(isinstance(sdam_header_value, int) and not isinstance(sdam_header_value, bool)
          and 0 <= sdam_header_value <= 0xFF,
          f'{board_path}: sdam_header_value must be a byte (0..0xff)')
 
-    charger_args = encode_bootarg_tokens(stage0['charger_bootargs'], 'charger_bootargs')
-    recovery_args = encode_bootarg_tokens(stage0['recovery_bootargs'], 'recovery_bootargs')
+    # Without the bootloader's marks of a charger or recovery start, every start is a normal one.
+    charger_args = encode_bootarg_tokens(stage0.get('charger_bootargs', []), 'charger_bootargs')
+    recovery_args = encode_bootarg_tokens(stage0.get('recovery_bootargs', []), 'recovery_bootargs')
 
     return dict(
         kernel_load=pick('kernel_load'),
         initrd_top=pick('initrd_top'),
         dtb_window=pick('dtb_window'),
         boot_bytes=pick('boot_bytes'),
+        device_tree=boot.get('device_tree'),
         spmi_core=spmi[0],
         spmi_cnfg=spmi[1],
         spmi_obsv=spmi[2],
@@ -479,6 +482,14 @@ def write_android_v4(header, kernel, ramdisk):
     return bytes(out)
 
 
+def write_v4_boot(kernel):
+    """KERNEL alone behind a v4 header; ramdisk, command line and device tree are the ones in the bootloader's own flash."""
+    header = bytearray(V4_HEADER_BYTES)
+    struct.pack_into('<8s4I', header, 0, b'ANDROID!', 0, 0, OS_VERSION, V4_HEADER_BYTES)
+    struct.pack_into('<I', header, 40, 4)
+    return write_android_v4(header, kernel, b'')
+
+
 def read_v2_boot(data):
     if len(data) < PAGE or data[:8] != b'ANDROID!' or u32(data, 40) != 2 or u32(data, 36) != PAGE:
         return None
@@ -585,10 +596,44 @@ def list_socs(dtb):
         pos = end
 
 
+def disable_reservations(dtb, names):
+    """The device tree with status = "disabled" on the named children of /reserved-memory."""
+    off_struct, off_strings = struct.unpack_from('>2I', dtb, 8)
+    size_strings, size_struct = struct.unpack_from('>2I', dtb, 32)
+    strings = dtb[off_strings:off_strings + size_strings] + b'status\0'
+    status = struct.pack('>III', 3, 9, size_strings) + b'disabled\0\0\0\0'
+    body, pos, path, left = bytearray(), off_struct, [], set(names)
+    while pos < off_struct + size_struct:
+        tag, start = struct.unpack_from('>I', dtb, pos)[0], pos
+        pos += 4
+        if tag == 1:
+            end = dtb.index(b'\0', pos)
+            path.append(dtb[pos:end].decode())
+            pos = align(end + 1, 4)
+        elif tag == 2:
+            path.pop()
+        elif tag == 3:
+            pos = align(pos + 8 + struct.unpack_from('>I', dtb, pos)[0], 4)
+        body += dtb[start:pos]
+        if tag == 1 and path[:2] == ['', 'reserved-memory'] and len(path) == 3 and path[2].split('@')[0] in left:
+            left.remove(path[2].split('@')[0])
+            body += status
+    need(not left, f'the device tree reserves no {", ".join(sorted(left))}')
+    return with_structure(dtb, body, strings)
+
+
+def with_structure(dtb, body, strings):
+    """The device tree with another structure block and string table."""
+    off_struct = struct.unpack_from('>I', dtb, 8)[0]
+    out = bytearray(dtb[:off_struct] + body + strings)
+    for at, value in ((4, len(out)), (12, off_struct + len(body)), (32, len(strings)), (36, len(body))):
+        struct.pack_into('>I', out, at, value)
+    return bytes(out)
+
+
 def ensure_splash_dtb(dtb, base, size):
     """Ensure /reserved-memory/splash_region { label = "cont_splash_region"; reg = <base size>; } exists once."""
-    magic, _, off_struct, off_strings, off_rsv, version, last, boot_cpu, size_strings, size_struct = \
-        struct.unpack_from('>10I', dtb)
+    magic, _, off_struct, off_strings, off_rsv, version, _, _, size_strings, size_struct = struct.unpack_from('>10I', dtb)
     need(magic == 0xD00DFEED and version >= 17 and off_rsv < off_struct < off_strings, 'unexpected FDT header')
     strings = bytearray(dtb[off_strings:off_strings + size_strings])
 
@@ -661,11 +706,7 @@ def ensure_splash_dtb(dtb, base, size):
         node = node_head + label_prop + prop('reg', want) + struct.pack('>I', 2)
         body = dtb[off_struct:insert] + node + dtb[insert:off_struct + size_struct]
 
-    hdr = struct.pack('>10I', magic, 0, off_struct, off_struct + len(body), off_rsv, version, last,
-                      boot_cpu, len(strings), len(body))
-    out = bytearray(hdr + dtb[40:off_struct] + body + strings)
-    struct.pack_into('>I', out, 4, len(out))
-    return bytes(out)
+    return with_structure(dtb, body, strings)
 
 
 def pack_meta(stage0, meta_pos, board, *, stage0_off, orig_code1, have_android, uefi_off, uefi_size,
@@ -848,16 +889,17 @@ def seal_boot_version(image_path, source_path, avbtool, output_path):
 
 def hook_boot_image(*, android_path=None, no_android=False, stage0_path, uefi_path, output_path,
                     dtb_path=None, board_path=DEFAULT_BOARD, gop_path=None, avbtool_path=DEFAULT_AVBTOOL,
-                    bundle_path=None, manager_path=None):
+                    bundle_path=None, manager_path=None, ram=False):
     need(bool(android_path) != bool(no_android), 'specify exactly one of --android or --no-android')
     need(bool(bundle_path) == bool(manager_path), '--bundle and --boot-manager go together')
-    need(not (bundle_path and android_path), '--bundle builds a --no-android RAM image')
+    ram = ram or bool(bundle_path)
+    need(not (ram and android_path), '--bundle and --ram build a --no-android RAM image')
     board = load_board_config(board_path, gop_path)
     capacity = board['boot_bytes']
 
     stage0 = read_regular(stage0_path, STAGE0_LIMIT)
     meta_pos = validate_stage0_template(stage0)
-    uefi = read_uefi_input(read_regular(uefi_path, capacity))
+    uefi = read_uefi_input(read_regular(uefi_path, RAM_IMAGE_BYTES if ram else capacity))
     shim = uefi['shim']
     need(len(shim) >= 64, 'BootShim payload is empty or invalid')
 
@@ -875,14 +917,20 @@ def hook_boot_image(*, android_path=None, no_android=False, stage0_path, uefi_pa
         return output_path
 
     raw_dtb = read_regular(dtb_path, board['dtb_window']) if dtb_path else uefi['dtb']
-    need(bool(raw_dtb), '--no-android requires a DTB in --uefi (Android v2 ESP loader) or via --dtb')
-    dtb = ensure_splash_dtb(raw_dtb, board['splash_base'], board['splash_size'])
-    need(len(dtb) <= board['dtb_window'], f'DTB ({len(dtb)} bytes) exceeds dtb_window ({board["dtb_window"]})')
+    if board['device_tree']:
+        need(bool(raw_dtb), '--no-android requires a DTB in --uefi (Android v2 ESP loader) or via --dtb')
+        dtb = ensure_splash_dtb(raw_dtb, board['splash_base'], board['splash_size'])
+        need(len(dtb) <= board['dtb_window'], f'DTB ({len(dtb)} bytes) exceeds dtb_window ({board["dtb_window"]})')
+    else:
+        need(not raw_dtb, f'{board_path}: [boot] names no device_tree, so the image cannot carry one')
     if bundle_path:
         shim = embed_bundle(shim, read_regular(bundle_path, RAM_IMAGE_BYTES), read_regular(manager_path, 16 << 20))
     standalone_kernel = compose_standalone(stage0, meta_pos, shim, board)
-    payload = write_v2_boot(standalone_kernel, b'', dtb, b'', uefi['version'], uefi['addresses'])
-    if bundle_path:
+    if board['device_tree']:
+        payload = write_v2_boot(standalone_kernel, b'', dtb, b'', uefi['version'], uefi['addresses'])
+    else:
+        payload = write_v4_boot(standalone_kernel)
+    if ram:
         need(len(payload) <= RAM_IMAGE_BYTES, f'RAM image ({len(payload)} bytes) exceeds {RAM_IMAGE_BYTES} bytes')
         write_file(payload, output_path)
         return output_path
@@ -903,6 +951,7 @@ def main(argv=None):
     parser.add_argument('--avbtool', type=Path, default=DEFAULT_AVBTOOL, help='avbtool.py (default: %(default)s)')
     parser.add_argument('--bundle', type=Path, help='--no-android: embed this BOOT.BIN for a development RAM image')
     parser.add_argument('--boot-manager', type=Path, help='with --bundle: the UniXNU.efi that boots it')
+    parser.add_argument('--ram', action='store_true', help='--no-android: a RAM image of a --uefi that carries its bundle')
     parser.add_argument('-o', '--output', type=Path, required=True, help='boot.img path to write')
     args = parser.parse_args(argv)
 
@@ -919,6 +968,7 @@ def main(argv=None):
             avbtool_path=args.avbtool,
             bundle_path=args.bundle,
             manager_path=args.boot_manager,
+            ram=args.ram,
         )
         digest = sha256_hex(Path(out).read_bytes())
         print(f'{digest}  {out}')

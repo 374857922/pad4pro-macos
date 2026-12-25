@@ -46,12 +46,12 @@ OBJECTS = {
 # Optional methods that are left out. A client that asks respondsToSelector: takes its other way, which a refusal would keep it from, and
 # no framework of the desktop sends one of these to a driver's object without asking: only wrappers, which pass on what they are sent.
 UNANSWERED = {
-    # Resource groups, fixed addresses, captures, OpenGL, and shaders from compiled graphs.
+    # Resource groups, fixed addresses, captures, and shaders from compiled graphs.
     'AdrenoDevice': """
-        getSurfaceMode:width:height:forId: indirectArgumentBufferDecodingData isSystemDefaultDevice
+        indirectArgumentBufferDecodingData isSystemDefaultDevice
         mapShaderSampleBufferWithBuffer:capacity:size: newBufferWithBytes:length:options:gpuAddress:
         newBufferWithBytesNoCopy:length:options:gpuAddress:deallocator: newBufferWithDescriptor: newBufferWithLength:options:gpuAddress:
-        newGLDrawable newIndirectArgumentEncoderWithArguments: newLibraryWithCIFiltersForComputePipeline:imageFilterFunctionInfo:error:
+        newIndirectArgumentEncoderWithArguments: newLibraryWithCIFiltersForComputePipeline:imageFilterFunctionInfo:error:
         newLibraryWithGraphs:functions:error: newLibraryWithGraphsSPI:functions:error: newMotionEstimationPipelineWithDescriptor:
         newRenderPipelineStateWithTileDescriptor:completionHandler: newRenderPipelineStateWithTileDescriptor:error:
         newResourceGroupFromResources:count: newTextureLayoutWithDescriptor:isHeapOrBufferBacked: reserveGPUAddressRange:

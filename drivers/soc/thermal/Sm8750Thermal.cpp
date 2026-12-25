@@ -23,7 +23,7 @@
 #include <Sm8750Bandwidth.h>
 #include "Scmi.h"
 #include "PmicAdc.h"
-#include "ErhaiThermalConnectors.h"   // generated from boards/erhai/board.toml [thermal] (board-header.py)
+#include "ErhaiThermalConnectors.h"   // generated from board.toml [thermal] (board-header.py)
 #include "Governor.h"
 #include "ThermalEnvelope.h"
 using namespace sm8750thermal;
@@ -173,6 +173,7 @@ extern "C" int sm8750_thermal_connector(const char *name, int32_t *milliC, uint6
     return -2;
 }
 extern "C" void sm8750_cpu_input_boost(void) { boostInputNow(); }
+extern "C" void sm8750_cpu_storage_boost(bool busy) { boostStorage(busy); }
 
 class Sm8750Thermal : public IOService {
     OSDeclareDefaultStructors(Sm8750Thermal)

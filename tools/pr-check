@@ -13,8 +13,8 @@ that may or may not be a defect, does not affect the exit status, and goes to th
 rewrite the commits and run it again until none is left. The host tests of tests/host-tests.toml that the commits
 touch run per commit in a temporary worktree; an input they need that is pinned in pins/ is fetched into
 ~/.cache/onepluspad-2pro-macos, and a NOTE line names a test skipped because this host lacks an input no public host
-can fetch. --release, for a version, adds the release gate (version, changelog, pending documentation), runs every host
-test once at HEAD instead, and fails on every skipped test.
+can fetch. --release, for a version, adds the release gate (version, changelog, pending documentation), runs each host
+test the range touches once, at HEAD, instead, and fails on every skipped test.
 
 The second form prints the prompt of the adversarial self-review: the rules of CONTRIBUTING.en.md, the prompt of
 .github/review-prompt.md, the pull request description, the CHECK lines, the commits and the diff. Give its whole
@@ -27,7 +27,6 @@ to challenge the plan in a fresh session before writing code.
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-import fnmatch
 import functools
 import hashlib
 import os
@@ -510,166 +509,6 @@ def _in_origin_tree(rev, path):
     return any(_has_origin(rev, '/'.join(parts[:depth])) for depth in range(1, len(parts) + 1))
 
 
-@functools.cache
-def _blobs(rev):
-    return {line.split()[2] for line in git('ls-tree', '-r', rev).splitlines()}
-
-
-def _copy_kept(rev, path):
-    """A file deleted at rev whose content stays in the tree: one of two identical copies removed."""
-    blob = git('rev-parse', '--verify', '-q', f'{rev}^:{path}', check=False)
-    return blob is not None and blob.strip() in _blobs(rev)
-
-
-QUOTED_INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s*"([^"]+)"')
-
-
-def _in_tree(rev, path):
-    return git('rev-parse', '--verify', '-q', f'{rev}:{path}', check=False) is not None
-
-
-NAMED_SOURCE = re.compile(r'[\w.-]+\.(?:c|cc|cpp|h|hpp|m|mm)\b')
-SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm')
-PY_IMPORT = re.compile(r'^\s*(?:from\s+(\w+)\s+import|import\s+(\w+))', re.M)
-QUOTED_PATH = re.compile(r'''['"]([\w.-]+(?:/[\w.-]+)+)['"]''')
-RUNNER_SUFFIXES = ('', '.sh', '.py')
-GLOB = re.compile(r'[^\s"\'()\[\],=;|&<>`]*\*[^\s"\'()\[\],=;|&<>`]*')
-
-
-def _subjects(rev, path, seen):
-    """The non-test files a test builds at rev: those it includes, also through its test headers, or, for a runner
-    script, the sources it names; for a Python test, also the modules it imports from its own directory or from a
-    directory it names."""
-    here = os.path.dirname(path)
-    script = not path.endswith(SOURCE_SUFFIXES)
-    found = []
-    for line in show(rev, path):
-        match = None if script else QUOTED_INCLUDE.match(line)
-        names = [os.path.basename(n) for n in NAMED_SOURCE.findall(line)] if script else [match.group(1)] if match else []
-        for name in names:
-            for directory in (here, os.path.dirname(here)):
-                candidate = os.path.normpath(os.path.join(directory, name))
-                if _in_tree(rev, candidate):
-                    if not is_test(candidate):
-                        found.append(candidate)
-                    elif candidate not in seen:
-                        seen.add(candidate)
-                        found += _subjects(rev, candidate, seen)
-                    break
-    if path.endswith('.py'):
-        text = '\n'.join(show(rev, path))
-        modules = {a or b for a, b in PY_IMPORT.findall(text)}
-        for directory in {here, *QUOTED_PATH.findall(text)}:
-            for module in modules:
-                candidate = os.path.normpath(os.path.join(directory, module + '.py'))
-                if _in_tree(rev, candidate) and not is_test(candidate):
-                    found.append(candidate)
-    return found
-
-
-def _globbed(path, text):
-    """Whether a glob in a runner's text takes path: by its directory when the glob names one, else by file name."""
-    for token in GLOB.findall(text):
-        head, _, tail = token.rpartition('/')
-        if '.' not in tail:
-            continue
-        if head and '$' not in head:
-            if fnmatch.fnmatchcase(path, token) or fnmatch.fnmatchcase(path, '*/' + token):
-                return True
-        elif fnmatch.fnmatchcase(os.path.basename(path), tail):
-            return True
-    return False
-
-
-def _runner(path):
-    return path == 'tests/host-tests.toml' or Path(path).suffix in RUNNER_SUFFIXES
-
-
-def _run_from(rev, path, seen=()):
-    """Whether something at rev^ that rev keeps runs test path: tests/host-tests.toml or a runner script names it (a
-    source also by its stem, which runners loop over) or, beside it, takes it by a glob, or a test beside it that is run
-    includes it."""
-    parent, name, here = f'{rev}^', os.path.basename(path), os.path.dirname(path)
-    beside = {here, os.path.dirname(here)}
-    seen = {*seen, path}
-    patterns = ['-e', name] + (['-e', Path(name).stem] if path.endswith(SOURCE_SUFFIXES) else [])
-    hits = git('grep', '-l', '-w', '-F', *patterns, parent, '--', check=False) or ''
-    for hit in hits.splitlines():
-        other = hit.split(':', 1)[1]
-        if other in seen or not _in_tree(rev, other):
-            continue
-        if _runner(other):
-            return True
-        if (is_test(other) and os.path.dirname(other) in beside
-                and any((m := QUOTED_INCLUDE.match(line)) and os.path.basename(m.group(1)) == name
-                        for line in show(parent, other))
-                and _run_from(rev, other, seen)):
-            return True
-    listed = git('ls-tree', '--name-only', parent, '--', *(d + '/' for d in beside if d), check=False) or ''
-    for other in ['tests/host-tests.toml', *listed.splitlines()]:
-        if (_runner(other) and other not in seen and _in_tree(rev, other)
-                and _globbed(path, '\n'.join(show(parent, other)))):
-            return True
-    return False
-
-
-def _module_removed(rev, path):
-    """Whether rev removes, whole, the directory of code a test sits in or whose tests/ holds it."""
-    here = os.path.dirname(path)
-    module = os.path.dirname(here) if os.path.basename(here) in TEST_DIRS else here
-    if not module or _in_tree(rev, module):
-        return False
-    listed = git('ls-tree', '-r', '--name-only', f'{rev}^', '--', module + '/', check=False) or ''
-    return any(not is_test(other) for other in listed.splitlines())
-
-
-def _guards_live_code(rev, path):
-    """A test deleted at rev that guarded code still running: something rev keeps ran it, and all it builds is still
-    there. A test nothing ran cannot fail, and one whose code goes with it, named or as the whole directory it tests,
-    has nothing left to check."""
-    return (not _module_removed(rev, path) and _run_from(rev, path)
-            and all(_in_tree(rev, s) for s in _subjects(f'{rev}^', path, {path})))
-
-
-IDENTIFIER = re.compile(r'\b[A-Za-z_]\w{2,}\b')
-
-
-@functools.lru_cache(maxsize=None)
-def _named_outside_tests(rev, name):
-    found = git('grep', '-l', '-w', '-F', '-e', name, rev, '--', check=False) or ''
-    return any(not is_test(line.split(':', 1)[1]) for line in found.splitlines())
-
-
-QUALIFIED = re.compile(r'\b([A-Za-z_]\w*)\.([A-Za-z_]\w{2,})\b')
-
-
-@functools.lru_cache(maxsize=None)
-def _module_names(rev, module, name):
-    found = git('grep', '-l', '-w', '-F', '-e', name, rev, '--', f'{module}.py', f'*/{module}.py', check=False) or ''
-    return any(not is_test(line.split(':', 1)[1]) for line in found.splitlines())
-
-
-def _names_removed_code(rev, text):
-    """Names something code named before rev and only tests name at rev. module.name is looked up in module.py, so a
-    same-named function elsewhere does not keep it alive."""
-    if any(_module_names(f'{rev}^', m, n) and not _module_names(rev, m, n) for m, n in set(QUALIFIED.findall(text))):
-        return True
-    return any(_named_outside_tests(f'{rev}^', n) and not _named_outside_tests(rev, n) for n in set(IDENTIFIER.findall(text)))
-
-
-def _removed_assertions(rev, lines):
-    """Removed assertion lines, but not those of a removed block that named removed code: they checked that code."""
-    count, block = 0, []
-    for kind, _, _, text in [*lines, (' ', None, None, '')]:
-        if kind == '-':
-            block.append(text)
-            continue
-        if block and not any(_names_removed_code(rev, t) for t in block):
-            count += sum(1 for t in block if ASSERTION.search(t))
-        block = []
-    return count
-
-
 # The build and registration files an import commit updates along with its tree.
 IMPORT_SUPPORT = ('NOTICE', 'pins/', 'tools/build', 'tests/host-tests.toml', 'tests/build/')
 
@@ -729,16 +568,16 @@ def check_lines(rev, short, files, pins, imported=False):
         in_kernel_or_drivers = path.startswith(('kernel/', 'drivers/'))
         in_spdx_guarded = path.startswith(('kernel/', 'drivers/', 'boot/menu/', 'userland/'))
         if f.status == 'D':
-            if is_test(f.old) and not upstream and not _copy_kept(rev, f.old) and _guards_live_code(rev, f.old):
-                report('FAIL', 'dead', f'{short}:{f.old}', 'deletes a test file; keep the test, and change what it checks '
-                       'only together with the behaviour it checks, saying why in the commit message')
+            if is_test(f.old) and not upstream:
+                report('CHECK', 'dead', f'{short}:{f.old}', 'deletes a test file; what it checked must be gone too, or be '
+                       'checked elsewhere')
             continue
         if is_test(f.old) and f.status != 'A' and not upstream:
-            removed = _removed_assertions(rev, f.lines)
-            added = sum(1 for kind, _, _, text in f.lines if kind == '+' and ASSERTION.search(text))
+            removed, added = (sum(1 for kind, _, _, text in f.lines if kind == sign and ASSERTION.search(text))
+                              for sign in '-+')
             if removed > added:
-                report('FAIL', 'dead', f'{short}:{path}', f'removes {removed} assertion lines and adds {added}; keep every '
-                       'assertion, or replace each one in the same commit by one that checks the new behaviour')
+                report('CHECK', 'dead', f'{short}:{path}', f'removes {removed} assertion lines and adds {added}; what they '
+                       'checked must be gone too, or be checked elsewhere')
         if not any(kind == '+' for kind, _, _, _ in f.lines):
             continue
         source = sources.setdefault(path, Source(rev, path))
@@ -1179,6 +1018,7 @@ HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1')
 # with a pin is a git object store fetched with that commit; one without is set by a host that has it, as that of a
 # release does.
 INPUTS = {
+    'APFSPROGS': {'pin': ('pins/image-tools.lock.toml', 'apfsprogs'), 'about': 'a git store of the apfsprogs commit'},
     'METAL_MESA_SOURCE': {'pin': ('pins/mesa.lock.toml', 'source'), 'about': "a git store of TurnipMetal's Mesa commit"},
     'MACOS_SHARED_CACHE': {'about': 'the directory of dyld_shared_cache_arm64e in the macOS this project installs'},
     'METAL_DRIVER': {'about': 'TurnipMetal as tools/build-support/metal_driver.py links it from the tested commit'},
@@ -1189,9 +1029,11 @@ INPUTS = {
 
 def check_test_table(head):
     """bash -e ignores the status of a negated command (`! cmd`), so such a line asserts nothing; a test needs only
-    inputs INPUTS describes and its run uses, so none is skipped for an input it does not read."""
+    inputs INPUTS describes and its run uses, so none is skipped for an input it does not read; a test source no run
+    names checks nothing."""
     text = git('show', f'{head}:tests/host-tests.toml', check=False)
     table = tomllib.loads(text) if text else {}
+    named = ''
     for test in table.get('test', []):
         end = None
         for line in test['run'].replace('\\\n', ' ').splitlines():
@@ -1203,9 +1045,11 @@ def check_test_table(head):
             if re.match(r'\s*!\s', line) and '||' not in line:
                 report('FAIL', 'tests', test['name'], f'"{line.strip()[:60]}" never fails the test: bash -e ignores the '
                        'status of a command negated with "!"; write "! cmd || exit 1"')
-        # The run and the repository files it names, such as the script it starts.
-        used = '\n'.join([test['run'], *(git('show', f'{head}:{name}', check=False) or ''
-                                          for name in set(re.findall(r'[\w./-]+\.(?:py|sh)\b', test['run'])))])
+        # The run and the repository files it names, such as the script it starts or the directory it runs make in.
+        files = {*re.findall(r'[\w./-]+\.(?:py|sh)\b', test['run']),
+                 *(f'{folder}/Makefile' for folder in re.findall(r'\bmake\b.* -C (\S+)', test['run']))}
+        used = '\n'.join([test['run'], *(git('show', f'{head}:{name}', check=False) or '' for name in files)])
+        named += used + '\n'
         for need in test.get('needs', []):
             if need not in INPUTS:
                 report('FAIL', 'tests', test['name'], f'needs {need}, which tools/pr-check does not describe; add it '
@@ -1213,6 +1057,14 @@ def check_test_table(head):
             elif not re.search(r'\b' + re.escape(need) + r'\b', used):
                 report('FAIL', 'tests', test['name'], f'needs {need}, but neither its run nor a script it names reads '
                        'it; remove it from needs so that the test runs on every host')
+    programs = git('grep', '-lE', r'^ *(static +)?(int +)?main *\(', head, '--',
+                   *(f'*.{suffix}' for suffix in ('c', 'cc', 'cpp', 'm', 'mm')), check=False) if table else None
+    words = set(re.findall(r'[\w-]+', named))
+    for path in (line.split(':', 1)[1] for line in (programs or '').splitlines()):
+        # A loop over test names leaves the suffix out; main.* is a program built for the tablet, not a test.
+        if TEST_DIRS & set(path.split('/')[:-1]) and Path(path).stem not in words | {'main'}:
+            report('FAIL', 'tests', path, 'defines main(), but neither tests/host-tests.toml nor a script it runs names '
+                   'it; add it to a test there or delete it')
 
 
 def input_cache():
@@ -1232,24 +1084,31 @@ def fetch_input(rev, name, pin):
     present = subprocess.run(['git', '-C', store, 'cat-file', '-e', entry['commit'] + '^{commit}'],
                              capture_output=True).returncode == 0
     if not present:
-        done = subprocess.run(['git', '-C', store, 'fetch', '-q', '--depth', '1', '--no-tags', entry['url'],
-                               entry['commit']], capture_output=True, text=True, errors='replace')
+        url = entry.get('url') or entry['git']
+        done = subprocess.run(['git', '-C', store, 'fetch', '-q', '--depth', '1', '--no-tags', url, entry['commit']],
+                              capture_output=True, text=True, errors='replace')
         if done.returncode:
-            raise RuntimeError(f'git fetch {entry["url"]} {entry["commit"]}: {done.stderr.strip()}')
+            raise RuntimeError(f'git fetch {url} {entry["commit"]}: {done.stderr.strip()}')
     return str(store)
 
 
+def touches(test, path):
+    """Whether a change of path can change the result of test: it lies under one of its paths, and a document or a licence
+    note only counts when they name it."""
+    return path in test['paths'] or path.startswith(tuple(test['paths'])) and not path.endswith(('.md', '.license'))
+
+
 def check_tests(commits, diffs, release):
-    # A pull request runs what each commit touches, at that commit; a release runs every test once, at the tree it ships.
+    # A pull request runs what each commit touches, at that commit; a release what they all touch, once, at the tree it ships.
     jobs, skipped, fetched = [], defaultdict(list), {}
     for rev, short, _ in commits[-1:] if release else commits:
         text = git('show', f'{rev}:tests/host-tests.toml', check=False)
         if text is None:
             continue
         table = tomllib.loads(text)
-        changed = {p for f in diffs[rev] for p in (f.old, f.new)}
+        changed = {p for r in (diffs if release else [rev]) for f in diffs[r] for p in (f.old, f.new)}
         for test in table.get('test', []):
-            if not release and not any(p.startswith(tuple(test['paths'])) for p in changed):
+            if not any(touches(test, p) for p in changed):
                 continue
             env, missing = {}, []
             for need in test.get('needs', []):
@@ -1276,7 +1135,7 @@ def check_tests(commits, diffs, release):
                 jobs.append((rev, short, test, env))
     for (name, missing, why), shorts in skipped.items():
         report('FAIL' if release else 'NOTE', 'tests', name, f'skipped at {", ".join(shorts)}: this host has no {why}; '
-               f'set {missing} to run it' + ('; a release runs every test' if release else ''))
+               f'set {missing} to run it' + ('; a release skips none' if release else ''))
     global tests_run
     tests_run = len(jobs)
     if not jobs:

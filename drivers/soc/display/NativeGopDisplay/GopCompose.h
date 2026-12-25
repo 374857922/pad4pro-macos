@@ -856,9 +856,11 @@ struct Pipeline {
     return true;
   }
   // A refresh asked for out of the countdown (a thumbnail that is due on a static screen): it always runs, over the whole panel.
-  bool forcedRefreshJob(Job *job)
+  bool forcedRefreshJob(Job *job) { return !pending && currentJob(job); }
+  // The state of the moment once more, whatever waits: an output that has just started shows nothing of it.
+  bool currentJob(Job *job)
   {
-    if (pending || !layers.surface[0]) return false;
+    if (!layers.surface[0]) return false;
     *job = Job();
     job->kind = Job::kFull;
     job->refresh = true;

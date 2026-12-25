@@ -26,6 +26,7 @@ import io
 import json
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import sys
 import tarfile
 import tempfile
@@ -36,7 +37,7 @@ from packed_ramdisk import pack
 import seed_settings as seed
 import system_disk
 
-BOARD = tomllib.loads((HERE.parent / 'boards/erhai/board.toml').read_text())
+BOARD = runpy.run_path(str(HERE.parent / 'tools/board.py'))['CONFIG']
 # The kernel mounts Data and Preboot by these UUIDs (Data: kern_exec.c XNU_OWNER_DATA_VOLUME_UUID; Preboot: the board's
 # /chosen/owner-preboot-uuid) and the project image by its own.
 UUID = {'Data': '8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6', 'Preboot': BOARD['adt']['chosen']['string']['owner-preboot-uuid'],
@@ -131,7 +132,7 @@ def original_settings(tools, os_image, tmp):
     """OS_IMAGE: Apple's OS container, an image path or a container window (volume_job)."""
     archive = tmp / 'originals.tar'
     empty(archive, 16 << 20)
-    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED, seed.SETUP)))
+    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED)))
     script = f'''cd System/Library/Templates/Data
 set --
 for path in {sources} {q(seed.TEMPLATE)}/*/{q(seed.GLOBAL)}; do

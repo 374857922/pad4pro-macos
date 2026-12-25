@@ -117,6 +117,7 @@ private:
     // stage_io.cpp
     void assignArguments();
     Value argument(const Input &);
+    std::optional<unsigned> varying(const Item &);
     nir_def *patchInput(unsigned lane);
     Value slots(const Input &, llvm::Type *, unsigned index);
     uint32_t recordOffset(const Input &, unsigned index);

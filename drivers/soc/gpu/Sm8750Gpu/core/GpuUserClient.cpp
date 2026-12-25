@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "GpuUserClient.h"
 #include "Adreno830Status.h"
+#include "AppleARMIODevice.h"
 #include "GpuSurfaceCache.h"
 #include "NativeAdrenoPciIdentity.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -21,6 +22,7 @@ const char *cs_identity_get(proc_t);
 }
 /* IOSurface.kext's exported members, called with the object first. */
 OSObject *surfaceLookUp(OSObject *root,uint32_t id,task_t) __asm("__ZN13IOSurfaceRoot13lookupSurfaceEjP4task");
+IOReturn surfacePort(OSObject *root,task_t,OSObject *surface,uint32_t *name) __asm("__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj");
 IOMemoryDescriptor *surfaceMemory(const OSObject *) __asm("__ZNK9IOSurface19getMemoryDescriptorEv");
 uint64_t surfaceOffset(const OSObject *) __asm("__ZNK9IOSurface14getAllocOffsetEv");
 uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv");
@@ -39,16 +41,7 @@ bool callerIsRenderServer()
 
 bool findSurface(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes)
 {
-    IOService *root=__atomic_load_n(&gSurfaceRoot,__ATOMIC_ACQUIRE);
-    if(!root) {
-        OSDictionary *match=IOService::nameMatching("IOSurfaceRoot");
-        root=match?IOService::copyMatchingService(match):nullptr;
-        if(match)match->release();
-        if(!root || !root->metaCast("IOSurfaceRoot")) {OSSafeReleaseNULL(root);return false;}
-        IOService *none=nullptr;
-        if(!__atomic_compare_exchange_n(&gSurfaceRoot,&none,root,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {root->release();root=none;}
-    }
-    OSObject *found=surfaceLookUp(root,id,static_cast<task_t>(task));
+    OSObject *found=GpuSurfaceLookUp(static_cast<task_t>(task),id);
     if(!found)return false;
     *memory=surfaceMemory(found);*offset=surfaceOffset(found);*bytes=surfaceBytes(found);
     if(!*memory || !*bytes) {found->release();return false;}
@@ -63,6 +56,29 @@ IOMemoryMap *mapIn(IOMemoryDescriptor *memory,void *task,bool cached,uint64_t *a
 }
 void unmap(IOMemoryMap *map) {map->release();}
 void pageDone(void *page) {static_cast<IOBufferMemoryDescriptor *>(page)->release();}
+}
+
+static OSObject *surfaceRoot()
+{
+    IOService *root=__atomic_load_n(&gSurfaceRoot,__ATOMIC_ACQUIRE);
+    if(root)return root;
+    OSDictionary *match=IOService::nameMatching("IOSurfaceRoot");
+    root=match?IOService::copyMatchingService(match):nullptr;
+    if(match)match->release();
+    if(!root || !root->metaCast("IOSurfaceRoot")) {OSSafeReleaseNULL(root);return nullptr;}
+    IOService *none=nullptr;
+    if(!__atomic_compare_exchange_n(&gSurfaceRoot,&none,root,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {root->release();root=none;}
+    return root;
+}
+OSObject *GpuSurfaceLookUp(task_t task,uint32_t id)
+{
+    OSObject *root=surfaceRoot();
+    return root?surfaceLookUp(root,id,task):nullptr;
+}
+IOReturn GpuSurfacePort(task_t task,OSObject *surface,uint32_t *name)
+{
+    OSObject *root=surfaceRoot();
+    return root?surfacePort(root,task,surface,name):kIOReturnNotReady;
 }
 
 /* An event on its way to another task: what the send right names. */
@@ -141,7 +157,8 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
     static const struct {uint16_t in,out;} sizes[GpuMethodCount]={
         {0,sizeof(GpuInfo)},{sizeof(GpuBoCreate),sizeof(GpuBoCreated)},{sizeof(GpuBoState),sizeof(GpuBoState)},{0,sizeof(GpuQueueCreated)},
         {sizeof(GpuEventCreate),sizeof(GpuEventCreated)},{sizeof(GpuHandle),sizeof(GpuPort)},{sizeof(GpuPoint),0},
-        {Arrays,sizeof(GpuSubmitted)},{Arrays,0},{sizeof(GpuHandle),0}};
+        {Arrays,sizeof(GpuSubmitted)},{Arrays,0},{sizeof(GpuHandle),0},{sizeof(GpuWindow),sizeof(GpuWindow)},
+        {sizeof(GpuWindowImage),sizeof(GpuWindowImage)}};
     if(method>=GpuMethodCount)return kIOReturnUnsupported;
     if((sizes[method].in!=Arrays && in_bytes!=sizes[method].in) || out_bytes!=sizes[method].out)return kIOReturnBadArgument;
     const auto request=[in]<class T>(T *v) {memcpy(v,in,sizeof *v);};
@@ -207,6 +224,18 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
         return status?status:reply(submitted);
     }
     case GpuMethodWait: return gDevice->wait(connection_,in,in_bytes);
+    case GpuMethodWindow: {
+        GpuWindow window;
+        request(&window);
+        status=GpuFindWindow(task_,&window);
+        return status?status:reply(window);
+    }
+    case GpuMethodWindowImage: {
+        GpuWindowImage image;
+        request(&image);
+        status=GpuSetWindowImage(task_,&image);
+        return status?status:reply(image);
+    }
     default: {
         GpuHandle object;
         request(&object);
@@ -219,6 +248,7 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
 {
     *handler=nullptr;
     if(!gDevice)return kIOReturnNotReady;
+    if(type==GpuWindowOpenType)return GpuNewWindowClient(provider,task,security,properties,handler);
     if(type!=GpuOpenType)return kIOReturnUnsupported;
     auto *client=new AGXDeviceUserClient;
     if(!client)return kIOReturnNoMemory;
@@ -234,14 +264,15 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
     return kIOReturnSuccess;
 }
 
-/* What the accelerator (AGXAccelerator, the board's) matches on. */
-class NativeAdrenoGpuPublished final : public IOService {
+/* What the accelerator (AGXAccelerator, the board's) matches on. An Apple GPU is an AppleARMIODevice of the type "sgx", and
+ * Unreal Engine looks for one as that. */
+class NativeAdrenoGpuPublished final : public AppleARMIODevice {
     OSDeclareFinalStructors(NativeAdrenoGpuPublished)
 public:
     IOReturn newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **handler) APPLE_KEXT_OVERRIDE
     {return GpuNewUserClient(this,task,security,type,properties,handler);}
 };
-OSDefineMetaClassAndFinalStructors(NativeAdrenoGpuPublished,IOService)
+OSDefineMetaClassAndFinalStructors(NativeAdrenoGpuPublished,AppleARMIODevice)
 
 static void setBytes(const char *key,const void *bytes,unsigned count)
 {
@@ -250,7 +281,7 @@ static void setBytes(const char *key,const void *bytes,unsigned count)
 IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
 {
     auto *service=new NativeAdrenoGpuPublished;
-    if(!service || !service->init() || !service->attach(IOService::getPlatform())) {OSSafeReleaseNULL(service);return kIOReturnNoMemory;}
+    if(!GpuWindowsStart() || !service || !service->init() || !service->attach(IOService::getPlatform())) {OSSafeReleaseNULL(service);return kIOReturnNoMemory;}
     service->setName("NativeAdrenoGpu");
     GpuSurfaceCachesStart(device,service,&config.services);
     config.services.surface=findSurface;
@@ -261,6 +292,7 @@ IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
     const NativeAdrenoPciBytes vendor=NativeAdrenoPciLe32(NativeAdrenoPciVendorQualcomm),chip=NativeAdrenoPciLe32(config.info.chip_id);
     setBytes(NativeAdrenoPciVendorKey,vendor.b,sizeof vendor.b);
     setBytes(NativeAdrenoPciDeviceKey,chip.b,sizeof chip.b);
+    setBytes("device_type","sgx",sizeof "sgx");
     __atomic_store_n(&gDevice,device,__ATOMIC_RELEASE);
     service->registerService();
     return kIOReturnSuccess;

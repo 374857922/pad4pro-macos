@@ -162,11 +162,12 @@ nir_def *Translator::address(const llvm::GEPOperator &gep) {
     ++it;
     for (auto end = llvm::gep_type_end(gep); it != end; ++it) {
         auto *k = dyn_cast<llvm::ConstantInt>(it.getOperand());
+        const bool vector = glsl_type_is_vector(d->type), counted = vector || glsl_type_is_array(d->type);
         if (it.isStruct()) d = nir_build_deref_struct(&b, d, k->getZExtValue());
-        else if (k && glsl_type_is_array(d->type) && k->getZExtValue() >= glsl_get_length(d->type)) {
-            // Past the array's end, which NIR does not follow: only an address.
+        else if (k ? counted && k->getZExtValue() >= (vector ? glsl_get_vector_elements(d->type) : glsl_get_length(d->type)) : vector && !(d->modes & named)) {
+            // Past the end, which NIR does not follow: only an address. OpenGL names each float of a block as an element of its first vector.
             auto *g = glsl_get_array_element(d->type);
-            d = nir_build_deref_ptr_as_array(&b, nir_build_deref_cast(&b, &d->def, d->modes, g, it.getSequentialElementStride(layout)), index(k));
+            d = nir_build_deref_ptr_as_array(&b, nir_build_deref_cast(&b, &d->def, d->modes, g, it.getSequentialElementStride(layout)), index(it.getOperand()));
         } else d = nir_build_deref_array(&b, d, index(it.getOperand()));
     }
     return &d->def;
@@ -413,6 +414,33 @@ bool retryFloatAtomics(nir_builder *b, nir_intrinsic_instr *atomic, void *) {
     return true;
 }
 
+bool reachesScratchByIndex(nir_shader *shader) {
+    nir_foreach_function_impl(impl, shader) nir_foreach_block(block, impl) nir_foreach_instr(i, block) {
+        if (i->type != nir_instr_type_intrinsic) continue;
+        auto *access = nir_instr_as_intrinsic(i);
+        if (access->intrinsic == nir_intrinsic_load_scratch && !nir_src_is_const(access->src[0])) return true;
+        if (access->intrinsic == nir_intrinsic_store_scratch && !nir_src_is_const(access->src[1])) return true;
+    }
+    return false;
+}
+
+// Metal's front end leaves loops over the bytes of a variable, to clear the padding of a structure for one, for its back end to unroll.
+// With them gone the places in scratch memory are known, and what is there fits in registers after all.
+void leaveScratch(nir_shader *shader) {
+    bool progress;
+    do {
+        progress = false;
+        NIR_PASS(progress, shader, nir_opt_copy_prop);
+        NIR_PASS(progress, shader, nir_opt_dce);
+        NIR_PASS(progress, shader, nir_opt_dead_cf);
+        NIR_PASS(progress, shader, nir_opt_cse);
+        NIR_PASS(progress, shader, nir_opt_algebraic);
+        NIR_PASS(progress, shader, nir_opt_constant_folding);
+        NIR_PASS(progress, shader, nir_opt_loop_unroll);
+    } while (progress);
+    if (!reachesScratchByIndex(shader)) NIR_PASS(_, shader, nir_lower_scratch_to_var);
+}
+
 // Where the variables start, for none to be at zero, the null pointer. Threadgroup memory has nothing to spare for that: a function may
 // declare all that the GPU has.
 unsigned firstOffset(nir_shader *shader, nir_variable_mode mode) {
@@ -473,6 +501,7 @@ void Translator::lowerMemory() {
     shader->scratch_size = firstOffset(shader, nir_var_shader_temp);
     NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_shader_temp, layoutOf);
     NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_shader_temp, nir_address_format_32bit_offset);
+    if (shader->scratch_size) leaveScratch(shader);
     if (entry.stage == shader::Stage::Compute) {
         NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_mem_shared, layoutOf);
         stage.threadgroupBytes = align(shader->info.shared_size, 16);

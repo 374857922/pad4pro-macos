@@ -522,7 +522,9 @@ public:
             continue;
           if (type == 0x06000001 || type == 0x06000002 || type == 0x06000004) {
             frameError = true;
-            fail(kErrHfi, type, flags, port, p[5], b[2]);
+            // Corrupt data and an overflow are about one picture (iris_hfi_gen2_response.c:208-215): the stream goes on.
+            if (type == 0x06000001 || !streaming)
+              fail(kErrHfi, type, flags, port, p[5], b[2]);
           }
           if (type == 0x06000006) {
             if (!drainSent)
@@ -762,13 +764,24 @@ public:
     const bool isAvc = !layout.general || layout.codec == caps::CodecId::Avc;
     const bool isVp9OrAv1 = layout.general && (layout.codec == caps::CodecId::Vp9 || layout.codec == caps::CodecId::Av1);
     const bool noShow = streaming && !isAvc && (picture & hfi::kHfiPictureNoshow);
+    if (streaming && !cleanup && frameError && !(isVp9OrAv1 && noShow) && !(v[10] & 0x10000000)) {
+      // An unusable picture (V4L2_BUF_FLAG_ERROR in iris_hfi_gen2_response.c:113): the frame completes without an image.
+      const uint64_t returnedToken = uint64_t(v[8]) | (uint64_t(v[9]) << 32);
+      if (!rawStarted || v[6] || b->readonly || outputCount == stream::Credits || !ledger.picture(returnedToken, b->index)) {
+        fail(kErrHfi, Buffers, p[2], p[4], p[5], header); return;
+      }
+      outputs[(outputHead + outputCount) % stream::Credits] = {returnedToken, b->index, 0, b->extSlot};
+      ++outputCount; ++r.decoded;
+      deadline = o.hw.nowUs() + 5000000;
+      return;
+    }
     if (!v[7] && !noShow) {
       if (v[10] & 0x10000000)
         return;
       if (streaming && !cleanup) {
         const uint64_t returnedToken = uint64_t(v[8]) | (uint64_t(v[9]) << 32);
         const auto *rec = ledger.find(returnedToken);
-        if (!rawStarted || v[6] || b->readonly || frameError) {
+        if (!rawStarted || v[6] || b->readonly) {
           fail(kErrHfi, Buffers, p[2], p[4], p[5], header); return;
         }
         if (isVp9OrAv1 && rec && (rec->flags & stream::kFlagNoShow)) {
@@ -794,7 +807,7 @@ public:
       const uint64_t returnedToken = uint64_t(v[8]) | (uint64_t(v[9]) << 32);
       if (isVp9OrAv1 && noShow) {
         const auto *rec = ledger.find(returnedToken);
-        if (!rawStarted || v[6] || b->readonly || frameError || !rec) {
+        if (!rawStarted || v[6] || b->readonly || !rec) {
           fail(kErrHfi, Buffers, p[2], p[4], p[5], header); return;
         }
         if (rec->flags & stream::kFlagNoShow) {

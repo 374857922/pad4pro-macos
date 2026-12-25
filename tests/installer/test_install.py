@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import zlib
@@ -55,6 +56,7 @@ from layout import (  # noqa: E402
     validate,
 )
 from sparse import MAGIC, logical_size, zero_image  # noqa: E402
+from transport import LocalSerial  # noqa: E402
 sys.path.insert(0, str(REPO / 'image'))
 import root_inputs  # noqa: E402
 
@@ -80,11 +82,11 @@ AUX_BYTES = 5 * 4096
 
 def mark_boot(app):
     """The command that marks boot_a in the GPT, with the ESP it keeps the sectors on."""
-    return f'python3 {main.boot_slot.TOOL} /dev/sda{app.channel.table.part("macos_esp").number}'
+    return f'python3 {main.boot_slot.TOOL} {CFG["disk"]}{app.channel.table.part("macos_esp").number}'
 
 
 def captured(table):
-    lines = [f'Disk /dev/sda: {table.sectors} sectors, 473.8 GiB',
+    lines = [f'Disk {CFG["disk"]}: {table.sectors} sectors, 473.8 GiB',
              'Sector size (logical/physical): 4096/4096 bytes',
              'Disk identifier (GUID): ' + table.guid,
              f'First usable sector is 6, last usable sector is {table.last}']
@@ -321,7 +323,7 @@ class FakeSerial:
             return json.dumps(self.version)
         if command == 'installer-device android-archive':
             if self.android_archive_fail:
-                raise RuntimeError('mount: mounting /dev/sda16 on /run/linux failed: Invalid argument')
+                raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
             return ''
         if command == 'installer-device sensors':
             if self.sensors_fail:
@@ -348,8 +350,14 @@ class FakeSerial:
         test = re.fullmatch(r'if \[ -f (\S+) \]; then echo present; fi', command)
         if test:
             return 'present' if test[1] in self.files else ''
-        for src, dst in re.findall(r'cp (\S+) (\S+)\.NEW && sync && mv \2\.NEW \2', command):
-            self.files[dst] = self.files[src]
+        for name, *paths in (shlex.split(simple) for simple in command.split(' && ')):
+            if name in ('cp', 'mv'):
+                self.files[paths[1]] = self.files[paths[0]] if name == 'cp' else self.files.pop(paths[0])
+            elif name == 'rm':
+                for path in paths[1:]:
+                    self.files.pop(path, None)
+        if command.startswith('cat '):
+            return self.files[command.removeprefix('cat ')].decode()
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
         elif command.startswith('sgdisk --set-alignment='):
@@ -375,8 +383,6 @@ class FakeSerial:
             return 'No problems found. 1230 free sectors available.'
         elif command.endswith('done < /run/blocks | sha256sum'):
             return FakeSystem.readback + '  -'
-        elif command.startswith('rm -f /run/esp/'):
-            self.files.pop(shlex.split(command)[2], None)
         elif command.startswith('sha256sum '):
             path = shlex.split(command)[1]
             name = path.removeprefix('/dev/disk/by-partlabel/')
@@ -411,26 +417,23 @@ class FakeSystem:
     def __init__(self, installer):
         if FakeSystem.refusal:
             raise ValueError(FakeSystem.refusal)
-        self.image = installer.file('disk') if 'disk' in installer.manifest['files'] else None
+        self.disk = installer.file('disk') if 'disk' in installer.manifest['files'] else None
         self.installed = {0: 'OLD-SYSTEM' if FakeSystem.changed else 'SYSTEM', 2: 'PREBOOT'}
-        self.new = {0: 'SYSTEM', 2: 'PREBOOT'} if self.image else None
+        self.new = {0: 'SYSTEM', 2: 'PREBOOT'}
         installer.blocks_read = 3
 
     def system(self, volumes):
         return volumes
 
     def differs(self):
-        return self.new is not None and self.installed != self.new
+        return self.installed != self.new
 
-    def replace(self, partition_bytes):
+    def replace(self):
         plan = dict(installed=self.installed, new=self.new, xid=(7, 8), metadata_blocks=2, data_blocks=3, freed_blocks=5,
                     preboot_writers=['linux-apfs'])
-
-        def write(destination):
-            for name in main.system_disk.UPDATE_IMAGES:
-                (destination / name).write_bytes(name.encode())
-            return dict(plan, bitmap_blocks=1, pages=5, check=([1, 2, 9], FakeSystem.written))
-        return plan, write
+        return plan, types.SimpleNamespace(STEPS=main.system_disk.StoreUpdate.STEPS, pages=5, bitmap=[1],
+                                           check=([1, 2, 9], FakeSystem.written),
+                                           image=lambda step, path, partition_bytes: path.write_bytes(step.encode()))
 
 
 class FakeFastboot:
@@ -672,6 +675,7 @@ class Acceptance(unittest.TestCase):
         splash_dtb = HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000)
         shim = make_arm64_image(b'bootshim', size=4096, image_size=4096, efi_stub=False)
         cls.uefi_esp_bytes = HOOK['write_v2_boot'](shim, b'', splash_dtb, b'', 0, (0xA8000000, 0, 0, 0))
+        cls.treeless_uefi_bytes = HOOK['write_v4_boot'](shim)
         cls.android_kernel = make_arm64_image(b'stock-android-kernel', size=8192)
         android_path = cls_dir / 'android_boot.img'
         HOOK['seal_boot_image'](
@@ -741,7 +745,7 @@ class Acceptance(unittest.TestCase):
         bundle.mkdir(parents=True, exist_ok=True)
         systems = LAYOUT_SYSTEMS[layout]
         roles = ['installer', 'disk', 'disk_header', 'esp', 'payload', 'version', 'stage0', 'uefi_esp', 'uni_xnu_efi',
-                 'unixnu_toml']
+                 'unixnu_toml', *main.SCAN_FILES]
         if 'linux' in systems:
             roles.append('ext4_dxe')
         files = {}
@@ -770,6 +774,7 @@ class Acceptance(unittest.TestCase):
             version='test-new',
             disk_bytes=disk_capacity_mib(layout, **sizes) * 1024 ** 2,
             store_bytes=macos_bytes(layout, **sizes),
+            macos='27.3 (26C62)',
             root_code_sha256='c' * 64,
             files=files,
         )
@@ -1726,7 +1731,7 @@ class Acceptance(unittest.TestCase):
                 elif case == 'identity':
                     app.channel.project_id = 'other'
                 elif case in ('layout', 'exit failure'):
-                    FakeSystem.refusal = 'the installed system disk is laid out otherwise than this one: install anew'
+                    FakeSystem.refusal = 'the installed system disk has no System and Preboot volume in slots [0, 2]: install anew'
                 else:
                     FakeSystem.refusal = None
                 if case == 'exit failure':
@@ -1904,6 +1909,125 @@ class Acceptance(unittest.TestCase):
         backup, = (timeout.work / 'update-backup').glob('*/boot_a.img')
         self.assertEqual(backup.read_bytes(), live_before)
 
+    def rehook_bundle(self, layout='android-macos'):
+        """A bundle whose board UEFI is not the installed one, with a RAM installer sealed as installer-build seals it."""
+        bundle, manifest = self.make_bundle(layout, self.root / 'bundle-rehook')
+        other_shim = make_arm64_image(b'other-bootshim', size=4096, image_size=4096, efi_stub=False)
+        (bundle / 'uefi_esp').write_bytes(HOOK['write_v2_boot'](
+            other_shim, b'', HOOK['ensure_splash_dtb'](FDT_12, 0xFC800000, 0x2B00000), b'', 0, (0xA8000000, 0, 0, 0)))
+        HOOK['seal_boot_image'](
+            HOOK['write_v2_boot'](make_arm64_image(b'installer'), b'', make_arm64_image(b'dtb'),
+                                  b'rdinit=/init ' + main.INSTALLER_MARK, 0, (0xA8000000, 0, 0, 0)),
+            BOOT_BYTES, None, AVBTOOL, bundle / 'installer')
+        (bundle / 'version').write_text(json.dumps(dict(version='test-new', root_code_sha256=manifest['root_code_sha256'])))
+        for role in ('uefi_esp', 'installer', 'version'):
+            data = (bundle / role).read_bytes()
+            manifest['files'][role].update(bytes=len(data), sha256=sha(data))
+        (bundle / 'install.json').write_text(json.dumps(manifest))
+        return bundle
+
+    def cut_update(self, bundle, name, at, part=0):
+        """An update cut off when PART of the image it writes to boot_a AT 'park' or 'write' is there, or as the trial starts."""
+        app = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        app.args.work = app.work = self.root / name
+        run, writes = app.fb.run, []
+
+        def cut(*args):
+            if args[0] == 'boot' and at == 'trial' and Path(args[1]).name == 'boot-target.img':
+                raise subprocess.CalledProcessError(1, 'fastboot')
+            if 'flash' in args and args[-2] == 'boot_a':
+                writes.append(args)
+                if len(writes) == dict(park=1, write=2).get(at):
+                    data, live = Path(args[-1]).read_bytes(), app.channel.live['boot_a']
+                    end = int(len(data) * part)
+                    app.channel.live['boot_a'] = data[:end] + live[end:]
+                    raise subprocess.CalledProcessError(1, 'fastboot')
+            return run(*args)
+
+        with patch.object(app.fb, 'run', cut), patch.object(main.time, 'strftime', return_value='20260101T000000Z'), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.run_app(app)
+        return app
+
+    def again(self, cut, bundle, work=None):
+        """The same update run again on the tablet CUT left."""
+        app = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        app.args.work = app.work = work or cut.work
+        app.channel.live, app.channel.files, app.channel.guard = dict(cut.channel.live), dict(cut.channel.files), cut.channel.guard
+        app.channel.version = json.loads(app.channel.files['/run/esp/EFI/DARWIN/VERSION'])
+        return app
+
+    @both_formats
+    def test_update_goes_on_after_it_was_cut_off_with_boot_a_in_hand(self):
+        bundle = self.rehook_bundle()
+        esp = '/run/esp/EFI/'
+        whole = self.app(action='update', apply=True, layout='android-macos', bundle=bundle)
+        installed = whole.channel.live['boot_a']
+        whole.args.work = whole.work = self.root / 'whole'
+        self.run_app(whole)
+        for at, part, goes_on in (('park', 0, False), ('park', .5, True), ('trial', 0, True), ('write', 0, True),
+                                  ('write', .5, True), ('write', 1, False)):
+            with self.subTest(at=at, part=part):
+                cut = self.cut_update(bundle, f'cut {at} {part}', at, part)
+                self.assertEqual(main.TRIAL_BOOT_ARGS in cut.channel.files[esp + 'UniXNU/unixnu.toml'].decode(), at == 'trial')
+                again = self.again(cut, bundle)
+                self.run_app(again)
+                self.assertEqual(again.channel.live['boot_a'], whole.channel.live['boot_a'])
+                for file, data in (('UniXNU/unixnu.toml', b'# customized unixnu.toml\n'),
+                                   ('DARWIN/BOOT.BIN', whole.file('payload').read_bytes()),
+                                   ('DARWIN/BOOT.PREV.BIN', b'old payload'), ('UniXNU/UniXNU.prev.efi', b'old unixnu efi')):
+                    self.assertEqual(again.channel.files[esp + file], data, file)
+                first = min((cut.work / 'update-backup').iterdir())
+                self.assertEqual((first / 'boot_a.img').read_bytes(), installed)
+                self.assertEqual((first / 'BOOT.BIN').read_bytes(), b'old payload')
+                self.assertEqual((first / 'unixnu.toml').read_bytes(), b'# customized unixnu.toml\n')
+                self.assertEqual(f'going on from {first}' in self.log.getvalue(), goes_on)
+                self.assertEqual(again.fb.trial_boots, part != 1)
+
+    @both_formats
+    def test_a_resumed_update_that_fails_puts_back_what_was_there_before_the_first(self):
+        bundle = self.rehook_bundle()
+        for name, code in (('same system', 'c' * 64), ('replaced system', 'd' * 64)):
+            with self.subTest(case=name):
+                cut = self.cut_update(bundle, name, 'trial')
+                backup, = (cut.work / 'update-backup').iterdir()
+                (backup / 'VERSION').write_text(json.dumps(dict(root_code_sha256=code)))
+                again = self.again(cut, bundle)
+                again.channel.trial_boot_mode = 'xnu_hang'
+                with self.assertRaisesRegex(ValueError, 'the system was replaced' if code[0] == 'd' else 'were rolled back'):
+                    self.run_app(again)
+                self.assertEqual(again.channel.live['boot_a'], self.hooked_android_boot)
+                self.assertEqual(again.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'],
+                                 again.file('payload').read_bytes() if code[0] == 'd' else b'old payload')
+                self.assertEqual(again.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
+
+    @both_formats
+    def test_update_refuses_an_unfinished_boot_a_without_this_tablets_backup(self):
+        bundle = self.rehook_bundle()
+        for name, at in (('parked', 'trial'), ('part written', 'write')):
+            cut = self.cut_update(bundle, name, at, .5)
+            backup, = (cut.work / 'update-backup').iterdir()
+            record = json.loads((backup / 'backup.json').read_text())
+            for case, other in (('another tablet', dict(serial='OTHER')), ('another disk', dict(disk_guid='OTHER')),
+                                ('no record', None), ('another directory', None)):
+                with self.subTest(boot_a=name, case=case):
+                    (backup / 'backup.json').write_text(json.dumps(record | (other or {})))
+                    if case == 'no record':
+                        (backup / 'backup.json').unlink()
+                    again = self.again(cut, bundle, self.root / 'elsewhere' if case == 'another directory' else None)
+                    with self.assertRaisesRegex(ValueError, 'has no boot_a of this tablet(.|\n)*flash boot_a EARLIER_WORK/update-b'):
+                        self.run_app(again)
+                    self.assertFalse(self.writes(again))
+
+            # As the refusal says: the saved boot_a written back, then update; the menu of a trial goes.
+            cut.channel.live['boot_a'] = (backup / 'boot_a.img').read_bytes()
+            again = self.again(cut, bundle, self.root / f'by hand {name}')
+            self.run_app(again)
+            self.assertEqual(again.channel.live['boot_a'], (again.work / 'boot-target.img').read_bytes())
+            self.assertEqual(again.channel.files['/run/esp/' + main.MENU].decode(),
+                             menu_config.generate_unixnu_toml(('android', 'macos'), board_config=self.board_toml)
+                             if at == 'trial' else '# customized unixnu.toml\n')
+
     def test_256gb_and_custom_android_linux_allocations(self):
         from layout import DISK_PRESETS
         s512, s256 = DISK_PRESETS[512], DISK_PRESETS[256]
@@ -1965,9 +2089,20 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK], expected)
             self.assertIn('blockdev --setro /dev/disk/by-partlabel/persist', (REPO / 'boot/installer/device').read_text())
             commands = app.channel.commands
-            self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin /dev/sda'))
+            self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin ' + CFG['disk']))
             flashes = [c[-2] for c in app.fb.commands if 'flash' in c]
             self.assertEqual(flashes[-1], 'boot_a')
+
+    def test_a_board_without_the_sensor_driver_reads_no_sensors(self):
+        self.log = io.StringIO()
+        app = self.app(apply=True, layout='macos', table=stock_table())
+        app.args.work = app.work = self.root / 'no-sensor-driver'
+        with patch.object(main, 'HAS_SENSORS', False):
+            self.run_app(app)
+        self.assertNotIn('installer-device sensors', app.channel.commands)
+        self.assertNotIn('sensors', self.log.getvalue())
+        self.assertNotIn('No sensor pack was built', self.log.getvalue())
+        self.assertIn('flash-boot:boot_a', app.state['completed'])
 
     def test_install_continues_without_a_sensor_pack(self):
         for layout in ('macos', 'linux-macos'):
@@ -2145,15 +2280,15 @@ class Acceptance(unittest.TestCase):
         original = manifest.read_text()
         version = bundle / 'VERSION'
         before = version.read_text()
-        for key in ('version', 'disk_bytes', 'root_code_sha256', 'project_sha256'):
+        for key in ('version', 'macos', 'disk_bytes', 'root_code_sha256', 'project_sha256'):
             for target in ('manifest', 'version', 'both', 'mismatch', 'invalid'):
                 with self.subTest(key=key, target=target):
                     m, v = json.loads(original), json.loads(before)
                     m['project_sha256'] = v['project_sha256'] = 'b' * 64
                     if target == 'invalid':
-                        m[key] = v[key] = {'version': ' ', 'disk_bytes': True}.get(key, 'z' * 64)
+                        m[key] = v[key] = {'version': ' ', 'macos': '', 'disk_bytes': True}.get(key, 'z' * 64)
                     elif target == 'mismatch':
-                        v[key] = {'version': 'other', 'disk_bytes': 1}.get(key, 'f' * 64)
+                        v[key] = {'version': 'other', 'macos': 'other', 'disk_bytes': 1}.get(key, 'f' * 64)
                     else:
                         if target != 'manifest':
                             del v[key]
@@ -2233,12 +2368,23 @@ class Acceptance(unittest.TestCase):
                     for role in ('uni_xnu_efi', 'ext4_dxe'):
                         name = main.update_files(layout)[role]
                         app.channel.files['/run/esp/EFI/UniXNU/' + name] = app.file(role).read_bytes()
+                    for role, name in main.SCAN_FILES.items():
+                        app.channel.files[f'/run/esp/{main.SCAN}/{name}'] = app.file(role).read_bytes()
                     self.run_app(app)
                     self.assertEqual([c for c in app.channel.commands if c.startswith('UPLOAD ')],
-                                     ['UPLOAD /run/BOOT.BIN.NEW', 'UPLOAD /run/VERSION.NEW'])
+                                     ['UPLOAD /run/BOOT.BIN', 'UPLOAD /run/VERSION'])
                     self.assertEqual(app.channel.files['/run/esp/' + identity.FILE], INSTALLED_IDENTITY)
                     self.assertEqual(app.channel.files['/run/esp/' + main.MENU], b'# customized unixnu.toml\n')
                     self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
+
+    def treeless_board(self):
+        board = self.root / 'treeless-board'
+        shutil.copytree(REPO / 'boards/erhai', board, dirs_exist_ok=True)
+        for name, old, new in (('board.toml', r'(?m)^device_tree = .*\n', ''),
+                               ('modules.toml', r'"\.\./\.\./', f'"{REPO}/')):
+            path = board / name
+            path.write_text(re.sub(old, new, path.read_text()))
+        return board
 
     def test_installer_pack_native_stages_esp_for_macos_and_linux_layouts(self):
         pack_dir = self.root / 'pack-src'
@@ -2260,7 +2406,9 @@ class Acceptance(unittest.TestCase):
             shutil.copyfile(pack_dir / 'esp-files/EFI/UniXNU/UniXNU.efi', esp_dir / 'EFI/UniXNU/UniXNU.efi')
             if 'linux' in LAYOUT_SYSTEMS[layout]:
                 shutil.copyfile(pack_dir / 'esp-files/EFI/UniXNU/Ext4Dxe.efi', esp_dir / 'EFI/UniXNU/Ext4Dxe.efi')
-            disk = out_dir / 'disk.img'
+            volumes = self.root / f'desktop-{layout}/volumes'
+            volumes.mkdir(parents=True)
+            disk = volumes / 'disk.img'
             with disk.open('wb') as stream:
                 stream.truncate(disk_capacity_mib(layout) * 1024 ** 2)
                 stream.seek(5 * 4096)
@@ -2269,8 +2417,11 @@ class Acceptance(unittest.TestCase):
             seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
             payload = out_dir / 'BOOT.BIN'
             payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
-            # What the desktop build records beside disk.img: its code inventory.
-            (out_dir / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            # What the desktop build records of disk.img: its layout, its code inventory, Apple's trust cache and the recipe.
+            (volumes / 'disk.json').write_text('{}')
+            (volumes / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            (volumes / 'apple.trustcache').write_bytes(b'apple')
+            (volumes.parent / 'desktop.toml').write_text('[settings]\nuser = "erhai"\npassword = "private"\nlocale = "ja_JP"\n')
             subprocess.run([
                 sys.executable, str(REPO / 'tools/installer-pack'), '--output', str(out_dir),
                 '--layout', layout, '--version', '0.4.0-test', '--disk', str(disk),
@@ -2302,6 +2453,11 @@ class Acceptance(unittest.TestCase):
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
+            # The scan of this system goes on the ESP: no stat of the build's disk in it, and of the recipe the region only.
+            for name, data in [('disk.json', '{}'), ('root-inventory.json', '{"records": []}\n'), ('apple.trustcache', 'apple'),
+                               ('recipe.toml', '[settings]\nlocale = "ja_JP"\n')]:
+                self.assertEqual(subprocess.check_output(['mtype', '-i', str(out_dir / 'esp.fat'), f'::/{main.SCAN}/{name}'],
+                                                         text=True), data)
             # A disk built for another allocation, or a BOOT.BIN built for another disk, is not packed.
             command = [sys.executable, str(REPO / 'tools/installer-pack'),
                        '--layout', layout, '--version', '0.4.0-test', '--esp-files', str(esp_dir), '--stage0', str(stage0),
@@ -2349,6 +2505,16 @@ class Acceptance(unittest.TestCase):
                                       '--payload', str(other_payload)], capture_output=True, text=True)
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn('BOOT.BIN does not carry the empty seed of this system disk', refused.stderr)
+            # The tablet's loader image carries the device tree the bootloader reads; a board that names none has none in it.
+            treeless = self.root / 'treeless.img'
+            treeless.write_bytes(self.treeless_uefi_bytes)
+            command[command.index('--uefi-esp') + 1] = str(treeless)
+            command += ['--output', str(self.root / f'treeless-{layout}'), '--disk', str(disk), '--payload', str(payload),
+                        '--update-only']
+            refused = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('must carry the ABL splash handoff DTB', refused.stderr)
+            subprocess.run(command, check=True, capture_output=True, env=dict(os.environ, BOARD_DIR=str(self.treeless_board())))
             self.assertFalse((self.root / f'other-{layout}').exists())
 
     def test_execute_switch(self):
@@ -2534,8 +2700,7 @@ class Acceptance(unittest.TestCase):
     def test_update_replaces_another_system_and_keeps_the_same(self):
         # The same system: the macos partition is not written. Another one (its System volume, or the programs VERSION records, or
         # none recorded, or --reinstall-system): an update bundle refuses; the installation bundle writes the system images from
-        # fastboot, then the ESP, and the previous BOOT.BIN, which was for the replaced system, goes. An update bundle has no
-        # System volume to compare: it goes by the programs alone.
+        # fastboot, then the ESP with the scan of the new system, and the previous BOOT.BIN, which was for the replaced system, goes.
         cases = [('same', None), ('volume', None), ('code', dict(root_code_sha256='d' * 64)), ('absent', {}),
                  ('reinstall', None)]
         for i, (case, version) in enumerate(cases):
@@ -2549,13 +2714,16 @@ class Acceptance(unittest.TestCase):
                         app.channel.version = dict(version, version='test-old', disk_bytes=self.manifest['disk_bytes'])
                     app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'] = b'older payload'
                     flashed = lambda: [c[-1] for c in app.fb.commands if 'flash' in c and MACOS_NAME in c]  # noqa: E731
-                    if case not in ('same', 'volume') and self.update_only:
+                    if case != 'same' and self.update_only:
                         with self.assertRaisesRegex(ValueError, 'update bundle carries none'):
                             self.run_app(app)
                         self.assertFalse(self.writes(app))
                         continue
                     self.run_app(app)
-                    if case == 'same' or not apply or self.update_only:
+                    for role, name in main.SCAN_FILES.items():
+                        self.assertEqual(app.channel.files.get(f'/run/esp/{main.SCAN}/{name}'),
+                                         app.file(role).read_bytes() if apply else None)
+                    if case == 'same' or not apply:
                         self.assertFalse(flashed())
                         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'],
                                          b'old payload' if apply else b'older payload')
@@ -2578,30 +2746,54 @@ class Acceptance(unittest.TestCase):
         self.assertEqual([Path(c[-1]).name for c in app.fb.commands if 'flash' in c], ['pages.sparse', 'bitmap.sparse'])
         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'], b'older payload')
 
-    def test_root_code_identity(self):
-        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+    def test_an_update_goes_on_from_the_files_staged_before_its_commit(self):
+        FakeSystem.changed = True
+        volumes = lambda system: json.dumps(dict(main=dict(volumes=[   # noqa: E731
+            dict(index=0, uuid=system), dict(index=2, uuid='PREBOOT')]))).encode()
+        for role, data in (('scan_disk', volumes('SYSTEM')), ('version', b'{"root_code_sha256": "%s"}' % (b'c' * 64))):
+            (self.bundle / role).write_bytes(data)
+            self.manifest['files'][role].update(bytes=len(data), sha256=sha(data))
+        (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
+        app = self.app(action='update', apply=True)
+        files = app.channel.files
+        files[f'/run/esp/{main.SCAN}/disk.json'] = volumes('OLD-SYSTEM')
+        files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'] = b'older payload'
+        flash = app.fb.flash
+
+        def cut(name, path):
+            if path.name == 'copy.sparse':
+                raise KeyboardInterrupt
+            flash(name, path)
+        app.fb.flash = cut
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_app(app)
+        managed = {f'/run/esp/{rel}': app.file(role).read_bytes() for role, rel, _ in main.ESP_FILES if role != 'ext4_dxe'}
+        self.assertEqual({path: files[path + '.NEW'] for path in managed}, managed)
+        self.assertEqual((files['/run/esp/EFI/DARWIN/BOOT.BIN'], files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN']),
+                         (b'old payload', b'older payload'))
+        # The next update, of a bundle without a system disk, finds the new system on the disk and its files staged.
+        FakeSystem.changed = False
+        again = self.app(action='update', apply=True, bundle=self.update_bundle(self.bundle))
+        again.channel.files = files
+        again.channel.version = dict(version='test-old', root_code_sha256='d' * 64)
+        self.run_app(again)
+        self.assertFalse([c for c in again.fb.commands if 'flash' in c])
+        managed['/run/esp/EFI/DARWIN/VERSION'] = again.file('version').read_bytes()
+        self.assertEqual({path: files[path] for path in managed}, managed)
+        self.assertFalse([path for path in files if path.endswith('.NEW')])
+
+    def test_a_bundle_takes_the_inventory_of_its_own_disk(self):
+        inventory = runpy.run_path(str(REPO / 'tools/installer-pack'))['inventory']
         root = self.root / 'volumes/disk.img'
         root.parent.mkdir()
         root.write_bytes(b'apfs')
-        records = [dict(path='/image/OS/b', cpu=1, subtype=2, filetype=2, hash_type=2, cdhash='11'),
-                   dict(path='/image/OS/a', cpu=1, subtype=3, filetype=2, hash_type=2, cdhash='22'),
-                   dict(path='/image/OS/a', cpu=1, subtype=2, filetype=6, hash_type=2, cdhash='33')]
         st = root.stat()
-        inventory = root.parent / 'root-inventory.json'
-        inventory.write_text(json.dumps(dict(root_stat=[st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns],
-                                            root_platform=sys.platform,
-                                            root_sha256=hashlib.sha256(root.read_bytes()).hexdigest(), records=records)))
-        expected = hashlib.sha256(json.dumps([records[2], records[1], records[0]], sort_keys=True,
-                                             separators=(',', ':')).encode()).hexdigest()
-        self.assertEqual(pack['root_code'](root), expected)
+        records = [dict(path='/image/OS/a', cpu=1, subtype=2, filetype=6, hash_type=2, cdhash='33')]
+        (root.parent / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(root), records=records)))
+        self.assertEqual(inventory(root), records)
         os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
         with self.assertRaisesRegex(ValueError, 'does not describe this disk.img'):
-            pack['root_code'](root)
-        if sys.platform == 'darwin':
-            root.write_bytes(b'APFS')
-            os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns))
-            with self.assertRaisesRegex(ValueError, 'does not describe this disk.img'):
-                pack['root_code'](root)
+            inventory(root)
 
     def test_restore_and_readonly_restore(self):
         app = self.app(apply=True)
@@ -2639,7 +2831,9 @@ class Acceptance(unittest.TestCase):
 
 
     def test_model_from_gpt_checked_against_project_id_and_bundle(self):
-        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'), ('opd2409', '24924'), ('opd2415', '24976'), ('opd2415', '24926')):
+        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'),
+                           ('opd2409', '24924'), ('opd2409', '24926'), ('opd2409', '24976'),
+                           ('opd2415', '24976'), ('opd2415', '24926')):
             with self.subTest(model=model, project_id=pid):
                 self.log = io.StringIO()
                 bundle, _ = self.make_bundle('macos', self.root / f'bundle-{model}', model=model)
@@ -2651,8 +2845,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.table.part('userdata').first, MODEL_SUPER_LAST[model] + 1)
                 self.assertFalse(self.writes(app))
         # The project ID must be one of the model's, the GPT tells which; a bundle is for one model.
-        for model, pid, error in (('opd2409', '24926', 'not one of the OPPO Pad 4 Pro'),
-                                  ('opd2415', '24924', 'not one of the OnePlus Pad 3'),
+        for model, pid, error in (('opd2415', '24924', 'not one of the OnePlus Pad 3'),
                                   ('opd2413', '24924', 'not one of the OnePlus Pad 2 Pro')):
             with self.subTest(model=model, project_id=pid):
                 app = self.app(action='inspect', table=model_stock_table(MODEL_SUPER_LAST[model]),
@@ -2690,6 +2883,16 @@ class Models(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Protected partition 13 differs'):
             validate(moved)
 
+    def test_a_refused_disk_is_named_by_its_numbers(self):
+        # Another logical unit of the UFS, a disk with a shortened table, and a USB disk.
+        table = model_stock_table(MODEL_SUPER_LAST['opd2413'])
+        for sectors, last in ((634880, 634874), (table.sectors, table.last - 1)):
+            with self.assertRaisesRegex(ValueError, f'has {sectors} sectors of 4096 bytes, the last usable one {last}$'):
+                validate(replace(table, sectors=sectors, last=last))
+        usb = captured(table).replace('4096/4096', '512/512')
+        with self.assertRaisesRegex(ValueError, f'has {table.sectors} sectors of 512 bytes, the last usable one {table.last}$'):
+            parse(usb)
+
     def test_vbmeta_pairs_in_either_order(self):
         for model, super_last in MODEL_SUPER_LAST.items():
             for swapped in ((), (6,), (8,), (6, 8)):
@@ -2702,6 +2905,35 @@ class Models(unittest.TestCase):
                 bad = replace(table, parts=[replace(p, kind=kind) if p.number == number else p for p in table.parts])
                 with self.assertRaisesRegex(ValueError, f'Protected partition {number} differs'):
                     validate(bad)
+
+
+class ReadMacos(unittest.TestCase):
+    def test_reads_in_pieces_and_asks_again_for_a_damaged_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            page = main.system_disk.PAGE
+            pages = [n.to_bytes(4, 'little') * (page // 4) for n in range(3000)]
+            (root / 'macos').write_bytes(b''.join(pages))
+            app = main.Installer.__new__(main.Installer)
+            app.table = plan(stock_table(), 'macos', 0)
+            device = CFG['disk'] + str(app.table.part('macos').number)
+            replies = []
+
+            def run(command, **options):
+                command = command.replace('/run/blocks', str(root / 'blocks')).replace(device, str(root / 'macos'))
+                reply = LocalSerial().run(command, **options)
+                if 'base64' in command:
+                    replies.append(reply)
+                    if len(replies) == 2:
+                        return reply[:100] + reply[101:]
+                return reply
+            app.channel = argparse.Namespace(run=run)
+            blocks = [*range(700, 2000), 5, 2999]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(app.read_macos(blocks), {block: pages[block] for block in blocks})
+            # 1302 blocks are two pieces; the second came damaged once.
+            self.assertEqual(len(replies), 3)
+            self.assertEqual(replies[1], replies[2])
 
 
 class ZeroImage(unittest.TestCase):
@@ -2719,6 +2951,17 @@ class ZeroImage(unittest.TestCase):
             for bad in (0, 4097):
                 with self.assertRaises(ValueError):
                     zero_image(image, bad)
+
+
+class RegionRecipe(unittest.TestCase):
+    def test_a_recipe_without_settings_and_one_with_an_account(self):
+        region_recipe = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))['region_recipe']
+        with tempfile.TemporaryDirectory() as directory:
+            recipe, out = Path(directory) / 'recipe.toml', Path(directory) / 'region.toml'
+            for text, region in [('[files]\n', '[settings]\n\n'),
+                                 ('[settings]\nuser = "a"\npassword = "secret"\nlocale = "zh_CN"\n', '[settings]\nlocale = "zh_CN"\n')]:
+                recipe.write_text(text)
+                self.assertEqual(region_recipe(recipe, out).read_text(), region)
 
 
 if __name__ == '__main__':

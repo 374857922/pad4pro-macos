@@ -4,8 +4,6 @@
 //   stream   AutoStream.c: one request outstanding, no nested close, the first event never dropped (also before the enable's answer),
 //            readings resume after every off/on (Ubuntu v1.1.1's bug, 20 cycles), re-arm on a missing first event, timeouts and late
 //            answers, the hub's error events, backoff and giving up, deadlines
-//   light    AutoLight.c over SensorsPolicy's ps_als_step: the first sample at once, smoothing to the curve with ticks only while moving,
-//            the stream off with the display or the lid, and the fresh start at wake (no fade from the level before the sleep)
 #ifndef SM8750_AUTO_STREAM_TESTS_H
 #define SM8750_AUTO_STREAM_TESTS_H
 #include "AutoStream.h"

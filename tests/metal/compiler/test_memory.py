@@ -59,6 +59,34 @@ class Clears(unittest.TestCase):
                     self.assertEqual(want, run(MEMSET.format(1, 4, '%b', byte, size), words))
                     self.assertEqual(want, run(private('[300 x i32]', MEMSET.format(0, 4, '%x', byte, size), 300), words))
 
+    def test_of_padding_byte_by_byte_cost_nothing(self):
+        """How Metal's front end writes the initializer of a structure with padding: a loop with a pointer for its counter."""
+        loop = '''%begin = getelementptr { i32, [12 x i8], <4 x i32> }, ptr %x, i32 0, i32 1, i32 0
+%end = getelementptr i8, ptr %begin, i64 12
+br label %each
+each:
+%at = phi ptr [ %begin, %0 ], [ %next, %each ]
+store i8 0, ptr %at
+%next = getelementptr i8, ptr %at, i64 1
+%done = icmp eq ptr %next, %end
+br i1 %done, label %after, label %each
+after:
+'''
+        body = '''%x = alloca {{ i32, [12 x i8], <4 x i32> }}, align 16
+{}%o = getelementptr i32, ptr addrspace(1) %b, i64 4
+%v = load <4 x i32>, ptr addrspace(1) %o
+%p = getelementptr {{ i32, [12 x i8], <4 x i32> }}, ptr %x, i32 0, i32 2
+store <4 x i32> %v, ptr %p
+%i = load i32, ptr addrspace(1) %b
+store i32 %i, ptr %x
+%m = load i32, ptr %x
+%w = load <4 x i32>, ptr %p
+%n = insertelement <4 x i32> %w, i32 %m, i32 0
+store <4 x i32> %n, ptr addrspace(1) %b
+'''
+        self.assertEqual(*(list(compile(body.format(clear))[1].codeBytes) for clear in ('', loop)))
+        self.assertEqual([1, 6, 7, 8, 5, 6, 7, 8], run(body.format(loop), list(range(1, 9))))
+
 
 class Moves(unittest.TestCase):
     def test_onto_themselves(self):
@@ -84,6 +112,24 @@ class Moves(unittest.TestCase):
 
 
 class Pointers(unittest.TestCase):
+    def test_past_the_end_of_a_vector(self):
+        """OpenGL's shaders name every float of a uniform block as an element of the vector that the block begins with."""
+        body = '''%i = load i32, ptr addrspace(1) %b
+%n = zext i32 %i to i64
+%p = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 9
+%q = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 %n
+%r = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 2
+%v = load i32, ptr addrspace(1) %p
+%w = load i32, ptr addrspace(1) %q
+%x = load i32, ptr addrspace(1) %r
+%s = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 1, i64 1
+%t = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 1, i64 6
+store i32 %v, ptr addrspace(1) %b
+store i32 %w, ptr addrspace(1) %s
+store i32 %x, ptr addrspace(1) %t
+'''
+        self.assertEqual([109, 101, 102, 103, 104, 111, 106, 107, 108, 109, 102, 111], run(body, [11, *range(101, 112)]))
+
     def test_to_a_constant_table_is_not_kept_in_memory(self):
         source = '''%x = alloca [2 x ptr addrspace(2)]
 %i = load i32, ptr addrspace(1) %b

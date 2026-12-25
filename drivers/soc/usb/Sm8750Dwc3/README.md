@@ -33,7 +33,7 @@ Build: `tooling/k27/build-native-sm8750-dwc3.sh` (host tests, the objects, the i
 `configs/k27-native-kexts.txt` and inert without `sm8750-usb`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).
 Battery: the USB thread sleeps until the core's interrupt (SPI 133) or a producer wakes it. A 1 s timer backs the interrupt up only
 while a host is on the link.
-Host mode: with `sm8750-usb-handoff=1` Sm8750UsbHost (levels 3/4 with `sm8750-usbhost-handoff=5|6`) may ask this driver to release
+Host mode: with `sm8750-usb-handoff=1` Sm8750UsbHost may ask this driver to release
 the controller (the device controller stopped, its event interrupt masked, the USB thread parked) and to reclaim it (the clocks
 re-read, the whole takeover again); without it the controller is this driver's for the whole boot. The VBUS/session override store
 re-reads the core's clocks right before it.

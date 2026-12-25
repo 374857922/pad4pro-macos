@@ -68,12 +68,22 @@ UNARY = {
     'sinh': (SMALL, math.sinh, 1e-5), 'cosh': (SMALL, math.cosh, 1e-5), 'tanh': (SMALL + [20.0, -90.0, 1e-3], math.tanh, 1e-5),
     'asinh': (SMALL + [100.0, 1e-3], math.asinh, 1e-5), 'acosh': ([1.0, 1.5, 2.0, 10.0, 100.0], math.acosh, 1e-5),
     'atanh': ([0.0, 0.01, 0.1, -0.2, 0.3, 0.5, -0.9, 0.99], math.atanh, 1e-5),
+    'cbrt': (GENERAL, lambda x: math.copysign(abs(x) ** (1 / 3), x), 1e-5), 'log1p': (SMALL + [1e-6, -0.75, 100.0], lambda x: math.log1p(x) if x > -1 else nan, 1e-5),
+    'expm1': (SMALL + [1e-6, 20.0, -20.0], math.expm1, 1e-5), 'logb': ([0.0, 0.3, 1.0, -7.5, 1024.0], lambda x: math.frexp(x)[1] - 1.0 if x else -inf, 0),
+    'asinpi': (UNIT, lambda x: math.asin(x) / math.pi, 1e-5), 'acospi': (UNIT, lambda x: math.acos(x) / math.pi, 1e-5), 'atanpi': (GENERAL, lambda x: math.atan(x) / math.pi, 1e-6),
 }
 CASES = {f'{prefix}{name}.f32': ([F], F, [(x,) for x in xs], f, tolerance) for name, (xs, f, tolerance) in UNARY.items() for prefix in ('', 'fast_')}
 CASES |= {f'{name}.f16': ([H], H, [(x,) for x in xs if abs(x) < 9 and (x == 0 or abs(x) > 1e-2) and x == x], f, 4e-3)
           for name, (xs, f, _) in UNARY.items() if name not in ('exp10', 'round', 'fract', 'tan', 'tanpi')}
 CASES |= {
     'atan2.f32': ([F, F], F, pairs([0.0, 1.0, -1.0, 0.3, -5.0], [1.0, -1.0, 0.5, -4.0, 0.0]), math.atan2, 1e-6),
+    'atan2pi.f32': ([F, F], F, pairs([0.0, 1.0, -5.0], [1.0, -1.0, 0.0]), lambda y, x: math.atan2(y, x) / math.pi, 1e-6),
+    'hypot.f32': ([F, F], F, pairs([0.0, 3.0, -1e30], [0.0, -4.0, 1e30]), math.hypot, 1e-6), 'mad.f32': ([F, F, F], F, [(2.0, 3.0, 4.0)], lambda x, y, z: x * y + z, 0),
+    'pown.f32': ([F, I], F, pairs([0.5, 2.0, -3.0], [-2, 0, 3]), math.pow, 1e-5),
+    'rootn.f32': ([F, I], F, [(8.0, 3), (-8.0, 3), (4.0, -2), (-4.0, 2)], lambda x, n: math.copysign(abs(x) ** (1 / n), x) if x > 0 or n % 2 else nan, 1e-5),
+    'remainder.f32': ([F, F], F, pairs([5.5, -5.5, 7.0], [2.0, -3.0]), math.remainder, 1e-5),
+    'mul24.s.i32': ([I, I], I, [(-300, 7), (4000, 2000)], lambda x, y: x * y, 0), 'mad24.u.i32': ([I, I, I], I, [(300, 7, 5), (4000, 2000, -1)], lambda x, y, z: x * y + z, 0),
+    'any_msb.v3i32': (['<3 x i32>'], I, [((0, 1, -1),), ((0, 1, 2),)], lambda x: int(min(x) < 0), 0), 'all_msb.v3i32': (['<3 x i32>'], I, [((-1, 1, -1),), ((-1, -2, -3),)], lambda x: int(max(x) < 0), 0),
     'pow.f32': ([F, F], F, pairs([0.5, 1.0, 2.0, 10.0], [-2.0, 0.0, 0.5, 3.0]) + [(-2.0, 3.0), (-2.0, 2.0), (-2.0, 0.0), (0.0, 2.0)], math.pow, 1e-5),
     'fast_powr.f32': ([F, F], F, pairs([0.5, 1.0, 2.0, 10.0], [-2.0, 0.5, 3.0]), math.pow, 1e-5),
     'fmod.f32': ([F, F], F, pairs([5.5, -5.5, 0.25, 7.0], [2.0, -2.0, 0.75, 3.0]), math.fmod, 1e-5),
@@ -262,6 +272,21 @@ after:
         for x, s, c in zip(GENERAL, sine, cosine):
             self.assertClose(s, math.sin(x), 1e-4, x)
             self.assertClose(c, math.cos(x), 1e-4, x)
+
+    def test_whole_part_beside_the_fraction(self):
+        part, whole = self.evaluate('%c = alloca float\n%r0 = call float @air.fract.f32(float %x0, ptr %c)\n%r1 = load float, ptr %c', [F], [F, F], [[2.75, -2.75]],
+                                    'declare float @air.fract.f32(float, ptr)')
+        self.assertEqual([[0.75, 0.25], [2.0, -3.0]], [part, whole])
+
+    def test_barrier_of_opencl(self):
+        """Its flags may be a variable, and a fence swaps the two of them."""
+        got, = self.evaluate("""call void @air.wg.barrier(i32 %x0, i32 1)
+%two = trunc i32 %x0 to i2
+%swapped = call i2 @llvm.bitreverse.i2(i2 %two)
+%r0 = zext i2 %swapped to i32
+call void @air.atomic.fence(i32 %r0, i32 4, i32 1)""", [I], [I], [[1, 2, 3, 4]],
+                             'declare void @air.wg.barrier(i32, i32)\ndeclare i2 @llvm.bitreverse.i2(i2)\ndeclare void @air.atomic.fence(i32, i32, i32)')
+        self.assertEqual([2, 1, 3, 0], got)
 
     def test_any_and_all(self):
         rows = [(0, 0, 0), (1, 0, 1), (1, 1, 1)]

@@ -57,8 +57,10 @@ SizeAndAlign listValue(MTLDataType type, NSUInteger offset, NSUInteger index, MT
     if (type == MTLDataTypeStruct) return list(structure, offset, index, arguments);
     if (type == MTLDataTypeArray) {
         SizeAndAlign element = {0, 1};
+        // Metal leaves the index stride at 0 in the arrays of newArgumentEncoderWithArguments:, whose elements are one argument each.
+        const NSUInteger indices = std::max<NSUInteger>(array.argumentIndexStride, 1);
         for (NSUInteger i = 0; i < array.arrayLength; i++)
-            element = listValue(array.elementType, offset + i * array.stride, index + i * array.argumentIndexStride, array.elementStructType,
+            element = listValue(array.elementType, offset + i * array.stride, index + i * indices, array.elementStructType,
                                 array.elementArrayType, array.elementPointerType, arguments);
         return {array.arrayLength * std::max(array.stride, element.size), element.align};
     }

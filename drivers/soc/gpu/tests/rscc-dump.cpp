@@ -4,7 +4,6 @@
 
 /* The kernel's side of Sm8750Rpmh.c, which nothing here votes through. */
 extern "C" {
-volatile uint32_t sm8750_rpmh_drv2_owner;
 int sm8750_rpmh_write_batch(uint32_t,const struct sm8750_rpmh_cmd *,unsigned) {return 1;}
 }
 #include "A830RsccSnap.h"

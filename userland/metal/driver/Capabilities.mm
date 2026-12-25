@@ -18,7 +18,6 @@ constexpr MTLGPUFamily families[] = {
 constexpr NSUInteger macFeatureProfile = 10001;
 
 constexpr uint32_t threadgroupMemory = 32768;          // the A830's cs_shared_mem_size, freedreno_devices.py
-constexpr NSUInteger threadsPerThreadgroup = 1024;
 
 MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
     return {
@@ -28,8 +27,8 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxFragmentBuffers = 31, .maxFragmentTextures = 128, .maxFragmentSamplers = 16, .maxFragmentInlineDataSize = 4096,
         .maxComputeBuffers = 31, .maxComputeTextures = 128, .maxComputeSamplers = 16, .maxComputeInlineDataSize = 4096,
         .maxComputeLocalMemorySizes = 31,
-        .maxTotalComputeThreadsPerThreadgroup = threadsPerThreadgroup, .maxComputeThreadgroupMemory = threadgroupMemory,
-        .maxLineWidth = 1, .maxPointSize = 511,
+        .maxTotalComputeThreadsPerThreadgroup = shader::mostThreads, .maxComputeThreadgroupMemory = threadgroupMemory,
+        .maxLineWidth = 127.5, .maxPointSize = 511,
         .maxVisibilityQueryOffset = 262136,
         .minConstantBufferAlignmentBytes = 4, .minBufferNoCopyAlignmentBytes = uint32_t(vm_page_size),
         .maxTextureWidth1D = 16384, .maxTextureWidth2D = 16384, .maxTextureHeight2D = 16384,
@@ -73,7 +72,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (NSUInteger)maxArgumentBufferSamplerCount { return self.limits->maxIndirectSamplersPerDevice; }
 - (NSUInteger)maxBufferLength { return _gpu->limits.maxBufferBytes; }
 - (NSUInteger)maxThreadgroupMemoryLength { return threadgroupMemory; }
-- (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(threadsPerThreadgroup, threadsPerThreadgroup, threadsPerThreadgroup); }
+- (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(shader::mostThreads, shader::mostThreads, shader::mostThreads); }
 - (NSUInteger)gpuCoreCount { return 3; }               // shader processors; MPS has no device without a count
 
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
@@ -101,6 +100,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsSharedStorageTextures { return YES; }
 - (BOOL)supportsSharedStorageHeapResources { return YES; }
 - (BOOL)supportsNonPrivateDepthStencilTextures { return YES; }
+- (BOOL)supportsSeparateDepthStencil { return YES; }
 - (BOOL)supportsNonPrivateMSAATextures { return YES; }
 - (BOOL)supportsRenderToLinearTextures { return YES; }
 - (BOOL)supportsBufferWithIOSurface { return YES; }
@@ -140,7 +140,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (uint64_t)sharedMemorySize { return _gpu->limits.workingSetBytes; }
 - (uint64_t)dedicatedMemorySize { return 0; }
 
-- (NSString *)vendorName { return @"Qualcomm"; }
+// OpenGL knows its renderer's work-arounds by the vendor, looking for "ATI" first, and gives up on one it does not know. This name has it
+// in CORPORATION, and so gets the set that asks least of a driver.
+- (NSString *)vendorName { return @"QUALCOMM CORPORATION"; }
 - (NSString *)familyName { return @"Adreno"; }
 - (NSString *)productName { return @"830"; }
 - (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }

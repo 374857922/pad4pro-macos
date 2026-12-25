@@ -21,7 +21,7 @@ generated device-tree constants and the embedded gen80000 firmware, parses the `
 | S3 | `SMMU` | survey, sACR/sGFSR, CB2/CB0 reset, 710/712, GMU context (CB2), GPU context (CB0, LPAC), aperture |
 | S4 | `FWMEM` | CX timer seed (once per boot), GMU DDR blocks, SQE/AQE, ring/memptrs/pwrup |
 | S5 | `GMU-HFI` | B1-B8 (at most 3 cold boots), HFI M1-M9, host DDR floor, OOB_GPU, GX confirmation, GMU counters |
-| S6 | `CP` | optional LLCC slices, Gen8 hw_init, microcode bases, ring, `CP_SQE_CNTL`, `CP_ME_INIT` |
+| S6 | `CP` | Gen8 hw_init, microcode bases, ring, `CP_SQE_CNTL`, `CP_ME_INIT` |
 | S7 | `ZAP` | PAS 13, `CP_SET_SECURE_MODE 0`, GMEM_PROTECT, pwrup list, HWCG, OOB_GPU cleared |
 | S8 | `FENCE` | interrupt 332, fences, GMU AO timer, self-test (CP_MEM_WRITE, IRQ or polled fence, the coherence the mappings rely on: V4, V9a, V9b, V9c) |
 | S9 | `METAL` | `GpuPublish`: the device starts and the service programs open appears |
@@ -61,11 +61,12 @@ CP_INIT on the 13T: only 0 exists in this build, and any other value stops S0 (s
 
 - `../core/`: what programs see. `GpuDevice` (clients, handles, queues, events, recovery), `GpuScheduler` (which job goes on the ring
   next, what is done, what runs again after a hang), `GpuSpace` (addresses, page tables, TLB), `GpuMemory`, `GpuResidency` (when pages are the GPU's), `GpuUserClient` (IOKit).
-- Generation-independent: `NativeAdrenoRing`, `Timer`, `Firmware`, `Sha256`, the SMMU contexts and the GMU's memory.
-- Gen8: `A830Smmu`, `A830Gmu`, `A830GmuFirmware`, `A830Hfi`, `A830Votes`, `A830Cp`, `A830Zap`, `A830Irq`, `A830Fence`,
-  `A830SelfTest`, `A830Dcvs`, `A830PowerState`, `A830Recovery`, `A830HwInit.h` (generated), `A830Regs.h`.
+- Generation-independent: `NativeAdrenoRing` (one ring), `Firmware`, `Sha256`, the SMMU contexts and the GMU's memory.
+- Gen8: `A830Rings` (the two rings and the switch between them), `A830Smmu`, `A830Gmu`, `A830GmuFirmware`, `A830Hfi`, `A830Votes`,
+  `A830Cp`, `A830Zap`, `A830Irq`, `A830Fence`, `A830SelfTest`, `A830Dcvs`, `A830PowerState`, `A830Recovery`, `A830HwInit.h` (generated),
+  `A830Regs.h`.
 - Orchestration and diagnostics: `Adreno830Start`, `Adreno830Status`, `Adreno830Board.h`, `Adreno830Device.h`.
-- SM8750 platform layer: `platform/sm8750/` (power, RPMh, SCM, SoC info, AOSS QMP, LLCC, TSENS).
+- SM8750 platform layer: `platform/sm8750/` (power, RPMh, SCM, SoC info, AOSS QMP, TSENS).
 
 ## Build and tests
 

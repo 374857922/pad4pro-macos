@@ -20,8 +20,7 @@
 //  The GPU's events (recoveries and their snapshot, page faults) are printed as "Sm8750Gpu: gpu ..." through the same ring, whatever
 //  sm8750-gpu-trace says.
 //  2026-11-11 (docs/drivers/gpu.md "System suspend", "The LLCC island", "Ceiling slots"):
-//  - the LLCC ISLAND1 slice (Sm8750LlccIsland.h): read at the start of every GPU boot (read only), programmed with
-//    sm8750-llcc-island=1 at sm8750-gpu=2, asked through "sm8750-llcc-island-ready" / sm8750_a830_llcc_island_ready();
+//  - "sm8750-llcc-island-ready": whether the ADSP's slice of the system cache is reserved;
 //  - sm8750-gpu-suspend=1 (A830Suspend.h): in the power tree once the GPU runs; kOff powers it down (the full slumber), the platform
 //    sleep action lowers its host votes, the wake action puts them back, kOn wakes it;
 //  - "sm8750-gpu-ceiling" with one slot per caller (Sm8750GpuCeiling.h), the lowest wins; sm8750-gpu-ceiling-clients.
@@ -68,17 +67,13 @@ ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
 #include <kern/clock.h>
 #include <kern/thread_call.h>
 #include <sys/errno.h>
-#include <sys/kauth.h>
 #include <sys/sysctl.h>
 #define SM8750_SCM_LOCK_KERNEL 1
 #include <Sm8750ScmLock.h>
-#include <Sm8750Spmi.h>   // the SPMI lock's words (Sm8750SpmiWords), defined below
 #include <Sm8750PowerContract.h>
 #include "A830Suspend.h"
 #include "A830RsccSnap.h"
 #include "A830PowerState.h"
-#include "Sm8750LlccAudit.h"
-#include "Sm8750LlccIsland.h"
 #include "Sm8750GpuCeiling.h"
 #include "Sm8750GpuIdle.h"
 #include "Sm8750GpuSysctl.h"
@@ -567,13 +562,6 @@ volatile uint32_t sm8750_mm_votes_owner = 0;
 extern "C" volatile uint32_t sm8750_mm_votes[32];
 volatile uint32_t sm8750_mm_votes[32] = {};
 
-// The SPMI transaction lock (package/include/Sm8750Spmi.h, docs/spmi-lock.md): one transaction at a time on the PMIC arbiter across
-// every kext that drives it (Sm8750Power, Sm8750Thermal, Sm8750Wifi, Sm8750Bluetooth, Sm8750Camera, Sm8750Dwc3, Sm8750Torch, ErhaiButtons,
-// Sm8750UsbHost): the owner word, the holder, the nesting and every kext's counts, kept here for the same reason as the words above.
-// Sm8750Gpu itself never touches the arbiter.
-extern "C" Sm8750SpmiWords sm8750_spmi_words;
-Sm8750SpmiWords sm8750_spmi_words = {};
-
 namespace {
 __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)
 {
@@ -650,344 +638,29 @@ extern "C" void sm8750_a830_report(IOReturn result)
     if (s.rows[i][0]) sm8750_a830_note("row%u %.*s", i, int(Adreno830StatusRowBytes), s.rows[i]);
 }
 
-// ---- the LLCC island slice (Sm8750LlccIsland.h) -------------------------------------------------------------------------------------
-// Read at the start of every GPU boot (read only), programmed with sm8750-llcc-island=1 at sm8750-gpu=2, asked by others through
-// "sm8750-llcc-island-ready" (Sm8750PowerContract.h sm8750power::llccIslandReady) and sm8750_a830_llcc_island_ready(). One uncached page per
-// register group, mapped by the starter thread only; the ready query maps nothing (it reads through the ATTR page or answers false).
+// ---- the LLCC island slice --------------------------------------------------------------------------------------------------------
+// ISLAND1 (SCID 12), the ADSP's island cache: the kernel reserves its ways before the ADSP starts (sm8750_pm.c), and a write after that
+// is an SError. Read only here, for "sm8750-llcc-island-ready" (Sm8750PowerContract.h sm8750power::llccIslandReady).
 namespace {
-struct LlccPage {
-  uint64_t phys;
-  IOMemoryMap *map;
-  uintptr_t va;
-};
-LlccPage gLlccPages[6];
-uint32_t gLlccArmed;       // the ATTR page is mapped and its first reading done (release/acquire)
-uint8_t gIslandState;      // sm8750llcc::State of the last reading
-bool gIslandProgrammed;
+constexpr uint64_t kIslandAttr0 = 0x26800000 + 0x41000 + 64 * 12;   // llcc-qcom.c LLCC_V6_TRP_ATTR0_CFGn; ATTR1 at +8
+volatile const uint32_t *gIsland;
 
-uintptr_t llccVa(uint64_t phys, bool mayMap)
+bool islandReady()
 {
-  const uint64_t page = phys & ~0xfffull;
-  for (const LlccPage &p : gLlccPages)
-    if (p.va && p.phys == page) return p.va + uintptr_t(phys & 0xfff);
-  if (!mayMap) return 0;
-  for (LlccPage &p : gLlccPages)
-    if (!p.va) {
-      IODeviceMemory *memory = IODeviceMemory::withRange(page, 0x1000);
-      IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-      if (memory) memory->release();
-      if (!map) return 0;
-      p = {page, map, uintptr_t(map->getVirtualAddress())};
-      return p.va + uintptr_t(phys & 0xfff);
-    }
-  return 0;
-}
-// context: non-null = the starter thread (may map); null = any context (mapped pages only).
-bool llccRead(void *context, sm8750llcc::Block block, uint32_t offset, uint32_t *value)
-{
-  const uintptr_t va = llccVa(sm8750llcc::kBlockPhys[block] + offset, context != nullptr);
-  if (!va) return false;
-  uint32_t v;
-  __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(va) : "memory");
-  *value = v;
-  return true;
-}
-bool llccWrite(void *context, sm8750llcc::Block block, uint32_t offset, uint32_t value)
-{
-  const uintptr_t va = llccVa(sm8750llcc::kBlockPhys[block] + offset, context != nullptr);
-  if (!va) return false;
-  __asm__ volatile("str %w0, [%1]\n\tdsb sy" : : "r"(value), "r"(va) : "memory");
-  return true;
-}
-int gMayMap;
-const sm8750llcc::Io kLlccThread = {&gMayMap, llccRead, llccWrite};
-const sm8750llcc::Io kLlccAny = {nullptr, llccRead, llccWrite};
-
-IOLock *gLlccAuditLock;
-int gLlccAuditGeneration;
-unsigned gLlccAuditIndex;
-bool gLlccAuditPrepared;
-enum class LlccAuditState { waiting, complete, stopped };
-LlccAuditState gLlccAuditState;
-bool gLlccIsland3;
-struct LlccIslandReadback {
-  uint32_t before[5], after[5];  // ATTR0..3, ALLOC3
-  unsigned beforeSeen, afterSeen;
-};
-LlccIslandReadback gLlccIsland3Readback;
-const char *gLlccIsland3Result;
-
-void finishLlccAudit(LlccAuditState state)
-{
-  gLlccAuditState = state;
-  IOLockWakeup(gLlccAuditLock, &gLlccAuditState, true);
+  const volatile uint32_t *attr = __atomic_load_n(&gIsland, __ATOMIC_ACQUIRE);
+  return attr && attr[0] == 0x7fffffff && attr[2] == 0;   // every way reserved, none a bonus way
 }
 
-int llccAuditCommand(int command, int token)
+void islandStart()
 {
-  if (gLlccAuditState != LlccAuditState::waiting) return ECANCELED;
-  if (gLlccAuditIndex == sm8750llcc::kAuditCount) {
-    if (command != token) return EINVAL;
-    IOLog("Sm8750Gpu: sens-trace29 RELEASE token=%d reads=%u\n", token, gLlccAuditIndex);
-    finishLlccAudit(LlccAuditState::complete);
-    return 0;
-  }
-
-  const auto &read = sm8750llcc::kAuditReads[gLlccAuditIndex];
-  const auto physical = static_cast<unsigned long long>(read.physical());
-  if (command == token && !gLlccAuditPrepared) {
-    IOLog("Sm8750Gpu: sens-trace29 PRE token=%d seq=%u op=load pa=0x%08llx\n", token, gLlccAuditIndex + 1, physical);
-    gLlccAuditPrepared = true;
-    return 0;
-  }
-  if (command != -token || !gLlccAuditPrepared) return EINVAL;
-  gLlccAuditPrepared = false;
-  uint32_t value = 0;
-  const bool answered = llccRead(&gMayMap, read.view, read.offset, &value);
-  const bool ok = answered && read.accepts(value);
-  ++gLlccAuditIndex;
-  IOLog("Sm8750Gpu: sens-trace29 POST token=%d seq=%u op=load pa=0x%08llx value=0x%08x bit12=%u status=%s next=%s\n",
-        token, gLlccAuditIndex, physical, value, (value >> sm8750llcc::kScid) & 1u,
-        !answered ? "access-failed" : !ok ? "unexpected" : "ok",
-        !ok ? "stop" : gLlccAuditIndex == sm8750llcc::kAuditCount ? "release" : "step");
-  if (!ok) {
-    finishLlccAudit(LlccAuditState::stopped);
-    return EIO;
-  }
-  return 0;
-}
-
-bool llccIslandSkip(unsigned index, const LlccIslandReadback &readback)
-{
-  using namespace sm8750llcc;
-  return kIsland3Accesses[index].seq == 20 && !(readback.before[4] & kIsland3Bit);
-}
-
-enum class LlccIslandResult { ok, accessFailed, unexpected, readbackFailed };
-
-// Both modes use the same single-access path and stop at the same failing row.
-LlccIslandResult llccIslandAccess(unsigned index, LlccIslandReadback &readback, uint32_t &value)
-{
-  using namespace sm8750llcc;
-  const auto &access = kIsland3Accesses[index];
-  const bool alloc3 = access.offset == kIsland3Alloc3;
-  const uint32_t expected = alloc3 ? readback.before[4] & ~kIsland3Bit : access.expected;
-  value = access.store ? expected : 0;
-  const bool answered = access.store ? llccWrite(&gMayMap, access.view, access.offset, value)
-                                     : llccRead(&gMayMap, access.view, access.offset, &value);
-  if (!answered) return LlccIslandResult::accessFailed;
-
-  if (access.seq == 4 || access.seq == 19) {
-    const unsigned slot = alloc3 ? 4 : index - 3;
-    readback.before[slot] = value;
-    readback.beforeSeen |= 1u << slot;
-  } else if (access.seq == 21) {
-    const unsigned slot = index - (kIsland3Count - 5);
-    readback.after[slot] = value;
-    readback.afterSeen |= 1u << slot;
-  }
-  if (access.store || (value & access.mask) == (expected & access.mask)) return LlccIslandResult::ok;
-  return access.seq == 21 ? LlccIslandResult::readbackFailed : LlccIslandResult::unexpected;
-}
-
-const char *llccIslandResultName(LlccIslandResult result)
-{
-  switch (result) {
-  case LlccIslandResult::ok: return "ok";
-  case LlccIslandResult::accessFailed: return "access-failed";
-  case LlccIslandResult::readbackFailed: return "write not accepted";
-  case LlccIslandResult::unexpected: return "unexpected";
-  }
-  return "unexpected";
-}
-
-int llccIsland3Command(int command, int token)
-{
-  using namespace sm8750llcc;
-  if (gLlccAuditState != LlccAuditState::waiting) return ECANCELED;
-  if (gLlccAuditIndex == kIsland3Count) {
-    if (command != token) return EINVAL;
-    gLlccIsland3Result = "ok";
-    finishLlccAudit(LlccAuditState::complete);
-    return 0;
-  }
-
-  const auto &access = kIsland3Accesses[gLlccAuditIndex];
-  const auto physical = static_cast<unsigned long long>(access.physical());
-  const char *op = access.store ? "store" : "load";
-  if (command == token && !gLlccAuditPrepared) {
-    if (llccIslandSkip(gLlccAuditIndex, gLlccIsland3Readback)) {
-      IOLog("Sm8750Gpu: sens-island3 SKIP token=%d seq=20 pa=0x%08llx bit12=0\n", token, physical);
-      ++gLlccAuditIndex;
-      return 0;
-    }
-    IOLog("Sm8750Gpu: sens-island3 PRE token=%d seq=%u op=%s pa=0x%08llx\n", token, access.seq, op, physical);
-    gLlccAuditPrepared = true;
-    return 0;
-  }
-  if (command != -token || !gLlccAuditPrepared) return EINVAL;
-  gLlccAuditPrepared = false;
-
-  uint32_t value;
-  const auto result = llccIslandAccess(gLlccAuditIndex, gLlccIsland3Readback, value);
-  const bool ok = result == LlccIslandResult::ok;
-  ++gLlccAuditIndex;
-  IOLog("Sm8750Gpu: sens-island3 POST token=%d seq=%u op=%s pa=0x%08llx value=0x%08x status=%s next=%s\n",
-        token, access.seq, op, physical, value,
-        llccIslandResultName(result == LlccIslandResult::readbackFailed ? LlccIslandResult::unexpected : result),
-        !ok ? "stop" : gLlccAuditIndex == kIsland3Count ? "release" : "step");
-  if (!ok) {
-    gLlccIsland3Result = llccIslandResultName(result);
-    finishLlccAudit(LlccAuditState::stopped);
-    return EIO;
-  }
-  return 0;
-}
-
-void llccIslandSummary(const char *mode, const char *result, const LlccIslandReadback &readback)
-{
-  const auto &b = readback.before;
-  const auto &a = readback.after;
-  erhai_log::logf("Sm8750Gpu: ",
-                  "%s SUMMARY result=%s ATTR before=%08x/%08x/%08x/%08x after=%08x/%08x/%08x/%08x "
-                  "ALLOC3 before=%08x after=%08x valid=%02x/%02x",
-                  mode, result, b[0], b[1], b[2], b[3], a[0], a[1], a[2], a[3], b[4], a[4],
-                  readback.beforeSeen, readback.afterSeen);
-}
-
-int sysctlLlccAudit(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
-{
-  if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
-  IOLockLock(gLlccAuditLock);
-  const int token = gLlccAuditGeneration + int(gLlccAuditIndex) + 1;
-  int command = gLlccAuditState == LlccAuditState::waiting ? token : gLlccAuditState == LlccAuditState::complete ? 0 : -1;
-  int error = sysctl_handle_int(oid, &command, 0, req);
-  if (!error && req->newptr) error = gLlccIsland3 ? llccIsland3Command(command, token) : llccAuditCommand(command, token);
-  IOLockUnlock(gLlccAuditLock);
-  return error;
-}
-
-void islandLine(const char *what, const sm8750llcc::Reading &r, sm8750llcc::State state)
-{
-  sm8750_a830_note("llcc: ISLAND1 (SCID 12) %s: ATTR0 %#x (0x26841300, expect 0x7fffffff) ATTR1 %#x (0x26841308, expect 0) ATTR2 %#x "
-                  "ATTR3 %#x; TRP_STATUS %#x (%s); hw-info %#x: %s", what, r.attr[0], r.attr[1], r.attr[2], r.attr[3], r.status,
-                  r.status & sm8750llcc::kActive ? "active" : "not active", r.hwInfo, sm8750llcc::stateName(state));
-}
-
-void islandPublish(IOService *service)
-{
-  if (!service) return;
-  const sm8750llcc::State s = sm8750llcc::State(gIslandState);
-  char text[64];
-  snprintf(text, sizeof text, "%s%s", sm8750llcc::stateName(s), gIslandProgrammed ? " (programmed by Sm8750Gpu)" : "");
-  service->setProperty("sm8750-llcc-island", text);
-}
-
-// The starter thread, after sm8750-gpu-delay and before the survey or the bring-up: the read-only line, then with
-// sm8750-llcc-island=1 (sm8750-gpu=2) the programming.
-void islandStart(IOService *service, unsigned level)
-{
-  const uint32_t want = bootArg("sm8750-llcc-island", 0xffffffffu);
-  if (bootArg("sm8750-llcc-audit", 0) == 1 || want == 3 || want == 4) return;
-  // Opt-in until a tablet boot has shown the reads are safe under Gunyah: without sm8750-llcc-island (0 = read only,
-  // 1 = read and program) the GPU boot does not touch the LLCC at all and the island stays "unknown".
-  if (want == 0xffffffffu) {
-    sm8750_a830_note("llcc: ISLAND1 not read (sm8750-llcc-island=0 reads it, =1 programs it)");
-    return;
-  }
-  sm8750_a830_note("llcc: reading the ISLAND1 slice, read only (0x26864000 hw-info, 0x26841300..0x26841314 ATTR0..3, 0x2680c004 status)");
-  const sm8750llcc::Reading r = sm8750llcc::read(kLlccThread);
-  sm8750llcc::State state = sm8750llcc::judge(r);
-  islandLine("as found", r, state);
-  gIslandState = uint8_t(state);
-  __atomic_store_n(&gLlccArmed, 1u, __ATOMIC_RELEASE);
-  if (want == 1 && level < 2) sm8750_a830_note("llcc: sm8750-llcc-island=1 needs sm8750-gpu=2 (sm8750-gpu=1 writes nothing): not programmed");
-  if (want == 1 && level >= 2) {
-    sm8750_a830_note("llcc: sm8750-llcc-island=1: reserving ISLAND1's ways (ATTR0 0x7fffffff, ATTR1 0; ATTR2/ATTR3 only where 0)");
-    const sm8750llcc::Program p = sm8750llcc::program(kLlccThread);
-    state = sm8750llcc::judge(p.after);
-    if (p.outcome == sm8750llcc::Outcome::programmed) gIslandProgrammed = true;
-    sm8750_a830_note("llcc: sm8750-llcc-island=1: %s; ATTR0 %#x (AND view %#x) ATTR1 %#x ATTR2 %#x%s ATTR3 %#x%s; %u writes, %u banks%s",
-                    sm8750llcc::outcomeName(p.outcome), p.after.attr[0], p.andAttr0, p.after.attr[1], p.after.attr[2],
-                    p.wroteAttr2 ? " (written)" : "", p.after.attr[3], p.wroteAttr3 ? " (written)" : "", p.writes, p.banks,
-                    p.outcome == sm8750llcc::Outcome::readbackFailed ? (p.restored ? "; restored as found" : "; NOT restored") : "");
-    if (p.outcome == sm8750llcc::Outcome::readbackFailed)
-      sm8750_a830_note("llcc: the first mismatch: +%#x read %#x, expected %#x (LLCC writes do not reach the slice here)", p.badOffset,
-                      p.badValue, p.badExpect);
-    gIslandState = uint8_t(state);
-  } else if (want > 1) {
-    sm8750_a830_note("llcc: sm8750-llcc-island=%u: unknown (1 programs); nothing written", want);
-  }
-  sm8750_a830_note("llcc: island %s", state == sm8750llcc::State::reserved ? "ready (reserved ways 0x7fffffff, no bonus ways)"
-                                                                         : "NOT ready: CX-off sleep must stay off (docs/power.md §3.6)");
-  islandPublish(service);
+  IODeviceMemory *memory = IODeviceMemory::withRange(kIslandAttr0 & ~0xfffull, 0x1000);
+  IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
+  OSSafeReleaseNULL(memory);
+  if (!map) return;
+  __atomic_store_n(&gIsland, reinterpret_cast<volatile const uint32_t *>(map->getVirtualAddress() + (kIslandAttr0 & 0xfff)), __ATOMIC_RELEASE);
+  sm8750_a830_note("llcc: island %s", islandReady() ? "reserved" : "NOT reserved: the audio driver keeps the ADSP's clock votes");
 }
 }  // namespace
-
-// The shared ADSP starter calls this once before firmware/PAS. Keep the legacy
-// GPU readiness path unarmed so it cannot issue extra LLCC reads.
-extern "C" void sm8750_a830_llcc_island4_run(bool ownsStart)
-{
-  LlccIslandReadback readback{};
-  auto result = LlccIslandResult::ok;
-  for (unsigned index = 0; ownsStart && result == LlccIslandResult::ok && index < sm8750llcc::kIsland3Count; ++index) {
-    if (llccIslandSkip(index, readback)) continue;
-    uint32_t value;
-    result = llccIslandAccess(index, readback, value);
-  }
-  llccIslandSummary("sens-island4", ownsStart ? llccIslandResultName(result) : "ownership-unproven", readback);
-}
-
-// Called once by the normal shared ADSP owner before firmware/PAS. Only the
-// root sysctl's acknowledged access command can reach the LLCC while it waits.
-extern "C" void sm8750_a830_llcc_audit_wait(bool island3)
-{
-  gLlccIsland3 = island3;
-  gLlccAuditLock = IOLockAlloc();
-  if (!gLlccAuditLock) {
-    if (island3) llccIslandSummary("sens-island3", "lock-failed", gLlccIsland3Readback);
-    else IOLog("Sm8750Gpu: sens-trace29 STOP lock allocation failed\n");
-    return;
-  }
-  IOLockLock(gLlccAuditLock);
-  gLlccAuditGeneration = int((mach_absolute_time() & 0x7fffffull) << 8);
-  static struct sysctl_oid oid;
-  oid.oid_parent = &sysctl__machdep_children;
-  oid.oid_number = OID_AUTO;
-  oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  oid.oid_name = "sm8750_llcc_diag";
-  oid.oid_handler = sysctlLlccAudit;
-  oid.oid_fmt = "I";
-  oid.oid_descr = island3 ? "Root-only, host-acknowledged LLCC SCID12 access" : "Root-only, host-acknowledged LLCC audit read";
-  oid.oid_version = SYSCTL_OID_VERSION;
-  sysctl_register_oid(&oid);
-  if (island3)
-    IOLog("Sm8750Gpu: sens-island3 READY token=%d steps=%u awaiting host\n", gLlccAuditGeneration + 1, sm8750llcc::kIsland3Count);
-  else
-    IOLog("Sm8750Gpu: sens-trace29 READY token=%d steps=%u awaiting host\n", gLlccAuditGeneration + 1, sm8750llcc::kAuditCount);
-  uint64_t deadline;
-  clock_interval_to_deadline(330, kSecondScale, &deadline);
-  while (gLlccAuditState == LlccAuditState::waiting) {
-    if (IOLockSleepDeadline(gLlccAuditLock, &gLlccAuditState, deadline, THREAD_UNINT) == THREAD_TIMED_OUT &&
-        gLlccAuditState == LlccAuditState::waiting) {
-      gLlccAuditState = LlccAuditState::stopped;
-      if (island3) gLlccIsland3Result = "host-timeout";
-      else IOLog("Sm8750Gpu: sens-trace29 STOP host handshake timed out\n");
-    }
-  }
-  if (island3) {
-    llccIslandSummary("sens-island3", gLlccIsland3Result, gLlccIsland3Readback);
-    IOLog("Sm8750Gpu: sens-island3 RELEASE seq=22\n");
-  }
-  IOLockUnlock(gLlccAuditLock);
-}
-
-// For kexts linked after Sm8750Gpu (their descriptors name it as a library) and the platform function: the two words read again.
-extern "C" bool sm8750_a830_llcc_island_ready(void)
-{
-  if (!__atomic_load_n(&gLlccArmed, __ATOMIC_ACQUIRE)) return false;
-  return sm8750llcc::ready(kLlccAny);
-}
 
 // machdep.sm8750_gpu_memory: what the GPU holds and for whom (GpuDevice::describe).
 namespace {
@@ -1007,12 +680,12 @@ int sysctlGpuMemory(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 int sysctlBandwidth(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
   if(req->newptr)return EPERM;
-  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","cpu0","cpu1"};
+  static const char *const names[SM8750_BANDWIDTH_USERS]={"display","external display","storage","cpu0","cpu1"};
   Sm8750BandwidthVotes &votes=Sm8750Bandwidth();
   const Sm8750BandwidthVotes::Report r=votes.report();
   uint32_t cx=0,mx=0;
   adreno830_host_votes(&cx,&mx);
-  char text[320];
+  char text[400];
   int used=snprintf(text,sizeof text,"voted %u MB/s, %u in each channel%s; raised %u, lowered %u, failed %u; CX %#x MX %#x\n",r.sent.average/1000,
                     r.sent.peak/1000,r.parked?" (asleep)":"",r.raised,r.lowered,r.failed,cx,mx);
   for(unsigned user=0;user<SM8750_BANDWIDTH_USERS;++user) {
@@ -1515,9 +1188,7 @@ void run(void *, wait_result_t)
     sm8750_a830_note("sm8750-gpu-delay=%u: waiting %u s before the %s", delay, delay, gLevel == 1 ? "survey" : "bring-up");
     IOSleep(delay * 1000);
   }
-  // The LLCC island first (read only at any GPU boot; sm8750-llcc-island=1 programs it at sm8750-gpu=2), after the delay like
-  // everything of the GPU's, so a fault there does not stop the boot before its root.
-  islandStart(gService, gLevel);
+  islandStart();
   const uint32_t defaultMask = gLevel == 1 ? uint32_t(Sm8750GpuSurveyDefault) : 0u;
   const uint32_t mask = bootArg("sm8750-gpu-survey", defaultMask);
   if (gLevel == 1) {
@@ -1749,11 +1420,9 @@ IOReturn Sm8750Gpu::callPlatformFunction(const OSSymbol *functionName, bool wait
   // sm8750-gpu-boost=1 (machdep.sm8750_gpu_boost switches it at run time); otherwise unsupported, so senders stop asking.
   if (functionName && functionName->isEqualTo("sm8750-gpu-boost"))
     return gpuBoost(uintptr_t(param1), uintptr_t(param2), uintptr_t(param4));
-  // The LLCC island (Sm8750PowerContract.h sm8750power::llccIslandReady): param1 = bool *, the two words read again. Any thread.
   if (functionName && functionName->isEqualTo("sm8750-llcc-island-ready")) {
     if (!param1) return kIOReturnBadArgument;
-    if (!__atomic_load_n(&gLlccArmed, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
-    *static_cast<bool *>(param1) = sm8750_a830_llcc_island_ready();
+    *static_cast<bool *>(param1) = islandReady();
     return kIOReturnSuccess;
   }
   // The system suspend's host votes (sm8750-gpu-suspend=1): IOCPUSleepKernel's PreSleep and PostResume platform actions.

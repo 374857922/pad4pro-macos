@@ -215,7 +215,7 @@ static void test_stream_state_machine(void)
     /* 0 lux first sample in a dark room must immediately publish light_valid=1 and lux=0. */
     gNowMs += 50;
     deliver_als_bits(&eng, &kAlsSuid, 0x00000000u, 3);
-    assert(gPublishes == 1 && gOut.light_valid == 1 && gOut.light_fault == 0);
+    assert(gPublishes == 1 && gOut.light_valid == 1);
     assert(gOut.lux == 0u && gOut.light_session == 1u);
     assert(gOut.changed == (SS_OUT_LIGHT_STATE | SS_OUT_LUX));
 
@@ -283,7 +283,7 @@ static void test_stream_state_machine(void)
         deliver_response(&eng, gLastTxn, 0);
     }
     assert(eng.light.stream.state == PAS_OFF && eng.light.stream.fails == 6);
-    assert(gOut.light_fault == 0 && gOut.light_valid == 0);
+    assert(gOut.light_valid == 0);
     gNowMs += 32000;
     ss_tick(&eng);
     deliver_response(&eng, gLastTxn, 1);

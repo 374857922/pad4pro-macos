@@ -53,6 +53,6 @@ Data (facts, not code):
   The firmware identities of xiaomipad-8pro-mainline firmware/piano-gpu.json (OS3.0.303.0.WPYCNXM): board/piano-gpu-firmware.json.
   The firmware itself is never in this repository (embedded at build time from the ignored out/native-kexts/PianoA830/firmware).
 
-Specification only (never copied): Linux drm/msm, KGSL, clk/qcom, soc/qcom llcc-qcom (GPL-2.0; llcc-qcom for the LLCC v6 slice
-layout and ISLAND1's entry behind board/PianoLlccIsland.h, the facts in docs/ubuntu-history/kernel.md §2.2). Adreno830's A830Regs.h
+Specification only (never copied): Linux drm/msm, KGSL, clk/qcom, soc/qcom llcc-qcom (GPL-2.0; llcc-qcom for the address of
+ISLAND1's two words in board/Sm8750Gpu.cpp). Adreno830's A830Regs.h
 and the generated A830HwInit.h are register facts as upstream ships them; nothing was added from GPL sources.

@@ -11,10 +11,12 @@ The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, no
 
 How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and a system update does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
+Some OnePlus Pad 2 Pro tablets carry the OPD2409's partition table. The installer recognizes them as the OPPO Pad 4 Pro, and they can be installed as usual: the two models share every other parameter and the firmware, and only the model name shown differs.
+
 | Model | Project ID | Last sector of `super` |
 | --- | --- | --- |
 | OnePlus Pad 2 Pro (OPD2413) | 24926, 24976 | 3617585 |
-| OPPO Pad 4 Pro (OPD2409) | 24924 | 3643623 |
+| OPPO Pad 4 Pro (OPD2409) | 24924, 24926, 24976 | 3643623 |
 | OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
 
 A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal.
@@ -57,7 +59,7 @@ When the network provides no DNS server, the Wi‑Fi screen says so. An HTTP pro
 
 Yes. The Apple Account, the App Store and core iCloud services (push, Calendar, Find My, iCloud Drive and others) work. The tablet has no Apple security chip, so iCloud Advanced Data Protection and FileVault, which depend on it, are not supported.
 
-Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, the computer route's `tools/install update` replaces the system and keeps the data, or macOS is reinstalled; see [Upgrade](INSTALL.en.md#upgrade).
+Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, "Update" in the new version's installer replaces macOS and keeps the data; see [Changing the macOS version](INSTALL.en.md#changing-the-macos-version). So macOS does not announce new versions with a badge or notices either; security data such as XProtect's still updates in the background.
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
@@ -65,7 +67,7 @@ Apps can be installed as arm64 downloads from their developers' websites, includ
 
 Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
 
-- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port. USB runs at USB 2 speed for now, so the first backup takes long, and some docks can trigger a hardware reset; see [known limitations](#what-does-not-work-and-what-are-the-limitations).
+- **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port.
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
 - **When you need it**: “Update” on the tablet keeps the user data of macOS. “Reinstall macOS” and a fresh installation erase it; back up first.
 
@@ -93,7 +95,7 @@ fastboot --set-active=a
 fastboot reboot
 ```
 
-In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, update once to 0.15.0 or later, which sets the mark and keeps the data. A tablet installed from a computer has no "Update" on the welcome screen: use `tools/install update` on the computer, see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer). Where the welcome screen offers "Update", update on the tablet.
+In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, [update](INSTALL.en.md#upgrade) once to 0.15.0 or later, which sets the mark and keeps the data.
 
 ## What does not work, and what are the limitations
 
@@ -102,24 +104,27 @@ Not available:
 - iCloud Advanced Data Protection, which depends on Apple's security chip (core iCloud services work; see [above](#can-i-use-the-app-store-and-icloud));
 - over-the-air system updates;
 - FileVault disk encryption;
-- x86 apps;
-- picture output to an external display.
+- x86 apps.
 
 Known limitations:
 
-- Only the power key wakes the tablet from sleep; wakes scheduled by the system do not happen yet.
-- Some USB-C docks and wired keyboards or mice can trigger a hardware reset (#13).
+- The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
+- An external display runs at up to 4K at 60 Hz, not 4K at 120 Hz. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
-Planned, roughly in this order and without a committed version: scheduled wake; external displays.
+## Do AirDrop and Handoff work while signed in to an Apple Account
 
-## Why does AirDrop fail between devices using the same Apple Account
+AirDrop needs no sign-out, whether or not the other device uses the same Apple Account. On macOS 27, AirDrop recognizes devices by a 6-digit pairing code, and between two devices on the same account it looks them up in the account's device list on Apple's servers instead. Joining that list takes a factory hardware attestation from the Secure Enclave, which this tablet does not have. This project therefore turns pairing codes off by default and uses AirDrop without them: the other device appears among those nearby, one tap sends, and the other side accepts. Set AirDrop to Everyone on both devices.
 
-Between devices signed in to the same Apple Account, AirDrop on macOS 27.3 first needs this device registered with Apple's servers as one of the account's devices. Registration takes a factory hardware attestation from the Secure Enclave. This tablet has none, so the server refuses (`ServerRegistrationUnsupported`, status `6001`), and no setting on the tablet changes that.
+To bring pairing codes back, run this in Terminal and restart. Devices on the same account then no longer see each other.
 
-When the other device uses a different Apple Account, or the tablet is signed out, no registration is needed and files go both ways in Everyone mode with the 6-digit code. To move files between your own devices without signing out, use file sharing (SMB) or LocalSend.
+```sh
+sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
+```
+
+Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
 
 ## Which settings differ from native macOS
 
@@ -131,10 +136,11 @@ Only what had to change:
 | Language, input sources | The language chosen at installation (Simplified Chinese by default); with Simplified Chinese, Pinyin – Simplified is added (ABC stays selected) | Setup Assistant is skipped, so the language is chosen at installation (on the computer route, by the recipe's `language`; see the [build guide](BUILD.en.md#custom-account-and-files)); other languages get no extra input source. Change both in System Settings → General → Language & Region and Keyboard → Text Input |
 | Automatic login to the account set at installation, an administrator | On | Same as above |
 | Wi‑Fi regulatory country | China (CN) | Set from the language and region chosen at installation (on the computer route, from the recipe's `locale`; see the [build guide](BUILD.en.md#custom-account-and-files)); changing the region in System Settings later does not affect it. To use the tablet in another country, choose that region at installation |
-| SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password. On a system updated from 0.14.1 or earlier, the account seeded at installation has none and fails these checks: create another administrator in Users & Groups and use that one, or reinstall macOS (which erases the data on macOS) |
+| SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
+| AirDrop pairing codes | Off | With codes, devices on the same Apple Account do not see each other, see [above](#do-airdrop-and-handoff-work-while-signed-in-to-an-apple-account) |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
-| Background services: watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, and modelcatalogd and ModelCatalogAgent, which download Apple Intelligence's models | Off | The first five do harm when they run on this tablet: they keep restarting, keep the programs that call them waiting, or make the kernel fail when they exit. macOS counts every Mac that is not a virtual machine as supporting Apple Intelligence and would download gigabytes of models for a Neural Engine this tablet does not have, so the models are not downloaded and Apple Intelligence's features show their models as unavailable; Spotlight and Siri work as usual. Touch ID, NFC, cellular and the like run as usual and find no hardware, as on a Mac without it. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
+| Background services: watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, modelcatalogd and ModelCatalogAgent, which download Apple Intelligence's models, and SoftwareUpdateNotificationManager, which announces macOS updates | Off | The first five do harm when they run on this tablet: they keep restarting, keep the programs that call them waiting, or make the kernel fail when they exit. macOS counts every Mac that is not a virtual machine as supporting Apple Intelligence and would download gigabytes of models for a Neural Engine this tablet does not have, so the models are not downloaded and Apple Intelligence's features show their models as unavailable; Spotlight and Siri work as usual. macOS updates cannot be installed here, so they are not announced. Touch ID, NFC, cellular and the like run as usual and find no hardware, as on a Mac without it. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
 
 A new account's wallpaper is the built-in still picture Mac Blue: the animated wallpaper keeps about 164 MB of memory resident, about 100 MB of it graphics memory. The animated wallpapers are all still there and can be chosen in System Settings. The screen saver, password on wake and Spotlight are the same as on native macOS. Security differences are described in [security](../SECURITY.en.md).
 
@@ -170,16 +176,17 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 ## What if the stylus does not write
 
-The touch controller does not scan for a stylus when the tablet starts. Turn that on once after every start, in Terminal and without `sudo`:
+A stylus sends nothing to the screen until it gets a command from the tablet over Bluetooth. ErhaiPen, an application that runs once you log in, does this:
 
-```sh
-erhai-pen on 3
-```
+1. The first time, attach the pen to the tablet, then lift it off. For a pen that does not attach, keep it beside the tablet and open ErhaiPen once from Applications.
+2. From then on the pen writes once you lift it off. While it is attached, the screen does not scan for a stylus.
+3. For another pen, repeat step 1.
 
-`erhai-pen status` shows the current state and `erhai-pen off` turns it off. The number is the pen's type, from 1 to 6; if you are not sure, try them in turn. What users have reported:
+If it still does not write, run `erhai-pen status` in Terminal, without `sudo`. It lists every step from the Bluetooth connection to the screen receiving the pen; include all of its output when you open an issue. The common cases:
 
-- the OnePlus Pencil Pro and the OPPO Pencil 2 write with type 3;
-- the OnePlus Pencil (non-Pro), the OnePlus Stylo 2 and the OPPO Pencil 2 Pro do not write, or not reliably. Some of them were measured to send nothing to the screen until they get a command over Bluetooth, a step macOS does not have here yet (#245).
+- `bluetooth  off`: turn Bluetooth on in System Settings > Bluetooth.
+- `no command service`: the pen may have been paired again in another system. Forget it in System Settings > Bluetooth, then attach it once more and lift it off.
+- `firmware none` with `scan type 0`: the pen's model could not be read. Set the type with `erhai-pen on 3`; the number runs from 1 to 6, and if you are not sure, try them in turn. The setting is kept across restarts. `erhai-pen on` goes back to choosing automatically, and `erhai-pen off` turns the stylus off.
 
 ## How to check the version
 

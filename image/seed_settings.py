@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import tomllib
+import runpy
 import uuid
 
 LOGIN = 'Library/Preferences/com.apple.loginwindow.plist'
@@ -15,17 +15,10 @@ DISABLED = DISABLED_DIR + '/disabled.plist'
 USERS = 'private/var/db/dslocal/nodes/Default/users'
 STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
 ADMIN = 'private/var/db/dslocal/nodes/Default/groups/admin.plist'
-SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 # The same relative path holds the system-wide and each account's global preferences.
 GLOBAL = 'Library/Preferences/.GlobalPreferences.plist'
 HITOOLBOX = 'Library/Preferences/com.apple.HIToolbox.plist'
 TEMPLATE = 'Library/User Template'
-SKIP_PANES = (
-    'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
-    'DisplayTone EnableLockdownMode FileVault iCloudDiagnostics iCloudStorage Intelligence Location '
-    'OSShowcase Privacy Restore Safety ScreenTime Siri SoftwareUpdate TermsOfAddress TextSize TOS '
-    'TouchIDPrompt UnlockWithWatch Wallpaper Welcome'
-).split()
 
 # Jobs that do harm when they run on this tablet (the image applies the same list at every boot): system-domain labels,
 # and labels after gui/ for each account's session.
@@ -145,13 +138,12 @@ def files(settings, originals):
             if not re.fullmatch(r'[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*', zone):
                 raise ValueError(f'invalid time zone {zone!r}')
             yield 'private/etc/localtime', ('/var/db/timezone/zoneinfo/' + zone).encode(), SYMLINK, 0, 0
-        board = tomllib.loads((Path(__file__).resolve().parents[1] / 'boards/erhai/board.toml').read_text())
+        board = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tools/board.py'))['CONFIG']
         yield updated('Library/Preferences/com.apple.keyboardtype.plist',
                       {'keyboardtype': dict(board['desktop']['keyboard_types'])})
-        yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})
     # macOS updates need Apple's personalised boot, which this hardware cannot take; security data files stay on.
     yield updated('Library/Preferences/com.apple.SoftwareUpdate.plist', {
-        'AutomaticCheckEnabled': False, 'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,
+        'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,
         'ConfigDataInstall': True, 'CriticalUpdateInstall': True})
     name = settings.get('user')
     if not name:

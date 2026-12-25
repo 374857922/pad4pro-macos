@@ -341,14 +341,13 @@ def _ensure_source_products(output, inputs, build):
     elif not kstamp.is_file() or kstamp.read_text() != kver:
         build['update_kernel'](output, inputs)
     versions = build['driver_versions']()
-    build['ensure_driver_groups'](output, inputs, build['DRIVER_GROUPS'], versions, persistent=True)
+    build['ensure_driver_groups'](output, inputs, versions, versions, persistent=True)
     build['firmware'](output, inputs, esp=True)
     build['stage0'](output, inputs)
     boot_inputs = output / 'boot-inputs'
     boot_inputs.mkdir(exist_ok=True)
-    abl_dtb = boot_inputs / 'erhai-abl.dtb'
-    if not (abl_dtb.is_file() and sha256_file(abl_dtb) == build['PIN']['linux_boot']['dtb_sha256']):
-        abl_dtb.write_bytes(build['linux_release'](inputs, boot_inputs)['dtb'])
+    if build['boot_device_tree'](output, inputs) is None:
+        raise SystemExit('The release archives carry the boot image\'s device tree, and board.toml names none ([boot] device_tree)')
     build['graphics'](output, inputs)
     runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](output, inputs, build, development=False)
     runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))['artifacts'](output, inputs, build)
@@ -405,7 +404,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         ('builder/out/k27/kernel.macho', output / 'builder/out/k27/kernel.macho', 0o644),
     ]
     seen_kext_paths = set()
-    for group in build['DRIVER_GROUPS']:
+    for group in build['driver_groups']():
         for _, path in build['_driver_artifacts'](output, group, persistent=True):
             rel = path.relative_to(output).as_posix()
             if rel in seen_kext_paths:
@@ -665,9 +664,8 @@ def verify_clean_prebuilt(dist):
                                 obj_arc = obj.removeprefix('/build/')
                                 if obj_arc not in members:
                                     violations.append(f'{filename}: missing object {obj_arc} referenced by {objs_arc}')
-                    for extra in ('native-kexts/Sm8750UsbHostStackA2.json', 'native-kexts/Sm8750Camera.json.license'):
-                        if extra not in members:
-                            violations.append(f'{filename}: missing {extra}')
+                    if 'native-kexts/Sm8750UsbHostStackA2.json' not in members:
+                        violations.append(f'{filename}: missing native-kexts/Sm8750UsbHostStackA2.json')
 
                 elif role == 'host_tools':
                     guest_rel = manifest.get('guest_release', '')
@@ -841,7 +839,7 @@ def hydrate(source, inputs, output, build):
     (kdir / 'kernel.inputs.sha256').write_text(comp['kernel'])
     (kdir / 'kernel.from-cache').write_text(comp['kernel'])
     (kdir / 'kernel.toolchain.sha256').unlink(missing_ok=True)
-    for group in build['DRIVER_GROUPS']:
+    for group in build['driver_groups']():
         stamp = build['_driver_stamp'](output, group, persistent=True)
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(comp['drivers'][group])

@@ -33,7 +33,6 @@ enum : uint16_t {
     A830S0StepKnobs=0x49,      /* reg = Adreno830Knob, value = knob value, expect = limit (pagani-gpu-hwsched: reason 24) */
     A830S0StepFirmware=0x50,   /* + firmware (0 GMU, 1 SQE, 2 AQE, 3 ZAP): reg = index, value = length, expect = pinned sha256[0..7] */
     A830S0StepOptionalWindow=0x58,   /* + optional window, checked only when set: reg = phys, value = bytes */
-    A830S0StepLlccWindow=0x5C,       /* + LLCC window index: reg = phys, value = bytes */
     A830S0StepMap=0x60,        /* mapping cmd-db (0), SMEM (1), qfprom (2) failed: reg = phys, value = bytes */
     A830S0StepCmdDb=0x61,      /* snapshot or parse: reg = cmd-db phys, value = Sm8750Rpmh status, expect = failed resource */
     A830S0StepSocInfo=0x62,    /* SMEM walk: reg = last offset, value = Sm8750SocInfo status */
@@ -91,7 +90,6 @@ enum : uint16_t {
 /* S6/S7: the module's own step numbers (A830CpStep*, A830ZapStep*: 4.8 and 4.11 steps written so the two hex digits read as
  * the design's step, 9a = 0x9A, SQE start 0x40, ME_INIT wait 0x41), plus the orchestrator's: */
 enum : uint16_t {
-    A830S6StepLlcc=0x20,       /* LLCC slices 9/11 (record only: a slice that fails is left out, step 9a then skipped) */
     A830S6StepAttach=0x21,     /* binding the CP to the ring and the SMMU check */
     A830S7StepZapInit=0x00,    /* binding the SCM and the metadata/region memory */
 };

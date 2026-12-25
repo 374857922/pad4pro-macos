@@ -5,7 +5,7 @@
 
 /* The GPU driver's interface to user space. Three objects: memory (Bo), a timeline (Event) and a stream of jobs (Queue, which is
  * itself a timeline). A handle names one of them within one connection. A field documented as zero is refused when it is not. */
-enum { GpuOpenType = 0x4133 };
+enum { GpuOpenType = 0x4133, GpuWindowOpenType = 0x20 };       /* the second is IOKit's, of its IOAccelSurface functions: GpuWindows.cpp */
 
 enum GpuMethod {               /* input -> output */
     GpuMethodInfo,             /* none -> GpuInfo */
@@ -19,6 +19,8 @@ enum GpuMethod {               /* input -> output */
     GpuMethodWait,             /* GpuWait and its points -> none; Success, Timeout (also early, when a signal interrupts the thread), or
                                 * Aborted when the connection closes or the GPU is lost */
     GpuMethodClose,            /* GpuHandle -> none */
+    GpuMethodWindow,           /* GpuWindow -> GpuWindow, NotFound without one of that id */
+    GpuMethodWindowImage,      /* GpuWindowImage -> GpuWindowImage, NotReady when the window has another size by now */
     GpuMethodCount
 };
 enum { GpuMaxInput = 4096 };   /* what IOKit copies inline */
@@ -84,7 +86,8 @@ struct GpuEventCreated { uint64_t handle; uint32_t value_slot, zero; };
  * waits for a value nobody has promised yet: then once somebody signals it, or a job that is in line will. A job without IBs is a point in
  * the queue. NoResources: too many unfinished jobs. NotPermitted: the connection hung the GPU too often. */
 struct GpuSubmit { uint64_t queue; uint16_t ibs, surfaces, waits, signals; };
-struct GpuIb { uint64_t iova; uint32_t dwords, zero; };
+enum { GpuIbBegins = 1 };      /* it begins a command buffer: first of all it says which threads it runs on */
+struct GpuIb { uint64_t iova; uint32_t dwords, flags; };
 enum { GpuSurfaceRead = 1, GpuSurfaceWrite = 2 };
 struct GpuSurfaceUse { uint64_t bo; uint32_t access, zero; };
 struct GpuSubmitted { uint64_t value; };             /* the queue's value once this job is done: 1, 2, 3, ... */
@@ -92,10 +95,17 @@ struct GpuSubmitted { uint64_t value; };             /* the queue's value once t
 enum { GpuWaitAny = 1 };
 struct GpuWait { uint64_t deadline; uint32_t count, flags; };        /* mach_absolute_time, UINT64_MAX for none; then GpuPoint[count] */
 
+/* A window OpenGL draws in, which the window server's library opens in the same task. It has two images, of which
+ * the library shows the one a program flushes: none until one is set, and none again once the window's size changes. */
+struct GpuWindow { uint32_t id, mode, width, height; };                    /* in: id, and zeros */
+struct GpuWindowImage { uint32_t id, index, width, height, surface, zero; };   /* in: the size GpuMethodWindow gave, and the IOSurfaceID to
+                                                                             * set or zero; out: the one the window has, or zero */
+
 #ifdef __cplusplus
 static_assert(sizeof(GpuPage) == GpuPageBytes);
 static_assert(sizeof(GpuInfo) == 72 && sizeof(GpuBoCreate) == 24 && sizeof(GpuBoCreated) == 32 && sizeof(GpuBoState) == 16);
 static_assert(sizeof(GpuQueueCreated) == 16 && sizeof(GpuEventCreate) == 16 && sizeof(GpuEventCreated) == 16);
 static_assert(sizeof(GpuSubmit) == 16 && sizeof(GpuIb) == 16 && sizeof(GpuSurfaceUse) == 16 && sizeof(GpuWait) == 16);
+static_assert(sizeof(GpuWindow) == 16 && sizeof(GpuWindowImage) == 24);
 #endif
 #endif

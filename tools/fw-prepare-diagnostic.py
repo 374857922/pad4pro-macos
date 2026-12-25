@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -20,8 +21,8 @@ def main():
     parser.add_argument("--ext4", type=Path, help="edk2-platforms checkout for Features/Ext4Pkg/Ext4Dxe")
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())
-    # linux0922/UniXNU-erhai's board package (see NOTICE).
-    patch = (ROOT / "firmware/erhai/uefi-erhai.patch").read_bytes()
+    # linux0922/UniXNU-erhai's board package (see NOTICE), and what the board changes in it.
+    patches = runpy.run_path(str(ROOT / "tools/board.py"))["UEFI_PATCHES"]
     args.output.mkdir(parents=True, exist_ok=False)
     for tree in pins["tree"]:
         path = tree["path"]
@@ -33,7 +34,7 @@ def main():
             archive.seek(0)
             with tarfile.open(fileobj=archive, mode="r:") as tar:
                 tar.extractall(destination, filter="data")
-    for directory, diff in [(args.output, patch)] + [
+    for directory, diff in [(args.output, path.read_bytes()) for path in patches] + [
         (args.output / "Mu_Basecore", path.read_bytes()) for path in sorted(
             (args.output / "Resources/MuPatches").glob("*.patch"))]:
         subprocess.run(["patch", "--batch", "--forward", "--binary", "-s", "-p1"], cwd=directory, input=diff, check=True)

@@ -21,9 +21,7 @@
  *
  * Teardown: a condition that goes away (display, lid, cover, consumer) disables the stream; a system sleep (ss_sleep) disables both
  * and, for a stream that is not off within the glue's wait, ss_force_off closes its port (the hub forgets a client whose port is gone:
- * QRTR DEL_CLIENT); the guard's strike (ss_off) sends nothing more: the outputs go to rest (the edge "none", the light's consumer told
- * to leave automatic mode once), every later packet is ignored, and the ports that carried a stream are closed when the glue says the
- * DSP may still be told (ss_close_all). Portable C, single threaded (the driver's own thread), integer only, no allocation, no C
+ * QRTR DEL_CLIENT). Portable C, single threaded (the driver's own thread), integer only, no allocation, no C
  * library; host-tested against a simulated hub (tests/streams.c). */
 #ifndef SENSORS_STREAM_H
 #define SENSORS_STREAM_H
@@ -47,7 +45,7 @@ typedef struct {
     int edge;                            /* sm8750-sensors-edge: PS_EDGE_* (ps_edge_name), PS_EDGE_NONE while the stream is off */
     uint64_t seq;                        /* sm8750-sensors-seq: moves with every change of the outputs */
     unsigned changed;                    /* SS_OUT_*: what moved in this publication */
-    int light_valid, light_fault;         /* lux belongs to this live session; fault: the sensors are turned off for the boot */
+    int light_valid;                     /* lux belongs to this live session */
     uint32_t light_session;
 } SsOutputs;
 
@@ -91,7 +89,7 @@ typedef struct {
 } SsLog;
 
 typedef struct {
-    int open;                            /* the glue has a port for it (0 after ss_force_off / ss_close_all until ss_port_opened) */
+    int open;                            /* the glue has a port for it (0 after ss_force_off until ss_port_opened) */
     int up;                              /* the port's view of service 400 */
     uint32_t generation;
     int found;                           /* the level-3 list has its default sensor */
@@ -106,7 +104,6 @@ typedef struct {
     uint32_t rearmed_seen;               /* ... and its re-arms already logged */
     uint32_t sample_session;             /* the session whose first sample was logged */
     int last_state;                      /* the stream's state as last logged */
-    int ever_sent;                       /* a request went out on this port (its client exists at the hub) */
     const char *why;                     /* why it is not wanted (the off line's reason) */
     SsLog log;
     uint32_t requests, refused_port, responses, refused_hub, timeouts, reports, samples, unreliable, physical, errors;
@@ -133,7 +130,6 @@ typedef struct {
     SsChannel ch[SS_STREAMS];
     SsConditions cond;
     int asleep;                          /* ss_sleep: a system sleep is under way */
-    int off;                             /* ss_off: the guard struck (for the rest of the boot) */
     SsOutputs out;
 } SsEngine;
 
@@ -171,10 +167,6 @@ uint64_t ss_deadline(const SsEngine *e);
 int ss_idle(const SsEngine *e);
 /* The sleep's wait is over: each stream not idle has its port closed (the hub drops its requests) and starts afresh on a new one. */
 void ss_force_off(SsEngine *e);
-/* The guard struck: nothing more is sent, the outputs go to rest, every later packet is ignored (for the rest of the boot). */
-void ss_off(SsEngine *e);
-/* After ss_off, when the DSP may still be told: the ports that carried a request are closed (the hub forgets their streams). */
-void ss_close_all(SsEngine *e);
 /* One line about the stream for the status property. */
 void ss_status(const SsEngine *e, int stream, char *out, uint32_t size);
 const char *ss_stream_name(int stream);

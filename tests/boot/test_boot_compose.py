@@ -270,6 +270,22 @@ class Compose(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'names no SoC'):
             H['list_socs'](fdt())
 
+    def test_unused_reservations(self):
+        """The board's list is disabled in the bootloader's tree, which then grants that memory (#642)."""
+        tool = runpy.run_path(str(REPO / 'tools/erhai-memory.py'))
+        before = (REPO / 'tests/linux_uefi/fixtures/android-live-sanitized.dtb').read_bytes()
+        names = ['mpss_region', 'qdss_apps_region']
+        out = H['disable_reservations'](before, names)
+        was, now = tool['nodes'](before)[0], tool['nodes'](out)[0]
+        changed = {path for path in now if now[path] != was[path]}
+        self.assertEqual({path.split('/')[2].split('@')[0] for path in changed}, set(names))
+        for path in changed:
+            self.assertEqual(now[path], {'status': b'disabled\0', **was[path]})
+        self.assertEqual(list(now), list(was))
+        self.assertEqual(struct.unpack_from('>I', out, 4)[0], len(out))
+        with self.assertRaisesRegex(ValueError, 'reserves no modem'):
+            H['disable_reservations'](before, ['modem'])
+
 
 if __name__ == '__main__':
     unittest.main()

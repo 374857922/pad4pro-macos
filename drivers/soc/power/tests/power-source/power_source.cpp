@@ -76,6 +76,17 @@ int main() {
     assert(published->isCharging() == false);
     checkReason(0);
 
+    // Readings go out once a second, what the system acts on at once.
+    const unsigned before = published->statusUpdates;
+    offline.value[PbmVoltage] -= 10000;
+    assert(publish(&owner, offline, contract, view, 10250) && published->statusUpdates == before);
+    offline.value[PbmCapacity] -= 100;
+    assert(publish(&owner, offline, contract, view, 10500) && published->statusUpdates == before + 1);
+    assert(publish(&owner, offline, contract, view, 11499) && published->statusUpdates == before + 1);
+    assert(publish(&owner, offline, contract, view, 11500) && published->statusUpdates == before + 2);
+    view.online = true;
+    assert(publish(&owner, battery, contract, view, 11600) && published->statusUpdates == before + 3);
+
     puts("PowerSource: ChargerData NotChargingReason is 64-bit and resets on release/stale");
     return 0;
 }

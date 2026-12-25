@@ -120,6 +120,7 @@ void erhai_wifi_release_firmware();
 #include "WifiSurvey.h"
 #include "WifiWlfw.h"
 #define SM8750_WCN_RAILS_KERNEL
+#include <Sm8750RpmhVote.h>
 #include <Sm8750WcnRails.h>   // the PMU's six rails, shared with Sm8750Bluetooth (docs/drivers/bluetooth.md section 7)
 
 using namespace sm8750wifi;
@@ -1086,8 +1087,6 @@ void hwStep(void *, int step, const char *what)
 extern "C" {
 extern volatile uint32_t sm8750_gcc_vote_owner;
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
-struct sm8750_rpmh_cmd { uint32_t addr; uint32_t data; uint32_t wait; };
-int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
 }
 constexpr uint32_t kTag = 0x57494649;   // "WIFI"
 // Sm8750GpuPower.c sm8750_gcc_vote_owner spin step (upstream Sm8750Wifi.cpp)
@@ -2515,7 +2514,7 @@ void wlfwStepNote(void *, int step, const char *what)
     file(kRegdbName, "the regulatory database (kind 4)");
   } else if (step == kWlfwStepBoard) {
     const char *why = nullptr;
-    const char *name = wlfwBoardFile(gClient.boardId, &why);
+    const char *name = wlfwBoardFile(gClient, &why);
     note("step %d: board file %s for board %#x: %s", step, name, gClient.boardId, why);
     file(name, "the board file (kind 1, at most 256 KiB sent)");
   } else if (step == kWlfwStepM3 || step == kWlfwStepAuxUc) {
@@ -2866,7 +2865,7 @@ int level5(PowerState &power, const Options &opt)
   note("level 5: board identifiers: the chip's capability %s%#x, the radio's capability %s%#x (only noted); board file %s",
        gClient.haveCapBoard ? "" : "gave none, so ", gClient.haveCapBoard ? gClient.capBoardId : kBoardIdDefault,
        gClient.havePhyBoard ? "" : "gave none: ", gClient.havePhyBoard ? gClient.phyBoardId : kBoardIdDefault,
-       wlfwBoardFile(gClient.boardId, nullptr));
+       wlfwBoardFile(gClient, nullptr));
   note("level 5: the firmware: version %#x built %s, capabilities %#llx, status %#llx, %u MAC(s), %u mV", gClient.fwVersion,
        gClient.buildTimestamp[0] ? gClient.buildTimestamp : "?", (unsigned long long)gClient.fwCaps,
        (unsigned long long)gClient.fwStatus, gClient.macs, gClient.voltageMv);
@@ -5864,6 +5863,8 @@ __attribute__((noinline)) void psTurn()
   WmiWriter w;
   uint32_t n = 0;
   if (want && gPs.step == 0)
+    n = assocBuildVdevSetParam(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, kWmiVdevParamDtimPolicy, kWmiDtimPolicyStick);
+  else if (want && gPs.step == 1)
     n = assocBuildStaPsParam(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, kWmiStaPsParamInactivityTime, gArgs.psIdleMs);
   else
     n = assocBuildPowersaveMode(w, gL8Out, sizeof gL8Out, gLink.options.vdevId, want ? kWmiStaPsOn : kWmiStaPsOff);
@@ -5875,8 +5876,8 @@ __attribute__((noinline)) void psTurn()
     gPs.applied = want;   // not tried again until the next change
     return;
   }
-  if (want && gPs.step == 0) {
-    gPs.step = 1;   // the inactivity time first, then the mode
+  if (want && gPs.step < 2) {
+    ++gPs.step;   // the DTIM policy and the inactivity time first, then the mode
     return;
   }
   gPs.step = 0;

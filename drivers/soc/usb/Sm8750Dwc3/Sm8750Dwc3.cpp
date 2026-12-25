@@ -77,6 +77,7 @@ using sm8750smmu::planSmmuStream;
 #include "UsbHandoff.h"       // the controller hand-off to Sm8750UsbHost (sm8750-usb-handoff=1)
 #include "UsbCold.h"          // the cold start (sm8750-usb-cold)
 #include "LogCursor.h"        // the console's reader of the kernel log ring
+#include <Sm8750RpmhVote.h>
 #include "BtRpmh.h"           // package/Sm8750Bluetooth: one VRM transaction on apps DRV-2 (and ErhaiKeyboard's CmdDb.h lookup)
 #include "ChargerPmic.h"      // package/Sm8750Power: the PMIC's Type-C block, found read only (only where no other kext reads it)
 #include "Sm8750Irq.h"
@@ -151,8 +152,7 @@ void readArgs()
 {
   gArgs.level = bootArg("sm8750-usb", 0);
   gArgs.phy = bootArg("sm8750-usb-phy", 0);
-  gArgs.smmu = bootArg("sm8750-usb-smmu",
-      bootArg("sm8750-usb-handoff", 0) && bootArg("sm8750-usbhost-handoff", 0) == 6 ? 2 : 1);
+  gArgs.smmu = bootArg("sm8750-usb-smmu", 1);
   gArgs.utmi = bootArg("sm8750-usb-utmi", 1);
   gArgs.delay = bootArg("sm8750-usb-delay", 0);
   gArgs.shell = bootArg("sm8750-usb-shell", 0);
@@ -1507,9 +1507,6 @@ bool coldCmdDb()
 }
 
 // One rail: enable = mode 7 (high power), the set point, enable 1 (ErhaiKeyboard's order); else enable 0 only (the test hook).
-struct sm8750_rpmh_cmd { uint32_t addr; uint32_t data; uint32_t wait; };
-extern "C" int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
-
 int coldRailVote(unsigned i, uint16_t mv, bool enable)
 {
   if (i >= cold::kRails) return -22;
@@ -2184,52 +2181,6 @@ bool handoffRelease()
   return true;
 }
 
-// Parked (released, or a takeover that failed): waits for a reclaim; returns once a takeover after one went through. gRunning is
-// false meanwhile, so a system sleep is answered by setPowerState itself without touching the core (UsbSleep.h's early state).
-void handoffPark()
-{
-  for (;;) {
-    const uint32_t seen = gWake.now();
-    const uint32_t ask = handoffTake();
-    if (handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) == HandoffDo::reclaim) {
-      gHandoffReclaims++;
-      gIrqLine.disable();
-      __atomic_store_n(&gBorrower, nullptr, __ATOMIC_RELEASE);
-      waitAwake();   // a system sleep while the controller was lent: the takeover waits for the wake
-      if (!glueClocked()) {
-        note("hand-off: reclaim %u: the core's power domain or clocks read off: no takeover (idle until asked again)", gHandoffReclaims);
-        handoffSet(kHoFailed);
-        continue;
-      }
-      note("hand-off: reclaim %u: the core is back from Sm8750UsbHost: the takeover again", gHandoffReclaims);
-      repeaterMode(false);
-      gCoreClocked = true;
-      gWatch.disarm();   // the controller has two users now: no cold start behind Sm8750UsbHost's back
-      if (gArgs.smmu == 2 && gDomain.borrow()) {
-        // A DMA fault while the controller was lent: reported and cleared as Linux's arm_smmu_context_fault does
-        // (drivers/iommu/arm/arm-smmu/arm-smmu.c), so the domain verifies again for the device role.
-        using namespace sm8750usbhost;
-        const uint32_t cb = gIdentity.cb(), fsr = smmuRead(cb + kCbFsr);
-        if (fsr & kFsrFaults) {
-          note("hand-off: reclaim %u: SMMU context fault during the loan: FSR %08x FAR %08x%08x FSYNR0 %08x (cleared)", gHandoffReclaims,
-               fsr, smmuRead(cb + kCbFar + 4), smmuRead(cb + kCbFar), smmuRead(cb + kCbFsynr0));
-          wr32(gSmmu.va + cb + kCbFsr, fsr & kFsrFaults);
-          dsb();
-        }
-      }
-      if ((gArgs.smmu != 2 || identityVerify()) && takeover(false)) {
-        gRunning = true;
-        handoffSet(kHoDevice);
-        return;
-      }
-      note("hand-off: the takeover after the reclaim failed: idle until asked again");
-      handoffSet(kHoFailed);
-      continue;
-    }
-    gWake.wait(seen, sm8750irq::kLongestWaitMs);   // the ask kicks
-  }
-}
-
 // A takeover that failed: more cold starts (sm8750-usb-cold=1|auto), kRetryMs apart, while the boot's budget (kColdTries) lasts. True
 // once one went through.
 bool takeoverRetry(bool coldStart, bool prepared = false)
@@ -2242,6 +2193,48 @@ bool takeoverRetry(bool coldStart, bool prepared = false)
     ok = takeover(true);
   }
   return ok;
+}
+
+// Parked (released, or a takeover that failed): waits for a reclaim; returns once a takeover after one went through. gRunning is
+// false meanwhile, so a system sleep is answered by setPowerState itself without touching the core (UsbSleep.h's early state).
+void handoffPark()
+{
+  for (;;) {
+    const uint32_t seen = gWake.now();
+    const uint32_t ask = handoffTake();
+    if (handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) == HandoffDo::reclaim) {
+      gHandoffReclaims++;
+      gIrqLine.disable();
+      __atomic_store_n(&gBorrower, nullptr, __ATOMIC_RELEASE);
+      waitAwake();   // a system sleep while the controller was lent: the takeover waits for the wake
+      const bool clocked = glueClocked();
+      note("hand-off: reclaim %u: the core is back from Sm8750UsbHost%s", gHandoffReclaims, clocked ? "" : ", unclocked: a cold start");
+      repeaterMode(false);
+      gWatch.disarm();   // the controller has two users now: no cold start behind Sm8750UsbHost's back
+      gWatch.colds = 0;  // a boot without a computer on the port spent them on looking for one
+      if (gArgs.smmu == 2 && gDomain.borrow()) {
+        // A DMA fault while the controller was lent: reported and cleared as Linux's arm_smmu_context_fault does
+        // (drivers/iommu/arm/arm-smmu/arm-smmu.c), so the domain verifies again for the device role.
+        using namespace sm8750usbhost;
+        const uint32_t cb = gIdentity.cb(), fsr = smmuRead(cb + kCbFsr);
+        if (fsr & kFsrFaults) {
+          note("hand-off: reclaim %u: SMMU context fault during the loan: FSR %08x FAR %08x%08x FSYNR0 %08x (cleared)", gHandoffReclaims,
+               fsr, smmuRead(cb + kCbFar + 4), smmuRead(cb + kCbFar), smmuRead(cb + kCbFsynr0));
+          wr32(gSmmu.va + cb + kCbFsr, fsr & kFsrFaults);
+          dsb();
+        }
+      }
+      if ((gArgs.smmu != 2 || identityVerify()) && takeoverRetry(!clocked)) {
+        gRunning = true;
+        handoffSet(kHoDevice);
+        return;
+      }
+      note("hand-off: the takeover after the reclaim failed: idle until asked again");
+      handoffSet(kHoFailed);
+      continue;
+    }
+    gWake.wait(seen, sm8750irq::kLongestWaitMs);   // the ask kicks
+  }
 }
 
 // The link watch's or the monitor's cold start, on the USB thread between passes (awake, not lent): the device controller stopped (a
@@ -2863,28 +2856,22 @@ bool Sm8750Dwc3::start(IOService *provider)
     } else {
       thread_deallocate(thread);
       if (!publishHid(this)) note("hid: the devices are not there; the input port answers \"err hid\"");
-      registerService();
     }
   }
   // sm8750-usb-net=1: the queues now (the USB thread uses them from its first enumeration), the Ethernet controller from a thread
-  // once IOBSD is up (Sm8750UsbNet.cpp), under this service, registered as for the HID devices. Without them the device keeps its
-  // ACM-only shape.
+  // once IOBSD is up (Sm8750UsbNet.cpp), under this service. Without them the device keeps its ACM-only shape.
   if (gArgs.net) {
     if (!sm8750net::init(&gGadget.netStats, gArgs.netTxFlow == 1) || !sm8750net::startThread(this)) {
       note("net: no queues or thread: the network function is left out");
       gArgs.net = 0;
     } else {
-      if (!gArgs.hid) registerService();   // the HID path registered it already
       note("net: CDC-NCM network function requested (sm8750-usb-net=1): MAC %02x:%02x:%02x:%02x:%02x:%02x here, %02x:%02x:%02x:%02x:%02x:%02x "
            "on the Mac", kNetDeviceMac[0], kNetDeviceMac[1], kNetDeviceMac[2], kNetDeviceMac[3], kNetDeviceMac[4], kNetDeviceMac[5],
            kNetHostMac[0], kNetHostMac[1], kNetHostMac[2], kNetHostMac[3], kNetHostMac[4], kNetHostMac[5]);
     }
   }
-  // sm8750-usb-handoff=1: registered so Sm8750UsbHost finds this service by class for its platform function (UsbHandoff.h).
-  if (gArgs.handoff) {
+  if (gArgs.handoff)
     note("hand-off: sm8750-usb-handoff=1: Sm8750UsbHost may borrow the controller for host mode (released and reclaimed on its ask)");
-    if (!gArgs.hid && !gArgs.net) registerService();   // the HID and network paths registered it already
-  }
   if (OSDictionary *matching = IOService::resourceMatching(erhaipower::UsbcPresence::kResource)) {
     IOService::addMatchingNotification(gIOPublishNotification, matching, usbcPublished, nullptr);
     matching->release();
@@ -2893,6 +2880,7 @@ bool Sm8750Dwc3::start(IOService *provider)
   thread_deallocate(thread);
   note("system sleep: in the power tree (%#x): disconnect before freeze; full hardware restore and new enumeration on wake",
        sm8750power::join(this));
+  registerService();   // Sm8750UsbHost's platform function (UsbHandoff.h), and Sm8750Dp's power parent
   return true;
 }
 

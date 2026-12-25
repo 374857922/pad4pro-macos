@@ -12,15 +12,13 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
 AUDIO = PROJECT / 'drivers/soc/audio'
-ADSP = PROJECT / 'drivers/soc/adsp'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
-LOCK = PROJECT / 'pins/audio.lock.toml'
 KERNEL_BUILD_KEYS = ('builder', 'container', 'kdk', 'sdk', 'mac_sdk',
                      'desktop_collection', 'mac17j_segments')
 DRIVER_GROUP_FUNCTIONS = {
     'display-abi': ('display_abi',),
     'gpu': ('graphics', 'compile_graphics'),
-    'backlight': ('backlight',),
+    'display': ('display_driver',),
     'usb': ('usb_driver', 'usb_host'),
     'storage': ('storage_group', 'platform_standin', 'storage_driver', 'software_aes'),
     'input': ('input_driver',),
@@ -28,15 +26,14 @@ DRIVER_GROUP_FUNCTIONS = {
     'bluetooth': ('bluetooth_driver',),
     'video': ('video_driver',),
     'sensors': ('sensors_driver',),
-    'touch': ('touch_driver',),
     'thermal': ('thermal_driver',),
     'torch': ('extra_driver',),
     'dp': ('extra_driver',),
     'camera': ('extra_driver',),
     'wifi': (),
+    'adsp': (),
     'audio': (),
     'power': (),
-    'keyboard': (),
 }
 ALL_SCOPED_FUNCTIONS = {fn for fns in DRIVER_GROUP_FUNCTIONS.values() for fn in fns} | {'run_group'}
 
@@ -137,15 +134,11 @@ def compiler_inputs(group=None):
 
 
 def version():
-    board = tomllib.loads((PROJECT/'boards/erhai/board.toml').read_text())
-    digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
+    board = runpy.run_path(str(PROJECT / 'tools/board.py'))
+    digest = hashlib.sha256(json.dumps(board['CONFIG']['audio'], sort_keys=True).encode())
     digest.update(compiler_inputs('audio'))
-    files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin',
-             PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h']
-    power = PROJECT/'drivers/soc/power'
-    sources = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))['sources']
-    for folder in (AUDIO, ADSP, CAPTURE, PROJECT/'drivers/soc/audio-output', power/'Sm8750Power'):
-        files.extend(p for p in sources(folder) if p.suffix in ('.cpp', '.c', '.h', '.py', '.json', '.patch', '.toml'))
-    for path in files:
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    return pc['hash_paths'](digest, PROJECT, [
+        board['PINS']/'audio.lock.toml', Path(__file__), board['FIRMWARE']/'audio/aw88261_acf.bin',
+        PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, CAPTURE, PROJECT/'drivers/soc/audio-output',
+        PROJECT/'drivers/soc/power/Sm8750Power']).hexdigest()

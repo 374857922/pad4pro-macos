@@ -296,6 +296,7 @@ struct InputReport {
   int64_t token = 0;
   bool hasToken = false, transportReject = false;
   uint32_t flags = 0;
+  bool restart = false;   // the first sample after a jump
   codec::Picture picture;
   uint32_t parameterType = 0, bytes = 0;
   const uint8_t *data = nullptr;
@@ -369,6 +370,12 @@ inline bool inputRequest(const uint8_t *m, uint32_t n, InputReport &r, const cod
     r.decision = "sample-format-change";
     if (vtwire::find(sbuf.body,sbuf.size,vtwire::cc("fdsc"),atom) &&
         (!unique(sbuf.body,sbuf.size,vtwire::cc("fdsc"),atom) || !sampleFormat(atom,*cfg))) return false;
+    // kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding, known key 10 (_sbufAtom_InitializeKnownKeys); a true
+    // boolean's property list has 9 for its object.
+    vtwire::Atom keys, reset;
+    r.restart = vtwire::find(sbuf.body,sbuf.size,vtwire::cc("satt"),atom) && vtwire::find(atom.body,atom.size,vtwire::cc("dict"),keys) &&
+                dictionaryEntry(keys.body,keys.size,10,"ResetDecoderBeforeDecoding",reset) && reset.type == vtwire::cc("bulv") &&
+                reset.size > 8 && reset.body[8] == 9;
     r.decision = "sample-not-qualified";
     if (!codec::accessUnit(r.data,r.bytes,*cfg,&r.picture)) return false;
   } else if (!sample(r.data,r.bytes)) return false;

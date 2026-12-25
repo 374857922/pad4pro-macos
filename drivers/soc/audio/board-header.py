@@ -7,8 +7,6 @@ import tomllib
 
 board = tomllib.loads(Path(sys.argv[1]).read_text())
 lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once']
-for key, value in board['adsp'].items():
-    lines.append(f'#define ERHAI_ADSP_{key.upper()} {value:#x}ULL')
 audio = board['audio']
 for key in ('tlmm', 'smmu', 'smmu_size', 'tdm_slots', 'sample_rate', 'slot_width'):
     lines.append(f'#define ERHAI_AUDIO_{key.upper()} {audio[key]:#x}U')

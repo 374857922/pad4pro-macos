@@ -29,6 +29,7 @@ void *operator new(size_t, void *) noexcept;
 #endif
 #include <Sm8750PowerContract.h>
 #define SM8750_WCN_RAILS_KERNEL
+#include <Sm8750RpmhVote.h>
 #include <Sm8750WcnRails.h>
 #include "BtBringup.h"
 #include "Address.h"
@@ -465,8 +466,6 @@ void hwStep(void *, int step, const char *what)
 extern "C" {
 extern volatile uint32_t sm8750_gcc_vote_owner;
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
-struct sm8750_rpmh_cmd { uint32_t addr; uint32_t data; uint32_t wait; };
-int sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
 }
 constexpr uint32_t kTag = Sm8750WcnTagBt;   // "BTH1" in every lock word
 constexpr unsigned kLockStepUs = 10;
