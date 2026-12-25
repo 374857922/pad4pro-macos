@@ -9,11 +9,10 @@
 //     never reach WCN7860, full-MTU A2DP L2CAP/ACL frames stay intact, and unknown H4
 //     indicators or oversized frames are drained and dropped without losing frame sync.
 //   - Local Command Complete replies for Broadcom/Apple/SRS vendor commands (OGF 0x3f:
-//     0xfc79/0xfc5a identify BCM4388C2 0xb8, 0xfdd0 sub (0x01, 0x17) returns 0x79b8 (matching BCM4388C2 0xb8 / SRS_7932)
-//     while echoing 2-byte sub-opcodes for other 0xfdd0 VSCs so bluetoothd's _SRS_SubOpcodeChecker
-//     completes immediately instead of timing out, 0xfc01/0xfc1a acknowledge BD_ADDR, 0xfc1c/0xfc1e/0xfc7e
-//     acknowledge Broadcom SCO/PCM/WBS setup so HFP proceeds to standard HCI SCO, remaining
-//     0xfc00..0xffff return Unknown HCI Command 0x01) and Default Erroneous Data Reporting
+//     0xfc79/0xfc5a identify BCM4388C2 0xb8, 0xfdd0 sub (0x01, 0x17) returns 0x79b8 (matching BCM4388C2 0xb8 / SRS_7932),
+//     0xfc01/0xfc1a acknowledge BD_ADDR, 0xfc1c/0xfc1e/0xfc7e/0xfd02 acknowledge Broadcom SCO/PCM/WBS
+//     setup so HFP proceeds to standard HCI SCO, remaining 0xfc00..0xffff return Unknown HCI
+//     Command 0x01 and the first two parameters) and Default Erroneous Data Reporting
 //     (0x0c5a -> 0x00 disabled, 0x0c5b -> 0x00 success).
 //   - Standard HCI sanitization: strips random Own_Address_Type bit 0 when no random address
 //     has been programmed yet (Bluetooth Core Spec Vol 4 Part E 7.8.10/7.8.53/7.8.64; Linux
@@ -996,6 +995,25 @@ struct ErhaiBtHciShim {
     return drained;
   }
 
+  // mSBC on this link's next voice link; enhanceScoCmd asks for it.
+  void setWideBand(bool on, const uint8_t *le16)
+  {
+    const uint16_t handle = uint16_t(le16[0] | (le16[1] & 0x0fu) << 8);
+    if (on) wbsHandle = handle;
+    else if (wbsHandle == handle) wbsHandle = kNoHandle;
+  }
+
+  // Unknown HCI Command, then the command's first two parameters: _SRS_SubOpcodeChecker and
+  // _BCM_ByteStreamEventParser drop a reply without them, and the command then waits 15 s for its timeout.
+  static void unknownVsc(const uint8_t *params, uint8_t plen, uint8_t *ev, size_t &evLen)
+  {
+    ev[2] = 6u;
+    ev[6] = 0x01u;
+    ev[7] = plen > 0u ? params[0] : 0u;
+    ev[8] = plen > 1u ? params[1] : 0u;
+    evLen = 9u;
+  }
+
   bool handleVsc(uint16_t opcode, const uint8_t *params, uint8_t plen)
   {
     uint8_t ev[16] = {};
@@ -1046,6 +1064,15 @@ struct ErhaiBtHciShim {
       ev[8] = 0x01u;
       evLen = 15u;
       break;
+    case 0xfd02u:  // _BCM_WriteWBSEnable of a chipset after the eighth: enable, codec (2 B), connection handle
+      if (plen != 5u) {
+        unknownVsc(params, plen, ev, evLen);
+        break;
+      }
+      setWideBand(params[0] != 0u, params + 3);
+      ev[2] = 4u;
+      evLen = 7u;
+      break;
     case 0xfdd0u:  // SRS multiplexed VSC: _SRS_SubOpcodeChecker requires echoing [sub1, sub2] after status.
       if (plen >= 2u && params[0] == 0x01u && params[1] == 0x17u) {
         // _SRS_ReadVerboseConfigVersionInfo: ev[9] = kBcm4388C2ChipId (0xb8) satisfies the
@@ -1059,30 +1086,17 @@ struct ErhaiBtHciShim {
         ev[11] = 0x01u;
         evLen = 12u;
       } else if (plen == 5u && params[0] == 0x07u && params[1] == 0x04u) {
-        // _SRS_WriteWBSEnable: enable, connection handle. mSBC on this link's next voice link; enhanceScoCmd asks for it.
-        const uint16_t handle = uint16_t(params[3] | (params[4] & 0x0fu) << 8);
-        if (params[2] != 0u) wbsHandle = handle;
-        else if (wbsHandle == handle) wbsHandle = kNoHandle;
+        setWideBand(params[2] != 0u, params + 3);   // _SRS_WriteWBSEnable: enable, connection handle
         ev[2] = 6u;
         ev[7] = 0x07u;
         ev[8] = 0x04u;
         evLen = 9u;
-      } else if (plen >= 2u) {
-        ev[6] = 0x01u;  // Unknown HCI Command with echoed sub-opcodes so _SRS_SubOpcodeChecker matches
-        ev[2] = 6u;
-        ev[7] = params[0];
-        ev[8] = params[1];
-        evLen = 9u;
       } else {
-        ev[6] = 0x01u;
-        ev[2] = 4u;
-        evLen = 7u;
+        unknownVsc(params, plen, ev, evLen);
       }
       break;
     default:
-      ev[6] = 0x01u;  // Unknown HCI Command
-      ev[2] = 4u;
-      evLen = 7u;
+      unknownVsc(params, plen, ev, evLen);
       break;
     }
     if (!enqueueRx(ev, evLen)) return false;
