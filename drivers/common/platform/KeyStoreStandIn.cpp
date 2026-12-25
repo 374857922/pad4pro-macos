@@ -15,7 +15,7 @@
 // password-less unlock succeeds. The configuration (30, 31) holds only the screen-lock grace period.
 // Software FileVault / SecureToken operations (selectors 74..78, 84, 85) wrap per-user verifiers and volume
 // access tokens using PBKDF2-HMAC-SHA512 and HMAC-SHA256 keyed from /chosen/unique-chip-id, gated on
-// com.apple.keystore.filevault (root); verified aks_fv_verify_user_opts calls carrying a 16-byte ACM handle
+// com.apple.keystore.filevault; verified aks_fv_verify_user_opts calls carrying a 16-byte ACM handle
 // add context-scoped passphrase (type 1) and FileVault/SecureToken (type 10, BootPolicy) credentials to
 // AppleCredentialManager (performCommandV3, callerPid -2); device ownership queries return kIOReturnUnsupportedMode.
 // Software reference keys (selector 43: oc/osgn/ock/okd/oke/odel/ovk/oskc, P-256/P-384 and Kyber/ML-KEM via
@@ -162,7 +162,8 @@ struct ClientRule {
 //   - BluetoothServices (root): bluetoothd
 //   - device: the tasks AppleSEPKeyStore lets lock and unlock the device keybag (client flag 0x10)
 //   - config.set: loginwindow
-//   - filevault (root): opendirectoryd, storagekitd, authd, coreauthd, keybagd, applekeystored, syspolicyd
+//   - filevault: opendirectoryd, storagekitd, authd, coreauthd, keybagd, applekeystored, syspolicyd, and coreautha, which
+//     draws the password dialogs as the user; handle_filevault asks for the entitlement alone
 //   - domain.select (root): opendirectoryd, applekeystored (console domain opts & 2 in aks_fv_verify_user_opts)
 //   - info: AppleKeyStore read-only internal-state query (selector 142)
 //   - device.uuid: sharingd (device keybag UUID query via selector 23)
@@ -173,7 +174,7 @@ constexpr ClientRule kClientPolicy[] = {
     {"com.apple.BluetoothServices", nullptr, true, kCapState},
     {"com.apple.keystore.device", nullptr, false, kCapDevice},
     {"com.apple.keystore.config.set", nullptr, false, kCapConfig},
-    {"com.apple.keystore.filevault", nullptr, true, kCapFileVault},
+    {"com.apple.keystore.filevault", nullptr, false, kCapFileVault},
     {"com.apple.keystore.domain.select", nullptr, true, kCapDomainSelect},
     {"com.apple.keystore.info", nullptr, false, kCapInfo},
     {"com.apple.keystore.device.uuid", nullptr, false, kCapBagUuid},
@@ -2714,7 +2715,9 @@ class AppleKeyStoreUserClient final : public IOUserClient {
 
     bool resolveCryptoKey(uint64_t handle, uint64_t keyclass, uint8_t key[SHA256_DIGEST_LENGTH]) const
     {
-        if (isSystemBag(handle))
+        int32_t h = 0;
+        // -6: the device bag, which effective_bag_handle_actual gives every holder of access-keychain-keys (securityd_system).
+        if (isSystemBag(handle) || (normHandle(handle, h) && h == kAnyCallerDeviceHandle))
             return deviceKey(key);
         uint32_t uid = 0;
         int32_t canon = 0;

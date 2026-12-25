@@ -813,6 +813,11 @@ int main()
         IOExternalMethodArguments w{wrapIn, 2, &wrapOut, 1, blob, sizeof(blob), nullptr, 0, plain40, sizeof(plain40)};
         assert(secd->externalMethod(10, &w) == kIOReturnSuccess && w.structureOutputSize == 48 && wrapOut == 7);
         assert(hex(blob, 48) == kExpectedBlob);
+        // securityd_system names the same bag -6.
+        uint64_t anyIn[2] = {static_cast<uint64_t>(int64_t(-6)), wrapIn[1]};
+        uint8_t blobAny[48]{};
+        IOExternalMethodArguments wa{anyIn, 2, &wrapOut, 1, blobAny, sizeof(blobAny), nullptr, 0, plain40, sizeof(plain40)};
+        assert(secd->externalMethod(10, &wa) == kIOReturnSuccess && std::memcmp(blobAny, blob, 48) == 0);
 
         IOExternalMethodArguments u{wrapIn, 2, nullptr, 0, back, sizeof(back), nullptr, 0, blob, 48};
         assert(secd->externalMethod(11, &u) == kIOReturnSuccess && u.structureOutputSize == 40);
@@ -1109,7 +1114,7 @@ int main()
         assert(aksd2->externalMethod(5, &cs) == kAksError);
     }
 
-    // 7. FileVault / SecureToken (selectors 74..78, 84, 85): gated on root + com.apple.keystore.filevault
+    // 7. FileVault / SecureToken (selectors 74..78, 84, 85): gated on com.apple.keystore.filevault
     //    (plus com.apple.keystore.domain.select for selector 75 console-domain verification opts & 2).
     {
         auto fvSeq = [](std::initializer_list<std::vector<uint8_t>> items) {
@@ -1144,10 +1149,9 @@ int main()
         const std::vector<uint8_t> pwB = bytesOf("user-beta-pass");
         const std::vector<uint8_t> pwWrong = bytesOf("wrong-password");
 
-        // Non-root laRemote has com.apple.keystore.filevault without admin privilege -> refused on all 7 selectors.
-        IOUserClient *nonRootFv = openAs(rebooted, laRemote, 501);
+        // Root without com.apple.keystore.filevault is refused on all 7 selectors.
         IOUserClient *noEntFv = openAs(rebooted, loginwindow, 0);
-        for (IOUserClient *denied : {nonRootFv, noEntFv}) {
+        for (IOUserClient *denied : {noEntFv}) {
             uint64_t sIn[4]{}, sOut = 0;
             uint8_t oBuf[256]{};
             for (uint32_t sel : {74u, 75u, 76u, 77u, 78u, 84u, 85u}) {
@@ -1155,7 +1159,6 @@ int main()
                 assert(denied->externalMethod(sel, &a) == kIOReturnNotPermitted);
             }
         }
-        nonRootFv->release();
         noEntFv->release();
 
         IOUserClient *od = openAs(rebooted, opendirectoryd, 0);
@@ -1319,6 +1322,10 @@ int main()
         checkBlobState(od, verifierA, 2, 0, uuidA);
         checkBlobState(od, boundToken, 1, 0, uuidTok);
         checkBlobState(od, unboundToken, 1, static_cast<int64_t>(kFvFlagUnbound), uuidTok);
+        // coreautha asks as the user before it takes a password; refused, it falls back to PAM and no policy is satisfied.
+        IOUserClient *dialog = openAs(rebooted, laRemote, 501);
+        checkBlobState(dialog, boundToken, 1, 0, uuidTok);
+        dialog->release();
         {
             const std::vector<uint8_t> inDer = fvSeq({zeroParams, verifierA});
             IOMemoryDescriptor inDesc, outDesc;
