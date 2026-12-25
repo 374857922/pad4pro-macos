@@ -23,3 +23,4 @@
 0021-tu-Render-to-the-depth-and-stencil-of-two-images.patch
 0022-ir3-Do-not-fill-the-registers-before-the-first-fetch.patch
 0023-ir3-Read-an-input-at-a-corner-of-the-triangle.patch
+0024-tu-Let-the-CP-leave-a-dispatch-that-follows-a-barrie.patch
