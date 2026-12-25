@@ -608,6 +608,21 @@ static void testLeAclPacketBoundarySanitization()
   assert(shim.leHandleCount == 0u);
 }
 
+static void testConnectionSubratingIsNotOffered()
+{
+  ErhaiBtHciShim shim;
+  shim.resetController();
+  const uint8_t features[15] = {
+      0x04, 0x0e, 0x0c, 0x01, 0x03, 0x20, 0x00,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  };
+  std::vector<uint8_t> host;
+  shim.forwardRealRx(features, sizeof(features), [&](const uint8_t *p, size_t n) { host.insert(host.end(), p, p + n); return n; });
+  std::vector<uint8_t> want(features, features + sizeof(features));
+  want[11] = 0xdf;
+  assert(host == want);
+}
+
 static void testLeEventMaskAndLinkReadySynthesis()
 {
   ErhaiBtHciShim shim;
@@ -1327,6 +1342,7 @@ int main()
   testHfpScoVscRoutingAndFraming();
   testVoiceLinkCommands();
   testLeAclPacketBoundarySanitization();
+  testConnectionSubratingIsNotOffered();
   testLeEventMaskAndLinkReadySynthesis();
   testPlacementNewAndPassiveBle50();
   testSrsAtomicScanTranslation();

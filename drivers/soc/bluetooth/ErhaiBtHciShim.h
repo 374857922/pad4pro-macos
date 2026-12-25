@@ -559,6 +559,10 @@ struct ErhaiBtHciShim {
       }
     } else if (f.patchCmdMask && f.pos == 25) {
       b = uint8_t(b | 0x0cu);
+    } else if (f.watchLeFeat && f.pos == 11) {
+      // Connection Subrating (LE feature 37): a peripheral that changes its connection parameters while a subrate factor is in
+      // use is lost a supervision timeout later, over and over. Without the feature bluetoothd keeps the plain interval.
+      b = uint8_t(b & ~0x20u);
     } else if (f.watchBufSize && f.pos == 9 && self) {
       self->scoMtu = b;
     }
