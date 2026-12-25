@@ -222,7 +222,8 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
         NSString *text = c.value ? [[NSString alloc] initWithData:c.value encoding:NSUTF8StringEncoding] : nil;
         [self send:penFirmwareRead(&session, text.UTF8String)];
     } else {
-        [self send:penReceived(&session, c.value.bytes, c.value.length)];
+        penReceived(&session, c.value.bytes, c.value.length);
+        [self send:(PenFrames){0}];
     }
     [NSUserDefaults.standardUserDefaults setInteger:session.type forKey:@"PenType"];
     [self record:nil error:error];
