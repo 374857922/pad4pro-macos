@@ -183,6 +183,7 @@ class Transfer:
     def checkpoint(self):
         with self.lock:
             while self.state == 'paused':
+                # Match the session watchdog polling interval in boot/installer/init.
                 if not self.lock.wait(timeout=10):
                     self.server.mark()
             if self.state == 'cancelling':
@@ -279,13 +280,17 @@ class Server(tablet.Events):
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None)
 
+    def android_size(self, layout):
+        if self.mode != 'install' or layout != 'android-macos':
+            return None
+        if self.stopped.get('mode') == 'install' and self.stopped.get('layout') == layout:
+            return self.stopped.get('android_gib')
+        return self.android_gib
+
     def planned(self, layout):
         if self.mode == 'reinstall-macos':
             return self.probe.table
-        size = self.android_gib if layout == 'android-macos' else None
-        if self.stopped.get('mode') == 'install' and self.stopped.get('layout') == layout:
-            size = self.stopped.get('android_gib')
-        return plan(self.probe.table, layout, 0, android_gib=size)
+        return plan(self.probe.table, layout, 0, android_gib=self.android_size(layout))
 
     def layouts(self):
         probe = self.probe
@@ -484,8 +489,9 @@ class Server(tablet.Events):
                 options = dict(self.options, events=self)
                 options['layout'] = self.layout
                 options['region'] = self.region
-                if self.mode == 'install' and self.layout == 'android-macos' and self.android_gib is not None:
-                    options['android_gib'] = self.android_gib
+                size = self.android_size(self.layout)
+                if size is not None:
+                    options['android_gib'] = size
                 if self.account:
                     options['account'] = self.account
                 self.installer = self.make(self.mode, **options)

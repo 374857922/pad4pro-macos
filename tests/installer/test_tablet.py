@@ -480,13 +480,13 @@ class TabletFlows(unittest.TestCase):
         t.assembly = FakeAssembly(self.dir / (name + '-assembly'), self.fx, t)
         return t
 
-    def installer(self, t, mode, layout=None, region='zh_CN', events=None, run=0, account=None):
+    def installer(self, t, mode, layout=None, region='zh_CN', events=None, run=0, account=None, android_gib=None):
         shell = FakeShell(t)
         app = tablet.TabletInstaller(mode, layout=layout, region=region, shell=shell,
                                      fastboot=RecordingFastboot(shell, CFG['disk']),
                                      work=self.dir / f'work-{t.root.name}-{mode}-{run}', events=events,
                                      assembly=t.assembly, board_toml=self.fx.board_toml,
-                                     gop_toml=self.fx.gop_toml, account=account)
+                                     gop_toml=self.fx.gop_toml, account=account, android_gib=android_gib)
         return app
 
     def run_installer(self, app, change=None):
@@ -783,6 +783,20 @@ class TabletFlows(unittest.TestCase):
                     self.assertEqual(t.table, host.stock_table())
                 else:
                     self.check_installed(t, layout)
+
+    def test_stale_preview_size_survives_fresh_install(self):
+        t = self.tablet()
+        sent = []
+        server = setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None,
+                              installer=lambda m, **k: self.installer(t, m, **k))
+        server.start()
+        server.mode, server.layout = 'install', 'android-macos'
+        # A stale preview exists but there is no matching record on the tablet.
+        server.stopped = dict(mode='install', layout='android-macos', android_gib=128, serial='old')
+        self.assertEqual(dict(server.confirm()['sizes'])['android'], 128)
+        server.run()
+        self.assertEqual(sent[-1]['screen'], 'done', sent[-1])
+        self.assertEqual(t.table.part('userdata').size, 128 << 30)
 
     def test_android_size_preview_and_resume(self):
         t = self.tablet()
