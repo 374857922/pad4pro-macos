@@ -4,6 +4,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -608,6 +609,34 @@ class PrCheckTests(unittest.TestCase):
             self.assertRegex(res.stdout, r'CHECK dead \w+:drivers/soc/a/tests/gone.c: deletes a test file')
             self.assertRegex(res.stdout, r'CHECK dead \w+:drivers/soc/a/tests/fewer.c: removes 1 assertion lines and adds 0')
 
+
+    def test_a_test_source_no_run_names_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_sample_repo(tmp)
+            run_git(repo, 'checkout', '-q', '-b', 'feat')
+            tests = repo / 'drivers/soc/a/tests'
+            tests.mkdir(parents=True)
+            spdx = '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            program = spdx + 'int main(void) { return 0; }\n'
+            for name in ('direct.c', 'loop.cpp', 'script.c', 'made.c', 'main.mm', 'forgotten.c'):
+                (tests / name).write_text(program, encoding='utf-8')
+            (tests / 'split.c').write_text(spdx + 'int\nmain(void)\n{\n\treturn 0;\n}\n', encoding='utf-8')
+            (tests / 'fixture.c').write_text(spdx + 'int helper(void) { return 0; }\n', encoding='utf-8')
+            (tests.parent / 'tool.c').write_text(program, encoding='utf-8')
+            hashed = '# SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+            (tests / 'run.sh').write_text(hashed + 'cc script.c\n', encoding='utf-8')
+            (tests.parent / 'Makefile').write_text(hashed + 'test: tests/made.c\n', encoding='utf-8')
+            (repo / 'tests').mkdir()
+            (repo / 'tests/host-tests.toml').write_text(
+                hashed + '[[test]]\nname = "a"\npaths = ["drivers/soc/a/"]\nrun = \'\'\'\n'
+                'cc drivers/soc/a/tests/direct.c\nfor t in loop; do c++ "drivers/soc/a/tests/$t.cpp"; done\n'
+                'bash drivers/soc/a/tests/run.sh\nmake -s -C drivers/soc/a test\n\'\'\'\n', encoding='utf-8')
+            run_git(repo, 'add', '.')
+            run_git(repo, 'commit', '-q', '-m', 'a: test it', '-m', 'One of the tests was left out of the table.')
+            res = self.run_check(repo, '--base', 'main', '--no-tests')
+            self.assertEqual(re.findall(r'FAIL tests (\S+): defines main', res.stdout),
+                             ['drivers/soc/a/tests/forgotten.c', 'drivers/soc/a/tests/split.c'],
+                             res.stdout + res.stderr)
 
     def test_negated_host_test_line_must_fail_the_test(self):
         with tempfile.TemporaryDirectory() as tmp:

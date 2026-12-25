@@ -1029,9 +1029,11 @@ INPUTS = {
 
 def check_test_table(head):
     """bash -e ignores the status of a negated command (`! cmd`), so such a line asserts nothing; a test needs only
-    inputs INPUTS describes and its run uses, so none is skipped for an input it does not read."""
+    inputs INPUTS describes and its run uses, so none is skipped for an input it does not read; a test source no run
+    names checks nothing."""
     text = git('show', f'{head}:tests/host-tests.toml', check=False)
     table = tomllib.loads(text) if text else {}
+    named = ''
     for test in table.get('test', []):
         end = None
         for line in test['run'].replace('\\\n', ' ').splitlines():
@@ -1043,9 +1045,11 @@ def check_test_table(head):
             if re.match(r'\s*!\s', line) and '||' not in line:
                 report('FAIL', 'tests', test['name'], f'"{line.strip()[:60]}" never fails the test: bash -e ignores the '
                        'status of a command negated with "!"; write "! cmd || exit 1"')
-        # The run and the repository files it names, such as the script it starts.
-        used = '\n'.join([test['run'], *(git('show', f'{head}:{name}', check=False) or ''
-                                          for name in set(re.findall(r'[\w./-]+\.(?:py|sh)\b', test['run'])))])
+        # The run and the repository files it names, such as the script it starts or the directory it runs make in.
+        files = {*re.findall(r'[\w./-]+\.(?:py|sh)\b', test['run']),
+                 *(f'{folder}/Makefile' for folder in re.findall(r'\bmake\b.* -C (\S+)', test['run']))}
+        used = '\n'.join([test['run'], *(git('show', f'{head}:{name}', check=False) or '' for name in files)])
+        named += used + '\n'
         for need in test.get('needs', []):
             if need not in INPUTS:
                 report('FAIL', 'tests', test['name'], f'needs {need}, which tools/pr-check does not describe; add it '
@@ -1053,6 +1057,14 @@ def check_test_table(head):
             elif not re.search(r'\b' + re.escape(need) + r'\b', used):
                 report('FAIL', 'tests', test['name'], f'needs {need}, but neither its run nor a script it names reads '
                        'it; remove it from needs so that the test runs on every host')
+    programs = git('grep', '-lE', r'^ *(static +)?(int +)?main *\(', head, '--',
+                   *(f'*.{suffix}' for suffix in ('c', 'cc', 'cpp', 'm', 'mm')), check=False) if table else None
+    words = set(re.findall(r'[\w-]+', named))
+    for path in (line.split(':', 1)[1] for line in (programs or '').splitlines()):
+        # A loop over test names leaves the suffix out; main.* is a program built for the tablet, not a test.
+        if TEST_DIRS & set(path.split('/')[:-1]) and Path(path).stem not in words | {'main'}:
+            report('FAIL', 'tests', path, 'defines main(), but neither tests/host-tests.toml nor a script it runs names '
+                   'it; add it to a test there or delete it')
 
 
 def input_cache():
