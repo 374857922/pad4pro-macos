@@ -15,10 +15,8 @@
            declined DSP call, and the independent cross-checks against libqmi, libssc, Linux fastrpc.c and qualcomm/fastrpc
   streams  level 4: SensorsStream over Sm8750Rotate's AutoStream (compiled from their package) against a simulated hub
            with the service's message shapes: the requests byte for byte, the light and the accelerometer, off/on cycles, the
-           guard, a strike, a sleep, generations, the level-3 list feeding the streams
+           guard, a sleep, generations, the level-3 list feeding the streams
   load     SensorsLoad + FatVolume on a FAT32 image made by mtools as build-esp.py makes the ESP
-  addon    the RAM test image's carrier: tools/sensor_addon.py's addon read by SensorsAddon, inflated with zlib and checked by
-           sl_check, the container's refusals
 
 Synthetic inputs only: no vendor file, no registry, no calibration of any unit is read or written. Host tests do not establish that the
 sensor hub or the DSP answers."""
@@ -103,12 +101,8 @@ def main():
                                                            'SensorsFixed.c', 'SensorsOrient.c', 'SensorsGuard.c', 'SensorsClient.c'),
                                    AUTO / 'AutoStream.c'],
                   ['-lm', '-I', str(PKG), '-I', str(INCLUDE), '-I', str(AUTO), *board_inc]))
-        data = sample_pack()
         run(build(out, 'load', [HERE / 'load.c', *src('SensorsLoad.c', 'SensorsPack.c'), FAT / 'FatVolume.c'], ['-I', str(FAT), *board_inc]),
-            esp_image(out, data))
-        (out / 'pack.gpuaddon').write_bytes(runpy.run_path(str(PKG / 'tools/sensor_addon.py'))['addon_bytes'](data))
-        run(build(out, 'addon', [HERE / 'addon.c', *src('SensorsAddon.c', 'SensorsLoad.c', 'SensorsPack.c'), FAT / 'FatVolume.c'],
-                  ['-lz', '-I', str(FAT), *board_inc]), out / 'pack.gpuaddon', out / 'erhai-sensors.pack')
+            esp_image(out, sample_pack()))
     print('PASS Sm8750Sensors host tests')
 
 

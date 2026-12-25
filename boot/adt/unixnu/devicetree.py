@@ -295,7 +295,7 @@ def platform_node(name, table):
     return node(name, properties, children)
 
 
-def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon=False, root_policies=False):
+def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, root_policies=False):
     root = read_fdt(Path(dtb).read_bytes())
     entries = list(root.walk())
     handles = {}
@@ -351,7 +351,6 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
     chosen_children = [platform_node(child, value) for child, value in chosen_table.items() if child not in PROPERTY_TYPES]
     mappings = [('PackedRAMDisk' if options.get('packed_data_ramdisk') else 'RAMDisk', bytes(16))] if data else []
     mappings += [('TrustCache', bytes(16))] if trust else []
-    mappings += [('GpuAddon', bytes(16))] if addon else []
     mappings += [('RootPolicies', bytes(16))] if root_policies else []
     children = [node('chosen', chosen, [node('memory-map', mappings), node('manifest-properties'), *chosen_children])]
     cpus = next((entry for entry in root.children if entry.name == 'cpus'), None)

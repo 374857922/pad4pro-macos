@@ -118,8 +118,8 @@ static void guard(void)
     CHECK(sg_observe(&g, &d, 2 * c.settle_ms) == SG_RUN && g.charger_ups0 == 2);
     CHECK(sg_crash_is_sensors("err_qdi.c:EF:qsh_process:0x4") && sg_crash_is_sensors("sns_watchdog.c:84:thread idx 1"));
     CHECK(!sg_crash_is_sensors("charger_pd: battmngr") && !sg_crash_is_sensors(NULL));
-    for (int s = 0; s < 4; ++s) CHECK(strcmp(sg_state_name(s), "?"));
-    for (int r = 0; r <= SG_REASON_FILES; ++r) CHECK(strcmp(sg_reason_name(r), "?"));
+    for (int s = 0; s <= SG_BACKOFF; ++s) CHECK(strcmp(sg_state_name(s), "?"));
+    for (int r = 0; r <= SG_REASON_LINK; ++r) CHECK(strcmp(sg_reason_name(r), "?"));
     printf("PASS guard: waiting, settling, tokens, backoff, what makes it wait\n");
 }
 

@@ -9,14 +9,14 @@
 //                    entries of the sensors PD's streams planned (loads only); the arena address checked, not mapped.
 //   sm8750-sensors=2  + the FastRPC reverse file service (SensorsRpc.c): the arena mapped, the streams through a bypass bank, attach to
 //                    the sensors PD, the listener, every DSP file call answered from the pack in memory, writes declined; the guard's
-//                    tokens before the attach, its strikes after, its decline mode once off; between the attach and the listening a
+//                    tokens before the attach, its decline while it waits; between the attach and the listening a
 //                    deadline and, at any stop, the session released first (sensors.md §7 rule 7: the PD is never left waiting).
 //   sm8750-sensors=3  + the SNS client (SensorsClient.c): SUID lookups and attributes, the sensor list published; no stream.
 //   sm8750-sensors=4  + the streams (SensorsStream.c, sensors.md §5c): the ambient light on change and the accelerometer at 10 Hz,
 //                    each on a QRTR port (a QMI client) of its own, only while a consumer needs it (the light: native
 //                    IOHIDEventService clients, the display on, the lid open; the accelerometer: sm8750-rotated, the display on, the
 //                    cover detached); sm8750-sensors-lux, -edge, -seq published; joins the power tree: a system sleep
-//                    disables both first (a port closed if the hub does not answer in time); an explicit disable ends them.
+//                    disables both first (a port closed if the hub does not answer in time).
 // Other arguments: sm8750-sensors-delay=S, -settle=S (0; optional diagnostic delay), -rpc-pa=ADDR (the arena; default the sensors' slice of the CDSP carveout,
 // Sm8750DspMemory.h; 0: no file service), -bank=N (3),
 // -smmu=0 (leave the SMMU alone), -nopack=1 (level 2 without a pack: every open fails, the paths are logged), -channel=0 (level 1
@@ -36,7 +36,6 @@
 #include <IOKit/IOLib.h>
 #include <LogLine.h>
 #include <IOKit/IODeviceMemory.h>
-#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IONotifier.h>
@@ -53,14 +52,11 @@
 #include <stdarg.h>
 #include <Sm8750ObserveSysctl.h>
 #include "SensorsFaultObserve.h"
-#include <libkern/zlib.h>
-#include <machine/machine_routines.h>
 #include <Sm8750AdspContract.h>
 #include <Sm8750PowerContract.h>
 #include "SensorsWatch.h"
 extern "C" {
 #include "FatVolume.h"
-#include "SensorsAddon.h"
 #include "SensorsClient.h"
 #include "SensorsGuard.h"
 #include "SensorsHealth.h"
@@ -259,7 +255,6 @@ void guardResult(int ok)
 int guardAdmit()
 {
   IOLockLock(gGuardLock);
-  sg_file_call(&gGuard, nowMs());
   const int serve = sg_serve_files(&gGuard);
   IOLockUnlock(gGuardLock);
   return serve;
@@ -406,108 +401,8 @@ uint32_t gPackBytes, gPackBits;
 volatile int32_t gPackState = -1;   // -1 not yet, else SL_*
 char gPackText[160] = "not read";
 
-void packOk(const SspPack &table, const char *from)
-{
-  snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from %s", table.count, gPackBytes,
-           gPackBits & SL_HAS_REG_CONFIG ? " sns_reg_config" : " NO sns_reg_config", gPackBits & SL_HAS_JSON_LIST ? " json.lst" : " NO json.lst",
-           gPackBits & SL_HAS_REGISTRY ? " registry" : " NO registry (stock defaults)", gPackBits & SL_HAS_SOC0 ? " soc0" : " NO soc0", from);
-}
-
-// libkern's zlib takes its allocations from the caller: IOMallocData with the size in front.
-voidpf zAlloc(voidpf, uInt items, uInt size)
-{
-  const uint64_t bytes = uint64_t(items) * size;
-  if (!bytes || bytes > (16u << 20)) return Z_NULL;
-  uint64_t *p = static_cast<uint64_t *>(IOMallocData(size_t(bytes) + 16));
-  if (!p) return Z_NULL;
-  p[0] = bytes + 16;
-  return p + 2;
-}
-void zFree(voidpf, voidpf address)
-{
-  if (!address) return;
-  uint64_t *p = static_cast<uint64_t *>(address) - 2;
-  IOFreeData(p, size_t(p[0]));
-}
-
-// One addon entry's zlib stream into out: exactly its size, and the stream's end (tests/addon.c does the same with the host's zlib).
-int inflateEntry(const SaEntry &e, uint8_t *out)
-{
-  z_stream z;
-  bzero(&z, sizeof z);
-  z.zalloc = zAlloc;
-  z.zfree = zFree;
-  z.next_in = const_cast<Bytef *>(e.data);
-  z.avail_in = uInt(e.compressed);
-  z.next_out = out;
-  z.avail_out = uInt(e.size);
-  if (inflateInit(&z) != Z_OK) return -1;
-  const int rc = inflate(&z, Z_FINISH);
-  const bool ok = rc == Z_STREAM_END && z.total_out == e.size;
-  inflateEnd(&z);
-  return ok ? 0 : -1;
-}
-
-// The pack a RAM test image carries (SensorsAddon.h; build-ram-images.py's SM8750_SENSOR_PACK): DarwinBoot's addon slot, read where the
-// loader put it (the kernel's static memory, as NativeRamBlock reads its RAMDisk). -1 when this boot has none (then the ESP's), else
-// SL_* (a carried pack that does not check is not replaced by the ESP's: the test image is wrong, and says so).
-int loadPackFromAddon()
-{
-  IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
-  OSData *range = map ? OSDynamicCast(OSData, map->getProperty("GpuAddon")) : nullptr;
-  uint64_t pa = 0, bytes = 0;
-  if (range && range->getLength() == 16) {
-    memcpy(&pa, range->getBytesNoCopy(), 8);
-    memcpy(&bytes, static_cast<const uint8_t *>(range->getBytesNoCopy()) + 8, 8);
-  }
-  OSSafeReleaseNULL(map);
-  if (!bytes) return -1;
-  if (bytes > SA_MAX_BYTES || pa < gPhysBase || pa - gPhysBase > gPhysSize || bytes > gPhysSize - (pa - gPhysBase)) {
-    snprintf(gPackText, sizeof gPackText, "the RAM image's addon (%#llx + %#llx) is outside the kernel's memory", (unsigned long long)pa,
-             (unsigned long long)bytes);
-    return SL_INVALID;
-  }
-  const uint8_t *blob = reinterpret_cast<const uint8_t *>(ml_static_ptovirt(vm_offset_t(pa)));
-  SaEntry e;
-  const int found = blob ? sa_find(blob, bytes, SA_PACK_PATH, &e) : SA_INVALID;
-  if (found == SA_NOT_FOUND) {
-    note("pack: the RAM image's addon (%llu bytes) carries no %s: the ESP's is read", (unsigned long long)bytes, SA_PACK_PATH);
-    return -1;
-  }
-  if (found != SA_OK) {
-    snprintf(gPackText, sizeof gPackText, "the RAM image's addon: %s", sa_error_name(found));
-    return SL_INVALID;
-  }
-  if (e.size > SL_MAX_BYTES || e.size < SSP_HEADER) {
-    snprintf(gPackText, sizeof gPackText, "%s (the RAM image's, %llu bytes)", sl_error_name(e.size > SL_MAX_BYTES ? SL_TOO_BIG : SL_INVALID),
-             (unsigned long long)e.size);
-    return e.size > SL_MAX_BYTES ? SL_TOO_BIG : SL_INVALID;
-  }
-  uint8_t *buf = static_cast<uint8_t *>(IOMallocData(size_t(e.size)));
-  if (!buf) return SL_READ;
-  SspPack table;
-  const int rc = inflateEntry(e, buf) ? SL_INVALID : sl_check(buf, uint32_t(e.size), &table);
-  if (rc != SL_OK) {
-    IOFreeData(buf, size_t(e.size));
-    snprintf(gPackText, sizeof gPackText, "%s (the RAM image's %s)", sl_error_name(rc), SA_PACK_PATH);
-    return rc;
-  }
-  gPack = buf;
-  gPackBytes = uint32_t(e.size);
-  gPackBits = sl_contents(&table);
-  packOk(table, "the RAM image");
-  return SL_OK;
-}
-
 void loadPack()
 {
-  const int carried = loadPackFromAddon();
-  if (carried >= 0) {
-    note("pack: %s", gPackText);
-    __atomic_store_n(&gPackState, carried, __ATOMIC_RELEASE);
-    wake(&gRpcEvents, kEvPack);
-    return;
-  }
   uint32_t lun = 0;
   uint64_t first = 0, blocks = 0;
   // NativeUfs matches the same root device at a higher probe score and starts first, so its bring-up is decided by now.
@@ -541,7 +436,11 @@ void loadPack()
       if (rc == SL_OK) {
         gPackBytes = size;
         gPackBits = sl_contents(&table);
-        packOk(table, "the ESP");
+        snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from the ESP", table.count, gPackBytes,
+                 gPackBits & SL_HAS_REG_CONFIG ? " sns_reg_config" : " NO sns_reg_config",
+                 gPackBits & SL_HAS_JSON_LIST ? " json.lst" : " NO json.lst",
+                 gPackBits & SL_HAS_REGISTRY ? " registry" : " NO registry (stock defaults)",
+                 gPackBits & SL_HAS_SOC0 ? " soc0" : " NO soc0");
       } else {
         IOFreeData(gPack, f.size);
         gPack = nullptr;
@@ -708,21 +607,9 @@ IOService *gSelf;
 Sm8750AlsService *gAlsService;
 bool gAlsFailed;
 
-void stopAlsService()
-{
-  if (!gAlsService) return;
-  gAlsService->clearReading();
-  gAlsService->terminate();
-  OSSafeReleaseNULL(gAlsService);
-}
-
 void syncAlsService()
 {
-  if (gArgs.als == 0 || gEngine->off) {
-    stopAlsService();
-    return;
-  }
-  if (gAlsService || gAlsFailed || !gEngine->ch[SS_LIGHT].found) return;
+  if (gArgs.als == 0 || gAlsService || gAlsFailed || !gEngine->ch[SS_LIGHT].found) return;
   const ScSensor &s = gClient->sensor[SC_LIGHT];
   const char *vendor = s.attr == SC_ATTR_READ && s.attrs.vendor[0] ? s.attrs.vendor : "Qualcomm";
   const char *product = s.attr == SC_ATTR_READ && s.attrs.name[0] ? s.attrs.name : "Ambient Light Sensor";
@@ -763,26 +650,23 @@ int ssSend(void *, int stream, const uint8_t *data, uint32_t length)
 void ssTrace(void *, const char *line) {note("%s", line);}   // the engine limits its own lines
 void ssPublish(void *, const SsOutputs *o)
 {
-  const bool valid = o->light_valid && !o->light_fault;
   // the values first, the sequence last: a consumer that sees the new sequence reads the new values
   gSelf->setProperty("sm8750-sensors-lux", uint64_t(o->lux), 32);
   gSelf->setProperty("sm8750-sensors-edge", ps_edge_name(o->edge));
   gSelf->setProperty("sm8750-sensors-light-valid", bool(o->light_valid));
-  gSelf->setProperty("sm8750-sensors-light-fault", bool(o->light_fault));
   gSelf->setProperty("sm8750-sensors-light-session", uint64_t(o->light_session), 32);
-  if (OSDictionary *d = OSDictionary::withCapacity(5)) {
+  if (OSDictionary *d = OSDictionary::withCapacity(4)) {
     const char *keys[] = {"lux", "session", "seq"};
     const uint64_t values[] = {o->lux, o->light_session, o->seq};
     for (unsigned i = 0; i < 3u; ++i) {
       if (OSNumber *n = OSNumber::withNumber(values[i], 64)) { d->setObject(keys[i], n); n->release(); }
     }
     d->setObject("valid", o->light_valid ? kOSBooleanTrue : kOSBooleanFalse);
-    d->setObject("fault", o->light_fault ? kOSBooleanTrue : kOSBooleanFalse);
     gSelf->setProperty("sm8750-sensors-light", d);
     d->release();
   }
   if (gAlsService && (o->changed & (SS_OUT_LIGHT_STATE | SS_OUT_LUX))) {
-    if (valid) gAlsService->publishReading(o->lux);
+    if (o->light_valid) gAlsService->publishReading(o->lux);
     else gAlsService->clearReading();
   }
   gSelf->setProperty("sm8750-sensors-seq", o->seq, 64);
@@ -1003,7 +887,7 @@ class Sm8750Sensors : public IOService {
   OSDeclareDefaultStructors(Sm8750Sensors)
   void run();
   void runRpc();
-  uint32_t runStreams(uint64_t now, int state, int reason, const Sm8750AdspHealth &h);
+  uint32_t runStreams(uint64_t now, int state);
   void publishTypes();
   void publishStatus(const SgDsp &d, const Sm8750AdspHealth &h);
   static void mainThread(void *self, wait_result_t);
@@ -1238,8 +1122,7 @@ void Sm8750Sensors::run()
       last = h;
     }
     if (state != lastState) {
-      note("guard: %s%s%s", sg_state_name(state), state == SG_OFF ? ": " : "", state == SG_OFF ? sg_reason_name(reason) : "");
-
+      note("guard: %s", sg_state_name(state));
       lastState = state;
     }
     if (generationChanged || (state == SG_WAIT && reason != SG_REASON_NONE)) {
@@ -1271,7 +1154,7 @@ void Sm8750Sensors::run()
         if (sc_settled(gClient)) note("sensor list settled (sm8750-sensors-types)");
       }
     }
-    if (gEngine) waitMs = runStreams(t, state, reason, h);
+    if (gEngine) waitMs = runStreams(t, state);
     if (first || t - published >= 1000) {
       publishStatus(d, h);
       published = t;
@@ -1284,26 +1167,11 @@ void Sm8750Sensors::run()
 // the engine's tick. Returns how long the thread may wait: until the engine's deadline, at most 1 s (what comes with no event: the
 // DSP's health and whether an ALS client has the service open; packets, the display and the cover wake the thread), 250 ms while the
 // sensor list still settles, 20 ms while a sleep waits for the disables.
-uint32_t Sm8750Sensors::runStreams(uint64_t t, int state, int reason, const Sm8750AdspHealth &h)
+uint32_t Sm8750Sensors::runStreams(uint64_t t, int state)
 {
-  static bool closedAfterStrike;
   static uint32_t engineAsleep;
   static uint64_t sleepSince, reopenAt;
   const uint32_t asleep = __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE);
-  if (state == SG_OFF && !gEngine->off) ss_off(gEngine);
-  if (gEngine->off) {
-    stopAlsService();
-    // The ports that carried a request are closed (the hub forgets their streams) only while the DSP may still be told: the strike
-    // was ours or the charger's restart, the DSP is up without a fatal sign and the charger domain up again.
-    const bool tellable = reason == SG_REASON_ERRORS || reason == SG_REASON_FILE_STORM || reason == SG_REASON_DISABLED ||
-                          reason == SG_REASON_CHARGER || reason == SG_REASON_FILES;
-    if (!closedAfterStrike && tellable && h.version == SM8750_ADSP_HEALTH_VERSION && h.dsp_up && !h.fatal && h.charger_pd == SG_CHARGER_UP) {
-      ss_close_all(gEngine);
-      closedAfterStrike = true;
-    }
-    if (__atomic_exchange_n(&gAckDue, 0u, __ATOMIC_ACQ_REL)) acknowledgeSetPowerState();
-    return 1000;
-  }
   // A port the engine closed (a sleep's wait ran out, a new default sensor) is opened again, never during a sleep.
   for (int i = 0; i < SS_STREAMS; ++i) {
     if (gStreamPort[i] < 0 && !asleep && t >= reopenAt) {
@@ -1363,22 +1231,21 @@ IOReturn Sm8750Sensors::setPowerState(unsigned long state, IOService *)
 
 void Sm8750Sensors::runRpc()
 {
-  // Level 2: a pack first (or sm8750-sensors-nopack=1), then the guard's word before each bring-up call, its strikes after.
+  // Level 2: a pack first (or sm8750-sensors-nopack=1), then the guard's word before each bring-up call.
   while (__atomic_load_n(&gPackState, __ATOMIC_ACQUIRE) < 0) waitEvents(&gRpcEvents, 1000);
   if (gPackState != SL_OK && !gArgs.nopack) {
     note("file service: not started without a valid pack (%s); sm8750-sensors-nopack=1 serves an empty one", gPackText);
     return;
   }
   stage(3, "the file service: attach when the guard allows, then serve");
-  bool parked = false;
   for (;;) {
     const int state = guardState();
     const bool serving = gCore->status.stage >= SsrStListen;
     // Between the attach and the listening the sensor PD may already wait for us: the bring-up goes on without tokens and ends at the
-    // guard's strike or the deadline with the session released (SensorsRpc.c), so no PD thread is left waiting into its watchdog.
+    // deadline with the session released (SensorsRpc.c), so no PD thread is left waiting into its watchdog.
     if (ssr_core_bringing_up(gCore)) {
-      if (state == SG_OFF || ssr_core_overdue(gCore)) {
-        ssr_core_abort(gCore, state == SG_OFF ? "the guard is off before the listening" : "the listener was not up within the deadline");
+      if (ssr_core_overdue(gCore)) {
+        ssr_core_abort(gCore, "the listener was not up within the deadline");
         fileServiceStopped();
         continue;
       }
@@ -1387,17 +1254,6 @@ void Sm8750Sensors::runRpc()
         continue;
       }
     } else if (!serving) {
-      if (state == SG_OFF) {
-        if (!parked) {
-          IOLockLock(gGuardLock);
-          const int reason = gGuard.reason;
-          IOLockUnlock(gGuardLock);
-          note("file service: not attaching (the guard is off: %s)", sg_reason_name(reason));
-        }
-        parked = true;
-        waitEvents(&gRpcEvents, 60000);
-        continue;
-      }
       if (state != SG_RUN || (gCore->status.stage >= SsrStPack && !guardMayRequest())) {
         waitEvents(&gRpcEvents, 250);
         continue;
