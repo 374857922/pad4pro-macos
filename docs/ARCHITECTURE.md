@@ -153,7 +153,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
 
 - `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
-- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十个方法，三种对象，即内存、时间线和队列；
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十二个方法，三种对象，即内存、时间线和队列；其中两个只给 OpenGL 的窗口用；
 - `userland/metal/shader_abi.h`（编译器和驱动）：哪些管线状态影响机器码，着色器怎样找到资源。两边编译的是同一份文件，它和编译器一起算出着色器缓存的标识，换了版本就不会用到旧的机器码。
 
 创建管线时，Metal.framework 先查系统的着色器缓存，没有命中才让编译服务运行编译器，结果存回缓存。

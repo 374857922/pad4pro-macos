@@ -153,7 +153,7 @@ Applications draw through the system's Metal.framework, and this project supplie
 The driver and the backend link into the executable of `TurnipMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
 
 - `userland/metal/backend/adreno.h` (driver and backend): drawing commands are Vulkan functions, called directly; the header holds only what Vulkan has no word for;
-- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): ten methods and three kinds of object, namely memory, timelines and queues;
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): twelve methods and three kinds of object, namely memory, timelines and queues; two of the methods are for OpenGL's windows only;
 - `userland/metal/shader_abi.h` (compiler and driver): which pipeline state affects machine code, and how a shader finds its resources. Both sides compile this one file, and it is part of the shader cache's identity together with the compiler, so a new version never runs old machine code.
 
 When a pipeline is created, Metal.framework looks in the system's shader cache first; only on a miss does the compiler service run the compiler, and the result goes into the cache.
