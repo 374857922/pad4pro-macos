@@ -288,8 +288,8 @@ static void hub_sample(int stream)
     HubPort *h = &hub[stream];
     HubEvent ev;
     if (stream == SS_LIGHT) {
-        const float v[2] = {hub_lux, hub_lux * 3.0f};       // lux and the raw count, as the ALS drivers send them
-        ev = sensor_event(v, 2, 3, h->packed);
+        const float v[16] = {[SS_RGB_KELVIN] = 5300.0f, 1, 1, 1, 2, [SS_RGB_LUX] = hub_lux, 31, 1};
+        ev = sensor_event(v, 16, 3, h->packed);
     } else {
         ev = sensor_event(pose, 3, 3, h->packed);
     }
@@ -481,7 +481,8 @@ static void test_bytes(void)
     CHECK(same_bytes(last_req[SS_ACCEL] + 43, sizeof request, request, sizeof request));
     CHECK(hub[SS_ACCEL].batch_us == 200000 && hub[SS_ACCEL].rate_bits == fb(10.0f) && hub[SS_LIGHT].requests == 0);
     // a report written byte for byte (QMI 0x21: TLV 0x01 u64 client id, TLV 0x02 u16 n + {suid, events {1025, timestamp, {data
-    // 300.0f, status 3}}}), into the light's stream: its first sample
+    // 300.0f, status 3}}}), into the light's stream, an "ambient_light" sensor's: its first sample
+    cfg.light_rgb = 0;
     fresh(&cfg);
     bring_up(0);
     conditions(1, 0, 1, 1, 0);
@@ -908,10 +909,10 @@ static void list_serve(void)
         SpbOut o;
         spb_out(&o, p, sizeof p);
         if (q.msg_id == SSC_MSG_SUID_REQ) {
-            // which type: the request's payload names it (as SensorsClient.c asks: registry, accel, gyro, mag, ambient_light, proximity)
+            // which type: the request's payload names it (as SensorsClient.c asks: registry, accel, gyro, mag, light, proximity)
             const char *type = sc_type_name[list.pending_type >= 0 ? list.pending_type : 0];
             spb_put_string(&o, 1, type);
-            const SscSuid *s = !strcmp(type, "accel") ? &kAccel : !strcmp(type, "ambient_light") ? &kLight : NULL;
+            const SscSuid *s = !strcmp(type, "accel") ? &kAccel : !strcmp(type, PS_TYPE_LIGHT) ? &kLight : NULL;
             if (s) {
                 const uint32_t m = spb_open(&o, 2);
                 spb_put_fixed64(&o, 1, s->low);

@@ -12,9 +12,25 @@ enum {
     kIOHIDEventTypeAmbientLightSensor = 12,
 };
 
+enum {
+    kIOHIDEventColorSpaceXYZ = 1,
+    kIOHIDEventFieldAmbientLightSensorColorTemperature = kIOHIDEventTypeAmbientLightSensor << 16 | 10,
+    kIOHIDEventFieldAmbientLightSensorIlluminance = kIOHIDEventTypeAmbientLightSensor << 16 | 11,
+};
+
 class IOHIDEvent : public OSObject {
     OSDeclareDefaultStructors(IOHIDEvent)
 public:
+    static IOHIDEvent *ambientLightSensorEvent(
+        AbsoluteTime timeStamp,
+        UInt32 level,
+        UInt8 colorSpace,
+        double colorComponent0,
+        double colorComponent1,
+        double colorComponent2,
+        IOOptionBits options = 0);
+    void setDoubleValue(uint32_t field, double value, IOOptionBits options = 0);
+
     static IOHIDEvent *ambientLightSensorEvent(
         AbsoluteTime timeStamp,
         UInt32 level,

@@ -570,6 +570,8 @@ firmware_path = "Sm8750Video/vpu35_4v.mbn"
 # matrix describes bmi3x0. Light/proximity uses stk3b6x and magnetism mxg4300.
 [sensors]
 mount_matrix = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+# the stk37600 behind the hub's "ambient_light" too, with the colour temperature in the same event
+light = "rgb"
 context_bank = 3
 stream_groups = [[0x1003, 0x80], [0x1043, 0x20]]
 esp_label = "macos_esp"

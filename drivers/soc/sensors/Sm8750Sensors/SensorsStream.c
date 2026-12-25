@@ -50,6 +50,7 @@ void ss_defaults(SsConfig *c)
     sfx_axes_identity(&mag);
     sfx_axes_parse(PS_ACCEL_AXES, &c->axes, &gyro, &mag);
     pas_defaults(&c->stream);
+    c->light_rgb = PS_LIGHT_RGB;
 }
 
 /* ---- the log: a budget per stream (SS_LOG_BURST lines, one more every SS_LOG_REFILL_MS), the lines left out counted ---- */
@@ -113,16 +114,20 @@ static void set_edge(SsEngine *e, int edge, uint64_t at)
 static void light_sample(SsEngine *e)
 {
     unsigned changed = 0;
+    const SsReading r = e->light.reading;
+    const uint32_t lux = sfx_lux(r.lux, 1000);
     const int fresh = !e->out.light_valid || e->out.light_session != e->light.stream.sessions;
     if (fresh) {
         e->out.light_valid = 1;
         e->out.light_session = e->light.stream.sessions;
         changed |= SS_OUT_LIGHT_STATE;
     }
-    if (fresh || e->light.lux != e->out.lux) {
-        e->out.lux = e->light.lux;
+    if (fresh || lux != e->out.lux) {
+        e->out.lux = lux;
         changed |= SS_OUT_LUX;
     }
+    if (r.kelvin != e->out.light.kelvin) changed |= SS_OUT_COLOUR;
+    e->out.light = r;
     publish(e, changed);
 }
 
@@ -453,23 +458,26 @@ static void sample(SsEngine *e, int i, const SscSensorEvent *se, uint64_t at)
     PasStream *s = stream_of(e, i);
     SntText t;
     if (i == SS_LIGHT) {
-        if (se->count < 1) {ch->malformed++; return;}
+        const int rgb = e->cfg.light_rgb;
+        if (se->count < (rgb ? SS_RGB_COUNT : 1)) {ch->malformed++; return;}
+        const SsReading r = {se->data[rgb ? SS_RGB_LUX : 0], rgb ? se->data[SS_RGB_KELVIN] : 0};
         ch->sample_status = se->status;
         SsLight *l = &e->light;
-        l->raw_bits = se->data[0];
+        l->raw_bits = r.lux;
         l->sample_ms = at;
-        l->sample_valid = ss_lux_valid(se->data[0]);
+        l->sample_valid = ss_lux_valid(r.lux) && (!rgb || sfx_positive(r.kelvin));
         if (!l->sample_valid) {l->invalid++; ch->dropped++; return;}
         if (pas_event(s, at) == PAS_EV_DROP) {ch->dropped++; return;}
         l->samples++;
         l->valid_ms = at;
-        l->lux = sfx_lux(se->data[0], 1000);
+        l->reading = r;
         ch->samples++;
         if (se->status == 0) ch->unreliable++;
         if (ch->sample_session != s->sessions) {
             ch->sample_session = s->sessions;
             snt_str(line(e, i, &t), "first sample:");
-            snt_kd(&t, "lux", l->lux);
+            snt_kd(&t, "lux", sfx_lux(r.lux, 1000));
+            if (rgb) snt_kd(&t, "kelvin", sfx_lux(r.kelvin, 1000));
             snt_kd(&t, "session", s->sessions);
             emit(e, i, &t, at, 0);
         }

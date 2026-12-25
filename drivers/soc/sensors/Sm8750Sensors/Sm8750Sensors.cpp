@@ -55,6 +55,7 @@
 #include <Sm8750AdspContract.h>
 #include <Sm8750PowerContract.h>
 #include "SensorsWatch.h"
+#include "SensorsColour.h"
 extern "C" {
 #include "FatVolume.h"
 #include "SensorsClient.h"
@@ -83,9 +84,11 @@ class Sm8750AlsService : public IOHIDEventService {
   OSString *product_ = nullptr;
   OSArray *usagePairs_ = nullptr;
   uint32_t lux_ = 0;
+  SsReading light_ = {};
   bool hasSample_ = false;
 
-  static IOReturn publishAction(OSObject *owner, void *arg0, void *, void *, void *);
+  IOHIDEvent *makeEvent() const;
+  static IOReturn publishAction(OSObject *owner, void *arg0, void *arg1, void *, void *);
   static IOReturn clearAction(OSObject *owner, void *, void *, void *, void *);
   static IOReturn copyAction(OSObject *owner, void *arg0, void *, void *, void *);
   IOHIDEvent *copyCurrentEvent();
@@ -105,7 +108,7 @@ class Sm8750AlsService : public IOHIDEventService {
   bool configure(const char *vendor, const char *product);
   IOWorkLoop *getWorkLoop() const override;
   IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching = nullptr, IOOptionBits options = 0) override;
-  void publishReading(uint32_t lux);
+  void publishReading(uint32_t lux, const SsReading &light);
   void clearReading();
 };
 
@@ -655,18 +658,18 @@ void ssPublish(void *, const SsOutputs *o)
   gSelf->setProperty("sm8750-sensors-edge", ps_edge_name(o->edge));
   gSelf->setProperty("sm8750-sensors-light-valid", bool(o->light_valid));
   gSelf->setProperty("sm8750-sensors-light-session", uint64_t(o->light_session), 32);
-  if (OSDictionary *d = OSDictionary::withCapacity(4)) {
-    const char *keys[] = {"lux", "session", "seq"};
-    const uint64_t values[] = {o->lux, o->light_session, o->seq};
-    for (unsigned i = 0; i < 3u; ++i) {
+  if (OSDictionary *d = OSDictionary::withCapacity(5)) {
+    const char *keys[] = {"lux", "session", "seq", "kelvin"};
+    const uint64_t values[] = {o->lux, o->light_session, o->seq, sfx_lux(o->light.kelvin, 1000)};
+    for (unsigned i = 0; i < 4u; ++i) {
       if (OSNumber *n = OSNumber::withNumber(values[i], 64)) { d->setObject(keys[i], n); n->release(); }
     }
     d->setObject("valid", o->light_valid ? kOSBooleanTrue : kOSBooleanFalse);
     gSelf->setProperty("sm8750-sensors-light", d);
     d->release();
   }
-  if (gAlsService && (o->changed & (SS_OUT_LIGHT_STATE | SS_OUT_LUX))) {
-    if (o->light_valid) gAlsService->publishReading(o->lux);
+  if (gAlsService && (o->changed & (SS_OUT_LIGHT_STATE | SS_OUT_LUX | SS_OUT_COLOUR))) {
+    if (o->light_valid) gAlsService->publishReading(o->lux, o->light);
     else gAlsService->clearReading();
   }
   gSelf->setProperty("sm8750-sensors-seq", o->seq, 64);
@@ -819,14 +822,38 @@ bool Sm8750AlsService::handleStart(IOService *provider)
   if (!IOHIDEventService::handleStart(provider)) return false;
   setProperty("HIDServiceSupport", kOSBooleanTrue);
   setProperty("Built-In", kOSBooleanTrue);
+  if (PS_LIGHT_RGB) setProperty("crgb", 1, 32);   // CoreBrightness: the events carry a colour, True Tone is available
   return true;
+}
+
+double doubleOf(uint32_t bits)
+{
+  float value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}
+
+// CoreBrightness takes the colour from the XYZ components, and with a colour the lux from the illuminance rather than the level.
+IOHIDEvent *Sm8750AlsService::makeEvent() const
+{
+  const uint64_t now = mach_absolute_time();
+  if (!light_.kelvin) return IOHIDEvent::ambientLightSensorEvent(now, lux_);
+  const double kelvin = doubleOf(light_.kelvin), lux = doubleOf(light_.lux);
+  double xyz[3];
+  sensors_colour_xyz(kelvin, lux, xyz);
+  IOHIDEvent *ev = IOHIDEvent::ambientLightSensorEvent(now, lux_, kIOHIDEventColorSpaceXYZ, xyz[0], xyz[1], xyz[2]);
+  if (ev) {
+    ev->setDoubleValue(kIOHIDEventFieldAmbientLightSensorColorTemperature, kelvin);
+    ev->setDoubleValue(kIOHIDEventFieldAmbientLightSensorIlluminance, lux);
+  }
+  return ev;
 }
 
 IOReturn Sm8750AlsService::copyAction(OSObject *owner, void *arg0, void *, void *, void *)
 {
   auto *self = static_cast<Sm8750AlsService *>(owner);
   auto **out = static_cast<IOHIDEvent **>(arg0);
-  *out = self->hasSample_ ? IOHIDEvent::ambientLightSensorEvent(mach_absolute_time(), self->lux_) : nullptr;
+  *out = self->hasSample_ ? self->makeEvent() : nullptr;
   return kIOReturnSuccess;
 }
 
@@ -847,24 +874,25 @@ IOHIDEvent *Sm8750AlsService::copyMatchingEvent(OSDictionary *)
   return copyCurrentEvent();
 }
 
-IOReturn Sm8750AlsService::publishAction(OSObject *owner, void *arg0, void *, void *, void *)
+IOReturn Sm8750AlsService::publishAction(OSObject *owner, void *arg0, void *arg1, void *, void *)
 {
   auto *self = static_cast<Sm8750AlsService *>(owner);
   if (self->isInactive()) return kIOReturnOffline;
   const uint32_t lux = uint32_t(uintptr_t(arg0));
   self->lux_ = lux;
+  self->light_ = *static_cast<const SsReading *>(arg1);
   self->hasSample_ = true;
   self->setProperty("CurrentLuxValue", uint64_t(lux), 32);
-  if (IOHIDEvent *ev = IOHIDEvent::ambientLightSensorEvent(mach_absolute_time(), lux)) {
+  if (IOHIDEvent *ev = self->makeEvent()) {
     self->dispatchEvent(ev, 0);
     ev->release();
   }
   return kIOReturnSuccess;
 }
 
-void Sm8750AlsService::publishReading(uint32_t lux)
+void Sm8750AlsService::publishReading(uint32_t lux, const SsReading &light)
 {
-  workLoop_->runAction(&Sm8750AlsService::publishAction, this, reinterpret_cast<void *>(uintptr_t(lux)));
+  workLoop_->runAction(&Sm8750AlsService::publishAction, this, reinterpret_cast<void *>(uintptr_t(lux)), const_cast<SsReading *>(&light));
 }
 
 IOReturn Sm8750AlsService::clearAction(OSObject *owner, void *, void *, void *, void *)
