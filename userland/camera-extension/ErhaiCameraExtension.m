@@ -570,7 +570,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
               const uint8_t *rawPtr = (const uint8_t *)(uintptr_t)(ringAddr + offset);
               const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
               int ispRc = erhaiIspRenderSensor(_sensor, rawPtr, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                                               linBuf, linCap, &awb, sensorGain, &denoiseBuf,
+                                               linBuf, linCap, &awb, sensorGain, f.exposure, &denoiseBuf,
                                                spec->is420v, p0, s0, p1, s1, spec->width, spec->height);
               CVPixelBufferUnlockBaseAddress(pb, 0);
 
