@@ -2021,6 +2021,20 @@ int main()
             assert(callSel43(ctkd501, 0, signReq, out) == kIOReturnSuccess);
         }
 
+        // A login's order: applekeystored loads the bag locked and registers it, then only the device unlock (selector 9)
+        // carries the password. The right one opens the account's bag with the device; a wrong one does not.
+        {
+            IOUserClient *login = openAs(rebooted, loginwindow, 501);
+            IOExternalMethodArguments lk{&h501, 1};
+            assert(aksd2->externalMethod(13, &lk) == kIOReturnSuccess);
+            assert(unlockDevice(login, -3, "wrong") == kIOReturnNotPermitted);
+            assert(callSel43(ctkd501, -3, signReq, out) == kAksError);
+            assert(unlockDevice(login, -3, "secret") == kIOReturnSuccess);
+            assert(callSel43(ctkd501, -3, signReq, out) == kIOReturnSuccess);
+            assert(callSel43(ctkd501, -501, signReq, out) == kIOReturnSuccess);
+            login->release();
+        }
+
         // An ACL that asks for more than use is refused, for every kind of key.
         for (int64_t kt : {4, 7, 10, 14}) {
             auto create = [&](const std::vector<uint8_t> &ed) {

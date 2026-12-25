@@ -861,8 +861,10 @@ class InstallationSecret {
         constexpr int kMode = FREAD | FWRITE;
         vfs_context_t ctx = vfs_context_kernel();
         vnode_t vp = NULLVP;
-        if (vnode_open(kInstallationSecretPath, kMode | O_CREAT, 0600, VNODE_LOOKUP_NOFOLLOW, &vp, ctx))
+        if (const int error = vnode_open(kInstallationSecretPath, kMode | O_CREAT, 0600, VNODE_LOOKUP_NOFOLLOW, &vp, ctx)) {
+            IOLog("AppleKeyStore: installation secret not opened: %d\n", error);
             return false;
+        }
         uint64_t size = 0;
         bool ok = rootFileSize(vp, 077, size, ctx);
         if (ok && size == 0) {
@@ -871,6 +873,8 @@ class InstallationSecret {
         } else if (ok) {
             ok = size == sizeof(fBytes) && transferFile(UIO_READ, vp, fBytes, sizeof(fBytes), ctx);
         }
+        if (!ok)
+            IOLog("AppleKeyStore: installation secret unusable, %llu bytes on disk\n", size);
         vnode_close(vp, kMode, ctx);
         return ok;
     }
@@ -2606,6 +2610,9 @@ class AppleKeyStoreUserClient final : public IOUserClient {
                       found ? "the password does not match" : "no usable password record");
                 return kIOReturnNotPermitted;
             }
+            // applekeystored loads the account's keybag locked, and at login this request alone carries the password.
+            if (fStore)
+                fStore->setUnlocked(static_cast<uint64_t>(-static_cast<int64_t>(uid)), true);
         }
         return fDevice->unlock(matched);
     }
