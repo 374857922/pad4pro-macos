@@ -84,9 +84,20 @@ struct UsbcWakeTracker {
     bool initialized = false;
     UsbcWakeKey last{};
 
-    bool observe(const UsbcWakeKey &next)
+    bool pending = false;
+
+    bool observe(const UsbcWakeKey &next, bool readingNotification = false)
     {
-        if (!initialized || next != last) {
+        // A NOTIFY can be our own command completing. Until CCI tells, there is no status
+        // for the host to act on. Always wake on resolution, even after a failed read.
+        if (readingNotification && initialized && last.valid && !next.valid && next.ready &&
+            last.generation == next.generation && last.pd == next.pd &&
+            last.connector == next.connector && last.ucsiVersion == next.ucsiVersion) {
+            pending = true;
+            return false;
+        }
+        if (!initialized || pending || next != last) {
+            pending = false;
             initialized = true;
             last = next;
             return true;

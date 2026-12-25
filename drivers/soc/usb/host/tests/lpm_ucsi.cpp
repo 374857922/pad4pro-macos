@@ -38,6 +38,18 @@ static void testUcsiWakeTracker()
     // UsbcWakeKey omits updated_ms so steady state stays quiet.
     check(!tracker.observe(k), "identical status after refresh stays quiet");
 
+    UsbcWakeKey reading = k;
+    reading.valid = false;
+    reading.statusBytes = 0;
+    reading.status[2] = 0;
+    check(!tracker.observe(reading, true), "a command notification has no usable status");
+    check(!tracker.observe(reading, true), "repeated notification while waiting for CCI");
+    check(tracker.observe(k), "the host may have attached during the read");
+    check(!tracker.observe(k), "exactly one wake for a completed refresh");
+    check(!tracker.observe(reading, true) && tracker.observe(reading), "failure or expiry wakes the host");
+    check(tracker.observe(k), "the status recovered");
+    check(!tracker.observe(reading, true), "an unresolved notification before unplug");
+
     k.status[2] = 0x00;  // unplugged
     check(tracker.observe(k), "unplug status change triggers immediate wake");
     check(!tracker.observe(k), "steady-state unplugged stays quiet");

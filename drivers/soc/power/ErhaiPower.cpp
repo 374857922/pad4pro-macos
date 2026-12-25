@@ -883,7 +883,9 @@ static void worker(void *, wait_result_t) {
                 {},
             };
             for (unsigned i = 0; i < 16; ++i) key.status[i] = observation.status[i];
-            notifyUsbc = usbcWakeTracker.observe(key);
+            const auto &c = session.contract;
+            notifyUsbc = usbcWakeTracker.observe(key, c.notify_pending && c.status_valid &&
+                                                 now >= observation.updated_ms && now <= observation.expires_ms);
         }
         if (notifyUsbc) {
             IOLockUnlock(runtime.lock);
