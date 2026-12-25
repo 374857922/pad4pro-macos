@@ -18,7 +18,7 @@ Beside an installed system (assemble_beside), the new disk is a small one of its
 installed container, and the scratch filesystem is in others: the installed store, whose bitmap does not change, reads as it
 did. tools/installer copies the new System and Preboot volumes from it and commits them.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 import errno
 import fcntl
@@ -87,9 +87,17 @@ def preflight():
 class Progress:
     """Bytes done of a step's total, reported through CALLBACK(step, done, total)."""
 
-    def __init__(self, callback, step, total):
+    def __init__(self, callback, step, total, transfer=None):
+        self.transfer = transfer
         self.callback, self.step, self.total, self.done = callback or (lambda *a: None), step, total, 0
         self.callback(step, 0, total)
+
+    def active(self, name):
+        return self.transfer.active(name) if self.transfer else nullcontext()
+
+    def checkpoint(self):
+        if self.transfer:
+            self.transfer.checkpoint()
 
     def add(self, count):
         self.done += count
@@ -182,6 +190,11 @@ def _check(url, path, sha256):
 
 
 def download(url, destination, progress, check):
+    with progress.active(Path(destination).name):
+        return _download(url, destination, progress, check)
+
+
+def _download(url, destination, progress, check):
     """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
     attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
     it is fetched once more, whole."""
@@ -193,6 +206,7 @@ def download(url, destination, progress, check):
 
     def take():
         nonlocal done
+        progress.checkpoint()
         progress.add(0)   # still at it: the session ends after a while without a sign
         request = urllib.request.Request(str(url), headers={'Range': f'bytes={done}-'} if done else {})
         try:
@@ -220,6 +234,7 @@ def download(url, destination, progress, check):
                 progress.add(-done)
                 done = 0
             while block := stream.read(READ):
+                progress.checkpoint()
                 if stream.status == 206 and done + len(block) > end:
                     raise OSError('response exceeds the declared byte range')
                 try:
@@ -248,7 +263,7 @@ def download(url, destination, progress, check):
         progress.add(-done)
         if not start:
             raise
-        return download(url, destination, progress, check)
+        return _download(url, destination, progress, check)
     os.replace(part, destination)
     return destination
 
@@ -301,13 +316,18 @@ def download_member(source, member, directory, progress, mirror=None):
         _get(Path(mirror) / member['file'], final, progress, member['sha256'])
         return final
     fetch = _fetch_inputs()
+    with progress.active(member['file']):
+        return _fetch_member(fetch, source, member, directory, progress, final)
+
+
+def _fetch_member(fetch, source, member, directory, progress, final):
     part = directory / (member['file'] + '.part.json')
     done = threading.Event()
     result = {}
 
     def run():
         try:
-            result['part'] = fetch['download'](source, member, directory, 4)
+            result['part'] = fetch['download'](source, member, directory, 4, progress.checkpoint)
         except BaseException as error:   # noqa: BLE001 - carried to the caller
             result['error'] = error
         done.set()
@@ -493,7 +513,7 @@ def scratch_filesystem(partition, offset, size, directory, key):
 
 
 def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None,
-                prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS):
+                prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS, transfer=None):
     """Download into DOWNLOADS (the scratch filesystem) and make the system disk of SIZE bytes on the block device DISK (GROWN:
     build_volumes.system's), then the files that go with it on the ESP and in boot_a for a tablet whose system disk has LOGICAL
     bytes. Returns (the disk's layout, the ESP files' directory, the boot_a parts, VERSION's record, the Progress)."""
@@ -512,7 +532,7 @@ def make_system(disk, size, grown, logical, layout, recipe, downloads, progress,
     ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
     prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
                          ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else 50 * MIB
-    fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
+    fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()), transfer)
     prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
     runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
     images, encrypted = {}, []
@@ -679,7 +699,7 @@ def assemble_beside(device, place, layout, recipe, downloads, progress=None, *, 
 
 
 def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebuilt_source=None, sums=SUMS,
-           apple_mirror=None, module=MODULE, programs=PROGRAMS):
+           apple_mirror=None, module=MODULE, programs=PROGRAMS, transfer=None):
     """An update that keeps macOS: only the kernel collection member and the prebuilt archives are downloaded, into DOWNLOADS
     (memory); the trust cache is the installed system's scan (ESP's EFI/DARWIN/scan, with the installation's recipe) with the
     new project image's. The system disk is neither mounted nor read. ESP: the mounted ESP, read only. Returns {'files':
@@ -695,7 +715,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
     ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
     kernelcache = members['KernelCache']
-    fetched = Progress(progress, 'download', 50 * MIB + kernelcache['compressed'])
+    fetched = Progress(progress, 'download', 50 * MIB + kernelcache['compressed'], transfer)
     prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
     runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
     archive = download_member(ipsw, kernelcache, downloads, fetched, apple_mirror)

@@ -71,8 +71,10 @@ def head(url):
         return int(response.headers['Content-Length']), response.headers.get('x-amz-meta-digest-sha256')
 
 
-def get_range(url, start, end, total=None):
+def get_range(url, start, end, total=None, checkpoint=None):
     def get():
+        if checkpoint:
+            checkpoint()
         with request(url, start, end) as response:
             if response.status != 206 or (total and response.headers.get('Content-Range') != f'bytes {start}-{end}/{total}'):
                 raise OSError(f'not the requested range ({response.status} {response.headers.get("Content-Range")})')
@@ -150,8 +152,8 @@ class Ipsw:
         raise Failed(f'no Erase identity for {device_class}')
 
 
-def data_start(url, header, method, total):
-    local = get_range(url, header, header + 29, total)
+def data_start(url, header, method, total, checkpoint=None):
+    local = get_range(url, header, header + 29, total, checkpoint)
     if local[:4] != b'PK\x03\x04':
         raise Failed(f'{url}: no local header at {header}: the IPSW no longer has the pinned layout')
     (local_method,) = struct.unpack_from('<H', local, 8)
@@ -268,7 +270,7 @@ def remember(path, sha256):
         json.dumps({'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'sha256': sha256}) + '\n')
 
 
-def download(source, member, directory, jobs):
+def download(source, member, directory, jobs, checkpoint=None):
     """The member's stored bytes into NAME.part, chunk by chunk; return the part file."""
     name, total = member['file'], member['compressed']
     part, state_path = directory / (name + '.part'), directory / (name + '.part.json')
@@ -286,7 +288,7 @@ def download(source, member, directory, jobs):
     need = sum(min(CHUNK, total - i * CHUNK) for i in missing)
     if shutil.disk_usage(directory).free < need + (1 << 30):
         raise Failed(f'{name}: not enough free space in {directory} for {need >> 20} MiB')
-    start = state.get('start') or data_start(source['url'], member['header'], member['method'], source['bytes'])
+    start = state.get('start') or data_start(source['url'], member['header'], member['method'], source['bytes'], checkpoint)
     lock, errors, received = threading.Lock(), [], [total - need]
     queue = list(missing)
     fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
@@ -306,12 +308,12 @@ def download(source, member, directory, jobs):
                     index = queue.pop(0)
                 first = index * CHUNK
                 length = min(CHUNK, total - first)
-                os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1, source['bytes']), first)
+                os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1, source['bytes'], checkpoint), first)
                 with lock:
                     done.add(index)
                     received[0] += length
                     save()
-        except (Failed, OSError) as error:
+        except (Failed, OSError, RuntimeError) as error:
             errors.append(error)
 
     try:

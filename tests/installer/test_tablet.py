@@ -377,7 +377,7 @@ class FakeAssembly:
         self.tablet.events.append(('download', 'installer.img'))
         return destination
 
-    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None):
+    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None, transfer=None):
         assert model == 'opd2413', model
         assert recipe.stat().st_mode & 0o777 == 0o600
         self.recipes.append(Path(recipe).read_text())
@@ -394,7 +394,7 @@ class FakeAssembly:
         out, esp = self.outputs(layout)
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'))
 
-    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, prebuilt_source=None):
+    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, prebuilt_source=None, transfer=None):
         assert model == 'opd2413' and self.tablet.name(device) == MACOS_NAME
         assert place['checkpoint'] == FakeSystem.xid and place['disk'][1] == place['scratch'][1] == 24 << 30, place
         self.recipes.append(recipe and Path(recipe).read_text())
@@ -405,7 +405,7 @@ class FakeAssembly:
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'), stats={},
                     layout=json.loads((esp / main.SCAN / 'disk.json').read_text()))
 
-    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None):
+    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None, transfer=None):
         assert model == 'opd2413', model
         progress('download', 1 << 20, 1 << 20)
         inventory = json.loads((esp / main.SCAN / 'root-inventory.json').read_text())['records']

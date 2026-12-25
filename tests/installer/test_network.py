@@ -184,6 +184,59 @@ class ReleaseAssets(unittest.TestCase):
         self.assertEqual(self.progress.done, len(self.server.content))
         self.assertEqual([p.name for p in self.dir.iterdir()], ['asset'])
 
+    def test_pause_then_cancel_keeps_prefix_and_retry_resumes(self):
+        sent = []
+        server = setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None)
+        server.mode = 'install'
+        server.progress = server.new_progress()
+        server.step('download')
+        paused = threading.Event()
+        errors = []
+
+        def update(name, done, total):
+            if done and not paused.is_set():
+                server.dispatch(dict(action='pause'))
+                paused.set()
+
+        def download():
+            try:
+                progress = ASSEMBLY['Progress'](update, 'download', len(self.server.content), server.transfer)
+                ASSEMBLY['_get'](self.url, self.dir / 'asset', progress, hashlib.sha256(self.server.content).hexdigest())
+            except Exception as error:
+                errors.append(error)
+
+        self.server.each = 65536
+        server.worker = threading.Thread(target=download, daemon=True)
+        server.worker.start()
+        try:
+            self.assertTrue(paused.wait(5))
+            active = next(s for s in sent[-1]['steps'] if s['state'] == 'active')
+            self.assertEqual((active['file'], active['transfer']), ('asset', 'paused'))
+            self.assertTrue(server.worker.is_alive())
+        finally:
+            server.dispatch(dict(action='cancel_download'))
+            server.worker.join(5)
+        self.assertFalse(server.worker.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIn('cancelled', str(errors[0]))
+        self.assertEqual((self.dir / 'asset.part').read_bytes(), self.server.content[:65536])
+        self.server.each = len(self.server.content)
+        self.fetched([0, 65536])
+        server.step('boot')
+        server.dispatch(dict(action='cancel_download'))
+        self.assertIsNone(server.transfer.file)
+
+    def test_resume_reopens_the_gate(self):
+        server = setup.Server(lambda line: None, mark=lambda: None)
+        server.mode = 'install'
+        server.progress = server.new_progress()
+        server.step('download')
+        with server.transfer.active('asset'):
+            server.dispatch(dict(action='pause'))
+            server.dispatch(dict(action='resume'))
+            self.assertEqual(server.transfer.state, 'running')
+            server.transfer.checkpoint()
+
     def test_a_closed_connection_is_taken_up_where_it_stopped(self):
         self.server.each = 300 << 10
         self.fetched([0, 300 << 10, 600 << 10, 900 << 10])

@@ -99,6 +99,8 @@ def attribute(path):
 class Events:
     """What the setup server shows; the transactions call it as they go."""
 
+    transfer = None
+
     def step(self, name):
         pass
 
@@ -348,7 +350,7 @@ class TabletInstaller(main.Installer):
                 self.events.transferred(name, done, None)   # its total comes with the assembly's
             image = module['download'](
                 json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
-                module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16)),
+                module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16), self.events.transfer),
                 lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
             for name in ENV:
                 self.put(root, f'{DIR}/{name}', staged / name)
@@ -518,7 +520,7 @@ class TabletInstaller(main.Installer):
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
                 downloads=self.downloads(), progress=self.transferred, model=self.model['name'],
-                prebuilt_source=assets())
+                prebuilt_source=assets(), transfer=self.events.transfer)
         finally:
             recipe_path.unlink(missing_ok=True)
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
@@ -674,7 +676,7 @@ class TabletInstaller(main.Installer):
         with self.esp() as root:
             return self.assembly()['update'](
                 esp=root, layout=self.args.layout, downloads=self.downloads(), progress=self.transferred,
-                model=self.model['name'], prebuilt_source=assets())['files']
+                model=self.model['name'], prebuilt_source=assets(), transfer=self.events.transfer)['files']
 
     def assemble_beside(self, place):
         """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
@@ -686,7 +688,7 @@ class TabletInstaller(main.Installer):
         assembly = self.assembly()
         result = assembly['assemble_beside'](
             device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
-            downloads=self.downloads(), progress=self.transferred, model=self.model['name'], prebuilt_source=assets())
+            downloads=self.downloads(), progress=self.transferred, model=self.model['name'], prebuilt_source=assets(), transfer=self.events.transfer)
         print('Assembly: ' + json.dumps(result['stats']), flush=True)
         self.beside = result['layout'], place['disk']
         return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES

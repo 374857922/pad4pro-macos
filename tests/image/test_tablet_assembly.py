@@ -248,6 +248,17 @@ class MemberDownload(unittest.TestCase):
         self.assertEqual(progress.done, self.member['compressed'])
         return final
 
+    def test_cancel_before_next_chunk_leaves_resumable_state(self):
+        checkpoint = mock.Mock(side_effect=[None, None, RuntimeError('cancelled')])
+        with mock.patch.dict(FETCH['download'].__globals__, {'request': self.request, 'CHUNK': self.CHUNK,
+                                                             'time': self.clock}):
+            with self.assertRaisesRegex(FETCH['Failed'], 'cancelled'):
+                FETCH['download'](self.source, self.member, self.directory, 1, checkpoint)
+        self.assertEqual(self.requested, [0])
+        self.requested.clear()
+        self.assertEqual(self.download().read_bytes(), self.content)
+        self.assertNotIn(0, self.requested)
+
     def test_a_failed_download_resumes_with_the_chunks_it_lacks(self):
         self.fail_from = 6
         with self.assertRaises(FETCH['Failed']):

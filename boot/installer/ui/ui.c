@@ -39,6 +39,7 @@ enum {
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_ERASE, S_KEEP,
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_PAUSE, S_RESUME, S_CANCEL_DOWNLOAD, S_CANCELLING,
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_REBOOT, S_REBOOT_ANDROID, S_REBOOT_IN, S_UNMARKED, S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY,
     S_POWEROFF, S_COUNT
 };
@@ -114,6 +115,10 @@ static const char *const STR[S_COUNT][2] = {
     [S_RESTORING] = { "正在恢复 Android", "Restoring Android" },
     [S_ETA_MIN] = { "剩余约 %d 分钟", "About %d min left" },
     [S_ETA_LESS] = { "剩余不到 1 分钟", "Less than a minute left" },
+    [S_PAUSE] = { "暂停下载", "Pause download" },
+    [S_RESUME] = { "继续下载", "Resume download" },
+    [S_CANCEL_DOWNLOAD] = { "取消下载", "Cancel download" },
+    [S_CANCELLING] = { "正在等待当前请求结束", "Waiting for current request" },
     [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
@@ -1012,6 +1017,7 @@ static void build_confirm(const cJSON *m)
 /* ---- progress ---- */
 
 static lv_obj_t *pg_pct, *pg_eta, *pg_bar, *pg_steps;
+static lv_obj_t *pg_file, *pg_controls, *pg_pause, *pg_resume;
 
 static void step_icon(lv_obj_t *row, const char *state)
 {
@@ -1073,6 +1079,21 @@ static void update_progress(const cJSON *m)
         snprintf(a, sizeof a, T(S_ETA_MIN), (int)((eta + 59) / 60));
     lv_label_set_text(pg_eta, a);
     fill_steps(m);
+    const cJSON *step;
+    const char *file = NULL, *state = NULL;
+    cJSON_ArrayForEach(step, cJSON_GetObjectItemCaseSensitive(m, "steps")) {
+        if (jstr(step, "id") && !strcmp(jstr(step, "id"), "download") &&
+            jstr(step, "state") && !strcmp(jstr(step, "state"), "active")) {
+            file = jstr(step, "file");
+            state = jstr(step, "transfer");
+        }
+    }
+    int paused = state && !strcmp(state, "paused");
+    int cancelling = state && !strcmp(state, "cancelling");
+    lv_label_set_text(pg_file, cancelling ? T(S_CANCELLING) : file ? file : "");
+    lv_obj_set_flag(pg_controls, LV_OBJ_FLAG_HIDDEN, !file || !state || cancelling);
+    lv_obj_set_flag(pg_pause, LV_OBJ_FLAG_HIDDEN, paused);
+    lv_obj_set_flag(pg_resume, LV_OBJ_FLAG_HIDDEN, !paused);
 }
 
 static void build_progress(const cJSON *m)
@@ -1097,6 +1118,14 @@ static void build_progress(const cJSON *m)
     lv_obj_t *hint = box(left, 0, 0, 1400, LV_SIZE_CONTENT, -1, C_AMBER, 2, 24);
     lv_obj_set_style_pad_all(hint, 40, 0);
     text(hint, T(S_CHARGER), F44, C_AMBER, 1316);
+
+    pg_file = text(left, "", F44, C_MUTED, 1400);
+    lv_label_set_long_mode(pg_file, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(pg_file, 76);
+    pg_controls = stack(left, LV_FLEX_FLOW_ROW, 32);
+    pg_pause = button(pg_controls, 670, 132, T(S_PAUSE), 0, on_action, "pause");
+    pg_resume = button(pg_controls, 670, 132, T(S_RESUME), 1, on_action, "resume");
+    button(pg_controls, 670, 132, T(S_CANCEL_DOWNLOAD), 0, on_action, "cancel_download");
 
     pg_steps = box(root, 0, 0, 1232, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
     lv_obj_set_style_pad_all(pg_steps, 50, 0);

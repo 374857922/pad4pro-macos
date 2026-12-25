@@ -156,6 +156,47 @@ class Progress:
         return dict(screen='progress', percent=percent, eta_s=None if eta is None else int(eta), steps=steps)
 
 
+class Transfer:
+    """Only a network transfer owns this gate. Disk operations never wait here."""
+
+    def __init__(self, server):
+        self.server = server
+        self.lock = threading.Condition()
+        self.file = None
+        self.state = 'running'
+
+    @contextlib.contextmanager
+    def active(self, name):
+        with self.lock:
+            self.file, self.state = name, 'running'
+            self.server.show_progress()
+        try:
+            yield
+            with self.lock:
+                self.checkpoint()
+                self.file = None
+        finally:
+            with self.lock:
+                self.file = None
+                self.server.show_progress()
+
+    def checkpoint(self):
+        with self.lock:
+            while self.state == 'paused':
+                if not self.lock.wait(timeout=10):
+                    self.server.mark()
+            if self.state == 'cancelling':
+                raise RuntimeError('Download cancelled. Retry to continue. Partition changes have not been undone.')
+
+    def action(self, kind):
+        with self.lock:
+            if not self.file or self.state == 'cancelling':
+                return
+            self.state = {'pause': 'paused', 'resume': 'running', 'cancel_download': 'cancelling'}[kind]
+            self.lock.notify_all()
+            self.server.show_progress()
+
+
 class Server(tablet.Events):
     def __init__(self, send, installer=tablet.TabletInstaller, net='erhai-net', release=None, reboot=None,
                  installer_options=None, mark=None):
@@ -175,6 +216,7 @@ class Server(tablet.Events):
         self.lang = 'zh'
         self.worker = None
         self.progress = None
+        self.transfer = Transfer(self)
         self.last_sent = 0.0
         self.esp_ready = False
         self.probe = None
@@ -384,7 +426,15 @@ class Server(tablet.Events):
         return Progress(STEPS['new-macos' if self.change else self.mode], totals)
 
     def show_progress(self):
-        self.send(dict(self.progress.message(), mode=self.mode))
+        with self.transfer.lock:
+            message = self.progress.message()
+            if self.transfer.file:
+                for step in message['steps']:
+                    if step['id'] == 'download' and step['state'] == 'active':
+                        step.update(file=self.transfer.file, transfer=self.transfer.state)
+                        if self.transfer.state != 'running':
+                            message['eta_s'] = step['rate_bps'] = None
+            self.send(dict(message, mode=self.mode))
 
     # Events from the transaction (tablet.Events).
 
@@ -476,6 +526,9 @@ class Server(tablet.Events):
         self.mark()
         kind = action.get('action')
         self.report('ACTION ' + kind)
+        if kind in ('pause', 'resume', 'cancel_download'):
+            self.transfer.action(kind)
+            return
         if self.worker and self.worker.is_alive() and kind not in ('lang',):
             return
         screen = (self.current() or {}).get('screen')
