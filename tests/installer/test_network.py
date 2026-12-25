@@ -145,6 +145,8 @@ class Asset(http.server.BaseHTTPRequestHandler):
             self.send_error(server.refuse or 416)
             return
         self.send_response(206 if at else 200)
+        if at:
+            self.send_header('Content-Range', f'bytes {at}-{len(server.content) - 1}/{len(server.content)}')
         self.send_header('Content-Length', str(len(server.content) - at))
         self.end_headers()
         self.wfile.write(server.content[at:at + server.each])
