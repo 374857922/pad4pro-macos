@@ -2415,7 +2415,9 @@ class Acceptance(unittest.TestCase):
                 stream.write(b'apfs')
             # BOOT.BIN with no kernel or device tree, and the empty seed of this disk as its RAM disk.
             seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
-            payload = out_dir / 'BOOT.BIN'
+            alias = self.root / f'alias-{layout}'
+            alias.symlink_to(out_dir, target_is_directory=True)
+            payload = alias / 'BOOT.BIN'
             payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
             # What the desktop build records of disk.img: its layout, its code inventory, Apple's trust cache and the recipe.
             (volumes / 'disk.json').write_text('{}')
