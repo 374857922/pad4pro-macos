@@ -582,6 +582,12 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"quad_and", A((reduce<nir_op_iand, 4>(b, x)))}, {"quad_or", A((reduce<nir_op_ior, 4>(b, x)))}, {"quad_xor", A((reduce<nir_op_ixor, 4>(b, x)))},
         {"simd_is_helper_thread", A(isHelper(b))}, {"quad_is_helper_thread", A(isHelper(b))},
 
+        // matrices of a simdgroup
+        {"simdgroup_matrix_8x8_load", loadMatrix}, {"simdgroup_matrix_8x8_load_bf16", loadMatrix}, {"simdgroup_matrix_8x8_store", storeMatrix},
+        {"simdgroup_matrix_8x8_store_bf16", storeMatrix}, {"simdgroup_matrix_8x8_init_filled", filledMatrix}, {"simdgroup_matrix_8x8_init_diag", diagonalMatrix},
+        {"simdgroup_matrix_8x8_get_num_elements_per_thread", elementsPerThread}, {"simdgroup_matrix_8x8_get_element_coordinates", elementCoordinates},
+        {"simdgroup_matrix_8x8_multiply_accumulate", multiplyAccumulate},
+
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
         {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
@@ -660,7 +666,7 @@ Value emitBuiltin(Translator &t, const llvm::CallInst &call, StringRef name) {
     if (!bare.consume_front("air.") && !bare.consume_front("llvm.")) throw Refusal("The function " + name.str() + " is not linked in");
     auto emit = find(bare);
     if (!emit) throw Refusal("The function " + name.str() + " is not supported");
-    if (bare.starts_with("simd_")) t.stage.threadExecutionWidth = simdgroupThreads;
+    if (bare.starts_with("simd_") || bare.starts_with("simdgroup_matrix_")) t.stage.threadExecutionWidth = simdgroupThreads;
     return emit({t, call, bare});
 }
 

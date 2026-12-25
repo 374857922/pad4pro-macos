@@ -33,6 +33,8 @@ bool readsSigns(const llvm::Instruction &i) {
     return compare ? compare->isSigned() : llvm::is_contained(those, i.getOpcode());
 }
 
+nir_def *lane(nir_builder *b, nir_def *x, unsigned n) { return n < x->num_components ? nir_channel(b, x, n) : nir_undef(b, 1, x->bit_size); }
+
 uint32_t mathControl(const llvm::Instruction &instruction) {
     auto *op = dyn_cast<llvm::FPMathOperator>(&instruction);
     if (!op) return nir_fp_fast_math;
@@ -451,17 +453,21 @@ Value Translator::emit(const llvm::Instruction &i) {
         return {nir_bitcast_vector(&b, x(0), bits)};
     case I::ExtractElement: {
         auto *k = dyn_cast<llvm::ConstantInt>(i.getOperand(1));
-        return {k ? nir_channel(&b, x(0), k->getZExtValue()) : nir_vector_extract(&b, x(0), convertNumber(&b, x(1), 'u', 'u', 32))};
+        return {k ? lane(&b, x(0), k->getZExtValue()) : nir_vector_extract(&b, x(0), convertNumber(&b, x(1), 'u', 'u', 32))};
     }
     case I::InsertElement: {
         auto *k = dyn_cast<llvm::ConstantInt>(i.getOperand(2));
+        if (k && k->getZExtValue() >= x(0)->num_components) return {x(0)};
         return {k ? nir_vector_insert_imm(&b, x(0), x(1), k->getZExtValue()) : nir_vector_insert(&b, x(0), x(1), convertNumber(&b, x(2), 'u', 'u', 32))};
     }
     case I::ShuffleVector: {
         nir_def *l = x(0), *r = x(1), *lanes[NIR_MAX_VEC_COMPONENTS];
-        unsigned count = 0;
-        for (int m : cast<llvm::ShuffleVectorInst>(i).getShuffleMask())
-            lanes[count++] = m < 0 ? nir_undef(&b, 1, l->bit_size) : m < l->num_components ? nir_channel(&b, l, m) : nir_channel(&b, r, m - l->num_components);
+        const int given = cast<llvm::FixedVectorType>(i.getOperand(0)->getType())->getNumElements();
+        const unsigned count = glsl_get_vector_elements(type(t));
+        for (unsigned n = 0; n < count; ++n) {
+            const int m = cast<llvm::ShuffleVectorInst>(i).getMaskValue(n);           // -1 where it does not matter
+            lanes[n] = m < given ? lane(&b, l, m) : lane(&b, r, m - given);
+        }
         return {nir_vec(&b, lanes, count)};
     }
     case I::ExtractValue: {
@@ -482,7 +488,7 @@ Value Translator::emit(const llvm::Instruction &i) {
         auto &a = cast<llvm::AllocaInst>(i);
         if (!isa<llvm::ConstantInt>(a.getArraySize())) throw Refusal("Private arrays of a variable size are not supported");
         uint64_t count = cast<llvm::ConstantInt>(a.getArraySize())->getZExtValue();
-        auto *g = type(a.getAllocatedType());
+        auto *g = stored(a.getAllocatedType());
         if (count != 1) g = glsl_array_type(g, count, layout.getTypeAllocSize(a.getAllocatedType()));
         return {&nir_build_deref_var(&b, nir_local_variable_create(impl, g, "private"))->def};
     }

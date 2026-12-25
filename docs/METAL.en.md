@@ -181,7 +181,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 ## Verification
 
 - **Conformance**: 212 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
-- **Shaders**: of the 27,578 vertex, fragment and compute functions in the 186 shader libraries on the system volume of macOS 27.3, 24,749 compile (89.7%); without those that use instructions of newer Apple GPUs or ray tracing it is 98.2%. Every function that is refused says why;
+- **Shaders**: of the 27,578 vertex, fragment and compute functions in the 186 shader libraries on the system volume of macOS 27.3, 26,522 compile (96.2%); without those for ray tracing it is 98.3%. Every function that is refused says why;
 - **The system's compute libraries**: about 480 operations of MPSGraph, Metal Performance Shaders, Core Image, Vision and Core ML, each compared with a reference on the CPU and with the previous version;
 - **Host tests**: conflicts, the return of memory, the command streams the back end records and the kernel's scheduling each have tests that need no tablet; `tools/pr-check` runs them when a file they cover changes;
 - **The desktop**: scrolling, dragging, Mission Control, video playback, sleep and wake, and ten rounds of long running, checked for frame rates, memory growth, GPU errors and crash reports.

@@ -156,7 +156,28 @@ bool widenOutput(nir_builder *b, nir_intrinsic_instr *store, void *) {
     return true;
 }
 
-nir_shader *loadOne(const void *bytes, size_t size) {
+// The driver's waves are shorter than Metal's simdgroups of 32. For those, what threads exchange goes through threadgroup memory from BASE
+// on, between barriers. That does for matrices: they exchange within quads and at constant distances, where every thread runs.
+bool exchangeInMemory(nir_builder *b, nir_intrinsic_instr *op, void *base) {
+    b->cursor = nir_before_instr(&op->instr);
+    nir_def *thread = nir_load_local_invocation_index(b), *other;
+    switch (op->intrinsic) {
+    case nir_intrinsic_load_subgroup_invocation: return nir_def_replace(&op->def, nir_iand_imm(b, thread, 31)), true;
+    case nir_intrinsic_quad_swap_horizontal: other = nir_ixor(b, thread, nir_imm_int(b, 1)); break;
+    case nir_intrinsic_shuffle_xor: other = nir_ixor(b, thread, op->src[1].ssa); break;
+    default: return false;
+    }
+    auto place = [&](nir_def *n) { return nir_iadd_imm(b, nir_ishl_imm(b, n, 4), *static_cast<unsigned *>(base)); };
+    auto wait = [&] { nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared); };
+    nir_store_shared(b, op->src[0].ssa, place(thread), .align_mul = 16);
+    wait();
+    nir_def *received = nir_load_shared(b, op->def.num_components, op->def.bit_size, place(other), .align_mul = 16);
+    wait();
+    nir_def_replace(&op->def, received);
+    return true;
+}
+
+nir_shader *loadOne(const void *bytes, size_t size, unsigned simdgroup) {
     static const nir_shader_compiler_options options{};
     blob_reader reader;
     blob_reader_init(&reader, bytes, size);
@@ -169,19 +190,18 @@ nir_shader *loadOne(const void *bytes, size_t size) {
         if (glsl_type_is_image(v->type)) v->data.descriptor_set = 1, v->data.binding = v->data.index;      // an attachment
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
     nir_validate_shader(nir, "after the heap became descriptor sets");
-    compiler::splitWaves(nir, wave, 4);                // as the GPU's are, into simdgroups that fit
-    nir->options = nullptr;                            // the driver sets its own
+    if (simdgroup <= wave) compiler::splitWaves(nir, wave, simdgroup);         // as the GPU's are
     return nir;
 }
 
 // The stages translate() wrote, each behind its size.
-std::vector<nir_shader *> load(const void *bytes, size_t size) {
+std::vector<nir_shader *> load(const void *bytes, size_t size, unsigned simdgroup = 4) {
     std::vector<nir_shader *> stages;
     auto *at = static_cast<const uint8_t *>(bytes), *end = at + size;
     for (uint64_t length; at < end; at += length) {
         memcpy(&length, at, sizeof length);
         at += sizeof length;
-        stages.push_back(loadOne(at, length));
+        stages.push_back(loadOne(at, length, simdgroup));
     }
     return stages;
 }
@@ -221,6 +241,7 @@ void describe(uint32_t set, uint32_t binding, uint32_t element, VkDescriptorType
 }
 
 VkPipelineShaderStageCreateInfo stageInfo(nir_shader *nir, VkShaderStageFlagBits stage, VkPipelineShaderStageNirCreateInfoMESA *chain) {
+    nir->options = nullptr;                            // the driver sets its own
     *chain = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_NIR_CREATE_INFO_MESA, .nir = nir};
     return {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = chain, .stage = stage, .pName = "main"};
 }
@@ -385,12 +406,17 @@ EXPORT void gpu_sampler(uint32_t slot, const shader::SamplerState *s) {
     describe(0, Sampler, slot, kinds[Sampler], &image);
 }
 
-EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const uint32_t threads[3], const uint32_t groups[3], uint32_t threadgroupBytes) {
-    nir_shader *s = load(nir, size).at(0);
+EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const uint32_t threads[3], const uint32_t groups[3], uint32_t threadgroupBytes, uint32_t simdgroup) {
+    nir_shader *s = load(nir, size, simdgroup).at(0);
     if (s->info.workgroup_size_variable)
         for (int i = 0; i < 3; ++i) s->info.workgroup_size[i] = threads[i];
     s->info.workgroup_size_variable = false;
     s->info.shared_size = std::max(s->info.shared_size, threadgroupBytes);
+    if (simdgroup > wave) {
+        unsigned base = align(s->info.shared_size, 16);
+        s->info.shared_size = base + 16 * s->info.workgroup_size[0] * s->info.workgroup_size[1] * s->info.workgroup_size[2];
+        nir_shader_intrinsics_pass(s, exchangeInMemory, nir_metadata_control_flow, &base);
+    }
     VkPipelineShaderStageNirCreateInfoMESA chain;
     VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = stageInfo(s, VK_SHADER_STAGE_COMPUTE_BIT, &chain), .layout = layout};
     VkPipeline pipeline;

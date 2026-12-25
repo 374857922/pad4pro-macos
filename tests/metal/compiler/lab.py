@@ -71,7 +71,7 @@ def gpu():
         _gpu.gpu_texel_buffer.argtypes = [c.c_uint32, c.c_uint32, c.c_char_p, c.c_uint64, c.POINTER(c.c_void_p)]
         _gpu.gpu_sampler.argtypes = [c.c_uint32, c.POINTER(SamplerState)]
         _gpu.gpu_copy.argtypes = [c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p, c.c_bool]
-        _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32]
+        _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32, c.c_uint32]
         _gpu.gpu_draw.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(Draw)]
         _gpu.gpu_texture(0, 1, 37, 1, 1, 1, 1, 1, 1, 4)                   # what slot zero reads as, a texture nobody bound: zeroes
         _gpu.gpu_copy(0, 0, 0, bytes(4), False)
@@ -146,8 +146,8 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
     return Buffer(out or bytes(8)), total
 
 
-def dispatch(nir, header, arguments, groups, threads):
+def dispatch(nir, header, arguments, groups, threads, simdgroup=4):
     memory, threadgroup_bytes = arguments
     three = c.c_uint32 * 3
     size = [header.threads[i] or threads[i] for i in range(3)]
-    gpu().gpu_dispatch(nir, len(nir), memory.address, three(*size), three(*groups), threadgroup_bytes)
+    gpu().gpu_dispatch(nir, len(nir), memory.address, three(*size), three(*groups), threadgroup_bytes, simdgroup)

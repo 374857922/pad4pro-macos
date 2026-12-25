@@ -28,6 +28,13 @@ struct Value {
 
 inline unsigned heldBits(unsigned bits) { return bits == 1 ? 1 : std::max(8u, unsigned(llvm::PowerOf2Ceil(bits))); }     // of an integer's width
 
+// An 8x8 matrix is a vector of 64 lanes, of which a thread holds the first two: matrix.cpp says which elements those are.
+inline bool isMatrix(const llvm::Type *t) {
+    auto *v = llvm::dyn_cast<llvm::FixedVectorType>(t);
+    auto *lane = v && v->getNumElements() == 64 ? v->getElementType() : nullptr;
+    return lane && (lane->isFloatTy() || lane->isHalfTy() || lane->isBFloatTy() || lane->isIntegerTy(1));
+}
+
 enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, Resources = 8 };
 
 // So many words of a stage's argument record, more bytes past offset.
@@ -65,6 +72,7 @@ public:
 
     // memory.cpp
     const glsl_type *type(llvm::Type *);
+    const glsl_type *stored(llvm::Type *);             // as memory holds it
     static bool inBuffers(unsigned space) { return space == Device || space == Constant || space == Resources; }
     static unsigned pointerBits(const llvm::Type *t) { return inBuffers(t->getPointerAddressSpace()) ? 64 : 32; }
     nir_deref_instr *deref(const llvm::Value *pointer, llvm::Type *pointee, unsigned align = 0);
