@@ -12,19 +12,15 @@ extern "C" {
  *    taken with aligned 32-bit reads, and name lookups of ARC (slave 3), VRM (slave 4) and
  *    BCM (slave 5) entries with their aux data;
  *  - ARC level selection and BCM vote encoding;
- *  - N commands through an idle ACTIVE TCS of the apps RSC DRV-2 (0x16520000), the protocol
- *    of SOC kits/Sm8750Platform/Rpmh.h sm8750_rpmh_vrm_enable() as run on PKX110, generalized
- *    from three VRM commands to 1..16 commands of any slave type;
- *  - the DRV-2 lock shared with the touch rail votes;
+ *  - ACTIVE votes through the kernel's RPMh transport (Sm8750RpmhVote.h);
  *  - the votes this driver holds itself on apps DRV-2 (mx/cx, CN0, DDR), with HLOS semantics,
  *    never revoked (4.2.3 D5, 4.3.3).
  * Two BCM encoders exist on purpose and must not be mixed (4.3.2): the GMU bandwidth table
  * (HFI M2, voted by the GMU through the GPU RSC; Linux a8xx: valid 0 at 0 kBps, ACV BIT(2)) and
  * the host votes (Linux HLOS interconnect: SH0/MC0/CN0 keepalive, never valid 0; ACV BIT(0)).
  * Formats follow Linux drivers/soc/qcom/cmd-db.c, rpmh-rsc.c, include/soc/qcom/tcs.h,
- * interconnect/qcom/bcm-voter.c, sm8750.c and KGSL adreno_rpmh.c. No allocation and no logging;
- * hardware is reached only through the callbacks. Only the ACTIVE set is ever written;
- * sleep/wake TCSes are never touched. */
+ * interconnect/qcom/bcm-voter.c, sm8750.c and KGSL adreno_rpmh.c. No allocation and no logging. Only the ACTIVE set is ever
+ * written; sleep/wake TCSes are never touched. */
 
 /* Same shape and meaning as struct peripheral_io of SOC kits/Sm8750Platform/PeripheralIO.h:
  * 32-bit access at a byte offset inside one mapped window (Device-nGnRE), and a delay. A
@@ -46,7 +42,6 @@ enum {
     Sm8750RpmhRange = -34,          /* requested level above every level of the ARC */
     Sm8750RpmhNoData = -61,         /* dummy ARC: no level above the first one */
     Sm8750RpmhCorrupt = -71,        /* malformed cmd-db, wrong slave type, duplicate name, bad aux */
-    Sm8750RpmhUnsupported = -95,    /* RSC version or TCS/command counts outside the SM8750 ones */
     Sm8750RpmhTimeout = -110,       /* TCS not complete after 2000 x 1 ms; that TCS is retained */
 };
 
@@ -63,20 +58,6 @@ enum {
     Sm8750RpmhArcMaxLevels = 16,
     Sm8750RpmhMaxCommands = 16,
 
-    /* apps RSC DRV-2 (DT apps_rsc_drv2: tcs-offset 0xd00, tcs-distance 0x2a0, tcs-config <2 3> first) */
-    Sm8750RpmhTcsBase = 0xd00,              /* IRQ_ENABLE +0, IRQ_STATUS +4, IRQ_CLEAR +8 */
-    Sm8750RpmhTcsStride = 0x2a0,
-    Sm8750RpmhActiveTcs = 3,                /* TCS 0..2 */
-    Sm8750RpmhMsgIdRead = 0x00000108,       /* read, response required, 4 bytes */
-    Sm8750RpmhMsgIdWrite = 0x00010108,      /* write, response required, 4 bytes */
-    Sm8750RpmhCmdComplete = 0x00010100,     /* CMD_STATUS issued | completed */
-    Sm8750RpmhAmcEnable = 0x00010000,
-    Sm8750RpmhAmcTrigger = 0x01000000,
-    Sm8750RpmhPollUs = 1000,
-    Sm8750RpmhPolls = 2000,
-    Sm8750RpmhReadbackTries = 100,          /* 1 us apart */
-    Sm8750RpmhLockStepUs = 10,
-    Sm8750RpmhLockSteps = 200000,           /* 2 s */
     Sm8750RpmhLockOwnerGpu = 0x41383330,    /* 'A830' */
 
     /* votes, ARCHITECTURE 4.3.2-4.3.3 */
@@ -159,31 +140,16 @@ typedef struct Sm8750RpmhRequest {
 
 typedef enum {
     Sm8750RpmhStepNone,
-    Sm8750RpmhStepLock,
-    Sm8750RpmhStepHardware,
-    Sm8750RpmhStepSelect,
-    Sm8750RpmhStepIrqMask,
     Sm8750RpmhStepProgram,
-    Sm8750RpmhStepTrigger,
-    Sm8750RpmhStepPoll,
-    Sm8750RpmhStepCleanup,
     Sm8750RpmhStepDone,
 } Sm8750RpmhStep;
 
 /* Evidence of one TCS transaction for the status block ("TCS <slot> st<status> c<cmd0> ..."). */
 typedef struct Sm8750RpmhResult {
-    uint32_t hardware;                      /* DRV-2 +0x00: version major in [23:16] */
     uint32_t tcs;                           /* ACTIVE TCS used, 0xffffffff when none was claimed */
     uint32_t status;                        /* last TCS STATUS read (1 = idle) */
     uint32_t command[Sm8750RpmhMaxCommands];/* CMD_STATUS per command at the last poll */
-    uint32_t config;                        /* DRV-2 +0x0c: NTCS [17:12], NCMD [31:27] */
-    uint32_t busy;                          /* ACTIVE TCSes found not idle, bit n = TCS n */
-    uint32_t irq_enable;                    /* IRQ_ENABLE before the request */
-    uint32_t irq_status;                    /* IRQ_STATUS at completion */
-    uint32_t polls;                         /* 1 ms completion polls */
-    uint32_t lock_waits;                    /* 10 us waits for the DRV-2 lock */
     uint32_t step;                          /* Sm8750RpmhStep reached, or where it failed */
-    uint32_t reg, value, expect;            /* failed read-back: register, value read, value written */
 } Sm8750RpmhResult;
 
 /* --- cmd-db ------------------------------------------------------------------------------ */
@@ -253,40 +219,12 @@ int Sm8750RpmhHostCn0Request(const Sm8750RpmhResources *res, Sm8750RpmhRequest *
 
 /* --- apps RSC DRV-2 ----------------------------------------------------------------------- */
 
-/* Send `n` commands through an idle ACTIVE TCS and wait for completion. Thread context only:
- * it may wait 2 s for the lock and 2 s for the TCS.
- *  1. take the DRV-2 lock;
- *  2. DRV-2 +0x00 [23:16] selects the register layout as in Linux and the SoC kit: 3 (SM8750)
- *     or 2; anything else is refused. NTCS [17:12] and NCMD [31:27] in 3..16, n <= NCMD;
- *  3. the first of TCS 0..2 with CONTROL, CMD_ENABLE and WAIT_FOR_CMPL 0, its IRQ_STATUS bit 0
- *     and STATUS 1;
- *  4. enable its IRQ and confirm it has no pending completion; per command MSGID 0x10108, ADDR, DATA; WAIT_FOR_CMPL =
- *     wait_mask; CMD_ENABLE = (1<<n)-1; CONTROL 0x10000, then trigger with 0x01010000. Every
- *     write except the trigger must read back within 100 x 1 us;
- *  5. every 1 ms, at most 2000 times: wait for the selected slot's new IRQ_STATUS bit. TCS STATUS and
- *     CMD_STATUS are recorded for diagnostics.
- *  6. CONTROL 0x10000 then 0, CMD_ENABLE 0, WAIT_FOR_CMPL 0, IRQ_CLEAR the TCS bit, put back
- *     the TCS's original IRQ_ENABLE bit keeping the others as read now.
- * A triggered TCS without its completion stays programmed. Its original IRQ_ENABLE bit is
- * restored on every exit. Before the trigger the caller can undo its own programming without
- * acknowledging an interrupt. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5;
- * ARC data <= 0xff, VRM data < 0x2000, BCM data with bits 31 and 28 clear. */
+/* `n` commands to the ACTIVE set in one TCS through sm8750_rpmh_write_batch(), waiting for those in wait_mask. Thread context
+ * only. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5; ARC data <= 0xff, VRM data < 0x2000, BCM data
+ * with bits 31 and 28 clear. */
 int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
     uint32_t wait_mask, Sm8750RpmhResult *result);
-/* Query one validated cmd-db resource's current DRV-2 vote. Only the transport
- * registers are written. *data receives CMD_RESP_DATA on success. */
-int Sm8750RpmhReadActive(const Sm8750RpmhIo *drv2, uint32_t addr, uint32_t *data, Sm8750RpmhResult *result);
 int Sm8750RpmhSend(const Sm8750RpmhIo *drv2, const Sm8750RpmhRequest *request, Sm8750RpmhResult *result);
-
-/* DRV-2 lock (ARCHITECTURE 4.3.4). One 32-bit word, `sm8750_rpmh_drv2_owner`, defined weak in
- * every user (this file and SOC kits/Sm8750Platform/Rpmh.h for the touch votes), so the kernel
- * link keeps a single copy: 0 = free, any other value = owner. Acquire swaps 0 for `owner`
- * atomically, waiting 10 us between tries, at most 2 s; release stores 0. Must not be held
- * across Sm8750RpmhWriteActive or Sm8750RpmhReadActive, which take it themselves.
- * `waits` (optional) gets the 10 us waits. */
-int Sm8750RpmhDrv2Acquire(const Sm8750RpmhIo *io, uint32_t owner, uint32_t *waits);
-void Sm8750RpmhDrv2Release(void);
-uint32_t Sm8750RpmhDrv2Owner(void);
 
 /* --- votes held by this driver (ARCHITECTURE 4.3.3), all ACTIVE ---------------------------- */
 
