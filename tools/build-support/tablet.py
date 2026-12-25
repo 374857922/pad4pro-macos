@@ -202,12 +202,26 @@ def download(url, destination, progress, check):
                 return
             raise
         with stream, open(part, 'ab', buffering=0) as out:
-            if done and stream.status != 206:   # a server without ranges sends the whole file again
+            size = stream.length
+            if stream.status == 206:
+                # RFC 9110 §14.4. Only append a range contiguous with the bytes on disk.
+                header = stream.headers.get('Content-Range', '')
+                match = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)', header, re.I)
+                if not match or int(match[1]) != done:
+                    raise OSError(f'expected a range starting at {done}, got {header!r}')
+                end = int(match[2]) + 1
+                size = end if match[3] == '*' else int(match[3])
+                if end <= done or end > size or (stream.length is not None and stream.length != end - done):
+                    raise OSError(f'inconsistent Content-Range {header!r} with length {stream.length}')
+            elif stream.status != 200:
+                raise OSError(f'unexpected download status {stream.status}')
+            elif done:   # a server without ranges sends the whole file again
                 out.truncate(0)
                 progress.add(-done)
                 done = 0
-            size = stream.length and done + stream.length
             while block := stream.read(READ):
+                if stream.status == 206 and done + len(block) > end:
+                    raise OSError('response exceeds the declared byte range')
                 try:
                     if out.write(block) != len(block):
                         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))

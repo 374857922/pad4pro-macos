@@ -148,6 +148,7 @@ class ScratchReuse(unittest.TestCase):
 class Response:
     def __init__(self, data, start, end, total):
         self.data, self.status = data[start:end + 1], 206
+        self.length = len(self.data)
         self.headers = {'Content-Range': f'bytes {start}-{end}/{total}'}
 
     def __enter__(self):
@@ -159,6 +160,50 @@ class Response:
     def read(self, size=-1):
         piece, self.data = (self.data, b'') if size < 0 else (self.data[:size], self.data[size:])
         return piece
+
+
+class TabletDownload(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.target = Path(directory.name) / 'archive'
+        self.part = self.target.with_suffix('.part')
+        self.part.write_bytes(b'abc')
+        self.progress = TABLET['Progress'](None, 'download', 6)
+
+    def fetch(self, *responses):
+        with mock.patch('urllib.request.urlopen', side_effect=responses) as get, mock.patch('time.sleep'):
+            TABLET['download']('https://example.org/archive', self.target, self.progress,
+                               lambda path: self.assertEqual(path.read_bytes(), b'abcdef'))
+        self.assertEqual(self.target.read_bytes(), b'abcdef')
+        self.assertEqual(self.progress.done, 6)
+        return [call.args[0].get_header('Range') for call in get.call_args_list]
+
+    def test_bad_ranges_do_not_change_the_resume_point(self):
+        replies = []
+        for header in ('', 'bytes 0-2/6', 'bytes 3-2/6', 'bytes 3-5/5', 'bytes 3-4/6'):
+            reply = Response(b'bad', 0, 2, 3)
+            reply.headers = {'Content-Range': header}
+            replies.append(reply)
+        empty = Response(b'', 0, 0, 0)
+        empty.status = 204
+        overrun = Response(b'bad', 0, 2, 3)
+        overrun.length, overrun.headers = None, {'Content-Range': 'bytes 3-4/6'}
+        replies.extend([empty, overrun])
+        good = Response(b'abcdef', 3, 5, '*')
+        good.length = None
+        self.assertEqual(self.fetch(*replies, good), ['bytes=3-'] * (len(replies) + 1))
+
+    def test_partial_body_and_short_range_continue_from_bytes_received(self):
+        interrupted = Response(b'abcd', 3, 5, 6)
+        interrupted.length = None
+        self.assertEqual(self.fetch(interrupted, Response(b'abcdef', 4, 4, 6), Response(b'abcdef', 5, 5, 6)),
+                         ['bytes=3-', 'bytes=4-', 'bytes=5-'])
+
+    def test_whole_response_replaces_the_prefix(self):
+        whole = Response(b'abcdef', 0, 5, 6)
+        whole.status, whole.headers = 200, {}
+        self.assertEqual(self.fetch(whole), ['bytes=3-'])
 
 
 class MemberDownload(unittest.TestCase):
