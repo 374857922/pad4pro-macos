@@ -82,6 +82,7 @@ struct Session {
     sm8750video::vtsurface::Caller surface;   // held from its Dbuf reply until the frame is emitted
   } zcRaw[sm8750video::stream::Raws];
   bool frameDbufSent[sm8750video::stream::Credits] = {};
+  unsigned spareSurfaces = 0; // surfaces the firmware holds beyond one for each frame: a frame that asked for one had no picture
   uint64_t currentToken=0;
   bool current=false, currentAccepted=false, currentEmitted=false, currentImage=false;
   int currentError=0;
@@ -453,6 +454,7 @@ void worker(void *arg,wait_result_t){
           }else if(s->frame.zeroCopySlot>=0){failure(s,75,kBadData);break;}
           const int released=sm8750_video_native_frame_release_ext(s->native,&s->frame,nextIova,nextSlot,requeue);
           if(released){failure(s,74,released);break;}
+          if(!(flags&2)&&!s->tiles&&s->frameDbufSent[fIdx])++s->spareSurfaces;
           if(s->tiles)emitTile(s,unsigned(fIdx),0,false);else emitFrame(s,0);
         }else if(s->frame.index<sm8750video::stream::Raws&&s->zcRaw[s->frame.index].active){
           auto &zr=s->zcRaw[s->frame.index];
@@ -496,7 +498,6 @@ void worker(void *arg,wait_result_t){
           if(fIdx>=0&&!s->frameDbufSent[fIdx]){
             s->frameDbufSent[fIdx]=true;
           }else{
-            dbufTok=0;
             int bestIdx=-1;uint64_t bestSerial=UINT64_MAX;
             for(unsigned i=0;i<sm8750video::stream::Credits;++i){
               const auto &lf=s->frames.frames[i];
@@ -507,19 +508,16 @@ void worker(void *arg,wait_result_t){
               }
             }
             if(bestIdx>=0){s->frameDbufSent[bestIdx]=true;dbufTok=s->frames.frames[bestIdx].token;}
+            else{dbufTok=s->currentToken;++s->spareSurfaces;}
           }
           IOLockUnlock(s->lock);
-          if(dbufTok){
-            sendDbuf(s,dbufTok);
-          }else{
-            failure(s,75,kBadState);break;
-          }
+          sendDbuf(s,dbufTok);
         }
       }
     }
     if(s->zcReady&&!s->current&&!s->zcDbufPending&&!s->frame.hasFrame()){
       const int freeIdx=sm8750_video_native_raw_free_index(s->native);
-      if(freeIdx>=0){
+      if(freeIdx>=0||s->spareSurfaces){
         IOLockLock(s->lock);
         int pickIdx=-1;uint64_t pickSerial=UINT64_MAX,pickTok=0;bool pickNoOut=false;
         for(unsigned i=0;i<sm8750video::stream::Credits;++i){
@@ -529,13 +527,17 @@ void worker(void *arg,wait_result_t){
             pickSerial=f.serial;pickIdx=int(i);pickTok=f.token;pickNoOut=(f.flags&2)!=0||s->tiles; // a tile's place is known: no Dbuf
           }
         }
+        const bool spare=pickIdx>=0&&!pickNoOut&&s->spareSurfaces;
+        if(freeIdx<0&&!spare)pickIdx=-1;
         if(pickIdx>=0){
           s->frameDbufSent[pickIdx]=true;
-          if(!pickNoOut){s->zcDbufPending=true;s->zcDbufToken=pickTok;s->zcDbufFrameIdx=pickIdx;}
+          if(spare)--s->spareSurfaces;
+          else if(!pickNoOut){s->zcDbufPending=true;s->zcDbufToken=pickTok;s->zcDbufFrameIdx=pickIdx;}
         }
         IOLockUnlock(s->lock);
         if(pickIdx>=0){
           progress=true;
+          if(spare)continue;
           if(pickNoOut){
             const int rrc=sm8750_video_native_raw_requeue(s->native,uint32_t(freeIdx),0,-1);
             if(rrc){failure(s,74,rrc);break;}
@@ -689,6 +691,7 @@ void worker(void *arg,wait_result_t){
   releaseSurfaces(s);
   s->zcReady=false;s->zcDbufPending=false;s->zcDbufToken=0;s->zcDbufFrameIdx=-1;
   for(unsigned i=0;i<sm8750video::stream::Credits;++i)s->frameDbufSent[i]=false;
+  s->spareSurfaces=0;
   for(auto &in:s->inputs)if(in.bytes){IOFree(in.bytes,in.allocBytes);in={};}
   if(finish){Header h;h.type=s->finishType;h.request=finishID;memcpy(h.uuid,s->uuid,16);status(s->client,h,kDecodeError);}
   const uint64_t sessionIrqs=sm8750_video_native_irq_count()-irqStart;
@@ -767,14 +770,16 @@ int admit(Session *s,uint64_t request,contract::InputReport &r,sm8750video::vtsu
   if(!s->started||s->stopping||s->firstError||s->finishWanted||s->frames.pending==sm8750video::stream::Credits||s->frames.find(uint64_t(r.token))){
     IOLockUnlock(s->lock);r.decision="state-or-credit-or-duplicate";return kBadState;
   }
-  bool dropNoOutput=false;
+  bool dropNoOutput=false,craRestart=false;
   uint32_t hevcType=0;
   int32_t hevcPoc=0;
   auto nextHevcPoc=s->hevcPoc;
   uint64_t nextDecodeOrder=s->hevcDecodeOrder;
   if(s->config.isHevc()){
     if(!r.picture.hasPoc){IOLockUnlock(s->lock);r.decision="hevc-poc-invalid";return kBadData;}
-    hevcType=r.picture.nalType;
+    // After a jump a CRA starts a new sequence, as at the start of a session: its RASL pictures have no references.
+    craRestart=r.restart&&r.picture.nalType==21;
+    hevcType=craRestart?16:r.picture.nalType;
     const bool irap=hevcType>=16&&hevcType<=21;
     const bool firstIrap=s->hevcAccess.phase()==sm8750video::hevcra::Phase::WaitingFirstIrap;
     const bool resetMsb=irap&&(firstIrap||hevcType!=21);
@@ -803,6 +808,7 @@ int admit(Session *s,uint64_t request,contract::InputReport &r,sm8750video::vtsu
     if(!input){IOLockUnlock(s->lock);r.decision="no-memory";return kNoMemory;}
     normalized = contract::normalize(r.data, r.bytes, input, allocSize, s->config, first);
     if(!normalized){IOLockUnlock(s->lock);IOFree(input,allocSize);r.decision="normalize-failed";return kBadData;}
+    if(craRestart)sm8750video::hevc::craAsBla(r.data,r.bytes,input+extra);
   }
   auto *record=s->frames.accept(uint64_t(r.token),r.flags,false);
   if(!record){IOLockUnlock(s->lock);if(input)IOFree(input,allocSize);r.decision="credit-or-duplicate";return kBadState;}
