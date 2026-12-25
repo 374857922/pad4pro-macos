@@ -818,6 +818,8 @@ sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
 # The pin of pins/kernel-build.lock.toml with the device tree a no-Android boot image gives the bootloader, in an Android v2
 # header. A board without this key gets a v4 header and no device tree: its bootloader uses the one in flash.
 device_tree = "linux_boot"
+# Its reservations for a modem and for tracing, 361 MiB: every erhai overlay of the stock dtbo disables the same four.
+unused_reservations = ["qdss", "dsm-partition-1", "dsm-partition-2", "mpss"]
 # The SoCs this board exists with, as (SMEM SoC id, revision): the root qcom,msm-id every erhai overlay of the stock dtbo has.
 # 0x26a SM8750, 0x27f SM8750P; bit 24 marks the part with the alternative thermal profile.
 socs = [[0x27f, 0x10000], [0x27f, 0x20000], [0x100027f, 0x10000], [0x100027f, 0x20000],

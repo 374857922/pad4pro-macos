@@ -596,10 +596,44 @@ def list_socs(dtb):
         pos = end
 
 
+def disable_reservations(dtb, names):
+    """The device tree with status = "disabled" on the named children of /reserved-memory."""
+    off_struct, off_strings = struct.unpack_from('>2I', dtb, 8)
+    size_strings, size_struct = struct.unpack_from('>2I', dtb, 32)
+    strings = dtb[off_strings:off_strings + size_strings] + b'status\0'
+    status = struct.pack('>III', 3, 9, size_strings) + b'disabled\0\0\0\0'
+    body, pos, path, left = bytearray(), off_struct, [], set(names)
+    while pos < off_struct + size_struct:
+        tag, start = struct.unpack_from('>I', dtb, pos)[0], pos
+        pos += 4
+        if tag == 1:
+            end = dtb.index(b'\0', pos)
+            path.append(dtb[pos:end].decode())
+            pos = align(end + 1, 4)
+        elif tag == 2:
+            path.pop()
+        elif tag == 3:
+            pos = align(pos + 8 + struct.unpack_from('>I', dtb, pos)[0], 4)
+        body += dtb[start:pos]
+        if tag == 1 and path[:2] == ['', 'reserved-memory'] and len(path) == 3 and path[2].split('@')[0] in left:
+            left.remove(path[2].split('@')[0])
+            body += status
+    need(not left, f'the device tree reserves no {", ".join(sorted(left))}')
+    return with_structure(dtb, body, strings)
+
+
+def with_structure(dtb, body, strings):
+    """The device tree with another structure block and string table."""
+    off_struct = struct.unpack_from('>I', dtb, 8)[0]
+    out = bytearray(dtb[:off_struct] + body + strings)
+    for at, value in ((4, len(out)), (12, off_struct + len(body)), (32, len(strings)), (36, len(body))):
+        struct.pack_into('>I', out, at, value)
+    return bytes(out)
+
+
 def ensure_splash_dtb(dtb, base, size):
     """Ensure /reserved-memory/splash_region { label = "cont_splash_region"; reg = <base size>; } exists once."""
-    magic, _, off_struct, off_strings, off_rsv, version, last, boot_cpu, size_strings, size_struct = \
-        struct.unpack_from('>10I', dtb)
+    magic, _, off_struct, off_strings, off_rsv, version, _, _, size_strings, size_struct = struct.unpack_from('>10I', dtb)
     need(magic == 0xD00DFEED and version >= 17 and off_rsv < off_struct < off_strings, 'unexpected FDT header')
     strings = bytearray(dtb[off_strings:off_strings + size_strings])
 
@@ -672,11 +706,7 @@ def ensure_splash_dtb(dtb, base, size):
         node = node_head + label_prop + prop('reg', want) + struct.pack('>I', 2)
         body = dtb[off_struct:insert] + node + dtb[insert:off_struct + size_struct]
 
-    hdr = struct.pack('>10I', magic, 0, off_struct, off_struct + len(body), off_rsv, version, last,
-                      boot_cpu, len(strings), len(body))
-    out = bytearray(hdr + dtb[40:off_struct] + body + strings)
-    struct.pack_into('>I', out, 4, len(out))
-    return bytes(out)
+    return with_structure(dtb, body, strings)
 
 
 def pack_meta(stage0, meta_pos, board, *, stage0_off, orig_code1, have_android, uefi_off, uefi_size,
