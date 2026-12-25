@@ -611,11 +611,6 @@ paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750GpuCeiling.h", "drivers/soc/gpu/
 run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_ceiling.cpp -o "$OUT/t" && "$OUT/t"'
 
 [[test]]
-name = "gpu-llcc-island"
-paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750LlccIsland.h", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_llcc_island.cpp"]
-run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_llcc_island.cpp -o "$OUT/t" && "$OUT/t"'
-
-[[test]]
 name = "gpu-a830-zap"
 paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
 run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830zap'
@@ -641,7 +636,7 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "gpu-sm8750-platform"
 paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --out "$OUT" test_sm8750_aossqmp test_sm8750_llcc test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens'
+run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --out "$OUT" test_sm8750_aossqmp test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens'
 
 [[test]]
 name = "power-battmgr"

@@ -1074,12 +1074,10 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         if 'panic_record_offset' in reset:
             args += f' erhai-panic-record={config["ramoops_base"] + reset["panic_record_offset"]:#x}'
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
-        # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12). Keep sm8750-llcc-island=0
-        # (read-only in Sm8750Gpu, which starts after ADSP auth_and_reset where writing LLCC_TRP_ATTR0 raises an SError) with
-        # sm8750-llcc-island-live=1 re-reading SCID 12 at suspend entry; the kernel reserves it before ADSP starts
-        # (sm8750-llcc-early=0 skips that).
+        # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12), which the
+        # kernel reserves before the ADSP starts; sm8750-llcc-island-live=1 reads it again at suspend entry.
         args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
-                 f' sm8750-llcc-island=0 sm8750-llcc-island-live=1 sm8750-sleep-wake={0x7 if lid else 0x5:#x}'
+                 f' sm8750-llcc-island-live=1 sm8750-sleep-wake={0x7 if lid else 0x5:#x}'
                  f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])}')
         args += ''.join(f' sm8750-sleep-{pin}-gpio={sleep_cfg[f"{pin}_gpio"]}' for pin in ('hall', 'kbd') if f'{pin}_gpio' in sleep_cfg)
         args += (' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'

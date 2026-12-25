@@ -28,8 +28,7 @@ Adreno830Board board;
 unsigned runLevel;
 
 static_assert(SM8750_GPU_IRQ_SMMU_CB_COUNT == 4 && SM8750_GPU_DDR_KBPS_COUNT <= 255 && SM8750_GPU_CNOC_LEVELS_COUNT == 2 &&
-                  SM8750_GPU_GMU_KHZ_COUNT == 2 && SM8750_GPU_GMU_VLVL_COUNT == 2 && SM8750_GPU_BIN_COUNT == Adreno830BinCount &&
-                  SM8750_GPU_WINDOW_LLCC_COUNT == Adreno830LlccWindows,
+                  SM8750_GPU_GMU_KHZ_COUNT == 2 && SM8750_GPU_GMU_VLVL_COUNT == 2 && SM8750_GPU_BIN_COUNT == Adreno830BinCount,
               "generated table sizes match Adreno830Board");
 static_assert(SM8750_GPU_BIN0_COUNT <= Adreno830LevelMax && SM8750_GPU_BIN1_COUNT <= Adreno830LevelMax &&
                   SM8750_GPU_BIN2_COUNT <= Adreno830LevelMax && SM8750_GPU_BIN3_COUNT <= Adreno830LevelMax &&
@@ -72,8 +71,6 @@ void fillBoard(Adreno830Board *b)
   b->aoss_msgram = SM8750_GPU_WINDOW_AOSS_MSGRAM;
   b->ipcc = SM8750_GPU_WINDOW_IPCC;
   b->tsens_tm = SM8750_GPU_WINDOW_TSENS_TM;
-  const Adreno830Window llcc[] = SM8750_GPU_WINDOW_LLCC;
-  for (unsigned i = 0; i < Adreno830LlccWindows; ++i) b->llcc[i] = llcc[i];
   b->chip_id = SM8750_GPU_CHIP_ID;
   b->soc_id = SM8750_GPU_SOC_ID;   // replaced by the SMEM value when that is one of the DT's SoCs (startBoard)
   b->irq_gpu = SM8750_GPU_IRQ_GPU;
