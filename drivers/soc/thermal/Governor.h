@@ -42,7 +42,9 @@ constexpr uint32_t kInputBoostFloorPerfKhz = 2400000;
 constexpr uint32_t kInputBoostFloorPrimeKhz = 2438400;
 constexpr uint32_t kInputBoostDurationMs = 200;
 
-constexpr uint32_t inputBoostTargetKhz(unsigned domain)
+// Storage commands in flight ask for the same floor: a thread that waits for the disk loads its core too little for the clock to
+// follow, and each wait then costs more CPU time (Linux: schedutil's iowait boost).
+constexpr uint32_t boostTargetKhz(unsigned domain)
 {
   return domain ? kInputBoostFloorPrimeKhz : kInputBoostFloorPerfKhz;
 }
@@ -154,6 +156,7 @@ class Tracker {
   uint64_t halfLife = 0;   // timestamp units
   uint64_t base = 0;       // a timestamp before the first switch
   uint64_t inputBoostUntilAbs = 0;
+  bool storageBusy = false;
   CoreLoad cores[kCores]{};
 
   void boostInput(uint64_t now, uint64_t durationAbs)
@@ -166,10 +169,11 @@ class Tracker {
     }
   }
 
-  uint32_t inputBoostFloorKhz(unsigned domain, uint64_t now) const
+  uint32_t boostFloorKhz(unsigned domain, uint64_t now) const
   {
+    if (__atomic_load_n(&storageBusy, __ATOMIC_ACQUIRE)) return boostTargetKhz(domain);
     const uint64_t until = __atomic_load_n(&inputBoostUntilAbs, __ATOMIC_ACQUIRE);
-    return (until && now < until) ? inputBoostTargetKhz(domain) : 0u;
+    return (until && now < until) ? boostTargetKhz(domain) : 0u;
   }
 
   // A switch on core `cpu` at `now`; nullptr for the idle thread. `on` had been runnable for `onWait`.
@@ -363,8 +367,8 @@ class Tracker {
       if (req > peak) peak = req;
     }
     const uint32_t burstFloor = domainInteractiveFloorKhz(coreMask, now);
-    const uint32_t inputFloor = inputBoostFloorKhz(domain, now);
-    const uint32_t floorKhz = inputFloor > burstFloor ? inputFloor : burstFloor;
+    const uint32_t boostFloor = boostFloorKhz(domain, now);
+    const uint32_t floorKhz = boostFloor > burstFloor ? boostFloor : burstFloor;
     const uint32_t cap = thermalCapKhz ? thermalCapKhz : maxKhz;
     return effectiveTargetKhz(cap, peak, floorKhz);
   }

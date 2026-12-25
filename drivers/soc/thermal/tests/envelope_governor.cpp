@@ -469,9 +469,9 @@ void testLowPowerCap()
     CHECK(tr.domainDemandKhz(1ULL << 0, now, kPerfOpps[0], kPerfOpps[15], perf.levels[perfCap].khz, 0) == 2400000u);
     governor::SchedutilDomain ds;
     ds.maxLevel = primeCap;
-    CHECK(ds.clampLevel(scmi::slowestAtLeast(prime, governor::inputBoostTargetKhz(1))) == primeCap);
+    CHECK(ds.clampLevel(scmi::slowestAtLeast(prime, governor::boostTargetKhz(1))) == primeCap);
     ds.maxLevel = 15;
-    CHECK(prime.levels[ds.clampLevel(scmi::slowestAtLeast(prime, governor::inputBoostTargetKhz(1)))].khz == 2438400u);
+    CHECK(prime.levels[ds.clampLevel(scmi::slowestAtLeast(prime, governor::boostTargetKhz(1)))].khz == 2438400u);
 }
 
 void testUninterruptedQuantumRise()
@@ -665,6 +665,7 @@ int main()
     registered_callbacks::testUnregister(true, true);   // Secondary CPU with IPIs disabled
     registered_callbacks::testOldDispatchAfterRestart();
     registered_callbacks::testInputBoost();
+    registered_callbacks::testStorageBoost();
     registered_callbacks::testDropWithoutIdleAndBackgroundFloorExclusion();
     testDelayedSecondDomainWrite();
     testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp();

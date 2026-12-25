@@ -52,6 +52,7 @@
 extern "C" {
 int sm8750_cpuidle_latency_hold (uint32_t max_exit_us);
 void sm8750_cpuidle_latency_release (int handle);
+void sm8750_cpu_storage_boost (bool busy);
 }
 
 static UfsRootDiagnostics gRootDiagnostic;
@@ -496,10 +497,14 @@ struct XnuCpuQosPort {
   }
   int hold (uint32_t limitUs) {
     const int handle = sm8750_cpuidle_latency_hold (limitUs);
-    if (handle >= 0) sm8750_bandwidth (SM8750_BANDWIDTH_STORAGE, 0, kUfsMemoryKbps);
+    if (handle >= 0) {
+      sm8750_bandwidth (SM8750_BANDWIDTH_STORAGE, 0, kUfsMemoryKbps);
+      sm8750_cpu_storage_boost (true);
+    }
     return handle;
   }
   void release (int handle) {
+    sm8750_cpu_storage_boost (false);
     sm8750_bandwidth (SM8750_BANDWIDTH_STORAGE, 0, 0);
     sm8750_cpuidle_latency_release (handle);
   }

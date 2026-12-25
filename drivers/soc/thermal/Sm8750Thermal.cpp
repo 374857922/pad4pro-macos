@@ -173,6 +173,7 @@ extern "C" int sm8750_thermal_connector(const char *name, int32_t *milliC, uint6
     return -2;
 }
 extern "C" void sm8750_cpu_input_boost(void) { boostInputNow(); }
+extern "C" void sm8750_cpu_storage_boost(bool busy) { boostStorage(busy); }
 
 class Sm8750Thermal : public IOService {
     OSDeclareDefaultStructors(Sm8750Thermal)

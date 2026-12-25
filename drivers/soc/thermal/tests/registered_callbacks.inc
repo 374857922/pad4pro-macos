@@ -276,8 +276,8 @@ void testInputBoost()
     CHECK(hw.mmio == perf.levels[wantPerf].key && hw.mmio1 == prime.levels[wantPrime].key);
     CHECK(schedState.levelChanges[0] == 1 && schedState.levelChanges[1] == 1 && schedState.inputBoosts == 1);
     CHECK(memoryPeak[0] == 3187 * 4000 && memoryPeak[1] == 3686 * 4000);
-    CHECK(tracker.inputBoostFloorKhz(0, clockNow) == governor::kInputBoostFloorPerfKhz);
-    CHECK(tracker.inputBoostFloorKhz(1, clockNow) == governor::kInputBoostFloorPrimeKhz);
+    CHECK(tracker.boostFloorKhz(0, clockNow) == governor::kInputBoostFloorPerfKhz);
+    CHECK(tracker.boostFloorKhz(1, clockNow) == governor::kInputBoostFloorPrimeKhz);
     CHECK(tracker.domainDemandKhz(1, clockNow, kPerfOpps[0], kPerfOpps[15], 0, 0) == governor::kInputBoostFloorPerfKhz);
     CHECK(tracker.domainDemandKhz(1ULL << 6, clockNow, kPrimeOpps[0], kPrimeOpps[15], 0, 1) ==
           governor::kInputBoostFloorPrimeKhz);
@@ -286,9 +286,9 @@ void testInputBoost()
     clockNow += 50000;
     boostInputNow();
     CHECK(schedState.levelChanges[0] == 1 && schedState.levelChanges[1] == 1 && schedState.inputBoosts == 2);
-    CHECK(tracker.inputBoostFloorKhz(0, clockNow + 199999) == governor::kInputBoostFloorPerfKhz);
-    CHECK(tracker.inputBoostFloorKhz(0, clockNow + 200000) == 0u);
-    CHECK(tracker.inputBoostFloorKhz(1, clockNow + 200000) == 0u);
+    CHECK(tracker.boostFloorKhz(0, clockNow + 199999) == governor::kInputBoostFloorPerfKhz);
+    CHECK(tracker.boostFloorKhz(0, clockNow + 200000) == 0u);
+    CHECK(tracker.boostFloorKhz(1, clockNow + 200000) == 0u);
 
     // Thermal ceiling strictly caps input boost.
     schedState.sched[0].maxLevel = 3;
@@ -299,6 +299,38 @@ void testInputBoost()
     CHECK(hw.mmio == perf.levels[3].key);
     CHECK(tracker.domainDemandKhz(1, clockNow, kPerfOpps[0], kPerfOpps[15], perf.levels[3].khz, 0) ==
           perf.levels[3].khz);
+}
+
+void testStorageBoost()
+{
+    TestDomain hw;
+    const auto &perf = schedState.domains[0];
+    const auto &prime = schedState.domains[1];
+    const unsigned wantPerf = scmi::slowestAtLeast(perf, governor::kInputBoostFloorPerfKhz);
+    const unsigned wantPrime = scmi::slowestAtLeast(prime, governor::kInputBoostFloorPrimeKhz);
+
+    // The floor holds for as long as commands are in flight, and the next switch after them lowers the clock.
+    clockNow = 500000;
+    boostStorage(true);
+    CHECK(hw.mmio == perf.levels[wantPerf].key && hw.mmio1 == prime.levels[wantPrime].key);
+    governor::ThreadLoad light{clockNow, 0, 0, 0, 0};
+    perfcontrol_thread_data waiter{PERFCONTROL_CLASS_NONUI, &light};
+    clockNow += 5000000;
+    installed.csw(CONTEXT_SWITCH, 0, clockNow, 0, nullptr, &waiter, nullptr, nullptr);
+    CHECK(schedState.sched[0].nextLevel == wantPerf);
+    boostStorage(false);
+    CHECK(schedState.sched[0].nextLevel == wantPerf && tracker.boostFloorKhz(0, clockNow) == 0u);
+    clockNow += 10000;
+    installed.csw(CONTEXT_SWITCH, 0, clockNow, 0, &waiter, nullptr, nullptr, nullptr);
+    CHECK(schedState.sched[0].nextLevel < wantPerf);
+
+    // Not while the governor is off.
+    cpuMode = 1;
+    hw.mmio = 0;
+    boostStorage(true);
+    CHECK(hw.mmio == 0);
+    boostStorage(false);
+    cpuMode = 2;
 }
 
 void testDropWithoutIdleAndBackgroundFloorExclusion()
