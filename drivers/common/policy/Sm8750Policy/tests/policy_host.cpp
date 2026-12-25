@@ -493,6 +493,7 @@ static void ownGpuSlot()
   in.lpm = true;
   in.gpuClients = 4;
   CHECK(run(e, in) == "root:kIOPMSetACAdaptorConnected (none) root:kIOPMEnableClamshell root:kIOPMClamshellOpened profile:1 gpu:342000@1");
+  CHECK(!e.readsThermal(0));  // the private slot persists across a missing client count
   CHECK(e.gpuOwnSlot() && e.gpuWritten() == 342000 && !e.gpuHeld());
   CHECK(e.tickMs(in) == 0);   // no 5 s tick for the GPU
   // Sm8750Thermal passive (the shell no longer reads the breadcrumb; even a stale one is ignored): Low Power Mode off clears our slot, on
@@ -697,6 +698,16 @@ static void wakeDates()
 
 int main()
 {
+  Inputs sample;
+  Config cfg;
+  CHECK(!Engine(cfg).readsThermal(1));
+  CHECK(!strcmp(thermalName(sample), "not read"));
+  cfg.thermalOwnsGpu = true;
+  CHECK(!Engine(cfg).readsThermal(2));
+  sample.thermalRead = Engine(cfg).readsThermal(1);
+  CHECK(!strcmp(thermalName(sample), "unknown"));
+  sample.thermal = Thermal::critical;
+  CHECK(!strcmp(thermalName(sample), "CRITICAL"));
   table();
   coverOnBattery();
   coverRecovery();

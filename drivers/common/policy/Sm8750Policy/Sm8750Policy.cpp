@@ -562,8 +562,8 @@ Inputs Sm8750Policy::gather(bool readProfiles)
   const int clients = numberProperty(gpu, "sm8750-gpu-ceiling-clients");
   in.gpuClients = clients > 0 ? uint32_t(clients) : 0;
   // Sm8750Thermal's breadcrumb only while its passive ceiling and ours share one slot.
-  const bool shared = !fEngine.gpuOwnSlot() && !gpuOwnSlot(in.gpuClients);
-  const int32_t t = fConfig.thermalOwnsGpu && shared ? sm8750_thermal_state : -1;
+  in.thermalRead = fEngine.readsThermal(in.gpuClients);
+  const int32_t t = in.thermalRead ? sm8750_thermal_state : -1;
   in.thermal = t >= 0 && t <= 3 ? Thermal(t) : Thermal::unknown;
   return in;
 }
@@ -659,7 +659,7 @@ void Sm8750Policy::describe(const Inputs &in, const View &v)
            "(%s); profile %s (%s); GPU ceiling %u MHz (written %u%s); keyboard wake %u, latch %u; sent: root %u, user-active %u, "
            "profile %u, gpu %u; power keys %u, keyboard wakes %u, input changes %u; display messages %u (%s), tick %u ms\n",
            gArgs.level, fConfig.act ? "acting" : "decisions only", lidName(in.lid), in.attached ? "" : "not ", powerName(in.power),
-           screenName(in.screen), in.lpm ? 1u : 0u, in.sleepOn ? "on" : "off", in.wakeMask, thermalName(in.thermal),
+           screenName(in.screen), in.lpm ? 1u : 0u, in.sleepOn ? "on" : "off", in.wakeMask, thermalName(in),
            closeName(v.close), v.closeWhy, profileName(v.profile), v.profileWhy, v.gpuKhz / 1000, fEngine.gpuWritten() / 1000,
            fEngine.gpuOwnSlot() ? ", client 1" : fEngine.gpuHeld() ? ", Sm8750Thermal holds the slot" : ", shared slot",
            v.keyboardWake ? 1u : 0u, v.keyboardLatch ? 1u : 0u, __atomic_load_n(&fRootSent, __ATOMIC_RELAXED),
@@ -725,11 +725,11 @@ void Sm8750Policy::run()
     const Inputs in = gather(true);
     const bool inputsChanged = !fHaveLast || in.lid != fLast.lid || in.attached != fLast.attached || in.power != fLast.power ||
                                in.screen != fLast.screen || in.lpm != fLast.lpm || in.thermal != fLast.thermal ||
-                               in.gpuClients != fLast.gpuClients;
+                               in.thermalRead != fLast.thermalRead || in.gpuClients != fLast.gpuClients;
     if (inputsChanged && logged(++fInputChanges))
       note("inputs: cover %s%s, %s, display %s, Low Power Mode %s, thermal %s (change %u)", lidName(in.lid),
            in.lid == Lid::unknown ? "" : in.attached ? " (attached)" : " (no cover attached)", powerName(in.power), screenName(in.screen),
-           in.lpm ? "on" : "off", gpuOwnSlot(in.gpuClients) ? "not read (own GPU slot)" : thermalName(in.thermal), fInputChanges);
+           in.lpm ? "on" : "off", thermalName(in), fInputChanges);
     if (int(in.gpuClients) != fGpuSlotsLogged && (in.gpuClients || __atomic_load_n(&fGpu, __ATOMIC_ACQUIRE))) {
       fGpuSlotsLogged = int(in.gpuClients);
       if (gpuOwnSlot(in.gpuClients))

@@ -84,6 +84,7 @@ struct Inputs {
   bool lidSleepArmed = true;    // explicit runtime safety gate while physical polarity awaits observation
   bool sleepOn = false;          // machdep.sm8750_sleep begins with "on" (k27 0062 and sm8750-sleep=1)
   uint32_t wakeMask = 0;         // its "wake mask"
+  bool thermalRead = false;
   Thermal thermal = Thermal::unknown;   // Sm8750Thermal's sm8750_thermal_state (with thermalOwnsGpu, only while the slot is shared)
   uint32_t gpuClients = 0;       // Sm8750Gpu's sm8750-gpu-ceiling-clients (0: no Sm8750Gpu seen yet, or one without the slots)
 };
@@ -164,6 +165,10 @@ class Engine {
   bool gpuHeld() const { return gpuHeld_; }
   // Sm8750Gpu keeps a slot for us (seen in an input or in the slot a write went to); once seen, for the rest of the boot.
   bool gpuOwnSlot() const { return ownSlot_; }
+  bool readsThermal(uint32_t clients) const
+  {
+    return c_.thermalOwnsGpu && !ownSlot_ && !sm8750policy::gpuOwnSlot(clients);
+  }
   bool profileUnsupported() const { return profileUnsupported_; }
 
   // After any input change (and on the tick): brings what IOPMrootDomain, Sm8750Thermal and Sm8750Gpu were told in line with the
@@ -406,8 +411,10 @@ inline const char *powerName(Power p) { return p == Power::external ? "external 
 inline const char *screenName(Screen s) { return s == Screen::on ? "on" : s == Screen::off ? "off" : "unknown"; }
 inline const char *closeName(Close c) { return c == Close::sleep ? "sleep" : c == Close::lock ? "lock" : "none"; }
 inline const char *profileName(Profile p) { return p == Profile::saver ? "Power Saver" : "Balanced"; }
-inline const char *thermalName(Thermal t)
+inline const char *thermalName(const Inputs &in)
 {
+  if (!in.thermalRead) return "not read";
+  const Thermal t = in.thermal;
   return t == Thermal::normal ? "normal" : t == Thermal::warm ? "warm" : t == Thermal::passive ? "PASSIVE" : t == Thermal::critical ? "CRITICAL" : "unknown";
 }
 inline const char *rootName(uint32_t m)
