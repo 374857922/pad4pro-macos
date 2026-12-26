@@ -76,16 +76,16 @@ static void testLetters() {
 
 static void testRules() {
     // Every row of the rules, with each of the facts a row does not look at both ways.
-    for (unsigned bits = 0; bits < 8; ++bits) {
+    for (unsigned bits = 0; bits < 16; ++bits) {
         for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4;
+            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4, coverUnknown = bits & 8;
             ErhaiOskTarget want;
-            if (switchControl) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
+            if (switchControl || (coverUnknown && !keyboard)) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
             else if (keyboard) want = {ERHAI_OSK_OFF, ERHAI_OSK_OFF};
             else if (loginOrLocked) want = {ERHAI_OSK_LEAVE, ERHAI_OSK_ON};
             else if (touchKeyboard == ERHAI_TOUCH_FAILED) want = {ERHAI_OSK_ON, ERHAI_OSK_ON};
             else want = {ERHAI_OSK_ON, ERHAI_OSK_OFF};
-            const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, loginOrLocked, touchKeyboard});
+            const ErhaiOskTarget target = erhai_osk_target({switchControl, keyboard, coverUnknown, loginOrLocked, touchKeyboard});
             assert(target.touch == want.touch && target.system == want.system);
         }
     }
@@ -107,7 +107,7 @@ static void testTouchApp() {
     for (unsigned bits = 0; bits < 8; ++bits) {
         for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
             const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4;
-            const ErhaiOskFacts now = {switchControl, keyboard, loginOrLocked, touchKeyboard};
+            const ErhaiOskFacts now = {switchControl, keyboard, false, loginOrLocked, touchKeyboard};
             const bool wantApp = !switchControl && !loginOrLocked;
             assert(erhai_osk_wants_touch_app(now) == wantApp);
             ErhaiTouchKeyboard state = ERHAI_TOUCH_ABSENT;
@@ -117,7 +117,7 @@ static void testTouchApp() {
     }
     // Physical keyboard attached on the desktop: start the app for its menu-bar icon, keep auto-raise and fallback off.
     for (const auto state : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
-        const ErhaiOskFacts now = {false, true, false, state};
+        const ErhaiOskFacts now = {false, true, false, false, state};
         const ErhaiOskTarget target = erhai_osk_target(now);
         assert(erhai_osk_wants_touch_app(now));
         assert(target.touch == ERHAI_OSK_OFF && target.system == ERHAI_OSK_OFF);

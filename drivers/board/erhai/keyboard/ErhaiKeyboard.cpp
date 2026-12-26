@@ -1098,7 +1098,6 @@ IONotifier *gHidMatchedNotifier;
 void worker(void *,wait_result_t) {
     session.touchpadState=session.touchpadAtSync=-1;
     __atomic_store_n(&bleLock,IOLockAlloc(),__ATOMIC_RELEASE);
-    setCoverAttached(false);
     session.owner->setProperty("ChargerReady",kOSBooleanFalse);
     bool watching=erhaicharger::subscribe();
     session.owner->setProperty("ChargerSubscription",watching?kOSBooleanTrue:kOSBooleanFalse);
@@ -1185,6 +1184,8 @@ void worker(void *,wait_result_t) {
                     nextSample=now+sense.periodMs();
                     erhaiuart::wait(seen,sense.periodMs());continue;
                 }
+                // The first answer, too: until there is one the properties are absent, and erhai-osk waits for it.
+                setCoverAttached(false);
                 erhaiuart::wait(seen,kIdleWaitMs);continue;
             }
             if(now<nextSample){erhaiuart::wait(seen,unsigned(nextSample-now));continue;}

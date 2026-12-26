@@ -85,7 +85,7 @@ static IONotificationPortRef gPort = NULL;
 static io_iterator_t gCoverMatchIter = 0;
 static io_service_t gCoverService = 0;
 static io_object_t gCoverInterest = 0;
-static bool gCoverInUse = false;
+static bool gCoverInUse = false, gCoverKnown = false;
 
 static io_iterator_t gHidMatchIter = 0;
 static io_iterator_t gHidTermIter = 0;
@@ -285,18 +285,15 @@ static bool removeExternalKeyboard(uint64_t regId, ExternalKeyboard *removed) {
 }
 
 static void refreshCoverInUse(void) {
-    bool inUse = false;
-    if (gCoverService && readBoolProperty(gCoverService, CFSTR(COVER_IN_USE_KEY), &inUse)) {
-        gCoverInUse = inUse;
-    } else {
-        gCoverInUse = false;
-    }
+    gCoverInUse = false;
+    if (readBoolProperty(gCoverService, CFSTR(COVER_IN_USE_KEY), &gCoverInUse)) gCoverKnown = true;
 }
 
 static ErhaiOskFacts facts(void) {
     return (ErhaiOskFacts){
         .switchControl = gUa.switchControlEnabled && gUa.switchControlEnabled(),
         .keyboard = gCoverInUse || gExternalCount > 0,
+        .coverUnknown = !gCoverKnown,
         .loginOrLocked = gLocked || atLoginWindow(),
         .touchKeyboard = gTouchKeyboard,
     };
@@ -376,6 +373,7 @@ static void coverInterestCallback(void *ctx, io_service_t service, natural_t mes
         gCoverInterest = 0;
         gCoverService = 0;
         gCoverInUse = false;
+        gCoverKnown = true;
         if (gRunning) reconcile("cover-terminated");
         return;
     }
@@ -501,6 +499,7 @@ static void hidTerminatedCallback(void *ctx, io_iterator_t iterator) {
 
 static void scanSnapshot(bool verboseProbe) {
     gCoverInUse = false;
+    gCoverKnown = true;
     gExternalCount = 0;
     gTouchKeyboard = ERHAI_TOUCH_FAILED;
     readLocked();
@@ -622,9 +621,16 @@ int main(int argc, char **argv) {
         readLocked();
 
         gRunning = true;
-        note("started (session=%s cover=%d ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
-             atLoginWindow() ? "loginwindow" : "aqua", gCoverInUse, gExternalCount, gTouchKeyboard == ERHAI_TOUCH_THERE, gLocked, gUa.isEnabled());
+        note("started (session=%s cover=%s ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
+             atLoginWindow() ? "loginwindow" : "aqua", !gCoverKnown ? "unknown" : gCoverInUse ? "in-use" : "away", gExternalCount, gTouchKeyboard == ERHAI_TOUCH_THERE, gLocked, gUa.isEnabled());
         reconcile("startup");
+        // ErhaiKeyboard takes at most 2.5 s to tell a silent cover from none (silentAt in CoverAttach.h). Without that driver there
+        // still has to be a way to type.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (gCoverKnown) return;
+            gCoverKnown = true;
+            reconcile("no-answer-about-the-cover");
+        });
         // The distributed center delivers on the main run loop, which also drains the main queue.
         CFRunLoopRun();
     }
