@@ -28,7 +28,7 @@ class SamplerState(c.Structure):
 
 class Arguments(c.Structure):
     _fields_ = [('buffers', c.c_uint32), ('writtenBuffers', c.c_uint32), ('textures', c.c_uint64 * 2), ('writtenTextures', c.c_uint64 * 2),
-                ('samplers', c.c_uint32), ('threadgroupBuffers', c.c_uint32), ('readsGrid', c.c_uint32), ('tessellated', c.c_uint32), ('codedTextures', c.c_uint64),
+                ('samplers', c.c_uint32), ('threadgroupBuffers', c.c_uint32), ('readsGrid', c.c_uint16), ('readsPositions', c.c_uint16), ('tessellated', c.c_uint32), ('codedTextures', c.c_uint64),
                 ('buffersApart', c.c_uint64)]
 
 
@@ -168,9 +168,10 @@ def _bits(mask):
     return [i for i in range(mask.bit_length()) if mask >> i & 1]
 
 
-def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b''):
-    """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid. Returns it with
-    the threadgroup memory a dispatch needs."""
+def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b'',
+           positions=(0x88,) * 8):
+    """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid; factors and
+    positions: TessellationFactors and SamplePositions. Returns it with the threadgroup memory a dispatch needs."""
     a, out, total = header.arguments, b'', header.threadgroupBytes
     for i in _bits(0 if a.buffersApart else a.buffers):
         out += (buffers or {}).get(i, 0).to_bytes(8, 'little')
@@ -186,8 +187,8 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
         out += codes[i]
     if a.readsGrid:
         out += b''.join(n.to_bytes(4, 'little') for n in (*grid, *(0,) * 6)[:9])
-    if a.tessellated:
-        out += bytes(-len(out) % 8) + factors
+    if a.tessellated or a.readsPositions:
+        out += bytes(-len(out) % 8) + (factors if a.tessellated else bytes(positions))
     return Buffer(out or bytes(8)), total
 
 

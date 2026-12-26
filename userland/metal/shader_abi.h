@@ -89,6 +89,12 @@ struct TessellationFactors {
     uint64_t controlPointIndices;  // of drawIndexedPatches: an address
 };
 
+// Sample n is at x + 16 * y sixteenths of a pixel from the pixel's corner. A shader has them from here since the GPU's instruction for them
+// does not know those that a render pass sets.
+struct SamplePositions {
+    uint8_t of[8];
+};
+
 // What the resource ID of a tensor is the address of, and an index of a buffer has in the record. It never changes. Dimension zero is the
 // one whose elements lie side by side: groupBytes hold 1 << groupLog2 of them.
 constexpr uint32_t mostDimensions = 16;
@@ -113,14 +119,15 @@ constexpr uint32_t bufferTableStride = 16;             // address n of a table l
 
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the
 // Metal index n. The record holds, for used indices only and in this order, a GPU address per buffer (uint64_t), then a heap slot
-// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the coded textures, the grid and the
-// tessellation factors.
+// per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the coded textures, and last the grid, the
+// tessellation factors or the samples' positions.
 struct Arguments {
     uint32_t buffers, writtenBuffers;
     uint64_t textures[2], writtenTextures[2];
     uint32_t samplers;             // bits 0-15 the API's, bits 16-31 the function's own constant samplers
     uint32_t threadgroupBuffers;
-    uint32_t readsGrid;            // compute: the record has a Grid
+    uint16_t readsGrid;            // compute: the record has a Grid
+    uint16_t readsPositions;       // fragment: the record has SamplePositions
     uint32_t tessellated;          // vertex: the record has TessellationFactors
     uint64_t codedTextures;        // a TextureCodes each
     uint64_t buffersApart;         // the buffers are not in the record but in a table, see Commands
@@ -133,7 +140,8 @@ struct Arguments {
     constexpr uint32_t threadgroupOffset(unsigned n) const { return samplerOffset(32) + 4 * below(threadgroupBuffers, n); }
     constexpr uint32_t codesOffset(unsigned n) const { return threadgroupOffset(32) + sizeof(TextureCodes) * below(codedTextures, n); }
     constexpr uint32_t gridOffset() const { return codesOffset(64); }
-    constexpr uint32_t factorsOffset() const { return (codesOffset(64) + 7) & ~7u; }
+    constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of the factors or the positions
+    constexpr uint32_t drawBytes() const { return tessellated ? sizeof(TessellationFactors) : readsPositions ? sizeof(SamplePositions) : 0; }
     // Those of the same kernel when it takes commands, which have its grid and its threadgroup memory.
     constexpr Arguments ofCommands() const {
         Arguments arguments = *this;
@@ -141,7 +149,7 @@ struct Arguments {
         arguments.buffersApart = 1;
         return arguments;
     }
-    constexpr uint32_t bytes() const { return tessellated ? factorsOffset() + sizeof(TessellationFactors) : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
+    constexpr uint32_t bytes() const { return drawBytes() ? drawOffset() + drawBytes() : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
 
 private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }

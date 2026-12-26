@@ -116,6 +116,7 @@ public:
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
+    nir_def *samplePosition(nir_def *sample);          // from the pixel's corner
     nir_def *interpolate(nir_def *interpolant, unsigned components, bool perspective, llvm::function_ref<nir_def *(nir_deref_instr *)> at);
     void when(nir_def *condition, llvm::function_ref<void()> then);
     void repeat(nir_def *count, llvm::function_ref<void(nir_def *)>);

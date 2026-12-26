@@ -62,7 +62,7 @@ std::vector<nir_shader *> patchStages(const shader::Tessellation &t, const shade
     nir_def *patch = nir_load_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, from), 0));
     using F = shader::TessellationFactors;
     static_assert(offsetof(F, instanceStride) == 8 && offsetof(F, patchStride) == 12 && offsetof(F, scale) == 16 && offsetof(F, most) == 20);
-    const uint32_t at = arguments.factorsOffset();
+    const uint32_t at = arguments.drawOffset();
     nir_def *where = loadRecord(b, shader::Stage::Vertex, at, 4), *range = loadRecord(b, shader::Stage::Vertex, at + offsetof(F, scale), 2);
 
     nir_def *steps = nir_u2u64(b, nir_imul(b, patch, nir_vec2(b, nir_channel(b, where, 3), nir_channel(b, where, 2))));

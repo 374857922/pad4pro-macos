@@ -194,7 +194,7 @@ void Draws::use(AdrenoMemory *__unsafe_unretained memory, Units units, bool writ
     if (written) access.writes |= units;
 }
 
-void Draws::writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const shader::TessellationFactors *factors) {
+void Draws::writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *draw) {
     const shader::Arguments &arguments = function.arguments;
     const Units unit = bit(stage == shader::Stage::Vertex ? UnitVertex : UnitFragment);
     bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, unit, written); });
@@ -202,7 +202,7 @@ void Draws::writeArguments(BoundArguments &bound, const StageInterface &function
     const auto push = [&](uint32_t offset, const auto &constants) {
         vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof constants, &constants);
     };
-    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, nullptr, factors));
+    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, nullptr, draw));
     bound.written();
     if (!arguments.buffersApart) return;
     push(shader::bufferTableOffset(stage), bound->writeBuffers(upkeep, arguments));
@@ -278,7 +278,10 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
             vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, fitting->_pipeline);
             _bound = fitting->_pipeline;
         }
-        writeArguments(_fragment, fitting->_fragment, shader::Stage::Fragment, nullptr);
+        shader::SamplePositions positions;
+        const bool readsPositions = fitting->_fragment.arguments.readsPositions;
+        if (readsPositions) positions = _pass.samplePositions(_recording.device);
+        writeArguments(_fragment, fitting->_fragment, shader::Stage::Fragment, readsPositions ? &positions : nullptr);
     }
     if (!meshed && (_pipelineChanged || _vertex.changed())) {
         if (_vertex->coded(_pipeline->_vertex.arguments)) {

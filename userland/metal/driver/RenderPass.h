@@ -64,6 +64,7 @@ public:
     uint32_t width() const { return _width; }
     uint32_t height() const { return _height; }
     uint32_t colors() const { return _colors; }
+    shader::SamplePositions samplePositions(id<MTLDevice> device) const;
     bool hasVisibilityBuffer() const { return _visibility != nil; }
 
 private:

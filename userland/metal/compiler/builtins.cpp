@@ -474,11 +474,11 @@ Value interpolate(const Call &c) {
     const auto [where, how] = c.name.drop_front(strlen("interpolate_")).split('_');
     const unsigned n = t->isVectorTy() ? llvm::cast<llvm::FixedVectorType>(t)->getNumElements() : 1;
     nir_def *point = c.count() > 1 ? c.def(1) : nullptr;
-    if (where == "offset") point = nir_fadd_imm(b, point, -0.5);
+    if (where == "sample") point = c.t.samplePosition(point);
+    if (point) point = nir_fadd_imm(b, point, -0.5);
     return {c.t.fit(c.t.interpolate(c.def(0), n, how.starts_with("perspective"), [&](nir_deref_instr *input) {
         if (where == "centroid") return nir_interp_deref_at_centroid(b, n, 32, &input->def);
-        if (where == "sample") return nir_interp_deref_at_sample(b, n, 32, &input->def, point);
-        if (where == "offset") return nir_interp_deref_at_offset(b, n, 32, &input->def, point);
+        if (point) return nir_interp_deref_at_offset(b, n, 32, &input->def, point);
         return nir_load_deref(b, input);
     }), t)};
 }
@@ -727,7 +727,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         // fragments
         {"discard_fragment", discard}, {"get_num_samples", [](const Call &c) -> Value { return {c.t.fit(nir_imm_int(c.b(), std::max<unsigned>(c.t.key.samples, 1)), c.call.getType())}; }},
 
-        {"get_sample_position", A(nir_load_sample_pos_from_id(b, 32, x[0]))},
+        {"get_sample_position", [](const Call &c) -> Value { return {c.t.samplePosition(c.def(0))}; }},
 
         // attributes read through program-scope variables
         {"get_global_id", S("thread_position_in_grid")}, {"get_local_id", S("thread_position_in_threadgroup")}, {"get_group_id", S("threadgroup_position_in_grid")},

@@ -67,9 +67,8 @@ public:
 
     uint64_t version() const { return _version; }      // another after every change, and never zero
 
-    // Writes a record and returns its address.
-    uint64_t write(Upkeep &upkeep, const StageInterface &stage, const KernelArguments *_Nullable kernel,
-                   const shader::TessellationFactors *_Nullable factors) const {
+    // Writes a record and returns its address. DRAW: the TessellationFactors or SamplePositions, for a function that has them.
+    uint64_t write(Upkeep &upkeep, const StageInterface &stage, const KernelArguments *_Nullable kernel, const void *_Nullable draw) const {
         const shader::Arguments &arguments = stage.arguments;
         const uint32_t bytes = arguments.bytes();
         if (!bytes) return 0;
@@ -103,7 +102,7 @@ public:
             word += sizeof(shader::TextureCodes) / sizeof *word;
         });
         if (kernel && arguments.readsGrid) memcpy(word, &kernel->grid, sizeof kernel->grid);
-        if (factors) memcpy(static_cast<char *>(record.contents) + arguments.factorsOffset(), factors, sizeof *factors);
+        if (draw) memcpy(static_cast<char *>(record.contents) + arguments.drawOffset(), draw, arguments.drawBytes());
         return record.address;
     }
 

@@ -430,6 +430,14 @@ nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *i
     return fit(nir_load_var(&b, inputVariable(location, t->isFPOrFPVectorTy(), glsl_get_vector_elements(type(t)), item)), t);
 }
 
+nir_def *Translator::samplePosition(nir_def *sample) {
+    stage.arguments.readsPositions = 1;
+    nir_def *all = recordWords(stage.arguments.drawOffset(), 2);
+    nir_def *word = nir_bcsel(&b, nir_ult_imm(&b, sample, 4), nir_channel(&b, all, 0), nir_channel(&b, all, 1));
+    nir_def *one = nir_ushr(&b, word, nir_imul_imm(&b, nir_iand_imm(&b, sample, 3), 8));
+    return nir_fmul_imm(&b, nir_u2f32(&b, nir_iand_imm(&b, nir_vec2(&b, one, nir_ushr_imm(&b, one, 4)), 15)), 1 / 16.);
+}
+
 nir_def *Translator::interpolate(nir_def *interpolant, unsigned components, bool perspective, llvm::function_ref<nir_def *(nir_deref_instr *)> at) {
     nir_def *value = nir_imm_zero(&b, components, 32);
     for (unsigned i = 0; i < interpolants.size(); ++i) {
@@ -551,7 +559,7 @@ Value Translator::argument(const Input &input) {
     if (kind == "render_target") return {attachment(input.integer(0), t)};
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices)
-        return {nir_pack_64_2x32(&b, recordWords(stage.arguments.factorsOffset() + offsetof(shader::TessellationFactors, controlPointIndices), 2))};
+        return {nir_pack_64_2x32(&b, recordWords(stage.arguments.drawOffset() + offsetof(shader::TessellationFactors, controlPointIndices), 2))};
     if (kind == "stage_in" || kind == "patch_input" || kind == "patch_control_point_input")
         throw Refusal("The stage_in arguments of kernels and patches have to be turned into buffer reads first");
     if (nir_def *value = t->isIntOrIntVectorTy() || t->isFPOrFPVectorTy() ? systemValue(kind) : nullptr) return {fit(value, t)};

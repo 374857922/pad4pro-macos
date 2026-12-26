@@ -178,6 +178,16 @@ VkCommandBuffer RenderPass::beginPart(adreno::Device *gpu) const {
     return commands;
 }
 
+shader::SamplePositions RenderPass::samplePositions(id<MTLDevice> device) const {
+    MTLSamplePosition usual[8];
+    if (!_hasPositions) [device getDefaultSamplePositions:usual count:_samples];
+    const auto sixteenths = [](float at) { return uint8_t(std::clamp(at * 16, 0.f, 15.f)); };                 // as Turnip rounds them
+    shader::SamplePositions packed = {};
+    std::transform(_hasPositions ? _positions : usual, (_hasPositions ? _positions : usual) + _samples, packed.of,
+                   [&](MTLSamplePosition one) { return sixteenths(one.x) | sixteenths(one.y) << 4; });
+    return packed;
+}
+
 void RenderPass::setStoreAction(MTLStoreAction action, unsigned color) { _color[color].store = action; }
 
 void RenderPass::storeAs(const RenderPass &last) {

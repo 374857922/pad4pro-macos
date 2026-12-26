@@ -70,12 +70,13 @@ class Target:
         return [struct.unpack_from('<4f', data, 16 * n) for n in range(SIZE * SIZE)]
 
 
-def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0):
+def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0,
+         positions=(0x88,) * 8):
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
     shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes)
     vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings)
-    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers)[0]]
+    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers, positions=positions)[0]]
     d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
         d.colours[i] = targets[i].slot if i < len(targets) else -1
@@ -185,7 +186,7 @@ ret <4 x float> %s''', [('<2 x i32> %b', named(2, 'flat')), ('float %a', named(0
 ret <{ <4 x float>, <2 x float>, float, half }> %s3''']))
         interpolant = lambda name, t, how, location: (f'ptr addrspace(1) %{name}', f'!"air.fragment_input", !"{name}", !"air.interpolation_function", !"air.{how}", !"air.location", i32 {location}, '
                                                                                    f'!"air.arg_type_name", !"{t}", !"air.arg_name", !"{name}"')
-        for where, more, given, at in (('center', '', '', (.5, .5)), ('centroid', '', '', (.5, .5)), ('sample', ', i32', ', i32 0', (.5, .5)),
+        for where, more, given, at in (('center', '', '', (.5, .5)), ('centroid', '', '', (.5, .5)), ('sample', ', i32', ', i32 5', (.25, .9375)),
                                        ('offset', ', <2 x float>', ', <2 x float> <float 0.25, float 0.9375>', (.25, .9375))):
             shade = fragment(f'''%a2 = call <2 x float> @air.interpolate_{where}_perspective.v2f32(ptr addrspace(1) %a{given})
 %x = extractelement <4 x float> %position, i32 0
@@ -193,17 +194,24 @@ ret <{ <4 x float>, <2 x float>, float, half }> %s3''']))
 %odd = fcmp ogt float %odd0, 1.0
 %either = select i1 %odd, ptr addrspace(1) %b, ptr addrspace(1) %c
 %d = call float @far(ptr addrspace(1) %either)
+%place = call <2 x float> @air.get_sample_position.v2f32(i32 5)
+%place0 = extractelement <2 x float> %place, i32 0
+%place1 = extractelement <2 x float> %place, i32 1
+%places = call float @llvm.fmuladd.f32(float %place1, float 8.0, float %place0)
 %r0 = shufflevector <2 x float> %a2, <2 x float> undef, <4 x i32> <i32 0, i32 1, i32 0, i32 0>
-%r = insertelement <4 x float> %r0, float %d, i32 2
+%r1 = insertelement <4 x float> %r0, float %d, i32 2
+%r = insertelement <4 x float> %r1, float %places, i32 3
 ret <4 x float> %r''', [('<4 x float> %position', '!"air.position"'), interpolant('a', 'float2', 'perspective', 0), interpolant('b', 'float', 'no_perspective', 1),
                           interpolant('c', 'half', 'no_perspective', 2)], declarations=f'''define internal float @far(ptr addrspace(1) %which) noinline {{
 %r = call float @air.interpolate_{where}_no_perspective.f32(ptr addrspace(1) %which{given})
 ret float %r
 }}
+declare <2 x float> @air.get_sample_position.v2f32(i32)
+declare float @llvm.fmuladd.f32(float, float, float)
 declare <2 x float> @air.interpolate_{where}_perspective.v2f32(ptr addrspace(1){more})
 declare float @air.interpolate_{where}_no_perspective.f32(ptr addrspace(1){more})''')
             target = Target(lab.Heap())
-            draw(vertex, shade, [target])
+            draw(vertex, shade, [target], positions=(0x88,) * 5 + (0xf4, 0x11, 0x22))
             for n, pixel in enumerate(target.pixels()):
                 if n % SIZE >= n // SIZE: continue                          # the triangle's corners are three of the target's
                 x, y = (n % SIZE + at[0]) / SIZE, 1 - (n // SIZE + at[1]) / SIZE
@@ -212,7 +220,7 @@ declare float @air.interpolate_{where}_no_perspective.f32(ptr addrspace(1){more}
                 flat = [sum(s * v for s, v in zip(shares, values)) for values in ends]
                 deep = [sum(s * v for s, v in zip(corrected, values)) / sum(corrected) for values in ends]
                 with self.subTest(where, pixel=n):
-                    for want, got in zip((deep[0], deep[1], flat[2 if n % SIZE % 2 else 3]), pixel):
+                    for want, got in zip((deep[0], deep[1], flat[2 if n % SIZE % 2 else 3], .25 + 8 * .9375), pixel):
                         self.assertAlmostEqual(want, got, 3)
 
     def test_an_input_nothing_connects_is_refused(self):

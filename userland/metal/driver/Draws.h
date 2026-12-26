@@ -75,7 +75,7 @@ private:
     void applyScissors();
     void endQuery();
     void bindVertexBuffers();
-    void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const shader::TessellationFactors *_Nullable factors);
+    void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *_Nullable draw);
     bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology, bool meshed = false);
     bool prepare(MeshStage &stage, const MeshFunction &function, MTLSize threads, MeshDraw::Run &run);
