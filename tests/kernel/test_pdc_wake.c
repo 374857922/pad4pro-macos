@@ -13,6 +13,10 @@ test_pdc_ranges_and_spicfg(void)
 {
 	assert(sm8750_tlmm_gpio_to_pdc_pin(97u) == 100u);
 	assert(sm8750_tlmm_gpio_to_pdc_pin(96u) == 129u);
+	assert(sm8750_tlmm_gpio_to_pdc_pin(162u) == 109u);
+	assert(sm8750_pdc_pin_to_intid(109u) == 652u);
+	assert(sm8750_tlmm_gpio_to_pdc_pin(161u) == 0u);
+	assert(SM8750_PDC_IRQ_CFG_BASE + 4u * SM8750_PDC_TOUCH_PIN + 4u <= SM8750_PDC_SIZE);
 	assert(sm8750_pdc_pin_to_intid(1u) == 778u);
 	assert(sm8750_pdc_pin_to_intid(100u) == 643u);
 	assert(sm8750_pdc_pin_to_intid(129u) == 672u);

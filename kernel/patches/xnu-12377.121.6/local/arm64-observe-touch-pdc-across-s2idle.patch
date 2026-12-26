@@ -1,0 +1,77 @@
+Subject: [PATCH] arm64: sample the Erhai touch PDC configuration at s2idle boundaries
+
+Diagnostic only. Never arm, clear or claim an IRQ. Report the number of the
+suspend that actually reached WFI preparation separately from aborted attempts.
+The low six bits are type, enable, mask and GPIO status, not proof of a wake.
+SPDX-License-Identifier: APSL-2.0
+
+diff --git a/osfmk/arm64/sm8750_pdc.h b/osfmk/arm64/sm8750_pdc.h
+--- a/osfmk/arm64/sm8750_pdc.h
++++ b/osfmk/arm64/sm8750_pdc.h
+@@ -41,6 +41,9 @@
+ #define SM8750_PDC_HALL_GPIO         97u           /* sm8750-erhai.dts switch-lid gpio97 */
+ #define SM8750_PDC_HALL_PIN          100u          /* pinctrl-sm8750.c { 97, 100 } */
+ #define SM8750_PDC_HALL_INTID        643u          /* qcom,pdc-ranges <98 609 32>: 609 + (100 - 98) + 32 = 643 */
++#define SM8750_PDC_TOUCH_GPIO        162u          /* Erhai NT36536 INT */
++#define SM8750_PDC_TOUCH_PIN         109u          /* pinctrl-sm8750.c { 162, 109 } */
++#define SM8750_PDC_TOUCH_INTID       652u          /* 609 + (109 - 98) + 32 */
+ #define SM8750_PDC_KBD_GPIO          96u
+ #define SM8750_PDC_KBD_PIN           129u          /* pinctrl-sm8750.c { 96, 129 } */
+ 
+@@ -125,6 +128,9 @@
+ 	if (gpio == SM8750_PDC_HALL_GPIO) {
+ 		return SM8750_PDC_HALL_PIN;
+ 	}
++	if (gpio == SM8750_PDC_TOUCH_GPIO) {
++		return SM8750_PDC_TOUCH_PIN;
++	}
+ 	if (gpio == SM8750_PDC_KBD_GPIO) {
+ 		return SM8750_PDC_KBD_PIN;
+ 	}
+diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
+--- a/osfmk/arm64/sm8750_pm.c
++++ b/osfmk/arm64/sm8750_pm.c
+@@ -1656,6 +1656,8 @@
+ 
+ /* Unified PDC wakeup state (Linux drivers/irqchip/qcom-pdc.c, spmi-pmic-arb.c, rtc-pm8xxx.c). */
+ static uint32_t sm8750_pdc_version;
++/* Store the paired samples in one word. Bit 16 marks a valid pair. */
++static uint32_t sm8750_touch_pdc_pair, sm8750_touch_pdc_seq;
+ static bool sm8750_pdc_ok;
+ static bool sm8750_pdc_hall_attached, sm8750_pdc_spmi_attached;
+ static bool sm8750_pdc_hall_armed, sm8750_pdc_pon_armed, sm8750_pdc_rtc_armed;
+@@ -3189,6 +3191,10 @@
+ 	sm8750_rpmh_flush_irqs_off();
+ 	sm8750_rpmh_capture_snap_irqs_off();
+ 	sm8750_pdc_arm_s2idle(&base);
++	const uint32_t touch_pin = sm8750_tlmm_gpio_to_pdc_pin(SM8750_PDC_TOUCH_GPIO);
++	const bool sample_touch = sm8750_pdc_ok && sm8750_pdc_pin_to_intid(touch_pin) == SM8750_PDC_TOUCH_INTID;
++	const uint32_t touch_reg = SM8750_PDC_IRQ_CFG_BASE + 4u * touch_pin;
++	const uint32_t touch_in = sample_touch ? sm8750_pdc_rd32(touch_reg) : 0xffffffffu;
+ 	cpu_data_t *cdp = getCpuDatap();
+ 	struct sm8750_idle_cpu *pc = &sm8750_idle[boot];
+ 	if (!pc->ready) {
+@@ -3208,6 +3214,10 @@
+ 	const uint64_t lvl_ent = pc->entries[level] - lvl_ent0;
+ 	const uint64_t lvl_den = pc->denied[level] - lvl_den0;
+ 	const uint64_t lvl_rej = pc->rejected[level] - lvl_rej0;
++	const uint32_t touch_out = sample_touch ? sm8750_pdc_rd32(touch_reg) : 0xffffffffu;
++	sm8750_touch_pdc_pair = (touch_in == 0xffffffffu || touch_out == 0xffffffffu) ? 0u :
++	    (1u << 16) | ((touch_out & 63u) << 8) | (touch_in & 63u);
++	sm8750_touch_pdc_seq = n;
+ 	sm8750_pdc_disarm_s2idle();
+ 	if (reason == SM8750_WAKE_POWER_KEY) {
+ 		sm8750_wait_power_release(&ipi);
+@@ -3390,6 +3400,12 @@
+ 		    (unsigned)SM8750_SLEEP_SDAM_OFFSET, sm8750_sdam2_ensure_ready() ? "ready" : "off"));
+ 	}
+ 	if (n < len) {
++		const uint32_t pair = sm8750_touch_pdc_pair;
++		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n,
++		    "; touch-pdc seq=%u valid=%u in=%#x out=%#x",
++		    sm8750_touch_pdc_seq, pair >> 16, pair & 63u, (pair >> 8) & 63u));
++	}
++	if (n < len) {
+ 		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, "\n"));
+ 	}
+ 	return n < len ? n : len - 1;

@@ -1470,10 +1470,21 @@ void sleepScanoutInit(IOService *dpu)
   }
 }
 
+// Per platform sleep, captured by the same serial callbacks that own gColdOff.
+// This records completed panel operations, not a measurement of touch supply voltage.
+struct PanelSleepTrace {
+  uint32_t cycle, requested, completed, vote, rebuilt, failed, external;
+};
+static PanelSleepTrace panelTrace{};
+static uint32_t panelCycle;
+
 void sleepScanoutPreSleep()
 {
   if (!gSleepOn || !gSleepSvc) return;
   const auto pol = readDisplayPolicy();
+  panelTrace = {};
+  panelTrace.cycle = ++panelCycle;
+  panelTrace.external = pol.externalActive;
   if (pol.internalKnown) gDisplayOff = pol.internalOff;
   gSleepExternalActive = pol.externalActive;
   const auto act = sleep_scanout::evaluatePolicy(pol);
@@ -1493,6 +1504,7 @@ void sleepScanoutPreSleep()
   if (externalHeld()) {   // since the policy was read; from here on nobody can
     flipPanelEnd(false);
     gSleepExternalActive = true;
+    panelTrace.external = 1;
     gSleepScanoutStopped = false;
     publishScanout(gSleepSvc);
     return;
@@ -1505,7 +1517,12 @@ void sleepScanoutPreSleep()
   gSleepScanoutStopped = gSleepState.stopped;
   publishScanout(gSleepSvc);
   note("sleep scanout: %s (wrote=%#x st=%#x/%#x f=%u/%u)", out.why, out.wroteMask, out.after.st[0], out.after.st[1], out.after.f[0], out.after.f[1]);
-  if (out.ok) coldSleep(gSleepState.seq);
+  if (out.ok) {
+    panelTrace.requested = __atomic_load_n(&gColdDepth, __ATOMIC_RELAXED);
+    coldSleep(gSleepState.seq);
+    if (gColdOff && gColdSnap) panelTrace.completed = gColdSnap->depth;
+    panelTrace.vote = gColdSleepVote;
+  }
 }
 
 void sleepScanoutPostResume()
@@ -1517,6 +1534,8 @@ void sleepScanoutPostResume()
       bool rebuilt = false;
       const bool powered = coldWake(gSleepState.seq, &rebuilt);   // with sm8750-dpu-cold=0: true, nothing read
       auto *intf = gSleepIntf ? reinterpret_cast<volatile uint32_t *>(gSleepIntf->getVirtualAddress()) : nullptr;
+      panelTrace.rebuilt = rebuilt;
+      panelTrace.failed = !powered;
       if (!powered) {
         note("sleep scanout: resume skipped: the display is not powered");
       } else if (intf) {
@@ -1531,6 +1550,17 @@ void sleepScanoutPostResume()
     }
     gSleepScanoutStopped = gSleepState.stopped;
     publishScanout(gSleepSvc);
+    if (panelTrace.cycle) {
+      gSleepSvc->setProperty("ErhaiSleepPanelRequested", uint64_t(panelTrace.requested), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelCompleted", uint64_t(panelTrace.completed), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelMmcxVote", uint64_t(panelTrace.vote), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelRebuilt", uint64_t(panelTrace.rebuilt), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelResumeBlocked", uint64_t(panelTrace.failed), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelColdDisabledByFailure", uint64_t(gColdFailed), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelExternal", uint64_t(panelTrace.external), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelCycle", uint64_t(panelTrace.cycle), 32);
+      panelTrace.cycle = 0;
+    }
   }
   sleepProbeEnqueue(&gWakePending);
 }
