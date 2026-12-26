@@ -65,6 +65,10 @@ Over-the-air system updates do not work: the system is assembled at installation
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
+## What if an app cannot be added to Accessibility
+
+This is a new rule of macOS 27.3 and is the same on a Mac: when an app without Apple's assistive technology entitlement asks for this permission, the system shows no dialog and does not put the app in the Accessibility list. Open System Settings > Privacy & Security > System & App Protection Override, click +, pick the app under Recently Requested or with Choose Apps, and choose Override System Protections. Such an app can see and control everything, so allow only apps you trust.
+
 ## Can I back up with Time Machine
 
 Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
