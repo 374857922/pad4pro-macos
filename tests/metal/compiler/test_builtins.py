@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Every family of AIR's arithmetic, conversion and simdgroup functions, run and compared with values worked out here."""
 import math
+import random
 import struct
 import unittest
 
@@ -196,6 +197,31 @@ CASES |= {
 }
 
 
+def spread(low, high):
+    """Numbers of all sizes between these, and of both signs."""
+    return [single(random.choice((-1, 1)) * math.exp(random.uniform(math.log(low), math.log(high)))) for _ in range(2000)]
+
+
+def between(low, high):
+    return [single(random.uniform(low, high)) for _ in range(2000)]
+
+
+random = random.Random(1)
+ANGLES = between(-4, 4) + spread(1e-10, 1e5) + spread(1e5, 3e38) + [0.0, single(math.pi), single(math.pi / 2), 16367173 * 2.0 ** 72, 13176795.0]
+# expression or function: (operands, expected value, how many units of the last place it may be off)
+PRECISE = {
+    'fdiv': (list(zip(spread(1e-15, 1e15), spread(1e-15, 1e15))) + [(float(x * y), float(y)) for x in range(1, 60) for y in range(1, 60)], lambda x, y: x / y, 0.501),
+    'sqrt': ([(abs(x),) for x in spread(1e-15, 1e15)] + [(float(x * x),) for x in range(1000)], math.sqrt, 0.501),
+    'fmod': (list(zip(spread(0.1, 1e3), spread(0.01, 1e3))) + [(5.5, -5.5), (-1.0, 3.0)], math.fmod, 0),
+    'sin': ([(x,) for x in ANGLES], math.sin, 2.5), 'cos': ([(x,) for x in ANGLES], math.cos, 2.5), 'tan': ([(x,) for x in ANGLES], math.tan, 6),
+    'exp': ([(x,) for x in between(-87, 88)], math.exp, 4), 'exp10': ([(x,) for x in between(-37, 38)], lambda x: 10 ** x, 4),
+    'asin': ([(x,) for x in between(-1, 1)], math.asin, 4), 'asinh': ([(x,) for x in between(-3, 3) + spread(1e-8, 1e30)], math.asinh, 4),
+    'acosh': ([(abs(x),) for x in between(1, 3) + spread(1.0000002, 1e30)], math.acosh, 4),
+    'sinh': ([(x,) for x in between(-10, 10)], math.sinh, 4), 'cosh': ([(x,) for x in between(-10, 10)], math.cosh, 4),
+    'pow': ([(abs(x), y) for x, y in zip(spread(0.01, 100), between(-19, 19))] + [(1 + x / 1000, 2000.0) for x in range(1, 40)] + [(3.0, 2.0), (-2.0, 3.0), (1.0, 7.0)], math.pow, 16),
+}
+
+
 class Builtins(unittest.TestCase):
     def evaluate(self, body, inputs, outputs, columns, declarations='', threads=1, extra=()):
         bitcode = air.assemble(air.kernel(body, inputs, outputs, declarations, extra=extra))
@@ -226,6 +252,30 @@ class Builtins(unittest.TestCase):
 
     def test_arithmetic(self):
         self.check(CASES)
+
+    def test_as_exact_as_metal_promises(self):
+        for name, (rows, expected, limit) in PRECISE.items():
+            with self.subTest(name):
+                columns = [list(c) for c in zip(*rows)]
+                operands, types = ', '.join(f'{F} %x{n}' for n in range(len(columns))), [F] * len(columns)
+                body = '%r0 = fdiv float %x0, %x1' if name == 'fdiv' else f'%r0 = call float @air.{name}.f32({operands})'
+                got, = self.evaluate(body, types, [F], columns, f'declare float @air.{name}.f32({", ".join(types)})')
+                worst = max((abs(g - expected(*row)) / 2.0 ** (max(math.frexp(expected(*row))[1], -125) - 24), row, g) for row, g in zip(zip(*(air.unpack(F, air.pack(F, c)) for c in columns)), got))
+                self.assertLessEqual(worst[0], limit, worst)
+
+    def test_of_infinity(self):
+        for name, pairs in {'sin': {inf: nan}, 'cos': {-inf: nan}, 'exp': {inf: inf, -inf: 0.0, nan: nan, 100.0: inf, -200.0: 0.0}, 'exp10': {39.0: inf, inf: inf}, 'sinpi': {inf: nan, 3.0: 0.0}, 'sqrt': {inf: inf, -1.0: nan, 0.0: 0.0}}.items():
+            got, = self.evaluate(f'%r0 = call float @air.{name}.f32(float %x0)', [F], [F], [list(pairs)], f'declare float @air.{name}.f32(float)')
+            for g, w in zip(got, pairs.values()):
+                self.assertClose(g, w, 0, name)
+        rows = {(0.0, 0.5): 0.0, (0.0, -1.0): inf, (inf, 0.5): inf, (inf, -0.5): 0.0, (2.0, inf): inf, (0.5, inf): 0.0, (1.0, inf): 1.0, (nan, 0.0): 1.0, (2.0, 1000.0): inf, (2.0, -1000.0): 0.0, (2.0, nan): nan, (10.0, 1e30): inf, (-2.0, 0.5): nan}
+        got, = self.evaluate('%r0 = call float @air.pow.f32(float %x0, float %x1)', [F, F], [F], [list(c) for c in zip(*rows)], 'declare float @air.pow.f32(float, float)')
+        for g, (row, w) in zip(got, rows.items()):
+            self.assertClose(g, w, 0, f'pow{row}')
+        rows = {(1.0, 0.0): inf, (-1.0, 0.0): -inf, (0.0, 0.0): nan, (1.0, inf): 0.0, (inf, 2.0): inf, (3e38, 2.0): single(1.5e38), (1e-37, 1e-37): 1.0}
+        got, = self.evaluate('%r0 = fdiv float %x0, %x1', [F, F], [F], [list(c) for c in zip(*rows)])
+        for g, (row, w) in zip(got, rows.items()):
+            self.assertClose(g, w, 1e-6, f'{row}')
 
     def test_fast_math_chooses_the_number_beside_nan(self):
         self.check({name: CASES[name] for name in ('fmin.f32', 'fmax.f32', 'saturate.f32')}, flags='fast')
