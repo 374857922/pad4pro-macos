@@ -93,9 +93,10 @@ static void budget()
     Client app(rig),server(rig,"server",true);
     GpuInfo info;
     rig.device.info(app.c,&info);
-    CHECK(info.budget_bytes==UINT64_C(3)<<20);         /* what it can have */
+    CHECK(info.budget_bytes==UINT64_C(2)<<20);         /* and can have more while others have less */
     rig.device.info(server.c,&info);
     CHECK(info.budget_bytes==UINT64_C(4)<<20);
+    server.bo(UINT64_C(1)<<19);                        /* out of its reserve */
     const GpuBoCreated b=app.bo(UINT64_C(3)<<20);
     GpuBoCreated more{};
     CHECK(app.create(&more,{0,Page,GpuBoNew,0})==kIOReturnNoResources && !more.handle);
