@@ -100,6 +100,8 @@ void copy(VkCommandBuffer, uint64_t from, VkImage to, const VkBufferImageCopy &)
 void copy(VkCommandBuffer, VkImage from, uint64_t to, const VkBufferImageCopy &);
 void fill(VkCommandBuffer, const Memory &, uint32_t word);
 void copyResult(VkCommandBuffer, VkQueryPool, uint32_t query, uint64_t to);         // 64 bits, once there is one
+// Adds it to the 64 bits that the command processor finds at TO, by way of as many at SCRATCH.
+void addResult(VkCommandBuffer, VkQueryPool, uint32_t query, uint64_t scratch, uint64_t to);
 // The time when the GPU gets here, or when everything before is done; see hostTime. A pass in tile memory has the time of its last tile.
 void writeTimestamp(VkCommandBuffer, uint64_t to, bool afterWork);
 void waitForTimestamps(VkCommandBuffer);               // before commands that read them

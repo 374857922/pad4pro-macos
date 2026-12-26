@@ -775,6 +775,38 @@ fragment void f(float4 position [[position]]) { if (uint(position.x) % 4 == 0) d
         require(values[i] == (i % 4 ? 0.25f : 1.f), @"the depth at (%zu, %zu) is %g", i % 64, i / 64, values[i]);
 }
 
+CASE("metal4.visibility-results-add-up") {
+    // Between copies which only the client's barriers keep apart from them.
+    id<MTLRenderPipelineState> state = made(render4(library(@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id, 0.5); }
+fragment float4 f() { return 1; }
+)metal")));
+    id<MTLBuffer> results = used(buffer(16)), start = used(buffer(std::vector<uint64_t>{7, 0xffffffff})), copy = used(buffer(16));
+    MTL4RenderPassDescriptor *pass = onto(used(target(64, 64)));
+    pass.visibilityResultBuffer = results;
+    pass.visibilityResultType = MTLVisibilityResultTypeAccumulate;
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> copying = [commands computeCommandEncoder];
+        [copying copyFromBuffer:start sourceOffset:0 toBuffer:results destinationOffset:0 size:16];
+        [copying endEncoding];
+        for (MTLStages before : {MTLStageBlit, MTLStageFragment}) {
+            id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            [encoder barrierAfterQueueStages:before beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
+            [encoder setRenderPipelineState:state];
+            [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [encoder endEncoding];
+        }
+        copying = [commands computeCommandEncoder];
+        [copying barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        [copying copyFromBuffer:results sourceOffset:0 toBuffer:copy destinationOffset:0 size:16];
+        [copying endEncoding];
+    });
+    const uint64_t *result = contents<uint64_t>(copy);
+    expect(result[0] == 7, @"a result nobody asked for is %llu", result[0]);
+    expect(result[1] == 0xffffffff + 2 * 4096ull, @"twice 4096 samples and what there was are %#llx", result[1]);
+}
+
 CASE("metal4.vertices-by-address") {
     // Fetched by the vertex descriptor from the last bytes of a buffer, with a stride given at the draw.
     MTL4RenderPipelineDescriptor *descriptor = render4(library(@R"metal(

@@ -126,7 +126,6 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     // The GPU hangs in the first draw with them.
     if (_depth.texture && _stencil.texture && _depth.texture->_format == VK_FORMAT_D16_UNORM) return @"Depth16Unorm with a stencil attachment";
     if (descriptor.rasterizationRateMap) return @"a rasterization rate map";
-    if (descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate) return @"visibility results that accumulate";
 
     const bool attached = width != NSUIntegerMax;
     if (!attached && (!descriptor.renderTargetWidth || !descriptor.renderTargetHeight)) return @"neither attachments nor a size";
@@ -135,6 +134,7 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     _layers = uint32_t(std::max<NSUInteger>(descriptor.renderTargetArrayLength, 1));
     _samples = VkSampleCountFlagBits(std::max<NSUInteger>(attached ? samples : descriptor.defaultRasterSampleCount, 1));
     _visibility = (AdrenoBuffer *)descriptor.visibilityResultBuffer;
+    _accumulates = descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate;
     return nil;
 }
 
@@ -281,17 +281,28 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
 
     bool counted = false;
     for (PassPart *part : parts) counted |= !part->queries.empty();
+    // For a client's barriers and fences the results are the work of the pass's fragments.
+    constexpr Units fragments = bit(UnitFragment) | bit(UnitAttachment), results = bit(UnitCommand) | bit(UnitTransfer);
     if (counted) {
         hazards.beginScope();
-        hazards.access(_visibility->_memory, 0, bit(UnitTransfer));
+        hazards.wait(fragments, _accumulates ? results : bit(UnitTransfer));
+        hazards.access(_visibility->_memory, _accumulates ? bit(UnitCommand) : 0, bit(UnitTransfer));
+        if (_accumulates) hazards.readArguments();
         recording.recordBarrier();
         recording.upkeep.retain(_visibility);
     }
     for (PassPart *part : parts) {
-        for (const PassPart::Query &query : part->queries)
-            adreno::copyResult(commands, query.pool, query.index, _visibility->_address + query.offset);
+        for (const PassPart::Query &query : part->queries) {
+            const uint64_t result = _visibility->_address + query.offset;
+            if (_accumulates) adreno::addResult(commands, query.pool, query.index, recording.upkeep.allocate(sizeof result).address, result);
+            else adreno::copyResult(commands, query.pool, query.index, result);
+        }
         for (const PassPart::FenceUse &update : part->updates) recording.updateFence(update.fence, update.units);
-        hazards.wait(part->after);
         recording.upkeep.absorb(std::move(part->upkeep));
     }
+    if (counted) {
+        hazards.wait(results, fragments);
+        recording.recordBarrier();
+    }
+    for (PassPart *part : parts) hazards.wait(part->after);
 }

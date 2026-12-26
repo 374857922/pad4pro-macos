@@ -79,6 +79,7 @@ private:
     uint32_t _colors = 0, _width = 0, _height = 0, _layers = 1;
     VkSampleCountFlagBits _samples = VK_SAMPLE_COUNT_1_BIT;
     AdrenoBuffer *_Nullable _visibility = nil;
+    bool _accumulates = false;                         // adds its visibility results to those in the buffer
 };
 
 NS_ASSUME_NONNULL_END

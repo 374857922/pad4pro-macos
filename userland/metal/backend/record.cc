@@ -98,6 +98,16 @@ void copyResult(VkCommandBuffer commands, VkQueryPool pool, uint32_t query, uint
                               VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
 }
 
+void addResult(VkCommandBuffer commands, VkQueryPool pool, uint32_t query, uint64_t scratch, uint64_t to) {
+    copyResult(commands, pool, query, scratch);
+    tu_cs *cs = &tu_cmd_buffer_from_handle(commands)->cs;
+    tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 7);
+    tu_cs_emit(cs, CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_WAIT_FOR_MEM_WRITES);
+    tu_cs_emit_qw(cs, to);
+    tu_cs_emit_qw(cs, to);
+    tu_cs_emit_qw(cs, scratch);
+}
+
 // As tu_CmdWriteTimestamp2 does it.
 void writeTimestamp(VkCommandBuffer commands, uint64_t to, bool afterWork) {
     tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
