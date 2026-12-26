@@ -66,12 +66,12 @@ class Tensors(unittest.TestCase):
 %y = urem i32 %i3, 2
 %z = udiv i32 %i3, 2
 """ + indices('%x', '%y', '%z') + """
-%p = call ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1) %t, i16 3, ptr %at, ptr null, i16 0)
+%p = call ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1) %t, i16 3, ptr %at, i8 0, i16 0)
 %r0 = load float, ptr addrspace(1) %p, align 4
 %twice = fmul float %r0, 2.0
 store float %twice, ptr addrspace(1) %p, align 4"""
         declarations = '\n'.join(f'declare i32 @air.get_{n}_global_tensor.i32(ptr addrspace(1), i16, i16)' for n in ('extent', 'stride')) + \
-            '\ndeclare ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1), i16, ptr, ptr, i16)'
+            '\ndeclare ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1), i16, ptr, i8, i16)'
         values, extents, strides = self.run_kernel(body, ['float', '<3 x i32>', '<3 x i32>'], declarations, bound.address, 24)
         self.assertEqual(([extent] * 24, [stride] * 24), (extents, strides))
         places = [2 + x + 5 * y + 13 * z for z, y, x in itertools.product(range(4), range(2), range(3))]
@@ -118,25 +118,25 @@ store float %twice, ptr addrspace(1) %p, align 4"""
 {array('from', (1, 1, '%i'))}
 {array('taken', (2, 2, 1))}
 {indices('%i', 1, 0)}
-call void @air.init_strided_private_tensor.i32.global(ptr %whole, i16 3, ptr addrspace(1) %t, ptr %extents, ptr %strides, i8 2, ptr addrspace(1) null, i32 0, i8 -1)
+call void @air.init_strided_private_tensor.i32.global(ptr %whole, i16 3, ptr addrspace(1) %t, ptr %extents, ptr %strides, i8 0, ptr addrspace(1) null, i32 0, i8 -1)
 call void @air.slice_private_tensor_private_tensor.s.i32(ptr %part, ptr %whole, i16 3, ptr %from, ptr %taken)
 call void @air.slice_private_tensor_private_tensor.s.i32(ptr %last, ptr %whole, i16 3, ptr %from, ptr null)
-%p = call ptr addrspace(1) @air.get_data_pointer_private_tensor.s.i32.global(ptr %part, i16 3, ptr %at, ptr null, i16 0)
+%p = call ptr addrspace(1) @air.get_data_pointer_private_tensor.s.i32.global(ptr %part, i16 3, ptr %at, i8 0, i16 0)
 %r0 = load float, ptr addrspace(1) %p, align 4
 %r1 = call i32 @air.get_extent_private_tensor.i32(ptr %part, i16 3, i16 0, i16 0)
 %r2 = call i32 @air.get_extent_private_tensor.i32(ptr %last, i16 3, i16 2, i16 0)"""
         declarations = SIZE + """declare void @air.init_strided_private_tensor.i32.global(ptr, i16, ptr addrspace(1), ptr, ptr, i8, ptr addrspace(1), i32, i8)
 declare void @air.slice_private_tensor_private_tensor.s.i32(ptr, ptr, i16, ptr, ptr)
-declare ptr addrspace(1) @air.get_data_pointer_private_tensor.s.i32.global(ptr, i16, ptr, ptr, i16)
+declare ptr addrspace(1) @air.get_data_pointer_private_tensor.s.i32.global(ptr, i16, ptr, i8, i16)
 declare i32 @air.get_extent_private_tensor.i32(ptr, i16, i16, i16)"""
         got = self.run_kernel(body, ['float', 'i32', 'i32'], declarations, memory.address, 2, HANDLE.replace('air.tensor', 'air.buffer'))
         self.assertEqual([[data[(1 + i) + 2 * 6 + i * 20] for i in range(2)], [2, 2], [2, 1]], got)
 
     def test_what_is_refused(self):
-        plane = """%p = call ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1) %t, i16 1, ptr null, ptr null, i16 1)
+        plane = """%p = call ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1) %t, i16 1, ptr null, i8 7, i16 1)
 %r0 = load i32, ptr addrspace(1) %p"""
         with self.assertRaisesRegex(lab.Refused, 'plane'):
-            self.run_kernel(plane, ['i32'], 'declare ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1), i16, ptr, ptr, i16)', 0, 1)
+            self.run_kernel(plane, ['i32'], 'declare ptr addrspace(1) @air.get_data_pointer_global_tensor.s.i32.global(ptr addrspace(1), i16, ptr, i8, i16)', 0, 1)
         with self.assertRaisesRegex(lab.Refused, 'variable size'):
             self.run_kernel('%m = alloca i8, i32 %i\nstore i8 0, ptr %m\n%b = load i8, ptr %m\n%r0 = zext i8 %b to i32', ['i32'], '', 0, 1)
 

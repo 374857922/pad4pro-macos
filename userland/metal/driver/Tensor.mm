@@ -122,7 +122,7 @@ id refuse(NSError **error, NSString *reason, MTLTensorError code = MTLTensorErro
     MTLTensorExtents *const dimensions = descriptor.dimensions;
     const NSUInteger bits = bitsOf(descriptor.dataType);
     if (!bits) return refuse(error, [NSString stringWithFormat:@"tensors of data type %ld are not supported", descriptor.dataType]);
-    if (!descriptor.auxiliaryPlanes.isEmpty) return refuse(error, @"tensors with a plane of scales are not supported");
+    if (descriptor.auxiliaryPlanes && !descriptor.auxiliaryPlanes.isEmpty) return refuse(error, @"tensors with a plane of scales are not supported");
     MTLTensorExtents *const strides = buffer ? descriptor.strides : stridesOf(dimensions, bits);
     const NSUInteger bytes = bytesOf(dimensions, strides, bits);
     if (buffer && (offset > buffer.length || bytes > buffer.length - offset)) return refuse(error, @"the tensor reaches past the end of its buffer");

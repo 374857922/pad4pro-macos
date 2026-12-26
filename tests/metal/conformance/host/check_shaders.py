@@ -21,6 +21,7 @@ NAMED = re.compile(r'NSString \*const (\w+) = @R"metal\((.*?)\)metal"', re.S)
 WORDS = {
     'TYPE': ['float', 'int', 'uint'],
     'KIND': ['values[1]'],
+    'ELEMENT': ['int', 'ushort', 'char', 'half'],
 }
 
 

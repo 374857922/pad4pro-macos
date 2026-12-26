@@ -162,24 +162,36 @@ kernel void run(constant Both &both [[buffer(0)]], uint3 at [[thread_position_in
     }
 }
 
-CASE("tensors.of-a-pointer") {
-    // The function describes plain memory itself.
-    id<MTLComputePipelineState> state = made(named(library(@R"metal(
+// The function describes plain memory itself, and has to know how far apart elements of the type are.
+template <class T> static void expectOfAPointer(NSString *type) {
+    NSString *source = @R"metal(
 #include <metal_tensor>
-kernel void run(device int *values [[buffer(0)]], constant int &row [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
-    tensor<device int, dextents<int, 2>, tensor_inline> all(values, dextents<int, 2>(6, 5), array<int, 2>{1, row});
-    all[at.x, at.y] += all.get_extent(1) * 100;
+kernel void run(device ELEMENT *values [[buffer(0)]], constant int &row [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
+    tensor<device ELEMENT, dextents<int, 2>, tensor_inline> all(values, dextents<int, 2>(6, 5), array<int, 2>{1, row});
+    all[at.x, at.y] += ELEMENT(all.get_extent(1) * 10);
 }
-)metal"), @"run"));
-    id<MTLBuffer> values = usedBuffer(counting<int32_t>(64)), row = usedBuffer(std::vector<int32_t>{11});
+)metal";
+    source = [source stringByReplacingOccurrencesOfString:@"ELEMENT" withString:type];
+    id<MTLComputePipelineState> state = made(named(library(source), @"run"));
+    id<MTLBuffer> values = usedBuffer(counting<T>(64)), row = usedBuffer(std::vector<int32_t>{11});
     id<MTL4ArgumentTable> arguments = table(2);
     [arguments setAddress:values.gpuAddress atIndex:0];
     [arguments setAddress:row.gpuAddress atIndex:1];
     dispatch(state, MTLSizeMake(6, 5, 1), arguments);
-    for (int32_t i = 0; i < 64; i++) {
-        const int32_t expected = i + (i % 11 < 6 && i / 11 < 5 ? 500 : 0);
-        expect(contents<int32_t>(values)[i] == expected, @"word %d is %d, not %d", i, contents<int32_t>(values)[i], expected);
+    for (int i = 0; i < 64; i++) {
+        const int expected = i + (i % 11 < 6 && i / 11 < 5 ? 50 : 0), seen = int(contents<T>(values)[i]);
+        if (seen != expected) return mismatch(@"%@ %d is %d, not %d", type, i, seen, expected);
     }
+}
+CASE("tensors.of-a-pointer") {
+    expectOfAPointer<int32_t>(@"int");
+    expectOfAPointer<uint32_t>(@"uint");
+    expectOfAPointer<int16_t>(@"short");
+    expectOfAPointer<uint16_t>(@"ushort");
+    expectOfAPointer<int8_t>(@"char");
+    expectOfAPointer<uint8_t>(@"uchar");
+    expectOfAPointer<float>(@"float");
+    expectOfAPointer<__fp16>(@"half");
 }
 
 CASE("tensors.copied") {

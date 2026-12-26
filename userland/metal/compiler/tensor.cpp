@@ -62,10 +62,11 @@ static_assert(offsetof(shader::Tensor, groupBytes) == addressBytes && offsetof(s
 
 unsigned bitsOf(const Call &c, uint64_t element) {
     switch (element) {                                 // MSL numbers them so
-    case 0: case 1: return 16;                         // bfloat, half
-    case 2: return 32;
+    case 0: case 7: case 8: return 32;                 // float, int, uint
+    case 1: case 2: case 5: case 6: return 16;         // half, bfloat, short, ushort
+    case 3: case 4: case 25: case 26: return 8;        // char, uchar, and floating point of 8 bits
+    case 20: case 21: return 4;                        // int4, uint4
     case 16: case 17: return 2;
-    case 20: case 21: return 4;
     }
     c.refuse("makes a tensor of the element type " + std::to_string(element) + ", which is not supported");
 }
@@ -95,9 +96,9 @@ Value shape(const Call &c, Of what, bool inBytes = false) {
     return {c.t.fit(value, c.call.getType())};
 }
 
-// (descriptor, rank, indices), and after those a pointer that is null for whole bytes and the plane.
+// (descriptor, rank, indices), and after those the element type, which the descriptor knows, and the plane.
 Value pointer(const Call &c) {
-    if (c.count() > 3 && (c.count() != 5 || !isNull(c, 3) || c.immediate(4))) c.refuse("asks for a plane or a part of a byte, which is not supported");
+    if (c.count() != 3 && (c.count() != 5 || c.immediate(4))) c.refuse("asks for a plane that no tensor has");
     const unsigned rank = c.immediate(1);
     Tensor tensor(c, c.operand(0), rank);
     nir_def *address = tensor.address();
