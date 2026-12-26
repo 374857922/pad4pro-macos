@@ -253,12 +253,12 @@ VkPipelineShaderStageCreateInfo stageInfo(nir_shader *nir, VkShaderStageFlagBits
     return {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = chain, .stage = stage, .pName = "main"};
 }
 
-void begin(VkPipelineBindPoint point, VkPipeline pipeline, const uint64_t records[2]) {
+void begin(VkPipelineBindPoint point, VkPipeline pipeline, const uint64_t constants[6]) {
     VkCommandBufferBeginInfo info{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     CHECK(BeginCommandBuffer(commands, &info));
     vk.CmdBindPipeline(commands, point, pipeline);
     vk.CmdBindDescriptorSets(commands, point, layout, 0, 2, sets, 0, nullptr);
-    vk.CmdPushConstants(commands, layout, VK_SHADER_STAGE_ALL, 0, shader::pushConstantBytes, records);
+    vk.CmdPushConstants(commands, layout, VK_SHADER_STAGE_ALL, 0, shader::mostPushConstantBytes, constants);
 }
 
 void finish() {
@@ -322,7 +322,7 @@ EXPORT void gpu_open() {
     for (uint32_t i = 0; i < attachments; ++i) bindings.push_back({i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
     li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = attachments, .pBindings = bindings.data()};
     CHECK(CreateDescriptorSetLayout(device, &li, nullptr, &setLayouts[1]));
-    VkPushConstantRange range{VK_SHADER_STAGE_ALL, 0, shader::pushConstantBytes};
+    VkPushConstantRange range{VK_SHADER_STAGE_ALL, 0, shader::mostPushConstantBytes};
     VkPipelineLayoutCreateInfo pli{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2, .pSetLayouts = setLayouts, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
     CHECK(CreatePipelineLayout(device, &pli, nullptr, &layout));
     VkDescriptorPool pool;
@@ -428,8 +428,8 @@ EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const ui
     VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = stageInfo(s, VK_SHADER_STAGE_COMPUTE_BIT, &chain), .layout = layout};
     VkPipeline pipeline;
     CHECK(CreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
-    const uint64_t records[2] = {record, 0};
-    begin(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline, records);
+    const uint64_t constants[6] = {record};
+    begin(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline, constants);
     vk.CmdDispatch(commands, groups[0], groups[1], groups[2]);
     finish();
     vk.DestroyPipeline(device, pipeline, nullptr);
@@ -438,7 +438,7 @@ EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const ui
 
 // What a draw needs beyond its shaders. Attachments keep what they hold; attribute n is read at offsets[n] of each vertex's data.
 struct Draw {
-    uint64_t records[2];                               // vertex, fragment
+    uint64_t constants[6];                             // the push constants
     uint32_t vertices, instances, topology;            // VkPrimitiveTopology
     uint32_t width, height, layers, samples;
     int32_t colours[attachments], depth;               // texture slots, or -1
@@ -497,7 +497,7 @@ EXPORT void gpu_draw(const void *vertex, size_t vertexSize, const void *fragment
     void *mapped;
     VkBuffer vertices = d->vertexBytes ? bufferOf(d->vertexData, d->vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &mapped) : VK_NULL_HANDLE;
     VkBuffer indices = d->indices ? bufferOf(d->indices, d->vertices * sizeof *d->indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &mapped) : VK_NULL_HANDLE;
-    begin(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, d->records);
+    begin(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, d->constants);
     VkRenderingAttachmentInfo depth{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     if (d->depth >= 0) depth.imageView = textures.at(d->depth).view;
     VkRenderingInfo pass{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {d->width, d->height}}, .layerCount = d->layers, .colorAttachmentCount = attachments, .pColorAttachments = colours.data(),

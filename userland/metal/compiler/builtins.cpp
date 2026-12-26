@@ -616,6 +616,11 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
         {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
 
+        // commands of an indirect command buffer; a barrier in one is for mesh draws alone
+        {"reset_render_command", resetCommand}, {"set_vertex_buffer_render_command", setCommandVertexBuffer}, {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
+        {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},
+        {"set_barrier_render_command", nothing}, {"clear_barrier_render_command", nothing},
+
         // function pointers
         {"get_function_pointer_visible_function_table", functionPointer}, {"is_null_visible_function_table", isZero}, {"get_null_visible_function_table", zeroOf},
 

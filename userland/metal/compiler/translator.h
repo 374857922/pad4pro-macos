@@ -40,7 +40,7 @@ enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imag
 // So many words of a stage's argument record, more bytes past offset.
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
 
-nir_def *loadInstance(nir_builder *);                  // Metal's instance_id, which counts from the base instance
+nir_def *loadInstance(nir_builder *, nir_def *base);   // Metal's instance_id, which counts from the base instance
 
 // What precedes a post-tessellation vertex function, in tessellation.cpp: Vulkan's vertex and control stages. They hand it the patch
 // and the instance it belongs to at patchLocation.
@@ -90,6 +90,7 @@ public:
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
+    void when(nir_def *condition, llvm::function_ref<void()> then);
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
 
 private:
@@ -130,6 +131,7 @@ private:
     std::optional<unsigned> varying(const Item &);
     nir_def *patchInput(unsigned lane);
     Value slots(const Input &, llvm::Type *, unsigned index);
+    nir_def *added(nir_def *base, uint32_t offset);    // what a command adds to a first vertex or instance, from that push constant
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);

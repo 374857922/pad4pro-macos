@@ -177,16 +177,20 @@ nir_block *Translator::block() {
     return created;
 }
 
+void Translator::when(nir_def *condition, llvm::function_ref<void()> then) {
+    nir_block *chosen = block(), *after = block();
+    nir_goto_if(&b, chosen, condition, after);
+    b.cursor = nir_after_block(chosen);
+    then();
+    nir_goto(&b, after);
+    b.cursor = nir_after_block(after);
+}
+
 nir_def *Translator::choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise) {
     const unsigned mask = nir_component_mask(otherwise->num_components);
     auto *result = nir_local_variable_create(impl, glsl_vec_type(otherwise->num_components), "choice");
-    nir_block *chosen = block(), *after = block();
     nir_store_var(&b, result, otherwise, mask);
-    nir_goto_if(&b, chosen, condition, after);
-    b.cursor = nir_after_block(chosen);
-    nir_store_var(&b, result, then(), mask);
-    nir_goto(&b, after);
-    b.cursor = nir_after_block(after);
+    when(condition, [&] { nir_store_var(&b, result, then(), mask); });
     return nir_load_var(&b, result);
 }
 

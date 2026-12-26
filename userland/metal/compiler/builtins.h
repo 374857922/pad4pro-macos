@@ -37,4 +37,11 @@ Value elementsPerThread(const Call &);
 Value elementCoordinates(const Call &);
 Value multiplyAccumulate(const Call &);
 
+// commands.cpp
+Value resetCommand(const Call &);
+Value setCommandVertexBuffer(const Call &);
+Value setCommandFragmentBuffer(const Call &);
+Value drawFromCommand(const Call &);
+Value drawIndexedFromCommand(const Call &);
+
 }  // namespace compiler

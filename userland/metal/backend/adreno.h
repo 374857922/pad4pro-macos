@@ -88,9 +88,32 @@ struct Dispatch {
 };
 void dispatch(VkCommandBuffer, const Dispatch &);
 
-// Fills the texture of the CodedRows at the address ROWS from their codes, or stores its colours there as codes. The command buffer has
-// another compute pipeline and other push constants afterwards.
-enum class Conversion : uint8_t { Decode, Encode };
+// ---- commands in memory, see shader::DrawCommands
+
+struct CommandDraw {
+    uint32_t type;                                     // MTLPrimitiveType
+    uint32_t count, instances, baseVertex, baseInstance;           // without indices the base is the first vertex
+    uint32_t indexBytes;                               // two, four, or none for no indices
+    uint64_t indices;
+};
+// Writes what COMMANDS says of itself to CONTENTS, which the GPU has at ADDRESS, and then that many commands that do nothing.
+void clear(const shader::DrawCommands &commands, void *contents, uint64_t address);
+// Each writes a part of one command. An address of zero is no buffer.
+void setVertexBuffer(void *command, uint32_t index, uint64_t address);
+void setFragmentBuffer(const shader::DrawCommands &, void *command, uint32_t index, uint64_t address);
+void setDraw(const shader::DrawCommands &, void *command, const CommandDraw *);      // null for none
+
+// Draws by the commands of a shader::DrawCommands that is all of a buffer, with what is bound. The GPU reads them when it gets there, as
+// it does the arguments of an indirect draw.
+void draw(VkCommandBuffer, VkBuffer commands, uint32_t stride, uint32_t first, uint32_t count);
+// The first and the count are the two words at RANGE. SCRATCH has zeroes and is this draw's alone. For at most mostCommandBytes of commands.
+constexpr uint32_t rangeScratchBytes = 512, mostCommandBytes = 4 * ((1 << 20) - 2);     // a jump's length has 20 bits, of words
+struct Scratch { void *contents; uint64_t address; VkBuffer buffer; VkDeviceSize offset; };
+void draw(VkCommandBuffer, VkBuffer commands, uint32_t stride, uint64_t range, const Scratch &);
+
+// Fills the texture of the CodedRows at the address ROWS from their codes, or stores its colours there as codes; or copies CopiedRows of
+// WIDTH words. The command buffer has another compute pipeline and other push constants afterwards.
+enum class Conversion : uint8_t { Decode, Encode, Copy };
 bool canConvert(Device *);                             // before convert; false when there is no memory for its pipelines
 void convert(Device *, VkCommandBuffer, Conversion, uint64_t rows, uint32_t width, uint32_t height);
 

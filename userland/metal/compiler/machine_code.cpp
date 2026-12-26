@@ -75,9 +75,9 @@ struct Compiled {
     bool failed;
 
     // Consumes the shaders. THREADS are the most that a threadgroup of variable size may have.
-    Compiled(tu_compiler &compiler, nir_shader **shaders, const tu_shader_key *keys, unsigned threads) {
+    Compiled(tu_compiler &compiler, nir_shader **shaders, const tu_shader_key *keys, uint32_t pushConstantBytes, unsigned threads) {
         tu_pipeline_layout layout{};
-        layout.push_constant_size = shader::pushConstantBytes;
+        layout.push_constant_size = pushConstantBytes;
         VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES]{};
         compiler.ir3->max_variable_workgroup_size = threads;
         failed = tu_compile_nir(&compiler, shaders, keys, &layout, nullptr, false, stages, nullptr, feedback) != VK_SUCCESS;
@@ -128,10 +128,11 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
     const unsigned most = maxTotalThreads ? std::min(maxTotalThreads, shader::mostThreads) : shader::mostThreads;
     nir_shader *&compute = nir[MESA_SHADER_COMPUTE];
     nir_shader *spare = compute && compute->info.workgroup_size_variable && !maxTotalThreads ? nir_shader_clone(nullptr, compute) : nullptr;
-    Compiled best(compiler, nir, keys, most);
+    const uint32_t pushConstantBytes = shader::pushConstantBytes(key.takesCommands);
+    Compiled best(compiler, nir, keys, pushConstantBytes, most);
     if (spare && (best.failed || best.spills())) {
         compute = std::exchange(spare, nullptr);
-        Compiled roomy(compiler, nir, keys, 256);
+        Compiled roomy(compiler, nir, keys, pushConstantBytes, 256);
         if (!roomy.failed && (best.failed || roomy.spills() < best.spills())) std::swap(best, roomy);
         roomy.free(compiler);
     }
