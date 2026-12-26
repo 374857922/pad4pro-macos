@@ -21,8 +21,8 @@ public:
      * switch in the middle of a job costs the GPU 0.6 ms on the tablet, there and back; whoever it is made for pays, or a program that
      * waits for each of its small jobs would leave the others nothing. */
     static constexpr uint64_t AheadNs=4000000,InterruptNs=1000000;
-    /* What does not make room in that time is hung (Windows' TdrDelay). */
-    static constexpr uint64_t SwitchNs=2000000000;
+    /* What does not make room in that time is hung. One workgroup can need seconds: MLX finds the largest of 2 GiB in one. */
+    static constexpr uint64_t SwitchNs=5000000000;
 
     /* buffers: NativeAdrenoGpuContext's. ttbr0: what its context bank has. */
     IOReturn attach(const NativeAdrenoRingIo &,const NativeAdrenoGpuBuffer *buffers,uint64_t ttbr0);
