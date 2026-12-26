@@ -218,6 +218,10 @@ EntryPoint readEntryPoint(llvm::Module &module) {
     if (auto *visible = module.getNamedMetadata("air.visible"))
         for (auto *node : visible->operands())
             if (auto *function = definedBy(node)) entry.linked.push_back(function);
+    // A pointer may lead to any function that the module takes the address of.
+    for (auto &function : module)
+        if (!function.isDeclaration() && function.hasAddressTaken() && !llvm::is_contained(entry.linked, &function) && !llvm::is_contained(entry.constructors, &function))
+            entry.linked.push_back(&function);
     if (auto *list = module.getNamedMetadata("air.intersection"))
         for (auto *node : list->operands()) {
             auto *function = definedBy(node);

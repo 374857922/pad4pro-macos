@@ -1048,6 +1048,21 @@ store ptr @negate, ptr %second
 %r = add i32 %s, %one"""
         self.assertEqual([-1021, -957, -957], self.run_kernel(functions, body, lab.function_table(['negate', 'twice', 'twice']), ['twice', 'negate'], 3))
 
+    def test_a_function_passed_to_another_is_called(self):
+        """The front end does not list such a function: only the code that takes its address names it."""
+        functions = """define i32 @twice(i32 %x) { %r = mul i32 %x, 2
+ret i32 %r }
+define i32 @negate(i32 %x) { %r = sub i32 0, %x
+ret i32 %r }
+define i32 @both(ptr %f, i32 %x) {
+%y = call i32 %f(i32 %x)
+%r = add i32 %y, 100
+ret i32 %r }"""
+        body = """%low = trunc i32 %i to i1
+%f = select i1 %low, ptr @twice, ptr @negate
+%r = call i32 @both(ptr %f, i32 %i)"""
+        self.assertEqual([100, 102, 98, 106], self.run_kernel(functions, body, lab.function_table([]), [], 4))
+
     def test_a_table_brings_buffers(self):
         given = lab.Buffer(struct.pack('<2i', 5, 77))
         self.assertEqual([5, 77], self.run_kernel('', """%b = call ptr addrspace(1) @air.get_buffer_visible_function_table.p1(ptr addrspace(1) %table, i32 3)
