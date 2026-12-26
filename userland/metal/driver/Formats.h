@@ -41,6 +41,9 @@ const Coded *coded(MTLPixelFormat);
 
 enum class YCbCrMatrix : uint8_t { BT601, BT709, BT2020, Codes };
 shader::TextureCodes decoding(const Coded &, YCbCrMatrix, bool fullRange);     // the last two are for video
+// A texel of an extended range in one plane, and the colour that an image holds for it.
+void decode(const Coded &, const char *codes, __fp16 (&color)[4]);
+void encode(const Coded &, const __fp16 (&color)[4], char *codes);
 
 VkFormatFeatureFlags2 features(VkPhysicalDevice, VkFormat);
 

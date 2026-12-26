@@ -326,6 +326,54 @@ CASE("texture.cpu-regions") {
     }
 }
 
+CASE("texture.cpu-extended-range") {
+    // Codes go in and come out as they were, and shaders see the colours they are for: 510 codes from black, 384, to white.
+    struct Kind {
+        MTLPixelFormat format;
+        bool words, srgb;
+    };
+    static id<MTLComputePipelineState> see = kernel(@R"metal(
+kernel void run(texture2d<float> image [[texture(0)]], device float4 *seen [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    seen[at.y * 32 + at.x] = image.read(at);
+}
+)metal");
+    for (const Kind kind : {Kind{MTLPixelFormatBGR10_XR, false, false}, Kind{MTLPixelFormatBGR10_XR_sRGB, false, true},
+                            Kind{MTLPixelFormatBGRA10_XR, true, false}, Kind{MTLPixelFormatBGRA10_XR_sRGB, true, true}}) {
+        // Every code in each channel, the others somewhere else.
+        const auto codeAt = [](int x, int y, int channel) { return uint32_t(((y * 32 + x) * (channel == 1 ? 7 : 1) + channel * 300) & 1023); };
+        const size_t texel = kind.words ? 8 : 4, row = 32 * texel + 64;
+        std::vector<uint8_t> in(row * 32), out(row * 32);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                const uint32_t red = codeAt(x, y, 0), green = codeAt(x, y, 1), blue = codeAt(x, y, 2), alpha = codeAt(x, y, 3);
+                const uint16_t words[] = {uint16_t(blue << 6), uint16_t(green << 6), uint16_t(red << 6), uint16_t(alpha << 6)};
+                const uint32_t packed = blue | green << 10 | red << 20 | 3u << 30;
+                memcpy(&in[size_t(y) * row + size_t(x) * texel], kind.words ? static_cast<const void *>(words) : &packed, texel);
+            }
+        MTLTextureDescriptor *descriptor = textureDescriptor(kind.format, 32, 32, MTLTextureUsageShaderRead);
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = texture(descriptor);
+        [image replaceRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0 withBytes:in.data() bytesPerRow:row];
+        [image getBytes:out.data() bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0];
+        expect(in == out, @"format %lu gives back other codes", kind.format);
+        id<MTLBuffer> seen = buffer(32 * 32 * 16);
+        dispatch(see, MTLSizeMake(32, 32, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder setTexture:image atIndex:0];
+            [encoder setBuffer:seen offset:0 atIndex:0];
+        });
+        const Color *got = contents<Color>(seen);
+        expectPixels(std::vector<Color>(got, got + 32 * 32), 32, [NSString stringWithFormat:@"format %lu", kind.format], ^Color(int x, int y) {
+            Color want = {0, 0, 0, 1};
+            for (int channel = 0; channel < (kind.words ? 4 : 3); channel++) {
+                float value = (float(codeAt(x, y, channel)) - 384) / 510;
+                if (kind.srgb && channel < 3) value = copysignf(fabsf(value) <= 0.04045f ? fabsf(value) / 12.92f : powf((fabsf(value) + 0.055f) / 1.055f, 2.4f), value);
+                want[size_t(channel)] = value;
+            }
+            return want;
+        }, 0.001f);
+    }
+}
+
 CASE("texture.views") {
     MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatRGBA8Unorm, 16, 16);
     descriptor.textureType = MTLTextureType2DArray;
