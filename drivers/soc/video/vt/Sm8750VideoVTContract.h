@@ -187,14 +187,16 @@ inline bool unwrapDatv(const uint8_t *p,uint32_t n,const uint8_t *&bytes,uint32_
   if (n >= 8 && !memcmp(p,"bplist00",8)) return plistData(p,n,bytes,count);
   bytes=p;count=n;return true;
 }
+// The size of an H.264 or HEVC picture is the parameter sets', whatever the container says; for the others it is part of the configuration.
 inline bool sampleFormat(const vtwire::Atom &fdsc,const codec::Config &cfg) {
   using namespace vtwire; Atom media,codec,dimensions,extensions,dictionary,description,configuration;
   auto le32=[](const uint8_t *p){uint32_t v;memcpy(&v,p,4);return v;};
   const caps::CodecCaps *info = caps::findById(cfg.codec());
   if (!info || !unique(fdsc.body,fdsc.size,cc("mdia"),media) || media.size!=4 || le32(media.body)!=cc("vide") ||
       !unique(fdsc.body,fdsc.size,cc("codc"),codec) || codec.size!=4 || le32(codec.body)!=cfg.format() ||
-      !unique(fdsc.body,fdsc.size,cc("vdim"),dimensions) || dimensions.size!=8 || le32(dimensions.body)!=cfg.s.width || le32(dimensions.body+4)!=cfg.s.height ||
+      !unique(fdsc.body,fdsc.size,cc("vdim"),dimensions) || dimensions.size!=8 ||
       !unique(fdsc.body,fdsc.size,cc("extn"),extensions) || !unique(extensions.body,extensions.size,cc("dict"),dictionary))return false;
+  const uint32_t width=le32(dimensions.body),height=le32(dimensions.body+4);
   Atom protection; bool protectedData=false;
   dictionaryEntry(dictionary.body,dictionary.size,101,"CommonEncryptionProtected",protection,&protectedData);
   dictionaryEntry(dictionary.body,dictionary.size,102,"CommonEncryptionTrackEncryptionBox",protection,&protectedData);
@@ -215,7 +217,7 @@ inline bool sampleFormat(const vtwire::Atom &fdsc,const codec::Config &cfg) {
     if (!unwrapDatv(configuration.body,configuration.size,p,n)) return false;
     codec::Config *incoming = new codec::Config();
     if (!incoming) return false;
-    const bool ok = codec::parseConfig(cfg.format(),p,n,cfg.s.width,cfg.s.height,*incoming) && cfg.same(*incoming);
+    const bool ok = codec::parseConfig(cfg.format(),p,n,width,height,*incoming) && cfg.same(*incoming);
     delete incoming;
     return ok;
   }
@@ -236,7 +238,7 @@ inline bool sampleFormat(const vtwire::Atom &fdsc,const codec::Config &cfg) {
     if (idx == 105 || idx == 109 || idx == 112) continue;
     const uint8_t *p = nullptr; uint32_t n = 0;
     if (unwrapDatv(val.body, val.size, p, n) &&
-        codec::parseConfig(cfg.format(), p, n, cfg.s.width, cfg.s.height, *incoming) &&
+        codec::parseConfig(cfg.format(), p, n, width, height, *incoming) &&
         cfg.same(*incoming)) {
       if (matched) { delete incoming; return false; }
       matched = true;

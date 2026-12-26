@@ -226,8 +226,8 @@ static void hevcContractTests() {
     hevcfixture::Fixture fixture(depth);codec::Config cfg;
     CHECK(codec::parseHevc(fixture.hvcc.data(),uint32_t(fixture.hvcc.size()),cfg));
     std::vector<uint8_t> sample;hevcfixture::append(sample,fixture.slice());
-    for(bool stringKey:{false,true}){
-      auto body=sampleFormatBody(fixture.hvcc,false,false,cc("hvc1"),1920,1080,stringKey);
+    for(uint32_t height:{1080u,1088u})for(bool stringKey:{false,true}){
+      auto body=sampleFormatBody(fixture.hvcc,false,false,cc("hvc1"),1920,height,stringKey);
       Atom fdsc{cc("fdsc"),body.data(),uint32_t(body.size())};CHECK(vtcontract::sampleFormat(fdsc,cfg));
       for(unsigned flags:{0u,1u,2u,3u}){
         auto request=frameRequest(sample,flags,1,0,72,&body);vtcontract::InputReport report;
@@ -236,7 +236,6 @@ static void hevcContractTests() {
     }
     for(auto body:{sampleFormatBody(fixture.hvcc,true,false,cc("hvc1"),1920,1080),
                    sampleFormatBody(fixture.hvcc,false,true,cc("hvc1"),1920,1080),
-                   sampleFormatBody(fixture.hvcc,false,false,cc("hvc1"),1920,1072),
                    sampleFormatBody(fixture.hvcc,false,false,cc("avc1"),1920,1080)}){
       Atom fdsc{cc("fdsc"),body.data(),uint32_t(body.size())};CHECK(!vtcontract::sampleFormat(fdsc,cfg));
       auto request=frameRequest(sample,0,1,0,72,&body);vtcontract::InputReport report;
@@ -247,6 +246,7 @@ static void hevcContractTests() {
     std::vector<uint8_t> extensions;appendAtom(extensions,cc("hvcC"),fixture.hvcc.data(),uint32_t(fixture.hvcc.size()));extensions.resize(extensions.size()+4);
     ImageDescription d;d.codec=cc("hvc1");d.width=1920;d.height=1080;d.extensions=extensions.data();d.extensionsSize=uint32_t(extensions.size());
     codec::Config parsed;vtcontract::FormatReport report;CHECK(vtcontract::format(d,&report,&parsed)&&parsed.same(cfg)&&report.terminalZero);
+    d.height=1088;CHECK(vtcontract::format(d,&report,&parsed)&&parsed.s.height==1080);d.height=1080;
     d.codec=cc("hev1");CHECK(!vtcontract::format(d,&report,&parsed));d.codec=cc("hvc1");
     --d.width;CHECK(!vtcontract::format(d,&report,&parsed));++d.width;
     const auto original=extensions;extensions.insert(extensions.end()-4,original.begin(),original.end()-4);
@@ -377,6 +377,8 @@ static void vp9AndAv1ContractTests() {
       }();
       Atom fdsc{cc("fdsc"), sampleBody.data(), uint32_t(sampleBody.size())};
       CHECK(vtcontract::sampleFormat(fdsc, vp9Cfg));
+      codec::Config smaller; CHECK(codec::parseVp9(vpcc, sizeof vpcc, 1920, 1080, smaller));
+      CHECK(!vtcontract::sampleFormat(fdsc, smaller));
     }
   }
   // AV1 av1C + configOBUs prepend check + OBU walker.
