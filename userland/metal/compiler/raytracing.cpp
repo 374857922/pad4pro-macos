@@ -283,7 +283,8 @@ struct RayTracing {
 
         std::vector<const llvm::Function *> ofTriangles, ofBoxes;
         if (!nir_def_is_const(c.def(firstOfTable())))
-            for (auto &f : t.entry.intersections) (f.ofBoxes ? ofBoxes : ofTriangles).push_back(f.function);
+            for (auto &f : t.entry.intersections)
+                if (f.fromBuffer == functionBuffer) (f.ofBoxes ? ofBoxes : ofTriangles).push_back(f.function);
 
         // Without a function every triangle on the way is a hit and no box is. The GPU decides that alone when it takes all triangles for
         // opaque, which matters only where they are culled by it.

@@ -227,7 +227,7 @@ EntryPoint readEntryPoint(llvm::Module &module) {
             auto *function = definedBy(node);
             auto is = [&](llvm::StringRef what) { return llvm::any_of(node->operands(), [&](auto &operand) { return keyOf(operand) == what; }); };
             if (!function || is("curve")) continue;    // no structure holds curves
-            auto &f = entry.intersections.emplace_back(function, is("bounding_box"));
+            auto &f = entry.intersections.emplace_back(function, is("bounding_box"), is("intersection_function_buffer"));
             readInterface(node, function, f.outputs, f.inputs);
         }
     std::map<uint32_t, const llvm::Function *> named;

@@ -46,10 +46,10 @@ struct Input : Item {
     llvm::Argument *argument;
 };
 
-// What a ray asks about a primitive that it meets. The primitive is a triangle or a box.
+// What a ray asks about a primitive that it meets. The primitive is a triangle or a box, and the function is from a table or a buffer.
 struct IntersectionFunction {
     const llvm::Function *function;
-    bool ofBoxes;
+    bool ofBoxes, fromBuffer;
     std::vector<Input> inputs;
     std::vector<std::optional<Item>> outputs;
 };

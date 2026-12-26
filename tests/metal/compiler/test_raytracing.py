@@ -485,15 +485,21 @@ define { float, i1 } @ball(<3 x float> %o, <3 x float> %d, float %least, float %
 %r = insertvalue { float, i1 } poison, float %t, 0
 %all = insertvalue { float, i1 } %r, i1 %is, 1
 ret { float, i1 } %all }
+define i1 @other(ptr addrspace(2) %data) {
+%word = load i32, ptr addrspace(2) %data
+%r = icmp eq i32 %word, 0
+ret i1 %r }
 """
+    # The other one is for the other way to say which function a geometry has.
     METADATA = """
-!air.intersection = !{!100, !101, !102}
-!100 = !{ptr @even, !{!{!"air.accept_intersection"}}, !{!{i32 0, !"air.primitive_id"}, !{i32 1, !"air.payload"}}, !"air.triangle", !"air.instancing", !"air.triangle_data"}
+!air.intersection = !{!100, !101, !102, !103}
+!100 = !{ptr @even, !{!{!"air.accept_intersection"}}, !{!{i32 0, !"air.primitive_id"}, !{i32 1, !"air.payload"}}, !"air.triangle", !"air.instancing", !"air.triangle_data"TAG}
 !101 = !{ptr @corner, !{!{!"air.accept_intersection"}, !{!"air.continue_search"}}, !{!{i32 0, !"air.barycentric_coord"}, !{i32 1, !"air.distance"},
-!{i32 2, !"air.max_distance"}, !{i32 3, !"air.front_facing"}}, !"air.triangle", !"air.instancing", !"air.triangle_data"}
+!{i32 2, !"air.max_distance"}, !{i32 3, !"air.front_facing"}}, !"air.triangle", !"air.instancing", !"air.triangle_data"TAG}
 !102 = !{ptr @ball, !{!{!"air.distance"}, !{!"air.accept_intersection"}}, !{!{i32 0, !"air.origin"}, !{i32 1, !"air.direction"}, !{i32 2, !"air.min_distance"},
 !{i32 3, !"air.max_distance"}, !{i32 4, !"air.geometry_id"}, !{i32 5, !"air.primitive_id"}, !{i32 6, BALLS}, !{i32 7, !"air.instance_id"}},
-!"air.bounding_box", !"air.instancing", !"air.triangle_data"}
+!"air.bounding_box", !"air.instancing", !"air.triangle_data"TAG}
+!103 = !{ptr @other, !{!{!"air.accept_intersection"}}, !{!{i32 0, WORD}}, !"air.triangle", !"air.instancing", !"air.triangle_data"OF}
 """
 
     def scene(self, rng):
@@ -563,7 +569,9 @@ store i32 0, ptr %calls
         else:
             places = [0, 1, 2, 3, 5 + buffer, *[5] * buffer]
             body += ''.join(f'%r{n if n < 5 else 7} = extractvalue {form} %h, {at}\n' for n, at in enumerate(places)) + '%r5 = load i32, ptr %calls\n%r6 = add i32 0, 0\n'
-        metadata = self.METADATA.replace('BALLS', '!"air.user_data_buffer"' if buffer else '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read"')
+        ways = [('!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read"', ''), ('!"air.user_data_buffer"', ', !"air.intersection_function_buffer"')]
+        metadata = self.METADATA
+        for name, text in zip(['BALLS', 'TAG', 'WORD', 'OF'], ways[buffer] + ways[not buffer]): metadata = metadata.replace(name, text)
         return run(body, declarations, ['i32', 'float', *['i32'] * (5 + buffer)], scene, rays, table=memory.address, metadata=metadata)
 
     def compare(self, scene, rays, got, table, which):
