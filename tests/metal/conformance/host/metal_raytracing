@@ -52,6 +52,7 @@ template <class... Tags> struct intersection_function_table {
 };
 
 struct intersection_function_buffer_arguments {
+    intersection_function_buffer_arguments() = default;    // and no other, so not braces either
     const void *intersection_function_buffer;
     unsigned long intersection_function_buffer_size, intersection_function_stride;
 };
@@ -95,7 +96,7 @@ template <class... Tags> struct intersector : intersection_params {
     result_type intersect(ray, instance_acceleration_structure, uint = 0) const requires among<instancing, Tags...>;
     result_type intersect(ray, instance_acceleration_structure, uint, intersection_function_table<Tags...>) const requires among<instancing, Tags...>;
     template <class T> result_type intersect(ray, instance_acceleration_structure, uint, intersection_function_table<Tags...>, T &) const requires among<instancing, Tags...>;
-    template <class T> result_type intersect(ray, instance_acceleration_structure, uint, intersection_function_buffer_arguments, const void *, T &) const
+    template <class T> result_type intersect(ray, instance_acceleration_structure, intersection_function_buffer_arguments, const void *, T &) const
         requires(among<instancing, Tags...> && among<intersection_function_buffer, Tags...> && among<user_data, Tags...>);
 };
 

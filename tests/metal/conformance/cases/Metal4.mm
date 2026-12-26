@@ -1195,7 +1195,7 @@ kernel void run(primitive_acceleration_structure triangle [[buffer(0)]], instanc
     auto one = intersector<triangle_data>().intersect(along, triangle);
     auto two = intersector<triangle_data, instancing>().intersect(along, scene);
     out[at] = float4(one.type == intersection_type::none ? -1 : one.distance, two.type == intersection_type::none ? -1 : two.distance,
-                     two.type == intersection_type::none ? -1 : two.user_instance_id, two.type == intersection_type::none ? -1 : two.triangle_barycentric_coord.x);
+                     two.type == intersection_type::none ? -1 : float(two.user_instance_id), two.type == intersection_type::none ? -1 : two.triangle_barycentric_coord.x);
 }
 )metal"), @"run"));
     id<MTLBuffer> out = used(buffer(3 * 16));

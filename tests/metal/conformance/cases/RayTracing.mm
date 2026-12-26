@@ -155,6 +155,17 @@ std::vector<Ray> aim(std::mt19937 &rng, size_t count, double at = 3) {
     }
     return rays;
 }
+// Every other one goes through one of these triangles, however few they are.
+std::vector<Ray> aim(std::mt19937 &rng, size_t count, const Cloud &at) {
+    std::vector<Ray> rays = aim(rng, count);
+    for (size_t i = 0; i < count; i += 2) {
+        const Corners &corners = at[rng() % at.size()];
+        const double u = between(rng, 0.1, 0.8), v = between(rng, 0.1, 0.9 - u);
+        const V to = corners[0] + (corners[1] - corners[0]) * u + (corners[2] - corners[0]) * v;
+        for (int c = 0; c < 3; c++) rays[i].direction[c] = float(to[c] - rays[i].origin[c]);
+    }
+    return rays;
+}
 // A turn, a scale for each axis and a move.
 simd_double4x4 placed(std::mt19937 &rng, double least, double most) {
     const simd_double4x4 turn = simd_matrix4x4(simd_quaternion(double(between(rng, 0, 2 * M_PI)), simd_normalize(somewhere(rng, 1))));
@@ -325,8 +336,9 @@ CASE("ray-tracing.triangles", 60) {
     needsRayTracing();
     std::mt19937 rng(1);
     for (size_t count : {1, 7, 5000}) {
-        const Model model = modelOf({cloud(rng, count, count == 5000 ? 0.5 : 6), cloud(rng, 3, 3)});
-        expectModel([NSString stringWithFormat:@"%zu triangles", count], model, aim(rng, 4096));
+        const Cloud most = cloud(rng, count, count == 5000 ? 0.5 : 6);
+        const Model model = modelOf({most, cloud(rng, 3, 3)});
+        expectModel([NSString stringWithFormat:@"%zu triangles", count], model, aim(rng, 4096, most));
     }
 }
 
@@ -398,7 +410,7 @@ CASE("ray-tracing.instances", 90) {
         scene.push_back({&models[rng() % models.size()], placed(rng, 0.1, 0.4), options[rng() % std::size(options)],
                          1u << rng() % 32 | 1u << rng() % 32, uint32_t(rng())});
     id<MTLAccelerationStructure> structure = built(of(scene));
-    const std::vector<Ray> rays = aim(rng, 2048);
+    const std::vector<Ray> rays = aim(rng, 2048, 5.0);
     // The masks are of 32 bits: an instance of bit 3 is not met by a ray of bit 11.
     for (Settings s : {Settings{}, {.mask = 0xff}, {.mask = 0xff00}, {.mask = 0x80000001}, {.cull = 1}, {.cull = 2, .counterclockwise = 1},
                        {.opacityCull = 1}, {.opacityCull = 2}, {.forced = 2}}) {
@@ -574,15 +586,21 @@ CASE("ray-tracing.vertices", 60) {
         {MTLAttributeFormatHalf4, @"half4", 8,
          ^(void *to, simd_float3 at) { const _Float16 x[] = {_Float16(at.x), _Float16(at.y), _Float16(at.z), 7}; memcpy(to, x, 8); }},
         {MTLAttributeFormatShort4Normalized, @"short4Normalized", 8, ^(void *to, simd_float3 at) {
-            const int16_t x[] = {int16_t(at.x * scale * 32767), int16_t(at.y * scale * 32767), int16_t(at.z * scale * 32767), 7};
+            const simd_float3 whole = simd::rint(at * scale * 32767);
+            const int16_t x[] = {int16_t(whole.x), int16_t(whole.y), int16_t(whole.z), 7};
             memcpy(to, x, 8);
         }},
     };
     for (const Format &format : formats) {
+        Cloud held = all;                                                                // as the format has them
+        if (format.format == MTLAttributeFormatShort4Normalized)
+            for (Corners &corners : held)
+                for (V &corner : corners) corner = simd::rint(corner * scale * 32767) / 32767 / scale;
+        const std::vector<MTLPackedFloat3> plain = packed(held);
         id<MTLBuffer> vertices = buffer(format.stride * plain.size());
         for (size_t i = 0; i < plain.size(); i++)
             format.write(contents<char>(vertices) + i * format.stride, simd_make_float3(plain[i].x, plain[i].y, plain[i].z));
-        MTLAccelerationStructureTriangleGeometryDescriptor *geometry = triangles(all);
+        MTLAccelerationStructureTriangleGeometryDescriptor *geometry = triangles(held);
         geometry.vertexBuffer = vertices;
         geometry.vertexFormat = format.format;
         geometry.vertexStride = format.stride;
@@ -592,7 +610,7 @@ CASE("ray-tracing.vertices", 60) {
             geometry.transformationMatrixBuffer = buffer(std::vector<MTLPackedFloat4x3>{back});
         }
         Model model;
-        add(model, all, true);
+        add(model, held, true);
         model.structure = built(of(@[geometry]));
         expectModel(format.name, model, rays);
     }
@@ -1045,8 +1063,11 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
     i.set_base_id(places.first);
     i.set_geometry_multiplier(places.step);
     uint count = 0;
-    intersection_function_buffer_arguments arguments = {handles, 16 * places.stride, places.stride};
-    auto r = i.intersect(made(rays[at]), scene, 0xffffffff, arguments, divisors, count);
+    intersection_function_buffer_arguments arguments;
+    arguments.intersection_function_buffer = handles;
+    arguments.intersection_function_buffer_size = 16 * places.stride;
+    arguments.intersection_function_stride = places.stride;
+    auto r = i.intersect(made(rays[at]), scene, arguments, divisors, count);
     hits[at] = hitOf(r);
     if (hits[at].type) hits[at].instance = r.instance_id, hits[at].user = r.user_instance_id;
     atomic_fetch_add_explicit(&calls, count, memory_order_relaxed);
