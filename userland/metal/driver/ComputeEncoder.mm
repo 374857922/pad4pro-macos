@@ -100,6 +100,11 @@
 }
 
 - (void)setStageInRegion:(MTLRegion)region { _dispatches->setStageInRegion(region); }
+- (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset {
+    AdrenoBuffer *indirect = (AdrenoBuffer *)buffer;
+    _recording->upkeep.retain(indirect);
+    _dispatches->setStageInRegion(indirect->_address + offset, indirect->_memory);
+}
 
 // ---- dispatching
 
@@ -159,7 +164,6 @@
 - (void)insertSplit {}
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled {}
 
-REFUSED(setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset)
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
 

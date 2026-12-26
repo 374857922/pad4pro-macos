@@ -95,6 +95,8 @@ constexpr VkPrimitiveTopology lineLoop = VkPrimitiveTopology(11);        // whic
 void bindIndices(VkCommandBuffer, const Memory &, VkIndexType);
 void drawIndirect(VkCommandBuffer, uint64_t arguments);
 void drawIndexedIndirect(VkCommandBuffer, uint64_t arguments);
+// Has the command processor copy COUNT words, before what follows reads them as arguments. In tile memory it does so for every tile.
+void copyArguments(VkCommandBuffer, uint64_t from, uint64_t to, uint32_t count);
 void copy(VkCommandBuffer, uint64_t from, uint64_t to, uint64_t bytes);
 void copy(VkCommandBuffer, uint64_t from, VkImage to, const VkBufferImageCopy &);
 void copy(VkCommandBuffer, VkImage from, uint64_t to, const VkBufferImageCopy &);

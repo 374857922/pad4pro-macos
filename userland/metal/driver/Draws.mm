@@ -303,6 +303,20 @@ void Draws::drawPatches(NSUInteger start, NSUInteger count, const adreno::Memory
     adreno::bindIndices(_commands, indices, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), 0, uint32_t(baseInstance));
 }
+void Draws::drawPatchesIndirect(const adreno::Memory &indices, uint64_t arguments) {
+    static_assert(sizeof(MTLDrawPatchIndirectArguments) == sizeof(VkDrawIndirectCommand));
+    if (!prepare(patches)) return;
+    readArguments();
+    if (!indices.address) return adreno::drawIndirect(_commands, arguments);
+    // With indices Vulkan's arguments have a base vertex, which is zero, before the base instance.
+    constexpr uint32_t alike = offsetof(VkDrawIndexedIndirectCommand, vertexOffset);
+    const Slice indexed = upkeep.allocate(sizeof(VkDrawIndexedIndirectCommand));
+    memset(indexed.contents, 0, sizeof(VkDrawIndexedIndirectCommand));
+    adreno::copyArguments(_commands, arguments, indexed.address, alike / sizeof(uint32_t));
+    adreno::copyArguments(_commands, arguments + alike, indexed.address + offsetof(VkDrawIndexedIndirectCommand, firstInstance), 1);
+    adreno::bindIndices(_commands, indices, VK_INDEX_TYPE_UINT32);
+    adreno::drawIndexedIndirect(_commands, indexed.address);
+}
 
 // Everything draws of COMMANDS need besides themselves, with the encoder's pipeline or another. They bring their own topology.
 bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *pipeline) {

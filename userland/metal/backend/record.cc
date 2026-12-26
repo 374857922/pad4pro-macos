@@ -80,6 +80,20 @@ void drawIndirect(VkCommandBuffer commands, uint64_t arguments) {
 void drawIndexedIndirect(VkCommandBuffer commands, uint64_t arguments) {
     vkCmdDrawIndexedIndirect(commands, BufferAt(arguments, sizeof(VkDrawIndexedIndirectCommand)), 0, 1, 0);
 }
+void copyArguments(VkCommandBuffer commands, uint64_t from, uint64_t to, uint32_t count) {
+    tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
+    tu_cs *cs = cmd->state.pass ? &cmd->draw_cs : &cmd->cs;
+    if (cmd->state.pass) TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
+    else TU_CALLX(cmd->device, tu_emit_cache_flush)(cmd);
+    for (uint32_t i = 0; i < count; i++) {
+        tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 5);
+        tu_cs_emit(cs, 0);
+        tu_cs_emit_qw(cs, to + 4 * i);
+        tu_cs_emit_qw(cs, from + 4 * i);
+    }
+    tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+}
 void copy(VkCommandBuffer commands, uint64_t from, uint64_t to, uint64_t bytes) {
     const VkBufferCopy region = {0, 0, bytes};
     vkCmdCopyBuffer(commands, BufferAt(from, bytes), BufferAt(to, bytes), 1, &region);

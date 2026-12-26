@@ -2,13 +2,6 @@
 // Methods of AdrenoRenderEncoder for which this GPU has no counterpart. RenderEncoder.mm includes them, as a protocol's methods have to be
 // in the class's own implementation.
 
-// Patches whose arguments the GPU writes; see supportsIndirectTessellation.
-REFUSED(drawPatches:(NSUInteger)controlPoints patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset
-     indirectBuffer:(id<MTLBuffer>)indirect indirectBufferOffset:(NSUInteger)indirectOffset)
-REFUSED(drawIndexedPatches:(NSUInteger)controlPoints patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset
-   controlPointIndexBuffer:(id<MTLBuffer>)indices controlPointIndexBufferOffset:(NSUInteger)indexOffset
-            indirectBuffer:(id<MTLBuffer>)indirect indirectBufferOffset:(NSUInteger)indirectOffset)
-
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
 
 // Tile, object and mesh functions.

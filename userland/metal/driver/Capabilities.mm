@@ -94,8 +94,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)areRasterOrderGroupsSupported { return YES; }
 - (BOOL)supportsMSAADepthResolveFilter { return YES; }
 - (BOOL)supportsMSAAStencilResolveFilter { return YES; }
-- (BOOL)supportsIndirectStageInRegion { return NO; }
 - (BOOL)supportsMemorylessRenderTargets { return YES; }
+- (BOOL)supportsIndirectTessellation { return YES; }
+- (BOOL)supportsIndirectStageInRegion { return YES; }
 
 // The base class asks an Apple GPU's family for each part of Metal 4. Placement sparse resources, tensors, views in pools and attachments
 // that are mapped late are not here.
@@ -137,7 +138,6 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsFunctionPointersFromRender { return YES; }
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
-- (BOOL)supportsIndirectTessellation { return NO; }
 - (BOOL)supportsPerformanceStateAssertion { return NO; }
 - (BOOL)supportsGPUStatistics { return NO; }
 

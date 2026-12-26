@@ -45,6 +45,7 @@ public:
     void drawIndirect(MTLPrimitiveType type, uint64_t arguments);
     void drawIndexedIndirect(MTLPrimitiveType type, const adreno::Memory &indices, MTLIndexType indexType, uint64_t arguments);
     void drawPatches(NSUInteger start, NSUInteger count, const adreno::Memory &indices, NSUInteger instances, NSUInteger baseInstance);
+    void drawPatchesIndirect(const adreno::Memory &indices, uint64_t arguments);
     // False for commands that cannot be executed. The second takes their range from memory.
     bool execute(AdrenoIndirectCommands *commands, NSRange range);
     bool execute(AdrenoIndirectCommands *commands, uint64_t range);

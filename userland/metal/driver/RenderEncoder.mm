@@ -264,6 +264,27 @@ STAGE(Fragment, fragment)
     [self drawPatches:controlPoints patchStart:start patchCount:count patchIndexBuffer:buffer patchIndexBufferOffset:offset
         instanceCount:instances baseInstance:baseInstance];
 }
+- (void)drawPatches:(NSUInteger)controlPoints
+          patchIndexBuffer:(id<MTLBuffer>)buffer
+    patchIndexBufferOffset:(NSUInteger)offset
+            indirectBuffer:(id<MTLBuffer>)indirect
+      indirectBufferOffset:(NSUInteger)indirectOffset {
+    if (buffer) [self readBuffer:(AdrenoBuffer *)buffer by:UnitVertex];
+    [self readBuffer:(AdrenoBuffer *)indirect by:UnitCommand];
+    _draws->drawPatchesIndirect(buffer ? memoryOf((AdrenoBuffer *)buffer, offset) : adreno::Memory{}, indirect.gpuAddress + indirectOffset);
+}
+- (void)drawIndexedPatches:(NSUInteger)controlPoints
+                 patchIndexBuffer:(id<MTLBuffer>)buffer
+           patchIndexBufferOffset:(NSUInteger)offset
+          controlPointIndexBuffer:(id<MTLBuffer>)points
+    controlPointIndexBufferOffset:(NSUInteger)pointOffset
+                   indirectBuffer:(id<MTLBuffer>)indirect
+             indirectBufferOffset:(NSUInteger)indirectOffset {
+    _draws->setControlPointIndices(points.gpuAddress + pointOffset);
+    [self readBuffer:(AdrenoBuffer *)points by:UnitVertex];
+    [self drawPatches:controlPoints patchIndexBuffer:buffer patchIndexBufferOffset:offset
+        indirectBuffer:indirect indirectBufferOffset:indirectOffset];
+}
 
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands
                  indirectBuffer:(id<MTLBuffer>)range

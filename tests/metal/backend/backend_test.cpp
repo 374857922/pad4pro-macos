@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <numeric>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -1176,6 +1177,21 @@ static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
     for (VkPipeline pipeline : pipelines) vkDestroyPipeline(device->handle, pipeline, nullptr);
 }
 
+// The command processor copies arguments, in front of what reads them and once what comes before is done.
+static void argumentsAreCopied(Queue *queue) {
+    const Allocation memory = allocation(256);
+    auto *words = static_cast<uint32_t *>(memory.contents);
+    std::iota(words, words + 6, 100);
+    VkCommandBuffer buffer = commands();
+    copyArguments(buffer, memory.address, memory.address + 128, 6);
+    CHECK(run(queue, buffer));
+    Streams streams([](const Packet &) {});
+    streams.run(fake::jobs.back());
+    CHECK(!memcmp(words, words + 32, 24) && !words[38]);
+    recycle(device, buffer);
+    free(device, memory);
+}
+
 static void stepsHaveAThreadForEveryTexel(Queue *queue) {
     const Allocation rows = allocation(sizeof(CodedRows));
     for (unsigned one = 0; one < unsigned(Step::Count); one++) {
@@ -1433,6 +1449,7 @@ int main(int, char **arguments) {
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
     dispatchesFromMemoryAreLikeOthers(queue);
+    argumentsAreCopied(queue);
     stepsHaveAThreadForEveryTexel(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);

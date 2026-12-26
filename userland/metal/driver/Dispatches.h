@@ -17,6 +17,7 @@ public:
     void setBuffer(AdrenoBuffer *_Nullable buffer, NSUInteger offset, NSUInteger index);
     void setThreadgroupMemory(NSUInteger bytes, NSUInteger index);
     void setStageInRegion(const MTLRegion &region);
+    void setStageInRegion(uint64_t address, AdrenoMemory *_Nullable memory);        // which a dispatch reads when the GPU gets to it
     StageArguments arguments;                          // that Metal 3 sets one by one, until a table is set
     void setTable(const StageArguments &table) { _arguments.set(table); }
 
@@ -33,7 +34,10 @@ public:
 
 private:
     void dispatch(const adreno::Dispatch &asked, AdrenoMemory *_Nullable indirect);
-    void order(const shader::Arguments &used, AdrenoMemory *_Nullable indirect);
+    void refreshCopies(const shader::Arguments &used);
+    void copyRegion(uint64_t to);
+    void order(const shader::Arguments &used, bool fromMemory, AdrenoMemory *_Nullable indirect);
+    void bindForCommands(const StageInterface &kernel, bool inheritsPipeline);
     bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoMemory *_Nullable range,
                           const shader::KernelPipeline *_Nullable *_Nonnull pipeline);
     void push(uint32_t offset, uint64_t address);
@@ -48,6 +52,8 @@ private:
     BoundArguments _arguments{arguments};
     uint32_t _threadgroupBytes[31] = {};
     shader::Grid _grid = {};                           // that the last record holds
+    uint64_t _region = 0;                              // where its region is instead, or zero
+    AdrenoMemory *__unsafe_unretained _Nullable _regionMemory = nil;
     Accesses _indirect;                                // what the client says its dispatches use
 };
 

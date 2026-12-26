@@ -414,6 +414,36 @@ kernel void run(In in [[stage_in]], device float4 *out [[buffer(2)]], uint2 at [
                     region.origin.y, text(got), text(want));
         }
     }
+
+    // The same from the GPU, which gives each of two dispatches another region in one place.
+    id<MTLComputePipelineState> says = kernel(@R"metal(
+kernel void run(device uint *region [[buffer(0)]], constant uint *wanted [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    region[at] = wanted[at];
+}
+)metal");
+    const std::vector<uint32_t> regions = {5, 1, 0, 2, 6, 1, 1, 3, 0, 8, 1, 1};
+    id<MTLBuffer> region = buffer(32, MTLResourceStorageModePrivate), wanted = buffer(regions), out = buffer(2 * 64 * 16);
+    compute(^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setStageInRegionWithIndirectBuffer:region indirectBufferOffset:8];
+        for (NSUInteger i = 0; i < 2; i++) {
+            [encoder setComputePipelineState:says];
+            [encoder setBuffer:region offset:8 atIndex:0];
+            [encoder setBuffer:wanted offset:i * 24 atIndex:1];
+            [encoder dispatchThreads:MTLSizeMake(6, 1, 1) threadsPerThreadgroup:MTLSizeMake(6, 1, 1)];
+            [encoder setComputePipelineState:state];
+            [encoder setBuffer:first offset:0 atIndex:0];
+            [encoder setBuffer:second offset:0 atIndex:1];
+            [encoder setBuffer:out offset:i * 64 * 16 atIndex:2];
+            [encoder dispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+        }
+    });
+    for (size_t i = 0; i < 128; i++) {
+        const uint32_t *in = &regions[i / 64 * 6];
+        const size_t x = in[0] + std::min(i % 8, size_t(in[3]) - 1), y = in[1] + std::min(i % 64 / 8, size_t(in[4]) - 1);
+        const Color got = contents<Color>(out)[i], want = {across[x * 2] / 65535.f, across[x * 2 + 1] / 65535.f, float(down[y]), 1};
+        require(near(got, want, 1e-6f), @"thread (%zu, %zu) of the GPU's region %zu is given %@, not %@", i % 8, i % 64 / 8, i / 64,
+                text(got), text(want));
+    }
 }
 
 CASE("compute.required-and-largest-threadgroups") {
