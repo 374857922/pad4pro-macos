@@ -37,6 +37,11 @@ inline bool isMatrix(const llvm::Type *t) {
 
 enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, Resources = 8 };
 
+// An integer that is known, though the front end left it to functions without arguments.
+std::optional<uint64_t> constantOf(const llvm::Value *);
+
+uint64_t tensorBytes(unsigned rank);                   // of the description of a tensor in private memory
+
 // So many words of a stage's argument record, more bytes past offset.
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
 
@@ -132,6 +137,7 @@ private:
     nir_constant *initializer(const llvm::Constant *);
     void repeat(unsigned count, llvm::function_ref<void(nir_def *)>);
     void lowerMemory();
+    const glsl_type *sizedByFunction(const llvm::Value *bytes);            // tensor.cpp: only descriptions of tensors are
     bool readTable(nir_builder *, nir_intrinsic_instr *);
 
     // stage_io.cpp

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Buffer.h"
 #import "Heap.h"
+#import "Tensor.h"
 #import "Texture.h"
 
 @implementation AdrenoBuffer
@@ -86,6 +87,10 @@
     return [self newTextureWithDescriptor:descriptor offset:offset bytesPerRow:bytesPerRow];      // of one image
 }
 
+- (id<MTLTensor>)newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor offset:(NSUInteger)offset error:(NSError **)error {
+    return [[AdrenoTensor alloc] initWithDevice:_device descriptor:descriptor buffer:self offset:offset error:error];
+}
+
 - (void)addDebugMarker:(NSString *)marker range:(NSRange)range {}
 - (void)removeAllDebugMarkers {}
 
@@ -94,6 +99,5 @@
 - (MTLBufferSparseTier)sparseBufferTier { return MTLBufferSparseTierNone; }
 
 REFUSED_OBJECT(newTiledTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow)
-REFUSED_OBJECT(newTensorWithDescriptor:(id)descriptor offset:(NSUInteger)offset error:(NSError **)error)
 
 @end

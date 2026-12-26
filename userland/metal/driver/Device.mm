@@ -383,7 +383,6 @@ void startThread(const char *name, std::function<void()> run) {
         return nil;                                                                                                                   \
     }
 NOT_SUPPORTED(@"archives of pipelines", newArchiveWithURL:(NSURL *)url)
-NOT_SUPPORTED(@"tensors", newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor)
 NOT_SUPPORTED(@"tensors", newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor attachments:(id)attachments)
 - (MTLSizeAndAlign)tensorSizeAndAlignWithDescriptor:(MTLTensorDescriptor *)descriptor { return {}; }
 REFUSED_OBJECT(newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options placementSparsePageSize:(MTLSparsePageSize)page)

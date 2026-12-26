@@ -129,6 +129,7 @@ static AdrenoMemory *memoryOf(id<MTLDrawable> drawable) {
 }
 - (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained [])commandBuffers count:(NSUInteger)count options:(MTL4CommitOptions *)options {
     AdrenoCommit *commit = [AdrenoCommit new];
+    std::lock_guard lock(_lock);                       // Metal hands networks to its queue here, which has to keep this one's order
     commit->_feedback = [self preCommit:commandBuffers count:count options:options];
     commit->_feedbackQueue = _feedbackQueue;
     std::vector<std::unique_ptr<Recorded>> all;
@@ -136,7 +137,6 @@ static AdrenoMemory *memoryOf(id<MTLDrawable> drawable) {
     recordOpenPasses(all);
     for (const auto &one : all) commit->_recordings.push_back(std::move(one->recording));
     if (all.empty()) commit->_recordings.push_back(std::make_unique<Recording>(_device));      // whose end the feedback still tells
-    std::lock_guard lock(_lock);
     [self submit:commit];
 }
 

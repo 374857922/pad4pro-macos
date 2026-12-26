@@ -84,6 +84,16 @@ struct TessellationFactors {
     uint64_t controlPointIndices;  // of drawIndexedPatches: an address
 };
 
+// What the resource ID of a tensor is the address of, and an index of a buffer has in the record. It never changes. Dimension zero is the
+// one whose elements lie side by side: groupBytes hold 1 << groupLog2 of them.
+constexpr uint32_t mostDimensions = 16;
+struct Tensor {
+    uint64_t address;
+    uint32_t groupBytes, groupLog2;
+    uint32_t extent[mostDimensions], stride[mostDimensions];               // in elements
+    uint32_t pitch[mostDimensions];                                        // the stride in bytes, but for dimension zero
+};
+
 struct Region {                    // of stage-in; a size of zero bounds nothing
     uint32_t origin[3], size[3];
 };

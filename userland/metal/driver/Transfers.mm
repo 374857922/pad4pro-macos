@@ -73,9 +73,13 @@ void Transfers::order(AdrenoResource *source, AdrenoResource *destination) {
 // ---- buffers
 
 void Transfers::copy(AdrenoBuffer *source, NSUInteger sourceOffset, AdrenoBuffer *destination, NSUInteger destinationOffset, NSUInteger bytes) {
-    if (!bytes) return;
+    const VkBufferCopy region = {sourceOffset, destinationOffset, bytes};
+    if (bytes) copy(source, destination, {&region, 1});
+}
+void Transfers::copy(AdrenoBuffer *source, AdrenoBuffer *destination, std::span<const VkBufferCopy> regions) {
     order(source, destination);
-    adreno::copy(_recording.commands(), source->_address + sourceOffset, destination->_address + destinationOffset, bytes);
+    for (const auto &[from, to, bytes] : regions)
+        adreno::copy(_recording.commands(), source->_address + from, destination->_address + to, bytes);
 }
 
 // Writes copies of PATTERN: the GPU fills whole words, and has the rest copied.

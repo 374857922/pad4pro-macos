@@ -2,6 +2,7 @@
 #import "ComputeEncoder4.h"
 #import "../Dispatches.h"
 #import "../Events.h"
+#import "../Tensor.h"
 #import "../Transfers.h"
 #import "ArgumentTable.h"
 #import "CounterHeap.h"

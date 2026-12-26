@@ -50,6 +50,24 @@ uint32_t mathControl(const llvm::Instruction &instruction) {
 
 }  // namespace
 
+std::optional<uint64_t> constantOf(const llvm::Value *v) {
+    if (auto *c = dyn_cast<llvm::ConstantInt>(v)) return c->getZExtValue();
+    if (auto *cast = dyn_cast<llvm::CastInst>(v); cast && cast->isIntegerCast() && !isa<llvm::SExtInst>(cast)) {
+        auto x = constantOf(cast->getOperand(0));
+        if (x) *x &= llvm::maskTrailingOnes<uint64_t>(v->getType()->getIntegerBitWidth());
+        return x;
+    }
+    auto *call = dyn_cast<llvm::CallInst>(v);
+    auto *f = call ? call->getCalledFunction() : nullptr;
+    if (!f) return std::nullopt;
+    if (f->getName() == "air.get_descriptor_size_tensor") {
+        const auto rank = constantOf(call->getArgOperand(0));
+        return rank ? std::optional(tensorBytes(*rank)) : std::nullopt;
+    }
+    auto *returned = f->size() == 1 ? dyn_cast<llvm::ReturnInst>(f->front().getTerminator()) : nullptr;
+    return returned && returned->getReturnValue() ? constantOf(returned->getReturnValue()) : std::nullopt;
+}
+
 Translator::Translator(const EntryPoint &entry, const llvm::Module &module, const shader::CompileKey &key, const nir_shader_compiler_options *options)
     : entry(entry), key(key), layout(module.getDataLayout()), module(module) {
     static constexpr mesa_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_COMPUTE};
@@ -463,10 +481,9 @@ Value Translator::emit(const llvm::Instruction &i) {
     }
     case I::Alloca: {
         auto &a = cast<llvm::AllocaInst>(i);
-        if (!isa<llvm::ConstantInt>(a.getArraySize())) throw Refusal("Private arrays of a variable size are not supported");
-        uint64_t count = cast<llvm::ConstantInt>(a.getArraySize())->getZExtValue();
-        auto *g = stored(a.getAllocatedType());
-        if (count != 1) g = glsl_array_type(g, count, layout.getTypeAllocSize(a.getAllocatedType()));
+        auto *count = dyn_cast<llvm::ConstantInt>(a.getArraySize());
+        auto *g = count ? stored(a.getAllocatedType()) : sizedByFunction(a.getArraySize());
+        if (count && !count->isOne()) g = glsl_array_type(g, count->getZExtValue(), layout.getTypeAllocSize(a.getAllocatedType()));
         return {&nir_build_deref_var(&b, nir_local_variable_create(impl, g, "private"))->def};
     }
     case I::GetElementPtr: return {address(cast<llvm::GEPOperator>(i))};

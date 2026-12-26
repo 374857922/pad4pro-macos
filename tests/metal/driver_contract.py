@@ -29,6 +29,7 @@ OBJECTS = {
     'AdrenoBlitEncoder': ('_MTLCommandEncoder', 'MTLBlitCommandEncoderSPI'),
     'AdrenoBuffer': ('_MTLResource', 'MTLBufferSPI'),
     'AdrenoTexture': ('_MTLResource', 'MTLTextureSPI'),
+    'AdrenoTensor': ('_MTLResource', 'MTLTensorSPI'),
     'AdrenoHeap': ('_MTLHeap', 'MTLHeapSPI'),
     'AdrenoSampler': ('_MTLSamplerState', 'MTLSamplerStateSPI'),
     'AdrenoDepthStencil': ('_MTLDepthStencilState', 'MTLDepthStencilStateSPI'),
@@ -50,6 +51,7 @@ OBJECTS = {
     'AdrenoCommandBuffer4': ('_MTL4CommandBuffer', 'MTL4CommandBufferSPI'),
     'AdrenoRenderEncoder4': ('_MTL4RenderCommandEncoder', 'MTL4RenderCommandEncoderSPI'),
     'AdrenoComputeEncoder4': ('_MTL4ComputeCommandEncoder', 'MTL4ComputeCommandEncoderSPI'),
+    'AdrenoNetworkEncoder4': ('_MTL4MachineLearningCommandEncoder', 'MTL4MachineLearningCommandEncoder'),
     'AdrenoArgumentTable': ('_MTL4ArgumentTable', 'MTL4ArgumentTableSPI'),
     'AdrenoCounterHeap': ('NSObject', 'MTL4CounterHeap'),
     'AdrenoTextureViewPool': ('_MTLTextureViewPool', 'MTLTextureViewPoolSPI'),
@@ -121,7 +123,7 @@ SENT = {
     'MTLCounterSetInternal': 'initWithName:description:counters:',
     **dict.fromkeys((f'MTL{kind}PassSampleBufferAttachmentDescriptorArrayInternal' for kind in ('Blit', 'Compute', 'Render')), '_descriptorAtIndex:'),
 }
-PARENTS = {**dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoIndirectCommands'), 'AdrenoResource'), 'AdrenoFunctionTable': 'AdrenoBuffer'}
+PARENTS = {**dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoTensor', 'AdrenoIndirectCommands'), 'AdrenoResource'), 'AdrenoFunctionTable': 'AdrenoBuffer'}
 SUBCLASSES = {'AdrenoCompiler': 'MTLCompiler'}
 
 

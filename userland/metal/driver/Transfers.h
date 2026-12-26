@@ -4,6 +4,8 @@
 #import "Buffer.h"
 #import "Texture.h"
 
+#include <span>
+
 NS_ASSUME_NONNULL_BEGIN
 
 @class AdrenoCounterSampleBuffer, AdrenoIndirectCommands;
@@ -25,6 +27,7 @@ public:
     };
 
     void copy(AdrenoBuffer *source, NSUInteger sourceOffset, AdrenoBuffer *destination, NSUInteger destinationOffset, NSUInteger bytes);
+    void copy(AdrenoBuffer *source, AdrenoBuffer *destination, std::span<const VkBufferCopy> regions);
     void fill(AdrenoBuffer *buffer, NSRange range, uint32_t pattern);
     void generateMipmaps(AdrenoTexture *texture);
     // False for what cannot be copied.

@@ -20,7 +20,7 @@ namespace {
 const glsl_type *vector(glsl_base_type base, unsigned lanes) { return glsl_vector_type(base, lanes); }
 
 bool isResource(llvm::StringRef kind) {
-    return kind == "buffer" || kind == "indirect_buffer" || kind == "visible_function_table" || kind == "texture" || kind == "sampler";
+    return kind == "buffer" || kind == "indirect_buffer" || kind == "visible_function_table" || kind == "tensor" || kind == "texture" || kind == "sampler";
 }
 
 // BGR10_XR, see shader::ColorCode.

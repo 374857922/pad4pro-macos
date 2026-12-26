@@ -13,8 +13,7 @@ namespace compiler {
 using llvm::dyn_cast, llvm::isa, llvm::StringRef;
 
 std::optional<uint64_t> Call::constant(unsigned i) const {
-    auto *c = i < count() ? dyn_cast<llvm::ConstantInt>(operand(i)) : nullptr;
-    return c ? std::optional(c->getZExtValue()) : std::nullopt;
+    return i < count() && operand(i)->getType()->isIntegerTy() ? constantOf(operand(i)) : std::nullopt;
 }
 
 uint64_t Call::immediate(unsigned i) const {
@@ -444,8 +443,8 @@ Value fillMemory(const Call &c) {
 Value nothing(const Call &) { return {}; }
 Value first(const Call &c) { return c.t.get(c.operand(0)); }
 Value zeroOf(const Call &c) { return c.t.zero(c.call.getType()); }
-Value isNullTexture(const Call &c) { return {nir_ieq_imm(c.b(), c.t.heapSlot(c.operand(0)), 0)}; }
 Value isZero(const Call &c) { return {nir_ieq_imm(c.b(), c.def(0), 0)}; }
+Value isNullTexture(const Call &c) { return {nir_ieq_imm(c.b(), c.t.heapSlot(c.operand(0)), 0)}; }
 Value discard(const Call &c) { return nir_demote(c.b()), Value{}; }
 
 Value reverseBits(const Call &c) {
@@ -637,6 +636,9 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"set_visible_function_table_intersection_function_table", setTableBuffer},
         {"get_unique_identifier_visible_function_table", first}, {"get_unique_identifier_intersection_function_table", first},
 
+        // tensors
+        {"is_null_global_tensor", isZero}, {"get_null_global_tensor", zeroOf},
+
         // fragments
         {"discard_fragment", discard}, {"get_num_samples", [](const Call &c) -> Value { return {c.t.fit(nir_imm_int(c.b(), std::max<unsigned>(c.t.key.samples, 1)), c.call.getType())}; }},
 
@@ -666,7 +668,9 @@ constexpr std::pair<const char *, Emit> prefixes[] = {
     {"store.system_coherent", coherentStore}, {"get_null_texture", zeroOf}, {"get_null_depth", zeroOf}, {"is_null_texture", isNullTexture}, {"is_null_depth", isNullTexture},
     {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"gather_", emitTexture},
     {"atomic_", emitTexture}, {"calculate_", emitTexture}, {"get_width_", emitTexture}, {"get_height_", emitTexture}, {"get_depth_", emitTexture},
-    {"get_array_size_", emitTexture}, {"get_num_mip_levels_", emitTexture}, {"get_num_samples_", emitTexture}};
+    {"get_array_size_", emitTexture}, {"get_num_mip_levels_", emitTexture}, {"get_num_samples_", emitTexture}, {"get_descriptor_size_tensor", emitTensor},
+    {"get_unique_identifier_global_tensor", emitTensor}, {"get_extent_", emitTensor}, {"get_stride_", emitTensor}, {"get_data_pointer_", emitTensor},
+    {"init_strided_private_tensor", emitTensor}, {"slice_private_tensor_", emitTensor}};
 
 // clamp.v3f32 -> clamp; a type is a letter p, v, i, f or bf and digits, with the pointee after a pointer's.
 std::string withoutTypes(StringRef name) {

@@ -28,6 +28,9 @@ nir_def *convertFloat(nir_builder *, nir_def *, const llvm::Type *from, const ll
 // texture.cpp
 Value emitTexture(const Call &);
 
+// tensor.cpp
+Value emitTensor(const Call &);
+
 // matrix.cpp
 Value loadMatrix(const Call &);
 Value storeMatrix(const Call &);

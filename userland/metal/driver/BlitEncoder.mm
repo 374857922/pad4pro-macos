@@ -2,6 +2,7 @@
 #import "BlitEncoder.h"
 #import "Events.h"
 #import "IndirectCommands.h"
+#import "Tensor.h"
 #import "Transfers.h"
 
 #include <memory>
@@ -91,6 +92,5 @@ REFUSED(fillTexture:(id<MTLTexture>)texture level:(NSUInteger)level slice:(NSUIn
 REFUSED(fillTexture:(id<MTLTexture>)texture level:(NSUInteger)level slice:(NSUInteger)slice region:(MTLRegion)region color:(MTLClearColor)color
         pixelFormat:(MTLPixelFormat)format)
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
-REFUSED(copyFromTensor:(id)source sourceSlice:(MTLTensorSlice)sourceSlice toTensor:(id)destination destinationSlice:(MTLTensorSlice)destinationSlice)
 
 @end

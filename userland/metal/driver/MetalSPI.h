@@ -34,9 +34,12 @@ extern "C" uint8_t _MTLCompilePerformanceStatisticsEnabled(void);
 @end
 @protocol MTLIntersectionFunctionTableSPI <MTLIntersectionFunctionTable>
 @end
+@protocol MTLTensorSPI <MTLTensor>
+@end
 @protocol MTL4CommandQueueSPI <MTL4CommandQueue>
 @end
 @protocol MTL4CommandBufferSPI <MTL4CommandBuffer>
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value;
 @end
 @protocol MTL4CommandAllocatorSPI <MTL4CommandAllocator>
 @end
@@ -114,7 +117,7 @@ typedef struct {
 // ---- commands
 
 typedef struct {
-    __unsafe_unretained id origin, dimensions;
+    MTLTensorExtents *__unsafe_unretained origin, *__unsafe_unretained dimensions;
 } MTLTensorSlice;
 
 @interface _MTLCommandQueue : _MTLObjectWithLabel <MTLCommandQueue>
@@ -167,6 +170,15 @@ typedef struct {
 // ---- resources
 
 @interface _MTLResource : _MTLObjectWithLabel <MTLResource>
+@end
+
+@interface MTLTensorAuxiliaryPlaneDescriptorMap : NSObject
+@property (nonatomic, readonly) BOOL isEmpty;
+@end
+@interface MTLTensorDescriptor (SPI)
+@property (nonatomic, readonly, nullable) MTLTensorAuxiliaryPlaneDescriptorMap *auxiliaryPlanes;
+- (BOOL)validateWithDevice:(id<MTLDevice>)device error:(NSError **)error;
+- (BOOL)validateWithBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset error:(NSError **)error;
 @end
 
 @interface _MTLHeap : _MTLObjectWithLabel <MTLHeap>
@@ -316,6 +328,7 @@ typedef union {
 @interface _MTL4CommandBuffer : _MTLObjectWithLabel <MTL4CommandBuffer>
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device;
 - (id<MTL4CommandAllocator>)commandAllocator;
+- (void)clearMLCommandEncoderList;
 @end
 
 @interface _MTL4CommandEncoder : _MTLObjectWithLabel <MTL4CommandEncoder>
@@ -325,6 +338,14 @@ typedef union {
 @interface _MTL4RenderCommandEncoder : _MTL4CommandEncoder
 @end
 @interface _MTL4ComputeCommandEncoder : _MTL4CommandEncoder
+@end
+
+// The first network waits for the event's start value, and each signals the next one. The last signals the end value, which grows with them.
+@interface _MTL4MachineLearningCommandEncoder : _MTL4CommandEncoder <MTL4MachineLearningCommandEncoder>
+- (nullable instancetype)initWithCommandBuffer:(id<MTL4CommandBuffer>)commandBuffer allocator:(id<MTL4CommandAllocator>)allocator;
+- (id<MTLSharedEvent>)event;
+- (uint64_t)startEventValue;
+- (uint64_t)endEventValue;
 @end
 
 @interface _MTL4ArgumentTable : _MTLObjectWithLabel <MTL4ArgumentTable>
