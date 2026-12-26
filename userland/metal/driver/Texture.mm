@@ -726,10 +726,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (BOOL)isDrawable { return self.iosurface != nil; }
 - (BOOL)isFramebufferOnly { return _shape.usage == MTLTextureUsageRenderTarget; }
 
-- (MTLResourceID)gpuResourceID {
-    if (_codes) logRefusal([NSString stringWithFormat:@"pixel format %lu in an argument buffer", _shape.pixelFormat]);
-    return {_slot};
-}
+- (MTLResourceID)gpuResourceID { return _codes || _copied ? [_device resourceIDOfSpecial:self] : MTLResourceID{_slot}; }
 - (NSUInteger)gpuHandle { return self.gpuResourceID._impl; }
 - (uint32_t)swizzleKey {
     return uint32_t(_shape.swizzle.red) | _shape.swizzle.green << 8 | _shape.swizzle.blue << 16 | uint32_t(_shape.swizzle.alpha) << 24;

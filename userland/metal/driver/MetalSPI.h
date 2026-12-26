@@ -25,6 +25,20 @@ extern "C" uint32_t IOSurfaceGetCompressionTypeOfPlane(IOSurfaceRef surface, siz
 @end
 @protocol MTLHeapSPI <MTLHeap>
 @end
+@protocol MTL4CommandQueueSPI <MTL4CommandQueue>
+@end
+@protocol MTL4CommandBufferSPI <MTL4CommandBuffer>
+@end
+@protocol MTL4CommandAllocatorSPI <MTL4CommandAllocator>
+@end
+@protocol MTL4RenderCommandEncoderSPI <MTL4RenderCommandEncoder>
+@end
+@protocol MTL4ComputeCommandEncoderSPI <MTL4ComputeCommandEncoder>
+@end
+@protocol MTL4ArgumentTableSPI <MTL4ArgumentTable>
+@end
+@protocol MTL4CompilerSPI <MTL4Compiler>
+@end
 
 @interface _MTLObjectWithLabel : NSObject
 @property (nullable, copy, atomic) NSString *label;
@@ -204,6 +218,59 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @interface _MTLIndirectRenderCommand : NSObject <MTLIndirectRenderCommand>
 @end
 @interface _MTLIndirectComputeCommand : NSObject <MTLIndirectComputeCommand>
+@end
+
+// ---- Metal 4
+
+// Where a profiler wants its samples; all that is known of it is its size.
+typedef union {
+    struct { uint32_t first : 8, second : 24, third; uint64_t fourth, fifth; } one, other;
+} MTL4SampledProgram;
+
+@interface _MTL4CommitFeedback : NSObject <MTL4CommitFeedback>
+- (void)commandBufferComplete:(uint64_t)start completionTime:(uint64_t)end error:(nullable NSError *)error executeHandlers:(BOOL)execute;
+@end
+
+@interface _MTL4CommandQueue : _MTLObjectWithLabel <MTL4CommandQueue>
+- (nullable instancetype)initWithDescriptor:(MTL4CommandQueueDescriptor *)descriptor device:(id<MTLDevice>)device;
+// Null when nobody wants to know how the commit goes.
+- (nullable _MTL4CommitFeedback *)preCommit:(const id<MTL4CommandBuffer> _Nonnull __unsafe_unretained *_Nonnull)commandBuffers
+                                      count:(NSUInteger)count
+                                    options:(nullable MTL4CommitOptions *)options NS_RETURNS_RETAINED;
+@end
+
+@interface _MTL4CommandAllocator : _MTLObjectWithLabel <MTL4CommandAllocator>
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTL4CommandAllocatorDescriptor *)descriptor;
+@end
+
+@interface _MTL4CommandBuffer : _MTLObjectWithLabel <MTL4CommandBuffer>
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device;
+- (id<MTL4CommandAllocator>)commandAllocator;
+@end
+
+@interface _MTL4CommandEncoder : _MTLObjectWithLabel <MTL4CommandEncoder>
+- (nullable instancetype)initWithCommandAllocator:(id<MTL4CommandAllocator>)allocator;
+- (void)setCommandBuffer:(id<MTL4CommandBuffer>)commandBuffer;
+@end
+@interface _MTL4RenderCommandEncoder : _MTL4CommandEncoder
+@end
+@interface _MTL4ComputeCommandEncoder : _MTL4CommandEncoder
+@end
+
+@interface _MTL4ArgumentTable : _MTLObjectWithLabel <MTL4ArgumentTable>
+- (nullable instancetype)initWithDescriptor:(MTL4ArgumentTableDescriptor *)descriptor device:(id<MTLDevice>)device;
+@end
+
+@interface _MTL4Compiler : _MTLObjectWithLabel <MTL4Compiler>
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTL4CompilerDescriptor *)descriptor;
+@end
+
+// A client waits for the block, which it neither copies nor retains, and for the word that no handler is left to run.
+@interface _MTL4DispatchBlockCompilerTask : NSObject <MTL4CompilerTask>
+- (nullable instancetype)initWithCompiler:(id<MTL4Compiler>)compiler;
+- (void)setStatus:(MTL4CompilerTaskStatus)status;
+- (void)setBlock:(NS_RELEASES_ARGUMENT id)block;
+- (void)setHasNoPendingCompletionHandlers;
 @end
 
 NS_ASSUME_NONNULL_END

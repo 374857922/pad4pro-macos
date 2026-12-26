@@ -161,6 +161,8 @@ bool wait(Device *, const Event *, uint64_t value, uint64_t deadline);  // the s
 constexpr size_t mostWaitPoints = 255;                 // that one call to the kernel can name
 bool waitAny(Device *, std::span<const EventPoint>);   // sleeps at once, until one is reached; false when the GPU is lost
 uint64_t hostTime(const Device *, uint64_t timestamp);                  // as mach_absolute_time
+uint64_t gpuTime(const Device *, uint64_t hostTime);                    // the timestamp of then
+constexpr uint64_t timestampsPerSecond = 19200000;
 bool lost(const Device *);
 
 // ---- windows of OpenGL, which the window server's library opens in this process: GpuWindow in gpu_abi.h

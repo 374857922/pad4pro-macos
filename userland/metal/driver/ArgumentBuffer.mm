@@ -177,7 +177,11 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger[])offsets withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location + i];
 }
-- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index { [self write:texture.gpuResourceID._impl atIndex:index]; }
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
+    if (texture && ((AdrenoTexture *)texture)->_codes)
+        logRefusal([NSString stringWithFormat:@"pixel format %lu in an argument buffer", texture.pixelFormat]);
+    [self write:texture.gpuResourceID._impl atIndex:index];
+}
 - (void)setTextures:(const id<MTLTexture> __unsafe_unretained [])textures withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setTexture:textures[i] atIndex:range.location + i];
 }

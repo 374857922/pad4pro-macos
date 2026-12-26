@@ -9,7 +9,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class AdrenoBuffer, AdrenoMemory;
+@class AdrenoBuffer, AdrenoMemory, AdrenoTexture;
 class Submissions;
 
 // The one Metal device of a process.
@@ -29,6 +29,10 @@ class Submissions;
 @property (nonatomic, readonly) AdrenoMemory *noMemory;
 - (nullable AdrenoMemory *)takeMemoryless:(MTLSizeAndAlign)size;
 - (void)giveMemoryless:(AdrenoMemory *)memory;
+
+// A texture that is a copy or holds codes takes an encoder more than its slot. Its ID says so, and finds it for as long as it lives.
+- (MTLResourceID)resourceIDOfSpecial:(AdrenoTexture *)texture;
+- (nullable AdrenoTexture *)specialTextureAt:(MTLResourceID)resource;   // null for any other
 
 // What the unfinished work of the device's queues uses.
 - (void)add:(const std::shared_ptr<Submissions> &)queue;

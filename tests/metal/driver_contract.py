@@ -42,6 +42,14 @@ OBJECTS = {
     # Their SPI reads a command back, which only debuggers do.
     'AdrenoIndirectRenderCommand': ('_MTLIndirectRenderCommand', 'MTLIndirectRenderCommand'),
     'AdrenoIndirectComputeCommand': ('_MTLIndirectComputeCommand', 'MTLIndirectComputeCommand'),
+    'AdrenoQueue4': ('_MTL4CommandQueue', 'MTL4CommandQueueSPI'),
+    'AdrenoCommandAllocator': ('_MTL4CommandAllocator', 'MTL4CommandAllocatorSPI'),
+    'AdrenoCommandBuffer4': ('_MTL4CommandBuffer', 'MTL4CommandBufferSPI'),
+    'AdrenoRenderEncoder4': ('_MTL4RenderCommandEncoder', 'MTL4RenderCommandEncoderSPI'),
+    'AdrenoComputeEncoder4': ('_MTL4ComputeCommandEncoder', 'MTL4ComputeCommandEncoderSPI'),
+    'AdrenoArgumentTable': ('_MTL4ArgumentTable', 'MTL4ArgumentTableSPI'),
+    'AdrenoCounterHeap': ('NSObject', 'MTL4CounterHeap'),
+    'AdrenoCompiler4': ('_MTL4Compiler', 'MTL4CompilerSPI'),
 }
 # Optional methods that are left out. A client that asks respondsToSelector: takes its other way, which a refusal would keep it from, and
 # no framework of the desktop sends one of these to a driver's object without asking: only wrappers, which pass on what they are sent.
@@ -94,6 +102,11 @@ UNANSWERED = {
     'AdrenoHeap': 'detachBacking replaceBackingWithRanges:readOnly:',
     'AdrenoResidencySet': 'currentGeneration expiredGeneration generationForAllocation: setCurrentGeneration: setExpiredGeneration:',
     'AdrenoIndirectCommands': 'gpuAddress resourceIndex',
+}
+# What the base class only raises for although no protocol names it.
+UNNAMED = {
+    'AdrenoQueue4': 'commitBlock:',
+    'AdrenoCommandBuffer4': 'encodeSignalEvent:value: encodeWaitForEvent:value: encodeWaitForEvent:value:timeout:',
 }
 PARENTS = dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoIndirectCommands'), 'AdrenoResource')
 
@@ -173,7 +186,7 @@ def coverage(contract, driver, listing):
         unanswered = set(UNANSWERED.get(owner, '').split())
         problems += [f'{owner}: {selector} need not be in UNANSWERED' for selector in sorted(unanswered - optional.keys() | unanswered & own.keys())]
         counts = Counter()
-        for selector in sorted({**required, **optional}):
+        for selector in sorted({*required, *optional, *UNNAMED.get(owner, '').split()}):
             if selector in own:
                 kind = 'refused' if own[selector] else 'implemented'
             elif selector in inherited and not contract.raises(inherited[selector][1]):

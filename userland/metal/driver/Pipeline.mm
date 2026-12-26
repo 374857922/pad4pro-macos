@@ -372,13 +372,15 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     });
 }
 
+- (MTLRenderPipelineReflection *)reflection { return _reflection; }
+- (MTL4PipelineDescriptor *)newRenderPipelineDescriptorForSpecialization { return [_unspecialized copy]; }
+
 // Function pointers, and what a debugger asks for.
 REFUSED_OBJECT(functionHandleWithName:(NSString *)name stage:(MTLRenderStages)stage)
 REFUSED_OBJECT(functionHandleWithBinaryFunction:(id)function stage:(MTLRenderStages)stage)
 REFUSED_OBJECT(functionReflectionWithFunctionDescriptor:(MTLFunctionDescriptor *)descriptor stage:(MTLRenderStages)stage)
 REFUSED_OBJECT(reflectionForFunctionDescriptor:(MTLFunctionDescriptor *)descriptor)
 REFUSED_OBJECT(newRenderPipelineStateWithBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)functions error:(NSError **)error)
-REFUSED_OBJECT(newRenderPipelineDescriptorForSpecialization)
 REFUSED_OBJECT(newVertexShaderDebugInfo)
 REFUSED_OBJECT(newFragmentShaderDebugInfo)
 
@@ -437,6 +439,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _descriptor.maxTotalThreadsPerThreadgroup ?: _fitting; }
 - (NSUInteger)threadExecutionWidth { return _executionWidth; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _threadgroupBytes; }
+- (MTLComputePipelineReflection *)reflection { return _reflection; }
 - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
 - (NSInteger)forwardProgressUsage { return 0; }
 

@@ -33,6 +33,8 @@ struct VertexBuffers {
     float _mostFactor;
     uint8_t _usedColors;                               // the colour attachments its fragments read or may write
     bool _takesCommands;                               // from indirect command buffers
+    MTL4RenderPipelineDescriptor *_Nullable _unspecialized;             // that leaves something of the attachments open
+    MTLRenderPipelineReflection *_Nullable _reflection;                 // when Metal 4 was asked for it
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
                              descriptor:(MTLRenderPipelineDescriptor *)descriptor
@@ -48,6 +50,7 @@ struct VertexBuffers {
     StageInterface _kernel;
     MTLSize _requiredThreads;                          // zero: whatever a dispatch asks for
     uint32_t _threadgroupBytes;                        // that the function declares itself
+    MTLComputePipelineReflection *_Nullable _reflection;                // when Metal 4 was asked for it
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
                              descriptor:(MTLComputePipelineDescriptor *)descriptor
