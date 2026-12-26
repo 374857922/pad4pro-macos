@@ -169,7 +169,17 @@ nir_def *Translator::address(const llvm::GEPOperator &gep) {
     for (auto end = llvm::gep_type_end(gep); it != end; ++it) {
         auto *k = dyn_cast<llvm::ConstantInt>(it.getOperand());
         const bool vector = glsl_type_is_vector(d->type), counted = vector || glsl_type_is_array(d->type);
+        const bool element = vector && (d->modes & shaderMemory) && (d->deref_type == nir_deref_type_array || d->deref_type == nir_deref_type_ptr_as_array);
         if (it.isStruct()) d = nir_build_deref_struct(&b, d, k->getZExtValue());
+        else if (element && llvm::computeKnownBits(it.getOperand(), layout).getMaxValue().uge(glsl_get_vector_elements(d->type))) {
+            // MLX counts the lanes of an array of vectors through.
+            auto *array = nir_deref_instr_parent(d);
+            const auto place = d->deref_type == nir_deref_type_array ? nir_build_deref_array : nir_build_deref_ptr_as_array;
+            const int lanes = util_next_power_of_two(glsl_get_vector_elements(d->type));
+            nir_def *lane = index(it.getOperand());
+            d = place(&b, array, nir_iadd(&b, d->arr.index.ssa, nir_ishr_imm(&b, lane, util_logbase2(lanes))));
+            d = nir_build_deref_array(&b, d, nir_iand_imm(&b, lane, lanes - 1));
+        }
         else if (it.isVector() && !vector) {           // a matrix
             nir_def *lane = index(it.getOperand());
             d = nir_build_deref_array(&b, nir_build_deref_array(&b, d, nir_ushr_imm(&b, lane, 1)), nir_iand_imm(&b, lane, 1));

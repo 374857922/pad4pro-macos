@@ -239,6 +239,36 @@ store float %twice, ptr addrspace(1) %b
 '''
         self.assertEqual([0x41000000, 0, 0, 0x40800000], run(body, [0, 0, 0, 0x40800000], '!90 = distinct !{!90, !{!"llvm.loop.unroll.full"}}\n'))
 
+    def test_by_lanes_counted_through_an_array_of_vectors(self):
+        body = '''%x = alloca [2 x <2 x float>]
+%first = load <2 x float>, ptr addrspace(1) %b
+store <2 x float> %first, ptr %x
+%rest = getelementptr <2 x float>, ptr addrspace(1) %b, i32 1
+%second = load <2 x float>, ptr addrspace(1) %rest
+%upper = getelementptr [2 x <2 x float>], ptr %x, i32 0, i32 1
+store <2 x float> %second, ptr %upper
+br label %each
+each:
+%i = phi i32 [0, %0], [%n, %each]
+%lane = getelementptr [2 x <2 x float>], ptr %x, i32 0, i32 0, i32 %i
+%v = load float, ptr %lane
+%more = fadd float %v, 1.0
+store float %more, ptr %lane
+%n = add i32 %i, 1
+%again = icmp ult i32 %n, 4
+br i1 %again, label %each, label %done
+done:
+%low = load <2 x float>, ptr %x
+%high = load <2 x float>, ptr %upper
+%last = getelementptr [2 x <2 x float>], ptr %x, i32 0, i32 0, i32 3
+%l = load float, ptr %last
+%sum = insertelement <2 x float> %high, float %l, i32 0
+store <2 x float> %low, ptr addrspace(1) %b
+store <2 x float> %sum, ptr addrspace(1) %rest
+'''
+        floats = lambda *x: list(struct.unpack(f'<{len(x)}I', struct.pack(f'<{len(x)}f', *x)))
+        self.assertEqual(floats(2, 3, 5, 5), run(body, floats(1, 2, 3, 4)))
+
     def test_into_variables_make_the_same_code_every_time(self):
         source = '%i = load i32, ptr addrspace(1) %b\n' + ''.join(f'''%x{n} = alloca [{n + 2} x i32]
 %p{n} = getelementptr i8, ptr %x{n}, i32 %i
