@@ -166,7 +166,7 @@ id<MTLComputePipelineState> computePipeline(id<MTLFunction> kernel) {
 struct Target {
     MTLPixelFormat format = MTLPixelFormatBGRA8Unorm, depth = MTLPixelFormatInvalid;
     NSUInteger samples = 1;
-    bool blends = false;
+    bool blends = false, forCommands = false;
 };
 id<MTLRenderPipelineState> renderPipeline(id<MTLFunction> vertex, id<MTLFunction> fragment, Target target = {}) {
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
@@ -175,6 +175,7 @@ id<MTLRenderPipelineState> renderPipeline(id<MTLFunction> vertex, id<MTLFunction
     descriptor.rasterSampleCount = target.samples;
     descriptor.colorAttachments[0].pixelFormat = target.format;
     descriptor.depthAttachmentPixelFormat = target.depth;
+    descriptor.supportIndirectCommandBuffers = target.forCommands;
     descriptor.colorAttachments[0].blendingEnabled = target.blends;
     descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -283,7 +284,8 @@ void submits() {
     }
 }
 
-// ---- encoding: what one more draw or dispatch costs
+// ---- encoding: what one more draw or dispatch costs, and a draw that is a command in memory: with the pipeline of the pass, or with one of
+// its own where shaders may have chosen it, which the GPU then has to read from the command
 
 void perCommand(const std::string &name, int count, void (^record)(id<MTLCommandBuffer>, int count)) {
     Samples recording, process, gpu;
@@ -344,6 +346,43 @@ void encoding() {
             }
             [encoder endEncoding];
         });
+
+    // Two that differ in more than the last bit of their state, and cost the same.
+    id<MTLRenderPipelineState> pair[] = {renderPipeline(function(@"dot_"), function(@"plain"), {.forCommands = true}),
+                                         renderPipeline(function(@"sheetAt"), function(@"plain"), {.forCommands = true})};
+    enum Choice { Inherited, Same, Alternating };
+    const char *choices[] = {"draw in memory", "draw in memory, with its pipeline", "draw in memory, with another pipeline each"};
+    for (Choice choice : {Inherited, Same, Alternating}) {
+        constexpr NSUInteger most = 10000;
+        MTLIndirectCommandBufferDescriptor *descriptor = [MTLIndirectCommandBufferDescriptor new];
+        descriptor.commandTypes = MTLIndirectCommandTypeDraw;
+        descriptor.inheritPipelineState = choice == Inherited;
+        descriptor.inheritBuffers = YES;
+        id<MTLIndirectCommandBuffer> draws = [device newIndirectCommandBufferWithDescriptor:descriptor maxCommandCount:most
+                                                                                    options:MTLResourceStorageModeShared];
+        // Who asks for these may pass them to a shader.
+        if (choice != Inherited && (!draws.gpuResourceID._impl || !pair[0].gpuResourceID._impl || !pair[1].gpuResourceID._impl))
+            quit(@"shaders cannot choose the pipeline of a draw");
+        for (NSUInteger i = 0; i < most; i++) {
+            id<MTLIndirectRenderCommand> command = [draws indirectRenderCommandAtIndex:i];
+            if (choice != Inherited) [command setRenderPipelineState:pair[choice == Alternating ? i % 2 : 0]];
+            [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:0];
+        }
+        id<MTLRenderPipelineState> inherited = pair[0];
+        perCommand(choices[choice], most, ^(id<MTLCommandBuffer> commands, int count) {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = target;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            const float tint[] = {1, 1, 1, 1};
+            [encoder setRenderPipelineState:inherited];
+            [encoder setVertexBuffer:places offset:0 atIndex:0];
+            [encoder setFragmentBytes:tint length:sizeof tint atIndex:0];
+            [encoder executeCommandsInBuffer:draws withRange:NSMakeRange(0, NSUInteger(count))];
+            [encoder endEncoding];
+        });
+    }
 
     id<MTLComputePipelineState> touch = computePipeline(function(@"touch"));
     id<MTLBuffer> words = buffer(256 * 256);
