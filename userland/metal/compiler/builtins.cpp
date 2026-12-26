@@ -321,6 +321,12 @@ template <nir_op op> nir_def *inclusive(nir_builder *b, nir_def **x) { return ni
 // A count that all threads agree on, as Metal asks for, is one instruction for these; nir_shuffle takes a loop.
 nir_def *down(nir_builder *b, nir_def *x, nir_def *count) { return nir_shuffle_down(b, x, nir_u2u32(b, count)); }
 nir_def *up(nir_builder *b, nir_def *x, nir_def *count) { return nir_shuffle_up(b, x, nir_u2u32(b, count)); }
+// Without a thread that far off Metal leaves the result open. MLX's reductions to an index count on one that does no harm: the thread's own.
+nir_def *downWithin(nir_builder *b, nir_def *x, nir_def *count) {
+    nir_def *there = nir_ult(b, nir_iadd(b, lane(b), nir_u2u32(b, count)), nir_load_subgroup_size(b));
+    return nir_bcsel(b, there, down(b, x, count), x);
+}
+nir_def *upWithin(nir_builder *b, nir_def *x, nir_def *count) { return nir_bcsel(b, nir_uge(b, lane(b), nir_u2u32(b, count)), up(b, x, count), x); }
 
 nir_def *fromQuadThread(nir_builder *b, nir_def *x, nir_def *index) {
     index = nir_u2u32(b, index);
@@ -553,7 +559,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"simd_ballot", A(ballot(b, x[0]))}, {"simd_active_threads_mask", A(ballot(b, nir_imm_true(b)))},
         {"simd_broadcast_first", A(nir_read_first_invocation(b, x[0]))}, {"simd_broadcast", A(nir_read_invocation(b, x[0], nir_u2u32(b, x[1])))},
         {"simd_shuffle", A(nir_shuffle(b, x[0], nir_u2u32(b, x[1])))}, {"simd_shuffle_xor", A(nir_shuffle_xor(b, x[0], nir_u2u32(b, x[1])))},
-        {"simd_shuffle_down", A(down(b, x[0], x[1]))}, {"simd_shuffle_up", A(up(b, x[0], x[1]))},
+        {"simd_shuffle_down", A(downWithin(b, x[0], x[1]))}, {"simd_shuffle_up", A(upWithin(b, x[0], x[1]))},
         {"simd_shuffle_rotate_down", A(nir_rotate(b, x[0], nir_u2u32(b, x[1])))},
         {"simd_shuffle_rotate_up", A(nir_rotate(b, x[0], nir_isub(b, nir_load_subgroup_size(b), nir_u2u32(b, x[1]))))},
         {"simd_shuffle_and_fill_down", A(shuffleAndFill(b, x, true))}, {"simd_shuffle_and_fill_up", A(shuffleAndFill(b, x, false))},
