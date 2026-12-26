@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the time of Metal work goes, through the public API.
 //
-//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | memory | pipelines]...
+//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | meshes | memory | pipelines]...
 //
 // Without a section all of them run. --driver measures that driver bundle's device, loaded into this program only. A line has a name,
 // the median, the 5th and 95th percentiles and the number of samples. Hold the GPU's clock still for numbers that are compared: the
@@ -450,6 +450,101 @@ void passes() {
                                      .load = MTLLoadActionClear, .resolve = half}});
 }
 
+// ---- meshes: a sheet of 10000 meshlets of 128 triangles, drawn in three ways
+
+NSString *const meshlets = @R"metal(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Corner {
+    float4 position [[position]];
+    float3 color;
+};
+Corner corner(uint meshlet, uint n) {
+    float2 at = (float2(meshlet % 100, meshlet / 100) + float2(n % 9, n / 9) / 8) / 50 - 1;
+    return {float4(at, 0.5f + 0.2f * sin(at.x * 9) * cos(at.y * 7), 1), float3(at, 1)};
+}
+vertex Corner indexed(uint n [[vertex_id]], uint meshlet [[instance_id]]) { return corner(meshlet, n); }
+
+using Meshlet = mesh<Corner, void, 81, 128, topology::triangle>;
+void fill(Meshlet out, uint meshlet, uint i) {
+    if (i < 81) out.set_vertex(i, corner(meshlet, i));
+    uint first = i / 16 * 9 + i / 2 % 8;
+    out.set_index(3 * i, first + (i & 1));
+    out.set_index(3 * i + 1, first + (i & 1 ? 10 : 1));
+    out.set_index(3 * i + 2, first + 9);
+    if (i == 0) out.set_primitive_count(128);
+}
+[[mesh]] void each(Meshlet out, uint meshlet [[threadgroup_position_in_grid]], uint i [[thread_index_in_threadgroup]]) { fill(out, meshlet, i); }
+
+struct Row { uint first; };
+[[object]] void row(object_data Row &row [[payload]], mesh_grid_properties grid, uint at [[threadgroup_position_in_grid]]) {
+    row.first = at * 25;
+    grid.set_threadgroups_per_grid(uint3(25, 1, 1));
+}
+[[mesh]] void launched(Meshlet out, const object_data Row &row [[payload]], uint at [[threadgroup_position_in_grid]],
+                       uint i [[thread_index_in_threadgroup]]) {
+    fill(out, row.first + at, i);
+}
+fragment float4 shade(Corner in [[stage_in]]) { return float4(in.color, 1); }
+)metal";
+
+void meshes() {
+    NSError *error;
+    id<MTLLibrary> functions = [device newLibraryWithSource:meshlets options:nil error:&error];
+    if (!functions) quit(@"the meshlets' shaders do not compile", error);
+    const auto pipeline = [&](NSString *object, NSString *mesh) {
+        MTLMeshRenderPipelineDescriptor *descriptor = [MTLMeshRenderPipelineDescriptor new];
+        if (object) descriptor.objectFunction = [functions newFunctionWithName:object];
+        descriptor.meshFunction = [functions newFunctionWithName:mesh];
+        descriptor.fragmentFunction = [functions newFunctionWithName:@"shade"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        NSError *problem;
+        id<MTLRenderPipelineState> made = [device newRenderPipelineStateWithMeshDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
+                                                                                     error:&problem];
+        if (!made) quit(mesh, problem);
+        return made;
+    };
+    id<MTLRenderPipelineState> indexed = renderPipeline([functions newFunctionWithName:@"indexed"], [functions newFunctionWithName:@"shade"]);
+    id<MTLRenderPipelineState> each = pipeline(nil, @"each"), launched = pipeline(@"row", @"launched");
+    id<MTLBuffer> indices = buffer(128 * 3 * 2);
+    for (uint16_t i = 0; i < 128; i++) {
+        const uint16_t first = i / 16 * 9 + i / 2 % 8, corners[] = {uint16_t(first + i % 2), uint16_t(first + (i % 2 ? 10 : 1)), uint16_t(first + 9)};
+        memcpy(static_cast<uint16_t *>(indices.contents) + 3 * i, corners, sizeof corners);
+    }
+    id<MTLTexture> screen = image(1920, 1080);
+    const auto time = [&](const char *name, void (^draw)(id<MTLRenderCommandEncoder>)) {
+        Samples gpu;
+        for (int i = 0; i < 40; i++) @autoreleasepool {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = screen;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            draw(encoder);
+            [encoder endEncoding];
+            finish(commands);
+            if (i >= 5) gpu.add(gpuTime(commands));
+        }
+        gpu.print(name, 1e3, "ms");
+    };
+    const MTLSize one = MTLSizeMake(1, 1, 1), threads = MTLSizeMake(128, 1, 1);
+    time("10000 meshlets, an indexed draw of instances", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:indexed];
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:384 indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0
+                         instanceCount:10000];
+    });
+    time("10000 meshlets, a mesh threadgroup each", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:each];
+        [encoder drawMeshThreadgroups:MTLSizeMake(10000, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+    time("10000 meshlets, launched by 400 objects", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:launched];
+        [encoder drawMeshThreadgroups:MTLSizeMake(400, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+}
+
 // ---- memory: how fast the CPU and the GPU reach a large buffer in each storage mode
 
 void memory() {
@@ -565,13 +660,14 @@ int main(int argc, char **argv) {
             pipelines(uint32_t(strtoul(seed, nullptr, 10)), "another process");
             return 0;
         }
-        if (sections.empty()) sections = {"submits", "encoding", "passes", "memory", "pipelines"};
+        if (sections.empty()) sections = {"submits", "encoding", "passes", "meshes", "memory", "pipelines"};
         printf("device %s\n%-58s %10s      %10s %10s\n", device.name.UTF8String, "", "median", "5%", "95%");
         for (const std::string &section : sections) {
             clockCheck();
             if (section == "submits") submits();
             else if (section == "encoding") encoding();
             else if (section == "passes") passes();
+            else if (section == "meshes") meshes();
             else if (section == "memory") memory();
             else if (section == "pipelines") pipelinesHereAndElsewhere(NSBundle.mainBundle.executablePath.UTF8String, driver);
             else quit([NSString stringWithFormat:@"there is no section %s", section.c_str()]);
