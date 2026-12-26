@@ -116,6 +116,7 @@ private:
     // memory.cpp
     nir_def *global(const llvm::GlobalVariable *);
     nir_def *address(const llvm::GEPOperator &);
+    nir_def *bytes(const llvm::Value *index, uint64_t stride);
     bool inShader(const llvm::Value *pointer);         // whether it leads to the shader's own memory
     nir_variable_mode mode(const llvm::Value *pointer);
     nir_constant *initializer(const llvm::Constant *);

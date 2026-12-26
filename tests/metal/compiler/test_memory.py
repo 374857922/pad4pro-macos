@@ -21,11 +21,11 @@ define void @test(ptr addrspace(1) %b) {{
 '''), lab.COMPUTE)
 
 
-def run(body, words, declarations=''):
-    """What one thread makes of the buffer %b that holds these words."""
+def run(body, words, declarations='', at=0):
+    """What one thread makes of a buffer that holds these words, with %b the word it is bound at."""
     nir, header = compile(body, declarations)
     memory = lab.Buffer(struct.pack(f'<{len(words)}i', *words))
-    lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: memory.address}), (1, 1, 1), (1, 1, 1))
+    lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: memory.address + 4 * at}), (1, 1, 1), (1, 1, 1))
     return list(struct.unpack(f'<{len(words)}i', memory.bytes()))
 
 
@@ -129,6 +129,55 @@ store i32 %w, ptr addrspace(1) %s
 store i32 %x, ptr addrspace(1) %t
 '''
         self.assertEqual([109, 101, 102, 103, 104, 111, 106, 107, 108, 109, 102, 111], run(body, [11, *range(101, 112)]))
+
+    def test_that_start_before_the_buffer(self):
+        """A window over padded data begins ahead of them; only what lies inside is read."""
+        body = '''%i = load i32, ptr addrspace(1) %b
+%d = sext i32 %i to i64
+%before = getelementptr i32, ptr addrspace(1) %b, i64 %d
+%near = getelementptr i32, ptr addrspace(1) %before, i64 4
+%v = load i32, ptr addrspace(1) %near
+br label %loop
+loop:
+%n = phi i32 [ 0, %0 ], [ %m, %next ]
+%p = phi ptr addrspace(1) [ %before, %0 ], [ %q, %next ]
+%sum = phi i32 [ %v, %0 ], [ %total, %next ]
+%inside = icmp sgt i32 %n, 2
+br i1 %inside, label %read, label %next
+read:
+%x = load i32, ptr addrspace(1) %p
+br label %next
+next:
+%w = phi i32 [ 0, %loop ], [ %x, %read ]
+%total = add i32 %sum, %w
+%q = getelementptr i32, ptr addrspace(1) %p, i64 1
+%m = add i32 %n, 1
+%more = icmp slt i32 %m, 6
+br i1 %more, label %loop, label %done
+done:
+%o = getelementptr i32, ptr addrspace(1) %b, i64 5
+store i32 %total, ptr addrspace(1) %o
+'''
+        self.assertEqual([-2, 10, 200, 3000, 0, 3410], run(body, [-2, 10, 200, 3000, 0, 0]))
+
+    def test_back_from_where_the_buffer_is_bound(self):
+        body = '''%i = load i32, ptr addrspace(1) %b
+%d = sext i32 %i to i64
+%p = getelementptr i32, ptr addrspace(1) %b, i64 %d
+%v = load i32, ptr addrspace(1) %p
+%q = getelementptr i32, ptr addrspace(1) %b, i64 -1
+store i32 %v, ptr addrspace(1) %q
+'''
+        self.assertEqual([40, 50, 40, -3], run(body, [40, 50, 60, -3], at=3))
+
+    def test_back_by_records_of_three_words(self):
+        body = '''%i = load i32, ptr addrspace(1) %b
+%d = sext i32 %i to i64
+%p = getelementptr %three, ptr addrspace(1) %b, i64 %d, i32 1
+%v = load i32, ptr addrspace(1) %p
+store i32 %v, ptr addrspace(1) %b
+'''
+        self.assertEqual([11, 12, 13, 14, 15, 16, 12], run(body, [11, 12, 13, 14, 15, 16, -2], '%three = type { i32, i32, i32 }\n', at=6))
 
     def test_to_a_constant_table_is_not_kept_in_memory(self):
         source = '''%x = alloca [2 x ptr addrspace(2)]

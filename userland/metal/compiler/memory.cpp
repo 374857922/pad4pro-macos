@@ -3,6 +3,7 @@
 // through different types.
 #include "translator.h"
 
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
 
 #include "compiler/nir/nir_deref.h"
@@ -22,19 +23,6 @@ void layoutOf(const glsl_type *type, unsigned *size, unsigned *align) {
 nir_deref_instr *asDeref(nir_def *def) {
     auto *instruction = nir_def_instr(def);
     return instruction->type == nir_instr_type_deref ? nir_instr_as_deref(instruction) : nullptr;
-}
-
-bool nonNegative(const llvm::Value *index) {
-    if (auto *c = dyn_cast<llvm::ConstantInt>(index)) return !c->isNegative();
-    return isa<llvm::ZExtInst>(index);
-}
-
-// Whether the pointer is into a buffer the entry point was given, by offsets from where that starts.
-bool fromBufferStart(const llvm::Value *pointer, const llvm::Function *entry) {
-    auto *base = pointer->stripPointerCasts();
-    while (auto *gep = dyn_cast<llvm::GEPOperator>(base)) base = gep->getPointerOperand()->stripPointerCasts();
-    auto *argument = dyn_cast<llvm::Argument>(base);
-    return argument && argument->getParent() == entry;
 }
 
 constexpr auto shaderMemory = nir_variable_mode(nir_var_function_temp | nir_var_shader_temp), named = nir_variable_mode(shaderMemory | nir_var_uniform);
@@ -130,38 +118,44 @@ nir_deref_instr *Translator::deref(const llvm::Value *p, llvm::Type *pointee, un
     return nir_build_deref_cast(&b, address, modes, g, stride);
 }
 
+// INDEX times STRIDE in 64 bits with a sign, from 32 where it is no wider: a product of halves costs a third of a general one.
+nir_def *Translator::bytes(const llvm::Value *index, uint64_t stride) {
+    auto *extended = dyn_cast<llvm::SExtInst>(index);
+    nir_def *i = def(extended ? extended->getOperand(0) : index);
+    if (i->bit_size == 64) return nir_imul_imm(&b, i, stride);
+    i = nir_i2i32(&b, i);
+    if (util_is_power_of_two_nonzero64(stride) && stride < 1ull << 31) {
+        const int shift = util_logbase2_64(stride);
+        return nir_pack_64_2x32_split(&b, nir_ishl_imm(&b, i, shift), nir_ishr_imm(&b, i, shift ? 32 - shift : 31));
+    }
+    if (stride >= 1 << 15) return nir_imul_imm(&b, nir_i2i64(&b, i), stride);
+    nir_def *scale = nir_imm_int(&b, stride), *high = nir_imul24(&b, nir_ishr_imm(&b, i, 16), scale), *low = nir_imul24(&b, nir_iand_imm(&b, i, 0xffff), scale);
+    return nir_pack_64_2x32_split(&b, nir_iadd(&b, nir_ishl_imm(&b, high, 16), low), nir_ishr_imm(&b, nir_iadd(&b, high, nir_ushr_imm(&b, low, 16)), 16));
+}
+
 nir_def *Translator::address(const llvm::GEPOperator &gep) {
     const llvm::Value *base = gep.getPointerOperand();
     llvm::Type *source = gep.getSourceElementType();
     if (gep.hasAllZeroIndices()) return def(base);
-    auto *d = asDeref(def(base));
-    const bool buffer = mode(base) == nir_var_mem_global;
-    // Offsets into a buffer are added without a sign, in 32 bits; they are exact from its start but not from its middle.
-    if (buffer && !fromBufferStart(base, entry.function) && !llvm::all_of(gep.indices(), [](const llvm::Use &i) { return nonNegative(i); })) {
-        nir_def *sum = def(base);
-        for (auto it = llvm::gep_type_begin(gep), end = llvm::gep_type_end(gep); it != end; ++it) {
-            uint64_t scale = 1;
-            nir_def *index;
-            if (it.isStruct()) index = nir_imm_int64(&b, layout.getStructLayout(it.getStructType())->getElementOffset(cast<llvm::ConstantInt>(it.getOperand())->getZExtValue()));
-            else {
-                index = nir_i2i64(&b, def(it.getOperand()));
-                scale = it.getSequentialElementStride(layout);
-            }
-            sum = nir_iadd(&b, sum, nir_imul_imm(&b, index, scale));
-        }
-        return sum;
-    }
+    // A buffer may be bound at an offset, and reach back from it. The offsets of a dereference are added up in 32 bits and without a sign,
+    // so an index that may be negative moves the pointer itself.
+    auto movesPointer = [&](const llvm::Value *index) { return mode(base) == nir_var_mem_global && !llvm::isKnownNonNegative(index, layout); };
+    nir_def *start = def(base);
+    for (auto it = llvm::gep_type_begin(gep), end = llvm::gep_type_end(gep); it != end; ++it)
+        if (!it.isStruct() && movesPointer(it.getOperand())) start = nir_iadd(&b, start, bytes(it.getOperand(), it.getSequentialElementStride(layout)));
+    const bool moved = start != def(base);
     auto it = llvm::gep_type_begin(gep);
-    auto index = [&](const llvm::Value *i) { return nir_i2iN(&b, def(i), def(base)->bit_size); };
+    auto index = [&](const llvm::Value *i) { return movesPointer(i) ? nir_imm_intN_t(&b, 0, start->bit_size) : nir_i2iN(&b, def(i), start->bit_size); };
     auto *first = dyn_cast<llvm::ConstantInt>(it.getOperand());
-    if (first && first->isZero()) d = deref(base, source);
+    auto *d = moved ? nir_build_deref_cast(&b, start, mode(base), stored(source), layout.getTypeAllocSize(source)) : asDeref(start);
+    if (first && first->isZero()) d = moved ? d : deref(base, source);
     else {
         // Arithmetic on a pointer to an array's element moves within the array.
         auto *g = stored(source);
         const bool element = d && d->type == g &&
-            (d->deref_type == nir_deref_type_ptr_as_array || (d->deref_type == nir_deref_type_array && glsl_type_is_array(nir_deref_instr_parent(d)->type)));
+            (moved || d->deref_type == nir_deref_type_ptr_as_array || (d->deref_type == nir_deref_type_array && glsl_type_is_array(nir_deref_instr_parent(d)->type)));
         if (!element && d && glsl_type_is_array(d->type) && glsl_get_array_element(d->type) == g) d = nir_build_deref_array_imm(&b, d, 0);
-        else if (!element) d = nir_build_deref_cast(&b, def(base), mode(base), g, layout.getTypeAllocSize(source));
+        else if (!element) d = nir_build_deref_cast(&b, start, mode(base), g, layout.getTypeAllocSize(source));
         d = nir_build_deref_ptr_as_array(&b, d, index(it.getOperand()));
     }
     ++it;

@@ -157,16 +157,20 @@ bool widenOutput(nir_builder *b, nir_intrinsic_instr *store, void *) {
 }
 
 // The driver's waves are shorter than Metal's simdgroups of 32. For those, what threads exchange goes through threadgroup memory from BASE
-// on, between barriers. That does for matrices: they exchange within quads and at constant distances, where every thread runs.
+// on, between barriers. That does where every thread runs: in matrices, which exchange within quads and at constant distances, and in reductions.
 bool exchangeInMemory(nir_builder *b, nir_intrinsic_instr *op, void *base) {
     b->cursor = nir_before_instr(&op->instr);
     nir_def *thread = nir_load_local_invocation_index(b), *other;
     switch (op->intrinsic) {
     case nir_intrinsic_load_subgroup_invocation: return nir_def_replace(&op->def, nir_iand_imm(b, thread, 31)), true;
+    case nir_intrinsic_load_subgroup_size: return nir_def_replace(&op->def, nir_imm_int(b, 32)), true;
     case nir_intrinsic_quad_swap_horizontal: other = nir_ixor(b, thread, nir_imm_int(b, 1)); break;
     case nir_intrinsic_shuffle_xor: other = nir_ixor(b, thread, op->src[1].ssa); break;
+    case nir_intrinsic_shuffle_down: other = nir_iand_imm(b, nir_iadd(b, thread, op->src[1].ssa), 31); break;
+    case nir_intrinsic_shuffle_up: other = nir_iand_imm(b, nir_isub(b, thread, op->src[1].ssa), 31); break;
     default: return false;
     }
+    if (op->intrinsic == nir_intrinsic_shuffle_down || op->intrinsic == nir_intrinsic_shuffle_up) other = nir_ior(b, nir_iand_imm(b, thread, ~31ull), other);
     auto place = [&](nir_def *n) { return nir_iadd_imm(b, nir_ishl_imm(b, n, 4), *static_cast<unsigned *>(base)); };
     auto wait = [&] { nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared); };
     nir_store_shared(b, op->src[0].ssa, place(thread), .align_mul = 16);
@@ -182,6 +186,9 @@ nir_shader *loadOne(const void *bytes, size_t size, unsigned simdgroup) {
     blob_reader reader;
     blob_reader_init(&reader, bytes, size);
     nir_shader *nir = nir_deserialize(nullptr, &options, &reader);
+    // Turnip's arithmetic on addresses.
+    nir_convert_address_format(nir, nir_var_mem_global, nir_address_format_64bit_global, nir_address_format_64bit_global_32bit_offset);
+    nir_lower_explicit_io(nir, nir_var_mem_global, nir_address_format_64bit_global_32bit_offset);
     Heap heap;
     nir_shader_instructions_pass(nir, useSets, nir_metadata_control_flow, &heap);
     nir_shader_alu_pass(nir, useCommonOperations, nir_metadata_control_flow, nullptr);
