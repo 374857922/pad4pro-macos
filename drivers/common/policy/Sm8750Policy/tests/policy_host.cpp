@@ -684,6 +684,22 @@ static void resolve()
   CHECK(view(c, in, true).close == Close::sleep);
   CHECK(resolveSleep(kErrNoEnt, "", 1, kWakePowerKey | kWakeLid, &in.sleepOn, &in.wakeMask) == SleepSource::absent);
   CHECK(view(c, in, true).close == Close::lock);
+  // Full >640-byte machdep.sm8750_sleep string with SMEM/RPMh/PDC/SDAM/touch-pdc suffixes.
+  const char *fullSleep =
+      "on; state 3, poll 250 ms, wake mask 0x7, max 0 s; suspends 1 (aborted 0), last 6800 ms by power-key, total 6800 ms; "
+      "wakes: power-key 1 lid 0 usb 0 volume-down 0 timer 0 irq 0 keyboard 0 cancelled 0; driver cancels 0 (0 refused); "
+      "LLCC island reserved (live: 4 reads, 4 reserved, last 0x7fffffff/0; boot reserved) [early]; "
+      "rpmh aosd 0 entries 0.000 s, cxsd 1 entries 6.788 s, ddr  1 entries 6.789 s; "
+      "smem apss 1/6.789s adsp 8633/437.696s* adsp_island 0/0.000s; "
+      "rpmh-tx 7501 (err:0 max-us:330 first tcs0 0x30080=0x6 rb 0x30080=0x6 ok 10us cmd0:0x10101), flush 1 (s:16 w:11 busy:0 err:0), adsp 1; "
+      "pdc v0x30800 (v3.2+, spi hall:1 spmi:1, irqs hall:1 pon:1 rtc:0 foreign:0); sdam2 0x68 (ready); "
+      "touch-pdc seq=1 valid=1 in=0x4 out=0x4\n";
+  CHECK(resolveSleep(0, fullSleep, 0, 0, &in.sleepOn, &in.wakeMask) == SleepSource::kernel);
+  CHECK(in.sleepOn && in.wakeMask == 0x7);
+  CHECK(view(c, in, true).close == Close::sleep);
+  Actions out;
+  const char *why = "";
+  CHECK(Engine(c).powerKey(in, 150, out, &why) == Key::sleep);
 }
 
 // `date -u -d ... +%s`

@@ -337,10 +337,29 @@ bool Sm8750Policy::start(IOService *provider)
   fConfig.displayTick = gArgs.displayTick != 0;
   fEngine = Engine(fConfig);
   // System sleep and its wake mask, as the kernel has them (k27 0062; absent before it; from the boot arguments when a kernel
-  // whose OID lacks CTLFLAG_KERN refuses the read: resolveSleep).
-  char sleep[640] = {};   // 0062's string is at most 512 bytes
-  size_t len = sizeof sleep - 1;
-  const int err = kernel_sysctlbyname("machdep.sm8750_sleep", sleep, &len, nullptr, 0);
+  // whose OID lacks CTLFLAG_KERN refuses the read: resolveSleep). sysctl_sm8750_sleep formats into a 2048-byte buffer; allocate
+  // on the heap and retry once with the reported size on ENOMEM so future diagnostic fields cannot break policy startup.
+  constexpr size_t kSleepBufInitial = 2048, kSleepBufMax = 8192;
+  size_t sleepCap = kSleepBufInitial;
+  char *sleep = static_cast<char *>(IOMallocZeroData(sleepCap));
+  int err = sleep ? 0 : ENOMEM;
+  if (sleep) {
+    size_t len = sleepCap - 1;
+    err = kernel_sysctlbyname("machdep.sm8750_sleep", sleep, &len, nullptr, 0);
+    if (err == ENOMEM) {
+      size_t need = 0;
+      if (kernel_sysctlbyname("machdep.sm8750_sleep", nullptr, &need, nullptr, 0) == 0 &&
+          need > 0 && need < kSleepBufMax) {
+        if (char *bigger = static_cast<char *>(IOMallocZeroData(need + 1))) {
+          IOFreeData(sleep, sleepCap);
+          sleep = bigger;
+          sleepCap = need + 1;
+          len = need;
+          err = kernel_sysctlbyname("machdep.sm8750_sleep", sleep, &len, nullptr, 0);
+        }
+      }
+    }
+  }
   const SleepSource sleepFrom = resolveSleep(err, sleep, gArgs.sleep, gArgs.sleepWake, &fSleepOn, &fWakeMask);
   note("start: sm8750-policy=%u (%s), cover %s, Power Saver GPU ceiling %u MHz, power key %s, keyboard wake %s (hold-off %u ms)",
        gArgs.level, fConfig.act ? "acting" : "decisions only: nothing sent",
@@ -367,6 +386,7 @@ bool Sm8750Policy::start(IOService *provider)
       note("system sleep: machdep.sm8750_sleep unreadable (error %d): taken as no sleep, the cover only locks", err);
       break;
   }
+  if (sleep) IOFreeData(sleep, sleepCap);
   if (fConfig.thermalOwnsGpu)
     note("Sm8750Thermal at level 2 writes a GPU ceiling at its passive trip: with Sm8750Gpu's slots ours is client 1 (the lowest wins), "
          "without them ours is never written over its passive one");
