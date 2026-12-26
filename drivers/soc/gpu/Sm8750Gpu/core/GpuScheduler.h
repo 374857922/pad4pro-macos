@@ -65,7 +65,7 @@ public:
     /* False when the timeline has moved on since. */
     bool ran(const GpuMoment &,GpuRun *);
     /* The GPU stopped for a recovery. The job it stood in is skipped when the hang can be a job's fault (or it stood there twice); the rest
-     * go back to the front of the line. replayed: how many, without those of the same program. */
+     * go back to the front of the line. replayed: how many, without those of the same queue. */
     GpuJob *rewind(bool blame,uint32_t *replayed);
     template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
     GpuSpin &completion() {return completion_;}

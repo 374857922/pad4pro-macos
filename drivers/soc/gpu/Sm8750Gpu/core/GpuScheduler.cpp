@@ -196,7 +196,7 @@ GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
     if(skipped)for(unsigned i=0;i<skipped->signals;++i)skipped->signal()[i].timeline->forget();
     GpuJob **last=&rest;
     for(GpuJob *job=rest;job;job=job->next) {
-        count+=!skipped || job->owner!=skipped->owner;last=&job->next;
+        count+=!skipped || job->queue!=skipped->queue;last=&job->next;
         job->queue->forget();
         for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->forget();
     }

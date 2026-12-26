@@ -203,7 +203,7 @@ private:
     /* The line: jobs that come to run whatever any program does from now on, in the order in which that became certain. Only what is in it
      * holds others up. Both return the jobs to be marked. */
     GpuJob *lineUpLocked(GpuJobList &);
-    GpuJob *skipLocked(GpuConnection *);
+    GpuJob *skipLocked(GpuConnection *,const GpuTimeline *queue);
     void mark(GpuJob *);
     void letGoLocked(GpuJob *);
     void retireLocked(GpuJob *);

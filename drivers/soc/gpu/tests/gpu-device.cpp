@@ -762,7 +762,7 @@ static void recovery()
     good.submit(gq.handle,{{good.ib(3)},{{in_good.handle,GpuSurfaceRead,0}}});
     bad.submit(bq.handle,{{bad.ib(4)}});
     const auto bad_other=bad.queue();
-    bad.submit(bad_other.handle,{{bad.ib(4)},{},{{bad.event().handle,1}},{{flag.handle,2}}});
+    bad.submit(bad_other.handle,{{bad.ib(8)},{},{{flag.handle,1}},{{flag.handle,2}}});
     good.submit(gq.handle,{{good.ib(5)}});
     rig.hang_at=2;
     rig.run();
@@ -771,10 +771,11 @@ static void recovery()
     /* The guilty job says so before it counts as done, and signals. */
     CHECK(bad.slot(bq.fault_slot)==1 && bad.slot(bq.value_slot)==1 && bad.slot(flag.value_slot)==1);
     rig.run();
-    /* The rest of what its program had submitted goes the same way; everybody else's runs, once, in order. */
-    CHECK((rig.ran==Tags{1,3,5}));
+    /* The rest of its queue goes the same way; everything else runs, once, the program's other queue as well: the guilty job's signal lets
+     * it go. */
+    CHECK((rig.ran==Tags{1,8,3,5}));
     CHECK(good.slot(gq.value_slot)==3 && !good.slot(gq.fault_slot) && bad.slot(bq.value_slot)==2 && bad.slot(bq.fault_slot)==2);
-    CHECK(bad.slot(bad_other.value_slot)==1 && bad.slot(bad_other.fault_slot)==1 && bad.slot(flag.value_slot)==2);
+    CHECK(bad.slot(bad_other.value_slot)==1 && !bad.slot(bad_other.fault_slot) && bad.slot(flag.value_slot)==2);
     CHECK(rig.lines.size()==1 && rig.lines[0].find("bad[100]")!=std::string::npos);
     /* It may go on, unless it does it again and again. */
     bad.submit(bq.handle,{{bad.ib(6)}});
