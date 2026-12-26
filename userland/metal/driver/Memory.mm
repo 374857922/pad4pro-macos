@@ -18,6 +18,8 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
     }
 }
 
+std::atomic<bool> anySparse;
+
 }  // namespace
 
 @implementation AdrenoMemory {
@@ -58,7 +60,12 @@ adreno::Storage storageFor(MTLResourceOptions options, const adreno::Limits &lim
         return nil;
     }
     memory->_sparse = true;
+    anySparse.store(true, std::memory_order_relaxed);
     return memory;
+}
+
++ (bool)anySparse {
+    return anySparse.load(std::memory_order_relaxed);
 }
 
 + (instancetype)noneYetOn:(AdrenoDevice *)device {

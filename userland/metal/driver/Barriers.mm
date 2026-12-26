@@ -36,7 +36,10 @@ Units everyUnitOf(MTLStages stages) {
                  (stages & MTLStageBlit ? bit(UnitTransfer) | bit(UnitCompute) : 0));     // which some textures are copied by
 }
 
-void record(VkCommandBuffer commands, const Barrier &barrier, VkDependencyFlags flags) {
+void record(VkCommandBuffer commands, Barrier barrier, VkDependencyFlags flags) {
+    if (barrier.empty()) return;
+    // What is written where there is no memory gets lost behind the caches, which until then give it back.
+    if (AdrenoMemory.anySparse) barrier.add(bit(UnitMemory), bit(UnitMemory));
     VkMemoryBarrier2 barriers[UnitCount];
     uint32_t count = 0;
     for (int from = 0; from < UnitCount; from++) {
@@ -51,7 +54,6 @@ void record(VkCommandBuffer commands, const Barrier &barrier, VkDependencyFlags 
             one.dstAccessMask |= synchronization[to].reads | synchronization[to].writes;
         });
     }
-    if (!count) return;
     const VkDependencyInfo info = {
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
         .dependencyFlags = flags,
