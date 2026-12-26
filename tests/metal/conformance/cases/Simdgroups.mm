@@ -227,11 +227,11 @@ CASE("simdgroups.quads-alone") {
     constexpr uint32_t results = 9, threads = 256;
     id<MTLBuffer> out = buffer(2 * threads * results * 4);
     dispatch(kernel(@R"metal(
-kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_grid]], uint quad [[quadgroup_index_in_threadgroup]],
-                uint lane [[thread_index_in_quadgroup]]) {
+kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_grid]], uint group [[threadgroup_position_in_grid]],
+                uint quad [[quadgroup_index_in_threadgroup]], uint lane [[thread_index_in_quadgroup]]) {
     device uint *mine = all + index * 9;
     bool chosen = index * 2654435761u >> 31;
-    *mine++ = index / 128 * 32 + quad;
+    *mine++ = group * 1000 + quad;
     *mine++ = lane;
     *mine++ = chosen;
     *mine++ = quad_any(chosen);

@@ -555,15 +555,19 @@ kernel void run(texture2d<float> flat [[texture(0)]], texture3d<float> deep [[te
         [encoder setBuffer:out offset:0 atIndex:0];
     });
     auto edge = [](int at, int size) { return std::min(std::max(at, 0), size - 1); };
+    int wrong[6] = {};
+    NSString *first[6];
     for (int index = 0; index < 400; index++) {
         const int x = index % 20 - 8, y = index / 20 - 8;
         const bool inside = x >= 0 && x < 6 && y >= 0 && y < 4;
         const float want[] = {1.f + edge(y, 4) * 6 + edge(x, 6), 1.f + edge(y + 5, 4) * 6 + edge(x - 3, 6), 1001.f + edge(y, 2) * 3 + edge(x, 3),
                               inside ? 1.f + y * 6 + x : 0, 5000.f + (edge(x, 5) * 4 + edge(y, 4)) * 3 + edge(x, 3), 7400.f + edge(y, 4) * 4 + edge(x, 4)};
-        static const char *const names[] = {"2D", "2D with an offset", "level 1", "2D, clamp_to_zero", "3D", "a cube's face"};
         const float *got = contents<float>(out) + index * 6;
-        for (int k = 0; k < 6; k++) require(got[k] == want[k], @"%s at %d, %d is %g, not %g", names[k], x, y, got[k], want[k]);
+        for (int k = 0; k < 6; k++)
+            if (got[k] != want[k] && !wrong[k]++) first[k] = [NSString stringWithFormat:@"at %d, %d it is %g, not %g", x, y, got[k], want[k]];
     }
+    static const char *const names[] = {"2D", "2D with an offset", "level 1", "2D, clamp_to_zero", "3D", "a cube's face"};
+    for (int k = 0; k < 6; k++) expect(!wrong[k], @"%s: %d of 400 are wrong, %@", names[k], wrong[k], first[k]);
 }
 
 CASE("texture.swizzles") {

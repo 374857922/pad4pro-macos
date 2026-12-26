@@ -347,9 +347,9 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         for face in range(6):
             lab.upload(cube, struct.pack('<16f', *(100 * face + n + 1 for n in range(16))), 0, face)
         read, flat, faces = '{ <4 x float>, i8 }', '@air.read_texture_2d.v4f32', '@air.read_texture_cube.v4f32'
-        calls = [f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> <i32 1, i32 -1>, i32 0, i32 1)',
-                 f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> zeroinitializer, i32 1, i32 1)',
-                 f'{faces}(ptr addrspace(1) %u, ptr addrspace(2) {{0}}, <2 x i32> %at, i32 3, i32 0, i32 1)']
+        calls = [f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> <i32 1, i32 -1>, i32 0, i32 0)',
+                 f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> zeroinitializer, i32 1, i32 0)',
+                 f'{faces}(ptr addrspace(1) %u, ptr addrspace(2) {{0}}, <2 x i32> %at, i32 3, i32 0, i32 0)']
 
         def compiled(modes, sampler='@s'):
             body = """%x = sub i32 %i, 3
@@ -358,7 +358,7 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
 %at = insertelement <2 x i32> %at0, i32 %y, i32 1
 %none = call ptr addrspace(2) @air.get_read_sampler()
 """ + '\n'.join(f'%t{n} = call {read} {call.format(sampler)}\n%v{n} = extractvalue {read} %t{n}, 0\n%r{n} = extractelement <4 x float> %v{n}, i32 0' for n, call in enumerate(calls))
-            source = air.kernel(body, [], ['float'] * 3, f"""@s = internal addrspace(2) constant i64 {modes}
+            source = air.kernel(body, [], ['float'] * 3, f"""@s = internal addrspace(2) constant [2 x i64] [i64 {0x7bff0000080000 | modes}, i64 0], align 8
 !air.sampler_states = !{{!9}}
 !9 = !{{!"air.sampler_state", ptr addrspace(2) @s}}
 declare ptr addrspace(2) @air.get_read_sampler()
