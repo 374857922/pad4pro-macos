@@ -75,6 +75,11 @@ void recordOpenPasses(std::vector<std::unique_ptr<Recorded>> &all) {
 
 @end
 
+static AdrenoMemory *memoryOf(id<MTLDrawable> drawable) {
+    const id texture = [drawable respondsToSelector:@selector(texture)] ? [(id)drawable texture] : nil;
+    return [texture isKindOfClass:AdrenoTexture.class] ? ((AdrenoTexture *)texture)->_memory : nil;
+}
+
 @implementation AdrenoQueue4 {
     AdrenoDevice *__unsafe_unretained _device;
     std::shared_ptr<Submissions> _submissions;
@@ -87,7 +92,7 @@ void recordOpenPasses(std::vector<std::unique_ptr<Recorded>> &all) {
         uint64_t value;
     };
     std::vector<Wait> _waits;                          // for the next work
-    AdrenoMemory *_drawable;                           // that the work until signalDrawable: is for
+    std::vector<AdrenoMemory *> _drawables;            // from waitForDrawable: to signalDrawable:
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTL4CommandQueueDescriptor *)descriptor {
@@ -113,7 +118,7 @@ void recordOpenPasses(std::vector<std::unique_ptr<Recorded>> &all) {
     for (const Wait &one : _waits) commit->_recordings.front()->waitBeforeAll(one.event, one.value);
     _waits.clear();
     // Shaders are given a drawable by its slot, so nothing else says who writes it.
-    if (_drawable) commit->_recordings.front()->hazards.access(_drawable, 0, bit(UnitAttachment));
+    for (AdrenoMemory *drawable : _drawables) commit->_recordings.front()->hazards.access(drawable, 0, bit(UnitAttachment));
     const id<AdrenoWork> __unsafe_unretained work = commit;
     _submissions->submit(&work, 1);
 }
@@ -159,14 +164,13 @@ void recordOpenPasses(std::vector<std::unique_ptr<Recorded>> &all) {
 
 - (void)waitForDrawable:(id<MTLDrawable>)drawable {
     [super waitForDrawable:drawable];
-    const id texture = [drawable respondsToSelector:@selector(texture)] ? [(id)drawable texture] : nil;
     std::lock_guard lock(_lock);
-    _drawable = [texture isKindOfClass:AdrenoTexture.class] ? ((AdrenoTexture *)texture)->_memory : nil;
+    if (AdrenoMemory *memory = memoryOf(drawable)) _drawables.push_back(memory);
 }
 - (void)signalDrawable:(id<MTLDrawable>)drawable {
     [super signalDrawable:drawable];
     std::lock_guard lock(_lock);
-    _drawable = nil;
+    std::erase(_drawables, memoryOf(drawable));
 }
 
 // ---- what a queue is asked besides
