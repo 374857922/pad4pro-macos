@@ -256,8 +256,8 @@ static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCo
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = depth != VK_FORMAT_UNDEFINED,
         .depthWriteEnable = depth != VK_FORMAT_UNDEFINED, .depthCompareOp = VK_COMPARE_OP_LESS,
         .stencilTestEnable = stencil != VK_FORMAT_UNDEFINED, .front = replaces, .back = replaces};
-    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2,
+    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY};
+    const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 3,
                                                       .pDynamicStates = states};
     const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     const VkPipelineRenderingCreateInfo rendering = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = colors,
@@ -307,6 +307,7 @@ static void draw(VkCommandBuffer buffer, VkPipeline pipeline, VkExtent2D size, u
     vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdSetViewport(buffer, 0, 1, &viewport);
     vkCmdSetScissor(buffer, 0, 1, &scissor);
+    vkCmdSetPrimitiveTopology(buffer, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
     vkCmdPushConstants(buffer, device->layout, VK_SHADER_STAGE_ALL, 0, sizeof(constants), constants);
     vkCmdDraw(buffer, 3, 1, 0, 0);
 }
@@ -564,6 +565,30 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         }
     }
     for (const Allocation &each : {memory, vertices, scratch, range}) free(device, each);
+    vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
+// Metal's five and OpenGL's two, one of which Vulkan has no name for.
+static void primitivesAreTheHardwares(Queue *queue) {
+    const Picture target = picture(64, 64);
+    VkPipeline pipeline = graphics("fragment0");
+    const VkPrimitiveTopology topologies[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, lineLoop, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN};
+    VkCommandBuffer buffer = commands();
+    beginPass(buffer, target, {{0, 0}, {64, 64}});
+    draw(buffer, pipeline, {64, 64});
+    for (VkPrimitiveTopology topology : topologies) {
+        vkCmdSetPrimitiveTopology(buffer, topology);
+        vkCmdDraw(buffer, 6, 1, 0, 0);
+    }
+    vkCmdEndRendering(buffer);
+    CHECK(run(queue, buffer));
+    const std::vector<DrawSeen> draws = drawsOf(fake::jobs.back());
+    CHECK(draws.size() >= 8 && draws.size() % 8 == 0);
+    for (size_t i = 0; i < draws.size(); i++)
+        if (i % 8) CHECK((draws[i].packet[0] & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK) == (shader::DrawCommands::primitives >> 4 * (i % 8 - 1) & 15));
+    recycle(device, buffer);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);
 }
@@ -1287,6 +1312,7 @@ int main(int, char **arguments) {
     theHeapMovesUnderCommandsBeingRecorded(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
+    primitivesAreTheHardwares(queue);
     memorylessPicturesTakeNoMemory(queue);
     memorylessMemoryGetsItsPagesOnce(queue);
     aBarrierForVertexFunctionsLeavesTileMemory(queue);

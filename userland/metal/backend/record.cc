@@ -123,7 +123,9 @@ static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A8XX_SP_SHARED_CONSTANT_GFX(
 static_assert(Commands::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
 static_assert(Commands::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
 static_assert(Commands::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT)));
-static_assert(Commands::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16));
+static_assert(Commands::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16 |
+                                       DI_PT_LINELOOP << 20 | DI_PT_TRIFAN << 24));
+static_assert(lineLoop == TU_PRIMITIVE_TOPOLOGY_LINE_LOOP);
 
 static void drawFrom(VkCommandBuffer commands, uint64_t packets, uint32_t bytes, uint32_t count) {
     tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);

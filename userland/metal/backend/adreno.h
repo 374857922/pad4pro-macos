@@ -91,6 +91,7 @@ void dispatch(VkCommandBuffer, const Dispatch &);
 // Commands on memory by its address, for which Vulkan wants a VkBuffer. VK_KHR_device_address_commands has them; Turnip has not got it yet.
 struct Memory { uint64_t address, bytes; };            // at address zero: none
 void bindVertexBuffers(VkCommandBuffer, uint32_t first, std::span<const Memory>, const VkDeviceSize *strides);
+constexpr VkPrimitiveTopology lineLoop = VkPrimitiveTopology(11);        // which Vulkan has no name for
 void bindIndices(VkCommandBuffer, const Memory &, VkIndexType);
 void drawIndirect(VkCommandBuffer, uint64_t arguments);
 void drawIndexedIndirect(VkCommandBuffer, uint64_t arguments);

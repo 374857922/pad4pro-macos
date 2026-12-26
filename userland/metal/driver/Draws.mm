@@ -19,6 +19,8 @@ const Draws::Topology Draws::topologies[] = {
     {VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, true},
     {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false},
     {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true},
+    {adreno::lineLoop, true},                          // this and the next have no name in Metal; the system's OpenGL ES draws them
+    {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, true},
 };
 static_assert(MTLPrimitiveTypePoint == 0 && MTLPrimitiveTypeTriangleStrip == 4);
 const Draws::Topology Draws::patches = {VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, false};
@@ -214,6 +216,12 @@ void Draws::bindVertexBuffers() {
     adreno::bindVertexBuffers(_commands, first, {buffers + first, count}, strides + first);
 }
 
+bool Draws::prepare(MTLPrimitiveType type) {
+    if (type < std::size(topologies)) return prepare(topologies[type]);
+    _recording.fail([NSString stringWithFormat:@"a draw of primitive type %lu", type]);
+    return false;
+}
+
 // Everything a draw needs besides itself; false when it cannot be drawn.
 bool Draws::prepare(const Topology &topology) {
     if (!_pipeline) {
@@ -264,11 +272,11 @@ bool Draws::prepare(const Topology &topology) {
 }
 
 void Draws::draw(MTLPrimitiveType type, NSUInteger start, NSUInteger count, NSUInteger instances, NSUInteger baseInstance) {
-    if (prepare(topologies[type])) vkCmdDraw(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), uint32_t(baseInstance));
+    if (prepare(type)) vkCmdDraw(_commands, uint32_t(count), uint32_t(instances), uint32_t(start), uint32_t(baseInstance));
 }
 void Draws::drawIndexed(MTLPrimitiveType type, const adreno::Memory &indices, MTLIndexType indexType, NSUInteger count, NSUInteger instances,
                         NSInteger baseVertex, NSUInteger baseInstance) {
-    if (!prepare(topologies[type])) return;
+    if (!prepare(type)) return;
     adreno::bindIndices(_commands, indices, vulkanType(indexType));
     vkCmdDrawIndexed(_commands, uint32_t(count), uint32_t(instances), 0, int32_t(baseVertex), uint32_t(baseInstance));
 }
@@ -276,11 +284,11 @@ void Draws::drawIndexed(MTLPrimitiveType type, const adreno::Memory &indices, MT
 // Metal and Vulkan lay the arguments of indirect draws out alike.
 void Draws::drawIndirect(MTLPrimitiveType type, uint64_t arguments) {
     static_assert(sizeof(MTLDrawPrimitivesIndirectArguments) == sizeof(VkDrawIndirectCommand));
-    if (prepare(topologies[type])) adreno::drawIndirect(_commands, arguments);
+    if (prepare(type)) adreno::drawIndirect(_commands, arguments);
 }
 void Draws::drawIndexedIndirect(MTLPrimitiveType type, const adreno::Memory &indices, MTLIndexType indexType, uint64_t arguments) {
     static_assert(sizeof(MTLDrawIndexedPrimitivesIndirectArguments) == sizeof(VkDrawIndexedIndirectCommand));
-    if (!prepare(topologies[type])) return;
+    if (!prepare(type)) return;
     adreno::bindIndices(_commands, indices, vulkanType(indexType));
     adreno::drawIndexedIndirect(_commands, arguments);
 }
@@ -300,7 +308,7 @@ bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipel
         _recording.fail(@"a render pipeline without supportIndirectCommandBuffers, or of patches, for an indirect command buffer");
         return false;
     }
-    if (!prepare(topologies[MTLPrimitiveTypeTriangle])) return false;
+    if (!prepare(MTLPrimitiveTypeTriangle)) return false;
     upkeep.retain(commands);
     use(commands->_memory, bit(UnitCommand) | bit(UnitVertex) | bit(UnitFragment), false);
     return true;

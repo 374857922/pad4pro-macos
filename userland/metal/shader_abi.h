@@ -229,10 +229,11 @@ struct DrawCommands {
     // Without indices the draw is shorter, and what is left of it does nothing.
     static constexpr uint32_t plainDraw = packet(CP_DRAW_INDX_OFFSET, 3), plainRest = packet(CP_NOP, 3), drawAt = 12, restAt = 16;
 
-    // The initiator for MTLPrimitiveType TYPE is primitives >> 4 * TYPE & 15, with one of these.
-    static constexpr uint32_t primitives = 0x64329;
+    // The initiator for MTLPrimitiveType TYPE is primitives >> 4 * TYPE & 15, with one of these. After Metal's come OpenGL's line loop
+    // and triangle fan.
+    static constexpr uint32_t primitives = 0x5764329;
     static constexpr uint32_t plain = 1 << 8 | 2 << 6, indices16 = 1 << 8 | 1 << 10, indices32 = 1 << 8 | 2 << 10;
-    static constexpr uint32_t strips = 0b10100;        // the types that an index of all ones starts again
+    static constexpr uint32_t strips = 0b1110100;      // the types that an index of all ones starts again
 };
 static_assert(sizeof(DrawCommands) == 64);
 

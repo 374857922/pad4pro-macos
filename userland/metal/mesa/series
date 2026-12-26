@@ -27,3 +27,4 @@
 0025-nir-deref-Read-a-word-of-a-vector-of-three-halves.patch
 0026-tu-Draw-with-packets-from-memory.patch
 0027-ir3-Hoist-global-loads-that-ldg.k-does-not-take.patch
+0027-tu-Draw-line-loops.patch

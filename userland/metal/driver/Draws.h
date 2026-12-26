@@ -66,6 +66,7 @@ private:
     void endQuery();
     void bindVertexBuffers();
     void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const shader::TessellationFactors *_Nullable factors);
+    bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology);
     bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline);
 
