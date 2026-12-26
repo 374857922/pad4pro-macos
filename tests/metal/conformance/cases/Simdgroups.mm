@@ -37,6 +37,7 @@ kernel void run(device float *all [[buffer(0)]], constant uint &results [[buffer
     SAY(simd_prefix_exclusive_product(factor)) SAY(simd_prefix_inclusive_product(factor))
     SAY(simd_broadcast_first(value)) SAY(simd_broadcast(value, ushort(2))) SAY(simd_is_first()) SAY(simd_any(value == TYPE(7))) SAY(simd_all(value != TYPE(7)))
     VOTES(simd_ballot(odd)) VOTES(simd_active_threads_mask())
+    SAY(simd_ballot(odd).any()) SAY(simd_ballot(odd).all()) SAY(simd_ballot(value > TYPE(0)).all()) SAY(simd_ballot(value > TYPE(7)).any())
     SAY(simd_shuffle(value, ushort(width - 1 - lane))) SAY(simd_shuffle_xor(value, ushort(5)))
     SAY(simd_shuffle_down(value, ushort(3))) SAY(simd_shuffle_up(value, ushort(3)))
     SAY(simd_shuffle_rotate_down(value, ushort(3))) SAY(simd_shuffle_rotate_up(value, ushort(3)))
@@ -96,6 +97,10 @@ const std::vector<Check> &checks() {
         {"ballot, high half", [](G g, int, int) { return votes(g, 1, false); }},
         {"active_threads_mask, low half", [](G g, int, int) { return votes(g, 0, true); }},
         {"active_threads_mask, high half", [](G g, int, int) { return votes(g, 1, true); }},
+        {"vote::any", [](G g, int, int) { return float(fold(g, 0, [](float x, const Thread &t) { return x + t.odd; }) > 0); }},
+        {"vote::all, of some", [](G g, int, int) { return fold(g, 0, [](float x, const Thread &t) { return x + t.odd; }) < g.size() ? 0 : undefined; }},
+        {"vote::all, of all", [](G g, int, int width) { return int(g.size()) == width ? 1 : undefined; }},
+        {"vote::any, of none", [](G, int, int) { return 0.f; }},
         {"shuffle", [](G g, int lane, int width) { return at(g, width - 1 - lane); }},
         {"shuffle_xor", [](G g, int lane, int) { return at(g, lane ^ 5); }},
         {"shuffle_down", [](G g, int lane, int) { return at(g, lane + 3); }},
@@ -224,12 +229,12 @@ kernel void run(device const uint *keys [[buffer(0)]], device uint *sorted [[buf
 // Without a word about simdgroups in it, a function may run in waves of any width.
 CASE("simdgroups.quads-alone") {
     needSimdgroups();
-    constexpr uint32_t results = 9, threads = 256;
+    constexpr uint32_t results = 17, threads = 256;
     id<MTLBuffer> out = buffer(2 * threads * results * 4);
     dispatch(kernel(@R"metal(
 kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_grid]], uint group [[threadgroup_position_in_grid]],
                 uint quad [[quadgroup_index_in_threadgroup]], uint lane [[thread_index_in_quadgroup]]) {
-    device uint *mine = all + index * 9;
+    device uint *mine = all + index * 17;
     bool chosen = index * 2654435761u >> 31;
     *mine++ = group * 1000 + quad;
     *mine++ = lane;
@@ -240,10 +245,18 @@ kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_
     *mine++ = uint(quad_vote::vote_t(quad_active_threads_mask()));
     *mine++ = quad_is_first();
     *mine++ = quad_broadcast_first(index);
+    *mine++ = quad_ballot(chosen).any();
+    *mine++ = quad_ballot(chosen).all();
+    *mine++ = quad_prefix_exclusive_sum(index);
+    *mine++ = quad_prefix_inclusive_sum(index);
+    *mine++ = quad_prefix_exclusive_product(index % 5 + 1);
+    *mine++ = quad_prefix_inclusive_product(index % 5 + 1);
+    *mine++ = quad_prefix_exclusive_sum(float(index) / 2) * 2;
+    *mine++ = quad_prefix_inclusive_product(float(index % 5 + 1));
 }
 )metal"), MTLSizeMake(2 * threads, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) { [encoder setBuffer:out offset:0 atIndex:0]; });
     struct Quad {
-        uint32_t chosen = 0, first = 0;
+        uint32_t chosen = 0, threads[4] = {};
         int count = 0;
     };
     std::map<uint32_t, Quad> quads;
@@ -254,15 +267,21 @@ kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_
         require(mine[1] < 4, @"thread %u is lane %u of a quad", i, mine[1]);
         quad.chosen |= mine[2] << mine[1];
         quad.count++;
-        if (mine[1] == 0) quad.first = i;
+        quad.threads[mine[1]] = i;
     }
     for (uint32_t i = 0; i < 2 * threads; i++) {
         const uint32_t *mine = said + i * results;
         const Quad &quad = quads[mine[0]];
-        const uint32_t want[] = {quad.chosen != 0, quad.chosen == 15, quad.chosen, 15, mine[1] == 0, quad.first};
-        static const char *const names[] = {"any", "all", "ballot", "active_threads_mask", "is_first", "broadcast_first"};
+        uint32_t sum = 0, product = 1;                     // of the lanes before this one
+        for (uint32_t lane = 0; lane < mine[1]; lane++) sum += quad.threads[lane], product *= quad.threads[lane] % 5 + 1;
+        const uint32_t whole = product * (i % 5 + 1), want[] = {quad.chosen != 0, quad.chosen == 15, quad.chosen, 15, mine[1] == 0, quad.threads[0],
+                                                                quad.chosen != 0, quad.chosen == 15, sum, sum + i, product, whole, sum, whole};
+        static const char *const names[] = {"any", "all", "ballot", "active_threads_mask", "is_first", "broadcast_first", "vote::any", "vote::all",
+                                            "prefix_exclusive_sum", "prefix_inclusive_sum", "prefix_exclusive_product", "prefix_inclusive_product",
+                                            "prefix_exclusive_sum, of floats", "prefix_inclusive_product, of floats"};
+        static_assert(std::size(want) == results - 3 && std::size(names) == results - 3);
         require(quad.count == 4, @"quad %u has %d threads", mine[0], quad.count);
-        for (int k = 0; k < 6; k++) require(mine[3 + k] == want[k], @"quad_%s gives lane %u of quad %u %u, not %u", names[k], mine[1], mine[0], mine[3 + k], want[k]);
+        for (size_t k = 0; k < std::size(want); k++) require(mine[3 + k] == want[k], @"quad_%s gives lane %u of quad %u %u, not %u", names[k], mine[1], mine[0], mine[3 + k], want[k]);
     }
 }
 

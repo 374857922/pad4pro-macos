@@ -428,6 +428,49 @@ after:
                     if want is not None:
                         self.assertEqual(got[i], want, f'{name} in lane {lane}')
 
+    def test_scans_of_a_quad(self):
+        ints, floats = [(7 * n) % 23 - 5 for n in range(64)], [(5 * n) % 7 / 2 + 0.5 for n in range(64)]
+        body, outputs, wanted, declarations = '', [], [], ''
+        for exclusive in (True, False):
+            for name, whole in (('sum', sum), ('product', math.prod)):
+                for t, operand, values, suffix in ((I, '%x0', ints, 's.i32'), (F, '%x1', floats, 'f32')):
+                    function = f'air.quad_prefix_{"exclusive" if exclusive else "inclusive"}_{name}.{suffix}'
+                    body += f'%r{len(outputs)} = call {t} @{function}({t} {operand})\n'
+                    declarations += f'declare {t} @{function}({t})\n'
+                    outputs.append(t)
+                    wanted.append([whole(values[n & ~3:n + (not exclusive)]) for n in range(64)])
+        # Where two threads of the four go, the scan is of those two.
+        body += f"""%two = icmp ne i32 %x2, 0
+br i1 %two, label %some, label %after
+some:
+%part = call i32 @air.quad_prefix_inclusive_sum.s.i32(i32 %x0)
+br label %after
+after:
+%r{len(outputs)} = phi i32 [ 0, %0 ], [ %part, %some ]"""
+        outputs.append(I)
+        goes = [n % 4 in (1, 2) for n in range(64)]
+        wanted.append([sum(v for v, g in zip(ints[n & ~3:n + 1], goes[n & ~3:]) if g) if goes[n] else 0 for n in range(64)])
+        self.assertEqual(wanted, self.evaluate(body, [I, F, I], outputs, [ints, floats, goes], declarations, threads=64))
+
+    def test_votes(self):
+        """Of masks that a program made itself, whose bits above the group's threads say nothing."""
+        body = """%mask = zext i32 %x0 to i64
+%quad = trunc i32 %x0 to i16
+%all = call i1 @air.simd_vote_all.i64(i64 %mask)
+%any = call i1 @air.simd_vote_any.i64(i64 %mask)
+%qall = call i1 @air.quad_vote_all.i16(i16 %quad)
+%qany = call i1 @air.quad_vote_any.i16(i16 %quad)
+%r0 = zext i1 %all to i32
+%r1 = zext i1 %any to i32
+%r2 = zext i1 %qall to i32
+%r3 = zext i1 %qany to i32
+%r4 = add i32 %lanes, 0"""
+        values = [0, 1, 15, 14, 0xff, 0xf0, -1, -16]
+        *votes, size = self.evaluate(body, [I], [I] * 5, [values], ''.join(f'declare i1 @air.{kind}_vote_{name}.{t}({t})\n' for kind, t in (('simd', 'i64'), ('quad', 'i16')) for name in ('all', 'any')),
+                                     extra=[('i32 %lanes', '!"air.threads_per_simdgroup"')])
+        group = 2**size[0] - 1
+        self.assertEqual([[v & group == group for v in values], [v & group != 0 for v in values], [v & 15 == 15 for v in values], [v & 15 != 0 for v in values]], votes)
+
     def test_ballots(self):
         body = '''%b = icmp sgt i32 %x0, 0
 %m = call i64 @air.simd_ballot.i64(i1 %b)

@@ -342,6 +342,23 @@ nir_def *quadNeighbour(nir_builder *b, nir_def *x, nir_def *count, bool above) {
     return fromQuadThread(b, x, nir_iand_imm(b, above ? nir_iadd(b, at, n) : nir_isub(b, at, n), 3));
 }
 
+// Of the quad's running threads in their order; the GPU itself scans whole waves.
+template <nir_op op, bool inclusive> nir_def *quadScan(nir_builder *b, nir_def **x) {
+    const nir_const_value none = nir_alu_binop_identity(op, x[0]->bit_size);
+    nir_def *running = quadBallot(b, nir_imm_true(b)), *at = nir_iand_imm(b, lane(b), 3), *all = nir_build_imm(b, 1, x[0]->bit_size, &none);
+    for (int i = 0; i < 3 + inclusive; ++i) {
+        nir_def *counts = nir_iand(b, nir_ige_imm(b, at, i + !inclusive), nir_test_mask(b, running, 1u << i));
+        all = nir_build_alu2(b, op, all, nir_bcsel(b, counts, nir_quad_broadcast(b, x[0], nir_imm_int(b, i)), nir_build_imm(b, 1, x[0]->bit_size, &none)));
+    }
+    return all;
+}
+
+// Of a ballot any program may have made, the bits of the group's threads, running or not. Those above say nothing.
+nir_def *vote(nir_builder *b, nir_def *ballot, nir_def *threads, bool all) {
+    nir_def *group = lowBits(b, threads, ballot->bit_size), *voted = nir_iand(b, ballot, group);
+    return all ? nir_ieq(b, voted, group) : nir_ine_imm(b, voted, 0);
+}
+
 // The value of the thread so many lanes above or below, going around in segments of x[3] lanes; what comes around is taken from x[1].
 nir_def *shuffleAndFill(nir_builder *b, nir_def **x, bool above) {
     nir_def *count = nir_u2u32(b, x[2]), *size = nir_u2u32(b, x[3]), *at = nir_umod(b, lane(b), size), *rest = nir_isub(b, size, count);
@@ -602,6 +619,14 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"quad_min", A((reduce<nir_op_fmin, 4>(b, x)))}, {"quad_min.s", A((reduce<nir_op_imin, 4>(b, x)))}, {"quad_min.u", A((reduce<nir_op_umin, 4>(b, x)))},
         {"quad_max", A((reduce<nir_op_fmax, 4>(b, x)))}, {"quad_max.s", A((reduce<nir_op_imax, 4>(b, x)))}, {"quad_max.u", A((reduce<nir_op_umax, 4>(b, x)))},
         {"quad_and", A((reduce<nir_op_iand, 4>(b, x)))}, {"quad_or", A((reduce<nir_op_ior, 4>(b, x)))}, {"quad_xor", A((reduce<nir_op_ixor, 4>(b, x)))},
+        {"quad_prefix_exclusive_sum", A((quadScan<nir_op_fadd, false>(b, x)))}, {"quad_prefix_exclusive_sum.s", A((quadScan<nir_op_iadd, false>(b, x)))},
+        {"quad_prefix_exclusive_sum.u", A((quadScan<nir_op_iadd, false>(b, x)))}, {"quad_prefix_inclusive_sum", A((quadScan<nir_op_fadd, true>(b, x)))},
+        {"quad_prefix_inclusive_sum.s", A((quadScan<nir_op_iadd, true>(b, x)))}, {"quad_prefix_inclusive_sum.u", A((quadScan<nir_op_iadd, true>(b, x)))},
+        {"quad_prefix_exclusive_product", A((quadScan<nir_op_fmul, false>(b, x)))}, {"quad_prefix_exclusive_product.s", A((quadScan<nir_op_imul, false>(b, x)))},
+        {"quad_prefix_exclusive_product.u", A((quadScan<nir_op_imul, false>(b, x)))}, {"quad_prefix_inclusive_product", A((quadScan<nir_op_fmul, true>(b, x)))},
+        {"quad_prefix_inclusive_product.s", A((quadScan<nir_op_imul, true>(b, x)))}, {"quad_prefix_inclusive_product.u", A((quadScan<nir_op_imul, true>(b, x)))},
+        {"simd_vote_all", A(vote(b, x[0], nir_load_subgroup_size(b), true))}, {"simd_vote_any", A(vote(b, x[0], nir_load_subgroup_size(b), false))},
+        {"quad_vote_all", A(vote(b, x[0], nir_imm_int(b, 4), true))}, {"quad_vote_any", A(vote(b, x[0], nir_imm_int(b, 4), false))},
         {"simd_is_helper_thread", A(isHelper(b))}, {"quad_is_helper_thread", A(isHelper(b))},
 
         // matrices of a simdgroup

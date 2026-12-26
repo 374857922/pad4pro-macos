@@ -72,6 +72,7 @@ UNARY(dfdx) UNARY(dfdy) UNARY(fwidth) UNARY(simd_sum) UNARY(simd_product) UNARY(
 UNARY(simd_prefix_exclusive_sum) UNARY(simd_prefix_inclusive_sum) UNARY(simd_prefix_exclusive_product) UNARY(simd_prefix_inclusive_product)
 UNARY(simd_and) UNARY(simd_or) UNARY(simd_xor) UNARY(simd_broadcast_first)
 UNARY(quad_sum) UNARY(quad_broadcast_first)
+UNARY(quad_prefix_exclusive_sum) UNARY(quad_prefix_inclusive_sum) UNARY(quad_prefix_exclusive_product) UNARY(quad_prefix_inclusive_product)
 BINARY(min) BINARY(max) BINARY(mulhi) BINARY(addsat) BINARY(subsat) BINARY(hadd) BINARY(rhadd) BINARY(rotate) BINARY(pow) BINARY(atan2)
 BINARY(copysign) BINARY(fmin) BINARY(fmax)
 TERNARY(clamp) TERNARY(fma) TERNARY(smoothstep)
@@ -102,13 +103,13 @@ float4 unpack_unorm4x8_to_float(uint);
 float2 unpack_snorm2x16_to_float(uint);
 void discard_fragment();
 
-struct simd_vote { enum vote_t : ulong {}; explicit operator vote_t() const; };
+struct simd_vote { enum vote_t : ulong {}; explicit operator vote_t() const; bool all() const; bool any() const; };
 simd_vote simd_active_threads_mask();
 simd_vote simd_ballot(bool);
 bool simd_is_first();
 bool simd_any(bool);
 bool simd_all(bool);
-struct quad_vote { enum vote_t : ulong {}; explicit operator vote_t() const; };
+struct quad_vote { enum vote_t : ulong {}; explicit operator vote_t() const; bool all() const; bool any() const; };
 quad_vote quad_active_threads_mask();
 quad_vote quad_ballot(bool);
 bool quad_is_first();
