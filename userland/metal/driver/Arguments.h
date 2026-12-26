@@ -24,6 +24,11 @@ struct KernelArguments {
     uint32_t threadgroupStart;
 };
 
+inline shader::Region packed(const MTLRegion &region) {
+    return {{uint32_t(region.origin.x), uint32_t(region.origin.y), uint32_t(region.origin.z)},
+            {uint32_t(region.size.width), uint32_t(region.size.height), uint32_t(region.size.depth)}};
+}
+
 class StageArguments {
 public:
     // The callers see to it that the objects live, so the table holds plain pointers.

@@ -205,6 +205,12 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setIntersectionFunctionTable:tables[i] atIndex:range.location + i];
 }
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(NSUInteger)index {
+    [self write:pipeline.gpuResourceID._impl atIndex:index];
+}
+- (void)setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range {
+    for (NSUInteger i = 0; i < range.length; i++) [self setComputePipelineState:pipelines[i] atIndex:range.location + i];
+}
 
 - (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
     auto *layout = (AdrenoArgumentLayout *)[_arguments bufferLayoutForResourceAtIndex:index];
@@ -214,8 +220,6 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 // Things that commands encoded on the GPU would name.
 REFUSED(setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline atIndex:(NSUInteger)index)
 REFUSED(setRenderPipelineStates:(const id<MTLRenderPipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range)
-REFUSED(setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(NSUInteger)index)
-REFUSED(setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range)
 REFUSED(setDepthStencilState:(id<MTLDepthStencilState>)state atIndex:(NSUInteger)index)
 REFUSED(setDepthStencilStates:(const id<MTLDepthStencilState> __unsafe_unretained [])states withRange:(NSRange)range)
 REFUSED(setAccelerationStructure:(id<MTLAccelerationStructure>)structure atIndex:(NSUInteger)index)

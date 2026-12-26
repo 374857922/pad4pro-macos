@@ -44,10 +44,20 @@ Value tableBuffer(const Call &);
 Value setTableBuffer(const Call &);
 
 // commands.cpp
-Value resetCommand(const Call &);
+Value resetDraw(const Call &);
 Value setCommandVertexBuffer(const Call &);
 Value setCommandFragmentBuffer(const Call &);
 Value drawFromCommand(const Call &);
 Value drawIndexedFromCommand(const Call &);
+Value resetDispatch(const Call &);
+Value setCommandPipeline(const Call &);
+Value setCommandKernelBuffer(const Call &);
+Value setCommandThreadgroupMemory(const Call &);
+Value setCommandRegion(const Call &);
+Value setCommandBarrier(const Call &);
+Value clearCommandBarrier(const Call &);
+Value dispatchThreadgroupsFromCommand(const Call &);
+Value dispatchThreadsFromCommand(const Call &);
+Value commandCount(const Call &);
 
 }  // namespace compiler

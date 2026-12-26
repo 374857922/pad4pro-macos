@@ -387,6 +387,8 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     LoadedStage _stage;
     NSUInteger _executionWidth;
     NSUInteger _fitting;                               // the threads this code has registers for
+    VkPipeline _commandPipeline;                       // the function as commands run it
+    adreno::Allocation _chosen;                        // with _forCommands
     PipelineVariants<AdrenoComputePipeline *> _coded, _wide;
 }
 
@@ -403,17 +405,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     key.codedTextures = compiled.key.codedTextures;
     NSString *problem = stageProblem(kernel->_output, key);
     if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
-    if (!problem) {
-        const adreno::ShaderLink link = _stage.link(0);
-        const VkComputePipelineCreateInfo info = {
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
-            .stage = stageInfo(link, VK_SHADER_STAGE_COMPUTE_BIT),
-            .layout = device->_gpu->layout,
-        };
-        if (vkCreateComputePipelines(device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &_pipeline) != VK_SUCCESS)
-            problem = noMemory;
-    }
+    if (!problem && !((_pipeline = [self makePart:0]) && (!key.takesCommands || [self makeForCommands:compiled]))) problem = noMemory;
     if (problem) {
         if (error) *error = problem;
         return nil;
@@ -426,10 +418,44 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     return self;
 }
 
-- (void)dealloc {
-    if (_pipeline) vkDestroyPipeline(_device->_gpu->handle, _pipeline, nullptr);
+- (VkPipeline)makePart:(size_t)part __attribute__((objc_direct)) {
+    const adreno::ShaderLink link = _stage.link(part);
+    const VkComputePipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
+        .stage = stageInfo(link, VK_SHADER_STAGE_COMPUTE_BIT),
+        .layout = _device->_gpu->layout,
+    };
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    vkCreateComputePipelines(_device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    return pipeline;
 }
 
+// Commands set no textures and samplers, so the only ones there are come with the function.
+- (bool)makeForCommands:(const shader::CompiledStage &)compiled __attribute__((objc_direct)) {
+    const StageInterface &interface = _stage.interface();
+    const shader::Arguments arguments = interface.arguments.ofCommands();
+    std::vector<uint32_t> record(arguments.bytes() / sizeof(uint32_t));
+    forEachBit(arguments.samplers >> 16, [&](unsigned i) {
+        record[arguments.samplerOffset(16 + i) / sizeof(uint32_t)] = interface.constantSamplers[i];
+    });
+    if (!(_commandPipeline = [self makePart:1])) return false;
+    const bool bound = interface.arguments.threadgroupBuffers;
+    if (!adreno::makeKernelPipeline(_device->_gpu, _commandPipeline, compiled.threadgroupBytes, bound, record, &_chosen)) return false;
+    _forCommands = static_cast<const shader::KernelPipeline *>(_chosen.contents);
+    return true;
+}
+
+- (void)dealloc {
+    if (_forCommands) adreno::free(_device->_gpu, _chosen);
+    for (VkPipeline pipeline : {_pipeline, _commandPipeline})
+        if (pipeline) vkDestroyPipeline(_device->_gpu->handle, pipeline, nullptr);
+}
+
+- (MTLResourceID)gpuResourceID {
+    if (!_forCommands) logRefusal(@"the resource ID of a compute pipeline without supportIndirectCommandBuffers");
+    return {_chosen.address};
+}
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _descriptor.maxTotalThreadsPerThreadgroup ?: _fitting; }
 - (NSUInteger)threadExecutionWidth { return _executionWidth; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _threadgroupBytes; }
@@ -448,11 +474,16 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     });
 }
 
+- (bool)takesThreadgroup:(MTLSize)size {
+    const NSUInteger threads = size.width * size.height * size.depth;
+    return threads && threads <= _fitting;
+}
+
 // A program that does not ask for the maximum may dispatch more threads than the code has registers for. Then the same function is compiled
 // for just that size, slower but whole. What does not fit on a core even so would wait at its first barrier for ever.
 - (AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording {
+    if ([self takesThreadgroup:size]) return self;
     const NSUInteger threads = size.width * size.height * size.depth;
-    if (threads && threads <= _fitting) return self;
     if (!threads || threads > shader::mostThreads) {
         recording.fail(tooWide);
         return nil;
@@ -461,6 +492,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     return findVariant(_wide, packed, _kernel.arguments.codedTextures, tooWide, recording, [&](NSError **error) {
         MTLComputePipelineDescriptor *exact = [self->_descriptor copy];
         exact.requiredThreadsPerThreadgroup = size;
+        exact.supportIndirectCommandBuffers = NO;
         AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:exact
                                                                                        options:MTLPipelineOptionNone
                                                                                     reflection:nil

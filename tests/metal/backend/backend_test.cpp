@@ -467,8 +467,8 @@ static std::vector<DrawSeen> drawsOf(const fake::Job &job) {
 static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const Picture target = picture(1024, 1024);
     VkPipeline pipeline = graphics("fragment0");
-    const shader::DrawCommands commandsOf = shader::DrawCommands::make(6, false, 3, 2), inheriting = shader::DrawCommands::make(6, true, 3, 2);
-    CHECK(commandsOf.stride == 192 && inheriting.stride == 88 && !inheriting.draw);
+    const shader::Commands commandsOf = shader::DrawCommand::layout(6, false, 3, 2), inheriting = shader::DrawCommand::layout(6, true, 3, 2);
+    CHECK(commandsOf.stride == 192 && inheriting.stride == 88 && !inheriting.work);
     const Allocation memory = allocation(8192, Storage::Shared, 256), vertices = allocation(4096);
     const Allocation scratch = allocation(rangeScratchBytes), range = allocation(8);
 
@@ -500,15 +500,15 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     });
     CHECK(plain.size() % 6 == 0 && plain.size());
 
-    const auto fill = [&](const shader::DrawCommands &layout) {
+    const auto fill = [&](const shader::Commands &layout) {
         clear(layout, memory.contents, memory.address);
         for (uint32_t i = 0; i < 4; i++) {
             void *command = static_cast<char *>(memory.contents) + sizeof layout + (i + 1) * layout.stride;
             if (layout.vertexBuffers) {
                 for (uint32_t n = 0; n < 3; n++) setVertexBuffer(command, n, vertices.address + 256 * (n + 1));
-                setFragmentBuffer(layout, command, 1, 0x123456789a00);
+                setBuffer(command, layout.fragmentTable, 1, 0x123456789a00);
             }
-            setDraw(layout, command, &wanted[i]);
+            setDraw(layout, command, wanted[i]);
         }
     };
     // Except for what a command has of its own, which is looked at below: the topology, the size of a vertex buffer and more push constants.
@@ -535,10 +535,10 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         const uint32_t ranges[][2] = {{0, 6}, {1, 4}, {3, 2}, {1, 0}};
         for (const auto &some : ranges) {
             const std::vector<DrawSeen> seen = pass([&](VkCommandBuffer buffer) {
-                if (!some[0]) return adreno::draw(buffer, memory.address, layout.stride, 0, 6);
+                if (!some[0]) return adreno::draw(buffer, {memory.address, layout.stride, 0, 6});
                 memcpy(range.contents, some, sizeof some);
                 memset(scratch.contents, 0, rangeScratchBytes);
-                adreno::draw(buffer, memory.address, layout.stride, range.address, {scratch.contents, scratch.address});
+                adreno::draw(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}});
             });
             const size_t skipped = some[0] ? some[0] - 1 : 0, each = std::min(some[1], 4u) + 2;
             CHECK(seen.size() == plain.size() / 6 * each);
@@ -558,7 +558,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
                 CHECK(!one.indexBytes || registers[REG_A8XX_PC_RESTART_INDEX] == (one.indexBytes == 2 ? 0xffff : ~0u));
                 if (!layout.vertexBuffers) continue;
                 const uint64_t command = memory.address + sizeof layout + draw * layout.stride;
-                CHECK(constant(4) == command + layout.fragmentTable && constant(6) == command + layout.vertexTable);
+                CHECK(constant(4) == command + layout.fragmentTable && constant(6) == command + shader::DrawCommand::vertexTable);
                 const uint64_t *table = reinterpret_cast<const uint64_t *>(fake::find(command)->memory + (constant(4) - fake::find(command)->iova));
                 CHECK(!table[0] && table[2] == 0x123456789a00);
             }
@@ -587,7 +587,7 @@ static void primitivesAreTheHardwares(Queue *queue) {
     const std::vector<DrawSeen> draws = drawsOf(fake::jobs.back());
     CHECK(draws.size() >= 8 && draws.size() % 8 == 0);
     for (size_t i = 0; i < draws.size(); i++)
-        if (i % 8) CHECK((draws[i].packet[0] & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK) == (shader::DrawCommands::primitives >> 4 * (i % 8 - 1) & 15));
+        if (i % 8) CHECK((draws[i].packet[0] & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK) == (shader::DrawCommand::primitives >> 4 * (i % 8 - 1) & 15));
     recycle(device, buffer);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);
@@ -1071,6 +1071,111 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
     vkDestroyPipeline(device->handle, pipeline, nullptr);
 }
 
+static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
+    struct Wanted {
+        int pipeline;
+        uint32_t threads[3], size[3], bound;
+        bool waits;
+    };
+    constexpr uint32_t declared = 2000;                // bytes of threadgroup memory
+    const Wanted wanted[] = {{0, {80, 48, 14}, {16, 8, 2}, 0, false}, {1, {100, 17, 1}, {16, 8, 1}, 1100, true},
+                             {0, {5, 1, 1}, {8, 8, 1}, 30000, true}, {1, {8, 8, 8}, {8, 8, 8}, 16, false}};
+    const VkPipeline pipelines[] = {compute("commanded"), compute("commanded long")};
+    const uint32_t record[] = {7, 8, 9};
+    Allocation chosen[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(makeKernelPipeline(device, pipelines[i], declared, true, record, &chosen[i]));
+        CHECK(!memcmp(static_cast<const shader::KernelPipeline *>(chosen[i].contents) + 1, record, sizeof record));
+    }
+    const Allocation memory = allocation(8192, Storage::Shared, 256), scratch = allocation(rangeScratchBytes), range = allocation(8);
+
+    struct Seen {
+        Launch launch;
+        bool waited;
+    };
+    const auto launches = [&](auto body) {
+        VkCommandBuffer buffer = commands();
+        body(buffer);
+        CHECK(run(queue, buffer));
+        std::vector<Seen> seen;
+        bool waited = false;
+        Streams streams([&](const Packet &packet) {
+            waited |= packet.opcode == CP_WAIT_FOR_IDLE;
+            if (packet.opcode == CP_EXEC_CS) seen.push_back({{packet.registers, packet.payload, packet.opcode}, std::exchange(waited, false)});
+        });
+        streams.run(fake::jobs.back());
+        recycle(device, buffer);
+        return seen;
+    };
+    const auto alike = [](Launch a, Launch b) {
+        for (uint32_t i = 0; i < shader::mostPushConstantBytes / 4; i++) {
+            a.registers.erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
+            b.registers.erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
+        }
+        a.registers.erase(REG_A8XX_SP_UPDATE_CNTL), b.registers.erase(REG_A8XX_SP_UPDATE_CNTL);     // an event: what to load again
+        if (!a.registers.contains(REG_A6XX_SP_PS_INSTR_SIZE)) b.registers.erase(REG_A6XX_SP_PS_INSTR_SIZE);     // a longer function's, before
+        for (const auto &[one, other, name] : {std::tuple(&a, &b, "plain"), std::tuple(&b, &a, "from memory")}) {
+            for (const auto &[at, value] : one->registers)
+                if (!other->registers.contains(at) || other->registers[at] != value) fprintf(stderr, "dispatch %s: register %#x is %#x\n", name, at, value);
+            if (one->payload != other->payload)
+                for (size_t i = 0; i < one->payload.size(); i++) fprintf(stderr, "dispatch %s: word %zu is %#x\n", name, i, one->payload[i]);
+        }
+        return a.registers == b.registers && a.payload == b.payload;
+    };
+    const uint64_t encoders = 0x123456789a00;          // record
+    for (const bool inheritsBuffers : {false, true})
+        for (const bool inheritsPipeline : {false, true}) {
+            const shader::Commands layout = shader::DispatchCommand::layout(6, inheritsBuffers, 3, 2);
+            CHECK(layout.stride % 16 == 0 && layout.stride * 6 + sizeof layout < memory.bytes);
+            clear(layout, memory.contents, memory.address);
+            for (uint32_t i = 0; i < 4; i++) {
+                char *const at = static_cast<char *>(memory.contents) + sizeof layout + (i + 1) * layout.stride;
+                auto *command = reinterpret_cast<shader::DispatchCommand *>(at);
+                const Wanted &one = wanted[i];
+                if (!inheritsBuffers) setBuffer(command, layout.kernelTable, 2, 0xabcdef00);
+                setThreadgroupMemory(*command, 1, 77);
+                if (!inheritsPipeline) setPipeline(*command, *static_cast<const shader::KernelPipeline *>(chosen[one.pipeline].contents));
+                setThreadgroupMemory(*command, 1, one.bound);
+                setBarrier(*command, one.waits);
+                setDispatch(*command, one.threads, one.size);
+            }
+            const uint32_t ranges[][2] = {{0, 6}, {1, 4}, {3, 2}, {1, 0}};
+            for (const auto &some : ranges) {
+                const auto *encoder = inheritsPipeline ? static_cast<const shader::KernelPipeline *>(chosen[0].contents) : nullptr;
+                const std::vector<Seen> seen = launches([&](VkCommandBuffer buffer) {
+                    vkCmdPushConstants(buffer, device->layout, VK_SHADER_STAGE_ALL, 0, sizeof encoders, &encoders);
+                    if (!some[0]) return dispatch(buffer, {memory.address, layout.stride, 0, 6}, encoder);
+                    memcpy(range.contents, some, sizeof some);
+                    memset(scratch.contents, 0, rangeScratchBytes);
+                    dispatch(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}}, encoder);
+                });
+                const size_t skipped = some[0] ? some[0] - 1 : 0;
+                CHECK(seen.size() == std::min(some[1], 4u));
+                for (size_t i = 0; i < seen.size(); i++) {
+                    const Wanted &one = wanted[skipped + i];
+                    const int pipeline = inheritsPipeline ? 0 : one.pipeline;
+                    const std::vector<Seen> plain = launches([&](VkCommandBuffer buffer) {
+                        vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines[pipeline]);
+                        dispatch(buffer, {.threadsPerThreadgroup = {one.size[0], one.size[1], one.size[2]},
+                                          .threadsPerGrid = {one.threads[0], one.threads[1], one.threads[2]},
+                                          .threadgroupBytes = inheritsPipeline ? 32768 : declared + ((one.bound + 15) & ~15u)});
+                    });
+                    CHECK(plain.size() == 1 && alike(plain[0].launch, seen[i].launch));
+                    CHECK(!i || seen[i].waited == one.waits);
+                    const auto constant = [&](uint32_t n) {
+                        const auto at = [&](uint32_t word) { return seen[i].launch.registers.at(REG_A8XX_SP_SHARED_CONSTANT_GFX(word)); };
+                        return at(n) | uint64_t(at(n + 1)) << 32;
+                    };
+                    const uint64_t command = memory.address + sizeof layout + (skipped + i + 1) * layout.stride;
+                    CHECK(constant(0) == (inheritsPipeline ? encoders : chosen[pipeline].address + sizeof(shader::KernelPipeline)));
+                    CHECK(constant(2) == command + layout.grid && (inheritsBuffers || constant(4) == command + layout.kernelTable));
+                }
+            }
+        }
+    for (const Allocation &each : {memory, scratch, range, chosen[0], chosen[1]}) free(device, each);
+    for (VkPipeline pipeline : pipelines) vkDestroyPipeline(device->handle, pipeline, nullptr);
+}
+
 static void stepsHaveAThreadForEveryTexel(Queue *queue) {
     const Allocation rows = allocation(sizeof(CodedRows));
     for (unsigned one = 0; one < unsigned(Step::Count); one++) {
@@ -1327,6 +1432,7 @@ int main(int, char **arguments) {
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
+    dispatchesFromMemoryAreLikeOthers(queue);
     stepsHaveAThreadForEveryTexel(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);

@@ -614,10 +614,17 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
         {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
 
-        // commands of an indirect command buffer; a barrier in one is for mesh draws alone
-        {"reset_render_command", resetCommand}, {"set_vertex_buffer_render_command", setCommandVertexBuffer}, {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
+        // commands of an indirect command buffer; a barrier in one that draws is for mesh draws alone
+        {"get_size_command_buffer", commandCount},
+        {"reset_render_command", resetDraw}, {"set_vertex_buffer_render_command", setCommandVertexBuffer},
+        {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
         {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},
         {"set_barrier_render_command", nothing}, {"clear_barrier_render_command", nothing},
+        {"reset_compute_command", resetDispatch}, {"set_pipeline_state_compute_command", setCommandPipeline},
+        {"set_kernel_buffer_compute_command", setCommandKernelBuffer},
+        {"set_threadgroup_memory_length_compute_command", setCommandThreadgroupMemory}, {"set_barrier_compute_command", setCommandBarrier},
+        {"clear_barrier_compute_command", clearCommandBarrier}, {"concurrent_dispatch_threadgroups_compute_command", dispatchThreadgroupsFromCommand},
+        {"concurrent_dispatch_threads_compute_command", dispatchThreadsFromCommand}, {"set_stage_in_region_compute_command", setCommandRegion},
 
         // tables of functions
         {"get_function_pointer_visible_function_table", tableFunction}, {"is_null_visible_function_table", isZero}, {"is_null_intersection_function_table", isZero},

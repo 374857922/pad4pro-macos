@@ -426,7 +426,8 @@ EXPORT void gpu_sampler(uint32_t slot, const shader::SamplerState *s) {
     describe(0, Sampler, slot, kinds[Sampler], &image);
 }
 
-EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const uint32_t threads[3], const uint32_t groups[3], uint32_t threadgroupBytes, uint32_t simdgroup) {
+EXPORT void gpu_dispatch(const void *nir, size_t size, const uint64_t constants[6], const uint32_t threads[3],
+                         const uint32_t groups[3], uint32_t threadgroupBytes, uint32_t simdgroup) {
     nir_shader *s = load(nir, size, simdgroup).at(0);
     if (s->info.workgroup_size_variable)
         for (int i = 0; i < 3; ++i) s->info.workgroup_size[i] = threads[i];
@@ -441,7 +442,6 @@ EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const ui
     VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = stageInfo(s, VK_SHADER_STAGE_COMPUTE_BIT, &chain), .layout = layout};
     VkPipeline pipeline;
     CHECK(CreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
-    const uint64_t constants[6] = {record};
     begin(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline, constants);
     vk.CmdDispatch(commands, groups[0], groups[1], groups[2]);
     finish();

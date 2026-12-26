@@ -58,6 +58,9 @@
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_dispatches->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(MTLGPUAddress)range {
+    if (!_dispatches->execute((AdrenoIndirectCommands *)commands, range, nil)) [self refuse:_cmd];
+}
 
 - (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity
                              intoHeap:(id<MTL4CounterHeap>)counterHeap
@@ -86,7 +89,6 @@
 }
 
 REFUSED(dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)arguments)
-REFUSED(executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(MTLGPUAddress)range)
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index)
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(fillTexture:(id<MTLTexture>)texture level:(NSUInteger)level slice:(NSUInteger)slice region:(MTLRegion)region

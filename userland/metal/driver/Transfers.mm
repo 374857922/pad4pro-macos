@@ -174,28 +174,28 @@ void Transfers::copyRows(const adreno::CopiedRows &rows, uint32_t words, NSUInte
 bool Transfers::reset(AdrenoIndirectCommands *commands, NSRange range) {
     [commands forget:range];
     if (NSMaxRange(range) > commands.size) return false;
-    if (!commands->_layout.count || !range.length) return true;
-    uint32_t nothing[shader::DrawCommands::drawWords];
-    std::ranges::fill(nothing, shader::nothing);
+    const shader::Commands &layout = commands->_layout;
+    if (!range.length) return true;
+    const Slice nothing = _recording.upkeep.allocate(layout.workWords * sizeof(uint32_t));
+    adreno::clearWork(layout, static_cast<uint32_t *>(nothing.contents));
     copyRows({
-        .from = _recording.upkeep.copy(nothing, sizeof nothing).address,
-        .to = [commands addressOfCommand:range.location] + commands->_layout.draw,
-        .bytesPerRowTo = commands->_layout.stride,
-    }, shader::DrawCommands::drawWords, range.length, nil, commands);
+        .from = nothing.address,
+        .to = [commands addressOfCommand:range.location] + layout.work,
+        .bytesPerRowTo = layout.stride,
+    }, layout.workWords, range.length, nil, commands);
     return true;
 }
 bool Transfers::copy(AdrenoIndirectCommands *source, NSRange range, AdrenoIndirectCommands *destination, NSUInteger index) {
-    const shader::DrawCommands &layout = source->_layout;
+    const shader::Commands &layout = source->_layout;
     if (NSMaxRange(range) > source.size || index + range.length > destination.size || !layout.isLike(destination->_layout)) return false;
     [destination recall:range of:source at:index];
-    if (!layout.count || !range.length) return true;
-    const uint32_t copied = layout.copied();
+    if (!range.length) return true;
     copyRows({
-        .from = [source addressOfCommand:range.location] + copied,
-        .to = [destination addressOfCommand:index] + copied,
+        .from = [source addressOfCommand:range.location] + layout.copied,
+        .to = [destination addressOfCommand:index] + layout.copied,
         .bytesPerRowFrom = layout.stride,
         .bytesPerRowTo = layout.stride,
-    }, shader::DrawCommands::drawWords + (layout.draw - copied) / 4, range.length, source, destination);
+    }, (layout.stride - layout.copied) / sizeof(uint32_t), range.length, source, destination);
     return true;
 }
 

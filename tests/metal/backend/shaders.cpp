@@ -127,6 +127,21 @@ static nir_shader *anySize(const nir_shader_compiler_options *options) {
     return b.shader;
 }
 
+// It takes commands: what it wants to know of its dispatch lies where its second push constant says. LENGTH is of its code.
+static nir_shader *commanded(const nir_shader_compiler_options *options, unsigned length) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "commanded");
+    b.shader->info.workgroup_size_variable = true;
+    b.shader->info.shared_size = 1;
+    b.shader->info.api_subgroup_size = b.shader->info.max_subgroup_size = b.shader->info.min_subgroup_size = 64;
+    nir_def *size = nir_load_global_offset(&b, 4, 32, pointer(&b, 8), nir_imm_int(&b, 0), .access = constant, .align_mul = 16);
+    nir_def *id = nir_load_local_invocation_id(&b);
+    nir_def *sum = nir_iadd(&b, nir_channel(&b, id, 0), nir_imul(&b, nir_channel(&b, id, 1), nir_channel(&b, size, 0)));
+    for (unsigned i = 0; i < length; i++) sum = nir_ixor(&b, nir_imul_imm(&b, sum, 0x10001 + 2 * i), nir_ushr_imm(&b, sum, 1 + i % 31));
+    nir_store_shared(&b, sum, nir_imul_imm(&b, sum, 4), .align_mul = 4);
+    nir_store_global_offset(&b, sum, pointer(&b, 0), nir_imul_imm(&b, sum, 4), .align_mul = 4);
+    return b.shader;
+}
+
 int main(int, char **arguments) {
     const fd_dev_id id = {.chip_id = chipID};
     const struct fd_dev_info info = fd_dev_info(&id);
@@ -148,6 +163,8 @@ int main(int, char **arguments) {
         {"blur", blur(options)},
         {"kernel", kernelShader(options)},
         {"anysize", anySize(options)},
+        {"commanded", commanded(options, 1)},
+        {"commanded long", commanded(options, 1000)},
     };
     for (const auto &[name, nir] : shaders) {
         const mesa_shader_stage stage = nir->info.stage;

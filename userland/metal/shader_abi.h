@@ -3,6 +3,7 @@
 // digest is part of Metal's cache identity, so a change here empties every shader cache.
 #pragma once
 #include <bit>
+#include <stddef.h>
 #include <stdint.h>
 #include <string_view>
 #include <type_traits>
@@ -48,7 +49,7 @@ struct CompileKey {
     uint8_t samples;               // fragment: the raster sample count
     uint8_t amplification;         // vertex, fragment: the most views one vertex may go to
     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
-    uint8_t takesCommands : 1;     // vertex, fragment: indirect command buffers may draw with the pipeline
+    uint8_t takesCommands : 1;     // indirect command buffers may use the pipeline
     uint8_t deeperCalls : 6;       // how many calls through a table there may be inside of one, one behind the other
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
@@ -83,10 +84,14 @@ struct TessellationFactors {
     uint64_t controlPointIndices;  // of drawIndexedPatches: an address
 };
 
-// What a compute function asks about its dispatch.
+struct Region {                    // of stage-in; a size of zero bounds nothing
+    uint32_t origin[3], size[3];
+};
+
+// What a compute function asks about its dispatch. One that takes commands finds a CommandGrid instead.
 struct Grid {
     uint32_t threads[3];           // zero for a grid of whole threadgroups
-    uint32_t origin[3], size[3];   // the stage-in region; a size of zero bounds nothing
+    Region region;
 };
 
 constexpr uint32_t bufferTableStride = 16;             // address n of a table lies n times this in
@@ -103,7 +108,7 @@ struct Arguments {
     uint32_t readsGrid;            // compute: the record has a Grid
     uint32_t tessellated;          // vertex: the record has TessellationFactors
     uint64_t codedTextures;        // a TextureCodes each
-    uint64_t buffersApart;         // the buffers are not in the record but in a table, see DrawCommands
+    uint64_t buffersApart;         // the buffers are not in the record but in a table, see Commands
 
     constexpr uint32_t bufferOffset(unsigned n) const { return buffersApart ? bufferTableStride * n : 8 * below(buffers, n); }
     constexpr uint32_t textureOffset(unsigned n) const {
@@ -114,19 +119,27 @@ struct Arguments {
     constexpr uint32_t codesOffset(unsigned n) const { return threadgroupOffset(32) + sizeof(TextureCodes) * below(codedTextures, n); }
     constexpr uint32_t gridOffset() const { return codesOffset(64); }
     constexpr uint32_t factorsOffset() const { return (codesOffset(64) + 7) & ~7u; }
+    // Those of the same kernel when it takes commands, which have its grid and its threadgroup memory.
+    constexpr Arguments ofCommands() const {
+        Arguments arguments = *this;
+        arguments.threadgroupBuffers = arguments.readsGrid = 0;
+        arguments.buffersApart = 1;
+        return arguments;
+    }
     constexpr uint32_t bytes() const { return tessellated ? factorsOffset() + sizeof(TessellationFactors) : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
 
 private:
     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }
 };
 
-constexpr unsigned mostThreads = 1024;                 // of a threadgroup
+constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a threadgroup; the latter is Mesa's cs_shared_mem_size
 
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one. The functions of a pipeline that takes
-// commands have more: the addresses of their tables of buffers, and what to add to the first vertex and instance they are told.
+// commands have more: the addresses of their tables of buffers and of a kernel's CommandGrid, and what to add to the first vertex and
+// instance they are told.
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
-constexpr uint32_t bufferTableOffset(Stage stage) { return stage == Stage::Fragment ? 16 : 24; }
-constexpr uint32_t baseVertexOffset = 32, baseInstanceOffset = 36;
+constexpr uint32_t bufferTableOffset(Stage stage) { return stage == Stage::Vertex ? 24 : 16; }
+constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOffset = 36;
 constexpr uint32_t mostPushConstantBytes = 48;
 constexpr uint32_t pushConstantBytes(bool takesCommands) { return takesCommands ? mostPushConstantBytes : 16; }
 
@@ -173,56 +186,51 @@ struct SamplerState {
     bool operator==(const SamplerState &) const = default;
 };
 
-// ---- indirect command buffers of draws
+// ---- indirect command buffers
 
 // The packets of the command processor that a command is made of, by the names of Mesa's registers and opcodes.
 constexpr uint32_t oddParity(uint32_t value) { return ~std::popcount(value) & 1; }
 constexpr uint32_t registerPacket(uint32_t first, uint32_t count) { return 4u << 28 | count | oddParity(count) << 7 | first << 8 | oddParity(first) << 27; }
 constexpr uint32_t packet(uint32_t opcode, uint32_t words) { return 7u << 28 | words | oddParity(words) << 15 | opcode << 16 | oddParity(opcode) << 23; }
-constexpr uint32_t CP_NOP = 0x10, CP_DRAW_INDX_OFFSET = 0x38;
+constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_DRAW_INDX_OFFSET = 0x38,
+                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f;
 constexpr uint32_t PC_CNTL = 0x9b01, VPC_PC_CNTL = 0x930f, PC_RESTART_INDEX = 0x9b15, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
-                   SP_SHARED_CONSTANT_GFX = 0xab30;
+                   SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab30;
 constexpr uint32_t nothing = packet(CP_NOP, 0);
 
-// An MTLResourceID is the address of this, and the commands follow it. A command is packets, which the CPU and shaders write alike and the
-// command processor runs where they lie: they set the addresses of its two tables of buffers and the vertex buffers to fetch from, then
-// draw. The tables are the packets' own words, an address in every fourth. A command that inherits its buffers only draws.
-struct DrawCommands {
+// An MTLResourceID is the address of this, and the commands follow it, which all draw or all dispatch. A command is packets, which the CPU
+// and shaders write alike and the command processor runs where they lie. The tables of buffers are the packets' own words, an address in
+// every fourth.
+struct Commands {
     uint32_t count, stride;                            // of the commands, in bytes
-    uint32_t fragmentTable, draw;                      // where they lie in a command
-    uint32_t vertexBuffers, fragmentBuffers;           // how many a command has of each
-    uint32_t unused[9];
-    uint32_t last;                                     // nothing, as the last word of every command: a range starts one word early
+    uint32_t copied;                                   // where in a command what a copy of it takes along starts: after its own addresses
+    uint32_t work, workWords;                          // what a reset undoes
+    uint32_t vertexBuffers, fragmentBuffers, kernelBuffers, threadgroupBuffers;    // how many a command has of each
+    uint32_t fragmentTable, kernelTable;               // where they lie in a command
+    uint32_t grid;                                     // where the CommandGrid lies in a command that dispatches; zero in one that draws
+    uint32_t unused[3];
+    uint32_t last;                                     // nothing, as the last word of every command that draws: a range starts one word early
 
-    static constexpr uint32_t vertexTable = 24;
-    // Where what a copy of a command takes along starts: after the addresses of its own tables.
-    constexpr uint32_t copied() const { return draw ? vertexTable - 4 : 0; }
-    constexpr bool isLike(const DrawCommands &other) const {
-        return draw == other.draw && fragmentTable == other.fragmentTable;
+    constexpr bool isLike(const Commands &other) const {
+        return stride == other.stride && work == other.work && grid == other.grid && fragmentTable == other.fragmentTable &&
+               kernelTable == other.kernelTable;
     }
+};
+static_assert(sizeof(Commands) == 64);
 
-    // A command starts with these, unless it inherits its buffers. A vertex buffer is a VFD_VERTEX_BUFFER packet of an address and a size.
+// A command that draws sets the addresses of its two tables and the vertex buffers to fetch from, unless it inherits its buffers.
+struct DrawCommand {
+    static constexpr uint32_t vertexTable = 24;
+    // A vertex buffer is a VFD_VERTEX_BUFFER packet of an address and a size.
     static constexpr uint32_t tablesPacket = registerPacket(SP_SHARED_CONSTANT_GFX + bufferTableOffset(Stage::Fragment) / 4, 4);
     static constexpr uint32_t vertexPacket(uint32_t n) { return registerPacket(VFD_VERTEX_BUFFER + 4 * n, 3); }
 
-    static constexpr DrawCommands make(uint32_t count, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers) {
-        DrawCommands commands = {.count = count, .last = nothing};
-        if (!inheritsBuffers) {
-            commands.vertexBuffers = vertexBuffers;
-            commands.fragmentBuffers = fragmentBuffers;
-            commands.fragmentTable = vertexTable + bufferTableStride * vertexBuffers;
-            commands.draw = commands.fragmentTable + bufferTableStride * fragmentBuffers;
-        }
-        commands.stride = commands.draw + 4 * (drawWords + 2);
-        return commands;
-    }
-
-    static constexpr uint32_t drawWords = 20;
-    enum DrawWord : uint32_t {                         // those that differ between draws
+    static constexpr uint32_t words = 20;
+    enum Word : uint32_t {                             // those that differ between draws
         Restarts = 1, RestartsVertices = 3, RestartIndex = 5, BaseVertex = 7, BaseInstance = 8, VertexAdded = 10, InstanceAdded = 11,
         Initiator = 13, Instances = 14, Count = 15, Indices = 17, MostIndices = 19,
     };
-    static constexpr uint32_t drawPackets[drawWords] = {
+    static constexpr uint32_t packets[words] = {
         registerPacket(PC_CNTL, 1), 0, registerPacket(VPC_PC_CNTL, 1), 0, registerPacket(PC_RESTART_INDEX, 1), 0, registerPacket(VFD_INDEX_OFFSET, 2), 0, 0,
         registerPacket(SP_SHARED_CONSTANT_GFX + baseVertexOffset / 4, 2), 0, 0, packet(CP_DRAW_INDX_OFFSET, 7),
     };
@@ -234,8 +242,85 @@ struct DrawCommands {
     static constexpr uint32_t primitives = 0x5764329;
     static constexpr uint32_t plain = 1 << 8 | 2 << 6, indices16 = 1 << 8 | 1 << 10, indices32 = 1 << 8 | 2 << 10;
     static constexpr uint32_t strips = 0b1110100;      // the types that an index of all ones starts again
+
+    static constexpr Commands layout(uint32_t count, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers) {
+        Commands commands = {.count = count, .workWords = words, .last = nothing};
+        if (!inheritsBuffers) {
+            commands.copied = vertexTable - 4;
+            commands.vertexBuffers = vertexBuffers;
+            commands.fragmentBuffers = fragmentBuffers;
+            commands.fragmentTable = vertexTable + bufferTableStride * vertexBuffers;
+            commands.work = commands.fragmentTable + bufferTableStride * fragmentBuffers;
+        }
+        commands.stride = commands.work + 4 * (words + 2);
+        return commands;
+    }
 };
-static_assert(sizeof(DrawCommands) == 64);
+
+// What a kernel that takes commands finds at the address in its push constant commandGridOffset. The lengths of the threadgroup memory
+// bound for it follow, a word each: buffer n starts after what the function declares and those below n.
+struct CommandGrid {
+    uint32_t threads[3];
+    Region region;
+    uint32_t threadsPerThreadgroup[3], threadgroups[3];
+    uint32_t bound;                                    // the sum of the lengths, each rounded up to 16
+    uint32_t pipeline;                                 // KernelPipeline::memory, or zero for the encoder's
+};
+
+// What the MTLResourceID of a compute pipeline that takes commands is the address of.
+struct KernelPipeline {
+    uint32_t jump[4];                                  // the packet that runs the packets that bind it
+    uint32_t memory;                                   // never zero: see memoryOf
+    uint32_t unused[3];                                // a record follows, which holds what the function finds instead of an encoder's
+
+    // Its SP_CS_CNTL_1 but for the size, and the threadgroup memory it declares itself, in units of 16 bytes.
+    static constexpr uint32_t registerMask = 0x60, declaredShift = 7;
+    static constexpr uint32_t memoryOf(uint32_t constants, uint32_t declaredBytes) {
+        return 1 | (constants & registerMask) | (declaredBytes + 15) / 16 << declaredShift;
+    }
+    // The register with BOUND bytes more. The size is one less than the kilobytes, of which there are at least two.
+    static constexpr uint32_t memoryRegister(uint32_t memory, uint32_t bound) {
+        const uint32_t kilobytes = ((memory >> declaredShift << 4) + bound + 1023) / 1024;
+        return (memory & registerMask) | (kilobytes < 2 ? 1 : kilobytes - 1);
+    }
+};
+
+// A command that dispatches.
+struct DispatchCommand {
+    uint32_t constants[5];                             // the push constants for its grid and its table of buffers
+    uint32_t barrier[3];
+    uint32_t pipeline[4];                              // KernelPipeline::jump, unless it is the encoder's
+    uint32_t memory[2];                                // SP_CS_CNTL_1, with the pipeline
+    uint32_t dispatch[15];
+    uint32_t rest;                                     // CP_NOP: the grid, the lengths and the table are no packets
+    CommandGrid grid;
+
+    static constexpr uint32_t constantsPacket(bool hasTable) {
+        static_assert(commandGridOffset + 8 == bufferTableOffset(Stage::Compute));
+        return registerPacket(SP_SHARED_CONSTANT_GFX + commandGridOffset / 4, hasTable ? 4 : 2);
+    }
+    static constexpr uint32_t waits[3] = {packet(CP_WAIT_FOR_IDLE, 0), packet(CP_CCHE_INVALIDATE, 0), packet(CP_WAIT_FOR_ME, 0)};
+    static constexpr uint32_t memoryPacket = registerPacket(SP_CS_CNTL_1, 1);
+    // Of the threads per threadgroup, the threads of the grid, those of its last threadgroup and the threadgroups. Sizes are three fields of
+    // ten bits, each one less.
+    static constexpr uint32_t sizePacket = registerPacket(SP_CS_NDRANGE, 7), lastSizePacket = registerPacket(SP_CS_NDRANGE_7, 1),
+                              runPacket = packet(CP_EXEC_CS, 4);
+    static constexpr uint32_t dimensions = 3, sizeShift[3] = {2, 12, 22};
+
+    static constexpr Commands layout(uint32_t count, bool inheritsBuffers, uint32_t kernelBuffers, uint32_t threadgroupBuffers) {
+        Commands commands = {.count = count, .copied = sizeof constants, .work = sizeof constants, .threadgroupBuffers = threadgroupBuffers,
+                             .grid = offsetof(DispatchCommand, grid), .last = nothing};
+        commands.stride = (sizeof(DispatchCommand) + 4 * threadgroupBuffers + 4 + 15) & ~15u;
+        commands.workWords = (commands.stride - commands.work) / 4;
+        if (!inheritsBuffers) {
+            commands.kernelBuffers = kernelBuffers;
+            commands.kernelTable = commands.stride;
+            commands.stride += bufferTableStride * kernelBuffers;
+        }
+        return commands;
+    }
+};
+static_assert(std::has_unique_object_representations_v<DispatchCommand>);
 
 // What the compiler returns for a function: this, then the code of each hardware stage in turn.
 struct CompiledStage {
@@ -251,7 +336,8 @@ struct CompiledStage {
     bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers
-    uint32_t codeBytes[3];                             // vertex, then tessellation control and evaluation; or the one stage
+    // Vertex, then tessellation control and evaluation. Of a kernel, its code; and if the key says so, that which takes commands.
+    uint32_t codeBytes[3];
 };
 
 }  // namespace shader

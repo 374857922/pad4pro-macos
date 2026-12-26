@@ -30,3 +30,4 @@
 0027-tu-Draw-line-loops.patch
 0028-ir3-Let-shaders-count-to-eight-samples.patch
 0029-tu-Order-the-fragments-of-passes-without-attachments.patch
+0030-tu-Dispatch-with-packets-from-memory.patch

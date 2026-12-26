@@ -23,8 +23,10 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     auto module = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(static_cast<const char *>(bitcode), size), "function"), context);
     if (!module) throw compiler::Refusal(llvm::toString(module.takeError()));
     const auto entry = compiler::readEntryPoint(**module);
-    auto result = compiler::Translator(entry, **module, *key, generator.options()).run();
     memcpy(stage, std::get<0>(code).data(), sizeof *stage);
+    compiler::Translator translator(entry, **module, *key, generator.options());
+    translator.stage.threadgroupBytes = stage->threadgroupBytes;
+    auto result = translator.run();
     auto *to = static_cast<uint8_t *>(nir);
     size_t written = 0;
     for (auto *s : result.stages) {

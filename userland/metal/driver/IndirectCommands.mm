@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "IndirectCommands.h"
-#import "Dispatches.h"
+#import "Arguments.h"
 
 #include <algorithm>
-
-namespace {
-
-// What a dispatch can set, in the order it is set.
-enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetThreadgroupMemory = 0x200 };
-
-}  // namespace
 
 @interface AdrenoIndirectRenderCommand : _MTLIndirectRenderCommand
 - (instancetype)initWithCommands:(AdrenoIndirectCommands *)commands index:(NSUInteger)index;
@@ -20,8 +13,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 
 @implementation AdrenoIndirectCommands {
 @package
-    std::vector<AdrenoRenderPipeline *> _pipelines;    // of each draw, unless they inherit the encoder's
-    std::vector<IndirectDispatch> _dispatches;
+    std::vector<id> _pipelines;                        // of each command, unless they inherit the encoder's
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -29,9 +21,12 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
                          count:(NSUInteger)count
                        options:(MTLResourceOptions)options {
     constexpr MTLIndirectCommandType dispatches = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
-    const bool draws = !(descriptor.commandTypes & dispatches);
-    const auto layout = shader::DrawCommands::make(draws ? uint32_t(count) : 0, descriptor.inheritBuffers,
-                                                   uint32_t(descriptor.maxVertexBufferBindCount), uint32_t(descriptor.maxFragmentBufferBindCount));
+    const bool inheritsBuffers = descriptor.inheritBuffers;
+    const auto layout = descriptor.commandTypes & dispatches
+        ? shader::DispatchCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxKernelBufferBindCount),
+                                          uint32_t(descriptor.maxKernelThreadgroupMemoryBindCount))
+        : shader::DrawCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxVertexBufferBindCount),
+                                      uint32_t(descriptor.maxFragmentBufferBindCount));
     // Private ones are the client's CPU's no more, but still this driver's.
     const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initWithDevice:device
@@ -41,12 +36,13 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
     _layout = layout;
     _buffer = buffer;
     adreno::clear(_layout, _buffer.contents, _buffer->_address);
-    if (!draws) _dispatches.resize(count);
-    else if (!descriptor.inheritPipelineState) _pipelines.resize(count);
+    _inheritsPipeline = descriptor.inheritPipelineState;
+    if (!_inheritsPipeline) _pipelines.resize(count);
     return self;
 }
 
-- (NSUInteger)size { return std::max<NSUInteger>(_layout.count, _dispatches.size()); }
+- (NSUInteger)size { return _layout.count; }
+- (uint64_t)bytes { return uint64_t(_layout.count) * _layout.stride; }
 - (void *)commandAtIndex:(NSUInteger)index __attribute__((objc_direct)) {
     return static_cast<char *>(_buffer.contents) + sizeof _layout + index * _layout.stride;
 }
@@ -54,37 +50,36 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 - (uint64_t)addressOfCommand:(NSUInteger)index { return _buffer->_address + sizeof _layout + index * _layout.stride; }
 
 - (id<MTLIndirectRenderCommand>)indirectRenderCommandAtIndex:(NSUInteger)index {
-    return index < _layout.count ? [[AdrenoIndirectRenderCommand alloc] initWithCommands:self index:index] : nil;
+    return index < _layout.count && !_layout.grid ? [[AdrenoIndirectRenderCommand alloc] initWithCommands:self index:index] : nil;
 }
 - (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index {
-    return index < _dispatches.size() ? [[AdrenoIndirectComputeCommand alloc] initWithCommands:self index:index] : nil;
+    return index < _layout.count && _layout.grid ? [[AdrenoIndirectComputeCommand alloc] initWithCommands:self index:index] : nil;
 }
 
 - (void)resetWithRange:(NSRange)range {
     [self forget:range];
-    for (NSUInteger i = range.location; i < std::min<NSUInteger>(NSMaxRange(range), _layout.count); i++)
-        adreno::setDraw(_layout, [self commandAtIndex:i], nullptr);
+    const NSUInteger end = std::min<NSUInteger>(NSMaxRange(range), _layout.count);
+    for (NSUInteger i = range.location; i < end; i++) adreno::reset(_layout, [self commandAtIndex:i]);
 }
 
 - (void)forget:(NSRange)range {
-    for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
-        if (i < _pipelines.size()) _pipelines[i] = nil;
-        if (i < _dispatches.size()) _dispatches[i] = {};
-    }
+    for (NSUInteger i = range.location; i < std::min(NSMaxRange(range), _pipelines.size()); i++) _pipelines[i] = nil;
 }
 - (void)recall:(NSRange)range of:(AdrenoIndirectCommands *)other at:(NSUInteger)index {
-    const auto copy = [&](const auto &from, auto &to) {
-        if (NSMaxRange(range) <= from.size() && index + range.length <= to.size())
-            std::copy_n(from.begin() + range.location, range.length, to.begin() + index);
-    };
-    copy(other->_pipelines, _pipelines);
-    copy(other->_dispatches, _dispatches);
+    if (NSMaxRange(range) <= other->_pipelines.size() && index + range.length <= _pipelines.size())
+        std::copy_n(other->_pipelines.begin() + range.location, range.length, _pipelines.begin() + index);
     _refused = _refused ?: other->_refused;
 }
 
+- (void)refuse:(NSString *)what __attribute__((objc_direct)) {
+    _refused = what;
+    logRefusal([@"indirect command buffer: " stringByAppendingString:what]);
+}
+
+- (bool)dispatches:(NSRange)range { return _layout.grid && !_refused && NSMaxRange(range) <= _layout.count; }
 - (bool)forEachPartOf:(NSRange)range draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
-    if (_refused || NSMaxRange(range) > _layout.count) return false;
-    if (_pipelines.empty()) {
+    if (_layout.grid || _refused || NSMaxRange(range) > _layout.count) return false;
+    if (_inheritsPipeline) {
         if (range.length) draw(nil, range);
         return true;
     }
@@ -99,18 +94,6 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
         start = i;
     }
     if (current) draw(current, NSMakeRange(start, NSMaxRange(range) - start));
-    return true;
-}
-
-- (bool)executeRange:(NSRange)range with:(Dispatches &)dispatches {
-    if (_refused || NSMaxRange(range) > _dispatches.size()) return false;
-    for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
-        const IndirectDispatch &command = _dispatches[i];
-        if (command.barrier) dispatches.wait(bit(UnitCompute), bit(UnitCompute));
-        if (!command.run) continue;
-        for (const auto &[setting, call] : command.state) call(dispatches);
-        command.run(dispatches);
-    }
     return true;
 }
 
@@ -141,10 +124,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
     return self;
 }
 
-- (void)refuse:(SEL)method {
-    _commands->_refused = NSStringFromSelector(method);
-    logRefusal([@"indirect command buffer: " stringByAppendingString:_commands->_refused]);
-}
+- (void)refuse:(SEL)method { [_commands refuse:NSStringFromSelector(method)]; }
 
 - (void)reset { [_commands resetWithRange:NSMakeRange(_index, 1)]; }
 // Draws keep their order without them; they are for mesh draws.
@@ -153,7 +133,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline {
     if (_index >= _commands->_pipelines.size()) return [self refuse:_cmd];
-    _commands->_pipelines[_index] = (AdrenoRenderPipeline *)pipeline;
+    _commands->_pipelines[_index] = pipeline;
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.vertexBuffers) return [self refuse:_cmd];
@@ -161,7 +141,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
 }
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.fragmentBuffers) return [self refuse:_cmd];
-    adreno::setFragmentBuffer(_commands->_layout, _packets, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0);
+    adreno::setBuffer(_packets, _commands->_layout.fragmentTable, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0);
 }
 
 - (void)drawPrimitives:(MTLPrimitiveType)type
@@ -176,7 +156,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
         .baseVertex = uint32_t(start),
         .baseInstance = uint32_t(base),
     };
-    adreno::setDraw(_commands->_layout, _packets, &draw);
+    adreno::setDraw(_commands->_layout, _packets, draw);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type
                    indexCount:(NSUInteger)count
@@ -195,7 +175,7 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
         .indexBytes = indices == MTLIndexTypeUInt16 ? 2u : 4u,
         .indices = buffer.gpuAddress + offset,
     };
-    adreno::setDraw(_commands->_layout, _packets, &draw);
+    adreno::setDraw(_commands->_layout, _packets, draw);
 }
 
 // Its stride is the pipeline's or the encoder's.
@@ -233,44 +213,51 @@ REFUSED(setMeshBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(N
 @implementation AdrenoIndirectComputeCommand {
     AdrenoIndirectCommands *_commands;
     NSUInteger _index;
+    shader::DispatchCommand *_command;
 }
 
 - (instancetype)initWithCommands:(AdrenoIndirectCommands *)commands index:(NSUInteger)index {
     if ((self = [super init])) {
         _commands = commands;
         _index = index;
+        _command = static_cast<shader::DispatchCommand *>([commands commandAtIndex:index]);
     }
     return self;
 }
 
-- (void)set:(uint32_t)setting to:(IndirectDispatch::Call)call __attribute__((objc_direct)) { _commands->_dispatches[_index].state[setting] = std::move(call); }
-- (void)run:(IndirectDispatch::Call)call __attribute__((objc_direct)) { _commands->_dispatches[_index].run = std::move(call); }
-- (void)refuse:(SEL)method {
-    _commands->_refused = NSStringFromSelector(method);
-    logRefusal([@"indirect command buffer: " stringByAppendingString:_commands->_refused]);
-}
+- (void)refuse:(SEL)method { [_commands refuse:NSStringFromSelector(method)]; }
 
-- (void)reset { _commands->_dispatches[_index] = {}; }
-- (void)setBarrier { _commands->_dispatches[_index].barrier = true; }
-- (void)clearBarrier { _commands->_dispatches[_index].barrier = false; }
+- (void)reset { [_commands resetWithRange:NSMakeRange(_index, 1)]; }
+- (void)setBarrier { adreno::setBarrier(*_command, true); }
+- (void)clearBarrier { adreno::setBarrier(*_command, false); }
 
-- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline {
-    [self set:SetPipeline to:[=](Dispatches &dispatches) { dispatches.setPipeline((AdrenoComputePipeline *)pipeline); }];
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
+    AdrenoComputePipeline *pipeline = (AdrenoComputePipeline *)state;
+    if (_index >= _commands->_pipelines.size()) return [self refuse:_cmd];
+    if (!pipeline->_forCommands) return [_commands refuse:@"a compute pipeline without supportIndirectCommandBuffers"];
+    const shader::Arguments &arguments = pipeline->_kernel.arguments;
+    if (arguments.textures[0] || arguments.textures[1] || uint16_t(arguments.samplers))
+        return [_commands refuse:@"a compute function with textures or samplers that are not in an argument buffer"];
+    _commands->_pipelines[_index] = pipeline;
+    adreno::setPipeline(*_command, *pipeline->_forCommands);
 }
 - (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
-    [self set:SetKernelBuffer + index to:[=](Dispatches &dispatches) { dispatches.setBuffer((AdrenoBuffer *)buffer, offset, index); }];
+    if (index >= _commands->_layout.kernelBuffers) return [self refuse:_cmd];
+    adreno::setBuffer(_command, _commands->_layout.kernelTable, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0);
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
-    [self set:SetThreadgroupMemory + index to:[=](Dispatches &dispatches) { dispatches.setThreadgroupMemory(length, index); }];
+    if (index >= _commands->_layout.threadgroupBuffers) return [self refuse:_cmd];
+    adreno::setThreadgroupMemory(*_command, uint32_t(index), uint32_t(length));
 }
-- (void)setStageInRegion:(MTLRegion)region {
-    [self set:SetRegion to:[=](Dispatches &dispatches) { dispatches.setStageInRegion(region); }];
-}
+- (void)setStageInRegion:(MTLRegion)region { _command->grid.region = packed(region); }
 - (void)concurrentDispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)threads {
-    [self run:[=](Dispatches &dispatches) { dispatches.dispatchThreadgroups(threadgroups, threads); }];
+    [self concurrentDispatchThreads:{threadgroups.width * threads.width, threadgroups.height * threads.height, threadgroups.depth * threads.depth}
+              threadsPerThreadgroup:threads];
 }
 - (void)concurrentDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)threads {
-    [self run:[=](Dispatches &dispatches) { dispatches.dispatchThreads(grid, threads); }];
+    if (!threads.width || !threads.height || !threads.depth) return [self refuse:_cmd];
+    adreno::setDispatch(*_command, {uint32_t(grid.width), uint32_t(grid.height), uint32_t(grid.depth)},
+                        {uint32_t(threads.width), uint32_t(threads.height), uint32_t(threads.depth)});
 }
 
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)

@@ -302,19 +302,20 @@ constexpr unsigned mostPieces = 64, mostBytes = 16 * mostPieces;
 
 // For each number below count, in turn.
 void Translator::repeat(unsigned count, llvm::function_ref<void(nir_def *)> body) {
-    if (count <= mostPieces) {
-        for (unsigned n = 0; n < count; ++n) body(nir_imm_int(&b, n));
-        return;
-    }
+    if (count > mostPieces) return repeat(nir_imm_int(&b, count), body);
+    for (unsigned n = 0; n < count; ++n) body(nir_imm_int(&b, n));
+}
+
+void Translator::repeat(nir_def *count, llvm::function_ref<void(nir_def *)> body) {
     auto *counter = nir_local_variable_create(impl, glsl_uint_type(), "counter");
     nir_block *again = block(), *after = block();
     nir_store_var(&b, counter, nir_imm_int(&b, 0), 1);
-    nir_goto(&b, again);
+    nir_goto_if(&b, again, nir_ine_imm(&b, count, 0), after);
     b.cursor = nir_after_block(again);
     nir_def *n = nir_load_var(&b, counter), *next = nir_iadd_imm(&b, n, 1);
     body(n);
     nir_store_var(&b, counter, next, 1);
-    nir_goto_if(&b, again, nir_ult_imm(&b, next, count), after);
+    nir_goto_if(&b, again, nir_ult(&b, next, count), after);
     b.cursor = nir_after_block(after);
 }
 
@@ -553,7 +554,8 @@ void Translator::lowerMemory() {
     if (entry.stage == shader::Stage::Compute) {
         NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_mem_shared, layoutOf);
         stage.threadgroupBytes = align(shader->info.shared_size, 16);
-        if (stage.arguments.threadgroupBuffers) shader->info.shared_size = std::max(shader->info.shared_size, 1u);       // more comes with each dispatch
+        if (stage.arguments.threadgroupBuffers || key.takesCommands)
+            shader->info.shared_size = std::max(shader->info.shared_size, 1u);       // more comes with each dispatch
         NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
     }
     NIR_PASS(_, shader, nir_remove_dead_variables, nir_variable_mode(constant | nir_var_shader_temp | nir_var_mem_shared | nir_var_uniform), nullptr);

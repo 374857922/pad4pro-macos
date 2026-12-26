@@ -121,63 +121,61 @@ void writeTimestamp(VkCommandBuffer commands, uint64_t to, bool afterWork) {
 }
 void waitForTimestamps(VkCommandBuffer commands) { tu_cs_emit_pkt7(&tu_cmd_buffer_from_handle(commands)->cs, CP_WAIT_MEM_WRITES, 0); }
 
-// ---- commands in memory, see shader::DrawCommands
+// ---- commands in memory, see shader::Commands
 
-using Commands = shader::DrawCommands;
+using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline;
 
 static_assert(shader::CP_NOP == ::CP_NOP && shader::CP_DRAW_INDX_OFFSET == ::CP_DRAW_INDX_OFFSET);
+static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER);
+static_assert(shader::CP_WAIT_FOR_ME == ::CP_WAIT_FOR_ME && shader::CP_WAIT_FOR_IDLE == ::CP_WAIT_FOR_IDLE && shader::CP_EXEC_CS == ::CP_EXEC_CS);
+static_assert(shader::CP_CCHE_INVALIDATE == ::CP_CCHE_INVALIDATE);
 static_assert(shader::PC_CNTL == REG_A8XX_PC_CNTL && shader::VPC_PC_CNTL == REG_A8XX_VPC_PC_CNTL && shader::PC_RESTART_INDEX == REG_A8XX_PC_RESTART_INDEX);
 static_assert(shader::VFD_INDEX_OFFSET == REG_A6XX_VFD_INDEX_OFFSET && shader::VFD_INDEX_OFFSET + 1 == REG_A6XX_VFD_INSTANCE_START_OFFSET);
 static_assert(shader::VFD_VERTEX_BUFFER == REG_A6XX_VFD_VERTEX_BUFFER_BASE(0) && shader::VFD_VERTEX_BUFFER + 4 == REG_A6XX_VFD_VERTEX_BUFFER_BASE(1));
 static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A8XX_SP_SHARED_CONSTANT_GFX(0));
-static_assert(Commands::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
-static_assert(Commands::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
-static_assert(Commands::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT)));
-static_assert(Commands::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16 |
+static_assert(DrawCommand::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
+static_assert(DrawCommand::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
+static_assert(DrawCommand::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT)));
+static_assert(DrawCommand::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16 |
                                        DI_PT_LINELOOP << 20 | DI_PT_TRIFAN << 24));
 static_assert(lineLoop == TU_PRIMITIVE_TOPOLOGY_LINE_LOOP);
 
-static void drawFrom(VkCommandBuffer commands, uint64_t packets, uint32_t bytes, uint32_t count) {
-    tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
-    TU_CALLX(cmd->device, tu_draw_memory)(cmd, packets, bytes, count);
-}
+static tu_cmd_buffer *recorded(VkCommandBuffer commands) { return tu_cmd_buffer_from_handle(commands); }
 
-void draw(VkCommandBuffer commands, uint64_t from, uint32_t stride, uint32_t first, uint32_t count) {
-    constexpr uint32_t most = 1 << 20;                 // bytes for one jump, whose length has 20 bits of words
-    for (uint32_t done = 0; done < count;) {
-        const uint32_t some = std::min(count - done, most / stride);
-        drawFrom(commands, from + sizeof(Commands) + uint64_t(first + done) * stride, some * stride, some);
+// Calls RUN(address, bytes, count) for the parts of RANGE that one jump reaches.
+template <typename Run> static void forEachJump(const CommandRange &range, Run run) {
+    constexpr uint32_t most = 1 << 20;                 // bytes, of a length with 20 bits of words
+    for (uint32_t done = 0; done < range.count;) {
+        const uint32_t some = std::min(range.count - done, most / range.stride);
+        run(range.commands + sizeof(Commands) + uint64_t(range.first + done) * range.stride, some * range.stride, some);
         done += some;
     }
 }
 
-// The command processor works out a jump to the range, in memory, and jumps to that. It can add, so it multiplies bit by bit. In tile
-// memory two processors run this at once: every place gets one value ever, so each finds what the other wrote or what it would write.
-void draw(VkCommandBuffer commands, uint64_t from, uint32_t stride, uint64_t range, const Scratch &scratch) {
-    struct Work {
-        uint32_t jump[5];                              // nothing, then CP_INDIRECT_BUFFER_CHAIN, whose address is aligned
-        uint32_t unused;
-        uint64_t zero, one, start;
-        uint64_t firsts[12], counts[12];               // the first and the count, and what comes of multiplying them
-    };
-    static_assert(sizeof(Work) <= rangeScratchBytes);
-    if (!scratch.address) return;                      // the process has no memory for the GPU, and its command buffer will say so
-    auto *work = static_cast<Work *>(scratch.contents);
+// The command processor works out a jump to the range, in memory. It can add, so it multiplies bit by bit. In tile memory two processors
+// run this at once: every place gets one value ever, so each finds what the other wrote or what it would write.
+struct RangeWork {
+    uint32_t jump[5];                                  // nothing, then CP_INDIRECT_BUFFER_CHAIN, whose address is aligned
+    uint32_t unused;
+    uint64_t zero, one, start;
+    uint64_t firsts[12], counts[12];                   // the first and the count, and what comes of multiplying them
+};
+static_assert(sizeof(RangeWork) <= rangeScratchBytes);
+
+static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
+    auto *work = static_cast<RangeWork *>(range.scratch.contents);
     work->jump[0] = shader::nothing;
     work->jump[1] = shader::packet(CP_INDIRECT_BUFFER_CHAIN, 3);
     work->one = 1;
-    work->start = from + offsetof(Commands, last);
+    work->start = range.commands + offsetof(Commands, last);
 
-    tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
-    TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
-    tu_cs *cs = &cmd->draw_cs;
-    auto at = [&](size_t offset) { return scratch.address + offset; };
+    auto at = [&](size_t offset) { return range.scratch.address + offset; };
     auto add = [&](uint64_t to, uint64_t a, uint64_t b, uint64_t c, uint32_t flags) {
         tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 9);
         tu_cs_emit(cs, flags | CP_MEM_TO_MEM_0_WAIT_FOR_MEM_WRITES);
         for (uint64_t address : {to, a, b, c}) tu_cs_emit_qw(cs, address);
     };
-    const uint64_t zero = at(offsetof(Work, zero));
+    const uint64_t zero = at(offsetof(RangeWork, zero));
     auto multiply = [&](uint64_t values, uint32_t factor) {
         uint64_t product = values;
         for (int bit = std::bit_width(factor) - 2; bit >= 0; bit--) {
@@ -187,15 +185,56 @@ void draw(VkCommandBuffer commands, uint64_t from, uint32_t stride, uint64_t ran
         }
         return product;
     };
-    const uint64_t firsts = at(offsetof(Work, firsts)), counts = at(offsetof(Work, counts));
-    add(firsts, range, zero, zero, 0);
-    add(counts, range + 4, zero, zero, 0);
+    const uint64_t firsts = at(offsetof(RangeWork, firsts)), counts = at(offsetof(RangeWork, counts));
+    add(firsts, range.range, zero, zero, 0);
+    add(counts, range.range + 4, zero, zero, 0);
     // One word early, since a jump may not be of no length.
-    add(at(offsetof(Work, jump[2])), multiply(firsts, stride), at(offsetof(Work, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
-    add(at(offsetof(Work, jump[4])), multiply(counts, stride / 4), at(offsetof(Work, one)), zero, 0);
+    add(at(offsetof(RangeWork, jump[2])), multiply(firsts, range.stride), at(offsetof(RangeWork, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
+    add(at(offsetof(RangeWork, jump[4])), multiply(counts, range.stride / 4), at(offsetof(RangeWork, one)), zero, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
-    drawFrom(commands, scratch.address, sizeof work->jump, 1);
+}
+
+void draw(VkCommandBuffer commands, const CommandRange &range) {
+    tu_cmd_buffer *cmd = recorded(commands);
+    forEachJump(range, [&](uint64_t packets, uint32_t bytes, uint32_t count) { TU_CALLX(cmd->device, tu_draw_memory)(cmd, packets, bytes, count); });
+}
+void draw(VkCommandBuffer commands, const CommandRangeInMemory &range) {
+    if (!range.scratch.address) return;                // the process has no memory for the GPU, and its command buffer will say so
+    tu_cmd_buffer *cmd = recorded(commands);
+    TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
+    workOutJump(&cmd->draw_cs, range);
+    TU_CALLX(cmd->device, tu_draw_memory)(cmd, range.scratch.address, sizeof(RangeWork::jump), 1);
+}
+
+// Dispatches with the packets at PACKETS. They jump to a pipeline's, and three levels of buffers is all there is: so they go on where a
+// buffer of the second level ends, which sets what they do not.
+static void dispatchFrom(tu_cmd_buffer *cmd, const KernelPipeline *pipeline, uint64_t packets, uint32_t bytes) {
+    constexpr uint32_t constants = shader::mostPushConstantBytes / 4, jump = std::size(KernelPipeline{}.jump);
+    tu_cs cs;
+    if (const VkResult result = tu_cs_begin_sub_stream(&cmd->sub_cs, jump + 1 + constants + 4, &cs); result != VK_SUCCESS) {
+        vk_command_buffer_set_error(&cmd->vk, result);
+        return;
+    }
+    if (pipeline) tu_cs_emit_array(&cs, pipeline->jump, jump);
+    tu_cs_emit(&cs, shader::registerPacket(shader::SP_SHARED_CONSTANT_GFX, constants));
+    tu_cs_emit_array(&cs, cmd->push_constants, constants);
+    tu_cs_emit_pkt7(&cs, CP_INDIRECT_BUFFER_CHAIN, 3);
+    tu_cs_emit_qw(&cs, packets);
+    tu_cs_emit(&cs, bytes / 4);
+    const tu_cs_entry entry = tu_cs_end_sub_stream(&cmd->sub_cs, &cs);
+    TU_CALLX(cmd->device, tu_dispatch_memory)(cmd, &entry);
+}
+
+void dispatch(VkCommandBuffer commands, const CommandRange &range, const KernelPipeline *pipeline) {
+    forEachJump(range, [&](uint64_t packets, uint32_t bytes, uint32_t) { dispatchFrom(recorded(commands), pipeline, packets, bytes); });
+}
+void dispatch(VkCommandBuffer commands, const CommandRangeInMemory &range, const KernelPipeline *pipeline) {
+    if (!range.scratch.address) return;
+    tu_cmd_buffer *cmd = recorded(commands);
+    TU_CALLX(cmd->device, tu_emit_cache_flush)(cmd);
+    workOutJump(&cmd->cs, range);
+    dispatchFrom(cmd, pipeline, range.scratch.address, sizeof(RangeWork::jump));
 }
 
 }  // namespace adreno

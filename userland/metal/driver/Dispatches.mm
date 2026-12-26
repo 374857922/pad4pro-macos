@@ -21,10 +21,7 @@ void Dispatches::setThreadgroupMemory(NSUInteger bytes, NSUInteger index) {
     _arguments.rewrite();
 }
 void Dispatches::setStageInRegion(const MTLRegion &region) {
-    const uint32_t origin[] = {uint32_t(region.origin.x), uint32_t(region.origin.y), uint32_t(region.origin.z)};
-    const uint32_t size[] = {uint32_t(region.size.width), uint32_t(region.size.height), uint32_t(region.size.depth)};
-    std::ranges::copy(origin, _grid.origin);
-    std::ranges::copy(size, _grid.size);
+    _grid.region = packed(region);
     _arguments.rewrite();
 }
 
@@ -35,9 +32,23 @@ void Dispatches::refresh(AdrenoTexture *texture, bool written) {
     _recording.hazards.beginScope();
 }
 
+void Dispatches::push(uint32_t offset, uint64_t address) {
+    vkCmdPushConstants(_recording.commands(), _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof address, &address);
+}
+
+// Puts a dispatch that has USED of the arguments, and reads INDIRECT before that, after everything it depends on.
+void Dispatches::order(const shader::Arguments &used, AdrenoMemory *indirect) {
+    Hazards &hazards = _recording.hazards;
+    if (_serial) hazards.beginScope();
+    _arguments->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
+        hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);
+    });
+    hazards.access(_indirect);
+    if (indirect) hazards.access(indirect, bit(UnitCommand), 0);
+}
+
 void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect) {
     if (!_pipeline) return _recording.fail(@"a dispatch without a compute pipeline");
-    Hazards &hazards = _recording.hazards;
     if (_arguments.changed()) _coded = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
     const uint32_t *size = asked.threadsPerThreadgroup;
     AdrenoComputePipeline *fitting = [_coded pipelineForThreadgroup:MTLSizeMake(size[0], size[1], size[2]) in:_recording];
@@ -52,13 +63,8 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
     }
     _bound = fitting;
     _steps = _recording.steps;
-    if (_serial) hazards.beginScope();
-    _arguments->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
-        hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);
-    });
-    hazards.access(_indirect);
-    if (asked.indirect) hazards.readArguments();
-    if (indirect) hazards.access(indirect, bit(UnitCommand), 0);
+    order(used, indirect);
+    if (asked.indirect) _recording.hazards.readArguments();
     _recording.recordBarrier();
 
     if (used.readsGrid && memcmp(asked.threadsPerGrid, _grid.threads, sizeof _grid.threads)) {
@@ -68,9 +74,7 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
     const uint32_t declared = (_bound->_threadgroupBytes + 15) & ~15u;
     if (_arguments.changed()) {
         const KernelArguments kernel = {_grid, _threadgroupBytes, declared};
-        const uint64_t record = _arguments->write(_recording.upkeep, _bound->_kernel, &kernel, nullptr);
-        vkCmdPushConstants(commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Compute),
-                           sizeof record, &record);
+        push(shader::recordAddressOffset(shader::Stage::Compute), _arguments->write(_recording.upkeep, _bound->_kernel, &kernel, nullptr));
         _arguments.written();
     }
     adreno::Dispatch dispatch = asked;
@@ -100,18 +104,53 @@ void Dispatches::dispatchIndirect(uint64_t threadgroups, AdrenoMemory *memory, M
     }, memory);
 }
 
-bool Dispatches::execute(AdrenoIndirectCommands *commands, NSRange range) {
+// ---- commands from indirect command buffers
+
+// Everything the dispatches of COMMANDS need besides themselves, and the encoder's PIPELINE when they inherit it; false when it is none of
+// theirs. RANGE has their range.
+bool Dispatches::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoMemory *range, const shader::KernelPipeline **pipeline) {
+    // A pipeline that a command brings may use any buffer of the encoder's.
+    StageInterface kernel = {{.buffers = 0x7fffffff, .writtenBuffers = 0x7fffffff, .buffersApart = 1}};
+    *pipeline = nullptr;
+    if (commands->_inheritsPipeline) {
+        AdrenoComputePipeline *fitting = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
+        if (!fitting) return false;
+        if (!(*pipeline = fitting->_forCommands)) {
+            _recording.fail(@"a compute pipeline without supportIndirectCommandBuffers for an indirect command buffer");
+            return false;
+        }
+        kernel = fitting->_kernel;
+        kernel.arguments = kernel.arguments.ofCommands();
+    }
+    if (commands->_layout.kernelTable) kernel.arguments.buffers = kernel.arguments.writtenBuffers = 0;         // the commands have them
+    _arguments->forEachCopy(kernel.arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { refresh(texture, written); });
+    order(kernel.arguments, range);
+    _recording.hazards.readArguments();
     _recording.upkeep.retain(commands);
-    // The commands set these for themselves only.
-    Dispatches own(_recording, _copies, _serial);
-    own.arguments = *_arguments;
-    own._pipeline = _pipeline;
-    own._grid = _grid;
-    std::ranges::copy(_threadgroupBytes, own._threadgroupBytes);
-    for (const auto &[memory, access] : _indirect.entries()) own._indirect[memory] = access;
-    const bool executed = [commands executeRange:range with:own];
-    _bound = nil;                                      // and the push constants are the commands' too
-    return executed;
+    _recording.hazards.access(commands->_memory, bit(UnitCommand) | bit(UnitCompute), 0);
+    _recording.recordBarrier();
+    if (*pipeline) push(shader::recordAddressOffset(shader::Stage::Compute), _arguments->write(_recording.upkeep, kernel, nullptr, nullptr));
+    push(shader::bufferTableOffset(shader::Stage::Compute), _arguments->writeBuffers(_recording.upkeep, kernel.arguments));
+    _bound = nil;                                      // the push constants are not a dispatch's either
+    return true;
+}
+bool Dispatches::execute(AdrenoIndirectCommands *commands, NSRange range) {
+    if (![commands dispatches:range] || (commands->_inheritsPipeline && !_pipeline)) return false;
+    const adreno::CommandRange some = {commands->_buffer->_address, commands->_layout.stride, uint32_t(range.location), uint32_t(range.length)};
+    const shader::KernelPipeline *pipeline;
+    if (range.length && prepareToExecute(commands, nil, &pipeline)) adreno::dispatch(_recording.commands(), some, pipeline);
+    return true;
+}
+bool Dispatches::execute(AdrenoIndirectCommands *commands, uint64_t range, AdrenoMemory *memory) {
+    const NSRange all = NSMakeRange(0, commands.size);
+    if (![commands dispatches:all] || (commands->_inheritsPipeline && !_pipeline) || commands.bytes > adreno::mostCommandBytes) return false;
+    const shader::KernelPipeline *pipeline;
+    if (!prepareToExecute(commands, memory, &pipeline)) return true;
+    const Slice scratch = _recording.upkeep.allocate(adreno::rangeScratchBytes);
+    memset(scratch.contents, 0, adreno::rangeScratchBytes);
+    adreno::dispatch(_recording.commands(),
+                     {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}}, pipeline);
+    return true;
 }
 
 // ---- order

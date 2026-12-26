@@ -56,6 +56,7 @@ struct VertexBuffers {
     StageInterface _kernel;
     MTLSize _requiredThreads;                          // zero: whatever a dispatch asks for
     uint32_t _threadgroupBytes;                        // that the function declares itself
+    const shader::KernelPipeline *_Nullable _forCommands;               // how those of indirect command buffers bind it, if they may
     MTLComputePipelineReflection *_Nullable _reflection;                // when Metal 4 was asked for it
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
@@ -64,6 +65,7 @@ struct VertexBuffers {
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
 - (nullable AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording;
+- (bool)takesThreadgroup:(MTLSize)size;                // as it is
 @end
 
 NS_ASSUME_NONNULL_END

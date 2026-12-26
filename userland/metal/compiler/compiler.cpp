@@ -102,10 +102,12 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
         std::vector<uint8_t> bytes;
         unsigned privateAccesses;
     };
+    shader::CompileKey dispatched = key;               // by an encoder
+    if (key.stage == shader::Stage::Compute) dispatched.takesCommands = 0;
     auto translate = [&] {
-        auto [stages, stage] = Translator(entry, **module, key, state->generator.options()).run();
+        auto [stages, stage] = Translator(entry, **module, dispatched, state->generator.options()).run();
         Reply reply{std::vector<uint8_t>(sizeof stage)};
-        reply.privateAccesses = state->generator.generate(std::move(stages), key, entry.maxTotalThreads, stage, reply.bytes);
+        reply.privateAccesses = state->generator.generate(std::move(stages), dispatched, entry.maxTotalThreads, stage, reply.bytes);
         memcpy(reply.bytes.data(), &stage, sizeof stage);
         return reply;
     };
@@ -115,6 +117,18 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
             if (!function.isDeclaration()) unrollLoops(function);
         if (!indexesVariables(**module))
             if (Reply unrolled = translate(); unrolled.privateAccesses < reply.privateAccesses) reply = std::move(unrolled);
+    }
+    if (dispatched != key) {                           // the kernel once more, for commands
+        shader::CompiledStage stage;
+        memcpy(&stage, reply.bytes.data(), sizeof stage);
+        Translator translator(entry, **module, key, state->generator.options());
+        translator.stage.threadgroupBytes = stage.threadgroupBytes;
+        auto [stages, taken] = translator.run();
+        state->generator.generate(std::move(stages), key, stage.maxTotalThreads, taken, reply.bytes);
+        stage.key = key;
+        stage.maxTotalThreads = taken.maxTotalThreads;
+        stage.codeBytes[1] = taken.codeBytes[0];
+        memcpy(reply.bytes.data(), &stage, sizeof stage);
     }
     return std::move(reply.bytes);
 } catch (const std::exception &e) {

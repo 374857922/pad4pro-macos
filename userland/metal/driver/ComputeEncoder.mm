@@ -115,6 +115,11 @@
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_dispatches->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset {
+    AdrenoBuffer *range = (AdrenoBuffer *)buffer;
+    _recording->upkeep.retain(range);
+    if (!_dispatches->execute((AdrenoIndirectCommands *)commands, range->_address + offset, range->_memory)) [self refuse:_cmd];
+}
 
 // ---- what dispatches reach without being given it
 
@@ -154,7 +159,6 @@
 - (void)insertSplit {}
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled {}
 
-REFUSED(executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(id<MTLBuffer>)range indirectBufferOffset:(NSUInteger)offset)
 REFUSED(setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset)
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)

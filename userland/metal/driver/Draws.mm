@@ -321,26 +321,25 @@ bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
     AdrenoRenderPipeline *own = _pipeline;
     const bool executed = [commands forEachPartOf:range draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
         if (prepareToExecute(commands, pipeline))
-            adreno::draw(_commands, commands->_buffer->_address, commands->_layout.stride, uint32_t(part.location), uint32_t(part.length));
+            adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, uint32_t(part.location), uint32_t(part.length)});
     }];
     setPipeline(own);
     return executed;
 }
 bool Draws::execute(AdrenoIndirectCommands *commands, uint64_t range) {
     static_assert(sizeof(MTLIndirectCommandBufferExecutionRange) == 2 * sizeof(uint32_t));
-    const shader::DrawCommands &layout = commands->_layout;
     AdrenoRenderPipeline *own = _pipeline, *used = nil;
     int parts = 0;
-    const bool executable = [commands forEachPartOf:NSMakeRange(0, layout.count) draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
+    const bool executable = [commands forEachPartOf:NSMakeRange(0, commands.size) draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
         used = pipeline;
         parts++;
     }];
     // The GPU knows neither pipelines nor a way to jump further than that.
-    if (!executable || parts > 1 || uint64_t(layout.count) * layout.stride > adreno::mostCommandBytes) return false;
+    if (!executable || parts > 1 || commands.bytes > adreno::mostCommandBytes) return false;
     if (!parts || !prepareToExecute(commands, used)) return true;
     const Slice scratch = upkeep.allocate(adreno::rangeScratchBytes);
     memset(scratch.contents, 0, adreno::rangeScratchBytes);
-    adreno::draw(_commands, commands->_buffer->_address, layout.stride, range, {scratch.contents, scratch.address});
+    adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}});
     setPipeline(own);
     return true;
 }

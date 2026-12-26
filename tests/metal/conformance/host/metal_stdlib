@@ -230,7 +230,7 @@ template <class... Tags> struct intersection_function_table {
 };
 }  // namespace raytracing
 
-struct command_buffer {};
+struct command_buffer { uint size() const; };
 enum class primitive_type { point, line, line_strip, triangle, triangle_strip };
 struct render_command {
     render_command(command_buffer, uint);
@@ -238,6 +238,19 @@ struct render_command {
     template <class T> void set_vertex_buffer(T *, uint);
     void draw_primitives(primitive_type, uint, uint, uint, uint);
     template <class T> void draw_indexed_primitives(primitive_type, uint, T *, uint, uint, uint);
+};
+struct compute_pipeline_state {};
+struct compute_command {
+    compute_command(command_buffer, uint);
+    void reset();
+    void set_compute_pipeline_state(compute_pipeline_state);
+    template <class T> void set_kernel_buffer(T *, uint);
+    void set_threadgroup_memory_length(uint, uint);
+    void set_stage_in_region(uint3, uint3);
+    void set_barrier();
+    void clear_barrier();
+    void concurrent_dispatch_threadgroups(uint3, uint3);
+    void concurrent_dispatch_threads(uint3, uint3);
 };
 
 enum class topology { point, line, triangle };

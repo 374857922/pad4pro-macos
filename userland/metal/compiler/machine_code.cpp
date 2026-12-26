@@ -156,8 +156,11 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
         }
     }
     const unsigned accesses = best.failed ? 0 : best.privateAccesses();
+    const auto *kernel = best.failed ? nullptr : best.stages[MESA_SHADER_COMPUTE];
+    const bool asksTurnip = kernel && kernel->variant->const_state->num_driver_params;
     best.free(compiler);
     if (best.failed) throw Refusal("The GPU's compiler does not take this function");
+    if (asksTurnip && key.takesCommands) throw Refusal("The function asks about its dispatch what a command does not say");
     return accesses;
 }
 

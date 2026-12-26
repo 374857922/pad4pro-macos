@@ -148,9 +148,9 @@ encoders and queue of Metal 4 ─┘
 - a render pass recorded in parts (suspend and resume) runs as one pass, so what is in tile memory need not be written out and read back;
 - if anything in a commit could not be recorded, none of that commit runs, and the feedback gives the application the error.
 
-### Draws that the GPU writes
+### Draws and dispatches that the GPU writes
 
-A shader may write the commands of an indirect command buffer, and the same pass may then execute them. A command is therefore stored as the hardware packets of one draw. The CPU and shaders write them by the one definition in `shader_abi.h`, and the GPU jumps to them and runs them; nothing translates in between. That makes the buffer ordinary memory: copies, resets and conflicts follow the rules that exist already. Safari's WebGPU uses it for render bundles.
+A shader may write the commands of an indirect command buffer, and the same pass may then execute them. A command is therefore stored as the hardware packets of one draw or dispatch. The CPU and shaders write them by the one definition in `shader_abi.h`, and the GPU jumps to them and runs them; nothing translates in between. That makes the buffer ordinary memory: copies, resets and conflicts follow the rules that exist already. Safari's WebGPU uses it for render bundles. A dispatch has one more difficulty: its pipeline, the size of its threadgroups and their memory are known only then. The packets that bind a pipeline are therefore in the pipeline's own memory, where the command jumps to; the grid and the lengths of the threadgroup memory are in the command, where the function reads them.
 
 ### Compute: right, then fast
 

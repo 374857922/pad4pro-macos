@@ -1217,7 +1217,7 @@ def graphics_versions(*, image=''):
         return product_key([PIN['mac_sdk'], PIN['container']['image'], image, *after], *paths)
 
     metal, support = REPO / 'userland/metal', REPO / 'tools/build-support'
-    mesa = [REPO / 'pins/mesa.lock.toml', support / 'metal_backend.py', metal / 'mesa', metal / 'shader_abi.h']
+    mesa = [REPO / 'pins/mesa.lock.toml', support / 'metal_backend.py', metal / 'mesa', metal / 'shader_abi.h', metal / 'nir_commands.h']
     backend = key(*mesa, metal / 'backend', REPO / 'drivers/soc/gpu/Sm8750Gpu/gpu_abi.h')
     compiler = key(*mesa, REPO / 'pins/metal-compiler.lock.toml', support / 'metal_compiler.py', metal / 'compiler')
     graphics = key(support / 'graphics.py', support / 'metal_driver.py', metal / 'driver', metal / 'shader_abi.h',

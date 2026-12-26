@@ -106,7 +106,7 @@ void addResult(VkCommandBuffer, VkQueryPool, uint32_t query, uint64_t scratch, u
 void writeTimestamp(VkCommandBuffer, uint64_t to, bool afterWork);
 void waitForTimestamps(VkCommandBuffer);               // before commands that read them
 
-// ---- commands in memory, see shader::DrawCommands
+// ---- commands in memory, see shader::Commands
 
 struct CommandDraw {
     uint32_t type;                                     // MTLPrimitiveType
@@ -115,19 +115,40 @@ struct CommandDraw {
     uint64_t indices;
 };
 // Writes what COMMANDS says of itself to CONTENTS, which the GPU has at ADDRESS, and then that many commands that do nothing.
-void clear(const shader::DrawCommands &commands, void *contents, uint64_t address);
+void clear(const shader::Commands &commands, void *contents, uint64_t address);
+void reset(const shader::Commands &, void *command);
+void clearWork(const shader::Commands &, uint32_t *words);              // the words from Commands::work on that a reset leaves
 // Each writes a part of one command. An address of zero is no buffer.
+void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address);
 void setVertexBuffer(void *command, uint32_t index, uint64_t address);
-void setFragmentBuffer(const shader::DrawCommands &, void *command, uint32_t index, uint64_t address);
-void setDraw(const shader::DrawCommands &, void *command, const CommandDraw *);      // null for none
+void setDraw(const shader::Commands &, void *command, const CommandDraw &);
+void setPipeline(shader::DispatchCommand &, const shader::KernelPipeline &);
+void setThreadgroupMemory(shader::DispatchCommand &, uint32_t index, uint32_t bytes);
+void setBarrier(shader::DispatchCommand &, bool waits);
+void setDispatch(shader::DispatchCommand &, const uint32_t (&threads)[3], const uint32_t (&threadsPerThreadgroup)[3]);
 
-// Draws by the commands of the shader::DrawCommands at COMMANDS, with what is bound. The GPU reads them when it gets there, as it does the
-// arguments of an indirect draw.
-void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint32_t first, uint32_t count);
-// The first and the count are the two words at RANGE. SCRATCH has zeroes and is this draw's alone. For at most mostCommandBytes of commands.
+// Makes what commands choose PIPELINE by: a shader::KernelPipeline, whose address is that of MEMORY. The function declares DECLAREDBYTES of
+// threadgroup memory and may have more BOUND, and finds RECORD by its first push constant.
+bool makeKernelPipeline(Device *, VkPipeline pipeline, uint32_t declaredBytes, bool bound, std::span<const uint32_t> record, Allocation *memory);
+
+// Runs the commands of the shader::Commands at COMMANDS, with what is bound. The GPU reads them when it gets there, as it does the arguments
+// of an indirect draw. PIPELINE is what dispatches inherit, or null. The command buffer has another compute pipeline afterwards.
+struct CommandRange {
+    uint64_t commands;
+    uint32_t stride, first, count;
+};
+void draw(VkCommandBuffer, const CommandRange &);
+void dispatch(VkCommandBuffer, const CommandRange &, const shader::KernelPipeline *pipeline);
+// The first and the count are the two words at RANGE. SCRATCH has zeroes and is this call's alone. For at most mostCommandBytes of commands.
 constexpr uint32_t rangeScratchBytes = 512, mostCommandBytes = 4 * ((1 << 20) - 2);     // a jump's length has 20 bits, of words
-struct Scratch { void *contents; uint64_t address; };
-void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint64_t range, const Scratch &);
+struct CommandRangeInMemory {
+    uint64_t commands;
+    uint32_t stride;
+    uint64_t range;
+    struct { void *contents; uint64_t address; } scratch;
+};
+void draw(VkCommandBuffer, const CommandRangeInMemory &);
+void dispatch(VkCommandBuffer, const CommandRangeInMemory &, const shader::KernelPipeline *pipeline);
 
 // The command buffer has another compute pipeline and other push constants afterwards. False without memory for the step's pipeline.
 bool step(Device *, VkCommandBuffer, Step, uint64_t record, uint32_t width, uint32_t height);

@@ -75,6 +75,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
     const MTLSize threads = descriptor.requiredThreadsPerThreadgroup;
     return {
         .stage = shader::Stage::Compute,
+        .takesCommands = descriptor.supportIndirectCommandBuffers,
         .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
         .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
         .codedTextures = wantedCodedTextures,

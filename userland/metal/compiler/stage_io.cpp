@@ -115,6 +115,7 @@ void Translator::assignArguments() {
         }
     }
     a.codedTextures = key.codedTextures & a.textures[0];
+    if (key.takesCommands && entry.stage == shader::Stage::Compute) a = a.ofCommands();
     a.buffersApart = key.takesCommands;
     std::vector<shader::SamplerState> samplers;
     auto add = [&](const shader::SamplerState &state) { if (!llvm::is_contained(samplers, state)) samplers.push_back(state); };
@@ -144,6 +145,36 @@ static nir_def *loadArguments(nir_builder *b, nir_def *address, uint32_t offset,
 
 nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsigned words, nir_def *more) {
     return loadArguments(b, recordAddress(b, stage), offset, words, more);
+}
+
+static nir_def *loadCommandGrid(nir_builder *b, uint32_t offset, unsigned words) {
+    return loadArguments(b, nir_pack_64_2x32(b, pushConstant(b, shader::commandGridOffset, 2)), offset, words);
+}
+
+// What the hardware is told of a dispatch and Turnip is not, as it is a command that says it.
+static bool readCommandGrid(nir_builder *b, nir_intrinsic_instr *i, void *) {
+    const bool isSize = i->intrinsic == nir_intrinsic_load_workgroup_size;
+    if (!isSize && i->intrinsic != nir_intrinsic_load_num_workgroups) return false;
+    b->cursor = nir_before_instr(&i->instr);
+    constexpr uint32_t size = offsetof(shader::CommandGrid, threadsPerThreadgroup), groups = offsetof(shader::CommandGrid, threadgroups);
+    nir_def *three = loadCommandGrid(b, isSize ? size : groups, 3);
+    nir_def_replace(&i->def, nir_u2uN(b, three, i->def.bit_size));
+    return true;
+}
+void Translator::readCommandGrids() {
+    const nir_lower_compute_system_values_options withoutBase{};
+    NIR_PASS(_, shader, nir_lower_compute_system_values, &withoutBase);
+    NIR_PASS(_, shader, nir_shader_intrinsics_pass, readCommandGrid, nir_metadata_control_flow, nullptr);
+}
+
+// Where the threadgroup memory of a command's buffer starts, see shader::CommandGrid.
+nir_def *Translator::boundMemory(unsigned index) {
+    nir_def *start = nir_imm_int(&b, stage.threadgroupBytes);
+    for (unsigned below = 0; below < index; ++below) {
+        nir_def *length = loadCommandGrid(&b, sizeof(shader::CommandGrid) + 4 * below, 1);
+        start = nir_iadd(&b, start, nir_iand_imm(&b, nir_iadd_imm(&b, length, 15), ~15u));
+    }
+    return start;
 }
 
 nir_def *Translator::added(nir_def *base, uint32_t offset) { return key.takesCommands ? nir_iadd(&b, base, pushConstant(&b, offset, 1)) : base; }
@@ -205,7 +236,7 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
         return {slot};
     }
     if (isSampler) return {nir_u2u64(&b, recordWords(offset, 1))};
-    if (t->getPointerAddressSpace() == Threadgroup) return {recordWords(offset, 1)};
+    if (t->getPointerAddressSpace() == Threadgroup) return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
     nir_def *apart = isBuffer && a.buffersApart ? nir_pack_64_2x32(&b, pushConstant(&b, shader::bufferTableOffset(entry.stage), 2)) : nullptr;
     return {nir_pack_64_2x32(&b, apart ? loadArguments(&b, apart, offset, 2) : recordWords(offset, 2))};
 }
@@ -293,7 +324,9 @@ nir_def *Translator::patchInput(unsigned lane) {
 nir_def *Translator::systemValue(llvm::StringRef kind) {
     auto is = [&](const char *name) { return kind == name; };
     if (kind.contains("simdgroup") || is("thread_execution_width")) stage.threadExecutionWidth = simdgroupThreads;
+    static_assert(offsetof(shader::CommandGrid, region) == offsetof(shader::Grid, region));
     auto grid = [&](uint32_t member) {
+        if (key.takesCommands) return loadCommandGrid(&b, member, 3);
         stage.arguments.readsGrid = 1;
         return recordWords(stage.arguments.gridOffset() + member, 3);
     };
@@ -346,8 +379,8 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
             return nir_bcsel(&b, nir_ieq_imm(&b, nir_channel(&b, threads, 0), 0), whole, threads);
         }
         if (is("threads_per_threadgroup")) return sizeHere();
-        if (is("stage_in_grid_origin")) return grid(offsetof(shader::Grid, origin));
-        if (is("stage_in_grid_size")) return grid(offsetof(shader::Grid, size));
+        if (is("stage_in_grid_origin")) return grid(offsetof(shader::Grid, region.origin));
+        if (is("stage_in_grid_size")) return grid(offsetof(shader::Grid, region.size));
         if (is("simdgroup_index_in_threadgroup")) return nir_udiv(&b, systemValue("thread_index_in_threadgroup"), nir_load_subgroup_size(&b));
         if (is("simdgroups_per_threadgroup")) return groupsIn(&b, sizeHere(), nir_load_subgroup_size(&b));
         if (is("dispatch_simdgroups_per_threadgroup")) return groupsIn(&b, nir_load_workgroup_size(&b), nir_load_subgroup_size(&b));

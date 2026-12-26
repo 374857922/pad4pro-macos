@@ -290,3 +290,269 @@ kernel void run(device uint *words [[buffer(0)]], constant uint &factor [[buffer
     for (uint32_t factor = 2; factor < 8; factor++) want = want * factor + 1;
     for (int i = 0; i < 1000; i++) require(contents<uint32_t>(words)[i] == want, @"word %d is %u, not %u", i, contents<uint32_t>(words)[i], want);
 }
+
+namespace {
+
+constexpr NSUInteger answerWords = 64;
+
+// What a dispatch is told, by the last of its threads; and the sum of numbers that its threads leave in the function's own threadgroup memory
+// and in what is bound, in which each must have found its own again.
+NSString *const asking = @R"metal(
+struct Answer { uint3 grid, groups, size, group; atomic_uint threads, wrong; uint total; };
+kernel void tell(device Answer &out [[buffer(0)]], uint3 at [[thread_position_in_grid]], uint3 grid [[threads_per_grid]],
+                 uint3 groups [[threadgroups_per_grid]], uint3 size [[dispatch_threads_per_threadgroup]],
+                 uint3 group [[threadgroup_position_in_grid]]) {
+    atomic_fetch_add_explicit(&out.threads, 1, memory_order_relaxed);
+    if (any(at != grid - 1)) return;
+    out.grid = grid;
+    out.groups = groups;
+    out.size = size;
+    out.group = group;
+}
+kernel void meet(device Answer &out [[buffer(0)]], constant uint *numbers [[buffer(2)]], threadgroup uint *first [[threadgroup(0)]],
+                 threadgroup uint *second [[threadgroup(1)]], uint3 grid [[threads_per_grid]], uint3 groups [[threadgroups_per_grid]],
+                 uint3 size [[dispatch_threads_per_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
+                 uint local [[thread_index_in_threadgroup]], uint count [[threads_per_threadgroup]]) {
+    threadgroup uint own[64];
+    own[local] = numbers[local];
+    first[local] = numbers[local] * 3;
+    second[local] = numbers[local] * 5;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint other = count - 1 - local, number = numbers[other];
+    const bool found = own[other] == number && first[other] == number * 3 && second[other] == number * 5;
+    if (!found) atomic_fetch_add_explicit(&out.wrong, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&out.threads, 1, memory_order_relaxed);
+    if (local || any(group != groups - 1)) return;
+    out.total = first[count - 1];
+    out.grid = grid;
+    out.groups = groups;
+    out.size = size;
+    out.group = group;
+}
+)metal";
+
+id<MTLComputePipelineState> commanded(id<MTLLibrary> functions, NSString *name, MTLStageInputOutputDescriptor *input = nil) {
+    MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+    descriptor.computeFunction = function(functions, name);
+    descriptor.supportIndirectCommandBuffers = YES;
+    descriptor.stageInputDescriptor = input;
+    NSError *error;
+    id<MTLComputePipelineState> state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
+                                                                                error:&error];
+    require(state, @"no pipeline: %@", error.localizedDescription);
+    return state;
+}
+
+struct Answer {
+    simd_uint3 grid, groups, size, group;
+    uint32_t threads, wrong, total;
+};
+
+// Checks what dispatch INDEX has said of threads GRID in threadgroups of SIZE.
+void expectAnswer(id<MTLBuffer> answers, NSUInteger index, simd_uint3 grid, simd_uint3 size, bool meets) {
+    const Answer &got = *reinterpret_cast<const Answer *>(contents<uint32_t>(answers) + index * answerWords);
+    const simd_uint3 groups = (grid + size - 1) / size;
+    const auto same = [](simd_uint3 a, simd_uint3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    expect(got.threads == grid.x * grid.y * grid.z, @"command %lu: %u threads, not %u", index, got.threads, grid.x * grid.y * grid.z);
+    expect(same(got.grid, grid) && same(got.groups, groups) && same(got.size, size) && same(got.group, groups - 1),
+           @"command %lu: told a grid of (%u %u %u) in (%u %u %u) groups of (%u %u %u), the last (%u %u %u)", index,
+           got.grid.x, got.grid.y, got.grid.z, got.groups.x, got.groups.y, got.groups.z,
+           got.size.x, got.size.y, got.size.z, got.group.x, got.group.y, got.group.z);
+    expect(!got.wrong, @"command %lu: %u threads found another's number in threadgroup memory", index, got.wrong);
+    if (!meets) return;
+    const simd_uint3 last = grid - (groups - 1) * size;
+    const uint32_t count = last.x * last.y * last.z;
+    expect(got.total == (1000 + count - 1) * 3, @"command %lu: a sum of %u", index, got.total);
+}
+
+struct Grid {
+    simd_uint3 threads, size;
+    bool whole;                                        // asked for as threadgroups
+};
+Grid gridOf(NSUInteger index) {
+    static constexpr simd_uint3 sizes[] = {{8, 4, 1}, {64, 1, 1}, {4, 4, 4}, {5, 3, 2}, {1, 1, 1}};
+    const simd_uint3 size = sizes[index % 5];
+    if (index % 2) return {size * simd_uint3{uint32_t(1 + index % 4), uint32_t(1 + index % 3), 2}, size, true};
+    return {{uint32_t(1 + index * 7), uint32_t(1 + index % 9), uint32_t(1 + index % 3)}, size, false};
+}
+
+id<MTLBuffer> threadNumbers() {
+    std::vector<uint32_t> numbers(64);
+    for (uint32_t i = 0; i < 64; i++) numbers[i] = 1000 + i;
+    return buffer(numbers);
+}
+
+}  // namespace
+
+CASE("indirect-commands.dispatches-from-the-gpu") {
+    // A kernel writes all of the commands: their pipelines, buffers, threadgroup memory and grids; and the range to run.
+    id<MTLLibrary> functions = library([asking stringByAppendingString:@R"metal(
+struct Commands { command_buffer list [[id(0)]]; compute_pipeline_state pipelines[2] [[id(1)]]; };
+struct Grid { uint3 threads, size; uint whole; };
+kernel void run(device Commands &commands [[buffer(0)]], device uint *answers [[buffer(1)]], constant uint *numbers [[buffer(2)]],
+                constant Grid *grids [[buffer(3)]], device uint *range [[buffer(4)]], uint at [[thread_position_in_grid]]) {
+    compute_command command(commands.list, at + 100);
+    command.reset();
+    if (at % 6 == 5) return;
+    constant Grid &grid = grids[at];
+    if (at % 2) command.set_threadgroup_memory_length(256, 1);
+    command.set_compute_pipeline_state(commands.pipelines[at % 3 == 0]);
+    command.set_threadgroup_memory_length(256 + 16 * (at % 7), 0);
+    if (at % 2 == 0) command.set_threadgroup_memory_length((4 * grid.size.x * grid.size.y * grid.size.z + 15) & ~15, 1);
+    command.set_kernel_buffer(answers + at * 64, 0);
+    command.set_kernel_buffer(numbers, 2);
+    if (grid.whole) command.concurrent_dispatch_threadgroups(grid.threads / grid.size, grid.size);
+    else command.concurrent_dispatch_threads(grid.threads, grid.size);
+    if (at == 0) { range[2] = 102; range[3] = 40; }
+}
+)metal"]);
+    id<MTLComputePipelineState> chosen[] = {commanded(functions, @"tell"), commanded(functions, @"meet")};
+    id<MTLIndirectCommandBuffer> commands = commandBuffer(MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads,
+                                                          200, false, MTLStorageModePrivate);
+    id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+    id<MTLBuffer> table = buffer(arguments.encodedLength), numbers = threadNumbers(), range = buffer(16, MTLResourceStorageModePrivate);
+    [arguments setArgumentBuffer:table offset:0];
+    [arguments setIndirectCommandBuffer:commands atIndex:0];
+    [arguments setComputePipelineStates:chosen withRange:NSMakeRange(1, 2)];
+    struct Asked {
+        simd_uint3 threads, size;
+        uint32_t whole;
+    };
+    std::vector<Asked> asked;
+    for (NSUInteger i = 0; i < 48; i++) asked.push_back({gridOf(i).threads, gridOf(i).size, gridOf(i).whole});
+    id<MTLBuffer> grids = buffer(asked), answers = buffer(48 * answerWords * 4);
+    submit(^(id<MTLCommandBuffer> work) {
+        id<MTLComputeCommandEncoder> encoder = [work computeCommandEncoder];
+        [encoder setComputePipelineState:kernel(functions)];
+        id<MTLBuffer> bound[] = {table, answers, numbers, grids, range};
+        const NSUInteger offsets[5] = {};
+        [encoder setBuffers:bound offsets:offsets withRange:NSMakeRange(0, 5)];
+        [encoder useResource:commands usage:MTLResourceUsageWrite];
+        [encoder dispatchThreads:MTLSizeMake(48, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+        [encoder useResource:answers usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [encoder useResource:numbers usage:MTLResourceUsageRead];
+        [encoder executeCommandsInBuffer:commands indirectBuffer:range indirectBufferOffset:8];
+        [encoder endEncoding];
+    });
+    for (NSUInteger i = 0; i < 48; i++) {
+        if (i >= 2 && i < 42 && i % 6 != 5) expectAnswer(answers, i, gridOf(i).threads, gridOf(i).size, i % 3 == 0);
+        else expect(!contents<uint32_t>(answers)[i * answerWords + offsetof(Answer, threads) / 4], @"command %lu ran", i);
+    }
+}
+
+CASE("indirect-commands.dispatch-copies-and-resets") {
+    // Commands with everything of their own, then ones that take the encoder's; and a dispatch of the encoder's own after them.
+    id<MTLLibrary> functions = library(asking);
+    id<MTLComputePipelineState> state = commanded(functions, @"meet"), other = commanded(functions, @"tell");
+    id<MTLBuffer> numbers = threadNumbers();
+    constexpr MTLIndirectCommandType types = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    for (bool inherits : {false, true}) {
+        id<MTLIndirectCommandBuffer> written = commandBuffer(types, 24, inherits, MTLStorageModeShared, inherits);
+        id<MTLIndirectCommandBuffer> copied = commandBuffer(types, 30, inherits, MTLStorageModePrivate, inherits);
+        id<MTLBuffer> answers = buffer(32 * answerWords * 4);
+        for (NSUInteger i = 0; i < 24; i++) {
+            id<MTLIndirectComputeCommand> command = [written indirectComputeCommandAtIndex:i];
+            const Grid grid = inherits ? Grid{{40, 3, 1}, {8, 2, 1}, false} : gridOf(i);
+            const MTLSize size = {grid.size.x, grid.size.y, grid.size.z}, threads = {grid.threads.x, grid.threads.y, grid.threads.z};
+            [command setThreadgroupMemoryLength:256 atIndex:0];
+            if (!inherits) {
+                [command setKernelBuffer:answers offset:i * answerWords * 4 atIndex:0];
+                [command setKernelBuffer:numbers offset:0 atIndex:2];
+                [command setComputePipelineState:i % 2 ? state : other];
+            }
+            [command setThreadgroupMemoryLength:304 atIndex:1];
+            if (inherits) [command setBarrier];
+            if (grid.whole)
+                [command concurrentDispatchThreadgroups:{threads.width / size.width, threads.height / size.height, threads.depth / size.depth}
+                                  threadsPerThreadgroup:size];
+            else [command concurrentDispatchThreads:threads threadsPerThreadgroup:size];
+        }
+        [[written indirectComputeCommandAtIndex:7] reset];
+        submit(^(id<MTLCommandBuffer> work) {
+            id<MTLBlitCommandEncoder> copying = [work blitCommandEncoder];
+            [copying resetCommandsInBuffer:written withRange:NSMakeRange(10, 2)];
+            [copying copyIndirectCommandBuffer:written sourceRange:NSMakeRange(4, 20) destination:copied destinationIndex:9];
+            [copying resetCommandsInBuffer:copied withRange:NSMakeRange(20, 1)];                 // which was 15
+            [copying endEncoding];
+            id<MTLComputeCommandEncoder> encoder = [work computeCommandEncoder];
+            [encoder setComputePipelineState:state];
+            [encoder setBuffer:answers offset:30 * answerWords * 4 atIndex:0];
+            [encoder setBuffer:numbers offset:0 atIndex:2];
+            [encoder setThreadgroupMemoryLength:256 atIndex:0];
+            [encoder setThreadgroupMemoryLength:256 atIndex:1];
+            [encoder useResource:answers usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            [encoder useResource:numbers usage:MTLResourceUsageRead];
+            [encoder executeCommandsInBuffer:copied withRange:NSMakeRange(0, 30)];
+            [encoder setBuffer:answers offset:31 * answerWords * 4 atIndex:0];
+            [encoder dispatchThreads:MTLSizeMake(33, 5, 1) threadsPerThreadgroup:MTLSizeMake(16, 4, 1)];
+            [encoder endEncoding];
+        });
+        expectAnswer(answers, 31, {33, 5, 1}, {16, 4, 1}, true);
+        for (NSUInteger i = 0; i < 24; i++) {
+            const auto *seen = reinterpret_cast<const Answer *>(contents<uint32_t>(answers) + (inherits ? 30 : i) * answerWords);
+            const bool missing = i < 4 || i == 7 || i == 10 || i == 11 || i == 15;
+            if (inherits) {
+                expect(seen->threads == 16 * 120, @"%u threads, not those of 16 commands", seen->threads);
+                expect(!seen->wrong, @"%u threads found another's number in threadgroup memory", seen->wrong);
+                break;
+            }
+            if (missing) expect(!seen->threads, @"command %lu ran", i);
+            else expectAnswer(answers, i, gridOf(i).threads, gridOf(i).size, i % 2);
+        }
+    }
+}
+
+CASE("indirect-commands.dispatches-over-regions") {
+    // Commands that take their stage-in over a part of the grid, said by the CPU and by the GPU; one after the other with barriers.
+    id<MTLLibrary> functions = library(@R"metal(
+struct In { uint across [[attribute(0)]]; };
+kernel void fetch(In in [[stage_in]], device uint *out [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
+    out[at.y * 8 + at.x] = out[at.y * 8 + at.x] * 3 + in.across;
+}
+struct Commands { command_buffer list; };
+kernel void run(device Commands &commands [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    compute_command command(commands.list, at + 1);
+    command.set_stage_in_region(uint3(at + 2, 0, 0), uint3(3, 8, 1));
+    command.set_barrier();
+    command.concurrent_dispatch_threads(uint3(8, 8, 1), uint3(4, 4, 1));
+}
+)metal");
+    MTLStageInputOutputDescriptor *input = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];
+    input.attributes[0].format = MTLAttributeFormatUInt;
+    input.layouts[0].stride = 4;
+    input.layouts[0].stepFunction = MTLStepFunctionThreadPositionInGridX;
+    id<MTLComputePipelineState> state = commanded(functions, @"fetch", input);
+    id<MTLIndirectCommandBuffer> commands = commandBuffer(MTLIndirectCommandTypeConcurrentDispatchThreads, 4, false, MTLStorageModeShared);
+    std::vector<uint32_t> values(16);
+    for (uint32_t i = 0; i < 16; i++) values[i] = 100 + i * i;
+    id<MTLBuffer> across = buffer(values), out = buffer(64 * 4);
+    for (NSUInteger i = 0; i < 4; i++) {
+        id<MTLIndirectComputeCommand> command = [commands indirectComputeCommandAtIndex:i];
+        [command setComputePipelineState:state];
+        [command setKernelBuffer:across offset:0 atIndex:0];
+        [command setKernelBuffer:out offset:0 atIndex:1];
+    }
+    id<MTLIndirectComputeCommand> first = [commands indirectComputeCommandAtIndex:0];
+    [first setStageInRegion:MTLRegionMake2D(5, 0, 8, 8)];
+    [first concurrentDispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+    id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+    id<MTLBuffer> table = buffer(arguments.encodedLength);
+    [arguments setArgumentBuffer:table offset:0];
+    [arguments setIndirectCommandBuffer:commands atIndex:0];
+    compute(^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setComputePipelineState:kernel(functions)];
+        [encoder setBuffer:table offset:0 atIndex:0];
+        [encoder useResource:commands usage:MTLResourceUsageWrite];
+        [encoder dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(3, 1, 1)];
+        [encoder useResource:across usage:MTLResourceUsageRead];
+        [encoder useResource:out usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [encoder executeCommandsInBuffer:commands withRange:NSMakeRange(0, 4)];
+    });
+    for (uint32_t i = 0; i < 64; i++) {
+        const uint32_t x = i % 8;
+        uint32_t want = values[5 + x];
+        for (uint32_t command = 0; command < 3; command++) want = want * 3 + values[command + 2 + std::min(x, 2u)];
+        const uint32_t got = contents<uint32_t>(out)[i];
+        require(got == want, @"thread (%u, %u) has %u, not %u", x, i / 8, got, want);
+    }
+}

@@ -23,7 +23,9 @@ public:
     void dispatchThreadgroups(MTLSize threadgroups, MTLSize threads);
     void dispatchThreads(MTLSize grid, MTLSize threads);
     void dispatchIndirect(uint64_t threadgroups, AdrenoMemory *_Nullable memory, MTLSize threads);
-    bool execute(AdrenoIndirectCommands *commands, NSRange range);      // false when they cannot be
+    // False for commands that cannot be executed. The second takes their range from memory.
+    bool execute(AdrenoIndirectCommands *commands, NSRange range);
+    bool execute(AdrenoIndirectCommands *commands, uint64_t range, AdrenoMemory *_Nullable memory);
 
     void use(AdrenoMemory *memory, bool written);      // that dispatches reach without being given it
     void refresh(AdrenoTexture *texture, bool written);                 // such a copy
@@ -31,6 +33,10 @@ public:
 
 private:
     void dispatch(const adreno::Dispatch &asked, AdrenoMemory *_Nullable indirect);
+    void order(const shader::Arguments &used, AdrenoMemory *_Nullable indirect);
+    bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoMemory *_Nullable range,
+                          const shader::KernelPipeline *_Nullable *_Nonnull pipeline);
+    void push(uint32_t offset, uint64_t address);
 
     Recording &_recording;
     Copies &_copies;

@@ -63,7 +63,7 @@ public:
     const EntryPoint &entry;
     const shader::CompileKey &key;
     const llvm::DataLayout &layout;
-    shader::CompiledStage stage{};
+    shader::CompiledStage stage{};                     // a kernel that takes commands has to be told its threadgroupBytes
 
     Value get(const llvm::Value *);
     nir_def *def(const llvm::Value *value) { return get(value).def; }
@@ -91,6 +91,7 @@ public:
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
     void when(nir_def *condition, llvm::function_ref<void()> then);
+    void repeat(nir_def *count, llvm::function_ref<void(nir_def *)>);
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
 
     // calls.cpp
@@ -138,6 +139,8 @@ private:
     std::optional<unsigned> varying(const Item &);
     nir_def *patchInput(unsigned lane);
     Value slots(const Input &, llvm::Type *, unsigned index);
+    nir_def *boundMemory(unsigned index);
+    void readCommandGrids();
     nir_def *added(nir_def *base, uint32_t offset);    // what a command adds to a first vertex or instance, from that push constant
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
