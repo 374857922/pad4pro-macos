@@ -97,8 +97,7 @@ void Translator::assignArguments() {
     auto &a = stage.arguments;
     for (auto &input : entry.inputs) {
         if (input.argument->use_empty() || !isResource(input.kind())) continue;
-        if (input.has("raster_order_group"))
-            throw Refusal("The raster order group of " + input.name() + " is not supported: only colour attachments have one");
+        stage.ordered |= input.has("raster_order_group");
         const bool written = input.has("write") || input.has("read_write");
         const unsigned first = input.location(), end = first + input.count();
         const unsigned limit = input.kind() == "texture" ? 128 : input.kind() == "sampler" ? 16 : 31;

@@ -248,6 +248,7 @@ struct CompiledStage {
     uint16_t threadExecutionWidth, maxTotalThreads;
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
+    bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers
     uint32_t codeBytes[3];                             // vertex, then tessellation control and evaluation; or the one stage

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "../Gpu.h"
 #include "../expect/OutputMerger.h"
+#include "../expect/Raster.h"
 
 static_assert(MTLBlendFactorOneMinusSource1Alpha == expect::blendFactors - 1 && MTLBlendOperationMax == expect::blendOperations - 1);
 
@@ -274,30 +275,84 @@ fragment Pixel f(Pixel old) { return {float4(0), old.sum + old.coverage}; }
     require(std::ranges::any_of(sums[1], [](const Color &color) { return color[0] > paths; }), @"nothing overlaps");
 }
 
-CASE("blend.raster-order") {
-    if (!device.rasterOrderGroupsSupported) refused(@"rasterOrderGroupsSupported is NO");
-    id<MTLRenderPipelineState> state = pipeline(@R"metal(
-vertex float4 v(uint id [[vertex_id]]) { return cover(id % 3); }
-fragment void f(float4 position [[position]], uint primitive [[primitive_id]],
-                texture2d<uint, access::read_write> history [[texture(0), raster_order_group(0)]]) {
+namespace {
+
+// Draws TRIANGLES over WIDTH x HEIGHT pixels, each fragment of which reads a word of its pixel's and writes it back changed by the triangle's
+// number: what is left in a buffer or a texture tells the order of all of them, and each read that misses a write loses one. With COLOR the
+// pass has an attachment, that is drawn in tiles where it does not fit into one.
+std::vector<uint32_t> historyOf(const std::vector<Float2> &corners, NSUInteger width, NSUInteger height, bool inTexture, bool color, bool ordered) {
+    NSString *chosen = [NSString stringWithFormat:@"#define IN_TURN %s\n#define IN_TEXTURE %d\n", ordered ? "raster_order_group(0)" : "", inTexture];
+    MTLRenderPipelineDescriptor *descriptor = renderDescriptor(library([chosen stringByAppendingString:@R"metal(
+vertex float4 v(uint id [[vertex_id]], constant float2 *corners [[buffer(0)]], constant float2 &extent [[buffer(1)]]) { return place(corners[id], extent); }
+#if IN_TEXTURE
+fragment float4 f(float4 position [[position]], uint number [[primitive_id]], texture2d<uint, access::read_write> history [[texture(0), IN_TURN]]) {
     uint2 at = uint2(position.xy);
-    history.write(uint4(history.read(at).x * 3 + primitive), at);
+    history.write(uint4(history.read(at).x * 3 + number + 1), at);
+    return float4(number);
 }
-)metal", ^(MTLRenderPipelineDescriptor *descriptor) { descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid; });
-    id<MTLTexture> history = texture(textureDescriptor(MTLPixelFormatR32Uint, 64, 64, anyUse));
-    std::vector<uint32_t> ones(64 * 64, 1);
-    fill(history, ones.data(), 4);
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.renderTargetWidth = pass.renderTargetHeight = 64;
+#else
+fragment float4 f(float4 position [[position]], uint number [[primitive_id]], device uint *history [[buffer(0), IN_TURN]],
+                  constant float2 &extent [[buffer(1)]]) {
+    device uint &one = history[uint(position.y) * uint(extent.x) + uint(position.x)];
+    one = one * 3 + number + 1;
+    return float4(number);
+}
+#endif
+)metal"]));
+    if (!color) descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+    id<MTLRenderPipelineState> state = pipeline(descriptor);
+    id<MTLBuffer> words = buffer(width * height * 4);
+    id<MTLTexture> image = texture(textureDescriptor(MTLPixelFormatR32Uint, width, height, anyUse));
+    fill(image, words.contents, 4);
+    MTLRenderPassDescriptor *pass = color ? passTo(target(width, height)) : [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.renderTargetWidth = width;
+    pass.renderTargetHeight = height;
     pass.defaultRasterSampleCount = 1;
+    const Float2 extent = {float(width), float(height)};
     render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
-        [encoder setFragmentTexture:history atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:10 * 3];
+        [encoder setVertexBuffer:buffer(corners) offset:0 atIndex:0];
+        [encoder setVertexBytes:&extent length:sizeof extent atIndex:1];
+        [encoder setFragmentBytes:&extent length:sizeof extent atIndex:1];
+        [encoder setFragmentBuffer:words offset:0 atIndex:0];
+        [encoder setFragmentTexture:image atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:corners.size()];
     });
-    uint32_t want = 1;
-    for (uint32_t i = 0; i < 10; i++) want = want * 3 + i;
-    std::vector<uint32_t> left = read<uint32_t>(history);
-    for (size_t i = 0; i < left.size(); i++)
-        require(left[i] == want, @"(%zu, %zu) is %u, not %u: overlapping primitives ran out of order", i % 64, i / 64, left[i], want);
+    if (inTexture) return read<uint32_t>(image);
+    return {contents<uint32_t>(words), contents<uint32_t>(words) + width * height};
+}
+
+}  // namespace
+
+CASE("blend.raster-order", 60) {
+    if (!device.rasterOrderGroupsSupported) refused(@"rasterOrderGroupsSupported is NO");
+    // Triangles of all sizes across a small picture; and large ones across one of several tiles, 32 MB of colour.
+    std::mt19937 random(31);
+    std::vector<Float2> scattered, whole;
+    for (int i = 0; i < 400 * 3; i++) scattered.push_back({float(random() % 640) / 4 - 16, float(random() % 640) / 4 - 16});
+    for (int i = 0; i < 24; i++) whole.insert(whole.end(), {{0, 0}, {4096, 0}, {0, 2048}});
+    const struct Scene {
+        const std::vector<Float2> &corners;
+        NSUInteger width, height;
+    } scenes[] = {{scattered, 128, 128}, {whole, 2048, 1024}};
+    for (const Scene &scene : scenes) {
+        std::vector<uint32_t> want(scene.width * scene.height);
+        for (size_t number = 0; number < scene.corners.size() / 3; number++) {
+            expect::Triangle triangle;
+            for (size_t i = 0; i < 3; i++) triangle[i] = {scene.corners[number * 3 + i][0], scene.corners[number * 3 + i][1]};
+            for (size_t i = 0; i < want.size(); i++)
+                if (covers(triangle, {double(i % scene.width) + 0.5, double(i / scene.width) + 0.5})) want[i] = want[i] * 3 + uint32_t(number) + 1;
+        }
+        for (bool inTexture : {false, true})
+            for (bool color : {false, true})
+                for (bool ordered : {false, true}) {
+                    const std::vector<uint32_t> got = historyOf(scene.corners, scene.width, scene.height, inTexture, color, ordered);
+                    size_t wrong = 0;
+                    for (size_t i = 0; i < want.size(); i++) wrong += got[i] != want[i];
+                    NSString *what = [NSString stringWithFormat:@"%lux%lu, in a %@, with%@ an attachment", scene.width, scene.height,
+                                                                inTexture ? @"texture" : @"buffer", color ? @"" : @"out"];
+                    if (ordered) expect(!wrong, @"%@: %zu of %zu pixels ran out of order", what, wrong, want.size());
+                    else NSLog(@"%@: %zu pixels go wrong without an order", what, wrong);          // none would mean that this shows nothing
+                }
+    }
 }

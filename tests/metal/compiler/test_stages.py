@@ -678,10 +678,10 @@ class Metadata(unittest.TestCase):
 
 
 class RasterOrderGroups(unittest.TestCase):
-    def test_only_attachments_have_one(self):
+    def test_a_buffer_in_one_orders_the_fragments(self):
         shade = fragment('store i32 1, ptr addrspace(1) %b\nret <4 x float> zeroinitializer', [('ptr addrspace(1) %b', '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.raster_order_group", i32 0, !"air.arg_name", !"links"')])
-        with self.assertRaisesRegex(lab.Refused, 'raster order group of links'):
-            lab.compile(air.assemble(shade), lab.FRAGMENT)
+        self.assertTrue(lab.compile(air.assemble(shade), lab.FRAGMENT)[1].ordered)
+        self.assertFalse(lab.compile(air.assemble(shade.replace('!"air.raster_order_group", i32 0, ', '')), lab.FRAGMENT)[1].ordered)
 
 
 # Marks buffer 1 at each generated vertex's place in a grid of 64ths, and covers the square of its patch, one of four beside each other.

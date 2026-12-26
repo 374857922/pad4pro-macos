@@ -91,7 +91,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)isFramebufferReadSupported { return YES; }
 - (BOOL)supportsProgrammableBlending { return YES; }
 - (BOOL)supportsRasterOrderGroupsColorAttachment { return YES; }
-- (BOOL)areRasterOrderGroupsSupported { return NO; }  // on other memory, which would take a fragment interlock
+- (BOOL)areRasterOrderGroupsSupported { return YES; }
 - (BOOL)supportsMSAADepthResolveFilter { return YES; }
 - (BOOL)supportsMSAAStencilResolveFilter { return YES; }
 - (BOOL)supportsIndirectStageInRegion { return NO; }
