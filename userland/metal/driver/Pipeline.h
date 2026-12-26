@@ -24,6 +24,9 @@ struct VertexBuffers {
 // So a pipeline makes itself again for each set of coded textures it meets in a draw or dispatch, and fails their RECORDING if it cannot.
 @interface AdrenoRenderPipeline : _MTLRenderPipelineState {
 @public
+    AdrenoDevice *__unsafe_unretained _device;
+    MTLRenderPipelineDescriptor *_descriptor;
+    uint64_t _origin;                                  // see AdrenoFunctionHandle
     VkPipeline _pipeline;
     StageInterface _vertex, _fragment;
     VertexBuffers _vertexBuffers;
@@ -46,6 +49,9 @@ struct VertexBuffers {
 
 @interface AdrenoComputePipeline : _MTLComputePipelineState {
 @public
+    AdrenoDevice *__unsafe_unretained _device;
+    MTLComputePipelineDescriptor *_descriptor;
+    uint64_t _origin;
     VkPipeline _pipeline;
     StageInterface _kernel;
     MTLSize _requiredThreads;                          // zero: whatever a dispatch asks for

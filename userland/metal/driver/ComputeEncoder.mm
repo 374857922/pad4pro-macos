@@ -2,6 +2,7 @@
 #import "ComputeEncoder.h"
 #import "Dispatches.h"
 #import "Events.h"
+#import "FunctionTables.h"
 #import "Heap.h"
 #import "IndirectCommands.h"
 #import "States.h"
@@ -76,6 +77,24 @@
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { _dispatches->setThreadgroupMemory(length, index); }
 
+- (void)setTable:(AdrenoFunctionTable *)table atIndex:(NSUInteger)index __attribute__((objc_direct)) {
+    [self setBuffer:table offset:0 atIndex:index];
+    if (table)
+        for (AdrenoBuffer *one : table->_reached) [self useResource:one usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+}
+- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index {
+    [self setTable:(AdrenoFunctionTable *)table atIndex:index];
+}
+- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range {
+    for (NSUInteger i = 0; i < range.length; i++) [self setVisibleFunctionTable:tables[i] atBufferIndex:range.location + i];
+}
+- (void)setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atBufferIndex:(NSUInteger)index {
+    [self setTable:(AdrenoFunctionTable *)table atIndex:index];
+}
+- (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range {
+    for (NSUInteger i = 0; i < range.length; i++) [self setIntersectionFunctionTable:tables[i] atBufferIndex:range.location + i];
+}
+
 - (void)setStageInRegion:(MTLRegion)region { _dispatches->setStageInRegion(region); }
 
 // ---- dispatching
@@ -143,10 +162,6 @@ REFUSED(setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(
   attributeStrides:(const NSUInteger[])strides withRange:(NSRange)range)
 REFUSED(setBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
 
-REFUSED(setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index)
-REFUSED(setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range)
-REFUSED(setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atBufferIndex:(NSUInteger)index)
-REFUSED(setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range)
 REFUSED(setAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
 
 // Dispatches that run while, or if, a value in memory says so.

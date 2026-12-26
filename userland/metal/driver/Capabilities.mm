@@ -126,12 +126,12 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 // CAMetalLayer raises an exception for them where the answer is no.
 - (BOOL)supportsExtendedXR10Formats { return strcmp(getprogname(), "WindowServer") != 0; }
 
-// Function pointers, libraries of them and tiles have no counterpart; the system has other code for GPUs without them.
+// Libraries of functions, ray tracing and tiles are not here; the system has other code for GPUs without them.
 - (BOOL)supportsDynamicLibraries { return NO; }
 - (BOOL)supportsStatefulDynamicLibraries { return NO; }
 - (BOOL)supportsRenderDynamicLibraries { return NO; }
-- (BOOL)supportsFunctionPointers { return NO; }
-- (BOOL)supportsFunctionPointersFromRender { return NO; }
+- (BOOL)supportsFunctionPointers { return YES; }
+- (BOOL)supportsFunctionPointersFromRender { return YES; }
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
 - (BOOL)supportsIndirectTessellation { return NO; }

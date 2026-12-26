@@ -28,6 +28,12 @@ extern "C" uint8_t _MTLCompilePerformanceStatisticsEnabled(void);
 @end
 @protocol MTLHeapSPI <MTLHeap>
 @end
+@protocol MTLFunctionHandleSPI <MTLFunctionHandle>
+@end
+@protocol MTLVisibleFunctionTableSPI <MTLVisibleFunctionTable>
+@end
+@protocol MTLIntersectionFunctionTableSPI <MTLIntersectionFunctionTable>
+@end
 @protocol MTL4CommandQueueSPI <MTL4CommandQueue>
 @end
 @protocol MTL4CommandBufferSPI <MTL4CommandBuffer>
@@ -194,6 +200,10 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device pipelineStateDescriptor:(MTLComputePipelineDescriptor *)descriptor;
 @end
 
+@interface _MTLFunctionHandle : NSObject <MTLFunctionHandle>
+- (nullable instancetype)initWithFunctionType:(MTLFunctionType)type name:(NSString *)name device:(id<MTLDevice>)device;
+@end
+
 @interface MTLCompiler : NSObject
 - (nullable instancetype)initWithTargetData:(dispatch_data_t)targetData
                                   cacheUUID:(const uint8_t *)cacheUUID
@@ -212,6 +222,14 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
                                                                                error:(NSError **)error
                                                                         compilerTask:(nullable id)compilerTask
                                                                    completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
+- (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptorInternal:(MTLComputePipelineDescriptor *)descriptor
+                                                                               options:(NSUInteger)options
+                                                                         pipelineCache:(nullable id)cache
+                                                              destinationBinaryArchive:(nullable id<MTLBinaryArchive>)archive
+                                                                            reflection:(MTLAutoreleasedComputePipelineReflection _Nullable *_Nullable)reflection
+                                                                                 error:(NSError **)error
+                                                                          compilerTask:(nullable id)compilerTask
+                                                                     completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler;
 @end
 
 // ---- argument buffers
@@ -273,6 +291,10 @@ typedef union {
 
 @interface _MTL4Compiler : _MTLObjectWithLabel <MTL4Compiler>
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTL4CompilerDescriptor *)descriptor;
+@end
+
+@interface _MTL4BinaryFunction : NSObject <MTL4BinaryFunction>
+- (nullable instancetype)initWithFunctionDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor;
 @end
 
 // A client waits for the block, which it neither copies nor retains, and for the word that no handler is left to run.

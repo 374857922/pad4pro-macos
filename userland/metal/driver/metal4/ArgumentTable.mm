@@ -23,6 +23,7 @@
     else _arguments.setTextureSlot(uint32_t(texture._impl), index);
 }
 - (void)setSamplerState:(MTLResourceID)sampler atIndex:(NSUInteger)index { _arguments.setSampler(uint32_t(sampler._impl), index); }
-- (void)setResource:(MTLResourceID)resource atBufferIndex:(NSUInteger)index { logRefusal(@"tables of functions and ray tracing in an argument table"); }
+// The ID of what is bound as a buffer is its address.
+- (void)setResource:(MTLResourceID)resource atBufferIndex:(NSUInteger)index { [self setAddress:resource._impl atIndex:index]; }
 
 @end

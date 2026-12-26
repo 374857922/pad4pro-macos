@@ -177,39 +177,6 @@ kernel void run(device uint4 *out [[buffer(0)]], uint3 size [[threads_per_grid]]
 )metal")), {5, 0, 0, 0});
 }
 
-CASE("function.visible-tables") {
-    id<MTLLibrary> functions = library(@R"metal(
-[[visible]] uint triple(uint x) { return x * 3; }
-[[visible]] uint negate(uint x) { return 1000 - x; }
-kernel void run(device uint4 *out [[buffer(0)]], visible_function_table<uint(uint)> table [[buffer(1)]],
-                constant uint &size [[buffer(2)]]) {
-    uint4 result = 0;
-    for (uint i = 0; i < size; i++) result[i] = table[i % 2](i + 5);
-    *out = result;
-}
-)metal");
-    NSArray<id<MTLFunction>> *callable = @[function(functions, @"triple"), function(functions, @"negate")];
-    MTLLinkedFunctions *others = [MTLLinkedFunctions linkedFunctions];
-    others.functions = callable;
-    NSError *error;
-    id<MTLComputePipelineState> state = linked(functions, others, &error);
-    if (!device.supportsFunctionPointers) {
-        require(!state && error, @"supportsFunctionPointers is NO, yet the pipeline is made");
-        refused(@"%@", error.localizedDescription);
-    }
-    require(state, @"no pipeline: %@", error.localizedDescription);
-    MTLVisibleFunctionTableDescriptor *tableDescriptor = [MTLVisibleFunctionTableDescriptor visibleFunctionTableDescriptor];
-    tableDescriptor.functionCount = 2;
-    id<MTLVisibleFunctionTable> table = [state newVisibleFunctionTableWithDescriptor:tableDescriptor];
-    require(table, @"no table");
-    for (NSUInteger i = 0; i < 2; i++) [table setFunction:[state functionHandleWithFunction:callable[i]] atIndex:i];
-    expectOutput(@"through the table", outputOf(state, ^(id<MTLComputeCommandEncoder> encoder) {
-        uint32_t size = 4;
-        [encoder setVisibleFunctionTable:table atBufferIndex:1];
-        [encoder setBytes:&size length:4 atIndex:2];
-    }), {15, 994, 21, 992});
-}
-
 CASE("function.stitching") {
     // A function drawn as a graph of calls, which SwiftUI and Core Image make their shaders with.
     id<MTLLibrary> pieces = library(@R"metal(

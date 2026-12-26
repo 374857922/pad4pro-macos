@@ -215,7 +215,20 @@ struct MTLQuadTessellationFactorsHalf {
     half edgeTessellationFactor[4], insideTessellationFactor[2];
 };
 
-template <class F> struct visible_function_table { F *operator[](uint) const; };
+template <class F> struct visible_function_table {
+    F *operator[](uint) const;
+    uint size() const;
+};
+template <class F> bool is_null_visible_function_table(visible_function_table<F>);
+
+namespace raytracing {
+struct triangle_data {};
+template <class... Tags> struct intersection_function_table {
+    uint size() const;
+    template <class T> T get_buffer(uint) const;
+    template <class F> visible_function_table<F> get_visible_function_table(uint) const;
+};
+}  // namespace raytracing
 
 struct command_buffer {};
 enum class primitive_type { point, line, line_strip, triangle, triangle_strip };

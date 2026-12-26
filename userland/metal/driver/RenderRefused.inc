@@ -34,14 +34,19 @@ STAGE(Object)
 STAGE(Mesh)
 #undef STAGE
 
-// Tables of functions and ray tracing.
 #define STAGE(NAME)                                                                                                                   \
     REFUSED(set##NAME##VisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index)                       \
     REFUSED(set##NAME##VisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)range) \
     REFUSED(set##NAME##IntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atBufferIndex:(NSUInteger)index)             \
     REFUSED(set##NAME##IntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables               \
-                                  withBufferRange:(NSRange)range)                                                                     \
-    REFUSED(set##NAME##AccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
+                                  withBufferRange:(NSRange)range)
+STAGE(Tile)
+STAGE(Object)
+STAGE(Mesh)
+#undef STAGE
+
+// Ray tracing.
+#define STAGE(NAME) REFUSED(set##NAME##AccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
 STAGE(Vertex)
 STAGE(Fragment)
 STAGE(Tile)

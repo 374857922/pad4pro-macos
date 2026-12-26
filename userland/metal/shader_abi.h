@@ -150,6 +150,8 @@ constexpr uint64_t functionHandle(std::string_view name) {
     return uint32_t(hash) > opaqueCurve ? hash : hash + 3;
 }
 
+constexpr uint8_t endlessCalls = 63;                   // CompileKey::deeperCalls: as many as there may be, or more than fit into a program
+
 // A table of visible or of intersection functions, whose MTLResourceID is its address. Its functions' handles follow, a uint64_t each.
 struct FunctionTable {
     uint64_t buffers[31];                              // the addresses of what the application gives the functions along with the table

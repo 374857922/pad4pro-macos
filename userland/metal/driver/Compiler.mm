@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Compiler.h"
-#import "Pipeline.h"
+#import "LinkedFunctions.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <algorithm>
@@ -14,6 +14,11 @@ void *copyKey(const shader::CompileKey &key, NSUInteger *size) {
     memcpy(copy, &key, sizeof key);
     *size = sizeof key;
     return copy;
+}
+
+// A call stack of one has room for a call through a table, and for none inside of it.
+uint8_t deeperCalls(NSUInteger callStackDepth) {
+    return uint8_t(std::clamp<NSUInteger>(callStackDepth, 1, shader::endlessCalls + 1) - 1);
 }
 
 }  // namespace
@@ -38,6 +43,7 @@ static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescrip
         .stage = stage,
         .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1)),
         .takesCommands = descriptor.supportIndirectCommandBuffers && descriptor.vertexFunction.patchType == MTLPatchTypeNone,
+        .deeperCalls = deeperCalls(stage == shader::Stage::Vertex ? descriptor.maxVertexCallStackDepth : descriptor.maxFragmentCallStackDepth),
     };
 }
 
@@ -69,6 +75,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
     const MTLSize threads = descriptor.requiredThreadsPerThreadgroup;
     return {
         .stage = shader::Stage::Compute,
+        .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
         .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
         .codedTextures = wantedCodedTextures,
     };
@@ -83,8 +90,7 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 // ---- Metal's calls
 
-// Metal sets this option for compute and tile pipelines when MTL_LOG_COMPILE_STATS is on, but not for render pipelines, whose
-// completion then uses a freed dictionary (27.3.1).
+// Every way to a pipeline comes through here.
 @interface AdrenoCompiler : MTLCompiler
 @end
 
@@ -97,9 +103,24 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                                                error:(NSError **)error
                                                                         compilerTask:(nullable id)compilerTask
                                                                    completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    // Metal sets this option for compute and tile pipelines when MTL_LOG_COMPILE_STATS is on, but not for render pipelines, whose
+    // completion then uses a freed dictionary (27.3.1).
     if (_MTLCompilePerformanceStatisticsEnabled() != 0) options |= 1u << 22;
-    return [super newRenderPipelineStateWithDescriptorInternal:descriptor options:options reflection:reflection destinationBinaryArchive:archive
-                                                         error:error compilerTask:compilerTask completionHandler:handler];
+    return [super newRenderPipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
+                                      destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
+}
+
+- (nullable id<MTLComputePipelineState>)newComputePipelineStateWithDescriptorInternal:(MTLComputePipelineDescriptor *)descriptor
+                                                                               options:(NSUInteger)options
+                                                                         pipelineCache:(nullable id)cache
+                                                              destinationBinaryArchive:(nullable id<MTLBinaryArchive>)archive
+                                                                            reflection:(MTLAutoreleasedComputePipelineReflection _Nullable *_Nullable)reflection
+                                                                                 error:(NSError **)error
+                                                                          compilerTask:(nullable id)compilerTask
+                                                                     completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+    return [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
+                                       destinationBinaryArchive:archive reflection:reflection error:error compilerTask:compilerTask
+                                              completionHandler:handler];
 }
 
 @end

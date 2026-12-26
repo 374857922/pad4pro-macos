@@ -30,7 +30,11 @@ Value Translator::callThroughTable(const llvm::CallInst &c) {
     for (auto *f : entry.linked)
         if (f->getFunctionType() == c.getFunctionType()) callable.push_back(f);
     // What nothing can be called from, for want of a function or of the depth that the pipeline allows, is not reached.
-    if (callable.empty() || throughTables > key.deeperCalls) return zero(c.getType());
+    if (callable.empty()) return zero(c.getType());
+    if (throughTables > key.deeperCalls) {
+        if (key.deeperCalls == shader::endlessCalls) throw Refusal("Calls through tables are more than 64 deep");
+        return zero(c.getType());
+    }
     if ((inlinedForTables += callable.size()) > 1024) throw Refusal("The linked functions call each other through tables in more ways than fit into a program");
     std::vector<Value> arguments;
     for (auto &a : c.args()) arguments.push_back(get(a));

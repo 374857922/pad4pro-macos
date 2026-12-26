@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Compiler4.h"
-#import "../Pipeline.h"
+#import "../LinkedFunctions.h"
 
 #include <algorithm>
 
@@ -16,11 +16,11 @@ id _Nullable fail(NSError **error, NSString *text) {
 id<MTLFunction> stitchedFunction(MTL4StitchedFunctionDescriptor *descriptor, id<MTLDevice> device, NSError **error);
 
 // Specialized with CONSTANTS and called NAME then, unless they are null.
-id<MTLFunction> functionOf(MTL4FunctionDescriptor *descriptor, MTLFunctionConstantValues *constants, NSString *name, id<MTLDevice> device,
-                           NSError **error) {
+id<MTLFunction> functionOf(MTL4FunctionDescriptor *descriptor, MTLFunctionConstantValues *constants, NSString *name, MTLFunctionOptions options,
+                           id<MTLDevice> device, NSError **error) {
     if ([descriptor isKindOfClass:MTL4SpecializedFunctionDescriptor.class]) {
         auto *one = (MTL4SpecializedFunctionDescriptor *)descriptor;
-        return functionOf(one.functionDescriptor, one.constantValues, one.specializedName, device, error);
+        return functionOf(one.functionDescriptor, one.constantValues, one.specializedName ?: name, options, device, error);
     }
     if ([descriptor isKindOfClass:MTL4StitchedFunctionDescriptor.class] && !constants)
         return stitchedFunction((MTL4StitchedFunctionDescriptor *)descriptor, device, error);
@@ -30,6 +30,7 @@ id<MTLFunction> functionOf(MTL4FunctionDescriptor *descriptor, MTLFunctionConsta
     wanted.name = one.name;
     wanted.constantValues = constants;
     wanted.specializedName = name;
+    wanted.options = options;
     id<MTLFunction> function = [one.library newFunctionWithDescriptor:wanted error:error];
     if (!function && error && !*error) fail(error, [NSString stringWithFormat:@"the library has no function %@", one.name]);
     return function;
@@ -38,7 +39,7 @@ id<MTLFunction> functionOf(MTL4FunctionDescriptor *descriptor, MTLFunctionConsta
 NSArray<id<MTLFunction>> *functionsOf(NSArray<MTL4FunctionDescriptor *> *descriptors, id<MTLDevice> device, NSError **error) {
     NSMutableArray<id<MTLFunction>> *functions = [NSMutableArray array];
     for (MTL4FunctionDescriptor *one in descriptors) {
-        id<MTLFunction> function = functionOf(one, nil, nil, device, error);
+        id<MTLFunction> function = functionOf(one, nil, nil, MTLFunctionOptionNone, device, error);
         if (!function) return nil;
         [functions addObject:function];
     }
@@ -54,8 +55,11 @@ id<MTLFunction> stitchedFunction(MTL4StitchedFunctionDescriptor *descriptor, id<
 }
 
 // Null, without an error, for a function that calls no others.
-MTLLinkedFunctions *linkedFunctions(MTL4StaticLinkingDescriptor *descriptor, id<MTLDevice> device, NSError **error) {
-    if (!descriptor.functionDescriptors.count && !descriptor.privateFunctionDescriptors.count) return nil;
+MTLLinkedFunctions *linkedFunctions(MTL4StaticLinkingDescriptor *descriptor, MTL4PipelineStageDynamicLinkingDescriptor *linking,
+                                    id<MTLDevice> device, NSError **error) {
+    if (linking.preloadedLibraries.count) return fail(error, @"dynamic libraries are not supported");
+    NSArray<id<MTLFunction>> *binary = sourcesOf(linking.binaryLinkedFunctions);
+    if (!descriptor.functionDescriptors.count && !descriptor.privateFunctionDescriptors.count) return linkMore(nil, binary);
     MTLLinkedFunctions *linked = [MTLLinkedFunctions linkedFunctions];
     if (!(linked.functions = functionsOf(descriptor.functionDescriptors, device, error))) return nil;
     if (!(linked.privateFunctions = functionsOf(descriptor.privateFunctionDescriptors, device, error))) return nil;
@@ -63,11 +67,7 @@ MTLLinkedFunctions *linkedFunctions(MTL4StaticLinkingDescriptor *descriptor, id<
     for (NSString *name in descriptor.groups)
         if (!(groups[name] = functionsOf(descriptor.groups[name], device, error))) return nil;
     linked.groups = groups;
-    return linked;
-}
-
-bool linksMore(MTL4PipelineStageDynamicLinkingDescriptor *descriptor) {
-    return descriptor.binaryLinkedFunctions.count || descriptor.preloadedLibraries.count;
+    return linkMore(linked, binary);
 }
 
 // ---- pipelines
@@ -168,6 +168,7 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
 // ---- render pipelines
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
+                                           dynamicLinkingDescriptor:(MTL4RenderPipelineDynamicLinkingDescriptor *)linking
                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                               error:(NSError **)error {
     if (![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"mesh and tile pipelines are not supported");
@@ -176,10 +177,11 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
         return fail(error, @"a map of colour attachments is not supported");
     MTL4FunctionDescriptor *fragmentFrom = from.fragmentFunctionDescriptor;
     NSError *problem = nil;
-    id<MTLFunction> vertex = functionOf(from.vertexFunctionDescriptor, nil, nil, _device, &problem);
-    id<MTLFunction> fragment = fragmentFrom && !problem ? functionOf(fragmentFrom, nil, nil, _device, &problem) : nil;
-    MTLLinkedFunctions *vertexLinks = problem ? nil : linkedFunctions(from.vertexStaticLinkingDescriptor, _device, &problem);
-    MTLLinkedFunctions *fragmentLinks = problem ? nil : linkedFunctions(from.fragmentStaticLinkingDescriptor, _device, &problem);
+    id<MTLFunction> vertex = functionOf(from.vertexFunctionDescriptor, nil, nil, MTLFunctionOptionNone, _device, &problem);
+    id<MTLFunction> fragment = fragmentFrom && !problem ? functionOf(fragmentFrom, nil, nil, MTLFunctionOptionNone, _device, &problem) : nil;
+    MTL4PipelineStageDynamicLinkingDescriptor *vertexMore = linking.vertexLinkingDescriptor, *fragmentMore = linking.fragmentLinkingDescriptor;
+    MTLLinkedFunctions *vertexLinks = problem ? nil : linkedFunctions(from.vertexStaticLinkingDescriptor, vertexMore, _device, &problem);
+    MTLLinkedFunctions *fragmentLinks = problem ? nil : linkedFunctions(from.fragmentStaticLinkingDescriptor, fragmentMore, _device, &problem);
     if (problem) {
         if (error) *error = problem;
         return nil;
@@ -190,6 +192,8 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     to.fragmentFunction = fragment;
     to.vertexLinkedFunctions = vertexLinks;
     to.fragmentLinkedFunctions = fragmentLinks;
+    to.maxVertexCallStackDepth = std::max<NSUInteger>(vertexMore.maxCallStackDepth, 1);
+    to.maxFragmentCallStackDepth = std::max<NSUInteger>(fragmentMore.maxCallStackDepth, 1);
     to.vertexDescriptor = from.vertexDescriptor;
     to.rasterSampleCount = std::max<NSUInteger>(from.rasterSampleCount, 1);
     to.alphaToCoverageEnabled = from.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled;
@@ -212,12 +216,9 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     return made;
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
-                                           dynamicLinkingDescriptor:(MTL4RenderPipelineDynamicLinkingDescriptor *)linking
                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                               error:(NSError **)error {
-    if (linksMore(linking.vertexLinkingDescriptor) || linksMore(linking.fragmentLinkingDescriptor))
-        return fail(error, @"functions and libraries linked at run time are not supported");
-    return [self newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:options error:error];
+    return [self newRenderPipelineStateWithDescriptor:descriptor dynamicLinkingDescriptor:nil compilerTaskOptions:options error:error];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateBySpecializationWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                                           pipeline:(id<MTLRenderPipelineState>)pipeline
@@ -259,11 +260,12 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
 // ---- compute pipelines
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)from
+                                            dynamicLinkingDescriptor:(MTL4PipelineStageDynamicLinkingDescriptor *)linking
                                                  compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                                error:(NSError **)error {
     NSError *problem = nil;
-    id<MTLFunction> kernel = functionOf(from.computeFunctionDescriptor, nil, nil, _device, &problem);
-    MTLLinkedFunctions *links = problem ? nil : linkedFunctions(from.staticLinkingDescriptor, _device, &problem);
+    id<MTLFunction> kernel = functionOf(from.computeFunctionDescriptor, nil, nil, MTLFunctionOptionNone, _device, &problem);
+    MTLLinkedFunctions *links = problem ? nil : linkedFunctions(from.staticLinkingDescriptor, linking, _device, &problem);
     if (problem) {
         if (error) *error = problem;
         return nil;
@@ -272,6 +274,7 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     if (from.label) to.label = from.label;
     to.computeFunction = kernel;
     to.linkedFunctions = links;
+    to.maxCallStackDepth = std::max<NSUInteger>(linking.maxCallStackDepth, 1);
     to.threadGroupSizeIsMultipleOfThreadExecutionWidth = from.threadGroupSizeIsMultipleOfThreadExecutionWidth;
     to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
     to.requiredThreadsPerThreadgroup = from.requiredThreadsPerThreadgroup;
@@ -284,11 +287,9 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     return made;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor
-                                            dynamicLinkingDescriptor:(MTL4PipelineStageDynamicLinkingDescriptor *)linking
                                                  compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                                error:(NSError **)error {
-    if (linksMore(linking)) return fail(error, @"functions and libraries linked at run time are not supported");
-    return [self newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:options error:error];
+    return [self newComputePipelineStateWithDescriptor:descriptor dynamicLinkingDescriptor:nil compilerTaskOptions:options error:error];
 }
 - (id<MTL4CompilerTask>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor
                                           compilerTaskOptions:(MTL4CompilerTaskOptions *)options
@@ -309,23 +310,32 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     }];
 }
 
-// ---- what would be called through a pointer, which this GPU's functions cannot be
+// ---- functions and libraries to link
 
+- (id<MTL4BinaryFunction>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
+                                      compilerTaskOptions:(MTL4CompilerTaskOptions *)options
+                                                    error:(NSError **)error {
+    static_assert(MTL4BinaryFunctionOptionPipelineIndependent << 2 == int(MTLFunctionOptionPipelineIndependent));
+    const auto wanted = MTLFunctionOptionCompileToBinary |
+                        MTLFunctionOptions((descriptor.options & MTL4BinaryFunctionOptionPipelineIndependent) << 2);
+    id<MTLFunction> function = functionOf(descriptor.functionDescriptor, nil, descriptor.name, wanted, _device, error);
+    return function ? [[AdrenoBinaryFunction alloc] initWithDescriptor:descriptor function:function] : nil;
+}
+- (id<MTL4CompilerTask>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
+                                    compilerTaskOptions:(MTL4CompilerTaskOptions *)options
+                                      completionHandler:(MTL4NewBinaryFunctionCompletionHandler)handler {
+    descriptor = [descriptor copy];
+    return [self start:^{
+        NSError *error = nil;
+        id<MTL4BinaryFunction> function = [self newBinaryFunctionWithDescriptor:descriptor compilerTaskOptions:options error:&error];
+        handler(function, error);
+    }];
+}
 - (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)library error:(NSError **)error {
     return fail(error, @"dynamic libraries are not supported");
 }
 - (id<MTL4CompilerTask>)newDynamicLibrary:(id<MTLLibrary>)library completionHandler:(MTLNewDynamicLibraryCompletionHandler)handler {
     return [self start:^{ handler(nil, driverError(@"dynamic libraries are not supported")); }];
-}
-- (id<MTL4BinaryFunction>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
-                                      compilerTaskOptions:(MTL4CompilerTaskOptions *)options
-                                                    error:(NSError **)error {
-    return fail(error, @"binary functions are not supported");
-}
-- (id<MTL4CompilerTask>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
-                                    compilerTaskOptions:(MTL4CompilerTaskOptions *)options
-                                      completionHandler:(MTL4NewBinaryFunctionCompletionHandler)handler {
-    return [self start:^{ handler(nil, driverError(@"binary functions are not supported")); }];
 }
 - (id<MTL4BinaryFunction>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
                                              functionType:(MTLFunctionType)type

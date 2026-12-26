@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#import "Pipeline.h"
+#import "LinkedFunctions.h"
 #include "PipelineVariants.h"
 #import "Recording.h"
 #include "Hazards.h"
@@ -167,11 +167,6 @@ NSString *stageProblem(NSData *output, const shader::CompileKey &key) {
     return compiled.key == key ? nil : @"the compiler returned code for another pipeline";
 }
 
-// Functions to call through a table; see supportsFunctionPointers. Private ones have become part of the function.
-NSString *_Nullable linkProblem(MTLLinkedFunctions *_Nullable linked) {
-    return linked.functions.count || linked.binaryFunctions.count ? @"visible functions are not supported" : nil;
-}
-
 // All that can keep compiled code from becoming a pipeline. Metal's error has this text, and the same code as one of the compiler's.
 NSString *const noMemory = @"out of memory for the pipeline";
 
@@ -199,9 +194,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 // ---- render pipelines
 
 @implementation AdrenoRenderPipeline {
-    AdrenoDevice *__unsafe_unretained _device;
     LoadedStage _vertexStage, _fragmentStage;
-    MTLRenderPipelineDescriptor *_descriptor;
     PipelineVariants<AdrenoRenderPipeline *> _coded;
 }
 
@@ -213,8 +206,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     if (!(self = [super initWithDevice:device pipelineStateDescriptor:descriptor])) return nil;
     _device = device;
     _descriptor = [descriptor copy];
-    NSString *problem = linkProblem(descriptor.vertexLinkedFunctions) ?: linkProblem(descriptor.fragmentLinkedFunctions);
-    if (!problem) problem = stageProblem(vertex->_output, vertexKey(descriptor, fragment));
+    _origin = newOrigin();
+    NSString *problem = stageProblem(vertex->_output, vertexKey(descriptor, fragment));
     if (!problem && fragment) {
         // The coded textures were asked for on another thread than this, if Metal chose to.
         shader::CompileKey key = fragmentKey(descriptor);
@@ -375,12 +368,9 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 - (MTLRenderPipelineReflection *)reflection { return _reflection; }
 - (MTL4PipelineDescriptor *)newRenderPipelineDescriptorForSpecialization { return [_unspecialized copy]; }
 
-// Function pointers, and what a debugger asks for.
-REFUSED_OBJECT(functionHandleWithName:(NSString *)name stage:(MTLRenderStages)stage)
-REFUSED_OBJECT(functionHandleWithBinaryFunction:(id)function stage:(MTLRenderStages)stage)
+// What a debugger asks for.
 REFUSED_OBJECT(functionReflectionWithFunctionDescriptor:(MTLFunctionDescriptor *)descriptor stage:(MTLRenderStages)stage)
 REFUSED_OBJECT(reflectionForFunctionDescriptor:(MTLFunctionDescriptor *)descriptor)
-REFUSED_OBJECT(newRenderPipelineStateWithBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)functions error:(NSError **)error)
 REFUSED_OBJECT(newVertexShaderDebugInfo)
 REFUSED_OBJECT(newFragmentShaderDebugInfo)
 
@@ -389,9 +379,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 // ---- compute pipelines
 
 @implementation AdrenoComputePipeline {
-    AdrenoDevice *__unsafe_unretained _device;
     LoadedStage _stage;
-    MTLComputePipelineDescriptor *_descriptor;
     NSUInteger _executionWidth;
     NSUInteger _fitting;                               // the threads this code has registers for
     PipelineVariants<AdrenoComputePipeline *> _coded, _wide;
@@ -404,10 +392,11 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     if (!(self = [super initWithDevice:device pipelineStateDescriptor:descriptor])) return nil;
     _device = device;
     _descriptor = [descriptor copy];
+    _origin = newOrigin();
     const shader::CompiledStage &compiled = kernel->_compiled;
     shader::CompileKey key = compileKey(descriptor);
     key.codedTextures = compiled.key.codedTextures;
-    NSString *problem = linkProblem(descriptor.linkedFunctions) ?: stageProblem(kernel->_output, key);
+    NSString *problem = stageProblem(kernel->_output, key);
     if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
     if (!problem) {
         const adreno::ShaderLink link = _stage.link(0);
@@ -475,9 +464,6 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     });
 }
 
-REFUSED_OBJECT(functionHandleWithName:(NSString *)name)
-REFUSED_OBJECT(functionHandleWithBinaryFunction:(id)function)
 REFUSED_OBJECT(functionReflectionWithFunctionDescriptor:(MTLFunctionDescriptor *)descriptor)
-REFUSED_OBJECT(newComputePipelineStateWithBinaryFunctions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error)
 
 @end

@@ -2,6 +2,7 @@
 #import "RenderEncoder.h"
 #import "Draws.h"
 #import "Events.h"
+#import "FunctionTables.h"
 #import "Heap.h"
 #import "IndirectCommands.h"
 #import "States.h"
@@ -119,10 +120,33 @@ adreno::Memory memoryOf(AdrenoBuffer *buffer, NSUInteger offset) {
                            withRange:(NSRange)range {                                                                                 \
         for (NSUInteger i = 0; i < range.length; i++)                                                                                 \
             [self set##NAME##SamplerState:samplers[i] lodMinClamp:min[i] lodMaxClamp:max[i] atIndex:range.location + i];              \
+    }                                                                                                                                 \
+    - (void)set##NAME##VisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index {                      \
+        [self set##NAME##Buffer:(AdrenoFunctionTable *)table offset:0 atIndex:index];                                                 \
+        [self reachThrough:(AdrenoFunctionTable *)table in:MTLRenderStage##NAME];                                                     \
+    }                                                                                                                                 \
+    - (void)set##NAME##VisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables                         \
+                             withBufferRange:(NSRange)range {                                                                         \
+        for (NSUInteger i = 0; i < range.length; i++)                                                                                 \
+            [self set##NAME##VisibleFunctionTable:tables[i] atBufferIndex:range.location + i];                                        \
+    }                                                                                                                                 \
+    - (void)set##NAME##IntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atBufferIndex:(NSUInteger)index {            \
+        [self set##NAME##Buffer:(AdrenoFunctionTable *)table offset:0 atIndex:index];                                                 \
+        [self reachThrough:(AdrenoFunctionTable *)table in:MTLRenderStage##NAME];                                                     \
+    }                                                                                                                                 \
+    - (void)set##NAME##IntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables               \
+                                  withBufferRange:(NSRange)range {                                                                    \
+        for (NSUInteger i = 0; i < range.length; i++)                                                                                 \
+            [self set##NAME##IntersectionFunctionTable:tables[i] atBufferIndex:range.location + i];                                   \
     }
 STAGE(Vertex, vertex)
 STAGE(Fragment, fragment)
 #undef STAGE
+
+- (void)reachThrough:(AdrenoFunctionTable *)table in:(MTLRenderStages)stage __attribute__((objc_direct)) {
+    if (table)
+        for (AdrenoBuffer *one : table->_reached) [self useResource:one usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:stage];
+}
 
 - (void)setFragmentTexture:(id<MTLTexture>)texture
             atTextureIndex:(NSUInteger)textureIndex

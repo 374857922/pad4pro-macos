@@ -921,3 +921,66 @@ kernel void run(device atomic_uint *words [[buffer(0)]]) {
     run(^(id<MTL4CommandBuffer> commands) { appendNext(commands, word, 7); });
     expect(*contents<uint32_t>(word) == 7, @"the next commit gives %u", *contents<uint32_t>(word));
 }
+
+CASE("metal4.linked-functions") {
+    // One function linked from source, one compiled on its own, and one added later, whose handle is the same for every pipeline.
+    if (!device.supportsFunctionPointers) refused(@"supportsFunctionPointers is NO");
+    id<MTLLibrary> functions = library(@R"metal(
+[[visible]] uint triple(uint x) { return x * 3; }
+[[visible]] uint negate(uint x) { return 1000 - x; }
+[[visible]] uint square(uint x) { return x * x; }
+kernel void run(device uint *out [[buffer(0)]], visible_function_table<uint(uint)> table [[buffer(1)]], constant uint &count [[buffer(2)]]) {
+    for (uint i = 0; i < count; i++) out[i] = table[i](i + 5);
+}
+)metal");
+    NSError *error;
+    auto binary = [&](NSString *name, MTL4BinaryFunctionOptions options) {
+        MTL4BinaryFunctionDescriptor *descriptor = [MTL4BinaryFunctionDescriptor new];
+        descriptor.name = name;
+        descriptor.functionDescriptor = named(functions, name);
+        descriptor.options = options;
+        id<MTL4BinaryFunction> function = [metal4().compiler newBinaryFunctionWithDescriptor:descriptor compilerTaskOptions:nil error:&error];
+        require(function, @"no binary function %@: %@", name, error);
+        expect([function.name isEqualToString:name] && function.functionType == MTLFunctionTypeVisible, @"the binary function is %@", function);
+        return function;
+    };
+    id<MTL4BinaryFunction> negate = binary(@"negate", MTL4BinaryFunctionOptionNone);
+    id<MTL4BinaryFunction> square = binary(@"square", MTL4BinaryFunctionOptionPipelineIndependent);
+    MTL4ComputePipelineDescriptor *descriptor = [MTL4ComputePipelineDescriptor new];
+    descriptor.computeFunctionDescriptor = named(functions, @"run");
+    descriptor.staticLinkingDescriptor = [MTL4StaticLinkingDescriptor new];
+    descriptor.staticLinkingDescriptor.functionDescriptors = @[named(functions, @"triple")];
+    descriptor.supportBinaryLinking = YES;
+    MTL4PipelineStageDynamicLinkingDescriptor *more = [MTL4PipelineStageDynamicLinkingDescriptor new];
+    more.binaryLinkedFunctions = @[negate];
+    id<MTLComputePipelineState> first = [metal4().compiler newComputePipelineStateWithDescriptor:descriptor dynamicLinkingDescriptor:more
+                                                                             compilerTaskOptions:nil error:&error];
+    require(first, @"no pipeline: %@", error);
+    MTLVisibleFunctionTableDescriptor *places = [MTLVisibleFunctionTableDescriptor visibleFunctionTableDescriptor];
+    places.functionCount = 3;
+    id<MTLVisibleFunctionTable> callable = used([first newVisibleFunctionTableWithDescriptor:places]);
+    id<MTLFunctionHandle> handles[] = {[first functionHandleWithName:@"triple"], [first functionHandleWithBinaryFunction:negate],
+                                       [device functionHandleWithBinaryFunction:square]};
+    require(handles[0] && handles[1] && handles[2], @"handles are missing");
+    expect(![device functionHandleWithBinaryFunction:negate], @"a function that is not independent of pipelines has a handle without one");
+    [callable setFunctions:handles withRange:NSMakeRange(0, 3)];
+
+    id<MTLComputePipelineState> second = [first newComputePipelineStateWithBinaryFunctions:@[square] error:&error];
+    require(second, @"nothing can be added: %@", error);
+    for (uint32_t count : {2u, 3u}) {
+        id<MTLBuffer> out = usedBuffer(std::vector<uint32_t>(4)), size = usedBuffer(std::vector<uint32_t>{count});
+        run(^(id<MTL4CommandBuffer> commands) {
+            id<MTL4ArgumentTable> arguments = table(3);
+            [arguments setAddress:out.gpuAddress atIndex:0];
+            [arguments setResource:callable.gpuResourceID atBufferIndex:1];
+            [arguments setAddress:size.gpuAddress atIndex:2];
+            id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+            [encoder setComputePipelineState:count == 2 ? first : second];
+            [encoder setArgumentTable:arguments];
+            [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            [encoder endEncoding];
+        });
+        const uint32_t *got = contents<uint32_t>(out);
+        expect(got[0] == 15 && got[1] == 994 && got[2] == (count == 2 ? 0 : 49), @"%u functions give %u, %u, %u", count, got[0], got[1], got[2]);
+    }
+}
