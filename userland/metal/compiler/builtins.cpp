@@ -449,7 +449,7 @@ Value coherentStore(const Call &c) {
 
 template <bool overlapping> Value copyMemory(const Call &c) {
     auto &m = llvm::cast<llvm::CallBase>(c.call);
-    c.t.copy(c.operand(0), c.operand(1), c.immediate(2), m.getParamAlign(0).valueOrOne().value(), m.getParamAlign(1).valueOrOne().value(), overlapping);
+    c.t.copy(c.operand(0), c.operand(1), c.operand(2), m.getParamAlign(0).valueOrOne().value(), m.getParamAlign(1).valueOrOne().value(), overlapping);
     return {};
 }
 Value fillMemory(const Call &c) {

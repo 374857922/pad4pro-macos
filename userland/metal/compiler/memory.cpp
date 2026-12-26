@@ -301,12 +301,11 @@ void Translator::store(nir_deref_instr *d, llvm::Type *t, const Value &v, unsign
 constexpr unsigned mostPieces = 64, mostBytes = 16 * mostPieces;
 
 // For each number below count, in turn.
-void Translator::repeat(unsigned count, llvm::function_ref<void(nir_def *)> body) {
-    if (count > mostPieces) return repeat(nir_imm_int(&b, count), body);
-    for (unsigned n = 0; n < count; ++n) body(nir_imm_int(&b, n));
-}
-
 void Translator::repeat(nir_def *count, llvm::function_ref<void(nir_def *)> body) {
+    if (auto known = nir_get_scalar(count, 0); nir_scalar_is_const(known) && nir_scalar_as_uint(known) <= mostPieces) {
+        for (unsigned n = 0; n < nir_scalar_as_uint(known); ++n) body(nir_imm_int(&b, n));
+        return;
+    }
     auto *counter = nir_local_variable_create(impl, glsl_uint_type(), "counter");
     nir_block *again = block(), *after = block();
     nir_store_var(&b, counter, nir_imm_int(&b, 0), 1);
@@ -329,7 +328,9 @@ static llvm::ArrayType *piecesOf(llvm::LLVMContext &context, uint64_t bytes, uns
 
 static nir_deref_instr *element(nir_builder *b, nir_deref_instr *array, nir_def *n) { return nir_build_deref_array(b, array, nir_u2uN(b, n, array->def.bit_size)); }
 
-void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign, bool overlapping) {
+void Translator::copy(const llvm::Value *to, const llvm::Value *from, const llvm::Value *size, unsigned toAlign, unsigned fromAlign, bool overlapping) {
+    auto *known = dyn_cast<llvm::ConstantInt>(size);
+    const uint64_t bytes = known ? known->getZExtValue() : UINT32_MAX;     // else one at a time
     if (addressesInTables && mode(from) == nir_var_mem_constant) throw Refusal("A copy of a constant table with addresses is not supported");
     const auto reads = gl_access_qualifier(access(from, bytes));
     overlapping &= to->getType() == from->getType();   // else in different memory
@@ -345,11 +346,11 @@ void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t b
         return;
     }
     auto *target = deref(to, pieces, toAlign), *source = deref(from, pieces, fromAlign);
-    const unsigned count = pieces->getNumElements();
+    nir_def *count = known ? nir_imm_int(&b, pieces->getNumElements()) : nir_u2u32(&b, def(size));
     // From the end where the target lies above the source, so that nothing is written before it is read.
     nir_def *fromEnd = overlapping ? nir_ult(&b, &source->def, &target->def) : nir_imm_false(&b);
     repeat(count, [&](nir_def *n) {
-        n = nir_bcsel(&b, fromEnd, nir_isub_imm(&b, count - 1, n), n);
+        n = nir_bcsel(&b, fromEnd, nir_isub(&b, nir_iadd_imm(&b, count, -1), n), n);
         nir_store_deref(&b, element(&b, target, n), nir_load_deref_with_access(&b, element(&b, source, n), reads), ~0);
     });
 }
@@ -398,7 +399,7 @@ void Translator::fill(const llvm::Value *to, uint8_t byte, uint64_t bytes, unsig
     auto *cells = deref(to, pieces, align);
     auto *g = glsl_get_array_element(cells->type);
     nir_def *value = nir_replicate(&b, nir_imm_intN_t(&b, 0x0101010101010101ull * byte, glsl_get_bit_size(g)), glsl_get_vector_elements(g));
-    repeat(pieces->getNumElements(), [&](nir_def *n) { nir_store_deref(&b, element(&b, cells, n), value, ~0); });
+    repeat(nir_imm_int(&b, pieces->getNumElements()), [&](nir_def *n) { nir_store_deref(&b, element(&b, cells, n), value, ~0); });
 }
 
 // ---- lowering

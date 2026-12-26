@@ -110,6 +110,19 @@ class Moves(unittest.TestCase):
         words = list(range(600))
         self.assertEqual(words[300:557] + words[257:], run(source.format(4 * 257), words))
 
+    def test_as_much_as_the_program_says(self):
+        """The buffer's first word is the size in bytes, which need not end with a word."""
+        size = '%w = load i32, ptr addrspace(1) %b\n%size = zext i32 %w to i64\n'
+        for name, to, of in (('memcpy', 4, 40), ('memmove', 4, 5), ('memmove', 5, 4)):
+            pointers = f'%to = getelementptr i8, ptr addrspace(1) %b, i64 {to}\n%of = getelementptr i8, ptr addrspace(1) %b, i64 {of}\n'
+            for count in (0, 1, 7, 32):
+                with self.subTest(f'{name} of {count} bytes from {of} to {to}'):
+                    held = struct.pack('<i', count) + bytes(range(4, 80))
+                    want = bytearray(held)
+                    want[to:to + count] = held[of:of + count]
+                    words = run(size + pointers + MOVE.format(name, 1, 1, '%to', '%of', '%size'), list(struct.unpack('<20i', held)))
+                    self.assertEqual(bytes(want), struct.pack('<20i', *words))
+
 
 class Pointers(unittest.TestCase):
     def test_past_the_end_of_a_vector(self):
