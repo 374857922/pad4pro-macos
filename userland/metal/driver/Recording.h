@@ -5,11 +5,13 @@
 #import "Upkeep.h"
 
 #include <initializer_list>
+#include <memory>
 #include <os/lock.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
 @class AdrenoEvent, AdrenoFence, AdrenoResidencySet;
+class MeshMemory;
 
 // What the driver does between commands, on a thread of the queue's: with the GPU done with those before, and before it begins those after,
 // even if CALL gives the queue it gets here, which is not the one of the commands, jobs for them.
@@ -25,6 +27,7 @@ struct Segment {
 class Recording {
 public:
     explicit Recording(AdrenoDevice *device);
+    ~Recording();
 
     VkCommandBuffer commands();                        // to record in, outside any render pass
     void recordBarrier() { record(commands(), hazards.take()); }        // in front of the current scope
@@ -57,6 +60,7 @@ public:
     AdrenoDevice *__unsafe_unretained const device;
     Hazards hazards;
     Upkeep upkeep;
+    std::unique_ptr<MeshMemory> meshMemory;            // once a pass has mesh draws
     uint32_t steps = 0;                                // each of which left another compute pipeline and other push constants behind
 
 private:

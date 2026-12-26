@@ -45,6 +45,17 @@
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count {
     _draws->draw(type, start, count, 1, 0);
 }
+- (void)drawMeshThreadgroups:(MTLSize)groups threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh {
+    _draws->drawMeshThreadgroups(groups, object, mesh);
+}
+- (void)drawMeshThreads:(MTLSize)threads threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh {
+    _draws->drawMeshThreads(threads, object, mesh);
+}
+- (void)setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
+    MeshStage &object = _draws->meshStages().object;
+    object.threadgroupBytes[index] = uint32_t(length);
+    object.bound.rewrite();
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
@@ -55,9 +66,6 @@
 
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages)
 
-// Tile, object and mesh functions.
+// Tile functions.
 REFUSED(dispatchThreadsPerTile:(MTLSize)threads)
 REFUSED(setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index)
-REFUSED(drawMeshThreadgroups:(MTLSize)groups threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
-REFUSED(drawMeshThreads:(MTLSize)threads threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
-REFUSED(setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index)

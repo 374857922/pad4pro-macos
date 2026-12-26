@@ -108,6 +108,8 @@ typedef struct {
                                                              insertLibraries:(nullable NSArray<id<MTLDynamicLibrary>> *)libraries
                                                                      options:(NSUInteger)options
                                                                        error:(NSError **)error;
+- (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
+                               completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler;
 @end
 
 // The class the system instantiates for a graphics accelerator, in IOGPU.framework.
@@ -235,6 +237,22 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @property (nonatomic, readonly) BOOL sampleCoverageInvert;
 @property (nonatomic, readonly, getter=isPointCoordLowerLeft) BOOL pointCoordLowerLeft;
 @property (nonatomic, readonly) BOOL openGLModeEnabled;
+@end
+
+// What Metal makes of an MTLMeshRenderPipelineDescriptor for the driver. It tells neither payloadMemoryLength nor
+// maxTotalThreadgroupsPerMeshGrid.
+@interface MTLRenderPipelineDescriptor (Mesh)
+@property (nullable, nonatomic, readonly) id<MTLFunction> objectFunction, meshFunction;
+@property (nullable, nonatomic, readonly) MTLLinkedFunctions *objectLinkedFunctions, *meshLinkedFunctions;
+@property (nullable, nonatomic, readonly) NSArray<id<MTLDynamicLibrary>> *objectPreloadedLibraries, *meshPreloadedLibraries;
+@property (nonatomic, readonly) NSUInteger maxObjectCallStackDepth, maxMeshCallStackDepth;
+@property (nonatomic, readonly) NSUInteger maxTotalThreadsPerObjectThreadgroup, maxTotalThreadsPerMeshThreadgroup;
+@property (nonatomic, readonly) MTLSize requiredThreadsPerObjectThreadgroup, requiredThreadsPerMeshThreadgroup;
+@end
+
+@interface MTLMeshRenderPipelineDescriptor (Linking)
+@property (nullable, nonatomic, copy) NSArray<id<MTLDynamicLibrary>> *objectPreloadedLibraries, *meshPreloadedLibraries, *fragmentPreloadedLibraries;
+@property (nonatomic) NSUInteger maxObjectCallStackDepth, maxMeshCallStackDepth, maxFragmentCallStackDepth;
 @end
 
 @interface _MTLRenderPipelineState : NSObject <MTLRenderPipelineState>

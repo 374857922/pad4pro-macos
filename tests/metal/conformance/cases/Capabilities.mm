@@ -431,37 +431,6 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.screen, 0, 1); }
            drawn[1]);
 }
 
-CASE("capability.mesh-shaders") {
-    id<MTLLibrary> functions = library(@R"metal(
-struct Corner { float4 position [[position]]; };
-using Quad = mesh<Corner, void, 4, 2, topology::triangle>;
-[[mesh]] void m(Quad quad) {
-    quad.set_primitive_count(2);
-    for (uint i = 0; i < 4; i++) quad.set_vertex(i, Corner{place(float2(i & 1, i >> 1) * 16, 32)});
-    for (uint i = 0; i < 6; i++) quad.set_index(i, i < 3 ? i : i - 2);
-}
-fragment float4 f() { return 1; }
-)metal");
-    MTLMeshRenderPipelineDescriptor *descriptor = [MTLMeshRenderPipelineDescriptor new];
-    descriptor.meshFunction = function(functions, @"m");
-    descriptor.fragmentFunction = function(functions, @"f");
-    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
-    NSError *error;
-    id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithMeshDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
-                                                                                  error:&error];
-    if (!state) expectRefusal(@"mesh pipelines", state, error);
-    id<MTLTexture> image = target(32, 32);
-    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
-        [encoder setRenderPipelineState:state];
-        [encoder drawMeshThreadgroups:MTLSizeMake(1, 1, 1) threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
-              threadsPerMeshThreadgroup:MTLSizeMake(1, 1, 1)];
-    });
-    expectPixels(image, @"one quad", ^Color(int x, int y) {
-        float drawn = x < 16 && y < 16;
-        return {drawn, drawn, drawn, drawn};
-    });
-}
-
 CASE("capability.tile-pipelines") {
     id<MTLLibrary> functions = library(@R"metal(
 struct Pixel { float4 color [[color(0)]]; };

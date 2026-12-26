@@ -98,6 +98,10 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsMemorylessRenderTargets { return YES; }
 - (BOOL)supportsIndirectTessellation { return YES; }
 - (BOOL)supportsIndirectStageInRegion { return YES; }
+- (BOOL)supportsMeshShaders { return YES; }            // as compute functions in front of the pass, see MeshDraws.h
+- (BOOL)supportsMeshShadersInICB { return NO; }
+- (BOOL)supportsMeshRenderDynamicLibraries { return YES; }
+- (BOOL)requiresMeshShaderEmulation { return NO; }     // Metal's own, which the base class takes any driver to need
 
 // The base class asks an Apple GPU's family for each part of Metal 4. Planes of a tensor besides its data are not here.
 - (BOOL)supportsMTL4CommandQueue { return YES; }

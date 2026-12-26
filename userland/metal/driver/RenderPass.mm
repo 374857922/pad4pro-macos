@@ -307,6 +307,9 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         hazards.wait(part->before);
         if (part->readsArguments) hazards.readArguments();
         hazards.access(part->accesses);
+        if (!part->meshes.empty())                     // what is there for every stage is there for theirs
+            for (const auto &[memory, access] : part->accesses.entries())
+                hazards.access(memory, access.reads & bit(UnitVertex) ? bit(UnitCompute) : 0, access.writes & bit(UnitVertex) ? bit(UnitCompute) : 0);
         for (const PassPart::Query &query : part->queries) vkCmdResetQueryPool(commands, query.pool, query.index, 1);
     }
     const bool partial = onlyLoads();
@@ -324,6 +327,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
             hazards.access(one.resolveTexture->_memory, 0, bit(UnitAttachment));
         });
         recording.recordBarrier();
+        for (PassPart *part : parts) runMeshes(recording, part->meshes);
 
         VkRenderingAttachmentInfo colors[8];
         for (uint32_t i = 0; i < _colors; i++) colors[i] = renderingInfo(_color[i], _layers);

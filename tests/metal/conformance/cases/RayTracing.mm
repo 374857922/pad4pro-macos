@@ -296,11 +296,6 @@ kernel void onInstances(instance_acceleration_structure scene [[buffer(0)]], con
 }
 )metal";
 
-id<MTLLibrary> joined(std::initializer_list<NSString *> sources) {
-    NSString *all = @"";
-    for (NSString *one : sources) all = [all stringByAppendingString:one];
-    return library(all);
-}
 id<MTLComputePipelineState> onPrimitives() { return kernel(joined({tracing}), @"onPrimitives"); }
 id<MTLComputePipelineState> onInstances() { return kernel(joined({tracing}), @"onInstances"); }
 

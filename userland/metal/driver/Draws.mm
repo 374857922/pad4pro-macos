@@ -149,6 +149,8 @@ void Draws::setControlPointIndices(uint64_t address) {
 void Draws::setTable(const StageArguments &table, MTLRenderStages stages) {
     if (stages & MTLRenderStageVertex) _vertex.set(table);
     if (stages & MTLRenderStageFragment) _fragment.set(table);
+    if (stages & MTLRenderStageObject) meshStages().object.bound.set(table);
+    if (stages & MTLRenderStageMesh) meshStages().mesh.bound.set(table);
 }
 
 // ---- counting visible samples
@@ -263,9 +265,9 @@ void Draws::placeColors(const EachColor &placed) {
 }
 
 // Everything a draw needs besides itself; false when it cannot be drawn.
-bool Draws::prepare(const Topology &topology) {
-    if (!_pipeline) {
-        _recording.fail(@"a draw without a render pipeline");
+bool Draws::prepare(const Topology &topology, bool meshed) {
+    if (!_pipeline || (_pipeline->_mesh.pipeline && !meshed)) {
+        _recording.fail(_pipeline ? @"a draw of vertices with a mesh pipeline" : @"a draw without a render pipeline");
         return false;
     }
     if (_pipelineChanged || _fragment.changed()) {
@@ -278,7 +280,7 @@ bool Draws::prepare(const Topology &topology) {
         }
         writeArguments(_fragment, fitting->_fragment, shader::Stage::Fragment, nullptr);
     }
-    if (_pipelineChanged || _vertex.changed()) {
+    if (!meshed && (_pipelineChanged || _vertex.changed())) {
         if (_vertex->coded(_pipeline->_vertex.arguments)) {
             _recording.fail(@"a texture of video or an extended range in a vertex function");
             return false;
@@ -407,6 +409,12 @@ void Draws::readArguments() {
     record(_commands, barrier, VK_DEPENDENCY_BY_REGION_BIT);
 }
 void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachments, Units more) {
+    if (before & stagesOfMeshes) {
+        _meshesWait = true;
+        _drawsBeforeMeshes |= _part.draws && (attachments || after & ~stagesOfMeshes);
+    }
+    after &= ~stagesOfMeshes;                              // which are done before the first draw
+    before &= ~stagesOfMeshes;
     // Draws find their arguments and commands before their vertex functions run.
     if (before & MTLRenderStageVertex) _beforeArguments |= unitsOf(after);
     Barrier barrier;

@@ -1221,3 +1221,70 @@ kernel void run(primitive_acceleration_structure triangle [[buffer(0)]], instanc
         expect(simd_all(simd_abs(got - want[i]) < 1e-4), @"ray %d: (%g, %g, %g, %g), not (%g, %g, %g, %g)", i, got.x, got.y, got.z, got.w, want[i].x, want[i].y, want[i].z, want[i].w);
     }
 }
+
+CASE("metal4.meshes") {
+    // A kernel writes how many object threadgroups there are and how many meshes each launches: one more for every row.
+    id<MTLLibrary> functions = library(@R"metal(
+kernel void run(device uint *numbers [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    uint spun = i;
+    for (uint k = 0; k < 20000; k++) spun = spun * 1664525 + 1013904223;
+    if (spun != 1) numbers[i] = i < 8 ? i + 1 : i == 8 ? 8 : 1;
+}
+struct Work { uint row; };
+[[object]] void o(object_data Work &work [[payload]], mesh_grid_properties grid, uint row [[threadgroup_position_in_grid]],
+                  const device uint *numbers [[buffer(0)]]) {
+    work.row = row;
+    grid.set_threadgroups_per_grid(uint3(numbers[row], 1, 1));
+}
+struct Corner { float4 position [[position]]; float4 color [[user(color)]]; };
+[[mesh]] void m(mesh<Corner, void, 4, 2, topology::triangle> out, const object_data Work &work [[payload]],
+                uint column [[threadgroup_position_in_grid]], const device float4 *values [[buffer(1)]]) {
+    out.set_primitive_count(2);
+    for (uint i = 0; i < 4; i++)
+        out.set_vertex(i, Corner{place(float2(column, work.row) + float2(i & 1, i >> 1), 8), values[work.row * 8 + column]});
+    for (uint i = 0; i < 6; i++) out.set_index(i, i < 3 ? i : i - 2);
+}
+fragment float4 f(Corner in [[stage_in]], const device float4 *added [[buffer(2)]]) { return in.color + *added; }
+)metal");
+    MTL4MeshRenderPipelineDescriptor *descriptor = [MTL4MeshRenderPipelineDescriptor new];
+    descriptor.objectFunctionDescriptor = named(functions, @"o");
+    descriptor.meshFunctionDescriptor = named(functions, @"m");
+    descriptor.fragmentFunctionDescriptor = named(functions, @"f");
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    NSError *error;
+    id<MTLRenderPipelineState> state = [metal4().compiler newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:&error];
+    require(state, @"no mesh pipeline: %@", error);
+    id<MTLComputePipelineState> kernel = made(named(functions, @"run"));
+    id<MTLBuffer> numbers = used(buffer(11 * 4)), values = usedBuffer(tileColors()), added = usedBuffer(std::vector<Color>{{0, 0, 0, 1}, {0, 0, 0, 2}});
+    id<MTLTexture> image = used(target(64, 64));
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ArgumentTable> before = table(1), launch = table(2), shade = table(3);
+        const MTLSize one = {1, 1, 1};
+        [before setAddress:numbers.gpuAddress atIndex:0];
+        [launch setAddress:numbers.gpuAddress atIndex:0];
+        [launch setAddress:values.gpuAddress atIndex:1];
+        id<MTL4ComputeCommandEncoder> first = [commands computeCommandEncoder];
+        [first setComputePipelineState:kernel];
+        [first setArgumentTable:before];
+        [first dispatchThreads:MTLSizeMake(11, 1, 1) threadsPerThreadgroup:MTLSizeMake(11, 1, 1)];
+        [first endEncoding];
+        id<MTL4RenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:onto(image)];
+        [encoder barrierAfterQueueStages:MTLStageDispatch beforeStages:MTLStageObject visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder setRenderPipelineState:state];
+        [encoder setArgumentTable:launch atStages:MTLRenderStageObject | MTLRenderStageMesh];
+        [encoder setArgumentTable:shade atStages:MTLRenderStageFragment];
+        [encoder setScissorRect:{0, 0, 64, 32}];
+        [shade setAddress:added.gpuAddress atIndex:2];
+        [encoder drawMeshThreadgroups:MTLSizeMake(8, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:one];
+        [encoder setScissorRect:{0, 32, 64, 32}];
+        [shade setAddress:added.gpuAddress + 16 atIndex:2];
+        [encoder drawMeshThreadgroupsWithIndirectBuffer:numbers.gpuAddress + 32 threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:one];
+        [encoder endEncoding];
+    });
+    expectPixels(image, @"rows", ^Color(int x, int y) {
+        if (x / 8 > y / 8) return {-1, -1, -1, -1};
+        Color color = tileColor(x, y);
+        color[3] += y < 32 ? 1 : 2;
+        return color;
+    });
+}

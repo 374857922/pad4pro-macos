@@ -25,14 +25,16 @@ constexpr Synchronization synchronization[UnitCount] = {
 }  // namespace
 
 Units unitsOf(MTLRenderStages stages) {
-    return (stages & MTLRenderStageVertex ? bit(UnitVertex) : 0) | (stages & MTLRenderStageFragment ? bit(UnitFragment) : 0);
+    return (stages & MTLRenderStageVertex ? bit(UnitVertex) : 0) | (stages & MTLRenderStageFragment ? bit(UnitFragment) : 0) |
+           (stages & stagesOfMeshes ? bit(UnitCompute) : 0);
 }
 
 Units everyUnitOf(MTLStages stages) {
-    if (stages & ~(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure)) return everyUnit;
+    constexpr MTLStages computes = MTLStageObject | MTLStageMesh | MTLStageDispatch | MTLStageAccelerationStructure;
+    if (stages & ~(MTLStageVertex | MTLStageFragment | MTLStageBlit | computes)) return everyUnit;
     return Units((stages & MTLStageVertex ? bit(UnitCommand) | bit(UnitVertex) : 0) |
                  (stages & MTLStageFragment ? bit(UnitFragment) | bit(UnitAttachment) : 0) |
-                 (stages & (MTLStageDispatch | MTLStageAccelerationStructure) ? bit(UnitCommand) | bit(UnitCompute) : 0) |
+                 (stages & computes ? bit(UnitCommand) | bit(UnitCompute) : 0) |
                  (stages & MTLStageBlit ? bit(UnitTransfer) | bit(UnitCompute) : 0));     // which some textures are copied by
 }
 

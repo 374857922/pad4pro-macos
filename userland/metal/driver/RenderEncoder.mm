@@ -151,6 +151,8 @@ adreno::Memory memoryOf(AdrenoBuffer *buffer, NSUInteger offset) {
     }
 STAGE(Vertex, vertex)
 STAGE(Fragment, fragment)
+STAGE(Object, meshStages().object.arguments)
+STAGE(Mesh, meshStages().mesh.arguments)
 #undef STAGE
 
 - (void)reachThrough:(AdrenoFunctionTable *)table in:(MTLRenderStages)stage __attribute__((objc_direct)) {
@@ -289,6 +291,14 @@ STAGE(Fragment, fragment)
     [self readBuffer:(AdrenoBuffer *)points by:UnitVertex];
     [self drawPatches:controlPoints patchIndexBuffer:buffer patchIndexBufferOffset:offset
         indirectBuffer:indirect indirectBufferOffset:indirectOffset];
+}
+
+- (void)drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer
+                          indirectBufferOffset:(NSUInteger)offset
+                   threadsPerObjectThreadgroup:(MTLSize)object
+                     threadsPerMeshThreadgroup:(MTLSize)mesh {
+    [self readBuffer:(AdrenoBuffer *)buffer by:UnitCommand];
+    _draws->drawMeshIndirect(buffer.gpuAddress + offset, object, mesh);
 }
 
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands

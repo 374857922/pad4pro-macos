@@ -62,6 +62,30 @@ VkPipelineShaderStageCreateInfo stageInfo(const adreno::ShaderLink &link, VkShad
     return {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = &link, .stage = stage, .pName = "main"};
 }
 
+// Null without memory for it.
+VkPipeline makeCompute(adreno::Device *gpu, const adreno::ShaderLink &link) {
+    const VkComputePipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
+        .stage = stageInfo(link, VK_SHADER_STAGE_COMPUTE_BIT),
+        .layout = gpu->layout,
+    };
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    vkCreateComputePipelines(gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    return pipeline;
+}
+
+MeshFunction meshFunction(adreno::Device *gpu, const LoadedStage &stage, const shader::CompiledStage &compiled) {
+    return {
+        .pipeline = makeCompute(gpu, stage.link(0)),
+        .interface = stage.interface(),
+        .requiredThreads = MTLSizeMake(compiled.threads[0], compiled.threads[1], compiled.threads[2]),
+        .threadgroupBytes = compiled.threadgroupBytes,
+        .mostThreads = compiled.maxTotalThreads,
+        .executionWidth = compiled.threadExecutionWidth,
+    };
+}
+
 // ---- fixed function state
 
 VkBlendFactor blendFactor(MTLBlendFactor factor) {
@@ -195,12 +219,13 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 // ---- render pipelines
 
 @implementation AdrenoRenderPipeline {
-    LoadedStage _vertexStage, _fragmentStage;
+    LoadedStage _objectStage, _vertexStage, _fragmentStage;
     PipelineVariants<AdrenoRenderPipeline *> _coded;
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
                     descriptor:(MTLRenderPipelineDescriptor *)descriptor
+                        object:(AdrenoFunctionVariant *)object
                         vertex:(AdrenoFunctionVariant *)vertex
                       fragment:(AdrenoFunctionVariant *)fragment
                          error:(NSString **)error {
@@ -208,7 +233,9 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _device = device;
     _descriptor = [descriptor copy];
     _origin = newOrigin();
-    NSString *problem = stageProblem(vertex->_output, vertexKey(descriptor, fragment));
+    const bool meshed = descriptor.meshFunction != nil;
+    NSString *problem = stageProblem(vertex->_output, meshed ? meshKey(descriptor, fragment) : vertexKey(descriptor, fragment));
+    if (!problem && object) problem = stageProblem(object->_output, objectKey(descriptor));
     if (!problem && fragment) {
         // The coded textures were asked for on another thread than this, if Metal chose to.
         shader::CompileKey key = fragmentKey(descriptor);
@@ -228,13 +255,23 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     });
     if (!problem && descriptor.maxVertexAmplificationCount > 1) problem = @"vertex amplification is not supported";
     if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output)) ||
+                     (object && !_objectStage.load(device->_gpu, object->_output)) ||
                      ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr]))
         problem = noMemory;
+    if (!problem && meshed) {
+        _mesh = meshFunction(device->_gpu, _vertexStage, vertex->_compiled);
+        _corners = vertex->_compiled.corners;
+        if (object) {
+            _object = meshFunction(device->_gpu, _objectStage, object->_compiled);
+            _payloadBytes = object->_compiled.meshBytes;
+        }
+        if (!_mesh.pipeline || (object && !_object.pipeline)) problem = noMemory;
+    }
     if (problem) {
         if (error) *error = problem;
         return nil;
     }
-    _vertex = _vertexStage.interface();
+    if (!meshed) _vertex = _vertexStage.interface();
     _fragment = _fragmentStage.interface();
     for (unsigned i = 0; i < 8 && fragment; i++) {
         const shader::CompiledStage &compiled = fragment->_compiled;
@@ -258,9 +295,10 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     adreno::ShaderLink links[4];
     VkPipelineShaderStageCreateInfo stages[4];
     uint32_t stageCount = 0;
-    for (size_t part = 0; part < _vertexStage.parts(); part++, stageCount++) {
+    const size_t first = vertex.key.stage == shader::Stage::Mesh;       // whose own code is no part of this
+    for (size_t part = first; part < _vertexStage.parts(); part++, stageCount++) {
         links[stageCount] = _vertexStage.link(part);
-        stages[stageCount] = stageInfo(links[stageCount], vertexParts[part]);
+        stages[stageCount] = stageInfo(links[stageCount], vertexParts[part - first]);
     }
     if (fragment) {
         links[stageCount] = _fragmentStage.link(0);
@@ -359,7 +397,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 }
 
 - (void)dealloc {
-    if (_pipeline) vkDestroyPipeline(_device->_gpu->handle, _pipeline, nullptr);
+    for (VkPipeline pipeline : {_pipeline, _object.pipeline, _mesh.pipeline})
+        if (pipeline) vkDestroyPipeline(_device->_gpu->handle, pipeline, nullptr);
 }
 
 - (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
@@ -369,6 +408,14 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         return made && made->_fragment.arguments.codedTextures == codedTextures ? made : nil;
     });
 }
+
+- (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return _descriptor.maxTotalThreadsPerObjectThreadgroup ?: _object.mostThreads; }
+- (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return _descriptor.maxTotalThreadsPerMeshThreadgroup ?: _mesh.mostThreads; }
+- (NSUInteger)objectThreadExecutionWidth { return _object.executionWidth; }
+- (NSUInteger)meshThreadExecutionWidth { return _mesh.executionWidth; }
+- (MTLSize)requiredThreadsPerObjectThreadgroup { return _object.requiredThreads; }
+- (MTLSize)requiredThreadsPerMeshThreadgroup { return _mesh.requiredThreads; }
+- (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return _object.pipeline ? _mostLaunched ?: 1024 : 0; }      // the Mac family's
 
 - (MTLRenderPipelineReflection *)reflection { return _reflection; }
 - (MTL4PipelineDescriptor *)newRenderPipelineDescriptorForSpecialization { return [_unspecialized copy]; }
@@ -405,7 +452,8 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     key.codedTextures = compiled.key.codedTextures;
     NSString *problem = stageProblem(kernel->_output, key);
     if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
-    if (!problem && !((_pipeline = [self makePart:0]) && (!key.takesCommands || [self makeForCommands:compiled]))) problem = noMemory;
+    if (!problem && !((_pipeline = makeCompute(device->_gpu, _stage.link(0))) && (!key.takesCommands || [self makeForCommands:compiled])))
+        problem = noMemory;
     if (problem) {
         if (error) *error = problem;
         return nil;
@@ -418,19 +466,6 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     return self;
 }
 
-- (VkPipeline)makePart:(size_t)part __attribute__((objc_direct)) {
-    const adreno::ShaderLink link = _stage.link(part);
-    const VkComputePipelineCreateInfo info = {
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
-        .stage = stageInfo(link, VK_SHADER_STAGE_COMPUTE_BIT),
-        .layout = _device->_gpu->layout,
-    };
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    vkCreateComputePipelines(_device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-    return pipeline;
-}
-
 // Commands set no textures and samplers, so the only ones there are come with the function.
 - (bool)makeForCommands:(const shader::CompiledStage &)compiled __attribute__((objc_direct)) {
     const StageInterface &interface = _stage.interface();
@@ -439,7 +474,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     forEachBit(arguments.samplers >> 16, [&](unsigned i) {
         record[arguments.samplerOffset(16 + i) / sizeof(uint32_t)] = interface.constantSamplers[i];
     });
-    if (!(_commandPipeline = [self makePart:1])) return false;
+    if (!(_commandPipeline = makeCompute(_device->_gpu, _stage.link(1)))) return false;
     const bool bound = interface.arguments.threadgroupBuffers;
     if (!adreno::makeKernelPipeline(_device->_gpu, _commandPipeline, compiled.threadgroupBytes, bound, record, &_chosen)) return false;
     _forCommands = static_cast<const shader::KernelPipeline *>(_chosen.contents);

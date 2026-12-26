@@ -3,6 +3,7 @@
 // it is known what they touch and what they wait for, how the client wants the attachments stored, and which part of them is drawn to.
 #pragma once
 #import "Buffer.h"
+#import "MeshDraws.h"
 #import "Texture.h"
 
 #include <algorithm>
@@ -37,6 +38,7 @@ struct PassPart {
         VkDeviceSize offset;                           // in the visibility result buffer
     };
     std::vector<Query> queries;
+    std::vector<MeshDraw> meshes;                      // the draws that have functions to run first
     bool draws, readsArguments;                        // from memory, or whole commands
     VkRect2D drawn;                                    // the scissors of every draw together
     uint8_t usedColors;                                // the colour attachments that a draw may have written or read

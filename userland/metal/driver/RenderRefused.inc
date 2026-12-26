@@ -4,11 +4,8 @@
 
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
 
-// Tile, object and mesh functions.
+// Tile functions.
 REFUSED(dispatchThreadsPerTile:(MTLSize)threads inRegion:(MTLRegion)region)
-REFUSED(drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset
-                   threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
-
 #define STAGE(NAME)                                                                                                                   \
     REFUSED(set##NAME##Buffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index)                              \
     REFUSED(set##NAME##BufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index)                                                     \
@@ -23,8 +20,6 @@ REFUSED(drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBuf
     REFUSED(set##NAME##SamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers lodMinClamps:(const float[])min       \
                         lodMaxClamps:(const float[])max withRange:(NSRange)range)
 STAGE(Tile)
-STAGE(Object)
-STAGE(Mesh)
 #undef STAGE
 
 #define STAGE(NAME)                                                                                                                   \
@@ -34,12 +29,6 @@ STAGE(Mesh)
     REFUSED(set##NAME##IntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])tables               \
                                   withBufferRange:(NSRange)range)
 STAGE(Tile)
-STAGE(Object)
-STAGE(Mesh)
 #undef STAGE
 
-#define STAGE(NAME) REFUSED(set##NAME##AccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
-STAGE(Tile)
-STAGE(Object)
-STAGE(Mesh)
-#undef STAGE
+REFUSED(setTileAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)

@@ -27,6 +27,7 @@ bool near(Color, Color, float tolerance);
 // Source gets a prelude: metal_stdlib, place(pixel, extent, depth, w) from pixel coordinates to clip space, and cover(vertex_id,
 // depth), a triangle over the whole viewport.
 id<MTLLibrary> library(NSString *source, MTLCompileOptions *options = nil);
+id<MTLLibrary> joined(std::initializer_list<NSString *> sources);           // one behind the other
 id<MTLFunction> function(id<MTLLibrary>, NSString *name, MTLFunctionConstantValues *constants = nil);
 id<MTLComputePipelineState> kernel(id<MTLLibrary>, NSString *name = @"run", MTLFunctionConstantValues *constants = nil);
 id<MTLComputePipelineState> kernel(NSString *source);      // its function "run"

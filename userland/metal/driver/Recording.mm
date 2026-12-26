@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Recording.h"
 #import "Events.h"
+#import "MeshDraws.h"
 
 #include <algorithm>
 #include <mach/mach_time.h>
@@ -10,6 +11,7 @@ NSError *commandBufferError(MTLCommandBufferError code, NSString *text) {
 }
 
 Recording::Recording(AdrenoDevice *device) : device(device) { upkeep.begin(device); }
+Recording::~Recording() = default;
 
 VkCommandBuffer Recording::commands() {
     if (_segments.empty() || !_segments.back().signals.empty()) _segments.emplace_back();
@@ -118,6 +120,9 @@ Recording::Times Recording::finish(bool ran) {
         memcpy(&ticks, _times.contents, sizeof ticks);
         times = {adreno::hostTime(device->_gpu, ticks.start), adreno::hostTime(device->_gpu, ticks.end)};
     }
+    if (meshMemory && ran && !_failure)
+        if (NSString *shortage = meshMemory->shortage()) failWith(commandBufferError(MTLCommandBufferErrorOutOfMemory, shortage));
+    meshMemory.reset();
     // A client may keep the command buffer long after; what it used is free from here on.
     hazards.forEach([](AdrenoMemory *memory, bool) { if (memory->_surface) IOSurfaceDecrementUseCount(memory->_surface); });
     upkeep.release();

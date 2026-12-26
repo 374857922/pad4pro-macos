@@ -13,6 +13,7 @@
 #define device
 #define threadgroup
 #define thread
+#define object_data
 
 using uchar = unsigned char;
 using ushort = unsigned short;
@@ -44,6 +45,7 @@ VECTORS(float) VECTORS(half) VECTORS(int) VECTORS(uint) VECTORS(short) VECTORS(u
 #define int2(...) make<int2>(__VA_ARGS__)
 #define int3(...) make<int3>(__VA_ARGS__)
 #define int4(...) make<int4>(__VA_ARGS__)
+#define uchar4(...) make<uchar4>(__VA_ARGS__)
 #define uint2(...) make<uint2>(__VA_ARGS__)
 #define uint3(...) make<uint3>(__VA_ARGS__)
 #define uint4(...) make<uint4>(__VA_ARGS__)
@@ -257,8 +259,12 @@ enum class topology { point, line, triangle };
 template <class V, class P, uint vertices, uint primitives, topology> struct mesh {
     void set_primitive_count(uint);
     void set_vertex(uint, V);
+    template <class Q = P> void set_primitive(uint, std::type_identity_t<Q>);
     void set_index(uint, uchar);
+    void set_indices(uint, uchar2);
+    void set_indices(uint, uchar4);
 };
+struct mesh_grid_properties { void set_threadgroups_per_grid(uint3); };
 
 struct imageblock_layout_implicit {};
 template <class T, class Layout> struct imageblock {

@@ -53,6 +53,12 @@ id<MTLLibrary> library(NSString *source, MTLCompileOptions *options) {
     return made;
 }
 
+id<MTLLibrary> joined(std::initializer_list<NSString *> sources) {
+    NSString *all = @"";
+    for (NSString *one : sources) all = [all stringByAppendingString:one];
+    return library(all);
+}
+
 id<MTLFunction> function(id<MTLLibrary> library, NSString *name, MTLFunctionConstantValues *constants) {
     NSError *error;
     id<MTLFunction> made = constants ? [library newFunctionWithName:name constantValues:constants error:&error]

@@ -90,6 +90,11 @@
                indirectBuffer:(MTLGPUAddress)arguments {
     _draws->drawIndexedIndirect(type, {indices, length}, indexType, arguments);
 }
+- (void)drawMeshThreadgroupsWithIndirectBuffer:(MTLGPUAddress)threadgroups
+                   threadsPerObjectThreadgroup:(MTLSize)object
+                     threadsPerMeshThreadgroup:(MTLSize)mesh {
+    _draws->drawMeshIndirect(threadgroups, object, mesh);
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands indirectBuffer:(MTLGPUAddress)range {
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
@@ -123,8 +128,5 @@
 }
 
 #include "EncoderCommon4.inc"
-
-REFUSED(drawMeshThreadgroupsWithIndirectBuffer:(MTLGPUAddress)buffer threadsPerObjectThreadgroup:(MTLSize)object
-                     threadsPerMeshThreadgroup:(MTLSize)mesh)
 
 @end

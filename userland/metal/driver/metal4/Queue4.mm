@@ -79,10 +79,12 @@ MTLRegion rowOf(NSRange range) { return MTLRegionMake2D(range.location, 0, range
 }
 - (void)finishWithError:(NSError *)error {
     for (const auto &one : _recordings) error = one->failure() ?: error;
+    const bool ran = !error;
     Recording::Times whole = {UINT64_MAX, 0};
     for (const auto &one : _recordings) {
-        const auto [start, end] = one->finish(!error);
+        const auto [start, end] = one->finish(ran);
         whole = {std::min(whole.start, start), std::max(whole.end, end)};
+        error = error ?: one->failure();
     }
     if (!_feedback) return;
     dispatch_async(_feedbackQueue, ^{

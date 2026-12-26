@@ -70,6 +70,24 @@ MTLLinkedFunctions *linkedFunctions(MTL4StaticLinkingDescriptor *descriptor, MTL
     return linkMore(linked, binary);
 }
 
+// One function of a pipeline, and what is linked to it.
+struct Stage {
+    id<MTLFunction> function = nil;
+    MTLLinkedFunctions *linked = nil;
+    NSArray<id<MTLDynamicLibrary>> *libraries = @[];
+    NSUInteger callStackDepth = 1;
+};
+// Does nothing once there is a PROBLEM.
+Stage stageOf(MTL4FunctionDescriptor *descriptor, MTL4StaticLinkingDescriptor *linked, MTL4PipelineStageDynamicLinkingDescriptor *linking,
+              id<MTLDevice> device, NSError **problem) {
+    Stage stage;
+    if (!*problem) stage.function = functionOf(descriptor, nil, nil, MTLFunctionOptionNone, device, problem);
+    if (!*problem) stage.linked = linkedFunctions(linked, linking, device, problem);
+    stage.libraries = linking.preloadedLibraries ?: @[];
+    stage.callStackDepth = std::max<NSUInteger>(linking.maxCallStackDepth, 1);
+    return stage;
+}
+
 // ---- pipelines
 
 MTLPipelineOption reflectionOf(MTL4PipelineOptions *options) {
@@ -85,7 +103,7 @@ bool isUnspecialized(MTL4RenderPipelineColorAttachmentDescriptor *one) {
            one.destinationRGBBlendFactor == MTLBlendFactorUnspecialized || one.sourceAlphaBlendFactor == MTLBlendFactorUnspecialized ||
            one.destinationAlphaBlendFactor == MTLBlendFactorUnspecialized;
 }
-bool isUnspecialized(MTL4RenderPipelineDescriptor *descriptor) {
+template <class Descriptor> bool isUnspecialized(Descriptor *descriptor) {
     for (unsigned i = 0; i < 8; i++)
         if (isUnspecialized(descriptor.colorAttachments[i])) return true;
     return false;
@@ -124,8 +142,8 @@ void describeAttachment(MTL4RenderPipelineColorAttachmentDescriptor *from, MTLRe
     to.alphaBlendOperation = from.alphaBlendOperation;
 }
 
-MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4RenderPipelineDescriptor *_Nullable with) {
-    MTL4RenderPipelineDescriptor *whole = [open copy];
+template <class Descriptor> Descriptor *settled(Descriptor *open, Descriptor *_Nullable with) {
+    Descriptor *whole = [open copy];
     MTL4RenderPipelineColorAttachmentDescriptor *defaults = [MTL4RenderPipelineColorAttachmentDescriptor new];
     for (unsigned i = 0; i < 8; i++) {
         if (with) settle(whole.colorAttachments[i], with.colorAttachments[i]);
@@ -189,57 +207,115 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
 
 // ---- render pipelines
 
+static id<MTLRenderPipelineState> make(AdrenoDevice *device, MTLRenderPipelineDescriptor *descriptor, MTLPipelineOption options,
+                                       MTLRenderPipelineReflection **reflection, NSError **error) {
+    return [device newRenderPipelineStateWithDescriptor:descriptor options:options reflection:reflection error:error];
+}
+static id<MTLRenderPipelineState> make(AdrenoDevice *device, MTLMeshRenderPipelineDescriptor *descriptor, MTLPipelineOption options,
+                                       MTLRenderPipelineReflection **reflection, NSError **error) {
+    return [device newRenderPipelineStateWithMeshDescriptor:descriptor options:options reflection:reflection error:error];
+}
+static BOOL add(id<MTLBinaryArchive> archive, MTLRenderPipelineDescriptor *descriptor, NSError **error) {
+    return [archive addRenderPipelineFunctionsWithDescriptor:descriptor error:error];
+}
+static BOOL add(id<MTLBinaryArchive> archive, MTLMeshRenderPipelineDescriptor *descriptor, NSError **error) {
+    return [archive addMeshRenderPipelineFunctionsWithDescriptor:descriptor error:error];
+}
+
+// Makes the pipeline of TO, which has the functions of GIVEN, after all that both kinds of descriptors call alike.
+template <class From, class To>
+static id<MTLRenderPipelineState> newPipeline(AdrenoCompiler4 *self, From *given, To *to, MTL4CompilerTaskOptions *task, NSError **error) {
+    if (given.label) to.label = given.label;
+    to.rasterSampleCount = std::max<NSUInteger>(given.rasterSampleCount, 1);
+    to.alphaToCoverageEnabled = given.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled;
+    to.alphaToOneEnabled = given.alphaToOneState == MTL4AlphaToOneStateEnabled;
+    to.rasterizationEnabled = given.rasterizationEnabled;
+    to.maxVertexAmplificationCount = std::max<NSUInteger>(given.maxVertexAmplificationCount, 1);
+    to.supportIndirectCommandBuffers = given.supportIndirectCommandBuffers == MTL4IndirectCommandBufferSupportStateEnabled;
+    to.shaderValidation = given.options.shaderValidation;
+    From *const open = isUnspecialized(given) ? [given copy] : nil, *const from = open ? settled<From>(open, nil) : given;
+    for (unsigned i = 0; i < 8; i++) describeAttachment(from.colorAttachments[i], to.colorAttachments[i]);
+    // Metal 4 leaves these to the pass, and so does the GPU: only a pipeline that never has any does without its fragment function.
+    to.depthAttachmentPixelFormat = to.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    to.binaryArchives = [self archivesOf:task];
+    MTLRenderPipelineReflection *reflection = nil;
+    AdrenoRenderPipeline *made = (id)make((AdrenoDevice *)self.device, to, [self optionsOf:given], &reflection, error);
+    if (!made) return nil;
+    [self record:given add:^(id<MTLBinaryArchive> archive, NSError **e) { return add(archive, to, e); }];
+    made->_unspecialized = open;
+    made->_mapsColors = given.colorAttachmentMappingState == MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
+    if (given.options.shaderReflection) made->_reflection = reflection;
+    return made;
+}
+
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                            dynamicLinkingDescriptor:(MTL4RenderPipelineDynamicLinkingDescriptor *)linking
                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                               error:(NSError **)error {
-    if (![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"mesh and tile pipelines are not supported");
+    if ([descriptor isKindOfClass:MTL4MeshRenderPipelineDescriptor.class])
+        return [self newMeshPipeline:(MTL4MeshRenderPipelineDescriptor *)descriptor linking:linking options:options error:error];
+    if (![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"tile pipelines are not supported");
     auto *from = (MTL4RenderPipelineDescriptor *)descriptor;
-    MTL4FunctionDescriptor *fragmentFrom = from.fragmentFunctionDescriptor;
     NSError *problem = nil;
-    id<MTLFunction> vertex = functionOf(from.vertexFunctionDescriptor, nil, nil, MTLFunctionOptionNone, _device, &problem);
-    id<MTLFunction> fragment = fragmentFrom && !problem ? functionOf(fragmentFrom, nil, nil, MTLFunctionOptionNone, _device, &problem) : nil;
-    MTL4PipelineStageDynamicLinkingDescriptor *vertexMore = linking.vertexLinkingDescriptor, *fragmentMore = linking.fragmentLinkingDescriptor;
-    MTLLinkedFunctions *vertexLinks = problem ? nil : linkedFunctions(from.vertexStaticLinkingDescriptor, vertexMore, _device, &problem);
-    MTLLinkedFunctions *fragmentLinks = problem ? nil : linkedFunctions(from.fragmentStaticLinkingDescriptor, fragmentMore, _device, &problem);
+    const Stage vertex = stageOf(from.vertexFunctionDescriptor, from.vertexStaticLinkingDescriptor, linking.vertexLinkingDescriptor, _device,
+                                 &problem);
+    Stage fragment;
+    if (MTL4FunctionDescriptor *function = from.fragmentFunctionDescriptor)
+        fragment = stageOf(function, from.fragmentStaticLinkingDescriptor, linking.fragmentLinkingDescriptor, _device, &problem);
     if (problem) {
         if (error) *error = problem;
         return nil;
     }
     MTLRenderPipelineDescriptor *to = [MTLRenderPipelineDescriptor new];
-    if (from.label) to.label = from.label;
-    to.vertexFunction = vertex;
-    to.fragmentFunction = fragment;
-    to.vertexLinkedFunctions = vertexLinks;
-    to.fragmentLinkedFunctions = fragmentLinks;
-    to.vertexPreloadedLibraries = vertexMore.preloadedLibraries ?: @[];
-    to.fragmentPreloadedLibraries = fragmentMore.preloadedLibraries ?: @[];
-    to.maxVertexCallStackDepth = std::max<NSUInteger>(vertexMore.maxCallStackDepth, 1);
-    to.maxFragmentCallStackDepth = std::max<NSUInteger>(fragmentMore.maxCallStackDepth, 1);
+    to.vertexFunction = vertex.function;
+    to.vertexLinkedFunctions = vertex.linked;
+    to.vertexPreloadedLibraries = vertex.libraries;
+    to.maxVertexCallStackDepth = vertex.callStackDepth;
+    to.fragmentFunction = fragment.function;
+    to.fragmentLinkedFunctions = fragment.linked;
+    to.fragmentPreloadedLibraries = fragment.libraries;
+    to.maxFragmentCallStackDepth = fragment.callStackDepth;
     to.vertexDescriptor = from.vertexDescriptor;
-    to.rasterSampleCount = std::max<NSUInteger>(from.rasterSampleCount, 1);
-    to.alphaToCoverageEnabled = from.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled;
-    to.alphaToOneEnabled = from.alphaToOneState == MTL4AlphaToOneStateEnabled;
-    to.rasterizationEnabled = from.rasterizationEnabled;
-    to.maxVertexAmplificationCount = std::max<NSUInteger>(from.maxVertexAmplificationCount, 1);
     to.inputPrimitiveTopology = from.inputPrimitiveTopology;
-    to.supportIndirectCommandBuffers = from.supportIndirectCommandBuffers == MTL4IndirectCommandBufferSupportStateEnabled;
-    to.shaderValidation = from.options.shaderValidation;
-    MTL4RenderPipelineDescriptor *const open = isUnspecialized(from) ? [from copy] : nil;
-    if (open) from = settled(from, nil);
-    for (unsigned i = 0; i < 8; i++) describeAttachment(from.colorAttachments[i], to.colorAttachments[i]);
-    // Metal 4 leaves these to the pass, and so does the GPU: only a pipeline that never has any does without its fragment function.
-    to.depthAttachmentPixelFormat = to.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-    to.binaryArchives = [self archivesOf:options];
-    MTLRenderPipelineReflection *reflection = nil;
-    AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:to options:[self optionsOf:from] reflection:&reflection
-                                                                             error:error];
-    if (!made) return nil;
-    [self record:descriptor add:^(id<MTLBinaryArchive> archive, NSError **e) { return [archive addRenderPipelineFunctionsWithDescriptor:to error:e]; }];
-    made->_unspecialized = open;
-    made->_mapsColors = from.colorAttachmentMappingState == MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
-    if (from.options.shaderReflection) made->_reflection = reflection;
-    return made;
+    return newPipeline(self, from, to, options, error);
+}
+- (id<MTLRenderPipelineState>)newMeshPipeline:(MTL4MeshRenderPipelineDescriptor *)from
+                                       linking:(MTL4RenderPipelineDynamicLinkingDescriptor *)linking
+                                       options:(MTL4CompilerTaskOptions *)options
+                                         error:(NSError **)error __attribute__((objc_direct)) {
+    NSError *problem = nil;
+    Stage object, fragment;
+    if (MTL4FunctionDescriptor *function = from.objectFunctionDescriptor)
+        object = stageOf(function, from.objectStaticLinkingDescriptor, linking.objectLinkingDescriptor, _device, &problem);
+    const Stage mesh = stageOf(from.meshFunctionDescriptor, from.meshStaticLinkingDescriptor, linking.meshLinkingDescriptor, _device, &problem);
+    if (MTL4FunctionDescriptor *function = from.fragmentFunctionDescriptor)
+        fragment = stageOf(function, from.fragmentStaticLinkingDescriptor, linking.fragmentLinkingDescriptor, _device, &problem);
+    if (problem) {
+        if (error) *error = problem;
+        return nil;
+    }
+    MTLMeshRenderPipelineDescriptor *to = [MTLMeshRenderPipelineDescriptor new];
+    to.objectFunction = object.function;
+    to.objectLinkedFunctions = object.linked;
+    to.objectPreloadedLibraries = object.libraries;
+    to.maxObjectCallStackDepth = object.callStackDepth;
+    to.meshFunction = mesh.function;
+    to.meshLinkedFunctions = mesh.linked;
+    to.meshPreloadedLibraries = mesh.libraries;
+    to.maxMeshCallStackDepth = mesh.callStackDepth;
+    to.fragmentFunction = fragment.function;
+    to.fragmentLinkedFunctions = fragment.linked;
+    to.fragmentPreloadedLibraries = fragment.libraries;
+    to.maxFragmentCallStackDepth = fragment.callStackDepth;
+    to.maxTotalThreadsPerObjectThreadgroup = from.maxTotalThreadsPerObjectThreadgroup;
+    to.maxTotalThreadsPerMeshThreadgroup = from.maxTotalThreadsPerMeshThreadgroup;
+    to.requiredThreadsPerObjectThreadgroup = from.requiredThreadsPerObjectThreadgroup;
+    to.requiredThreadsPerMeshThreadgroup = from.requiredThreadsPerMeshThreadgroup;
+    to.objectThreadgroupSizeIsMultipleOfThreadExecutionWidth = from.objectThreadgroupSizeIsMultipleOfThreadExecutionWidth;
+    to.meshThreadgroupSizeIsMultipleOfThreadExecutionWidth = from.meshThreadgroupSizeIsMultipleOfThreadExecutionWidth;
+    to.payloadMemoryLength = from.payloadMemoryLength;
+    to.maxTotalThreadgroupsPerMeshGrid = from.maxTotalThreadgroupsPerMeshGrid;
+    return newPipeline(self, from, to, options, error);
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
@@ -249,9 +325,14 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
 - (id<MTLRenderPipelineState>)newRenderPipelineStateBySpecializationWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                                           pipeline:(id<MTLRenderPipelineState>)pipeline
                                                                              error:(NSError **)error {
-    MTL4RenderPipelineDescriptor *open = ((AdrenoRenderPipeline *)pipeline)->_unspecialized;
-    if (!open || ![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"the pipeline has nothing to specialize");
-    return [self newRenderPipelineStateWithDescriptor:settled(open, (id)descriptor) compilerTaskOptions:nil error:error];
+    MTL4PipelineDescriptor *open = ((AdrenoRenderPipeline *)pipeline)->_unspecialized;
+    if ([open isKindOfClass:MTL4RenderPipelineDescriptor.class] && [descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class])
+        open = settled((MTL4RenderPipelineDescriptor *)open, (MTL4RenderPipelineDescriptor *)descriptor);
+    else if ([open isKindOfClass:MTL4MeshRenderPipelineDescriptor.class] && [descriptor isKindOfClass:MTL4MeshRenderPipelineDescriptor.class])
+        open = settled((MTL4MeshRenderPipelineDescriptor *)open, (MTL4MeshRenderPipelineDescriptor *)descriptor);
+    else
+        return fail(error, @"the pipeline has nothing to specialize");
+    return [self newRenderPipelineStateWithDescriptor:open compilerTaskOptions:nil error:error];
 }
 
 - (id<MTL4CompilerTask>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
@@ -290,18 +371,17 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
                                                  compilerTaskOptions:(MTL4CompilerTaskOptions *)options
                                                                error:(NSError **)error {
     NSError *problem = nil;
-    id<MTLFunction> kernel = functionOf(from.computeFunctionDescriptor, nil, nil, MTLFunctionOptionNone, _device, &problem);
-    MTLLinkedFunctions *links = problem ? nil : linkedFunctions(from.staticLinkingDescriptor, linking, _device, &problem);
+    const Stage kernel = stageOf(from.computeFunctionDescriptor, from.staticLinkingDescriptor, linking, _device, &problem);
     if (problem) {
         if (error) *error = problem;
         return nil;
     }
     MTLComputePipelineDescriptor *to = [MTLComputePipelineDescriptor new];
     if (from.label) to.label = from.label;
-    to.computeFunction = kernel;
-    to.linkedFunctions = links;
-    to.preloadedLibraries = linking.preloadedLibraries ?: @[];
-    to.maxCallStackDepth = std::max<NSUInteger>(linking.maxCallStackDepth, 1);
+    to.computeFunction = kernel.function;
+    to.linkedFunctions = kernel.linked;
+    to.preloadedLibraries = kernel.libraries;
+    to.maxCallStackDepth = kernel.callStackDepth;
     to.threadGroupSizeIsMultipleOfThreadExecutionWidth = from.threadGroupSizeIsMultipleOfThreadExecutionWidth;
     to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
     to.requiredThreadsPerThreadgroup = from.requiredThreadsPerThreadgroup;

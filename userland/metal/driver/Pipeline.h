@@ -20,6 +20,14 @@ struct VertexBuffers {
     uint32_t strides[31];
 };
 
+// An object or mesh function, which runs as a compute function: see shader::MeshDraw.
+struct MeshFunction {
+    VkPipeline pipeline;                               // null: there is none
+    StageInterface interface;
+    MTLSize requiredThreads;
+    uint32_t threadgroupBytes, mostThreads, executionWidth;
+};
+
 // A texture that holds codes changes the code of the functions that read it, and which textures do is known only when they are bound.
 // So a pipeline makes itself again for each set of coded textures it meets in a draw or dispatch, and fails their RECORDING if it cannot.
 @interface AdrenoRenderPipeline : _MTLRenderPipelineState {
@@ -29,6 +37,10 @@ struct VertexBuffers {
     uint64_t _origin;                                  // see AdrenoFunctionHandle
     VkPipeline _pipeline;
     StageInterface _vertex, _fragment;
+    MeshFunction _object, _mesh;                       // instead of a vertex function
+    uint32_t _corners;                                 // of the mesh's primitives
+    uint32_t _payloadBytes;                            // of an object threadgroup
+    NSUInteger _mostLaunched;                          // mesh threadgroups by one of those, if the descriptor says so
     VertexBuffers _vertexBuffers;
     shader::Tessellation _tessellation;
     MTLTessellationFactorStepFunction _factorStep;
@@ -37,12 +49,13 @@ struct VertexBuffers {
     uint8_t _usedColors;                               // the colour attachments its fragments read or may write
     bool _takesCommands;                               // from indirect command buffers
     bool _mapsColors;                                  // to attachments by the encoder's map
-    MTL4RenderPipelineDescriptor *_Nullable _unspecialized;             // that leaves something of the attachments open
+    MTL4PipelineDescriptor *_Nullable _unspecialized;                   // that leaves something of the attachments open
     MTLRenderPipelineReflection *_Nullable _reflection;                 // when Metal 4 was asked for it
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
                              descriptor:(MTLRenderPipelineDescriptor *)descriptor
-                                 vertex:(AdrenoFunctionVariant *)vertex
+                                 object:(nullable AdrenoFunctionVariant *)object
+                                 vertex:(AdrenoFunctionVariant *)vertex                       // or the mesh function
                                fragment:(nullable AdrenoFunctionVariant *)fragment
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;

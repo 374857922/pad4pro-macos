@@ -39,17 +39,19 @@ std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescr
     return std::nullopt;
 }
 
-static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor) {
+static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor, NSUInteger callStackDepth) {
+    const bool takesCommands = descriptor.vertexFunction && descriptor.vertexFunction.patchType == MTLPatchTypeNone;
     return {
         .stage = stage,
         .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1)),
-        .takesCommands = descriptor.supportIndirectCommandBuffers && descriptor.vertexFunction.patchType == MTLPatchTypeNone,
-        .deeperCalls = deeperCalls(stage == shader::Stage::Vertex ? descriptor.maxVertexCallStackDepth : descriptor.maxFragmentCallStackDepth),
+        .takesCommands = descriptor.supportIndirectCommandBuffers && takesCommands,
+        .deeperCalls = deeperCalls(callStackDepth),
     };
 }
 
 shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor) {
-    auto key = stageKey(shader::Stage::Fragment, descriptor);
+    auto key = stageKey(shader::Stage::Fragment, descriptor, descriptor.maxFragmentCallStackDepth);
+    key.meshed = descriptor.meshFunction != nil;
     key.samples = uint8_t(descriptor.rasterSampleCount);
     key.flipsPointCoord = descriptor.pointCoordLowerLeft;
     for (unsigned i = 0; i < 8; i++)
@@ -59,7 +61,7 @@ shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor) {
 }
 
 shader::CompileKey vertexKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunctionVariant *fragment) {
-    auto key = stageKey(shader::Stage::Vertex, descriptor);
+    auto key = stageKey(shader::Stage::Vertex, descriptor, descriptor.maxVertexCallStackDepth);
     if (fragment) std::ranges::copy(fragment->_compiled.varyings, key.varyings);
     id<MTLFunction> function = descriptor.vertexFunction;
     if (function.patchType == MTLPatchTypeNone) return key;
@@ -69,6 +71,25 @@ shader::CompileKey vertexKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunc
         .clockwise = descriptor.tessellationOutputWindingOrder == MTLWindingClockwise,
         .controlPoints = uint8_t(std::max<NSInteger>(function.patchControlPointCount, 0)),
     };
+    return key;
+}
+
+static void setThreads(shader::CompileKey &key, MTLSize threads) {
+    const NSUInteger sides[] = {threads.width, threads.height, threads.depth};
+    std::ranges::copy(sides, key.threads);
+}
+
+shader::CompileKey objectKey(MTLRenderPipelineDescriptor *descriptor) {
+    auto key = stageKey(shader::Stage::Object, descriptor, descriptor.maxObjectCallStackDepth);
+    setThreads(key, descriptor.requiredThreadsPerObjectThreadgroup);
+    return key;
+}
+
+shader::CompileKey meshKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunctionVariant *fragment) {
+    auto key = stageKey(shader::Stage::Mesh, descriptor, descriptor.maxMeshCallStackDepth);
+    key.meshed = descriptor.objectFunction != nil;
+    setThreads(key, descriptor.requiredThreadsPerMeshThreadgroup);
+    if (fragment) std::ranges::copy(fragment->_compiled.varyings, key.varyings);
     return key;
 }
 
@@ -187,6 +208,24 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 }
 - (void)freeFragmentFunctionKey:(void *)key fragmentKeySize:(NSUInteger)size { free(key); }
 
+- (void *)objectFunctionKeyWithRenderPipelineDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                options:(NSUInteger)options
+                                       nextStageVariant:(MTLFunctionVariant *)next
+                                          objectKeySize:(NSUInteger *)size {
+    NSData *libraries = dynamicLibraries(descriptor.objectFunction, descriptor.objectLinkedFunctions, descriptor.objectPreloadedLibraries);
+    return copyKey(objectKey(descriptor), libraries, size);
+}
+- (void)freeObjectFunctionKey:(void *)key objectKeySize:(NSUInteger)size { free(key); }
+
+- (void *)meshFunctionKeyWithRenderPipelineDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                              options:(NSUInteger)options
+                                     nextStageVariant:(MTLFunctionVariant *)next
+                                          meshKeySize:(NSUInteger *)size {
+    NSData *libraries = dynamicLibraries(descriptor.meshFunction, descriptor.meshLinkedFunctions, descriptor.meshPreloadedLibraries);
+    return copyKey(meshKey(descriptor, (AdrenoFunctionVariant *)next), libraries, size);
+}
+- (void)freeMeshFunctionKey:(void *)key meshKeySize:(NSUInteger)size { free(key); }
+
 - (void *)computeFunctionKeyWithComputePipelineDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                   options:(NSUInteger)options
                                                   keySize:(NSUInteger *)size {
@@ -201,6 +240,12 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 - (MTLFunctionVariant *)newFragmentVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
     return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
 }
+- (MTLFunctionVariant *)newObjectVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
+    return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
+}
+- (MTLFunctionVariant *)newMeshVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
+    return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
+}
 - (MTLFunctionVariant *)newComputeVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
     return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
 }
@@ -209,12 +254,69 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                 vertexVariant:(AdrenoFunctionVariant *)vertex
                                               fragmentVariant:(AdrenoFunctionVariant *)fragment
                                                  errorMessage:(NSString *__autoreleasing *)message {
-    return [[AdrenoRenderPipeline alloc] initWithDevice:self descriptor:descriptor vertex:vertex fragment:fragment error:message];
+    return [[AdrenoRenderPipeline alloc] initWithDevice:self descriptor:descriptor object:nil vertex:vertex fragment:fragment error:message];
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                objectVariant:(AdrenoFunctionVariant *)object
+                                                  meshVariant:(AdrenoFunctionVariant *)mesh
+                                              fragmentVariant:(AdrenoFunctionVariant *)fragment
+                                                 errorMessage:(NSString *__autoreleasing *)message {
+    return [[AdrenoRenderPipeline alloc] initWithDevice:self descriptor:descriptor object:object vertex:mesh fragment:fragment error:message];
 }
 - (id<MTLComputePipelineState>)newComputePipelineWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                         variant:(AdrenoFunctionVariant *)kernel
                                                    errorMessage:(NSString *__autoreleasing *)message {
     return [[AdrenoComputePipeline alloc] initWithDevice:self descriptor:descriptor kernel:kernel error:message];
+}
+
+@end
+
+// Metal makes an ordinary descriptor of a mesh pipeline's, and leaves two numbers out that only DESCRIPTOR has.
+static void (^completionOf(MTLMeshRenderPipelineDescriptor *descriptor))(id<MTLRenderPipelineState>) {
+    const uint32_t payloadBytes = uint32_t(descriptor.payloadMemoryLength);
+    const NSUInteger mostLaunched = descriptor.maxTotalThreadgroupsPerMeshGrid;
+    return ^(id<MTLRenderPipelineState> state) {
+        AdrenoRenderPipeline *pipeline = (AdrenoRenderPipeline *)state;
+        if (!pipeline) return;
+        pipeline->_payloadBytes = std::max(pipeline->_payloadBytes, payloadBytes);
+        pipeline->_mostLaunched = mostLaunched;
+    };
+}
+
+@interface AdrenoDevice (MeshPipelines)
+@end
+
+@implementation AdrenoDevice (MeshPipelines)
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
+                                                               options:(MTLPipelineOption)options
+                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
+                                                                 error:(NSError **)error {
+    id<MTLRenderPipelineState> state = [super newRenderPipelineStateWithMeshDescriptor:descriptor options:options reflection:reflection error:error];
+    completionOf(descriptor)(state);
+    return state;
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor error:(NSError **)error {
+    return [self newRenderPipelineStateWithMeshDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
+}
+- (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
+                                         options:(MTLPipelineOption)options
+                               completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    const auto complete = completionOf(descriptor);
+    [super newRenderPipelineStateWithMeshDescriptor:descriptor
+                                            options:options
+                                  completionHandler:^(id<MTLRenderPipelineState> state, MTLRenderPipelineReflection *reflection, NSError *error) {
+        complete(state);
+        handler(state, reflection, error);
+    }];
+}
+- (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
+                               completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
+    const auto complete = completionOf(descriptor);
+    [super newRenderPipelineStateWithMeshDescriptor:descriptor completionHandler:^(id<MTLRenderPipelineState> state, NSError *error) {
+        complete(state);
+        handler(state, error);
+    }];
 }
 
 @end
