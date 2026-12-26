@@ -15,17 +15,22 @@ namespace {
 unsigned memberCount(llvm::Type *type) { return type->isStructTy() ? type->getStructNumElements() : type->getArrayNumElements(); }
 llvm::Type *memberType(llvm::Type *type, unsigned i) { return type->isStructTy() ? type->getStructElementType(i) : type->getArrayElementType(); }
 
-// An integer of a width NIR lacks is held in the next one, with the bits above it zero. Few instructions leave them so.
-bool hasOddWidth(llvm::Type *type) {
+// An integer of a width NIR lacks is held in the next one, with the bits above it zero.
+unsigned oddWidth(llvm::Type *type) {
     auto *integer = dyn_cast<llvm::IntegerType>(type->getScalarType());
-    return integer && heldBits(integer->getBitWidth()) != integer->getBitWidth();
+    return integer && heldBits(integer->getBitWidth()) != integer->getBitWidth() ? integer->getBitWidth() : 0;
 }
-bool leavesOddWidths(const llvm::Instruction &i) {
+bool takesOddWidths(const llvm::Instruction &i) {
     using I = llvm::Instruction;
-    static constexpr unsigned those[] = {I::Trunc, I::ZExt, I::UIToFP, I::And, I::Or, I::Xor, I::LShr, I::UDiv, I::URem, I::Select, I::Freeze};
     if (auto *call = dyn_cast<llvm::CallInst>(&i)) return call->getIntrinsicID() == llvm::Intrinsic::bitreverse;
+    static constexpr unsigned others[] = {I::ICmp, I::Trunc, I::ZExt, I::SExt, I::UIToFP, I::SIToFP, I::Select, I::Freeze, I::ExtractElement, I::InsertElement, I::ShuffleVector};
+    return i.isBinaryOp() || llvm::is_contained(others, i.getOpcode());
+}
+bool readsSigns(const llvm::Instruction &i) {
+    using I = llvm::Instruction;
+    static constexpr unsigned those[] = {I::SExt, I::SIToFP, I::AShr, I::SDiv, I::SRem};
     auto *compare = dyn_cast<llvm::ICmpInst>(&i);
-    return compare ? !compare->isSigned() : llvm::is_contained(those, i.getOpcode());
+    return compare ? compare->isSigned() : llvm::is_contained(those, i.getOpcode());
 }
 
 uint32_t mathControl(const llvm::Instruction &instruction) {
@@ -348,9 +353,8 @@ Value Translator::select(nir_def *condition, const Value &x, const Value &y, llv
     return v;
 }
 
-nir_def *Translator::compare(const llvm::CmpInst &i) {
+nir_def *Translator::compare(const llvm::CmpInst &i, nir_def *x, nir_def *y) {
     using C = llvm::CmpInst;
-    nir_def *x = def(i.getOperand(0)), *y = def(i.getOperand(1));
     if (x->bit_size != y->bit_size) {                  // pointers to different memory: only null compares
         x = nir_u2u64(&b, x);
         y = nir_u2u64(&b, y);
@@ -388,14 +392,25 @@ nir_def *Translator::compare(const llvm::CmpInst &i) {
 }
 
 Value Translator::instruction(const llvm::Instruction &i) {
-    using I = llvm::Instruction;
-    auto x = [&](unsigned n) { return def(i.getOperand(n)); };
     auto *t = i.getType();
     if (t->isSized()) type(t);                         // refuses what NIR has no values of
-    const unsigned bits = t->isPtrOrPtrVectorTy() ? 0 : heldBits(t->getScalarSizeInBits());
-    const bool odd = hasOddWidth(t);
-    if ((odd || llvm::any_of(i.operand_values(), [](const llvm::Value *v) { return hasOddWidth(v->getType()); })) && !leavesOddWidths(i))
+    const unsigned odd = oddWidth(t);
+    if ((odd || llvm::any_of(i.operand_values(), [](const llvm::Value *v) { return oddWidth(v->getType()); })) && !takesOddWidths(i))
         throw Refusal(std::string("The instruction ") + i.getOpcodeName() + " is not supported for integers of other widths than 1, 8, 16, 32 and 64 bits");
+    Value v = emit(i);
+    if (odd) v.def = nir_iand_imm(&b, v.def, llvm::maskTrailingOnes<uint64_t>(odd));
+    return v;
+}
+
+Value Translator::emit(const llvm::Instruction &i) {
+    using I = llvm::Instruction;
+    auto x = [&](unsigned n) {
+        nir_def *operand = def(i.getOperand(n));
+        const unsigned odd = readsSigns(i) ? oddWidth(i.getOperand(n)->getType()) : 0, above = odd ? operand->bit_size - odd : 0;
+        return above ? nir_ishr_imm(&b, nir_ishl_imm(&b, operand, above), above) : operand;
+    };
+    auto *t = i.getType();
+    const unsigned bits = t->isPtrOrPtrVectorTy() ? 0 : heldBits(t->getScalarSizeInBits());
     if (auto *c = dyn_cast<llvm::CallInst>(&i)) return invoke(*c);
     switch (i.getOpcode()) {
     case I::FAdd: return {nir_fadd(&b, x(0), x(1))};
@@ -417,11 +432,11 @@ Value Translator::instruction(const llvm::Instruction &i) {
     case I::And: return {nir_iand(&b, x(0), x(1))};
     case I::Or: return {nir_ior(&b, x(0), x(1))};
     case I::Xor: return {nir_ixor(&b, x(0), x(1))};
-    case I::ICmp: case I::FCmp: return {compare(cast<llvm::CmpInst>(i))};
+    case I::ICmp: case I::FCmp: return {compare(cast<llvm::CmpInst>(i), x(0), x(1))};
     case I::Select: return select(x(0), get(i.getOperand(1)), get(i.getOperand(2)), i.getType());
     case I::Trunc:
         if (bits == 1) return {nir_ine_imm(&b, nir_iand_imm(&b, x(0), 1), 0)};
-        return {odd ? nir_iand_imm(&b, nir_u2uN(&b, x(0), bits), llvm::maskTrailingOnes<uint64_t>(t->getScalarSizeInBits())) : nir_u2uN(&b, x(0), bits)};
+        return {nir_u2uN(&b, x(0), bits)};
     case I::ZExt: return {convertNumber(&b, x(0), 'u', 'u', bits)};
     case I::SExt: return {convertNumber(&b, x(0), 's', 's', bits)};
     case I::FPTrunc: case I::FPExt: return {convertFloat(&b, x(0), i.getOperand(0)->getType(), t)};

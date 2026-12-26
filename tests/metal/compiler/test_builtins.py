@@ -256,8 +256,23 @@ after:
 %small = phi i2 [ -1, %start ], [ 0, %one ], [ 1, %minus ]
 %r0 = zext i2 %small to i32""", ['i32'], ['i32', 'i32'], [values])
         self.assertEqual([[{1: 0, 2: 1}.get(v & 3, 3) for v in values], [(~v & 31) >> 2 for v in values]], got)
-        with self.assertRaisesRegex(lab.Refused, 'The instruction add .* widths'):
-            self.evaluate('%a = trunc i32 %x0 to i5\n%b = add i5 %a, 1\n%r0 = zext i5 %b to i32', ['i32'], ['i32'], [[1]])
+        with self.assertRaisesRegex(lab.Refused, 'The instruction bitcast .* widths'):
+            self.evaluate('%a = trunc i32 %x0 to i24\n%b = bitcast i24 %a to <3 x i8>\n%c = extractelement <3 x i8> %b, i32 0\n%r0 = zext i8 %c to i32', ['i32'], ['i32'], [[1]])
+
+    def test_arithmetic_of_other_widths(self):
+        pairs = [(a, b) for a in (0, 1, 7, 100, 0x7fffff, 0x800000, 0xfffffe, 0x123456) for b in (1, 3, 8, 17, 0x7ffffe, 0x800001, 0xffffff)]
+        signed = lambda v: v - (v >> 23 << 24)
+        quotient = lambda a, b: abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+        cases = {'add': lambda a, b: a + b, 'sub': lambda a, b: a - b, 'mul': lambda a, b: a * b, 'udiv': lambda a, b: a // b, 'urem': lambda a, b: a % b,
+                 'sdiv': lambda a, b: quotient(signed(a), signed(b)), 'srem': lambda a, b: signed(a) - quotient(signed(a), signed(b)) * signed(b),
+                 'shl': lambda a, b: a << b % 24, 'ashr': lambda a, b: signed(a) >> b % 24}
+        for name, result in cases.items():
+            with self.subTest(name):
+                amount = '%n = urem i24 %q, 24' if name in ('shl', 'ashr') else '%n = or i24 %q, 0'
+                got = self.evaluate(f'%p = trunc i32 %x0 to i24\n%q = trunc i32 %x1 to i24\n{amount}\n%v = {name} i24 %p, %n\n%r0 = zext i24 %v to i32\n%r1 = sext i24 %v to i32\n%less = icmp slt i24 %v, %q\n%r2 = zext i1 %less to i32',
+                                    ['i32', 'i32'], ['i32'] * 3, list(zip(*pairs)))
+                want = [result(a, b) & 0xffffff for a, b in pairs]
+                self.assertEqual([want, [signed(w) for w in want], [int(signed(w) < signed(b)) for w, (_, b) in zip(want, pairs)]], got)
 
     def test_types_without_a_register(self):
         """Those that LLVM's own passes make of others, each cast from one that there is and back."""
