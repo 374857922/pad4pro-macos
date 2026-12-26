@@ -405,6 +405,16 @@ call void @air.atomic.fence(i32 %r0, i32 4, i32 1)""", [I], [I], [[1, 2, 3, 4]],
                              'declare void @air.wg.barrier(i32, i32)\ndeclare i2 @llvm.bitreverse.i2(i2)\ndeclare void @air.atomic.fence(i32, i32, i32)')
         self.assertEqual([2, 1, 3, 0], got)
 
+    def test_barrier_scopes(self):
+        """A barrier wider than a threadgroup also empties the cache of the thread's core, which is one more instruction."""
+        def size(function, operands, scope):
+            barrier = f'call void @air.{function}({"i32 1, " * operands}i32 {scope})\n'
+            body = ''.join(f'store volatile i32 {n}, ptr addrspace(1) %p1\n{barrier}' for n in range(64)) + '%r0 = add i32 %x0, 0'
+            return lab.compile(air.assemble(air.kernel(body, [I], [I], f'declare void @air.{function}({"i32, " * operands}i32)')), lab.COMPUTE)[1].codeBytes[0]
+        for function, operands in (('wg.barrier', 1), ('wg.barrier', 2), ('simdgroup.barrier', 2), ('atomic.fence', 2)):
+            with self.subTest(function, operands=operands):
+                self.assertGreater(min(size(function, operands, scope) for scope in (2, 3, 5)), max(size(function, operands, scope) for scope in (0, 1, 4)))
+
     def test_inline_assembly(self):
         """Chromium has an empty statement in each of its loops."""
         loop = """br label %start
