@@ -73,7 +73,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (NSUInteger)maxBufferLength { return _gpu->limits.maxBufferBytes; }
 - (NSUInteger)maxThreadgroupMemoryLength { return threadgroupMemory; }
 - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(shader::mostThreads, shader::mostThreads, shader::mostThreads); }
-- (NSUInteger)gpuCoreCount { return 3; }               // shader processors; MPS has no device without a count
+- (NSUInteger)gpuCoreCount { return 6; }               // shader processors, as Sm8750Gpu.json has them. MPS has no device without a count
 
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
 - (BOOL)supportsSampleCount:(NSUInteger)count { return [self supportsTextureSampleCount:count]; }
