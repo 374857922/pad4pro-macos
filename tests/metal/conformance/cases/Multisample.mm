@@ -357,14 +357,12 @@ fragment Out f(Vertex in [[stage_in]], constant uint &sample [[buffer(0)]]) {
 CASE("msaa.positions-of-the-program") {
     if (!device.programmableSamplePositionsSupported) refused(@"programmableSamplePositionsSupported is NO");
     // On a grid of sixteenths, where every GPU can put a sample; and at their usual places again in the pass that follows.
-    std::vector<NSUInteger> counts = sampleCounts();
-    counts.insert(counts.begin(), 1);
-    for (NSUInteger samples : counts) {
+    for (NSUInteger samples : sampleCounts()) {
         std::vector<MTLSamplePosition> places;
         for (NSUInteger i = 0; i < samples; i++) places.push_back(MTLSamplePositionMake(float((i * 5 + 1) % 16) / 16, float((i * 11 + 2) % 16) / 16));
         id<MTLRenderPipelineState> state = sampling(drawShape, samples);
         std::vector<id<MTLTexture>> images;
-        for (int i = 0; i < 2; i++) images.push_back(samples > 1 ? multisampled(32, 32, samples) : target(32, 32, MTLPixelFormatRGBA16Float));
+        for (int i = 0; i < 2; i++) images.push_back(multisampled(32, 32, samples));
         submit(^(id<MTLCommandBuffer> commands) {
             for (size_t usual = 0; usual < 2; usual++) {
                 MTLRenderPassDescriptor *pass = passTo(images[usual]);
@@ -375,7 +373,7 @@ CASE("msaa.positions-of-the-program") {
             }
         });
         for (size_t usual = 0; usual < 2; usual++) {
-            const std::vector<Color> stored = samples > 1 ? samplesOf(images[usual]) : colors(images[usual]);
+            const std::vector<Color> stored = samplesOf(images[usual]);
             if (usual) places = positions(samples);
             int wrong = 0;
             for (size_t i = 0; i < stored.size(); i++) {

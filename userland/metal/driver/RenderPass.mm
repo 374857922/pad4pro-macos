@@ -140,8 +140,10 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     _height = uint32_t(descriptor.renderTargetHeight ? std::min(height, descriptor.renderTargetHeight) : height);
     _layers = uint32_t(std::max<NSUInteger>(descriptor.renderTargetArrayLength, 1));
     _samples = VkSampleCountFlagBits(std::max<NSUInteger>(attached ? samples : descriptor.defaultRasterSampleCount, 1));
-    const NSUInteger positions = [descriptor getSamplePositions:_positions count:std::size(_positions)];
+    // Metal takes no other count here than 0 and the one the program set.
+    const NSUInteger positions = [descriptor getSamplePositions:nil count:0];
     if (positions && positions != _samples) return [NSString stringWithFormat:@"%lu positions for %u samples", positions, _samples];
+    if (positions) [descriptor getSamplePositions:_positions count:positions];
     _hasPositions = positions;
     _visibility = (AdrenoBuffer *)descriptor.visibilityResultBuffer;
     _accumulates = descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate;
