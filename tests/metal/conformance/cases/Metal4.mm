@@ -386,7 +386,16 @@ CASE("metal4.feedback") {
         }
         [asked commit:three.data() count:3 options:options];
     }
-    require(!dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)), @"only %d of 100 calls came", calls);
+    dispatch_group_enter(group);
+    MTL4CommitOptions *nothing = [MTL4CommitOptions new];
+    [nothing addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        if (feedback.error) mismatch(@"a commit of nothing fails: %@", feedback.error);
+        if (calls++ != 100) mismatch(@"a commit of nothing is told out of order");
+        dispatch_group_leave(group);
+    }];
+    const id<MTL4CommandBuffer> none[1] = {};
+    [asked commit:none count:0 options:nothing];
+    require(!dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)), @"only %d of 101 calls came", calls);
 }
 
 CASE("metal4.pass-in-parts") {
