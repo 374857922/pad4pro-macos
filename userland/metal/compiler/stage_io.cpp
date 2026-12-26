@@ -414,18 +414,30 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
 
 // ---- inputs
 
-// Interpolated and fetched values are 32 bits wide between the stages, whatever the function declares.
-nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *item) {
-    auto *g = type(t);
-    const bool isFloat = t->isFPOrFPVectorTy();
-    auto *v = nir_variable_create(shader, nir_var_shader_in, vector(isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, glsl_get_vector_elements(g)), "in");
+nir_variable *Translator::inputVariable(unsigned location, bool isFloat, unsigned components, const Item *item) {
+    auto *v = nir_variable_create(shader, nir_var_shader_in, vector(isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, components), "in");
     v->data.location = location;
     if (entry.stage == shader::Stage::Fragment) {
         v->data.interpolation = !isFloat || !item || item->has("flat") ? INTERP_MODE_FLAT : item->has("no_perspective") ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH;
         v->data.centroid = item && item->has("centroid");
         v->data.sample = item && item->has("sample");
     }
-    return fit(nir_load_var(&b, v), t);
+    return v;
+}
+
+// Interpolated and fetched values are 32 bits wide between the stages, whatever the function declares.
+nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *item) {
+    return fit(nir_load_var(&b, inputVariable(location, t->isFPOrFPVectorTy(), glsl_get_vector_elements(type(t)), item)), t);
+}
+
+nir_def *Translator::interpolate(nir_def *interpolant, unsigned components, bool perspective, llvm::function_ref<nir_def *(nir_deref_instr *)> at) {
+    nir_def *value = nir_imm_zero(&b, components, 32);
+    for (unsigned i = 0; i < interpolants.size(); ++i) {
+        nir_variable *v = interpolants[i];
+        if (glsl_get_vector_elements(v->type) != components || (v->data.interpolation == INTERP_MODE_SMOOTH) != perspective) continue;
+        value = nir_bcsel(&b, nir_ieq_imm(&b, interpolant, i), at(nir_build_deref_var(&b, v)), value);
+    }
+    return value;
 }
 
 // The service numbers what connects the two stages. Where it does not, the fragment function does, and the vertex function follows.
@@ -524,6 +536,11 @@ Value Translator::argument(const Input &input) {
     if (kind == "fragment_input") {
         auto slot = varying(input);
         if (!slot) throw Refusal("The fragment input " + input.name() + " has no location");
+        if (input.has("interpolation_function")) {
+            const auto type = input.text("arg_type_name");                  // float, half2 and so on
+            interpolants.push_back(inputVariable(VARYING_SLOT_VAR0 + *slot, true, type.empty() || !isdigit(type.back()) ? 1 : type.back() - '0', &input));
+            return {nir_imm_int64(&b, interpolants.size() - 1)};
+        }
         return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
     }
     if (kind == "payload") {

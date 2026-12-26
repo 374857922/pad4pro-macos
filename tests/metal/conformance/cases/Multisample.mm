@@ -386,3 +386,66 @@ CASE("msaa.positions-of-the-program") {
         }
     }
 }
+
+// A function that asks where in the pixel to interpolate, first with the samples where the pass puts them, then at their usual places.
+CASE("msaa.interpolants") {
+    if (!device.supportsPullModelInterpolation) refused(@"supportsPullModelInterpolation is NO");
+    static constexpr std::array<double, 3> w = {1, 3, 2}, value = {10, 20, 50}, even = {1, 1, 1};
+    for (NSUInteger samples : sampleCounts()) {
+        id<MTLRenderPipelineState> state = sampling(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float curved, straight;
+};
+struct In {
+    float4 position [[position]];
+    interpolant<float, interpolation::perspective> curved;
+    interpolant<float, interpolation::no_perspective> straight;
+};
+vertex Out v(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]]) {
+    float4 corner = corners[id];
+    return {place(corner.xy, 32, 0.5, corner.z), corner.w, corner.w};
+}
+fragment float4 f(In in [[stage_in]], uint sample [[sample_id]]) {
+    uint other = (sample + 1) % get_num_samples();
+    float2 where = get_sample_position(other);
+    float moved = 0;
+    if (uint(in.position.x) % 2) moved = in.curved.interpolate_at_offset(where);     // where half of each quad does not come
+    return float4(in.curved.interpolate_at_sample(other), in.straight.interpolate_at_sample(other), moved, where.x * 16 + where.y * 256);
+}
+)metal", samples);
+        std::vector<Color> corners;
+        for (size_t i = 0; i < 3; i++) corners.push_back({float(shape[i].x), float(shape[i].y), float(w[i]), float(value[i])});
+        for (bool usual : {false, true}) {
+            std::vector<MTLSamplePosition> places = positions(samples);
+            id<MTLTexture> image = multisampled(32, 32, samples);
+            MTLRenderPassDescriptor *pass = passTo(image);
+            if (!usual) {
+                if (!device.programmableSamplePositionsSupported) continue;
+                for (NSUInteger i = 0; i < samples; i++) places[i] = MTLSamplePositionMake(float((i * 5 + 1) % 16) / 16, float((i * 11 + 2) % 16) / 16);
+                [pass setSamplePositions:places.data() count:samples];
+            }
+            render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+                [encoder setRenderPipelineState:state];
+                [encoder setVertexBytes:corners.data() length:corners.size() * sizeof(Color) atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            });
+            const std::vector<Color> stored = samplesOf(image);
+            int wrong = 0;
+            NSString *first;
+            for (size_t i = 0; i < stored.size(); i++) {
+                const size_t sample = i % samples, x = i / samples % 32, y = i / samples / 32;
+                const MTLSamplePosition here = places[sample], other = places[(sample + 1) % samples];
+                Color want = {0, 0, 0, 0};
+                if (covers(shape, {x + double(here.x), y + double(here.y)})) {
+                    const expect::Position there = {x + double(other.x), y + double(other.y)};
+                    const float curved = float(interpolate(shape, w, value, there));
+                    want = {curved, float(interpolate(shape, even, value, there)), x % 2 ? curved : 0, other.x * 16 + other.y * 256};
+                }
+                if (!near(stored[i], want, 0.06f) && !wrong++)
+                    first = [NSString stringWithFormat:@"sample %zu at %zu, %zu has %@, not %@", sample, x, y, text(stored[i]), text(want)];
+            }
+            expect(!wrong, @"%lux, %s positions: %d of %zu samples are wrong, %@", samples, usual ? "usual" : "the program's", wrong, stored.size(), first);
+        }
+    }
+}

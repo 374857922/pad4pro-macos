@@ -41,3 +41,4 @@
 0039-vulkan-bvh-Take-positions-in-the-packed-formats-that.patch
 0040-tu-Let-ray-queries-go-through-instances-of-instances.patch
 0041-tu-Keep-LRZ-from-images-with-sparse-residency.patch
+0042-ir3-Take-the-derivatives-for-at_offset-where-all-of-.patch

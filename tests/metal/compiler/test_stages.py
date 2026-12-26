@@ -163,6 +163,58 @@ ret <4 x float> %s''', [('<2 x i32> %b', named(2, 'flat')), ('float %a', named(0
         draw(vertex, shade, [target])
         self.assertEqual({(-2.0, 3.0, 1.0, 4.0)}, set(target.pixels()))
 
+    def test_interpolants(self):
+        """At each place in the pixel, corrected for the vertices' w or not; also one that the function chooses for each pixel."""
+        weights, ends = (1.0, 2.0, 4.0), ((0.0, 8.0, 2.0), (1.0, -3.0, 5.0), (4.0, 0.5, 32.0), (-7.0, 6.0, 0.0))      # of a.x, a.y, b and c
+        vertex = VERTEX.format(types='<4 x float>, <2 x float>, float, half', parameters='',
+                               outputs=', !{!"air.vertex_output", !"a", !"air.location", i32 0}, !{!"air.vertex_output", !"b", !"air.location", i32 1}, '
+                                       '!{!"air.vertex_output", !"c", !"air.location", i32 2}',
+                               body='\n'.join([f'''%n{i} = select i1 %one, float {v[1]}, float {v[0]}
+%v{i} = select i1 %two, float {v[2]}, float %n{i}''' for i, v in enumerate((*ends, weights))] + ['''%w0 = insertelement <4 x float> undef, float %v4, i32 0
+%w = shufflevector <4 x float> %w0, <4 x float> undef, <4 x i32> zeroinitializer
+%half = fmul <4 x float> %p, <float 0.5, float 0.5, float 1.0, float 1.0>
+%moved = fadd <4 x float> %half, <float -0.5, float -0.5, float 0.0, float 0.0>
+%q = fmul <4 x float> %moved, %w
+%a0 = insertelement <2 x float> undef, float %v0, i32 0
+%a = insertelement <2 x float> %a0, float %v1, i32 1
+%c = fptrunc float %v3 to half
+%s0 = insertvalue <{ <4 x float>, <2 x float>, float, half }> undef, <4 x float> %q, 0
+%s1 = insertvalue <{ <4 x float>, <2 x float>, float, half }> %s0, <2 x float> %a, 1
+%s2 = insertvalue <{ <4 x float>, <2 x float>, float, half }> %s1, float %v2, 2
+%s3 = insertvalue <{ <4 x float>, <2 x float>, float, half }> %s2, half %c, 3
+ret <{ <4 x float>, <2 x float>, float, half }> %s3''']))
+        interpolant = lambda name, t, how, location: (f'ptr addrspace(1) %{name}', f'!"air.fragment_input", !"{name}", !"air.interpolation_function", !"air.{how}", !"air.location", i32 {location}, '
+                                                                                   f'!"air.arg_type_name", !"{t}", !"air.arg_name", !"{name}"')
+        for where, more, given, at in (('center', '', '', (.5, .5)), ('centroid', '', '', (.5, .5)), ('sample', ', i32', ', i32 0', (.5, .5)),
+                                       ('offset', ', <2 x float>', ', <2 x float> <float 0.25, float 0.9375>', (.25, .9375))):
+            shade = fragment(f'''%a2 = call <2 x float> @air.interpolate_{where}_perspective.v2f32(ptr addrspace(1) %a{given})
+%x = extractelement <4 x float> %position, i32 0
+%odd0 = frem float %x, 2.0
+%odd = fcmp ogt float %odd0, 1.0
+%either = select i1 %odd, ptr addrspace(1) %b, ptr addrspace(1) %c
+%d = call float @far(ptr addrspace(1) %either)
+%r0 = shufflevector <2 x float> %a2, <2 x float> undef, <4 x i32> <i32 0, i32 1, i32 0, i32 0>
+%r = insertelement <4 x float> %r0, float %d, i32 2
+ret <4 x float> %r''', [('<4 x float> %position', '!"air.position"'), interpolant('a', 'float2', 'perspective', 0), interpolant('b', 'float', 'no_perspective', 1),
+                          interpolant('c', 'half', 'no_perspective', 2)], declarations=f'''define internal float @far(ptr addrspace(1) %which) noinline {{
+%r = call float @air.interpolate_{where}_no_perspective.f32(ptr addrspace(1) %which{given})
+ret float %r
+}}
+declare <2 x float> @air.interpolate_{where}_perspective.v2f32(ptr addrspace(1){more})
+declare float @air.interpolate_{where}_no_perspective.f32(ptr addrspace(1){more})''')
+            target = Target(lab.Heap())
+            draw(vertex, shade, [target])
+            for n, pixel in enumerate(target.pixels()):
+                if n % SIZE >= n // SIZE: continue                          # the triangle's corners are three of the target's
+                x, y = (n % SIZE + at[0]) / SIZE, 1 - (n // SIZE + at[1]) / SIZE
+                shares = (1 - x - y, x, y)
+                corrected = [s / w for s, w in zip(shares, weights)]
+                flat = [sum(s * v for s, v in zip(shares, values)) for values in ends]
+                deep = [sum(s * v for s, v in zip(corrected, values)) / sum(corrected) for values in ends]
+                with self.subTest(where, pixel=n):
+                    for want, got in zip((deep[0], deep[1], flat[2 if n % SIZE % 2 else 3]), pixel):
+                        self.assertAlmostEqual(want, got, 3)
+
     def test_an_input_nothing_connects_is_refused(self):
         shade = fragment('ret <4 x float> %a', [('<4 x float> %a', varying(0, -1) + ', !"air.arg_name", !"tint"')])
         with self.assertRaisesRegex(lab.Refused, 'tint has no location'):

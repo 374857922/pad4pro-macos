@@ -104,6 +104,8 @@ uint pack_float_to_unorm4x8(float4);
 float4 unpack_unorm4x8_to_float(uint);
 float2 unpack_snorm2x16_to_float(uint);
 void discard_fragment();
+uint get_num_samples();
+float2 get_sample_position(uint);
 
 struct simd_vote { enum vote_t : ulong {}; explicit operator vote_t() const; bool all() const; bool any() const; };
 simd_vote simd_active_threads_mask();
@@ -229,6 +231,8 @@ template <class T, access a = access::read> struct texture_buffer {
 enum class interpolation { perspective, no_perspective };
 template <class T, interpolation> struct interpolant {
     T interpolate_at_center() const;
+    T interpolate_at_centroid() const;
+    T interpolate_at_sample(uint) const;
     T interpolate_at_offset(float2) const;
 };
 

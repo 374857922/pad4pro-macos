@@ -466,6 +466,23 @@ Value isZero(const Call &c) { return {nir_ieq_imm(c.b(), c.def(0), 0)}; }
 Value isNullTexture(const Call &c) { return {nir_ieq_imm(c.b(), c.t.heapSlot(c.operand(0)), 0)}; }
 Value discard(const Call &c) { return nir_demote(c.b()), Value{}; }
 
+// interpolate_<center, centroid, offset or sample>_<perspective or no_perspective>. Metal's offsets start at the pixel's corner, NIR's at
+// its centre.
+Value interpolate(const Call &c) {
+    auto *b = c.b();
+    auto *t = c.call.getType();
+    const auto [where, how] = c.name.drop_front(strlen("interpolate_")).split('_');
+    const unsigned n = t->isVectorTy() ? llvm::cast<llvm::FixedVectorType>(t)->getNumElements() : 1;
+    nir_def *point = c.count() > 1 ? c.def(1) : nullptr;
+    if (where == "offset") point = nir_fadd_imm(b, point, -0.5);
+    return {c.t.fit(c.t.interpolate(c.def(0), n, how.starts_with("perspective"), [&](nir_deref_instr *input) {
+        if (where == "centroid") return nir_interp_deref_at_centroid(b, n, 32, &input->def);
+        if (where == "sample") return nir_interp_deref_at_sample(b, n, 32, &input->def, point);
+        if (where == "offset") return nir_interp_deref_at_offset(b, n, 32, &input->def, point);
+        return nir_load_deref(b, input);
+    }), t)};
+}
+
 Value reverseBits(const Call &c) {
     nir_def *x = c.def(0);
     return {nir_ushr_imm(c.b(), reversed(c.b(), x), x->bit_size - c.call.getType()->getScalarSizeInBits())};      // LLVM swaps two flags as an i2
@@ -676,6 +693,8 @@ const std::unordered_map<std::string_view, Emit> &table() {
         // fragments
         {"discard_fragment", discard}, {"get_num_samples", [](const Call &c) -> Value { return {c.t.fit(nir_imm_int(c.b(), std::max<unsigned>(c.t.key.samples, 1)), c.call.getType())}; }},
 
+        {"get_sample_position", A(nir_load_sample_pos_from_id(b, 32, x[0]))},
+
         // attributes read through program-scope variables
         {"get_global_id", S("thread_position_in_grid")}, {"get_local_id", S("thread_position_in_threadgroup")}, {"get_group_id", S("threadgroup_position_in_grid")},
         {"get_local_size", S("threads_per_threadgroup")}, {"get_global_size", S("threads_per_grid")}, {"get_num_groups", S("threadgroups_per_grid")},
@@ -700,7 +719,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 constexpr std::pair<const char *, Emit> prefixes[] = {
     {"convert.", convert}, {"atomic.", atomic}, {"load.device_coherent", coherentLoad}, {"load.system_coherent", coherentLoad}, {"store.device_coherent", coherentStore},
     {"store.system_coherent", coherentStore}, {"get_null_texture", zeroOf}, {"get_null_depth", zeroOf}, {"is_null_texture", isNullTexture}, {"is_null_depth", isNullTexture},
-    {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"gather_", emitTexture},
+    {"interpolate_", interpolate}, {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"gather_", emitTexture},
     {"atomic_", emitTexture}, {"calculate_", emitTexture}, {"get_width_", emitTexture}, {"get_height_", emitTexture}, {"get_depth_", emitTexture},
     {"get_array_size_", emitTexture}, {"get_num_mip_levels_", emitTexture}, {"get_num_samples_", emitTexture}, {"get_descriptor_size_tensor", emitTensor},
     {"get_unique_identifier_global_tensor", emitTensor}, {"get_extent_", emitTensor}, {"get_stride_", emitTensor}, {"get_data_pointer_", emitTensor},

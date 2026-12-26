@@ -116,6 +116,7 @@ public:
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
+    nir_def *interpolate(nir_def *interpolant, unsigned components, bool perspective, llvm::function_ref<nir_def *(nir_deref_instr *)> at);
     void when(nir_def *condition, llvm::function_ref<void()> then);
     void repeat(nir_def *count, llvm::function_ref<void(nir_def *)>);
     void repeatWhile(llvm::function_ref<nir_def *()> condition, llvm::function_ref<void()> body);
@@ -182,6 +183,7 @@ private:
     nir_def *added(nir_def *base, uint32_t offset);    // what a command adds to a first vertex or instance, from that push constant
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
+    nir_variable *inputVariable(unsigned location, bool isFloat, unsigned components, const Item *);
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
     void keepFree(unsigned first, const char *what);
     nir_def *meshPrimitive();
@@ -207,6 +209,7 @@ private:
     const llvm::Module &module;
     nir_shader *shader = nullptr;
     nir_variable *patch = nullptr;
+    std::vector<nir_variable *> interpolants;          // the value of an interpolant<T> is its place here, for a program may choose one
     nir_function_impl *impl = nullptr;
     Frame *frame = nullptr;
     std::vector<const llvm::Function *> calls;         // the functions being inlined
