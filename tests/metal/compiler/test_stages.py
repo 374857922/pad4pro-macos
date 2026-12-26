@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """What connects stages with each other and with a draw: varyings, attachments, patches, linked functions."""
 import math
+import os
+from pathlib import Path
 import struct
+import subprocess
+import sys
 import unittest
 
 import air
@@ -320,6 +324,19 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         first, second = ([v[0] for v in air.unpack('<4 x float>', o.bytes())] for o in out)
         self.assertEqual([1000 * (n >> 6) + (n & 63) for n in range(384)], first)
         self.assertEqual([1000 * (n >> 6) + 100 + (n >> 4 & 3) * 4 + (n >> 1 & 3) for n in range(384)], second)
+
+    def test_a_wave_loads_its_handles_once(self):
+        """Where every thread would, each texture and sampler costs every wave a trip to memory. The compiler of the GPU tells where it put the load."""
+        source = air.kernel("""%x = insertelement <2 x i32> zeroinitializer, i32 %i, i32 0
+%t0 = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> %x, i32 0, i32 1)
+%v = extractvalue { <4 x float>, i8 } %t0, 0
+%r0 = extractelement <4 x float> %v, i32 0""", [], ['float'], 'declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                            extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')])
+        run = subprocess.run([sys.executable, '-c', 'import air, lab, sys; lab.compile(air.assemble(sys.stdin.read()), lab.COMPUTE)'], input=source, text=True,
+                             env={**os.environ, 'IR3_SHADER_DEBUG': 'cs'}, cwd=Path(__file__).parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+        preamble, body = run.stdout.split('Native code')[0].split('@preamble_end_ir3')
+        self.assertIn('@load_global_offset', preamble)
+        self.assertNotIn('@load_global_offset', body)
 
     def test_a_read_goes_no_further_than_the_edge(self):
         """Only with a sampler that says clamp_to_edge, after the offset, and at the level's own size. Without one it finds zero outside."""
