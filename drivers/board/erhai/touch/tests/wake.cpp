@@ -193,5 +193,225 @@ int main()
         assert(m.step(hw, false, false) == kFallbackPollMs && hw.frameReads == 0);
     }
 
+    // Phase 1 display-off double-tap wake tests (toggle, lid close, system sleep, checksum reject,
+    // non-double-tap ID, deduplication, no fake wake success, arm failure fallback, and recovery).
+    struct FakeGestureHw : FakeTouchHw {
+        bool armOk = true;
+        uint8_t armAck = 0x00;
+        bool wakeOk = true;
+        GestureReadResult nextGesture = GestureReadResult::DoubleTap;
+        uint8_t nextGestureId = 30;
+        uint8_t nextGestureCode = 15;
+        unsigned prepareCalls = 0;
+        unsigned armGestureCalls = 0;
+        unsigned disarmGestureCalls = 0;
+        unsigned gestureReads = 0;
+        unsigned wakeCalls = 0;
+        unsigned sleepAcks = 0;
+
+        void onSleep()
+        {
+            FakeTouchHw::onSleep();
+            ++sleepAcks;
+        }
+        void prepareGesture() { ++prepareCalls; }
+        bool armGestureMode(uint8_t &ack)
+        {
+            ++armGestureCalls;
+            ack = armOk ? armAck : 0xff;
+            return armOk;
+        }
+        void disarmGesture()
+        {
+            irqArmed = false;
+            ++disarmGestureCalls;
+        }
+        GestureReadResult readGesture(uint8_t &id, uint8_t &code)
+        {
+            ++gestureReads;
+            id = nextGestureId;
+            code = nextGestureCode;
+            return nextGesture;
+        }
+        bool requestScreenWake()
+        {
+            ++wakeCalls;
+            return wakeOk;
+        }
+    };
+
+    // 7. Default OFF: display off stays Asleep without arming; runtime toggle ON arms GestureArmed
+    //    with zero polling (kAsleepWaitMs); runtime toggle OFF immediately disarms back to Asleep.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+        req.doubleTapEnabled = false;
+
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.armGestureCalls == 0 && !hw.irqArmed);
+
+        // Runtime toggle ON while display is off.
+        req.doubleTapEnabled = true;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && hw.armGestureCalls == 1 && hw.prepareCalls == 1);
+        assert(hw.irqArmed && m.doubleTap.armSuccesses == 1 && m.doubleTap.lastArmAck == 0x00);
+
+        // Idle pass while armed: zero SPI gesture reads, bounded 60 s wait (no polling).
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(hw.gestureReads == 0 && hw.irqArmed);
+
+        // Runtime toggle OFF while display is off: immediately disarms and returns to Asleep.
+        req.doubleTapEnabled = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.disarmGestureCalls == 1 && !hw.irqArmed);
+        assert(m.doubleTap.disarms == 1);
+    }
+
+    // 8. Lid closed/unknown and IRQ-unavailable gating: never arms when lid is closed or IRQ is down;
+    //    closing the lid while GestureArmed immediately disarms.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.doubleTapEnabled = true;
+        req.lidOpen = false;
+        req.irqLive = true;
+
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.armGestureCalls == 0);
+
+        // IRQ unavailable also blocks arming even when lid is open.
+        req.lidOpen = true;
+        req.irqLive = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.armGestureCalls == 0);
+
+        // Open lid + live IRQ arms, then lid close disarms immediately.
+        req.irqLive = true;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && hw.irqArmed);
+
+        req.lidOpen = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.disarmGestureCalls == 1 && !hw.irqArmed);
+    }
+
+    // 9. System sleep while GestureArmed: immediately disarms, transitions to Asleep, acks pending sleep,
+    //    and on resume reloads cascade firmware cleanly back to Active.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.doubleTapEnabled = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed);
+
+        req.systemAsleep = true;
+        const unsigned acksBefore = hw.sleepAcks;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.disarmGestureCalls == 1 && !hw.irqArmed);
+        assert(hw.sleepAcks == acksBefore + 1);
+
+        // System + display wake: full cascade reload back to Active.
+        req.systemAsleep = false;
+        req.displayDark = false;
+        assert(m.stepWithGesture(hw, req) == kActiveIdleWaitMs);
+        assert(m.phase == WakePhase::Active && m.reloads == 1 && hw.irqArmed);
+    }
+
+    // 10. Checksum rejection, non-double-tap ID ignore, wake failure honesty, and deduplication.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.doubleTapEnabled = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed);
+
+        // Bad checksum rejected without waking.
+        hw.pendingEdges = 1;
+        hw.nextGesture = GestureReadResult::BadChecksum;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.doubleTap.gestureIrqs == 1 && m.doubleTap.checksumRejects == 1 && hw.wakeCalls == 0);
+
+        // Non-double-tap gesture ID ignored without waking.
+        hw.pendingEdges = 1;
+        hw.nextGesture = GestureReadResult::OtherId;
+        hw.nextGestureId = 30;
+        hw.nextGestureCode = 14;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.doubleTap.nonDoubleTapIds == 1 && m.doubleTap.lastGestureCode == 14 && hw.wakeCalls == 0);
+
+        // Double-tap when system wake call fails: never fakes success or locks out retry.
+        hw.pendingEdges = 1;
+        hw.nextGesture = GestureReadResult::DoubleTap;
+        hw.nextGestureId = 30;
+        hw.nextGestureCode = 15;
+        hw.wakeOk = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.doubleTap.wakeRequests == 1 && m.doubleTap.wakeFailures == 1 && m.doubleTap.wakeSuccesses == 0);
+
+        // Double-tap succeeds, then a second double-tap in the same display-off cycle is deduplicated.
+        hw.wakeOk = true;
+        hw.pendingEdges = 2;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.doubleTap.wakeRequests == 2 && m.doubleTap.wakeSuccesses == 1 && m.doubleTap.wakeDeduped == 1);
+        assert(hw.wakeCalls == 2);
+
+        // Display turns on: disarms gesture mode, reloads cascade firmware, and resets dedup for next cycle.
+        req.displayDark = false;
+        assert(m.stepWithGesture(hw, req) == kActiveIdleWaitMs);
+        assert(m.phase == WakePhase::Active && m.reloads == 1 && !m.gestureWakeSent);
+    }
+
+    // 11. Arm failure safe fallback and ESD recovery frame while GestureArmed.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.doubleTapEnabled = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+        hw.armOk = false;
+
+        // Arm fails: safely falls back to Asleep without retry loop.
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && m.doubleTap.armFailures == 1 && !hw.irqArmed);
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(hw.armGestureCalls == 1);
+
+        // Toggling off then on clears failure latch and allows a fresh arm.
+        req.doubleTapEnabled = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        hw.armOk = true;
+        req.doubleTapEnabled = true;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && m.doubleTap.armSuccesses == 1);
+
+        // ESD/watchdog recovery report while armed: disarms cleanly to Asleep, then display-on reloads firmware.
+        hw.pendingEdges = 1;
+        hw.nextGesture = GestureReadResult::Recovery;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && m.doubleTap.recoveryReports == 1 && m.forceReload);
+
+        req.displayDark = false;
+        assert(m.stepWithGesture(hw, req) == kActiveIdleWaitMs);
+        assert(m.phase == WakePhase::Active && m.reloads == 1 && !m.forceReload);
+    }
+
     return 0;
 }

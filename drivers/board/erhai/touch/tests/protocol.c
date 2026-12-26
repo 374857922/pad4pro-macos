@@ -125,12 +125,86 @@ static void test_report(void)
     }
 }
 
+static void test_gesture(void)
+{
+    uint8_t report[NT36536_TOUCH_BYTES] = {0};
+    struct nt36536_gesture_event ev;
+
+    /* Valid stripped-offset double-tap report: id=30 in report[0]>>3, flag=1 in report[1], code=15 in report[2]. */
+    report[0] = (uint8_t)(NT36536_GESTURE_EVENT_ID << 3);
+    report[1] = NT36536_GESTURE_FLAG_VALID;
+    report[2] = NT36536_GESTURE_DOUBLE_TAP;
+    seal(report);
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_DOUBLE_TAP_MATCH && ev.id == 30 && ev.flag == 1 && ev.code == 15);
+
+    /* Corrupted checksum must be rejected. */
+    report[64] ^= 1;
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_BAD_CHECKSUM);
+    report[64] ^= 1;
+
+    /* Non-double-tap gesture code with valid ID=30 & flag=1 reports OTHER. */
+    report[2] = 14;
+    seal(report);
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_OTHER && ev.id == 30 && ev.code == 14);
+
+    /* Wrong flag or non-gesture ID reports NONE. */
+    report[1] = 0;
+    report[2] = NT36536_GESTURE_DOUBLE_TAP;
+    seal(report);
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_NONE && ev.id == 30 && ev.flag == 0);
+
+    report[0] = (uint8_t)(29u << 3);
+    report[1] = NT36536_GESTURE_FLAG_VALID;
+    seal(report);
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_NONE && ev.id == 29);
+
+    memset(report, 0, sizeof(report));
+    report[0] = (uint8_t)(15u << 3);
+    seal(report);
+    ev = nt36536_decode_gesture(report);
+    assert(ev.status == NT36536_GESTURE_DOUBLE_TAP_MATCH && ev.id == 15);
+
+    /* Host command 0x13 arming succeeds when controller is running, fails safely when reset state is invalid. */
+    struct touch_spi s = chip();
+    waiting = &s;
+    s.slept_ms = 10;
+    s.state_polls = 1;
+    uint8_t ack = 0xff;
+    assert(nt36536_enter_gesture_mode(&s, &ack) == 1);
+    assert(s.host_command == NT36536_CMD_GESTURE_MODE && ack == 0);
+
+    s = chip();
+    waiting = &s;
+    s.slept_ms = 10;
+    s.state_polls = 1;
+    s.gesture_ack = 0x13;
+    assert(!nt36536_enter_gesture_mode(&s, &ack));
+    assert(s.gesture_writes == 1 && ack == 0x13 && s.slept_ms == 100);
+    s.gesture_ack = 0xff;
+    assert(!nt36536_enter_gesture_mode(&s, &ack));
+    assert(s.gesture_writes == 6 && ack == 0xff);
+
+    s = chip();
+    waiting = &s;
+    s.slept_ms = 10;
+    s.state_polls = 99;
+    s.reset_state = 0x00;
+    assert(nt36536_enter_gesture_mode(&s, &ack) == 0);
+    assert(s.host_command == 0 && ack == 0xff);
+}
+
 int main(void)
 {
     test_download();
     test_failures();
     test_running();
     test_report();
+    test_gesture();
     puts("touch protocol: passed");
     return 0;
 }

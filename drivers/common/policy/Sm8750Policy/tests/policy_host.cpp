@@ -696,6 +696,47 @@ static void wakeDates()
   CHECK(wakeSecond(0, 0, 0, 0, 0, 0) == 0);
 }
 
+static void touchWake()
+{
+  Engine e(actLid());
+  Inputs in = base();
+  run(e, in, 0);
+  Actions out;
+  const char *why = "";
+  // Display on: refused.
+  CHECK(!e.touchWake(in, 500, out, &why) && out.n == 0);
+  // Display off at t = 1000: refused within touchHoldoffMs (300 ms), then wakes once.
+  in.screen = Screen::off;
+  run(e, in, 1000);
+  CHECK(!e.touchWake(in, 1299, out, &why) && out.n == 0);
+  CHECK(e.touchWake(in, 1300, out, &why) && str(out) == "user");
+  // Deduplicated within the same display-off cycle.
+  Actions dup;
+  CHECK(!e.touchWake(in, 2000, dup, &why) && dup.n == 0);
+  // Cover closed or unknown: refused even after a new display-off cycle.
+  in.screen = Screen::on;
+  run(e, in, 3000);
+  in.screen = Screen::off;
+  in.lid = Lid::closed;
+  run(e, in, 4000);
+  Actions closed;
+  CHECK(!e.touchWake(in, 5000, closed, &why) && closed.n == 0);
+  in.lid = Lid::unknown;
+  Actions unk;
+  CHECK(!e.touchWake(in, 5500, unk, &why) && unk.n == 0);
+  // Lid opens while display is still off: wakes once.
+  in.lid = Lid::open;
+  Actions ok;
+  CHECK(e.touchWake(in, 6000, ok, &why) && str(ok) == "user");
+  // Observe-only (level 1): refused (never fakes success).
+  Config obs = actLid();
+  obs.act = false;
+  Engine eo(obs);
+  run(eo, in, 6000);
+  Actions noAct;
+  CHECK(!eo.touchWake(in, 7000, noAct, &why) && noAct.n == 0);
+}
+
 int main()
 {
   Inputs sample;
@@ -715,6 +756,7 @@ int main()
   noSleep();
   lidOff();
   keyboard();
+  touchWake();
   displayEventsTick();
   profile();
   profileUnsupported();

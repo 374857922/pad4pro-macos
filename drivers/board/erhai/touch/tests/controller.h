@@ -22,7 +22,8 @@ struct touch_spi {
     unsigned settled_ms;
     /* What the controller does. */
     uint8_t trim[6], cascade, version_bar;
-    unsigned copy_polls, state_polls;
+    unsigned copy_polls, state_polls, gesture_writes;
+    uint8_t gesture_ack;
     uint8_t report[65];
     /* What it was given. */
     uint8_t crc[2][12], host_command, reset_state, boot_ready;
@@ -42,6 +43,7 @@ static uint8_t chip_read(struct touch_spi *s, uint32_t address)
         s->slept_ms = 0;
         return ++s->copy_reads >= s->copy_polls ? 0 : 0x56;
     }
+    if (address == 0x130950) return s->gesture_ack;
     if (address == 0x130960) {
         assert(s->slept_ms >= 10);
         s->slept_ms = 0;
@@ -76,6 +78,7 @@ static void chip_write(struct touch_spi *s, uint32_t address, uint8_t value)
     } else if (address == 0x130960) {
         s->reset_state = value;
     } else if (address == 0x130950) {
+        if (value == 0x13) ++s->gesture_writes;
         s->host_command = value;
     } else {
         assert(address == 0x1fb50d && value == 1 && s->host_command == 0xae);
