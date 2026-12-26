@@ -26,6 +26,7 @@
 #include <IOKit/hidsystem/IOLLEvent.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -35,6 +36,7 @@
 #include "ErhaiBoard.h"
 #include "TouchFirmware.h"
 #include "TouchWake.h"
+#include "TouchSleepTrace.h"
 #include "TouchDoubleTap.h"
 #include "TouchRotation.h"
 #include "TouchScreen.h"
@@ -74,6 +76,13 @@ void logPin(const Pin &pin, unsigned n, const char *name) {
 uint64_t nowMs() {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+
+// mach_absolute_time excludes system sleep. Keep all trace timestamps on the continuous clock.
+uint64_t traceMs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
     return ns / 1000000;
 }
 
@@ -243,8 +252,10 @@ class ErhaiTouchHID : public IOService {
     bool configured = false, wide = false, recoveryPending = false;
     uint8_t bootFwVer = 0;
     TouchWakeMachine wakeState{};
+    TouchSleepTrace sleepTrace{};
+    volatile uint32_t sleepTracePending = 0;
     DisplayDoubleTap tap{};
-    bool softwareArmed = false;
+    bool softwareArmed = false, armSampledThisDark = false;
     uint32_t softFrames = 0, softContacts = 0, armConfig = 0, armLevel = 0, armPending = 0;
     uint32_t armReset = 0, armMs = 0, armFirmware = 0;
     uint32_t requestedMode() const { return __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE); }
@@ -267,13 +278,14 @@ class ErhaiTouchHID : public IOService {
     }
     bool irqHwArmed() const { return interrupt.regs && (interrupt.regs[2] & sm8750irq::tlmm::kCfgEnable) != 0; }
     void updateLidFromKeyboard(IOService *kb);
-    void ackPendingSleep();
+    bool ackPendingSleep();
     bool checkFirmwareAlive();
     bool reloadCascadeFirmware();
     bool armGestureMode(uint8_t &ackOut);
     GestureReadResult readGestureFrame(uint8_t &idOut, uint8_t &codeOut);
     bool requestScreenWake();
     void publishDoubleTapProps();
+    void publishSleepTraceProps();
     uint32_t serviceStep();
     void waitWorker(volatile uint32_t *event, uint32_t seen, uint32_t waitMs);
     static void pollTick(OSObject *owner, IOTimerEventSource *timer);
@@ -899,38 +911,41 @@ IOReturn ErhaiTouchHID::sleepWakeEntry(void *target, void *, UInt32 type, IOServ
     auto *self = static_cast<ErhaiTouchHID *>(target);
     auto *note = static_cast<IOPowerStateChangeNotification *>(argument);
     if (__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
-    switch (type) {
-    case kIOMessageSystemWillSleep:
-        __atomic_store_n(&self->systemAsleep, 1u, __ATOMIC_RELEASE);
-        if ((self->irqPin.ok || self->pollAdded) && self->screen.lock && note && note->powerRef) {
-            IOLockLock(self->screen.lock);
-            void *stale = self->pendingSleepRef;
+    if (type != kIOMessageSystemWillSleep && type != kIOMessageSystemWillNotSleep &&
+        type != kIOMessageSystemHasPoweredOn) return kIOReturnSuccess;
+    void *stale = nullptr;
+    const bool sleeping = type == kIOMessageSystemWillSleep;
+    // screen.open() succeeds before registering sleep interest. Serialize the
+    // power token and trace, never hold this lock during I/O or an acknowledgement.
+    IOLockLock(self->screen.lock);
+    if (sleeping) {
+        self->sleepTrace.recordWillSleep(traceMs());
+        if ((self->irqPin.ok || self->pollAdded) && note && note->powerRef) {
+            stale = self->pendingSleepRef;
             self->pendingSleepRef = note->powerRef;
-            IOLockUnlock(self->screen.lock);
-            if (stale) acknowledgeSleepWakeNotification(stale);
-            // ErhaiPump.cpp kSleepAckUs: allow up to 5 s for the worker to park SPI before s2idle.
             note->returnValue = 5000000;
         }
-        self->kickWorker();
-        break;
-    case kIOMessageSystemWillNotSleep:
-    case kIOMessageSystemHasPoweredOn:
-        __atomic_store_n(&self->systemAsleep, 0u, __ATOMIC_RELEASE);
-        self->kickWorker();
-        break;
-    default:
-        break;
+    } else if (type == kIOMessageSystemWillNotSleep) {
+        self->sleepTrace.recordWillNotSleep(traceMs());
+    } else {
+        self->sleepTrace.recordHasPoweredOn(traceMs());
     }
+    __atomic_store_n(&self->systemAsleep, sleeping ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&self->sleepTracePending, 1u, __ATOMIC_RELEASE);
+    IOLockUnlock(self->screen.lock);
+    if (stale) acknowledgeSleepWakeNotification(stale);
+    self->kickWorker();
     return kIOReturnSuccess;
 }
 
-void ErhaiTouchHID::ackPendingSleep() {
-    if (!screen.lock) return;
+bool ErhaiTouchHID::ackPendingSleep() {
+    if (!screen.lock) return false;
     IOLockLock(screen.lock);
     void *ref = pendingSleepRef;
     pendingSleepRef = nullptr;
     IOLockUnlock(screen.lock);
-    if (ref) acknowledgeSleepWakeNotification(ref);
+    if (!ref) return false;
+    return acknowledgeSleepWakeNotification(ref) == kIOReturnSuccess;
 }
 
 bool ErhaiTouchHID::checkFirmwareAlive() {
@@ -963,6 +978,7 @@ bool ErhaiTouchHID::armGestureMode(uint8_t &ackOut) {
     nt36536_read(&spi, NT36536_RESET_STATE, &reset, 1);
     armReset = reset;
     armFirmware = checkFirmwareAlive() ? 1u : 0u;
+    armSampledThisDark = true;
     bool ok = mode && nt36536_reset_complete(reset) && applyPenScan(erhaitouch::stylus::kPenTypeOff);
     // Software mode leaves normal finger scanning active. Never send 0x13 here.
     if (ok && !softwareArmed) ok = nt36536_enter_gesture_mode(&spi, &ackOut) != 0;
@@ -1058,17 +1074,107 @@ void ErhaiTouchHID::publishDoubleTapProps() {
     }
 }
 
+void ErhaiTouchHID::publishSleepTraceProps() {
+    if (!sleepTrace.needsPublish()) return;
+    const auto &t = sleepTrace;
+    setProperty("ErhaiSleepPreValid", uint64_t(t.preValid), 32);
+    setProperty("ErhaiSleepPostValid", uint64_t(t.postValid), 32);
+    setProperty("ErhaiSleepPhase", uint64_t(t.phase), 32);
+    setProperty("ErhaiSleepCycle", uint64_t(t.cycle), 32);
+    setProperty("ErhaiSleepOutcome", uint64_t(t.outcome), 32);
+    setProperty("ErhaiSleepDisplayOffCount", uint64_t(t.displayOffCount), 32);
+    setProperty("ErhaiSleepAckCount", uint64_t(t.ackCount), 32);
+    setProperty("ErhaiSleepPoweredOnCount", uint64_t(t.poweredOnCount), 32);
+    setProperty("ErhaiSleepWillNotSleepCount", uint64_t(t.willNotSleepCount), 32);
+    setProperty("ErhaiSleepWillSleepMs", t.willSleepMs, 64);
+    setProperty("ErhaiSleepAckDelayMs", uint64_t(t.ackDelayMs), 32);
+    setProperty("ErhaiSleepDurationMs", uint64_t(t.durationMs), 32);
+    setProperty("ErhaiSleepPreArmed", uint64_t(t.pre.armed), 32);
+    setProperty("ErhaiSleepPreMode", uint64_t(t.pre.mode), 32);
+    setProperty("ErhaiSleepPreDisarmed", uint64_t(t.preDisarmed), 32);
+    setProperty("ErhaiSleepPreLidOpen", uint64_t(t.pre.lidOpen), 32);
+    setProperty("ErhaiSleepPreIrqEnabled", uint64_t(t.pre.irqEnabled), 32);
+    setProperty("ErhaiSleepPreIrqLatched", uint64_t(t.pre.irqLatched), 32);
+    setProperty("ErhaiSleepPreGpioLevel", uint64_t(t.pre.gpioLevel), 32);
+    setProperty("ErhaiSleepPreIrqCount", t.pre.irqCount, 64);
+    setProperty("ErhaiSleepPreFwAlive", uint64_t(t.pre.fwAlive), 32);
+    setProperty("ErhaiSleepPreResetState", uint64_t(t.pre.resetState), 32);
+    setProperty("ErhaiSleepPreGestureAck", uint64_t(t.pre.gestureAck), 32);
+    setProperty("ErhaiSleepPostLidOpen", uint64_t(t.post.lidOpen), 32);
+    setProperty("ErhaiSleepPostIrqEnabled", uint64_t(t.post.irqEnabled), 32);
+    setProperty("ErhaiSleepPostIrqLatched", uint64_t(t.post.irqLatched), 32);
+    setProperty("ErhaiSleepPostGpioLevel", uint64_t(t.post.gpioLevel), 32);
+    setProperty("ErhaiSleepPostIrqCount", t.post.irqCount, 64);
+    setProperty("ErhaiSleepReloadResult", uint64_t(t.reloadResult), 32);
+    setProperty("ErhaiSleepReloadAttempts", uint64_t(t.reloadAttempts), 32);
+    setProperty("ErhaiSleepReloadMs", uint64_t(t.reloadMs), 32);
+    sleepTrace.markPublished();
+}
+
 // Both execution paths serialize SPI transfers on their sole worker through TouchWakeMachine.
 uint32_t ErhaiTouchHID::serviceStep() {
     if (screen.sync(this)) publishNativeProps();
     if (penRange.expire(nowMs())) releasePen();
+
+    if (recoveryPending) wakeState.requestRecovery();
+    WakeRequest req{};
+    req.displayDark = __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) != 0;
+    req.systemAsleep = __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
+    req.doubleTapEnabled = __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE) != 0;
+    req.lidOpen = __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
+    req.irqLive = irqPin.live();
+    const bool wasArmed = wakeState.gestureArmed();
+
+    if (__atomic_load_n(&sleepTracePending, __ATOMIC_ACQUIRE) || req.systemAsleep) {
+        IOLockLock(screen.lock);
+        req.systemAsleep = __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
+        sleepTrace.consumeInbox();
+        __atomic_store_n(&sleepTracePending, 0u, __ATOMIC_RELEASE);
+        IOLockUnlock(screen.lock);
+    }
+    if (!req.displayDark && !req.systemAsleep) armSampledThisDark = false;
+    if (sleepTrace.needsPreSnapshot() && req.systemAsleep) {
+        PreSleepSnapshot snap{};
+        if (wasArmed) {
+            snap.armed = softwareArmed ? PreArmedKind::SoftwareDoubleTap : PreArmedKind::HardwareGesture;
+        }
+        snap.mode = requestedMode();
+        snap.lidOpen = req.lidOpen ? 1u : 0u;
+        snap.irqEnabled = irqHwArmed() ? 1u : 0u;
+        snap.irqLatched = (irqPin.ok && irqPin.latched()) ? 1u : 0u;
+        snap.gpioLevel = interrupt.regs ? (interrupt.regs[1] & 1u) : 0u;
+        snap.irqCount = edges + wakeState.doubleTap.gestureIrqs;
+        if (armSampledThisDark) {
+            snap.fwAlive = armFirmware ? PreFwAliveKind::Alive : PreFwAliveKind::Dead;
+            snap.resetState = armReset;
+            snap.gestureAck = softwareArmed ? 0xffu : uint32_t(wakeState.doubleTap.lastArmAck);
+        }
+        sleepTrace.recordPreSnapshot(snap);
+        armSampledThisDark = false;
+    }
+    if (sleepTrace.needsPostSnapshot() && !req.systemAsleep) {
+        PostWakeSnapshot snap{};
+        snap.lidOpen = req.lidOpen ? 1u : 0u;
+        snap.irqEnabled = irqHwArmed() ? 1u : 0u;
+        snap.irqLatched = (irqPin.ok && irqPin.latched()) ? 1u : 0u;
+        snap.gpioLevel = interrupt.regs ? (interrupt.regs[1] & 1u) : 0u;
+        snap.irqCount = edges + wakeState.doubleTap.gestureIrqs;
+        sleepTrace.recordPostSnapshot(snap);
+    }
+
     struct Ops {
         ErhaiTouchHID *self;
+        bool inSystemSleep;
+        bool disarmedForSleep;
         void onSleep() {
             if (self->irqPin.ok) self->irqPin.mask();
             self->releasePen();
             self->cancelAllTouches();
-            self->ackPendingSleep();
+            const uint64_t parked = traceMs();
+            const bool acked = self->ackPendingSleep();
+            if (acked && inSystemSleep) {
+                self->sleepTrace.onAck(parked, disarmedForSleep);
+            }
         }
         void prepareGesture() {
             self->releasePen();
@@ -1076,6 +1182,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
         }
         bool armGestureMode(uint8_t &ack) { return self->armGestureMode(ack); }
         void disarmGesture() {
+            if (inSystemSleep) disarmedForSleep = true;
             self->tap.clear();
             if (self->irqPin.ok) {
                 self->irqPin.mask();
@@ -1095,8 +1202,16 @@ uint32_t ErhaiTouchHID::serviceStep() {
                 }
             }
         }
-        bool checkFirmwareAlive() { return self->checkFirmwareAlive(); }
-        bool reloadFirmware() { return self->reloadCascadeFirmware(); }
+        bool checkFirmwareAlive() {
+            const bool alive = self->checkFirmwareAlive();
+            if (alive) self->sleepTrace.onReloadSkippedAlive(traceMs());
+            return alive;
+        }
+        bool reloadFirmware() {
+            const bool ok = self->reloadCascadeFirmware();
+            self->sleepTrace.onReloadResult(ok, traceMs());
+            return ok;
+        }
         bool irqLatched() { return self->irqPin.latched(); }
         void maskAndClearIrq() {
             self->irqPin.mask();
@@ -1109,17 +1224,10 @@ uint32_t ErhaiTouchHID::serviceStep() {
             ++self->edges;
             return self->report();
         }
-    } ops{this};
+    } ops{this, req.systemAsleep, false};
 
-    if (recoveryPending) wakeState.requestRecovery();
-    WakeRequest req{};
-    req.displayDark = __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) != 0;
-    req.systemAsleep = __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
-    req.doubleTapEnabled = __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE) != 0;
-    req.lidOpen = __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
-    req.irqLive = irqPin.live();
-    const bool wasArmed = wakeState.gestureArmed();
     const uint32_t waitMs = wakeState.stepWithGesture(ops, req);
+    sleepTrace.onDisplayState(req.displayDark, req.systemAsleep);
     if (wasArmed != wakeState.gestureArmed()) {
         if (wakeState.gestureArmed() && interrupt.regs) {
             armConfig = interrupt.regs[2];
@@ -1144,6 +1252,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
         setProperty("TouchIrqArmed", irqHwArmed());
     }
     publishDoubleTapProps();
+    if (!req.systemAsleep) publishSleepTraceProps();
     return penRange.waitMs(nowMs(), waitMs);
 }
 
@@ -1348,6 +1457,7 @@ bool ErhaiTouchHID::start(IOService *provider) {
             IOLog("ErhaiTouch: waiting for NativeGopDisplay IOMFBUUID before publishing native touch screen\n");
         }
     }
+    publishSleepTraceProps();
     sleepNotifier = registerSleepWakeInterest(&ErhaiTouchHID::sleepWakeEntry, this);
     if (!irqOk) {
         IOLog("ErhaiTouch: IRQ setup failed: %s; falling back to 2 ms polling\n", why);
