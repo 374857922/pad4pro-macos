@@ -347,3 +347,61 @@ fragment float4 f(float4 at [[position]], uint lane [[thread_index_in_simdgroup]
     });
     expectPixels(image, @"every fragment", ^Color(int, int) { return {1, 1, 1, 32}; });
 }
+
+namespace {
+
+// Matrices in rows, one beside the other in memory, with elements that make every sum exact in a float.
+std::vector<int32_t> smallNumbers(size_t count, uint32_t step, int32_t low, int32_t high) {
+    std::vector<int32_t> values(count);
+    for (size_t i = 0; i < count; i++) values[i] = low + int32_t((i * step + i / 7 * 5) % uint32_t(high - low + 1));
+    return values;
+}
+template <class T> id<MTLBuffer> bufferOf(const std::vector<int32_t> &values) { return buffer(std::vector<T>(values.begin(), values.end())); }
+
+// Runs NAME for two simdgroups at once, each of which multiplies matrices of a and b and adds one of c.
+template <class T> void expectProducts(id<MTLLibrary> functions, NSString *name, const std::vector<int32_t> (&in)[3]) {
+    constexpr size_t size = 8;
+    const size_t count = in[2].size();
+    id<MTLBuffer> out = buffer(count * sizeof(T));
+    id<MTLBuffer> left = bufferOf<T>(in[0]), right = bufferOf<T>(in[1]), sum = bufferOf<T>(in[2]);
+    id<MTLComputePipelineState> state = kernel(functions, name);
+    require(state.threadExecutionWidth == 32, @"%@ runs in simdgroups of %lu", name, state.threadExecutionWidth);
+    compute(^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setComputePipelineState:state];
+        [encoder setBuffer:left offset:0 atIndex:0];
+        [encoder setBuffer:right offset:0 atIndex:1];
+        [encoder setBuffer:sum offset:0 atIndex:2];
+        [encoder setBuffer:out offset:0 atIndex:3];
+        [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    for (size_t at = 0; at < count; at++) {
+        const size_t matrix = at / (size * size) * (size * size), row = at % (size * size) / size, column = at % size;
+        int32_t want = in[2][at];
+        for (size_t k = 0; k < size; k++) want += in[0][matrix + row * size + k] * in[1][matrix + k * size + column];
+        const T got = contents<T>(out)[at];
+        if (got != T(want)) return mismatch(@"%@: row %zu, column %zu of matrix %zu is %g, not %d", name, row, column, matrix / (size * size), double(got), want);
+    }
+}
+
+}  // namespace
+
+CASE("simdgroups.matrices") {
+    needSimdgroups();
+    id<MTLLibrary> functions = library(@R"metal(
+template <class T> void product(device const T *a, device const T *b, device const T *c, device T *out, uint simd) {
+    simdgroup_matrix<T, 8, 8> x, y, z;
+    simdgroup_load(x, a + simd * 64, 8);
+    simdgroup_load(y, b + simd * 64, 8);
+    simdgroup_load(z, c + simd * 64, 8);
+    simdgroup_multiply_accumulate(z, x, y, z);
+    simdgroup_store(z, out + simd * 64, 8);
+}
+kernel void floats(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]], device const float *c [[buffer(2)]],
+                   device float *out [[buffer(3)]], uint simd [[simdgroup_index_in_threadgroup]]) { product(a, b, c, out, simd); }
+kernel void halves(device const half *a [[buffer(0)]], device const half *b [[buffer(1)]], device const half *c [[buffer(2)]],
+                   device half *out [[buffer(3)]], uint simd [[simdgroup_index_in_threadgroup]]) { product(a, b, c, out, simd); }
+)metal");
+    const std::vector<int32_t> in[] = {smallNumbers(128, 11, -9, 9), smallNumbers(128, 17, -9, 9), smallNumbers(128, 23, -50, 50)};
+    expectProducts<float>(functions, @"floats", in);
+    expectProducts<__fp16>(functions, @"halves", in);
+}

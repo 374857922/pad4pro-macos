@@ -124,6 +124,41 @@ class Moves(unittest.TestCase):
                     self.assertEqual(bytes(want), struct.pack('<20i', *words))
 
 
+class Accesses(unittest.TestCase):
+    """The loads and stores that Apple's own libraries ask of the GPU."""
+
+    def test_elements_that_are_left_out(self):
+        """llvm.agx3.load.with.emask and store.with.emask: a thread for every mask, of which the empty one has no memory."""
+        for element, lanes in (('i8', 4), ('i16', 4), ('i32', 4), ('i32', 1)):
+            with self.subTest(element=element, lanes=lanes):
+                vector, name, full = f'<{lanes} x {element}>', f'emask.global.v{lanes}{element}', (1 << lanes) - 1
+                text = air.kernel(f'''%mask = trunc i32 %i to i16
+%none = icmp eq i32 %i, 0
+%from = select i1 %none, ptr addrspace(1) null, ptr addrspace(1) %p0
+%to = select i1 %none, ptr addrspace(1) null, ptr addrspace(1) %p1
+%x = call {vector} @llvm.agx3.load.with.{name}(ptr addrspace(1) %from, i16 %mask, i16 {full}, i16 {air.stride(element)})
+call void @llvm.agx3.store.with.{name}(ptr addrspace(1) %to, {vector} %x0, i16 %mask, i16 {full}, i16 {air.stride(element)})
+store {vector} %x, ptr addrspace(1) %p2''', [vector] * 3, [], f'''declare {vector} @llvm.agx3.load.with.{name}(ptr addrspace(1), i16, i16, i16)
+declare void @llvm.agx3.store.with.{name}(ptr addrspace(1), {vector}, i16, i16, i16)
+''')
+                given = list(range(1, (full + 1) * lanes + 1))
+                nir, header = lab.compile(air.assemble(text), lab.COMPUTE)
+                source, kept, read = (lab.Buffer(air.pack(element, x)) for x in (given, [77] * len(given), [77] * len(given)))
+                lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: source.address, 1: kept.address, 2: read.address}), (1, 1, 1), (full + 1, 1, 1))
+                there = [mask >> n & 1 for mask in range(full + 1) for n in range(lanes)]
+                self.assertEqual([x * t for x, t in zip(given, there)], air.unpack(element, read.bytes()))
+                self.assertEqual([x if t else 77 for x, t in zip(given, there)], air.unpack(element, kept.bytes()))
+
+
+    def test_a_hint_to_the_caches(self):
+        name = '@llvm.agx2.device.load.cachectl.v4i16'
+        body = f'''%at = getelementptr i16, ptr addrspace(1) %b, i64 3
+%x = call <4 x i16> {name}(ptr addrspace(1) %at, i16 19, i1 false)
+store <4 x i16> %x, ptr addrspace(1) %b, align 2
+'''
+        self.assertEqual([4 | 5 << 16, 6 | 7 << 16, 5 | 6 << 16, 7 | 8 << 16], run(body, [n | n + 1 << 16 for n in (1, 3, 5, 7)], f'declare <4 x i16> {name}(ptr addrspace(1), i16, i1)\n'))
+
+
 class Pointers(unittest.TestCase):
     def test_past_the_end_of_a_vector(self):
         """OpenGL's shaders name every float of a uniform block as an element of the vector that the block begins with."""

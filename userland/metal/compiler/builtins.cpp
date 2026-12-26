@@ -477,6 +477,38 @@ Value coherentStore(const Call &c) {
     return {};
 }
 
+// device.load.cachectl.<type>(pointer, what the caches are to do, a flag that no kernel sets)
+Value hintedLoad(const Call &c) {
+    if (c.immediate(2)) c.refuse();
+    auto *t = c.call.getType();
+    return c.t.load(c.t.deref(c.operand(0), t, c.t.layout.getABITypeAlign(t->getScalarType()).value()), t, 0);
+}
+
+// load.with.emask.<type>(pointer, elements, 15, their size): the elements whose bit is set. The kernels rely on zeros for the others, which
+// can lie outside the buffer: they are the edge that a convolution reads beyond its image.
+nir_deref_instr *elementOf(const Call &c, llvm::VectorType *t, unsigned n) {
+    auto *element = t->getElementType();
+    auto *first = c.t.deref(c.operand(0), element, c.t.layout.getABITypeAlign(element).value());
+    return nir_build_deref_ptr_as_array(c.b(), first, nir_imm_intN_t(c.b(), n, first->def.bit_size));
+}
+Value maskedLoad(const Call &c) {
+    auto *b = c.b();
+    auto *t = llvm::cast<llvm::FixedVectorType>(c.call.getType());
+    auto *element = t->getElementType();
+    nir_def *lanes[16], *mask = c.def(1);
+    for (unsigned n = 0; n < t->getNumElements(); ++n)
+        lanes[n] = c.t.choose(nir_test_mask(b, mask, 1u << n), element, [&] { return c.t.load(elementOf(c, t, n), element, 0); }, c.t.zero(element)).def;
+    return {nir_vec(b, lanes, t->getNumElements())};
+}
+Value maskedStore(const Call &c) {
+    auto *b = c.b();
+    auto *t = llvm::cast<llvm::FixedVectorType>(c.operand(1)->getType());
+    nir_def *x = c.def(1), *mask = c.def(2);
+    for (unsigned n = 0; n < t->getNumElements(); ++n)
+        c.t.when(nir_test_mask(b, mask, 1u << n), [&] { c.t.store(elementOf(c, t, n), t->getElementType(), {nir_channel(b, x, n)}, 0); });
+    return {};
+}
+
 template <bool overlapping> Value copyMemory(const Call &c) {
     auto &m = llvm::cast<llvm::CallBase>(c.call);
     c.t.copy(c.operand(0), c.operand(1), c.operand(2), m.getParamAlign(0).valueOrOne().value(), m.getParamAlign(1).valueOrOne().value(), overlapping);
@@ -717,12 +749,15 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"simdgroup_matrix_8x8_load", loadMatrix}, {"simdgroup_matrix_8x8_load_bf16", loadMatrix}, {"simdgroup_matrix_8x8_store", storeMatrix},
         {"simdgroup_matrix_8x8_store_bf16", storeMatrix}, {"simdgroup_matrix_8x8_init_filled", filledMatrix}, {"simdgroup_matrix_8x8_init_diag", diagonalMatrix},
         {"simdgroup_matrix_8x8_get_num_elements_per_thread", elementsPerThread}, {"simdgroup_matrix_8x8_get_element_coordinates", elementCoordinates},
-        {"simdgroup_matrix_8x8_multiply_accumulate", multiplyAccumulate},
+        {"simdgroup_matrix_8x8_multiply_accumulate", multiplyAccumulate}, {"agx2.f32matmad8x8", multiplyAccumulate}, {"agx2.f16matmad8x8", multiplyAccumulate},
+        {"agx2.f32matmad4x4", multiplyAccumulate4}, {"agx2.f16matmad4x4", multiplyAccumulate4},
+        {"agx3.fgemm16x16x16", multiplyAccumulate16}, {"agx3.igemm", multiplyIntegers},
 
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
         {"simdgroup_async_copy_2d", copyTile}, {"wait_simdgroup_events", waitForCopies}, {"get_null_simdgroup_event", zeroOf}, {"is_null_simdgroup_event", isZero},
         {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
+        {"agx3.load.with.emask.global", maskedLoad}, {"agx3.store.with.emask.global", maskedStore}, {"agx2.device.load.cachectl", hintedLoad},
 
         // commands of an indirect command buffer; a barrier in one that draws is for mesh draws alone
         {"get_size_command_buffer", commandCount},

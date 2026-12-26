@@ -42,6 +42,9 @@ Value diagonalMatrix(const Call &);
 Value elementsPerThread(const Call &);
 Value elementCoordinates(const Call &);
 Value multiplyAccumulate(const Call &);
+Value multiplyAccumulate4(const Call &);
+Value multiplyAccumulate16(const Call &);
+Value multiplyIntegers(const Call &);
 
 // calls.cpp
 Value tableFunction(const Call &);
