@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """What connects stages with each other and with a draw: varyings, attachments, patches, linked functions."""
+import itertools
 import math
 import os
 from pathlib import Path
@@ -47,6 +48,12 @@ define {returns} @shade({", ".join(p for p, _ in inputs)}) {{
 !air.fragment = !{{!0}}
 !0 = !{{ptr @shade, !{{{", ".join(outputs)}}}, !{{{metadata}}}}}
 '''
+
+
+def machine_code(source):
+    """What the compiler for the GPU says of a kernel, the machine code last."""
+    return subprocess.run([sys.executable, '-c', 'import air, lab, sys; lab.compile(air.assemble(sys.stdin.read()), lab.COMPUTE)'], input=source, text=True,
+                          env={**os.environ, 'IR3_SHADER_DEBUG': 'cs'}, cwd=Path(__file__).parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout
 
 
 def varying(n, location):
@@ -255,15 +262,12 @@ class Textures(unittest.TestCase):
         lab.upload(depth, struct.pack('<16f', *(n / 16 for n in range(16))))
         less = heap.sampler(lab.SamplerState(minFilter=1, magFilter=1, addressU=2, addressV=2, addressW=2, compareOp=1, maxAnisotropy=1))
         source = air.kernel("""%g = call { <4 x float>, i8 } @air.gather_compare_depth_2d.f32(ptr addrspace(1) %t, ptr addrspace(2) %s, i32 1, <2 x float> <float 0.5, float 0.5>, float 0.5625, i1 false, <2 x i32> zeroinitializer, i32 0)
-%r0 = extractvalue { <4 x float>, i8 } %g, 0
-%status = extractvalue { <4 x float>, i8 } %g, 1
-%r1 = zext i8 %status to i32""", [], ['<4 x float>', 'i32'], 'declare { <4 x float>, i8 } @air.gather_compare_depth_2d.f32(ptr addrspace(1), ptr addrspace(2), i32, <2 x float>, float, i1, <2 x i32>, i32)',
+%r0 = extractvalue { <4 x float>, i8 } %g, 0""", [], ['<4 x float>'], 'declare { <4 x float>, i8 } @air.gather_compare_depth_2d.f32(ptr addrspace(1), ptr addrspace(2), i32, <2 x float>, float, i1, <2 x i32>, i32)',
                             extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"'), ('ptr addrspace(2) %s', '!"air.sampler", !"air.location_index", i32 0, i32 1')])
         nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
-        out, status = lab.Buffer(bytes(16)), lab.Buffer(bytes(4))
-        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address, 1: status.address}, {0: depth}, {0: less}), (1, 1, 1), (1, 1, 1))
+        out = lab.Buffer(bytes(16))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: depth}, {0: less}), (1, 1, 1), (1, 1, 1))
         self.assertEqual((0.0, 1.0, 0.0, 0.0), struct.unpack('<4f', out.bytes()))       # texels 9, 10, 6 and 5 of sixteenths
-        self.assertEqual(0, status.bytes()[0] & 1)                                      # nothing is missing
 
 
     def test_only_integers_are_not_filtered(self):
@@ -332,11 +336,20 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
 %v = extractvalue { <4 x float>, i8 } %t0, 0
 %r0 = extractelement <4 x float> %v, i32 0""", [], ['float'], 'declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
                             extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"')])
-        run = subprocess.run([sys.executable, '-c', 'import air, lab, sys; lab.compile(air.assemble(sys.stdin.read()), lab.COMPUTE)'], input=source, text=True,
-                             env={**os.environ, 'IR3_SHADER_DEBUG': 'cs'}, cwd=Path(__file__).parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
-        preamble, body = run.stdout.split('Native code')[0].split('@preamble_end_ir3')
+        preamble, body = machine_code(source).split('Native code')[0].split('@preamble_end_ir3')
         self.assertIn('@load_global_offset', preamble)
         self.assertNotIn('@load_global_offset', body)
+
+    def test_only_who_asks_whether_memory_is_there_pays_for_it(self):
+        """The software driver cannot say it of its textures, so nothing runs here."""
+        for (access, number), asks in itertools.product({'read': 1, 'read_write': 3}.items(), (False, True)):
+            source = air.kernel(f"""%x = call {{ <4 x float>, i8 }} @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> <i32 1, i32 1>, i32 0, i32 {number})
+%v = extractvalue {{ <4 x float>, i8 }} %x, 0
+%r0 = extractelement <4 x float> %v, i32 0
+%s = {'extractvalue { <4 x float>, i8 } %x, 1' if asks else 'add i8 0, 0'}
+%r1 = zext i8 %s to i32""", [], ['float', 'i32'], 'declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)',
+                                extra=[('ptr addrspace(1) %t', f'!"air.texture", !"air.location_index", i32 0, i32 1, !"air.{access}"')])
+            self.assertEqual(asks, '.rck' in machine_code(source))
 
     def test_a_read_goes_no_further_than_the_edge(self):
         """Only with a sampler that says clamp_to_edge, after the offset, and at the level's own size. Without one it finds zero outside."""

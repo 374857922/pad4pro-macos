@@ -66,7 +66,8 @@ bool useDescriptors(nir_builder *b, nir_instr *instruction, void *) {
     if (instruction->type != nir_instr_type_intrinsic) return false;
     auto *image = nir_instr_as_intrinsic(instruction);
     switch (image->intrinsic) {
-    case nir_intrinsic_image_heap_load: case nir_intrinsic_image_heap_store: case nir_intrinsic_image_heap_atomic: case nir_intrinsic_image_heap_atomic_swap:
+    case nir_intrinsic_image_heap_load: case nir_intrinsic_image_heap_sparse_load: case nir_intrinsic_image_heap_store: case nir_intrinsic_image_heap_atomic:
+    case nir_intrinsic_image_heap_atomic_swap:
         nir_rewrite_image_intrinsic(image, descriptor(b, image->src[0].ssa), nir_image_intrinsic_type_bindless);
         return true;
     default: return false;

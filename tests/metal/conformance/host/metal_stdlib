@@ -153,6 +153,10 @@ struct image {
     uint get_num_mip_levels() const;
     void fence() const;
 };
+template <class T> struct sparse_color {
+    bool resident() const;
+    T value() const;
+};
 template <class T, access a = access::sample> struct texture1d : image {
     vec<T, 4> read(uint, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint, uint = 0) const requires writable<a>;
@@ -167,6 +171,9 @@ template <class T, access a = access::sample> struct texture2d : image {
     void write(vec<T, 4>, uint2, uint = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float2, O...) const requires(a == access::sample);
     vec<T, 4> gather(sampler, float2, int2 = 0, component = component::x) const requires(a == access::sample);
+    sparse_color<vec<T, 4>> sparse_read(uint2, uint = 0) const requires readable<a>;
+    template <lookup_option... O> sparse_color<vec<T, 4>> sparse_sample(sampler, float2, O...) const requires(a == access::sample);
+    sparse_color<vec<T, 4>> sparse_gather(sampler, float2, int2 = 0, component = component::x) const requires(a == access::sample);
     float calculate_clamped_lod(sampler, float2) const;
     float calculate_unclamped_lod(sampler, float2) const;
 };

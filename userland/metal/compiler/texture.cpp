@@ -70,20 +70,38 @@ nir_alu_type numberOf(const Call &c, const llvm::Type *texel) {
     return texel->isFPOrFPVectorTy() ? nir_type_float : c.name.contains(".s.") ? nir_type_int : nir_type_uint;
 }
 
-// Bit 0 of the status says that memory was missing.
-Value withResidency(const Call &c, nir_def *texel) {
-    texel = c.t.fit(texel, texelOf(c));
-    if (!c.call.getType()->isStructTy()) return {texel};
-    return {nullptr, {{texel}, {nir_imm_intN_t(c.b(), 0, 8)}}};
+// Most functions leave the status alone that comes with a texel, and to know it takes the hardware an instruction more.
+bool asksForResidency(const Call &c) {
+    return c.call.getType()->isStructTy() && llvm::any_of(c.call.users(), [](const llvm::User *user) {
+        auto *part = dyn_cast<llvm::ExtractValueInst>(user);
+        return !part || (part->getIndices()[0] == 1 && !part->use_empty());
+    });
 }
 
-nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, llvm::ArrayRef<nir_tex_src> sources, bool compare = false, unsigned component = 0) {
+struct Texel { nir_def *value, *code = nullptr; };                        // the code of its residency, if the function asks
+
+Texel withCode(const Call &c, nir_def *both) {
+    const unsigned last = both->num_components - 1;
+    return {nir_trim_vector(c.b(), both, last), nir_channel(c.b(), both, last)};
+}
+
+// Bit 0 of the status says that memory was missing.
+Value withResidency(const Call &c, Texel texel) {
+    auto *b = c.b();
+    nir_def *value = c.t.fit(texel.value, texelOf(c));
+    if (!c.call.getType()->isStructTy()) return {value};
+    return {nullptr, {{value}, {texel.code ? nir_b2i8(b, nir_inot(b, nir_is_sparse_texels_resident(b, 1, texel.code))) : nir_imm_intN_t(b, 0, 8)}}};
+}
+
+nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, llvm::ArrayRef<nir_tex_src> sources, bool compare = false, unsigned component = 0,
+              bool code = false) {
     auto *b = c.b();
     auto *tex = nir_tex_instr_create(b->shader, sources.size());
     tex->op = op;
     tex->sampler_dim = s.dim;
     tex->is_array = s.array;
     tex->is_shadow = compare;
+    tex->is_sparse = code;
     tex->is_new_style_shadow = compare && op != nir_texop_tg4;            // one component, not four
     tex->component = component;
     tex->dest_type = nir_alu_type(number | 32);
@@ -98,6 +116,12 @@ nir_def *emit(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, 
     nir_def_init(&tex->instr, &tex->def, nir_tex_instr_dest_size(tex), 32);
     nir_builder_instr_insert(b, &tex->instr);
     return &tex->def;
+}
+
+Texel fetch(const Call &c, nir_texop op, const Shape &s, nir_alu_type number, llvm::ArrayRef<nir_tex_src> sources, bool compare = false, unsigned component = 0) {
+    const bool code = asksForResidency(c);
+    nir_def *texel = emit(c, op, s, number, sources, compare, component, code);
+    return code ? withCode(c, texel) : Texel{texel};
 }
 
 nir_def *sizeOfLevel(const Call &c, const Shape &s, nir_def *slot, nir_def *level) {        // in texels, then the layers
@@ -201,8 +225,9 @@ Value sample(const Call &c) {
             else for (auto &x : sources) if (x.src_type == nir_tex_src_bias) x.src_type = nir_tex_src_lod;
         }
     }
-    nir_def *texel = emit(c, op, s, numberOf(c, texelOf(c)), sources, compare, component);
-    return withResidency(c, coded ? colourOfCodes(c, *coded, s, texel, coordinate) : texel);
+    Texel texel = fetch(c, op, s, numberOf(c, texelOf(c)), sources, compare, component);
+    if (coded) texel.value = colourOfCodes(c, *coded, s, texel.value, coordinate);
+    return withResidency(c, texel);
 }
 
 // (coordinate, [face], [layer]) of a texel, as the coordinate NIR takes.
@@ -244,7 +269,7 @@ nir_def *addressTexel(const Call &c, const Shape &s, nir_def *slot, nir_def *coo
 }
 
 // Reads a cube, whose descriptor takes directions only, by sampling a face at the centre of a texel.
-nir_def *readCube(const Call &c, const Shape &s, nir_def *slot, nir_alu_type number, Operands &o, const llvm::Value *sampler) {
+Texel readCube(const Call &c, const Shape &s, nir_def *slot, nir_alu_type number, Operands &o, const llvm::Value *sampler) {
     auto *b = c.b();
     nir_def *texel = o.index(), *face = o.index(), *layer = s.array ? o.index() : nullptr, *level = o.at + 1 < c.count() ? o.index() : nir_imm_int(b, 0);
     if (sampler) texel = addressTexel(c, s, slot, texel, level, sampler);
@@ -256,8 +281,8 @@ nir_def *readCube(const Call &c, const Shape &s, nir_def *slot, nir_alu_type num
     nir_def *direction = directions[0];
     for (unsigned i = 1; i < 6; ++i) direction = nir_bcsel(b, nir_ieq_imm(b, face, i), directions[i], direction);
     if (layer) direction = append(b, direction, nir_u2f32(b, layer));
-    return emit(c, nir_texop_txl, s, number, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_NEAREST)),
-                                              nir_tex_src_for_ssa(nir_tex_src_coord, direction), nir_tex_src_for_ssa(nir_tex_src_lod, nir_u2f32(b, level))});
+    return fetch(c, nir_texop_txl, s, number, {nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_sampler_heap_offset, c.t.plainSampler(VK_FILTER_NEAREST)),
+                                               nir_tex_src_for_ssa(nir_tex_src_coord, direction), nir_tex_src_for_ssa(nir_tex_src_lod, nir_u2f32(b, level))});
 }
 
 constexpr uint64_t readWrite = 3;                      // the access operand: sample, read, write, read_write
@@ -298,21 +323,25 @@ Value read(const Call &c) {
     if (sampler) coordinate = addressTexel(c, s, slot, coordinate, level, sampler);
     if (access == readWrite) {                         // through the level's writable view, to see what this function wrote
         auto i = image(c, s, coordinate, level);
-        nir_def *texel = nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, nir_imm_int(b, 0), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
-                                             .access = ACCESS_NON_UNIFORM, .dest_type = nir_alu_type(number | 32));
-        return withResidency(c, texel);
+        nir_def *zero = nir_imm_int(b, 0);
+        const auto type = nir_alu_type(number | 32);
+        if (asksForResidency(c))
+            return withResidency(c, withCode(c, nir_image_heap_sparse_load(b, 5, 32, i.slot, i.coordinate, zero, zero, .image_dim = i.dim, .image_array = i.array,
+                                                                           .access = ACCESS_NON_UNIFORM, .dest_type = type)));
+        return withResidency(c, {nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, zero, zero, .image_dim = i.dim, .image_array = i.array,
+                                                     .access = ACCESS_NON_UNIFORM, .dest_type = type)});
     }
     llvm::SmallVector<nir_tex_src, 4> sources{nir_tex_src_for_ssa(nir_tex_src_texture_heap_offset, slot), nir_tex_src_for_ssa(nir_tex_src_coord, coordinate)};
     if (s.multisampled()) sources.push_back(nir_tex_src_for_ssa(nir_tex_src_ms_index, level));
     else if (!s.buffer()) sources.push_back(nir_tex_src_for_ssa(nir_tex_src_lod, level));
-    nir_def *texel = emit(c, s.multisampled() ? nir_texop_txf_ms : nir_texop_txf, s, number, sources);
+    Texel texel = fetch(c, s.multisampled() ? nir_texop_txf_ms : nir_texop_txf, s, number, sources);
     if (coded) {
         nir_def *centre = nullptr;
         if (s.dim == GLSL_SAMPLER_DIM_2D) {
             centre = nir_fdiv(b, nir_fadd_imm(b, nir_u2f32(b, nir_trim_vector(b, coordinate, 2)), 0.5), sizeInTexels(c, s, slot));
             if (s.array) centre = append(b, centre, nir_u2f32(b, nir_channel(b, coordinate, 2)));
         }
-        texel = colourOfCodes(c, *coded, s, texel, centre);
+        texel.value = colourOfCodes(c, *coded, s, texel.value, centre);
     }
     return withResidency(c, texel);
 }
