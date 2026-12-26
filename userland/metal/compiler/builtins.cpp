@@ -133,14 +133,23 @@ nir_def *arcsine(nir_builder *b, nir_def *x) {
     y = nir_fadd(b, y, nir_fmul(b, nir_fmul(b, y, z), polynomial(b, z, {4.2163199048e-2, 2.4181311049e-2, 4.5470025998e-2, 7.4953002686e-2, 1.6666752422e-1})));
     return nir_copysign(b, nir_bcsel(b, great, nir_fsub_imm(b, M_PI_2, nir_fmul_imm(b, y, 2)), y), x);
 }
-// The angle of (x, y), from the series of Abramowitz and Stegun 4.4.49 for the smaller coordinate over the larger.
-nir_def *angle(nir_builder *b, nir_def *y, nir_def *x) {
-    nir_def *rise = nir_fabs(b, y), *run = nir_fabs(b, x), *greater = nir_fmax(b, rise, run);
-    nir_def *slope = nir_bcsel(b, nir_feq_imm(b, greater, 0), like(b, x, 0), nir_fdiv(b, nir_fmin(b, rise, run), greater));
+// The angle of (x, y), from the series of Abramowitz and Stegun 4.4.49 for the smaller coordinate over the larger, which are not told apart
+// with fmin and fmax, for they lose a NaN. LIMITS: also where the larger has no reciprocal, and for two infinities.
+nir_def *angle(nir_builder *b, nir_def *y, nir_def *x, bool limits = false) {
+    Math math(b, limits ? nir_fp_preserve_sz_inf_nan : 0);
+    nir_def *steep = nir_flt(b, nir_fabs(b, x), nir_fabs(b, y)), *less = nir_bcsel(b, steep, x, y), *greater = nir_bcsel(b, steep, y, x);
+    if (limits) {
+        nir_def *scale = precise::quotientScale(b, nir_fabs(b, greater));
+        less = nir_fmul(b, less, scale);
+        greater = nir_fmul(b, greater, scale);
+    }
+    nir_def *slope = nir_fabs(b, nir_fdiv(b, less, greater));
     nir_def *p = polynomial(b, nir_fmul(b, slope, slope), {0.0028662257, -0.0161657367, 0.0429096138, -0.0752896400, 0.1065626393, -0.1420889944, 0.1999355085, -0.3333314528, 1});
     p = nir_fmul(b, p, slope);
-    p = nir_bcsel(b, nir_flt(b, run, rise), nir_fsub_imm(b, M_PI_2, p), p);
-    p = nir_bcsel(b, nir_flt_imm(b, x, 0), nir_fsub_imm(b, M_PI, p), p);
+    if (limits) p = nir_bcsel(b, nir_feq(b, nir_fabs(b, less), nir_fabs(b, greater)), like(b, x, M_PI_4), p);
+    p = nir_bcsel(b, nir_feq_imm(b, greater, 0), less, p);
+    p = nir_bcsel(b, steep, nir_fsub_imm(b, M_PI_2, p), p);
+    p = nir_bcsel(b, nir_ilt_imm(b, x, 0), nir_fsub_imm(b, M_PI, p), p);         // by its sign bit, which -0 has too
     return nir_copysign(b, p, y);
 }
 nir_def *roundAway(nir_builder *b, nir_def *x) {
@@ -174,9 +183,17 @@ nir_def *root(nir_builder *b, nir_def *x, nir_def *n) {
     nir_def *invalid = nir_ior(b, nir_ieq_imm(b, n, 0), nir_iand(b, nir_flt_imm(b, x, 0), nir_inot(b, odd)));
     return nir_bcsel(b, invalid, like(b, x, NAN), signedMag);
 }
-nir_def *hypotenuse(nir_builder *b, nir_def *x, nir_def *y) {              // scaled, so that no square overflows
-    nir_def *greater = nir_fmax(b, nir_fabs(b, x), nir_fabs(b, y)), *slope = nir_fdiv(b, nir_fmin(b, nir_fabs(b, x), nir_fabs(b, y)), greater);
-    return nir_bcsel(b, nir_feq_imm(b, greater, 0), greater, nir_fmul(b, greater, nir_fsqrt(b, nir_fadd_imm(b, nir_fmul(b, slope, slope), 1))));
+nir_def *hypotenuse(nir_builder *b, nir_def *x, nir_def *y) {
+    x = nir_f2f32(b, x);
+    y = nir_f2f32(b, y);
+    nir_def *greater = nir_fmax(b, nir_fabs(b, x), nir_fabs(b, y));
+    // The greater is brought between 2^-51 and 2^63: the squares do not overflow, and one lost to zero is less than 2^-24 of the other.
+    nir_def *scale = nir_bcsel(b, nir_flt_imm(b, greater, 0x1p-51), nir_imm_float(b, 0x1p75),
+                               nir_bcsel(b, nir_fgt_imm(b, greater, 0x1p63), nir_imm_float(b, 0x1p-65), nir_imm_float(b, 1)));
+    x = nir_fmul(b, x, scale);
+    y = nir_fmul(b, y, scale);
+    nir_def *length = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, x, x), nir_fmul(b, y, y)));
+    return nir_bcsel(b, nir_feq_imm(b, greater, INFINITY), greater, nir_fdiv(b, length, scale));      // also beside NaN
 }
 nir_def *logarithmOfOneAnd(nir_builder *b, nir_def *x) {
     nir_def *near = nir_fmul_imm(b, inverseHyperbolicTangent(b, nir_fdiv(b, x, nir_fadd_imm(b, x, 2))), 2);
@@ -581,7 +598,9 @@ const std::unordered_map<std::string_view, Emit> &preciseTable() {
         {"sinh", A(hyperbolicSine(b, x[0], precise::exponential(b, nir_fabs(b, x[0]))))}, {"cosh", A(hyperbolicCosine(b, precise::exponential(b, nir_fabs(b, x[0]))))},
         {"pow", A(power(b, x[0], x[1], precise::powerOfMagnitude(b, x[0], x[1])))}, {"powr", A(precise::powerOfMagnitude(b, x[0], x[1]))},
         {"sin", A(precise::wave(b, x[0]).sine)}, {"cos", A(precise::wave(b, x[0]).cosine)}, {"tan", A(slope(b, precise::wave(b, x[0])))}, {"sincos", preciseSineAndCosine},
-        {"sinpi", A(precise::waveOfHalfTurns(b, x[0]).sine)}, {"cospi", A(precise::waveOfHalfTurns(b, x[0]).cosine)}, {"tanpi", A(slope(b, precise::waveOfHalfTurns(b, x[0])))}};
+        {"sinpi", A(precise::waveOfHalfTurns(b, x[0]).sine)}, {"cospi", A(precise::waveOfHalfTurns(b, x[0]).cosine)}, {"tanpi", A(slope(b, precise::waveOfHalfTurns(b, x[0])))},
+        {"atan", A(angle(b, x[0], like(b, x[0], 1), true))}, {"atanpi", A(nir_fmul_imm(b, angle(b, x[0], like(b, x[0], 1), true), M_1_PI))},
+        {"atan2", A(angle(b, x[0], x[1], true))}, {"atan2pi", A(nir_fmul_imm(b, angle(b, x[0], x[1], true), M_1_PI))}};
     return entries;
 }
 

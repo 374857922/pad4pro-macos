@@ -329,6 +329,43 @@ class Builtins(unittest.TestCase):
         for g, (row, w) in zip(got, rows.items()):
             self.assertClose(g, w, 1e-6, f'{row}')
 
+    def test_coordinate_limits(self):
+        """A precise function has them in a module of fast math too. Halves have the fast functions only, which leave infinities out."""
+        angles = {'atan': math.atan, 'atanpi': lambda y: math.atan(y) / math.pi, 'atan2': math.atan2, 'atan2pi': lambda y, x: math.atan2(y, x) / math.pi}
+        functions, values = angles | {'hypot': math.hypot}, [0.0, -0.0, 1.0, -1.0, nan]
+        for t, suffix, flags, functions, values in ((F, 'f32', '', functions, values + [inf, -inf]), (F, 'f32', 'fast', angles, values + [inf, -inf]), (H, 'f16', '', functions, values)):
+            for name, reference in functions.items():
+                unary = name in ('atan', 'atanpi')
+                rows = [(v,) for v in values if abs(v) != 1] if unary else [(y, x) for y, x in pairs(values, values) if abs(y) != 1 or abs(x) != 1]
+                args = f'{t} %x0' if unary else f'{t} %x0, {t} %x1'
+                inputs = [t] * len(rows[0])
+                got, = self.evaluate(f'%r0 = call {flags} {t} @air.{name}.{suffix}({args})', inputs, [t], list(zip(*rows)),
+                                     f'declare {t} @air.{name}.{suffix}({", ".join(inputs)})')
+                for row, g in zip(rows, got):
+                    with self.subTest(name, t=t, flags=flags, row=row):
+                        want = reference(*row)
+                        if math.isnan(want):
+                            self.assertTrue(math.isnan(g))
+                        else:
+                            self.assertEqual(air.pack(t, [g]), air.pack(t, [want]))
+
+    def test_coordinate_scales(self):
+        large = (float.fromhex('0x1.ffed84p127'), float.fromhex('0x1.13171cp122'))
+        floats = [(1e38, 2e38), (-2e38, 1e38), large, (2.0 ** -126, 2.0 ** -126), (2.0 ** -63, 2.0 ** -64)]
+        for name, t, suffix, rows, reference, limit in (('atan2', F, 'f32', floats, math.atan2, 6), ('hypot', F, 'f32', floats, math.hypot, 4),
+                                                        ('hypot', H, 'f16', [(32768, 30208), (64640, 10600)], math.hypot, 1)):
+            columns = [air.unpack(t, air.pack(t, c)) for c in zip(*rows)]
+            got, = self.evaluate(f'%r0 = call {t} @air.{name}.{suffix}({t} %x0, {t} %x1)', [t, t], [t], columns, f'declare {t} @air.{name}.{suffix}({t}, {t})')
+            for row, g in zip(zip(*columns), got):
+                with self.subTest(name, t=t, row=row):
+                    want = reference(*row)
+                    self.assertLessEqual(abs(g - want), limit * 2.0 ** (math.frexp(want)[1] - (24 if t == F else 11)))
+
+    def test_coordinate_lanes(self):
+        t = '<4 x float>'
+        row = ((inf, -0.0, 1e38, 1.0), (-inf, -0.0, 2e38, nan))
+        self.check({'atan2pi.v4f32': ([t, t], t, [row], lambda y, x: tuple(math.atan2(a, b) / math.pi for a, b in zip(y, x)), 1e-6)})
+
     def test_fast_math_chooses_the_number_beside_nan(self):
         self.check({name: CASES[name] for name in ('fmin.f32', 'fmax.f32', 'saturate.f32')}, flags='fast')
 

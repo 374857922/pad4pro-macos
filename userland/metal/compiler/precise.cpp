@@ -53,6 +53,8 @@ Wave waveInQuadrant(nir_builder *b, nir_def *r, nir_def *quadrant) {
 
 }  // namespace
 
+nir_def *quotientScale(nir_builder *b, nir_def *greater) { return nir_bcsel(b, nir_fge_imm(b, greater, 0x1p100), nir_imm_float(b, 0x1p-28), nir_imm_float(b, 1)); }
+
 nir_def *divide(nir_builder *b, nir_def *x, nir_def *y) {
     Exact exact(b);
     if (x->bit_size == 16) return nir_f2f16_rtne(b, nir_fdiv(b, nir_f2f32(b, x), nir_f2f32(b, y)));
