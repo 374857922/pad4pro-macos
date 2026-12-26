@@ -9,7 +9,7 @@ With this version the GPU computes as well as draws: Metal 4 is supported, PyTor
 
 **Graphics and compute**
 
-- **Metal 4**: applications can use Metal 4's command queue, argument tables, compiler and barriers. It shares its recording code with the Metal that was there before; the design is in [TurnipMetal](docs/METAL.en.md). Thanks to @ggjj45830 for the proposal (#405).
+- **Metal 4**: applications can use Metal 4's command queue, argument tables, compiler and barriers. It shares its recording code with the Metal that was there before; the design is in [TurnipMetal](docs/METAL.en.md). Mesa's KosmicKrisp runs Vulkan programs on it. Thanks to @ggjj45830 for the proposal (#405).
 - **PyTorch, MLX and llama.cpp**: these frameworks multiply matrices with 8×8 SIMD matrices, and until now such functions failed to compile. They now train and run models on the GPU, with the same results as on the CPU. With MLX, Qwen3 0.6B in 4 bits makes about 75 tokens a second, and a product of 2048×2048 matrices runs at about 290 GFLOPS. Thanks to @s2198145561-source (#685, #728) and @cyq1017 for tests and fixes.
 - **More exact results**: checked against MLX's own tests, a number of wrong results are fixed, among them convolutions with padding at the edges, `argmin` and `argmax`, and products of complex matrices. The maths functions outside of fast math are as exact as Metal requires.
 - **Long computations no longer hold up other applications**: programs take turns by the GPU time they have used, and one that has just come goes first. While one program computes without a pause, a short job of another used to wait from several hundred milliseconds to more than ten seconds, and now waits about 4 milliseconds. Thanks to @s2198145561-source for tracing it (#686).

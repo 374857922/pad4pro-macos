@@ -497,12 +497,12 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     return view;
 }
 
-// Puts the texture in the heap, if a shader may use it.
+// Puts the texture in the heap. Shaders sample textures which were made without MTLTextureUsageShaderRead as well: the usage tells
+// Metal what to optimize for, and Vulkan drivers over it depend on that.
 - (bool)describe {
     const format::Coded *coded = format::coded(_shape.pixelFormat);
     if (coded && coded->format == _format && !_codes) _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, {}, false));
-    const MTLTextureUsage forShaders = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    if (self.storageMode == MTLStorageModeMemoryless || !may(_shape.usage, forShaders)) return true;
+    if (self.storageMode == MTLStorageModeMemoryless) return true;
     VkImageSubresourceRange range = {
         _aspects, uint32_t(_firstLevel), uint32_t(_shape.levels), uint32_t(_firstSlice), uint32_t(_shape.slices()),
     };

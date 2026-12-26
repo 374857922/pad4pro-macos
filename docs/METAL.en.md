@@ -223,7 +223,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 
 ## Verification
 
-- **Conformance**: 235 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events, Metal 4 and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
+- **Conformance**: 236 cases run on the tablet and cover resources, blending, multisampling, tessellation, indirect commands, argument buffers, events, Metal 4 and recovery from faults. Their results are compared with references computed independently from the specification, in `tests/metal/conformance/`;
 - **Shaders**: of the 27,578 vertex, fragment and compute functions in the 186 shader libraries on the system volume of macOS 27.3, 26,522 compile (96.2%); without those for ray tracing it is 98.3%. Every function that is refused says why;
 - **Compute frameworks**: MLX's own tests, one by one; 17 operations and a training run of PyTorch, with the same results as on the CPU;
 - **The system's compute libraries**: about 480 operations of MPSGraph, Metal Performance Shaders, Core Image, Vision and Core ML, each compared with a reference on the CPU and with the previous version;
