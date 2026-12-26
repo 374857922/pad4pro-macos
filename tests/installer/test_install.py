@@ -1022,7 +1022,7 @@ class Acceptance(unittest.TestCase):
     def test_install_keeping_android_and_linux(self):
         layout = 'android-linux-macos'
         installed = distinct(installed_table())
-        # boot_a with this bundle's Stage 0 and UEFI stays as it is; any other is hooked again and trial-booted first.
+        # a boot_a this bundle does not change stays as it is; any other is hooked again and trial-booted first.
         for name, table, boot, rehook in (('kept', installed, self.hooked_android_boot, False),
                                           ('rehook', installed, self.android_boot_bytes, True)):
             with self.subTest(name=name):

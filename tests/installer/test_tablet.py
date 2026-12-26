@@ -889,7 +889,7 @@ class TabletFlows(unittest.TestCase):
         self.assertNotIn('EFI/DARWIN/stale', files)
         self.assertEqual(self.backup(t), backup_before)
         # Android data and Linux are not written, the ESP is not formatted (only the installer's directory is written
-        # before the assembly); boot_a already carries this release's Stage 0 and UEFI.
+        # before the assembly); this release does not change boot_a.
         self.assertEqual(self.tablet_writes(t), ['macos_nvram', MACOS_NAME, 'macos_esp'])
         self.assertEqual(t.events[-2:], [('mark-boot', 'macos_esp'), ('reboot',)])
         self.assertNotIn('format', [e[0] for e in t.events])

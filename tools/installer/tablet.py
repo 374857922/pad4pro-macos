@@ -663,7 +663,7 @@ class TabletInstaller(main.Installer):
         self.channel.download('/dev/disk/by-partlabel/boot_a', live)
         whole, _ = self.inspect_boot(live)
         if keep and whole and self.keeps_boot(live):
-            print('boot_a already carries this release\'s Stage 0 and UEFI; not written', flush=True)
+            print('this release does not change boot_a; not written', flush=True)
             return
         backup = self.work / 'backup/android/boot_a.img'
         if not backup.is_file() and (self.work / 'esp-backup/android/boot_a.img').is_file():
