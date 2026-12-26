@@ -249,7 +249,7 @@ static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCo
     const VkPipelineColorBlendAttachmentState attachment = {
         blends, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
         VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
-    const uint32_t colors = !depth && !stencil;
+    const uint32_t colors = blends || (!depth && !stencil);
     const VkPipelineColorBlendStateCreateInfo blend = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                        .logicOp = VK_LOGIC_OP_COPY, .attachmentCount = colors, .pAttachments = &attachment};
     const VkStencilOpState replaces = {.failOp = VK_STENCIL_OP_KEEP, .passOp = VK_STENCIL_OP_REPLACE, .depthFailOp = VK_STENCIL_OP_KEEP,
@@ -716,6 +716,57 @@ static void aSecondaryMapsAttachments(Queue *queue) {
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     for (const Picture &target : targets)
         destroy(target);
+}
+
+// A draw that blends and writes depth needs what is behind it: draws after it may no longer reject early what those before it draw.
+static void aBlendedDrawStopsOnlyWhatFollows(Queue *queue) {
+    constexpr VkFormat D32 = VK_FORMAT_D32_SFLOAT, color = VK_FORMAT_B8G8R8A8_UNORM;
+    constexpr VkExtent2D size = {1024, 1024};
+    const Picture target = picture(size.width, size.height), behind = picture(size.width, size.height, D32);
+    VkPipeline plain = graphics("fragment0", false, VK_SAMPLE_COUNT_1_BIT, D32), blended = graphics("fragment0", true, VK_SAMPLE_COUNT_1_BIT, D32);
+    const VkCommandBufferInheritanceRenderingInfo inherited = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &color,
+        .depthAttachmentFormat = D32, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &inherited};
+    VkCommandBuffer buffer = commands(), encoders[2];
+    for (VkCommandBuffer &encoder : encoders) {
+        encoder = begin(device, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance);
+        draw(encoder, plain, size);
+        if (&encoder == encoders) draw(encoder, blended, size), draw(encoder, plain, size);
+        CHECK(vkEndCommandBuffer(encoder) == VK_SUCCESS);
+    }
+    VkRenderingAttachmentInfo attachments[2];
+    for (int i = 0; i < 2; i++)
+        attachments[i] = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = (i ? behind : target).view,
+                          .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    const VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                                  .renderArea = {{0, 0}, size}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &attachments[0],
+                                  .pDepthAttachment = &attachments[1]};
+    vkCmdBeginRendering(buffer, &info);
+    vkCmdExecuteCommands(buffer, 2, encoders);
+    vkCmdEndRendering(buffer);
+    CHECK(run(queue, buffer));
+
+    struct Seen { bool feeds, stopped; };              // by its own state, and by a command since the draw before it
+    std::vector<Seen> draws;
+    bool stopped = false;
+    Streams streams([&](const Packet &packet) {
+        if (packet.opcode == CP_REG_RMW && (packet.payload[0] & CP_REG_RMW_0_DST_REG__MASK) == REG_A8XX_GRAS_SC_BIN_CNTL)
+            stopped |= packet.payload[2] & A8XX_GRAS_SC_BIN_CNTL_FORCE_LRZ_WRITE_DIS;
+        if (packet.opcode == CP_DRAW_INDX_OFFSET)
+            draws.push_back({bool(packet.registers.at(REG_A8XX_GRAS_LRZ_CNTL) & A8XX_GRAS_LRZ_CNTL_LRZ_WRITE), std::exchange(stopped, false)});
+    });
+    streams.run(fake::jobs.back());
+    CHECK(draws.size() && draws.size() % 4 == 0);
+    for (size_t i = 0; i < draws.size(); i += 4) {
+        CHECK(draws[i].feeds && !draws[i].stopped);
+        for (size_t after : {1, 2}) CHECK(!draws[i + after].feeds && !draws[i + after].stopped);
+        CHECK(draws[i + 3].stopped);
+    }
+    recycle(device, buffer);
+    for (VkCommandBuffer encoder : encoders) recycle(device, encoder);
+    for (VkPipeline pipeline : {plain, blended}) vkDestroyPipeline(device->handle, pipeline, nullptr);
+    for (const Picture &each : {target, behind}) destroy(each);
 }
 
 // Whichever allocation the kernel refuses, the work it was for fails by itself, and nothing after that.
@@ -1756,6 +1807,7 @@ int main(int, char **arguments) {
     drawsFromMemoryAreLikeOthers(queue);
     primitivesAreTheHardwares(queue);
     aSecondaryMapsAttachments(queue);
+    aBlendedDrawStopsOnlyWhatFollows(queue);
     memorylessPicturesTakeNoMemory(queue);
     memorylessMemoryGetsItsPagesOnce(queue);
     aBarrierForVertexFunctionsLeavesTileMemory(queue);
