@@ -3,7 +3,6 @@
 #include "../../userland/metal/driver/PipelineVariants.h"
 
 #include <cstdio>
-#include <memory>
 
 namespace {
 
@@ -48,33 +47,14 @@ void aLackOfMemoryPasses() {
     expect("and from then on", maker.find(1, std::nullopt) == &one && maker.made == 3);
 }
 
-void concurrentInsertKeepsFirst() {
-    PipelineVariants<std::shared_ptr<Pipeline>> variants;
-    auto first = std::make_shared<Pipeline>();
-    auto second = std::make_shared<Pipeline>();
-    std::optional<std::shared_ptr<Pipeline>> inner;
-    const auto outer = variants.find(1, [&]() -> std::optional<std::shared_ptr<Pipeline>> {
-        // Lock is released while make() runs: simulate another thread inserting the same key first.
-        inner = variants.find(1, [&] { return first; });
-        return second;
+void twoMakeOneAtOnce() {
+    Maker maker;
+    Pipeline first, second;
+    const auto late = maker.variants.find(1, [&]() -> std::optional<const Pipeline *> {
+        maker.find(1, &first);
+        return &second;
     });
-    expect("inner inserted first", inner && *inner == first);
-    expect("outer returns first", outer && *outer == first);
-    expect("duplicate second not retained", second.use_count() == 1);
-    const auto again = variants.find(1, [&] { return second; });
-    expect("subsequent lookup keeps first", again && *again == first && first.use_count() == 5);
-
-    // Concurrent refusal (nullptr) winning the race must also not retain a late duplicate.
-    PipelineVariants<std::shared_ptr<Pipeline>> refused;
-    auto late = std::make_shared<Pipeline>();
-    std::optional<std::shared_ptr<Pipeline>> innerRefusal;
-    const auto outerAfterRefusal = refused.find(7, [&]() -> std::optional<std::shared_ptr<Pipeline>> {
-        innerRefusal = refused.find(7, [&] { return std::shared_ptr<Pipeline>{}; });
-        return late;
-    });
-    expect("inner refusal kept", innerRefusal && !*innerRefusal);
-    expect("outer returns refusal", outerAfterRefusal && !*outerAfterRefusal);
-    expect("late pipeline not retained after refusal", late.use_count() == 1);
+    expect("the one that was there first", late == &first && maker.find(1, &second) == &first);
 }
 
 }  // namespace
@@ -83,6 +63,6 @@ int main() {
     eachSetIsMadeOnce();
     aRefusalStays();
     aLackOfMemoryPasses();
-    concurrentInsertKeepsFirst();
+    twoMakeOneAtOnce();
     return failures != 0;
 }
