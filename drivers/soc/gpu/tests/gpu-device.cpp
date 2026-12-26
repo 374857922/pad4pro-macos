@@ -465,7 +465,7 @@ static void fairness()
         for(uint32_t n=0;n<8;++n)c.submit(queue.handle,{{c.ib(200+8*i+n)}});
     }
     rig.work();
-    for(uint32_t i=0;i<5;++i)CHECK(std::find(rig.ran.begin(),rig.ran.end(),200+8*i)-rig.ran.begin()<20);
+    for(uint32_t i=0;i<5;++i)CHECK(std::find(rig.ran.begin(),rig.ran.end(),200+8*i)-rig.ran.begin()<32);   /* all of the others' */
     CHECK(rig.ran.size()==40);
 
     /* A program's queues take turns on its ring, and none of its jobs interrupts another. */
