@@ -55,10 +55,11 @@ struct EntryPoint {
     unsigned maxTotalThreads = 0;                      // [[max_total_threads_per_threadgroup]]
     unsigned patchVertices = 0;                        // post-tessellation vertex functions: 3 or 4, of the domain
     std::vector<const llvm::Function *> constructors;  // compute the program-scope constants that nothing folded
-    std::vector<const llvm::Function *> linked;        // visible functions, by name; a function pointer is a place in here
+    std::vector<const llvm::Function *> linked;        // visible functions, by handleOf
 };
 
 EntryPoint readEntryPoint(llvm::Module &);
+uint32_t handleOf(const llvm::Function &);             // the low word of its shader::functionHandle
 bool samplesIntegers(llvm::StringRef function);
 
 }  // namespace compiler

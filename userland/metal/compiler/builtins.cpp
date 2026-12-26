@@ -444,11 +444,6 @@ Value fillMemory(const Call &c) {
 Value nothing(const Call &) { return {}; }
 Value first(const Call &c) { return c.t.get(c.operand(0)); }
 Value zeroOf(const Call &c) { return c.t.zero(c.call.getType()); }
-// A visible function table is a buffer of uint64_t, each a function's place in the linked functions, or zero.
-Value functionPointer(const Call &c) {
-    nir_def *slot = nir_iadd(c.b(), c.def(0), nir_ishl_imm(c.b(), nir_u2u64(c.b(), c.def(1)), 3));
-    return {nir_u2u32(c.b(), nir_load_global(c.b(), 1, 64, slot, .access = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER), .align_mul = 8))};
-}
 Value isZero(const Call &c) { return {nir_ieq_imm(c.b(), c.def(0), 0)}; }
 Value discard(const Call &c) { return nir_demote(c.b()), Value{}; }
 
@@ -624,8 +619,15 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},
         {"set_barrier_render_command", nothing}, {"clear_barrier_render_command", nothing},
 
-        // function pointers
-        {"get_function_pointer_visible_function_table", functionPointer}, {"is_null_visible_function_table", isZero}, {"get_null_visible_function_table", zeroOf},
+        // tables of functions
+        {"get_function_pointer_visible_function_table", tableFunction}, {"is_null_visible_function_table", isZero}, {"is_null_intersection_function_table", isZero},
+        {"get_null_visible_function_table", zeroOf}, {"get_null_intersection_function_table", zeroOf},
+        {"get_size_visible_function_table", tableSize}, {"get_size_intersection_function_table", tableSize},
+        {"get_buffer_visible_function_table", tableBuffer}, {"get_buffer_intersection_function_table", tableBuffer},
+        {"get_visible_function_table_intersection_function_table", tableBuffer},
+        {"set_buffer_visible_function_table", setTableBuffer}, {"set_buffer_intersection_function_table", setTableBuffer},
+        {"set_visible_function_table_intersection_function_table", setTableBuffer},
+        {"get_unique_identifier_visible_function_table", first}, {"get_unique_identifier_intersection_function_table", first},
 
         // fragments
         {"discard_fragment", discard}, {"get_num_samples", [](const Call &c) -> Value { return {c.t.fit(nir_imm_int(c.b(), std::max<unsigned>(c.t.key.samples, 1)), c.call.getType())}; }},

@@ -796,37 +796,101 @@ class Patches(unittest.TestCase):
             self.assertNotEqual(*fronts)
 
 
-class LinkedFunctions(unittest.TestCase):
-    def test_a_table_calls_the_function_whose_place_it_holds(self):
-        source = '''declare ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1), i32)
+class FunctionTables(unittest.TestCase):
+    TABLE = '''declare ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1), i32)
 declare i1 @air.is_null_visible_function_table(ptr addrspace(1))
-define i32 @twice(i32 %x) { %r = mul i32 %x, 2
-ret i32 %r }
-define i32 @negate(i32 %x) { %r = sub i32 0, %x
-ret i32 %r }
-define float @other(float %x) { ret float %x }
+declare i32 @air.get_size_visible_function_table(ptr addrspace(1))
+declare ptr addrspace(1) @air.get_buffer_visible_function_table.p1(ptr addrspace(1), i32)
+'''
+
+    def run_kernel(self, functions, body, table, visible, threads, **key):
+        """The integer %r of each thread %i, for a kernel with a table and one that is null."""
+        source = self.TABLE + functions + '''
 define void @test(ptr addrspace(1) %table, ptr addrspace(1) %out, i32 %i, ptr addrspace(1) %absent) {
-%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %i)
-%r = call i32 %f(i32 21)
-%no = call i1 @air.is_null_visible_function_table(ptr addrspace(1) %absent)
-%n = select i1 %no, i32 1000, i32 0
-%s = add i32 %r, %n
+''' + body + '''
 %p = getelementptr i32, ptr addrspace(1) %out, i32 %i
-store i32 %s, ptr addrspace(1) %p
+store i32 %r, ptr addrspace(1) %p
 ret void }
-!air.visible = !{!1, !2, !3}
-!1 = !{ptr @twice}
-!2 = !{ptr @other}
-!3 = !{ptr @negate}
+''' + (f'!air.visible = !{{{", ".join(f"!{n + 1}" for n in range(len(visible)))}}}\n' if visible else '') + ''.join(f'!{n + 1} = !{{ptr @{f}}}\n' for n, f in enumerate(visible)) + '''
 !air.kernel = !{!0}
 !0 = !{ptr @test, !{}, !{!{i32 0, !"air.visible_function_table", !"air.location_index", i32 0, i32 1, !"air.read"},
 !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write"}, !{i32 2, !"air.thread_position_in_grid"},
 !{i32 3, !"air.visible_function_table", !"air.location_index", i32 2, i32 1, !"air.read"}}}
 '''
-        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
-        out, table = lab.Buffer(bytes(16)), lab.Buffer(struct.pack('<4Q', 3, 1, 1, 3))        # by name: negate, other, twice
-        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: table.address, 1: out.address, 2: 0}), (1, 1, 1), (4, 1, 1))
-        self.assertEqual((1042, 979, 979, 1042), struct.unpack('<4i', out.bytes()))
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE, **key)
+        out = lab.Buffer(bytes(4 * threads))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: table.address, 1: out.address, 2: 0}), (1, 1, 1), (threads, 1, 1))
+        return list(struct.unpack(f'<{threads}i', out.bytes()))
+
+    def test_a_table_calls_the_function_whose_handle_it_holds(self):
+        names = [f'add{n}' for n in range(7)]
+        functions = ''.join(f'define i32 @{f}(i32 %x) {{ %r = add i32 %x, {100 * n}\nret i32 %r }}\n' for n, f in enumerate(names)) + 'define float @other(float %x) { ret float %x }\n'
+        table = [3, 0, 6, 6, 1, 5, 2, 4]
+        self.assertEqual([1000 + 8 + i + 100 * n for i, n in enumerate(table)], self.run_kernel(functions, """%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %i)
+%a = call i32 %f(i32 %i)
+%no = call i1 @air.is_null_visible_function_table(ptr addrspace(1) %absent)
+%n = select i1 %no, i32 1000, i32 0
+%size = call i32 @air.get_size_visible_function_table(ptr addrspace(1) %table)
+%s = add i32 %a, %n
+%r = add i32 %s, %size""", lab.function_table([names[n] for n in table]), names + ['other'], len(table)))
+
+    def test_a_pointer_to_a_function_is_kept_and_compared(self):
+        functions = """define i32 @twice(i32 %x) { %r = mul i32 %x, 2
+ret i32 %r }
+define i32 @negate(i32 %x) { %r = sub i32 0, %x
+ret i32 %r }"""
+        body = """%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %i)
+%is = icmp eq ptr %f, @twice
+%kept = alloca [2 x ptr]
+%second = getelementptr [2 x ptr], ptr %kept, i32 0, i32 1
+store ptr %f, ptr %kept
+store ptr @negate, ptr %second
+%which = getelementptr [2 x ptr], ptr %kept, i32 0, i32 0
+%g = load ptr, ptr %which
+%y = call i32 %g(i32 21)
+%h = load ptr, ptr %second
+%z = call i32 %h(i32 1000)
+%one = zext i1 %is to i32
+%s = add i32 %y, %z
+%r = add i32 %s, %one"""
+        self.assertEqual([-1021, -957, -957], self.run_kernel(functions, body, lab.function_table(['negate', 'twice', 'twice']), ['twice', 'negate'], 3))
+
+    def test_a_table_brings_buffers(self):
+        given = lab.Buffer(struct.pack('<2i', 5, 77))
+        self.assertEqual([5, 77], self.run_kernel('', """%b = call ptr addrspace(1) @air.get_buffer_visible_function_table.p1(ptr addrspace(1) %table, i32 3)
+%q = getelementptr i32, ptr addrspace(1) %b, i32 %i
+%r = load i32, ptr addrspace(1) %q""", lab.function_table([], [0, 0, 0, given.address]), [], 2))
+
+    def test_calls_go_as_deep_as_the_pipeline_says(self):
+        """A function that calls through a table, itself too, which without a limit would never end."""
+        functions = """define i32 @down(ptr addrspace(1) %table, i32 %x) {
+%end = icmp eq i32 %x, 0
+br i1 %end, label %stop, label %more
+stop: ret i32 0
+more:
+%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
+%y = sub i32 %x, 1
+%z = call i32 %f(ptr addrspace(1) %table, i32 %y)
+%r = add i32 %z, 1
+ret i32 %r }"""
+        body = """%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
+%r = call i32 %f(ptr addrspace(1) %table, i32 %i)"""
+        self.assertEqual([0, 1, 2, 3], self.run_kernel(functions, body, lab.function_table(['down']), ['down'], 4, deeper_calls=3))
+        self.assertEqual([0, 1], self.run_kernel(functions, body, lab.function_table(['down']), ['down'], 2, deeper_calls=1))
+
+    def test_with_nothing_linked_in_there_is_nothing_to_call(self):
+        """Many of the system's functions are made into pipelines before anybody knows whether their tables will be used."""
+        self.assertEqual([7, 8], self.run_kernel('', """%no = call i1 @air.is_null_visible_function_table(ptr addrspace(1) %absent)
+br i1 %no, label %plain, label %called
+called:
+%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %absent, i32 %i)
+%a = call i32 %f(i32 %i)
+br label %end
+plain:
+%c = add i32 %i, 7
+br label %end
+end:
+%r = phi i32 [%a, %called], [%c, %plain]""", lab.function_table([]), [], 2))
 
 
 if __name__ == '__main__':

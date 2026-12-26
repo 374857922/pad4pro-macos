@@ -189,9 +189,14 @@ EntryPoint readEntryPoint(llvm::Module &module) {
         for (auto *node : visible->operands())
             if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(node, 0)))
                 if (auto *function = llvm::dyn_cast<llvm::Function>(value->getValue()); function && !function->isDeclaration()) entry.linked.push_back(function);
-    llvm::sort(entry.linked, [](auto *x, auto *y) { return x->getName() < y->getName(); });
+    llvm::sort(entry.linked, [](auto *x, auto *y) { return handleOf(*x) < handleOf(*y); });
+    for (size_t i = 1; i < entry.linked.size(); ++i)
+        if (handleOf(*entry.linked[i - 1]) == handleOf(*entry.linked[i]))
+            throw Refusal("The linked functions " + entry.linked[i - 1]->getName().str() + " and " + entry.linked[i]->getName().str() + " have the same handle");
     return entry;
 }
+
+uint32_t handleOf(const llvm::Function &f) { return uint32_t(shader::functionHandle(f.getName())); }
 
 bool samplesIntegers(llvm::StringRef function) { return function.starts_with("air.sample_") && (function.contains(".u.") || function.contains(".s.")); }
 

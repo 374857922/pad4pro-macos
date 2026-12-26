@@ -4,6 +4,7 @@
 #pragma once
 #include <bit>
 #include <stdint.h>
+#include <string_view>
 #include <type_traits>
 #include <vulkan/vulkan_core.h>
 
@@ -46,8 +47,9 @@ struct CompileKey {
     Stage stage;
     uint8_t samples;               // fragment: the raster sample count
     uint8_t amplification;         // vertex, fragment: the most views one vertex may go to
-    uint8_t flipsPointCoord : 4;   // fragment: a point's coordinate goes up, not down
-    uint8_t takesCommands : 4;     // vertex, fragment: indirect command buffers may draw with the pipeline
+    uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
+    uint8_t takesCommands : 1;     // vertex, fragment: indirect command buffers may draw with the pipeline
+    uint8_t deeperCalls : 6;       // how many calls through a table there may be inside of one, one behind the other
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
     uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment
@@ -134,6 +136,25 @@ constexpr uint32_t heapSlotBytes = 64;
 constexpr uint32_t writableSlot(uint32_t texture, uint32_t level = 0) { return texture + 1 + level; }
 
 constexpr uint8_t filterCubic = 2;                     // VK_FILTER_CUBIC_EXT does not fit
+
+// ---- functions as values
+
+// A function that can be called through a table, or that is linked in to be, goes by this number: a hash of its name, which no other function
+// linked into the same stage may have. It is the MTLResourceID of a function handle, and what a table holds; zero is no function. The low
+// words of a stage's functions differ, so that is all a shader keeps of one.
+constexpr uint64_t opaqueTriangle = 1, opaqueCurve = 2;                 // the intersection functions that accept whatever the ray meets
+constexpr uint64_t functionHandle(std::string_view name) {
+    uint64_t hash = 0xcbf29ce484222325;                // FNV-1a
+    for (char c : name) hash = (hash ^ uint8_t(c)) * 0x100000001b3;
+    hash ^= hash >> 32;
+    return uint32_t(hash) > opaqueCurve ? hash : hash + 3;
+}
+
+// A table of visible or of intersection functions, whose MTLResourceID is its address. Its functions' handles follow, a uint64_t each.
+struct FunctionTable {
+    uint64_t buffers[31];                              // the addresses of what the application gives the functions along with the table
+    uint64_t count;
+};
 
 // A sampler from either source, MTLSamplerDescriptor or a constexpr in the shader.
 struct SamplerState {

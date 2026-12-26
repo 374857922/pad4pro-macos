@@ -93,6 +93,10 @@ public:
     void when(nir_def *condition, llvm::function_ref<void()> then);
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
 
+    // calls.cpp
+    // Emits then for each of functions, sorted by handleOf, where it is the one that handle names. The handle has to be one of theirs.
+    void dispatch(llvm::ArrayRef<const llvm::Function *> functions, nir_def *handle, llvm::function_ref<void(const llvm::Function &)> then);
+
 private:
     using Frame = std::unordered_map<const llvm::Value *, Value>;
     using Leaves = std::vector<nir_variable *>;
@@ -101,7 +105,6 @@ private:
     Value filled(llvm::Type *, bool zero);
     Value constant(const llvm::Constant *);
     Value call(const llvm::Function &, std::vector<Value> arguments);
-    Value callLinked(const llvm::CallInst &);
     Value invoke(const llvm::CallInst &);
     Value instruction(const llvm::Instruction &);
     Value emit(const llvm::Instruction &);
@@ -113,6 +116,9 @@ private:
     void put(const Value &, const Leaves &, unsigned &at);
     Value take(llvm::Type *, const Leaves &, unsigned &at);
     void finish();
+
+    // calls.cpp
+    Value callThroughTable(const llvm::CallInst &);
 
     // memory.cpp
     nir_def *global(const llvm::GlobalVariable *);
@@ -148,6 +154,7 @@ private:
     nir_function_impl *impl = nullptr;
     Frame *frame = nullptr;
     std::vector<const llvm::Function *> calls;         // the functions being inlined
+    unsigned throughTables = 0, inlinedForTables = 0;  // calls: how many of them are, and how many ever were
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
     unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
     bool addressesInTables = false;

@@ -134,9 +134,8 @@ Value Translator::constant(const llvm::Constant *c) {
     auto *t = c->getType();
     if (auto *variable = dyn_cast<llvm::GlobalVariable>(c)) return {global(variable)};
     if (auto *f = dyn_cast<llvm::Function>(c)) {
-        auto it = llvm::find(entry.linked, f);
-        if (it == entry.linked.end()) throw Refusal("The address of the function " + f->getName().str() + " is not supported");
-        return {nir_imm_int(&b, 1 + (it - entry.linked.begin()))};
+        if (!llvm::is_contained(entry.linked, f)) throw Refusal("The address of the function " + f->getName().str() + " is not supported");
+        return {nir_imm_int(&b, handleOf(*f))};
     }
     if (auto *expression = dyn_cast<llvm::ConstantExpr>(c)) {
         if (auto *gep = dyn_cast<llvm::GEPOperator>(expression)) return {address(*gep)};
@@ -301,33 +300,6 @@ Value Translator::call(const llvm::Function &f, std::vector<Value> arguments) {
     return value;
 }
 
-// The GPU has no indirect call: a function pointer is a place, from 1, in the list of functions that were linked in.
-Value Translator::callLinked(const llvm::CallInst &c) {
-    if (entry.linked.empty()) throw Refusal("The function calls another through a table, and no visible function is linked in");
-    std::vector<Value> arguments;
-    for (auto &a : c.args()) arguments.push_back(get(a));
-    nir_def *pointer = def(c.getCalledOperand());
-    Leaves result;
-    const bool returns = !c.getType()->isVoidTy();
-    if (returns) addLeaves(c.getType(), false, result);
-    nir_block *after = block();
-    for (unsigned i = 0; i < entry.linked.size(); ++i) {
-        if (entry.linked[i]->getFunctionType() != c.getFunctionType()) continue;
-        nir_block *here = block(), *next = block();
-        nir_goto_if(&b, here, nir_ieq_imm(&b, pointer, i + 1), next);
-        b.cursor = nir_after_block(here);
-        Value value = call(*entry.linked[i], arguments);
-        unsigned at = 0;
-        if (returns) put(value, result, at);
-        nir_goto(&b, after);
-        b.cursor = nir_after_block(next);
-    }
-    nir_goto(&b, after);
-    b.cursor = nir_after_block(after);
-    unsigned at = 0;
-    return returns ? take(c.getType(), result, at) : Value{};
-}
-
 Value Translator::invoke(const llvm::CallInst &c) {
     if (const auto *assembly = dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
         // Chromium keeps the compiler from dropping its loops with an empty statement in each.
@@ -335,7 +307,7 @@ Value Translator::invoke(const llvm::CallInst &c) {
         return {};
     }
     const auto *f = dyn_cast<llvm::Function>(c.getCalledOperand()->stripPointerCasts());
-    if (!f) return callLinked(c);
+    if (!f) return callThroughTable(c);
     if (f->isDeclaration()) return emitBuiltin(*this, c, f->getName());
     if (f->getFunctionType() != c.getFunctionType()) throw Refusal("A call does not match the definition of " + f->getName().str());
     std::vector<Value> arguments;

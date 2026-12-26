@@ -6,6 +6,7 @@ METAL_COMPILER_LAB is the directory build.py filled.
 import ctypes as c
 import os
 from pathlib import Path
+import struct
 
 VERTEX, FRAGMENT, COMPUTE = range(3)
 
@@ -15,7 +16,7 @@ class Refused(Exception):
 
 
 class CompileKey(c.Structure):
-    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('flipsPointCoord', c.c_uint8, 4), ('takesCommands', c.c_uint8, 4),
+    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('flipsPointCoord', c.c_uint8, 1), ('takesCommands', c.c_uint8, 1), ('deeperCalls', c.c_uint8, 6),
                 ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
 
 
@@ -53,10 +54,10 @@ _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
 
-def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False):
+def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0):
     """The NIR of a function and the header that says how to call it."""
     key = CompileKey(stage=stage, samples=samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
-                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, varyings=(c.c_uint32 * 32)(*varyings))
+                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, varyings=(c.c_uint32 * 32)(*varyings))
     header, error = CompiledStage(), c.create_string_buffer(512)
     size = _compiler.translate(bitcode, len(bitcode), key, header, _nir, len(_nir), error)
     if size < 0:
@@ -90,6 +91,20 @@ class Buffer:
 
     def bytes(self):
         return c.string_at(self.address, self.size)
+
+
+def function_handle(name):
+    """shader::functionHandle."""
+    value = 0xcbf29ce484222325
+    for byte in name.encode():
+        value = (value ^ byte) * 0x100000001b3 % 2**64
+    value ^= value >> 32
+    return value if value % 2**32 > 2 else value + 3
+
+
+def function_table(functions, buffers=()):
+    """A shader::FunctionTable of the functions of these names, or None."""
+    return Buffer(struct.pack(f'<32Q{len(functions)}Q', *buffers, *[0] * (31 - len(buffers)), len(functions), *(function_handle(f) if f else 0 for f in functions)))
 
 
 class Heap:

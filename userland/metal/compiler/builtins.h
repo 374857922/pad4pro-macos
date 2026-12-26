@@ -37,6 +37,12 @@ Value elementsPerThread(const Call &);
 Value elementCoordinates(const Call &);
 Value multiplyAccumulate(const Call &);
 
+// calls.cpp
+Value tableFunction(const Call &);
+Value tableSize(const Call &);
+Value tableBuffer(const Call &);
+Value setTableBuffer(const Call &);
+
 // commands.cpp
 Value resetCommand(const Call &);
 Value setCommandVertexBuffer(const Call &);
