@@ -148,25 +148,13 @@ The "Check for update" button below them looks for a newer version, see [Upgrade
 
 ### Signed installer updates on OPD2409
 
-Experimental fork builds with a pinned release key can check for updates in the boot menu installer. Confirm the new installer, restart, choose Install and update again, then confirm the system update separately. See the [OTA guide](OTA.en.md). Older builds still require the computer procedure below.
+Experimental fork builds with a pinned release key can tap "Check for update" (or "Include preview") in "Install and update", verify the Ed25519 signature, stage the new installer into the alternate ESP slot while keeping `Previous installer` as a fallback, and restart. After restarting, enter the boot menu again (on a macOS-only layout, hold a volume key at power-on or run `sudo boot-switch next menu` in macOS), choose "Install and update", and confirm the system update separately. See the [OTA guide](OTA.en.md).
 
 ### Updating on the tablet using a computer to start the installer
 
-The files and settings on macOS stay. How to update depends on the version the tablet has now:
+The files and settings on macOS stay. On builds without signed OTA, three-OS layouts, or older installer environments, run `fastboot boot` on the new version's `installer.img` from a computer, choose "Update to N", join Wi‑Fi, and hold to start. When the new version changes the macOS version, it downloads about 13 GiB and needs contiguous free space; see [Changing the macOS version](#changing-the-macos-version).
 
-| Case | What to do |
-| --- | --- |
-| From 0.16.0 or earlier | A computer once more: run `fastboot boot` on the new version's `installer.img`, choose "Update to N", join Wi‑Fi and hold to start |
-| From 0.17.0 or later | The tablet alone, in the three steps below |
-| The new version changes the macOS version | The same, but it downloads about 13 GiB and needs free space, see [Changing the macOS version](#changing-the-macos-version) |
-
-A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs the computer once; after that the tablet is enough.
-
-On the tablet:
-
-1. Choose "Install and update" in the boot menu and tap "Check for update"; join Wi‑Fi first when the tablet is offline. On the macOS-only layout, hold a volume key while powering on to open the menu, or run `sudo boot-switch next menu` in macOS.
-2. When there is a new version, "Update installer to N" is shown; hold to start. The tablet downloads the new version's `installer.img` (96 MiB), checks it and writes it to the ESP in the place of the installation environment there. This step does not touch macOS, Android, Ubuntu or `boot_a`; if the network or the power goes, the environment there still works, and doing it again takes the download up where it stopped. When it does not fit on the ESP, nothing is written and the screen says how much it takes and how much is free.
-3. Tap "Restart". The tablet stops at the boot menu; choose "Install and update" again, which now starts the new version's environment, then "Update to N", and hold to start. Without a choice the tablet starts the default system after a while as usual, and this step can be done from the boot menu at any later time.
+A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs a computer update once first.
 
 With the same macOS version, "Update to N" downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, and builds the new boot payload in memory:
 

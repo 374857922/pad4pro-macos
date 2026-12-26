@@ -3,6 +3,7 @@
 """The HTTP proxy typed on the Wi-Fi screen: the server's checks of it, and every request of the session through it
 (erhai-net's clock, the release's assets, Apple's members and FCS key). A network that fails while Apple's FCS key or a
 release asset is fetched, and the environment's own image among those."""
+import errno
 import gzip
 import hashlib
 import http.client
@@ -76,7 +77,11 @@ class Proxy(threading.Thread):
     def stop(self):
         # Closing alone leaves accept() blocked on a descriptor number the next test's socket may take over:
         # shutdown wakes it, and the join keeps this proxy from accepting that socket's connections.
-        self.socket.shutdown(socket.SHUT_RDWR)
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)
+        except OSError as error:
+            if error.errno != errno.ENOTCONN:
+                raise
         self.socket.close()
         self.join()
 
@@ -215,16 +220,17 @@ class ReleaseAssets(unittest.TestCase):
                 errors.append(error)
 
         self.server.each = 65536
-        server.worker = threading.Thread(target=download, daemon=True)
-        server.worker.start()
-        try:
-            self.assertTrue(paused.wait(5))
-            active = next(s for s in sent[-1]['steps'] if s['state'] == 'active')
-            self.assertEqual((active['file'], active['transfer']), ('asset', 'paused'))
-            self.assertTrue(server.worker.is_alive())
-        finally:
-            server.dispatch(dict(action='cancel_download'))
-            server.worker.join(5)
+        with mock.patch.dict(ASSEMBLY['_download'].__globals__, PIECE=65536, CONNECTIONS=1):
+            server.worker = threading.Thread(target=download, daemon=True)
+            server.worker.start()
+            try:
+                self.assertTrue(paused.wait(5))
+                active = next(s for s in sent[-1]['steps'] if s['state'] == 'active')
+                self.assertEqual((active['file'], active['transfer']), ('asset', 'paused'))
+                self.assertTrue(server.worker.is_alive())
+            finally:
+                server.dispatch(dict(action='cancel_download'))
+                server.worker.join(5)
         self.assertFalse(server.worker.is_alive())
         self.assertEqual(len(errors), 1)
         self.assertIn('cancelled', str(errors[0]))
