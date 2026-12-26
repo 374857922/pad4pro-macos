@@ -6,7 +6,9 @@
  *     returns AWAKENED, TIMED_OUT or INTERRUPTED (HostAbort, THREAD_ABORTSAFE);
  *   - thread calls run on one worker each (THREAD_CALL_OPTIONS_ONCE: never concurrently with themselves; an entry while the
  *     call runs makes it run once more afterwards); enter of a pending call returns true; cancel only stops a call that has
- *     not started. Absolute time is steady-clock nanoseconds. */
+ *     not started.
+ * Absolute time is nanoseconds that stand still while the host does not run the test: at most Step passes from one reading to the next,
+ * and whoever waits for a deadline reads it more often. A busy host slows a test down and does not change what it sees. */
 #include "HostSched.h"
 #include <algorithm>
 #include <chrono>
@@ -52,14 +54,25 @@ struct Registered {
 };
 Waiter &self() {thread_local Registered registered;return registered.waiter;}
 
-Clock::time_point at(uint64_t abs)
+constexpr uint64_t Step=100000;
+/* Until something changes or the deadline may have come. */
+void waitFor(std::unique_lock<std::mutex> &held,uint64_t deadline)
 {
-    if(abs>uint64_t(INT64_MAX)/2)return Clock::time_point::max();
-    return Clock::time_point(std::chrono::nanoseconds(abs));
+    if(deadline==UINT64_MAX)changed().wait(held);
+    else changed().wait_for(held,std::chrono::nanoseconds(std::min(Step/2,deadline-std::min(deadline,GpuNow()))));
 }
 }
 
-uint64_t GpuNow(void) {return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());}
+uint64_t GpuNow(void)
+{
+    static std::mutex reading;
+    static uint64_t last,now=Step;
+    std::lock_guard<std::mutex> g(reading);
+    const uint64_t real=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+    now+=std::min(real-last,Step);
+    last=real;
+    return now;
+}
 uint64_t GpuNsToAbs(uint64_t ns) {return ns;}
 uint64_t GpuAbsToNs(uint64_t abs) {return abs;}
 
@@ -80,7 +93,7 @@ int GpuBlock(void)
     while(w.waiting) {
         if(w.abort) {w.abort=false;w.waiting=false;w.result=GpuWaitInterrupted;break;}
         if(GpuNow()>=w.deadline) {w.waiting=false;w.result=GpuWaitTimedOut;break;}
-        changed().wait_until(g,at(w.deadline));
+        waitFor(g,w.deadline);
     }
     return w.result==GpuWaitWaiting?GpuWaitAwakened:w.result;
 }
@@ -141,7 +154,7 @@ void work(GpuCall *call)
     std::unique_lock<std::mutex> g(lock());
     for(;;) {
         while(!call->stop && (gManual || !call->pending || GpuNow()<call->deadline)) {
-            if(!gManual && call->pending)changed().wait_until(g,at(call->deadline));
+            if(!gManual && call->pending)waitFor(g,call->deadline);
             else changed().wait(g);
         }
         if(call->stop)return;
