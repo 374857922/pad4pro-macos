@@ -172,8 +172,6 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
                                                               error:(NSError **)error {
     if (![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"mesh and tile pipelines are not supported");
     auto *from = (MTL4RenderPipelineDescriptor *)descriptor;
-    if (from.colorAttachmentMappingState != MTL4LogicalToPhysicalColorAttachmentMappingStateIdentity)
-        return fail(error, @"a map of colour attachments is not supported");
     MTL4FunctionDescriptor *fragmentFrom = from.fragmentFunctionDescriptor;
     NSError *problem = nil;
     id<MTLFunction> vertex = functionOf(from.vertexFunctionDescriptor, nil, nil, MTLFunctionOptionNone, _device, &problem);
@@ -212,8 +210,10 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     MTLRenderPipelineReflection *reflection = nil;
     AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:to options:reflectionOf(from.options) reflection:&reflection
                                                                              error:error];
-    if (made) made->_unspecialized = open;
-    if (made && from.options.shaderReflection) made->_reflection = reflection;
+    if (!made) return nil;
+    made->_unspecialized = open;
+    made->_mapsColors = from.colorAttachmentMappingState == MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
+    if (from.options.shaderReflection) made->_reflection = reflection;
     return made;
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor

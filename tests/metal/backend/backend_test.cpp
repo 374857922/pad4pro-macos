@@ -594,6 +594,77 @@ static void primitivesAreTheHardwares(Queue *queue) {
     destroy(target);
 }
 
+// An encoder's draws are recorded before the pass around them, and may still say which of its attachments their colours are.
+static void aSecondaryMapsAttachments(Queue *queue) {
+    const VkFormat formats[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB};
+    const Picture targets[] = {picture(64, 64, formats[0]), picture(64, 64, formats[1])};
+    const VkCommandBufferInheritanceRenderingInfo inherited = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .colorAttachmentCount = 2, .pColorAttachmentFormats = formats,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &inherited};
+    VkPipeline pipeline = graphics("fetch");
+    VkCommandBuffer child = begin(device, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance), buffer = commands();
+    const auto map = [&](uint32_t first, uint32_t second) {
+        const uint32_t colors[] = {first, second};
+        const VkRenderingAttachmentLocationInfo written = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO,
+                                                           .colorAttachmentCount = 2, .pColorAttachmentLocations = colors};
+        const VkRenderingInputAttachmentIndexInfo read = {.sType = VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO,
+                                                          .colorAttachmentCount = 2, .pColorAttachmentInputIndices = colors};
+        vkCmdSetRenderingAttachmentLocations(child, &written);
+        vkCmdSetRenderingInputAttachmentIndices(child, &read);
+    };
+    draw(child, pipeline, {64, 64}, 0);
+    map(VK_ATTACHMENT_UNUSED, 0);
+    draw(child, pipeline, {64, 64}, 1);
+    map(0, 1);
+    draw(child, pipeline, {64, 64}, 2);
+    CHECK(vkEndCommandBuffer(child) == VK_SUCCESS);
+
+    VkRenderingAttachmentInfo colors[2];
+    for (int i = 0; i < 2; i++)
+        colors[i] = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = targets[i].view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    const VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+                                  .renderArea = {{0, 0}, {64, 64}}, .layerCount = 1, .colorAttachmentCount = 2, .pColorAttachments = colors};
+    vkCmdBeginRendering(buffer, &info);
+    vkCmdExecuteCommands(buffer, 1, &child);
+    vkCmdEndRendering(buffer);
+    CHECK(run(queue, buffer));
+
+    // The colour I that a draw writes, and the one it reads.
+    using Registers = std::map<uint32_t, uint32_t>;
+    const auto written = [](const Registers &registers, uint32_t i) {
+        std::vector<uint32_t> values;
+        for (uint32_t reg : {REG_A6XX_RB_MRT_BASE(i), REG_A6XX_RB_MRT_BASE(i) + 1, REG_A6XX_RB_MRT_BASE_GMEM(i), REG_A6XX_SP_PS_MRT_REG(i)})
+            values.push_back(registers.at(reg));
+        values.push_back(registers.at(REG_A6XX_RB_SRGB_CNTL) >> i & 1);
+        values.push_back(registers.at(REG_A6XX_SP_SRGB_CNTL) >> i & 1);
+        return values;
+    };
+    const auto read = [](const Registers &registers, uint32_t i) {
+        const uint64_t table = registers.at(REG_A6XX_SP_PS_TEXMEMOBJ_BASE) | uint64_t(registers.at(REG_A6XX_SP_PS_TEXMEMOBJ_BASE + 1)) << 32;
+        const fake::Bo *bo = fake::find(table);
+        CHECK(bo);
+        const uint32_t *words = reinterpret_cast<const uint32_t *>(bo->memory + (table - bo->iova)) + 2 * (i + 1) * FDL6_TEX_CONST_DWORDS;
+        return std::vector<uint32_t>(words, words + FDL6_TEX_CONST_DWORDS);        // two for each attachment, after those of depth
+    };
+    const std::vector<DrawSeen> draws = drawsOf(fake::jobs.back());
+    CHECK(draws.size() && draws.size() % 3 == 0);
+    for (size_t i = 0; i < draws.size(); i += 3) {
+        const Registers &plain = draws[i].registers, &mapped = draws[i + 1].registers, &again = draws[i + 2].registers;
+        CHECK(written(plain, 0) != written(plain, 1) && read(plain, 0) != read(plain, 1));
+        CHECK(written(mapped, 0) == written(plain, 1) && read(mapped, 0) == read(plain, 1));
+        CHECK(!mapped.at(REG_A6XX_SP_PS_MRT_REG(1)));
+        for (uint32_t color : {0, 1})
+            CHECK(written(again, color) == written(plain, color) && read(again, color) == read(plain, color));
+    }
+    recycle(device, buffer);
+    recycle(device, child);
+    vkDestroyPipeline(device->handle, pipeline, nullptr);
+    for (const Picture &target : targets)
+        destroy(target);
+}
+
 // Whichever allocation the kernel refuses, the work it was for fails by itself, and nothing after that.
 static void anyAllocationMayBeRefused(Queue *queue) {
     const Picture tiled = picture(3392, 2400, VK_FORMAT_B8G8R8A8_UNORM, true, VK_SAMPLE_COUNT_4_BIT), tuned = picture(1024, 1024);
@@ -1438,6 +1509,7 @@ int main(int, char **arguments) {
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
     primitivesAreTheHardwares(queue);
+    aSecondaryMapsAttachments(queue);
     memorylessPicturesTakeNoMemory(queue);
     memorylessMemoryGetsItsPagesOnce(queue);
     aBarrierForVertexFunctionsLeavesTileMemory(queue);

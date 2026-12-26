@@ -25,6 +25,7 @@
 - (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value {
     if (value > 1) [self refuse:_cmd];
 }
+- (void)setColorAttachmentMap:(MTLLogicalToPhysicalColorAttachmentMap *)map { _draws->setColorMap(map); }
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset { _draws->setVisibilityResult(mode, offset); }
 
 - (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index { _pass->setStoreAction(action, unsigned(index)); }
@@ -60,4 +61,3 @@ REFUSED(setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset 
 REFUSED(drawMeshThreadgroups:(MTLSize)groups threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
 REFUSED(drawMeshThreads:(MTLSize)threads threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
 REFUSED(setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index)
-REFUSED(setColorAttachmentMap:(MTLLogicalToPhysicalColorAttachmentMap *)map)

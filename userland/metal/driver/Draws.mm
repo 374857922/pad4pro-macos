@@ -45,6 +45,7 @@ Draws::Draws(Recording &recording, RenderPass &pass, PassPart &part, Upkeep &upk
 
 void Draws::end() {
     endQuery();
+    placeColors(alike);                                // for the next encoder of the same pass
     if (vkEndCommandBuffer(_commands) != VK_SUCCESS) _recording.failWithoutMemoryFor(@"commands");
 }
 
@@ -177,6 +178,12 @@ void Draws::setVisibilityResult(MTLVisibilityResultMode mode, NSUInteger offset)
     _counting = true;
 }
 
+void Draws::setColorMap(MTLLogicalToPhysicalColorAttachmentMap *map) {
+    _colorMap = alike;
+    if (map) for (uint32_t i = 0; i < 8; i++) _colorMap[i] = uint32_t([map getPhysicalIndexForLogicalIndex:i]);
+    _colorMapChanged = true;
+}
+
 // ---- draws
 
 void Draws::use(AdrenoMemory *__unsafe_unretained memory, Units units, bool written) {
@@ -222,6 +229,39 @@ bool Draws::prepare(MTLPrimitiveType type) {
     return false;
 }
 
+// The functions of a pipeline and its blending know colours, the pass has attachments.
+void Draws::placeColors() {
+    EachColor placed = alike;
+    uint8_t used = _pipeline->_usedColors;
+    if (_pipeline->_mapsColors) {
+        placed.fill(VK_ATTACHMENT_UNUSED);
+        used = 0;
+        for (uint32_t color = 0; color < 8; color++) {
+            if (!(_pipeline->_usedColors >> color & 1)) continue;
+            placed[_colorMap[color]] = color;
+            used |= 1 << _colorMap[color];
+        }
+    }
+    _part.usedColors |= used;
+    placeColors(placed);
+}
+void Draws::placeColors(const EachColor &placed) {
+    if (placed == _placed) return;
+    _placed = placed;
+    const VkRenderingAttachmentLocationInfo written = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO,
+        .colorAttachmentCount = _pass.colors(),
+        .pColorAttachmentLocations = placed.data(),
+    };
+    const VkRenderingInputAttachmentIndexInfo read = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO,
+        .colorAttachmentCount = _pass.colors(),
+        .pColorAttachmentInputIndices = placed.data(),
+    };
+    vkCmdSetRenderingAttachmentLocations(_commands, &written);
+    vkCmdSetRenderingInputAttachmentIndices(_commands, &read);
+}
+
 // Everything a draw needs besides itself; false when it cannot be drawn.
 bool Draws::prepare(const Topology &topology) {
     if (!_pipeline) {
@@ -259,8 +299,8 @@ bool Draws::prepare(const Topology &topology) {
         bindVertexBuffers();
         writeArguments(_vertex, _pipeline->_vertex, shader::Stage::Vertex, tessellated ? &factors : nullptr);
     }
-    _part.usedColors |= _pipeline->_usedColors;
-    _pipelineChanged = false;
+    if (_pipelineChanged || _colorMapChanged) placeColors();
+    _pipelineChanged = _colorMapChanged = false;
     if (topology.vulkan != _topology) {
         _topology = topology.vulkan;
         vkCmdSetPrimitiveTopology(_commands, topology.vulkan);

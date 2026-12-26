@@ -4,6 +4,8 @@
 #import "Arguments.h"
 #import "RenderPass.h"
 
+#include <array>
+
 NS_ASSUME_NONNULL_BEGIN
 
 @class AdrenoDepthStencil, AdrenoIndirectCommands;
@@ -33,6 +35,7 @@ public:
     void setTessellationFactorScale(float scale);
     void setControlPointIndices(uint64_t address);
     void setVisibilityResult(MTLVisibilityResultMode mode, NSUInteger offset);
+    void setColorMap(MTLLogicalToPhysicalColorAttachmentMap *_Nullable map);
 
     // The tables that Metal 3 sets one by one, until others are set.
     StageArguments vertex, fragment;
@@ -78,7 +81,7 @@ private:
     VkCommandBuffer _commands;
 
     AdrenoRenderPipeline *__unsafe_unretained _Nullable _pipeline = nil;
-    bool _pipelineChanged = false;
+    bool _pipelineChanged = false, _colorMapChanged = false;
     VkPipeline _bound = VK_NULL_HANDLE;
     VkPrimitiveTopology _topology = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
     BoundArguments _vertex{vertex}, _fragment{fragment};
@@ -86,6 +89,13 @@ private:
     VkRect2D _scissors[16] = {}, _scissor = {};        // and all of them together
     shader::TessellationFactors _factors = {.scale = 1};
     AdrenoMemory *__unsafe_unretained _Nullable _factorMemory = nil;
+
+    using EachColor = std::array<uint32_t, 8>;
+    static constexpr EachColor alike = {0, 1, 2, 3, 4, 5, 6, 7};
+    EachColor _colorMap = alike;                       // the attachment of each colour of a pipeline that maps them
+    EachColor _placed = alike;                         // the colour of the bound pipeline that each attachment is
+    void placeColors();
+    void placeColors(const EachColor &placed);
 
     VkQueryPool _queries = VK_NULL_HANDLE;
     uint32_t _queriesUsed = 0;

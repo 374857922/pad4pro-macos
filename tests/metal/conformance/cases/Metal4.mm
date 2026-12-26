@@ -929,6 +929,118 @@ fragment float4 f() { return 1; }
     expect(result[1] == 0xffffffff + 2 * 4096ull, @"twice 4096 samples and what there was are %#llx", result[1]);
 }
 
+CASE("metal4.color-attachment-map") {
+    // Pipelines whose colours the encoder's map places, among those that name the pass's attachments themselves. Each draw is nearer than
+    // those before it, but takes nothing from the attachments it is not drawn to.
+    struct Draw { Color a, b; float band, depth, unused[2]; };
+    id<MTLLibrary> functions = library(@R"metal(
+struct Draw { float4 a, b; float band, depth; };
+struct Out { float4 position [[position]]; float4 a [[flat]], b [[flat]]; };
+vertex Out v(uint id [[vertex_id]], uint number [[instance_id]], const device Draw *draws [[buffer(0)]]) {
+    const Draw draw = draws[number];
+    const float2 corner = float2(id == 1 || id == 3, id >= 2);
+    return {place(draw.band < 0 ? corner * 8 : float2(draw.band + corner.x, corner.y * 8), 8, draw.depth), draw.a, draw.b};
+}
+struct Four { float4 zero [[color(0)]], one [[color(1)]], two [[color(2)]], three [[color(3)]]; };
+fragment Four whole(Out in [[stage_in]]) { return {in.a, in.b, in.b, in.a}; }
+struct Two { float4 zero [[color(0)]], one [[color(1)]]; };
+fragment Two two(Out in [[stage_in]]) { return {in.a, in.b}; }
+struct Second { float4 one [[color(1)]]; };
+fragment Second added(Out in [[stage_in]]) { return {in.b}; }
+fragment float4 twice(Out in [[stage_in]], float4 there [[color(0)]]) { return there * 2 + in.a; }
+)metal");
+    const MTLPixelFormat wide = MTLPixelFormatRGBA32Float, encoded = MTLPixelFormatRGBA8Unorm_sRGB, none = MTLPixelFormatInvalid;
+    const auto drawing = [&](NSString *name, bool maps, const std::vector<MTLPixelFormat> &formats) {
+        MTL4RenderPipelineDescriptor *descriptor = render4(functions, none);
+        descriptor.fragmentFunctionDescriptor = named(functions, name);
+        for (size_t i = 0; i < formats.size(); i++) descriptor.colorAttachments[i].pixelFormat = formats[i];
+        if (maps) descriptor.colorAttachmentMappingState = MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
+        if ([name isEqualToString:@"added"]) {
+            descriptor.colorAttachments[1].blendingState = MTL4BlendStateEnabled;
+            descriptor.colorAttachments[1].destinationRGBBlendFactor = descriptor.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        }
+        return made(descriptor);
+    };
+    id<MTLRenderPipelineState> whole = drawing(@"whole", false, {wide, encoded, encoded, wide}), two = drawing(@"two", true, {wide, encoded});
+    id<MTLRenderPipelineState> added = drawing(@"added", true, {none, encoded}), twice = drawing(@"twice", true, {wide});
+
+    struct Step { id<MTLRenderPipelineState> state; int band; int zero, one; };           // where the two colours go, when the map says so
+    const std::vector<Step> steps = {{whole, -1, 0, 1}, {two, 0, 0, 1}, {two, 1, 3, 2}, {two, 2, 0, 2}, {twice, 3, 3, 1}, {added, 3, 0, 1},
+                                     {added, 4, 0, 2}, {whole, 5, 3, 2}, {two, 6, 3, 1}, {twice, 7, 0, 1}, {two, 7, 0, 1}};
+    std::vector<Draw> values;
+    std::array<std::array<Color, 8>, 4> expected = {};
+    for (size_t i = 0; i < steps.size(); i++) {
+        const Step &step = steps[i];
+        const float number = float(i);
+        const Draw draw = {{number * 10 + 1, number, 0.5, 1}, {number / 16, 0.5, 0, 1}, float(step.band), 0.9f - number / 16, {}};
+        values.push_back(draw);
+        for (int band = 0; band < 8; band++) {
+            if (step.band >= 0 && step.band != band) continue;
+            const auto at = [&](int attachment) -> Color & { return expected[size_t(attachment)][size_t(band)]; };
+            if (step.state == whole) at(0) = at(3) = draw.a, at(1) = at(2) = draw.b;
+            if (step.state == two) at(step.zero) = draw.a, at(step.one) = draw.b;
+            for (size_t c = 0; c < 4; c++) {
+                if (step.state == twice) at(step.zero)[c] = at(step.zero)[c] * 2 + draw.a[c];
+                if (step.state == added) at(step.one)[c] = std::min(at(step.one)[c] + draw.b[c], 1.f);
+            }
+        }
+    }
+
+    id<MTLBuffer> draws = usedBuffer(values);
+    id<MTLDepthStencilState> nearer = depthTest(MTLCompareFunctionLess, true);
+    const size_t half = 7;                             // where another encoder goes on, with a pipeline that does without the map
+    const auto check = [&](NSString *what, auto pass, void (^encode)(decltype(pass), void (^)(id<MTLRenderCommandEncoder>, size_t, size_t))) {
+        std::vector<id<MTLTexture>> images;
+        for (NSUInteger i = 0; i < 4; i++) {
+            images.push_back(used(target(64, 64, i % 3 ? encoded : wide)));
+            pass.colorAttachments[i].texture = images[i];
+            pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+        }
+        pass.depthAttachment.texture = used(target(64, 64, MTLPixelFormatDepth32Float));
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.supportColorAttachmentMapping = YES;
+        // The encoder may be of the other Metal, which has all of these methods too.
+        encode(pass, ^(id<MTLRenderCommandEncoder> encoder, size_t from, size_t to) {
+            [encoder setDepthStencilState:nearer];
+            for (size_t i = from; i < to; i++) {
+                MTLLogicalToPhysicalColorAttachmentMap *map = i > 1 ? [MTLLogicalToPhysicalColorAttachmentMap new] : nil;
+                [map setPhysicalIndex:NSUInteger(steps[i].zero) forLogicalIndex:0];
+                [map setPhysicalIndex:NSUInteger(steps[i].one) forLogicalIndex:1];
+                if (i + 1 == steps.size()) map = nil;                  // the colours' own places again
+                [encoder setColorAttachmentMap:map];
+                [encoder setRenderPipelineState:steps[i].state];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:i];
+            }
+        });
+        for (size_t i = 0; i < 4; i++)
+            expectPixels(images[i], [NSString stringWithFormat:@"attachment %zu of %@", i, what], ^Color(int x, int) {
+                return expected[i][size_t(x / 8)];
+            }, i % 3 ? 0.006f : 0);
+    };
+    check(@"a Metal 4 pass", [MTL4RenderPassDescriptor new], ^(MTL4RenderPassDescriptor *pass, void (^drawSome)(id<MTLRenderCommandEncoder>, size_t, size_t)) {
+        run(^(id<MTL4CommandBuffer> commands) {
+            id<MTL4ArgumentTable> arguments = table(1);
+            [arguments setAddress:draws.gpuAddress atIndex:0];
+            for (bool resuming : {false, true}) {
+                id<MTL4RenderCommandEncoder> encoder =
+                    [commands renderCommandEncoderWithDescriptor:pass
+                                                         options:resuming ? MTL4RenderEncoderOptionResuming : MTL4RenderEncoderOptionSuspending];
+                [encoder setArgumentTable:arguments atStages:MTLRenderStageVertex];
+                drawSome((id)encoder, resuming ? half : 0, resuming ? steps.size() : half);
+                [encoder endEncoding];
+            }
+        });
+    });
+    check(@"another pass", [MTLRenderPassDescriptor new], ^(MTLRenderPassDescriptor *pass, void (^drawSome)(id<MTLRenderCommandEncoder>, size_t, size_t)) {
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+            [encoder setVertexBuffer:draws offset:0 atIndex:0];
+            drawSome(encoder, 0, steps.size());
+        });
+    });
+}
+
 CASE("metal4.vertices-by-address") {
     // Fetched by the vertex descriptor from the last bytes of a buffer, with a stride given at the draw.
     MTL4RenderPipelineDescriptor *descriptor = render4(library(@R"metal(
