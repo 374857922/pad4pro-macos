@@ -150,6 +150,8 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 | 编译器 | `userland/metal/compiler/` | 把着色器的 AIR 翻译成 GPU 机器码。它是插件，由系统的 Metal 编译服务在自己的进程里加载 |
 | 内核 | `drivers/soc/gpu/` | 内存归谁、任务做完没有、谁先运行 |
 
+应用用的是原来的 Metal 还是 Metal 4，只在驱动的入口不同：两套编码器和队列都交给同一层 C++ 代码录制和提交（`Recording`、`Draws`、`Dispatches`、`Transfers`、`Submissions`），Metal 4 的入口在 `userland/metal/driver/metal4/`。
+
 驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
 
 - `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
@@ -284,7 +286,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 | 主动笔 | macOS: `IOHIDEventService`；Linux: `nt36536` | 以数位板事件上报位置、压感、倾斜、橡皮擦和侧键；扫描类型；`ErhaiPen` 在登录后经蓝牙连接并激活笔 | `drivers/board/erhai/touch/`、`userland/stylus/` |
 | 键盘盖 | macOS: `IOHIDDevice`；Linux: `oneplus-pogo-keyboard`、`hid-magicmouse` | 键盘、媒体键、Caps 状态同步、睡眠停机；每次控制会话打开盖子 MCU 的触控板开关；独立 HID 子设备以 MT2 USB 格式发送五槽绝对触点和机械点击，经 AppleMultitouchTrackpadHIDEventDriver 和 AppleMultitouchDevice 交给 WindowServer 识别手势；`erhai-cover` 在吸附时经蓝牙找到键盘盖，由系统询问是否配对，之后 macOS 自己连接；取下后驱动改收蓝牙的报告 | `drivers/board/erhai/keyboard/`、`userland/cover/` |
 | Wi‑Fi | macOS: CoreWLAN；Linux: `ath12k` | Sm8750Wifi、WCN7860 固件、supplicant、桌面开关和 CoreWLAN 入网程序；5 GHz 开放、WPA2、WPA3 和企业（802.1X）网络，经系统接口关联，DHCP、DNS 与 HTTPS 访问 | `drivers/soc/wifi/`、`userland/wifi-services/` |
-| 蓝牙 | macOS: `IOBluetooth`；Linux: `hci_qca` | WCN7860 固件从原厂 `bluetooth_a` 分区加载，经内核 POSIX H4 串口兼容垫片接入原版 `BlueTool` 与 `bluetoothd`（经典蓝牙与 BLE 发现、配对及 A2DP 音频传输） | `drivers/soc/bluetooth/`、`userland/bt-probe/` |
+| 蓝牙 | macOS: `IOBluetooth`；Linux: `hci_qca` | WCN7860 固件从原厂 `bluetooth_a` 分区加载，经内核 POSIX H4 串口兼容垫片接入原版 `BlueTool` 与 `bluetoothd`（经典蓝牙与 BLE 发现、配对及 A2DP 音频传输）；睡眠时芯片不断电，连接保持；芯片报告出错，或发来不成格式的数据，就整个重新上电并由 `bluetoothd` 重新打开 | `drivers/soc/bluetooth/`、`userland/bt-probe/` |
 | 声音 | macOS: CoreAudio；Linux: `qdsp6`、`aw88261`、`wcd939x` | 系统原生音频输出、六路 AW88261 功放；ADSP 固件从原厂 `modem_a` 分区只读加载；WCD9390 双麦 48 kHz 双声道录音 | `drivers/soc/adsp/`、`drivers/soc/audio/`、`drivers/soc/audio-output/`、`drivers/soc/audio-input/` |
 | 电池与充电 | macOS: `IOPMPowerSource`；Linux: `qcom_battmgr`、`sc8547a`、`bq27xxx_battery`（欧版 OPD2415 的 bq27z561 电量计） | 系统电量、电源接入与净充放电状态；按来源选择充电通路：原装 SUPERVOOC 与 PPS 经两颗 SC8547A 电荷泵直充，标准 PD 与 QC 固定 9 V，失败时回到 5 V 并退避重试；电芯监督：判满与再充、按温度调整充电电压与电流、过压停充；系统设置的充电上限经 `ErhaiPower` 内的 AppleSMC 端点（只服务 `CHLS` 键）生效：到上限停充、由电源供电，低于上限 5% 后恢复；充电期间保持唤醒 | `drivers/soc/power/`、`drivers/board/erhai/pump/`、`drivers/soc/adsp/` |
 | 背光 | Linux: `ktz8866` | 系统亮度调节、两颗 KTZ8868 双背光同步与显示熄屏/唤醒 | `drivers/board/erhai/backlight/` |

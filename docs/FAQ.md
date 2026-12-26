@@ -128,6 +128,12 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 
 “接力”、通用剪贴板和 iMessage 仍然不能用：它们只认账户设备列表里的设备，本机的设置改变不了。
 
+## 能用 GPU 跑 PyTorch 和大模型吗
+
+能。用 `pip` 安装的 PyTorch（设备选 `mps`）、MLX，以及 llama.cpp 的 Metal 版本都不用改，直接就能用这块 GPU 训练和运行模型。后台在计算时，桌面和别的应用照样流畅。
+
+模型要放得进 GPU 能用的内存，16 GB 的平板约 8.2 GiB。很小的模型用 CPU 可能更快：Qwen3 0.6B（4 位量化）用 MLX 在 GPU 上每秒约 75 个词；用 llama.cpp，CPU 四线程每秒约 150 个词，GPU 约 33 个。
+
 ## 装完和原生 macOS 有哪些设置不同
 
 只改了不得不改的：

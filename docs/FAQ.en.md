@@ -128,6 +128,12 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 
 Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
 
+## Can I run PyTorch and language models on the GPU?
+
+Yes. PyTorch from `pip` (with the device `mps`), MLX and the Metal build of llama.cpp train and run models on this GPU as they are. The desktop and other applications stay smooth while they compute.
+
+A model has to fit in the memory the GPU may use, about 8.2 GiB on a tablet with 16 GB. With very small ones the CPU can be faster: Qwen3 0.6B in 4 bits makes about 75 tokens a second on the GPU with MLX; with llama.cpp it makes about 150 on four CPU threads and about 33 on the GPU.
+
 ## Which settings differ from native macOS
 
 Only what had to change:
