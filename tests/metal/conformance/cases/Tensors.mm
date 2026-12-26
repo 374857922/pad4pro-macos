@@ -90,11 +90,12 @@ CASE("tensors.types") {
                  {MTLTensorDataTypeUInt32, 32}, {143, 4}, {144, 4}};
     for (const auto &[type, bits] : types) {
         if (bits == 4 && !newest) continue;
-        id<MTLTensor> tensor = own(describe(MTLTensorDataType(type), {6, 5}));
-        const std::vector<uint8_t> given = counting<uint8_t>(30 * bits / 8, 3);
+        const NSInteger across = bits < 8 ? 32 : 6;        // which Metal wants of such types
+        id<MTLTensor> tensor = own(describe(MTLTensorDataType(type), {across, 5}));
+        const std::vector<uint8_t> given = counting<uint8_t>(size_t(across) * 5 * bits / 8, 3);
         std::vector<uint8_t> got(given.size());
-        [tensor replaceSliceOrigin:extents({0, 0}) sliceDimensions:extents({6, 5}) withBytes:given.data() strides:extents({1, 6})];
-        [tensor getBytes:got.data() strides:extents({1, 6}) fromSliceOrigin:extents({0, 0}) sliceDimensions:extents({6, 5})];
+        [tensor replaceSliceOrigin:extents({0, 0}) sliceDimensions:extents({across, 5}) withBytes:given.data() strides:extents({1, across})];
+        [tensor getBytes:got.data() strides:extents({1, across}) fromSliceOrigin:extents({0, 0}) sliceDimensions:extents({across, 5})];
         expect(got == given, @"elements of type %ld come back as others", type);
     }
 }
