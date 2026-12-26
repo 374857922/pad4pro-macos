@@ -1103,7 +1103,7 @@ static void refusals()
 
     GpuBoCreated out{};
     const auto invalid=[&](GpuBoCreate request) {return a.create(&out,request)==kIOReturnBadArgument && !out.handle && !out.iova;};
-    CHECK(invalid({0,0,GpuBoNew,0}) && invalid({1,Page,GpuBoNew,0}) && invalid({0,Page,GpuBoNew,16}) && invalid({0,Page,3,0}));
+    CHECK(invalid({0,0,GpuBoNew,0}) && invalid({1,Page,GpuBoNew,0}) && invalid({0,Page,GpuBoNew,32}) && invalid({0,Page,3,0}));
     CHECK(invalid({0,GpuMemoryMaxBytes+1,GpuBoNew,GpuBoUnbacked}) && invalid({1,Page,GpuBoSurface,0}) && invalid({1,0,GpuBoSurface,GpuBoGpuReadOnly}));
     CHECK(invalid({0x100001,Page,GpuBoPages,0}) && invalid({0x100000,100,GpuBoPages,0}) && invalid({0x100000,Page,GpuBoPages,GpuBoCached}));
     CHECK(a.create(&out,{0x900000,Page,GpuBoPages,0}) && !out.handle);

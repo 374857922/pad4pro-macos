@@ -45,6 +45,8 @@ struct NativeAdrenoSmmuProgrammer {
     IOReturn (*fault)(void *cookie,unsigned bank,const ArmSmmu4KStream *streams,size_t count);
     /* SCTLR = 0, TLBIALL and TLBSYNC; only after fault. Tables may be freed only when this succeeded. */
     IOReturn (*disable)(void *cookie,unsigned bank);
+    /* As GpuWalker's. */
+    IOReturn (*discard)(void *cookie,unsigned bank,uint64_t physical);
 };
 /* The registers answer only while the GPU is awake. */
 struct NativeAdrenoSmmuPower {
@@ -70,6 +72,14 @@ class NativeAdrenoSmmuContext final {
     unsigned bank_=0;
     bool prepared_=false,programmed_=false,attached_=false,poisoned_=false;
     IOReturn flush(uint64_t iova,uint64_t bytes);
+    template<class F> IOReturn awake(F f)
+    {
+        if(!power_.begin)return f();
+        if(!power_.begin(power_.context))return kIOReturnNotReady;
+        const IOReturn done=f();
+        power_.end(power_.context);
+        return done;
+    }
 public:
     enum : size_t {MaxStreams=8};
     NativeAdrenoSmmuContext()=default;

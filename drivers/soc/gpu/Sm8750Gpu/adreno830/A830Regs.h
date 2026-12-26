@@ -762,6 +762,9 @@
 /* 上下文 bank：CBn = (全局页数 + n) × 4 KiB，全局页数 = 2 << IDR1[30:28]；SM8750 为 32 页，CB0 0x3DC0000、CB2 0x3DC2000 */
 #define A830_SMMU_GLOBAL_PAGES(idr1)    (2u << (((uint32_t)(idr1) >> 28) & 7u))
 #define A830_SMMU_CB_OFF(global_pages, n) (((uint32_t)(global_pages) + (uint32_t)(n)) * A830_SMMU_PAGE_BYTES)
+#define A830_SMMU_PRR_CFG_LADDR         0x6008u        /* ARM_SMMU_GFX_PRR_CFG_LADDR（Linux arm-smmu.h）：写入被丢弃的那一页的物理地址 */
+#define A830_SMMU_PRR_CFG_UADDR         0x600Cu
+#define A830_SMMU_ACTLR_PRR             (1u << 5)      /* GFX_ACTLR_PRR（Linux arm-smmu-qcom.c） */
 #define A830_SMMU_CB_SCTLR              0x000u
 #define A830_SMMU_CB_ACTLR              0x004u
 #define A830_SMMU_CB_RESUME             0x008u

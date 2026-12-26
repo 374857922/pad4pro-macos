@@ -41,6 +41,14 @@ struct GpuBuffer {
     bool closed=false,queued=false;                    /* queued: on its connection's idle list */
     uint64_t after=0;                                  /* idle once the jobs up to this one are done */
     GpuBuffer *next=nullptr;
+    /* Under pages_. A sparse buffer has no memory of its own: bound says of each page whose it is, or null. bindings counts the pages of
+     * sparse ones that are this buffer's, which stays as long as there are any. */
+    GpuBuffer **bound=nullptr;
+    uint64_t bindings=0;
+    bool kept=false;                                   /* a job binds it, or did: it stays backed */
+
+    /* What a sparse one costs: its tables and bound, eight bytes a page each. */
+    static uint64_t sparseBytes(uint64_t bytes) {return (bytes/256+GpuPageSize-1)&~uint64_t(GpuPageSize-1);}
 };
 /* Cold, Asked (soon wired, by GpuDevice::work), Wired, Leaving (the sweeper unwires them). */
 enum class GpuSurfacePages : uint8_t {Cold,Asked,Wired,Leaving};
@@ -116,6 +124,7 @@ public:
     GpuTimeline *copyEvent(GpuConnection *,uint64_t handle);                  /* retained; null unless it is an Event */
     IOReturn signal(GpuConnection *,const GpuPoint &);
     IOReturn submit(GpuConnection *,const void *input,size_t bytes,uint64_t *value);
+    IOReturn bind(GpuConnection *,const void *input,size_t bytes,uint64_t *value);
     IOReturn wait(GpuConnection *,const void *input,size_t bytes);
     IOReturn closeHandle(GpuConnection *,uint64_t handle);
 
@@ -152,7 +161,7 @@ private:
      * and the space's. */
     GpuMutex pages_,lock_;
     GpuScheduler scheduler_;
-    GpuCall *sweeper_=nullptr,*worker_=nullptr;
+    GpuCall *sweeper_=nullptr,*worker_=nullptr,*binder_=nullptr;
     GpuConnection *connections_=nullptr;
     GpuSurface *surfaces_=nullptr;
     GpuSurface *asked_=nullptr,**asked_last_=&asked_;  /* in the order they were asked for */
@@ -184,15 +193,21 @@ private:
     GpuBuffer *newBuffer(GpuConnection *);
     IOReturn back(GpuBuffer *);                        /* wires and maps; the bytes are charged */
     void unback(GpuBuffer *);
+    IOReturn hollow(GpuBuffer *,uint64_t bytes,uint64_t kept);
+    void assign(GpuBuffer *sparse,const GpuBindRange &,GpuBuffer *memory);
     void destroy(GpuBuffer *);
     IOReturn importSurface(GpuConnection *,void *task,uint32_t id,GpuBoCreated *);
     void askLocked(GpuSurface *,bool render_server);
     IOReturn pin(GpuSurface *);
     void unpin(GpuSurface *);
     void destroy(GpuSurface *);
-    static GpuJob *newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals);
+    static GpuJob *newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals,size_t ranges=0);
     static void deleteJob(GpuJob *);
+    IOReturn queueLocked(GpuConnection *,GpuJob *,uint64_t queue);
+    bool pointsLocked(GpuConnection *,GpuJob *,const uint8_t *points);
     IOReturn resolveLocked(GpuConnection *,GpuJob *,const GpuSubmit &,const uint8_t *arrays);
+    IOReturn resolveLocked(GpuConnection *,GpuJob *,const GpuBind &,const uint8_t *arrays);
+    GpuJob *appendLocked(GpuConnection *,GpuJob *);
     /* The line: jobs that come to run whatever any program does from now on, in the order in which that became certain. Only what is in it
      * holds others up. Both return the jobs to be marked. */
     GpuJob *lineUpLocked(GpuJobList &);
@@ -202,12 +217,14 @@ private:
     void retireLocked(GpuJob *);
     void drive();
     void work();
+    void rebind();
     bool giveBack();
     void sweep();
     void probe();
     IOReturn waitMoment(const GpuMoment &,uint64_t deadline,GpuRun *run);
     static void sweepCall(void *self,void *);
     static void workCall(void *self,void *) {static_cast<GpuDevice *>(self)->work();}
+    static void bindCall(void *self,void *) {static_cast<GpuDevice *>(self)->rebind();}
     /* deadline: mach_absolute_time, UINT64_MAX for none. ready() is looked at once the thread is counted and about to sleep, so a wake in
      * between is not lost. Aborted when *closed or the GPU is gone. Signals end only a program's own waits, those with closed: nobody
      * calls the others again. */

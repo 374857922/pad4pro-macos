@@ -91,17 +91,46 @@ IOReturn GpuScheduler::place(bool *placed)
     return status==kIOReturnBusy?kIOReturnSuccess:status;   /* a full ring: its next completion places more */
 }
 
-/* Under completion_. */
+/* Under completion_, as end(). */
 void GpuScheduler::finish(GpuJob *job,unsigned ring)
+{
+    if(rings_->used(ring)>used(job))__atomic_store_n(&job->owner->used,rings_->used(ring),__ATOMIC_RELAXED);
+    job->queue->run={job->seq,lanes_[ring].busy_since,GpuNow()};
+    __atomic_fetch_sub(&lanes_[ring].jobs,1,__ATOMIC_RELAXED);
+    end(job);
+}
+void GpuScheduler::end(GpuJob *job)
 {
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
-    if(rings_->used(ring)>used(job))__atomic_store_n(&job->owner->used,rings_->used(ring),__ATOMIC_RELAXED);
-    queue.run={job->seq,lanes_[ring].busy_since,GpuNow()};
     queue.advance(job->value);
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
-    __atomic_fetch_sub(&lanes_[ring].jobs,1,__ATOMIC_RELAXED);
     done_.add(job);
+}
+
+/* What a job only promises to reach is not enough: the pages change now. */
+GpuJob **GpuScheduler::nextBind()
+{
+    for(GpuJob **at=&binds_.first;*at;at=&(*at)->next) {
+        GpuJob *const job=*at;
+        bool all=job->queue->reached()>=job->value-1;
+        for(unsigned i=0;i<job->waitCount();++i)all&=job->wait()[i].timeline->reached()>=job->wait()[i].value;
+        if(all)return at;
+    }
+    return nullptr;
+}
+GpuJob *GpuScheduler::takeBind()
+{
+    GpuJob **const at=nextBind();
+    if(!at)return nullptr;
+    GpuJob *const job=*at;
+    if(!(*at=job->next))binds_.last=at;
+    return job;
+}
+void GpuScheduler::bound(GpuJob *job)
+{
+    GpuHeld held(completion_);
+    end(job);
 }
 
 bool GpuScheduler::complete()

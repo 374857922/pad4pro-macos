@@ -152,7 +152,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
         {0,sizeof(GpuInfo)},{sizeof(GpuBoCreate),sizeof(GpuBoCreated)},{sizeof(GpuBoState),sizeof(GpuBoState)},{0,sizeof(GpuQueueCreated)},
         {sizeof(GpuEventCreate),sizeof(GpuEventCreated)},{sizeof(GpuHandle),sizeof(GpuPort)},{sizeof(GpuPoint),0},
         {Arrays,sizeof(GpuSubmitted)},{Arrays,0},{sizeof(GpuHandle),0},{sizeof(GpuWindow),sizeof(GpuWindow)},
-        {sizeof(GpuWindowImage),sizeof(GpuWindowImage)}};
+        {sizeof(GpuWindowImage),sizeof(GpuWindowImage)},{Arrays,sizeof(GpuSubmitted)}};
     if(method>=GpuMethodCount)return kIOReturnUnsupported;
     if((sizes[method].in!=Arrays && in_bytes!=sizes[method].in) || out_bytes!=sizes[method].out)return kIOReturnBadArgument;
     const auto request=[in]<class T>(T *v) {memcpy(v,in,sizeof *v);};
@@ -212,9 +212,11 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
         request(&point);
         return gDevice->signal(connection_,point);
     }
-    case GpuMethodSubmit: {
+    case GpuMethodSubmit:
+    case GpuMethodBind: {
         GpuSubmitted submitted;
-        status=gDevice->submit(connection_,in,in_bytes,&submitted.value);
+        status=method==GpuMethodSubmit?gDevice->submit(connection_,in,in_bytes,&submitted.value):
+            gDevice->bind(connection_,in,in_bytes,&submitted.value);
         return status?status:reply(submitted);
     }
     case GpuMethodWait: return gDevice->wait(connection_,in,in_bytes);

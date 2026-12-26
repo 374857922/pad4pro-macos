@@ -47,6 +47,9 @@ struct GpuWalker {
     /* Nothing at all is left in it, before the first job after the GPU slept. */
     IOReturn (*settle)(void *);
     void (*fault)(void *);                             /* from now on nobody gets through */
+    /* What the GPU writes to this page of memory is lost from now on, after it slept too, and faults nowhere. Asked once, the GPU awake.
+     * kIOReturnUnsupported: it cannot do that. */
+    IOReturn (*discard)(void *,uint64_t physical);
 };
 
 struct GpuPower {

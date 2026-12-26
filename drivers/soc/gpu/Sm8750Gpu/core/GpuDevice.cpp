@@ -9,7 +9,7 @@ IOReturn GpuDevice::start(const GpuDeviceConfig &config)
 {
     config_=config;
     if(!pages_.init() || !lock_.init() || !scheduler_.init(config.rings) || !(sweeper_=GpuCallAllocate(sweepCall,this)) ||
-        !(worker_=GpuCallAllocate(workCall,this)))
+        !(worker_=GpuCallAllocate(workCall,this)) || !(binder_=GpuCallAllocate(bindCall,this)))
         return kIOReturnNoMemory;
     __atomic_store_n(&started_,true,__ATOMIC_RELEASE);
     return kIOReturnSuccess;
@@ -256,24 +256,44 @@ IOReturn GpuDevice::wait(GpuConnection *c,const void *input,size_t bytes)
 
 /* ---- jobs */
 
-GpuJob *GpuDevice::newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals)
+GpuJob *GpuDevice::newJob(size_t ibs,size_t surfaces,size_t waits,size_t signals,size_t ranges)
 {
-    auto *job=static_cast<GpuJob *>(IOMallocZero(GpuJob::bytes(ibs,surfaces,waits,signals)));   /* its defaults are zeros */
+    auto *job=static_cast<GpuJob *>(IOMallocZero(GpuJob::bytes(ibs,surfaces,waits,signals,ranges)));   /* its defaults are zeros */
     if(!job)return nullptr;
-    job->ibs=uint16_t(ibs);job->surfaces=uint16_t(surfaces);job->waits=uint16_t(waits);job->signals=uint16_t(signals);
+    job->ibs=uint16_t(ibs);job->surfaces=uint16_t(surfaces);job->waits=uint16_t(waits);job->signals=uint16_t(signals);job->ranges=uint16_t(ranges);
     return job;
 }
-void GpuDevice::deleteJob(GpuJob *job) {IOFree(job,GpuJob::bytes(job->ibs,job->surfaces,job->waits,job->signals));}
+void GpuDevice::deleteJob(GpuJob *job) {IOFree(job,GpuJob::bytes(job->ibs,job->surfaces,job->waits,job->signals,job->ranges));}
 
-/* Fills the job from the caller's arrays and takes a reference on everything it names; what is null was not reached. */
-IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at)
+/* These fill the job from what the caller gave and take a reference on everything it names; what is null was not reached. */
+IOReturn GpuDevice::queueLocked(GpuConnection *c,GpuJob *job,uint64_t handle)
 {
     if(lost_)return kIOReturnNotResponding;
     if(c->revoked())return kIOReturnNotPermitted;
     if(c->unfinished==GpuConnection::MaxJobs)return kIOReturnNoResources;
-    const GpuHandleEntry *queue=entryLocked(c,request.queue,1u<<GpuHandleEntry::Queue);
+    const GpuHandleEntry *queue=entryLocked(c,handle,1u<<GpuHandleEntry::Queue);
     if(c->closed || !queue)return kIOReturnBadArgument;
     job->queue=queue->timeline;job->queue->retain();
+    return kIOReturnSuccess;
+}
+/* The caller's waits, then the signals. */
+bool GpuDevice::pointsLocked(GpuConnection *c,GpuJob *job,const uint8_t *at)
+{
+    const auto moments=[&](GpuMoment *out,unsigned count,unsigned kinds) {
+        for(unsigned i=0;i<count;++i) {
+            const auto point=read<GpuPoint>(at);
+            const GpuHandleEntry *e=entryLocked(c,point.handle,kinds);
+            if(!e)return false;
+            out[i]={e->timeline,point.value};e->timeline->retain();
+        }
+        return true;
+    };
+    return moments(job->wait()+job->surfaces,job->waits-job->surfaces,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event) &&
+        moments(job->signal(),job->signals,1u<<GpuHandleEntry::Event);
+}
+IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at)
+{
+    if(const IOReturn status=queueLocked(c,job,request.queue))return status;
     for(unsigned i=0;i<request.ibs;++i) {
         const auto ib=job->ib()[i]=read<GpuIb>(at);
         if(ib.flags&~unsigned(GpuIbBegins) || !ib.dwords || ib.dwords>MaxIbDwords || ib.iova%4 || !config_.space->readable(c->id,ib.iova,ib.dwords*UINT64_C(4)))
@@ -286,17 +306,41 @@ IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &
         job->surface()[use.access&GpuSurfaceWrite?job->writes++:request.surfaces-++reads]=e->surface;
         ++e->surface->jobs;
     }
-    const auto moments=[&](GpuMoment *out,unsigned count,unsigned kinds) {
-        for(unsigned i=0;i<count;++i) {
-            const auto point=read<GpuPoint>(at);
-            const GpuHandleEntry *e=entryLocked(c,point.handle,kinds);
-            if(!e)return false;
-            out[i]={e->timeline,point.value};e->timeline->retain();
-        }
-        return true;
-    };
-    return moments(job->wait()+request.surfaces,request.waits,1u<<GpuHandleEntry::Queue|1u<<GpuHandleEntry::Event) &&
-        moments(job->signal(),request.signals,1u<<GpuHandleEntry::Event)?kIOReturnSuccess:kIOReturnBadArgument;
+    return pointsLocked(c,job,at)?kIOReturnSuccess:kIOReturnBadArgument;
+}
+/* The buffers need no reference: closed ones outlive the jobs submitted before. */
+IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuBind &request,const uint8_t *at)
+{
+    if(const IOReturn status=queueLocked(c,job,request.queue))return status;
+    const GpuHandleEntry *sparse=entryLocked(c,request.bo,1u<<GpuHandleEntry::Buffer),
+        *memory=request.memory?entryLocked(c,request.memory,1u<<GpuHandleEntry::Buffer):nullptr;
+    if(!sparse || !sparse->buffer->bound || (request.memory && (!memory || !memory->buffer->made || memory->buffer->wanted!=GpuPurge::Keep)) ||
+        !pointsLocked(c,job,at))return kIOReturnBadArgument;
+    at+=(size_t(request.waits)+request.signals)*sizeof(GpuPoint);
+    const auto fits=[](uint32_t page,uint32_t pages,uint64_t bytes) {return (uint64_t(page)+pages)*GpuPageSize<=bytes;};
+    for(unsigned i=0,end=0;i<request.ranges;++i) {
+        const auto r=job->range()[i]=read<GpuBindRange>(at);
+        if(!r.pages || r.page<end || !fits(r.page,r.pages,sparse->buffer->range.bytes) ||
+            (memory?!fits(r.memory_page,r.pages,memory->buffer->memory.bytes()):r.memory_page!=0))return kIOReturnBadArgument;
+        end=r.page+r.pages;
+    }
+    job->sparse=sparse->buffer;
+    if(memory) {job->memory=memory->buffer;job->memory->kept=true;}
+    return kIOReturnSuccess;
+}
+/* The jobs to be marked. */
+GpuJob *GpuDevice::appendLocked(GpuConnection *c,GpuJob *job)
+{
+    job->owner=c;++c->references;++c->unfinished;
+    job->context=c->id;
+    job->value=++job->queue->submitted;
+    job->serial=++c->submitted;
+    job->earlier=c->last;
+    if(c->last)c->last->later=job;else c->first=job;
+    c->last=job;
+    GpuJobList submitted;
+    submitted.add(job);
+    return lineUpLocked(submitted);
 }
 /* The first timeline that nothing in the line brings to where the job waits for it. */
 static GpuTimeline *missing(GpuJob *job)
@@ -389,16 +433,8 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
         status=resolveLocked(c,job,request,at);
         if(status)letGoLocked(job);
         else {
-            job->owner=c;++c->references;++c->unfinished;
-            job->context=c->id;
-            job->value=*value=++job->queue->submitted;
-            job->serial=++c->submitted;
-            job->earlier=c->last;
-            if(c->last)c->last->later=job;else c->first=job;
-            c->last=job;
-            GpuJobList submitted;
-            submitted.add(job);
-            writers=lineUpLocked(submitted);
+            writers=appendLocked(c,job);
+            *value=job->value;
         }
     }
     const uint64_t placed=GpuNow();
@@ -419,6 +455,32 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
     }
     return kIOReturnSuccess;
 }
+IOReturn GpuDevice::bind(GpuConnection *c,const void *input,size_t bytes,uint64_t *value)
+{
+    const auto *at=static_cast<const uint8_t *>(input);
+    if(bytes<sizeof(GpuBind) || bytes>GpuMaxInput)return kIOReturnBadArgument;
+    const auto request=read<GpuBind>(at);
+    if(request.zero || !request.ranges || bytes!=sizeof request+(size_t(request.waits)+request.signals)*sizeof(GpuPoint)+
+        request.ranges*sizeof(GpuBindRange))return kIOReturnBadArgument;
+    GpuJob *job=newJob(0,0,request.waits,request.signals,request.ranges);
+    if(!job)return kIOReturnNoMemory;
+    IOReturn status;
+    GpuJob *marked=nullptr;                            /* others', that only waited for this one to be in the line */
+    {
+        GpuHeld held(lock_);
+        status=resolveLocked(c,job,request,at);
+        if(status)letGoLocked(job);
+        else {
+            marked=appendLocked(c,job);
+            *value=job->value;
+        }
+    }
+    if(status) {deleteJob(job);return status;}
+    mark(marked);
+    if(config_.power.awake(config_.power.context))drive();
+    else GpuCallEnter(worker_);
+    return kIOReturnSuccess;
+}
 void GpuDevice::drive()
 {
     if(!scheduler_.pending())return;
@@ -430,6 +492,7 @@ void GpuDevice::drive()
         GpuHeld held(lock_);
         config_.space->settle();
         status=scheduler_.place(&placed);
+        if(scheduler_.bindable())GpuCallEnter(binder_);
     }
     power.release(power.context);
     if(placed)power.placed(power.context);
@@ -549,9 +612,10 @@ size_t GpuDevice::describe(char *out,size_t size)
     GpuHeld held(lock_);
     unsigned surfaces=0,wired=0;
     for(const GpuSurface *s=surfaces_;s;s=s->next) {++surfaces;wired+=s->pages==GpuSurfacePages::Wired;}
-    line("wired %llu MiB of %llu, surfaces %u wired %u %llu MiB, tables %llu KiB, faults %u%s\n",
+    line("wired %llu MiB of %llu, surfaces %u wired %u %llu MiB, tables %llu KiB, writes to unbound pages: %s, faults %u%s\n",
         static_cast<unsigned long long>(wired_>>20),static_cast<unsigned long long>(config_.info.budget_bytes>>20),surfaces,wired,
-        static_cast<unsigned long long>(surface_bytes_>>20),static_cast<unsigned long long>(config_.space->tableBytes()>>10),faults_,
+        static_cast<unsigned long long>(surface_bytes_>>20),static_cast<unsigned long long>(config_.space->tableBytes()>>10),
+        config_.space->hollowWrites(),faults_,
         lost_?", LOST":"");
     const auto times=[&](const char *what,GpuTimes &t) {
         const uint32_t *n=t.counts;

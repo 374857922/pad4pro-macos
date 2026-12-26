@@ -506,8 +506,10 @@ for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp
   c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
 c++ -std=c++23 $flags -c "drivers/soc/gpu/tests/HostSched.cpp" -o "$OUT/obj/HostSched.o"
-c++ -std=c++23 -Wall -Wextra -Werror $flags drivers/soc/gpu/tests/gpu-device.cpp "$OUT/obj/"*.o -pthread -o "$OUT/t"
-ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
+for t in gpu-device sparse-memory; do
+  c++ -std=c++23 -Wall -Wextra -Werror $flags drivers/soc/gpu/tests/$t.cpp "$OUT/obj/"*.o -pthread -o "$OUT/t"
+  ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
+done
 '''
 
 [[test]]

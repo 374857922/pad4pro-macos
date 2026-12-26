@@ -4,7 +4,7 @@
 
 static bool validProgrammer(const NativeAdrenoSmmuProgrammer *p)
 {
-    return p && p->io && p->claim && p->program && p->route && p->verify && p->fault && p->disable;
+    return p && p->io && p->claim && p->program && p->route && p->verify && p->fault && p->disable && p->discard;
 }
 IOReturn NativeAdrenoSmmuContext::prepare(uint64_t root,unsigned bank,unsigned asid,unsigned output_bits,unsigned input_bits)
 {
@@ -99,11 +99,7 @@ IOReturn NativeAdrenoSmmuContext::walk(GpuSpace &space)
     return space.attach({this,tables_.table_physical,
         [](void *self,uint64_t iova,uint64_t bytes) {
             auto *const c=static_cast<NativeAdrenoSmmuContext *>(self);
-            if(!c->power_.begin)return c->flush(iova,bytes);
-            if(!c->power_.begin(c->power_.context))return kIOReturnNotReady;
-            const IOReturn done=c->flush(iova,bytes);
-            c->power_.end(c->power_.context);
-            return done;
+            return c->awake([&] {return c->flush(iova,bytes);});
         },
         [](void *self) {
             auto *const c=static_cast<NativeAdrenoSmmuContext *>(self);
@@ -113,5 +109,9 @@ IOReturn NativeAdrenoSmmuContext::walk(GpuSpace &space)
         [](void *self) {
             auto *const c=static_cast<NativeAdrenoSmmuContext *>(self);
             c->programmer_.fault(c->programmer_.cookie,c->bank_,c->streams_,c->stream_count_);
+        },
+        [](void *self,uint64_t physical) {
+            auto *const c=static_cast<NativeAdrenoSmmuContext *>(self);
+            return c->awake([&] {return c->programmer_.discard(c->programmer_.cookie,c->bank_,physical);});
         }});
 }

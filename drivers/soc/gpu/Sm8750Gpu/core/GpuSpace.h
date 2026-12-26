@@ -10,7 +10,7 @@ struct GpuRange {
     uint64_t iova=0,bytes=0;
     uint32_t owner=0;                                  /* the connection whose jobs may run it and whom a fault in it names */
     ArmSmmu4KPagedAttrs attrs{};
-    bool mapped=false;
+    bool mapped=false,hollow=false;                    /* hollow: rebind() chooses its pages, each with its own attributes */
 };
 struct GpuAccess {unsigned permissions;bool cached;};  /* ArmSmmu4KRead...; cached: write-back, snooping the CPU's caches */
 
@@ -35,6 +35,11 @@ public:
     IOReturn map(GpuRange *,const GpuMemory &,GpuAccess);
     /* The one page of the object, all over the range. */
     IOReturn fill(GpuRange *,const GpuMemory &page,GpuAccess);
+    /* The whole range reads as zeros, and what the GPU writes to it is lost. The GPU is awake. */
+    IOReturn hollow(GpuRange *);
+    /* These pieces of a hollow range get the memory's pages, or are hollow again without one; in their order, none over another. As unmap()
+     * for what they had. */
+    IOReturn rebind(GpuRange *,const GpuBindRange *pieces,unsigned count,const GpuMemory *,GpuAccess);
     /* When this returns the GPU no longer reaches the pages. It may wait for a recovery. */
     void unmap(GpuRange *);
     void release(GpuRange *);
@@ -45,6 +50,8 @@ public:
     uint32_t ownerAt(uint64_t iova);
     uint64_t tableBytes() const {return uint64_t(space_.counters.table_pages)*GpuPageSize;}
     size_t rangeCount() const {return count_;}
+    /* For the log: what becomes of a write to a hollow range. */
+    const char *hollowWrites() const {return !nothing_.wired()?"none yet":nothing_access_.permissions&ArmSmmu4KWrite?"lost":"a fault each";}
     bool dead() const {return dead_;}
 
 private:
@@ -61,6 +68,8 @@ private:
     size_t chunk_count_=0,free_pages_=0;
     uint64_t free_head_=0;                             /* free table pages, linked through their first word */
     GpuWalker walker_{};
+    GpuMemory nothing_;                                /* the page of zeros that hollow ranges have everywhere */
+    GpuAccess nothing_access_{};
     bool attached_=false,dead_=false,stale_=false;
 
     size_t after(uint64_t iova) const;
@@ -68,7 +77,8 @@ private:
     IOReturn grow(size_t pages);
     IOReturn addChunk(size_t bytes);
     IOReturn mapRuns(GpuRange *,const ArmSmmu4KPagedRuns &,GpuAccess);
-    bool flush(const GpuRange *);
+    void cut(const GpuRange *,const GpuBindRange *pieces,unsigned count);
+    bool flush(uint64_t iova,uint64_t bytes);
     void fail();
     static int tableAllocate(void *,uint64_t *,volatile uint64_t **);
     static void tableRelease(void *,uint64_t,volatile uint64_t *);

@@ -2,6 +2,7 @@
 #ifndef GPU_SCHEDULER_H
 #define GPU_SCHEDULER_H
 #include "GpuTimeline.h"
+struct GpuBuffer;
 struct GpuConnection;
 struct GpuSurface;
 
@@ -23,6 +24,8 @@ struct GpuJob {
     bool stood=false;                                  /* the GPU was in it when a recovery that blamed nobody began */
     uint16_t ibs=0,surfaces=0,writes=0,signals=0;      /* writes: how many of its surfaces, the first ones, it writes */
     uint16_t waits=0;                                  /* one per surface, for the write it follows, and the caller's */
+    uint16_t ranges=0;                                 /* not zero: it is GpuDevice::rebind()'s, and no ring's */
+    GpuBuffer *sparse=nullptr,*memory=nullptr;         /* the ranges' and, or null, their pages' */
 
     /* Each surface remembers only its latest writer. Even a skipped writer must retire after its predecessor. */
     unsigned waitCount() const {return skipped?writes:waits;}
@@ -30,8 +33,9 @@ struct GpuJob {
     GpuMoment *signal() {return wait()+waits;}
     GpuSurface **surface() {return reinterpret_cast<GpuSurface **>(signal()+signals);}
     GpuIb *ib() {return reinterpret_cast<GpuIb *>(surface()+surfaces);}
-    static size_t bytes(size_t ibs,size_t surfaces,size_t waits,size_t signals)
-    {return sizeof(GpuJob)+(waits+signals)*sizeof(GpuMoment)+surfaces*sizeof(GpuSurface *)+ibs*sizeof(GpuIb);}
+    GpuBindRange *range() {return reinterpret_cast<GpuBindRange *>(ib()+ibs);}
+    static size_t bytes(size_t ibs,size_t surfaces,size_t waits,size_t signals,size_t ranges)
+    {return sizeof(GpuJob)+(waits+signals)*sizeof(GpuMoment)+surfaces*sizeof(GpuSurface *)+ibs*sizeof(GpuIb)+ranges*sizeof(GpuBindRange);}
 };
 inline void GpuJobList::add(GpuJob *job) {job->next=nullptr;*last=job;last=&job->next;}
 inline GpuJob *GpuJobList::pop() {GpuJob *job=first;if(job && !(first=job->next))last=&first;return job;}
@@ -45,10 +49,14 @@ public:
     enum : unsigned {RingDepth=2};                     /* one runs, one is ready behind it; the rest wait in software */
     /* The caller's lock serializes everything but complete() and takeDone(). */
     bool init(GpuRings *);
-    void add(GpuJob *job) {pending_.add(job);}
-    bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
+    void add(GpuJob *job) {(job->ranges?binds_:pending_).add(job);}
+    bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED) || __atomic_load_n(&binds_.first,__ATOMIC_RELAXED);}
     /* Puts every job that can run on its ring; placed: whether there was one. The GPU is held awake. */
     IOReturn place(bool *placed);
+    /* Jobs with ranges are done by the caller, once everything before them is: whether there is one, its taking, and its end. */
+    bool bindable() const {return const_cast<GpuScheduler *>(this)->nextBind()!=nullptr;}
+    GpuJob *takeBind();
+    void bound(GpuJob *);
     void halt(bool halted) {halted_=halted;}
     /* Any context, the fence interrupt's included: publishes what the rings finished; whether that was anything. */
     bool complete();
@@ -83,7 +91,7 @@ private:
         unsigned depth() const {return __atomic_load_n(&jobs,__ATOMIC_RELAXED);}
     };
     GpuSpin completion_;
-    GpuJobList pending_;                               /* the line */
+    GpuJobList pending_,binds_;                        /* the line; binds_: of it, the jobs with ranges */
     Lane lanes_[GpuRings::Count];                     /* under completion_, as the next one */
     GpuJobList done_;
     uint64_t placed_=0;                                /* jobs put on the rings */
@@ -92,5 +100,7 @@ private:
     unsigned freeRing() const;
     IOReturn emit(GpuJob *,unsigned ring);
     void finish(GpuJob *,unsigned ring);
+    void end(GpuJob *);
+    GpuJob **nextBind();
 };
 #endif
