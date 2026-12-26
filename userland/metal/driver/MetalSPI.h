@@ -352,6 +352,16 @@ typedef union {
 - (nullable instancetype)initWithDescriptor:(MTL4ArgumentTableDescriptor *)descriptor device:(id<MTLDevice>)device;
 @end
 
+@interface _MTLTextureViewPool : _MTLObjectWithLabel <MTLTextureViewPool>
+- (nullable instancetype)initWithDescriptor:(MTLResourceViewPoolDescriptor *)descriptor device:(id<MTLDevice>)device;
+@end
+
+// Of the system's own object, which notes the descriptors and, if binaries are wanted, has an archive for them.
+@protocol MTL4PipelineDataSetSerializerSPI <MTL4PipelineDataSetSerializer>
+- (void)addPipelineWithDescriptor:(MTL4PipelineDescriptor *)descriptor;
+- (nullable id<MTLBinaryArchive>)destinationBinaryArchive;
+@end
+
 @interface _MTL4Compiler : _MTLObjectWithLabel <MTL4Compiler>
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTL4CompilerDescriptor *)descriptor;
 @end
@@ -369,7 +379,3 @@ typedef union {
 @end
 
 NS_ASSUME_NONNULL_END
-@interface _MTLTextureViewPool : _MTLObjectWithLabel <MTLTextureViewPool>
-- (nullable instancetype)initWithDescriptor:(MTLResourceViewPoolDescriptor *)descriptor device:(id<MTLDevice>)device;
-@end
-

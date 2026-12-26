@@ -56,6 +56,7 @@ OBJECTS = {
     'AdrenoCounterHeap': ('NSObject', 'MTL4CounterHeap'),
     'AdrenoTextureViewPool': ('_MTLTextureViewPool', 'MTLTextureViewPoolSPI'),
     'AdrenoCompiler4': ('_MTL4Compiler', 'MTL4CompilerSPI'),
+    'AdrenoArchive4': ('_MTLObjectWithLabel', 'MTL4Archive'),
     'AdrenoBinaryFunction': ('_MTL4BinaryFunction', 'MTL4BinaryFunctionSPI'),
 }
 # Optional methods that are left out. A client that asks respondsToSelector: takes its other way, which a refusal would keep it from, and

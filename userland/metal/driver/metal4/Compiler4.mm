@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#import "Archive4.h"
 #import "Compiler4.h"
 #import "../LinkedFunctions.h"
 
@@ -164,6 +165,28 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     return task;
 }
 
+// ---- archives
+
+- (nullable NSArray<id<MTLBinaryArchive>> *)archivesOf:(MTL4CompilerTaskOptions *)options __attribute__((objc_direct)) {
+    if (_only) return @[_only];
+    if (!options.lookupArchives.count) return nil;
+    NSMutableArray<id<MTLBinaryArchive>> *archives = [NSMutableArray array];
+    for (AdrenoArchive4 *one in options.lookupArchives) [archives addObject:one->_binaries];
+    return archives;
+}
+- (MTLPipelineOption)optionsOf:(MTL4PipelineDescriptor *)descriptor __attribute__((objc_direct)) {
+    return reflectionOf(descriptor.options) | (_only ? MTLPipelineOptionFailOnBinaryArchiveMiss : MTLPipelineOptionNone);
+}
+// What was compiled goes into the data set that the client gave this compiler. ADD puts its binaries into an archive.
+- (void)record:(MTL4PipelineDescriptor *)descriptor add:(BOOL (^)(id<MTLBinaryArchive>, NSError **))add __attribute__((objc_direct)) {
+    auto *set = (id<MTL4PipelineDataSetSerializerSPI>)self.pipelineDataSetSerializer;
+    if (!set) return;
+    [set addPipelineWithDescriptor:descriptor];
+    NSError *error = nil;
+    if (set.destinationBinaryArchive && !add(set.destinationBinaryArchive, &error))
+        logRefusal([NSString stringWithFormat:@"a pipeline in an archive (%@)", error.localizedDescription]);
+}
+
 // ---- render pipelines
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
@@ -207,10 +230,12 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     for (unsigned i = 0; i < 8; i++) describeAttachment(from.colorAttachments[i], to.colorAttachments[i]);
     // Metal 4 leaves these to the pass, and so does the GPU: only a pipeline that never has any does without its fragment function.
     to.depthAttachmentPixelFormat = to.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    to.binaryArchives = [self archivesOf:options];
     MTLRenderPipelineReflection *reflection = nil;
-    AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:to options:reflectionOf(from.options) reflection:&reflection
+    AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:to options:[self optionsOf:from] reflection:&reflection
                                                                              error:error];
     if (!made) return nil;
+    [self record:descriptor add:^(id<MTLBinaryArchive> archive, NSError **e) { return [archive addRenderPipelineFunctionsWithDescriptor:to error:e]; }];
     made->_unspecialized = open;
     made->_mapsColors = from.colorAttachmentMappingState == MTL4LogicalToPhysicalColorAttachmentMappingStateInherited;
     if (from.options.shaderReflection) made->_reflection = reflection;
@@ -282,10 +307,13 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     to.requiredThreadsPerThreadgroup = from.requiredThreadsPerThreadgroup;
     to.supportIndirectCommandBuffers = from.supportIndirectCommandBuffers == MTL4IndirectCommandBufferSupportStateEnabled;
     to.shaderValidation = from.options.shaderValidation;
+    to.binaryArchives = [self archivesOf:options];
     MTLComputePipelineReflection *reflection = nil;
-    AdrenoComputePipeline *made = (id)[_device newComputePipelineStateWithDescriptor:to options:reflectionOf(from.options) reflection:&reflection
+    AdrenoComputePipeline *made = (id)[_device newComputePipelineStateWithDescriptor:to options:[self optionsOf:from] reflection:&reflection
                                                                                error:error];
-    if (made && from.options.shaderReflection) made->_reflection = reflection;
+    if (!made) return nil;
+    [self record:from add:^(id<MTLBinaryArchive> archive, NSError **e) { return [archive addComputePipelineFunctionsWithDescriptor:to error:e]; }];
+    if (from.options.shaderReflection) made->_reflection = reflection;
     return made;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)descriptor

@@ -14,6 +14,7 @@
 #import "Texture.h"
 #import "metal4/ArgumentTable.h"
 #import "metal4/CommandBuffer4.h"
+#import "metal4/Archive4.h"
 #import "metal4/Compiler4.h"
 #import "metal4/CounterHeap.h"
 #import "metal4/Queue4.h"
@@ -363,6 +364,9 @@ void startThread(const char *name, std::function<void()> run) {
 - (id<MTL4Compiler>)newCompilerWithDescriptor:(MTL4CompilerDescriptor *)descriptor error:(NSError **)error {
     return [[AdrenoCompiler4 alloc] initWithDevice:self descriptor:descriptor];
 }
+- (id<MTL4Archive>)newArchiveWithURL:(NSURL *)url error:(NSError **)error {
+    return [[AdrenoArchive4 alloc] initWithDevice:self url:url error:error];
+}
 - (id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor error:(NSError **)error {
     AdrenoCounterHeap *heap = [[AdrenoCounterHeap alloc] initWithDevice:self descriptor:descriptor];
     if (!heap && error) *error = driverError(@"out of memory for the counters");
@@ -376,17 +380,7 @@ void startThread(const char *name, std::function<void()> run) {
 - (NSUInteger)sizeOfCounterHeapEntry:(MTL4CounterHeapType)type { return sizeof(MTL4TimestampHeapEntry); }
 - (uint64_t)queryTimestampFrequency { return NSEC_PER_SEC; }
 
-#define NOT_SUPPORTED(WHAT, ...)                                                                                                      \
-    - (id)__VA_ARGS__ error:(NSError **)error REFUSAL {                                                                               \
-        logRefusal(NSStringFromSelector(_cmd));                                                                                       \
-        if (error) *error = driverError(WHAT @" are not supported");                                                                  \
-        return nil;                                                                                                                   \
-    }
-NOT_SUPPORTED(@"archives of pipelines", newArchiveWithURL:(NSURL *)url)
-NOT_SUPPORTED(@"tensors", newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor attachments:(id)attachments)
-- (MTLSizeAndAlign)tensorSizeAndAlignWithDescriptor:(MTLTensorDescriptor *)descriptor { return {}; }
 REFUSED_OBJECT(newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options placementSparsePageSize:(MTLSparsePageSize)page)
-REFUSED_OBJECT(functionHandleWithBinaryFunction:(id<MTL4BinaryFunction>)function)
 
 // ---- OpenGL
 
