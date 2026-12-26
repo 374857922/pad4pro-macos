@@ -308,12 +308,13 @@ fragment float4 f(constant float4 &color [[buffer(1)]]) { return color; }
         descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         descriptor.supportIndirectCommandBuffers = YES;
         if (stride) {
-            MTLVertexDescriptor *fetched = descriptor.vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
+            MTLVertexDescriptor *fetched = [MTLVertexDescriptor vertexDescriptor];
             fetched.attributes[0].format = MTLVertexFormatFloat;
             fetched.attributes[0].offset = offset;
             fetched.attributes[0].bufferIndex = 1;
             fetched.layouts[1].stride = stride;
             fetched.layouts[1].stepFunction = MTLVertexStepFunctionPerInstance;
+            descriptor.vertexDescriptor = fetched;     // which copies it
         }
         descriptor.colorAttachments[0].blendingEnabled = blends;
         descriptor.colorAttachments[0].destinationRGBBlendFactor = descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
