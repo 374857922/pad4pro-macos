@@ -69,9 +69,9 @@ static void status(io_service_t touch) {
     printf("scan       type %d, chosen by %s; %s%s\n", property(touch, CFSTR("ErhaiPenType")), choice < 0 ? "the pen" : "erhai-pen",
            property(touch, CFSTR("ErhaiPenScanError")) == 1 ? "the last change failed" : "no error",
            property(touch, CFSTR("TouchDisplayAsleep")) == 1 ? ", screen off" : "");
-    char line[768] = "";
+    char line[1024] = "";
     size_t size = sizeof(line);
-    sysctlbyname("machdep.erhai_touch_native", line, &size, NULL, 0);
+    if (sysctlbyname("machdep.erhai_touch_native", line, &size, NULL, 0) != 0) line[0] = 0;
     const char *frames = strstr(line, "penframes=");
     printf("frames     %s\n", frames ? frames : "not reported");
 }
