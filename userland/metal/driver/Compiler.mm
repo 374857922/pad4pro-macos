@@ -146,15 +146,13 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               completionHandler:handler];
 }
 
-// A dynamic library is linked from its source too, so there is nothing to compile it to. A file wants a part of the driver's still,
-// and takes one of this architecture only as AIR.
-- (void)compileDynamicLibraryWithDescriptor:(MTLDynamicLibraryDescriptorSPI *)descriptor
+// A dynamic library is linked from its source too, so there is nothing to compile it to. A file then holds the AIR alone, and Metal
+// makes a library of that when it reads the file.
+- (void)compileDynamicLibraryWithDescriptor:(id)descriptor
                   computePipelineDescriptor:(nullable MTLComputePipelineDescriptor *)compute
                                compilerTask:(nullable id)compilerTask
                           completionHandler:(void (^)(const MTLBinaryRequestReply *_Nullable, NSError *_Nullable))handler {
-    NSData *air = descriptor.library.bitcodeData;
-    NS_VALID_UNTIL_END_OF_SCOPE dispatch_data_t binary = dispatch_data_create(air.bytes, air.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    const MTLBinaryRequestReply reply = {.binary = binary};
+    const MTLBinaryRequestReply reply = {.binary = dispatch_data_empty};
     handler(&reply, nil);
 }
 
@@ -179,12 +177,12 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 - (int)llvmVersion { return shader::bitcodeVersion; }
 
-// What the driver's part of a universal file goes by. Metal writes only architectures that it knows, and those of GPUs either ask more of
-// the plug-in or are not read back. This is AIR 1.6's, which the AIR in the same file never has: dynamic libraries need a later one.
+// What the driver's part of a universal file goes by. AIR has the same type and one of a few small numbers: with one of those, Metal would
+// make and read that part as AIR.
 - (MTLTargetDeviceArchitecture *)targetDeviceArchitecture {
     MTLTargetDeviceArchitecture *architecture = [MTLTargetDeviceArchitecture new];
     architecture.cpuType = 0x01000017;
-    architecture.subType = 1;
+    architecture.subType = shader::chipID;
     architecture.version = {1, 0, 0};
     architecture.driverVersion = 1;
     return architecture;
