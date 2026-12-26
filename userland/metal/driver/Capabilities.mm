@@ -15,8 +15,9 @@ constexpr MTLGPUFamily families[] = {
     MTLGPUFamilyCommon1, MTLGPUFamilyCommon2, MTLGPUFamilyCommon3, MTLGPUFamilyMetal4,
 };
 
-// The Mac family's limits, which the base class has under this number, with the GPU's own in place of a discrete GPU's.
-constexpr NSUInteger macFeatureProfile = 10001;
+// The first number after the Macs' that Metal knows. Those three are for GPUs that get no new features: their shaders reach the compiler
+// translated back to AIR 2.7, without what is newer. What else goes by the number, this device answers itself.
+constexpr NSUInteger macFeatureProfile = 10003;
 
 constexpr uint32_t threadgroupMemory = 32768;          // the A830's cs_shared_mem_size, freedreno_devices.py
 
