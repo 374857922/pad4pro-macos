@@ -29,7 +29,7 @@ struct Range {
 - (instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTLHeapDescriptor *)descriptor {
     if (!(self = [super initWithType:descriptor.type options:descriptor.resourceOptions])) return nil;
     _device = device;
-    _size = descriptor.size;
+    _size = alignUp(descriptor.size, vm_page_size);    // whole pages, or one as large as a small buffer could not hold it
     _lock = OS_UNFAIR_LOCK_INIT;
     const MTLResourceOptions options = descriptor.resourceOptions;
     constexpr NSUInteger alignment = 4096;             // the most an image asks for
