@@ -55,7 +55,7 @@ struct A830RecoveryOps {
     void (*irqRestore)(void *context);                                /* A830Irq: armcpu_spi_enable the storm-guarded lines */
     /* A830Cp: read a _PIPE register through CP_APERTURE_CNTL_HOST under the MMIO lock (aperture written back to 0). */
     IOReturn (*readPipe)(void *context,uint8_t pipe,uint32_t reg,uint32_t *value);
-    /* A830Cp/A830Smmu: per-pipe CP fault registers, CB0/CB2 FSR/FAR into the snapshot (may be null). */
+    /* A830Smmu: CB0/CB2 FSR/FAR into the snapshot (may be null). */
     void (*snapshot)(void *context,A830HangSnapshot *snapshot);
     /* The GPU stopped, no fence moves: which job is given up (blame: the job the GPU stood in can be at fault). Returns the jobs given
      * up; *replayed: those that run again after the gate opens. */

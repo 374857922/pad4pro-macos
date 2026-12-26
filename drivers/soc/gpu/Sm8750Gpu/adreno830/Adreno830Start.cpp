@@ -2122,7 +2122,7 @@ void ropIrqRestore(void *)
 }
 IOReturn ropReadPipe(void *,uint8_t pipe,uint32_t reg,uint32_t *value) {return g830.cp.readPipe(pipe,reg,value);}
 /* The hang verdict's snapshot (A830Recovery, before the status block is written and before the GMU is forced off): the SMMU
- * bank registers when CX is powered (GX pipe fault registers are read inside A830Recovery::capture under gxOn). */
+ * bank registers when CX is powered. */
 void ropSnapshot(void *,A830HangSnapshot *snapshot)
 {
     TraceScope scope("snapshot");

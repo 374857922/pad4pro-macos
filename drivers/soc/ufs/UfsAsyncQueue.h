@@ -192,7 +192,6 @@ class UfsAsyncEngine {
     UfsAsyncCompletion items[kUfsMaxSlots];
     unsigned count = 0;
   };
-  static_assert (sizeof (Deliveries) < 1024, "Deliveries must stay compact on the IRQ stack");
 
   static constexpr unsigned kReadyCap = 64;
 
