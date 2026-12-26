@@ -223,6 +223,32 @@ id<MTLAccelerationStructure> built(MTLAccelerationStructureDescriptor *descripto
     return structure;
 }
 
+// Built while each primitive is where another will be, made as small as it can be, and then refitted to what is in INPUTS now.
+id<MTLAccelerationStructure> refitted(MTLPrimitiveAccelerationStructureDescriptor *descriptor, const std::vector<id<MTLBuffer>> &inputs) {
+    descriptor.usage = MTLAccelerationStructureUsageRefit;
+    std::vector<std::vector<float>> now;
+    for (id<MTLBuffer> input : inputs) {
+        now.emplace_back(contents<float>(input), contents<float>(input) + input.length / 4);
+        constexpr size_t primitives = 126;                 // floats of 14 triangles or 21 boxes
+        std::rotate_copy(now.back().begin(), now.back().begin() + primitives, now.back().end(), contents<float>(input));
+    }
+    id<MTLAccelerationStructure> whole = built(descriptor);
+    id<MTLBuffer> size = buffer(8);
+    encodeBuilds(^(id<MTLAccelerationStructureCommandEncoder> encoder) {
+        [encoder writeCompactedAccelerationStructureSize:whole toBuffer:size offset:0 sizeDataType:MTLDataTypeULong];
+    });
+    const uint64_t bytes = *contents<uint64_t>(size);
+    require(bytes && bytes < whole.size, @"%llu bytes are left of %lu", bytes, whole.size);
+    id<MTLAccelerationStructure> small = [device newAccelerationStructureWithSize:bytes];
+    for (size_t i = 0; i < inputs.size(); i++) memcpy(inputs[i].contents, now[i].data(), inputs[i].length);
+    id<MTLBuffer> boxes = scratch([device accelerationStructureSizesWithDescriptor:descriptor].refitScratchBufferSize);
+    encodeBuilds(^(id<MTLAccelerationStructureCommandEncoder> encoder) {
+        [encoder copyAndCompactAccelerationStructure:whole toAccelerationStructure:small];
+        [encoder refitAccelerationStructure:small descriptor:descriptor destination:nil scratchBuffer:boxes scratchBufferOffset:0];
+    });
+    return small;
+}
+
 std::vector<MTLPackedFloat3> packed(const Cloud &cloud) {
     std::vector<MTLPackedFloat3> all;
     for (const Corners &corners : cloud)
@@ -699,6 +725,8 @@ CASE("ray-tracing.vertices", 60) {
         add(model, moved, true);
         model.structure = built(of(@[geometry]));
         expectModel(layout == MTLMatrixLayoutColumnMajor ? @"moved by columns" : @"moved by rows", model, rays);
+        model.structure = refitted(of(@[geometry]), {geometry.vertexBuffer});
+        expectModel(layout == MTLMatrixLayoutColumnMajor ? @"moved by columns and refitted" : @"moved by rows and refitted", model, rays);
     }
 }
 
@@ -706,7 +734,8 @@ CASE("ray-tracing.primitive-data") {
     needsRayTracing();
     std::mt19937 rng(7);
     const std::vector<Cloud> clouds = {cloud(rng, 100, 2), cloud(rng, 50, 2), cloud(rng, 70, 2)};
-    NSMutableArray *geometries = [NSMutableArray array];
+    NSMutableArray<MTLAccelerationStructureTriangleGeometryDescriptor *> *geometries = [NSMutableArray array];
+    std::vector<id<MTLBuffer>> vertices;
     for (uint32_t g = 0; g < 3; g++) {
         MTLAccelerationStructureTriangleGeometryDescriptor *geometry = triangles(clouds[g]);
         if (g != 1) {                                                                    // the second has none
@@ -719,17 +748,18 @@ CASE("ray-tracing.primitive-data") {
             geometry.primitiveDataElementSize = g ? 12 : 8;
             memset(contents<char>(geometry.primitiveDataBuffer), 0xee, 16);
         }
+        vertices.push_back(geometry.vertexBuffer);
         [geometries addObject:geometry];
     }
     Model model;
     for (const Cloud &cloud : clouds) add(model, cloud, true);
     model.structure = built(of(geometries));
     const std::vector<Ray> rays = aim(rng, 2048);
-    const auto check = [&](NSString *what) {
+    const auto check = [&](NSString *what, uint32_t more = 0) {
         const Hit *hits = contents<Hit>(trace(onPrimitives(), model.structure, rays));
         expectHits(what, {{.model = &model}}, rays, hits);
         for (size_t i = 0; i < rays.size(); i++) {
-            const uint32_t want = hits[i].geometry == 1 ? ~0u : 1000 * hits[i].geometry + hits[i].primitive;
+            const uint32_t want = hits[i].geometry == 1 ? ~0u : 1000 * hits[i].geometry + hits[i].primitive + more;
             if (hits[i].type && hits[i].data != want)
                 fail(@"%@: the data of primitive %u of geometry %u is %u", what, hits[i].primitive, hits[i].geometry, hits[i].data);
         }
@@ -740,6 +770,19 @@ CASE("ray-tracing.primitive-data") {
         ^(id<MTLAccelerationStructureCommandEncoder> encoder) { [encoder copyAccelerationStructure:model.structure toAccelerationStructure:copy]; });
     model.structure = copy;
     check(@"copied");
+
+    // A refit leaves the data alone, or takes it alone.
+    MTLPrimitiveAccelerationStructureDescriptor *descriptor = of(geometries);
+    model.structure = refitted(descriptor, vertices);
+    check(@"refitted");
+    for (uint32_t g : {0, 2})
+        for (uint32_t i = 0; i < clouds[g].size(); i++) contents<uint32_t>(geometries[g].primitiveDataBuffer)[4 + i * (g ? 5 : 2)] += 500;
+    for (id<MTLBuffer> buffer : vertices) memset(buffer.contents, 0, buffer.length);
+    encodeBuilds(^(id<MTLAccelerationStructureCommandEncoder> encoder) {
+        [encoder refitAccelerationStructure:model.structure descriptor:descriptor destination:nil scratchBuffer:nil scratchBufferOffset:0
+                                    options:MTLAccelerationStructureRefitOptionPerPrimitiveData];
+    });
+    check(@"with other data", 500);
 }
 
 CASE("ray-tracing.refit", 60) {
@@ -947,7 +990,8 @@ CASE("ray-tracing.queries") {
     const Cloud some = cloud(rng, 100, 3);
     std::vector<Model> models(2);
     add(models[0], balls.boxes, false, true);
-    models[0].structure = built(of(@[balls.geometry(false)]));
+    MTLAccelerationStructureBoundingBoxGeometryDescriptor *boxes = balls.geometry(false);
+    models[0].structure = refitted(of(@[boxes]), {boxes.boundingBoxBuffer});
     add(models[1], some, false);
     models[1].structure = built(of(@[triangles(some, false)]));
     Scene scene;

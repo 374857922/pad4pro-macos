@@ -23,6 +23,8 @@ const uint32_t leaf[] = {
 #include "bvh/ploc_internal.spv.h"
 }, encodeNodes[] = {
 #include "bvh/encode.spv.h"
+}, updateNodes[] = {
+#include "bvh/update.spv.h"
 }, writeHeader[] = {
 #include "bvh/header.spv.h"
 }, copyStructure[] = {
@@ -77,10 +79,11 @@ inline VKAPI_ATTR VkResult VKAPI_CALL makePipeline(VkDevice handle, VkPipelineCa
 }
 
 // A step of vk_acceleration_structure.c, as tu_CmdBuildAccelerationStructuresKHR has it compiled.
-inline void compile(PrintedDevice &device, vk_meta_object_key_type type, std::span<const uint32_t> code, size_t constants, bool unaligned) {
+inline void compile(PrintedDevice &device, vk_meta_object_key_type type, std::span<const uint32_t> code, size_t constants, bool unaligned,
+                    uint32_t flags = 0) {
     const vk_acceleration_structure_build_args args = {.subgroup_size = device.vk.physical->properties.subgroupSize,
                                                        .bvh_bounds_offset = offsetof(tu_accel_struct_header, aabb)};
-    const struct { vk_meta_object_key_type type; uint32_t flags; } key = {type, 0};
+    const struct { vk_meta_object_key_type type; uint32_t flags; } key = {type, flags};
     device.key = {reinterpret_cast<const uint8_t *>(&key), sizeof key};
     VkPipeline pipeline;
     if (vk_get_bvh_build_pipeline_spv(&device.vk, &device.meta, type, code.data(), code.size_bytes(), constants, &args, key.flags, &pipeline,
@@ -128,12 +131,14 @@ inline bool compile(const tu_compiler &compiler, uint32_t threads, const Emit &e
     if (vk_meta_device_init(&device.vk, &device.meta) != VK_SUCCESS)
         return false;
 
-    compile(device, VK_META_OBJECT_KEY_LEAF, leaf, sizeof(leaf_args), true);
+    for (uint32_t flags : {0, VK_BUILD_FLAG_ALWAYS_ACTIVE})                            // what can be updated keeps all primitives
+        compile(device, VK_META_OBJECT_KEY_LEAF, leaf, sizeof(leaf_args), true, flags);
     compile(device, VK_META_OBJECT_KEY_MORTON, mortonSort, sizeof(morton_sort_args), false);
     compile(device, VK_META_OBJECT_KEY_LBVH_MAIN, lbvhMain, sizeof(lbvh_main_args), true);
     compile(device, VK_META_OBJECT_KEY_LBVH_GENERATE_IR, lbvhGenerate, sizeof(lbvh_generate_ir_args), true);
     compile(device, VK_META_OBJECT_KEY_PLOC, ploc, sizeof(ploc_args), false);
     compile(device, "encode", encodeNodes, sizeof(encode_args));
+    compile(device, "update", updateNodes, sizeof(update_args));
     compile(device, "header", writeHeader, sizeof(header_args));
     compile(device, "copy", copyStructure, sizeof(copy_args));
     return !device.failed;

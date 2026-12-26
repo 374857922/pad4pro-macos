@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 // What of a structure is the driver's own: a record for each geometry, and behind those the data of the primitives, without gaps.
 struct GeometryRecords {
     std::vector<shader::GeometryRecord> records;       // empty in a structure of instances
+    std::vector<uint32_t> primitives;                  // of each geometry
     uint64_t bytes = 0;                                // of both
 };
 

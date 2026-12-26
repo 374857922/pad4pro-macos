@@ -100,6 +100,7 @@ template <typename Descriptor> void Plan::readPrimitives(Descriptor descriptor) 
         read((decltype(descriptor.geometryDescriptors.firstObject))geometry);
     }
     if (geometries.empty()) problem = @"no geometry";
+    records.primitives = primitives;
     records.bytes = records.records.size() * sizeof(shader::GeometryRecord);
     for (size_t i = 0; i < records.records.size(); i++) {
         shader::GeometryRecord &record = records.records[i];
@@ -139,8 +140,8 @@ Plan::Plan(MTLAccelerationStructureDescriptor *descriptor, AdrenoDevice *device)
     if (usage & MTLAccelerationStructureUsagePreferFastBuild) flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
     else if (usage & MTLAccelerationStructureUsagePreferFastIntersection) flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
     if (usage & MTLAccelerationStructureUsageMinimizeMemory) flags |= VK_BUILD_ACCELERATION_STRUCTURE_LOW_MEMORY_BIT_KHR;
-    // A refit may need more nodes than there are, so what can be refit has no smaller size than its own.
-    if (!(usage & MTLAccelerationStructureUsageRefit)) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
+    if (usage & MTLAccelerationStructureUsageRefit) flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+    flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
 
     if (auto *primitive = as<MTLPrimitiveAccelerationStructureDescriptor>(descriptor)) readPrimitives(primitive);
     else if (auto *primitive = as<MTL4PrimitiveAccelerationStructureDescriptor>(descriptor)) readPrimitives(primitive);
@@ -165,7 +166,10 @@ Plan::Plan(MTLAccelerationStructureDescriptor *descriptor, AdrenoDevice *device)
 
 adreno::BuildSizes Plan::sizes() const {
     adreno::BuildSizes sizes = adreno::sizes(_device->_gpu, build());
-    if (const uint64_t converted = convertedBytes()) sizes.scratch += converted + convertedAlignment - 1;
+    if (const uint64_t converted = convertedBytes()) {
+        sizes.scratch += converted + convertedAlignment - 1;
+        sizes.refitScratch += converted + convertedAlignment - 1;
+    }
     return sizes;
 }
 
@@ -210,7 +214,7 @@ void Builds::copyRows(adreno::CopiedRows rows, uint32_t words, uint32_t count) {
 // The records and what they point to, which the build leaves alone.
 void Builds::writeData(AdrenoAccelerationStructure *structure, const Plan &plan) {
     const auto &records = plan.records.records;
-    if (records.empty()) return;
+    if (plan.data.empty()) return;
     const size_t bytes = records.size() * sizeof records[0];
     copyRows({.from = _recording.upkeep.copy(records.data(), bytes).address, .to = structure->_address + shader::geometryRecords,
               .bytesPerRowFrom = sizeof records[0], .bytesPerRowTo = sizeof records[0]}, sizeof records[0] / 4, uint32_t(records.size()));
@@ -225,11 +229,15 @@ void Builds::build(AdrenoAccelerationStructure *structure, Plan &plan, Place scr
     if (plan.problem) return _recording.fail(plan.problem);
     if (plan.sizes().structure > structure->_size)
         return _recording.fail([NSString stringWithFormat:@"an acceleration structure of %llu bytes in %lu", plan.sizes().structure, structure->_size]);
+    begin();
+    recordBuild(structure, plan, scratch);
+}
+
+void Builds::recordBuild(AdrenoAccelerationStructure *structure, Plan &plan, Place scratch) {
     if (!scratch.address || std::ranges::any_of(plan.inputs, [](const Place &place) { return !place.address; }))
         return _recording.fail(@"an acceleration structure without a buffer that it is built from or in");
     if (plan.structures && !plan.structures.count && plan.primitives[0])
         return _recording.fail(@"instances of structures by their index in a list that is empty");
-    begin();
     const auto reachAll = [&] {
         for (const Place &place : plan.inputs) reach(place.resource, computes, 0);
         for (const Plan::Data &data : plan.data) reach(data.from.resource, computes, 0);
@@ -279,23 +287,25 @@ void Builds::refit(AdrenoAccelerationStructure *source, MTLAccelerationStructure
     if (!destination) destination = source;
     Plan plan(descriptor, _recording.device);
     const bool newData = options & MTLAccelerationStructureRefitOptionPerPrimitiveData, newVertices = options & MTLAccelerationStructureRefitOptionVertexData;
-    const GeometryRecords &old = source->_records;
-    if (!plan.problem && (plan.records.records.size() != old.records.size() || (newData && plan.records.bytes != old.bytes)))
+    const GeometryRecords &built = source->_records;
+    if (!plan.problem && (plan.records.primitives != built.primitives || (newData && plan.records.bytes != built.bytes)))
         plan.problem = @"a refit with other geometry than was built";
     if (plan.problem) return _recording.fail(plan.problem);
+    if (plan.isOfInstances()) return build(destination, plan, scratch);
+    if (destination == source) begin();
+    else {
+        copy(source, destination);
+        next();
+    }
     if (newVertices) {
         if (!newData) {                                // the descriptor need not have it
-            plan.records = old;
+            plan.records = built;
             plan.data.clear();
-            if (destination != source)
-                for (const shader::GeometryRecord &record : old.records) plan.data.push_back({{source, source->_address + record.dataOffset}, record.dataStride});
         }
-        return build(destination, plan, scratch);
+        plan.refits = true;
+        return recordBuild(destination, plan, scratch);
     }
-    if (destination != source) copy(source, destination);
     if (!newData) return;
-    begin();
-    next();
     for (const Plan::Data &data : plan.data) reach(data.from.resource, computes, 0);
     reach(destination, 0, computes);
     _recording.recordBarrier();
@@ -334,7 +344,7 @@ static bool tell(const Plan &plan) {
     const Plan plan(descriptor, self);
     if (!tell(plan)) return {};
     const adreno::BuildSizes sizes = plan.sizes();
-    return {.accelerationStructureSize = sizes.structure, .buildScratchBufferSize = sizes.scratch, .refitScratchBufferSize = sizes.scratch};
+    return {.accelerationStructureSize = sizes.structure, .buildScratchBufferSize = sizes.scratch, .refitScratchBufferSize = sizes.refitScratch};
 }
 - (MTLSizeAndAlign)heapAccelerationStructureSizeAndAlignWithSize:(NSUInteger)size {
     return {alignUp(size, adreno::structureAlignment), adreno::structureAlignment};

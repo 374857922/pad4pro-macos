@@ -48,7 +48,7 @@ BuildSizes sizes(Device *d, const Build &build) {
     const BuildInfo info(build);
     VkAccelerationStructureBuildSizesInfoKHR sizes = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     vkGetAccelerationStructureBuildSizesKHR(d->handle, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info.info, build.primitives, &sizes);
-    return {sizes.accelerationStructureSize, sizes.buildScratchSize + scratchAlignment - 1};
+    return {sizes.accelerationStructureSize, sizes.buildScratchSize + scratchAlignment - 1, sizes.updateScratchSize + scratchAlignment - 1};
 }
 
 bool build(Device *d, VkCommandBuffer commands, const Build &build, uint64_t structure, uint64_t scratch) {
@@ -56,7 +56,8 @@ bool build(Device *d, VkCommandBuffer commands, const Build &build, uint64_t str
         return false;
     BuildInfo info(build);
     vk_acceleration_structure built = structureAt(structure);
-    info.info.dstAccelerationStructure = vk_acceleration_structure_to_handle(&built);
+    info.info.dstAccelerationStructure = info.info.srcAccelerationStructure = vk_acceleration_structure_to_handle(&built);
+    if (build.refits) info.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
     info.info.scratchData.deviceAddress = align64(scratch, scratchAlignment);
     std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges(build.geometries.size());
     for (size_t i = 0; i < ranges.size(); i++)

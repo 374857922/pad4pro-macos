@@ -38,13 +38,14 @@ struct Plan {
 
     adreno::InstanceRows instances = {};               // when it is of instances: their descriptors
     NSArray<id<MTLAccelerationStructure>> *_Nullable structures = nil;     // that those have an index of
+    bool refits = false;
 
     bool isOfInstances() const { return instances.bytesPerDescriptor; }
     // The scratch memory is first the driver's, for the instances or matrices as Vulkan wants them, and then Turnip's.
     uint64_t convertedBytes() const {
         return isOfInstances() ? primitives[0] * sizeof(VkAccelerationStructureInstanceKHR) : columnMatrices.size() * sizeof(VkTransformMatrixKHR);
     }
-    adreno::Build build() const { return {geometries, primitives.data(), flags, records.bytes}; }
+    adreno::Build build() const { return {geometries, primitives.data(), flags, records.bytes, refits}; }
     adreno::BuildSizes sizes() const;
 
 private:
@@ -70,7 +71,7 @@ public:
     Builds(Recording &recording, bool serial) : _recording(recording), _serial(serial) {}
 
     void build(AdrenoAccelerationStructure *structure, MTLAccelerationStructureDescriptor *descriptor, Place scratch);
-    // Builds it anew: Turnip has no other way, and what refers to the structure does not notice.
+    // Moves the nodes of primitives, whose tree stays as it is. Instances get a new one: Turnip has no other way for them.
     void refit(AdrenoAccelerationStructure *source, MTLAccelerationStructureDescriptor *descriptor, AdrenoAccelerationStructure *_Nullable destination,
                Place scratch, MTLAccelerationStructureRefitOptions options);
     void copy(AdrenoAccelerationStructure *source, AdrenoAccelerationStructure *destination);              // as small as it can be
@@ -80,6 +81,7 @@ public:
 
 private:
     void build(AdrenoAccelerationStructure *structure, Plan &plan, Place scratch);
+    void recordBuild(AdrenoAccelerationStructure *structure, Plan &plan, Place scratch);
     void begin();
     void next();
     void reach(AdrenoResource *_Nullable resource, Units reads, Units writes);

@@ -1627,6 +1627,7 @@ static void structuresOfAnySizeAreBuiltAndCopied(Queue *queue) {
     for (uint32_t count : {0u, 1u, 3u, 5u, 1000u, 100000u})
         for (const auto &geometry : {triangles(input.address), boxes(input.address), instances(input.address)})
             for (VkBuildAccelerationStructureFlagsKHR flags : {0, int(VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR),
+                                                               int(VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR),
                                                                int(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR),
                                                                int(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)}) {
                 const VkAccelerationStructureGeometryKHR two[] = {geometry, geometry};
@@ -1640,6 +1641,11 @@ static void structuresOfAnySizeAreBuiltAndCopied(Queue *queue) {
                 const Allocation structure = allocation(needed.structure, Storage::Private, structureAlignment), scratch = allocation(needed.scratch);
                 VkCommandBuffer buffer = commands();
                 CHECK(adreno::build(device, buffer, build, structure.address, scratch.address + 4));
+                if (flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR && build.geometries.size() == 2) {
+                    CHECK(needed.refitScratch && needed.refitScratch < needed.scratch);
+                    build.refits = true;
+                    CHECK(adreno::build(device, buffer, build, structure.address, scratch.address + 4));
+                }
                 CHECK(copyStructure(device, buffer, structure.address, structure.address + needed.structure));
                 CHECK(run(queue, buffer));
                 unsigned headers = 0, copies = 0;

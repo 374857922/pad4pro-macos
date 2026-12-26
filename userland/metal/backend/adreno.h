@@ -189,9 +189,10 @@ struct Build {
     const uint32_t *primitives;                        // of each geometry
     VkBuildAccelerationStructureFlagsKHR flags;
     uint64_t userBytes;                                // of the structure for the caller to fill, from userBytesOffset on; not with instances
+    bool refits = false;                               // a structure that such a build made: its primitives have moved; not with instances
 };
 constexpr uint32_t userBytesOffset = 128;
-struct BuildSizes { uint64_t structure, scratch; };
+struct BuildSizes { uint64_t structure, scratch, refitScratch; };
 BuildSizes sizes(Device *, const Build &);
 uint32_t positionBytes(VkFormat);                      // of a vertex; zero for a format that no triangle can have
 // Both compute, and leave what is bound as it was. For barriers a copy also reads the arguments of an indirect dispatch, in FROM.
