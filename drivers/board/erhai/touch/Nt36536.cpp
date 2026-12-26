@@ -35,6 +35,7 @@
 #include "ErhaiBoard.h"
 #include "TouchFirmware.h"
 #include "TouchWake.h"
+#include "TouchDoubleTap.h"
 #include "TouchRotation.h"
 #include "TouchScreen.h"
 #include "TouchInject.h"
@@ -242,6 +243,11 @@ class ErhaiTouchHID : public IOService {
     bool configured = false, wide = false, recoveryPending = false;
     uint8_t bootFwVer = 0;
     TouchWakeMachine wakeState{};
+    DisplayDoubleTap tap{};
+    bool softwareArmed = false;
+    uint32_t softFrames = 0, softContacts = 0, armConfig = 0, armLevel = 0, armPending = 0;
+    uint32_t armReset = 0, armMs = 0, armFirmware = 0;
+    uint32_t requestedMode() const { return __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE); }
     uint32_t publishedWakes = ~0u, publishedReloads = ~0u, publishedSkips = ~0u;
     bool publishedAsleep = false, publishedGestureArmed = false;
     uint32_t publishedDtwArmOk = ~0u, publishedDtwArmFail = ~0u, publishedDtwIrq = ~0u, publishedDtwWakeReq = ~0u;
@@ -368,7 +374,7 @@ public:
     void injectStatusLine(char *out, size_t size);
     int injectWrite(const char *text, unsigned len);
     bool getDoubleTapEnabled() const { return __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE) != 0; }
-    void setDoubleTapEnabled(bool on);
+    void setDoubleTapEnabled(uint32_t next);
     IOReturn setProperties(OSObject *properties) override;
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
                                   void *p3, void *p4) override;
@@ -684,9 +690,10 @@ IOReturn ErhaiTouchHID::requestRotation(uint64_t degrees) {
     return published ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
-void ErhaiTouchHID::setDoubleTapEnabled(bool on) {
-    const uint32_t next = on ? 1u : 0u;
+void ErhaiTouchHID::setDoubleTapEnabled(uint32_t next) {
+    const bool on = next != 0;
     const uint32_t prev = __atomic_exchange_n(&doubleTapEnabled, next, __ATOMIC_ACQ_REL);
+    setProperty("ErhaiDoubleTapMode", uint64_t(next), 32);
     setProperty("ErhaiDoubleTapWake", on);
     if (prev != next) {
         IOLog("ErhaiTouch: double-tap wake %s\n", on ? "enabled" : "disabled");
@@ -699,17 +706,18 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
     if (dict && dict->getObject("ErhaiDoubleTapWake")) {
         if (dict->getCount() != 1) return kIOReturnBadArgument;
         OSObject *obj = dict->getObject("ErhaiDoubleTapWake");
-        bool on = false;
+        uint32_t on = 0;
         if (auto *b = OSDynamicCast(OSBoolean, obj)) {
             on = b->isTrue();
         } else if (auto *n = OSDynamicCast(OSNumber, obj)) {
             const uint64_t v = n->unsigned64BitValue();
-            if (v > 1) return kIOReturnBadArgument;
-            on = v != 0;
+            if (v > 2) return kIOReturnBadArgument;
+            on = uint32_t(v);
         } else {
             return kIOReturnBadArgument;
         }
         if (callerPrivilege(current_task()) == CallerPrivilege::None) return kIOReturnNotPrivileged;
+        if (on && shouldSleep()) return kIOReturnNotReady;
         setDoubleTapEnabled(on);
         return kIOReturnSuccess;
     }
@@ -947,21 +955,44 @@ bool ErhaiTouchHID::reloadCascadeFirmware() {
 }
 
 bool ErhaiTouchHID::armGestureMode(uint8_t &ackOut) {
+    const auto begin = nowMs();
+    const uint32_t mode = requestedMode();
+    softwareArmed = mode == 2;
     ackOut = 0xff;
-    if (!applyPenScan(erhaitouch::stylus::kPenTypeOff)) return false;
-    const bool ok = nt36536_enter_gesture_mode(&spi, &ackOut) != 0;
-    IOLog("ErhaiTouch: double-tap gesture mode arm %s (ack=%#x)\n", ok ? "ok" : "failed", unsigned(ackOut));
+    uint8_t reset = 0;
+    nt36536_read(&spi, NT36536_RESET_STATE, &reset, 1);
+    armReset = reset;
+    armFirmware = checkFirmwareAlive() ? 1u : 0u;
+    bool ok = mode && nt36536_reset_complete(reset) && applyPenScan(erhaitouch::stylus::kPenTypeOff);
+    // Software mode leaves normal finger scanning active. Never send 0x13 here.
+    if (ok && !softwareArmed) ok = nt36536_enter_gesture_mode(&spi, &ackOut) != 0;
+    ok = ok && mode == requestedMode() && __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) &&
+         !__atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE);
+    armMs = uint32_t(nowMs() - begin);
+    tap.begin(nowMs());
     return ok;
 }
 
 GestureReadResult ErhaiTouchHID::readGestureFrame(uint8_t &idOut, uint8_t &codeOut) {
     uint8_t frame[120]{};
-    nt36536_read(&spi, NT36536_REPORT, frame, sizeof(frame));
+    nt36536_read(&spi, NT36536_REPORT, frame, softwareArmed ? NT36536_TOUCH_BYTES : sizeof(frame));
     watchdogReports = nt36536_watchdog_report(frame) ? watchdogReports + 1 : 0;
     if (nt36536_recovery_report(frame) || watchdogReports >= NT36536_WATCHDOG_REPORTS) {
         watchdogReports = 0;
         recoveryPending = true;
         return GestureReadResult::Recovery;
+    }
+    if (softwareArmed) {
+        ++softFrames;
+        if (!nt36536_touch_checksum_ok(frame)) {
+            tap.reject();
+            return GestureReadResult::BadChecksum;
+        }
+        nt36536_contact pts[NT36536_MAX_CONTACTS]{};
+        const unsigned count = nt36536_contacts(frame, wide, width, height, pts);
+        if (count) ++softContacts;
+        return tap.frame(nowMs(), count, pts[0].id, pts[0].x, pts[0].y)
+            ? GestureReadResult::DoubleTap : GestureReadResult::NoWake;
     }
     const nt36536_gesture_event ev = nt36536_decode_gesture(frame);
     idOut = ev.id;
@@ -999,9 +1030,19 @@ void ErhaiTouchHID::publishDoubleTapProps() {
     const auto &d = wakeState.doubleTap;
     const bool armed = wakeState.gestureArmed();
     if (armed != publishedGestureArmed || d.armSuccesses != publishedDtwArmOk ||
-        d.armFailures != publishedDtwArmFail || d.gestureIrqs != publishedDtwIrq ||
+        d.armFailures != publishedDtwArmFail || (d.gestureIrqs != publishedDtwIrq && (!softwareArmed || d.gestureIrqs % 32 == 1 || tap.pending || tap.blocked)) ||
         d.wakeRequests != publishedDtwWakeReq) {
         publishedGestureArmed = armed;
+        setProperty("ErhaiDoubleTapReset", uint64_t(armReset), 32);
+        setProperty("ErhaiDoubleTapFirmwareAlive", uint64_t(armFirmware), 32);
+        setProperty("ErhaiDoubleTapArmMs", uint64_t(armMs), 32);
+        setProperty("ErhaiDoubleTapIrqConfig", uint64_t(armConfig), 32);
+        setProperty("ErhaiDoubleTapGpioLevel", uint64_t(armLevel), 32);
+        setProperty("ErhaiDoubleTapLatched", uint64_t(armPending), 32);
+        setProperty("ErhaiDoubleTapFrames", uint64_t(softFrames), 32);
+        setProperty("ErhaiDoubleTapContacts", uint64_t(softContacts), 32);
+        setProperty("ErhaiDoubleTapTaps", uint64_t(tap.taps), 32);
+        setProperty("ErhaiDoubleTapRejected", uint64_t(tap.rejects), 32);
         publishedDtwArmOk = d.armSuccesses;
         publishedDtwArmFail = d.armFailures;
         publishedDtwIrq = d.gestureIrqs;
@@ -1035,6 +1076,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
         }
         bool armGestureMode(uint8_t &ack) { return self->armGestureMode(ack); }
         void disarmGesture() {
+            self->tap.clear();
             if (self->irqPin.ok) {
                 self->irqPin.mask();
                 self->irqPin.clear();
@@ -1076,7 +1118,16 @@ uint32_t ErhaiTouchHID::serviceStep() {
     req.doubleTapEnabled = __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE) != 0;
     req.lidOpen = __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
     req.irqLive = irqPin.live();
+    const bool wasArmed = wakeState.gestureArmed();
     const uint32_t waitMs = wakeState.stepWithGesture(ops, req);
+    if (wasArmed != wakeState.gestureArmed()) {
+        if (wakeState.gestureArmed() && interrupt.regs) {
+            armConfig = interrupt.regs[2];
+            armLevel = interrupt.regs[1] & 1u;
+            armPending = irqPin.latched() ? 1u : 0u;
+        }
+        setProperty("TouchIrqArmed", irqHwArmed());
+    }
     recoveryPending = wakeState.forceReload;
     const bool asleepNow = wakeState.asleep() || wakeState.gestureArmed();
     if (asleepNow != publishedAsleep || wakeState.wakes != publishedWakes ||
@@ -1272,6 +1323,7 @@ bool ErhaiTouchHID::start(IOService *provider) {
     }
 
     lidLock = IOLockAlloc();
+    setProperty("ErhaiDoubleTapMode", uint64_t(0), 32);
     setProperty("ErhaiDoubleTapWake", false);
     setProperty("ErhaiDoubleTapArmed", false);
     setProperty("ErhaiDoubleTapLidOpen", false);

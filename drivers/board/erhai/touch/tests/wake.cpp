@@ -3,6 +3,7 @@
 // and edge-latched GPIO162 state machine (including regression coverage for
 // resting-low GPIO162 with bias-disable per sm8750-erhai.dts).
 #include "TouchWake.h"
+#include "TouchDoubleTap.h"
 #include <assert.h>
 #include <stdint.h>
 
@@ -82,6 +83,35 @@ struct FakeTouchHw {
 int main()
 {
     using namespace sm8750touch;
+
+    {
+        DisplayDoubleTap d;
+        d.begin(0);
+        auto press = [&](uint64_t t, int x = 500) {
+            assert(!d.frame(t, 1, 1, x, 500));
+        };
+        auto click = [&](uint64_t t, int x = 500) {
+            press(t, x);
+            return d.frame(t + 50, 0);
+        };
+        assert(!click(100)); // blanking guard
+        assert(!click(400) && click(550));
+        assert(!click(800) && !click(1300)); // too slow
+        assert(!click(1460, 950)); // too far
+        press(1660, 950);
+        assert(!d.frame(1900, 0)); // long press
+        press(2000);
+        press(2030, 800);
+        assert(!d.frame(2050, 0) && !click(2200)); // swipe
+        assert(!d.frame(2350, 2) && !d.frame(2400, 0));
+        assert(!click(2500)); // multitouch broke the sequence
+        d.reject(); // invalid checksum
+        assert(!d.frame(2560, 0) && !click(2660));
+        d.clear(); // cover closed or system suspended
+        assert(!click(2800) && !click(2860)); // bounce
+        assert(!click(3100) && click(3270));
+        assert(!d.pending && !d.finger && !d.x && !d.y);
+    }
 
     // 1. Display sleep -> wake after panel reset (SRAM lost) + latched falling edges:
     //    pauses cleanly on sleep, reloads cascade firmware on wake, drains latched edges,
