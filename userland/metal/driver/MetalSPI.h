@@ -165,6 +165,11 @@ typedef struct {
 - (uint64_t)labelTraceID;
 @end
 
+// Metal's own in macOS 27, which the public headers of 26 do not have yet.
+@interface MTLTextureViewDescriptor (MinLOD)
+@property (nonatomic) float minLOD;                    // among the levels of the texture that is viewed
+@end
+
 @interface MTLSharedTextureHandle (SPI)
 - (nullable instancetype)initWithIOSurface:(IOSurfaceRef)surface label:(nullable NSString *)label;
 @end

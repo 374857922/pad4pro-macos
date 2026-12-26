@@ -112,6 +112,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsNonPrivateDepthStencilTextures { return YES; }
 - (BOOL)supportsSeparateDepthStencil { return YES; }
 - (BOOL)supportsNonPrivateMSAATextures { return YES; }
+- (BOOL)supportsTextureViewMinLOD { return YES; }
 - (BOOL)supportsRenderToLinearTextures { return YES; }
 - (BOOL)supportsBufferWithIOSurface { return YES; }
 // Textures over client memory go through a buffer, whose rows are the client's own.

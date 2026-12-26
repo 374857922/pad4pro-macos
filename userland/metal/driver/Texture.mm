@@ -482,7 +482,16 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
                       range:(VkImageSubresourceRange)range
                     swizzle:(MTLTextureSwizzleChannels)swizzle
                       usage:(VkImageUsageFlags)usage {
-    const VkImageViewUsageCreateInfo only = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = usage};
+    const float first = range.baseMipLevel, last = first + range.levelCount - 1, texture = _parent ? _parent->_firstLevel : 0;
+    const VkImageViewMinLodCreateInfoEXT clamp = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT,
+        .minLod = std::clamp(texture + _shape.minLOD, first, last),
+    };
+    const VkImageViewUsageCreateInfo only = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        .pNext = usage == VK_IMAGE_USAGE_SAMPLED_BIT && clamp.minLod > first ? &clamp : nullptr,
+        .usage = usage,
+    };
     const VkImageViewCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .pNext = &only,
@@ -605,11 +614,12 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     return nil;
 }
 
-- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
-                                    textureType:(MTLTextureType)type
-                                         levels:(NSRange)levels
-                                         slices:(NSRange)slices
-                                        swizzle:(MTLTextureSwizzleChannels)swizzle {
+- (AdrenoTexture *)viewWithPixelFormat:(MTLPixelFormat)pixelFormat
+                                  type:(MTLTextureType)type
+                                levels:(NSRange)levels
+                                slices:(NSRange)slices
+                               swizzle:(MTLTextureSwizzleChannels)swizzle
+                                minLOD:(float)minLOD __attribute__((objc_direct)) {
     if (!_image || !levels.length || !slices.length || NSMaxRange(levels) > _shape.levels || NSMaxRange(slices) > _shape.slices()) {
         logRefusal(@"a view of a texture buffer, or of levels or slices that the texture does not have");
         return nil;
@@ -633,7 +643,16 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     shape.levels = levels.length;
     shape.layers = slices.length / shape.faces();
     shape.swizzle = compose(swizzle, _shape.swizzle);
+    shape.minLOD = minLOD;
     return [[AdrenoTexture alloc] initAsViewOf:self shape:shape level:levels.location slice:slices.location];
+}
+
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
+                                    textureType:(MTLTextureType)type
+                                         levels:(NSRange)levels
+                                         slices:(NSRange)slices
+                                        swizzle:(MTLTextureSwizzleChannels)swizzle {
+    return [self viewWithPixelFormat:pixelFormat type:type levels:levels slices:slices swizzle:swizzle minLOD:0];
 }
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
@@ -651,11 +670,12 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 }
 
 - (id<MTLTexture>)newTextureViewWithDescriptor:(MTLTextureViewDescriptor *)descriptor {
-    return [self newTextureViewWithPixelFormat:descriptor.pixelFormat
-                                   textureType:descriptor.textureType
-                                        levels:descriptor.levelRange
-                                        slices:descriptor.sliceRange
-                                       swizzle:descriptor.swizzle];
+    return [self viewWithPixelFormat:descriptor.pixelFormat
+                                type:descriptor.textureType
+                              levels:descriptor.levelRange
+                              slices:descriptor.sliceRange
+                             swizzle:descriptor.swizzle
+                              minLOD:descriptor.minLOD];
 }
 
 // ---- the CPU's access, see Texture+Bytes.mm
@@ -699,6 +719,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (NSUInteger)numFaces { return _shape.faces(); }
 - (MTLTextureUsage)usage { return _shape.usage; }
 - (MTLTextureSwizzleChannels)swizzle { return _shape.swizzle; }
+- (float)minLOD { return _shape.minLOD; }
 - (BOOL)allowGPUOptimizedContents { return _shape.optimizedContents; }
 - (MTLTextureCompressionType)compressionType { return MTLTextureCompressionTypeLossless; }
 - (BOOL)isCompressed { return NO; }                    // as another process would have to know to read it

@@ -17,6 +17,7 @@ struct TextureShape {
     MTLTextureUsage usage;
     MTLTextureSwizzleChannels swizzle;
     BOOL optimizedContents;
+    float minLOD;                                      // of a view, in levels of its texture
 
     bool isCube() const { return type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray; }
     NSUInteger faces() const { return isCube() ? 6 : 1; }

@@ -4,6 +4,14 @@
 using expect::Kind;
 using expect::Texel;
 
+// Metal's own in macOS 27, which the public headers of 26 do not have yet.
+@interface MTLTextureViewDescriptor (MinLOD)
+@property (nonatomic) float minLOD;
+@end
+@protocol MinLOD
+@property (readonly) float minLOD;
+@end
+
 namespace {
 
 NSString *shaderType(Kind kind) { return kind == Kind::Uint ? @"uint" : kind == Kind::Sint ? @"int" : @"float"; }
@@ -428,6 +436,46 @@ kernel void cubes(texturecube_array<float> image [[texture(0)]], device float4 *
                                                                            textureType:MTLTextureTypeCubeArray levels:NSMakeRange(0, 3)
                                                                                 slices:NSMakeRange(2, 12)]));
     expect(near(second, {128 / 255.f, 12 / 255.f, 1 / 255.f, 1}, 1e-6f), @"face +z of the second cube: %@", text(second));
+}
+
+CASE("texture.view-min-lod") {
+    // Every level says its number, and samples take those between two. The least level of detail counts in levels of the viewed texture.
+    if (![MTLTextureViewDescriptor instancesRespondToSelector:@selector(setMinLOD:)]) refused(@"this Metal has no minLOD");
+    MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatRGBA16Float, 32, 32);
+    descriptor.mipmapLevelCount = 6;
+    id<MTLTexture> image = texture(descriptor);
+    for (NSUInteger level = 0; level < 6; level++) {
+        const __fp16 number = __fp16(level);
+        std::vector<std::array<__fp16, 4>> texels((32 >> level) * (32 >> level), {number, number, number, number});
+        fill(image, texels.data(), 8, level);
+    }
+    id<MTLComputePipelineState> state = kernel(@R"metal(
+kernel void run(texture2d<float> image [[texture(0)]], device float *out [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, mip_filter::linear);
+    out[at] = image.sample(smooth, float2(0.5), level(at * 0.5)).x;
+}
+)metal");
+    struct { NSUInteger first, count; float least; } const views[] = {{0, 6, 0}, {0, 6, 2.5f}, {0, 6, 5}, {1, 4, 0.5f}, {1, 4, 1.25f}, {1, 4, 3}, {3, 1, 2}};
+    for (const auto &one : views) {
+        MTLTextureViewDescriptor *asked = [MTLTextureViewDescriptor new];
+        asked.pixelFormat = MTLPixelFormatRGBA16Float;
+        asked.textureType = MTLTextureType2D;
+        asked.levelRange = NSMakeRange(one.first, one.count);
+        asked.sliceRange = NSMakeRange(0, 1);
+        asked.minLOD = one.least;
+        id<MTLTexture> view = [image newTextureViewWithDescriptor:asked];
+        require(view && ((id<MinLOD>)view).minLOD == one.least, @"levels %lu to %lu: no view with a least level of %g", one.first, one.first + one.count - 1, one.least);
+        id<MTLBuffer> out = buffer(12 * 4);
+        dispatch(state, MTLSizeMake(12, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder setTexture:view atIndex:0];
+            [encoder setBuffer:out offset:0 atIndex:0];
+        });
+        for (int i = 0; i < 12; i++) {
+            const float want = MIN(MAX(one.first + i * 0.5f, one.least), one.first + one.count - 1), got = contents<float>(out)[i];
+            expect(fabsf(got - want) < 1 / 128.f, @"levels %lu to %lu, least %g: level %g of the view shows %g, not %g", one.first,
+                   one.first + one.count - 1, one.least, i * 0.5, got, want);
+        }
+    }
 }
 
 CASE("texture.read-without-the-usage") {
