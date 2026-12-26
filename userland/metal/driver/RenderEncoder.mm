@@ -143,6 +143,11 @@ adreno::Memory memoryOf(AdrenoBuffer *buffer, NSUInteger offset) {
                                   withBufferRange:(NSRange)range {                                                                    \
         for (NSUInteger i = 0; i < range.length; i++)                                                                                 \
             [self set##NAME##IntersectionFunctionTable:tables[i] atBufferIndex:range.location + i];                                   \
+    }                                                                                                                                 \
+    - (void)set##NAME##AccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index {                \
+        AdrenoAccelerationStructure *bound = (AdrenoAccelerationStructure *)structure;                                                \
+        _draws->upkeep.retain(bound);                                                                                                 \
+        _draws->TABLE.setStructure(bound, index);                                                                                     \
     }
 STAGE(Vertex, vertex)
 STAGE(Fragment, fragment)

@@ -82,6 +82,7 @@ template <class T> T select(T, T, bool);
 template <class T> T ldexp(T, int);
 template <class T> scalar_t<T> dot(T, T);
 template <class T> scalar_t<T> length(T);
+template <class T> T normalize(T);
 template <class T> bool all(T) requires(shape<T>::size > 1);
 template <class T> bool any(T) requires(shape<T>::size > 1);
 template <class T> T simd_shuffle(T, ushort);
@@ -222,15 +223,6 @@ template <class F> struct visible_function_table {
 };
 template <class F> bool is_null_visible_function_table(visible_function_table<F>);
 
-namespace raytracing {
-struct triangle_data {};
-template <class... Tags> struct intersection_function_table {
-    uint size() const;
-    template <class T> T get_buffer(uint) const;
-    template <class F> visible_function_table<F> get_visible_function_table(uint) const;
-};
-}  // namespace raytracing
-
 struct command_buffer { uint size() const; };
 enum class primitive_type { point, line, line_strip, triangle, triangle_strip };
 struct render_command {
@@ -268,3 +260,5 @@ template <class T, class Layout> struct imageblock {
 };
 
 }  // namespace metal
+
+#include "metal_raytracing"

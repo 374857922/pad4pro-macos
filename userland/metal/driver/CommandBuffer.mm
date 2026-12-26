@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "CommandBuffer.h"
+#import "AccelerationEncoder.h"
 #import "BlitEncoder.h"
 #import "ComputeEncoder.h"
 #import "Events.h"
@@ -90,8 +91,7 @@
     return nil;
 }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder {
-    _recording->fail(@"accelerationStructureCommandEncoder: this GPU has no ray tracing");
-    return nil;
+    return [[AdrenoAccelerationEncoder alloc] initWithCommandBuffer:self];
 }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoderWithDescriptor:
     (MTLAccelerationStructurePassDescriptor *)descriptor {

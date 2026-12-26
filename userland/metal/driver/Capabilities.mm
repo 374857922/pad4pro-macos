@@ -48,7 +48,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxFenceInstances = 32768, .maxViewportCount = 16, .maxCustomSamplePositions = 8,
         .maxVertexAmplificationFactor = 1, .maxVertexAmplificationCount = 1,
         .maxTextureBufferWidth = 1 << 27, .maxComputeAttributes = 31,
-        .maxConstantBufferArguments = 31,
+        .maxAccelerationStructureLevels = 32, .maxConstantBufferArguments = 31,
         .maxBufferLength = gpu->limits.maxBufferBytes,
     };
 }
@@ -142,10 +142,29 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsRenderDynamicLibraries { return YES; }
 - (BOOL)supportsFunctionPointers { return YES; }
 - (BOOL)supportsFunctionPointersFromRender { return YES; }
-- (BOOL)supportsRaytracing { return NO; }
-- (BOOL)supportsPrimitiveMotionBlur { return NO; }
 - (BOOL)supportsPerformanceStateAssertion { return NO; }
 - (BOOL)supportsGPUStatistics { return NO; }
+
+// Ray tracing, if the GPU's intersection unit is on. It has no primitives that move and no curves, and no structure leaves the device.
+- (BOOL)supportsRaytracing { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRaytracingFromRender { return _gpu->limits.rayTracing; }
+- (BOOL)requiresRaytracingEmulation { return NO; }
+- (BOOL)supportsHeapAccelerationStructureAllocation { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingExtendedVertexFormats { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingPerPrimitiveData { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingMatrixLayout { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingIndirectInstanceAccelerationStructureBuild { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingMultiLevelInstancing { return _gpu->limits.rayTracing; }
+- (BOOL)supportsIntersectionFunctionBuffers { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingBuffersFromTables { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingGPUTableUpdateBuffers { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingICBs { return NO; }
+- (BOOL)supportsRayTracingDirectIntersectionResultAccess { return NO; }
+- (BOOL)supportsPrimitiveMotionBlur { return NO; }
+- (BOOL)supportsRayTracingPerComponentMotionInterpolation { return NO; }
+- (BOOL)supportsRayTracingCurves { return NO; }
+- (BOOL)supportsRayTracingTraversalMetrics { return NO; }
+- (BOOL)supportsRayTracingAccelerationStructureCPUDeserialization { return NO; }
 
 // The bits the system's own drivers report: denormals, infinities, rounding and fused multiplication.
 - (NSUInteger)halfFPConfig { return 0xe; }

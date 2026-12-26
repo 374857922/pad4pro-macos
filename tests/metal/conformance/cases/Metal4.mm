@@ -1151,3 +1151,73 @@ kernel void run(device uint *out [[buffer(0)]], visible_function_table<uint(uint
         expect(got[0] == 15 && got[1] == 994 && got[2] == (count == 2 ? 0 : 49), @"%u functions give %u, %u, %u", count, got[0], got[1], got[2]);
     }
 }
+
+// Builds that follow one another by barriers, and a dispatch through both structures that an argument table knows by resource ID.
+CASE("metal4.acceleration-structures") {
+    metal4();
+    if (!device.supportsRaytracing) refused(@"supportsRaytracing is NO");
+    // One triangle at z = 5, and two instances of it: where it is, and moved by 10 to the right and 2 away.
+    id<MTLBuffer> corners = usedBuffer(std::vector<float>{-1, -1, 5, 0, 1, 5, 1, -1, 5});
+    MTL4AccelerationStructureTriangleGeometryDescriptor *geometry = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
+    geometry.vertexBuffer = MTL4BufferRangeMake(corners.gpuAddress, corners.length);
+    geometry.vertexStride = 12;
+    geometry.vertexFormat = MTLAttributeFormatFloat3;
+    geometry.triangleCount = 1;
+    geometry.opaque = YES;
+    MTL4PrimitiveAccelerationStructureDescriptor *primitives = [MTL4PrimitiveAccelerationStructureDescriptor new];
+    primitives.geometryDescriptors = @[geometry];
+    const MTLAccelerationStructureSizes ofPrimitives = [device accelerationStructureSizesWithDescriptor:primitives];
+    id<MTLAccelerationStructure> triangle = used([device newAccelerationStructureWithSize:ofPrimitives.accelerationStructureSize]);
+
+    std::vector<MTLIndirectAccelerationStructureInstanceDescriptor> all(2);
+    for (uint32_t i = 0; i < 2; i++) {
+        for (int c = 0; c < 3; c++) all[i].transformationMatrix.columns[c].elements[c] = 1;
+        all[i].transformationMatrix.columns[3] = MTLPackedFloat3Make(i * 10, 0, i * 2);
+        all[i].mask = 1;
+        all[i].userID = 70 + i;
+        all[i].accelerationStructureID = triangle.gpuResourceID;
+    }
+    id<MTLBuffer> descriptors = usedBuffer(all);
+    MTL4InstanceAccelerationStructureDescriptor *instances = [MTL4InstanceAccelerationStructureDescriptor new];
+    instances.instanceDescriptorBuffer = MTL4BufferRangeMake(descriptors.gpuAddress, descriptors.length);
+    instances.instanceDescriptorStride = sizeof all[0];
+    instances.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirect;
+    instances.instanceCount = 2;
+    const MTLAccelerationStructureSizes ofInstances = [device accelerationStructureSizesWithDescriptor:instances];
+    id<MTLAccelerationStructure> scene = used([device newAccelerationStructureWithSize:ofInstances.accelerationStructureSize]);
+    id<MTLBuffer> scratch = used(buffer(std::max(ofPrimitives.buildScratchBufferSize, ofInstances.buildScratchBufferSize), MTLResourceStorageModePrivate));
+
+    id<MTLComputePipelineState> state = made(named(library(@R"metal(
+using namespace metal::raytracing;
+kernel void run(primitive_acceleration_structure triangle [[buffer(0)]], instance_acceleration_structure scene [[buffer(1)]], device float4 *out [[buffer(2)]],
+                uint at [[thread_position_in_grid]]) {
+    ray along(float3(at * 10, 0, 0), float3(0, 0, 1));
+    auto one = intersector<triangle_data>().intersect(along, triangle);
+    auto two = intersector<triangle_data, instancing>().intersect(along, scene);
+    out[at] = float4(one.type == intersection_type::none ? -1 : one.distance, two.type == intersection_type::none ? -1 : two.distance,
+                     two.type == intersection_type::none ? -1 : two.user_instance_id, two.type == intersection_type::none ? -1 : two.triangle_barycentric_coord.x);
+}
+)metal"), @"run"));
+    id<MTLBuffer> out = used(buffer(3 * 16));
+    id<MTL4ArgumentTable> bound = table(3);
+    [bound setResource:triangle.gpuResourceID atBufferIndex:0];
+    [bound setResource:scene.gpuResourceID atBufferIndex:1];
+    [bound setAddress:out.gpuAddress atIndex:2];
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        const MTL4BufferRange space = MTL4BufferRangeMake(scratch.gpuAddress, scratch.length);
+        [encoder buildAccelerationStructure:triangle descriptor:primitives scratchBuffer:space];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageAccelerationStructure visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder buildAccelerationStructure:scene descriptor:instances scratchBuffer:space];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder setComputePipelineState:state];
+        [encoder setArgumentTable:bound];
+        [encoder dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [encoder endEncoding];
+    });
+    const simd_float4 want[] = {{5, 5, 70, 0.5f}, {-1, 7, 71, 0.5f}, {-1, -1, -1, -1}};
+    for (int i = 0; i < 3; i++) {
+        const simd_float4 got = contents<simd_float4>(out)[i];
+        expect(simd_all(simd_abs(got - want[i]) < 1e-4), @"ray %d: (%g, %g, %g, %g), not (%g, %g, %g, %g)", i, got.x, got.y, got.z, got.w, want[i].x, want[i].y, want[i].z, want[i].w);
+    }
+}

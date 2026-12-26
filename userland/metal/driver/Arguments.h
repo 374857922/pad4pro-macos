@@ -2,6 +2,7 @@
 // What a client has bound for one stage, and how it becomes the record the stage's function reads. A set costs a store and a count; a
 // draw or dispatch after one writes a new record with exactly what the function uses.
 #pragma once
+#import "AccelerationStructure.h"
 #import "Buffer.h"
 #import "Pipeline.h"
 #import "Texture.h"
@@ -39,6 +40,10 @@ public:
     }
     void setAddress(uint64_t address, uint64_t bytes, NSUInteger index, NSUInteger stride = 0) {
         _buffers[index] = {address, bytes, 0, nil, uint32_t(stride)};
+        _version++;
+    }
+    void setStructure(AdrenoAccelerationStructure *_Nullable structure, NSUInteger index) {
+        _buffers[index] = structure ? BoundBuffer{structure->_address, structure->_size, 0, structure->_memory} : BoundBuffer{};
         _version++;
     }
     void setBufferOffset(NSUInteger offset, NSUInteger index) {

@@ -27,6 +27,8 @@ OBJECTS = {
     'AdrenoParallelRenderEncoder': ('_MTLParallelRenderCommandEncoder', 'MTLParallelRenderCommandEncoderSPI'),
     'AdrenoComputeEncoder': ('_MTLCommandEncoder', 'MTLComputeCommandEncoderSPI'),
     'AdrenoBlitEncoder': ('_MTLCommandEncoder', 'MTLBlitCommandEncoderSPI'),
+    'AdrenoAccelerationEncoder': ('_MTLCommandEncoder', 'MTLAccelerationStructureCommandEncoderSPI'),
+    'AdrenoAccelerationStructure': ('_MTLResource', 'MTLAccelerationStructureSPI'),
     'AdrenoBuffer': ('_MTLResource', 'MTLBufferSPI'),
     'AdrenoTexture': ('_MTLResource', 'MTLTextureSPI'),
     'AdrenoTensor': ('_MTLResource', 'MTLTensorSPI'),
@@ -100,6 +102,7 @@ UNANSWERED = {
     'AdrenoBlitEncoder': """
         getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset:
         resetTextureAccessCounters:region:mipLevel:slice:""",
+    'AdrenoAccelerationStructure': 'descriptor setDescriptor:',
     'AdrenoBuffer': """
         detachBacking parentGPUAddress parentGPUSize replaceBackingWithBytesNoCopy:length:deallocator: replaceBackingWithRanges:readOnly:
         resourceIndex setParentGPUAddress: setParentGPUSize:""",
@@ -124,7 +127,7 @@ SENT = {
     'MTLCounterSetInternal': 'initWithName:description:counters:',
     **dict.fromkeys((f'MTL{kind}PassSampleBufferAttachmentDescriptorArrayInternal' for kind in ('Blit', 'Compute', 'Render')), '_descriptorAtIndex:'),
 }
-PARENTS = {**dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoTensor', 'AdrenoIndirectCommands'), 'AdrenoResource'), 'AdrenoFunctionTable': 'AdrenoBuffer'}
+PARENTS = {**dict.fromkeys(('AdrenoAccelerationStructure', 'AdrenoBuffer', 'AdrenoTexture', 'AdrenoTensor', 'AdrenoIndirectCommands'), 'AdrenoResource'), 'AdrenoFunctionTable': 'AdrenoBuffer'}
 SUBCLASSES = {'AdrenoCompiler': 'MTLCompiler'}
 
 

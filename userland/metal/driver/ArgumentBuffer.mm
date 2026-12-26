@@ -189,6 +189,9 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setSamplerState:samplers[i] atIndex:range.location + i];
 }
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)structure atIndex:(NSUInteger)index {
+    [self write:structure.gpuResourceID._impl atIndex:index];
+}
 - (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands atIndex:(NSUInteger)index {
     [self write:commands.gpuResourceID._impl atIndex:index];
 }
@@ -222,6 +225,5 @@ REFUSED(setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline atIndex:(NSU
 REFUSED(setRenderPipelineStates:(const id<MTLRenderPipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range)
 REFUSED(setDepthStencilState:(id<MTLDepthStencilState>)state atIndex:(NSUInteger)index)
 REFUSED(setDepthStencilStates:(const id<MTLDepthStencilState> __unsafe_unretained [])states withRange:(NSRange)range)
-REFUSED(setAccelerationStructure:(id<MTLAccelerationStructure>)structure atIndex:(NSUInteger)index)
 
 @end

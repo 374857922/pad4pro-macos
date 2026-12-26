@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "ComputeEncoder4.h"
+#import "../Builds.h"
 #import "../Dispatches.h"
 #import "../Events.h"
 #import "../Tensor.h"
@@ -12,6 +13,7 @@
     Copies _copies;                                    // up to date
     std::unique_ptr<Dispatches> _dispatches;
     std::unique_ptr<Transfers> _transfers;
+    std::unique_ptr<Builds> _builds;
     Barrier _after;                                    // between this encoder and all that comes after it
 }
 
@@ -21,6 +23,7 @@
     _recording = commandBuffer->_recorded->recording.get();
     _dispatches = std::make_unique<Dispatches>(*_recording, _copies, false);
     _transfers = std::make_unique<Transfers>(*_recording, _copies, false);
+    _builds = std::make_unique<Builds>(*_recording, false);
     _recording->hazards.beginEncoder();
     return self;
 }
@@ -32,7 +35,7 @@
 }
 
 - (void)refuse:(SEL)method { _recording->refuse(method); }
-- (MTLStages)stages { return MTLStageDispatch | MTLStageBlit; }
+- (MTLStages)stages { return MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure; }
 
 #include "../TransferCommon.inc"
 
@@ -96,6 +99,6 @@ REFUSED(fillTexture:(id<MTLTexture>)texture level:(NSUInteger)level slice:(NSUIn
               bytes:(const void *)bytes length:(NSUInteger)length)
 
 #include "EncoderCommon4.inc"
-#include "RayTracingRefused4.inc"
+#include "AccelerationCommands4.inc"
 
 @end

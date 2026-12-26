@@ -38,10 +38,7 @@ STAGE(Object)
 STAGE(Mesh)
 #undef STAGE
 
-// Ray tracing.
 #define STAGE(NAME) REFUSED(set##NAME##AccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
-STAGE(Vertex)
-STAGE(Fragment)
 STAGE(Tile)
 STAGE(Object)
 STAGE(Mesh)

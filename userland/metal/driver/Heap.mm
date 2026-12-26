@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Heap.h"
+#import "AccelerationStructure.h"
 #import "Buffer.h"
 #import "Texture.h"
 
@@ -155,11 +156,35 @@ struct Range {
     os_unfair_lock_unlock(&_lock);
 }
 
-REFUSED_OBJECT(newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor)
-REFUSED_OBJECT(newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor offset:(NSUInteger)offset)
-REFUSED_OBJECT(newAccelerationStructureWithSize:(NSUInteger)size)
-REFUSED_OBJECT(newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset)
-REFUSED_OBJECT(newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset resourceIndex:(NSUInteger)index)
-REFUSED_OBJECT(newAccelerationStructureWithSize:(NSUInteger)size resourceIndex:(NSUInteger)index)
+// ---- acceleration structures
+
+- (id<MTLAccelerationStructure>)structureWithSize:(NSUInteger)bytes at:(NSUInteger)offset {
+    const MTLResourceOptions options = self.resourceOptions;
+    if (!bytes || ![self accepts:options at:offset]) return nil;
+    AdrenoAccelerationStructure *structure = [[AdrenoAccelerationStructure alloc] initInHeapOf:_device memory:_memory size:bytes options:options];
+    const NSUInteger place = [self place:structure size:[_device heapAccelerationStructureSizeAndAlignWithSize:bytes] at:offset];
+    if (place == nowhere) return nil;
+    [structure bindAtOffset:place];
+    return structure;
+}
+- (NSUInteger)sizeOfStructure:(MTLAccelerationStructureDescriptor *)descriptor {
+    return [_device accelerationStructureSizesWithDescriptor:descriptor].accelerationStructureSize;
+}
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size { return [self structureWithSize:size at:nowhere]; }
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset {
+    return [self structureWithSize:size at:offset];
+}
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor {
+    return [self structureWithSize:[self sizeOfStructure:descriptor] at:nowhere];
+}
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor offset:(NSUInteger)offset {
+    return [self structureWithSize:[self sizeOfStructure:descriptor] at:offset];
+}
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset resourceIndex:(NSUInteger)index {
+    return [self structureWithSize:size at:offset];
+}
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size resourceIndex:(NSUInteger)index {
+    return [self structureWithSize:size at:nowhere];
+}
 
 @end

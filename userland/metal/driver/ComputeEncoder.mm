@@ -79,6 +79,11 @@
     for (NSUInteger i = 0; i < range.length; i++)
         [self setSamplerState:samplers[i] lodMinClamp:min[i] lodMaxClamp:max[i] atIndex:range.location + i];
 }
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index {
+    AdrenoAccelerationStructure *bound = (AdrenoAccelerationStructure *)structure;
+    _recording->upkeep.retain(bound);
+    _dispatches->arguments.setStructure(bound, index);
+}
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { _dispatches->setThreadgroupMemory(length, index); }
 
 - (void)setTable:(AdrenoFunctionTable *)table atIndex:(NSUInteger)index __attribute__((objc_direct)) {
@@ -173,8 +178,6 @@ REFUSED(setBufferOffset:(NSUInteger)offset attributeStride:(NSUInteger)stride at
 REFUSED(setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger[])offsets
   attributeStrides:(const NSUInteger[])strides withRange:(NSRange)range)
 REFUSED(setBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
-
-REFUSED(setAccelerationStructure:(id<MTLAccelerationStructure>)structure atBufferIndex:(NSUInteger)index)
 
 // Dispatches that run while, or if, a value in memory says so.
 REFUSED(encodeStartWhile:(id<MTLBuffer>)buffer offset:(NSUInteger)offset comparison:(NSUInteger)comparison referenceValue:(uint32_t)value)
