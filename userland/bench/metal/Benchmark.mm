@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the time of Metal work goes, through the public API.
 //
-//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | meshes | memory | pipelines]...
+//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | layers | meshes | memory | pipelines]...
 //
 // Without a section all of them run. --driver measures that driver bundle's device, loaded into this program only. A line has a name,
 // the median, the 5th and 95th percentiles and the number of samples. Hold the GPU's clock still for numbers that are compared: the
@@ -105,6 +105,10 @@ vertex Varyings dot_(uint id [[vertex_id]], constant float4 *places [[buffer(0)]
     float2 corner = float2(id == 1 || id == 3, id >= 2);
     return {float4((place.xy + corner * place.zw) * 2 - 1, 0, 1), corner};
 }
+vertex Varyings sheetAt(uint id [[vertex_id]], uint layer [[instance_id]], constant float4 &place [[buffer(0)]]) {
+    float2 corner = float2(id == 1 || id == 3, id >= 2);
+    return {float4((place.xy + corner * place.zw) * 2 - 1, 0.9f - 0.05f * layer, 1), corner};
+}
 constexpr sampler closest(filter::nearest, address::clamp_to_edge);
 constexpr sampler smooth(filter::linear, address::clamp_to_edge);
 
@@ -160,7 +164,7 @@ id<MTLComputePipelineState> computePipeline(id<MTLFunction> kernel) {
 }
 
 struct Target {
-    MTLPixelFormat format = MTLPixelFormatBGRA8Unorm;
+    MTLPixelFormat format = MTLPixelFormatBGRA8Unorm, depth = MTLPixelFormatInvalid;
     NSUInteger samples = 1;
     bool blends = false;
 };
@@ -170,6 +174,7 @@ id<MTLRenderPipelineState> renderPipeline(id<MTLFunction> vertex, id<MTLFunction
     descriptor.fragmentFunction = fragment;
     descriptor.rasterSampleCount = target.samples;
     descriptor.colorAttachments[0].pixelFormat = target.format;
+    descriptor.depthAttachmentPixelFormat = target.depth;
     descriptor.colorAttachments[0].blendingEnabled = target.blends;
     descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -450,6 +455,56 @@ void passes() {
                                      .load = MTLLoadActionClear, .resolve = half}});
 }
 
+// ---- layers: 16 blurred sheets over the whole panel, each nearer than the last, of which the GPU shades one if it knows the depths of those
+// to come. It has to do without them from the first draw on that is blended and writes depth, here a small one.
+
+void layers() {
+    constexpr NSUInteger width = 3392, height = 2400;
+    const Target opaque = {.depth = MTLPixelFormatDepth32Float}, blends = {.depth = MTLPixelFormatDepth32Float, .blends = true};
+    id<MTLFunction> sheet = function(@"sheetAt"), blur = function(@"blur");
+    id<MTLRenderPipelineState> blurring = renderPipeline(sheet, blur, opaque), blending = renderPipeline(sheet, blur, blends);
+    id<MTLTexture> screen = image(width, height), picture = image(width, height), depth = image(width, height, MTLPixelFormatDepth32Float);
+    MTLDepthStencilDescriptor *nearer = [MTLDepthStencilDescriptor new];
+    nearer.depthCompareFunction = MTLCompareFunctionLess;
+    nearer.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> test = [device newDepthStencilStateWithDescriptor:nearer];
+    id<MTLCommandBuffer> clear = [queue commandBuffer];
+    encode(clear, {.target = picture, .load = MTLLoadActionClear});
+    finish(clear);
+    const std::pair<const char *, int> scenes[] = {{"16 layers", 0}, {"16 layers, then a blended one", 16}, {"16 layers, a blended one after 8", 8}};
+    for (const auto &[name, before] : scenes) {
+        Samples gpu;
+        for (int i = 0; i < 40; i++) @autoreleasepool {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = screen;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.depthAttachment.texture = depth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            [encoder setDepthStencilState:test];
+            [encoder setFragmentTexture:picture atIndex:0];
+            const float whole[] = {0, 0, 1, 1}, small[] = {0.45, 0.45, 0.1, 0.1}, step[] = {1.f / width, 0, 0, 0};
+            [encoder setFragmentBytes:step length:sizeof step atIndex:0];
+            const auto draw = [&](id<MTLRenderPipelineState> state, const float *place, int layer) {
+                [encoder setRenderPipelineState:state];
+                [encoder setVertexBytes:place length:sizeof whole atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:NSUInteger(layer)];
+            };
+            for (int layer = 0; layer < 16; layer++) {
+                draw(blurring, whole, layer);
+                if (layer + 1 == before) draw(blending, small, layer + 1);
+            }
+            [encoder endEncoding];
+            finish(commands);
+            if (i >= 5) gpu.add(gpuTime(commands));
+        }
+        gpu.print(name, 1e3, "ms");
+    }
+}
+
 // ---- meshes: a sheet of 10000 meshlets of 128 triangles, drawn in three ways
 
 NSString *const meshlets = @R"metal(
@@ -660,13 +715,14 @@ int main(int argc, char **argv) {
             pipelines(uint32_t(strtoul(seed, nullptr, 10)), "another process");
             return 0;
         }
-        if (sections.empty()) sections = {"submits", "encoding", "passes", "meshes", "memory", "pipelines"};
+        if (sections.empty()) sections = {"submits", "encoding", "passes", "layers", "meshes", "memory", "pipelines"};
         printf("device %s\n%-58s %10s      %10s %10s\n", device.name.UTF8String, "", "median", "5%", "95%");
         for (const std::string &section : sections) {
             clockCheck();
             if (section == "submits") submits();
             else if (section == "encoding") encoding();
             else if (section == "passes") passes();
+            else if (section == "layers") layers();
             else if (section == "meshes") meshes();
             else if (section == "memory") memory();
             else if (section == "pipelines") pipelinesHereAndElsewhere(NSBundle.mainBundle.executablePath.UTF8String, driver);
