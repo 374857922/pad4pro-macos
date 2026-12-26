@@ -487,7 +487,7 @@ CASE("indirect-commands.dispatch-copies-and-resets") {
             [encoder dispatchThreads:MTLSizeMake(33, 5, 1) threadsPerThreadgroup:MTLSizeMake(16, 4, 1)];
             [encoder endEncoding];
         });
-        expectAnswer(answers, 31, {33, 5, 1}, {16, 4, 1}, true);
+        expectAnswer(answers, 31, simd_make_uint3(33, 5, 1), simd_make_uint3(16, 4, 1), true);
         for (NSUInteger i = 0; i < 24; i++) {
             const auto *seen = reinterpret_cast<const Answer *>(contents<uint32_t>(answers) + (inherits ? 30 : i) * answerWords);
             const bool missing = i < 4 || i == 7 || i == 10 || i == 11 || i == 15;
