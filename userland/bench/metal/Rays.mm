@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The time of a ray traced picture: 400 balls over a floor, which turn from frame to frame, with one light, shadows and mirrors.
+// The time that structures of meshes take, and of a ray traced picture: 400 balls over a floor, which turn from frame to frame, with one
+// light, shadows and mirrors.
 //
 //   erhai-metal-rays [--driver BUNDLE] [--frames N] [--picture FILE.png]
 //
-// Each frame builds the structure of the instances and traces it at 1920 x 1200 in a kernel. A line has the median, the 5th and 95th
-// percentiles of the GPU's time. "camera rays" has one ray in each pixel that finds the nearest triangle. "picture" adds a ray to the
-// light from what it hits, and both again from a mirror.
+// A line has the median, the 5th and 95th percentiles of the GPU's time. The meshes are of 1, 8, 64 and 512 thousand triangles and move
+// before each build and each refit. A frame of the picture builds the structure of the instances and traces it at 1920 x 1200 in a kernel.
+// "camera rays" has one ray in each pixel that finds the nearest triangle. "picture" adds a ray to the light from what it hits, and both
+// again from a mirror.
 #import "MetalDevice.h"
 #import <ImageIO/ImageIO.h>
 
@@ -105,13 +107,13 @@ double build(id<MTLAccelerationStructure> structure, MTLAccelerationStructureDes
     });
 }
 
-struct Built { id<MTLAccelerationStructure> structure; id<MTLBuffer> scratch; double time; };
+struct Built { id<MTLAccelerationStructure> structure; id<MTLBuffer> scratch; };
 Built built(MTLAccelerationStructureDescriptor *descriptor) {
     const MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:descriptor];
     Built made = {[device newAccelerationStructureWithSize:sizes.accelerationStructureSize],
-                  [device newBufferWithLength:sizes.buildScratchBufferSize options:MTLResourceStorageModePrivate], 0};
+                  [device newBufferWithLength:sizes.buildScratchBufferSize options:MTLResourceStorageModePrivate]};
     if (!made.structure || !made.scratch) quit(@"no acceleration structure");
-    made.time = build(made.structure, descriptor, made.scratch);
+    build(made.structure, descriptor, made.scratch);
     return made;
 }
 
@@ -154,6 +156,57 @@ void print(const char *name, std::vector<double> seconds) {
     printf("%-34s %9.3f ms   %9.3f %9.3f   n %zu\n", name, at(0.5), at(0.05), at(0.95), seconds.size());
 }
 
+// A ball of COLUMNS x ROWS squares, whose surface moves: how long it takes to build its structure, fast or well, and to refit it.
+void buildMeshes(uint32_t columns, uint32_t rows, int times) {
+    std::vector<uint32_t> indices;
+    for (uint32_t row = 0; row < rows; row++)
+        for (uint32_t column = 0; column < columns; column++) {
+            const uint32_t at = row * (columns + 1) + column, below = at + columns + 1;
+            indices.insert(indices.end(), {at, at + 1, below, below, at + 1, below + 1});
+        }
+    id<MTLBuffer> vertices = [device newBufferWithLength:(rows + 1) * (columns + 1) * sizeof(MTLPackedFloat3) options:MTLResourceStorageModeShared];
+    const auto move = [&](int time) {
+        auto *all = static_cast<MTLPackedFloat3 *>(vertices.contents);
+        for (uint32_t row = 0; row <= rows; row++)
+            for (uint32_t column = 0; column <= columns; column++) {
+                const float down = float(row) / float(rows) * float(M_PI), around = float(column) / float(columns) * float(2 * M_PI),
+                            far = 1 + 0.2f * std::sin(5 * down + float(time) * 0.1f) * std::sin(3 * around);
+                *all++ = MTLPackedFloat3Make(far * std::sin(down) * std::cos(around), far * std::cos(down), far * std::sin(down) * std::sin(around));
+            }
+    };
+    move(0);
+    MTLAccelerationStructureTriangleGeometryDescriptor *geometry = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+    geometry.vertexBuffer = vertices;
+    geometry.vertexStride = sizeof(MTLPackedFloat3);
+    geometry.indexBuffer = buffer(indices);
+    geometry.indexType = MTLIndexTypeUInt32;
+    geometry.triangleCount = indices.size() / 3;
+    MTLPrimitiveAccelerationStructureDescriptor *descriptor = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+    descriptor.geometryDescriptors = @[geometry];
+    const struct { const char *name; MTLAccelerationStructureUsage usage; bool refits; } ways[] = {
+        {"build", MTLAccelerationStructureUsageNone, false},
+        {"fast build", MTLAccelerationStructureUsagePreferFastBuild, false},
+        {"refit", MTLAccelerationStructureUsageRefit, true},
+    };
+    for (const auto &way : ways) {
+        descriptor.usage = way.usage;
+        const Built made = built(descriptor);
+        const NSUInteger least = [device accelerationStructureSizesWithDescriptor:descriptor].refitScratchBufferSize;
+        id<MTLBuffer> scratch = way.refits ? [device newBufferWithLength:std::max<NSUInteger>(least, 16) options:MTLResourceStorageModePrivate]
+                                           : made.scratch;
+        std::vector<double> all;
+        for (int i = 0; i < times; i++) @autoreleasepool {
+            move(i);
+            all.push_back(!way.refits ? build(made.structure, descriptor, scratch) : run(^(id<MTLCommandBuffer> commands) {
+                id<MTLAccelerationStructureCommandEncoder> encoder = [commands accelerationStructureCommandEncoder];
+                [encoder refitAccelerationStructure:made.structure descriptor:descriptor destination:nil scratchBuffer:scratch scratchBufferOffset:0];
+                [encoder endEncoding];
+            }));
+        }
+        print([NSString stringWithFormat:@"%s, %zu triangles", way.name, indices.size() / 3].UTF8String, all);
+    }
+}
+
 void write(id<MTLTexture> image, NSString *path) {
     std::vector<uint8_t> pixels(width * height * 4);
     [image getBytes:pixels.data() bytesPerRow:width * 4 fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
@@ -192,6 +245,9 @@ int main(int argc, char **argv) {
         if (!device.supportsRaytracing) quit(@"the device has no ray tracing");
         queue = [device newCommandQueue];
         const int frames = std::max(options["--frames"].intValue, 0) ?: 120;
+
+        printf("device %s\n%-34s %9s      %9s %9s\n", device.name.UTF8String, "", "median", "5%", "95%");
+        for (auto [columns, rows] : {std::pair{32u, 16u}, {64u, 64u}, {256u, 128u}, {1024u, 256u}}) buildMeshes(columns, rows, 40);
 
         const Built balls = builtOf(ball());
         const float far = 100;
@@ -245,9 +301,7 @@ int main(int argc, char **argv) {
             simd_float3 from, right, down, ahead;
         } camera = {from, right * 0.6f, simd_cross(right, ahead) * 0.6f * float(height) / width, ahead};
 
-        printf("device %s, %zu instances of %zu triangles\n%-34s %9s      %9s %9s\n", device.name.UTF8String, looks.size() - 1, ball().size() / 3, "",
-               "median", "5%", "95%");
-        print("build of a ball", {balls.time});
+        printf("%zu instances of %zu triangles\n", looks.size() - 1, ball().size() / 3);
         std::vector<double> builds;
         for (auto [name, bounces] : {std::pair{"camera rays", 0u}, {"picture", 2u}}) {
             id<MTLComputePipelineState> state = pipeline(bounces);
