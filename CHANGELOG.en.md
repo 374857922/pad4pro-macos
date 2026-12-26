@@ -17,6 +17,8 @@ With this version the GPU computes as well as draws: Metal 4 is supported, PyTor
 - **OpenGL applications no longer crash**: applications such as Baidu Netdisk no longer quit when they clear depth or stencil in the middle of drawing. Thanks to @lester2pastm for the report and a fix (#723, #740).
 - **The browser's window no longer stays white**: when a web page makes the GPU fail, only that page's picture is affected, and Chrome's own window goes on. Thanks to @stmtc233 for tracing and fixing it (#734, #744).
 - **Shaders of more applications compile**: a constant table can hold the addresses of others, which is where Goodnotes stopped when it opened a document. Thanks to @wwwmichaelsvip666-prog for the logs (#741).
+- **Textures shared between processes**: an application that creates one no longer crashes. Thanks to @wuyi-levard (#749).
+- **iOS Simulator**: a crash is fixed that stopped applications run in the simulator with the default settings of Xcode. Thanks to @stmtc233 for tracing and fixing it (#752, #765).
 - **Steam and Blender**: Steam no longer shows white windows, and Blender 5 no longer quits as it starts; the GPU draws both. Thanks to @MOXIAO2233 (#682) and @3292829622 (#676) for the reports.
 
 **Pen, keyboard cover and screen**
