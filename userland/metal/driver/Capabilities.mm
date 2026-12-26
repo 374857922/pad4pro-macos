@@ -99,8 +99,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsIndirectTessellation { return YES; }
 - (BOOL)supportsIndirectStageInRegion { return YES; }
 
-// The base class asks an Apple GPU's family for each part of Metal 4. Placement sparse resources and planes of a tensor besides its data
-// are not here.
+// The base class asks an Apple GPU's family for each part of Metal 4. Planes of a tensor besides its data are not here.
 - (BOOL)supportsMTL4CommandQueue { return YES; }
 - (BOOL)supportsMTL4CommandAllocator { return YES; }
 - (BOOL)supportsMTL4RenderCommandEncoder { return YES; }
@@ -109,10 +108,17 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsMTL4PSOSpecialization { return YES; }
 - (BOOL)supportsMTL4Counters { return YES; }
 - (BOOL)supportsMTL4LateBoundRenderTargets { return YES; }
+- (BOOL)supportsMTL4PlacementSparse { return YES; }
 - (BOOL)supportsMTLTextureViewPools { return YES; }
 - (BOOL)supportsTensors { return YES; }
 - (BOOL)supportsMultiPlaneTensors { return NO; }
 - (BOOL)supportsMachineLearningCommandEncoders { return YES; }
+
+// The base class knows the sizes of tiles, and has Apple's GPUs from Apple6 on make sparse resources.
+- (BOOL)supportsPlacementSparse { return YES; }
+- (BOOL)supportsSparseHeaps { return YES; }
+- (BOOL)supportsSparseTextures { return YES; }
+- (BOOL)supportsSparseDepthAttachments { return YES; }
 
 // Memory is one for the CPU and the GPU.
 - (BOOL)hasUnifiedMemory { return YES; }

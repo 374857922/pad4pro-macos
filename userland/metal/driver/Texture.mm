@@ -2,6 +2,7 @@
 #import "Texture.h"
 #import "Buffer.h"
 #import "Heap.h"
+#import "Sparse.h"
 #include "../../../drivers/common/include/SurfacePixels.h"
 
 #include <algorithm>
@@ -118,6 +119,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         .levels = descriptor.mipmapLevelCount,
         .samples = descriptor.sampleCount,
         .layers = descriptor.arrayLength,
+        .tileBytes = bytesOf(descriptor.placementSparsePageSize),
         .usage = descriptor.usage,
         .swizzle = descriptor.swizzle,
         .optimizedContents = descriptor.allowGPUOptimizedContents,
@@ -183,6 +185,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         logRefusal([NSString stringWithFormat:@"texture of pixel format %lu with %lu samples", _shape.pixelFormat, _shape.samples]);
         return false;
     }
+    if (_shape.tileBytes && !sparseTileSize(_shape.type, _shape.pixelFormat, _shape.samples, _shape.tileBytes).width) {
+        logRefusal([NSString stringWithFormat:@"a sparse texture of type %lu and pixel format %lu", _shape.type, _shape.pixelFormat]);
+        return false;
+    }
     const VkImageDrmFormatModifierExplicitCreateInfoEXT placed = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
         .drmFormatModifier = _compressed ? compressedModifier : linearModifier,
@@ -204,7 +210,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     VkImageUsageFlags usage = self.imageUsage;
     // The memory of a copy is out of the CPU's reach, which has the rows themselves.
     _hostTransfer = !layout && !_copied && self.storageMode != MTLStorageModePrivate && self.storageMode != MTLStorageModeMemoryless &&
-                    !may(_shape.usage, MTLTextureUsageRenderTarget) && _shape.samples == 1 &&
+                    !_shape.tileBytes && !may(_shape.usage, MTLTextureUsageRenderTarget) && _shape.samples == 1 &&
                     (_features & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT);
     if (_hostTransfer) usage |= VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
     const VkImageCreateInfo info = {
@@ -212,6 +218,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         .pNext = !anyView && twinView ? static_cast<const void *>(&list) : list.pNext,
         .flags = (anyView || twinView ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u) |
                  (_shape.isCube() ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u) |
+                 (_shape.tileBytes ? VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT : 0u) |
                  (is3D && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0u),
         .imageType = is3D ? VK_IMAGE_TYPE_3D : is1D ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D,
         .format = _format,
@@ -243,6 +250,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTLTextureDescriptor *)descriptor {
     if (!(self = [self initInHeapOf:device memory:device.noMemory descriptor:descriptor])) return nil;
+    if (_shape.tileBytes) return [self findAddresses] ? self : nil;
     if (self.storageMode == MTLStorageModeMemoryless) return self;
     _memory = [AdrenoMemory allocate:_imageSize.size
                            alignment:_imageSize.align
@@ -250,6 +258,17 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
                              tracked:isTracked(_options)
                               device:device];
     return _memory && [self bindAtOffset:0] ? self : nil;
+}
+
+- (bool)findAddresses __attribute__((objc_direct)) {
+    _memory = [AdrenoMemory allocateAddresses:_imageSize.size tracked:isTracked(_options) device:_device];
+    if (!_memory || ![self bindAtOffset:0]) return false;
+    _sparse = std::make_shared<SparseTiles>(_memory, _image, _shape);
+    return true;
+}
+
+- (std::vector<adreno::Tile>)tilesOf:(const MTLRegion &)region level:(NSUInteger)level slice:(NSUInteger)slice {
+    return _sparse->within(region, _firstLevel + level, _firstSlice + slice);
 }
 
 - (bool)findMemory {
@@ -578,6 +597,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (_ownsImage) vkDestroyImage(device, _image, nullptr);
     if (!_parent && self.isMemoryless && _memory != _device.noMemory) [_device giveMemoryless:_memory];
     if (!_parent) [(AdrenoHeap *)_heap vacate:self];
+    if (!_parent && _sparse) [(AdrenoHeap *)_heap takeBackTilesOf:*_sparse];
 }
 
 // ---- views
@@ -602,6 +622,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _texelBytes = parent->_texelBytes;
     _compressed = parent->_compressed;
     _hostTransfer = parent->_hostTransfer;
+    _sparse = parent->_sparse;
     const format::Coded *coded = parent->_codes ? format::coded(shape.pixelFormat) : nullptr;
     if (coded && coded->format == parent->_format) {
         _format = parent->_format;
@@ -728,10 +749,15 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (NSInteger)compressionFeedback { return 0; }
 - (NSUInteger)rotation { return 0; }
 - (NSUInteger)sparseSurfaceDefaultValue { return 0; }
-- (MTLTextureSparseTier)sparseTextureTier { return MTLTextureSparseTierNone; }
-- (BOOL)isSparse { return NO; }
-- (NSUInteger)firstMipmapInTail { return 0; }          // as for every texture that is not sparse
-- (NSUInteger)tailSizeInBytes { return 0; }
+- (MTLTextureSparseTier)sparseTextureTier { return _sparse ? MTLTextureSparseTier1 : MTLTextureSparseTierNone; }
+- (BOOL)isSparse { return _sparse != nullptr; }
+- (NSUInteger)firstMipmapInTail { return _sparse ? std::max<NSUInteger>(_sparse->tail.firstLevel, _firstLevel) - _firstLevel : 0; }
+- (NSUInteger)tailSizeInBytes { return _sparse ? _sparse->tail.tiles * _sparse->tileBytes : 0; }
+- (NSUInteger)allocatedSize {
+    if (!_sparse) return super.allocatedSize;
+    std::lock_guard lock(_device->_sparseLock);
+    return _sparse->bytes();
+}
 
 - (id<MTLResource>)rootResource {
     AdrenoTexture *root = self;

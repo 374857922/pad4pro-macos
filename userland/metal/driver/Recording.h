@@ -11,8 +11,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class AdrenoEvent, AdrenoFence, AdrenoResidencySet;
 
+// What the driver does between commands, on a thread of the queue's: with the GPU done with those before, and before it begins those after,
+// even if CALL gives the queue it gets here, which is not the one of the commands, jobs for them.
+using QueueCall = void (^)(adreno::Queue *_Nonnull queue);
+
 // The commands between two events: a submission waits before it starts and signals once it is done.
 struct Segment {
+    QueueCall _Nullable call;                          // before all of it
     VkCommandBuffer _Nullable commands;
     std::vector<adreno::EventPoint> waits, signals;
 };
@@ -38,6 +43,7 @@ public:
     void waitForEvent(AdrenoEvent *event, uint64_t value);
     void waitBeforeAll(AdrenoEvent *event, uint64_t value);
     void signalEvent(AdrenoEvent *event, uint64_t value);
+    void call(QueueCall call);
     void updateFence(AdrenoFence *fence, Units after);
     void waitForFence(AdrenoFence *fence, Units before);
 

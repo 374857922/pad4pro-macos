@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Submissions.h"
 #import "ResidencySet.h"
+#import "Sparse.h"
 #include "Retirement.h"
 
 #include <algorithm>
@@ -38,12 +39,27 @@ using QueueRetirement = Retirement<QueueTimeline, Submitted>;
 
 }  // namespace
 
+// Where the calls of a queue run, and what they give jobs to. The event counts them.
+struct Submissions::Calls {
+    explicit Calls(adreno::Device *gpu) : gpu(gpu), queue(adreno::makeQueue(gpu)), done(adreno::makeEvent(gpu, 0)) {}
+    ~Calls() {
+        if (queue) adreno::freeQueue(gpu, queue);
+        if (done) adreno::freeEvent(gpu, done);
+    }
+    adreno::Device *const gpu;
+    adreno::Queue *const queue;
+    adreno::Event *const done;
+    dispatch_queue_t const thread = dispatch_queue_create("Metal queue calls", DISPATCH_QUEUE_SERIAL);
+    uint64_t made = 0;
+};
+
 struct Submissions::State {
     AdrenoDevice *__unsafe_unretained device;
     adreno::Queue *queue;
     std::shared_ptr<QueueRetirement> retirement;
     uint64_t submitted;                                // the value of the last job
     NSMutableSet<AdrenoResidencySet *> *residencySets;
+    std::shared_ptr<Calls> calls;                      // null until there is one
 };
 
 struct Submissions::Batch {
@@ -113,6 +129,23 @@ NSError *Submissions::submit(Batch &batch, uint64_t start) {
     return refusal;
 }
 
+// After the last job, and before all that wait for the point it returns. WORK keeps the queue.
+adreno::EventPoint Submissions::makeCall(QueueCall call, id<AdrenoWork> work) {
+    State &state = *_state;
+    if (!state.calls) state.calls = std::make_shared<Calls>(state.device->_gpu);
+    const auto calls = state.calls;
+    const adreno::EventPoint done = {calls->done, ++calls->made};
+    dispatch_async(calls->thread, [=, queue = state.queue, before = state.submitted] {
+        adreno::wait(calls->gpu, queue, before, UINT64_MAX);
+        call(calls->queue);
+        if (!adreno::submit(calls->gpu, calls->queue, {}, {}, {}, {&done, 1})) adreno::signal(calls->gpu, done.event, done.value);
+        (void)work;
+    });
+    return done;
+}
+
+void Submissions::bind(SparseTiles &tiles) { tiles.bind(_state->queue); }
+
 void Submissions::submit(const id<AdrenoWork> __unsafe_unretained *works, NSUInteger count) {
     struct Part {
         Recording *recording;
@@ -143,10 +176,12 @@ void Submissions::submit(const id<AdrenoWork> __unsafe_unretained *works, NSUInt
         for (size_t p = 0; p < parts.size(); p++) {
             const auto &[recording, segment] = parts[p];
             // What came before a wait does not wait, not even to be called done.
-            if (!segment->waits.empty() && !(batch.commands.empty() && batch.finished.empty())) {
+            const bool earlier = !batch.commands.empty() || !batch.finished.empty();
+            if ((earlier && !segment->waits.empty()) || (segment->call && (earlier || !batch.waits.empty()))) {
                 if (p) submitPart();
                 else submit(batch, start);
             }
+            if (segment->call && !failure) batch.waits.push_back(makeCall(segment->call, work));
             if (named != recording) nameSurfaces(*recording, batch.surfaces);
             named = recording;
             if (segment->commands && !failure) batch.commands.push_back(segment->commands);

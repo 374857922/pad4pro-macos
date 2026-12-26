@@ -29,6 +29,7 @@ OBJECTS = {
     'AdrenoBlitEncoder': ('_MTLCommandEncoder', 'MTLBlitCommandEncoderSPI'),
     'AdrenoAccelerationEncoder': ('_MTLCommandEncoder', 'MTLAccelerationStructureCommandEncoderSPI'),
     'AdrenoAccelerationStructure': ('_MTLResource', 'MTLAccelerationStructureSPI'),
+    'AdrenoResourceStateEncoder': ('_MTLCommandEncoder', 'MTLResourceStateCommandEncoderSPI'),
     'AdrenoBuffer': ('_MTLResource', 'MTLBufferSPI'),
     'AdrenoTexture': ('_MTLResource', 'MTLTextureSPI'),
     'AdrenoTensor': ('_MTLResource', 'MTLTensorSPI'),
@@ -99,10 +100,8 @@ UNANSWERED = {
         encodeEndDoWhile:offset:comparison:referenceValue: encodeStartDoWhile encodeStartElse endVirtualSubstream
         insertCompressedTextureReinterpretationFlush insertUncompressedToCompressedFlush nextVirtualSubstream setSubstream:
         signalProgress: useResourceGroup:usage: waitForProgress: waitForVirtualSubstream:""",
-    'AdrenoBlitEncoder': """
-        getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset:
-        resetTextureAccessCounters:region:mipLevel:slice:""",
     'AdrenoAccelerationStructure': 'descriptor setDescriptor:',
+    'AdrenoResourceStateEncoder': 'copyMappingStateFromTexture:mipLevel:slice:toBuffer:offset:numTiles:',
     'AdrenoBuffer': """
         detachBacking parentGPUAddress parentGPUSize replaceBackingWithBytesNoCopy:length:deallocator: replaceBackingWithRanges:readOnly:
         resourceIndex setParentGPUAddress: setParentGPUSize:""",
@@ -125,7 +124,7 @@ UNNAMED = {
 SENT = {
     'MTLCounterInternal': 'initWithName:description:',
     'MTLCounterSetInternal': 'initWithName:description:counters:',
-    **dict.fromkeys((f'MTL{kind}PassSampleBufferAttachmentDescriptorArrayInternal' for kind in ('Blit', 'Compute', 'Render')), '_descriptorAtIndex:'),
+    **dict.fromkeys((f'MTL{kind}PassSampleBufferAttachmentDescriptorArrayInternal' for kind in ('Blit', 'Compute', 'Render', 'ResourceState')), '_descriptorAtIndex:'),
 }
 PARENTS = {**dict.fromkeys(('AdrenoAccelerationStructure', 'AdrenoBuffer', 'AdrenoTexture', 'AdrenoTensor', 'AdrenoIndirectCommands'), 'AdrenoResource'), 'AdrenoFunctionTable': 'AdrenoBuffer'}
 SUBCLASSES = {'AdrenoCompiler': 'MTLCompiler'}

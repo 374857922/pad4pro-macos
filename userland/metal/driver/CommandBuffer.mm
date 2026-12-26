@@ -6,6 +6,7 @@
 #import "Events.h"
 #import "ParallelRenderEncoder.h"
 #import "RenderEncoder.h"
+#import "ResourceStateEncoder.h"
 
 @implementation AdrenoCommandBuffer {
     AdrenoDevice *__unsafe_unretained _device;
@@ -87,8 +88,10 @@
 }
 
 - (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder {
-    _recording->fail(@"resourceStateCommandEncoder: this GPU has no sparse textures");
-    return nil;
+    return [[AdrenoResourceStateEncoder alloc] initWithCommandBuffer:self samples:PassSamples()];
+}
+- (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoderWithDescriptor:(MTLResourceStatePassDescriptor *)descriptor {
+    return [[AdrenoResourceStateEncoder alloc] initWithCommandBuffer:self samples:PassSamples(*_recording, descriptor)];
 }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder {
     return [[AdrenoAccelerationEncoder alloc] initWithCommandBuffer:self];

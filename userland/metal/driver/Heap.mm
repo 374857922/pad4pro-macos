@@ -2,7 +2,7 @@
 #import "Heap.h"
 #import "AccelerationStructure.h"
 #import "Buffer.h"
-#import "Texture.h"
+#import "Sparse.h"
 
 #include <algorithm>
 #include <map>
@@ -25,17 +25,25 @@ struct Range {
     NSUInteger _size;
     os_unfair_lock _lock;
     std::map<const void *, Range> _live;               // the resources whose range nothing else may take
+    MTLSparsePageSize _page;                           // of a sparse heap
+    std::vector<uint32_t> _freeTiles;                  // of it, under the device's _sparseLock
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device descriptor:(MTLHeapDescriptor *)descriptor {
     if (!(self = [super initWithType:descriptor.type options:descriptor.resourceOptions])) return nil;
     _device = device;
-    _size = alignUp(descriptor.size, vm_page_size);    // whole pages, or one as large as a small buffer could not hold it
+    const bool sparse = descriptor.type == MTLHeapTypeSparse;
+    if (sparse) _page = bytesOf(descriptor.sparsePageSize) ? descriptor.sparsePageSize : MTLSparsePageSize16;
+    // Whole pages, or one as large as a small buffer could not hold it.
+    _size = alignUp(descriptor.size, sparse ? bytesOf(_page) : vm_page_size);
     _lock = OS_UNFAIR_LOCK_INIT;
     const MTLResourceOptions options = descriptor.resourceOptions;
     constexpr NSUInteger alignment = 4096;             // the most an image asks for
     _memory = [AdrenoMemory allocate:_size alignment:alignment options:options tracked:isTracked(options, false) device:device];
-    return _memory ? self : nil;
+    if (!_memory) return nil;
+    if (sparse)
+        for (NSUInteger tile = _size / bytesOf(_page); tile--;) _freeTiles.push_back(uint32_t(tile));
+    return self;
 }
 
 - (id<MTLDevice>)device { return _device; }
@@ -50,7 +58,13 @@ struct Range {
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return [_memory setPurgeableState:state]; }
 - (NSUInteger)protectionOptions { return 0; }
 
+- (NSUInteger)freeTileBytes {
+    std::lock_guard lock(_device->_sparseLock);
+    return _freeTiles.size() * bytesOf(_page);
+}
+
 - (NSUInteger)usedSize {
+    if (_page) return _size - self.freeTileBytes;
     os_unfair_lock_lock(&_lock);
     NSUInteger used = 0;
     for (const auto &[resource, range] : _live) used += range.bytes;
@@ -74,6 +88,7 @@ struct Range {
 }
 
 - (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment {
+    if (_page) return self.freeTileBytes;
     os_unfair_lock_lock(&_lock);
     __block NSUInteger most = 0;
     [self forEachGap:^(NSUInteger from, NSUInteger to, BOOL *stop) {
@@ -119,7 +134,7 @@ struct Range {
 }
 
 - (id<MTLBuffer>)bufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options at:(NSUInteger)offset {
-    if (![self accepts:options at:offset]) return nil;
+    if (![self accepts:options at:offset]) return nil;       // among them a sparse heap, whose tiles are for textures
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initInHeapOf:_device memory:_memory length:length options:options];
     const MTLSizeAndAlign size = [_device heapBufferSizeAndAlignWithLength:length options:options];
     const NSUInteger place = [self place:buffer size:size at:offset];
@@ -137,6 +152,16 @@ struct Range {
     return [texture bindAtOffset:place] ? texture : nil;
 }
 
+- (id<MTLTexture>)sparseTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    MTLTextureDescriptor *sparse = [descriptor copy];
+    sparse.placementSparsePageSize = _page;
+    sparse.storageMode = self.storageMode;
+    if (sparse.hazardTrackingMode == MTLHazardTrackingModeDefault) sparse.hazardTrackingMode = self.hazardTrackingMode;
+    AdrenoTexture *texture = [[AdrenoTexture alloc] initWithDevice:_device descriptor:sparse];
+    if (texture) texture->_heap = self;
+    return texture;
+}
+
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
     return [self bufferWithLength:length options:options at:nowhere];
 }
@@ -144,6 +169,7 @@ struct Range {
     return [self bufferWithLength:length options:options at:offset];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    if (_page) return [self sparseTextureWithDescriptor:descriptor];
     return [self textureWithDescriptor:descriptor at:nowhere];
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset {
@@ -154,6 +180,26 @@ struct Range {
     os_unfair_lock_lock(&_lock);
     _live.erase((__bridge const void *)resource);
     os_unfair_lock_unlock(&_lock);
+}
+
+// ---- the tiles of a sparse heap
+
+- (bool)map:(const adreno::Tile &)tile of:(SparseTiles &)tiles {
+    if (tiles.placeOf(tile).memory) return true;
+    if (_freeTiles.empty()) return false;
+    tiles.put(tile, {_memory, _freeTiles.back()});
+    _freeTiles.pop_back();
+    return true;
+}
+- (void)unmap:(const adreno::Tile &)tile of:(SparseTiles &)tiles {
+    const TilePlace place = tiles.placeOf(tile);
+    if (!place.memory) return;
+    _freeTiles.push_back(place.tile);
+    tiles.put(tile, {});
+}
+- (void)takeBackTilesOf:(SparseTiles &)tiles {
+    std::lock_guard lock(_device->_sparseLock);
+    tiles.takeAll(&_freeTiles);
 }
 
 // ---- acceleration structures

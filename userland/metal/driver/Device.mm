@@ -9,6 +9,7 @@
 #import "IndirectCommands.h"
 #import "Queue.h"
 #import "ResidencySet.h"
+#import "Sparse.h"
 #import "States.h"
 #import "Submissions.h"
 #import "Texture.h"
@@ -23,7 +24,6 @@
 #include <algorithm>
 #include <chrono>
 #include <mach/mach_time.h>
-#include <mutex>
 #include <os/log.h>
 #include <pthread.h>
 
@@ -211,6 +211,9 @@ void startThread(const char *name, std::function<void()> run) {
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
     return [[AdrenoBuffer alloc] initWithDevice:self length:length options:options];
 }
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options placementSparsePageSize:(MTLSparsePageSize)page {
+    return [[AdrenoBuffer alloc] initWithDevice:self length:length options:options sparseTiles:bytesOf(page)];
+}
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options {
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initWithDevice:self length:length options:options];
     if (!buffer.contents) return nil;
@@ -261,12 +264,14 @@ void startThread(const char *name, std::function<void()> run) {
     } mutableCopy];
 }
 
-- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)type pixelFormat:(MTLPixelFormat)format sampleCount:(NSUInteger)samples { return {}; }
+- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)type pixelFormat:(MTLPixelFormat)format sampleCount:(NSUInteger)samples {
+    return sparseTileSize(type, format, samples, self.sparseTileSizeInBytes);
+}
 - (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)type
                              pixelFormat:(MTLPixelFormat)format
                              sampleCount:(NSUInteger)samples
                           sparsePageSize:(MTLSparsePageSize)page {
-    return {};
+    return sparseTileSize(type, format, samples, bytesOf(page));
 }
 
 // ---- heaps
@@ -379,8 +384,6 @@ void startThread(const char *name, std::function<void()> run) {
 }
 - (NSUInteger)sizeOfCounterHeapEntry:(MTL4CounterHeapType)type { return sizeof(MTL4TimestampHeapEntry); }
 - (uint64_t)queryTimestampFrequency { return NSEC_PER_SEC; }
-
-REFUSED_OBJECT(newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options placementSparsePageSize:(MTLSparsePageSize)page)
 
 // ---- OpenGL
 

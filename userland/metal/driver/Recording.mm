@@ -70,6 +70,16 @@ void Recording::signalEvent(AdrenoEvent *event, uint64_t value) {
     upkeep.retain(event);
 }
 
+void Recording::call(QueueCall call) {
+    if (!_segments.empty()) {
+        const Segment &last = _segments.back();
+        if (last.call || last.commands || !last.waits.empty() || !last.signals.empty()) _segments.emplace_back();
+    } else {
+        _segments.emplace_back();
+    }
+    _segments.back().call = [call copy];
+}
+
 void Recording::updateFence(AdrenoFence *fence, Units after) {
     const auto known = std::ranges::find(_updatedFences, fence, &std::pair<AdrenoFence *, Units>::first);
     if (known == _updatedFences.end()) _updatedFences.push_back({fence, after});

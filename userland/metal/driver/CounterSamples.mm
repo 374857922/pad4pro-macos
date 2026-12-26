@@ -39,7 +39,7 @@ NSArray<id<MTLCounterSet>> *counterSets() {
 
 namespace {
 
-constexpr NSUInteger passSampleBuffers = 4;            // _sampleDescriptors[4] in MTL{Blit,Compute,Render}PassSampleBufferAttachmentDescriptorArrayInternal
+constexpr NSUInteger passSampleBuffers = 4;            // _sampleDescriptors[4] in MTL*PassSampleBufferAttachmentDescriptorArrayInternal
 
 template <typename Attachments, typename Visit> void forEachAttachment(Attachments *attachments, Visit visit) {
     for (NSUInteger i = 0; i < passSampleBuffers; i++)
@@ -56,6 +56,12 @@ PassSamples::PassSamples(Recording &recording, MTLBlitPassDescriptor *descriptor
 }
 PassSamples::PassSamples(Recording &recording, MTLComputePassDescriptor *descriptor) {
     forEachAttachment(descriptor.sampleBufferAttachments, [&](MTLComputePassSampleBufferAttachmentDescriptor *one) {
+        add(recording, _starts, one.sampleBuffer, one.startOfEncoderSampleIndex);
+        add(recording, _ends, one.sampleBuffer, one.endOfEncoderSampleIndex);
+    });
+}
+PassSamples::PassSamples(Recording &recording, MTLResourceStatePassDescriptor *descriptor) {
+    forEachAttachment(descriptor.sampleBufferAttachments, [&](MTLResourceStatePassSampleBufferAttachmentDescriptor *one) {
         add(recording, _starts, one.sampleBuffer, one.startOfEncoderSampleIndex);
         add(recording, _ends, one.sampleBuffer, one.endOfEncoderSampleIndex);
     });

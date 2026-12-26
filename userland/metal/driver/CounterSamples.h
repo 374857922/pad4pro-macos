@@ -21,6 +21,7 @@ public:
     PassSamples() = default;
     PassSamples(Recording &recording, MTLBlitPassDescriptor *descriptor);
     PassSamples(Recording &recording, MTLComputePassDescriptor *descriptor);
+    PassSamples(Recording &recording, MTLResourceStatePassDescriptor *descriptor);
     PassSamples(Recording &recording, MTLRenderPassDescriptor *descriptor);
 
     // Outside the render pass, where each tile would write them again. The start waits for the work before the pass, or that would count
