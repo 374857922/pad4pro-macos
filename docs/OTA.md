@@ -3,7 +3,7 @@
 
 [English](OTA.en.md)
 
-本分支基于 [上游设计 #624](https://github.com/yzddmr6/onepluspad-2pro-macos/issues/624) 和 [matyle 的 PR #639](https://github.com/yzddmr6/onepluspad-2pro-macos/pull/639)，另加本分支的发布签名和双安装环境。尚未实机验证。旧版安装器不会自动获得此功能。首次迁移需要用电脑启动带有发布公钥的新版安装器，并通过常规更新把它安装到 ESP。请提前备份，保留电脑和可用的旧镜像。
+本分支基于 [上游设计 #624](https://github.com/yzddmr6/onepluspad-2pro-macos/issues/624) 和 [matyle 的 PR #639](https://github.com/yzddmr6/onepluspad-2pro-macos/pull/639)，另加本分支的发布签名和双安装环境，已在 OPD2409（项目号 24924）实机验证 `0.15.0 -> 0.16.1` 全链路升级。旧版安装器不会自动获得此功能。首次迁移需要用电脑启动带有发布公钥的新版安装器，并通过常规更新把它安装到 ESP。请提前备份，保留电脑和可用的旧镜像。
 
 ## 在平板上操作
 
@@ -44,3 +44,11 @@ python3 tools/sign-installer-ota --build "$OUT/ram-installer/build.json" --dist 
 发布者对仓库、机型、版本、文件名和镜像 SHA-256 的规范消息做 Ed25519 签名。平板使用当前安装器内置公钥验证，目标必须同时高于运行中的安装器和 ESP 上已装系统的项目版本。此机制不提供硬件防回滚或自动密钥轮换。未配置公钥的构建不显示 OTA 按钮。
 
 安装器自更新仅写 ESP。两套环境使用 EFI/erhai-installer 及其 ota 子目录，共用原有备份和日志。先确认运行环境和菜单匹配，复用旧目录前移除它的备用入口，逐文件落盘并读回校验，最后替换菜单配置。保留默认系统，上一套可用环境由用户手动选择。FAT 断电仍可能损坏目录或菜单，模拟测试不提供断电安全保证。后续系统升级沿用原项目逻辑，必要时可能更新 boot_a，不能将其视为只写 ESP。
+
+## 常见问题与踩坑记录
+
+- **检查更新提示“当前已是最新版本”，但 GitHub 已有新版**：确认平板当前安装器是否是用 `ERHAI_OTA_MIRROR` 构建的局域网版。局域网版只会请求该镜像地址的 `/ota.json`；若局域网服务仍在提供旧版，会直接判定已是最新。如需从局域网版平滑切到 GitHub 正式源，只需在局域网目录放入同一把私钥签名、未设置 `ERHAI_OTA_MIRROR` 的新版产物，完成一次安装器 OTA 并重启后，新安装器即自动指向 GitHub Releases，无需再用电脑迁移。
+- **升级后 `uname -v` 仍是旧版本**：OTA 分两步。第一步「检查新版本」只更新 ESP 上的安装器（约 96 MB）；重启后必须再次进入「安装与更新」点击「更新到 N」（同 macOS 版本下仅下载约 13 MB 预编译包，不重下苹果镜像、不擦除数据），才会替换 macOS 侧内核与驱动。
+- **Linux 构建虚拟机环境要求**：`tools/build prebuilt` 需要带 `/dev/kvm` 的 x86_64 Linux 环境（PVE 等虚拟机需将 CPU 设为 `host` 开启嵌套虚拟化），建议至少 16 GB 内存与 150 GB 以上可用磁盘。
+- **macOS 本机离线签名**：私钥只保留在本机、不要上传到构建机。macOS 系统自带 Python 3.9 缺少 `tomllib` 与 `cryptography`，可用 `uv run --with cryptography python3 tools/sign-installer-ota ...` 完成离线签名。
+- **升级后电源键无法熄屏、睡眠选项置灰**：先在平板 macOS 终端运行 `pmset -g` 检查 `SleepDisabled` 是否为 `1`。部分远程控制软件（例如网易 UU 远程的 `UURemoteDaemon`）会在开机时调用 `pmset -a disablesleep 1` 禁用系统睡眠，导致菜单睡眠置灰且电源键 `kIOPMSleepNow` 被忽略；关闭其防休眠设置并执行 `sudo pmset -a disablesleep 0` 即可恢复。
