@@ -143,6 +143,7 @@ struct Adreno830Device {
     /* S9 */
     GpuDevice gpu;
     uint64_t budget_bytes;
+    uint32_t fuses;                     /* CX_MISC SW_FUSE_VALUE, read once in S2 */
     bool published;
     /* S10 */
     A830PowerIo power_win;
@@ -1199,10 +1200,10 @@ IOReturn stageSecureCx(Adreno830Device *d,Adreno830Failure *f)
     recordTcs(d->host.last);
     if(rc!=Sm8750RpmhOk)
         return refuse(f,A830S2StepDdr,A830ReasonRpmh,d->host.last.step,uint64_t(int64_t(rc)),kbps,kIOReturnIOError);
-    /* The software fuses, recorded only (a non-zero value also shows TZ ran INIT_REGS, 4.4.2). TCM_RET_CNTL read only. */
+    /* The software fuses (a non-zero value also shows TZ ran INIT_REGS, 4.4.2). TCM_RET_CNTL read only. */
     adreno830_status_step(A830S2StepFuse);
-    const uint32_t fuse=dwordOr(A8XX_CX_MISC_SW_FUSE_VALUE,0);   /* in this order (the trace shows it) */
-    s.aux[4]=fuse|uint64_t(dwordOr(A8XX_CX_MISC_SW_FUSE_FREQ_LIMIT_STATUS,0))<<32;
+    d->fuses=dwordOr(A8XX_CX_MISC_SW_FUSE_VALUE,0);              /* in this order (the trace shows it) */
+    s.aux[4]=d->fuses|uint64_t(dwordOr(A8XX_CX_MISC_SW_FUSE_FREQ_LIMIT_STATUS,0))<<32;
     (void)dwordOr(A8XX_CX_MISC_TCM_RET_CNTL,0);
     return kIOReturnSuccess;
 }
@@ -1780,6 +1781,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     adreno830_status_step(A830S9StepPublish);
     GpuInfo info{};
     info.chip_id=b->chip_id;info.flags=GpuInfoCached;
+    if(d->fuses&A8XX_CX_MISC_SW_FUSE_RAYTRACING)info.flags|=GpuInfoRayTracing;
     info.gmem_base=A830_GMEM_BASE;info.gmem_bytes=A830_GMEM_BYTES;info.uche_trap_base=A830_UCHE_TRAP_ADDR;
     info.highest_bank_bit=b->highest_bank_bit;info.ubwc_swizzle=A830_UBWC_SWIZZLE;info.ubwc_version=b->ubwc_mode;
     info.macrotile_mode=A830_UBWC_MACROTILE_MODE;

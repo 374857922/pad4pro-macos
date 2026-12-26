@@ -46,14 +46,17 @@ struct GpuPage {
 enum { GpuClockTicks = 12, GpuClockNs = 625 };       /* so many ticks take so many nanoseconds */
 static inline uint64_t GpuTicksToNs(uint64_t ticks) { return ticks * GpuClockNs / GpuClockTicks; }
 struct GpuInfo {
-    uint32_t chip_id, flags;                         /* GpuInfoCached */
+    uint32_t chip_id, flags;                         /* GpuInfoCached, GpuInfoRayTracing */
     uint64_t page;                                   /* GpuPage in the caller's address space */
     uint64_t gmem_base, uche_trap_base;
     uint32_t gmem_bytes, highest_bank_bit;
     uint32_t ubwc_swizzle, ubwc_version, macrotile_mode, zero;
     uint64_t max_bo_bytes, budget_bytes;             /* budget: recommendedMaxWorkingSetSize */
 };
-enum { GpuInfoCached = 1 };                          /* GpuBoCached is available: always, on this GPU */
+enum {
+    GpuInfoCached = 1,                               /* GpuBoCached is available: always, on this GPU */
+    GpuInfoRayTracing = 2,                           /* the fuse leaves the ray intersection unit on */
+};
 
 enum GpuBoSource {
     GpuBoNew,                                        /* zeroed pages; object is zero */

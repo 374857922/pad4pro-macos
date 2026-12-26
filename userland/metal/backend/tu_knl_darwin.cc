@@ -249,6 +249,7 @@ VkResult tu_knl_darwin_load(struct tu_instance *instance) {
     device->ubwc_config.macrotile_mode = info.macrotile_mode ? FDL_MACROTILE_8_CHANNEL : FDL_MACROTILE_4_CHANNEL;
     device->has_lazy_bos = true;
     device->has_cached_coherent_memory = info.flags & GpuInfoCached;
+    device->has_raytracing = info.flags & GpuInfoRayTracing;
     device->submitqueue_priority_count = 1;
     device->heap = {.size = INT64_MAX, .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};   // the kernel keeps the budget
     instance->drirc.misc.expose_device_local_only_memory_type = true;

@@ -63,7 +63,7 @@ enum : uint16_t {
     A830S2StepInitRegs=0x03,   /* GPU_INIT_REGS: reg = function id, value = x0, expect = x1 */
     A830S2StepCn0=0x04,        /* host CN0 vote */
     A830S2StepDdr=0x05,        /* host DDR boot vote: expect = kBps */
-    A830S2StepFuse=0x06,       /* SW_FUSE reads (record only) */
+    A830S2StepFuse=0x06,       /* SW_FUSE reads */
 };
 /* S3: SMMU. 4.5.3 precheck steps 1..6, 4.5.4 steps 1..16 plus the bank: CB0 +0x100, CB2 +0x200, LPAC +0x300; a bank
  * reset is 0x0F (+ bank). */
