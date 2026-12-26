@@ -33,7 +33,7 @@
 #include "NativeAdrenoGmuMemory.h"
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoKernelTime.h"
-#include "NativeAdrenoRing.h"
+#include "A830Rings.h"
 #include "Sm8750AossQmp.h"
 #include "Sm8750Tsens.h"
 #include <string.h>
