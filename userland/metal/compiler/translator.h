@@ -178,7 +178,7 @@ private:
     unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
     bool addressesInTables = false;
     std::unordered_map<const llvm::Type *, const glsl_type *> types;
-    std::unordered_map<const nir_def *, unsigned> codedSlots;             // of the coded textures, by the value that holds the slot
+    std::unordered_map<const nir_def *, std::optional<unsigned>> textureArguments;    // with the index of a coded one
     struct Table { uint32_t offset; unsigned first; bool addresses; };
     std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
     bool privateResources = false;                     // whether pointers to resources may lead to the function's own memory

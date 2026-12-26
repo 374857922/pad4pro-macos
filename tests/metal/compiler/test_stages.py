@@ -659,18 +659,23 @@ class CodedTextures(unittest.TestCase):
     SAMPLE = ("""%x = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> <float 0.375, float 0.375>, i1 true, <2 x i32> <i32 0, i32 1>, i1 true, float 0.0, float 0.0, i32 0)
 %r0 = extractvalue { <4 x float>, i8 } %x, 0""", 'declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)')
 
+    READ_WITH_STATUS = ("""%none = call ptr addrspace(2) @air.get_read_sampler()
+%x = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %none, <2 x i32> <i32 1, i32 2>, <2 x i32> zeroinitializer, i32 0, i32 0)
+%r0 = extractvalue { <4 x float>, i8 } %x, 0""", """declare ptr addrspace(2) @air.get_read_sampler()
+declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)""")
+
     def check(self, got, want):
         for g, w in zip(got, want):
             self.assertAlmostEqual(g, w, 2)
 
     def test_one_plane(self):
-        for call in (self.READ, self.SAMPLE):                 # texel (1, 2) is the tenth
+        for call in (self.READ, self.READ_WITH_STATUS, self.SAMPLE):                          # texel (1, 2) is the tenth
             self.check(self.evaluate(*call, chroma=False), self.colour(9 / 16, 9 / 8, 9 / 4))
 
     def test_the_second_plane_is_filtered(self):
         # The centre of texel (1, 2) of 4 by 4 is at (1.5, 2.5) / 4: between the texels of 2 by 2 by (1/4, 3/4).
         between = 0.75 * (0.25 * 0 + 0.75 * 2) + 0.25 * (0.25 * 1 + 0.75 * 3)
-        for call in (self.READ, self.SAMPLE):
+        for call in (self.READ, self.READ_WITH_STATUS, self.SAMPLE):
             self.check(self.evaluate(*call, chroma=True), self.colour(9 / 16, between, 10 * between))
 
     def test_the_second_plane_is_sampled_in_pixels(self):
@@ -695,6 +700,27 @@ class CodedTextures(unittest.TestCase):
 
     def test_a_texture_of_colours_is_left_alone(self):
         self.check(self.evaluate(*self.READ, chroma=False, coded=0), (9 / 16, 9 / 8, 9 / 4, 9.0))
+
+    def test_beside_textures_of_colours(self):
+        """One that the function writes, and one from an argument buffer."""
+        heap = lab.Heap()
+        coded, seen, plain = (heap.texture(1, RGBA32F, 16, 1) for _ in range(3))
+        lab.upload(coded, struct.pack('<4f', 1, 2, 3, 9))
+        lab.upload(plain, struct.pack('<4f', 10, 20, 30, 40))
+        read = '@air.read_texture_2d.v4f32(ptr addrspace(1)'
+        source = air.kernel(f"""%x = call <4 x float> {read} %t, <2 x i32> zeroinitializer, i32 0, i32 1)
+%table = load ptr addrspace(1), ptr addrspace(2) %b
+%y = call <4 x float> {read} %table, <2 x i32> zeroinitializer, i32 0, i32 1)
+%sum = fadd <4 x float> %x, %y
+call void @air.write_texture_2d.v4f32(ptr addrspace(1) %u, <2 x i32> zeroinitializer, <4 x float> %sum, i32 0, i32 2)
+%r0 = add i32 0, 0""", [], ['i32'], f"""declare <4 x float> {read}, <2 x i32>, i32, i32)
+declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)""", extra=[('ptr addrspace(1) %t', '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"'), ('ptr addrspace(1) %u', '!"air.texture", !"air.location_index", i32 1, i32 1, !"air.write"'),
+              ('ptr addrspace(2) %b', '!"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE, coded_textures=1)
+        out, table = lab.Buffer(bytes(4)), lab.Buffer(struct.pack('<2I', plain, 1))
+        codes = struct.pack('<14f3I', *self.MATRIX, 0, 1, 0, 0, 0)
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address, 1: table.address}, {0: coded, 1: seen}, codes={0: codes}), (1, 1, 1), (1, 1, 1))
+        self.check(struct.unpack('<4f', lab.download(seen, 16)), [a + b for a, b in zip(self.colour(1, 2, 3), (10, 20, 30, 40))])
 
     def test_what_cannot_be_decoded_is_refused(self):
         write = air.kernel('call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, <4 x float> zeroinitializer, i32 0, i32 2)\n%r0 = add i32 0, 0', [], ['i32'],

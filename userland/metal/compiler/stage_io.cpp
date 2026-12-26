@@ -244,7 +244,7 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     }
     if (isTexture) {
         nir_def *slot = textureID(&b, recordWords(offset, 1));
-        if (index < 64 && a.codedTextures >> index & 1) codedSlots[slot] = index;
+        textureArguments[slot] = index < 64 && a.codedTextures >> index & 1 ? std::optional(index) : std::nullopt;
         return {slot};
     }
     if (isSampler) return {nir_u2u64(&b, recordWords(offset, 1))};
@@ -307,11 +307,11 @@ std::optional<unsigned> Translator::tableElement(nir_def *slot) {
     return table->first + nir_deref_instr_get_const_offset(place, glsl_get_natural_size_align_bytes) / 8;
 }
 
-// A slot is the record's, a buffer's, which holds no coded texture, or one that the function picks among several.
+// A texture is an argument, a buffer's, which holds no coded one, or one that the function picks among several.
 std::optional<unsigned> Translator::codedTexture(const llvm::Value *texture) {
     if (!stage.arguments.codedTextures) return std::nullopt;
     nir_def *slot = def(texture);
-    if (auto it = codedSlots.find(slot); it != codedSlots.end()) return it->second;
+    if (auto it = textureArguments.find(slot); it != textureArguments.end()) return it->second;
     if (auto index = tableElement(slot)) return *index < 64 && stage.arguments.codedTextures >> *index & 1 ? index : std::nullopt;
     auto *from = nir_def_instr(slot);
     while (from->type == nir_instr_type_alu && nir_op_infos[nir_instr_as_alu(from)->op].num_inputs == 1) from = nir_def_instr(nir_instr_as_alu(from)->src[0].src.ssa);
