@@ -80,13 +80,18 @@ struct TextureCodes {
 };
 
 // The half precision factors MTL{Triangle,Quad}TessellationFactorsHalf of patch p of instance i, to be multiplied by scale, are at
-// address + i * instanceStride + p * patchStride. A patch is drawn as one vertex whose index is p.
+// address + i * instanceStride + p * patchStride. A patch is drawn as one vertex whose index is p. A pipeline that takes commands has the
+// addresses and the stride from the PatchConstants of each draw, and here a mask for that stride.
 struct TessellationFactors {
     uint64_t address;
     uint32_t instanceStride, patchStride;
     float scale;
     float most;                    // where Metal clamps the scaled factors: maxTessellationFactor
     uint64_t controlPointIndices;  // of drawIndexedPatches: an address
+};
+struct PatchConstants {
+    uint64_t factors, controlPointIndices;
+    uint32_t instanceStride, unused;
 };
 
 // Sample n is at x + 16 * y sixteenths of a pixel from the pixel's corner. A shader has them from here since the GPU's instruction for them
@@ -162,13 +167,13 @@ private:
 constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a threadgroup; the latter is Mesa's cs_shared_mem_size
 
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one. The functions of a pipeline that takes
-// commands have more: the addresses of their tables of buffers and of a kernel's CommandGrid, and what to add to the first vertex and
-// instance they are told.
+// commands have more: the addresses of their tables of buffers and of a kernel's CommandGrid, what to add to the first vertex and instance
+// they are told, and the PatchConstants.
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
 constexpr uint32_t bufferTableOffset(Stage stage) { return stage == Stage::Vertex ? 24 : 16; }
-constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOffset = 36;
+constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOffset = 36, patchOffset = 40;
 constexpr uint32_t meshDrawOffset = 8;                 // object, mesh: the address of the MeshDraw
-constexpr uint32_t mostPushConstantBytes = 48;
+constexpr uint32_t mostPushConstantBytes = patchOffset + sizeof(PatchConstants);
 constexpr uint32_t pushConstantBytes(bool takesCommands) { return takesCommands ? mostPushConstantBytes : 16; }
 
 // One heap of 64-byte descriptors holds every texture and sampler of the process, and the lower half of an MTLResourceID is a slot. A
@@ -234,7 +239,7 @@ constexpr uint32_t oddParity(uint32_t value) { return ~std::popcount(value) & 1;
 constexpr uint32_t registerPacket(uint32_t first, uint32_t count) { return 4u << 28 | count | oddParity(count) << 7 | first << 8 | oddParity(first) << 27; }
 constexpr uint32_t packet(uint32_t opcode, uint32_t words) { return 7u << 28 | words | oddParity(words) << 15 | opcode << 16 | oddParity(opcode) << 23; }
 constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_DRAW_INDX_OFFSET = 0x38,
-                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f, CP_INDIRECT_BUFFER_CHAIN = 0x57;
+                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f, CP_COND_REG_EXEC = 0x47, CP_INDIRECT_BUFFER_CHAIN = 0x57;
 constexpr uint32_t PC_CNTL = 0x9b01, VPC_PC_CNTL = 0x930f, PC_RESTART_INDEX = 0x9b15, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
                    SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab30;
 constexpr uint32_t nothing = packet(CP_NOP, 0);
@@ -250,12 +255,12 @@ struct Commands {
     uint32_t fragmentTable, kernelTable;               // where they lie in a command
     uint32_t grid;                                     // where the CommandGrid lies in a command that dispatches; zero in one that draws
     uint32_t strides, draw;                            // where the strides of the vertex buffers lie, if commands have them, and the draw
-    uint32_t unused;
+    uint32_t patches;                                  // whether there is room for a PatchCommand in place of the draw
     uint32_t last;                                     // nothing, as the last word of every command that draws: a range starts one word early
 
     constexpr bool isLike(const Commands &other) const {
         return stride == other.stride && work == other.work && grid == other.grid && fragmentTable == other.fragmentTable &&
-               kernelTable == other.kernelTable && strides == other.strides && draw == other.draw;
+               kernelTable == other.kernelTable && strides == other.strides && draw == other.draw && patches == other.patches;
     }
 };
 static_assert(sizeof(Commands) == 64);
@@ -295,8 +300,8 @@ struct DrawCommand {
     static constexpr uint32_t strips = 0b1110100;      // the types that an index of all ones starts again
 
     static constexpr Commands layout(uint32_t count, bool inheritsPipeline, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers,
-                                     bool setsStrides) {
-        Commands commands = {.count = count, .last = nothing};
+                                     bool setsStrides, bool drawsPatches) {
+        Commands commands = {.count = count, .patches = drawsPatches, .last = nothing};
         if (!inheritsBuffers) {
             commands.copied = vertexTable - 4;
             commands.vertexBuffers = vertexBuffers;
@@ -306,11 +311,31 @@ struct DrawCommand {
         }
         commands.strides = commands.work + (inheritsPipeline ? 0 : sizeof(RenderPipeline::bind));
         commands.draw = commands.strides + (setsStrides ? 8 * commands.vertexBuffers : 0);
-        commands.workWords = (commands.draw - commands.work) / 4 + words;
-        commands.stride = commands.draw + 4 * (words + 2);
+        commands.workWords = (commands.draw - commands.work) / 4 + (drawsPatches ? patchWords : words);
+        commands.stride = commands.work + 4 * (commands.workWords + 2);
         return commands;
     }
+    static constexpr uint32_t patchWords = words + 2 * (3 + words);     // of a PatchCommand
 };
+
+// The draw of a command that draws patches. It does not know whether its pipeline has triangles or quads, so it has a draw of either kind, and
+// the command processor passes over one whose predicate is not set. With a pipeline of neither both are off, so a command that draws vertices
+// again may leave them where they are.
+struct PatchCommand {
+    uint32_t constants[1 + sizeof(PatchConstants) / 4];
+    uint32_t rest[DrawCommand::words - sizeof constants / 4];           // nothing
+    struct Draw {
+        uint32_t condition[3];
+        uint32_t draw[DrawCommand::words];
+    } draws[2];                                        // of triangles, of quads
+
+    static constexpr uint32_t constantsPacket = registerPacket(SP_SHARED_CONSTANT_GFX + patchOffset / 4, sizeof(PatchConstants) / 4);
+    static constexpr uint32_t predicates[2] = {10, 11};                 // Turnip has those below
+    static constexpr uint32_t condition(uint32_t n) { return 1 << 28 | 1 << 23 | predicates[n] << 18; }
+    // What the initiators begin with: patches of one vertex.
+    static constexpr uint32_t primitives[2] = {1 << 17 | 1 << 12 | 32, 1 << 17 | 32};
+};
+static_assert(sizeof(PatchCommand) == 4 * DrawCommand::patchWords && offsetof(PatchCommand, draws) == 4 * DrawCommand::words);
 
 // What a kernel that takes commands finds at the address in its push constant commandGridOffset. The lengths of the threadgroup memory
 // bound for it follow, a word each: buffer n starts after what the function declares and those below n.

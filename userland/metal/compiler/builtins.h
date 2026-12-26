@@ -62,6 +62,8 @@ Value setCommandVertexBuffer(const Call &);
 Value setCommandFragmentBuffer(const Call &);
 Value drawFromCommand(const Call &);
 Value drawIndexedFromCommand(const Call &);
+Value drawPatchesFromCommand(const Call &);
+Value drawIndexedPatchesFromCommand(const Call &);
 Value resetDispatch(const Call &);
 Value setCommandPipeline(const Call &);
 Value setCommandKernelBuffer(const Call &);

@@ -41,7 +41,10 @@ std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescr
 }
 
 static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor, NSUInteger callStackDepth) {
-    const bool takesCommands = descriptor.vertexFunction && descriptor.vertexFunction.patchType == MTLPatchTypeNone;
+    // A command says the strides of vertex buffers to the hardware, which does not fetch the control points of patches.
+    bool takesCommands = descriptor.vertexFunction != nil;
+    for (unsigned i = 0; i < 31 && descriptor.vertexFunction.patchType != MTLPatchTypeNone; i++)
+        if (descriptor.vertexDescriptor.layouts[i].stride == MTLBufferLayoutStrideDynamic) takesCommands = false;
     return {
         .stage = stage,
         .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1)),

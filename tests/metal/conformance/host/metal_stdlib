@@ -249,6 +249,9 @@ template <class T> struct patch_control_point { T operator[](uint) const; };
 struct MTLQuadTessellationFactorsHalf {
     half edgeTessellationFactor[4], insideTessellationFactor[2];
 };
+struct MTLTriangleTessellationFactorsHalf {
+    half edgeTessellationFactor[3], insideTessellationFactor;
+};
 
 template <class F> struct visible_function_table {
     F *operator[](uint) const;
@@ -268,6 +271,8 @@ struct render_command {
     template <class T> void set_fragment_buffer(T *, uint);
     void draw_primitives(primitive_type, uint, uint, uint, uint);
     template <class T> void draw_indexed_primitives(primitive_type, uint, T *, uint, uint, uint);
+    template <class T> void draw_patches(uint, uint, uint, const uint *, uint, uint, const T *, uint = 0);
+    template <class T> void draw_indexed_patches(uint, uint, uint, const uint *, const void *, uint, uint, const T *, uint = 0);
 };
 struct compute_pipeline_state {};
 struct compute_command {

@@ -32,6 +32,7 @@
     } while (0)
 
 using namespace adreno;
+using namespace std::string_literals;
 
 static Device *device;
 static std::string shaders;
@@ -232,16 +233,28 @@ static void destroy(const Picture &p) {
 
 // With a format for depth or stencil: tests and writes them, and draws to nothing else.
 static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
-                           VkFormat depth = VK_FORMAT_UNDEFINED, VkFormat stencil = VK_FORMAT_UNDEFINED) {
-    ShaderCode *stages[] = {loadShader(device, code("vertex")), loadShader(device, code(fragment))};
-    CHECK(stages[0] && stages[1]);
-    const ShaderLink links[] = {link(stages[0]), link(stages[1])};
-    const VkPipelineShaderStageCreateInfo infos[] = {
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = &links[0], .stage = VK_SHADER_STAGE_VERTEX_BIT, .pName = "main"},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = &links[1], .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main"}};
+                           VkFormat depth = VK_FORMAT_UNDEFINED, VkFormat stencil = VK_FORMAT_UNDEFINED, const char *patches = nullptr) {
+    std::vector<std::pair<VkShaderStageFlagBits, std::string>> names = {{VK_SHADER_STAGE_FRAGMENT_BIT, fragment}};
+    if (patches) names.insert(names.end(), {{VK_SHADER_STAGE_VERTEX_BIT, patches + " vertex"s},
+                                            {VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, patches + " control"s},
+                                            {VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, patches}});
+    else names.push_back({VK_SHADER_STAGE_VERTEX_BIT, "vertex"});
+    std::vector<ShaderCode *> stages;
+    std::vector<ShaderLink> links;
+    std::vector<VkPipelineShaderStageCreateInfo> infos;
+    links.reserve(names.size());
+    for (const auto &[stage, name] : names) {
+        stages.push_back(loadShader(device, code(name.c_str())));
+        CHECK(stages.back());
+        links.push_back(link(stages.back()));
+        infos.push_back({.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = &links.back(), .stage = stage, .pName = "main"});
+    }
+    const VkPipelineTessellationStateCreateInfo tessellation = {.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+                                                                .patchControlPoints = 1};
     const VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    const VkPipelineInputAssemblyStateCreateInfo assembly = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-                                                             .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    const VkPipelineInputAssemblyStateCreateInfo assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = patches ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     const VkPipelineViewportStateCreateInfo viewport = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1,
                                                         .scissorCount = 1};
     const VkPipelineRasterizationStateCreateInfo raster = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1};
@@ -268,14 +281,14 @@ static VkPipeline graphics(const char *fragment, bool blends = false, VkSampleCo
                                                      .stencilAttachmentFormat = stencil};
     const VkGraphicsPipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering, .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
-        .stageCount = 2, .pStages = infos, .pVertexInputState = &input, .pInputAssemblyState = &assembly, .pViewportState = &viewport,
+        .stageCount = uint32_t(infos.size()), .pStages = infos.data(), .pVertexInputState = &input, .pInputAssemblyState = &assembly,
+        .pTessellationState = &tessellation, .pViewportState = &viewport,
         .pRasterizationState = &raster, .pMultisampleState = &multisample, .pDepthStencilState = &tests, .pColorBlendState = &blend,
         .pDynamicState = &dynamic,
         .layout = device->layout};
     VkPipeline pipeline;
     CHECK(vkCreateGraphicsPipelines(device->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) == VK_SUCCESS);
-    freeShader(device, stages[0]);                     // the pipeline has its own reference
-    freeShader(device, stages[1]);
+    for (ShaderCode *stage : stages) freeShader(device, stage);            // the pipeline has its own reference
     return pipeline;
 }
 
@@ -508,11 +521,35 @@ static std::vector<DrawSeen> drawsOf(const fake::Job &job, uint32_t passes = CP_
     return draws;
 }
 
+// Whether draws are the same except for what a command has of its own: the topology, the size of a vertex buffer and more push constants.
+// Like an indirect draw it also drops the numbers that an earlier draw would have the vertex function told.
+// The autotuner counts the samples of some passes and not of others.
+static bool alike(DrawSeen a, DrawSeen b, bool indexed, uint32_t type) {
+    std::vector<uint32_t> own = {REG_A8XX_PC_RESTART_INDEX, REG_A8XX_SP_UPDATE_CNTL, REG_A6XX_RB_SAMPLE_COUNTER_CNTL};
+    for (uint32_t i = 4; i < shader::mostPushConstantBytes / 4; i++) own.push_back(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
+    for (uint32_t i = 0; i < 3; i++) own.insert(own.end(), {REG_A6XX_VFD_VERTEX_BUFFER_SIZE(i), REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(i)});
+    for (uint32_t at : own) {
+        a.registers.erase(at);
+        b.registers.erase(at);
+    }
+    if (indexed) b.registers[REG_A8XX_PC_CNTL] = b.registers[REG_A8XX_VPC_PC_CNTL] = 0;
+    const uint32_t kept = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK | (indexed ? 0 : CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK);
+    a.packet[0] = (a.packet[0] & ~kept) | (b.packet[0] & kept);
+    for (const auto &[at, value] : a.registers)
+        if (!b.registers.contains(at) || b.registers[at] != value)
+            fprintf(stderr, "draw of type %u: register %#x is %#x, not %#x\n", type, at, b.registers[at], value);
+    for (const auto &[at, value] : b.registers)
+        if (!a.registers.contains(at)) fprintf(stderr, "draw of type %u: register %#x is %#x, and not written by the other\n", type, at, value);
+    for (size_t i = 0; i < a.packet.size() && i < b.packet.size(); i++)
+        if (a.packet[i] != b.packet[i]) fprintf(stderr, "draw of type %u: word %zu is %#x, not %#x\n", type, i, b.packet[i], a.packet[i]);
+    return a == b;
+}
+
 static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const Picture target = picture(1024, 1024);
     VkPipeline pipeline = graphics("fragment0");
     const auto layoutWith = [](bool inheritsBuffers, bool setsStrides) {
-        return shader::DrawCommand::layout(6, true, inheritsBuffers, 3, 2, setsStrides);
+        return shader::DrawCommand::layout(6, true, inheritsBuffers, 3, 2, setsStrides, false);
     };
     const shader::Commands commandsOf = layoutWith(false, false), withStrides = layoutWith(false, true), inheriting = layoutWith(true, true);
     CHECK(commandsOf.stride == 192 && withStrides.stride == 216 && inheriting.stride == 88 && !inheriting.work);
@@ -559,25 +596,6 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
             }
             setDraw(layout, command, wanted[i]);
         }
-    };
-    // Except for what a command has of its own, which is looked at below: the topology, the size of a vertex buffer and more push constants.
-    // Like an indirect draw it also drops the numbers that an earlier draw would have the vertex function told.
-    const auto alike = [&](DrawSeen a, DrawSeen b, bool indexed, uint32_t type) {
-        std::vector<uint32_t> own = {REG_A8XX_PC_RESTART_INDEX, REG_A8XX_SP_UPDATE_CNTL};
-        for (uint32_t i = 4; i < 10; i++) own.push_back(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
-        for (uint32_t i = 0; i < 3; i++) own.insert(own.end(), {REG_A6XX_VFD_VERTEX_BUFFER_SIZE(i), REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(i)});
-        for (uint32_t at : own) {
-            a.registers.erase(at);
-            b.registers.erase(at);
-        }
-        if (indexed) b.registers[REG_A8XX_PC_CNTL] = b.registers[REG_A8XX_VPC_PC_CNTL] = 0;
-        const uint32_t kept = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK | (indexed ? 0 : CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK);
-        a.packet[0] = (a.packet[0] & ~kept) | (b.packet[0] & kept);
-        for (const auto &[at, value] : a.registers)
-            if (!b.registers.contains(at) || b.registers[at] != value) fprintf(stderr, "draw of type %u: register %#x is %#x, not %#x\n", type, at, b.registers[at], value);
-        for (size_t i = 0; i < a.packet.size() && i < b.packet.size(); i++)
-            if (a.packet[i] != b.packet[i]) fprintf(stderr, "draw of type %u: word %zu is %#x, not %#x\n", type, i, b.packet[i], a.packet[i]);
-        return a == b;
     };
     for (const auto &layout : {commandsOf, withStrides, inheriting}) {
         fill(layout);
@@ -634,6 +652,63 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     destroy(target);
 }
 
+// Patches are drawn as the bound pipeline has them, of triangles or of quads, and with a pipeline of neither not at all.
+static void patchesFromMemoryAreLikeOthers(Queue *queue) {
+    const Picture target = picture(256, 256);
+    const auto withPatches = [](const char *domain) {
+        return graphics("fragment0", false, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, domain);
+    };
+    VkPipeline pipelines[] = {graphics("fragment0"), withPatches("triangles"), withPatches("quads")};
+    const shader::Commands layout = shader::DrawCommand::layout(2, true, true, 0, 0, false, true);
+    CHECK(layout.stride == 272 && layout.workWords == 66 && layout.patches);
+    const Allocation memory = allocation(4096, Storage::Shared, 256), indices = allocation(256);
+    const CommandDraw wanted[] = {{.count = 5, .instances = 2, .baseVertex = 7, .baseInstance = 3},
+                                  {.count = 9, .instances = 1, .baseInstance = 1, .indexBytes = 4, .indices = indices.address + 64}};
+    const shader::PatchConstants constants[] = {{0x123456780, 0, 24}, {0x223456780, 0x323456780, 0}};
+    clear(layout, memory.contents, memory.address);
+    for (uint32_t i = 0; i < 2; i++)
+        setPatches(layout, static_cast<char *>(memory.contents) + sizeof layout + i * layout.stride, wanted[i], constants[i]);
+    for (VkPipeline pipeline : pipelines) {
+        const bool patched = pipeline != pipelines[0];
+        const auto pass = [&](bool fromMemory) {
+            VkCommandBuffer buffer = commands();
+            beginPass(buffer, target, {{0, 0}, {256, 256}});
+            draw(buffer, pipelines[0], {256, 256});
+            vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            if (patched) vkCmdSetPrimitiveTopology(buffer, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST);
+            if (fromMemory) {
+                expectPatches(buffer);
+                adreno::draw(buffer, {memory.address, layout.stride, 0, 2});
+            } else if (patched) {
+                vkCmdDraw(buffer, wanted[0].count, wanted[0].instances, wanted[0].baseVertex, wanted[0].baseInstance);
+                bindIndices(buffer, {wanted[1].indices, wanted[1].count * 4}, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(buffer, wanted[1].count, wanted[1].instances, 0, 0, wanted[1].baseInstance);
+            }
+            draw(buffer, pipelines[0], {256, 256});
+            vkCmdEndRendering(buffer);
+            CHECK(run(queue, buffer));
+            std::vector<DrawSeen> seen = drawsOf(fake::jobs.back());
+            recycle(device, buffer);
+            return seen;
+        };
+        const std::vector<DrawSeen> plain = pass(false), seen = pass(true);
+        const size_t each = patched ? 4 : 2;
+        CHECK(plain.size() == seen.size() && plain.size() % each == 0 && plain.size());
+        for (size_t i = 0; i < seen.size(); i++) {
+            const size_t n = i % each;
+            CHECK(alike(plain[i], seen[i], n == 2, 5));
+            CHECK(!((plain[i].packet[0] ^ seen[i].packet[0]) & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK));
+            if (!patched || !n || n == 3) continue;
+            uint32_t given[sizeof(shader::PatchConstants) / 4], at = REG_A8XX_SP_SHARED_CONSTANT_GFX(shader::patchOffset / 4);
+            for (uint32_t &word : given) word = seen[i].registers.at(at++);
+            CHECK(!memcmp(given, &constants[n - 1], sizeof given));
+        }
+    }
+    for (const Allocation &each : {memory, indices}) free(device, each);
+    for (VkPipeline pipeline : pipelines) vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
 // Commands bring pipelines, in any order and more than once, with one bound that is none of theirs; and the encoder's comes back after them.
 static void commandsBringPipelines(Queue *queue) {
     const Picture target = picture(256, 256);
@@ -649,7 +724,7 @@ static void commandsBringPipelines(Queue *queue) {
         CHECK(makeRenderPipeline(device, {pipelines[i], vertexRecord, record, strides[i], i ? 7u : 5u, false}, &chosen[i]));
     }
 
-    const shader::Commands layout = shader::DrawCommand::layout(6, false, true, 0, 0, false);
+    const shader::Commands layout = shader::DrawCommand::layout(6, false, true, 0, 0, false, false);
     CHECK(layout.stride == 120 && !layout.work && layout.draw == 32 && layout.workWords == 28);
     const Allocation memory = allocation(4096, Storage::Shared, 256);
     clear(layout, memory.contents, memory.address);
@@ -1895,6 +1970,7 @@ int main(int, char **arguments) {
     aPoolIsAsLongAsItsSlotsLieApart(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
+    patchesFromMemoryAreLikeOthers(queue);
     commandsBringPipelines(queue);
     primitivesAreTheHardwares(queue);
     aSecondaryMapsAttachments(queue);

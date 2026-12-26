@@ -46,13 +46,15 @@ uint64_t tensorBytes(unsigned rank);                   // of the description of 
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
 
 nir_def *pushConstant(nir_builder *, uint32_t offset, unsigned words);
+// The first vertex or instance, with what a command adds to it from that push constant.
+nir_def *addPushed(nir_builder *, const shader::CompileKey &, nir_def *base, uint32_t offset);
 nir_def *loadPushed(nir_builder *, uint32_t constant, uint32_t offset, unsigned words);       // of memory whose address is that push constant
 
 nir_def *loadInstance(nir_builder *, nir_def *base);   // Metal's instance_id, which counts from the base instance
 
 // What precedes a post-tessellation vertex function, in tessellation.cpp: Vulkan's vertex and control stages. They hand it the patch
 // and the instance it belongs to at patchLocation.
-std::vector<nir_shader *> patchStages(const shader::Tessellation &, const shader::Arguments &, const nir_shader_compiler_options *);
+std::vector<nir_shader *> patchStages(const shader::CompileKey &, const shader::Arguments &, const nir_shader_compiler_options *);
 constexpr unsigned patchLocation = VARYING_SLOT_PATCH0;
 
 void placeRayQueries(nir_shader *, nir_function_impl *, unsigned count, unsigned levels);
@@ -182,7 +184,6 @@ private:
     Value slots(const Input &, llvm::Type *, unsigned index);
     nir_def *boundMemory(unsigned index);
     void readCommandGrids();
-    nir_def *added(nir_def *base, uint32_t offset);    // what a command adds to a first vertex or instance, from that push constant
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_variable *inputVariable(unsigned location, bool isFloat, unsigned components, const Item *);

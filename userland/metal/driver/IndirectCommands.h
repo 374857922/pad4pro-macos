@@ -23,8 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
                                 options:(MTLResourceOptions)options;
 - (uint64_t)addressOfCommand:(NSUInteger)index;
 - (bool)mayHaveChosenPipelines;                       // by a shader
-// Calls DRAW for each part of RANGE whose draws have one PIPELINE, null for the encoder's; false when they cannot be executed. With ANY
-// they all bring their pipelines, and it is called for the whole range with that.
+// Calls DRAW for each part of RANGE whose draws have one PIPELINE, null for the encoder's; false when they cannot be executed. ANY stands
+// for whichever pipelines the draws of a part bring themselves; without it none do.
 - (bool)forEachPartOf:(NSRange)range any:(nullable AdrenoRenderPipeline *)any
                  draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *_Nullable pipeline, NSRange part))draw;
 - (bool)dispatches:(NSRange)range;                     // whether they can be executed, as dispatches

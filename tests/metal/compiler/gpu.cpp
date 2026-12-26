@@ -272,7 +272,7 @@ VkPipelineShaderStageCreateInfo stageInfo(nir_shader *nir, VkShaderStageFlagBits
     return {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = chain, .stage = stage, .pName = "main"};
 }
 
-void begin(VkPipelineBindPoint point, VkPipeline pipeline, const uint64_t constants[6]) {
+void begin(VkPipelineBindPoint point, VkPipeline pipeline, const uint64_t constants[8]) {
     VkCommandBufferBeginInfo info{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     CHECK(BeginCommandBuffer(commands, &info));
     vk.CmdBindPipeline(commands, point, pipeline);
@@ -432,7 +432,7 @@ EXPORT void gpu_sampler(uint32_t slot, const shader::SamplerState *s) {
     describe(0, Sampler, slot, kinds[Sampler], &image);
 }
 
-EXPORT void gpu_dispatch(const void *nir, size_t size, const uint64_t constants[6], const uint32_t threads[3],
+EXPORT void gpu_dispatch(const void *nir, size_t size, const uint64_t constants[8], const uint32_t threads[3],
                          const uint32_t groups[3], uint32_t threadgroupBytes, uint32_t simdgroup) {
     nir_shader *s = load(nir, size, simdgroup).at(0);
     if (s->info.workgroup_size_variable)
@@ -457,7 +457,7 @@ EXPORT void gpu_dispatch(const void *nir, size_t size, const uint64_t constants[
 
 // What a draw needs beyond its shaders. Attachments keep what they hold; attribute n is read at offsets[n] of each vertex's data.
 struct Draw {
-    uint64_t constants[6];                             // the push constants
+    uint64_t constants[8];                             // the push constants
     uint32_t vertices, instances, topology;            // VkPrimitiveTopology
     uint32_t width, height, layers, samples;
     int32_t colours[attachments], depth;               // texture slots, or -1

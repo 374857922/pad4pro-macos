@@ -41,7 +41,7 @@ class CompiledStage(c.Structure):
 
 
 class Draw(c.Structure):
-    _fields_ = [('constants', c.c_uint64 * 6), ('vertices', c.c_uint32), ('instances', c.c_uint32), ('topology', c.c_uint32),
+    _fields_ = [('constants', c.c_uint64 * 8), ('vertices', c.c_uint32), ('instances', c.c_uint32), ('topology', c.c_uint32),
                 ('width', c.c_uint32), ('height', c.c_uint32), ('layers', c.c_uint32), ('samples', c.c_uint32),
                 ('colours', c.c_int32 * 8), ('depth', c.c_int32), ('depthCompare', c.c_uint32), ('attributes', c.c_uint32), ('stride', c.c_uint32),
                 ('formats', c.c_uint32 * 31), ('offsets', c.c_uint32 * 31), ('vertexData', c.c_void_p), ('vertexBytes', c.c_uint64),
@@ -91,7 +91,7 @@ def gpu():
         _gpu.gpu_texel_buffer.argtypes = [c.c_uint32, c.c_uint32, c.c_char_p, c.c_uint64, c.POINTER(c.c_void_p)]
         _gpu.gpu_sampler.argtypes = [c.c_uint32, c.POINTER(SamplerState)]
         _gpu.gpu_copy.argtypes = [c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p, c.c_bool]
-        _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64 * 6, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32, c.c_uint32]
+        _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64 * 8, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32, c.c_uint32]
         _gpu.gpu_draw.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(Draw)]
         _gpu.gpu_texture(0, 1, 1, 37, 1, 1, 1, 1, 1, 1, 4)                   # what slot zero reads as, a texture nobody bound: zeroes
         _gpu.gpu_copy(0, 0, 0, bytes(4), False)
@@ -200,4 +200,4 @@ def dispatch(nir, header, arguments, groups, threads, simdgroup=4, more=()):
     memory, threadgroup_bytes = arguments
     three = c.c_uint32 * 3
     size = [header.threads[i] or threads[i] for i in range(3)] if header else threads
-    gpu().gpu_dispatch(nir, len(nir), (c.c_uint64 * 6)(memory.address, *more), three(*size), three(*groups), threadgroup_bytes, simdgroup)
+    gpu().gpu_dispatch(nir, len(nir), (c.c_uint64 * 8)(memory.address, *more), three(*size), three(*groups), threadgroup_bytes, simdgroup)

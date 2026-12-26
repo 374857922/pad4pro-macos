@@ -111,7 +111,7 @@ Translation Translator::run() {
     nir_goto(&b, impl->end_block);
     finish();
     Translation translation;
-    if (key.tessellation.vertices) translation.stages = patchStages(key.tessellation, stage.arguments, shader->options);
+    if (key.tessellation.vertices) translation.stages = patchStages(key, stage.arguments, shader->options);
     const auto *options = shader->options;
     translation.stages.push_back(std::exchange(shader, nullptr));
     if (isMesh) translation.vertices = meshVertices(options);

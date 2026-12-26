@@ -71,16 +71,22 @@ class Target:
 
 
 def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0,
-         positions=(0x88,) * 8):
+         positions=(0x88,) * 8, pushed=None):
+    """pushed: the push constants of a command, behind those that lead to the buffers of the functions."""
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
-    shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes)
-    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings)
+    commanded = pushed is not None
+    shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes, takes_commands=commanded)
+    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings,
+                                            takes_commands=commanded)
     records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers, positions=positions)[0]]
     d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
         d.colours[i] = targets[i].slot if i < len(targets) else -1
     d.constants[0], d.constants[1] = records[0].address, records[1].address
+    if commanded:
+        table = lab.Buffer(b''.join(struct.pack('<2Q', (buffers or {}).get(n, 0), 0) for n in range(31)))
+        d.constants[2:] = [table.address] * 2 + [*struct.unpack('<4Q', pushed)]
     index = struct.pack(f'<{len(indices)}I', *indices) if indices else None
     d.indices = lab.c.cast(lab.c.c_char_p(index), lab.c.c_void_p)
     lab.gpu().gpu_draw(vertex_nir, len(vertex_nir), shade_nir, len(shade_nir), d)
@@ -993,13 +999,18 @@ POW2, INTEGER, ODD, EVEN = range(4)
 
 
 class Patches(unittest.TestCase):
-    def draw(self, factors, partition=INTEGER, vertices=4, clockwise=1, scale=1.0, most=16.0, patches=1, instances=1, instance_bytes=0, indices=None, points=None):
-        """factors: one tuple per patch; points: control point indices, the first of a patch standing for its number. Returns the pixels and the marked places."""
+    def draw(self, factors, partition=INTEGER, vertices=4, clockwise=1, scale=1.0, most=16.0, patches=1, instances=1, instance_bytes=0, indices=None, points=None,
+             commanded=False):
+        """factors: one tuple per patch; points: control point indices, the first of a patch standing for its number; commanded: with what a
+        command pushes. Returns the pixels and the marked places."""
         marks, target = lab.Buffer(bytes(4 * 65 * 65)), Target(lab.Heap())
         size = 2 * len(factors[0])
         memory = lab.Buffer(b''.join(struct.pack(f'<{len(f)}e', *f) for f in factors))
         listed = lab.Buffer(struct.pack(f'<{len(points or [0])}H', *(points or [0])))
-        header = struct.pack('<QIIffQ', memory.address, instance_bytes, size, scale, most, listed.address)
+        header, pushed = struct.pack('<QIIffQ', memory.address, instance_bytes, size, scale, most, listed.address), None
+        if commanded:
+            header = struct.pack('<QIIffQ', 0, 0xffffffff if instance_bytes else 0, size, scale, most, 0)
+            pushed = struct.pack('<2I2Q2I', 0, 0, memory.address, listed.address, instance_bytes or 1000, 0)
         source = PATCH.format(domain='<3 x float>' if vertices == 3 else '<2 x float>', name='triangle' if vertices == 3 else 'quad')
         if points:
             source = source.replace('i32 %patch,', 'i32 %number,').replace('ptr addrspace(1) %marks) {', """ptr addrspace(1) %marks, ptr addrspace(1) %points) {
@@ -1007,7 +1018,7 @@ class Patches(unittest.TestCase):
 %place = getelementptr i16, ptr addrspace(1) %points, i32 %first
 %point = load i16, ptr addrspace(1) %place
 %patch = zext i16 %point to i32""").replace('!"air.read_write"}', '!"air.read_write"}, !{i32 4, !"air.control_point_index_buffer"}')
-        draw(source, TAGGED, [target], patches, instances, (vertices, partition, clockwise, 0), {1: marks.address}, header, indices)
+        draw(source, TAGGED, [target], patches, instances, (vertices, partition, clockwise, 0), {1: marks.address}, header, indices, pushed=pushed)
         cells = struct.unpack(f'<{65 * 65}I', marks.bytes())
         return target.pixels(), {(n % 65, n // 65) for n, marked in enumerate(cells) if marked}
 
@@ -1040,16 +1051,18 @@ class Patches(unittest.TestCase):
     def test_patches_and_instances_have_their_own_factors_and_numbers(self):
         two, none = (2.0,) * 6, (0.0,) * 6
         row = lambda pixels: [p[0] if p[3] else None for p in pixels[:SIZE]]
-        pixels, _ = self.draw([two, none, two, two], patches=4)
-        self.assertEqual([0.0] * 4 + [None] * 4 + [2.0] * 4 + [3.0] * 4, row(pixels))
-        pixels, _ = self.draw([none, two, two, none], patches=2, instances=2, instance_bytes=24)
-        self.assertEqual([10.0] * 4 + [1.0] * 4 + [None] * 8, row(pixels))
-        pixels, _ = self.draw([two, none, two, two], patches=2, indices=[3, 1])
-        self.assertEqual([None] * 12 + [3.0] * 4, row(pixels))
+        for commanded in (False, True):
+            pixels, _ = self.draw([two, none, two, two], patches=4, commanded=commanded)
+            self.assertEqual([0.0] * 4 + [None] * 4 + [2.0] * 4 + [3.0] * 4, row(pixels))
+            pixels, _ = self.draw([none, two, two, none], patches=2, instances=2, instance_bytes=24, commanded=commanded)
+            self.assertEqual([10.0] * 4 + [1.0] * 4 + [None] * 8, row(pixels))
+            pixels, _ = self.draw([two, none, two, two], patches=2, indices=[3, 1], commanded=commanded)
+            self.assertEqual([None] * 12 + [3.0] * 4, row(pixels))
 
     def test_the_function_reads_the_indices_of_control_points(self):
-        pixels, _ = self.draw([(2.0,) * 6] * 2, patches=2, points=[3, 0, 0, 0, 1, 0, 0, 0])
-        self.assertEqual([None] * 4 + [1.0] * 4 + [None] * 4 + [3.0] * 4, [p[0] if p[3] else None for p in pixels[:SIZE]])
+        for commanded in (False, True):
+            pixels, _ = self.draw([(2.0,) * 6] * 2, patches=2, points=[3, 0, 0, 0, 1, 0, 0, 0], commanded=commanded)
+            self.assertEqual([None] * 4 + [1.0] * 4 + [None] * 4 + [3.0] * 4, [p[0] if p[3] else None for p in pixels[:SIZE]])
 
     def test_winding(self):
         for vertices in (3, 4):

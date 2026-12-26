@@ -192,7 +192,9 @@ nir_def *Translator::boundMemory(unsigned index) {
     return start;
 }
 
-nir_def *Translator::added(nir_def *base, uint32_t offset) { return key.takesCommands ? nir_iadd(&b, base, pushConstant(&b, offset, 1)) : base; }
+nir_def *addPushed(nir_builder *b, const shader::CompileKey &key, nir_def *base, uint32_t offset) {
+    return key.takesCommands ? nir_iadd(b, base, pushConstant(b, offset, 1)) : base;
+}
 
 nir_def *loadInstance(nir_builder *b, nir_def *base) {
     nir_def *instance = nir_load_instance_id(b);
@@ -367,8 +369,8 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         if (is("instance_id")) return patchInput(1);
     } else if (entry.stage == shader::Stage::Vertex) {
         if (is("vertex_id")) return nir_load_vertex_id(&b);
-        if (is("base_vertex")) return added(nir_load_base_vertex(&b), shader::baseVertexOffset);
-        nir_def *baseInstance = added(nir_load_base_instance(&b), shader::baseInstanceOffset);
+        if (is("base_vertex")) return addPushed(&b, key, nir_load_base_vertex(&b), shader::baseVertexOffset);
+        nir_def *baseInstance = addPushed(&b, key, nir_load_base_instance(&b), shader::baseInstanceOffset);
         if (is("base_instance")) return baseInstance;
         if (is("instance_id")) return loadInstance(&b, baseInstance);
     } else if (entry.stage == shader::Stage::Fragment) {
@@ -565,8 +567,11 @@ Value Translator::argument(const Input &input) {
     if (kind == "mesh" || kind == "mesh_grid_properties") return zero(t);            // only names what the function sets
     if (kind == "render_target") return {attachment(input.integer(0), t)};
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
-    if (kind == "control_point_index_buffer" && key.tessellation.vertices)
-        return {nir_pack_64_2x32(&b, recordWords(stage.arguments.drawOffset() + offsetof(shader::TessellationFactors, controlPointIndices), 2))};
+    if (kind == "control_point_index_buffer" && key.tessellation.vertices) {
+        const uint32_t pushed = shader::patchOffset + offsetof(shader::PatchConstants, controlPointIndices);
+        const uint32_t recorded = stage.arguments.drawOffset() + offsetof(shader::TessellationFactors, controlPointIndices);
+        return {nir_pack_64_2x32(&b, key.takesCommands ? pushConstant(&b, pushed, 2) : recordWords(recorded, 2))};
+    }
     if (kind == "stage_in" || kind == "patch_input" || kind == "patch_control_point_input")
         throw Refusal("The stage_in arguments of kernels and patches have to be turned into buffer reads first");
     if (nir_def *value = t->isIntOrIntVectorTy() || t->isFPOrFPVectorTy() ? systemValue(kind) : nullptr) return {fit(value, t)};

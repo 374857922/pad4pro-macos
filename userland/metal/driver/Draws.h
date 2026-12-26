@@ -75,6 +75,7 @@ private:
     void applyScissors();
     void endQuery();
     void bindVertexBuffers(const VertexBuffers &wanted);
+    void push(uint32_t offset, const auto &constants);
     void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *_Nullable draw);
     bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology, bool meshed = false);

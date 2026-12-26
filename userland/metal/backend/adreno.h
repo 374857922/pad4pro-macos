@@ -120,7 +120,7 @@ void waitForTimestamps(VkCommandBuffer);               // before commands that r
 // ---- commands in memory, see shader::Commands
 
 struct CommandDraw {
-    uint32_t type;                                     // MTLPrimitiveType
+    uint32_t type;                                     // MTLPrimitiveType, but for patches
     uint32_t count, instances, baseVertex, baseInstance;           // without indices the base is the first vertex
     uint32_t indexBytes;                               // two, four, or none for no indices
     uint64_t indices;
@@ -133,6 +133,7 @@ void clearWork(const shader::Commands &, uint32_t *words);              // the w
 void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address, uint32_t third = 0);
 void setVertexBuffer(const shader::Commands &, void *command, uint32_t index, uint64_t address, uint64_t stride);
 void setDraw(const shader::Commands &, void *command, const CommandDraw &);
+void setPatches(const shader::Commands &, void *command, const CommandDraw &, const shader::PatchConstants &);
 void setPipeline(const shader::Commands &, void *command, const shader::RenderPipeline *);              // or null, for none
 bool hasPipeline(const shader::Commands &, const void *command);
 void setPipeline(shader::DispatchCommand &, const shader::KernelPipeline &);
@@ -155,6 +156,8 @@ struct ChosenPipeline {
 bool makeRenderPipeline(Device *, const ChosenPipeline &, Allocation *memory);
 // The next draws of commands bring their pipelines. The one that is bound counts for no more than its samples, and is bound no longer.
 void expectPipelines(VkCommandBuffer);
+// The next commands may draw patches, with the pipeline that is bound.
+void expectPatches(VkCommandBuffer);
 
 // Runs the commands of the shader::Commands at COMMANDS, with what is bound. The GPU reads them when it gets there, as it does the arguments
 // of an indirect draw. PIPELINE is what dispatches inherit, or null. The command buffer has another compute pipeline afterwards.

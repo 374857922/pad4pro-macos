@@ -472,6 +472,166 @@ fragment float4 plain(Out in [[stage_in]]) { return in.color; }
     }
 }
 
+CASE("indirect-commands.patches") {
+    // A command for each row but the last, which the encoder draws behind them. They are of five kinds: quads, triangles that an index buffer
+    // names, quads whose corners are indexed, quads whose factors differ by instance, and vertices in place of patches set before.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Commands { command_buffer list; };
+kernel void run(device Commands &commands [[buffer(0)]], device uint2 *where [[buffer(1)]], device float2 *corners [[buffer(2)]],
+                device uint *names [[buffer(3)]], device ushort *points [[buffer(4)]], device half *factors [[buffer(5)]],
+                constant uint *kinds [[buffer(6)]], uint row [[thread_position_in_grid]]) {
+    render_command command(commands.list, row);
+    command.set_vertex_buffer(where + row, 0);
+    command.set_vertex_buffer(corners, 1);
+    const device MTLQuadTessellationFactorsHalf *quads = (const device MTLQuadTessellationFactorsHalf *)factors;
+    const device uint *unnamed = nullptr;
+    switch (kinds[row]) {
+    case 1:
+        command.draw_patches(1, 1, 10, names + 1, 1, row, (const device MTLTriangleTessellationFactorsHalf *)(factors + 48));
+        break;
+    case 2: command.draw_indexed_patches(4, 0, 2, unnamed, points + 1, 1, row, quads); break;
+    case 3: command.draw_patches(1, 0, 4, unnamed, 2, 0, (const device MTLQuadTessellationFactorsHalf *)(factors + 112), 48); break;
+    default: command.draw_patches(1, 1, 6, unnamed, 1, row, quads);
+    }
+    if (kinds[row] == 4) command.draw_primitives(primitive_type::triangle_strip, 0, 4, 1, row);
+}
+struct Out {
+    float4 position [[position]];
+    float4 color [[flat]];
+};
+// WHERE is the row, and how many columns an instance has.
+[[patch(quad, 1)]] vertex Out quads(float2 at [[position_in_patch]], uint n [[patch_id]], uint instance [[instance_id]],
+                                    constant uint2 &where [[buffer(0)]]) {
+    return {place(float2(n + where.y * instance, where.x) + at, 8), float4(n, instance, where.x, 1)};
+}
+[[patch(triangle, 1)]] vertex Out triangles(float3 at [[position_in_patch]], uint n [[patch_id]], uint instance [[instance_id]],
+                                            constant uint2 &where [[buffer(0)]]) {
+    return {place(float2(n / 2, where.x) + (n % 2 ? 1 - at.xy : at.xy), 8), float4(n / 2, instance, where.x, 1)};
+}
+struct Corner { float2 place [[attribute(0)]]; };
+struct Patch { patch_control_point<Corner> corners; };
+[[patch(quad, 4)]] vertex Out cornered(Patch in [[stage_in]], float2 at [[position_in_patch]], uint n [[patch_id]],
+                                       uint instance [[instance_id]], constant uint2 &where [[buffer(0)]]) {
+    const float2 top = mix(in.corners[0].place, in.corners[1].place, at.x), bottom = mix(in.corners[3].place, in.corners[2].place, at.x);
+    return {place(mix(top, bottom, at.y) + float2(0, where.x), 8), float4(n, instance, where.x, 1)};
+}
+vertex Out plain(uint id [[vertex_id]], uint instance [[instance_id]], constant uint2 &where [[buffer(0)]]) {
+    return {place(float2(id % 2 * 8, where.x + id / 2), 8), float4(50, instance, where.x, 1)};
+}
+fragment float4 f(Out in [[stage_in]]) { return in.color; }
+)metal");
+    const auto make = [&](NSString *vertices, bool cornered = false, bool perInstance = false) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.vertexFunction = function(functions, vertices);
+        descriptor.supportIndirectCommandBuffers = YES;
+        descriptor.tessellationPartitionMode = MTLTessellationPartitionModeInteger;
+        descriptor.tessellationFactorStepFunction =
+            perInstance ? MTLTessellationFactorStepFunctionPerPatchAndPerInstance : MTLTessellationFactorStepFunctionPerPatch;
+        if (cornered) {
+            descriptor.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeUInt16;
+            MTLVertexDescriptor *input = [MTLVertexDescriptor vertexDescriptor];
+            input.attributes[0].format = MTLVertexFormatFloat2;
+            input.attributes[0].bufferIndex = 1;
+            input.layouts[1].stride = 8;
+            input.layouts[1].stepFunction = MTLVertexStepFunctionPerPatchControlPoint;
+            descriptor.vertexDescriptor = input;           // which copies it
+        }
+        return pipeline(descriptor);
+    };
+    enum { Quads, Triangles, Cornered, PerInstance, Plain };
+    const std::vector<id<MTLRenderPipelineState>> pipelines = {make(@"quads"), make(@"triangles"), make(@"cornered", true),
+                                                               make(@"quads", false, true), make(@"plain")};
+    require(pipelines[Plain].gpuResourceID._impl, @"a pipeline without an ID");         // a shader could choose it, but none of patches
+
+    // An edge factor of zero leaves out the third quad, the triangles of the third tile, and a quad of either instance.
+    std::vector<__fp16> halves;
+    for (int n = 0; n < 8; n++) halves.insert(halves.end(), {2, 3, __fp16(n == 3 ? 0 : 1), 2, 2, 1});
+    for (int n = 0; n < 16; n++) halves.insert(halves.end(), {1, __fp16(n / 2 == 3 ? 0 : 2), 3, 2});
+    for (int n = 0; n < 8; n++) halves.insert(halves.end(), {__fp16(n == 1 || n == 6 ? 0 : 3), 1, 2, 1, 1, 3});
+    constexpr NSUInteger triangleFactors = 8 * 12, instanceFactors = triangleFactors + 16 * 8;
+    id<MTLBuffer> factors = buffer(halves), names = buffer(std::vector<uint32_t>{9, 9, 0, 1, 4, 5, 10, 11, 6, 7, 14, 15});
+    id<MTLBuffer> corners = buffer(std::vector<Float2>{{5, 1}, {8, 1}, {8, 0}, {5, 0}, {1, 1}, {3, 1}, {3, 0}, {1, 0}});
+    id<MTLBuffer> points = buffer(std::vector<uint16_t>{9, 7, 6, 5, 4, 3, 2, 1, 0});
+
+    const struct { bool byShader, inherits; std::vector<uint32_t> kinds; } ways[] = {
+        {false, false, {Quads, Triangles, Cornered, PerInstance, Triangles, Quads, Plain}},
+        {true, false, {Quads, Triangles, Cornered, PerInstance, Triangles, Quads, Plain}},
+        {false, true, std::vector<uint32_t>(7, Triangles)},
+        {true, true, std::vector<uint32_t>(7, Quads)},
+        {true, true, std::vector<uint32_t>(7, Cornered)},
+    };
+    for (const auto &way : ways) {
+        std::vector<uint32_t> rows;
+        for (uint32_t row = 0; row < 8; row++) rows.insert(rows.end(), {row, row < 7 && way.kinds[row] == PerInstance ? 4u : 0u});
+        id<MTLBuffer> where = buffer(rows);
+        constexpr auto types = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawPatches | MTLIndirectCommandTypeDrawIndexedPatches;
+        id<MTLIndirectCommandBuffer> commands = commandBuffer(types, 7, way.inherits, MTLStorageModeShared);
+        for (NSUInteger row = 0; row < 7; row++) {
+            id<MTLIndirectRenderCommand> command = [commands indirectRenderCommandAtIndex:row];
+            const uint32_t kind = way.kinds[row];
+            if (!way.inherits) [command setRenderPipelineState:pipelines[kind]];
+            if (way.byShader) continue;
+            [command setVertexBuffer:where offset:8 * row atIndex:0];
+            [command setVertexBuffer:corners offset:0 atIndex:1];
+            if (kind == Triangles)
+                [command drawPatches:1 patchStart:1 patchCount:10 patchIndexBuffer:names patchIndexBufferOffset:4 instanceCount:1 baseInstance:row
+                    tessellationFactorBuffer:factors tessellationFactorBufferOffset:triangleFactors tessellationFactorBufferInstanceStride:0];
+            else if (kind == Cornered)
+                [command drawIndexedPatches:4 patchStart:0 patchCount:2 patchIndexBuffer:nil patchIndexBufferOffset:0
+                    controlPointIndexBuffer:points controlPointIndexBufferOffset:2 instanceCount:1 baseInstance:row
+                    tessellationFactorBuffer:factors tessellationFactorBufferOffset:0 tessellationFactorBufferInstanceStride:0];
+            else if (kind == PerInstance)
+                [command drawPatches:1 patchStart:0 patchCount:4 patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:2 baseInstance:0
+                    tessellationFactorBuffer:factors tessellationFactorBufferOffset:instanceFactors tessellationFactorBufferInstanceStride:48];
+            else
+                [command drawPatches:1 patchStart:1 patchCount:6 patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:row
+                    tessellationFactorBuffer:factors tessellationFactorBufferOffset:0 tessellationFactorBufferInstanceStride:0];
+            if (kind == Plain)
+                [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:row];
+        }
+        id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+        id<MTLBuffer> table = buffer(arguments.encodedLength), kinds = buffer(way.kinds);
+        [arguments setArgumentBuffer:table offset:0];
+        [arguments setIndirectCommandBuffer:commands atIndex:0];
+        id<MTLTexture> image = target(64, 64);
+        submit(^(id<MTLCommandBuffer> work) {
+            if (way.byShader) {
+                id<MTLComputeCommandEncoder> encoding = [work computeCommandEncoder];
+                [encoding setComputePipelineState:kernel(functions)];
+                id<MTLBuffer> bound[] = {table, where, corners, names, points, factors, kinds};
+                const NSUInteger offsets[7] = {};
+                [encoding setBuffers:bound offsets:offsets withRange:NSMakeRange(0, 7)];
+                [encoding useResource:commands usage:MTLResourceUsageWrite];
+                [encoding dispatchThreads:MTLSizeMake(7, 1, 1) threadsPerThreadgroup:MTLSizeMake(7, 1, 1)];
+                [encoding endEncoding];
+            }
+            id<MTLRenderCommandEncoder> encoder = [work renderCommandEncoderWithDescriptor:passTo(image)];
+            id<MTLResource> used[] = {where, corners, names, points, factors};
+            [encoder useResources:used count:5 usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+            if (way.inherits) [encoder setRenderPipelineState:pipelines[way.kinds[0]]];
+            [encoder executeCommandsInBuffer:commands withRange:NSMakeRange(0, 7)];
+            [encoder setRenderPipelineState:pipelines[Quads]];
+            [encoder setVertexBuffer:where offset:7 * 8 atIndex:0];
+            [encoder setTessellationFactorBuffer:factors offset:0 instanceStride:0];
+            [encoder drawPatches:1 patchStart:1 patchCount:6 patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:7];
+            [encoder endEncoding];
+        });
+        const std::vector<uint32_t> &wanted = way.kinds;
+        expectPixels(image, [NSString stringWithFormat:@"%@ commands with %@ pipeline", way.byShader ? @"a kernel's" : @"the CPU's",
+                                                       way.inherits ? @"the encoder's" : @"their own"], ^Color(int x, int y) {
+            const int column = x / 8, row = y / 8;
+            const Color own = {float(column), float(row), float(row), 1};
+            switch (row < 7 ? wanted[size_t(row)] : Quads) {
+            case Triangles: return column == 0 || column == 2 || column == 5 || column == 7 ? own : Color{};
+            case Cornered: return column == 0 || column == 3 || column == 4 ? Color{} : Color{column > 4 ? 1.f : 0, float(row), float(row), 1};
+            case PerInstance: return column == 1 || column == 6 ? Color{} : Color{float(column % 4), float(column / 4), float(row), 1};
+            case Plain: return {50, float(row), float(row), 1};
+            default: return column >= 1 && column <= 6 && column != 3 ? own : Color{};
+            }
+        });
+    }
+}
+
 CASE("indirect-commands.dispatches") {
     // A chain of dispatches in which each needs the one before it, kept in order by barriers in the commands.
     MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];

@@ -764,6 +764,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"reset_render_command", resetDraw}, {"set_pipeline_state_render_command", setDrawPipeline},
         {"set_vertex_buffer_render_command", setCommandVertexBuffer}, {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
         {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},
+        {"draw_patches_render_command", drawPatchesFromCommand}, {"draw_indexed_patches_render_command", drawIndexedPatchesFromCommand},
         {"set_barrier_render_command", nothing}, {"clear_barrier_render_command", nothing},
         {"reset_compute_command", resetDispatch}, {"set_pipeline_state_compute_command", setCommandPipeline},
         {"set_kernel_buffer_compute_command", setCommandKernelBuffer},

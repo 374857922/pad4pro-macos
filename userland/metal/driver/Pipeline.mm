@@ -304,7 +304,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 
 - (NSString *)refusalForCommands {
     const auto takesTextures = [](const shader::Arguments &a) { return a.textures[0] || a.textures[1] || uint16_t(a.samplers); };
-    if (!_takesCommands) return @"without supportIndirectCommandBuffers, or of patches";
+    if (!_takesCommands) return @"without supportIndirectCommandBuffers, or of patches with strides that it leaves open";
+    if (_tessellation.vertices) return @"of patches";
     if (takesTextures(_vertex.arguments) || takesTextures(_fragment.arguments)) return @"with textures or samplers outside argument buffers";
     if (_mapsColors) return @"whose colours the encoder maps";
     if (_ordered) return @"whose fragments wait for others or read the attachments";

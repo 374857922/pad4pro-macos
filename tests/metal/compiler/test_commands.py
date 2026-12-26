@@ -14,6 +14,8 @@ declare void @air.set_fragment_buffer_render_command.p2i8(ptr addrspace(1), i32,
 declare void @air.draw_primitives_render_command(ptr addrspace(1), i32, i32, i32, i32, i32, i32)
 declare void @air.draw_indexed_primitives_render_command.p1i16(ptr addrspace(1), i32, i32, i32, ptr addrspace(1), i32, i32, i32)
 declare void @air.draw_indexed_primitives_render_command.p1i32(ptr addrspace(1), i32, i32, i32, ptr addrspace(1), i32, i32, i32)
+declare void @air.draw_patches_render_command(ptr addrspace(1), i32, i32, i32, i32, ptr addrspace(1), i32, i32, ptr addrspace(1), i32)
+declare void @air.draw_indexed_patches_render_command(ptr addrspace(1), i32, i32, i32, i32, ptr addrspace(1), ptr addrspace(1), i32, i32, ptr addrspace(1), i32)
 define void @write(ptr addrspace(1) %argument, ptr addrspace(1) %data) {{
 %commands = load ptr addrspace(1), ptr addrspace(1) %argument
 %type = load i32, ptr addrspace(1) %data
@@ -30,25 +32,26 @@ RESTART, DRAW = (0x409b0181, 0x40930f01, 0x409b1501), 0x70380007
 
 
 def header(count, stride, copied, work, work_words, vertex=0, fragment=0, kernel=0, threadgroup=0, fragment_table=0, kernel_table=0, strides=0,
-           draw=0):
+           draw=0, patches=0):
     return struct.pack('<16I', count, stride, copied, work, work_words, vertex, fragment, kernel, threadgroup, fragment_table, kernel_table,
-                       0, strides, draw, 0, NOTHING)
+                       0, strides, draw, patches, NOTHING)
 
 
-def layout(vertex, fragment, inherits=False, pipelines=False, strides=False):
+def layout(vertex, fragment, inherits=False, pipelines=False, strides=False, patches=False):
     table = 24 + 16 * vertex
     work = 0 if inherits else table + 16 * fragment
     own = work + 32 * pipelines
     draw = own + 8 * vertex * strides
-    stride, words = draw + 88, (draw - work) // 4 + 20
-    if inherits: return header(4, stride, 0, work, words, strides=own, draw=draw), stride, draw
-    return header(4, stride, 20, work, words, vertex, fragment, fragment_table=table, strides=own, draw=draw), stride, draw
+    words = (draw - work) // 4 + (66 if patches else 20)
+    stride = work + 4 * words + 8
+    if inherits: return header(4, stride, 0, work, words, strides=own, draw=draw, patches=patches), stride, draw
+    return header(4, stride, 20, work, words, vertex, fragment, fragment_table=table, strides=own, draw=draw, patches=patches), stride, draw
 
 
 class Written(unittest.TestCase):
-    def run_(self, body, data=0, inherits=False, pipelines=False, strides=False):
+    def run_(self, body, data=0, inherits=False, pipelines=False, strides=False, patches=False):
         """The words of the command after the function wrote it: four commands of two vertex buffers and one of the fragment function."""
-        header, stride, draw = layout(2, 1, inherits, pipelines, strides)
+        header, stride, draw = layout(2, 1, inherits, pipelines, strides, patches)
         self.before = bytes(range(1, 256)) * 10
         commands = lab.Buffer(header + self.before[:4 * stride])
         values, argument = lab.Buffer(struct.pack('<8I', *range(data, data + 8))), lab.Buffer(struct.pack('<Q', commands.address))
@@ -121,6 +124,33 @@ call void @air.draw_indexed_primitives_render_command.p1i{bits}(ptr addrspace(1)
                 self.assertEqual((restarts, restarts, most, 2**32 - 5, 13, 2**32 - 5, 13), tuple(words[i] for i in (1, 3, 5, 7, 8, 10, 11)))
                 at = address + bits // 8
                 self.assertEqual((0x70380007, 1 << 8 | size << 10 | (9, 2, 3, 4, 6)[number], 11, 7, 0, at & 0xffffffff, at >> 32, 7), words[12:20])
+
+    def test_patches(self):
+        """Constants and then a draw of triangles and one of quads, each behind its condition. A command without room for them is left as it is."""
+        listed = ('call void @air.draw_{}patches_render_command(ptr addrspace(1) %commands, i32 2, i32 4, i32 3, i32 5, ptr addrspace(1) {}, '
+                  'i32 7, i32 9, ptr addrspace(1) %data, i32 24)')
+        points = '%points = getelementptr i16, ptr addrspace(1) %data, i64 5\n'
+        halves = lambda address: (address & 0xffffffff, address >> 32)
+        for call, names, controls in ((listed.format('', 'null'), False, False), (listed.format('', '%data'), True, False),
+                                      (points + listed.format('indexed_', '%data, ptr addrspace(1) %points'), True, True)):
+            command, old, draw, address = self.run_(call, patches=True)
+            words = struct.unpack_from('<66I', command, draw)
+            constants = *halves(address), *halves(address + 10 if controls else 0), 24, 0
+            self.assertEqual((packet4(0xab3a, 6),) + constants + (NOTHING,) * 13, words[:20])
+            for at, bit, domain in ((20, 10, 1), (43, 11, 0)):
+                self.assertEqual((packet7(0x47, 2), 1 << 28 | 1 << 23 | bit << 18, 20), words[at:at + 3])
+                one, first = words[at + 3:at + 23], 0 if names else 3
+                self.assertEqual((0, 0, first, 9, first, 9), tuple(one[i] for i in (1, 3, 7, 8, 10, 11)))
+                initiator = 1 << 17 | domain << 12 | 1 << 8 | 32
+                if names: self.assertEqual((0x70380007, initiator | 2 << 10, 7, 5, 0, *halves(address + 12), 5), one[12:20])
+                else: self.assertEqual((0x70388003, initiator | 2 << 6, 7, 5, 0x70108003), one[12:17])
+            self.assertEqual((old[:draw], old[draw + 264:]), (command[:draw], command[draw + 264:]))
+            command, old, _, _ = self.run_(call)
+            self.assertEqual(old, command)
+        command, old, draw, _ = self.run_('call void @air.reset_render_command(ptr addrspace(1) %commands, i32 2)', patches=True)
+        words = struct.unpack_from('<66I', command, draw)
+        self.assertEqual((NOTHING,) * 20 + (packet7(0x10, 45),), words[:21])
+        self.assertEqual((old[:draw], old[draw + 84:]), (command[:draw], command[draw + 84:]))
 
 
 DISPATCH_WRITER = '''declare void @air.reset_compute_command(ptr addrspace(1), i32)
@@ -345,7 +375,7 @@ class DrawnWith(unittest.TestCase):
         fragments = lab.Buffer(struct.pack('<QQQ', 0, 0, colour.address))
         d = lab.Draw(vertices=3, instances=1, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=-1)
         d.colours[:] = [target.slot] + [-1] * 7
-        d.constants[:] = [0, 0, fragments.address, vertices.address, 7 | 3 << 32, 0]
+        d.constants[:] = [0, 0, fragments.address, vertices.address, 7 | 3 << 32, 0, 0, 0]
         lab.gpu().gpu_draw(vertex, len(vertex), shade, len(shade), d)
         # The instance is the hardware's, which counts from the base that a command's packets tell it. This draw has none.
         self.assertEqual({(703.0, 2.0, 3.0, 4.0)}, set(target.pixels()))

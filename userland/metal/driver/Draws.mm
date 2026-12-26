@@ -194,14 +194,15 @@ void Draws::use(AdrenoMemory *__unsafe_unretained memory, Units units, bool writ
     if (written) access.writes |= units;
 }
 
+void Draws::push(uint32_t offset, const auto &constants) {
+    vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof constants, &constants);
+}
+
 void Draws::writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *draw) {
     const shader::Arguments &arguments = function.arguments;
     const Units unit = bit(stage == shader::Stage::Vertex ? UnitVertex : UnitFragment);
     bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, unit, written); });
     bound->forEachCopy(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
-    const auto push = [&](uint32_t offset, const auto &constants) {
-        vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof constants, &constants);
-    };
     push(shader::recordAddressOffset(stage), bound->write(upkeep, function, nullptr, draw));
     bound.written();
     if (!arguments.buffersApart) return;
@@ -298,6 +299,10 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
             if (!perInstance) factors.instanceStride = 0;
             if (!_pipeline->_scalesFactors) factors.scale = 1;
             factors.most = _pipeline->_mostFactor;
+            if (_pipeline->_takesCommands) {
+                push(shader::patchOffset, shader::PatchConstants{factors.address, factors.controlPointIndices, factors.instanceStride, 0});
+                factors.instanceStride = perInstance ? ~0u : 0;
+            }
             if (_factorMemory) use(_factorMemory, bit(UnitVertex), false);
         }
         bindVertexBuffers(_pipeline->_vertexBuffers);
@@ -388,11 +393,17 @@ void Draws::expectPipelines(AdrenoIndirectCommands *commands) {
 bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *pipeline, bool any) {
     if (pipeline) setPipeline(pipeline);
     if (_pipeline && !_pipeline->_takesCommands) {
-        _recording.fail(@"a render pipeline without supportIndirectCommandBuffers, or of patches, for an indirect command buffer");
+        _recording.fail(@"a render pipeline for an indirect command buffer without supportIndirectCommandBuffers, or of patches with open strides");
         return false;
     }
-    if (!prepare(MTLPrimitiveTypeTriangle)) return false;
+    const bool patched = _pipeline && _pipeline->_tessellation.vertices;
+    if (patched && !commands->_layout.patches) {
+        _recording.fail(@"a render pipeline of patches for an indirect command buffer that draws none");
+        return false;
+    }
+    if (!(patched ? prepare(patches) : prepare(MTLPrimitiveTypeTriangle))) return false;
     if (any) expectPipelines(commands);
+    if (commands->_layout.patches) adreno::expectPatches(_commands);
     readArguments();
     upkeep.retain(commands);
     use(commands->_memory, bit(UnitCommand) | bit(UnitVertex) | bit(UnitFragment), false);
@@ -405,7 +416,7 @@ AdrenoRenderPipeline *Draws::anyPipelineOf(AdrenoIndirectCommands *commands) {
 bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
     AdrenoRenderPipeline *own = _pipeline, *any = anyPipelineOf(commands);
     const bool executed = [commands forEachPartOf:range any:any draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
-        if (prepareToExecute(commands, pipeline, any))
+        if (prepareToExecute(commands, pipeline, any && pipeline == any))
             adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, uint32_t(part.location), uint32_t(part.length)});
     }];
     setPipeline(own);
@@ -421,7 +432,7 @@ bool Draws::execute(AdrenoIndirectCommands *commands, uint64_t range) {
     }];
     // The GPU knows neither the pipelines of parts nor a way to jump further than that.
     if (!executable || parts > 1 || commands.bytes > adreno::mostCommandBytes) return false;
-    if (!parts || !prepareToExecute(commands, used, any)) return true;
+    if (!parts || !prepareToExecute(commands, used, any && used == any)) return true;
     const Slice scratch = upkeep.allocate(adreno::rangeScratchBytes);
     memset(scratch.contents, 0, adreno::rangeScratchBytes);
     adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}});

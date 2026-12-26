@@ -15,19 +15,27 @@ inline void storeWords(nir_builder *b, nir_def *address, std::span<nir_def *cons
         nir_store_global(b, nir_vec(b, const_cast<nir_def **>(&words[i]), unsigned(std::min<size_t>(words.size() - i, 4))), nir_iadd_imm(b, address, 4 * i), .align_mul = 4);
 }
 
-// A DrawCommand's work, for a MTLPrimitiveType. Without INDICES the draw has none, else theirs are INDEXBITS wide.
-inline std::array<nir_def *, DrawCommand::words> drawWords(nir_builder *b, nir_def *type, nir_def *count, nir_def *indices, unsigned indexBits,
-                                                           nir_def *instances, nir_def *baseVertex, nir_def *baseInstance) {
+// What a draw's initiator begins with, and whether an index of all ones starts another primitive.
+struct Primitive {
+    nir_def *initiator, *restarts;
+};
+inline Primitive primitiveOf(nir_builder *b, nir_def *type) {            // a MTLPrimitiveType
+    nir_def *initiator = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::primitives), nir_imul_imm(b, type, 4)), 15);
+    return {initiator, nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::strips), type), 1)};
+}
+
+// A DrawCommand's work. Without INDICES the draw has none, else theirs are INDEXBITS wide.
+inline std::array<nir_def *, DrawCommand::words> drawWords(nir_builder *b, const Primitive &primitive, nir_def *count, nir_def *indices,
+                                                           unsigned indexBits, nir_def *instances, nir_def *baseVertex, nir_def *baseInstance) {
     std::array<nir_def *, DrawCommand::words> words;
     for (unsigned i = 0; i < DrawCommand::words; ++i) words[i] = nir_imm_int(b, DrawCommand::packets[i]);
     words[DrawCommand::BaseVertex] = words[DrawCommand::VertexAdded] = baseVertex;
     words[DrawCommand::BaseInstance] = words[DrawCommand::InstanceAdded] = baseInstance;
     words[DrawCommand::Instances] = instances;
     words[DrawCommand::Count] = count;
-    nir_def *initiator = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::primitives), nir_imul_imm(b, type, 4)), 15);
+    nir_def *initiator = primitive.initiator;
     if (indices) {
-        nir_def *restarts = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::strips), type), 1);
-        words[DrawCommand::Restarts] = words[DrawCommand::RestartsVertices] = restarts;
+        words[DrawCommand::Restarts] = words[DrawCommand::RestartsVertices] = primitive.restarts;
         words[DrawCommand::RestartIndex] = nir_imm_int(b, BITFIELD_MASK(indexBits));
         const uint32_t width = indexBits == 8 ? DrawCommand::indices8 : indexBits == 16 ? DrawCommand::indices16 : DrawCommand::indices32;
         initiator = nir_ior_imm(b, initiator, width);
@@ -199,7 +207,8 @@ inline void makeMeshletDraw(nir_builder *b, nir_def *draw, nir_def *n) {
     const auto [place, fits] = step.take(draw, nir_imul(b, indices, indexBytes), nir_imm_true(b));
     nir_def *draws = nir_iand(b, fits, nir_ine_imm(b, indices, 0));
     nir_def *type = nir_ushr(b, nir_imm_int(b, 3 << 6 | 1 << 3 | 0), nir_imul_imm(b, nir_iadd_imm(b, corners, -1), 3));       // MTLPrimitiveType
-    auto words = drawWords(b, nir_iand_imm(b, type, 7), indices, step.unitAt(draw, place), Meshlet::indexBits(true), nir_imm_int(b, 1), zero, zero);
+    const Primitive primitive = primitiveOf(b, nir_iand_imm(b, type, 7));
+    auto words = drawWords(b, primitive, indices, step.unitAt(draw, place), Meshlet::indexBits(true), nir_imm_int(b, 1), zero, zero);
     nir_def *wide = nir_ixor(b, words[DrawCommand::Initiator], nir_imm_int(b, DrawCommand::indices16 ^ DrawCommand::indices32));
     words[DrawCommand::Initiator] = nir_bcsel(b, shared, words[DrawCommand::Initiator], wide);
     words[DrawCommand::VertexAdded] = first;

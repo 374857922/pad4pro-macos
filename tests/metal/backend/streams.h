@@ -62,6 +62,7 @@ private:
                 const bool calls = packet.opcode == CP_INDIRECT_BUFFER, chains = packet.opcode == CP_INDIRECT_BUFFER_CHAIN;
                 if (!calls && !chains) {
                     execute(packet);
+                    if (packet.opcode == CP_COND_REG_EXEC && isOff(packet.payload[0])) at += packet.payload[1];
                     continue;
                 }
                 visit(packet);
@@ -77,6 +78,11 @@ private:
                 abort();
             }
         }
+    }
+
+    bool isOff(uint32_t condition) const {
+        const uint32_t predicate = (condition & CP_COND_REG_EXEC_0_PRED_BIT__MASK) >> CP_COND_REG_EXEC_0_PRED_BIT__SHIFT;
+        return (condition & CP_COND_REG_EXEC_0_MODE__MASK) == CP_COND_REG_EXEC_0_MODE(PRED_TEST) && off >> predicate & 1;
     }
 
     void execute(const Packet &packet) {
@@ -114,6 +120,9 @@ private:
             memcpy(const_cast<uint32_t *>(words(address(1), wide ? 2 : 1)), &sum, wide ? 8 : 4);
             break;
         }
+        case CP_REG_TEST:
+            if (p[0] & A6XX_CP_REG_TEST_0_PRED_UPDATE) off = (off & ~p[1]) | (p[1] & ~p[2]);
+            break;
         case CP_CONTEXT_REG_BUNCH:
             for (size_t i = 0; i + 1 < p.size(); i += 2)
                 registers[p[i]] = p[i + 1];
@@ -131,4 +140,5 @@ private:
     };
     std::map<uint32_t, DrawState> waiting;
     std::map<uint32_t, Packets> ran;
+    uint32_t off = 0;                                  // the predicates known not to be set
 };

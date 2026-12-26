@@ -6,7 +6,8 @@
 namespace compiler {
 namespace {
 
-using shader::Commands, shader::CommandGrid, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline, shader::RenderPipeline;
+using shader::Commands, shader::CommandGrid, shader::DrawCommand, shader::DispatchCommand, shader::PatchCommand;
+using shader::KernelPipeline, shader::RenderPipeline;
 
 struct Place {
     nir_builder *b;
@@ -29,6 +30,7 @@ struct Place {
     }
     nir_def *partAt(uint32_t offset) const { return nir_iadd(b, command, nir_u2u64(b, header(offset))); }      // which the header has at OFFSET
     void writeDraw(std::span<nir_def *const> words) const { shader::storeWords(b, partAt(offsetof(Commands, draw)), words); }
+    nir_def *drawsPatches() const { return nir_ine_imm(b, header(offsetof(Commands, patches)), 0); }
     nir_def *hasPipeline() const { return nir_ine(b, header(offsetof(Commands, work)), header(offsetof(Commands, strides))); }
 };
 
@@ -47,6 +49,10 @@ Value resetDraw(const Call &c) {
     c.t.when(at.hasPipeline(), [&] { at.fill(at.partAt(offsetof(Commands, work)), RenderPipeline::none, 1); });
     nir_def *strides = at.header(offsetof(Commands, strides)), *size = nir_isub(at.b, at.header(offsetof(Commands, draw)), strides);
     c.t.repeat(nir_ushr_imm(at.b, size, 2), [&](nir_def *n) { at.fill(at.element(strides, n, 4), shader::nothing, 1); });
+    c.t.when(at.drawsPatches(), [&] {
+        nir_def *draws = nir_iadd_imm(at.b, at.partAt(offsetof(Commands, draw)), offsetof(PatchCommand, draws));
+        at.fill(draws, shader::packet(shader::CP_NOP, sizeof PatchCommand{}.draws / 4 - 1), 1);
+    });
     return {};
 }
 
@@ -103,14 +109,48 @@ Value setCommandFragmentBuffer(const Call &c) {
 
 // (commands, index, type, first vertex, count, instances, base instance)
 Value drawFromCommand(const Call &c) {
-    Place(c).writeDraw(shader::drawWords(c.b(), word(c, 2), word(c, 4), nullptr, 0, word(c, 5), word(c, 3), word(c, 6)));
+    Place(c).writeDraw(shader::drawWords(c.b(), shader::primitiveOf(c.b(), word(c, 2)), word(c, 4), nullptr, 0, word(c, 5), word(c, 3), word(c, 6)));
     return {};
 }
 // (commands, index, type, count, indices, instances, base vertex, base instance)
 Value drawIndexedFromCommand(const Call &c) {
-    Place(c).writeDraw(shader::drawWords(c.b(), word(c, 2), word(c, 3), c.def(4), c.name.ends_with("i16") ? 16 : 32, word(c, 5), word(c, 6), word(c, 7)));
+    const unsigned indexBits = c.name.ends_with("i16") ? 16 : 32;
+    const shader::Primitive primitive = shader::primitiveOf(c.b(), word(c, 2));
+    Place(c).writeDraw(shader::drawWords(c.b(), primitive, word(c, 3), c.def(4), indexBits, word(c, 5), word(c, 6), word(c, 7)));
     return {};
 }
+
+// What is left of the arguments from REST on: instances, base instance, factors, their instance stride.
+static Value drawPatches(const Call &c, nir_def *controlPointIndices, unsigned rest) {
+    for (unsigned i = 2; i < c.call.arg_size(); ++i) {
+        const bool isAddress = (i >= 5 && i < rest) || i == rest + 2;
+        if (c.call.getArgOperand(i)->getType()->isPointerTy() != isAddress) c.refuse("has arguments of other kinds than expected");
+    }
+    const Place at(c);
+    auto *b = c.b();
+    nir_def *start = word(c, 3), *count = word(c, 4), *indices = c.def(5), *instances = word(c, rest), *base = word(c, rest + 1);
+    nir_def *zero = nir_imm_int(b, 0), *none = nir_imm_int(b, shader::nothing), *factors = c.def(rest + 2), *indexed = nir_ine_imm(b, indices, 0);
+    std::vector<nir_def *> words = {
+        nir_imm_int(b, PatchCommand::constantsPacket), nir_unpack_64_2x32_split_x(b, factors), nir_unpack_64_2x32_split_y(b, factors),
+        nir_unpack_64_2x32_split_x(b, controlPointIndices), nir_unpack_64_2x32_split_y(b, controlPointIndices), word(c, rest + 3), zero,
+    };
+    words.resize(DrawCommand::words, none);
+    nir_def *first = nir_iadd(b, indices, nir_ishl_imm(b, nir_u2u64(b, start), 2));
+    for (unsigned n = 0; n < 2; ++n) {
+        const shader::Primitive patches = {nir_imm_int(b, PatchCommand::primitives[n]), zero};
+        const auto listed = shader::drawWords(b, patches, count, first, 32, instances, zero, base);
+        const auto counted = shader::drawWords(b, patches, count, nullptr, 0, instances, start, base);
+        const uint32_t condition[] = {shader::packet(shader::CP_COND_REG_EXEC, 2), PatchCommand::condition(n), DrawCommand::words};
+        for (uint32_t one : condition) words.push_back(nir_imm_int(b, one));
+        for (unsigned i = 0; i < DrawCommand::words; ++i) words.push_back(nir_bcsel(b, indexed, listed[i], counted[i]));
+    }
+    c.t.when(at.drawsPatches(), [&] { at.writeDraw(words); });
+    return {};
+}
+// (commands, index, control points, first patch, patches, patch indices, instances, base instance, factors, instance stride)
+Value drawPatchesFromCommand(const Call &c) { return drawPatches(c, nir_imm_int64(c.b(), 0), 6); }
+// The same with the control points' indices behind those of the patches.
+Value drawIndexedPatchesFromCommand(const Call &c) { return drawPatches(c, c.def(6), 7); }
 
 // ---- dispatches
 

@@ -3,6 +3,8 @@
 // their arguments through the push constants and the heap as shader_abi.h says, without its records.
 #include <cstdio>
 #include <string>
+#include <utility>
+#include <vector>
 #include "tu_device.h"
 #include "tu_shader.h"
 #include "nir/nir_builder.h"
@@ -142,6 +144,42 @@ static nir_shader *commanded(const nir_shader_compiler_options *options, unsigne
     return b.shader;
 }
 
+// Patches of one vertex, placed by its index, all with the same factors.
+static nir_shader *patchVertex(const nir_shader_compiler_options *options) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, options, "patch vertex");
+    nir_def *index = nir_u2f32(&b, nir_load_vertex_id(&b));
+    nir_store_var(&b, variable(&b, nir_var_shader_out, "place", VARYING_SLOT_VAR0), nir_replicate(&b, index, 4), 0xf);
+    return b.shader;
+}
+static nir_shader *patchControl(const nir_shader_compiler_options *options) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_TESS_CTRL, options, "patch control");
+    b.shader->info.tess.tcs_vertices_out = 1;
+    for (const auto &[location, size] : {std::pair(VARYING_SLOT_TESS_LEVEL_OUTER, 4), {VARYING_SLOT_TESS_LEVEL_INNER, 2}}) {
+        nir_variable *levels = nir_variable_create(b.shader, nir_var_shader_out, glsl_array_type(glsl_float_type(), size, 0), "levels");
+        levels->data.location = location;
+        levels->data.patch = levels->data.compact = true;
+        nir_def *factor = nir_imm_float(&b, 3);
+        for (int i = 0; i < size; i++) nir_store_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, levels), i), factor, 1);
+    }
+    nir_variable *from = nir_variable_create(b.shader, nir_var_shader_in, glsl_array_type(glsl_vec4_type(), 1, 0), "place");
+    from->data.location = VARYING_SLOT_VAR0;
+    nir_variable *to = variable(&b, nir_var_shader_out, "place", VARYING_SLOT_PATCH0);
+    to->data.patch = true;
+    nir_store_var(&b, to, nir_load_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, from), 0)), 0xf);
+    return b.shader;
+}
+static nir_shader *patchEvaluation(const nir_shader_compiler_options *options, tess_primitive_mode domain) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_TESS_EVAL, options, "patch evaluation");
+    b.shader->info.tess._primitive_mode = domain;
+    b.shader->info.tess.spacing = TESS_SPACING_EQUAL;
+    nir_variable *place = variable(&b, nir_var_shader_in, "place", VARYING_SLOT_PATCH0);
+    place->data.patch = true;
+    nir_def *at = nir_fadd(&b, nir_load_var(&b, place), nir_pad_vec4(&b, nir_load_tess_coord(&b)));
+    nir_store_var(&b, variable(&b, nir_var_shader_out, "pos", VARYING_SLOT_POS), at, 0xf);
+    nir_store_var(&b, variable(&b, nir_var_shader_out, "uv", VARYING_SLOT_VAR0), at, 0xf);
+    return b.shader;
+}
+
 int main(int, char **arguments) {
     const fd_dev_id id = {.chip_id = chipID};
     const struct fd_dev_info info = fd_dev_info(&id);
@@ -154,44 +192,53 @@ int main(int, char **arguments) {
     tu_pipeline_layout layout = {};
     layout.push_constant_size = pushConstantBytes;
 
-    const struct { const char *name; nir_shader *nir; } shaders[] = {
-        {"vertex", vertex(options)},
-        {"fragment0", fragment(options, false, 0.25f)},
-        {"fragment1", fragment(options, false, 0.5f)},
-        {"fragment2", fragment(options, false, 0.75f)},
-        {"fetch", fragment(options, true, 1.0f)},
-        {"blur", blur(options)},
-        {"kernel", kernelShader(options)},
-        {"anysize", anySize(options)},
-        {"commanded", commanded(options, 1)},
-        {"commanded long", commanded(options, 1000)},
+    // Those in a line are compiled together.
+    const std::vector<std::pair<const char *, nir_shader *>> shaders[] = {
+        {{"vertex", vertex(options)}},
+        {{"fragment0", fragment(options, false, 0.25f)}},
+        {{"fragment1", fragment(options, false, 0.5f)}},
+        {{"fragment2", fragment(options, false, 0.75f)}},
+        {{"fetch", fragment(options, true, 1.0f)}},
+        {{"blur", blur(options)}},
+        {{"kernel", kernelShader(options)}},
+        {{"anysize", anySize(options)}},
+        {{"commanded", commanded(options, 1)}},
+        {{"commanded long", commanded(options, 1000)}},
+        {{"triangles vertex", patchVertex(options)}, {"triangles control", patchControl(options)},
+         {"triangles", patchEvaluation(options, TESS_PRIMITIVE_TRIANGLES)}},
+        {{"quads vertex", patchVertex(options)}, {"quads control", patchControl(options)}, {"quads", patchEvaluation(options, TESS_PRIMITIVE_QUADS)}},
     };
-    for (const auto &[name, nir] : shaders) {
-        const mesa_shader_stage stage = nir->info.stage;
+    for (const auto &together : shaders) {
         nir_shader *stages[MESA_SHADER_STAGES] = {};
         tu_shader_key keys[MESA_SHADER_STAGES] = {};
         tu_shader *compiled[MESA_SHADER_STAGES] = {};
         VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES] = {};
-        stages[stage] = nir;
-        if (stage == MESA_SHADER_FRAGMENT) {
-            keys[stage].dynamic_renderpass = true;
-            keys[stage].read_only_input_attachments = uint16_t(~BITFIELD_MASK(TU_DYN_INPUT_ATT_OFFSET + MAX_RTS));
+        for (const auto &[name, nir] : together) {
+            const mesa_shader_stage stage = nir->info.stage;
+            stages[stage] = nir;
+            if (stage == MESA_SHADER_FRAGMENT) {
+                keys[stage].dynamic_renderpass = true;
+                keys[stage].read_only_input_attachments = uint16_t(~BITFIELD_MASK(TU_DYN_INPUT_ATT_OFFSET + MAX_RTS));
+            }
+            tu_shader_key_subgroup_size(&keys[stage], false, false, nullptr, &compiler);
+            tu_preprocess_nir(&compiler, nir, &keys[stage]);
         }
-        tu_shader_key_subgroup_size(&keys[stage], false, false, nullptr, &compiler);
-        tu_preprocess_nir(&compiler, nir, &keys[stage]);
         if (tu_compile_nir(&compiler, stages, keys, &layout, nullptr, false, compiled, nullptr, feedback) != VK_SUCCESS)
             return 1;
-        blob code;
-        blob_init(&code);
-        tu_shader_write(compiled[stage], &code);
-        FILE *file = fopen((std::string(arguments[1]) + "/" + name).c_str(), "wb");
-        fwrite(code.data, 1, code.size, file);
-        fclose(file);
-        const ir3_info &result = compiled[stage]->variant->info;
-        printf("%s: %zu bytes, %u instructions\n", name, code.size, result.instrs_count);
-        if (result.stp_count || result.ldp_count) {
-            printf("%s: keeps registers in memory, %u stores and %u loads\n", name, result.stp_count, result.ldp_count);
-            return 1;
+        for (const auto &[name, nir] : together) {
+            tu_shader *shader = compiled[nir->info.stage];
+            blob code;
+            blob_init(&code);
+            tu_shader_write(shader, &code);
+            FILE *file = fopen((std::string(arguments[1]) + "/" + name).c_str(), "wb");
+            fwrite(code.data, 1, code.size, file);
+            fclose(file);
+            const ir3_info &result = shader->variant->info;
+            printf("%s: %zu bytes, %u instructions\n", name, code.size, result.instrs_count);
+            if (result.stp_count || result.ldp_count) {
+                printf("%s: keeps registers in memory, %u stores and %u loads\n", name, result.stp_count, result.ldp_count);
+                return 1;
+            }
         }
     }
 }

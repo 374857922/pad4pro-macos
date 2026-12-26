@@ -4,7 +4,7 @@
 
 namespace adreno {
 
-using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline, shader::RenderPipeline;
+using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::PatchCommand, shader::KernelPipeline, shader::RenderPipeline;
 
 static uint32_t *wordsAt(void *command, uint32_t offset) { return reinterpret_cast<uint32_t *>(static_cast<char *>(command) + offset); }
 
@@ -76,16 +76,16 @@ void setVertexBuffer(const Commands &commands, void *command, uint32_t index, ui
     words[1] = given ? uint32_t(stride) : shader::nothing;
 }
 
-void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {
-    uint32_t words[DrawCommand::words];
+// The initiator begins with PRIMITIVE. RESTARTS is whether an index of all ones starts another one.
+static void writeDraw(uint32_t (&words)[DrawCommand::words], uint32_t primitive, bool restarts, const CommandDraw &draw) {
     std::ranges::copy(DrawCommand::packets, words);
     words[DrawCommand::BaseVertex] = words[DrawCommand::VertexAdded] = draw.baseVertex;
     words[DrawCommand::BaseInstance] = words[DrawCommand::InstanceAdded] = draw.baseInstance;
-    words[DrawCommand::Initiator] = DrawCommand::primitives >> 4 * draw.type & 15;
+    words[DrawCommand::Initiator] = primitive;
     words[DrawCommand::Instances] = draw.instances;
     words[DrawCommand::Count] = draw.count;
     if (draw.indexBytes) {
-        words[DrawCommand::Restarts] = words[DrawCommand::RestartsVertices] = DrawCommand::strips >> draw.type & 1;
+        words[DrawCommand::Restarts] = words[DrawCommand::RestartsVertices] = restarts;
         words[DrawCommand::RestartIndex] = draw.indexBytes == 2 ? 0xffff : ~0u;
         words[DrawCommand::Initiator] |= draw.indexBytes == 2 ? DrawCommand::indices16 : DrawCommand::indices32;
         writeAddress(words + DrawCommand::Indices, draw.indices);
@@ -95,7 +95,22 @@ void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {
         words[DrawCommand::drawAt] = DrawCommand::plainDraw;
         words[DrawCommand::restAt] = DrawCommand::plainRest;
     }
+}
+void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {
+    uint32_t words[DrawCommand::words];
+    writeDraw(words, DrawCommand::primitives >> 4 * draw.type & 15, DrawCommand::strips >> draw.type & 1, draw);
     memcpy(wordsAt(command, commands.draw), words, sizeof words);
+}
+void setPatches(const Commands &commands, void *command, const CommandDraw &draw, const shader::PatchConstants &constants) {
+    PatchCommand patches = {.constants = {PatchCommand::constantsPacket}};
+    memcpy(patches.constants + 1, &constants, sizeof constants);
+    std::ranges::fill(patches.rest, shader::nothing);
+    for (uint32_t n = 0; n < 2; n++) {
+        const uint32_t condition[] = {shader::packet(CP_COND_REG_EXEC, 2), PatchCommand::condition(n), DrawCommand::words};
+        std::ranges::copy(condition, patches.draws[n].condition);
+        writeDraw(patches.draws[n].draw, PatchCommand::primitives[n], false, draw);
+    }
+    memcpy(wordsAt(command, commands.draw), &patches, sizeof patches);
 }
 
 void setPipeline(const Commands &commands, void *command, const RenderPipeline *pipeline) {

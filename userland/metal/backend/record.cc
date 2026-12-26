@@ -127,7 +127,7 @@ void waitForTimestamps(VkCommandBuffer commands) { tu_cs_emit_pkt7(&tu_cmd_buffe
 
 // ---- commands in memory, see shader::Commands
 
-using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline;
+using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::PatchCommand, shader::KernelPipeline;
 
 static_assert(shader::CP_NOP == ::CP_NOP && shader::CP_DRAW_INDX_OFFSET == ::CP_DRAW_INDX_OFFSET);
 static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER && shader::CP_INDIRECT_BUFFER_CHAIN == ::CP_INDIRECT_BUFFER_CHAIN);
@@ -144,6 +144,13 @@ static_assert(DrawCommand::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISI
 static_assert(DrawCommand::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16 |
                                        DI_PT_LINELOOP << 20 | DI_PT_TRIFAN << 24));
 static_assert(lineLoop == TU_PRIMITIVE_TOPOLOGY_LINE_LOOP);
+constexpr uint32_t ofPatches(a6xx_patch_type type) {
+    return DI_PT_PATCHES0 + 1 | CP_DRAW_INDX_OFFSET_0_PATCH_TYPE(type) | CP_DRAW_INDX_OFFSET_0_TESS_ENABLE;
+}
+static_assert(PatchCommand::primitives[0] == ofPatches(TESS_TRIANGLES) && PatchCommand::primitives[1] == ofPatches(TESS_QUADS));
+static_assert(shader::CP_COND_REG_EXEC == ::CP_COND_REG_EXEC && PatchCommand::predicates[0] > TU_PREDICATE_NON_SUBSAMPLED_NO_FAST_STORE);
+static_assert(PatchCommand::condition(1) == (CP_COND_REG_EXEC_0_MODE(PRED_TEST) | CP_COND_REG_EXEC_0_PRED_BIT(PatchCommand::predicates[1]) |
+                                             CP_COND_REG_EXEC_0_SKIP_WAIT_FOR_ME));
 
 static tu_cmd_buffer *recorded(VkCommandBuffer commands) { return tu_cmd_buffer_from_handle(commands); }
 
@@ -196,6 +203,15 @@ static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
     add(at(offsetof(RangeWork, jump.words[4])), multiply(counts, range.stride / 4), at(offsetof(RangeWork, one)), zero, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+}
+
+// Says which of its two draws a PatchCommand makes with the pipeline that is bound.
+void expectPatches(VkCommandBuffer commands) {
+    tu_cmd_buffer *cmd = recorded(commands);
+    const ir3_shader_variant *evaluation = cmd->state.shaders[MESA_SHADER_TESS_EVAL]->variant;
+    const uint32_t domain = evaluation ? evaluation->key.tessellation : IR3_TESS_NONE;
+    const uint32_t triangles = 1u << PatchCommand::predicates[0], quads = 1u << PatchCommand::predicates[1];
+    tu7_set_pred_mask(&cmd->draw_cs, triangles | quads, domain == IR3_TESS_TRIANGLES ? triangles : domain == IR3_TESS_QUADS ? quads : 0);
 }
 
 void draw(VkCommandBuffer commands, const CommandRange &range) {

@@ -21,13 +21,14 @@
                          count:(NSUInteger)count
                        options:(MTLResourceOptions)options {
     constexpr MTLIndirectCommandType dispatches = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    constexpr MTLIndirectCommandType patches = MTLIndirectCommandTypeDrawPatches | MTLIndirectCommandTypeDrawIndexedPatches;
     const bool inheritsBuffers = descriptor.inheritBuffers;
     const auto layout = descriptor.commandTypes & dispatches
         ? shader::DispatchCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxKernelBufferBindCount),
                                           uint32_t(descriptor.maxKernelThreadgroupMemoryBindCount))
         : shader::DrawCommand::layout(uint32_t(count), descriptor.inheritPipelineState, inheritsBuffers,
                                       uint32_t(descriptor.maxVertexBufferBindCount), uint32_t(descriptor.maxFragmentBufferBindCount),
-                                      descriptor.supportDynamicAttributeStride);
+                                      descriptor.supportDynamicAttributeStride, descriptor.commandTypes & patches);
     // Private ones are the client's CPU's no more, but still this driver's.
     const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initWithDevice:device
@@ -82,32 +83,28 @@
 - (bool)dispatches:(NSRange)range { return _layout.grid && !_refused && NSMaxRange(range) <= _layout.count; }
 - (bool)mayHaveChosenPipelines { return !_inheritsPipeline && _known; }
 // Puts the pipelines that the CPU chose into the packets, where a shader has put none. They are not there before a shader may have put others
-// beside them, for the GPU to have less to read. False when one cannot be there.
-- (bool)placePipelines:(NSRange)range __attribute__((objc_direct)) {
-    bool placed = true;
+// beside them, for the GPU to have less to read.
+- (void)placePipelines:(NSRange)range __attribute__((objc_direct)) {
     for (NSUInteger i = range.location; i < std::min(NSMaxRange(range), _pipelines.size()); i++) {
         AdrenoRenderPipeline *__unsafe_unretained pipeline = _pipelines[i];
-        if (!pipeline || adreno::hasPipeline(_layout, [self commandAtIndex:i])) continue;
-        if (pipeline.refusalForCommands) placed = false;
-        else adreno::setPipeline(_layout, [self commandAtIndex:i], pipeline->_forCommands);
+        // Those of dispatches are there from the start.
+        if (pipeline && !adreno::hasPipeline(_layout, [self commandAtIndex:i]) && !pipeline.refusalForCommands)
+            adreno::setPipeline(_layout, [self commandAtIndex:i], pipeline->_forCommands);
     }
-    return placed;
 }
 - (bool)forEachPartOf:(NSRange)range any:(AdrenoRenderPipeline *)any draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
     if (_layout.grid || _refused || NSMaxRange(range) > _layout.count) return false;
-    if (any && ![self placePipelines:range]) {
-        [self refuse:@"a render pipeline that shaders could not choose, beside those they may have chosen"];
-        return false;
-    }
-    if (_inheritsPipeline || any) {
-        if (range.length) draw(any, range);
+    if (_inheritsPipeline) {
+        if (range.length) draw(nil, range);
         return true;
     }
-    // One without a pipeline does nothing, so it can be in any part.
+    if (any) [self placePipelines:range];
+    // One that a shader could not choose is bound for a part of its own. Without any a command does nothing, so it can be in any part.
     AdrenoRenderPipeline *__unsafe_unretained current = nil;
     NSUInteger start = range.location;
     for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
         AdrenoRenderPipeline *__unsafe_unretained next = _pipelines[i];
+        if (any && (!next || !next.refusalForCommands)) next = any;
         if (!next || next == current) continue;
         if (current) draw(current, NSMakeRange(start, i - start));
         current = next;
@@ -207,11 +204,49 @@
     adreno::setDraw(_commands->_layout, _packets, draw);
 }
 
-REFUSED(drawPatches:(NSUInteger)controlPoints patchStart:(NSUInteger)start patchCount:(NSUInteger)count
-        patchIndexBuffer:(id<MTLBuffer>)indices patchIndexBufferOffset:(NSUInteger)indexOffset
-           instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)base
-  tessellationFactorBuffer:(id<MTLBuffer>)factors tessellationFactorBufferOffset:(NSUInteger)factorOffset
-  tessellationFactorBufferInstanceStride:(NSUInteger)stride)
+- (void)drawPatches:(NSUInteger)controlPoints
+                                patchStart:(NSUInteger)start
+                                patchCount:(NSUInteger)count
+                          patchIndexBuffer:(id<MTLBuffer>)patches
+                    patchIndexBufferOffset:(NSUInteger)patchOffset
+                             instanceCount:(NSUInteger)instances
+                              baseInstance:(NSUInteger)base
+                  tessellationFactorBuffer:(id<MTLBuffer>)factors
+            tessellationFactorBufferOffset:(NSUInteger)factorOffset
+    tessellationFactorBufferInstanceStride:(NSUInteger)stride {
+    id<MTLBuffer> none = nil;
+    [self drawIndexedPatches:controlPoints patchStart:start patchCount:count patchIndexBuffer:patches patchIndexBufferOffset:patchOffset
+        controlPointIndexBuffer:none controlPointIndexBufferOffset:0 instanceCount:instances baseInstance:base tessellationFactorBuffer:factors
+        tessellationFactorBufferOffset:factorOffset tessellationFactorBufferInstanceStride:stride];
+}
+- (void)drawIndexedPatches:(NSUInteger)controlPoints
+                                patchStart:(NSUInteger)start
+                                patchCount:(NSUInteger)count
+                          patchIndexBuffer:(id<MTLBuffer>)patches
+                    patchIndexBufferOffset:(NSUInteger)patchOffset
+                   controlPointIndexBuffer:(id<MTLBuffer>)indices
+             controlPointIndexBufferOffset:(NSUInteger)indexOffset
+                             instanceCount:(NSUInteger)instances
+                              baseInstance:(NSUInteger)base
+                  tessellationFactorBuffer:(id<MTLBuffer>)factors
+            tessellationFactorBufferOffset:(NSUInteger)factorOffset
+    tessellationFactorBufferInstanceStride:(NSUInteger)stride {
+    if (!_commands->_layout.patches) return [self refuse:_cmd];
+    const adreno::CommandDraw draw = {
+        .count = uint32_t(count),
+        .instances = uint32_t(instances),
+        .baseVertex = patches ? 0 : uint32_t(start),
+        .baseInstance = uint32_t(base),
+        .indexBytes = patches ? 4u : 0u,
+        .indices = patches ? patches.gpuAddress + patchOffset + 4 * start : 0,
+    };
+    const shader::PatchConstants constants = {
+        .factors = factors.gpuAddress + factorOffset,
+        .controlPointIndices = indices ? indices.gpuAddress + indexOffset : 0,
+        .instanceStride = uint32_t(stride),
+    };
+    adreno::setPatches(_commands->_layout, _packets, draw, constants);
+}
 
 // The state supportsExtendedIndirectRenderCommand is about; commands have the encoder's.
 REFUSED(setDepthStencilState:(id<MTLDepthStencilState>)state)
@@ -221,12 +256,6 @@ REFUSED(setCullMode:(MTLCullMode)mode)
 REFUSED(setFrontFacingWinding:(MTLWinding)winding)
 REFUSED(setTriangleFillMode:(MTLTriangleFillMode)mode)
 
-REFUSED(drawIndexedPatches:(NSUInteger)controlPoints patchStart:(NSUInteger)start patchCount:(NSUInteger)count
-          patchIndexBuffer:(id<MTLBuffer>)patches patchIndexBufferOffset:(NSUInteger)patchOffset
-   controlPointIndexBuffer:(id<MTLBuffer>)indices controlPointIndexBufferOffset:(NSUInteger)indexOffset
-             instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)base
-  tessellationFactorBuffer:(id<MTLBuffer>)factors tessellationFactorBufferOffset:(NSUInteger)factorOffset
-  tessellationFactorBufferInstanceStride:(NSUInteger)stride)
 REFUSED(drawMeshThreadgroups:(MTLSize)groups threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
 REFUSED(drawMeshThreads:(MTLSize)threads threadsPerObjectThreadgroup:(MTLSize)object threadsPerMeshThreadgroup:(MTLSize)mesh)
 REFUSED(setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index)
