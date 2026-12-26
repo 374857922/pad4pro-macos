@@ -20,7 +20,7 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus', 'Applications/ErhaiPen.app/Contents/MacOS/ErhaiPen',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
             'usr/local/libexec/erhai-osk', 'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard',
-            'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-cover', 'usr/local/libexec/erhai-thermald',
+            'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-cover', 'usr/local/libexec/erhai-wake-agent', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
@@ -44,7 +44,8 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
                     'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist',
-                    'Library/LaunchAgents/org.erhai.pen.plist', 'Library/LaunchAgents/org.erhai.cover.plist')
+                    'Library/LaunchAgents/org.erhai.pen.plist', 'Library/LaunchAgents/org.erhai.cover.plist',
+                    'Library/LaunchAgents/org.erhai.wake.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -132,6 +133,7 @@ def _container_compile():
         ('erhai-pen', 'stylus', ('erhai-pen.c',), ('CoreFoundation', 'IOKit')),
         ('erhai-bench', 'bench', ('erhai-bench.c',), ('CoreFoundation', 'CoreGraphics', 'IOKit')),
         ('erhai-panel-rate', 'panel-rate', ('erhai-panel-rate.c',), ('CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit')),
+        ('erhai-wake-agent', 'touch', ('erhai-wake-agent.m',), ('AppKit', 'Foundation', 'CoreFoundation', 'IOKit')),
         ('erhai-cover', 'cover', ('erhai-cover.m',), ('CoreBluetooth', 'CoreFoundation', 'Foundation', 'IOKit')),
     ]:
         source = PROJECT / 'userland' / folder
@@ -152,6 +154,7 @@ def _container_compile():
     agents = root / 'Library/LaunchAgents'
     agents.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(PROJECT / 'userland/panel-rate/org.erhai.panel-rate.plist', agents / 'org.erhai.panel-rate.plist')
+    shutil.copyfile(PROJECT / 'userland/touch/org.erhai.wake.plist', agents / 'org.erhai.wake.plist')
     shutil.copyfile(PROJECT / 'userland/cover/org.erhai.cover.plist', agents / 'org.erhai.cover.plist')
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
