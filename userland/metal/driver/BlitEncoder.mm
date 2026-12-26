@@ -10,6 +10,8 @@
 
 namespace {
 
+constexpr Units blitUnits = bit(UnitTransfer) | bit(UnitCompute);         // which some textures and indirect commands are copied by
+
 VkOffset3D offset(MTLOrigin origin) { return {int32_t(origin.x), int32_t(origin.y), int32_t(origin.z)}; }
 VkExtent3D extent(MTLSize size) { return {uint32_t(size.width), uint32_t(size.height), uint32_t(size.depth)}; }
 
@@ -296,22 +298,65 @@ Part partOf(AdrenoTexture *texture, MTLBlitOption options) {
     }
 }
 
-// ---- indirect command buffers, which are the CPU's
+// ---- indirect command buffers
 
-- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range { [buffer resetWithRange:range]; }
+// Copies ROWS, one to each of COUNT commands of DESTINATION.
+- (void)copyRows:(const adreno::CopiedRows &)rows
+           words:(uint32_t)words
+           count:(NSUInteger)count
+            from:(AdrenoIndirectCommands *)source
+              to:(AdrenoIndirectCommands *)destination __attribute__((objc_direct)) {
+    adreno::Device *gpu = _owner->_device->_gpu;
+    if (!adreno::canConvert(gpu)) return [_owner failWithoutMemoryFor:@"a pipeline"];
+    Hazards &hazards = _owner->_hazards;
+    hazards.beginScope();
+    _owner->_upkeep.retain(source);
+    _owner->_upkeep.retain(destination);
+    if (source) hazards.access(source->_memory, bit(UnitCompute), 0);
+    hazards.access(destination->_memory, 0, bit(UnitCompute));
+    record(_commands, hazards.take());
+    adreno::convert(gpu, _commands, adreno::Conversion::Copy, _owner->_upkeep.copy(&rows, sizeof rows).address, words, uint32_t(count));
+}
+
+- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
+    AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;
+    [commands forget:range];
+    if (NSMaxRange(range) > commands.size) return [self refuse:_cmd];
+    if (!commands->_layout.count || !range.length) return;
+    uint32_t nothing[shader::DrawCommands::drawWords];
+    std::ranges::fill(nothing, shader::nothing);
+    const adreno::CopiedRows rows = {
+        .from = _owner->_upkeep.copy(nothing, sizeof nothing).address,
+        .to = [commands addressOfCommand:range.location] + commands->_layout.draw,
+        .bytesPerRowTo = commands->_layout.stride,
+    };
+    [self copyRows:rows words:shader::DrawCommands::drawWords count:range.length from:nil to:commands];
+}
 - (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {}
 - (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)source
                       sourceRange:(NSRange)range
                       destination:(id<MTLIndirectCommandBuffer>)destination
                  destinationIndex:(NSUInteger)index {
-    [(AdrenoIndirectCommands *)source copyRange:range to:(AdrenoIndirectCommands *)destination at:index];
+    AdrenoIndirectCommands *from = (AdrenoIndirectCommands *)source, *to = (AdrenoIndirectCommands *)destination;
+    const shader::DrawCommands &layout = from->_layout;
+    if (NSMaxRange(range) > from.size || index + range.length > to.size || !layout.isLike(to->_layout)) return [self refuse:_cmd];
+    [to recall:range of:from at:index];
+    if (!layout.count || !range.length) return;
+    const uint32_t copied = layout.copied();
+    const adreno::CopiedRows rows = {
+        .from = [from addressOfCommand:range.location] + copied,
+        .to = [to addressOfCommand:index] + copied,
+        .bytesPerRowFrom = layout.stride,
+        .bytesPerRowTo = layout.stride,
+    };
+    [self copyRows:rows words:shader::DrawCommands::drawWords + (layout.draw - copied) / 4 count:range.length from:from to:to];
 }
 
 // ---- order
 
-- (void)waitForFence:(id<MTLFence>)fence { [_owner waitForFence:(AdrenoFence *)fence before:bit(UnitTransfer)]; }
-- (void)updateFence:(id<MTLFence>)fence { [_owner updateFence:(AdrenoFence *)fence after:bit(UnitTransfer)]; }
-- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before { _owner->_hazards.wait(everyUnit, bit(UnitTransfer)); }
+- (void)waitForFence:(id<MTLFence>)fence { [_owner waitForFence:(AdrenoFence *)fence before:blitUnits]; }
+- (void)updateFence:(id<MTLFence>)fence { [_owner updateFence:(AdrenoFence *)fence after:blitUnits]; }
+- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before { _owner->_hazards.wait(everyUnit, blitUnits); }
 - (void)insertSplit {}
 
 // The CPU sees the GPU's writes once the command buffer is done, and every reader finds the layout a texture has.

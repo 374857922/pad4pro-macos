@@ -185,6 +185,12 @@ SizeAndAlign list(MTLStructType *type, NSUInteger offset, NSUInteger index, Argu
 - (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setSamplerState:samplers[i] atIndex:range.location + i];
 }
+- (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands atIndex:(NSUInteger)index {
+    [self write:commands.gpuResourceID._impl atIndex:index];
+}
+- (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __unsafe_unretained [])commands withRange:(NSRange)range {
+    for (NSUInteger i = 0; i < range.length; i++) [self setIndirectCommandBuffer:commands[i] atIndex:range.location + i];
+}
 
 - (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
     auto *layout = (AdrenoArgumentLayout *)[_arguments bufferLayoutForResourceAtIndex:index];
@@ -198,8 +204,6 @@ REFUSED(setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(N
 REFUSED(setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])pipelines withRange:(NSRange)range)
 REFUSED(setDepthStencilState:(id<MTLDepthStencilState>)state atIndex:(NSUInteger)index)
 REFUSED(setDepthStencilStates:(const id<MTLDepthStencilState> __unsafe_unretained [])states withRange:(NSRange)range)
-REFUSED(setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands atIndex:(NSUInteger)index)
-REFUSED(setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __unsafe_unretained [])commands withRange:(NSRange)range)
 REFUSED(setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atIndex:(NSUInteger)index)
 REFUSED(setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withRange:(NSRange)range)
 REFUSED(setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)table atIndex:(NSUInteger)index)

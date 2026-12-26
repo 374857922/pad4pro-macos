@@ -34,7 +34,11 @@ std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescr
 }
 
 static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescriptor *descriptor) {
-    return {.stage = stage, .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1))};
+    return {
+        .stage = stage,
+        .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1)),
+        .takesCommands = descriptor.supportIndirectCommandBuffers && descriptor.vertexFunction.patchType == MTLPatchTypeNone,
+    };
 }
 
 shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor) {

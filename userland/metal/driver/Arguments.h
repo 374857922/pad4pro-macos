@@ -71,7 +71,7 @@ public:
         if (!bytes) return 0;
         const Slice record = upkeep.allocate(bytes);
         auto *address = static_cast<uint64_t *>(record.contents);
-        forEachBit(arguments.buffers, [&](unsigned i) { *address++ = _buffers[i].address; });
+        if (!arguments.buffersApart) forEachBit(arguments.buffers, [&](unsigned i) { *address++ = _buffers[i].address; });
         auto *word = reinterpret_cast<uint32_t *>(address);
         for (int half = 0; half < 2; half++)
             forEachBit(arguments.textures[half], [&](unsigned i) {
@@ -97,6 +97,17 @@ public:
         if (arguments.readsGrid) memcpy(word, grid, sizeof *grid);
         if (factors) memcpy(static_cast<char *>(record.contents) + arguments.factorsOffset(), factors, sizeof *factors);
         return record.address;
+    }
+
+    // Writes the table of buffers of a function that has them apart, and returns its address.
+    uint64_t writeBuffers(Upkeep &upkeep, const shader::Arguments &arguments) const {
+        const uint32_t count = std::bit_width(arguments.buffers);
+        if (!count) return 0;
+        struct Entry { uint64_t address, unused; };
+        static_assert(sizeof(Entry) == shader::bufferTableStride);
+        const Slice table = upkeep.allocate(count * sizeof(Entry));
+        for (uint32_t i = 0; i < count; i++) static_cast<Entry *>(table.contents)[i] = {_buffers[i].address, 0};
+        return table.address;
     }
 
     // Threadgroup memory bound for the function, on top of what it declares.

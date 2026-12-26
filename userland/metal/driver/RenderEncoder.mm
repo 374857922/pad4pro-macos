@@ -330,15 +330,21 @@ STAGE(Fragment, _fragment)
 }
 
 - (void)writeArgumentsOf:(StageArguments &)table
-                   stage:(const StageInterface &)stage
-                    unit:(Unit)unit
-                  offset:(uint32_t)offset
+                      to:(const StageInterface &)function
+                      of:(shader::Stage)stage
                  factors:(const shader::TessellationFactors *)factors __attribute__((objc_direct)) {
-    table.forEachMemory(stage.arguments,
+    const shader::Arguments &arguments = function.arguments;
+    const Unit unit = stage == shader::Stage::Vertex ? UnitVertex : UnitFragment;
+    table.forEachMemory(arguments,
                         [&](AdrenoMemory *__unsafe_unretained memory, bool written) { [self use:memory by:unit written:written]; });
-    table.forEachCopy(stage.arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part->copies.add(texture, written); });
-    const uint64_t record = table.write(*_upkeep, stage, nullptr, 0, factors);
-    vkCmdPushConstants(_commands, _device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof record, &record);
+    table.forEachCopy(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part->copies.add(texture, written); });
+    const auto push = [&](uint32_t offset, const auto &constants) {
+        vkCmdPushConstants(_commands, _device->_gpu->layout, VK_SHADER_STAGE_ALL, offset, sizeof constants, &constants);
+    };
+    push(shader::recordAddressOffset(stage), table.write(*_upkeep, function, nullptr, 0, factors));
+    if (!arguments.buffersApart) return;
+    push(shader::bufferTableOffset(stage), table.writeBuffers(*_upkeep, arguments));
+    if (stage == shader::Stage::Vertex) push(shader::baseVertexOffset, uint64_t(0));       // and baseInstanceOffset
 }
 
 - (void)bindVertexBuffers __attribute__((objc_direct)) {
@@ -372,11 +378,7 @@ STAGE(Fragment, _fragment)
             vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, fitting->_pipeline);
             _bound = fitting->_pipeline;
         }
-        [self writeArgumentsOf:_fragment
-                         stage:fitting->_fragment
-                          unit:UnitFragment
-                        offset:shader::recordAddressOffset(shader::Stage::Fragment)
-                       factors:nullptr];
+        [self writeArgumentsOf:_fragment to:fitting->_fragment of:shader::Stage::Fragment factors:nullptr];
     }
     if (_pipelineChanged || _vertex.changed()) {
         if (_vertex.coded(_pipeline->_vertex.arguments)) {
@@ -397,11 +399,7 @@ STAGE(Fragment, _fragment)
             if (_factorMemory) [self use:_factorMemory by:UnitVertex written:false];
         }
         [self bindVertexBuffers];
-        [self writeArgumentsOf:_vertex
-                         stage:_pipeline->_vertex
-                          unit:UnitVertex
-                        offset:shader::recordAddressOffset(shader::Stage::Vertex)
-                       factors:tessellated ? &factors : nullptr];
+        [self writeArgumentsOf:_vertex to:_pipeline->_vertex of:shader::Stage::Vertex factors:tessellated ? &factors : nullptr];
     }
     _part->usedColors |= _pipeline->_usedColors;
     _pipelineChanged = false;
@@ -523,16 +521,51 @@ STAGE(Fragment, _fragment)
         instanceCount:instances baseInstance:baseInstance];
 }
 
+// Everything draws of COMMANDS need besides themselves, with the encoder's pipeline or another. They bring their own topology.
+- (bool)prepareToExecute:(AdrenoIndirectCommands *)commands with:(AdrenoRenderPipeline *)pipeline __attribute__((objc_direct)) {
+    if (pipeline) [self setRenderPipelineState:pipeline];
+    if (_pipeline && !_pipeline->_takesCommands) {
+        [_owner fail:@"a render pipeline without supportIndirectCommandBuffers, or of patches, for an indirect command buffer"];
+        return false;
+    }
+    if (![self prepareToDraw:topologies[MTLPrimitiveTypeTriangle]]) return false;
+    _upkeep->retain(commands);
+    for (Unit unit : {UnitCommand, UnitVertex, UnitFragment}) [self use:commands->_memory by:unit written:false];
+    return true;
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
     AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;
-    _upkeep->retain((id)commands);
-    const StageArguments vertex = _vertex, fragment = _fragment;
-    AdrenoRenderPipeline *pipeline = _pipeline;
-    if (![commands executeRange:range inRenderEncoder:self]) [self refuse:_cmd];
-    _vertex = vertex;
-    _fragment = fragment;
-    _pipeline = pipeline;
-    _pipelineChanged = true;
+    AdrenoRenderPipeline *own = _pipeline;
+    const bool executed = [commands forEachPartOf:range draw:^(AdrenoRenderPipeline *pipeline, NSRange part) {
+        if ([self prepareToExecute:commands with:pipeline])
+            adreno::draw(self->_commands, commands->_buffer->_buffer, commands->_layout.stride, uint32_t(part.location), uint32_t(part.length));
+    }];
+    if (!executed) [self refuse:_cmd];
+    [self setRenderPipelineState:own];
+}
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer
+                 indirectBuffer:(id<MTLBuffer>)rangeBuffer
+           indirectBufferOffset:(NSUInteger)offset {
+    static_assert(sizeof(MTLIndirectCommandBufferExecutionRange) == 2 * sizeof(uint32_t));
+    AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;
+    const shader::DrawCommands &layout = commands->_layout;
+    AdrenoRenderPipeline *own = _pipeline;
+    __block AdrenoRenderPipeline *used = nil;
+    __block int parts = 0;
+    const bool executable = [commands forEachPartOf:NSMakeRange(0, layout.count) draw:^(AdrenoRenderPipeline *pipeline, NSRange part) {
+        used = pipeline;
+        parts++;
+    }];
+    // The GPU knows neither pipelines nor a way to jump further than that.
+    if (!executable || parts > 1 || uint64_t(layout.count) * layout.stride > adreno::mostCommandBytes) return [self refuse:_cmd];
+    if (!parts || ![self prepareToExecute:commands with:used]) return;
+    AdrenoBuffer *range = (AdrenoBuffer *)rangeBuffer;
+    [self readBuffer:range by:UnitCommand];
+    const Slice scratch = _upkeep->allocate(adreno::rangeScratchBytes);
+    memset(scratch.contents, 0, adreno::rangeScratchBytes);
+    adreno::draw(_commands, commands->_buffer->_buffer, layout.stride, range->_address + offset,
+                 {scratch.contents, scratch.address, scratch.buffer, scratch.offset});
+    [self setRenderPipelineState:own];
 }
 
 // ---- what draws reach without being given it
@@ -543,7 +576,7 @@ STAGE(Fragment, _fragment)
     if (usage & MTLResourceUsageWrite) access.writes |= unitsOf(stages);
 }
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
-    if (![(id)resource isKindOfClass:AdrenoResource.class]) return _upkeep->retain((id)resource);
+    if (!resource) return;
     AdrenoResource *used = (AdrenoResource *)resource;
     _upkeep->retain(used);
     if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied)
@@ -587,8 +620,9 @@ STAGE(Fragment, _fragment)
 - (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before { _part->waits.push_back({nil, everyUnit}); }
 
 - (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before {
+    // Draws find their arguments and commands before their vertex functions run.
     Barrier barrier;
-    barrier.add(unitsOf(after), unitsOf(before));
+    barrier.add(unitsOf(after), unitsOf(before) | (before & MTLRenderStageVertex ? bit(UnitCommand) : 0));
     // The client reads its attachments as textures now, at any place: naming the vertex functions as readers takes the pass out of tile
     // memory, where only an attachment's own pixel could be read.
     if (scope & MTLBarrierScopeRenderTargets) barrier.add(bit(UnitAttachment), unitsOf(before) | bit(UnitVertex));

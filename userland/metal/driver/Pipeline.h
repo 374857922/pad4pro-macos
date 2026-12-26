@@ -32,6 +32,7 @@ struct VertexBuffers {
     bool _scalesFactors;
     float _mostFactor;
     uint8_t _usedColors;                               // the colour attachments its fragments read or may write
+    bool _takesCommands;                               // from indirect command buffers
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
                              descriptor:(MTLRenderPipelineDescriptor *)descriptor

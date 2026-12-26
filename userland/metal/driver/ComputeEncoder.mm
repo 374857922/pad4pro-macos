@@ -184,7 +184,7 @@
 
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
     AdrenoIndirectCommands *commands = (AdrenoIndirectCommands *)buffer;
-    _owner->_upkeep.retain((id)commands);
+    _owner->_upkeep.retain(commands);
     const StageArguments arguments = _arguments;
     const shader::Grid grid = _grid;
     AdrenoComputePipeline *pipeline = _pipeline;
@@ -203,7 +203,7 @@
     if (written) access.writes = bit(UnitCompute);
 }
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage {
-    if (![(id)resource isKindOfClass:AdrenoResource.class]) return _owner->_upkeep.retain((id)resource);
+    if (!resource) return;
     AdrenoResource *used = (AdrenoResource *)resource;
     _owner->_upkeep.retain(used);
     if ([(id)used isKindOfClass:AdrenoTexture.class] && ((AdrenoTexture *)used)->_copied)
