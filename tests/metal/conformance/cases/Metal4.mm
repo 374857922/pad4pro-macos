@@ -593,7 +593,8 @@ struct Told { uint3 grid, groups, size, last; float4 color; atomic_uint threads,
 kernel void tell(device Told &out [[buffer(0)]], texture2d<float> image [[texture(0)]], threadgroup uint *numbers [[threadgroup(2)]],
                  uint3 at [[thread_position_in_grid]], uint3 grid [[threads_per_grid]], uint3 groups [[threadgroups_per_grid]],
                  uint3 size [[dispatch_threads_per_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
-                 uint local [[thread_index_in_threadgroup]], uint count [[threads_per_threadgroup]]) {
+                 uint local [[thread_index_in_threadgroup]], uint3 mine [[threads_per_threadgroup]]) {
+    const uint count = mine.x * mine.y * mine.z;
     threadgroup uint own[48];
     own[local] = local + 7;
     numbers[local] = local * 3;

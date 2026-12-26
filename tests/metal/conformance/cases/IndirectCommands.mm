@@ -312,7 +312,8 @@ kernel void tell(device Answer &out [[buffer(0)]], uint3 at [[thread_position_in
 kernel void meet(device Answer &out [[buffer(0)]], constant uint *numbers [[buffer(2)]], threadgroup uint *first [[threadgroup(0)]],
                  threadgroup uint *second [[threadgroup(1)]], uint3 grid [[threads_per_grid]], uint3 groups [[threadgroups_per_grid]],
                  uint3 size [[dispatch_threads_per_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
-                 uint local [[thread_index_in_threadgroup]], uint count [[threads_per_threadgroup]]) {
+                 uint local [[thread_index_in_threadgroup]], uint3 mine [[threads_per_threadgroup]]) {
+    const uint count = mine.x * mine.y * mine.z;
     threadgroup uint own[64];
     own[local] = numbers[local];
     first[local] = numbers[local] * 3;
@@ -387,7 +388,7 @@ id<MTLBuffer> threadNumbers() {
 CASE("indirect-commands.dispatches-from-the-gpu") {
     // A kernel writes all of the commands: their pipelines, buffers, threadgroup memory and grids; and the range to run.
     id<MTLLibrary> functions = library([asking stringByAppendingString:@R"metal(
-struct Commands { command_buffer list [[id(0)]]; compute_pipeline_state pipelines[2] [[id(1)]]; };
+struct Commands { command_buffer list [[id(0)]]; array<compute_pipeline_state, 2> pipelines [[id(1)]]; };
 struct Grid { uint3 threads, size; uint whole; };
 kernel void run(device Commands &commands [[buffer(0)]], device uint *answers [[buffer(1)]], constant uint *numbers [[buffer(2)]],
                 constant Grid *grids [[buffer(3)]], device uint *range [[buffer(4)]], uint at [[thread_position_in_grid]]) {
