@@ -55,7 +55,9 @@ fastboot -s SERIAL getvar current-slot 2>&1
 fastboot -s SERIAL getvar unlocked 2>&1
 ```
 
-`SERIAL` is the serial number in the first column of `fastboot devices`; replace it with yours in the commands below. The three values must be `is-userspace: no` (bootloader fastboot), `current-slot: a` and `unlocked: yes`. If it shows `is-userspace: yes`, the tablet is in fastbootd: run `fastboot -s SERIAL reboot bootloader`.
+`SERIAL` is the serial number in the first column of `fastboot devices`; replace it with yours in the commands below. The three values must be `is-userspace: no` (bootloader fastboot), `current-slot: a` and `unlocked: yes`. If `is-userspace: yes` appears, the tablet is in fastbootd. Run `fastboot -s SERIAL reboot bootloader` and check all three values again.
+
+**Stop if the fastboot screen flashes briefly and the tablet returns to Android.** An `OKAY` response only confirms that the tablet accepted the reboot request. Continue only after all three checks pass in bootloader fastboot. Never flash `installer.img` to any partition from fastbootd.
 
 ## Installation
 
@@ -80,7 +82,7 @@ The interface is touch-driven; the "English" or "中文" button on the welcome s
 3. **macOS administrator**: enter your own username and password (the password twice), or tap "Use default account" for the public `erhai` / `yzddmr6`. A username starts with a lowercase letter and has up to 31 lowercase letters, digits and underscores.
 4. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
 5. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
-6. **Installing**: on the left the percentage, the time left and a progress bar; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off.
+6. **Installing**: on the left the percentage, the time left, a progress bar, and the battery level and whether power is connected; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off. When the download is too slow, tap "Change network or proxy": the download stops and the Wi‑Fi screen comes back; confirm again after the change and the installation goes on with what it has already downloaded.
 7. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
 
 The installed system logs in to the account of step 3 automatically, in the language of the region chosen in step 2. Automatic login makes the system keep the password in a recoverable form, so do not use one you use elsewhere. Nothing is written before "Confirm installation"; left on any screen for 15 minutes without a touch, the tablet restarts normally into the system it had.
@@ -158,7 +160,7 @@ The files and settings on macOS stay. On builds without signed OTA, three-OS lay
 
 A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs a computer update once first.
 
-With the same macOS version, "Update to N" downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, and builds the new boot payload in memory:
+With the same macOS version, "Update to N" downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, about 45 MiB together, and `installer.img` (96 MiB) when the ESP does not hold this version's environment yet, and builds the new boot payload in memory:
 
 | Item | On update |
 | --- | --- |
@@ -219,7 +221,7 @@ Do not move to ColorOS 17 either. The community reports that its bootloader cann
 
 ## Recovery
 
-The stock bootloaders are never changed, so the tablet can always [enter fastboot](#entering-fastboot) and can always run `fastboot boot installer.img` again.
+This project leaves the stock bootloaders unchanged. For recovery from a computer, follow [Entering fastboot](#entering-fastboot) and confirm that the tablet is in bootloader fastboot before running `fastboot -s SERIAL boot installer.img`.
 
 ### The tablet does not boot
 
@@ -244,10 +246,10 @@ The installer stops at an error and shows "Installation did not finish":
 
 - **Stopped at**: the step that failed (Check the tablet, Partition storage, Download, Assemble the system disk or Install the boot files);
 - a line with the reason, such as `Battery at 20% and not charging: connect a charger (at least 30% without one)` for a low battery or `HTTP 404 …` for a failed download;
-- where to open an issue and, once the ESP exists, the log file `EFI/erhai-installer/install.log`;
+- where to open an issue and, when the log with this error was saved on the ESP, its file `EFI/erhai-installer/install.log`;
 - "Try again" returns to the confirmation, and holding to start again carries on from where it stopped (to the Wi‑Fi screen when the network is needed and gone); "Power off" turns the tablet off.
 
-For network and battery reasons, fix the cause and tap "Try again". When the "Check the tablet" step reports `Only active slot A is supported` or `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue.
+For network and battery reasons, fix the cause and tap "Try again". For `macos_esp is read-only`, tap "Try again" too: the installer repairs a damaged file system on the ESP before it first writes there. When the "Check the tablet" step reports `Only active slot A is supported` or `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue.
 
 ### Opening an issue
 
@@ -259,4 +261,4 @@ cp /mnt/EFI/erhai-installer/install.log ~/
 sudo umount /mnt
 ```
 
-When the error screen names no log file, the ESP does not exist yet; put the reason on the screen into the issue. More ways to collect logs are in [How to collect logs](FAQ.en.md#how-to-collect-logs).
+When the error screen names no log file, the log was not saved: the ESP does not exist yet or could not be written, and a log file there does not hold this error. Put the reason on the screen into the issue. More ways to collect logs are in [How to collect logs](FAQ.en.md#how-to-collect-logs).

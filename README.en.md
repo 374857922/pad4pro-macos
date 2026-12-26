@@ -66,12 +66,12 @@ All captured on the tablet; click one to enlarge it.
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz by default with 90 Hz and 144 Hz to choose in the Displays pane of System Settings, hardware cursor and five HiDPI scales; Metal 4 is supported, applications that use OpenGL, OpenCL or WebGPU are accelerated by the GPU too, and PyTorch, MLX and llama.cpp [can compute on it](docs/FAQ.en.md#can-i-run-pytorch-and-language-models-on-the-gpu) |
-| ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
+| ✅ | Brightness and rotation | Brightness control, native auto-brightness, True Tone and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; supports double-tap-to-wake in display sleep and deep sleep (`erhai-wake` or `sysctl machdep.erhai_touch_double_tap_wake` modes `0`/`1`/`2`, suppressed when cover is closed); with no keyboard connected, a tap on a text field raises the on-screen keyboard, in landscape and portrait, and connecting one puts it away; the lock screen and the login window use the system's on-screen keyboard |
 | 🟡 | Stylus | Writing with pressure and tilt; attach it once on [first use](docs/FAQ.en.md#what-if-the-stylus-does-not-write) and it connects by itself from then on; a stylus whose model is not recognised needs its type set in the terminal; charges the stylus while it is attached to the tablet |
 | ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad. Once you accept the connection request shown after attaching it, it goes on working over Bluetooth when taken off |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
-| ✅ | External displays | Picture over a USB-C cable or a dock, extended or mirrored, up to 4K at 60 Hz and 1440p at 144 Hz; with the keyboard cover closed and power connected, only the external display is used; sound through the display |
+| ✅ | External displays | Picture over a USB-C cable or a dock, extended or mirrored, up to 5K at 60 Hz and 1440p at 144 Hz; with the keyboard cover closed and power connected, only the external display is used; sound through the display |
 
 ### Network and peripherals
 
@@ -102,6 +102,8 @@ All captured on the tablet; click one to enlarge it.
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
 
 ## Install
+
+[OPD2409 in-place upgrade report for v0.15.0 to v0.16.0](https://github.com/cescqh-cloud/pad4pro-macos/tree/c9d5bedbd1b427d7421f1097d5f5c623c4268de4)
 
 This branch integrates upstream `03aee4990260` (including 0.16.0 changes) for macOS 27.3.1 (26C91). Follow the [source build guide](docs/BUILD.en.md#source-build) without `--prebuilt`.
 

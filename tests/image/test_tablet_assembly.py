@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -56,6 +57,26 @@ class Workspace(unittest.TestCase):
             self.assertGreaterEqual(size - (first + workspace) * PAGE, TABLET['SCRATCH'])
             self.assertGreater(workspace * PAGE, 32 << 30)   # macOS with the default account ends at 22.2 GiB
         self.assertEqual(workspace * PAGE, TABLET['WORKSPACE'])
+
+
+class DiskCopy(unittest.TestCase):
+    def test_sparse_copy_without_copy_file_range(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, disk = Path(folder) / 'source', Path(folder) / 'disk'
+            with source.open('wb') as stream:
+                stream.write(b'x' * (4 * system_disk.MIB + PAGE))
+                stream.seek(6 * system_disk.MIB)
+                stream.write(b'end')
+            data = source.read_bytes()
+            expected = bytearray(b'.' * (len(data) + 2 * PAGE))
+            disk.write_bytes(expected)
+            with source.open('rb') as stream:
+                for start, end in system_disk.data_ranges(stream, len(data)):
+                    expected[PAGE + start:PAGE + end] = data[start:end]
+            with mock.patch.object(system_disk, 'os', wraps=os) as host:
+                del host.copy_file_range
+                system_disk.copy_into(source, disk, PAGE)
+            self.assertEqual(disk.read_bytes(), expected)
 
 
 class PartitionTableEnd(unittest.TestCase):
@@ -172,6 +193,8 @@ class Response:
         piece, self.data = (self.data, b'') if size < 0 else (self.data[:size], self.data[size:])
         return piece
 
+    read1 = read
+
 
 class TabletDownload(unittest.TestCase):
     def setUp(self):
@@ -201,20 +224,20 @@ class TabletDownload(unittest.TestCase):
         overrun = Response(b'bad', 0, 2, 3)
         overrun.length, overrun.headers = None, {'Content-Range': 'bytes 3-4/6'}
         replies.extend([empty, overrun])
-        good = Response(b'abcdef', 3, 5, '*')
+        good = Response(b'abcdef', 3, 5, 6)
         good.length = None
-        self.assertEqual(self.fetch(*replies, good), ['bytes=3-'] * (len(replies) + 1))
+        self.assertEqual(self.fetch(*replies, good), [f"bytes=3-{2 + TABLET['PIECE']}"] * (len(replies) + 1))
 
     def test_partial_body_and_short_range_continue_from_bytes_received(self):
         interrupted = Response(b'abcd', 3, 5, 6)
         interrupted.length = None
         self.assertEqual(self.fetch(interrupted, Response(b'abcdef', 4, 4, 6), Response(b'abcdef', 5, 5, 6)),
-                         ['bytes=3-', 'bytes=4-', 'bytes=5-'])
+                         [f"bytes=3-{2 + TABLET['PIECE']}", f"bytes=4-{2 + TABLET['PIECE']}", f"bytes=5-{2 + TABLET['PIECE']}"])
 
     def test_whole_response_replaces_the_prefix(self):
         whole = Response(b'abcdef', 0, 5, 6)
         whole.status, whole.headers = 200, {}
-        self.assertEqual(self.fetch(whole), ['bytes=3-'])
+        self.assertEqual(self.fetch(whole), [f"bytes=3-{2 + TABLET['PIECE']}"])
 
 
 class MemberDownload(unittest.TestCase):
@@ -248,10 +271,11 @@ class MemberDownload(unittest.TestCase):
             self.requested.append(chunk)
         return Response(self.ipsw, start, end, len(self.ipsw))
 
-    def download(self):
-        progress = TABLET['Progress'](None, 'download', self.member['compressed'])
+    def download(self, callback=None, observe=None):
+        progress = TABLET['Progress'](callback, 'download', self.member['compressed'])
         # run_path returns a copy of the module's globals: patch the ones its functions see.
-        with mock.patch.dict(TABLET['download_member'].__globals__, {'_fetch_inputs': lambda: FETCH}), \
+        fetch = dict(FETCH, download=observe) if observe else FETCH
+        with mock.patch.dict(TABLET['download_member'].__globals__, {'_fetch_inputs': lambda: fetch}), \
                 mock.patch.dict(FETCH['download'].__globals__, {'request': self.request, 'CHUNK': self.CHUNK,
                                                                  'time': self.clock}), \
                 mock.patch.multiple(FETCH['apple_aea'], RETRIES=self.RETRIES, time=self.clock):
@@ -264,11 +288,83 @@ class MemberDownload(unittest.TestCase):
         with mock.patch.dict(FETCH['download'].__globals__, {'request': self.request, 'CHUNK': self.CHUNK,
                                                              'time': self.clock}):
             with self.assertRaisesRegex(FETCH['Failed'], 'cancelled'):
-                FETCH['download'](self.source, self.member, self.directory, 1, checkpoint)
+                FETCH['download'](self.source, self.member, self.directory, 1, checkpoint=checkpoint)
         self.assertEqual(self.requested, [0])
         self.requested.clear()
         self.assertEqual(self.download().read_bytes(), self.content)
         self.assertNotIn(0, self.requested)
+
+    def test_partial_range_and_stall_are_visible_before_the_first_chunk_finishes(self):
+        # Resume with just the first chunk missing. The last saved chunk is short.
+        (self.directory / 'm.bin.part').write_bytes(self.content)
+        (self.directory / 'm.bin.part.json').write_text(json.dumps(dict(
+            path='m.bin', chunk=self.CHUNK, bytes=len(self.content), start=self.data_at, done=list(range(1, self.CHUNKS)))))
+        saved = len(self.content) - self.CHUNK
+        request, release, samples = self.request, threading.Event(), []
+
+        def slow(*args):
+            response = request(*args)
+
+            def read(size=-1):
+                if len(response.data) == self.CHUNK:
+                    return response.read(512)
+                if len(self.requested) == 1:
+                    raise ConnectionError('retry after 512 bytes')
+                release.wait(5)
+                return response.read(size)
+            response.read1 = read
+            return response
+
+        def show(step, done, total):
+            samples.append(done)
+            if samples.count(saved + 512) >= 2:
+                release.set()
+
+        self.request = slow
+        self.assertEqual(self.download(show).read_bytes(), self.content)
+        self.assertTrue(release.is_set(), samples)
+        self.assertEqual(self.requested, [0, 0])
+        self.assertEqual(samples, sorted(samples))
+        self.assertLessEqual(set(samples), {0, saved, saved + 512, len(self.content)})
+
+    def test_interrupted_report_drains_writers_before_returning(self):
+        # Leave one complete chunk, and hold four workers inside their next HTTP read.
+        request, readers, closed = self.request, threading.Barrier(4), []
+        download = FETCH['download']
+        stopping = None
+
+        def watch(source, member, directory, jobs, arrived, stop, **kw):
+            nonlocal stopping
+            stopping = stop
+            return download(source, member, directory, jobs, arrived, stop, **kw)
+
+        def delayed(*args):
+            response = request(*args)
+            if args[1] <= self.data_at:
+                return response
+
+            def read(size=-1):
+                if len(response.data) == self.CHUNK:
+                    readers.wait(5)
+                    return response.read(512)
+                stopping.wait(5)
+                closed.append(args[1])
+                return response.read(size)
+            response.read1 = read
+            return response
+
+        def interrupt(step, done, total):
+            if done == self.CHUNK + 4 * 512:
+                return False
+
+        self.request = delayed
+        with self.assertRaises(InterruptedError):
+            self.download(interrupt, watch)
+        self.assertEqual(len(closed), 4)
+        self.assertEqual(json.loads((self.directory / 'm.bin.part.json').read_text())['done'], [0])
+        self.request, self.requested = request, []
+        self.assertEqual(self.download().read_bytes(), self.content)
+        self.assertEqual(sorted(self.requested), list(range(1, self.CHUNKS)))
 
     def test_a_failed_download_resumes_with_the_chunks_it_lacks(self):
         self.fail_from = 6

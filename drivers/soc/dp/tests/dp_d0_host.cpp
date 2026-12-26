@@ -343,6 +343,15 @@ static Block displayIdTimingBlock(bool type7)
 static void testDisplayId()
 {
   EdidInfo info;
+  for (uint8_t rev : {3, 4}) {
+    for (uint8_t features : {0, 2}) {
+      auto b = baseBlock(k1080p60);
+      b[19] = rev;
+      b[24] = features;
+      seal(b.data());
+      CHECK(parseEdid(b.data(), b.size(), info) == Edid::Ok && info.modes[0].preferred == (rev == 4 || features != 0));
+    }
+  }
   const auto base = baseBlock(k1080p60, 1);
   constexpr DpLink link{kDpHbr2Khz, 4};
   auto parse = [&](const Block &displayId) {
@@ -357,11 +366,20 @@ static void testDisplayId()
     const auto modes = buildDpExternalModes(info, link, DpPixelFormat::Rgb8);
     CHECK(modes.count == 2 && modes.modes[1].pixelHz == (type7 ? 497750000u : 241500000u));
 
+    CHECK(!info.modes[1].preferred && modes.preferred == 1);
     auto special = block;
     special[11] = 0x80; // Type I preferred, Type VII rev 2 YCbCr 4:2:0
     sealDisplayId(special);
     CHECK(parse(special) == Edid::Ok && info.modes[1].rgb == !type7);
-    CHECK(buildDpExternalModes(info, link, DpPixelFormat::Rgb8).count == (type7 ? 1u : 2u));
+    const auto marked = buildDpExternalModes(info, link, DpPixelFormat::Rgb8);
+    CHECK(marked.count == (type7 ? 1u : 2u) && marked.preferred == (type7 ? 0u : 1u));
+    if (type7) {
+      special[6] = 0x11; // revision 1, same stride
+      sealDisplayId(special);
+      CHECK(parse(special) == Edid::Ok && info.modes[1].rgb && info.modes[1].preferred);
+      CHECK(buildDpExternalModes(info, link, DpPixelFormat::Rgb8).preferred == 1);
+      special[6] = block[6];
+    }
     special[11] = 0x10; // interlaced
     sealDisplayId(special);
     CHECK(parse(special) == Edid::Ok && info.modes[1].timing.interlaced);
@@ -533,7 +551,7 @@ struct Sink {
       return Aux::Ack;
     }
     if (addr == 0x107 && size == 2) {
-      CHECK(data[0] == (caps[3] & 1 ? 0x10 : 0) && data[1] == 1);
+      CHECK(!data[0] && data[1] == 1);
       return Aux::Ack;
     }
     if (addr == 0x102 && size == 1 && data[0] == 0) return Aux::Ack;
@@ -587,10 +605,19 @@ static void testTrainSuccess()
     const auto result = trainDpLink(sink, 4);
     CHECK(result.status == Train::Trained && result.auxStatus == Aux::Ack && result.attempts == 1);
     CHECK(result.link.rateKhz == kDpHbr2Khz && result.link.lanes == 4);
-    CHECK(result.enhancedFraming && result.downspread);
+    CHECK(result.enhancedFraming);
     CHECK((sink.patterns == std::vector{Pattern::Tps1, Pattern::Tps3, Pattern::Disabled}));
     CHECK((sink.delays == std::vector{100u, 400u}));
     CHECK(sink.reads == 3 && sink.writes == 5 && sink.disableWrites == 1);
+  }
+  {
+    // UHD60 is HBR2's on four lanes and HBR3's on two; what carries less comes after what carries it.
+    const std::vector<StatusBytes> noLock(4, kCrPending);
+    Sink sink{{{kDpHbr2Khz, 4}, noLock}, {{kDpHbr3Khz, 4}, noLock}, {{kDpHbrKhz, 4}, noLock}, {{kDpRbrKhz, 4}, noLock},
+              {{kDpHbr3Khz, 2}, noLock}, {{kDpHbr2Khz, 2}}};
+    sink.caps[1] = 0x1e;
+    const auto result = trainDpLink(sink, 4, 533250);
+    CHECK(result.status == Train::Trained && result.attempts == 6 && result.link.rateKhz == kDpHbr2Khz && result.link.lanes == 2);
   }
   {
     StatusBytes requestSwing3{0x11, 0x01, 0, 0, 0x0e, 0x03}; // lane 3 lacks CR, lane 0 asks (2,3), lane 2 swing 3
@@ -610,7 +637,7 @@ static void testTrainSuccess()
     sink.extendedCaps[14] = 2;
     const auto result = trainDpLink(sink, 2);
     CHECK(result.status == Train::Trained && result.link.rateKhz == kDpHbr3Khz && result.link.lanes == 2);
-    CHECK(!result.downspread && (sink.patterns == std::vector{Pattern::Tps1, Pattern::Tps4, Pattern::Disabled}));
+    CHECK((sink.patterns == std::vector{Pattern::Tps1, Pattern::Tps4, Pattern::Disabled}));
     CHECK((sink.delays == std::vector{100u, 8000u}) && sink.reads == 4);
   }
   {
@@ -748,7 +775,7 @@ static void testReceiverCaps()
         bytes[14] = 4;
         CHECK(parseDpReceiverCaps(bytes.data(), bytes.size(), caps));
         CHECK(caps.revision == revision && caps.maxLanes == lanes && caps.maxRateKhz == clocks[r]);
-        CHECK(caps.enhancedFraming && caps.downspread && caps.eqDelayUs == 16000);
+        CHECK(caps.enhancedFraming && caps.eqDelayUs == 16000);
         CHECK(caps.crDelayUs == (revision >= 0x14 ? 100u : 16000u));
         const Pattern eq = revision == 0x11 ? Pattern::Tps2 : revision < 0x14 ? Pattern::Tps3 : Pattern::Tps4;
         CHECK(caps.eqPattern == eq);
@@ -871,7 +898,9 @@ static void testExternalModes()
   ++t.pixelKhz;
   CHECK(buildDpExternalModes(edid, wide, rgb8).count == 1);
   t = {1045229, 3840, 80, 8, 32, 2160, 62, 48, 8, true, false}; // 3840x2160 at 120 Hz, CVT-RB2
-  CHECK(edidModeFits(t, {kDpHbr3Khz, 4}) && !buildDpExternalModes(edid, {kDpHbr3Khz, 4}, rgb8).count);   // past the pixel clock
+  const auto fast = buildDpExternalModes(edid, {kDpHbr3Khz, 4}, rgb8);
+  CHECK(edidModeFits(t, {kDpHbr3Khz, 4}) && fast.count == 1 && fast.modes[0].pixelHz == 1045229000);
+  CHECK(!buildDpExternalModes(edid, wide, rgb8).count);   // four HBR2 lanes cannot carry the full stream
   t = {497750, 2560, 160, 48, 32, 1440, 85, 3, 5, true, false};   // 1440p120: one mixer
   CHECK(buildDpExternalModes(edid, {kDpHbr3Khz, 2}, rgb8).count == 1);
   t = {580000, 5120, 160, 48, 32, 1440, 41, 3, 5, true, false};
@@ -914,7 +943,7 @@ static void testExternalModes()
   edid.modeCount = EdidInfo::kMaxModes;
   for (size_t i = 0; i < edid.modeCount; ++i) {
     edid.modes[i].timing = k1080p60;
-    edid.modes[i].timing.pixelKhz += uint32_t(i / 2);
+    edid.modes[i].timing.pixelKhz -= uint32_t(i / 2);
     edid.modes[i].timing.vSyncPositive = (i & 1) != 0;
   }
   const auto capped = buildDpExternalModes(edid, wide, rgb8);
@@ -923,8 +952,62 @@ static void testExternalModes()
     CHECK(capped.modes[i].pixelHz == edid.modes[i].timing.pixelKhz * 1000);
     CHECK(capped.modes[i].vertical.positiveSync == edid.modes[i].timing.vSyncPositive);
   }
+  auto &late = edid.modes[edid.modeCount - 1];
+  late = edid.modes[1];
+  late.preferred = true;
+  const auto repeated = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(repeated.preferred == 1 && repeated.count == capped.count && repeated.modes[15] == capped.modes[15]);
+  late.timing = k1440p60;
+  const auto replaced = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(replaced.preferred == capped.count - 1 && replaced.modes[replaced.preferred].horizontal.active == 2560);
+  edid.modes[edid.modeCount - 2].timing = k1440p60;
+  late = {k4k60Cta};
+  const auto best = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(best.count == capped.count && best.preferred == 15 && best.modes[15].pixelHz == 594000000);
   ++edid.modeCount;
   CHECK(!buildDpExternalModes(edid, wide, rgb8).count);
+
+  edid = {};
+  edid.modeCount = 2;
+  // A preferred, larger desktop at 30 Hz loses to a smooth one even when both fit.
+  edid.modes[0] = {{483665, 5120, 360, 24, 96, 2880, 62, 48, 8}, 0, true, true};
+  edid.modes[1] = {k4k60Cta};
+  const auto slow = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(slow.count == 2 && slow.preferred == 1);
+  edid.modes[0].timing.pixelKhz = 967330;
+  CHECK(buildDpExternalModes(edid, {kDpHbr3Khz, 4}, rgb8).preferred == 0);
+  const auto reduced = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(reduced.count == 1 && reduced.modes[0].pixelHz == 594000000);
+
+  // A 3000 x 1600 total raster at 50 Hz, then one kHz below it.
+  edid.modes[0] = {{240000, 2720, 280, 88, 44, 1530, 70, 4, 5}};
+  edid.modes[1] = {k1440p120, 0, true, true};
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 0);
+  --edid.modes[0].timing.pixelKhz;
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 1);
+  edid.modes[1].timing.pixelKhz /= 3; // both below 50 Hz: area wins again
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 0);
+
+  // No rounding to whole Hz. Use the EDID preference only when area and refresh tie.
+  edid.modes[0] = {k4k60Rb, 0, true, true};
+  edid.modes[1] = {k4k60Cta};
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 1);
+  edid.modes[1].timing.pixelKhz -= 100;
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 0);
+  edid.modes[0] = {k1080p60};
+  edid.modes[1] = {k1080p60};
+  edid.modes[1].timing.vSyncPositive = false;
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 0);
+  edid.modes[1].preferred = true;
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 1);
+
+  // A 1440p display that also takes 2160p60, then a 2160p one that gives its 60 Hz only as a VIC.
+  edid.modes[0] = {k1440p60, 0, true, true};
+  edid.modes[1] = {k4k60Cta, 97};
+  const auto scaled = buildDpExternalModes(edid, wide, rgb8);
+  CHECK(scaled.count == 2 && scaled.preferred == 0);
+  edid.modes[0] = {k4k30, 0, true, true};
+  CHECK(buildDpExternalModes(edid, wide, rgb8).preferred == 1);
 }
 
 struct HotplugSink : Sink {
@@ -1028,7 +1111,7 @@ static void testHotplug()
   DpHotplug port;
   const std::vector<StatusBytes> noLock(4, kCrPending);
   HotplugSink sink{{{kDpHbr2Khz, 4}, noLock}, {{kDpHbrKhz, 4}, noLock}, {{kDpRbrKhz, 4}, noLock},
-                   {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 4}}, {{kDpHbr2Khz, 2}}};
+                   {{kDpHbr2Khz, 2}}, {{kDpRbrKhz, 4}}, {{kDpHbr2Khz, 2}}};
   checkParked(port, sink);
   CHECK(port.hpd(sink, false, true, 4) == Hotplug::Disconnected);
   CHECK(port.hpd(sink, true, false, 3) == Hotplug::InvalidPinLanes);
@@ -1066,7 +1149,7 @@ static void testHotplug()
   for (unsigned cycle = 0; cycle < 6; ++cycle) {
     const DpTiming &mode = cycle & 1 ? k1440p60 : k1080p60;
     sink.edid = wireEdid({baseBlock(mode)});
-    sink.script.push_back({{kDpHbr2Khz, 2}});
+    sink.script.push_back({{cycle & 1 ? kDpHbr2Khz : kDpHbrKhz, 2}});   // no faster than the mode needs
     CHECK(port.hpd(sink, true, false, 2) == Hotplug::Active);
     CHECK(port.modes().count == 1 && port.modes().modes[0].pixelHz == mode.pixelKhz * 1000);
     CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected);
@@ -1089,14 +1172,14 @@ static void testHotplugErrors()
     CHECK(port.hpd(sink, false, false, 0) == Hotplug::Disconnected && sink.teardowns == 1);
   }
 
-  HotplugSink sink{{{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
+  HotplugSink sink{{{kDpHbrKhz, 2}}, {{kDpHbrKhz, 2}}};
   sink.edid = wireEdid({baseBlock(k1080p60)});
   sink.edid[126] = 1; // corrupt the checksum and make the extension count plausible
   CHECK(port.hpd(sink, true, false, 2) == Hotplug::BadEdid && sink.edidReads == 8 && sink.reads == 1);
   checkParked(port, sink);
 
   sink.edid = wireEdid({baseBlock(k4k60Cta)});
-  CHECK(port.hpd(sink, true, true, 2) == Hotplug::NoMode && !sink.starts && sink.attempt == 1);
+  CHECK(port.hpd(sink, true, true, 2) == Hotplug::NoMode && !sink.starts && !sink.attempt);
   checkParked(port, sink);
   sink.edid = wireEdid({baseBlock(k1080p60)});
   sink.failStream = true;
@@ -1116,7 +1199,7 @@ static void testHotplugErrors()
 static void testBranchHotplug()
 {
   DpHotplug port;
-  HotplugSink sink{{{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
+  HotplugSink sink{{{kDpHbrKhz, 2}}, {{kDpHbrKhz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
   sink.caps[5] = 0x15; // TMDS branch, detailed port caps
   sink.caps[7] = 2;
   sink.sinkCount = 0x40; // CP_READY alone means zero sinks

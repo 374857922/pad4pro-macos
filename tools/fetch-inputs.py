@@ -47,6 +47,7 @@ import apple_aea  # noqa: E402
 HERE = Path(__file__).resolve().parent
 LOCK = HERE.parent / 'pins/apple.lock.toml'
 CHUNK = 32 << 20
+READ = 256 << 10   # as build-support/tablet.py reads a release's file
 SMALL = 64 << 20
 OPENER = urllib.request.build_opener(apple_aea.AppleRedirect()).open
 
@@ -71,14 +72,25 @@ def head(url):
         return int(response.headers['Content-Length']), response.headers.get('x-amz-meta-digest-sha256')
 
 
-def get_range(url, start, end, total=None, checkpoint=None):
+def get_range(url, start, end, total=None, progress=None, stop=None, checkpoint=None):
+    """Bytes START to END. PROGRESS(count) hears of what has arrived; STOP, an Event, ends the request at its next read."""
+    def go_on():
+        if stop and stop.is_set():
+            raise Failed('download interrupted')
+
     def get():
         if checkpoint:
             checkpoint()
+        go_on()
         with request(url, start, end) as response:
             if response.status != 206 or (total and response.headers.get('Content-Range') != f'bytes {start}-{end}/{total}'):
                 raise OSError(f'not the requested range ({response.status} {response.headers.get("Content-Range")})')
-            data = response.read()
+            data = bytearray()
+            while block := response.read1(READ):
+                go_on()
+                data += block
+                if progress:
+                    progress(len(data))
         if len(data) != end - start + 1:
             raise OSError('short range response')
         return data
@@ -152,8 +164,8 @@ class Ipsw:
         raise Failed(f'no Erase identity for {device_class}')
 
 
-def data_start(url, header, method, total, checkpoint=None):
-    local = get_range(url, header, header + 29, total, checkpoint)
+def data_start(url, header, method, total, stop=None, checkpoint=None):
+    local = get_range(url, header, header + 29, total, stop=stop, checkpoint=checkpoint)
     if local[:4] != b'PK\x03\x04':
         raise Failed(f'{url}: no local header at {header}: the IPSW no longer has the pinned layout')
     (local_method,) = struct.unpack_from('<H', local, 8)
@@ -270,8 +282,9 @@ def remember(path, sha256):
         json.dumps({'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'sha256': sha256}) + '\n')
 
 
-def download(source, member, directory, jobs, checkpoint=None):
-    """The member's stored bytes into NAME.part, chunk by chunk; return the part file."""
+def download(source, member, directory, jobs, progress=None, stop=None, checkpoint=None):
+    """The member's stored bytes into NAME.part, chunk by chunk; return the part file. PROGRESS(bytes) hears of every read,
+    from the threads that make it; STOP: get_range's."""
     name, total = member['file'], member['compressed']
     part, state_path = directory / (name + '.part'), directory / (name + '.part.json')
     state = {}
@@ -288,7 +301,7 @@ def download(source, member, directory, jobs, checkpoint=None):
     need = sum(min(CHUNK, total - i * CHUNK) for i in missing)
     if shutil.disk_usage(directory).free < need + (1 << 30):
         raise Failed(f'{name}: not enough free space in {directory} for {need >> 20} MiB')
-    start = state.get('start') or data_start(source['url'], member['header'], member['method'], source['bytes'], checkpoint)
+    start = state.get('start') or data_start(source['url'], member['header'], member['method'], source['bytes'], stop, checkpoint)
     lock, errors, received = threading.Lock(), [], [total - need]
     queue = list(missing)
     fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
@@ -299,7 +312,17 @@ def download(source, member, directory, jobs, checkpoint=None):
                                          'done': sorted(done)}))
         os.replace(temporary, state_path)
 
+    arrived = total - need   # with what incomplete chunks have so far, which a retry fetches again
+
     def worker():
+        def advance(count):
+            nonlocal arrived, high
+            if count > high:
+                with lock:
+                    arrived += count - high
+                    progress(arrived)
+                high = count
+
         try:
             while not errors:
                 with lock:
@@ -308,7 +331,9 @@ def download(source, member, directory, jobs, checkpoint=None):
                     index = queue.pop(0)
                 first = index * CHUNK
                 length = min(CHUNK, total - first)
-                os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1, source['bytes'], checkpoint), first)
+                high = 0
+                os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1, source['bytes'],
+                                        advance if progress else None, stop, checkpoint), first)
                 with lock:
                     done.add(index)
                     received[0] += length
@@ -319,6 +344,8 @@ def download(source, member, directory, jobs, checkpoint=None):
     try:
         os.ftruncate(fd, total)
         save()
+        if progress:
+            progress(arrived)
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, min(jobs, len(missing))))]
         began, last = time.monotonic(), time.monotonic()
         first_received = received[0]

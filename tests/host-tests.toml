@@ -118,8 +118,15 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 
 [[test]]
 name = "touch-wake"
-paths = ["drivers/board/erhai/touch/", "drivers/common/touch/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/touch drivers/board/erhai/touch/tests/wake.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/board/erhai/touch/", "drivers/common/touch/", "userland/touch/", "tests/tools/test_wake_sleep.c"]
+run = """
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/board/erhai/touch -Idrivers/common/touch drivers/board/erhai/touch/tests/wake.cpp -o "$OUT/t"
+"$OUT/t"
+if [ "$(uname -s)" = Darwin ]; then
+  clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -framework IOKit -framework CoreFoundation tests/tools/test_wake_sleep.c -o "$OUT/test-wake"
+  "$OUT/test-wake"
+fi
+"""
 
 [[test]]
 name = "touch-display-sync"
@@ -879,6 +886,10 @@ paths = ["drivers/soc/usb/Sm8750Dwc3/", "drivers/soc/usb/tests/", "boards/erhai/
 run = '''
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_sleep_host.cpp -o "$OUT/t_sleep"
 "$OUT/t_sleep"
+sed -n '/^enum : uint32_t { kAskNone/,/^uint32_t gSleepAsk/p; /^IOReturn Sm8750Dwc3::setPowerState(/,/^}/p' \
+  drivers/soc/usb/Sm8750Dwc3/Sm8750Dwc3.cpp > "$OUT/usb-sleep-ask.inc"
+c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_sleep_ask_host.cpp -o "$OUT/t_ask"
+"$OUT/t_ask"
 python3 -c 'import tomllib; t=tomllib.load(open("boards/erhai/board.toml","rb")); print(*(f"{{{reg:#x},{val:#x}}}," for reg,val in t["usb"]["repeater"]["tuning"]), sep="\n")' > "$OUT/ErhaiUsbRepeater.inc"
 c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -Idrivers/soc/usb/Sm8750Dwc3 drivers/soc/usb/Sm8750Dwc3/tests/usb_cold_host.cpp -o "$OUT/t_cold"
 "$OUT/t_cold"
@@ -1271,6 +1282,7 @@ paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-hold-the-SoCCP-s-bus-path-asleep-until-it-parks-in-D3.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-keep-the-SoCCP-gate-open-once-its-image-has-parked.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch",
   "tests/kernel/test_rpmh_cache.c",
 ]
 run = '''
@@ -1293,6 +1305,8 @@ git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-the-SoCCP-gate-open-once-its-image-has-parked.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch"
 ! grep -qE '^\+.*(SM8750_RSC_TCS_CMD_WAIT|0x20u.*wr32|"mxa\.lvl")' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-SM8750-RPMh-transport-sleep-cache-and-TCS-.patch" || exit 1
 ! grep -qE '^\+.*(SM8750_RSC_TCS_CMD_WAIT|0x20u.*wr32|SM8750_RSC_CMD_STATUS_COMPL)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wait-for-fresh-IRQ-and-order-cleanup-in-RPMh-active-TC.patch" || exit 1
 ! grep -q '__builtin_memcpy' "$OUT/xnu/osfmk/arm64/sm8750_rpmh.h" || exit 1
@@ -1531,6 +1545,7 @@ run = "python3 tests/metal/backend/run.py"
 name = "video-zerocopy"
 paths = [
   "drivers/soc/video/",
+  "drivers/common/log/",
   "boards/erhai/board.toml",
   "pins/vendor-firmware.lock.toml",
 ]
@@ -1565,14 +1580,18 @@ static inline unsigned char *CC_SHA256(const void *data, CC_LONG len, unsigned c
   return md;
 }
 EOF
-mkdir -p "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern"
-for h in IOKit/IOService.h IOKit/IOMemoryDescriptor.h; do
+mkdir -p "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern" "$OUT/enc_stubs/sys"
+for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOMemoryDescriptor.h kern/task.h kern/thread.h kern/clock.h sys/proc.h; do
   echo '#include "EncHostFixture.h"' > "$OUT/enc_stubs/$h"
 done
 c++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt \
   drivers/soc/video/tests/vt_surface_host.cpp -o "$OUT/vt_surface_host"
 "$OUT/vt_surface_host"
+c++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/log \
+  drivers/soc/video/tests/vt_dec_host_session.cpp drivers/soc/video/vt/Sm8750VideoVTHost.cpp -lpthread -o "$OUT/vt_dec_host_session"
+"$OUT/vt_dec_host_session"
 for t in direct_host vt_contract_host vt_sync_host geometry_host session_host hevc_host stream_host video_host vt_host load_host; do
   extra=""
   case "$t" in
@@ -2085,3 +2104,14 @@ run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/adt/test_cpu_topology
 name = "installer-lan"
 paths = ["tools/serve-release", "tests/installer/test_lan.py", "tools/build-support/prebuilt.py"]
 run = "python3 tests/installer/test_lan.py"
+
+[[test]]
+name = "hid-sensor-service"
+paths = ["drivers/common/hid/", "drivers/soc/power/ErhaiPowerHid.h", "drivers/soc/thermal/Sm8750ThermalHid.h"]
+run = '''
+for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOTypes.h IOKit/hidevent/IOHIDEventService.h kern/clock.h libkern/c++/OSObject.h libkern/c++/OSBoolean.h libkern/c++/OSNumber.h libkern/c++/OSString.h; do
+  mkdir -p "$OUT/host/$(dirname $h)"
+  echo '#include "hid_sensor_fixture.h"' > "$OUT/host/$h"
+done
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -Idrivers/common/hid -Idrivers/common/hid/tests -Idrivers/soc/thermal -Idrivers/soc/power drivers/common/hid/tests/hid_sensor_host.cpp -o "$OUT/t" && "$OUT/t"
+'''

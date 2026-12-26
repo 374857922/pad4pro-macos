@@ -48,11 +48,15 @@ constexpr bool validDpTiming(const DpTiming &timing)
 
 constexpr unsigned kDpRgb8BitsPerPixel = 24;
 
+// 8b/10b: a lane carries rate x 8 / 10 of payload. The blanking is in the pixel clock.
+constexpr bool dpCarries(DpLink link, uint32_t pixelKhz)
+{
+  return uint64_t(pixelKhz) * kDpRgb8BitsPerPixel <= uint64_t(link.lanes) * link.rateKhz * 8;
+}
+
 constexpr bool edidModeFits(const DpTiming &timing, DpLink link)
 {
-  // 8b/10b: a lane carries rate x 8 / 10 of payload. The blanking is in the pixel clock.
-  return validDpTiming(timing) && validDpLink(link) &&
-         uint64_t(timing.pixelKhz) * kDpRgb8BitsPerPixel <= uint64_t(link.lanes) * link.rateKhz * 8;
+  return validDpTiming(timing) && validDpLink(link) && dpCarries(link, timing.pixelKhz);
 }
 
 constexpr bool dpStreamFits(const DpTiming &timing, DpLink link)
@@ -65,6 +69,7 @@ struct EdidMode {
   DpTiming timing;
   uint8_t vic = 0; // zero for a detailed timing, otherwise a CTA or CTA-equivalent HDMI VIC
   bool rgb = true;
+  bool preferred = false;
   constexpr bool operator==(const EdidMode &) const = default;
 };
 
@@ -90,7 +95,7 @@ struct EdidInfo {
   uint16_t widthMm = 0, heightMm = 0;  // both zero when the base block gives only an aspect ratio or no size
   uint8_t extensionCount = 0;
   size_t modeCount = 0;
-  EdidMode modes[kMaxModes]{};  // modes[0] is the required base preferred timing
+  EdidMode modes[kMaxModes]{};  // modes[0] is the first base detailed timing
   uint32_t vicBits[8]{};        // includes advertised SVDs outside the model's timing table
   uint64_t nativeVicBits = 0;   // only VICs 1–64 can carry the SVD native flag
   uint8_t hdmiVicBits = 0;     // HDMI VICs 1–4 from the HDMI VSDB
@@ -272,8 +277,10 @@ inline EdidStatus appendDisplayIdTiming(EdidInfo &info, const uint8_t *dtd, bool
     bool(dtd[9] & 0x80), bool(dtd[17] & 0x80), true, bool(dtd[3] & 0x10),
   };
   if (!validDpTiming(timing) || info.modeCount == EdidInfo::kMaxModes) return EdidStatus::BadTiming;
-  const bool y420 = type7 && revision >= 2 && (dtd[3] & 0x80);
-  info.modes[info.modeCount++] = {timing, 0, !y420};
+  // DisplayID Type VII revision 2 repurposes the preferred bit for YCbCr 4:2:0.
+  const bool flag = dtd[3] & 0x80;
+  const bool y420 = type7 && revision >= 2 && flag;
+  info.modes[info.modeCount++] = {timing, 0, !y420, flag && !y420};
   return EdidStatus::Ok;
 }
 
@@ -369,6 +376,7 @@ inline EdidStatus parseEdid(const uint8_t *bytes, size_t length, EdidInfo &info)
     const EdidStatus status = appendDtd(parsed, descriptor);
     if (status != EdidStatus::Ok) return status;
   }
+  parsed.modes[0].preferred = bytes[19] >= 4 || (bytes[24] & 0x02);
   unsigned displayIdVersion = 0, displayIdSectionsLeft = 0;
   for (size_t offset = kEdidBlockBytes; offset < length; offset += kEdidBlockBytes) {
     const uint8_t *block = bytes + offset;

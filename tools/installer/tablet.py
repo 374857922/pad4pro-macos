@@ -203,6 +203,7 @@ class TabletInstaller(main.Installer):
         self.outputs = {}
         self.env_bytes = 0
         self.resumed = False
+        self.esp_checked = False
         self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
@@ -271,21 +272,57 @@ class TabletInstaller(main.Installer):
         table = table or self.table
         return any(p.name == 'macos_esp' and p.kind == TYPES['macos_esp'] for p in table.parts)
 
+    def open_esp(self):
+        """Let this transaction write to the ESP, whose FAT is repaired before the first time: one that a power cut left
+        inconsistent mounts, and Linux makes it read-only at the file that shows the damage."""
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        if self.esp_checked:
+            return
+        device = self.fb.device('macos_esp')
+        # An exclusive open is refused while the file system is mounted, and keeps it from being mounted meanwhile.
+        claim = os.open(self.path(device), os.O_RDONLY | os.O_EXCL)
+        try:
+            # Exit status 1: it found errors and repaired them.
+            print(self.channel.run(f'fsck.fat -a {device} || [ $? -eq 1 ]'), flush=True)
+        finally:
+            os.close(claim)
+        self.esp_checked = True
+
+    def need_writable(self, root):
+        if os.statvfs(root).f_flag & os.ST_RDONLY:
+            raise RuntimeError('macos_esp is read-only. The kernel logged: ' +
+                               self.channel.run("dmesg | grep -E 'FAT-fs|I/O error' | tail -n 3"))
+
     @contextmanager
     def esp(self, write=False, table=None):
         """The ESP mounted at ESP_MOUNT for the duration."""
         if write:
-            self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat -o {"rw" if write else "ro"} '
+            self.open_esp()
+        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
+        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {"-w" if write else "-o ro"} '
                          f'{self.esp_device(table)} {ESP_MOUNT}')
+        root = self.path(ESP_MOUNT)
         try:
-            yield self.path(ESP_MOUNT)
+            if write:
+                self.need_writable(root)
+                for lost in root.glob('FSCK*.REC'):   # what fsck.fat found of files without a name
+                    lost.unlink()
+            try:
+                yield root
+            finally:
+                if write:
+                    self.need_writable(root)   # says why, where the write that failed only says that it did
         finally:
             self.channel.run(f'sync; umount {ESP_MOUNT}')
 
+    def mounted_esp(self, esp, write=False):
+        if write:
+            self.open_esp()
+        return super().mounted_esp(esp, write)
+
     def read_esp(self):
-        """The installer's state and backup record, the installed VERSION and identity, and whether the boot menu turns
-        the USB debug channel on, from the ESP: {} without an ESP or one that does not mount."""
+        """The installer's state and backup record, the installed VERSION and identity, whether the boot menu turns the USB
+        debug channel on, and whether this environment is there, from the ESP: {} without an ESP or one that does not mount."""
         if not self.has_esp():
             return {}
         try:
@@ -307,6 +344,8 @@ class TabletInstaller(main.Installer):
                     found['wifi'] = []
                 try:
                     menu = (root / main.MENU).read_text()
+                    directory = DIR + '/ota' if menu_entry(DIR + '/ota') in menu else DIR
+                    found['environment'] = all((root / directory / name).is_file() for name in ENV)
                     found['debug'] = main.menu_config.debug_channel(menu)
                     found['systems'] = main.menu_config.parse_unixnu_toml(menu)['systems']
                 except (OSError, ValueError):
@@ -462,7 +501,7 @@ class TabletInstaller(main.Installer):
 
             def arrived(name, done, total):
                 self.env_bytes = done
-                self.events.transferred(name, done, None)   # its total comes with the assembly's
+                return self.events.transferred(name, done, None)   # its total comes with the assembly's
             image = module['download'](
                 json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
                 module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16), self.events.transfer),
@@ -578,7 +617,7 @@ class TabletInstaller(main.Installer):
     def transferred(self, name, done, total):
         """The assembly's progress, its download counted on from fetch_env's."""
         before = self.env_bytes if name == 'download' else 0
-        self.events.transferred(name, done + before, total + before)
+        return self.events.transferred(name, done + before, total + before)
 
     def write_menu(self, root, kept=None):
         """unixnu.toml: the user's kept one or the layout's, with the USB debug channel as the tablet had it and the

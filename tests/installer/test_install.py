@@ -838,7 +838,7 @@ class Acceptance(unittest.TestCase):
 
     def writes(self, app):
         return [c for c in app.channel.commands if ('--setrw' in c or '--delete=' in c or
-                'mount -t vfat -o rw' in c)] + [
+                'mount -t vfat -w' in c)] + [
                 c for c in app.fb.commands if 'flash' in c or 'erase' in c]
 
     def test_recorded_geometry_all_four_layouts(self):
@@ -1505,6 +1505,24 @@ class Acceptance(unittest.TestCase):
                 plan(bad, 'linux-macos', 50 * GIB)
         with self.assertRaisesRegex(ValueError, 'system disk store needs'):
             plan(table, 'linux-macos', 400 * GIB)
+
+    def test_fastbootd_takes_precedence_over_slot_and_unlock_advice(self):
+        for userspace, slot, unlocked, reason in (
+            ('yes', 'a', 'yes', 'fastbootd'),
+            ('yes', 'b', 'yes', 'fastbootd'),
+            ('no', 'b', 'yes', 'Only active slot A'),
+            ('no', 'a', 'no', 'Unlock the tablet'),
+        ):
+            with self.subTest(userspace=userspace, slot=slot, unlocked=unlocked):
+                app = self.app(apply=True)
+                values = {'is-userspace': userspace, 'current-slot': slot, 'unlocked': unlocked}
+                with patch.object(app.fb, 'variable', side_effect=values.__getitem__) as variable:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        app.connect()
+                    if userspace == 'yes':
+                        variable.assert_called_once_with('is-userspace')
+                self.assertEqual(app.fb.commands, [])
+                self.assertEqual(app.channel.commands, [])
 
     def test_unparked_boot_stops_before_the_table_changes(self):
         app = self.app(apply=True, layout='linux-macos')

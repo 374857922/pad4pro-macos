@@ -32,7 +32,7 @@
 
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
-    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
+    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_PLUGGED, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
     S_MAINTAIN, S_INSTALLED, S_UNFINISHED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_RESIZE,
     S_RESIZE_TITLE, S_RESIZE_NOTE, S_RANGE, S_REST, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
@@ -43,10 +43,11 @@ enum {
     S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_IP, S_ERR_PROXY, S_ERR_SSID, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_CHANGE_NETWORK, S_STOPPING_DOWNLOAD,
     S_PAUSE, S_RESUME, S_CANCEL_DOWNLOAD, S_CANCELLING,
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_UNMARKED, S_CHECK_UPDATE, S_CHECK_PREVIEW, S_UP_TO_DATE, S_CHECK_ERR, S_ERR_TITLE, S_ERR_STEP,
-    S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_COUNT
+    S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_HOST_BUSY_TITLE, S_HOST_BUSY_NOTE, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -63,7 +64,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_SYSTEMS] = { "现有系统", "Installed systems" },
     [S_NONE] = { "无", "None" },
     [S_BATTERY] = { "电量", "Battery" },
-    [S_CHARGING] = { "正在充电", "charging" },
+    [S_PLUGGED] = { "已接电源", "power connected" },
     [S_BOOTLOADER] = { "Bootloader", "Bootloader" },
     [S_UNLOCKED] = { "已解锁", "Unlocked" },
     [S_LOCKED] = { "未解锁", "Locked" },
@@ -82,8 +83,8 @@ static const char *const STR[S_COUNT][2] = {
     [S_CONTINUE] = { "继续", "Continue" },
     [S_BACK] = { "返回", "Back" },
     [S_WIFI_TITLE] = { "Wi‑Fi 与网络", "Wi‑Fi & network" },
-    [S_WIFI_NEED] = { "安装需要下载约 %.1f GiB，请连接可以上网的网络。",
-                      "The installer downloads about %.1f GiB. Join a network with internet access." },
+    [S_WIFI_NEED] = { "安装需要下载约 %s，请连接可以上网的网络。",
+                      "The installer downloads about %s. Join a network with internet access." },
     [S_WIFI_MANAGE_HINT] = { "选择或输入网络，查看已连接参数，保存常用 Wi‑Fi、网关、DNS 与代理。",
                              "Join or edit a network, inspect active settings, and save Wi‑Fi, gateway, DNS and proxy." },
     [S_WIFI_SETTINGS] = { "Wi‑Fi 与网络设置", "Wi‑Fi & network settings" },
@@ -155,6 +156,8 @@ static const char *const STR[S_COUNT][2] = {
     [S_RESUME] = { "继续下载", "Resume download" },
     [S_CANCEL_DOWNLOAD] = { "取消下载", "Cancel download" },
     [S_CANCELLING] = { "正在等待当前请求结束", "Waiting for current request" },
+    [S_CHANGE_NETWORK] = { "更换网络或代理", "Change network or proxy" },
+    [S_STOPPING_DOWNLOAD] = { "正在停止下载…", "Stopping download…" },
     [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
@@ -181,6 +184,9 @@ static const char *const STR[S_COUNT][2] = {
                      "Please open an issue at " REPO_URL "/issues with the reason above." },
     [S_RETRY] = { "重试", "Try again" },
     [S_POWEROFF] = { "关机", "Power off" },
+    [S_HOST_BUSY_TITLE] = { "电脑正在操作这台平板", "A computer is working on this tablet" },
+    [S_HOST_BUSY_NOTE] = { "请在电脑上查看进度，完成前不要关机。",
+                           "Follow progress on the computer. Do not power off until it finishes." },
 };
 
 struct name { const char *id, *zh, *en; };
@@ -462,6 +468,16 @@ static void on_reboot(lv_event_t *e)
     send_action("reboot", NULL, NULL, NULL, NULL);
 }
 
+static void battery_text(const cJSON *m, char *out, size_t size)
+{
+    char value[16] = "—";
+    double battery = jnum(m, "battery", -1);
+    if (battery >= 0 && battery <= 100)
+        snprintf(value, sizeof value, "%d%%", (int)battery);
+    int plugged = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "charging"));
+    snprintf(out, size, "%s%s%s", value, plugged ? " · " : "", plugged ? T(S_PLUGGED) : "");
+}
+
 static void build_welcome(const cJSON *m)
 {
     char a[256], b[256];
@@ -548,8 +564,7 @@ static void build_welcome(const cJSON *m)
     hline(card, 1112);
     device_row(card, T(S_SYSTEMS), systems_text(cJSON_GetObjectItemCaseSensitive(dev, "systems"), b, sizeof b), C_FG);
     hline(card, 1112);
-    int charging = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "charging"));
-    snprintf(a, sizeof a, charging ? "%d%% · %s" : "%d%%", (int)jnum(dev, "battery", 0), T(S_CHARGING));
+    battery_text(dev, a, sizeof a);
     device_row(card, T(S_BATTERY), a, C_FG);
     hline(card, 1112);
     int unlocked = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "unlocked"));
@@ -1182,7 +1197,7 @@ static void keyboard(void);
 
 static void build_wifi(const cJSON *m)
 {
-    char a[512];
+    char a[512], size[32];
     const char *connecting = jstr(m, "connecting");
     const char *error = jstr(m, "error");
     const cJSON *conn = cJSON_GetObjectItemCaseSensitive(m, "connected");
@@ -1197,6 +1212,8 @@ static void build_wifi(const cJSON *m)
     lv_obj_set_pos(back, M + 1500 - 504, 176);
     lv_obj_t *scan = button(root, 240, 120, T(S_SCAN), 0, on_action, "wifi_scan");
     lv_obj_set_pos(scan, M + 1500 - 240, 176);
+    double mib = jnum(m, "download_mib", 0);
+    snprintf(size, sizeof size, mib < 1024 ? "%.0f MiB" : "%.1f GiB", mib < 1024 ? mib : mib / 1024);
 
     if (conn_ssid && *conn_ssid) {
         lv_obj_t *card = box(root, M, 316, 1500, 164, C_IDLE, C_BDR_SEL, 2, 24);
@@ -1224,7 +1241,7 @@ static void build_wifi(const cJSON *m)
         if (manage)
             snprintf(a, sizeof a, "%s", T(S_WIFI_MANAGE_HINT));
         else
-            snprintf(a, sizeof a, T(S_WIFI_NEED), jnum(m, "download_gib", 0));
+            snprintf(a, sizeof a, T(S_WIFI_NEED), size);
         l = text(root, a, F44, C_MUTED, 1500);
         lv_obj_set_pos(l, M, 330);
     }
@@ -1551,8 +1568,16 @@ static void build_confirm(const cJSON *m)
 
 /* ---- progress ---- */
 
-static lv_obj_t *pg_pct, *pg_eta, *pg_bar, *pg_steps;
 static lv_obj_t *pg_file, *pg_controls, *pg_pause, *pg_resume;
+static lv_obj_t *pg_pct, *pg_eta, *pg_bar, *pg_steps, *pg_battery, *pg_network;
+
+static void on_change_network(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_set_clickable(pg_network, false);
+    lv_label_set_text(lv_obj_get_child(pg_network, 0), T(S_STOPPING_DOWNLOAD));
+    send_action("change_network", NULL, NULL, NULL, NULL);
+}
 
 static void step_icon(lv_obj_t *row, const char *state)
 {
@@ -1574,10 +1599,13 @@ static void step_icon(lv_obj_t *row, const char *state)
 static void fill_steps(const cJSON *m)
 {
     lv_obj_clean(pg_steps);
+    lv_obj_add_flag(pg_network, LV_OBJ_FLAG_HIDDEN);
     const cJSON *s;
     cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(m, "steps")) {
         const char *state = jstr(s, "state") ? jstr(s, "state") : "pending";
         lv_obj_t *row = box(pg_steps, 0, 0, 1132, 156, -1, -1, 0, 0);
+        if (!strcmp(state, "active") && jstr(s, "id") && !strcmp(jstr(s, "id"), "download"))
+            lv_obj_remove_flag(pg_network, LV_OBJ_FLAG_HIDDEN);
         step_icon(row, state);
         int pending = strcmp(state, "done") && strcmp(state, "active");
         lv_obj_t *l = text(row, name_of(STEP_NAMES, jstr(s, "id")), F52, pending ? C_MUTED : C_FG, 0);
@@ -1613,6 +1641,8 @@ static void update_progress(const cJSON *m)
     else
         snprintf(a, sizeof a, T(S_ETA_MIN), (int)((eta + 59) / 60));
     lv_label_set_text(pg_eta, a);
+    battery_text(m, a, sizeof a);
+    lv_label_set_text_fmt(pg_battery, "%s %s", T(S_BATTERY), a);
     fill_steps(m);
     const cJSON *step;
     const char *file = NULL, *state = NULL;
@@ -1654,6 +1684,7 @@ static void build_progress(const cJSON *m)
     lv_obj_t *hint = box(left, 0, 0, 1400, LV_SIZE_CONTENT, -1, C_AMBER, 2, 24);
     lv_obj_set_style_pad_all(hint, 40, 0);
     text(hint, T(S_CHARGER), F44, C_AMBER, 1316);
+    pg_battery = text(left, "", F44, C_FG, 0);
 
     pg_file = text(left, "", F44, C_MUTED, 1400);
     lv_label_set_long_mode(pg_file, LV_LABEL_LONG_MODE_DOTS);
@@ -1663,6 +1694,8 @@ static void build_progress(const cJSON *m)
     pg_resume = button(pg_controls, 670, 132, T(S_RESUME), 1, on_action, "resume");
     button(pg_controls, 670, 132, T(S_CANCEL_DOWNLOAD), 0, on_action, "cancel_download");
 
+    pg_network = button(root, 1000, 140, T(S_CHANGE_NETWORK), 0, on_change_network, NULL);
+    lv_obj_align(pg_network, LV_ALIGN_BOTTOM_LEFT, M, -M);
     pg_steps = box(root, 0, 0, 1232, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
     lv_obj_set_style_pad_all(pg_steps, 50, 0);
     lv_obj_set_flex_flow(pg_steps, LV_FLEX_FLOW_COLUMN);
@@ -1746,6 +1779,19 @@ static void build_error(const cJSON *m)
     button(row, 400, 150, T(S_POWEROFF), 0, on_action, "poweroff");
 }
 
+/* ---- host busy ---- */
+
+static void build_host_busy(void)
+{
+    lv_obj_t *card = box(root, 0, 0, 2200, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
+    lv_obj_set_style_pad_all(card, 96, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, 28, 0);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
+    text(card, T(S_HOST_BUSY_TITLE), F96, C_FG, 2008);
+    text(card, T(S_HOST_BUSY_NOTE), F52, C_MUTED, 2008);
+}
+
 /* ---- dispatch ---- */
 
 static void draw(const cJSON *m, int entering)
@@ -1778,6 +1824,8 @@ static void draw(const cJSON *m, int entering)
         build_done(m);
     else if (!strcmp(s, "error"))
         build_error(m);
+    else if (!strcmp(s, "host_busy"))
+        build_host_busy();
 }
 
 static void redraw_now(void *unused)

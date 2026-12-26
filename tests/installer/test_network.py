@@ -202,6 +202,8 @@ class ReleaseAssets(unittest.TestCase):
         sent = []
         server = setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None)
         server.mode = 'install'
+        server.probe = mock.Mock()
+        server.probe.power.return_value = (74, False)
         server.progress = server.new_progress()
         server.step('download')
         paused = threading.Event()
@@ -244,6 +246,8 @@ class ReleaseAssets(unittest.TestCase):
     def test_resume_reopens_the_gate(self):
         server = setup.Server(lambda line: None, mark=lambda: None)
         server.mode = 'install'
+        server.probe = mock.Mock()
+        server.probe.power.return_value = (74, False)
         server.progress = server.new_progress()
         server.step('download')
         with server.transfer.active('asset'):
@@ -251,6 +255,14 @@ class ReleaseAssets(unittest.TestCase):
             server.dispatch(dict(action='resume'))
             self.assertEqual(server.transfer.state, 'running')
             server.transfer.checkpoint()
+
+    def test_interrupted_asset_is_left_for_resume(self):
+        progress = ASSEMBLY['Progress'](lambda *args: False, 'download', len(self.server.content))
+        with self.assertRaises(InterruptedError):
+            ASSEMBLY['_get'](self.url, self.dir / 'asset', progress)
+        self.assertFalse((self.dir / 'asset').exists())
+        self.assertTrue((self.dir / 'asset.part').exists())
+        self.assertEqual(self.get().read_bytes(), self.server.content)
 
     def test_a_closed_connection_is_taken_up_where_it_stopped(self):
         self.server.each = 300 << 10

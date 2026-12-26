@@ -44,6 +44,7 @@ def main():
     wifi_connected = next(m for m in samples if m['screen'] == 'wifi' and m.get('connected'))
     progress = first['progress']
     errors = [m for m in samples if m['screen'] == 'error']
+    host_busy = first['host_busy']
     reserved = [m for m in samples if m.get('reserved')]
     changes = [m for m in samples if m.get('change')]
     layouts = first['layouts']
@@ -91,12 +92,16 @@ def main():
         {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
         downloading('running'), {'tap': '暂停下载'}, downloading('paused'), {'tap': '继续下载'},
         downloading('running'), {'tap': '取消下载'}, downloading('cancelling'),
-        progress, dict(progress, percent=43, eta_s=30), dict(progress, percent=99, eta_s=None),
+        progress, {'tap': '电量 74%'},
+        dict(progress, percent=43, eta_s=30, battery=75, charging=True), {'tap': '电量 75% · 已接电源'},
+        dict(progress, battery=None, charging=True), {'tap': '电量 — · 已接电源'},
+        dict(progress, percent=99, eta_s=None, battery=0), {'tap': '电量 0%'},
         {'screen': 'progress', 'percent': 10, 'eta_s': 60, 'steps': [
             {'id': 'check', 'state': 'done'}, {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2,
                                                'rate_bps': 3}, {'id': 'boot', 'state': 'pending'}]},
         {'screen': 'progress', 'percent': 10, 'eta_s': None, 'steps': [
             {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
+        {'tap': '更换网络或代理'},
         {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'wait': 2500},
         {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
@@ -107,14 +112,15 @@ def main():
         {'screen': 'done', 'mode': 'update-installer', 'reboot_in': 0, 'reserved': [], 'unmarked': False, 'target_version': '0.17.0'},
         {'tap': '安装环境已更新'}, {'tap': '重启'},
         errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
+        host_busy, {'tap': '电脑正在操作这台平板'}, {'tap': '请在电脑上查看进度，完成前不要关机。'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
         {'screen': 'layouts', 'selected': 'x', 'options': [{'id': 'x', 'parts': [5, ['macos'], ['a', 'b', 'c'], ['macos', 1, 9]] * 2}]},
         {'screen': 'progress', 'percent': 'x', 'steps': [{'id': None}, 5, {'state': 'active', 'total_bytes': 1e12}]},
     ]
     lines = [m if isinstance(m, str) else json.dumps(m, ensure_ascii=False) for m in feed]
-    run = subprocess.run([out / 'host/erhai-installer-ui', '--headless', '--font', inputs / 'NotoSansCJKsc-Regular.otf'],
-                         input='\n'.join(lines) + '\n', text=True, capture_output=True)
+    command = [out / 'host/erhai-installer-ui', '--headless', '--font', inputs / 'NotoSansCJKsc-Regular.otf']
+    run = subprocess.run(command, input='\n'.join(lines) + '\n', text=True, capture_output=True)
     got = [json.loads(line) for line in run.stdout.splitlines()]
     want = [
         {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'wifi_open'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'install'},
@@ -131,12 +137,18 @@ def main():
         {'action': 'wifi_forget', 'ssid': 'Home-5G'}, {'action': 'wifi_disconnect'},
         {'action': 'back'}, {'action': 'confirm'},
         {'action': 'pause'}, {'action': 'resume'}, {'action': 'cancel_download'},
+        {'action': 'change_network'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
         {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},
     ]
     if run.returncode or got != want:
         sys.exit(f'exit {run.returncode}\n{run.stderr}\ngot  {got}\nwant {want}')
+    for label in ('重试', '关机', '重启'):   # nothing there may end what the computer does
+        check = subprocess.run(command, input=f'{json.dumps(host_busy)}\n{json.dumps({"tap": label})}\n', text=True,
+                               capture_output=True)
+        if check.returncode != 3:
+            sys.exit(f'{label} on the host_busy screen: exit {check.returncode}\n{check.stderr}')
     print(f'{len(feed)} lines, {len(got)} actions as expected')
 
 

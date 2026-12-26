@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+#include <vector>
 
 static void testDeviceClassification() {
     // Non-keyboard HID devices and boundary usages are ignored.
@@ -59,6 +60,18 @@ static void testLetters() {
     assert(!types({0x05, 9, 0x19, 1, 0x29, 5, 0x81, 2}));          // mouse buttons 1 to 5
     assert(!types({0x05, 7, 0x19, 0, 0x2a, 0xff}));                // cut short
     assert(!types({}));
+    // Logitech's M585 mouse (#831): keys 0 to 164 and no light. With lights it is a keyboard that has a touchpad.
+    std::vector<uint8_t> m585 = {
+        5, 1, 9, 6, 0xa1, 1, 0x85, 1, 5, 7, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1,
+        0x95, 8, 0x81, 2, 0x95, 6, 0x75, 8, 0x15, 0, 0x26, 0xa4, 0, 5, 7, 0x19, 0, 0x2a, 0xa4, 0,
+        0x81, 0, 0xc0, 5, 1, 9, 2, 0xa1, 1, 0x85, 2, 9, 1, 0xa1, 0, 0x95, 0x10, 0x75, 1, 0x15,
+        0, 0x25, 1, 5, 9, 0x19, 1, 0x29, 0x10, 0x81, 2, 5, 1, 0x16, 1, 0xf8, 0x26, 0xff, 7, 0x75,
+        0x0c, 0x95, 2, 9, 0x30, 9, 0x31, 0x81, 6, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 9, 0x38, 0x81,
+        6, 0x95, 1, 5, 0x0c, 0x0a, 0x38, 2, 0x81, 6, 0xc0, 0xc0, 6, 0x43, 0xff, 0x0a, 2, 2, 0xa1, 1,
+        0x85, 0x11, 0x75, 8, 0x95, 0x13, 0x15, 0, 0x26, 0xff, 0, 9, 2, 0x81, 0, 9, 2, 0x91, 0, 0xc0};
+    assert(!erhai_osk_types_letters(m585.data(), m585.size()));
+    for (const uint8_t b : {0x05, 8, 0x19, 1, 0x29, 5, 0x91, 2}) m585.push_back(b);
+    assert(erhai_osk_types_letters(m585.data(), m585.size()));
 }
 
 static void testRules() {
@@ -86,6 +99,28 @@ static void testStart() {
     for (const auto state : {ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
         touch = state;
         assert(!erhai_osk_starts_touch(&touch, true) && touch == state);
+    }
+}
+
+// On the desktop, the menu-bar toggle still needs ErhaiTouchKeyboard running while a physical keyboard is present.
+static void testTouchApp() {
+    for (unsigned bits = 0; bits < 8; ++bits) {
+        for (const auto touchKeyboard : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
+            const bool switchControl = bits & 1, keyboard = bits & 2, loginOrLocked = bits & 4;
+            const ErhaiOskFacts now = {switchControl, keyboard, loginOrLocked, touchKeyboard};
+            const bool wantApp = !switchControl && !loginOrLocked;
+            assert(erhai_osk_wants_touch_app(now) == wantApp);
+            ErhaiTouchKeyboard state = ERHAI_TOUCH_ABSENT;
+            assert(erhai_osk_starts_touch(&state, erhai_osk_wants_touch_app(now)) == wantApp);
+            assert(state == (wantApp ? ERHAI_TOUCH_STARTING : ERHAI_TOUCH_ABSENT));
+        }
+    }
+    // Physical keyboard attached on the desktop: start the app for its menu-bar icon, keep auto-raise and fallback off.
+    for (const auto state : {ERHAI_TOUCH_ABSENT, ERHAI_TOUCH_STARTING, ERHAI_TOUCH_THERE, ERHAI_TOUCH_FAILED}) {
+        const ErhaiOskFacts now = {false, true, false, state};
+        const ErhaiOskTarget target = erhai_osk_target(now);
+        assert(erhai_osk_wants_touch_app(now));
+        assert(target.touch == ERHAI_OSK_OFF && target.system == ERHAI_OSK_OFF);
     }
 }
 
@@ -117,6 +152,7 @@ int main() {
     testLetters();
     testRules();
     testStart();
+    testTouchApp();
     testSystemKeyboard();
     std::puts("osk policy PASS");
     return 0;

@@ -177,7 +177,11 @@ class DpOutput {
 
   bool testStream()
   {
-    if (source_.setPhy(kTestLink.rateKhz, kTestLink.lanes, true, 0, 0) && startStream(kTestLink, *test)) return true;
+    constexpr uint32_t rates[] = {kDpRbrKhz, kDpHbrKhz, kDpHbr2Khz, kDpHbr3Khz};
+    bool locks = true;   // the PLL, at every rate
+    for (const uint32_t rate : rates)
+      locks = locks && source_.setPhy(rate, kTestLink.lanes, true, 0, 0);
+    if (locks && startStream(kTestLink, *test)) return true;
     teardown();
     return false;
   }
@@ -215,8 +219,14 @@ class DpOutput {
       d.audio = e.audio;
       d.widthMm = e.widthMm;
       d.heightMm = e.heightMm;
-      for (size_t i = 0; i < m.count; ++i) add(m.modes[i], m.timingId(i));
-      d.current = uint32_t(hotplug_.mode());
+      // NativeGopDisplay takes the native size from the first entry. Keep the EDID-order IDs and actual scanout.
+      auto publish = [&](size_t i) {
+        if (i == hotplug_.mode()) d.current = d.count;
+        add(m.modes[i], m.timingId(i));
+      };
+      publish(m.preferred);
+      for (size_t i = 0; i < m.count; ++i)
+        if (i != m.preferred) publish(i);
     }
     shown_.current = d.current;
     const bool known = announced_ && d == shown_;

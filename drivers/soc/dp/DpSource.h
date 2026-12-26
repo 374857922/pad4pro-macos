@@ -64,7 +64,7 @@ constexpr uint8_t dpSdpParity(uint8_t byte)
 }
 
 // Hw supplies rd(DpBlock, offset), wr(DpBlock, offset, value), delayUs(us), sleepMs(ms), phy(on, lanes, reverse), the PHY its DP half
-// can run on (sm8750_port_phy), and wanted(): false once the sink this works for is gone, which ends AUX retries.
+// can run on (sm8750_port_phy), pllRail(turbo), what its PLL needs of MX at HBR3, and wanted(): false once the sink this works for is gone, which ends AUX retries.
 template <class Hw>
 class DpSource {
  public:
@@ -137,6 +137,7 @@ class DpSource {
       hw_.sleepMs(20);
     }
     link_ = {rateKhz, lanes};
+    if (!hw_.pllRail(rateKhz == kDpHbr3Khz)) return fail("PLL rail");   // dp_pll_3nm.c dp_pll_prepare
     if (!phyLink(settings) || !linkClocksOn()) return false;
 
     // msm_dp_ctrl_mainlink_enable, then msm_dp_ctrl_config_ctrl_link.
@@ -165,8 +166,8 @@ class DpSource {
   {
     const auto &h = t.horizontal, &v = t.vertical;
     const uint32_t pixelKhz = t.pixelHz / 1000;
-    const DpFraction clock = dpPixelFraction(pixelKhz, vcoDivKhz_);
-    if (!pixelClockOn(clock)) return fail("pixel clock");
+    // INTF0 supplies two pixels per clock. The sink's MSA and transfer unit still use the full pixel rate.
+    if (!pixelClockOn(dpPixelFraction(pixelKhz / 2, vcoDivKhz_))) return fail("pixel clock");
     wr(DpBlock::Dp, kLink + kLinkLaneMap, 0xe4);
     wr(DpBlock::Dp, kLink + kLinkMainlinkCtrl, rd(DpBlock::Dp, kLink + kLinkMainlinkCtrl) | kMainlinkPeripheralFlush);
     wr(DpBlock::Dp, kLink + kLinkMisc, (rd(DpBlock::Dp, kLink + kLinkMisc) & ~kMiscDepth) | kMisc8BitSynchronous);
@@ -175,8 +176,8 @@ class DpSource {
     wr(DpBlock::Dp, kLink + kLinkSync, (v.positiveSync ? 0 : 1u << 31) | uint32_t(v.syncWidth) << 16 |
                                            (h.positiveSync ? 0 : 1u << 15) | h.syncWidth);
     wr(DpBlock::Dp, kLink + kLinkActiveHorVer, uint32_t(v.active) << 16 | h.active);
-    wr(DpBlock::Dp, kP0 + kP0IntfConfig, rd(DpBlock::Dp, kP0 + kP0IntfConfig) & ~kP0WideBus);
-    const DpMvidNvid ratio = dpMvidNvid(clock, link.rateKhz);
+    wr(DpBlock::Dp, kP0 + kP0IntfConfig, rd(DpBlock::Dp, kP0 + kP0IntfConfig) | kP0WideBus);
+    const DpMvidNvid ratio = dpMvidNvid(dpPixelFraction(pixelKhz, vcoDivKhz_), link.rateKhz);
     wr(DpBlock::Dp, kLink + kLinkMvid, ratio.m);
     wr(DpBlock::Dp, kLink + kLinkNvid, ratio.n);
     wr(DpBlock::Dp, kP0 + kP0DscDto, 0);
@@ -422,6 +423,7 @@ class DpSource {
   void phyOff()
   {
     hw_.phy(false, lanes_, reverse_);
+    hw_.pllRail(false);
     auxOn_ = false;
   }
   void drive(const DpQmpPhySettings &s)   // qmp_v4_configure_dp_tx

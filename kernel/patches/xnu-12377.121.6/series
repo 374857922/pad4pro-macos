@@ -175,3 +175,4 @@ local/config-take-the-rest-of-the-options-a-Mac-s-kernel-has.patch
 local/config-build-without-the-assertions-and-boot-self-tests.patch
 local/arm64-observe-touch-pdc-across-s2idle.patch
 local/arm64-add-touch-PDC-wakeup-in-s2idle.patch
+local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch

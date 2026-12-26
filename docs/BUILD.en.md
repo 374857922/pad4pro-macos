@@ -13,7 +13,7 @@ This page is for developers: the computer route (building a bundle on a computer
 | --- | --- | --- |
 | Local compilation | None. Boot firmware, kernel, driver objects, userland components and APFS tools come from the Release's prebuilt archives | Every component is compiled locally |
 | Still done locally | Downloading Apple's system files, linking the kernel collection, assembling the system disk, scanning for the trust cache, packing the boot payload and the bundle | As on the left |
-| Needs | See [Build computer](#build-computer) | In addition Docker, the Xcode SDKs, the KDK and compilers; see [Source build](#source-build) |
+| Needs | See [Build computer](#build-computer) | In addition Docker, the Xcode SDKs and the KDK; see [Source build](#source-build) |
 | Output directory space | 35 GiB | 75 GiB, plus 8 GiB on Docker's file system |
 
 Only the `bundle` target accepts `--prebuilt` and `--from-source`; every other target builds from source.
@@ -606,7 +606,7 @@ For `--backup`, use `--work/backup` of the first installation, which records the
 
 Look up the start of the message the tool printed. When the installer fails, the terminal ends with a Python error: read its last line. Build check problems are listed one per line, starting with `  - `. For a message not listed here, keep the full output and open an issue; see [How to collect logs](FAQ.en.md#how-to-collect-logs).
 
-When the installer fails after starting the RAM installer environment (a preview included), the tablet stays in that environment and returns to fastboot after 900 seconds without a command. Running the installer again before then stops at `HOST fastboot … getvar current-slot` and fails with `TimeoutExpired` after 120 seconds; wait for fastboot, or hold the power key to force a restart and [enter fastboot](INSTALL.en.md#entering-fastboot) again.
+When the installer fails after starting the RAM installer environment (a preview included), the tablet stays in that environment and returns to fastboot after 900 seconds without a command. Running the installer again before then stops at `HOST fastboot … getvar is-userspace` and fails with `TimeoutExpired` after 120 seconds; wait for fastboot, or hold the power key to force a restart and [enter fastboot](INSTALL.en.md#entering-fastboot) again.
 
 ### While building
 
@@ -620,7 +620,6 @@ When the installer fails after starting the RAM installer environment (a preview
 | `host: Python package cryptography not found` | Python cryptography is missing | Install `python3-cryptography` |
 | `host: /dev/kvm is missing or not readable and writable by this user` | KVM is not usable | Enable virtualization (Intel VT-x or AMD-V) in the firmware settings, run `sudo usermod -aG kvm $USER` and log in again |
 | `input: … missing from …`, `host: docker not found`, `the Docker daemon is not usable` | These are the SDKs, KDK and Docker of a source build | Most likely `--prebuilt auto` is missing; for a real source build see [Source build](#source-build) |
-| `host: the C compiler finds no C library headers`, `host: libelf.so.1 not found` | A source build lacks compiler pieces | Install `libc6-dev` and `libelf1t64`, or use `--prebuilt auto` |
 | `disk: … has N GiB free; this build needs about M GiB` | Not enough space for the output directory | Free space, or move `--output` to a larger disk |
 | `project: pins/kernel-build.lock.toml [container] image must end in …` | The source was modified and no longer matches the lock file | Use an unmodified release checkout |
 | `Build outside the source repository to keep Apple and stock files local` | `--output` is inside the source directory | Move it outside |
@@ -644,7 +643,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `--android-gib and --linux-gib apply to install`, `--linux-gib requires a Linux layout` | A size option in the wrong place | Give them to an installation (not `update`) only, and `--linux-gib` only with a Linux layout |
 | `--next-boot … is not in layout …` | The layout does not have that system | Pick a system of the layout |
 | `Only active slot A is supported` | Slot B is active | Without this project installed, return to slot A as described under [Tablet](INSTALL.en.md#tablet); with it installed, run `fastboot --set-active=a` |
-| `Use bootloader fastboot, not fastbootd` | The tablet is in fastbootd | `fastboot -s SERIAL reboot bootloader` |
+| `Use bootloader fastboot, not fastbootd` | The tablet is in fastbootd | `fastboot -s SERIAL reboot bootloader`, then the checks in [Entering fastboot](INSTALL.en.md#entering-fastboot) |
 | `Unlock the tablet before installation` | The bootloader is locked | Unlock it first |
 | `TimeoutExpired` (stopped at `HOST fastboot … getvar`) | The tablet is not in fastboot, or the serial number is wrong | Check `fastboot devices` |
 | `… digest differs`, `… file size differs`, `Missing …` | The bundle is damaged or incomplete | Build it again, or copy the bundle directory again |
@@ -726,7 +725,7 @@ When the installer fails after starting the RAM installer environment (a preview
 On top of the [build computer](#build-computer) requirements:
 
 - Docker, usable by the current user (in the `docker` group). Every compiler runs in the build container `erhai-macos-build`, an ordinary unprivileged container whose CPU limit follows the host's available CPUs; with `ERHAI_PULL_IMAGE=1` the pinned image is pulled from GHCR, otherwise it is built locally from `tools/build-support/Dockerfile`;
-- compilers and tools: on Ubuntu 24.04, `sudo apt install git patch tar xz-utils cpio dpkg zstd file make gcc libc6-dev gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io`;
+- host tools: on Ubuntu 24.04, `sudo apt install git patch tar xz-utils cpio dpkg zstd file busybox-static qemu-system-x86 mtools python3-cryptography liblzfse1 docker.io`;
 - space: 75 GiB for the output directory and 8 GiB on Docker's file system, plus the SDKs and KDK in `--inputs`.
 
 Parallelism defaults to the host's available CPUs; the environment variable `ERHAI_BUILD_JOBS` changes it.
@@ -842,7 +841,7 @@ fastboot -s SERIAL boot /path/to/ram.img
 tools/build volumes --inputs /path/to/inputs --output /path/to/build --layout linux-macos
 ```
 
-The host cannot write APFS itself, so files inside the volumes are written in a disposable Linux helper virtual machine: the build takes the helper's kernel and headers from a pinned Ubuntu snapshot (three packages, about 31.5 MiB), compiles the APFS module (prebuilt mode uses the module from the prebuilt archives) and starts it with QEMU/KVM. Container layout, growing, adding volumes and joining the volume group are done by `image/system_disk.py` directly on the image file; writing files inside a volume goes only through `volume_job` in `image/apfs_vm.py`.
+The host cannot write APFS itself, so files inside the volumes are written in a disposable Linux helper virtual machine: the build takes the helper's kernel and headers from a pinned Ubuntu snapshot (three packages, about 31.5 MiB), compiles the APFS module in the build container (prebuilt mode uses the module from the prebuilt archives) and starts it with QEMU/KVM. Container layout, growing, adding volumes and joining the volume group are done by `image/system_disk.py` directly on the image file; writing files inside a volume goes only through `volume_job` in `image/apfs_vm.py`.
 
 Products: `volumes/disk.img` (the system disk), `volumes/disk.json` (where the two containers and their volumes are), `volumes/scratch-disk.img` (the empty seed), `volumes/scratch-project.img` (the project image) and `volumes/apple.trustcache` (Apple's trust cache).
 

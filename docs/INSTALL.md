@@ -55,7 +55,9 @@ fastboot -s SERIAL getvar current-slot 2>&1
 fastboot -s SERIAL getvar unlocked 2>&1
 ```
 
-`SERIAL` 是 `fastboot devices` 第一列的序列号，下文的命令都把它换成你的序列号。三项应分别是 `is-userspace: no`（bootloader fastboot）、`current-slot: a`、`unlocked: yes`。显示 `is-userspace: yes` 时平板在 fastbootd，运行 `fastboot -s SERIAL reboot bootloader`。
+`SERIAL` 是 `fastboot devices` 第一列的序列号，下文的命令都把它换成你的序列号。三项应分别是 `is-userspace: no`（bootloader fastboot）、`current-slot: a`、`unlocked: yes`。显示 `is-userspace: yes` 时平板在 fastbootd，先运行 `fastboot -s SERIAL reboot bootloader`，再重新核对上面三项。
+
+**如果 fastboot 界面一闪就回到 Android，请停止安装。** 即使电脑显示 `OKAY`，也只表示平板接受了重启请求。只有在 bootloader fastboot 里核对通过才能继续。不要在 fastbootd 里把 `installer.img` 刷入任何分区。
 
 ## 安装
 
@@ -80,7 +82,7 @@ fastboot -s SERIAL boot installer.img
 3. **macOS 管理员**：填自己的用户名和密码（密码输两遍），或点“使用默认账户”，用公开的 `erhai` / `yzddmr6`。用户名以小写字母开头，只含小写字母、数字和下划线，最多 31 位。
 4. **连接 Wi‑Fi**：左边是扫描到的网络，选一个，用屏幕键盘输入密码，点“连接”。连不上时显示“密码不对，请重新输入。”、“已连上，但没有拿到网络地址。”或“连接超时。”。
 5. **确认安装**：琥珀色的“将清空”列出要清空的内容，“保留”列出不动的内容，下面是各系统分到的大小和“预计约 N 分钟”；含 Linux 的布局另有一行，写明 Ubuntu 只预留分区，之后用一加 Linux 项目安装。看清楚后**按住“按住 2 秒开始”两秒**，安装才开始；点“返回”可以回去改。
-6. **安装中**：左边是百分比、剩余时间和进度条，右边是各步骤：检查设备、分区、下载（带已下载、总量和速度）、组装系统盘、写入启动。安装期间请一直接着充电器，不要关机。
+6. **安装中**：左边是百分比、剩余时间、进度条，以及电量和有没有接电源，右边是各步骤：检查设备、分区、下载（带已下载、总量和速度）、组装系统盘、写入启动。安装期间请一直接着充电器，不要关机。下载太慢时点“更换网络或代理”：下载停下，回到 Wi‑Fi 屏；换好后再次确认，就接着装，已经下载的内容还能用。
 7. **安装完成**：点“重启进入 macOS”，或等 10 秒自动重启。含 Linux 的布局在这里再提示一次 Ubuntu 之后用一加 Linux 项目安装。
 
 装好的系统开机自动登录第 3 步的账户，界面语言按第 2 步选的地区。自动登录要求系统以可还原的形式保存密码，请不要用别处在用的密码。在“确认安装”之前什么都没写；停在某一屏 15 分钟不操作，平板会正常重启，回到原来的系统。
@@ -158,7 +160,7 @@ macOS 上的文件和设置都保留。未启用签名在线升级、三系统�
 
 启动菜单里没有“安装与更新”的（从电脑安装，还没有在平板上更新过），也需要先用电脑更新一次。
 
-macOS 版本不变时，“更新到 N”只下载内核集合要用的那一个 Apple 文件和本版的预构建包，在内存里重新生成启动载荷：
+macOS 版本不变时，“更新到 N”只下载内核集合要用的那一个 Apple 文件和本版的预构建包，一共约 45 MiB；ESP 上还没有这一版的安装环境时再加 `installer.img`（96 MiB）。然后在内存里重新生成启动载荷：
 
 | 内容 | 更新时 |
 | --- | --- |
@@ -219,7 +221,7 @@ sudo boot-switch next linux
 
 ## 恢复
 
-原厂引导程序不会被改动，平板总能[进入 fastboot](#进入-fastboot)，总能再运行一次 `fastboot boot installer.img`。
+本项目不改动原厂引导程序。用电脑恢复时，先按[进入 fastboot](#进入-fastboot)一节核对平板状态，确认在 bootloader fastboot 下再运行 `fastboot -s SERIAL boot installer.img`。
 
 ### 平板开不了机
 
@@ -244,10 +246,10 @@ sudo boot-switch next linux
 
 - **停在**：出错的那一步（检查设备、分区、下载、组装系统盘或写入启动）；
 - 一行原因，例如电量不够时的 `Battery at 20% and not charging: connect a charger (at least 30% without one)`，下载失败时的 `HTTP 404 …`；
-- 去哪里提 Issue，ESP 已经建好时还写明日志文件 `EFI/erhai-installer/install.log`；
+- 去哪里提 Issue，带有这次错误的日志已经存进 ESP 时还写明日志文件 `EFI/erhai-installer/install.log`；
 - “重试”回到确认屏，再按住开始就从停下的地方接着做（需要联网而网络断了时回到 Wi‑Fi 屏）；“关机”关掉平板。
 
-网络和电量这类原因，处理后点“重试”即可。“检查设备”一步报 `Only active slot A is supported`、`Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。
+网络和电量这类原因，处理后点“重试”即可。报 `macos_esp is read-only` 时也点“重试”：安装器第一次写 ESP 之前会修复它损坏的文件系统。“检查设备”一步报 `Only active slot A is supported`、`Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。
 
 ### 提 Issue
 
@@ -259,4 +261,4 @@ cp /mnt/EFI/erhai-installer/install.log ~/
 sudo umount /mnt
 ```
 
-出错屏没有写日志文件时，ESP 还没建好，只能把屏幕上的原因写进 Issue。更多日志的取法见[怎么取日志](FAQ.md#怎么取日志)。
+出错屏没有写日志文件时，日志没有存下来：ESP 还没建好，或者写不进去；那里已有的日志里没有这次的错误。把屏幕上的原因写进 Issue。更多日志的取法见[怎么取日志](FAQ.md#怎么取日志)。
