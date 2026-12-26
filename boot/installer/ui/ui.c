@@ -407,6 +407,13 @@ static const char *change_text(const cJSON *m, char *out, size_t size)
     return out;
 }
 
+static void on_reboot(lv_event_t *e)
+{
+    (void)e;
+    countdown = 0;
+    send_action("reboot", NULL, NULL, NULL, NULL);
+}
+
 static void build_welcome(const cJSON *m)
 {
     char a[256], b[256];
@@ -430,6 +437,7 @@ static void build_welcome(const cJSON *m)
         const cJSON *first = cJSON_GetArrayItem(modes, 0);
         button(row, 520, 150, T(S_START), 1, on_mode, (void *)(cJSON_IsString(first) ? first->valuestring : "install"));
         button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
+        button(row, 360, 150, T(S_REBOOT_MENU), 0, on_reboot, NULL);
     } else {
         text(left, T(S_MAINTAIN), F128, C_FG, 1560);
         layout_text(jstr(installed, "layout"), b, sizeof b);
@@ -463,6 +471,7 @@ static void build_welcome(const cJSON *m)
         button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
         if (finished)   /* an installation that stopped is carried on first */
             button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
+        button(row, 360, 130, T(S_REBOOT_MENU), 0, on_reboot, NULL);
         const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
         const char *st = jstr(uc, "state");
         if (st && !strcmp(st, "checking")) {
@@ -1123,13 +1132,6 @@ static void done_tick(lv_timer_t *t)
     if (--countdown == 0)
         send_action("reboot", NULL, NULL, NULL, NULL);
     redraw();
-}
-
-static void on_reboot(lv_event_t *e)
-{
-    (void)e;
-    countdown = 0;
-    send_action("reboot", NULL, NULL, NULL, NULL);
 }
 
 static void build_done(const cJSON *m)
