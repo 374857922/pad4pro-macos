@@ -25,6 +25,12 @@ nir_deref_instr *asDeref(nir_def *def) {
     return instruction->type == nir_instr_type_deref ? nir_instr_as_deref(instruction) : nullptr;
 }
 
+// The same lanes of the same width: one register is the other.
+bool sameBits(const glsl_type *a, const glsl_type *b) {
+    return glsl_type_is_vector_or_scalar(a) && glsl_type_is_vector_or_scalar(b) && !glsl_type_is_boolean(a) && !glsl_type_is_boolean(b) &&
+        glsl_get_vector_elements(a) == glsl_get_vector_elements(b) && glsl_get_bit_size(a) == glsl_get_bit_size(b);
+}
+
 constexpr auto shaderMemory = nir_variable_mode(nir_var_function_temp | nir_var_shader_temp), named = nir_variable_mode(shaderMemory | nir_var_uniform);
 
 }  // namespace
@@ -107,9 +113,10 @@ nir_deref_instr *Translator::deref(const llvm::Value *p, llvm::Type *pointee, un
     const auto modes = mode(p);
     if (align && !(modes & named)) return nir_build_deref_cast_with_alignment(&b, address, modes, g, stride, align, 0);
     auto *d = asDeref(address);
-    // The first member of an aggregate has its address: naming it keeps private variables out of memory.
+    // The first member of an aggregate has its address, and floats may be written as integers (Metal's service does for bfloat): naming the
+    // member keeps private variables out of memory.
     for (auto *inner = d; inner; ) {
-        if (inner->type == g) return inner;
+        if (inner->type == g || ((inner->modes & shaderMemory) && sameBits(inner->type, g))) return inner;
         if (glsl_type_is_struct(inner->type) && glsl_get_length(inner->type)) inner = nir_build_deref_struct(&b, inner, 0);
         else if (glsl_type_is_array(inner->type) || (glsl_type_is_vector(inner->type) && glsl_get_scalar_type(inner->type) == g))
             inner = nir_build_deref_array_imm(&b, inner, 0);

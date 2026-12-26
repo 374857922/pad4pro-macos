@@ -219,6 +219,26 @@ ret void
 }
 '''))
 
+    def test_to_floats_written_as_integers(self):
+        body = '''%x = alloca [4 x float]
+br label %fill
+fill:
+%i = phi i32 [0, %0], [%n, %fill]
+%from = getelementptr i32, ptr addrspace(1) %b, i32 %i
+%v = load i32, ptr addrspace(1) %from
+%to = getelementptr [4 x float], ptr %x, i32 0, i32 %i
+store i32 %v, ptr %to
+%n = add i32 %i, 1
+%more = icmp ult i32 %n, 4
+br i1 %more, label %fill, label %sum, !llvm.loop !90
+sum:
+%last = getelementptr [4 x float], ptr %x, i32 0, i32 3
+%f = load float, ptr %last
+%twice = fadd float %f, %f
+store float %twice, ptr addrspace(1) %b
+'''
+        self.assertEqual([0x41000000, 0, 0, 0x40800000], run(body, [0, 0, 0, 0x40800000], '!90 = distinct !{!90, !{!"llvm.loop.unroll.full"}}\n'))
+
     def test_into_variables_make_the_same_code_every_time(self):
         source = '%i = load i32, ptr addrspace(1) %b\n' + ''.join(f'''%x{n} = alloca [{n + 2} x i32]
 %p{n} = getelementptr i8, ptr %x{n}, i32 %i
