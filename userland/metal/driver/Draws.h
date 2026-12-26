@@ -55,7 +55,7 @@ public:
 
     // ---- what draws reach without being given it, and in which order
     void use(AdrenoMemory *__unsafe_unretained memory, Units units, bool written);
-    void barrier(MTLRenderStages after, MTLRenderStages before, bool attachments);
+    void barrier(MTLRenderStages after, MTLRenderStages before, bool attachments, Units more = 0);          // MORE on both sides
 
     Upkeep &upkeep;
 

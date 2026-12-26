@@ -406,11 +406,11 @@ void Draws::readArguments() {
     barrier.add(std::exchange(_beforeArguments, 0), bit(UnitCommand));
     record(_commands, barrier, VK_DEPENDENCY_BY_REGION_BIT);
 }
-void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachments) {
+void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachments, Units more) {
     // Draws find their arguments and commands before their vertex functions run.
     if (before & MTLRenderStageVertex) _beforeArguments |= unitsOf(after);
     Barrier barrier;
-    barrier.add(unitsOf(after), unitsOf(before));
+    barrier.add(unitsOf(after) | more, unitsOf(before) | more);
     // The client reads its attachments as textures now, at any place: naming the vertex functions as readers takes the pass out of tile
     // memory, where only an attachment's own pixel could be read.
     if (attachments) barrier.add(bit(UnitAttachment), unitsOf(before) | bit(UnitVertex));

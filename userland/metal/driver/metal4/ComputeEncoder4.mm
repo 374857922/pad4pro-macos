@@ -78,13 +78,13 @@
 // ---- order
 
 - (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before options:(NSUInteger)options {
-    _dispatches->wait(everyUnitOf(after), everyUnitOf(before));
+    _dispatches->wait(everyUnitOf(after) | aliasUnitOf(options), everyUnitOf(before) | aliasUnitOf(options));
 }
 - (void)barrierAfterEncoderStages:(MTLStages)after beforeEncoderStages:(MTLStages)before options:(NSUInteger)options {
-    _dispatches->wait(everyUnitOf(after), everyUnitOf(before));
+    _dispatches->wait(everyUnitOf(after) | aliasUnitOf(options), everyUnitOf(before) | aliasUnitOf(options));
 }
 - (void)barrierAfterStages:(MTLStages)after beforeQueueStages:(MTLStages)before options:(NSUInteger)options {
-    _after.add(everyUnitOf(after), everyUnitOf(before));
+    _after.add(everyUnitOf(after) | aliasUnitOf(options), everyUnitOf(before) | aliasUnitOf(options));
 }
 - (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)stages {
     _recording->waitForFence((AdrenoFence *)fence, everyUnitOf(stages));

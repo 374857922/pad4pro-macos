@@ -10,6 +10,7 @@ using Accesses = AccessTable<AdrenoMemory>;
 
 Units unitsOf(MTLRenderStages stages);
 Units everyUnitOf(MTLStages stages);                   // that runs in them, as Metal 4's barriers and fences name them
+constexpr Units aliasUnitOf(MTL4VisibilityOptions options) { return options & MTL4VisibilityOptionResourceAlias ? bit(UnitMemory) : 0; }
 void record(VkCommandBuffer, const Barrier &, VkDependencyFlags = 0);
 
 NS_ASSUME_NONNULL_END

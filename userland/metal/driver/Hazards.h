@@ -14,11 +14,12 @@
 #include <vector>
 
 // A part of the GPU that reads or writes memory. The command processor reads the arguments of indirect draws and dispatches, past the
-// caches of the others: waiting for it to see a write takes a flush of them all.
-enum Unit : uint8_t { UnitCommand, UnitVertex, UnitFragment, UnitAttachment, UnitCompute, UnitTransfer, UnitCount };
+// caches of the others: waiting for it to see a write takes a flush of them all. UnitMemory stands for what lies behind the caches, which
+// know a page by its address: only a barrier with it on both sides shows one what was written to the page at another of its addresses.
+enum Unit : uint8_t { UnitCommand, UnitVertex, UnitFragment, UnitAttachment, UnitCompute, UnitTransfer, UnitMemory, UnitCount };
 using Units = uint8_t;                                 // a bit per unit
 constexpr Units bit(Unit unit) { return Units(1 << unit); }
-constexpr Units everyUnit = (1 << UnitCount) - 1;
+constexpr Units everyUnit = (1 << UnitMemory) - 1;     // that works
 
 // The bits of MASK from low to high.
 template <typename Mask, typename Visit> inline void forEachBit(Mask mask, Visit visit) {
