@@ -4,6 +4,7 @@
 #include <IOKit/IOKitLib.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sysctl.h>
 
 static int64_t readNumber(io_service_t service, CFStringRef name)
 {
@@ -18,12 +19,105 @@ static int64_t readNumber(io_service_t service, CFStringRef name)
     return n;
 }
 
+// Read cached observations only. Never change the wake mask or request sleep.
+static void collectField(const void *key, const void *value, void *context)
+{
+    if (CFGetTypeID(key) != CFStringGetTypeID() || !CFStringHasPrefix(key, CFSTR("ErhaiSleep"))) return;
+    if (CFGetTypeID(value) == CFNumberGetTypeID() || CFGetTypeID(value) == CFBooleanGetTypeID())
+        CFArrayAppendValue((CFMutableArrayRef)context, key);
+}
+
+static CFComparisonResult compareField(const void *a, const void *b, void *context)
+{
+    (void)context;
+    return CFStringCompare(a, b, 0);
+}
+
+static int printFields(CFDictionaryRef properties)
+{
+    CFMutableArrayRef fields = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (!fields) return 0;
+    CFDictionaryApplyFunction(properties, collectField, fields);
+    CFIndex count = CFArrayGetCount(fields);
+    CFArraySortValues(fields, CFRangeMake(0, count), compareField, NULL);
+    int printed = 0;
+    for (CFIndex i = 0; i < count; ++i) {
+        CFStringRef key = CFArrayGetValueAtIndex(fields, i);
+        char name[128];
+        if (!CFStringGetCString(key, name, sizeof(name), kCFStringEncodingASCII)) continue;
+        CFTypeRef obj = CFDictionaryGetValue(properties, key);
+        int64_t n;
+        if (CFGetTypeID(obj) == CFBooleanGetTypeID()) n = CFBooleanGetValue(obj);
+        else if (!CFNumberGetValue(obj, kCFNumberSInt64Type, &n)) continue;
+        printf("%s=%lld\n", name, (long long)n);
+        ++printed;
+    }
+    CFRelease(fields);
+    return printed;
+}
+
+static void printService(const char *serviceName)
+{
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(serviceName));
+    CFMutableDictionaryRef dict = NULL;
+    printf("[%s]\n", serviceName);
+    if (!svc) {
+        puts("service unavailable");
+        return;
+    }
+    if (IORegistryEntryCreateCFProperties(svc, &dict, NULL, 0) != KERN_SUCCESS || !dict)
+        puts("properties unavailable");
+    else if (!printFields(dict))
+        puts("no sleep record yet");
+    if (dict) CFRelease(dict);
+    IOObjectRelease(svc);
+}
+
+static int printKernel(const char *line)
+{
+    const char *end = strstr(line, "; wakes:");
+    if (end) printf("%.*s\n", (int)(end - line), line);
+    const char *p = strstr(line, "; touch-pdc seq=");
+    unsigned cycle, valid, before, after, suspends;
+    const char *s = strstr(line, "; suspends ");
+    if (!p || !s || sscanf(s, "; suspends %u", &suspends) != 1 ||
+        sscanf(p, "; touch-pdc seq=%u valid=%u in=%x out=%x", &cycle, &valid, &before, &after) != 4) {
+        puts("touch-pdc unavailable");
+        return 1;
+    }
+    printf("touch-pdc seq=%u ", cycle);
+    if (!cycle || cycle != suspends || valid != 1) {
+        puts("no sample for latest attempt");
+        return 0;
+    }
+    printf("in=0x%x out=0x%x enabled=%u/%u masked=%u/%u status=%u/%u\n",
+           before, after, (before >> 3) & 1, (after >> 3) & 1, (before >> 4) & 1, (after >> 4) & 1,
+           (before >> 5) & 1, (after >> 5) & 1);
+    return 0;
+}
+
+static int sleepStatus(void)
+{
+    printService("ErhaiTouchHID");
+    printService("Sm8750Dpu");
+    puts("[s2idle]");
+    char line[4096];
+    size_t size = sizeof(line) - 1;
+    if (sysctlbyname("machdep.sm8750_sleep", line, &size, NULL, 0)) {
+        perror("machdep.sm8750_sleep");
+        return 1;
+    }
+    line[size] = 0;
+    return printKernel(line);
+}
+
 int main(int argc, char **argv)
 {
     const char *action = argc == 1 ? "status" : argv[1];
+    if (argc == 2 && !strcmp(action, "sleep-status")) return sleepStatus();
     int set = !strcmp(action, "software") ? 2 : !strcmp(action, "on") ? 1 : !strcmp(action, "off") ? 0 : -1;
     if (argc > 2 || (set < 0 && strcmp(action, "status"))) {
-        fprintf(stderr, "Usage: erhai-wake [status|on|software|off]\n");
+        fprintf(stderr, "Usage: erhai-wake [status|sleep-status|on|software|off]\n");
         return 2;
     }
     io_service_t touch = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiTouchHID"));
