@@ -131,9 +131,9 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsExtendedXR10Formats { return strcmp(getprogname(), "WindowServer") != 0; }
 
 // Libraries of functions, ray tracing and tiles are not here; the system has other code for GPUs without them.
-- (BOOL)supportsDynamicLibraries { return NO; }
+- (BOOL)supportsDynamicLibraries { return YES; }
 - (BOOL)supportsStatefulDynamicLibraries { return NO; }
-- (BOOL)supportsRenderDynamicLibraries { return NO; }
+- (BOOL)supportsRenderDynamicLibraries { return YES; }
 - (BOOL)supportsFunctionPointers { return YES; }
 - (BOOL)supportsFunctionPointersFromRender { return YES; }
 - (BOOL)supportsRaytracing { return NO; }

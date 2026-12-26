@@ -44,6 +44,29 @@ MTLRenderPipelineDescriptor *linkedFromSource(MTLRenderPipelineDescriptor *descr
     return descriptor;
 }
 
+NSData *dynamicLibraries(id<MTLFunction> function, MTLLinkedFunctions *linked, NSArray<id<MTLDynamicLibrary>> *preloaded) {
+    NSMutableOrderedSet<id<MTLDynamicLibrary>> *all = [NSMutableOrderedSet orderedSet];
+    const auto add = [&](id<MTLFunction> one) {
+        NSError *error = nil;
+        _MTLDevice *device = (_MTLDevice *)one.device;
+        NSArray<id<MTLDynamicLibrary>> *libraries = [device loadDynamicLibrariesForFunction:one insertLibraries:preloaded options:0 error:&error];
+        if (error) logRefusal(error.localizedDescription);                                    // and the compiler names what it misses
+        if (libraries) [all addObjectsFromArray:libraries];
+    };
+    if (function) add(function);
+    for (id<MTLFunction> one in linked.functions) add(one);
+    for (id<MTLFunction> one in linked.privateFunctions) add(one);
+    if (!all.count) return nil;
+    NSMutableData *files = [NSMutableData data];
+    for (_MTLDynamicLibrary *library in all) {
+        NSData *file = (NSData *)library.airData;
+        const uint32_t size = uint32_t(file.length);
+        [files appendBytes:&size length:sizeof size];
+        [files appendData:file];
+    }
+    return files;
+}
+
 uint64_t newOrigin() {
     static std::atomic<uint64_t> last = 1;
     return last += 2;

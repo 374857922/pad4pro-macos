@@ -7,7 +7,9 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Metadata.h>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -58,6 +60,8 @@ struct EntryPoint {
     std::vector<const llvm::Function *> linked;        // visible functions, by handleOf
 };
 
+// LIBRARIES as they follow a shader::CompileKey. What a function takes from them is in the module.
+std::unique_ptr<llvm::Module> readModule(std::span<const uint8_t> bitcode, std::span<const uint8_t> libraries, llvm::LLVMContext &);
 EntryPoint readEntryPoint(llvm::Module &);
 uint32_t handleOf(const llvm::Function &);             // the low word of its shader::functionHandle
 bool samplesIntegers(llvm::StringRef function);

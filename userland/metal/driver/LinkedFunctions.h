@@ -21,6 +21,10 @@ MTLLinkedFunctions *_Nullable linkMore(MTLLinkedFunctions *_Nullable linked, NSA
 MTLComputePipelineDescriptor *linkedFromSource(MTLComputePipelineDescriptor *descriptor);
 MTLRenderPipelineDescriptor *linkedFromSource(MTLRenderPipelineDescriptor *descriptor);
 
+// What FUNCTION and those linked with it import, PRELOADED before the libraries they were made with, as it follows a shader::CompileKey.
+NSData *_Nullable dynamicLibraries(id<MTLFunction> _Nullable function, MTLLinkedFunctions *_Nullable linked,
+                                   NSArray<id<MTLDynamicLibrary>> *_Nullable preloaded);
+
 uint64_t newOrigin();                                  // of a pipeline's kernel or vertex function; the next one is its fragment function's
 
 @interface AdrenoComputePipeline (LinkedFunctions)

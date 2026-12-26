@@ -5,26 +5,25 @@
 #include "../../../userland/metal/compiler/machine_code.h"
 
 #include <cstring>
-#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/LLVMContext.h>
-#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/IR/Module.h>
 
 #include "compiler/nir/nir_serialize.h"
 #include "util/blob.h"
 
 // Returns the NIR's size, or -1 with a sentence in error.
-extern "C" __attribute__((visibility("default"))) int64_t translate(const void *bitcode, size_t size, const shader::CompileKey *key, shader::CompiledStage *stage, void *nir, size_t capacity, char error[512]) try {
+extern "C" __attribute__((visibility("default"))) int64_t translate(const void *bitcode, size_t size, const void *libraries, size_t libraryBytes, const shader::CompileKey *key, shader::CompiledStage *stage, void *nir, size_t capacity, char error[512]) try {
     static compiler::CodeGenerator generator;
     static std::string problem;
     static auto whole = compiler::Compiler::create(problem);
-    auto code = whole->compile({static_cast<const uint8_t *>(bitcode), size}, *key);
+    const std::span function(static_cast<const uint8_t *>(bitcode), size), more(static_cast<const uint8_t *>(libraries), libraryBytes);
+    auto code = whole->compile(function, *key, more);
     if (auto *why = std::get_if<std::string>(&code)) throw compiler::Refusal(*why);
     llvm::LLVMContext context;
-    auto module = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(static_cast<const char *>(bitcode), size), "function"), context);
-    if (!module) throw compiler::Refusal(llvm::toString(module.takeError()));
-    const auto entry = compiler::readEntryPoint(**module);
+    const auto module = compiler::readModule(function, more, context);
+    const auto entry = compiler::readEntryPoint(*module);
     memcpy(stage, std::get<0>(code).data(), sizeof *stage);
-    compiler::Translator translator(entry, **module, *key, generator.options());
+    compiler::Translator translator(entry, *module, *key, generator.options());
     translator.stage.threadgroupBytes = stage->threadgroupBytes;
     auto result = translator.run();
     auto *to = static_cast<uint8_t *>(nir);

@@ -46,9 +46,9 @@ bool near(Color a, Color b, float tolerance) {
     return true;
 }
 
-id<MTLLibrary> library(NSString *source) {
+id<MTLLibrary> library(NSString *source, MTLCompileOptions *options) {
     NSError *error;
-    id<MTLLibrary> made = [device newLibraryWithSource:[prelude stringByAppendingString:source] options:nil error:&error];
+    id<MTLLibrary> made = [device newLibraryWithSource:[prelude stringByAppendingString:source] options:options error:&error];
     require(made, @"the source does not compile: %@", error.localizedDescription);
     return made;
 }

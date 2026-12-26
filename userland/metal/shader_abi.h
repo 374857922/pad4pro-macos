@@ -44,7 +44,7 @@ constexpr uint32_t vertexNumbers = 1;
 constexpr unsigned vertexNumberVarying = 30;
 
 // Everything outside the function itself that its machine code depends on.
-struct CompileKey {
+struct CompileKey {                                    // and after it the files of dynamic libraries, a uint32_t with its size before each
     Stage stage;
     uint8_t samples;               // fragment: the raster sample count
     uint8_t amplification;         // vertex, fragment: the most views one vertex may go to

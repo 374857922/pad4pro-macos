@@ -100,6 +100,11 @@ typedef struct {
 @interface _MTLDevice : NSObject <MTLDevice>
 - (const MTLDeviceLimits *)limits;
 - (void)initLimits;
+// What FUNCTION imports, and what that imports, in the order in which a name is looked for.
+- (nullable NSArray<id<MTLDynamicLibrary>> *)loadDynamicLibrariesForFunction:(id<MTLFunction>)function
+                                                             insertLibraries:(nullable NSArray<id<MTLDynamicLibrary>> *)libraries
+                                                                     options:(NSUInteger)options
+                                                                       error:(NSError **)error;
 @end
 
 // The class the system instantiates for a graphics accelerator, in IOGPU.framework.
@@ -228,6 +233,18 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @interface _MTLFunctionHandle : NSObject <MTLFunctionHandle>
 - (nullable instancetype)initWithFunctionType:(MTLFunctionType)type name:(NSString *)name device:(id<MTLDevice>)device;
 @end
+
+@interface _MTLDynamicLibrary : NSObject <MTLDynamicLibrary>
+- (nullable dispatch_data_t)airData;                   // its AIR, a file of its own
+@end
+
+// All that is read of an answer to compileDynamicLibrary.
+typedef struct {
+    const void *_Nullable others[3];
+    __unsafe_unretained dispatch_data_t binary;
+    const void *_Nullable more[9];
+    const void *_Nullable debugData;
+} MTLBinaryRequestReply;
 
 @interface MTLCompiler : NSObject
 - (nullable instancetype)initWithTargetData:(dispatch_data_t)targetData

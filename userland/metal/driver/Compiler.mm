@@ -9,10 +9,11 @@ namespace {
 
 thread_local uint64_t wantedCodedTextures;             // see makeForCodedTextures
 
-void *copyKey(const shader::CompileKey &key, NSUInteger *size) {
-    void *copy = malloc(sizeof key);
+void *copyKey(const shader::CompileKey &key, NSData *libraries, NSUInteger *size) {
+    *size = sizeof key + libraries.length;
+    void *copy = malloc(*size);
     memcpy(copy, &key, sizeof key);
-    *size = sizeof key;
+    [libraries getBytes:static_cast<uint8_t *>(copy) + sizeof key length:libraries.length];
     return copy;
 }
 
@@ -124,6 +125,16 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               completionHandler:handler];
 }
 
+// A dynamic library is linked from its source too, so there is nothing to compile it to. A file still wants something of the driver's.
+- (void)compileDynamicLibraryWithDescriptor:(id)descriptor
+                  computePipelineDescriptor:(nullable MTLComputePipelineDescriptor *)compute
+                               compilerTask:(nullable id)compilerTask
+                          completionHandler:(void (^)(const MTLBinaryRequestReply *_Nullable, NSError *_Nullable))handler {
+    static dispatch_data_t nothing = dispatch_data_create("AIR", 4, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    const MTLBinaryRequestReply reply = {.binary = nothing};
+    handler(&reply, nil);
+}
+
 @end
 
 @implementation AdrenoDevice (Compiler)
@@ -145,11 +156,12 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 - (int)llvmVersion { return shader::bitcodeVersion; }
 
-// The AIR slice of a universal library.
+// What the driver's part of a universal file goes by. AIR has the same type and one of a few small numbers: with one of those, Metal would
+// take the AIR of such a file for the driver's part.
 - (MTLTargetDeviceArchitecture *)targetDeviceArchitecture {
     MTLTargetDeviceArchitecture *architecture = [MTLTargetDeviceArchitecture new];
     architecture.cpuType = 0x01000017;
-    architecture.subType = 0xd;
+    architecture.subType = shader::chipID;
     architecture.version = {1, 0, 0};
     architecture.driverVersion = 1;
     return architecture;
@@ -159,7 +171,8 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                 options:(NSUInteger)options
                                        nextStageVariant:(MTLFunctionVariant *)next
                                           vertexKeySize:(NSUInteger *)size {
-    return copyKey(vertexKey(descriptor, (AdrenoFunctionVariant *)next), size);
+    NSData *libraries = dynamicLibraries(descriptor.vertexFunction, descriptor.vertexLinkedFunctions, descriptor.vertexPreloadedLibraries);
+    return copyKey(vertexKey(descriptor, (AdrenoFunctionVariant *)next), libraries, size);
 }
 - (void)freeVertexFunctionKey:(void *)key vertexKeySize:(NSUInteger)size { free(key); }
 
@@ -167,14 +180,16 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                                   options:(NSUInteger)options
                                      previousStateVariant:(MTLFunctionVariant *)previous
                                           fragmentKeySize:(NSUInteger *)size {
-    return copyKey(fragmentKey(descriptor), size);
+    NSData *libraries = dynamicLibraries(descriptor.fragmentFunction, descriptor.fragmentLinkedFunctions, descriptor.fragmentPreloadedLibraries);
+    return copyKey(fragmentKey(descriptor), libraries, size);
 }
 - (void)freeFragmentFunctionKey:(void *)key fragmentKeySize:(NSUInteger)size { free(key); }
 
 - (void *)computeFunctionKeyWithComputePipelineDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                   options:(NSUInteger)options
                                                   keySize:(NSUInteger *)size {
-    return copyKey(compileKey(descriptor), size);
+    NSData *libraries = dynamicLibraries(descriptor.computeFunction, descriptor.linkedFunctions, descriptor.preloadedLibraries);
+    return copyKey(compileKey(descriptor), libraries, size);
 }
 - (void)freeComputeFunctionKey:(void *)key keySize:(NSUInteger)size { free(key); }
 

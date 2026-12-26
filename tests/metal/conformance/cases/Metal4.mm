@@ -766,6 +766,58 @@ kernel void run(device uint *out [[buffer(1)]]) { *out = shared(2, 3) * factor; 
            @"a pipeline of a function that is not there");
 }
 
+CASE("metal4.dynamic-libraries") {
+    if (!device.supportsDynamicLibraries) refused(@"supportsDynamicLibraries is NO");
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.libraryType = MTLLibraryTypeDynamic;
+    options.installName = [NSTemporaryDirectory() stringByAppendingPathComponent:@"thirds.metallib"];
+    NSError *error;
+    id<MTLDynamicLibrary> thirds = [metal4().compiler newDynamicLibrary:library(@R"metal(
+extern uint third(uint x);
+uint third(uint x) { return x / 3; }
+)metal", options) error:&error];
+    require(thirds, @"no dynamic library: %@", error);
+    require([thirds serializeToURL:[NSURL fileURLWithPath:options.installName] error:&error], @"it is not written: %@", error);
+    MTLCompileOptions *importing = [MTLCompileOptions new];
+    importing.libraries = @[thirds];
+    id<MTLLibrary> functions = library(@R"metal(
+extern uint third(uint x);
+kernel void run(device uint *out [[buffer(0)]]) { *out = third(100); }
+)metal", importing);
+    options.installName = [NSTemporaryDirectory() stringByAppendingPathComponent:@"other-thirds.metallib"];
+    __block id<MTLDynamicLibrary> other;
+    id<MTL4CompilerTask> task = [metal4().compiler newDynamicLibrary:library(@R"metal(
+extern uint third(uint x);
+uint third(uint x) { return x * 3; }
+)metal", options) completionHandler:^(id<MTLDynamicLibrary> made, NSError *) { other = made; }];
+    [task waitUntilCompleted];
+    require(other, @"the task ends without a dynamic library");
+    MTL4ComputePipelineDescriptor *descriptor = [MTL4ComputePipelineDescriptor new];
+    descriptor.computeFunctionDescriptor = named(functions, @"run");
+    MTL4PipelineStageDynamicLinkingDescriptor *inFront = [MTL4PipelineStageDynamicLinkingDescriptor new];
+    inFront.preloadedLibraries = @[other];
+    id<MTLBuffer> out = used(buffer(8));
+    std::array<id<MTLComputePipelineState>, 2> states;
+    for (int i = 0; i < 2; i++) {
+        states[i] = [metal4().compiler newComputePipelineStateWithDescriptor:descriptor dynamicLinkingDescriptor:i ? inFront : nil
+                                                         compilerTaskOptions:nil error:&error];
+        require(states[i], @"no pipeline: %@", error);
+    }
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        id<MTL4ArgumentTable> arguments = table(1);
+        [encoder setArgumentTable:arguments];
+        for (int i = 0; i < 2; i++) {
+            [arguments setAddress:out.gpuAddress + i * 4 atIndex:0];
+            [encoder setComputePipelineState:states[i]];
+            [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        }
+        [encoder endEncoding];
+    });
+    expect(contents<uint32_t>(out)[0] == 33 && contents<uint32_t>(out)[1] == 300, @"they give %u and %u", contents<uint32_t>(out)[0],
+           contents<uint32_t>(out)[1]);
+}
+
 CASE("metal4.pipelines-finished-later") {
     // One pipeline without its attachment, and from it two with one: different formats, blending and masks.
     MTL4RenderPipelineDescriptor *descriptor = render4(library(@R"metal(

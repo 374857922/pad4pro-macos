@@ -57,7 +57,6 @@ id<MTLFunction> stitchedFunction(MTL4StitchedFunctionDescriptor *descriptor, id<
 // Null, without an error, for a function that calls no others.
 MTLLinkedFunctions *linkedFunctions(MTL4StaticLinkingDescriptor *descriptor, MTL4PipelineStageDynamicLinkingDescriptor *linking,
                                     id<MTLDevice> device, NSError **error) {
-    if (linking.preloadedLibraries.count) return fail(error, @"dynamic libraries are not supported");
     NSArray<id<MTLFunction>> *binary = sourcesOf(linking.binaryLinkedFunctions);
     if (!descriptor.functionDescriptors.count && !descriptor.privateFunctionDescriptors.count) return linkMore(nil, binary);
     MTLLinkedFunctions *linked = [MTLLinkedFunctions linkedFunctions];
@@ -192,6 +191,8 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     to.fragmentFunction = fragment;
     to.vertexLinkedFunctions = vertexLinks;
     to.fragmentLinkedFunctions = fragmentLinks;
+    to.vertexPreloadedLibraries = vertexMore.preloadedLibraries ?: @[];
+    to.fragmentPreloadedLibraries = fragmentMore.preloadedLibraries ?: @[];
     to.maxVertexCallStackDepth = std::max<NSUInteger>(vertexMore.maxCallStackDepth, 1);
     to.maxFragmentCallStackDepth = std::max<NSUInteger>(fragmentMore.maxCallStackDepth, 1);
     to.vertexDescriptor = from.vertexDescriptor;
@@ -274,6 +275,7 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     if (from.label) to.label = from.label;
     to.computeFunction = kernel;
     to.linkedFunctions = links;
+    to.preloadedLibraries = linking.preloadedLibraries ?: @[];
     to.maxCallStackDepth = std::max<NSUInteger>(linking.maxCallStackDepth, 1);
     to.threadGroupSizeIsMultipleOfThreadExecutionWidth = from.threadGroupSizeIsMultipleOfThreadExecutionWidth;
     to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
@@ -332,10 +334,22 @@ MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4Re
     }];
 }
 - (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)library error:(NSError **)error {
-    return fail(error, @"dynamic libraries are not supported");
+    return [_device newDynamicLibrary:library error:error];
 }
+- (id<MTLDynamicLibrary>)newDynamicLibraryWithURL:(NSURL *)url error:(NSError **)error { return [_device newDynamicLibraryWithURL:url error:error]; }
 - (id<MTL4CompilerTask>)newDynamicLibrary:(id<MTLLibrary>)library completionHandler:(MTLNewDynamicLibraryCompletionHandler)handler {
-    return [self start:^{ handler(nil, driverError(@"dynamic libraries are not supported")); }];
+    return [self start:^{
+        NSError *error = nil;
+        id<MTLDynamicLibrary> made = [self newDynamicLibrary:library error:&error];
+        handler(made, error);
+    }];
+}
+- (id<MTL4CompilerTask>)newDynamicLibraryWithURL:(NSURL *)url completionHandler:(MTLNewDynamicLibraryCompletionHandler)handler {
+    return [self start:^{
+        NSError *error = nil;
+        id<MTLDynamicLibrary> made = [self newDynamicLibraryWithURL:url error:&error];
+        handler(made, error);
+    }];
 }
 - (id<MTL4BinaryFunction>)newBinaryFunctionWithDescriptor:(MTL4BinaryFunctionDescriptor *)descriptor
                                              functionType:(MTLFunctionType)type

@@ -48,18 +48,20 @@ class Draw(c.Structure):
 
 BUILD = Path(os.environ['METAL_COMPILER_LAB'])
 _compiler = c.CDLL(str(BUILD / 'compiler.so'), os.RTLD_LOCAL | os.RTLD_NOW)
-_compiler.translate.argtypes = [c.c_char_p, c.c_size_t, c.POINTER(CompileKey), c.POINTER(CompiledStage), c.c_void_p, c.c_size_t, c.c_char_p]
+_compiler.translate.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(CompileKey), c.POINTER(CompiledStage), c.c_void_p, c.c_size_t, c.c_char_p]
 _compiler.translate.restype = c.c_int64
 _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
 
-def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0):
-    """The NIR of a function and the header that says how to call it."""
+def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0, libraries=()):
+    """The NIR of a function and the header that says how to call it. libraries: the bitcode of dynamic libraries."""
     key = CompileKey(stage=stage, samples=samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
                      colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, varyings=(c.c_uint32 * 32)(*varyings))
     header, error = CompiledStage(), c.create_string_buffer(512)
-    size = _compiler.translate(bitcode, len(bitcode), key, header, _nir, len(_nir), error)
+    files = [struct.pack('<4s68x2Q', b'MTLB', 88, len(one)) + one for one in libraries]
+    rest = b''.join(struct.pack('<I', len(file)) + file for file in files)
+    size = _compiler.translate(bitcode, len(bitcode), rest, len(rest), key, header, _nir, len(_nir), error)
     if size < 0:
         raise Refused(error.value.decode())
     return _nir.raw[:size], header

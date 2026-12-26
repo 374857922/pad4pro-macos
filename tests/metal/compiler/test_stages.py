@@ -893,5 +893,101 @@ end:
 %r = phi i32 [%a, %called], [%c, %plain]""", lab.function_table([]), [], 2))
 
 
+class DynamicLibraries(unittest.TestCase):
+    MAIN = """declare i32 @shared(i32)
+@table = external addrspace(2) constant [2 x i32]
+define void @test(ptr addrspace(1) %out, i32 %i) {
+%a = call i32 @shared(i32 %i)
+%q = getelementptr [2 x i32], ptr addrspace(2) @table, i32 0, i32 %i
+%b = load i32, ptr addrspace(2) %q
+%r = add i32 %a, %b
+%p = getelementptr i32, ptr addrspace(1) %out, i32 %i
+store i32 %r, ptr addrspace(1) %p
+ret void }
+!air.kernel = !{!0}
+!0 = !{ptr @test, !{}, !{!{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write"}, !{i32 1, !"air.thread_position_in_grid"}}}
+"""
+    TABLE = '@table = addrspace(2) constant [2 x i32] [i32 1000, i32 2000]\n'
+
+    def run_with(self, *libraries, main=MAIN):
+        nir, header = lab.compile(air.assemble(main), lab.COMPUTE, libraries=[air.assemble(one) for one in libraries])
+        out = lab.Buffer(bytes(8))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: out.address}), (1, 1, 1), (2, 1, 1))
+        return list(struct.unpack('<2i', out.bytes()))
+
+    def test_a_function_brings_what_it_uses(self):
+        """Its own functions, constants that point to others, and a name that the module has for something else."""
+        library = self.TABLE + """@one = internal addrspace(2) constant [2 x i32] [i32 10, i32 20]
+@pointers = internal addrspace(2) constant [1 x ptr addrspace(2)] [ptr addrspace(2) @one]
+define internal i32 @test(i32 %x) {
+%q = getelementptr [2 x i32], ptr addrspace(2) @one, i32 0, i32 %x
+%r = load i32, ptr addrspace(2) %q
+ret i32 %r }
+define i32 @shared(i32 %x) {
+%y = call i32 @test(i32 %x)
+%r = add i32 %y, 1
+ret i32 %r }
+define i32 @unused(i32 %x) { %r = call i32 @nowhere(i32 %x)
+ret i32 %r }
+declare i32 @nowhere(i32)"""
+        self.assertEqual([1011, 2021], self.run_with(library))
+
+    def test_the_first_library_with_a_name_wins(self):
+        first = """define i32 @shared(i32 %x) { %r = call i32 @deeper(i32 %x)
+ret i32 %r }
+declare i32 @deeper(i32)"""
+        second = self.TABLE + """define i32 @shared(i32 %x) { ret i32 7 }
+define i32 @deeper(i32 %x) { ret i32 5 }"""
+        self.assertEqual([1005, 2005], self.run_with(first, second))
+        self.assertEqual([1007, 2007], self.run_with(second, first))
+
+    def test_structures_match_by_their_shape(self):
+        main = self.MAIN.replace('declare i32 @shared(i32)', '%struct.pair = type { i32, float }\ndeclare %struct.pair @both(i32)').replace(
+            '%a = call i32 @shared(i32 %i)', '%s = call %struct.pair @both(i32 %i)\n%a = extractvalue %struct.pair %s, 0')
+        library = """%struct.pair = type { i32, WHAT }
+define %struct.pair @both(i32 %x) { %r = insertvalue %struct.pair undef, i32 %x, 0
+ret %struct.pair %r }"""
+        self.assertEqual([1000, 2001], self.run_with(self.TABLE + library.replace('WHAT', 'float'), main=main))
+        with self.assertRaisesRegex(lab.Refused, 'both'):
+            self.run_with(self.TABLE + library.replace('WHAT', 'i32'), main=main)
+
+    def test_program_scope_values_are_made_first(self):
+        library = self.TABLE + """@made = internal addrspace(2) global i32 0
+define internal void @make() { store i32 44, ptr addrspace(2) @made
+ret void }
+@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @make, ptr null }]
+define i32 @shared(i32 %x) { %r = load i32, ptr addrspace(2) @made
+ret i32 %r }"""
+        self.assertEqual([1044, 2044], self.run_with(library))
+
+    def test_a_sampler_keeps_its_states(self):
+        library = self.TABLE + f"""@linear = internal addrspace(2) constant i64 {1 | 1 << 3 | 1 << 6 | 1 << 9 | 1 << 11}
+@unused = internal addrspace(2) constant i64 0
+!air.sampler_states = !{{!8, !9}}
+!8 = !{{!"air.sampler_state", ptr addrspace(2) @unused}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @linear}}
+declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+define i32 @look(ptr addrspace(1) %t) {{
+%x = call {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) @linear, <2 x float> <float 0.625, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+%y = extractvalue {{ <4 x float>, i8 }} %x, 0
+%z = extractelement <4 x float> %y, i32 0
+%r = fptosi float %z to i32
+ret i32 %r }}"""
+        main = self.MAIN.replace('i32 @shared(i32)', 'i32 @look(ptr addrspace(1))').replace('@shared(i32 %i)', '@look(ptr addrspace(1) %t)').replace('i32 %i) {', 'i32 %i, ptr addrspace(1) %t) {').replace(
+            '"air.thread_position_in_grid"}', '"air.thread_position_in_grid"}, !{i32 2, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"}')
+        heap = lab.Heap()
+        image = heap.texture(1, RGBA32F, 16, 2, 1)
+        lab.upload(image, struct.pack('<8f', 0, 0, 0, 0, 8, 0, 0, 0))
+        nir, header = lab.compile(air.assemble(main), lab.COMPUTE, libraries=[air.assemble(library)])
+        self.assertEqual(1, header.constantSamplers)
+        out = lab.Buffer(bytes(8))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: out.address}, {0: image}), (1, 1, 1), (2, 1, 1))
+        self.assertEqual((1006, 2006), struct.unpack('<2i', out.bytes()))
+
+    def test_what_no_library_has_is_refused_by_name(self):
+        with self.assertRaisesRegex(lab.Refused, 'shared'):
+            self.run_with(self.TABLE)
+
+
 if __name__ == '__main__':
     unittest.main()
