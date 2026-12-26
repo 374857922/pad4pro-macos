@@ -10,6 +10,7 @@ enum class Step : uint8_t {
     Encode,                                            // stores its colours there as codes
     Copy,                                              // CopiedRows, a thread per word
     Nanoseconds,                                       // CopiedRows of timestamps, a thread for each: see nanoseconds()
+    PickSample,                                        // of DepthSamples, a thread per pixel, the layers below each other
     Count
 };
 
@@ -26,6 +27,16 @@ struct CodedRows {
 struct CopiedRows {
     uint64_t from, to;                                 // addresses of the first words
     uint32_t bytesPerRowFrom, bytesPerRowTo;           // zero to copy one row over and over
+};
+// The samples of a depth texture and maybe of a stencil. For each pixel the first with the least or the greatest depth is written to rows.
+struct DepthSamples {
+    uint64_t depth, stencil;                           // addresses of the first pixels, of depthBytes and of a byte each; zero for none
+    uint32_t depthBytesPerRow, stencilBytesPerRow;
+    uint32_t depthBytes;                               // 2 for normalized integers, 4 for floats
+    uint32_t rows;                                     // in a layer
+    uint32_t samples;                                  // 2, 4 or 8
+    uint32_t greatest;                                 // or the least
+    uint32_t depthTexture, stencilTexture;             // the slots of arrays of layers
 };
 
 constexpr uint32_t stepThreads = 8;                    // in a row and in a column of a threadgroup

@@ -16,7 +16,7 @@ struct Attachment {
     MTLLoadAction load;
     MTLStoreAction store;
     VkClearValue clear;
-    VkResolveModeFlagBits resolveMode;                 // VK_RESOLVE_MODE_NONE: one that this GPU does not have
+    VkResolveModeFlagBits resolveMode;                 // with MIN or MAX the resolved sample is that of the least or greatest depth
 };
 
 // The draws of one encoder and what they need.
@@ -70,10 +70,10 @@ private:
         visit(_stencil);
     }
     NSString *_Nullable describe(MTLRenderPassDescriptor *descriptor);  // or why it cannot be a pass
-    NSString *_Nullable problemWithResolves() const;
     void leaveOutUnused(uint8_t usedColors);
     VkRect2D inWholeBlocks(VkRect2D area, const adreno::Device *gpu) const;
     bool onlyLoads();                                  // drawing nothing in this pass changes nothing
+    void resolvePicked(Recording &recording) const;    // what the attachments of this GPU cannot resolve themselves
 
     Attachment _color[8] = {}, _depth = {}, _stencil = {};
     uint32_t _colors = 0, _width = 0, _height = 0, _layers = 1;

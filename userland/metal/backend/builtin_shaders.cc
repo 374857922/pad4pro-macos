@@ -85,20 +85,26 @@ void decode(const Rows &rows) {
                              .src_type = nir_type_float32);
 }
 
-void encode(const Rows &rows) {
-    nir_builder *b = rows.b;
+// Of the first level, or of SAMPLE. The last of three coordinates is a layer.
+nir_def *fetch(nir_builder *b, nir_def *slot, nir_def *at, nir_def *sample, nir_alu_type type) {
     nir_tex_instr *fetch = nir_tex_instr_create(b->shader, 3);
-    fetch->op = nir_texop_txf;
-    fetch->sampler_dim = GLSL_SAMPLER_DIM_2D;
-    fetch->coord_components = 2;
-    fetch->dest_type = nir_type_float32;
-    fetch->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, rows.at);
-    fetch->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
-    fetch->src[2] = nir_tex_src_for_ssa(nir_tex_src_texture_handle, descriptor(b, rows.slot()));
+    fetch->op = sample ? nir_texop_txf_ms : nir_texop_txf;
+    fetch->sampler_dim = sample ? GLSL_SAMPLER_DIM_MS : GLSL_SAMPLER_DIM_2D;
+    fetch->coord_components = at->num_components;
+    fetch->is_array = at->num_components == 3;
+    fetch->dest_type = type;
+    fetch->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
+    fetch->src[1] = nir_tex_src_for_ssa(sample ? nir_tex_src_ms_index : nir_tex_src_lod, sample ? sample : nir_imm_int(b, 0));
+    fetch->src[2] = nir_tex_src_for_ssa(nir_tex_src_texture_handle, descriptor(b, slot));
     nir_def_init(&fetch->instr, &fetch->def, 4, 32);
     nir_builder_instr_insert(b, &fetch->instr);
+    return &fetch->def;
+}
 
-    nir_def *rgb = nir_trim_vector(b, &fetch->def, 3), *alpha = nir_channel(b, &fetch->def, 3);
+void encode(const Rows &rows) {
+    nir_builder *b = rows.b;
+    nir_def *stored = fetch(b, rows.slot(), rows.at, nullptr, nir_type_float32);
+    nir_def *rgb = nir_trim_vector(b, stored, 3), *alpha = nir_channel(b, stored, 3);
     rgb = nir_bcsel(b, rows.isCurved(), mirrored(b, rgb, fromLinear), rgb);
     nir_def *texel = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1), nir_channel(b, rgb, 2), alpha);
     texel = nir_fadd_imm(b, nir_fmul_imm(b, texel, range), black);
@@ -132,6 +138,43 @@ void nanoseconds(const Rows &rows) {
     nir_def *time = nir_udiv_imm(b, nir_imul_imm(b, ticks, GpuClockNs), GpuClockTicks);
     time = nir_bcsel(b, nir_ieq_imm(b, ticks, UINT64_MAX), ticks, time);
     nir_store_global(b, nir_unpack_64_2x32(b, time), to, .align_mul = 4);       // Metal's minConstantBufferAlignmentBytes
+}
+
+void pickSample(const Rows &rows) {
+    using Samples = adreno::DepthSamples;
+    nir_builder *b = rows.b;
+    nir_def *y = nir_channel(b, rows.at, 1), *height = rows.word(offsetof(Samples, rows));
+    nir_def *at = nir_vec3(b, nir_channel(b, rows.at, 0), nir_umod(b, y, height), nir_udiv(b, y, height));
+    nir_def *slot = rows.word(offsetof(Samples, depthTexture)), *samples = rows.word(offsetof(Samples, samples));
+    nir_def *greatest = nir_ine_imm(b, rows.word(offsetof(Samples, greatest)), 0);
+    const auto depthOf = [&](unsigned i) { return nir_channel(b, fetch(b, slot, at, nir_imm_int(b, i), nir_type_float32), 0); };
+    nir_def *picked = nir_imm_int(b, 0), *depth = depthOf(0);
+    for (unsigned known = 1; known < 8; known *= 2) {
+        nir_push_if(b, nir_ult(b, nir_imm_int(b, known), samples));
+        nir_def *closer = depth, *which = picked;
+        for (unsigned i = known; i < 2 * known; i++) {
+            nir_def *other = depthOf(i);
+            nir_def *better = nir_bcsel(b, greatest, nir_flt(b, closer, other), nir_flt(b, other, closer));
+            closer = nir_bcsel(b, better, other, closer);
+            which = nir_bcsel(b, better, nir_imm_int(b, i), which);
+        }
+        nir_pop_if(b, nullptr);
+        depth = nir_if_phi(b, closer, depth);
+        picked = nir_if_phi(b, which, picked);
+    }
+
+    nir_push_if(b, nir_ine_imm(b, rows.address(offsetof(Samples, depth)), 0));
+    nir_push_if(b, nir_ieq_imm(b, rows.word(offsetof(Samples, depthBytes)), 4));
+    nir_store_global(b, depth, rows.texel(offsetof(Samples, depth), offsetof(Samples, depthBytesPerRow), 4), .align_mul = 4);
+    nir_push_else(b, nullptr);
+    nir_def *code = nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, depth, 65535)));
+    nir_store_global(b, nir_u2u16(b, code), rows.texel(offsetof(Samples, depth), offsetof(Samples, depthBytesPerRow), 2), .align_mul = 2);
+    nir_pop_if(b, nullptr);
+    nir_pop_if(b, nullptr);
+    nir_push_if(b, nir_ine_imm(b, rows.address(offsetof(Samples, stencil)), 0));
+    nir_def *stencil = nir_channel(b, fetch(b, rows.word(offsetof(Samples, stencilTexture)), at, picked, nir_type_uint32), 0);
+    nir_store_global(b, nir_u2u8(b, stencil), rows.texel(offsetof(Samples, stencil), offsetof(Samples, stencilBytesPerRow), 1), .align_mul = 1);
+    nir_pop_if(b, nullptr);
 }
 
 nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const Rows &)) {
@@ -211,7 +254,7 @@ int main() {
         printf("{tu_builtin_shader_%u, %zu},\n", i, sizes[i]);
     printf("};\n");
 
-    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds};
+    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample};
     static_assert(std::size(steps) == size_t(adreno::Step::Count));
     size_t bytes[std::size(steps)];
     for (unsigned i = 0; i < std::size(steps); i++)

@@ -12,6 +12,11 @@ bool stores(MTLStoreAction action) {
     return action == MTLStoreActionStore || action == MTLStoreActionStoreAndMultisampleResolve || action == MTLStoreActionCustomSampleDepthStore;
 }
 
+bool picks(const Attachment &one) {
+    const bool byDepth = one.resolveMode == VK_RESOLVE_MODE_MIN_BIT || one.resolveMode == VK_RESOLVE_MODE_MAX_BIT;
+    return byDepth && one.resolveTexture && resolves(one.store);
+}
+
 VkClearValue clearColor(MTLClearColor color, MTLPixelFormat pixelFormat) {
     const double channels[4] = {color.red, color.green, color.blue, color.alpha};
     VkClearValue clear = {};
@@ -47,19 +52,19 @@ Attachment attachment(MTLRenderPassAttachmentDescriptor *descriptor) {
 
 VkFormat formatOf(const Attachment &attachment) { return attachment.texture ? attachment.texture->_format : VK_FORMAT_UNDEFINED; }
 
-VkRenderingAttachmentInfo renderingInfo(const Attachment &attachment, uint32_t layers) {
+VkRenderingAttachmentInfo renderingInfo(const Attachment &attachment, uint32_t layers, bool kept = false) {
     VkRenderingAttachmentInfo info = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
         .loadOp = attachment.load == MTLLoadActionLoad    ? VK_ATTACHMENT_LOAD_OP_LOAD
                   : attachment.load == MTLLoadActionClear ? VK_ATTACHMENT_LOAD_OP_CLEAR
                                                           : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-        .storeOp = stores(attachment.store) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .storeOp = stores(attachment.store) || kept ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .clearValue = attachment.clear,
     };
     if (!attachment.texture) return info;
     info.imageView = [attachment.texture attachmentViewOfLevel:attachment.level slice:attachment.slice layers:layers];
-    if (resolves(attachment.store) && attachment.resolveTexture) {
+    if (resolves(attachment.store) && attachment.resolveTexture && !picks(attachment)) {
         info.resolveMode = attachment.resolveMode;
         info.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
         info.resolveImageView = [attachment.resolveTexture attachmentViewOfLevel:attachment.resolveLevel
@@ -106,13 +111,15 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     if (MTLRenderPassDepthAttachmentDescriptor *depth = descriptor.depthAttachment; depth.texture) {
         _depth = attachment(depth);
         _depth.clear.depthStencil.depth = float(depth.clearDepth);
-        const bool firstSample = depth.depthResolveFilter == MTLMultisampleDepthResolveFilterSample0;
-        _depth.resolveMode = firstSample ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_NONE;
+        _depth.resolveMode = depth.depthResolveFilter == MTLMultisampleDepthResolveFilterMin   ? VK_RESOLVE_MODE_MIN_BIT
+                             : depth.depthResolveFilter == MTLMultisampleDepthResolveFilterMax ? VK_RESOLVE_MODE_MAX_BIT
+                                                                                               : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
     }
     if (MTLRenderPassStencilAttachmentDescriptor *stencil = descriptor.stencilAttachment; stencil.texture) {
         _stencil = attachment(stencil);
         _stencil.clear.depthStencil.stencil = stencil.clearStencil;
-        _stencil.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        const bool follows = stencil.stencilResolveFilter == MTLMultisampleStencilResolveFilterDepthResolvedSample && _depth.texture;
+        _stencil.resolveMode = follows ? _depth.resolveMode : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
     }
 
     NSUInteger width = NSUIntegerMax, height = NSUIntegerMax, samples = 0;
@@ -176,11 +183,6 @@ bool RenderPass::onlyLoads() {
     return only;
 }
 
-NSString *RenderPass::problemWithResolves() const {
-    const bool filtered = resolves(_depth.store) && _depth.resolveTexture && !_depth.resolveMode;
-    return filtered ? @"a depth resolve filter other than the first sample" : nil;
-}
-
 // Drops the colour attachments that no draw touches and the pass leaves as they were, or as nobody may read them: it would still find
 // tile memory or memory for them. Core Animation gives each of its passes a memoryless one that few use.
 void RenderPass::leaveOutUnused(uint8_t usedColors) {
@@ -208,9 +210,58 @@ VkRect2D RenderPass::inWholeBlocks(VkRect2D area, const adreno::Device *gpu) con
              std::min(_height, (bottom + block.height - 1) / block.height * block.height) - y}};
 }
 
+void RenderPass::resolvePicked(Recording &recording) const {
+    const NSUInteger pixels = NSUInteger(_width) * _height * _layers, depthBytes = _depth.texture->_format == VK_FORMAT_D16_UNORM ? 2 : 4;
+    AdrenoBuffer *rows = [[AdrenoBuffer alloc] initWithDevice:recording.device length:pixels * (depthBytes + 1) options:MTLResourceStorageModePrivate];
+    if (!rows) return recording.failWithoutMemoryFor(@"a depth resolve");
+    recording.upkeep.retain(rows);
+    const auto samplesOf = [&](const Attachment &one, MTLPixelFormat format) {
+        AdrenoTexture *samples = (AdrenoTexture *)[one.texture newTextureViewWithPixelFormat:format
+                                                                                 textureType:MTLTextureType2DMultisampleArray
+                                                                                      levels:NSMakeRange(0, 1)
+                                                                                      slices:NSMakeRange(one.slice, _layers)];
+        if (!samples) recording.failWithoutMemoryFor(@"a depth resolve");
+        recording.upkeep.retain(samples);
+        return samples ? samples->_slot : 0;
+    };
+    adreno::DepthSamples samples = {
+        .depthBytesPerRow = uint32_t(_width * depthBytes),
+        .stencilBytesPerRow = _width,
+        .depthBytes = uint32_t(depthBytes),
+        .rows = _height,
+        .samples = uint32_t(_samples),
+        .greatest = _depth.resolveMode == VK_RESOLVE_MODE_MAX_BIT,
+        .depthTexture = samplesOf(_depth, _depth.texture->_shape.pixelFormat),
+    };
+    if (picks(_depth)) samples.depth = rows->_address;
+    if (picks(_stencil)) {
+        const bool alone = _stencil.texture->_shape.pixelFormat == MTLPixelFormatStencil8;
+        samples.stencil = rows->_address + pixels * depthBytes;
+        samples.stencilTexture = samplesOf(_stencil, alone ? MTLPixelFormatStencil8 : MTLPixelFormatX32_Stencil8);
+    }
+    Hazards &hazards = recording.hazards;
+    hazards.beginScope();
+    recording.step(adreno::Step::PickSample, recording.upkeep.copy(&samples, sizeof samples).address, _width, _height * _layers,
+                   {_depth.texture->_memory, samples.stencil ? _stencil.texture->_memory : nil}, rows->_memory);
+    hazards.beginScope();
+    hazards.access(rows->_memory, bit(UnitTransfer), 0);
+    for (const Attachment *one : {&_depth, &_stencil})
+        if (picks(*one)) hazards.access(one->resolveTexture->_memory, 0, bit(UnitTransfer));
+    recording.recordBarrier();
+    const auto fill = [&](const Attachment &one, uint64_t from, VkImageAspectFlags aspect) {
+        VkBufferImageCopy copy = {
+            .imageSubresource = [one.resolveTexture layersOfLevel:one.resolveLevel slice:one.resolveSlice count:_layers],
+            .imageExtent = {_width, _height, 1},
+        };
+        copy.imageSubresource.aspectMask = aspect;
+        adreno::copy(recording.commands(), from, one.resolveTexture->_image, copy);
+    };
+    if (samples.depth) fill(_depth, samples.depth, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (samples.stencil) fill(_stencil, samples.stencil, VK_IMAGE_ASPECT_STENCIL_BIT);
+}
+
 void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) {
     if (recording.failure()) return;
-    if (NSString *problem = problemWithResolves()) return recording.fail([@"render pass: " stringByAppendingString:problem]);
     Hazards &hazards = recording.hazards;
     VkCommandBuffer commands = recording.commands();
 
@@ -258,7 +309,8 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
 
         VkRenderingAttachmentInfo colors[8];
         for (uint32_t i = 0; i < _colors; i++) colors[i] = renderingInfo(_color[i], _layers);
-        const VkRenderingAttachmentInfo depth = renderingInfo(_depth, _layers), stencil = renderingInfo(_stencil, _layers);
+        const VkRenderingAttachmentInfo depth = renderingInfo(_depth, _layers, picks(_depth) || picks(_stencil));
+        const VkRenderingAttachmentInfo stencil = renderingInfo(_stencil, _layers, picks(_stencil));
         const VkRenderingInfo rendering = {
             .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
             .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
@@ -275,13 +327,14 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         for (PassPart *part : parts)
             if (part->commandsMatter()) vkCmdExecuteCommands(commands, 1, &part->commands);
         vkCmdEndRendering(commands);
+        if (picks(_depth) || picks(_stencil)) resolvePicked(recording);
         targets.writeBack(recording);
         for (PassPart *part : parts) part->copies.writeBack(recording);
     }
 
     bool counted = false;
     for (PassPart *part : parts) counted |= !part->queries.empty();
-    // For a client's barriers and fences the results are the work of the pass's fragments.
+    // For a client's barriers and fences these results, and a resolve's, are the work of the pass's fragments.
     constexpr Units fragments = bit(UnitFragment) | bit(UnitAttachment), results = bit(UnitCommand) | bit(UnitTransfer);
     if (counted) {
         hazards.beginScope();
@@ -300,7 +353,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         for (const PassPart::FenceUse &update : part->updates) recording.updateFence(update.fence, update.units);
         recording.upkeep.absorb(std::move(part->upkeep));
     }
-    if (counted) {
+    if (counted || picks(_depth) || picks(_stencil)) {
         hazards.wait(results, fragments);
         recording.recordBarrier();
     }

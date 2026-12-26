@@ -92,9 +92,8 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsProgrammableBlending { return YES; }
 - (BOOL)supportsRasterOrderGroupsColorAttachment { return YES; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }  // on other memory, which would take a fragment interlock
-// A pass resolves depth and stencil by their first sample.
-- (BOOL)supportsMSAADepthResolveFilter { return NO; }
-- (BOOL)supportsMSAAStencilResolveFilter { return NO; }
+- (BOOL)supportsMSAADepthResolveFilter { return YES; }
+- (BOOL)supportsMSAAStencilResolveFilter { return YES; }
 - (BOOL)supportsIndirectStageInRegion { return NO; }
 - (BOOL)supportsMemorylessRenderTargets { return YES; }
 

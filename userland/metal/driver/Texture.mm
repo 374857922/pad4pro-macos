@@ -164,7 +164,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         else if (_features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)
             flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     }
-    if (self.storageMode == MTLStorageModeMemoryless) return flags | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    if (self.storageMode == MTLStorageModeMemoryless)  // read by nobody, but by the step that resolves a depth of several samples
+        return flags | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | (depth && _shape.samples > 1 ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
     flags |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (may(usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (_codedRows) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
@@ -508,7 +509,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (bool)describe {
     const format::Coded *coded = format::coded(_shape.pixelFormat);
     if (coded && coded->format == _format && !_codes) _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, {}, false));
-    if (self.storageMode == MTLStorageModeMemoryless) return true;
+    if (self.storageMode == MTLStorageModeMemoryless && !_parent) return true;
     VkImageSubresourceRange range = {
         _aspects, uint32_t(_firstLevel), uint32_t(_shape.levels), uint32_t(_firstSlice), uint32_t(_shape.slices()),
     };
