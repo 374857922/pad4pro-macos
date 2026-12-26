@@ -12,6 +12,41 @@ enum class WakePhase : uint8_t {
     Asleep,
     Wake,
     FwCheckOrReload,
+    GestureArmed,
+};
+
+enum class GestureReadResult : uint8_t {
+    NoWake,
+    DoubleTap,
+    BadChecksum,
+    OtherId,
+    Recovery,
+};
+
+struct DoubleTapDiag {
+    uint32_t armAttempts = 0;
+    uint32_t armSuccesses = 0;
+    uint32_t armFailures = 0;
+    uint32_t disarms = 0;
+    uint32_t gestureIrqs = 0;
+    uint32_t checksumRejects = 0;
+    uint32_t nonDoubleTapIds = 0;
+    uint32_t recoveryReports = 0;
+    uint32_t wakeRequests = 0;
+    uint32_t wakeSuccesses = 0;
+    uint32_t wakeFailures = 0;
+    uint32_t wakeDeduped = 0;
+    uint8_t lastGestureId = 0;
+    uint8_t lastGestureCode = 0;
+    uint8_t lastArmAck = 0xff;
+};
+
+struct WakeRequest {
+    bool displayDark = false;
+    bool systemAsleep = false;
+    bool doubleTapEnabled = false;
+    bool lidOpen = false;
+    bool irqLive = false;
 };
 
 static constexpr unsigned kMaxDrainFrames = 8;
@@ -30,6 +65,8 @@ static constexpr uint32_t kDrainYieldMs = 2;
 struct TouchWakeMachine {
     WakePhase phase = WakePhase::Active;
     bool forceReload = false;
+    bool gestureWakeSent = false;
+    bool gestureArmFailed = false;
     uint32_t sleeps = 0;
     uint32_t wakes = 0;
     uint32_t aliveChecks = 0;
@@ -37,8 +74,10 @@ struct TouchWakeMachine {
     uint32_t reloads = 0;
     uint32_t reloadFailures = 0;
     uint32_t drainedFrames = 0;
+    DoubleTapDiag doubleTap{};
 
     constexpr bool asleep() const { return phase == WakePhase::Asleep; }
+    constexpr bool gestureArmed() const { return phase == WakePhase::GestureArmed; }
     constexpr bool reloading() const
     {
         return phase == WakePhase::Wake || phase == WakePhase::FwCheckOrReload || forceReload;
@@ -65,7 +104,7 @@ struct TouchWakeMachine {
             return kAsleepWaitMs;
         }
 
-        if (phase == WakePhase::Asleep) {
+        if (phase == WakePhase::Asleep || phase == WakePhase::GestureArmed) {
             phase = WakePhase::Wake;
             // A controller's memory can still answer from before the sleep while the panel starts, so what it says now proves nothing:
             // always set it up again (as Linux drivers/input/touchscreen/nt36536/nt36536.c nvt_ts_resume).
@@ -116,6 +155,124 @@ struct TouchWakeMachine {
         if (ops.irqLatched()) return kDrainYieldMs;
         ops.armIrq();
         return !irqLive ? kFallbackPollMs : kActiveIdleWaitMs;
+    }
+
+    // Phase 1 display-off double-tap wake extension:
+    // Arms ONLY when displayDark && !systemAsleep && doubleTapEnabled && lidOpen && irqLive.
+    // Never polls while display is off; disarms immediately on system sleep, lid close, toggle off, or failure.
+    template <class Ops>
+    uint32_t stepWithGesture(Ops &ops, const WakeRequest &req)
+    {
+        if (!req.doubleTapEnabled) {
+            // Allow a fresh arm attempt if the user toggles the setting off and back on.
+            gestureArmFailed = false;
+        }
+
+        // System sleep always takes priority: immediately disarm gesture mode and ack sleep via onSleep().
+        if (req.systemAsleep) {
+            if (phase == WakePhase::GestureArmed) {
+                ops.disarmGesture();
+                ++doubleTap.disarms;
+            }
+            gestureWakeSent = false;
+            gestureArmFailed = false;
+            return step(ops, true, req.irqLive);
+        }
+
+        // Display off while system remains awake.
+        if (req.displayDark) {
+            const bool canArm = req.doubleTapEnabled && req.lidOpen && req.irqLive && !gestureArmFailed && !forceReload;
+            if (!canArm) {
+                if (phase == WakePhase::GestureArmed) {
+                    ops.disarmGesture();
+                    ++doubleTap.disarms;
+                    gestureWakeSent = false;
+                }
+                return step(ops, true, req.irqLive);
+            }
+
+            if (phase != WakePhase::GestureArmed) {
+                const bool wasSleeping = (phase == WakePhase::Asleep);
+                ops.prepareGesture();
+                ops.maskAndClearIrq();
+                ++doubleTap.armAttempts;
+                uint8_t ack = 0xff;
+                if (!ops.armGestureMode(ack)) {
+                    doubleTap.lastArmAck = ack;
+                    ++doubleTap.armFailures;
+                    gestureArmFailed = true;
+                    gestureWakeSent = false;
+                    return step(ops, true, req.irqLive);
+                }
+                doubleTap.lastArmAck = ack;
+                ++doubleTap.armSuccesses;
+                phase = WakePhase::GestureArmed;
+                gestureWakeSent = false;
+                if (!wasSleeping) ++sleeps;
+                ops.maskAndClearIrq();
+                ops.armIrq();
+                return kAsleepWaitMs;
+            }
+
+            // Already GestureArmed: service latched IRQs only (zero polling while display is off).
+            unsigned serviced = 0;
+            while (serviced < kMaxDrainFrames && ops.irqLatched()) {
+                ops.maskAndClearIrq();
+                ++serviced;
+                ++doubleTap.gestureIrqs;
+                uint8_t id = 0, code = 0;
+                const GestureReadResult res = ops.readGesture(id, code);
+                switch (res) {
+                    case GestureReadResult::Recovery:
+                        ++doubleTap.recoveryReports;
+                        ++doubleTap.disarms;
+                        ops.disarmGesture();
+                        forceReload = true;
+                        gestureArmFailed = true;
+                        gestureWakeSent = false;
+                        return step(ops, true, req.irqLive);
+                    case GestureReadResult::BadChecksum:
+                        ++doubleTap.checksumRejects;
+                        break;
+                    case GestureReadResult::OtherId:
+                        ++doubleTap.nonDoubleTapIds;
+                        doubleTap.lastGestureId = id;
+                        doubleTap.lastGestureCode = code;
+                        break;
+                    case GestureReadResult::NoWake:
+                        doubleTap.lastGestureId = id;
+                        doubleTap.lastGestureCode = code;
+                        break;
+                    case GestureReadResult::DoubleTap:
+                        doubleTap.lastGestureId = id;
+                        doubleTap.lastGestureCode = code;
+                        if (gestureWakeSent) {
+                            ++doubleTap.wakeDeduped;
+                        } else {
+                            ++doubleTap.wakeRequests;
+                            if (ops.requestScreenWake()) {
+                                ++doubleTap.wakeSuccesses;
+                                gestureWakeSent = true;
+                            } else {
+                                ++doubleTap.wakeFailures;
+                            }
+                        }
+                        break;
+                }
+            }
+            if (ops.irqLatched()) return kDrainYieldMs;
+            ops.armIrq();
+            return kAsleepWaitMs;
+        }
+
+        // Display is on and system is awake: clear gesture flags and transition through Wake -> FwCheckOrReload.
+        gestureArmFailed = false;
+        gestureWakeSent = false;
+        if (phase == WakePhase::GestureArmed) {
+            ops.disarmGesture();
+            ++doubleTap.disarms;
+        }
+        return step(ops, false, req.irqLive);
     }
 };
 

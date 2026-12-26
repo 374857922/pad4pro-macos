@@ -206,6 +206,76 @@ static inline int nt36536_touch_checksum_ok(const uint8_t *report)
     return !sum;
 }
 
+/* Phase 1 display-off gesture mode (candidate host command 0x13; timing/ack unconfirmed on OPD2409 silicon).
+ * nt36536_read() strips the leading SPI address and dummy bytes before filling report[0..64], so the Linux
+ * reference offsets with a leading placeholder (checksum p[1..65], id = p[1] >> 3, flag = p[2], code = p[3])
+ * shift by -1 here: checksum report[0..64], id = report[0] >> 3, flag = report[1], code = report[2]. */
+#define NT36536_CMD_GESTURE_MODE        0x13u
+#define NT36536_GESTURE_EVENT_ID        30u
+#define NT36536_GESTURE_FLAG_VALID      1u
+#define NT36536_GESTURE_DOUBLE_TAP      15u
+
+enum nt36536_gesture_status {
+    NT36536_GESTURE_BAD_CHECKSUM = 0,
+    NT36536_GESTURE_NONE = 1,
+    NT36536_GESTURE_OTHER = 2,
+    NT36536_GESTURE_DOUBLE_TAP_MATCH = 3,
+};
+
+struct nt36536_gesture_event {
+    uint8_t status;
+    uint8_t id;
+    uint8_t flag;
+    uint8_t code;
+};
+
+/* Validates checksum and decodes a stripped 65-byte gesture report without exposing touch coordinates. */
+static inline struct nt36536_gesture_event nt36536_decode_gesture(const uint8_t *report)
+{
+    struct nt36536_gesture_event ev = {NT36536_GESTURE_BAD_CHECKSUM, 0, 0, 0};
+    if (!nt36536_touch_checksum_ok(report)) return ev;
+    ev.id = (uint8_t)(report[0] >> 3);
+    if (ev.id == NT36536_GESTURE_DOUBLE_TAP) {
+        ev.code = ev.id;
+        ev.status = NT36536_GESTURE_DOUBLE_TAP_MATCH;
+        return ev;
+    }
+    ev.flag = report[1];
+    if (ev.id != NT36536_GESTURE_EVENT_ID || ev.flag != NT36536_GESTURE_FLAG_VALID) {
+        ev.status = NT36536_GESTURE_NONE;
+        return ev;
+    }
+    ev.code = report[2];
+    ev.status = ev.code == NT36536_GESTURE_DOUBLE_TAP ? NT36536_GESTURE_DOUBLE_TAP_MATCH : NT36536_GESTURE_OTHER;
+    return ev;
+}
+
+/* Attempts to switch a running NT36536 into gesture wakeup mode (candidate host command 0x13).
+ * Verifies the controller is in a reset-complete running state first, writes 0x13 to NT36536_HOST_COMMAND,
+ * and requires a cleared command mailbox. Returns 1 if armed, 0 on fallback. */
+static inline int nt36536_enter_gesture_mode(struct touch_spi *spi, uint8_t *ack_out)
+{
+    uint8_t reset_state = 0;
+    uint8_t ack = 0xff;
+    nt36536_read(spi, NT36536_RESET_STATE, &reset_state, 1);
+    if (!nt36536_reset_complete(reset_state)) {
+        if (ack_out) *ack_out = 0xff;
+        return 0;
+    }
+    for (unsigned n = 0; n < 5; ++n) {
+        if (ack != NT36536_CMD_GESTURE_MODE)
+            nt36536_write_word(spi, NT36536_HOST_COMMAND, NT36536_CMD_GESTURE_MODE, 1);
+        touch_sleep_ms(20);
+        nt36536_read(spi, NT36536_HOST_COMMAND, &ack, 1);
+        if (!ack) {
+            touch_sleep_ms(50);
+            break;
+        }
+    }
+    if (ack_out) *ack_out = ack;
+    return ack == 0;
+}
+
 /* The contacts of a report whose checksum is right, from the sensor's width x height portrait axes to the landscape panel's.
  * Returns how many. */
 static inline unsigned nt36536_contacts(const uint8_t *report, int wide, int32_t width, int32_t height,

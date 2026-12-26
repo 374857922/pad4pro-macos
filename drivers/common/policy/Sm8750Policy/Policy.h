@@ -71,6 +71,7 @@ struct Config {
   bool powerKey = true;          // sm8750-policy-powerkey
   bool keyboard = true;          // sm8750-policy-kbd: gpio95 rising wakes the display
   uint32_t holdoffMs = 1000;     // sm8750-policy-kbd-holdoff: the display off at least this long before gpio95 counts
+  uint32_t touchHoldoffMs = 300; // display off at least this long before a touch double-tap wakes it
   bool displayTick = false;      // sm8750-policy-display-tick=1: the 5 s tick of before 2026-11-12 even with display messages
 };
 
@@ -178,8 +179,13 @@ class Engine {
     Actions out;
     if (in.lid == Lid::open) seenOpen_ = true;
     if (in.screen != screen_) {
-      if (in.screen == Screen::off) screenOffMs_ = nowMs;
-      else keyboardWoke_ = false;
+      if (in.screen == Screen::off) {
+        screenOffMs_ = nowMs;
+        touchWoke_ = false;
+      } else {
+        keyboardWoke_ = false;
+        touchWoke_ = false;
+      }
       screen_ = in.screen;
     }
     const View v = view(c_, in, seenOpen_);
@@ -282,6 +288,21 @@ class Engine {
     return *why = "display off, cover open: wake the display", true;
   }
 
+  // Touch controller double-tap gesture while display is off and system is awake ("sm8750-policy-touch-wake").
+  // One display wake per display-off period; never wakes when display is on/unknown, lid is closed/unknown, or policy is observe-only.
+  bool touchWake(const Inputs &in, uint64_t nowMs, Actions &out, const char **why)
+  {
+    if (!c_.act) return *why = "sm8750-policy=1: decisions only", false;
+    if (in.screen != Screen::off) return *why = in.screen == Screen::on ? "the display is on" : "display state unknown", false;
+    if (in.lid != Lid::open) return *why = in.lid == Lid::closed ? "the cover is closed" : "no hall reading", false;
+    if (screen_ != Screen::off || nowMs - screenOffMs_ < c_.touchHoldoffMs)
+      return *why = "within the hold-off after the display went off", false;
+    if (touchWoke_) return *why = "a wake was already asked for", false;
+    touchWoke_ = true;
+    out.add(Kind::userActive, 0, "touch double-tap");
+    return *why = "display off, cover open: wake the display", true;
+  }
+
   // How often the shell must look again without an event, in ms (0: no tick), and why. The display state while a keyboard wake
   // could come, only where the display sends no message per change (a NativeGopDisplay from before docs/policy.md 5.6: no
   // sm8750-display-power-messages and no message seen) or sm8750-policy-display-tick=1 asks for the old tick: the hold-off is then timed from the turn that first saw the display off, so it is between holdoffMs and holdoffMs + kTickMs.
@@ -339,6 +360,7 @@ class Engine {
   Screen screen_ = Screen::unknown;
   uint64_t screenOffMs_ = 0;
   bool keyboardWoke_ = false;
+  bool touchWoke_ = false;
 };
 
 // machdep.sm8750_sleep (k27 0062: "on; state 1, poll 100 ms, wake mask 0x13, ..."; "off; ..." without sm8750-sleep=1; absent before

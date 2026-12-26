@@ -51,6 +51,7 @@ RELOCATED = (
 RELOCATED_LIST = 'opt/erhai/share/relocated'
 # Utilities for one driver's hardware: a board that does not link the driver goes without them.
 DRIVER_UTILITIES = {
+    'ErhaiTouch': ('usr/local/bin/erhai-wake',),
     'Sm8750Camera': ('Applications/ErhaiCamera.app/', 'usr/local/bin/erhai-camera',
                      'usr/local/libexec/ErhaiCameraExtension.systemextension/', 'Library/LaunchDaemons/org.erhai.camera.extension.plist'),
     'Sm8750Torch': ('usr/local/bin/erhai-torch',),
