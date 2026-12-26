@@ -195,6 +195,16 @@ NSString *stageProblem(NSData *output, const shader::CompileKey &key) {
 // All that can keep compiled code from becoming a pipeline. Metal's error has this text, and the same code as one of the compiler's.
 NSString *const noMemory = @"out of memory for the pipeline";
 
+// Commands set no textures and samplers, so the only ones there are come with the function.
+std::vector<uint32_t> recordForCommands(const StageInterface &function) {
+    const shader::Arguments &arguments = function.arguments;
+    std::vector<uint32_t> record(arguments.bytes() / sizeof(uint32_t));
+    forEachBit(arguments.samplers >> 16, [&](unsigned i) {
+        record[arguments.samplerOffset(16 + i) / sizeof(uint32_t)] = function.constantSamplers[i];
+    });
+    return record;
+}
+
 NSString *const uncoded = @"a texture of video or an extended range that the function cannot be compiled for";
 NSString *const tooWide = @"a threadgroup of no threads, or of more than the pipeline allows";
 
@@ -221,6 +231,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 @implementation AdrenoRenderPipeline {
     LoadedStage _objectStage, _vertexStage, _fragmentStage;
     PipelineVariants<AdrenoRenderPipeline *> _coded;
+    adreno::Allocation _chosen;                        // with _forCommands
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -282,7 +293,57 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _factorStep = descriptor.tessellationFactorStepFunction;
     _scalesFactors = descriptor.tessellationFactorScaleEnabled;
     _mostFactor = float(descriptor.maxTessellationFactor);
+    _ordered = fragment && (fragment->_compiled.readsAttachments || fragment->_compiled.ordered);
+    if (!self.refusalForCommands && ![self makeForCommands]) {
+        if (error) *error = noMemory;
+        return nil;
+    }
     return self;
+}
+
+- (NSString *)refusalForCommands {
+    const auto takesTextures = [](const shader::Arguments &a) { return a.textures[0] || a.textures[1] || uint16_t(a.samplers); };
+    if (!_takesCommands) return @"without supportIndirectCommandBuffers, or of patches";
+    if (takesTextures(_vertex.arguments) || takesTextures(_fragment.arguments)) return @"with textures or samplers outside argument buffers";
+    if (_vertexBuffers.dynamicStrides) return @"that leaves a stride to the encoder";
+    if (_mapsColors) return @"whose colours the encoder maps";
+    if (_ordered) return @"whose fragments wait for others or read the attachments";
+    if (_fragment.arguments.readsPositions) return @"whose fragments ask for the sample positions of the pass";
+    return _descriptor.rasterizationEnabled ? nil : @"without rasterization";
+}
+- (bool)makeForCommands __attribute__((objc_direct)) {
+    const std::vector<uint32_t> records[] = {recordForCommands(_vertex), recordForCommands(_fragment)};
+    const auto has = [](MTLPixelFormat format) { return format != MTLPixelFormatInvalid; };
+    const adreno::ChosenPipeline chosen = {
+        .pipeline = _pipeline,
+        .vertexRecord = records[0],
+        .fragmentRecord = records[1],
+        .strides = {_vertexBuffers.strides, size_t(std::bit_width(_vertexBuffers.used))},
+        .onlyStencil = has(_descriptor.stencilAttachmentPixelFormat) && !has(_descriptor.depthAttachmentPixelFormat),
+    };
+    if (!adreno::makeRenderPipeline(_device->_gpu, chosen, &_chosen)) return false;
+    _forCommands = static_cast<const shader::RenderPipeline *>(_chosen.contents);
+    return true;
+}
+
+static std::mutex knownLock;
+static NSHashTable<AdrenoRenderPipeline *> *known;
+
+- (MTLResourceID)gpuResourceID {
+    if (NSString *refusal = self.refusalForCommands) {
+        logRefusal([@"the resource ID of a render pipeline " stringByAppendingString:refusal]);
+        return {};
+    }
+    std::lock_guard lock(knownLock);
+    if (!known) known = [NSHashTable weakObjectsHashTable];
+    [known addObject:self];
+    return {_chosen.address};
+}
+AdrenoRenderPipeline *knownPipeline(AdrenoDevice *device, NSUInteger samples) {
+    std::lock_guard lock(knownLock);
+    for (AdrenoRenderPipeline *one in known)
+        if (one->_device == device && one->_descriptor.rasterSampleCount == samples) return one;
+    return nil;
 }
 
 - (bool)makePipelineWithVertex:(const shader::CompiledStage &)vertex fragment:(const shader::CompiledStage *)fragment {
@@ -397,6 +458,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 }
 
 - (void)dealloc {
+    if (_forCommands) adreno::free(_device->_gpu, _chosen);
     for (VkPipeline pipeline : {_pipeline, _object.pipeline, _mesh.pipeline})
         if (pipeline) vkDestroyPipeline(_device->_gpu->handle, pipeline, nullptr);
 }
@@ -466,16 +528,12 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     return self;
 }
 
-// Commands set no textures and samplers, so the only ones there are come with the function.
 - (bool)makeForCommands:(const shader::CompiledStage &)compiled __attribute__((objc_direct)) {
-    const StageInterface &interface = _stage.interface();
-    const shader::Arguments arguments = interface.arguments.ofCommands();
-    std::vector<uint32_t> record(arguments.bytes() / sizeof(uint32_t));
-    forEachBit(arguments.samplers >> 16, [&](unsigned i) {
-        record[arguments.samplerOffset(16 + i) / sizeof(uint32_t)] = interface.constantSamplers[i];
-    });
-    if (!(_commandPipeline = makeCompute(_device->_gpu, _stage.link(1)))) return false;
+    StageInterface interface = _stage.interface();
     const bool bound = interface.arguments.threadgroupBuffers;
+    interface.arguments = interface.arguments.ofCommands();
+    const std::vector<uint32_t> record = recordForCommands(interface);
+    if (!(_commandPipeline = makeCompute(_device->_gpu, _stage.link(1)))) return false;
     if (!adreno::makeKernelPipeline(_device->_gpu, _commandPipeline, compiled.threadgroupBytes, bound, record, &_chosen)) return false;
     _forCommands = static_cast<const shader::KernelPipeline *>(_chosen.contents);
     return true;

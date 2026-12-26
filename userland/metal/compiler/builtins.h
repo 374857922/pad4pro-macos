@@ -54,6 +54,7 @@ Value emitRayTracing(const Call &);
 
 // commands.cpp
 Value resetDraw(const Call &);
+Value setDrawPipeline(const Call &);
 Value setCommandVertexBuffer(const Call &);
 Value setCommandFragmentBuffer(const Call &);
 Value drawFromCommand(const Call &);

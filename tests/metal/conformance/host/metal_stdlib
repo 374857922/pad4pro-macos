@@ -141,9 +141,10 @@ enum class mip_filter { none, nearest, linear };
 enum class s_address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
 enum class t_address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
 enum class address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
+enum class coord { normalized, pixel };
 struct sampler {
     template <class... A> constexpr sampler(A...) requires((std::same_as<A, filter> || std::same_as<A, mip_filter> || std::same_as<A, s_address> ||
-                                                            std::same_as<A, t_address> || std::same_as<A, address>) && ...) {}
+                                                            std::same_as<A, t_address> || std::same_as<A, address> || std::same_as<A, coord>) && ...) {}
 };
 
 struct option {};
@@ -249,10 +250,13 @@ template <class F> bool is_null_visible_function_table(visible_function_table<F>
 
 struct command_buffer { uint size() const; };
 enum class primitive_type { point, line, line_strip, triangle, triangle_strip };
+struct render_pipeline_state {};
 struct render_command {
     render_command(command_buffer, uint);
     void reset();
+    void set_render_pipeline_state(render_pipeline_state);
     template <class T> void set_vertex_buffer(T *, uint);
+    template <class T> void set_fragment_buffer(T *, uint);
     void draw_primitives(primitive_type, uint, uint, uint, uint);
     template <class T> void draw_indexed_primitives(primitive_type, uint, T *, uint, uint, uint);
 };

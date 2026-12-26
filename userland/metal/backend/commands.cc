@@ -4,7 +4,7 @@
 
 namespace adreno {
 
-using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline;
+using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline, shader::RenderPipeline;
 
 static uint32_t *wordsAt(void *command, uint32_t offset) { return reinterpret_cast<uint32_t *>(static_cast<char *>(command) + offset); }
 
@@ -48,7 +48,10 @@ void clear(const Commands &commands, void *contents, uint64_t address) {
 
 void clearWork(const Commands &commands, uint32_t *words) {
     std::fill_n(words, commands.workWords, shader::nothing);
-    if (!commands.grid) return;
+    if (!commands.grid) {
+        if (commands.draw != commands.work) words[0] = RenderPipeline::none;
+        return;
+    }
     const uint32_t rest = (offsetof(DispatchCommand, rest) - commands.work) / 4, left = commands.stride / 4 - offsetof(DispatchCommand, grid) / 4 - 1;
     words[rest] = shader::packet(CP_NOP, left);
     std::fill_n(words + rest + 1, sizeof(shader::CommandGrid) / 4 + commands.threadgroupBuffers, 0u);
@@ -86,7 +89,16 @@ void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {
         words[DrawCommand::drawAt] = DrawCommand::plainDraw;
         words[DrawCommand::restAt] = DrawCommand::plainRest;
     }
-    memcpy(wordsAt(command, commands.work), words, sizeof words);
+    memcpy(wordsAt(command, commands.draw), words, sizeof words);
+}
+
+void setPipeline(const Commands &commands, void *command, const RenderPipeline *pipeline) {
+    uint32_t *words = wordsAt(command, commands.work);
+    if (pipeline) memcpy(words, pipeline->bind, sizeof pipeline->bind);
+    else words[0] = RenderPipeline::none;
+}
+bool hasPipeline(const Commands &commands, const void *command) {
+    return *wordsAt(const_cast<void *>(command), commands.work) != RenderPipeline::none;
 }
 
 // ---- dispatches

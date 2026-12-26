@@ -209,8 +209,7 @@ void Draws::writeArguments(BoundArguments &bound, const StageInterface &function
     if (stage == shader::Stage::Vertex) push(shader::baseVertexOffset, uint64_t(0));       // and baseInstanceOffset
 }
 
-void Draws::bindVertexBuffers() {
-    const VertexBuffers &wanted = _pipeline->_vertexBuffers;
+void Draws::bindVertexBuffers(const VertexBuffers &wanted) {
     if (!wanted.used) return;
     adreno::Memory buffers[31] = {};
     VkDeviceSize strides[31] = {};
@@ -301,7 +300,7 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
             factors.most = _pipeline->_mostFactor;
             if (_factorMemory) use(_factorMemory, bit(UnitVertex), false);
         }
-        bindVertexBuffers();
+        bindVertexBuffers(_pipeline->_vertexBuffers);
         writeArguments(_vertex, _pipeline->_vertex, shader::Stage::Vertex, tessellated ? &factors : nullptr);
     }
     if (_pipelineChanged || _colorMapChanged) placeColors();
@@ -363,23 +362,47 @@ void Draws::drawPatchesIndirect(const adreno::Memory &indices, uint64_t argument
     adreno::drawIndexedIndirect(_commands, indexed.address);
 }
 
-// Everything draws of COMMANDS need besides themselves, with the encoder's pipeline or another. They bring their own topology.
-bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *pipeline) {
+// Commands bring pipelines that are not known here, and only PIPELINE's samples are theirs too.
+void Draws::expectPipelines(AdrenoIndirectCommands *commands) {
+    _part.usedColors = 0xff;
+    if (!commands->_layout.work) {                     // any of the encoder's buffers may be theirs
+        static constexpr StageInterface any = {{.buffers = 0x7fffffff, .writtenBuffers = 0x7fffffff, .buffersApart = 1}};
+        VertexBuffers bound = {.dynamicStrides = ~0u};
+        for (unsigned i = 0; i < 31; i++) if (_vertex->buffer(i).start) bound.used |= 1u << i;
+        bindVertexBuffers(bound);
+        writeArguments(_vertex, any, shader::Stage::Vertex, nullptr);
+        writeArguments(_fragment, any, shader::Stage::Fragment, nullptr);
+    }
+    adreno::expectPipelines(_commands);
+    // The next draw starts anew.
+    _bound = VK_NULL_HANDLE;
+    _vertex.rewrite();
+    _fragment.rewrite();
+}
+
+// Everything draws of COMMANDS need besides themselves, with the encoder's pipeline or another. They bring their own topology, and with ANY
+// their own pipelines.
+bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *pipeline, bool any) {
     if (pipeline) setPipeline(pipeline);
     if (_pipeline && !_pipeline->_takesCommands) {
         _recording.fail(@"a render pipeline without supportIndirectCommandBuffers, or of patches, for an indirect command buffer");
         return false;
     }
     if (!prepare(MTLPrimitiveTypeTriangle)) return false;
+    if (any) expectPipelines(commands);
     readArguments();
     upkeep.retain(commands);
     use(commands->_memory, bit(UnitCommand) | bit(UnitVertex) | bit(UnitFragment), false);
     return true;
 }
+// Null unless a shader may have chosen their pipelines.
+AdrenoRenderPipeline *Draws::anyPipelineOf(AdrenoIndirectCommands *commands) {
+    return commands.mayHaveChosenPipelines ? knownPipeline(_recording.device, _pass.samples()) : nil;
+}
 bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
-    AdrenoRenderPipeline *own = _pipeline;
-    const bool executed = [commands forEachPartOf:range draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
-        if (prepareToExecute(commands, pipeline))
+    AdrenoRenderPipeline *own = _pipeline, *any = anyPipelineOf(commands);
+    const bool executed = [commands forEachPartOf:range any:any draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
+        if (prepareToExecute(commands, pipeline, any))
             adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, uint32_t(part.location), uint32_t(part.length)});
     }];
     setPipeline(own);
@@ -387,15 +410,15 @@ bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
 }
 bool Draws::execute(AdrenoIndirectCommands *commands, uint64_t range) {
     static_assert(sizeof(MTLIndirectCommandBufferExecutionRange) == 2 * sizeof(uint32_t));
-    AdrenoRenderPipeline *own = _pipeline, *used = nil;
+    AdrenoRenderPipeline *own = _pipeline, *any = anyPipelineOf(commands), *used = nil;
     int parts = 0;
-    const bool executable = [commands forEachPartOf:NSMakeRange(0, commands.size) draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
+    const bool executable = [commands forEachPartOf:NSMakeRange(0, commands.size) any:any draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
         used = pipeline;
         parts++;
     }];
-    // The GPU knows neither pipelines nor a way to jump further than that.
+    // The GPU knows neither the pipelines of parts nor a way to jump further than that.
     if (!executable || parts > 1 || commands.bytes > adreno::mostCommandBytes) return false;
-    if (!parts || !prepareToExecute(commands, used)) return true;
+    if (!parts || !prepareToExecute(commands, used, any)) return true;
     const Slice scratch = upkeep.allocate(adreno::rangeScratchBytes);
     memset(scratch.contents, 0, adreno::rangeScratchBytes);
     adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}});

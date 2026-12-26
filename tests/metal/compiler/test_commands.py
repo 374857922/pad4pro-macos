@@ -8,6 +8,7 @@ import lab
 from test_stages import Target, SIZE
 
 WRITER = '''declare void @air.reset_render_command(ptr addrspace(1), i32)
+declare void @air.set_pipeline_state_render_command(ptr addrspace(1), i32, ptr addrspace(1))
 declare void @air.set_vertex_buffer_render_command.p1i8(ptr addrspace(1), i32, ptr addrspace(1), i64, i32)
 declare void @air.set_fragment_buffer_render_command.p2i8(ptr addrspace(1), i32, ptr addrspace(2), i32)
 declare void @air.draw_primitives_render_command(ptr addrspace(1), i32, i32, i32, i32, i32, i32)
@@ -28,25 +29,27 @@ NOTHING = 0x70108000
 RESTART, DRAW = (0x409b0181, 0x40930f01, 0x409b1501), 0x70380007
 
 
-def header(count, stride, copied, work, work_words, vertex=0, fragment=0, kernel=0, threadgroup=0, fragment_table=0, kernel_table=0):
+def header(count, stride, copied, work, work_words, vertex=0, fragment=0, kernel=0, threadgroup=0, fragment_table=0, kernel_table=0, draw=0):
     return struct.pack('<16I', count, stride, copied, work, work_words, vertex, fragment, kernel, threadgroup, fragment_table, kernel_table,
-                       0, 0, 0, 0, NOTHING)
+                       0, draw, 0, 0, NOTHING)
 
 
-def layout(vertex, fragment, inherits=False):
+def layout(vertex, fragment, inherits=False, pipelines=False):
     table = 24 + 16 * vertex
-    draw = 0 if inherits else table + 16 * fragment
-    stride = draw + 88
-    return header(4, stride, 0, 0, 20) if inherits else header(4, stride, 20, draw, 20, vertex, fragment, fragment_table=table), stride, draw
+    work = 0 if inherits else table + 16 * fragment
+    draw = work + 32 * pipelines
+    stride, words = draw + 88, 20 + 8 * pipelines
+    if inherits: return header(4, stride, 0, work, words, draw=draw), stride, draw
+    return header(4, stride, 20, work, words, vertex, fragment, fragment_table=table, draw=draw), stride, draw
 
 
 class Written(unittest.TestCase):
-    def run_(self, body, data=0, inherits=False):
+    def run_(self, body, data=0, inherits=False, pipelines=False):
         """The words of the command after the function wrote it: four commands of two vertex buffers and one of the fragment function."""
-        header, stride, draw = layout(2, 1, inherits)
+        header, stride, draw = layout(2, 1, inherits, pipelines)
         self.before = bytes(range(1, 256)) * 9
         commands = lab.Buffer(header + self.before[:4 * stride])
-        values, argument = lab.Buffer(struct.pack('<4I', data, 0, 0, 0)), lab.Buffer(struct.pack('<Q', commands.address))
+        values, argument = lab.Buffer(struct.pack('<8I', *range(data, data + 8))), lab.Buffer(struct.pack('<Q', commands.address))
         nir, compiled = lab.compile(air.assemble(WRITER.format(body=body)), lab.COMPUTE)
         lab.dispatch(nir, compiled, lab.record(compiled, lab.Heap(), {0: argument.address, 1: values.address}), (1, 1, 1), (1, 1, 1))
         after, expected = commands.bytes(), header + self.before[:4 * stride]
@@ -57,6 +60,18 @@ class Written(unittest.TestCase):
     def test_reset(self):
         command, old, draw, _ = self.run_('call void @air.reset_render_command(ptr addrspace(1) %commands, i32 2)')
         self.assertEqual(old[:draw] + struct.pack('<20I', *(NOTHING,) * 20) + old[draw + 80:], command)
+
+    def test_pipeline(self):
+        """Its eight words lie before the draw, and a reset takes them back. A command that inherits the encoder's keeps to that."""
+        choose = 'call void @air.set_pipeline_state_render_command(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %data)\n'
+        for inherits in (False, True):
+            command, old, draw, _ = self.run_(choose, 100, inherits, pipelines=True)
+            self.assertEqual(old[:draw - 32] + struct.pack('<8I', *range(100, 108)) + old[draw:], command)
+            command, old, draw, _ = self.run_(choose + 'call void @air.reset_render_command(ptr addrspace(1) %commands, i32 2)', 100, inherits, pipelines=True)
+            skip = struct.pack('<8I', packet7(0x10, 7), *range(101, 108))
+            self.assertEqual(old[:draw - 32] + skip + struct.pack('<20I', *(NOTHING,) * 20) + old[draw + 80:], command)
+            command, old, _, _ = self.run_(choose, 100, inherits)
+            self.assertEqual(old, command)
 
     def test_buffers(self):
         command, old, _, address = self.run_('''call void @air.set_vertex_buffer_render_command.p1i8(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %data, i64 -1, i32 1)
@@ -71,9 +86,9 @@ call void @air.set_fragment_buffer_render_command.p2i8(ptr addrspace(1) %command
         self.assertEqual(bytes(expected), command)
 
     def test_draw(self):
-        for inherits in (False, True):
+        for inherits, pipelines in ((False, False), (True, False), (False, True)):
             for number, hardware in enumerate((9, 2, 3, 4, 6)):
-                command, old, draw, _ = self.run_('call void @air.draw_primitives_render_command(ptr addrspace(1) %commands, i32 2, i32 %type, i32 5, i32 7, i32 11, i32 13)', number, inherits)
+                command, old, draw, _ = self.run_('call void @air.draw_primitives_render_command(ptr addrspace(1) %commands, i32 2, i32 %type, i32 5, i32 7, i32 11, i32 13)', number, inherits, pipelines)
                 words = struct.unpack_from('<20I', command, draw)
                 self.assertEqual((0, 0, 5, 13, 5, 13), tuple(words[i] for i in (1, 3, 7, 8, 10, 11)))
                 self.assertEqual((0x70388003, 1 << 8 | 2 << 6 | hardware, 11, 7, 0x70108003), words[12:17])

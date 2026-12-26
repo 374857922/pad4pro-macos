@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <utility>
 #include "device.h"
 #include "tu_cmd_buffer.h"
 
@@ -208,6 +209,16 @@ void draw(VkCommandBuffer commands, const CommandRangeInMemory &range) {
     workOutJump(&cmd->draw_cs, range);
     drawAt(commands, range.scratch.address);
 }
+void expectPipelines(VkCommandBuffer commands) {
+    tu_cmd_buffer *cmd = recorded(commands);
+    // What the depth test may skip ahead of the shaders depends on all pipelines before.
+    TU_CALLX(cmd->device, tu_lrz_disable_during_renderpass)(cmd, "pipelines that shaders choose");
+    cmd->state.pipeline_disable_fs = true;             // so that no draw decides it
+    if (std::exchange(cmd->state.disable_fs, false)) cmd->state.dirty |= TU_CMD_DIRTY_RAST | TU_CMD_DIRTY_LRZ;
+    // Whatever the hardware has run of these pipelines, the bound one comes in between.
+    tu_disable_draw_states(cmd, &cmd->draw_cs);
+}
+
 void drawAt(VkCommandBuffer commands, uint64_t jump) {
     tu_cmd_buffer *cmd = recorded(commands);
     if (jump) TU_CALLX(cmd->device, tu_draw_memory)(cmd, jump, sizeof(shader::Jump::words), 1);

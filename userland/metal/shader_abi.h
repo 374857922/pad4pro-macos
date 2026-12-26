@@ -245,15 +245,22 @@ struct Commands {
     uint32_t vertexBuffers, fragmentBuffers, kernelBuffers, threadgroupBuffers;    // how many a command has of each
     uint32_t fragmentTable, kernelTable;               // where they lie in a command
     uint32_t grid;                                     // where the CommandGrid lies in a command that dispatches; zero in one that draws
-    uint32_t unused[3];
+    uint32_t draw;                                     // where the draw lies: behind RenderPipeline::bind, if commands have their own
+    uint32_t unused[2];
     uint32_t last;                                     // nothing, as the last word of every command that draws: a range starts one word early
 
     constexpr bool isLike(const Commands &other) const {
         return stride == other.stride && work == other.work && grid == other.grid && fragmentTable == other.fragmentTable &&
-               kernelTable == other.kernelTable;
+               kernelTable == other.kernelTable && draw == other.draw;
     }
 };
 static_assert(sizeof(Commands) == 64);
+
+// What the MTLResourceID of a render pipeline that takes commands is the address of.
+struct RenderPipeline {
+    uint32_t bind[8];                                  // the packets that make the draws behind them this pipeline's
+    static constexpr uint32_t none = packet(CP_NOP, 7);                 // the first of them where nobody chose one
+};
 
 // A command that draws sets the addresses of its two tables and the vertex buffers to fetch from, unless it inherits its buffers.
 struct DrawCommand {
@@ -280,8 +287,9 @@ struct DrawCommand {
     static constexpr uint32_t plain = 1 << 8 | 2 << 6, indices8 = 1 << 8, indices16 = 1 << 8 | 1 << 10, indices32 = 1 << 8 | 2 << 10;
     static constexpr uint32_t strips = 0b1110100;      // the types that an index of all ones starts again
 
-    static constexpr Commands layout(uint32_t count, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers) {
-        Commands commands = {.count = count, .workWords = words, .last = nothing};
+    static constexpr Commands layout(uint32_t count, bool inheritsPipeline, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers) {
+        const uint32_t pipelineWords = inheritsPipeline ? 0 : std::size(RenderPipeline{}.bind);
+        Commands commands = {.count = count, .workWords = pipelineWords + words, .last = nothing};
         if (!inheritsBuffers) {
             commands.copied = vertexTable - 4;
             commands.vertexBuffers = vertexBuffers;
@@ -289,7 +297,8 @@ struct DrawCommand {
             commands.fragmentTable = vertexTable + bufferTableStride * vertexBuffers;
             commands.work = commands.fragmentTable + bufferTableStride * fragmentBuffers;
         }
-        commands.stride = commands.work + 4 * (words + 2);
+        commands.draw = commands.work + 4 * pipelineWords;
+        commands.stride = commands.draw + 4 * (words + 2);
         return commands;
     }
 };

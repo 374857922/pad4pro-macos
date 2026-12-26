@@ -256,6 +256,132 @@ fragment float4 f(Out in [[stage_in]], constant float &value [[buffer(0)]]) { re
     }
 }
 
+CASE("indirect-commands.pipelines-from-the-gpu") {
+    // A kernel chooses among pipelines that differ in everything a pipeline has, next to commands for which the CPU chose. The commands are
+    // copied and run, and then the encoder draws behind them with its own pipeline. First with their own buffers, then with the encoder's.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Commands { command_buffer list [[id(0)]]; array<render_pipeline_state, 4> pipelines [[id(1)]]; };
+kernel void run(device Commands &commands [[buffer(0)]], constant uint *tiles [[buffer(1)]], constant float *values [[buffer(2)]],
+                constant ulong *look [[buffer(3)]], constant uint &inherits [[buffer(4)]], uint at [[thread_position_in_grid]]) {
+    render_command command(commands.list, at);
+    if (at % 9 != 4) command.set_render_pipeline_state(commands.pipelines[at < 32 ? at / 3 % 4 : at % 4]);
+    if (!inherits) {
+        command.set_vertex_buffer(tiles, 0);
+        command.set_vertex_buffer(values, 1);
+        command.set_fragment_buffer(look, 0);
+    }
+    if (at != 14) command.draw_primitives(primitive_type::triangle_strip, 0, 4, 1, at);
+}
+struct Out {
+    float4 position [[position]];
+    float4 color [[flat]];
+};
+Out draw(uint tile, uint id, float value) {
+    float2 corner = float2(tile % 8, tile / 8) + float2(id == 1 || id == 3, id >= 2);
+    return {place(corner, 8, 0.5f), float4(value, tile, 0, 1)};
+}
+vertex Out pulls(uint id [[vertex_id]], uint instance [[instance_id]], constant uint *tiles [[buffer(0)]], constant float *values [[buffer(1)]]) {
+    return draw(tiles[instance], id, values[instance]);
+}
+struct Fetched { float value [[attribute(0)]]; };
+vertex Out fetches(Fetched in [[stage_in]], uint id [[vertex_id]], uint instance [[instance_id]], constant uint *tiles [[buffer(0)]]) {
+    return draw(tiles[instance], id, in.value);
+}
+fragment float4 plain(Out in [[stage_in]]) { return in.color + float4(0, 0, 1, 0); }
+struct Look { texture2d<float> image [[id(0)]]; };
+fragment float4 looks(Out in [[stage_in]], constant Look &look [[buffer(0)]]) {
+    constexpr sampler halfway(filter::linear, coord::pixel);
+    return in.color + float4(0, 0, look.image.sample(halfway, float2(1, 0.5f)).x, 0);
+}
+fragment float4 holes(Out in [[stage_in]]) {
+    if (uint(in.position.x) % 2) discard_fragment();
+    return in.color + float4(0, 0, 3, 0);
+}
+vertex float4 v(uint id [[vertex_id]]) { return cover(id, 0.75f); }
+fragment float4 f(constant float4 &color [[buffer(1)]]) { return color; }
+)metal");
+    const auto make = [&](NSString *vertices, NSString *fragments, NSUInteger stride = 0, NSUInteger offset = 0, bool blends = false) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.vertexFunction = function(functions, vertices);
+        descriptor.fragmentFunction = function(functions, fragments);
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        descriptor.supportIndirectCommandBuffers = YES;
+        if (stride) {
+            MTLVertexDescriptor *fetched = descriptor.vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
+            fetched.attributes[0].format = MTLVertexFormatFloat;
+            fetched.attributes[0].offset = offset;
+            fetched.attributes[0].bufferIndex = 1;
+            fetched.layouts[1].stride = stride;
+            fetched.layouts[1].stepFunction = MTLVertexStepFunctionPerInstance;
+        }
+        descriptor.colorAttachments[0].blendingEnabled = blends;
+        descriptor.colorAttachments[0].destinationRGBBlendFactor = descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        return pipeline(descriptor);
+    };
+    id<MTLRenderPipelineState> chosen[] = {make(@"pulls", @"plain"), make(@"fetches", @"looks", 8, 4), make(@"pulls", @"holes"),
+                                           make(@"fetches", @"plain", 4, 0, true)};
+    id<MTLRenderPipelineState> behind = make(@"v", @"f");
+    id<MTLTexture> looked = texture(textureDescriptor(MTLPixelFormatR16Float, 2, 1));
+    const uint16_t zeroAndFour[] = {0, 0x4400};
+    fill(looked, zeroAndFour, 2);
+    std::vector<float> threes(128);
+    for (size_t i = 0; i < 128; i++) threes[i] = float(i * 3);
+    id<MTLBuffer> numbers = tileNumbers(), values = buffer(threes), look = buffer(std::vector<uint64_t>{looked.gpuResourceID._impl});
+    id<MTLBuffer> range = buffer(std::vector<uint32_t>{30, 40});
+    for (bool inherits : {false, true}) {
+        id<MTLIndirectCommandBuffer> written = commandBuffer(MTLIndirectCommandTypeDraw, 64, false, MTLStorageModeShared, inherits);
+        id<MTLIndirectCommandBuffer> copied = commandBuffer(MTLIndirectCommandTypeDraw, 70, false, MTLStorageModePrivate, inherits);
+        for (NSUInteger i = 4; i < 64; i += 9) [[written indirectRenderCommandAtIndex:i] setRenderPipelineState:chosen[3]];
+        id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+        id<MTLBuffer> table = buffer(arguments.encodedLength);
+        [arguments setArgumentBuffer:table offset:0];
+        [arguments setIndirectCommandBuffer:written atIndex:0];
+        [arguments setRenderPipelineStates:chosen withRange:NSMakeRange(1, 4)];
+        id<MTLTexture> image = target(64, 64, MTLPixelFormatRGBA16Float), depth = target(64, 64, MTLPixelFormatDepth32Float);
+        submit(^(id<MTLCommandBuffer> work) {
+            id<MTLComputeCommandEncoder> encoding = [work computeCommandEncoder];
+            [encoding setComputePipelineState:kernel(functions)];
+            id<MTLBuffer> bound[] = {table, numbers, values, look};
+            const NSUInteger offsets[4] = {};
+            [encoding setBuffers:bound offsets:offsets withRange:NSMakeRange(0, 4)];
+            const uint32_t inherited = inherits;
+            [encoding setBytes:&inherited length:4 atIndex:4];
+            [encoding useResource:written usage:MTLResourceUsageWrite];
+            [encoding dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+            [encoding endEncoding];
+            id<MTLBlitCommandEncoder> copying = [work blitCommandEncoder];
+            [copying resetCommandsInBuffer:copied withRange:NSMakeRange(0, 70)];
+            [copying copyIndirectCommandBuffer:written sourceRange:NSMakeRange(0, 64) destination:copied destinationIndex:3];
+            [copying resetCommandsInBuffer:copied withRange:NSMakeRange(20, 3)];
+            [copying endEncoding];
+            MTLRenderPassDescriptor *pass = withDepth(passTo(image, MTLClearColorMake(-1, -1, -1, -1)), depth, 1);
+            id<MTLRenderCommandEncoder> encoder = [work renderCommandEncoderWithDescriptor:pass];
+            [encoder setRenderPipelineState:behind];
+            [encoder setDepthStencilState:depthTest(MTLCompareFunctionLess, true)];
+            const simd_float4 color = {9, 8, 7, 6};
+            [encoder setFragmentBytes:&color length:sizeof color atIndex:1];
+            if (inherits) {
+                [encoder setVertexBuffer:numbers offset:0 atIndex:0];
+                [encoder setVertexBuffer:values offset:0 atIndex:1];
+                [encoder setFragmentBuffer:look offset:0 atIndex:0];
+            }
+            id<MTLResource> used[] = {numbers, values, look, looked};
+            [encoder useResources:used count:4 usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
+            [encoder executeCommandsInBuffer:copied withRange:NSMakeRange(0, 30)];
+            [encoder executeCommandsInBuffer:copied indirectBuffer:range indirectBufferOffset:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [encoder endEncoding];
+        });
+        expectPixels(image, inherits ? @"tiles from the encoder's buffers" : @"tiles", ^Color(int x, int y) {
+            const int tile = y / 8 * 8 + x / 8, which = tile % 9 == 4 ? 3 : tile < 32 ? tile / 3 % 4 : tile % 4;
+            if (tile == 14 || (tile >= 17 && tile < 20) || (which == 2 && x % 2)) return {9, 8, 7, 6};
+            if (which == 3) return {float(tile * 3 - 1), float(tile - 1), 0, 0};
+            return {float(which == 1 ? tile * 6 + 3 : tile * 3), float(tile), float(which + 1), 1};
+        });
+    }
+}
+
 CASE("indirect-commands.dispatches") {
     // A chain of dispatches in which each needs the one before it, kept in order by barriers in the commands.
     MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];

@@ -6,7 +6,7 @@
 namespace compiler {
 namespace {
 
-using shader::Commands, shader::CommandGrid, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline;
+using shader::Commands, shader::CommandGrid, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline, shader::RenderPipeline;
 
 struct Place {
     nir_builder *b;
@@ -27,9 +27,9 @@ struct Place {
     void fill(nir_def *address, uint32_t word, uint32_t count) const {
         shader::storeWords(b, address, std::vector<nir_def *>(count, nir_imm_int(b, word)));
     }
-    void writeDraw(std::span<nir_def *const> words) const {
-        shader::storeWords(b, nir_iadd(b, command, nir_u2u64(b, header(offsetof(Commands, work)))), words);
-    }
+    nir_def *partAt(uint32_t offset) const { return nir_iadd(b, command, nir_u2u64(b, header(offset))); }      // which the header has at OFFSET
+    void writeDraw(std::span<nir_def *const> words) const { shader::storeWords(b, partAt(offsetof(Commands, draw)), words); }
+    nir_def *hasPipeline() const { return nir_ine(b, header(offsetof(Commands, work)), header(offsetof(Commands, draw))); }
 };
 
 nir_def *word(const Call &c, unsigned i) { return nir_u2u32(c.b(), c.def(i)); }
@@ -44,9 +44,24 @@ void refuseStride(const Call &c, unsigned i) {
 
 // (commands, index)
 Value resetDraw(const Call &c) {
+    const Place at(c);
     nir_def *words[DrawCommand::words];
-    std::ranges::fill(words, nir_imm_int(c.b(), shader::nothing));
-    Place(c).writeDraw(words);
+    std::ranges::fill(words, nir_imm_int(at.b, shader::nothing));
+    at.writeDraw(words);
+    c.t.when(at.hasPipeline(), [&] { at.fill(at.partAt(offsetof(Commands, work)), RenderPipeline::none, 1); });
+    return {};
+}
+
+// (commands, index, pipeline)
+Value setDrawPipeline(const Call &c) {
+    const Place at(c);
+    c.t.when(at.hasPipeline(), [&] {
+        nir_def *to = at.partAt(offsetof(Commands, work));
+        for (uint32_t offset = 0; offset < sizeof(RenderPipeline::bind); offset += 16) {
+            nir_def *words = nir_load_global(at.b, 4, 32, nir_iadd_imm(at.b, c.def(2), offset), .align_mul = 16);
+            nir_store_global(at.b, words, nir_iadd_imm(at.b, to, offset), .align_mul = 4);
+        }
+    });
     return {};
 }
 

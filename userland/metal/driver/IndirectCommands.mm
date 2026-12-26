@@ -25,8 +25,8 @@
     const auto layout = descriptor.commandTypes & dispatches
         ? shader::DispatchCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxKernelBufferBindCount),
                                           uint32_t(descriptor.maxKernelThreadgroupMemoryBindCount))
-        : shader::DrawCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxVertexBufferBindCount),
-                                      uint32_t(descriptor.maxFragmentBufferBindCount));
+        : shader::DrawCommand::layout(uint32_t(count), descriptor.inheritPipelineState, inheritsBuffers,
+                                      uint32_t(descriptor.maxVertexBufferBindCount), uint32_t(descriptor.maxFragmentBufferBindCount));
     // Private ones are the client's CPU's no more, but still this driver's.
     const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initWithDevice:device
@@ -69,6 +69,8 @@
     if (NSMaxRange(range) <= other->_pipelines.size() && index + range.length <= _pipelines.size())
         std::copy_n(other->_pipelines.begin() + range.location, range.length, _pipelines.begin() + index);
     _refused = _refused ?: other->_refused;
+    if (other->_known) _known = true;
+    [other placePipelines:range];                      // for the GPU to copy, which comes after what is placed in the copy
 }
 
 - (void)refuse:(NSString *)what __attribute__((objc_direct)) {
@@ -77,10 +79,27 @@
 }
 
 - (bool)dispatches:(NSRange)range { return _layout.grid && !_refused && NSMaxRange(range) <= _layout.count; }
-- (bool)forEachPartOf:(NSRange)range draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
+- (bool)mayHaveChosenPipelines { return !_inheritsPipeline && _known; }
+// Puts the pipelines that the CPU chose into the packets, where a shader has put none. They are not there before a shader may have put others
+// beside them, for the GPU to have less to read. False when one cannot be there.
+- (bool)placePipelines:(NSRange)range __attribute__((objc_direct)) {
+    bool placed = true;
+    for (NSUInteger i = range.location; i < std::min(NSMaxRange(range), _pipelines.size()); i++) {
+        AdrenoRenderPipeline *__unsafe_unretained pipeline = _pipelines[i];
+        if (!pipeline || adreno::hasPipeline(_layout, [self commandAtIndex:i])) continue;
+        if (pipeline.refusalForCommands) placed = false;
+        else adreno::setPipeline(_layout, [self commandAtIndex:i], pipeline->_forCommands);
+    }
+    return placed;
+}
+- (bool)forEachPartOf:(NSRange)range any:(AdrenoRenderPipeline *)any draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
     if (_layout.grid || _refused || NSMaxRange(range) > _layout.count) return false;
-    if (_inheritsPipeline) {
-        if (range.length) draw(nil, range);
+    if (any && ![self placePipelines:range]) {
+        [self refuse:@"a render pipeline that shaders could not choose, beside those they may have chosen"];
+        return false;
+    }
+    if (_inheritsPipeline || any) {
+        if (range.length) draw(any, range);
         return true;
     }
     // One without a pipeline does nothing, so it can be in any part.
@@ -97,7 +116,10 @@
     return true;
 }
 
-- (MTLResourceID)gpuResourceID { return {_buffer->_address}; }
+- (MTLResourceID)gpuResourceID {
+    _known = true;
+    return {_buffer->_address};
+}
 - (uint64_t)gpuHandle { return self.gpuResourceID._impl; }
 - (uint64_t)uniqueIdentifier { return self.gpuResourceID._impl; }
 - (void)getHeader:(void **)header headerSize:(NSUInteger *)size {
@@ -134,6 +156,7 @@
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline {
     if (_index >= _commands->_pipelines.size()) return [self refuse:_cmd];
     _commands->_pipelines[_index] = pipeline;
+    adreno::setPipeline(_commands->_layout, _packets, nullptr);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.vertexBuffers) return [self refuse:_cmd];

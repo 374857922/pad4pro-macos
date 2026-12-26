@@ -18,6 +18,7 @@
 #include <mach/mach_time.h>
 #include "darwin/backend/device.h"
 #include "tu_image.h"
+#include "tu_pipeline.h"
 #include "tu_util.h"
 #include "../../../drivers/common/include/SurfacePixels.h"
 #include "streams.h"
@@ -497,11 +498,12 @@ struct DrawSeen {
     std::vector<uint32_t> packet;
     bool operator==(const DrawSeen &) const = default;
 };
-static std::vector<DrawSeen> drawsOf(const fake::Job &job) {
+static std::vector<DrawSeen> drawsOf(const fake::Job &job, uint32_t passes = CP_SET_DRAW_STATE__0_GMEM) {
     std::vector<DrawSeen> draws;
     Streams streams([&](const Packet &packet) {
         if (packet.opcode == CP_DRAW_INDX_OFFSET) draws.push_back({packet.registers, packet.payload});
     });
+    streams.passes = passes;
     streams.run(job);
     return draws;
 }
@@ -509,7 +511,7 @@ static std::vector<DrawSeen> drawsOf(const fake::Job &job) {
 static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const Picture target = picture(1024, 1024);
     VkPipeline pipeline = graphics("fragment0");
-    const shader::Commands commandsOf = shader::DrawCommand::layout(6, false, 3, 2), inheriting = shader::DrawCommand::layout(6, true, 3, 2);
+    const shader::Commands commandsOf = shader::DrawCommand::layout(6, true, false, 3, 2), inheriting = shader::DrawCommand::layout(6, true, true, 3, 2);
     CHECK(commandsOf.stride == 192 && inheriting.stride == 88 && !inheriting.work);
     const Allocation memory = allocation(8192, Storage::Shared, 256), vertices = allocation(4096);
     const Allocation scratch = allocation(rangeScratchBytes), range = allocation(8);
@@ -620,6 +622,76 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     }));
     for (const Allocation &each : {memory, vertices, scratch, range}) free(device, each);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
+// Commands bring pipelines, in any order and more than once, with one bound that is none of theirs; and the encoder's comes back after them.
+static void commandsBringPipelines(Queue *queue) {
+    const Picture target = picture(256, 256);
+    VkPipeline pipelines[] = {graphics("fragment0"), graphics("fragment1", true), graphics("fetch")};
+    // They take the place of what a draw emits for these two, the first of which only tessellation has.
+    static_assert(TU_DYNAMIC_STATE_PATCH_CONTROL_POINTS == TU_DYNAMIC_STATE_COUNT - 2);
+    static_assert(TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE == TU_DYNAMIC_STATE_COUNT - 1);
+    for (VkPipeline each : pipelines) CHECK(tu_pipeline_from_handle(each)->set_state_mask >> TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE & 1);
+    const uint32_t record[] = {1, 2, 3, 4, 5}, strides[] = {12, 0, 20};
+    Allocation chosen[2];
+    for (int i = 0; i < 2; i++) CHECK(makeRenderPipeline(device, {pipelines[i], i ? record : std::span<const uint32_t>(), record, strides, false}, &chosen[i]));
+
+    const shader::Commands layout = shader::DrawCommand::layout(6, false, true, 0, 0);
+    CHECK(layout.stride == 120 && !layout.work && layout.draw == 32 && layout.workWords == 28);
+    const Allocation memory = allocation(4096, Storage::Shared, 256);
+    clear(layout, memory.contents, memory.address);
+    const int order[] = {1, 1, 0, 1, 0, 0};
+    for (uint32_t i = 0; i < 6; i++) {
+        void *command = static_cast<char *>(memory.contents) + sizeof layout + i * layout.stride;
+        CHECK(!hasPipeline(layout, command));
+        setPipeline(layout, command, static_cast<const shader::RenderPipeline *>(chosen[order[i]].contents));
+        CHECK(hasPipeline(layout, command));
+        setDraw(layout, command, {3, 3, 1, 0, 0});
+    }
+    const auto draws = [&](uint32_t passes, auto body) {
+        VkCommandBuffer buffer = commands();
+        beginPass(buffer, target, {{0, 0}, {256, 256}});
+        draw(buffer, pipelines[1], {256, 256});
+        body(buffer);
+        draw(buffer, pipelines[1], {256, 256});
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+        std::vector<DrawSeen> seen = drawsOf(fake::jobs.back(), passes);
+        recycle(device, buffer);
+        return seen;
+    };
+    for (uint32_t passes : {CP_SET_DRAW_STATE__0_BINNING, CP_SET_DRAW_STATE__0_GMEM, CP_SET_DRAW_STATE__0_SYSMEM}) {
+        std::vector<DrawSeen> plain = draws(passes, [&](VkCommandBuffer buffer) { for (int i : order) draw(buffer, pipelines[i], {256, 256}); });
+        std::vector<DrawSeen> seen = draws(passes, [&](VkCommandBuffer buffer) {
+            for (uint32_t first : {0, 2}) {
+                vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[2]);
+                expectPipelines(buffer);
+                adreno::draw(buffer, {memory.address, layout.stride, first, first ? 4u : 2u});
+            }
+        });
+        CHECK(plain.size() == seen.size() && plain.size() % 8 == 0 && plain.size());
+        for (size_t i = 0; i < seen.size(); i++) {
+            const size_t at = i % 8;
+            auto &registers = seen[i].registers, &others = plain[i].registers;
+            if (at && at < 7) {
+                const auto constant = [&](uint32_t n) { return registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
+                const auto is = [&](uint64_t address, uint32_t words) { return !memcmp(fake::find(address)->memory + (address - fake::find(address)->iova), record, 4 * words); };
+                CHECK(is(constant(0), order[at - 1] ? 5 : 0) && is(constant(2), 5));
+                for (uint32_t n = 0; n < 3; n++) CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == strides[n]);
+            }
+            for (auto *of : {&registers, &others}) {
+                of->erase(REG_A8XX_SP_UPDATE_CNTL);
+                for (uint32_t n = 0; n < 10; n++) of->erase(REG_A8XX_SP_SHARED_CONSTANT_GFX(n));
+                for (uint32_t n = 0; n < 3; n++) of->erase(REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n));
+            }
+            for (const auto &[number, value] : registers)
+                if (!others.contains(number) || others[number] != value) fprintf(stderr, "pass %#x, draw %zu: register %#x is %#x, not %#x\n", passes, i, number, value, others[number]);
+            CHECK(registers == others);
+        }
+    }
+    for (const Allocation &each : {chosen[0], chosen[1], memory}) free(device, each);
+    for (VkPipeline pipeline : pipelines) vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);
 }
 
@@ -1805,6 +1877,7 @@ int main(int, char **arguments) {
     aPoolIsAsLongAsItsSlotsLieApart(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
+    commandsBringPipelines(queue);
     primitivesAreTheHardwares(queue);
     aSecondaryMapsAttachments(queue);
     aBlendedDrawStopsOnlyWhatFollows(queue);

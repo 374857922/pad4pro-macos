@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Indirect command buffers: the packets of a shader::Commands, which the CPU and shaders write alike and the GPU runs where they lie. Which
-// pipeline a draw has is the CPU's to say, so that is kept here. A dispatch's is in its packets, and here for it to live.
+// pipeline a draw has is kept here if the CPU said it, and one that a shader chose is in its packets. A dispatch's is always there, and
+// here for it to live.
 #pragma once
 #import "Buffer.h"
 
@@ -13,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
     shader::Commands _layout;
     AdrenoBuffer *_buffer;                             // it and the commands
     bool _inheritsPipeline;
+    std::atomic<bool> _known;                          // to shaders, by its ID
     NSString *_Nullable _refused;                      // a method that sets what a command cannot have
 }
 - (nullable instancetype)initWithDevice:(AdrenoDevice *)device
@@ -20,8 +22,11 @@ NS_ASSUME_NONNULL_BEGIN
                                   count:(NSUInteger)count
                                 options:(MTLResourceOptions)options;
 - (uint64_t)addressOfCommand:(NSUInteger)index;
-// Calls DRAW for each part of RANGE whose draws have one PIPELINE, null for the encoder's; false when they cannot be executed.
-- (bool)forEachPartOf:(NSRange)range draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *_Nullable pipeline, NSRange part))draw;
+- (bool)mayHaveChosenPipelines;                       // by a shader
+// Calls DRAW for each part of RANGE whose draws have one PIPELINE, null for the encoder's; false when they cannot be executed. With ANY
+// they all bring their pipelines, and it is called for the whole range with that.
+- (bool)forEachPartOf:(NSRange)range any:(nullable AdrenoRenderPipeline *)any
+                 draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *_Nullable pipeline, NSRange part))draw;
 - (bool)dispatches:(NSRange)range;                     // whether they can be executed, as dispatches
 - (uint64_t)bytes;                                     // of the commands
 

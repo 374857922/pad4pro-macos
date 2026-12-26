@@ -74,14 +74,16 @@ private:
 
     void applyScissors();
     void endQuery();
-    void bindVertexBuffers();
+    void bindVertexBuffers(const VertexBuffers &wanted);
     void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *_Nullable draw);
     bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology, bool meshed = false);
     bool prepare(MeshStage &stage, const MeshFunction &function, MTLSize threads, MeshDraw::Run &run);
     void drawMeshes(const adreno::Dispatch &first, uint64_t threadgroups, MTLSize object, MTLSize mesh);
     void readArguments();
-    bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline);
+    bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline, bool any);
+    void expectPipelines(AdrenoIndirectCommands *commands);
+    AdrenoRenderPipeline *_Nullable anyPipelineOf(AdrenoIndirectCommands *commands);
 
     Recording &_recording;
     RenderPass &_pass;

@@ -49,6 +49,8 @@ struct MeshFunction {
     uint8_t _usedColors;                               // the colour attachments its fragments read or may write
     bool _takesCommands;                               // from indirect command buffers
     bool _mapsColors;                                  // to attachments by the encoder's map
+    bool _ordered;                                     // its fragments wait for those of the primitives before, or read what they wrote
+    const shader::RenderPipeline *_Nullable _forCommands;               // how those of indirect command buffers bind it, unless refused
     MTL4PipelineDescriptor *_Nullable _unspecialized;                   // that leaves something of the attachments open
     MTLRenderPipelineReflection *_Nullable _reflection;                 // when Metal 4 was asked for it
 }
@@ -59,7 +61,10 @@ struct MeshFunction {
                                fragment:(nullable AdrenoFunctionVariant *)fragment
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
+- (nullable NSString *)refusalForCommands;             // why commands cannot bring it
 @end
+// One of those pipelines whose ID a shader may know to choose them by.
+AdrenoRenderPipeline *_Nullable knownPipeline(AdrenoDevice *device, NSUInteger samples);
 
 @interface AdrenoComputePipeline : _MTLComputePipelineState {
 @public

@@ -133,6 +133,8 @@ void clearWork(const shader::Commands &, uint32_t *words);              // the w
 void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address);
 void setVertexBuffer(void *command, uint32_t index, uint64_t address);
 void setDraw(const shader::Commands &, void *command, const CommandDraw &);
+void setPipeline(const shader::Commands &, void *command, const shader::RenderPipeline *);              // or null, for none
+bool hasPipeline(const shader::Commands &, const void *command);
 void setPipeline(shader::DispatchCommand &, const shader::KernelPipeline &);
 void setThreadgroupMemory(shader::DispatchCommand &, uint32_t index, uint32_t bytes);
 void setBarrier(shader::DispatchCommand &, bool waits);
@@ -141,6 +143,17 @@ void setDispatch(shader::DispatchCommand &, const uint32_t (&threads)[3], const 
 // Makes what commands choose PIPELINE by: a shader::KernelPipeline, whose address is that of MEMORY. The function declares DECLAREDBYTES of
 // threadgroup memory and may have more BOUND, and finds RECORD by its first push constant.
 bool makeKernelPipeline(Device *, VkPipeline pipeline, uint32_t declaredBytes, bool bound, std::span<const uint32_t> record, Allocation *memory);
+
+// The same for a render pipeline, and a shader::RenderPipeline.
+struct ChosenPipeline {
+    VkPipeline pipeline;
+    std::span<const uint32_t> vertexRecord, fragmentRecord;
+    std::span<const uint32_t> strides;                 // of the vertex buffers
+    bool onlyStencil;                                  // the pass has a stencil attachment without depth
+};
+bool makeRenderPipeline(Device *, const ChosenPipeline &, Allocation *memory);
+// The next draws of commands bring their pipelines. The one that is bound counts for no more than its samples, and is bound no longer.
+void expectPipelines(VkCommandBuffer);
 
 // Runs the commands of the shader::Commands at COMMANDS, with what is bound. The GPU reads them when it gets there, as it does the arguments
 // of an indirect draw. PIPELINE is what dispatches inherit, or null. The command buffer has another compute pipeline afterwards.

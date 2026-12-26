@@ -694,8 +694,8 @@ const std::unordered_map<std::string_view, Emit> &table() {
 
         // commands of an indirect command buffer; a barrier in one that draws is for mesh draws alone
         {"get_size_command_buffer", commandCount},
-        {"reset_render_command", resetDraw}, {"set_vertex_buffer_render_command", setCommandVertexBuffer},
-        {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
+        {"reset_render_command", resetDraw}, {"set_pipeline_state_render_command", setDrawPipeline},
+        {"set_vertex_buffer_render_command", setCommandVertexBuffer}, {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
         {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},
         {"set_barrier_render_command", nothing}, {"clear_barrier_render_command", nothing},
         {"reset_compute_command", resetDispatch}, {"set_pipeline_state_compute_command", setCommandPipeline},

@@ -27,6 +27,7 @@ public:
     }
 
     std::map<uint32_t, uint32_t> registers;
+    uint32_t passes = CP_SET_DRAW_STATE__0_GMEM;       // whose draw states to run
 
 private:
     static const uint32_t *words(uint64_t iova, uint32_t dwords) {
@@ -82,16 +83,24 @@ private:
         const auto &p = packet.payload;
         auto address = [&](size_t i) { return p[i] | uint64_t(p[i + 1]) << 32; };
         if (packet.opcode == CP_DRAW_INDX_OFFSET || packet.opcode == CP_DRAW_INDIRECT_MULTI || packet.opcode == CP_DRAW_AUTO)
-            for (const auto &[group, state] : std::exchange(waiting, {}))
-                run(state.first, state.second, 4);
+            for (const auto &[group, state] : std::exchange(waiting, {})) {
+                if (state.passes & passes && (state.dirty || !ran.contains(group) || ran[group] != state.packets)) run(state.packets.first, state.packets.second, 4);
+                ran[group] = state.packets;
+            }
         visit(packet);
         switch (packet.opcode) {
         case CP_SET_DRAW_STATE:                        // which waits for the next draw
             for (size_t i = 0; i + 2 < p.size(); i += 3) {
                 const uint32_t group = (p[i] & CP_SET_DRAW_STATE__0_GROUP_ID__MASK) >> CP_SET_DRAW_STATE__0_GROUP_ID__SHIFT;
-                if (p[i] & CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS) waiting.clear();
-                else if (const uint32_t count = p[i] & 0xffff; count && !(p[i] & CP_SET_DRAW_STATE__0_DISABLE)) waiting[group] = {address(i + 1), count};
-                else waiting.erase(group);
+                if (p[i] & CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS) {
+                    waiting.clear();
+                    ran.clear();
+                } else if (const uint32_t count = p[i] & 0xffff; count && !(p[i] & CP_SET_DRAW_STATE__0_DISABLE)) {
+                    waiting[group] = {{address(i + 1), count}, p[i], bool(p[i] & CP_SET_DRAW_STATE__0_DIRTY)};
+                } else {
+                    waiting.erase(group);
+                    ran.erase(group);
+                }
             }
             break;
         case CP_MEM_TO_MEM: {
@@ -113,5 +122,13 @@ private:
     }
 
     std::function<void(const Packet &)> visit;
-    std::map<uint32_t, std::pair<uint64_t, uint32_t>> waiting;            // draw states by their group
+    // Draw states by their group. The firmware leaves one out that is what the group had at the draw before, unless it is dirty.
+    using Packets = std::pair<uint64_t, uint32_t>;
+    struct DrawState {
+        Packets packets;
+        uint32_t passes;
+        bool dirty;
+    };
+    std::map<uint32_t, DrawState> waiting;
+    std::map<uint32_t, Packets> ran;
 };
