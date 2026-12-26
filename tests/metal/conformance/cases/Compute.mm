@@ -421,7 +421,7 @@ kernel void run(device uint *region [[buffer(0)]], constant uint *wanted [[buffe
     region[at] = wanted[at];
 }
 )metal");
-    const std::vector<uint32_t> regions = {5, 1, 0, 2, 6, 1, 1, 3, 0, 8, 1, 1};
+    const std::vector<uint32_t> regions = {5, 1, 0, 2, 6, 1, 1, 3, 0, 7, 1, 1};
     id<MTLBuffer> region = buffer(32, MTLResourceStorageModePrivate), wanted = buffer(regions), out = buffer(2 * 64 * 16);
     compute(^(id<MTLComputeCommandEncoder> encoder) {
         [encoder setStageInRegionWithIndirectBuffer:region indirectBufferOffset:8];
