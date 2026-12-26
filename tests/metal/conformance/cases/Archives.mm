@@ -14,14 +14,11 @@ id<MTLBinaryArchive> archive(NSURL *file) {
     require(made, @"no archive: %@", error.localizedDescription);
     return made;
 }
-// Through a file.
-id<MTLBinaryArchive> stored(id<MTLBinaryArchive> archive) {
+NSURL *written(id<MTLBinaryArchive> archive) {
     NSURL *file = newFile();
     NSError *error;
     require([archive serializeToURL:file error:&error], @"nothing is written: %@", error.localizedDescription);
-    id<MTLBinaryArchive> read = ::archive(file);
-    [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-    return read;
+    return file;
 }
 
 id<MTLRenderPipelineState> only(id<MTLBinaryArchive> archive, MTLRenderPipelineDescriptor *descriptor, NSError **error) {
@@ -44,34 +41,50 @@ MTLFunctionConstantValues *tint(Color color) {
 }  // namespace
 
 CASE("archives.render") {
-    // Two pipelines, the second added to a file that has the first, and one that nobody added.
+    // Two pipelines, the second added to a file that has the first, and one that nobody added. Metal keeps what it compiles in a cache of its
+    // own: an archive gets the same whether the cache has nothing of a pipeline, all of it, or its functions in a pipeline of another kind.
     id<MTLLibrary> functions = library(pictures);
     const auto describe = [&](Color color) {
         MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
         descriptor.fragmentFunction = function(functions, @"f", tint(color));
         return descriptor;
     };
-    const Color colors[] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}, added = {0.5, 0.25, 0, 0};
-    NSError *error;
-    id<MTLBinaryArchive> all = archive(nil);
-    for (int i = 0; i < 2; i++) {
-        require([all addRenderPipelineFunctionsWithDescriptor:describe(colors[i]) error:&error], @"pipeline %d is not added: %@", i, error.localizedDescription);
-        all = stored(all);
+    const Color added = {0.5, 0.25, 0, 0};
+    for (NSString *known in @[@"nothing", @"the pipeline", @"the function"]) {
+        const float fresh = arc4random_uniform(1 << 20);                        // which no cache has seen
+        const Color colors[] = {{fresh, 2, 3, 4}, {fresh, 6, 7, 8}, {fresh, 10, 11, 12}};
+        for (const Color &color : colors) {
+            MTLRenderPipelineDescriptor *before = describe(color);
+            if ([known isEqual:@"the function"]) before.rasterSampleCount = 4;
+            if (![known isEqual:@"nothing"]) pipeline(before);
+        }
+        NSError *error;
+        id<MTLBinaryArchive> all = archive(nil);
+        for (int i = 0; i < 2; i++) {
+            require([all addRenderPipelineFunctionsWithDescriptor:describe(colors[i]) error:&error], @"%@ is known: pipeline %d is not added: %@",
+                    known, i, error.localizedDescription);
+            NSURL *file = written(all);
+            all = archive(file);
+            id<MTLBinaryArchive> searched = archive(file);                      // a search changes what an archive has loaded
+            for (int k = 0; k <= i; k++)
+                require(only(searched, describe(colors[k]), &error), @"%@ is known: pipeline %d is not in file %d: %@", known, k, i,
+                        error.localizedDescription);
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        }
+        for (int i = 0; i < 2; i++) {
+            id<MTLRenderPipelineState> state = only(all, describe(colors[i]), &error);
+            id<MTLTexture> image = target(8, 8);
+            render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+                [encoder setRenderPipelineState:state];
+                [encoder setFragmentBytes:&added length:sizeof added atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            });
+            const Color expected = {colors[i][0] + 0.5f, colors[i][1] + 0.25f, colors[i][2], colors[i][3]};
+            expectPixels(image, @"from the archive", ^Color(int, int) { return expected; });
+        }
+        error = nil;
+        expect(!only(all, describe(colors[2]), &error) && error, @"%@ is known: a pipeline that nobody added is in the archive", known);
     }
-    for (int i = 0; i < 2; i++) {
-        id<MTLRenderPipelineState> state = only(all, describe(colors[i]), &error);
-        require(state, @"pipeline %d is not in the archive: %@", i, error.localizedDescription);
-        id<MTLTexture> image = target(8, 8);
-        render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
-            [encoder setRenderPipelineState:state];
-            [encoder setFragmentBytes:&added length:sizeof added atIndex:0];
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        });
-        const Color expected = {colors[i][0] + 0.5f, colors[i][1] + 0.25f, colors[i][2], colors[i][3]};
-        expectPixels(image, @"from the archive", ^Color(int, int) { return expected; });
-    }
-    error = nil;
-    expect(!only(all, describe(colors[2]), &error) && error, @"a pipeline that nobody added is in the archive");
 }
 
 CASE("archives.metal4") {

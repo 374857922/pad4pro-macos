@@ -309,6 +309,12 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
                                                                                  error:(NSError **)error
                                                                           compilerTask:(nullable id)compilerTask
                                                                      completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler;
+// The parts of a compiled function by their type, those of them that a cache had, and the key of each. The cache is a std::shared_ptr.
+- (void)cacheLegacyCompilerData:(const void *)parts
+                     cachedData:(nullable const void *)cached
+                        hashMap:(const void *)keys
+                    libraryData:(const void *)library
+                  functionCache:(const void *)cache;
 @end
 
 // ---- argument buffers

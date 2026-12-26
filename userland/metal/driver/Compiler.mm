@@ -146,6 +146,16 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               completionHandler:handler];
 }
 
+// Metal leaves out what a cache had, also when an archive is to be filled. The archive then lacks the reflection of a function that was
+// compiled for another pipeline before, and does not find the function.
+- (void)cacheLegacyCompilerData:(const void *)parts
+                     cachedData:(nullable const void *)cached
+                        hashMap:(const void *)keys
+                    libraryData:(const void *)library
+                  functionCache:(const void *)cache {
+    [super cacheLegacyCompilerData:parts cachedData:nil hashMap:keys libraryData:library functionCache:cache];
+}
+
 @end
 
 @implementation AdrenoDevice (Compiler)
