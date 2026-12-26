@@ -125,6 +125,7 @@ public:
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // of 32 or 64 bits
 
     unsigned newRayQuery(unsigned levels) { rayLevels = std::max(rayLevels, levels); return ++rayQueries; }      // its number, see raytracing.cpp
+    std::map<unsigned, nir_def *> hitFunctions;        // which of a buffer the hit of a query had, for an intersection_result_ref
 
     Value call(const llvm::Function &, std::vector<Value> arguments);
 

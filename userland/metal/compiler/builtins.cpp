@@ -760,10 +760,7 @@ constexpr std::pair<const char *, Emit> prefixes[] = {
     {"init_strided_private_tensor", emitTensor}, {"slice_private_tensor_", emitTensor},
     {"get_null_primitive_acceleration_structure", zeroOf}, {"get_null_instance_acceleration_structure", zeroOf},
     {"is_null_primitive_acceleration_structure", isZero}, {"is_null_instance_acceleration_structure", isZero},
-    {"intersect", emitRayTracing}, {"allocate_intersection_query", emitRayTracing}, {"deallocate_intersection_query", emitRayTracing}, {"reset_intersection_query", emitRayTracing},
-    {"next_intersection_query", emitRayTracing}, {"abort_intersection_query", emitRayTracing}, {"commit_", emitRayTracing}, {"get_committed_", emitRayTracing},
-    {"is_committed_", emitRayTracing}, {"get_candidate_", emitRayTracing}, {"is_candidate_", emitRayTracing}, {"get_world_space_ray_", emitRayTracing},
-    {"get_ray_min_distance_", emitRayTracing}, {"get_intersection_params_", emitRayTracing}, {"get_resource_id_", emitRayTracing}, {"get_instance_count_", emitRayTracing},
+    {"intersect", emitRayTracing}, {"release_intersect_payload", nothing}, {"get_resource_id_", emitRayTracing}, {"get_instance_count_instance_", emitRayTracing},
     {"get_primitive_acceleration_structure_", emitRayTracing}, {"get_instance_acceleration_structure_", emitRayTracing}};
 
 // clamp.v3f32 -> clamp; a type is a letter p, v, i, f or bf and digits, with the pointee after a pointer's.
@@ -795,6 +792,7 @@ Emit find(StringRef name) {
     if (auto it = entries.find(family); it != entries.end()) return it->second;
     if (auto base = StringRef(family); base.consume_back(".s") || base.consume_back(".u"))
         if (auto it = entries.find(std::string_view(base)); it != entries.end()) return it->second;
+    if (name.contains("_intersection_query") || name.contains("_intersection_result")) return emitRayTracing;
     for (auto [prefix, emit] : prefixes)
         if (name.starts_with(prefix)) return emit;
     return nullptr;

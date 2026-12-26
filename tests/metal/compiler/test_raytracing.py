@@ -230,21 +230,41 @@ def run(body, declarations, outputs, scene, rays, more=(), table=None, metadata=
     return list(zip(*(air.unpack(t, b.bytes(), unsigned=True) for t, b in zip(outputs, memory[len(inputs):]))))
 
 
-def intersect(scene, rays, world=False, mask=~0, masks=None, **given):
-    """What an intersector returns: type, distance, primitive, geometry, address of the primitive's data, instance and user's number if the
-    scene has any, barycentrics, front, and the two matrices of world_space_data."""
+def results(tags, fields):
+    """The same FIELDS, which intersect returns, as a callback reads them from %h, and the declarations for it."""
+    matrix = '{ ' + ', '.join([F3] * 4) + ' }'
+    names = ['get_type', 'get_distance', 'get_primitive_id', 'get_geometry_id', 'get_primitive_data', *(['get_instance_id', 'get_user_instance_id'] if '.instancing' in tags else []),
+             'get_triangle_barycentric_coord', 'is_triangle_front_facing']
+    calls = [(t, f'@air.{name}_intersection_result{tags}') for name, t in zip(names, fields)]
+    body = '%q = extractvalue { ptr addrspace(9), ptr addrspace(5) } %h, 0\n' + ''.join(f'%{"p" * (n == 4)}r{n} = call {t} {name}(ptr addrspace(9) %q)\n' for n, (t, name) in enumerate(calls))
+    if len(fields) > len(names):
+        for k, name in enumerate(('world_to_object', 'object_to_world')):
+            calls.append((matrix, f'@air.get_{name}_transform_intersection_result{tags}'))
+            body += f'%m{k} = call {matrix} {calls[-1][1]}(ptr addrspace(9) %q)\n' + ''.join(f'%r{len(names) + 4 * k + i} = extractvalue {matrix} %m{k}, {i}\n' for i in range(4))
+    calls.append(('void', f'@air.release_intersection_result{tags}'))
+    return body + f'call void {calls[-1][1]}(ptr addrspace(9) %q)\n', ''.join(f'\ndeclare {t} {name}(ptr addrspace(9))' for t, name in calls)
+
+
+def intersect(scene, rays, world=False, mask=~0, masks=None, callback=False, **given):
+    """What an intersector returns, or gives to a CALLBACK: type, distance, primitive, geometry, address of the primitive's data, instance and
+    user's number if the scene has any, barycentrics, front, and the two matrices of world_space_data."""
     instanced = bool(scene.instances)
     fields = HIT + INSTANCED * instanced + TRIANGLE + WORLD * world
     tags = '.instancing' * instanced + '.triangle_data' + '.world_space_data' * world
-    form = '{ ' + ', '.join(fields) + ' }'
+    form = '{ ptr addrspace(9), ptr addrspace(5) }' if callback else '{ ' + ', '.join(fields) + ' }'
+    name = '@air.intersect' + '_direct_access' * callback + tags
     kinds = [F3, F3, 'float', 'float', 'ptr addrspace(1)'] + ['i32'] * instanced + ['ptr addrspace(1)', 'ptr', 'i64'] + ['i32'] * 9 + ['i1'] * instanced + ['i1']
     values = '<3 x float> %x0, <3 x float> %x1, float %x2, float %x3, ptr addrspace(1) %scene, ' + f'i32 {"%x4" if masks else mask}, ' * instanced
-    body = f'%h = call {form} @air.intersect{tags}({values}ptr addrspace(1) null, ptr null, i64 0, {parameters(instanced=instanced, **given)})\n'
-    for n, t in enumerate(fields):
-        body += f'%{"p" * (n == 4)}r{n} = extractvalue {form} %h, {n}\n'
+    body = f'%h = call {form} {name}({values}ptr addrspace(1) null, ptr null, i64 0, {parameters(instanced=instanced, **given)})\n'
+    declarations = f'declare {form} {name}({", ".join(kinds)})'
+    if callback:
+        reads, more = results(tags, fields)
+        body, declarations = body + reads, declarations + more
+    else:
+        body += ''.join(f'%{"p" * (n == 4)}r{n} = extractvalue {form} %h, {n}\n' for n in range(len(fields)))
     body = body.replace('%pr4', '%data') + '%r4 = ptrtoint ptr addrspace(1) %data to i64'
     outputs = ['i64' if t.startswith('ptr') else t for t in fields]
-    return run(body, f'declare {form} @air.intersect{tags}({", ".join(kinds)})', outputs, scene, rays, [('i32', masks)] if masks else [])
+    return run(body, declarations, outputs, scene, rays, [('i32', masks)] if masks else [])
 
 
 # ---- scenes
@@ -367,6 +387,17 @@ class Rays(unittest.TestCase):
         self.assertTrue(got and all(g[4] == model.address + 160 + (g[2] * 12 if g[3] == 0 else 360 + g[2] * 20) for g in got))
         bare = Structure([model.geometries[0]])
         self.assertEqual({0}, {g[4] for g in intersect(bare, rays)})
+
+    def test_a_callback_reads_the_same(self):
+        rng = random.Random(13)
+        model = Structure([cloud(rng, 30, 0.4), cloud(rng, 10, 0.4)], data=[bytes(12 * 30), bytes(20 * 10)], rng=rng)
+        rays = aim(rng, 300)
+        for scene in (model, Structure(instances=[(model, placed(rng), 0, 1, 50 + n) for n in range(6)], rng=rng)):
+            pairs = list(zip(intersect(scene, rays, world=bool(scene.instances)), intersect(scene, rays, world=bool(scene.instances), callback=True)))
+            for returned, read in pairs:
+                self.assertEqual(returned if returned[0] else returned[:2], read if read[0] else read[:2])
+            self.assertGreater(sum(r[0] == 1 for r, _ in pairs), 50)
+            self.assertGreater(sum(r[0] == 0 for r, _ in pairs), 50)
 
     def test_any_hit(self):
         rng = random.Random(7)
@@ -498,11 +529,12 @@ ret { float, i1 } %all }
             if p.opaque or not name or (n & 1) == which if name != 'corner' or p.opaque else u < 0.5 and front: found.append((t, instance, g, n))
         return sorted(found), unsure
 
-    def intersect(self, scene, rays, which, buffer=False, goes_on=1, table=None, base=0, multiplier=0):
+    def intersect(self, scene, rays, which, buffer=False, goes_on=1, table=None, base=0, multiplier=0, callback=False):
         balls = lab.Buffer(struct.pack('<112f', *(x for ball in self.balls for x in ball)))
         fields = HIT + ['i32'] * buffer + INSTANCED + TRIANGLE
         tags = '.intersection_function_buffer' * buffer + '.instancing.triangle_data' + '.user_data' * buffer
-        form = '{ ' + ', '.join(fields) + ' }'
+        form = '{ ptr addrspace(9), ptr addrspace(5) }' if callback else '{ ' + ', '.join(fields) + ' }'
+        name = '@air.intersect' + '_direct_access' * callback + tags
         kinds = [F3, F3, 'float', 'float', 'ptr addrspace(1)', 'i32', 'ptr addrspace(1)', *(['i64', 'i64', 'ptr addrspace(1)'] if buffer else []), 'ptr', 'i64', *['i32'] * 9, 'i1', 'i1',
                  *['i32', 'i32'] * buffer]
         handles = [lab.function_handle(f) if f else 0 for f in table or self.TABLE]
@@ -516,17 +548,23 @@ store i32 {which}, ptr %payload
 %calls = getelementptr [2 x i32], ptr %payload, i32 0, i32 1
 store i32 0, ptr %calls
 %balls = inttoptr i64 {balls.address} to ptr addrspace(1)
-%h = call {form} @air.intersect{tags}(<3 x float> %x0, <3 x float> %x1, float %x2, float %x3, ptr addrspace(1) %scene, i32 -1, ptr addrspace(1) %table, {data}ptr %payload, i64 8, {parameters(instanced=True)}{f", i32 {base}, i32 {multiplier}" * buffer})
-%r0 = extractvalue {form} %h, 0
-%r1 = extractvalue {form} %h, 1
-%r2 = extractvalue {form} %h, 2
-%r3 = extractvalue {form} %h, 3
-%r4 = extractvalue {form} %h, {5 + buffer}
-%r5 = load i32, ptr %calls
+%h = call {form} {name}(<3 x float> %x0, <3 x float> %x1, float %x2, float %x3, ptr addrspace(1) %scene, i32 -1, ptr addrspace(1) %table, {data}ptr %payload, i64 8, {parameters(instanced=True)}{f", i32 {base}, i32 {multiplier}" * buffer})
 """
-        declarations = f'declare {form} @air.intersect{tags}({", ".join(kinds)})' + self.DECLARATIONS.replace('GOON', str(goes_on))
+        declarations = f'declare {form} {name}({", ".join(kinds)})' + self.DECLARATIONS.replace('GOON', str(goes_on))
+        reads = [('type', 'i32'), ('distance', 'float'), ('primitive_id', 'i32'), ('geometry_id', 'i32'), ('instance_id', 'i32'), *[('function_id', 'i32')] * buffer]
+        if callback:                                   # what was passed is as it was, and the callback has the other
+            body += '%q = extractvalue { ptr addrspace(9), ptr addrspace(5) } %h, 0\n%after = extractvalue { ptr addrspace(9), ptr addrspace(5) } %h, 1\n'
+            for n, (what, t) in enumerate(reads):
+                body += f'%r{n if n < 5 else 7} = call {t} @air.get_{what}_intersection_result{tags}(ptr addrspace(9) %q)\n'
+                declarations += f'declare {t} @air.get_{what}_intersection_result{tags}(ptr addrspace(9))\n'
+            declarations += f'declare void @air.release_intersect_payload{tags}(ptr addrspace(5), i64)\n'
+            body += f'%counted = getelementptr [2 x i32], ptr addrspace(5) %after, i32 0, i32 1\n%r5 = load i32, ptr addrspace(5) %counted\n%r6 = load i32, ptr %calls\n'
+            body += f'call void @air.release_intersect_payload{tags}(ptr addrspace(5) %after, i64 8)\n'
+        else:
+            places = [0, 1, 2, 3, 5 + buffer, *[5] * buffer]
+            body += ''.join(f'%r{n if n < 5 else 7} = extractvalue {form} %h, {at}\n' for n, at in enumerate(places)) + '%r5 = load i32, ptr %calls\n%r6 = add i32 0, 0\n'
         metadata = self.METADATA.replace('BALLS', '!"air.user_data_buffer"' if buffer else '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read"')
-        return run(body, declarations, ['i32', 'float', 'i32', 'i32', 'i32', 'i32'], scene, rays, table=memory.address, metadata=metadata)
+        return run(body, declarations, ['i32', 'float', *['i32'] * (5 + buffer)], scene, rays, table=memory.address, metadata=metadata)
 
     def compare(self, scene, rays, got, table, which):
         checked = missed = 0
@@ -559,7 +597,12 @@ store i32 0, ptr %calls
         rng = random.Random(10)
         scene, rays = self.scene(rng), aim(rng, 300)
         table = ['ball', 'even', 'corner', None, 'ball', 'ball', None, None, None, None, None, None]
-        self.compare(scene, rays, self.intersect(scene, rays, 0, buffer=True, table=table, base=1, multiplier=1), lambda instance, _, geometry: table[1 + instance + geometry], 0)
+        got = self.intersect(scene, rays, 0, buffer=True, table=table, base=1, multiplier=1)
+        self.compare(scene, rays, got, lambda instance, _, geometry: table[1 + instance + geometry], 0)
+        for g in got:
+            if g[0]: self.assertEqual(1 + scene.instances[g[4]][5] + g[3], g[7])
+        self.assertEqual([g if g[0] else (*g[:2], g[5]) for g in got],
+                         [g if g[0] else (*g[:2], g[5]) for g in self.intersect(scene, rays, 0, buffer=True, table=table, base=1, multiplier=1, callback=True)])
 
     def test_a_function_ends_the_search(self):
         rng = random.Random(11)
@@ -597,56 +640,115 @@ class Levels(unittest.TestCase):
             product = [[sum(matrix[r][k] * placement[k][c] for k in range(3)) + (matrix[r][3] if c == 3 else 0) for c in range(4)] for r in range(3)]
             yield from self.models(child, mask, levels, (*path, i), (*users, user), product, own)
 
-    def found(self, models, ray):
+    def found(self, models, ray, takes):
         """All that it meets: (distance, path, users, geometry, number, u, v, front, matrix, how far inside)."""
         for structure, path, users, matrix, back, flags in models:
             origin, direction = moved(back, ray.origin), moved(back, ray.direction, 0)
             for g, primitives in enumerate(structure.geometries):
                 for n, p in enumerate(primitives):
                     hit = p.hit(origin, direction)
-                    if hit and hit[4] > -1e-3 and ray.least < hit[0] < ray.most:
+                    if hit and hit[4] > -1e-3 and ray.least < hit[0] < ray.most and (p.opaque or takes(path, n)):
                         yield (hit[0], path, users, g, n, hit[1], hit[2], hit[3] ^ bool(flags & COUNTERCLOCKWISE), matrix, hit[4])
+
+    OUTPUTS = ['i32', 'float', 'i32', 'i32', 'i32', *TRIANGLE, *WORLD, *['i32'] * (2 * MOST)]
+
+    def compare(self, models, rays, got, takes=lambda *_: True):
+        depths = set()
+        for n, (ray, g) in enumerate(zip(rays, got)):
+            found = sorted(self.found(models, ray, takes), key=lambda f: f[0])
+            if any(f[9] < 1e-3 for f in found) or (len(found) > 1 and found[1][0] - found[0][0] < 2e-3): continue
+            if not found:
+                self.assertEqual((0, ray.most), g[:2], n)
+                continue
+            distance, path, users, geometry, number, u, v, front, matrix, _ = found[0]
+            depths.add(len(path))
+            self.assertEqual((1, number, geometry, len(path)), (g[0], g[2], g[3], g[4]), n)
+            self.assertEqual((path, users), (g[15:15 + len(path)], g[15 + self.MOST:15 + self.MOST + len(path)]), n)
+            self.assertAlmostEqual(distance, g[1], delta=1e-3 * max(1, distance))
+            self.assertAlmostEqual(u, g[5][0], delta=1e-2)
+            self.assertAlmostEqual(v, g[5][1], delta=1e-2)
+            self.assertEqual(front, bool(g[6]))
+            for columns, rows in ((g[7:11], inverse(matrix)), (g[11:15], matrix)):
+                for i in range(3):
+                    for j in range(4): self.assertAlmostEqual(rows[i][j], columns[j][i], delta=2e-3 * max(1, *map(abs, rows[i])))
+        return depths
+
+    def intersect(self, scene, rays, levels, mask, table=None, declarations='', metadata=''):
+        form = '{ ' + ', '.join(HIT + ['i8'] + TRIANGLE + WORLD) + ' }'
+        kinds = [F3, F3, 'float', 'float', 'ptr addrspace(1)', 'i32', 'ptr addrspace(1)', 'ptr', 'i64', 'i8', 'ptr', 'ptr', *['i32'] * 9, 'i1', 'i1']
+        body = f"""%ids = alloca [{self.MOST} x i32]
+%users = alloca [{self.MOST} x i32]
+%h = call {form} @air.intersect.multi_level_instancing.triangle_data.world_space_data(<3 x float> %x0, <3 x float> %x1, float %x2, float %x3, ptr addrspace(1) %scene, i32 {mask}, ptr addrspace(1) {"%table" if table else "null"}, ptr null, i64 0, i8 {levels + 1}, ptr %ids, ptr %users, {parameters(instanced=True)})
+%count = extractvalue {form} %h, 5
+%r4 = zext i8 %count to i32
+""" + ''.join(f'%r{n} = extractvalue {form} %h, {n + (n > 4)}\n' for n in range(15) if n != 4) + ''.join(
+            f'%word{n} = getelementptr [{self.MOST} x i32], ptr {("%ids", "%users")[n // self.MOST]}, i32 0, i32 {n % self.MOST}\n%r{15 + n} = load i32, ptr %word{n}\n' for n in range(2 * self.MOST))
+        return run(body, f'declare {form} @air.intersect.multi_level_instancing.triangle_data.world_space_data({", ".join(kinds)})\n' + declarations, self.OUTPUTS, scene, rays,
+                   table=table, metadata=metadata)
 
     def test_the_way_to_the_nearest(self):
         rng = random.Random(12)
-        fields = HIT + ['i8'] + TRIANGLE + WORLD
-        form = '{ ' + ', '.join(fields) + ' }'
-        kinds = [F3, F3, 'float', 'float', 'ptr addrspace(1)', 'i32', 'ptr addrspace(1)', 'ptr', 'i64', 'i8', 'ptr', 'ptr', *['i32'] * 9, 'i1', 'i1']
         for levels, mask in ((3, 1), (3, 2), (2, 1), (1, 3)):
             depths = set()
             for _ in range(4):
                 scene, rays = self.scene(rng), aim(rng, 120)
-                body = f"""%ids = alloca [{self.MOST} x i32]
-%users = alloca [{self.MOST} x i32]
-%h = call {form} @air.intersect.multi_level_instancing.triangle_data.world_space_data(<3 x float> %x0, <3 x float> %x1, float %x2, float %x3, ptr addrspace(1) %scene, i32 {mask}, ptr addrspace(1) null, ptr null, i64 0, i8 {levels + 1}, ptr %ids, ptr %users, {parameters(instanced=True)})
-%r0 = extractvalue {form} %h, 0
-%r1 = extractvalue {form} %h, 1
-%r2 = extractvalue {form} %h, 2
-%r3 = extractvalue {form} %h, 3
-%count = extractvalue {form} %h, 5
-%r4 = zext i8 %count to i32
-""" + ''.join(f'%r{n + 5} = extractvalue {form} %h, {n + 6}\n' for n in range(10)) + ''.join(
-                    f'%word{n} = getelementptr [{self.MOST} x i32], ptr {("%ids", "%users")[n // self.MOST]}, i32 0, i32 {n % self.MOST}\n%r{15 + n} = load i32, ptr %word{n}\n' for n in range(2 * self.MOST))
-                got = run(body, f'declare {form} @air.intersect.multi_level_instancing.triangle_data.world_space_data({", ".join(kinds)})',
-                          ['i32', 'float', 'i32', 'i32', 'i32', *TRIANGLE, *WORLD, *['i32'] * (2 * self.MOST)], scene, rays)
-                models = list(self.models(scene, mask, levels))
-                for n, (ray, g) in enumerate(zip(rays, got)):
-                    found = sorted(self.found(models, ray), key=lambda f: f[0])
-                    if any(f[9] < 1e-3 for f in found) or (len(found) > 1 and found[1][0] - found[0][0] < 2e-3): continue
-                    if not found:
-                        self.assertEqual((0, ray.most, 0), (g[0], g[1], g[4]), n)
-                        continue
-                    distance, path, users, geometry, number, u, v, front, matrix, _ = found[0]
-                    depths.add(len(path))
-                    self.assertEqual((1, number, geometry, len(path)), (g[0], g[2], g[3], g[4]), n)
-                    self.assertEqual((path, users), (g[15:15 + len(path)], g[15 + self.MOST:15 + self.MOST + len(path)]), n)
-                    self.assertAlmostEqual(distance, g[1], delta=1e-3 * max(1, distance))
-                    self.assertAlmostEqual(u, g[5][0], delta=1e-2)
-                    self.assertAlmostEqual(v, g[5][1], delta=1e-2)
-                    self.assertEqual(front, bool(g[6]))
-                    for columns, rows in ((g[7:11], inverse(matrix)), (g[11:15], matrix)):
-                        for i in range(3):
-                            for j in range(4): self.assertAlmostEqual(rows[i][j], columns[j][i], delta=2e-3 * max(1, *map(abs, rows[i])))
+                got = self.intersect(scene, rays, levels, mask)
+                self.assertEqual({0}, {g[4] for g in got if not g[0]})
+                depths |= self.compare(list(self.models(scene, mask, levels)), rays, got)
+            self.assertIn(levels, depths)
+
+    def test_a_function_gets_the_way(self):
+        rng = random.Random(14)
+        function = """
+define i1 @way(ptr %ids, i8 %count, ptr %users, i8 %again, i32 %n) {
+%wide = zext i8 %count to i64
+%at = sub i64 %wide, 1
+%place = getelementptr i32, ptr %ids, i64 %at
+%id = load i32, ptr %place
+%sum = add i32 %id, %n
+%odd = and i32 %sum, 1
+%taken = icmp ne i32 %odd, 0
+%same = icmp eq i8 %count, %again
+%r = and i1 %taken, %same
+ret i1 %r }
+"""
+        metadata = """
+!air.intersection = !{!100}
+!100 = !{ptr @way, !{!{!"air.accept_intersection"}}, !{!{i32 0, !"air.instance_id"}, !{i32 1, !"air.instance_id_count"}, !{i32 2, !"air.user_instance_id"},
+!{i32 3, !"air.user_instance_id_count"}, !{i32 4, !"air.primitive_id"}}, !"air.triangle", !"air.multi_level_instancing", !"air.triangle_data"}
+"""
+        table, depths = lab.function_table(['way'] * 4, []), set()
+        for _ in range(3):
+            scene, rays = self.scene(rng), aim(rng, 120)
+            got = self.intersect(scene, rays, 3, 1, table.address, function, metadata)
+            depths |= self.compare(list(self.models(scene, 1, 3)), rays, got, lambda path, n: (path[-1] + n) & 1)
+        self.assertIn(3, depths)
+
+    def test_a_query_goes_the_same_way(self):
+        rng = random.Random(15)
+        tags = '.multi_level_instancing.triangle_data.world_space_data'
+        matrix, declared = '{ ' + ', '.join([F3] * 4) + ' }', []
+
+        def call(t, name, kinds='', values=''):
+            declared.append(f'declare {t} @air.{name}_intersection_query{tags}({", ".join(["ptr"] * (name != "allocate") + ([kinds] if kinds else []))})')
+            return f'call {t} @air.{name}_intersection_query{tags}({", ".join(["ptr %q"] * (name != "allocate") + ([values] if values else []))})\n'
+        reads = [('get_committed_intersection_type', 'i32'), ('get_committed_distance', 'float'), ('get_committed_primitive_id', 'i32'), ('get_committed_geometry_id', 'i32'),
+                 ('get_committed_instance_count', 'i8'), ('get_committed_triangle_barycentric_coord', '<2 x float>'), ('is_committed_triangle_front_facing', 'i1')]
+        for levels, mask in ((3, 1), (2, 3)):
+            depths = set()
+            for _ in range(3):
+                declared.clear()
+                body = f'%q = {call("ptr", "allocate", "i8", f"i8 {levels + 1}")}' + call('void', 'reset', f'{F3}, {F3}, float, float, ptr addrspace(1), {"i32, " * 10}i1, i1', (
+                    f'{F3} %x0, {F3} %x1, float %x2, float %x3, ptr addrspace(1) %scene, i32 {mask}, {parameters(instanced=True)}')) + 'br label %loop\nloop:\n%more = '
+                body += call('i1', 'next', 'i8', f'i8 {levels + 1}') + 'br i1 %more, label %candidate, label %done\ncandidate:\n'
+                body += call('void', 'commit_triangle_intersection') + 'br label %loop\ndone:\n'
+                body += ''.join(f'%{"count" if n == 4 else f"r{n}"} = {call(t, name)}' for n, (name, t) in enumerate(reads)) + '%r4 = zext i8 %count to i32\n'
+                for k, name in enumerate(('world_to_object', 'object_to_world')):
+                    body += f'%m{k} = {call(matrix, f"get_committed_{name}_transform")}' + ''.join(f'%r{7 + 4 * k + i} = extractvalue {matrix} %m{k}, {i}\n' for i in range(4))
+                for n in range(2 * self.MOST):
+                    body += f'%r{15 + n} = {call("i32", "get_committed_" + "user_" * (n // self.MOST) + "instance_id", "i32", f"i32 {n % self.MOST}")}'
+                scene, rays = self.scene(rng), aim(rng, 120)
+                depths |= self.compare(list(self.models(scene, mask, levels)), rays, run(body, '\n'.join(dict.fromkeys(declared)), self.OUTPUTS, scene, rays))
             self.assertIn(levels, depths)
 
 

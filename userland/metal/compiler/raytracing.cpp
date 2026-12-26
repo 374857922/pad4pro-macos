@@ -19,7 +19,6 @@ enum : uint32_t { cullsFront = 1, cullsBack = 2 };
 enum : uint32_t { forcesOpaque = 1, forcesNonOpaque = 2 };
 
 constexpr unsigned triangleType = 1;                   // of an intersection
-constexpr unsigned mostQueryLevels = 16;               // of structures, that an intersection_query may be made for
 constexpr auto constantMemory = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
 constexpr uint32_t counterclockwise = VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR << 24;       // where Turnip takes a ray's own
 
@@ -28,6 +27,8 @@ struct RayTracing {
     Translator &t = c.t;
     nir_builder *b = &t.b;
     StringRef function = c.name.split('.').first;
+    const bool callback = function == "intersect_direct_access";             // whose results an intersection_result_ref reads from the query
+    nir_def *payload = nullptr;
     // Motion only adds a time: no structure here moves, because the driver builds none that does. Nor does one hold curves.
     bool functionBuffer = false, instancing = false, levels = false, triangleData = false, curveData = false, worldSpaceData = false, userData = false, motion = false;
 
@@ -166,13 +167,13 @@ struct RayTracing {
     // ---- intersection functions
 
     // Operands of an intersector: the ray and structure; the table of intersection functions, or their buffer, its size and stride and the
-    // user's data; the payload and its size; how many levels of structures there may be, and where the IDs of the instances and those of
-    // the user go; the parameters; and the buffer's base index and the multiplier of the geometry's number.
+    // user's data; the payload and its size; how many levels of structures there may be, and, without a callback, where the IDs of the
+    // instances and those of the user go; the parameters; and the buffer's base index and the multiplier of the geometry's number.
     unsigned firstOfTable() const { return 5 + instancing + motion; }
     unsigned payloadAt() const { return firstOfTable() + (functionBuffer ? 3 + userData : 1); }
     unsigned levelsAt() const { return payloadAt() + 2; }
-    unsigned firstParameter() const { return levelsAt() + (levels ? 3 : 0); }
-    unsigned instanceLevels() const { return levels ? std::max<uint64_t>(c.immediate(levelsAt()), 2) - 1 : 1; }
+    unsigned firstParameter() const { return levelsAt() + (!levels ? 0 : callback ? 1 : 3); }
+    unsigned instanceLevels(unsigned operand) const { return levels ? std::max<uint64_t>(c.immediate(operand), 2) - 1 : 1; }
     unsigned end() const { return firstParameter() + Parameters + instancing + 1; }
 
     nir_def *bufferIndex(nir_def *query, bool committed) const {             // of the candidate's or the hit's function
@@ -208,7 +209,7 @@ struct RayTracing {
         if (levels && (kind == "instance_id_count" || kind == "user_instance_id_count"))
             return {t.fit(value(query, nir_ray_query_value_intersection_instance_count, false), type)};
         if (levels && (kind == "instance_id" || kind == "user_instance_id")) {
-            auto *ids = nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), instanceLevels(), 4), "ids");
+            auto *ids = nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), instanceLevels(levelsAt()), 4), "ids");
             eachId(query, false, kind != "instance_id", [&](nir_def *level, nir_def *id) { nir_store_array_var(b, ids, level, id, 1); });
             return {&nir_build_deref_var(b, ids)->def};
         }
@@ -225,7 +226,7 @@ struct RayTracing {
             if (kind == v.kind && (instancing || !v.instanced)) return {t.fit(value(query, v.value, v.ofHit, v.lanes, v.bits), type)};
         if (kind == "geometry_intersection_function_table_offset") return {t.fit(geometryOffset(query), type)};
         if (kind == "primitive_data") return {primitiveData(query, false)};
-        if (kind == "payload") return {c.def(payloadAt())};
+        if (kind == "payload") return {payload};
         if (kind == "time" && motion) return {t.fit(c.def(5 + instancing), type)};
         if (kind == "object_to_world_transform" && instancing) return matrixFor(type, query, true);
         if (kind == "world_to_object_transform" && instancing) return matrixFor(type, query, false);
@@ -263,7 +264,20 @@ struct RayTracing {
 
     // ---- an intersector
 
-    Value intersect() const {
+    // The payload of a callback is its own, since what was passed may be a constant.
+    nir_def *copyOfPayload() const {
+        const uint64_t bytes = c.immediate(payloadAt() + 1);
+        if (!bytes) return c.def(payloadAt());
+        auto *words = llvm::ArrayType::get(llvm::Type::getInt32Ty(c.call.getContext()), DIV_ROUND_UP(bytes, 4));
+        nir_deref_instr *from = t.deref(c.operand(payloadAt()), words);
+        if (const nir_variable *all = nir_deref_instr_get_variable(from); all && glsl_get_explicit_size(all->type, false) == bytes)
+            from = nir_build_deref_var(b, const_cast<nir_variable *>(all));
+        nir_deref_instr *copy = nir_build_deref_var(b, nir_local_variable_create(b->impl, from->type, "payload"));
+        nir_memcpy_deref(b, copy, from, nir_imm_int(b, bytes));
+        return &copy->def;
+    }
+
+    Value intersect() {
         const unsigned parameters = firstParameter();
         if (c.count() != end() + (functionBuffer ? 2 : 0)) c.refuse("has a form that is not supported");
 
@@ -273,7 +287,9 @@ struct RayTracing {
 
         // Without a function every triangle on the way is a hit and no box is. The GPU decides that alone when it takes all triangles for
         // opaque, which matters only where they are culled by it.
-        nir_def *query = nir_imm_int(b, t.newRayQuery(instanceLevels()));
+        payload = callback ? copyOfPayload() : c.def(payloadAt());
+        const unsigned number = t.newRayQuery(instanceLevels(levelsAt()));
+        nir_def *query = nir_imm_int(b, number);
         const bool alone = ofTriangles.empty() && ofBoxes.empty() && c.constant(parameters + OpacityCull) == 0;
         unsigned at = 0;
         initialize(query, at, parameters, (ofBoxes.empty() ? SpvRayFlagsSkipAABBsKHRMask : 0) | (alone ? SpvRayFlagsOpaqueKHRMask : 0));
@@ -289,6 +305,11 @@ struct RayTracing {
             if (!ofTriangles.empty()) t.when(nir_iand(b, isTriangle, hasFunction), [&] { ask(ofTriangles, handle, query); });
             if (!ofBoxes.empty()) t.when(nir_iand(b, nir_inot(b, isTriangle), hasFunction), [&] { ask(ofBoxes, handle, query); });
         });
+
+        if (callback) {
+            if (functionBuffer) t.hitFunctions[number] = bufferIndex(query, true);
+            return {nullptr, {{query}, {payload}}};
+        }
 
         auto *result = c.call.getType();
         nir_def *found = type(query, true);
@@ -313,10 +334,10 @@ struct RayTracing {
         }, miss);
     }
 
-    // ---- functions of a query
+    // ---- functions of a query, and of an intersection_result_ref, which is one that is done
 
     Value ofQuery(StringRef what) const {
-        if (what == "allocate") return {nir_imm_int(b, t.newRayQuery(levels ? mostQueryLevels - 1 : 1))};
+        if (what == "allocate") return {nir_imm_int(b, t.newRayQuery(instanceLevels(0)))};
         if (what == "deallocate") return {};
         nir_def *query = c.def(0);
         if (what == "reset") {
@@ -331,17 +352,35 @@ struct RayTracing {
         if (what == "commit_bounding_box_intersection") return nir_rq_generate_intersection(b, query, c.def(1)), Value{};
         if (what == "commit_curve_intersection") return {};
 
-        auto *result = c.call.getType();
         if (what == "get_world_space_ray_origin") return {value(query, nir_ray_query_value_world_ray_origin, false, 3)};
         if (what == "get_world_space_ray_direction") return {value(query, nir_ray_query_value_world_ray_direction, false, 3)};
         if (what == "get_ray_min_distance") return {value(query, nir_ray_query_value_tmin, false)};
         const bool committed = what.consume_front("get_committed_") || what.consume_front("is_committed_");
         if (!committed && !what.consume_front("get_candidate_") && !what.consume_front("is_candidate_")) c.refuse();
+        return member(query, what, committed);
+    }
+
+    Value ofResult(StringRef what) const {
+        if (what == "release") return {};
+        nir_def *query = c.def(0);
+        what.consume_front("get_") || what.consume_front("is_");
+        // The ray as it was passed: a miss has no instance to have it in another space.
+        if (what == "ray_origin") return {value(query, nir_ray_query_value_world_ray_origin, false, 3)};
+        if (what == "ray_direction") return {value(query, nir_ray_query_value_world_ray_direction, false, 3)};
+        if (what == "ray_min_distance") return {value(query, nir_ray_query_value_tmin, false)};
+        if (what == "function_id" && nir_def_is_const(query))
+            if (auto known = t.hitFunctions.find(nir_scalar_as_uint(nir_get_scalar(query, 0))); known != t.hitFunctions.end()) return {known->second};
+        return member(query, what == "type" ? "intersection_type" : what, true);
+    }
+
+    // WHAT the names of both say after their verbs.
+    Value member(nir_def *query, StringRef what, bool committed) const {
+        auto *result = c.call.getType();
         if (levels && (what == "instance_id" || what == "user_instance_id") && c.count() == 2) {
             auto *asked = nir_local_variable_create(b->impl, glsl_uint_type(), "id");
             nir_store_var(b, asked, nir_imm_int(b, 0), 1);
             eachId(query, committed, what != "instance_id", [&](nir_def *level, nir_def *id) {
-                nir_store_var(b, asked, nir_bcsel(b, nir_ieq(b, level, c.def(1)), id, nir_load_var(b, asked)), 1);
+                nir_store_var(b, asked, nir_bcsel(b, nir_ieq(b, level, nir_u2u32(b, c.def(1))), id, nir_load_var(b, asked)), 1);
             });
             return {nir_load_var(b, asked)};
         }
@@ -353,7 +392,7 @@ struct RayTracing {
             {"triangle_front_facing", nir_ray_query_value_intersection_front_face, 1, 1}, {"ray_origin", nir_ray_query_value_intersection_object_ray_origin, 3, 32},
             {"ray_direction", nir_ray_query_value_intersection_object_ray_direction, 3, 32}};
         for (auto &v : values)
-            if (what == v.name) return {value(query, v.value, committed, v.lanes, v.bits)};
+            if (what == v.name) return {t.fit(value(query, v.value, committed, v.lanes, v.bits), result)};
         if (what == "intersection_type") return {type(query, committed)};
         if (what == "non_opaque_bounding_box") return {nir_inot(b, value(query, nir_ray_query_value_intersection_candidate_aabb_opaque, false, 1, 1))};
         if (what == "curve_parameter") return t.zero(result);
@@ -381,9 +420,10 @@ struct RayTracing {
         return nir_build_deref_ptr_as_array(b, first, nir_u2uN(b, index, first->def.bit_size));
     }
 
-    Value emit() const {
-        if (function == "intersect") return intersect();
+    Value emit() {
+        if (function == "intersect" || callback) return intersect();
         if (StringRef what = function; what.consume_back("_intersection_query")) return ofQuery(what);
+        if (StringRef what = function; what.consume_back("_intersection_result")) return ofResult(what);
         auto *result = c.call.getType();
         if (function.starts_with("get_resource_id_") && function.ends_with("_acceleration_structure")) return {c.def(0)};
         if (function == "get_instance_count_instance_acceleration_structure")
