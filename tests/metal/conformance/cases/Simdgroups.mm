@@ -221,6 +221,51 @@ kernel void run(device const uint *keys [[buffer(0)]], device uint *sorted [[buf
     }
 }
 
+// Without a word about simdgroups in it, a function may run in waves of any width.
+CASE("simdgroups.quads-alone") {
+    needSimdgroups();
+    constexpr uint32_t results = 9, threads = 256;
+    id<MTLBuffer> out = buffer(2 * threads * results * 4);
+    dispatch(kernel(@R"metal(
+kernel void run(device uint *all [[buffer(0)]], uint index [[thread_position_in_grid]], uint quad [[quadgroup_index_in_threadgroup]],
+                uint lane [[thread_index_in_quadgroup]]) {
+    device uint *mine = all + index * 9;
+    bool chosen = index * 2654435761u >> 31;
+    *mine++ = index / 128 * 32 + quad;
+    *mine++ = lane;
+    *mine++ = chosen;
+    *mine++ = quad_any(chosen);
+    *mine++ = quad_all(chosen);
+    *mine++ = uint(quad_vote::vote_t(quad_ballot(chosen)));
+    *mine++ = uint(quad_vote::vote_t(quad_active_threads_mask()));
+    *mine++ = quad_is_first();
+    *mine++ = quad_broadcast_first(index);
+}
+)metal"), MTLSizeMake(2 * threads, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) { [encoder setBuffer:out offset:0 atIndex:0]; });
+    struct Quad {
+        uint32_t chosen = 0, first = 0;
+        int count = 0;
+    };
+    std::map<uint32_t, Quad> quads;
+    const uint32_t *said = contents<uint32_t>(out);
+    for (uint32_t i = 0; i < 2 * threads; i++) {
+        const uint32_t *mine = said + i * results;
+        Quad &quad = quads[mine[0]];
+        require(mine[1] < 4, @"thread %u is lane %u of a quad", i, mine[1]);
+        quad.chosen |= mine[2] << mine[1];
+        quad.count++;
+        if (mine[1] == 0) quad.first = i;
+    }
+    for (uint32_t i = 0; i < 2 * threads; i++) {
+        const uint32_t *mine = said + i * results;
+        const Quad &quad = quads[mine[0]];
+        const uint32_t want[] = {quad.chosen != 0, quad.chosen == 15, quad.chosen, 15, mine[1] == 0, quad.first};
+        static const char *const names[] = {"any", "all", "ballot", "active_threads_mask", "is_first", "broadcast_first"};
+        require(quad.count == 4, @"quad %u has %d threads", mine[0], quad.count);
+        for (int k = 0; k < 6; k++) require(mine[3 + k] == want[k], @"quad_%s gives lane %u of quad %u %u, not %u", names[k], mine[1], mine[0], mine[3 + k], want[k]);
+    }
+}
+
 // Apple's libraries reduce the rows of a threadgroup by shuffles without ever asking for a thread's lane.
 CASE("simdgroups.rows-of-a-threadgroup") {
     needSimdgroups();

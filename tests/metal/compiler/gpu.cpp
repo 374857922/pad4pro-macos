@@ -156,23 +156,36 @@ bool widenOutput(nir_builder *b, nir_intrinsic_instr *store, void *) {
     return true;
 }
 
-// The driver's waves are shorter than Metal's simdgroups of 32. For those, what threads exchange goes through threadgroup memory from BASE
-// on, between barriers. That does where every thread runs: in matrices, which exchange within quads and at constant distances, and in reductions.
-bool exchangeInMemory(nir_builder *b, nir_intrinsic_instr *op, void *base) {
+// The driver's waves are shorter than Metal's simdgroups of 32 and the GPU's waves of 64. For those, what threads exchange goes through
+// threadgroup memory from base on, between barriers. That does where every thread runs: in matrices, which exchange within quads and at
+// constant distances, in reductions and in ballots.
+struct Exchange {
+    unsigned base, threads;
+};
+bool exchangeInMemory(nir_builder *b, nir_intrinsic_instr *op, void *data) {
+    const auto [base, threads] = *static_cast<Exchange *>(data);
     b->cursor = nir_before_instr(&op->instr);
-    nir_def *thread = nir_load_local_invocation_index(b), *other;
+    nir_def *thread = nir_load_local_invocation_index(b), *lane = nir_iand_imm(b, thread, threads - 1), *first = nir_isub(b, thread, lane), *other;
+    auto place = [&, base = base](nir_def *n) { return nir_iadd_imm(b, nir_ishl_imm(b, n, 4), base); };
+    auto wait = [&] { nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared); };
     switch (op->intrinsic) {
-    case nir_intrinsic_load_subgroup_invocation: return nir_def_replace(&op->def, nir_iand_imm(b, thread, 31)), true;
-    case nir_intrinsic_load_subgroup_size: return nir_def_replace(&op->def, nir_imm_int(b, 32)), true;
+    case nir_intrinsic_load_subgroup_invocation: return nir_def_replace(&op->def, lane), true;
+    case nir_intrinsic_load_subgroup_size: return nir_def_replace(&op->def, nir_imm_int(b, threads)), true;
+    case nir_intrinsic_ballot: {
+        nir_store_shared(b, nir_b2i32(b, op->src[0].ssa), place(thread), .align_mul = 16);
+        wait();
+        nir_def *words[4] = {nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0)};
+        for (unsigned n = 0; n < threads; ++n)
+            words[n / 32] = nir_ior(b, words[n / 32], nir_ishl_imm(b, nir_load_shared(b, 1, 32, place(nir_iadd_imm(b, first, n)), .align_mul = 16), n % 32));
+        wait();
+        return nir_def_replace(&op->def, nir_vec(b, words, 4)), true;
+    }
     case nir_intrinsic_quad_swap_horizontal: other = nir_ixor(b, thread, nir_imm_int(b, 1)); break;
     case nir_intrinsic_shuffle_xor: other = nir_ixor(b, thread, op->src[1].ssa); break;
-    case nir_intrinsic_shuffle_down: other = nir_iand_imm(b, nir_iadd(b, thread, op->src[1].ssa), 31); break;
-    case nir_intrinsic_shuffle_up: other = nir_iand_imm(b, nir_isub(b, thread, op->src[1].ssa), 31); break;
+    case nir_intrinsic_shuffle_down: other = nir_iadd(b, first, nir_iand_imm(b, nir_iadd(b, lane, op->src[1].ssa), threads - 1)); break;
+    case nir_intrinsic_shuffle_up: other = nir_iadd(b, first, nir_iand_imm(b, nir_isub(b, lane, op->src[1].ssa), threads - 1)); break;
     default: return false;
     }
-    if (op->intrinsic == nir_intrinsic_shuffle_down || op->intrinsic == nir_intrinsic_shuffle_up) other = nir_ior(b, nir_iand_imm(b, thread, ~31ull), other);
-    auto place = [&](nir_def *n) { return nir_iadd_imm(b, nir_ishl_imm(b, n, 4), *static_cast<unsigned *>(base)); };
-    auto wait = [&] { nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared); };
     nir_store_shared(b, op->src[0].ssa, place(thread), .align_mul = 16);
     wait();
     nir_def *received = nir_load_shared(b, op->def.num_components, op->def.bit_size, place(other), .align_mul = 16);
@@ -420,9 +433,9 @@ EXPORT void gpu_dispatch(const void *nir, size_t size, uint64_t record, const ui
     s->info.workgroup_size_variable = false;
     s->info.shared_size = std::max(s->info.shared_size, threadgroupBytes);
     if (simdgroup > wave) {
-        unsigned base = align(s->info.shared_size, 16);
-        s->info.shared_size = base + 16 * s->info.workgroup_size[0] * s->info.workgroup_size[1] * s->info.workgroup_size[2];
-        nir_shader_intrinsics_pass(s, exchangeInMemory, nir_metadata_control_flow, &base);
+        Exchange exchange{align(s->info.shared_size, 16), simdgroup};
+        s->info.shared_size = exchange.base + 16 * s->info.workgroup_size[0] * s->info.workgroup_size[1] * s->info.workgroup_size[2];
+        nir_shader_intrinsics_pass(s, exchangeInMemory, nir_metadata_control_flow, &exchange);
     }
     VkPipelineShaderStageNirCreateInfoMESA chain;
     VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = stageInfo(s, VK_SHADER_STAGE_COMPUTE_BIT, &chain), .layout = layout};

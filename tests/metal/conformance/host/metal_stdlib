@@ -68,7 +68,7 @@ UNARY(cos) UNARY(sinpi) UNARY(tanh) UNARY(asin) UNARY(acos) UNARY(saturate) UNAR
 UNARY(dfdx) UNARY(dfdy) UNARY(fwidth) UNARY(simd_sum) UNARY(simd_product) UNARY(simd_min) UNARY(simd_max)
 UNARY(simd_prefix_exclusive_sum) UNARY(simd_prefix_inclusive_sum) UNARY(simd_prefix_exclusive_product) UNARY(simd_prefix_inclusive_product)
 UNARY(simd_and) UNARY(simd_or) UNARY(simd_xor) UNARY(simd_broadcast_first)
-UNARY(quad_sum)
+UNARY(quad_sum) UNARY(quad_broadcast_first)
 BINARY(min) BINARY(max) BINARY(mulhi) BINARY(addsat) BINARY(subsat) BINARY(hadd) BINARY(rhadd) BINARY(rotate) BINARY(pow) BINARY(atan2)
 BINARY(copysign) BINARY(fmin) BINARY(fmax)
 TERNARY(clamp) TERNARY(fma) TERNARY(smoothstep)
@@ -104,6 +104,12 @@ simd_vote simd_ballot(bool);
 bool simd_is_first();
 bool simd_any(bool);
 bool simd_all(bool);
+struct quad_vote { enum vote_t : ulong {}; explicit operator vote_t() const; };
+quad_vote quad_active_threads_mask();
+quad_vote quad_ballot(bool);
+bool quad_is_first();
+bool quad_any(bool);
+bool quad_all(bool);
 
 enum memory_order { memory_order_relaxed };
 enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture };

@@ -223,13 +223,13 @@ PRECISE = {
 
 
 class Builtins(unittest.TestCase):
-    def evaluate(self, body, inputs, outputs, columns, declarations='', threads=1, extra=()):
+    def evaluate(self, body, inputs, outputs, columns, declarations='', threads=1, extra=(), simdgroup=4):
         bitcode = air.assemble(air.kernel(body, inputs, outputs, declarations, extra=extra))
         nir, header = lab.compile(bitcode, lab.COMPUTE)
         count = len(columns[0])
         buffers = [lab.Buffer(air.pack(t, c)) for t, c in zip(inputs, columns)] + [lab.Buffer(bytes(air.stride(t) * count)) for t in outputs]
         self.assertEqual(count % threads, 0)
-        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {n: b.address for n, b in enumerate(buffers)}), (count // threads, 1, 1), (threads, 1, 1))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {n: b.address for n, b in enumerate(buffers)}), (count // threads, 1, 1), (threads, 1, 1), simdgroup)
         return [air.unpack(t, b.bytes()) for t, b in zip(outputs, buffers[len(inputs):])]
 
     def assertClose(self, got, want, tolerance, name):
@@ -451,6 +451,32 @@ after:
             group, quad = values[i - lane:i - lane + size], values[i & ~3:(i & ~3) + 4]
             self.assertEqual(unsigned(mask[i]), joined(group, [1] * size) & 0xffffffff)
             self.assertEqual((any_[i], all_[i], quad_any[i], quad_all[i], first[i]), (any(group), all(group), any(quad), all(quad), lane == 0))
+
+    def test_quads_of_a_wide_wave(self):
+        """A function that asks nothing of simdgroups runs in waves of 64 or 128 threads, each with sixteen quads or more."""
+        body = '''%b = icmp sgt i32 %x0, 0
+%any = call i1 @air.quad_any(i1 %b)
+%all = call i1 @air.quad_all(i1 %b)
+%r0 = zext i1 %any to i32
+%r1 = zext i1 %all to i32
+%set = call i16 @air.quad_ballot.i16(i1 %b)
+%r2 = zext i16 %set to i32
+%running = call i16 @air.quad_active_threads_mask()
+%r3 = zext i16 %running to i32
+%first = call i1 @air.quad_is_first()
+%r4 = zext i1 %first to i32
+%r5 = call i32 @air.quad_broadcast_first.s.i32(i32 %x0)'''
+        declarations = '''declare i1 @air.quad_any(i1)
+declare i1 @air.quad_all(i1)
+declare i16 @air.quad_ballot.i16(i1)
+declare i16 @air.quad_active_threads_mask()
+declare i1 @air.quad_is_first()
+declare i32 @air.quad_broadcast_first.s.i32(i32)'''
+        values = [n + 1 if (n >> 2) >> (n & 3) & 1 else 0 for n in range(128)]              # every set of a quad's threads twice in 128
+        any_, all_, ballot, running, first, broadcast = self.evaluate(body, [I], [I] * 6, [values], declarations, threads=128, simdgroup=128)
+        sets = [n >> 2 & 15 for n in range(128)]
+        self.assertEqual(([s != 0 for s in sets], [s == 15 for s in sets], sets), (any_, all_, ballot))
+        self.assertEqual(([15] * 128, [n % 4 == 0 for n in range(128)], [values[n & ~3] for n in range(128)]), (running, first, broadcast))
 
 
 if __name__ == '__main__':
