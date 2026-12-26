@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Ray tracing against a caster that tries every primitive in turn, in double precision. A ray that rounding could turn, for it passes an
-// edge or meets two things at nearly one distance, is left out.
+// Ray tracing against a caster that tries every primitive in turn, in double precision, and says how far off single precision may be. A ray
+// that this could turn, for it passes an edge or meets two things at nearly one distance, is left out.
 #import "../Gpu.h"
 #include <cmath>
 #include <functional>
@@ -49,15 +49,19 @@ using Judge = std::function<double(const Candidate &)>;
 struct Want {
     bool hit = false, unsure = false;
     double distance = INFINITY, u = 0, v = 0;
+    double slack = 0, skew = 0;                            // of the distance, and of u and v
     bool front = false;
     const Instance *instance = nullptr;
     const Primitive *primitive = nullptr;
 };
 
+// A single precision result of numbers up to REACH that went through a dozen operations or two: thrice the worst in random triangles that were
+// moved and met in single precision by the textbook's formulas.
+double roundingOf(double reach) { return 16 * 0x1p-24 * reach; }
+
 Want cast(const Scene &scene, const std::vector<simd_double4x4> &inverses, const Ray &ray, const Settings &s, const Judge &judge) {
-    constexpr double margin = 1e-3;
     Want best;
-    double second = INFINITY;
+    double rival = INFINITY;                               // where something else may be, at the nearest
     const V origin = {ray.origin[0], ray.origin[1], ray.origin[2]}, direction = {ray.direction[0], ray.direction[1], ray.direction[2]};
     for (size_t i = 0; i < scene.size(); i++) {
         const Instance &instance = scene[i];
@@ -70,25 +74,37 @@ Want cast(const Scene &scene, const std::vector<simd_double4x4> &inverses, const
             if (s.forced) opaque = s.forced == 1;
             if (s.opacityCull == (opaque ? 1 : 2)) continue;
             Candidate c = {instance, p, o, d, -1, 0, 0, false};
+            double slack = 1e-3, skew = 0;                 // a box's function has the distance from more than the ray and the box
+            bool doubtful = false;
             if (!p.box) {
                 const V e = p.at[1] - p.at[0], f = p.at[2] - p.at[0], normal = simd_cross(e, f), from = o - p.at[0], q = simd_cross(from, d);
                 const double facing = simd_dot(d, normal);
                 if (!facing) continue;
                 c.u = -simd_dot(f, q) / facing, c.v = simd_dot(e, q) / facing, c.distance = -simd_dot(from, normal) / facing;
+                // The rounded point lies off the ray by as much, and along the plane by that over the sine of the angle between the two. The
+                // normal of a sliver is as uncertain as its longest side is longer than its height.
+                const double longest = std::max({simd_length(e), simd_length(f), simd_length(e - f)}), height = simd_length(normal) / longest;
+                const double reach = simd_length(o) + simd_length(inverses[i].columns[3].xyz) + simd_length(p.at[0]) + longest * longest / height;
+                const double sine = std::fabs(facing) / simd_length(normal) / simd_length(d), off = roundingOf(reach) / sine;
+                slack = off / simd_length(d), skew = off / height;
                 const double inside = std::min({c.u, c.v, 1 - c.u - c.v}), before = std::min(c.distance - ray.least, ray.most - c.distance);
-                if (inside < -margin || before < -margin) continue;
+                if (inside < -skew || before < -slack) continue;
+                doubtful = inside < skew || before < slack;
                 c.front = (facing < 0) != (s.counterclockwise != 0 ||
                                            instance.options & MTLAccelerationStructureInstanceOptionTriangleFrontFacingWindingCounterClockwise);
-                if (s.cull == (c.front ? 1 : 2) && !(instance.options & MTLAccelerationStructureInstanceOptionDisableTriangleCulling)) continue;
-                if (inside < margin || before < margin) best.unsure = true;
+                if (!doubtful && s.cull == (c.front ? 1 : 2) && !(instance.options & MTLAccelerationStructureInstanceOptionDisableTriangleCulling))
+                    continue;
             }
             if (p.box || (judge && !opaque)) c.distance = judge ? judge(c) : -1;
             if (c.distance < 0) continue;
-            second = std::min(second, std::max(c.distance, best.distance));
-            if (c.distance < best.distance) best = {true, best.unsure, c.distance, c.u, c.v, c.front, &instance, &p};
+            if (doubtful || c.distance >= best.distance) rival = std::min(rival, c.distance - slack);
+            else {
+                rival = std::min(rival, best.distance - best.slack);
+                best = {true, false, c.distance, c.u, c.v, slack, skew, c.front, &instance, &p};
+            }
         }
     }
-    best.unsure |= second - best.distance < margin;
+    best.unsure = rival <= best.distance + best.slack && rival < INFINITY;
     return best;
 }
 
@@ -110,15 +126,15 @@ void expectHits(NSString *what, const Scene &scene, const std::vector<Ray> &rays
             const bool same = g.type == (want.primitive->box ? 2 : 1) && g.primitive == want.primitive->number &&
                               g.geometry == want.primitive->geometry &&
                               (g.instance == ~0u || (g.instance == instance && g.user == want.instance->user)) &&
-                              std::fabs(g.distance - want.distance) <= 1e-3 * std::max(1.0, want.distance) &&
-                              (want.primitive->box ||
-                               (std::fabs(g.weights[0] - want.u) < 5e-3 && std::fabs(g.weights[1] - want.v) < 5e-3 && g.front == want.front));
+                              std::fabs(g.distance - want.distance) <= want.slack &&
+                              (want.primitive->box || (std::fabs(g.weights[0] - want.u) <= want.skew &&
+                                                       std::fabs(g.weights[1] - want.v) <= want.skew && g.front == want.front));
             if (!same) {
                 mismatch(@"%@: ray %zu meets %u at %g: primitive %u of geometry %u of instance %d (user's %u) at (%g, %g), front %u; it should meet "
-                          "%u at %g: primitive %u of geometry %u of instance %u (user's %u) at (%g, %g), front %u",
+                          "%u at %g: primitive %u of geometry %u of instance %u (user's %u) at (%g, %g), front %u, give or take %.2g and %.2g",
                          what, i, g.type, g.distance, g.primitive, g.geometry, int(g.instance), g.user, g.weights[0], g.weights[1], g.front,
                          want.primitive->box ? 2 : 1, want.distance, want.primitive->number, want.primitive->geometry, instance, want.instance->user,
-                         want.u, want.v, want.front);
+                         want.u, want.v, want.front, want.slack, want.skew);
                 wrong++;
             }
         }
@@ -364,8 +380,8 @@ CASE("ray-tracing.distances") {
         Model one;
         one.primitives = {model.primitives.at(some[i].primitive)};
         const Want it = cast({{.model = &one}}, {matrix_identity_double4x4}, rays[i], {}, nullptr);
-        expect(it.hit && std::fabs(it.distance - some[i].distance) < 1e-3, @"any hit: ray %zu does not meet triangle %u at %g", i, some[i].primitive,
-               some[i].distance);
+        expect(it.unsure || (it.hit && std::fabs(it.distance - some[i].distance) <= it.slack), @"any hit: ray %zu does not meet triangle %u at %g", i,
+               some[i].primitive, some[i].distance);
     }
 }
 
