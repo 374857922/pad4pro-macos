@@ -250,6 +250,14 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 - (nullable dispatch_data_t)airData;                   // its AIR, a file of its own
 @end
 
+@interface _MTLLibrary : NSObject <MTLLibrary>
+- (nullable NSData *)bitcodeData;                      // its AIR module
+@end
+
+@interface MTLDynamicLibraryDescriptorSPI : NSObject
+@property (nonatomic, readonly) _MTLLibrary *library;
+@end
+
 // All that is read of an answer to compileDynamicLibrary.
 typedef struct {
     const void *_Nullable others[3];

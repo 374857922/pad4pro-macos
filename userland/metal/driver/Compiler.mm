@@ -125,13 +125,15 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               completionHandler:handler];
 }
 
-// A dynamic library is linked from its source too, so there is nothing to compile it to. A file still wants something of the driver's.
-- (void)compileDynamicLibraryWithDescriptor:(id)descriptor
+// A dynamic library is linked from its source too, so there is nothing to compile it to. A file wants a part of the driver's still,
+// and takes one of this architecture only as AIR.
+- (void)compileDynamicLibraryWithDescriptor:(MTLDynamicLibraryDescriptorSPI *)descriptor
                   computePipelineDescriptor:(nullable MTLComputePipelineDescriptor *)compute
                                compilerTask:(nullable id)compilerTask
                           completionHandler:(void (^)(const MTLBinaryRequestReply *_Nullable, NSError *_Nullable))handler {
-    static dispatch_data_t nothing = dispatch_data_create("AIR", 4, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    const MTLBinaryRequestReply reply = {.binary = nothing};
+    NSData *air = descriptor.library.bitcodeData;
+    NS_VALID_UNTIL_END_OF_SCOPE dispatch_data_t binary = dispatch_data_create(air.bytes, air.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    const MTLBinaryRequestReply reply = {.binary = binary};
     handler(&reply, nil);
 }
 
