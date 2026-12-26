@@ -83,13 +83,12 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 // ---- Metal's calls
 
-// Metal.framework 27.3.1 (56D19187-A77E-32CF-AE49-AB5C59B1F76E) sets bit 22 of the compile options for compute and tile pipelines
-// when compile-time statistics are enabled (0x1943D20B0, 0x1943D37B4), but not for render pipelines (0x1943CEED4), whose
-// completion block then releases the statistics dictionary before using it. Its render path checks the bit; set it there.
-@interface Adreno830Compiler : MTLCompiler
+// Metal sets this option for compute and tile pipelines when MTL_LOG_COMPILE_STATS is on, but not for render pipelines, whose
+// completion then uses a freed dictionary (27.3.1).
+@interface AdrenoCompiler : MTLCompiler
 @end
 
-@implementation Adreno830Compiler
+@implementation AdrenoCompiler
 
 - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptorInternal:(MTLRenderPipelineDescriptor *)descriptor
                                                                              options:(NSUInteger)options
@@ -115,11 +114,11 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
     if (!plugin || identity.length != CC_SHA256_DIGEST_LENGTH) return nil;
     static constexpr uint32_t chip = shader::chipID;
     dispatch_data_t target = dispatch_data_create(&chip, sizeof chip, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    return [[Adreno830Compiler alloc] initWithTargetData:target
-                                         cacheUUID:static_cast<const uint8_t *>(identity.bytes)
-                                        pluginPath:plugin
-                                            device:self
-                                     compilerFlags:flags];
+    return [[AdrenoCompiler alloc] initWithTargetData:target
+                                            cacheUUID:static_cast<const uint8_t *>(identity.bytes)
+                                           pluginPath:plugin
+                                               device:self
+                                        compilerFlags:flags];
 }
 
 - (int)llvmVersion { return shader::bitcodeVersion; }

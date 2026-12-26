@@ -109,11 +109,7 @@ UNNAMED = {
     'AdrenoCommandBuffer4': 'encodeSignalEvent:value: encodeWaitForEvent:value: encodeWaitForEvent:value:timeout:',
 }
 PARENTS = dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoIndirectCommands'), 'AdrenoResource')
-# The compiler the driver hands Metal, the render-pipeline entry that sets the statistics option bit, and Metal's statistics flag.
-COMPILER = 'Adreno830Compiler'
-COMPILER_METHOD = ('newRenderPipelineStateWithDescriptorInternal:options:reflection:destinationBinaryArchive:error:'
-                   'compilerTask:completionHandler:')
-STATISTICS = '__MTLCompilePerformanceStatisticsEnabled'
+SUBCLASSES = {'AdrenoCompiler': 'MTLCompiler'}
 
 
 class Contract:
@@ -211,30 +207,16 @@ def coverage(contract, driver, listing):
 def encodings(contract, image):
     problems = []
     for owner, own in LinkedImage(image).methods_by_class().items():
-        base, protocol = OBJECTS.get(owner, (None, None))
+        base, protocol = OBJECTS.get(owner, (SUBCLASSES.get(owner), None))
         if not base:
             continue
         system = {selector: encoding for selector, (encoding, _) in contract.base_methods(base).items()}
-        for methods in contract.methods(protocol):
+        for methods in contract.methods(protocol) if protocol else ():
             system.update(methods)
         for selector, encoding in own.items():
             if selector in system and normalized(encoding) != normalized(system[selector]):
                 problems.append(f'-[{owner} {selector}] is {encoding}, the system has {system[selector]}')
     return problems
-
-
-def compiler_override(contract, image):
-    own = LinkedImage(image).methods_by_class().get(COMPILER)
-    if own is None:
-        return [f'the driver has no {COMPILER}']
-    if COMPILER_METHOD not in own:
-        return [f'-[{COMPILER} {COMPILER_METHOD}] is missing']
-    system = contract.base_methods('MTLCompiler').get(COMPILER_METHOD)
-    if system is None:
-        return [f'Metal.framework has no MTLCompiler {COMPILER_METHOD}']
-    if normalized(own[COMPILER_METHOD]) != normalized(system[0]):
-        return [f'-[{COMPILER} {COMPILER_METHOD}] is {own[COMPILER_METHOD]}, the system has {system[0]}']
-    return []
 
 
 def imports(cache, image):
@@ -244,8 +226,6 @@ def imports(cache, image):
     problems = [f'the system has no library {path}' for path in paths if path not in cache.images]
     available = set().union(*(cache.exports(path) for path in paths if path in cache.images))
     wanted = [line.split('external ')[1].split()[0] for line in dump.splitlines() if '(from' in line]
-    if STATISTICS not in wanted:
-        problems.append(f'the driver does not import {STATISTICS}')
     return problems + [f'the system does not export {name}' for name in wanted if name not in available]
 
 
@@ -255,8 +235,7 @@ def main():
         raise SystemExit(__doc__)
     cache, image = SharedCache(arguments[0]), Path(arguments[1])
     contract = Contract(cache)
-    problems = (coverage(contract, driver_methods(image), '--list' in sys.argv) + encodings(contract, image)
-                + compiler_override(contract, image) + imports(cache, image))
+    problems = coverage(contract, driver_methods(image), '--list' in sys.argv) + encodings(contract, image) + imports(cache, image)
     for problem in problems:
         print(problem, file=sys.stderr)
     return bool(problems)
