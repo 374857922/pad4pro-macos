@@ -44,7 +44,7 @@ The Release's prebuilt archives contain no Apple files and were never linked wit
 
 Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
 
-Only the computer route (custom partition sizes, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
+Only the computer route (preset files, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 

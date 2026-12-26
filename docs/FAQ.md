@@ -44,7 +44,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 能。安装在平板上完成，电脑只运行一次 `fastboot boot installer.img`，Windows、macOS 和 Linux 上 Google 的 platform-tools 都可以，之后下载、组装和写盘都由平板自己做，见[安装](INSTALL.md#安装)。平板要连能上网的 Wi‑Fi。
 
-只有电脑路线（自定分区大小、换 macOS 版本并保留数据、源码构建）要 x86_64 Linux，见[构建](BUILD.md)。
+只有电脑路线（预置文件、源码构建）要 x86_64 Linux，见[构建](BUILD.md)。
 
 ## 平板连不上 GitHub 或下载很慢怎么办
 

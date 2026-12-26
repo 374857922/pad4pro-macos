@@ -5,7 +5,7 @@
 
 ## 0.17.0
 
-With this version the GPU computes as well as draws: Metal 4 is supported, PyTorch, MLX and llama.cpp train and run models on it, Safari has WebGPU, and the desktop stays smooth while something large is computed in the background. The pen has pressure and tilt, the keyboard cover goes on typing when it is taken off, and new versions can from now on be installed on the tablet without a computer. Each start is 30 seconds shorter, and a still screen uses less power. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.
+With this version the GPU computes as well as draws: Metal 4 is supported, PyTorch, MLX and llama.cpp train and run models on it, Safari has WebGPU, and the desktop stays smooth while something large is computed in the background. The pen has pressure and tilt, the keyboard cover goes on typing when it is taken off, the installer lets you choose how much storage each system gets, and new versions can from now on be installed on the tablet without a computer. Each start is 30 seconds shorter, and a still screen uses less power. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.
 
 **Graphics and compute**
 
@@ -14,7 +14,8 @@ With this version the GPU computes as well as draws: Metal 4 is supported, PyTor
 - **More exact results**: checked against MLX's own tests, a number of wrong results are fixed, among them convolutions with padding at the edges, `argmin` and `argmax`, and products of complex matrices. The maths functions outside of fast math are as exact as Metal requires.
 - **Long computations no longer hold up other applications**: programs take turns by the GPU time they have used, and one that has just come goes first. While one program computes without a pause, a short job of another used to wait from several hundred milliseconds to more than ten seconds, and now waits about 4 milliseconds. Thanks to @s2198145561-source for tracing it (#686).
 - **WebGPU**: Safari's WebGPU draws and computes on the GPU, render bundles included.
-- **OpenGL applications no longer crash**: applications such as Baidu Netdisk no longer quit when they clear depth or stencil in the middle of drawing. Thanks to @lester2pastm for the report (#723).
+- **OpenGL applications no longer crash**: applications such as Baidu Netdisk no longer quit when they clear depth or stencil in the middle of drawing. Thanks to @lester2pastm for the report and a fix (#723, #740).
+- **The browser's window no longer stays white**: when a web page makes the GPU fail, only that page's picture is affected, and Chrome's own window goes on. Thanks to @stmtc233 for tracing it (#734).
 - **Steam and Blender**: Steam no longer shows white windows, and Blender 5 no longer quits as it starts; the GPU draws both. Thanks to @MOXIAO2233 (#682) and @3292829622 (#676) for the reports.
 
 **Pen, keyboard cover and screen**
@@ -24,10 +25,12 @@ With this version the GPU computes as well as draws: Metal 4 is supported, PyTor
 - **The keyboard cover works off the tablet**: accept the system's connection request once after attaching it, and from then on it goes on typing and pointing over Bluetooth when taken off, and returns to its contacts when attached. While you do not type on it, tapping a text field brings up the on-screen keyboard as usual.
 - **Less power for a still picture**: while nothing on the screen changes, it is refreshed 30 instead of 120 times a second, which saves the tablet about 0.87 W. A touch, a key or a new picture brings back the full rate at once. Thanks to @Ayuilos for showing that this panel supports it (#606).
 - **True Tone**: the screen's white follows the colour of the light around you. It is on by default and can be switched off in System Settings, Displays. Thanks to @stmtc233 for finding the sensor that reports the colour temperature (#597).
+- **No black screen at the lowest brightness**: the left end of the brightness slider is the panel's least brightness and no longer switches the backlight off. Thanks to @MOXIAO2233 (#731).
 - **On-screen keyboard**: it also comes up while a first-generation OnePlus Pencil is connected. Thanks to @Xihe3208 (#669).
 
 **Installing, updating and starting**
 
+- **Choose each system's size when installing**: in a clean installation on the tablet, choose a layout, tap "Adjust sizes" and drag the dividers or enter a number: Android and Ubuntu get what you give them, macOS the rest. Until now only an installation from a computer could change this. Thanks to @yul482358 (#732), @DennisHu-hub (#628) and @owmhbry5 (#149) for asking.
 - **Updating on the tablet**: "Install and update" in the boot menu can now check for a new version, download its installation environment over Wi‑Fi and then update the system from it, without a computer. It takes effect from the next version on. Thanks to @matyle for the design and the implementation (#624, #639).
 - **Each start is 30 seconds shorter**: macOS waited 30 seconds at every start for a system volume this project did not create. An update now adds it; no reinstallation is needed.
 - **Steadier updates**: on a tablet installed from a computer, choosing Update no longer stays at 0 KB/s; thanks to @cyq1017 for tracing and fixing it (#667). Downloads from GitHub use eight connections and no longer take half an hour where a single one is throttled; thanks to @qinzijian0316 for the measurements (#681). Tablets without Android also get the 361 MiB of memory that 0.16.0 freed by an update, which until now took a reinstallation; thanks to @yangjh0127 (#642).
