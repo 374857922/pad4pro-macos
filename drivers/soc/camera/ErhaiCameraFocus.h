@@ -120,14 +120,11 @@ static inline void erhaiFocusHold(ErhaiFocus *f, uint32_t position, float ref)
 static inline uint32_t erhaiFocusPeak(const ErhaiFocus *f, uint32_t best)
 {
   const uint32_t mid = best < 1u ? 1u : best > f->n - 2u ? f->n - 2u : best;
+  const float *s = f->s + mid - 1u;
   float at = (float)best - (float)mid;
-  const float s0 = f->s[mid - 1u], s1 = f->s[mid], s2 = f->s[mid + 1u];
-  if (best == mid && s0 > 0.f && s1 > 0.f && s2 > 0.f) {
-    const float a = logf(s0), b = logf(s1), c = logf(s2), bend = a - 2.f * b + c;
-    if (bend < 0.f && isfinite(bend)) {
-      const float p = 0.5f * (a - c) / bend;
-      if (isfinite(p)) at = p;
-    }
+  if (best == mid && s[0] > 0.f && s[2] > 0.f) {
+    const float a = logf(s[0]), b = logf(s[1]), c = logf(s[2]), bend = a - 2.f * b + c;
+    if (bend < 0.f) at = 0.5f * (a - c) / bend;
   }
   at = at < -1.f ? -1.f : at > 1.f ? 1.f : at;
   return f->first + (uint32_t)(((float)mid + at) * (float)f->step);
