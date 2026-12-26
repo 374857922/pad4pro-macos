@@ -87,15 +87,18 @@ struct Compiled {
             if (s) tu_shader_free(s, compiler.alloc);
     }
     // The accesses to private memory, for want of registers or not, of a compute function that a smaller threadgroup gives more registers.
-    unsigned spills() const {
-        const auto *variant = stages[MESA_SHADER_COMPUTE]->variant;
-        return variant->has_barrier ? variant->info.ldp_count + variant->info.stp_count : 0;
+    unsigned spills() const { return stages[MESA_SHADER_COMPUTE]->variant->has_barrier ? privateAccesses() : 0; }
+    unsigned privateAccesses() const {
+        unsigned sum = 0;
+        for (auto *s : stages)
+            if (s) sum += s->variant->info.ldp_count + s->variant->info.stp_count;
+        return sum;
     }
 };
 
 }  // namespace
 
-void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::CompileKey &key, unsigned maxTotalThreads, shader::CompiledStage &stage, std::vector<uint8_t> &code) {
+unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::CompileKey &key, unsigned maxTotalThreads, shader::CompiledStage &stage, std::vector<uint8_t> &code) {
     auto &compiler = state->compiler;
     nir_shader *nir[MESA_SHADER_STAGES]{};
     tu_shader_key keys[MESA_SHADER_STAGES]{};
@@ -148,8 +151,10 @@ void CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader::Co
                 stage.maxTotalThreads = s->variant->has_barrier ? std::min<unsigned>(most, s->variant->info.max_waves * s->variant->info.subgroup_size) : most;
         }
     }
+    const unsigned accesses = best.failed ? 0 : best.privateAccesses();
     best.free(compiler);
     if (best.failed) throw Refusal("The GPU's compiler does not take this function");
+    return accesses;
 }
 
 }  // namespace compiler
