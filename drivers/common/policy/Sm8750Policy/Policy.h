@@ -36,7 +36,7 @@ enum class Thermal : int8_t { unknown = -1, normal = 0, warm = 1, passive = 2, c
 enum class Key : uint8_t { passThrough, sleep, wakeDisplay };   // the power key's short press
 
 // k27 0062's wake sources (sm8750-sleep-wake).
-constexpr uint32_t kWakePowerKey = 1, kWakeLid = 2, kWakeUsb = 4, kWakeVolumeDown = 8, kWakeKeyboard = 16;
+constexpr uint32_t kWakePowerKey = 1, kWakeLid = 2, kWakeUsb = 4, kWakeVolumeDown = 8, kWakeKeyboard = 16, kWakeTouch = 32;
 
 // IOPMrootDomain::receivePowerNotification messages (IOKit/pwr_mgt/IOPM.h, IOPMPrivate.h; Sm8750Policy.cpp checks the values).
 constexpr uint32_t kSleepNow = 1u << 0, kClamshellClosed = 1u << 4, kDisableClamshell = 1u << 6, kEnableClamshell = 1u << 7,

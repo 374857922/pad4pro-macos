@@ -142,7 +142,7 @@ int main(int argc, char **argv)
             goto done;
         }
     }
-    printf("double-tap wake: %s (display sleep only)\n", readNumber(touch, mode) == 2 ? "software" : readNumber(touch, mode) == 1 ? "hardware" : "off");
+    printf("double-tap wake: %s\n", readNumber(touch, mode) == 2 ? "software" : readNumber(touch, mode) == 1 ? "hardware" : "off");
 #define SHOW(field) do { int64_t n = readNumber(touch, CFSTR(#field)); if (n >= 0) printf("%s: %lld\n", #field, (long long)n); } while (0)
     SHOW(ErhaiDoubleTapLidOpen);
     SHOW(ErhaiDoubleTapArmed);

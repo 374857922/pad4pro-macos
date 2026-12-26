@@ -7,7 +7,7 @@
   // The device name is the device tree's /product product-name (boards/erhai/board.toml).
   device: { symbol: "ipad.landscape" },
   platform: {
-    github: "yzddmr6/onepluspad-2pro-macos",
+    github: "374857922/pad4pro-macos",
     // The installed release's VERSION and NOTICE.
     directory: "/Library/Application Support/onepluspad-2pro-macos",
     // In the repository.

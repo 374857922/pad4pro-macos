@@ -857,5 +857,55 @@ int main()
         assert(rig.trace.reloadResult == ReloadOutcome::NotStarted && rig.trace.phase == SleepPhase::Awake);
     }
 
+    // 18. Dark-wake after s2idle panel reset (forceReload=true, gestureArmFailed=false, displayDark=true):
+    //     reloads firmware once when double-tap enabled & lid open, then arms gesture mode if still dark
+    //     or transitions cleanly to Active without double-reloading if display woke mid-download.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = true;
+        req.systemAsleep = false;
+        req.doubleTapEnabled = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+
+        // Simulate post-s2idle dark wake where DPU reset panel SRAM.
+        m.phase = WakePhase::Asleep;
+        m.forceReload = true;
+        hw.firmwareAlive = false;
+
+        // First pass reloads firmware and yields briefly to re-check fresh display state.
+        assert(m.stepWithGesture(hw, req) == kDrainYieldMs);
+        assert(m.reloads == 1 && !m.forceReload && m.phase == WakePhase::FwCheckOrReload && hw.firmwareAlive);
+
+        // Display still dark -> immediately arms gesture mode without reloading again.
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && m.reloads == 1 && hw.armGestureCalls == 1 && hw.irqArmed);
+
+        // If display turns on right after dark-wake reload (before arming), skips second download via alive check.
+        m.phase = WakePhase::Asleep;
+        m.forceReload = true;
+        hw.firmwareAlive = false;
+        assert(m.stepWithGesture(hw, req) == kDrainYieldMs);
+        assert(m.reloads == 2 && !m.forceReload && m.phase == WakePhase::FwCheckOrReload);
+        req.displayDark = false;
+        assert(m.stepWithGesture(hw, req) == kActiveIdleWaitMs);
+        assert(m.phase == WakePhase::Active && m.reloads == 2 && m.aliveSkips == 1 && hw.irqArmed);
+
+        // When double-tap is OFF or lid is CLOSED on dark wake, never wastes power reloading while dark.
+        m.phase = WakePhase::Asleep;
+        m.forceReload = true;
+        req.displayDark = true;
+        req.doubleTapEnabled = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.reloads == 2 && m.forceReload && m.phase == WakePhase::Asleep);
+
+        req.doubleTapEnabled = true;
+        req.lidOpen = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.reloads == 2 && m.forceReload && m.phase == WakePhase::Asleep);
+    }
+
     return 0;
 }

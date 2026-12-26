@@ -64,6 +64,7 @@
 #endif
 #include <Sm8750Bandwidth.h>
 #include <Sm8750MmVotes.h>
+#include <Sm8750PowerContract.h>
 #include <Sm8750RpmhVote.h>
 
 using namespace sm8750dpu;
@@ -1324,11 +1325,16 @@ void coldInit()
 }
 
 // Sleep entry, both engines stopped (the gate was open for that).
-void coldSleep(unsigned seq)
+// Returns true when panel rails and reset were intentionally kept up for s2idle touch gesture wake.
+bool coldSleep(unsigned seq)
 {
   gColdOff = gColdSleepVote = false;
+  const bool wantKeep = sm8750_s2idle_touch_armed();
   const unsigned depth = __atomic_load_n(&gColdDepth, __ATOMIC_RELAXED);
-  if (!depth) return;
+  if (!depth) {
+    sm8750_s2idle_touch_panel_kept(wantKeep);
+    return wantKeep;
+  }
   const char *why = "";
   if (!cold::capture(gColdIo, depth, *gColdSnap, &why)) {
     const cold::Snapshot &s = *gColdSnap;
@@ -1342,8 +1348,10 @@ void coldSleep(unsigned seq)
       snprintf(tag, sizeof tag, "cold #%u", seq);
       coldCcNote(tag);
     }
-    return;
+    sm8750_s2idle_touch_panel_kept(false);
+    return false;
   }
+  gColdSnap->keepPanelPower = wantKeep;
   const cold::Report off = cold::powerOff(gColdIo, *gColdSnap);
   if (!off.ok) {
     const cold::Report undo = cold::powerOn(gColdIo, *gColdSnap, off.reached);
@@ -1352,22 +1360,26 @@ void coldSleep(unsigned seq)
          (unsigned long long)(undo.us / 1000), undo.ok ? "" : " at ", undo.ok ? "" : undo.failed);
     gColdDepth = 0;
     gColdFailed = true;
-    return;
+    sm8750_s2idle_touch_panel_kept(false);
+    return false;
   }
   gColdOff = true;
+  sm8750_s2idle_touch_panel_kept(wantKeep);
+  const char *const keptTag = wantKeep ? ", panel power kept for touch wake" : "";
   const char *vote = "not asked";
   if (gColdSnap->depth >= cold::kMdssDepth) {
     uint32_t held = 0;
     const int rc = coldMmcx(true, &held);
     gColdSleepVote = rc == Sm8750MmOk;
     vote = rc == Sm8750MmOk ? "0 (held level " : rc == Sm8750MmBusy ? "kept: another client needs it (" : "kept: FAILED (";
-    note("cold #%u: off to depth %u in %llu ms (%u stores, DCS %u, DISPCC PLLs%s%s%s); MMCX sleep vote %s%u)", seq,
+    note("cold #%u: off to depth %u in %llu ms (%u stores, DCS %u, DISPCC PLLs%s%s%s%s); MMCX sleep vote %s%u)", seq,
          gColdSnap->depth, (unsigned long long)(off.us / 1000), off.stores, off.dcsSent, gColdSnap->ccUse & 1u ? " pll0" : "",
-         gColdSnap->ccUse & 2u ? " pll1" : "", gColdSnap->ccUse ? "" : " none", vote, held);
-    return;
+         gColdSnap->ccUse & 2u ? " pll1" : "", gColdSnap->ccUse ? "" : " none", keptTag, vote, held);
+    return wantKeep;
   }
-  note("cold #%u: off to depth %u in %llu ms (%u stores, DCS %u); MMCX %s", seq, gColdSnap->depth,
-       (unsigned long long)(off.us / 1000), off.stores, off.dcsSent, vote);
+  note("cold #%u: off to depth %u in %llu ms (%u stores, DCS %u%s); MMCX %s", seq, gColdSnap->depth,
+       (unsigned long long)(off.us / 1000), off.stores, off.dcsSent, keptTag, vote);
+  return wantKeep;
 }
 
 // A rebuilt link's hosts: TEST_PATTERN_GEN_CTRL as their power-on left it; the boot chain's words outside Linux's that the power-on
@@ -1473,13 +1485,14 @@ void sleepScanoutInit(IOService *dpu)
 // Per platform sleep, captured by the same serial callbacks that own gColdOff.
 // This records completed panel operations, not a measurement of touch supply voltage.
 struct PanelSleepTrace {
-  uint32_t cycle, requested, completed, vote, rebuilt, failed, external;
+  uint32_t cycle, requested, completed, vote, rebuilt, failed, external, panelKept;
 };
 static PanelSleepTrace panelTrace{};
 static uint32_t panelCycle;
 
 void sleepScanoutPreSleep()
 {
+  sm8750_s2idle_touch_panel_kept(false);
   if (!gSleepOn || !gSleepSvc) return;
   const auto pol = readDisplayPolicy();
   panelTrace = {};
@@ -1519,7 +1532,7 @@ void sleepScanoutPreSleep()
   note("sleep scanout: %s (wrote=%#x st=%#x/%#x f=%u/%u)", out.why, out.wroteMask, out.after.st[0], out.after.st[1], out.after.f[0], out.after.f[1]);
   if (out.ok) {
     panelTrace.requested = __atomic_load_n(&gColdDepth, __ATOMIC_RELAXED);
-    coldSleep(gSleepState.seq);
+    panelTrace.panelKept = coldSleep(gSleepState.seq) ? 1u : 0u;
     if (gColdOff && gColdSnap) panelTrace.completed = gColdSnap->depth;
     panelTrace.vote = gColdSleepVote;
   }
@@ -1558,6 +1571,7 @@ void sleepScanoutPostResume()
       gSleepSvc->setProperty("ErhaiSleepPanelResumeBlocked", uint64_t(panelTrace.failed), 32);
       gSleepSvc->setProperty("ErhaiSleepPanelColdDisabledByFailure", uint64_t(gColdFailed), 32);
       gSleepSvc->setProperty("ErhaiSleepPanelExternal", uint64_t(panelTrace.external), 32);
+      gSleepSvc->setProperty("ErhaiSleepPanelPowerKept", uint64_t(panelTrace.panelKept), 32);
       gSleepSvc->setProperty("ErhaiSleepPanelCycle", uint64_t(panelTrace.cycle), 32);
       panelTrace.cycle = 0;
     }

@@ -660,12 +660,49 @@ static void refusals()
   }
 }
 
+static void keepPanelPowerCycle()
+{
+  Model m;
+  Boot b = boot(m);
+  slaveAsLinux(b);
+  Snapshot s;
+  const char *why = "";
+  CHECK(capture(m, kMdssDepth, s, &why));
+  s.keepPanelPower = true;
+  const Report off = powerOff(m, s);
+  CHECK(off.ok && off.reached == kMdssDepth);
+  // Display-off + sleep-in went out and link/MDSS powered down, while vddio/VSP/VSN/reset stayed up.
+  CHECK(m.vddioOn && m.events.empty());
+  for (unsigned g : kPins) CHECK(m.get(pinIo(g)) & kPinOut);
+  CHECK(!m.gdscOn() && !m.pllRuns(0));
+  CHECK(m.dcs[0] == std::vector<Bytes>({{panel::kDcsDisplayOff}, {panel::kDcsSleepIn}}));
+  // Simulate MMCX collapse across s2idle while panel rails stay powered.
+  m.mmcx = false;
+  m.collapseMmcx();
+  m.mmcx = true;
+  m.dcs[0].clear();
+  m.dcs[1].clear();
+  const Report on = powerOn(m, s, kMdssDepth);
+  CHECK(on.ok && m.vddioOn);
+  interruptsOn(m, s);
+  // panelOn skipped vddio/VSP/VSN enable and ran only the 3-step reset pulse (high -> low -> high).
+  CHECK(m.events.size() == 3);
+  if (m.events.size() == 3) {
+    CHECK(m.events[0].what == int(kPanelResetGpio) && m.events[0].on);
+    CHECK(m.events[1].what == int(kPanelResetGpio) && !m.events[1].on);
+    CHECK(m.events[2].what == int(kPanelResetGpio) && m.events[2].on);
+  }
+  CHECK(differences(m, b, true) == 0);
+  noViolations(m);
+}
+
 int main()
 {
   packets();
   guard();
   for (unsigned depth : {kPanel, kLink, kMdssDepth}) cycle(depth);
   cycle(kMdssDepth, kAhbOnPll1);
+  keepPanelPowerCycle();
   slavePll();
   pllFails();
   offFailsUndo();

@@ -51,9 +51,16 @@ void sm8750_sleep_alarm(uint32_t utc);
 // "cancelled": a driver cancelled the suspend).
 int sm8750_s2idle_last_reason(void);
 const char *sm8750_s2idle_reason_name(int reason);
+void sm8750_s2idle_touch_arm(bool ready);
+bool sm8750_s2idle_touch_armed(void);
+void sm8750_s2idle_touch_panel_kept(bool kept);
+void sm8750_s2idle_touch_wake_confirm(bool confirmed);
+bool sm8750_s2idle_touch_wake_confirmed(void);
 }
 
 namespace sm8750power {
+
+constexpr int kWakeTouch = 10;
 
 enum : unsigned long { kOff = 0, kOn = 1, kStateCount = 2 };
 

@@ -137,6 +137,13 @@ class ReadSleepForensicsTest(unittest.TestCase):
         info3 = MOD.decode_sdam2(bytes(cause_only), 0x68, 0x48)
         self.assertEqual((info3["wake_reason_name"], info3["reset_cause"]), ("none", 1))
 
+        # Wake reason 10 = touch (fits in low nibble alongside reset_cause in high nibble).
+        touch = bytearray(0x80)
+        struct.pack_into("<HHHBB", touch, 0x68, 45, 5, 0, 0x20 | 10, 0x10 | 0x01 | 0x02 | 0x08 | 0x20)
+        info_touch = MOD.decode_sdam2(bytes(touch), 0x68, 0x48)
+        self.assertEqual((info_touch["wake_reason"], info_touch["wake_reason_name"], info_touch["reset_cause"]),
+                         (10, "touch", 2))
+
     def test_rejects_short_sdam_image(self) -> None:
         with self.assertRaises(ValueError):
             MOD.decode_sdam2(b"\x00" * 0x6A, 0x68, 0x48)

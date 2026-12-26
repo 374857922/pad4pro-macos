@@ -35,6 +35,14 @@ test_pdc_ranges_and_spicfg(void)
 	assert((arm_g & (SM8750_PDC_GPIO_MASK | SM8750_PDC_GPIO_STS)) == 0u);
 	uint32_t dis_g = sm8750_pdc_irq_cfg_disarm(arm_g, true);
 	assert((dis_g & SM8750_PDC_IRQ_ENABLE) == 0u && (dis_g & SM8750_PDC_GPIO_MASK) != 0u);
+
+	/* Touch GPIO162 -> PDC pin 109 -> GIC SPI INTID 652 (falling edge). */
+	assert(sm8750_pdc_spi_cfg_pos(SM8750_PDC_TOUCH_INTID, &off, &mask));
+	assert(off == 0xF0u + 19u * 4u && mask == (1u << (620u % 32u)));
+	uint32_t arm_touch = sm8750_pdc_irq_cfg_arm(SM8750_PDC_GPIO_MASK | SM8750_PDC_GPIO_STS, SM8750_PDC_EDGE_FALLING, true);
+	assert((arm_touch & SM8750_PDC_TYPE_MASK) == SM8750_PDC_EDGE_FALLING);
+	assert((arm_touch & SM8750_PDC_IRQ_ENABLE) != 0u);
+	assert((arm_touch & (SM8750_PDC_GPIO_MASK | SM8750_PDC_GPIO_STS)) == 0u);
 }
 
 static void
@@ -45,6 +53,13 @@ test_tlmm_wakeup_present_gating(void)
 	assert((with_present & SM8750_TLMM_WAKEUP_ENABLE) != 0u);
 	assert((with_present & SM8750_TLMM_INTR_DET_MASK) == SM8750_TLMM_INTR_DET_RISING);
 	assert((with_present & SM8750_TLMM_INTR_POL_HIGH) != 0u);
+
+	/* Falling-edge touch wakeup arming preserves POL_HIGH and gates WAKEUP_ENABLE on WAKEUP_PRESENT. */
+	uint32_t touch_fall = sm8750_tlmm_intr_cfg_arm(SM8750_TLMM_WAKEUP_PRESENT | SM8750_TLMM_INTR_ENABLE, false);
+	assert((touch_fall & SM8750_TLMM_WAKEUP_ENABLE) != 0u);
+	assert((touch_fall & SM8750_TLMM_INTR_ENABLE) == 0u);
+	assert((touch_fall & SM8750_TLMM_INTR_DET_MASK) == SM8750_TLMM_INTR_DET_FALLING);
+	assert((touch_fall & SM8750_TLMM_INTR_POL_HIGH) != 0u);
 
 	uint32_t without_present = sm8750_tlmm_intr_cfg_arm(0u, true);
 	assert((without_present & SM8750_TLMM_WAKEUP_ENABLE) == 0u);

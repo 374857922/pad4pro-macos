@@ -158,6 +158,32 @@ test_scheduled_wake(void)
 	assert(sm8750_pm_timer(0u, 0u, 1000u) == 0u);
 }
 
+static void
+test_touch_pdc_gate_and_dark_wake(void)
+{
+	struct sm8750_pm_wake b;
+
+	/* Cover open: touch source stays in mask, allowed only when touch armed AND panel power kept. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_POWER | SM8750_SRC_LID | SM8750_SRC_TOUCH, true, true, 0u,
+	    true, 1u, false, 0u, false, 0u);
+	assert((b.src & SM8750_SRC_TOUCH) != 0u && !b.closed);
+	assert(sm8750_pm_wake_touch_allowed(&b, true, true));
+	assert(!sm8750_pm_wake_touch_allowed(&b, false, true));
+	assert(!sm8750_pm_wake_touch_allowed(&b, true, false));
+
+	/* Cover closed: SM8750_SRC_TOUCH stripped at arm time and refused even if drivers report armed. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_POWER | SM8750_SRC_LID | SM8750_SRC_TOUCH, true, true, 0u,
+	    true, 0u, false, 0u, false, 0u);
+	assert((b.src & SM8750_SRC_TOUCH) == 0u && b.closed);
+	assert(!sm8750_pm_wake_touch_allowed(&b, true, true));
+
+	/* Wake promotion: non-touch always promotes full; touch promotes ONLY when confirmed. */
+	assert(sm8750_pm_wake_promotes_full(SM8750_PM_WAKE_POWER_KEY, false));
+	assert(sm8750_pm_wake_promotes_full(SM8750_PM_WAKE_LID, false));
+	assert(!sm8750_pm_wake_promotes_full(SM8750_PM_WAKE_TOUCH, false));
+	assert(sm8750_pm_wake_promotes_full(SM8750_PM_WAKE_TOUCH, true));
+}
+
 int
 main(void)
 {
@@ -167,6 +193,7 @@ main(void)
 	test_usb_power_wake();
 	test_lid_reopen_cancel_and_consume();
 	test_rtc_feed_and_final_wake();
+	test_touch_pdc_gate_and_dark_wake();
 	puts("test_pm_wake_and_cancel: OK");
 	return 0;
 }

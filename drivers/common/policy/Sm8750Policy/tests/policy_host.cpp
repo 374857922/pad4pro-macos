@@ -744,6 +744,11 @@ static void touchWake()
   in.lid = Lid::open;
   Actions ok;
   CHECK(e.touchWake(in, 6000, ok, &why) && str(ok) == "user");
+  // Touch wake bit in sm8750-sleep-wake mask parses cleanly.
+  bool on = false;
+  uint32_t mask = 0;
+  parseSleep("on; state 3, poll 250 ms, wake mask 0x27, max 0 s", &on, &mask);
+  CHECK(on && mask == (kWakePowerKey | kWakeLid | kWakeUsb | kWakeTouch));
   // Observe-only (level 1): refused (never fakes success).
   Config obs = actLid();
   obs.act = false;

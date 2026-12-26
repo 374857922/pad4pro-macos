@@ -181,6 +181,20 @@ struct TouchWakeMachine {
 
         // Display off while system remains awake.
         if (req.displayDark) {
+            if (req.doubleTapEnabled && req.lidOpen && req.irqLive && !gestureArmFailed && forceReload) {
+                // Dark wake after a panel reset cleared TDDI SRAM: reload firmware once so gesture mode
+                // works during dark wake and is ready before the next s2idle PreSleep.
+                ops.maskAndClearIrq();
+                if (ops.reloadFirmware()) {
+                    ++reloads;
+                    forceReload = false;
+                    phase = WakePhase::FwCheckOrReload;
+                    return kDrainYieldMs;
+                }
+                ++reloadFailures;
+                gestureArmFailed = true;
+                return step(ops, true, req.irqLive);
+            }
             const bool canArm = req.doubleTapEnabled && req.lidOpen && req.irqLive && !gestureArmFailed && !forceReload;
             if (!canArm) {
                 if (phase == WakePhase::GestureArmed) {

@@ -370,14 +370,15 @@ bool Sm8750Policy::start(IOService *provider)
   const char *const wakeKey = fWakeMask & kWakePowerKey ? "power key" : "-";
   const char *const wakeLid = fWakeMask & kWakeLid ? ", cover open" : ", NO cover-open wake";
   const char *const wakeKbd = fWakeMask & kWakeKeyboard ? ", keyboard" : "";
+  const char *const wakeTouch = fWakeMask & kWakeTouch ? ", touch" : "";
   switch (sleepFrom) {
     case SleepSource::kernel:
-      note("system sleep: %s, wake mask %#x (%s%s%s); machdep.sm8750_sleep: %.120s", state, fWakeMask, wakeKey, wakeLid, wakeKbd, sleep);
+      note("system sleep: %s, wake mask %#x (%s%s%s%s); machdep.sm8750_sleep: %.120s", state, fWakeMask, wakeKey, wakeLid, wakeKbd, wakeTouch, sleep);
       break;
     case SleepSource::bootArgs:
       // (one console line: at most 255 characters)
-      note("system sleep: %s, wake mask %#x (%s%s%s) from the boot arguments (machdep.sm8750_sleep: error %d, EPERM: its OID lacks "
-           "CTLFLAG_KERN, k27 0062-0064 before 2026-11-12)", state, fWakeMask, wakeKey, wakeLid, wakeKbd, err);
+      note("system sleep: %s, wake mask %#x (%s%s%s%s) from the boot arguments (machdep.sm8750_sleep: error %d, EPERM: its OID lacks "
+           "CTLFLAG_KERN, k27 0062-0064 before 2026-11-12)", state, fWakeMask, wakeKey, wakeLid, wakeKbd, wakeTouch, err);
       break;
     case SleepSource::absent:
       note("system sleep: machdep.sm8750_sleep absent (error %d, ENOENT: a kernel before k27 0062): no sleep, the cover only locks", err);

@@ -296,6 +296,7 @@ struct Snapshot {
   uint32_t gdscr = 0, aon[kCcAonCount] = {}, gccAxi = 0, mdp = 0, vsync = 0, mdpLut = 0;
   uint32_t vbifClkOn = 0, vbif[kVbifWords] = {};
   uint32_t dpu[kDpu.n] = {}, intrEn = 0, intr2En = 0;
+  bool keepPanelPower = false;   // keep panel rails and reset up across s2idle for touch gesture wake
   uint32_t dsiWord(unsigned l, uint32_t off) const { return dsi[l][dsiIndex(off)]; }
 };
 inline uint32_t phyWord(const PhyRegs &p, uint32_t off) { return p.cmn[wordIndex(kPhyCmnWords, off)]; }
@@ -525,13 +526,15 @@ struct Run {
     ms(kPanelSleepInMs);
     at("panel power off");
     r.reached = kPanel;
-    pin(kPanelResetGpio, false);
-    ms(kPanelOffMs[0]);
-    pin(kPanelVsnGpio, false);
-    ms(kPanelOffMs[1]);
-    pin(kPanelVspGpio, false);
-    ms(kPanelOffMs[2]);
-    if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+    if (!s.keepPanelPower) {
+      pin(kPanelResetGpio, false);
+      ms(kPanelOffMs[0]);
+      pin(kPanelVsnGpio, false);
+      ms(kPanelOffMs[1]);
+      pin(kPanelVspGpio, false);
+      ms(kPanelOffMs[2]);
+      if (!io.vddio(false)) return fail("the vddio vote (off) did not complete");
+    }
     return r.ok;
   }
 
@@ -539,12 +542,14 @@ struct Run {
   bool panelOn()
   {
     at("panel power on");
-    if (!io.vddio(true)) return fail("the vddio vote (on) did not complete");
-    ms(kPanelOnMs[0]);
-    pin(kPanelVspGpio, true);
-    ms(kPanelOnMs[1]);
-    pin(kPanelVsnGpio, true);
-    ms(kPanelOnMs[2]);
+    if (!s.keepPanelPower) {
+      if (!io.vddio(true)) return fail("the vddio vote (on) did not complete");
+      ms(kPanelOnMs[0]);
+      pin(kPanelVspGpio, true);
+      ms(kPanelOnMs[1]);
+      pin(kPanelVsnGpio, true);
+      ms(kPanelOnMs[2]);
+    }
     pin(kPanelResetGpio, true);
     ms(kPanelResetMs[0]);
     pin(kPanelResetGpio, false);
