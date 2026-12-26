@@ -100,6 +100,8 @@ struct GpuConnection {
     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
     uint64_t bytes=0;                                  /* of wired buffers */
     GpuConnection *next=nullptr;
+
+    bool revoked() const {return hangs>=MaxHangs && !render_server;}
 };
 
 class GpuDevice final {

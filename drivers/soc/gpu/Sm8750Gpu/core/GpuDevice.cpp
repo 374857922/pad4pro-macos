@@ -269,7 +269,7 @@ void GpuDevice::deleteJob(GpuJob *job) {IOFree(job,GpuJob::bytes(job->ibs,job->s
 IOReturn GpuDevice::resolveLocked(GpuConnection *c,GpuJob *job,const GpuSubmit &request,const uint8_t *at)
 {
     if(lost_)return kIOReturnNotResponding;
-    if(c->hangs>=GpuConnection::MaxHangs && !c->render_server)return kIOReturnNotPermitted;
+    if(c->revoked())return kIOReturnNotPermitted;
     if(c->unfinished==GpuConnection::MaxJobs)return kIOReturnNoResources;
     const GpuHandleEntry *queue=entryLocked(c,request.queue,1u<<GpuHandleEntry::Queue);
     if(c->closed || !queue)return kIOReturnBadArgument;
@@ -342,8 +342,8 @@ GpuJob *GpuDevice::lineUpLocked(GpuJobList &released)
     }
     return marked;
 }
-/* What the connection submitted, on this queue or any, and no ring has runs nothing, waits for nothing and still signals; so does what a
- * recovery takes back from one. */
+/* What the connection submitted, on this queue or any, and no ring has runs nothing and still signals; so does what a recovery takes back
+ * from one. */
 GpuJob *GpuDevice::skipLocked(GpuConnection *c,const GpuTimeline *queue)
 {
     GpuJobList released;
@@ -480,7 +480,9 @@ uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
     GpuJob *marked;
     {
         GpuHeld held(lock_);
-        const GpuJob *culprit=scheduler_.rewind(blame,replayed);
+        GpuScheduler::Replay replay;
+        const GpuJob *culprit=scheduler_.rewind(blame,replay);
+        *replayed=replay.others;
         if(!culprit)return 0;
         GpuConnection *c=culprit->owner;
         const uint64_t now=a830Now();
@@ -488,9 +490,11 @@ uint32_t GpuDevice::rewind(bool blame,uint32_t *replayed)
         c->hung_at=now;++c->hangs;
         /* The rest of its queue may be as bad, and everybody would wait for each of them. The program's other queues go on: a browser draws a
          * page's WebGL on one and its own windows on another. */
-        marked=skipLocked(c,c->hangs<GpuConnection::MaxHangs?culprit->queue:nullptr);
+        const bool all=c->closed || c->revoked();
+        marked=skipLocked(c,all?nullptr:culprit->queue);
+        if(!all)*replayed+=replay.siblings;
         char line[96];
-        snprintf(line,sizeof line,"recovery: skipped the jobs of a queue of %s[%d], %u others run again",c->name,c->pid,*replayed);
+        snprintf(line,sizeof line,"recovery: skipped %s of %s[%d], %u jobs run again",all?"all queues":"one queue",c->name,c->pid,*replayed);
         config_.services.log(line);
     }
     mark(marked);

@@ -28,7 +28,7 @@ unsigned GpuScheduler::ringFor(GpuJob *job) const
             (ring!=FreeRing && moment.timeline->promised[ring]>=moment.value);
     };
     bool all=met({job->queue,job->value-1});
-    for(unsigned i=0;!job->skipped && i<job->waits;++i)all&=met(job->wait()[i]);
+    for(unsigned i=0;i<job->waitCount();++i)all&=met(job->wait()[i]);
     return all?ring:unsigned(NotYet);
 }
 
@@ -176,7 +176,7 @@ bool GpuScheduler::tick()
     return !(*rings_)[current==A830Rings::Desktop].submitFramed(nop,2,&seq);
 }
 
-GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
+GpuJob *GpuScheduler::rewind(bool blame,Replay &replay)
 {
     complete();
     GpuJob *skipped=nullptr,*rest;
@@ -192,11 +192,15 @@ GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
         for(Lane &lane:lanes_) {back.add(lane.running);lane.jobs=0;}
         rest=back.first;
     }
-    uint32_t count=0;
+    replay={};
     if(skipped)for(unsigned i=0;i<skipped->signals;++i)skipped->signal()[i].timeline->forget();
     GpuJob **last=&rest;
     for(GpuJob *job=rest;job;job=job->next) {
-        count+=!skipped || job->queue!=skipped->queue;last=&job->next;
+        if(!job->skipped) {
+            if(!skipped || job->owner!=skipped->owner)++replay.others;
+            else if(job->queue!=skipped->queue)++replay.siblings;
+        }
+        last=&job->next;
         job->queue->forget();
         for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->forget();
     }
@@ -205,6 +209,5 @@ GpuJob *GpuScheduler::rewind(bool blame,uint32_t *replayed)
         if(!pending_.first)pending_.last=last;
         pending_.first=rest;
     }
-    *replayed=count;
     return skipped;
 }
