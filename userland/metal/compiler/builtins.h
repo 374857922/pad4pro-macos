@@ -46,6 +46,9 @@ Value tableSize(const Call &);
 Value tableBuffer(const Call &);
 Value setTableBuffer(const Call &);
 
+// raytracing.cpp
+Value emitRayTracing(const Call &);
+
 // commands.cpp
 Value resetDraw(const Call &);
 Value setCommandVertexBuffer(const Call &);

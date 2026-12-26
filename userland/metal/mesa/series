@@ -39,3 +39,4 @@
 0037-tu-Keep-bytes-of-the-user-in-an-acceleration-structu.patch
 0038-tu-Have-an-instance-s-mask-index-and-SBT-offset-in-3.patch
 0039-vulkan-bvh-Take-positions-in-the-packed-formats-that.patch
+0040-tu-Let-ray-queries-go-through-instances-of-instances.patch

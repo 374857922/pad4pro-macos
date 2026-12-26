@@ -101,7 +101,7 @@ bool Translator::inShader(const llvm::Value *p) {
 nir_variable_mode Translator::mode(const llvm::Value *p) {
     if (auto *d = asDeref(def(p))) return d->modes;
     switch (p->getType()->getPointerAddressSpace()) {
-    case Private: return nir_var_function_temp;
+    case Private: case RayData: return nir_var_function_temp;
     case Threadgroup: return nir_var_mem_shared;
     case Constant: return def(p)->bit_size == 32 ? nir_var_mem_constant : nir_var_mem_global;
     case Device: case Resources: return nir_var_mem_global;

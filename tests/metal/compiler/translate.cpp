@@ -8,8 +8,11 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 
+#include "compiler/nir/nir.h"
 #include "compiler/nir/nir_serialize.h"
 #include "util/blob.h"
+
+bool tu_nir_lower_ray_queries(nir_shader *);
 
 // Returns the NIR's size, or -1 with a sentence in error.
 extern "C" __attribute__((visibility("default"))) int64_t translate(const void *bitcode, size_t size, const void *libraries, size_t libraryBytes, const shader::CompileKey *key, shader::CompiledStage *stage, void *nir, size_t capacity, char error[512]) try {
@@ -29,6 +32,12 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     auto *to = static_cast<uint8_t *>(nir);
     size_t written = 0;
     for (auto *s : result.stages) {
+        nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+        if (s->info.ray_queries) {                     // as tu_shader.cc does
+            nir_opt_ray_queries(s);
+            nir_opt_ray_query_ranges(s);
+            tu_nir_lower_ray_queries(s);
+        }
         blob bytes;
         blob_init(&bytes);
         nir_serialize(&bytes, s, false);

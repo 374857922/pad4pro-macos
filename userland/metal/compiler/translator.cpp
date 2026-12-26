@@ -211,6 +211,26 @@ nir_def *Translator::choose(nir_def *condition, llvm::function_ref<nir_def *()> 
     return nir_load_var(&b, result);
 }
 
+Value Translator::choose(nir_def *condition, llvm::Type *t, llvm::function_ref<Value()> then, const Value &otherwise) {
+    Leaves leaves;
+    unsigned start = 0, end = 0, read = 0;
+    addLeaves(t, false, leaves);
+    put(otherwise, leaves, start);
+    when(condition, [&] { put(then(), leaves, end); });
+    return take(t, leaves, read);
+}
+
+void Translator::repeatWhile(llvm::function_ref<nir_def *()> condition, llvm::function_ref<void()> body) {
+    nir_block *again = block(), *chosen = block(), *after = block();
+    nir_goto(&b, again);
+    b.cursor = nir_after_block(again);
+    nir_goto_if(&b, chosen, condition(), after);
+    b.cursor = nir_after_block(chosen);
+    body();
+    nir_goto(&b, again);
+    b.cursor = nir_after_block(after);
+}
+
 void Translator::addLeaves(llvm::Type *t, bool inShader, Leaves &leaves) {
     if (t->isAggregateType()) {
         for (unsigned i = 0, n = memberCount(t); i < n; ++i) addLeaves(memberType(t, i), false, leaves);
@@ -519,6 +539,7 @@ void Translator::finish() {
     if (entry.stage == shader::Stage::Vertex) NIR_PASS(_, shader, nir_propagate_invariant, false);
     if (entry.stage == shader::Stage::Compute && key.takesCommands) readCommandGrids();
     lowerMemory();
+    if (rayQueries) placeRayQueries(shader, impl, rayQueries, rayLevels);
     NIR_PASS(_, shader, nir_opt_dce);
     nir_foreach_block(block, impl) nir_foreach_instr(i, block)
         if (i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_image_deref_input_attachment_load)

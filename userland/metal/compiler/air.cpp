@@ -4,6 +4,7 @@
 #include <llvm/ADT/APFloat.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
+#include <map>
 
 namespace compiler {
 namespace {
@@ -154,6 +155,22 @@ std::string Item::name() const {
     return (given.empty() ? kind() : given).str();
 }
 
+// A function as the module's metadata lists it: itself, what it returns and what it is given.
+static llvm::Function *definedBy(const llvm::MDNode *node) {
+    auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(node, 0));
+    auto *function = value ? llvm::dyn_cast<llvm::Function>(value->getValue()) : nullptr;
+    return function && !function->isDeclaration() ? function : nullptr;
+}
+static void readInterface(const llvm::MDNode *node, llvm::Function *function, std::vector<std::optional<Item>> &outputs, std::vector<Input> &inputs) {
+    for (auto &operand : nodeOf(operandOf(node, 1))->operands()) outputs.push_back(item(nodeOf(operand), 0));
+    for (auto &operand : nodeOf(operandOf(node, 2))->operands()) {
+        auto *input = nodeOf(operand);
+        unsigned index = integerOf(operandOf(input, 0)).value_or(~0u);
+        if (index >= function->arg_size()) throw Refusal("The metadata of the function " + function->getName().str() + " does not match its parameters");
+        if (auto present = item(input, 1)) inputs.emplace_back(*present, function->getArg(index));
+    }
+}
+
 EntryPoint readEntryPoint(llvm::Module &module) {
     EntryPoint entry;
     const llvm::MDNode *found = nullptr;
@@ -166,17 +183,9 @@ EntryPoint readEntryPoint(llvm::Module &module) {
             entry.stage = stage;
         }
     if (!found) throw Refusal("The module has no vertex, fragment or kernel function");
-    auto *function = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(found, 0));
-    entry.function = function ? llvm::dyn_cast<llvm::Function>(function->getValue()) : nullptr;
-    if (!entry.function || entry.function->isDeclaration()) throw Refusal("The entry point has no body");
-
-    for (auto &operand : nodeOf(operandOf(found, 1))->operands()) entry.outputs.push_back(item(nodeOf(operand), 0));
-    for (auto &operand : nodeOf(operandOf(found, 2))->operands()) {
-        auto *node = nodeOf(operand);
-        unsigned index = integerOf(operandOf(node, 0)).value_or(~0u);
-        if (index >= entry.function->arg_size()) throw Refusal("The entry point's metadata does not match its parameters");
-        if (auto input = item(node, 1)) entry.inputs.emplace_back(*input, entry.function->getArg(index));
-    }
+    entry.function = definedBy(found);
+    if (!entry.function) throw Refusal("The entry point has no body");
+    readInterface(found, entry.function, entry.outputs, entry.inputs);
     for (unsigned i = 3; i < found->getNumOperands(); ++i) readAttribute(entry, found->getOperand(i));
     if (auto *states = module.getNamedMetadata("air.sampler_states"))
         for (auto *node : states->operands())
@@ -187,12 +196,24 @@ EntryPoint readEntryPoint(llvm::Module &module) {
             if (auto *function = llvm::dyn_cast<llvm::Function>(llvm::cast<llvm::Constant>(item)->getAggregateElement(1)->stripPointerCasts())) entry.constructors.push_back(function);
     if (auto *visible = module.getNamedMetadata("air.visible"))
         for (auto *node : visible->operands())
-            if (auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(operandOf(node, 0)))
-                if (auto *function = llvm::dyn_cast<llvm::Function>(value->getValue()); function && !function->isDeclaration()) entry.linked.push_back(function);
+            if (auto *function = definedBy(node)) entry.linked.push_back(function);
+    if (auto *list = module.getNamedMetadata("air.intersection"))
+        for (auto *node : list->operands()) {
+            auto *function = definedBy(node);
+            auto is = [&](llvm::StringRef what) { return llvm::any_of(node->operands(), [&](auto &operand) { return keyOf(operand) == what; }); };
+            if (!function || is("curve")) continue;    // no structure holds curves
+            auto &f = entry.intersections.emplace_back(function, is("bounding_box"));
+            readInterface(node, function, f.outputs, f.inputs);
+        }
+    std::map<uint32_t, const llvm::Function *> named;
+    auto name = [&](const llvm::Function *function) {
+        if (auto [other, isNew] = named.try_emplace(handleOf(*function), function); !isNew)
+            throw Refusal("The linked functions " + other->second->getName().str() + " and " + function->getName().str() + " have the same handle");
+    };
+    for (auto *f : entry.linked) name(f);
+    for (auto &f : entry.intersections) name(f.function);
     llvm::sort(entry.linked, [](auto *x, auto *y) { return handleOf(*x) < handleOf(*y); });
-    for (size_t i = 1; i < entry.linked.size(); ++i)
-        if (handleOf(*entry.linked[i - 1]) == handleOf(*entry.linked[i]))
-            throw Refusal("The linked functions " + entry.linked[i - 1]->getName().str() + " and " + entry.linked[i]->getName().str() + " have the same handle");
+    llvm::sort(entry.intersections, [](auto &x, auto &y) { return handleOf(*x.function) < handleOf(*y.function); });
     return entry;
 }
 

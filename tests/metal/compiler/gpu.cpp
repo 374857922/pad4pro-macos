@@ -194,6 +194,10 @@ bool exchangeInMemory(nir_builder *b, nir_intrinsic_instr *op, void *data) {
     return true;
 }
 
+}  // namespace
+bool intersectInSoftware(nir_builder *, nir_intrinsic_instr *, void *);        // rays.cpp
+namespace {
+
 nir_shader *loadOne(const void *bytes, size_t size, unsigned simdgroup) {
     static const nir_shader_compiler_options options{};
     blob_reader reader;
@@ -204,6 +208,7 @@ nir_shader *loadOne(const void *bytes, size_t size, unsigned simdgroup) {
     nir_lower_explicit_io(nir, nir_var_mem_global, nir_address_format_64bit_global_32bit_offset);
     Heap heap;
     nir_shader_instructions_pass(nir, useSets, nir_metadata_control_flow, &heap);
+    nir_shader_intrinsics_pass(nir, intersectInSoftware, nir_metadata_control_flow, nullptr);
     nir_shader_alu_pass(nir, useCommonOperations, nir_metadata_control_flow, nullptr);
     nir_shader_intrinsics_pass(nir, widenOutput, nir_metadata_control_flow, nullptr);
     nir_foreach_variable_with_modes(v, nir, nir_var_image)

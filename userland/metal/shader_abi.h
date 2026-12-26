@@ -184,6 +184,16 @@ struct FunctionTable {
     uint64_t count;
 };
 
+// An acceleration structure of primitives has one of these for each geometry at its address + geometryRecords. The data of primitive n is
+// n * dataStride past the address + dataOffset, and there is none if dataOffset is zero.
+constexpr uint32_t geometryRecords = 128;              // where Turnip leaves room for its user
+struct GeometryRecord {
+    uint64_t dataOffset;
+    uint32_t dataStride;
+    uint32_t functionOffset;       // what the geometry adds to the index of its intersection function
+};
+static_assert(sizeof(GeometryRecord) == 16);
+
 // A sampler from either source, MTLSamplerDescriptor or a constexpr in the shader.
 struct SamplerState {
     uint8_t minFilter, magFilter;                      // VkFilter, or filterCubic

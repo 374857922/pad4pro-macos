@@ -46,6 +46,14 @@ struct Input : Item {
     llvm::Argument *argument;
 };
 
+// What a ray asks about a primitive that it meets. The primitive is a triangle or a box.
+struct IntersectionFunction {
+    const llvm::Function *function;
+    bool ofBoxes;
+    std::vector<Input> inputs;
+    std::vector<std::optional<Item>> outputs;
+};
+
 struct EntryPoint {
     shader::Stage stage;
     llvm::Function *function;
@@ -58,6 +66,7 @@ struct EntryPoint {
     unsigned patchVertices = 0;                        // post-tessellation vertex functions: 3 or 4, of the domain
     std::vector<const llvm::Function *> constructors;  // compute the program-scope constants that nothing folded
     std::vector<const llvm::Function *> linked;        // visible functions, by handleOf
+    std::vector<IntersectionFunction> intersections;   // by handleOf too
 };
 
 // LIBRARIES as they follow a shader::CompileKey. What a function takes from them is in the module.

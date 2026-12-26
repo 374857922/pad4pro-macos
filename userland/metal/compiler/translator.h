@@ -35,7 +35,7 @@ inline bool isMatrix(const llvm::Type *t) {
     return lane && (lane->isFloatTy() || lane->isHalfTy() || lane->isBFloatTy() || lane->isIntegerTy(1));
 }
 
-enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, Resources = 8 };
+enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, RayData = 5, Resources = 8 };
 
 // An integer that is known, though the front end left it to functions without arguments.
 std::optional<uint64_t> constantOf(const llvm::Value *);
@@ -51,6 +51,8 @@ nir_def *loadInstance(nir_builder *, nir_def *base);   // Metal's instance_id, w
 // and the instance it belongs to at patchLocation.
 std::vector<nir_shader *> patchStages(const shader::Tessellation &, const shader::Arguments &, const nir_shader_compiler_options *);
 constexpr unsigned patchLocation = VARYING_SLOT_PATCH0;
+
+void placeRayQueries(nir_shader *, nir_function_impl *, unsigned count, unsigned levels);
 
 struct Translation {
     std::vector<nir_shader *> stages;                  // the caller frees them with ralloc_free
@@ -98,7 +100,13 @@ public:
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
     void when(nir_def *condition, llvm::function_ref<void()> then);
     void repeat(nir_def *count, llvm::function_ref<void(nir_def *)>);
+    void repeatWhile(llvm::function_ref<nir_def *()> condition, llvm::function_ref<void()> body);
+    Value choose(nir_def *condition, llvm::Type *, llvm::function_ref<Value()> then, const Value &otherwise);
     nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
+
+    unsigned newRayQuery(unsigned levels) { rayLevels = std::max(rayLevels, levels); return ++rayQueries; }      // its number, see raytracing.cpp
+
+    Value call(const llvm::Function &, std::vector<Value> arguments);
 
     // calls.cpp
     // Emits then for each of functions, sorted by handleOf, where it is the one that handle names. The handle has to be one of theirs.
@@ -111,7 +119,6 @@ private:
     // translator.cpp
     Value filled(llvm::Type *, bool zero);
     Value constant(const llvm::Constant *);
-    Value call(const llvm::Function &, std::vector<Value> arguments);
     Value invoke(const llvm::CallInst &);
     Value instruction(const llvm::Instruction &);
     Value emit(const llvm::Instruction &);
@@ -165,6 +172,8 @@ private:
     Frame *frame = nullptr;
     std::vector<const llvm::Function *> calls;         // the functions being inlined
     unsigned throughTables = 0, inlinedForTables = 0;  // calls: how many of them are, and how many ever were
+
+    unsigned rayQueries = 0, rayLevels = 0;            // of instances that one goes through
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
     unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
     bool addressesInTables = false;
