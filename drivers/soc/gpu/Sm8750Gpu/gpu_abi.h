@@ -50,7 +50,7 @@ struct GpuInfo {
     uint64_t page;                                   /* GpuPage in the caller's address space */
     uint64_t gmem_base, uche_trap_base;
     uint32_t gmem_bytes, highest_bank_bit;
-    uint32_t ubwc_swizzle, ubwc_version, macrotile_mode, zero;
+    uint32_t ubwc_swizzle, ubwc_version, macrotile_mode, cores;      /* cores: shader processors */
     uint64_t max_bo_bytes, budget_bytes;             /* budget: recommendedMaxWorkingSetSize */
 };
 enum {

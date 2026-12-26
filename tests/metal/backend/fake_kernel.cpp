@@ -212,7 +212,7 @@ static kern_return_t call(uint32_t method, const char *in, size_t inBytes, void 
     case GpuMethodInfo:
         *static_cast<GpuInfo *>(out) = {.chip_id = 0x44050001, .flags = GpuInfoCached | GpuInfoRayTracing, .page = reinterpret_cast<uint64_t>(&page),
                                         .gmem_base = 0x4000000, .uche_trap_base = 0x1fffffffff000, .gmem_bytes = 0xc00000,
-                                        .highest_bank_bit = 16, .ubwc_swizzle = 6, .ubwc_version = 5, .macrotile_mode = 1,
+                                        .highest_bank_bit = 16, .ubwc_swizzle = 6, .ubwc_version = 5, .macrotile_mode = 1, .cores = 6,
                                         .max_bo_bytes = 1ull << 32, .budget_bytes = 8ull << 30};
         return KERN_SUCCESS;
     case GpuMethodBoCreate:

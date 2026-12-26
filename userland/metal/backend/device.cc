@@ -69,6 +69,7 @@ static State *make(io_service_t accelerator) {
     d->limits = {
         .workingSetBytes = info.budget_bytes,
         .maxBufferBytes = std::min(info.max_bo_bytes, uint64_t(1) << 32),   // shaders add 32-bit offsets
+        .cores = info.cores,
         .linearTextureAlignment = 64,                  // fdl6_layout_image, explicit_layout
         .cachedMemory = bool(info.flags & GpuInfoCached),
         .rayTracing = tu_physical_device_from_handle(d->physical)->vk.supported_extensions.KHR_acceleration_structure,

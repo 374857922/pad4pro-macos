@@ -13,6 +13,7 @@ namespace adreno {
 
 struct Limits {
     uint64_t workingSetBytes, maxBufferBytes;
+    uint32_t cores;
     uint32_t linearTextureAlignment;                   // bytes, of address and row
     bool cachedMemory;                                 // Storage::Cached exists
     bool rayTracing;                                   // the intersection unit is there: structures may be built, shaders may ask for rays

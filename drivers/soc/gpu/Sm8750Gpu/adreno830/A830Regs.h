@@ -422,6 +422,7 @@
 #define A830_HIGHEST_BANK_BIT           16u
 #define A830_MIN_ACCESS_LENGTH          32u            /* 所以 min_acc_len_64b = 0 */
 #define A830_UBWC_SWIZZLE               6u             /* 二级、三级 swizzle 都开（bit1|bit2） */
+#define A830_SHADER_PROCESSORS          6u             /* Mesa freedreno_devices.py: num_ccu */
 #define A830_UBWC_MACROTILE_MODE        1u
 #define A830_UBWC_HBB                   (A830_HIGHEST_BANK_BIT - 13u)   /* 3 */
 #define A830_UBWC_HBB_LO                (A830_UBWC_HBB & 3u)

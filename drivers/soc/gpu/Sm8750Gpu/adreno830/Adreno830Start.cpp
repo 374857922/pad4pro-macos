@@ -1784,7 +1784,7 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
     if(d->fuses&A8XX_CX_MISC_SW_FUSE_RAYTRACING)info.flags|=GpuInfoRayTracing;
     info.gmem_base=A830_GMEM_BASE;info.gmem_bytes=A830_GMEM_BYTES;info.uche_trap_base=A830_UCHE_TRAP_ADDR;
     info.highest_bank_bit=b->highest_bank_bit;info.ubwc_swizzle=A830_UBWC_SWIZZLE;info.ubwc_version=b->ubwc_mode;
-    info.macrotile_mode=A830_UBWC_MACROTILE_MODE;
+    info.macrotile_mode=A830_UBWC_MACROTILE_MODE;info.cores=A830_SHADER_PROCESSORS;
     info.max_bo_bytes=GpuMemoryMaxBytes;info.budget_bytes=d->budget_bytes=uint64_t(b->memory_mib)<<20;
     d->gpu_context.setPower({nullptr,gpuAwake,gpuAwakeEnd,gpuStill});
     GpuDeviceConfig config{};
