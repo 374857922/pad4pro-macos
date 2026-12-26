@@ -58,8 +58,8 @@ public:
         return false;
     }
     /* About once a second, the GPU held awake. A job that has had it to itself since the last time is asked to make room for an empty one,
-     * for what cannot do that is hung. False: a ring takes nothing more, or stands in the job of a program that is gone, and only a
-     * recovery ends that. */
+     * for what cannot do that is hung. False: only a recovery helps. A ring takes nothing more, or all that is left is a job of a program that
+     * is gone, which may never end; nothing is placed until then, for a recovery runs whatever else is on the rings from its beginning. */
     bool tick();
     GpuJob *takeDone();
     /* False when the timeline has moved on since. */

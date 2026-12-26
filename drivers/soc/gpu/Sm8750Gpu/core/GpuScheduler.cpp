@@ -158,19 +158,19 @@ bool GpuScheduler::tick()
 {
     if(halted_)return true;
     const unsigned current=rings_->current();
-    bool alone=true,gone=false;
     {
         GpuHeld held(completion_);
+        bool alone=true;
         for(unsigned ring=0;ring<A830Rings::Count;++ring) {
             Lane &lane=lanes_[ring];
             const GpuJob *const job=lane.running.first;
-            const bool still=job && job->seq==lane.ticked;
-            gone|=still && job->skipped;
-            alone&=ring==current?still:!job;
+            alone&=ring==current?job && job->seq==lane.ticked:!job;
             lane.ticked=job?job->seq:0;
         }
+        if(!alone)return true;
+        halted_=lanes_[current].running.first->skipped;
     }
-    if(gone || !alone)return !gone;
+    if(halted_)return false;
     uint32_t nop[2]={},seq;
     AdrenoPM4Type7(A8XX_PM4_CP_NOP,1,nop);
     return !(*rings_)[current==A830Rings::Desktop].submitFramed(nop,2,&seq);

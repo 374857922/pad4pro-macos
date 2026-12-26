@@ -879,22 +879,28 @@ static void endless()
     rig.recover(true);
     CHECK(server.slot(sq.fault_slot)==1);
 
-    /* Nobody waits for the job of a program that is gone, and nothing but a recovery ends it. */
+    /* Nobody waits for the job of a program that is gone, and nothing but a recovery ends it. That comes when no other program's job is
+     * half done, for it would run that again from its beginning. */
     rig.hang_at=0;
     rig.lasts[4]=UINT64_MAX;
+    rig.lasts[5]=60000000;
     rig.ran.clear();
     b.submit(bq.handle,{{b.ib(4)}});
     a.submit(aq.handle,{{a.ib(5)}});
-    rig.work(60000000);
-    CHECK(rig.ran==Tags{5} && rig.onRing()==1);
+    rig.work(20000000);
+    CHECK(rig.onRing()==2);
     b.quit();
-    ticks(1);
-    CHECK(!rig.ring_failures);
-    ticks(1);
+    ticks(3);
+    CHECK(!rig.ring_failures && rig.onRing()==2);
+    rig.work(400000000);
+    CHECK(rig.ran==Tags{5} && rig.onRing()==1);
+    ticks(2);
     CHECK(rig.ring_failures==1);
+    a.submit(aq.handle,{{a.ib(6)}});
+    CHECK(rig.onRing()==1);
     rig.recover(false);
     rig.run();
-    CHECK(rig.ran==Tags{5} && !rig.onRing());
+    CHECK((rig.ran==Tags{5,6}) && a.slot(aq.fault_slot)==2 && !rig.onRing());
 }
 
 /* The GPU is lost while the kernel waits for a write that is no longer its surface's newest. */
