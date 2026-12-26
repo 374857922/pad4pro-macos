@@ -5,6 +5,7 @@
 #import <IOKit/IOKitLib.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
+#include <memory>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -283,6 +284,8 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @property (nonatomic, readonly) id<MTLLibrary> library;
 @end
 
+struct MultiLevelBinaryCache;
+
 @interface MTLCompiler : NSObject
 - (nullable instancetype)initWithTargetData:(dispatch_data_t)targetData
                                   cacheUUID:(const uint8_t *)cacheUUID
@@ -309,12 +312,12 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
                                                                                  error:(NSError **)error
                                                                           compilerTask:(nullable id)compilerTask
                                                                      completionHandler:(nullable MTLNewComputePipelineStateWithReflectionCompletionHandler)handler;
-// The parts of a compiled function by their type, those of them that a cache had, and the key of each. The cache is a std::shared_ptr.
+// The parts of a compiled function by their type, those of them that a cache had, and the key of each.
 - (void)cacheLegacyCompilerData:(const void *)parts
                      cachedData:(nullable const void *)cached
                         hashMap:(const void *)keys
                     libraryData:(const void *)library
-                  functionCache:(const void *)cache;
+                  functionCache:(std::shared_ptr<MultiLevelBinaryCache>)cache;
 @end
 
 // ---- argument buffers

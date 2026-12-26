@@ -153,8 +153,8 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                      cachedData:(nullable const void *)cached
                         hashMap:(const void *)keys
                     libraryData:(const void *)library
-                  functionCache:(const void *)cache {
-    [super cacheLegacyCompilerData:parts cachedData:nil hashMap:keys libraryData:library functionCache:cache];
+                  functionCache:(std::shared_ptr<MultiLevelBinaryCache>)cache {
+    [super cacheLegacyCompilerData:parts cachedData:nil hashMap:keys libraryData:library functionCache:std::move(cache)];
 }
 
 @end
