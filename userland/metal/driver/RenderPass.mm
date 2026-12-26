@@ -140,6 +140,9 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     _height = uint32_t(descriptor.renderTargetHeight ? std::min(height, descriptor.renderTargetHeight) : height);
     _layers = uint32_t(std::max<NSUInteger>(descriptor.renderTargetArrayLength, 1));
     _samples = VkSampleCountFlagBits(std::max<NSUInteger>(attached ? samples : descriptor.defaultRasterSampleCount, 1));
+    const NSUInteger positions = [descriptor getSamplePositions:_positions count:std::size(_positions)];
+    if (positions && positions != _samples) return [NSString stringWithFormat:@"%lu positions for %u samples", positions, _samples];
+    _hasPositions = positions;
     _visibility = (AdrenoBuffer *)descriptor.visibilityResultBuffer;
     _accumulates = descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate;
     return nil;
@@ -157,7 +160,20 @@ VkCommandBuffer RenderPass::beginPart(adreno::Device *gpu) const {
         .rasterizationSamples = _samples,
     };
     const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &rendering};
-    return adreno::begin(gpu, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance);
+    VkCommandBuffer commands = adreno::begin(gpu, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance);
+    vkCmdSetSampleLocationsEnableEXT(commands, _hasPositions);
+    if (!_hasPositions) return commands;
+    VkSampleLocationEXT locations[8];
+    std::ranges::transform(_positions, locations, [](MTLSamplePosition one) { return VkSampleLocationEXT{one.x, one.y}; });
+    const VkSampleLocationsInfoEXT places = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT,
+        .sampleLocationsPerPixel = _samples,
+        .sampleLocationGridSize = {1, 1},
+        .sampleLocationsCount = _samples,
+        .pSampleLocations = locations,
+    };
+    vkCmdSetSampleLocationsEXT(commands, &places);
+    return commands;
 }
 
 void RenderPass::setStoreAction(MTLStoreAction action, unsigned color) { _color[color].store = action; }

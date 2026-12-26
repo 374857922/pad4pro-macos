@@ -356,17 +356,35 @@ fragment Out f(Vertex in [[stage_in]], constant uint &sample [[buffer(0)]]) {
 
 CASE("msaa.positions-of-the-program") {
     if (!device.programmableSamplePositionsSupported) refused(@"programmableSamplePositionsSupported is NO");
-    // On a grid of sixteenths, where every GPU can put a sample.
-    std::vector<MTLSamplePosition> places = {MTLSamplePositionMake(0.0625, 0.0625), MTLSamplePositionMake(0.9375, 0.125),
-                                             MTLSamplePositionMake(0.25, 0.875), MTLSamplePositionMake(0.8125, 0.6875)};
-    id<MTLRenderPipelineState> state = sampling(drawShape, 4);
-    id<MTLTexture> image = multisampled(32, 32, 4);
-    MTLRenderPassDescriptor *pass = passTo(image);
-    [pass setSamplePositions:places.data() count:4];
-    render(pass, ^(id<MTLRenderCommandEncoder> encoder) { drawTriangle(encoder, state); });
-    std::vector<Color> stored = samplesOf(image);
-    int wrong = 0;
-    for (size_t i = 0; i < stored.size(); i++)
-        wrong += stored[i][0] != float(covers(shape, {double(i / 4 % 32) + places[i % 4].x, double(i / 4 / 32) + places[i % 4].y}));
-    expect(!wrong, @"%d of %zu samples are not where they were put", wrong, stored.size());
+    // On a grid of sixteenths, where every GPU can put a sample; and at their usual places again in the pass that follows.
+    std::vector<NSUInteger> counts = sampleCounts();
+    counts.insert(counts.begin(), 1);
+    for (NSUInteger samples : counts) {
+        std::vector<MTLSamplePosition> places;
+        for (NSUInteger i = 0; i < samples; i++) places.push_back(MTLSamplePositionMake(float((i * 5 + 1) % 16) / 16, float((i * 11 + 2) % 16) / 16));
+        id<MTLRenderPipelineState> state = sampling(drawShape, samples);
+        std::vector<id<MTLTexture>> images;
+        for (int i = 0; i < 2; i++) images.push_back(samples > 1 ? multisampled(32, 32, samples) : target(32, 32, MTLPixelFormatRGBA16Float));
+        submit(^(id<MTLCommandBuffer> commands) {
+            for (size_t usual = 0; usual < 2; usual++) {
+                MTLRenderPassDescriptor *pass = passTo(images[usual]);
+                if (!usual) [pass setSamplePositions:places.data() count:samples];
+                id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+                drawTriangle(encoder, state);
+                [encoder endEncoding];
+            }
+        });
+        for (size_t usual = 0; usual < 2; usual++) {
+            const std::vector<Color> stored = samples > 1 ? samplesOf(images[usual]) : colors(images[usual]);
+            if (usual) places = positions(samples);
+            int wrong = 0;
+            for (size_t i = 0; i < stored.size(); i++) {
+                const MTLSamplePosition place = places[i % samples];
+                const size_t pixel = i / samples;
+                wrong += stored[i][0] != float(covers(shape, {double(pixel % 32) + place.x, double(pixel / 32) + place.y}));
+            }
+            expect(!wrong, @"%lux: %d of %zu samples are not where %@", samples, wrong, stored.size(),
+                   usual ? @"they usually are, after a pass that put them elsewhere" : @"the pass put them");
+        }
+    }
 }

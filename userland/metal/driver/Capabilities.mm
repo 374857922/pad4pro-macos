@@ -44,7 +44,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxFunctionConstantIndices = 65536, .maxComputeThreadgroupMemoryAlignmentBytes = 16, .maxInterpolatedComponents = 124,
         .maxTessellationFactor = 64,
         .maxIndirectBuffers = 500000, .maxIndirectTextures = 500000, .maxIndirectSamplers = 500000, .maxIndirectSamplersPerDevice = 2048,
-        .maxFenceInstances = 32768, .maxViewportCount = 16,
+        .maxFenceInstances = 32768, .maxViewportCount = 16, .maxCustomSamplePositions = 8,
         .maxVertexAmplificationFactor = 1, .maxVertexAmplificationCount = 1,
         .maxTextureBufferWidth = 1 << 27, .maxComputeAttributes = 31,
         .maxConstantBufferArguments = 31,
@@ -85,7 +85,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)point { return point == MTLCounterSamplingPointAtStageBoundary; }
 - (NSArray<id<MTLCounterSet>> *)counterSets { return counterSets(); }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
-- (BOOL)areProgrammableSamplePositionsSupported { return NO; }
+- (BOOL)areProgrammableSamplePositionsSupported { return YES; }
 
 // Reading the attachment a fragment is drawn over, which the general pipelines of the compositor are written with.
 - (BOOL)isFramebufferReadSupported { return YES; }
