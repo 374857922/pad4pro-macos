@@ -113,6 +113,7 @@ Known limitations:
 - The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
+- Bun is incompatible with 4 KB memory pages: SM8750 hardware supports only 4 KB pages (versus 16 KB on Apple silicon Macs), so Bun-based applications (such as `omp`) do not run properly; because x86 apps are not supported, the x86_64 build of Bun also fails with `Bad CPU type in executable`.
 
 ## Do AirDrop and Handoff work while signed in to an Apple Account
 

@@ -113,6 +113,7 @@ fastboot reboot
 - 8 GB 内存的版本不支持。
 - 没有 Ubuntu 的多系统布局，装好后不能改启动菜单的默认系统和倒计时，见[启动菜单](INSTALL.md#启动菜单)。
 - 应用不能创建每次使用都要确认密码或生物识别的 `SecureEnclave` 密钥，创建时会报错；不带这类条件的可以创建，由软件保护，见[安全说明](../SECURITY.md)。
+- Bun 与 4 KB 内存页不兼容：SM8750 硬件只支持 4 KB 页（Apple Silicon Mac 为 16 KB），基于 Bun 的应用（例如 `omp`）无法正常运行；由于不支持 x86 应用，x86_64 版 Bun 也会报 `Bad CPU type in executable`。
 
 ## 登录了 Apple 账户，隔空投送和“接力”能用吗
 
