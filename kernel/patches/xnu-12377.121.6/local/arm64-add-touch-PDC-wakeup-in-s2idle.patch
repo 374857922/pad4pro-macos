@@ -172,13 +172,18 @@ diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
  	sm8750_pdc_base = (volatile uint8_t *)ml_io_map(SM8750_PDC_BASE_PA, SM8750_PDC_SIZE);
  	sm8750_pdc_spicfg = (volatile uint32_t *)ml_io_map(SM8750_PDC_SPI_CFG_PAGE_PA, 0x1000);
  	sm8750_spmi_intr = (volatile uint32_t *)ml_io_map(SM8750_SPMI_INTR_PA, 0x1000);
-@@ -2013,16 +2061,20 @@ sm8750_sleep_hw_setup(void)
+@@ -2013,16 +2061,25 @@ sm8750_sleep_hw_setup(void)
  		if (sm8750_spmi_intr != NULL && sm8750_pdc_pin_to_intid(SM8750_PDC_SPMI_PIN) == SM8750_PDC_SPMI_INTID) {
  			sm8750_pdc_spmi_attached = sm8750_pdc_line_take(SM8750_PDC_SPMI_INTID, false);
  		}
 +		uint32_t touch_pin = sm8750_tlmm_gpio_to_pdc_pin(SM8750_PDC_TOUCH_GPIO);
 +		if (touch_pin != 0u && sm8750_pdc_pin_to_intid(touch_pin) == SM8750_PDC_TOUCH_INTID && erhai_touch != NULL) {
 +			sm8750_pdc_touch_attached = sm8750_pdc_line_take(SM8750_PDC_TOUCH_INTID, true);
++			if (sm8750_pdc_touch_attached) {
++				uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * touch_pin);
++				sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * touch_pin,
++				    sm8750_pdc_irq_cfg_disarm(pcfg, true));
++			}
 +		}
  	}
  	/* Pre-map SPMI SDAM2 channel while VM/MMU allocation is still legal (before s2idle masks IRQs). */
@@ -195,17 +200,13 @@ diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
  }
  
  static uint32_t sm8750_rtc_final_s;   /* the RTC second of sm8750-sleep-max's wake; 0: none */
-@@ -2065,6 +2117,7 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
+@@ -2065,9 +2122,40 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
  	sm8750_pdc_hall_armed = false;
  	sm8750_pdc_pon_armed = false;
  	sm8750_pdc_rtc_armed = false;
 +	sm8750_pdc_touch_armed = false;
  	if (!sm8750_pdc_ok) {
  		return;
- 	}
-@@ -2115,6 +2168,22 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
- 			}
- 		}
  	}
 +	if (sm8750_pm_wake_touch_allowed(b, sm8750_s2idle_touch_armed(), sm8750_s2idle_touch_panel_kept_now()) &&
 +	    sm8750_pdc_touch_attached && erhai_touch != NULL) {
@@ -218,15 +219,29 @@ diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
 +		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
 +		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
 +		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_FALLING, true));
++		(void)sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
 +		sm8750_pdc_set_spi_level(SM8750_PDC_TOUCH_INTID, false);
 +		if (armcpu_spi_set_enabled(SM8750_PDC_TOUCH_INTID, true) == KERN_SUCCESS) {
++			/* Drain any stale GIC pending edge before s2idle entry (IRQs masked, Hall/SPMI not enabled yet). */
++			delay(50);
++			__builtin_arm_dsb(DSB_SY);
++			__builtin_arm_isb(ISB_SY);
++			if ((uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffffu) == SM8750_PDC_TOUCH_INTID) {
++				uint32_t stale = (uint32_t)(__builtin_arm_rsr64(ICC_IAR1_EL1) & 0xffffffu);
++				if (stale < 1020u) {
++					__builtin_arm_wsr64(ICC_EOIR1_EL1, stale);
++					__builtin_arm_isb(ISB_SY);
++				}
++				erhai_touch[SM8750_TLMM_INTR_STS_OFF >> 2] = 0u;
++				__builtin_arm_dsb(DSB_SY);
++			}
 +			sm8750_pdc_touch_armed = true;
 +		}
 +	}
- }
- 
- static void
-@@ -2136,6 +2204,26 @@ sm8750_rtc_alarm_disarm(void)
+ 	if ((b->src & SM8750_SRC_LID) != 0u && sm8750_pdc_hall_attached && erhai_hall != NULL) {
+ 		uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
+ 		erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, true);
+@@ -2136,6 +2223,26 @@ sm8750_rtc_alarm_disarm(void)
  }
  
  static void

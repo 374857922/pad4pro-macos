@@ -261,7 +261,7 @@ class ErhaiTouchHID : public IOService {
     TouchSleepTrace sleepTrace{};
     volatile uint32_t sleepTracePending = 0;
     DisplayDoubleTap tap{};
-    bool softwareArmed = false, armSampledThisDark = false;
+    bool softwareArmed = false, hwGestureArmed = false, armSampledThisDark = false;
     uint32_t softFrames = 0, softContacts = 0, armConfig = 0, armLevel = 0, armPending = 0;
     uint32_t armReset = 0, armMs = 0, armFirmware = 0;
     uint32_t requestedMode() const { return __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE); }
@@ -982,6 +982,7 @@ bool ErhaiTouchHID::checkFirmwareAlive() {
 }
 
 bool ErhaiTouchHID::reloadCascadeFirmware(bool allowDark) {
+    hwGestureArmed = false;
     IOBufferMemoryDescriptor *owned = nullptr;
     IOBufferMemoryDescriptor *img = firmware;
     if (!img) img = owned = loadImage();
@@ -998,6 +999,7 @@ bool ErhaiTouchHID::armGestureMode(uint8_t &ackOut) {
     const auto begin = nowMs();
     const uint32_t mode = requestedMode();
     softwareArmed = mode == 2;
+    hwGestureArmed = false;
     ackOut = 0xff;
     uint8_t reset = 0;
     nt36536_read(&spi, NT36536_RESET_STATE, &reset, 1);
@@ -1010,7 +1012,8 @@ bool ErhaiTouchHID::armGestureMode(uint8_t &ackOut) {
     // Software mode leaves normal finger scanning active. Never send 0x13 here.
     if (ok && !softwareArmed) ok = nt36536_enter_gesture_mode(&spi, &ackOut) != 0;
     ok = ok && mode == requestedMode() && __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) &&
-         !__atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE);
+         !__atomic_load_n(&inPlatformSleep, __ATOMIC_ACQUIRE) && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE);
+    hwGestureArmed = ok && !softwareArmed;
     armMs = uint32_t(nowMs() - begin);
     tap.begin(nowMs());
     return ok;
@@ -1054,7 +1057,7 @@ GestureReadResult ErhaiTouchHID::readGestureFrame(uint8_t &idOut, uint8_t &codeO
 
 bool ErhaiTouchHID::requestScreenWake() {
     if (!getDoubleTapEnabled() || !__atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) ||
-        !__atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) || __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE))
+        !__atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) || __atomic_load_n(&inPlatformSleep, __ATOMIC_ACQUIRE))
         return false;
     if (OSDictionary *match = serviceMatching("Sm8750Policy")) {
         IOService *policy = copyMatchingService(match);
@@ -1085,8 +1088,23 @@ void ErhaiTouchHID::platformPreSleep() {
         IOLog("ErhaiTouch: PreSleep worker still busy; skipping s2idle touch arm\n");
         return;
     }
+    if (wakeState.gestureWakeSent) {
+        wakeState.gestureWakeSent = false;
+        hwGestureArmed = false;
+        tap.clear();
+        if (irqPin.ok) {
+            irqPin.mask();
+            irqPin.clear();
+        }
+        const IOReturn rc = sm8750power::cancelSystemSleep("ErhaiTouch", "double-tap");
+        IOLog("ErhaiTouch: PreSleep cancelled suspend for pending double-tap wake (rc=%#x)\n", rc);
+        return;
+    }
     const uint32_t mode = requestedMode();
     const bool open = __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
+    const bool alreadyHwArmed = hwGestureArmed && wakeState.gestureArmed();
+    hwGestureArmed = false;
+    tap.clear();
     const bool eligible = (mode == 1 || mode == 2) && open && irqPin.live() && !recoveryPending;
     if (!eligible) {
         if (irqPin.ok) {
@@ -1102,15 +1120,21 @@ void ErhaiTouchHID::platformPreSleep() {
         irqPin.clear();
     }
     uint8_t reset = 0;
-    nt36536_read(&spi, NT36536_RESET_STATE, &reset, 1);
     uint8_t ack = 0xff;
-    const bool penOffOk = (penKnown && __atomic_load_n(&penApplied, __ATOMIC_RELAXED) == erhaitouch::stylus::kPenTypeOff) ||
-                          applyPenScan(erhaitouch::stylus::kPenTypeOff);
-    bool ok = nt36536_reset_complete(reset) && penOffOk;
-    if (ok) {
-        ok = nt36536_enter_gesture_mode(&spi, &ack) != 0;
+    bool ok = false;
+    if (alreadyHwArmed) {
+        ack = 0;
+        ok = requestedMode() != 0 && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
+    } else {
+        nt36536_read(&spi, NT36536_RESET_STATE, &reset, 1);
+        const bool penOffOk = (penKnown && __atomic_load_n(&penApplied, __ATOMIC_RELAXED) == erhaitouch::stylus::kPenTypeOff) ||
+                              applyPenScan(erhaitouch::stylus::kPenTypeOff);
+        ok = nt36536_reset_complete(reset) && penOffOk;
+        if (ok) {
+            ok = nt36536_enter_gesture_mode(&spi, &ack) != 0;
+        }
+        ok = ok && requestedMode() != 0 && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
     }
-    ok = ok && requestedMode() != 0 && __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
     if (irqPin.ok) {
         irqPin.mask();
         irqPin.clear();
@@ -1119,7 +1143,8 @@ void ErhaiTouchHID::platformPreSleep() {
         s2idleTouchArmed = true;
         ++s2idleArmOk;
         sm8750_s2idle_touch_arm(true);
-        IOLog("ErhaiTouch: PreSleep armed 0x13 gesture mode (mode=%u reset=%#x ack=%#x)\n", mode, reset, ack);
+        IOLog("ErhaiTouch: PreSleep %s 0x13 gesture mode (mode=%u reset=%#x ack=%#x)\n",
+              alreadyHwArmed ? "reusing armed" : "armed", mode, reset, ack);
     } else {
         ++s2idleArmFail;
         IOLog("ErhaiTouch: PreSleep 0x13 arm failed (mode=%u reset=%#x ack=%#x); falling back to full panel off\n",
@@ -1172,12 +1197,18 @@ void ErhaiTouchHID::platformPostResume() {
         } else {
             sm8750_s2idle_touch_wake_confirm(false);
         }
-        // Sm8750Dpu::IOPlatformWakeAction (50000) runs next and pulses reset_gpio=98, clearing SRAM.
-        wakeState.forceReload = true;
-        recoveryPending = true;
         __atomic_store_n(&s2idleDiagDirty, 1u, __ATOMIC_RELEASE);
     } else {
         sm8750_s2idle_touch_wake_confirm(false);
+    }
+    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) && configured) {
+        // Sm8750Dpu::IOPlatformWakeAction (50000) runs next and resets/re-powers the panel, wiping SRAM.
+        hwGestureArmed = false;
+        tap.clear();
+        wakeState.gestureWakeSent = false;
+        wakeState.forceReload = true;
+        if (wakeState.phase == WakePhase::GestureArmed) wakeState.phase = WakePhase::Asleep;
+        recoveryPending = true;
     }
     if (irqPin.ok) {
         irqPin.mask();
@@ -1281,6 +1312,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
     req.doubleTapEnabled = __atomic_load_n(&doubleTapEnabled, __ATOMIC_ACQUIRE) != 0;
     req.lidOpen = __atomic_load_n(&lidOpen, __ATOMIC_ACQUIRE) != 0;
     req.irqLive = irqPin.live();
+    req.keepGestureInWillSleep = true;
     const bool wasArmed = wakeState.gestureArmed();
 
     if (__atomic_load_n(&sleepTracePending, __ATOMIC_ACQUIRE) || req.systemAsleep) {
@@ -1340,6 +1372,7 @@ uint32_t ErhaiTouchHID::serviceStep() {
         bool armGestureMode(uint8_t &ack) { return self->armGestureMode(ack); }
         void disarmGesture() {
             if (inSystemSleep) disarmedForSleep = true;
+            self->hwGestureArmed = false;
             self->tap.clear();
             if (self->irqPin.ok) {
                 self->irqPin.mask();
@@ -1386,6 +1419,10 @@ uint32_t ErhaiTouchHID::serviceStep() {
     } ops{this, req.systemAsleep, false};
 
     const uint32_t waitMs = wakeState.stepWithGesture(ops, req);
+    if (req.systemAsleep) {
+        const uint64_t parked = traceMs();
+        if (ackPendingSleep()) sleepTrace.onAck(parked, ops.disarmedForSleep);
+    }
     sleepTrace.onDisplayState(req.displayDark, req.systemAsleep);
     if (wasArmed != wakeState.gestureArmed()) {
         if (wakeState.gestureArmed() && interrupt.regs) {

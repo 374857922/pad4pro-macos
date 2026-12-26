@@ -47,6 +47,9 @@ struct WakeRequest {
     bool doubleTapEnabled = false;
     bool lidOpen = false;
     bool irqLive = false;
+    // Phase 2: caller owns IOPlatformSleepAction to take over SPI before DPU off, so keep
+    // display-sleep gesture detection active across the WillSleep -> PreSleep window.
+    bool keepGestureInWillSleep = false;
 };
 
 static constexpr unsigned kMaxDrainFrames = 8;
@@ -168,8 +171,12 @@ struct TouchWakeMachine {
             gestureArmFailed = false;
         }
 
-        // System sleep always takes priority: immediately disarm gesture mode and ack sleep via onSleep().
-        if (req.systemAsleep) {
+        // System sleep: unless the caller keeps display-sleep gesture active until IOPlatformSleepAction
+        // (keepGestureInWillSleep), immediately disarm gesture mode and ack sleep via onSleep().
+        const bool holdGestureInWillSleep = req.systemAsleep && req.keepGestureInWillSleep && req.displayDark &&
+                                            req.doubleTapEnabled && req.lidOpen && req.irqLive &&
+                                            !gestureArmFailed && !forceReload;
+        if (req.systemAsleep && !holdGestureInWillSleep) {
             if (phase == WakePhase::GestureArmed) {
                 ops.disarmGesture();
                 ++doubleTap.disarms;

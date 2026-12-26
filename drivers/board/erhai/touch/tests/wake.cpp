@@ -907,5 +907,50 @@ int main()
         assert(m.reloads == 2 && m.forceReload && m.phase == WakePhase::Asleep);
     }
 
+    // 19. Phase-2 WillSleep -> PreSleep zero-dead-zone handoff (keepGestureInWillSleep == true):
+    //     keeps display-sleep double-tap active across WillSleep until IOPlatformSleepAction,
+    //     arms as soon as displayDark flips true after WillSleep, wakes on double-tap during
+    //     the WillSleep window, and disarms immediately on lid close or toggle off.
+    {
+        FakeGestureHw hw;
+        TouchWakeMachine m;
+        WakeRequest req{};
+        req.displayDark = false;
+        req.systemAsleep = true;
+        req.doubleTapEnabled = true;
+        req.lidOpen = true;
+        req.irqLive = true;
+        req.keepGestureInWillSleep = true;
+
+        // Power-key press delivers WillSleep ~15 ms before displayDark flips true: parks briefly.
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.sleepAcks == 1 && !hw.irqArmed);
+
+        // Display turns dark while WillSleep is still pending: immediately arms gesture mode.
+        req.displayDark = true;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && hw.armGestureCalls == 1 && hw.irqArmed);
+
+        // Double-tap during the 7..33 s WillSleep/darkwakelinger window triggers screen wake.
+        hw.pendingEdges = 1;
+        hw.nextGesture = GestureReadResult::DoubleTap;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.doubleTap.wakeRequests == 1 && m.doubleTap.wakeSuccesses == 1 && m.gestureWakeSent);
+
+        // Closing the cover during WillSleep immediately disarms gesture mode and parks.
+        req.lidOpen = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::Asleep && hw.disarmGestureCalls == 1 && !hw.irqArmed && !m.gestureWakeSent);
+
+        // Already GestureArmed before idle WillSleep arrives: stays GestureArmed without re-arming.
+        req.lidOpen = true;
+        req.systemAsleep = false;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && hw.armGestureCalls == 2);
+        req.systemAsleep = true;
+        assert(m.stepWithGesture(hw, req) == kAsleepWaitMs);
+        assert(m.phase == WakePhase::GestureArmed && hw.armGestureCalls == 2 && hw.disarmGestureCalls == 1 && hw.irqArmed);
+    }
+
     return 0;
 }
