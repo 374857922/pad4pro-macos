@@ -535,6 +535,43 @@ CASE("compute.stage-input-strides") {
     check(outs[2], 12, 5, @"a command's strides, 12 and 5");
 }
 
+CASE("compute.stage-input-of-scenekit") {
+    // The kernels that SceneKit deforms meshes with. A stage-in descriptor has to make a pipeline of each, whatever it leaves constant.
+    NSError *error;
+    NSURL *url = [NSURL fileURLWithPath:@"/System/Library/Frameworks/SceneKit.framework/Resources/default.metallib"];
+    id<MTLLibrary> functions = [device newLibraryWithURL:url error:&error];
+    require(functions, @"no library: %@", error.localizedDescription);
+    const float zeros[4] = {};
+    NSUInteger made = 0;
+    for (NSString *name in functions.functionNames) {
+        id<MTLFunction> general = [functions newFunctionWithName:name];
+        if (general.functionType != MTLFunctionTypeKernel || !general.stageInputAttributes.count) continue;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        for (MTLFunctionConstant *constant in general.functionConstantsDictionary.allValues) [values setConstantValue:zeros type:constant.type atIndex:constant.index];
+        MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = [functions newFunctionWithName:name constantValues:values error:&error];
+        require(descriptor.computeFunction, @"%@: %@", name, error.localizedDescription);
+        MTLStageInputOutputDescriptor *input = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];
+        for (MTLAttribute *attribute in general.stageInputAttributes) {
+            const MTLDataType type = attribute.attributeType;
+            const bool half = type >= MTLDataTypeHalf && type <= MTLDataTypeHalf4, whole = type >= MTLDataTypeUInt && type <= MTLDataTypeUInt4;
+            require(half || whole || (type >= MTLDataTypeFloat && type <= MTLDataTypeFloat4), @"%@ takes an attribute of type %lu", name, type);
+            const NSUInteger index = attribute.attributeIndex;
+            input.attributes[index].format = MTLAttributeFormat(whole ? MTLAttributeFormatUInt + (type - MTLDataTypeUInt)
+                                                                      : MTLAttributeFormatFloat + (type - (half ? MTLDataTypeHalf : MTLDataTypeFloat)));
+            input.attributes[index].offset = index * 16;
+            input.attributes[index].bufferIndex = 30;
+        }
+        input.layouts[30].stride = 31 * 16;
+        input.layouts[30].stepFunction = MTLStepFunctionThreadPositionInGridX;
+        descriptor.stageInputDescriptor = input;
+        id<MTLComputePipelineState> state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
+        expect(state, @"%@: %@", name, error.localizedDescription);
+        made++;
+    }
+    expect(made > 0, @"the library has no kernel with a stage input");
+}
+
 CASE("compute.required-and-largest-threadgroups") {
     id<MTLLibrary> functions = library(@R"metal(
 [[max_total_threads_per_threadgroup(96)]] kernel void few(device uint *out [[buffer(0)]], uint at [[thread_position_in_grid]]) { out[at] = at; }
