@@ -98,7 +98,7 @@ The installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split t
 
 The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu).
 
-These are the defaults, and a clean installation can change them. On the tablet, tap "Adjust sizes" and drag the dividers of the bar, or choose a system and enter its number; macOS takes the rest. Android gets at least 16 GiB, Ubuntu at least 61 GiB and macOS at least 64 GiB. Installing the same layout again starts from the sizes the tablet has. Updating and "Reinstall macOS" leave the partitions alone. The computer route has `--android-gib` and `--linux-gib`, see [Building](BUILD.en.md#capacity-and-partitions).
+These are the defaults, and a clean installation can change them. On the tablet, tap "Adjust sizes" and drag the dividers of the bar, or choose a system and enter its number; macOS takes the rest. Android gets at least 16 GiB, Ubuntu at least 61 GiB and macOS at least 64 GiB; 100 GiB or more is advised if the tablet is to [change the macOS version](#changing-the-macos-version) later. Installing the same layout again starts from the sizes the tablet has. Updating and "Reinstall macOS" leave the partitions alone. The computer route has `--android-gib` and `--linux-gib`, see [Building](BUILD.en.md#capacity-and-partitions).
 
 ### Partitions written
 

@@ -98,7 +98,7 @@ fastboot -s SERIAL boot installer.img
 
 macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `macos_nvram`。含 Ubuntu 的布局只留出 Ubuntu 的分区，见[含 Linux 的布局：Ubuntu](#含-linux-的布局ubuntu)。
 
-表里是默认值，全新安装时可以改。在平板上点“调整大小”，拖动条上的分隔条，或选一个系统再输入数字，其余归 macOS。Android 至少 16 GiB，Ubuntu 至少 61 GiB，macOS 至少 64 GiB。再次全新安装时，布局不变就从现有的大小开始。更新和“重装 macOS”不改分区。电脑路线用 `--android-gib` 和 `--linux-gib`，见[构建](BUILD.md#容量与分区)。
+表里是默认值，全新安装时可以改。在平板上点“调整大小”，拖动条上的分隔条，或选一个系统再输入数字，其余归 macOS。Android 至少 16 GiB，Ubuntu 至少 61 GiB，macOS 至少 64 GiB；以后要在平板上[换 macOS 版本](#换-macos-版本)，建议留 100 GiB 以上。再次全新安装时，布局不变就从现有的大小开始。更新和“重装 macOS”不改分区。电脑路线用 `--android-gib` 和 `--linux-gib`，见[构建](BUILD.md#容量与分区)。
 
 ### 会写哪些分区
 

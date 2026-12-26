@@ -189,14 +189,14 @@ Building and installing are one flow code with two backends:
 | Writing APFS volumes | `apfs.ko` loaded locally on loop devices (`apfs_vm.Local`) | A disposable helper virtual machine (`apfs_vm.Tools`) |
 | System disk | Assembled in place on the `macos` partition | Assembled as an image file and packed into a sparse bundle |
 
-Both backends take the same checks, partition plan and write steps of `tools/installer/main.py`, and the same assembly steps of `tools/build` and `image/` (the tablet's entry is `tools/build-support/tablet.py`). The tablet installs the Release's prebuilt archives only and builds nothing from source; custom partition sizes, extra files in the system, changing the macOS version while keeping the data and source builds are offered by the host backend only.
+Both backends take the same checks, partition plan and write steps of `tools/installer/main.py`, and the same assembly steps of `tools/build` and `image/` (the tablet's entry is `tools/build-support/tablet.py`). The tablet installs the Release's prebuilt archives only and builds nothing from source; extra files in the system and source builds are offered by the host backend only.
 
 ### Assembling the system disk in place
 
 The tablet has no room for a whole system disk image, so the disk is assembled directly on the `macos` partition. The partition holds the system disk's store (header, bitmap, pages; see [System disk](#system-disk)); the installer maps the page area after the header and bitmap as a loop device and runs the host's assembly steps on it:
 
 1. the header is written as zeros first, so a store stopped midway is never opened by the driver;
-2. the **workspace** [0, W) (W = 40 GiB; 26C91 with the default account ends at about 22.2 GiB) is zeroed: first by punching a hole with `fallocate` (which the kernel guarantees reads back as zeros), and by writing zeros with `BLKZEROOUT` where the device does not support that; the main container grows only within W;
+2. the **workspace** [0, W) (W = 40 GiB, or on a small partition what is left after 24 GiB for the scratch area; 26C91 with the default account ends at about 22.2 GiB) is zeroed: first by punching a hole with `fallocate` (which the kernel guarantees reads back as zeros), and by writing zeros with `BLKZEROOUT` where the device does not support that; the main container grows only within W;
 3. the **scratch area** for the downloads is a temporary ext4 at the end of the partition, [W, end) (at least 24 GiB). Apple's OS image is decrypted as it is downloaded straight to the main container's place on the system disk, with no intermediate file;
 4. after the assembly the scratch area goes, the container grows to the whole partition and the end of the partition table is written, and the pages this step wrote are recorded;
 5. `apfsck` checks both containers;
