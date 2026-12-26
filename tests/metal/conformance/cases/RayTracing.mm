@@ -482,35 +482,86 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
 
 // Structures of instances in structures of instances, against the same scene without them. An instance's number from the user is that of the
 // first model inside it, so that the numbers on the way to a model add up to its own.
+namespace {
+
+// Structures in structures: a group has models and the groups before it, and the last one is all.
+struct Nested {
+    struct Group { Scene flat; std::vector<std::vector<uint32_t>> ways; Model model; };         // the numbers of the instances on the way
+    std::vector<Model> models;
+    std::vector<Group> groups{3};
+
+    Nested(std::mt19937 &rng) {
+        const auto notOpaque = ^bool(size_t) { return false; };
+        models = {modelOf({cloud(rng, 40, 4)}, notOpaque), modelOf({cloud(rng, 10, 5), cloud(rng, 20, 4)}, notOpaque)};
+        for (size_t g = 0; g < groups.size(); g++) {
+            Scene direct;
+            for (uint32_t i = 0; i < 8; i++) {
+                const uint32_t first = uint32_t(groups[g].flat.size());
+                const Group *inner = g && i % 2 ? &groups[g - 1 - (g > 1 && i % 4 == 1)] : nullptr;
+                const Model *model = inner ? &inner->model : &models[i / 2 % 2];
+                const Instance instance = {.model = model, .matrix = placed(rng, 0.4, 0.8), .mask = 1 + i % 3, .user = first};
+                direct.push_back(instance);
+                for (size_t n = 0; n < (inner ? inner->flat.size() : 1); n++) {
+                    Instance one = inner ? inner->flat[n] : instance;
+                    std::vector<uint32_t> way = inner ? inner->ways[n] : std::vector<uint32_t>{};
+                    if (inner) one.matrix = simd_mul(instance.matrix, one.matrix), one.mask &= instance.mask;
+                    one.user = first + uint32_t(n);
+                    way.insert(way.begin(), i);
+                    groups[g].flat.push_back(one);
+                    groups[g].ways.push_back(way);
+                }
+            }
+            groups[g].model.structure = built(of(direct));
+        }
+    }
+    // Traces with a kernel "run" that writes a Way for each ray, too, and gives as the instance and the user's ID the sum of the user's IDs.
+    void check(id<MTLComputePipelineState> state, const std::vector<Ray> &rays, const Judge &judge = nullptr,
+               void (^bind)(id<MTLComputeCommandEncoder>) = nil) const {
+        struct Way { uint32_t count, ids[3]; float point[3]; };
+        const Group &all = groups.back();
+        for (uint32_t mask : {1u, 2u}) {
+            id<MTLBuffer> ways = buffer(rays.size() * sizeof(Way));
+            id<MTLBuffer> hits = trace(state, all.model.structure, rays, {.mask = mask}, ^(id<MTLComputeCommandEncoder> encoder) {
+                [encoder setBuffer:ways offset:0 atIndex:4];
+                useAll(encoder, models);
+                for (const Group &group : groups) [encoder useResource:group.model.structure usage:MTLResourceUsageRead];
+                if (bind) bind(encoder);
+            });
+            expectHits([NSString stringWithFormat:@"mask %u", mask], all.flat, rays, contents<Hit>(hits), {.mask = mask}, judge);
+            size_t deep = 0;
+            for (size_t i = 0; i < rays.size(); i++) {
+                const Hit &hit = contents<Hit>(hits)[i];
+                if (!hit.type) continue;
+                require(hit.user < all.flat.size(), @"ray %zu meets model %u", i, hit.user);
+                const Way &way = contents<Way>(ways)[i];
+                const std::vector<uint32_t> &want = all.ways[hit.user];
+                expect(way.count == want.size() && std::equal(want.begin(), want.end(), way.ids),
+                       @"ray %zu: %u instances, %u %u %u, lead to model %u", i, way.count, way.ids[0], way.ids[1], way.ids[2], hit.user);
+                deep += want.size() == 3;
+                simd_double4 point = {0, 0, 0, 1};
+                for (int c = 0; c < 3; c++) point[c] = rays[i].origin[c] + double(hit.distance) * rays[i].direction[c];
+                point = simd_mul(simd_inverse(all.flat[hit.user].matrix), point);
+                for (int c = 0; c < 3; c++)
+                    expect(std::fabs(way.point[c] - point[c]) < 1e-2, @"ray %zu: coordinate %d is %g in model %u, not %g", i, c, way.point[c],
+                           hit.user, point[c]);
+            }
+            expect(deep > 20, @"%zu rays meet a model behind three instances", deep);
+        }
+    }
+    // Every other triangle, as the way to it has it.
+    bool takes(const Candidate &c) const { return (groups.back().ways[c.instance.user].back() + c.instance.user + c.primitive.number) % 2; }
+};
+NSString *const nesting = @R"metal(
+struct Way { uint count, ids[3]; packed_float3 point; };
+)metal";
+
+}  // namespace
+
 CASE("ray-tracing.levels", 60) {
     needsRayTracing();
     std::mt19937 rng(16);
-    const std::vector<Model> models = {modelOf({cloud(rng, 40, 4)}), modelOf({cloud(rng, 10, 5), cloud(rng, 20, 4)})};
-    struct Group { Scene flat; std::vector<std::vector<uint32_t>> ways; Model model; };
-    std::vector<Group> groups(3);                          // a group has models and the groups before it; the last one is all
-    id<MTLAccelerationStructure> structure;
-    for (size_t g = 0; g < groups.size(); g++) {
-        Scene direct;
-        for (uint32_t i = 0; i < 8; i++) {
-            const uint32_t first = uint32_t(groups[g].flat.size());
-            const Group *inner = g && i % 2 ? &groups[g - 1 - (g > 1 && i % 4 == 1)] : nullptr;
-            const Model *model = inner ? &inner->model : &models[i / 2 % 2];
-            const Instance instance = {.model = model, .matrix = placed(rng, 0.4, 0.8), .mask = 1 + i % 3, .user = first};
-            direct.push_back(instance);
-            for (size_t n = 0; n < (inner ? inner->flat.size() : 1); n++) {
-                Instance one = inner ? inner->flat[n] : instance;
-                std::vector<uint32_t> way = inner ? inner->ways[n] : std::vector<uint32_t>{};
-                if (inner) one.matrix = simd_mul(instance.matrix, one.matrix), one.mask &= instance.mask;
-                one.user = first + uint32_t(n);
-                way.insert(way.begin(), i);
-                groups[g].flat.push_back(one);
-                groups[g].ways.push_back(way);
-            }
-        }
-        groups[g].model.structure = structure = built(of(direct));
-    }
-    id<MTLComputePipelineState> state = kernel(joined({tracing, @R"metal(
-struct Way { uint count, ids[3]; packed_float3 point; };
+    const Nested nested(rng);
+    nested.check(kernel(joined({tracing, nesting, @R"metal(
 kernel void run(instance_acceleration_structure scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
                 constant Settings &s [[buffer(3)]], device Way *ways [[buffer(4)]], uint at [[thread_position_in_grid]]) {
     intersector<triangle_data, instancing, world_space_data, max_levels<4>> i;
@@ -527,37 +578,38 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
     hits[at] = hit;
     ways[at] = way;
 }
-)metal"}));
-    struct Way { uint32_t count, ids[3]; float point[3]; };
-    const std::vector<Ray> rays = aim(rng, 2048);
-    const Group &all = groups.back();
-    for (uint32_t mask : {1u, 2u}) {
-        id<MTLBuffer> ways = buffer(rays.size() * sizeof(Way));
-        id<MTLBuffer> hits = trace(state, structure, rays, {.mask = mask}, ^(id<MTLComputeCommandEncoder> encoder) {
-            [encoder setBuffer:ways offset:0 atIndex:4];
-            useAll(encoder, models);
-            for (const Group &group : groups) [encoder useResource:group.model.structure usage:MTLResourceUsageRead];
-        });
-        expectHits([NSString stringWithFormat:@"levels, mask %u", mask], all.flat, rays, contents<Hit>(hits), {.mask = mask});
-        size_t deep = 0;
-        for (size_t i = 0; i < rays.size(); i++) {
-            const Hit &hit = contents<Hit>(hits)[i];
-            if (!hit.type) continue;
-            require(hit.user < all.flat.size(), @"ray %zu meets model %u", i, hit.user);
-            const Way &way = contents<Way>(ways)[i];
-            const std::vector<uint32_t> &want = all.ways[hit.user];
-            expect(way.count == want.size() && std::equal(want.begin(), want.end(), way.ids), @"ray %zu: %u instances, %u %u %u, lead to model %u", i,
-                   way.count, way.ids[0], way.ids[1], way.ids[2], hit.user);
-            deep += want.size() == 3;
-            simd_double4 point = {0, 0, 0, 1};
-            for (int c = 0; c < 3; c++) point[c] = rays[i].origin[c] + double(hit.distance) * rays[i].direction[c];
-            point = simd_mul(simd_inverse(all.flat[hit.user].matrix), point);
-            for (int c = 0; c < 3; c++)
-                expect(std::fabs(way.point[c] - point[c]) < 1e-2, @"ray %zu: coordinate %d is %g in model %u, not %g", i, c, way.point[c], hit.user,
-                       point[c]);
-        }
-        expect(deep > 20, @"%zu rays meet a model behind three instances", deep);
+)metal"})), aim(rng, 2048));
+}
+
+CASE("ray-tracing.levels-in-a-query", 60) {
+    needsRayTracing();
+    std::mt19937 rng(17);
+    const Nested nested(rng);
+    nested.check(kernel(joined({tracing, nesting, @R"metal(
+kernel void run(instance_acceleration_structure scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
+                constant Settings &s [[buffer(3)]], device Way *ways [[buffer(4)]], uint at [[thread_position_in_grid]]) {
+    intersection_params params;
+    intersection_query<triangle_data, instancing, max_levels<4>> q;
+    ray along = made(rays[at]);
+    q.reset(along, scene, s.mask, params);
+    while (q.next()) {
+        uint count = q.get_candidate_instance_count(), sum = q.get_candidate_instance_id(count - 1) + q.get_candidate_primitive_id();
+        for (uint n = 0; n < count; n++) sum += q.get_candidate_user_instance_id(n);
+        if (sum % 2) q.commit_triangle_intersection();
     }
+    Hit hit = {0, along.max_distance, 0, 0, 0, 0, float2(0), 0, 0};
+    Way way = {0, {}, float3(0)};
+    if (q.get_committed_intersection_type() != intersection_type::none) {
+        way.count = q.get_committed_instance_count();
+        for (uint n = 0; n < way.count; n++) way.ids[n] = q.get_committed_instance_id(n), hit.user += q.get_committed_user_instance_id(n);
+        hit = {1, q.get_committed_distance(), q.get_committed_primitive_id(), q.get_committed_geometry_id(), hit.user, hit.user,
+               q.get_committed_triangle_barycentric_coord(), q.is_committed_triangle_front_facing(), 0};
+        way.point = q.get_committed_world_to_object_transform() * float4(along.origin + along.direction * hit.distance, 1);
+    }
+    hits[at] = hit;
+    ways[at] = way;
+}
+)metal"})), aim(rng, 2048), [&](const Candidate &c) { return nested.takes(c) ? c.distance : -1; });
 }
 
 // The same triangles by indices, with room between the vertices, in every format that keeps them as they are, and moved by a matrix.
@@ -936,11 +988,12 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
     });
 }
 
-// The same by intersection functions from a table, which an instance's and a geometry's offset choose, and which count into the payload.
-// The kernel "run" of LIBRARY with these functions linked in.
-static id<MTLComputePipelineState> calling(id<MTLLibrary> library, NSArray<id<MTLFunction>> *functions) {
+namespace {
+
+// The kernel NAME of LIBRARY with these functions linked in.
+id<MTLComputePipelineState> calling(id<MTLLibrary> library, NSArray<id<MTLFunction>> *functions, NSString *name = @"run") {
     MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
-    descriptor.computeFunction = function(library, @"run");
+    descriptor.computeFunction = function(library, name);
     descriptor.linkedFunctions = [MTLLinkedFunctions linkedFunctions];
     descriptor.linkedFunctions.functions = functions;
     NSError *error;
@@ -949,8 +1002,23 @@ static id<MTLComputePipelineState> calling(id<MTLLibrary> library, NSArray<id<MT
     require(state, @"no pipeline: %@", error.localizedDescription);
     return state;
 }
+// A table of eight places, the first of which hold these of the FUNCTIONS that STATE was linked with, or none for a number below zero.
+id<MTLIntersectionFunctionTable> table(id<MTLComputePipelineState> state, NSArray<id<MTLFunction>> *functions, const std::vector<int> &held) {
+    MTLIntersectionFunctionTableDescriptor *places = [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor];
+    places.functionCount = 8;
+    id<MTLIntersectionFunctionTable> table = [state newIntersectionFunctionTableWithDescriptor:places];
+    require(table, @"no table");
+    for (NSUInteger i = 0; i < held.size(); i++) {
+        id<MTLFunctionHandle> handle = held[i] < 0 ? nil : [state functionHandleWithFunction:functions[held[i]]];
+        require(handle || held[i] < 0, @"no handle for function %d", held[i]);
+        [table setFunction:handle atIndex:i];
+    }
+    return table;
+}
 
-CASE("ray-tracing.intersection-functions") {
+// The same as the query by intersection functions from a table, which an instance's and a geometry's offset choose, and which count into the
+// payload, for the kernel of this NAME.
+void expectChosen(NSString *name) {
     needsRayTracing();
     std::mt19937 rng(13);
     const Balls balls(rng, 40, 0.3, 1);
@@ -1005,19 +1073,35 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
     if (hits[at].type) hits[at].instance = r.instance_id, hits[at].user = r.user_instance_id;
     atomic_fetch_add_explicit(&calls, payload.calls, memory_order_relaxed);
 }
+kernel void callback(instance_acceleration_structure scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
+                     constant Settings &s [[buffer(3)]], intersection_function_table<triangle_data, instancing> table [[buffer(4)]],
+                     device atomic_uint &calls [[buffer(5)]], uint at [[thread_position_in_grid]]) {
+    intersector<triangle_data, instancing> i;
+    set(i, s);
+    const ray along = made(rays[at]);
+    const Payload payload = {1, 0};
+    i.intersect(along, scene, 0xffffffff, table, payload,
+                [&](intersection_result_ref<triangle_data, instancing> found, const ray_data Payload &last) {
+        const intersection_type type = found.get_type();
+        const bool same = all(found.get_ray_origin() == along.origin) && all(found.get_ray_direction() == along.direction) &&
+                          found.get_ray_min_distance() == along.min_distance && last.odd == 1;
+        Hit hit = {0, found.get_distance(), 0, 0, 0, 0, float2(0), 0, 0};
+        if (type != intersection_type::none)
+            hit = {type == intersection_type::triangle ? 1u : 2u, found.get_distance(), found.get_primitive_id(), found.get_geometry_id(),
+                   found.get_instance_id(), found.get_user_instance_id(), float2(0), 0, 0};
+        if (type == intersection_type::triangle)
+            hit.weights = found.get_triangle_barycentric_coord(), hit.front = found.is_triangle_front_facing();
+        if (!same) hit.type = 9;
+        hits[at] = hit;
+        atomic_fetch_add_explicit(&calls, last.calls, memory_order_relaxed);
+    });
+    if (payload.odd != 1 || payload.calls) hits[at].type = 8;
+}
 )metal"});
     NSArray<id<MTLFunction>> *callable = @[function(functions, @"half_"), function(functions, @"corner"), function(functions, @"ball")];
-    id<MTLComputePipelineState> state = calling(functions, callable);
-    MTLIntersectionFunctionTableDescriptor *places = [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor];
-    places.functionCount = 8;
-    id<MTLIntersectionFunctionTable> table = [state newIntersectionFunctionTableWithDescriptor:places];
-    require(table, @"no table");
-    const std::vector<int> held = {0, 1, 1, 2, -1, -1, -1, -1};                          // of CALLABLE, at each place
-    for (NSUInteger i = 0; i < held.size(); i++) {
-        id<MTLFunctionHandle> handle = held[i] < 0 ? nil : [state functionHandleWithFunction:callable[held[i]]];
-        require(handle || held[i] < 0, @"no handle for function %d", held[i]);
-        [table setFunction:handle atIndex:i];
-    }
+    id<MTLComputePipelineState> state = calling(functions, callable, name);
+    const std::vector<int> held = {0, 1, 1, 2, -1, -1, -1, -1};
+    id<MTLIntersectionFunctionTable> table = ::table(state, callable, held);
     [table setBuffer:buffer(balls.all) offset:0 atIndex:0];
     [table setBuffer:buffer(std::vector<simd_float4>{simd_make_float4(0.4f, 0, 0, 0)}) offset:0 atIndex:1];
 
@@ -1046,6 +1130,54 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
                                                               MTLIntersectionFunctionSignatureInstancing
                                                      withRange:NSMakeRange(0, 8)];
     check(@"opaque functions", table, false, [&](const Candidate &c) { return c.primitive.box ? -1 : c.distance; });
+}
+
+}  // namespace
+
+CASE("ray-tracing.intersection-functions") { expectChosen(@"run"); }
+// Which reads the hit where it is, and has a payload of its own.
+CASE("ray-tracing.callbacks") { expectChosen(@"callback"); }
+
+CASE("ray-tracing.levels-in-a-function", 60) {
+    needsRayTracing();
+    std::mt19937 rng(18);
+    const Nested nested(rng);
+    id<MTLLibrary> functions = joined({tracing, nesting, @R"metal(
+[[intersection(triangle, triangle_data, instancing, world_space_data, max_levels<4>)]]
+bool half_(array_ref<uint> ids [[instance_id]], array_ref<uint> users [[user_instance_id]], uint number [[primitive_id]],
+           ray_data uint &most [[payload]]) {
+    uint sum = ids[ids.size() - 1] + number;
+    for (uint n = 0; n < users.size(); n++) sum += users[n];
+    most = max(most, uint(ids.size()));
+    return ids.size() == users.size() && sum % 2;
+}
+kernel void run(instance_acceleration_structure scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
+                constant Settings &s [[buffer(3)]], device Way *ways [[buffer(4)]],
+                intersection_function_table<triangle_data, instancing, world_space_data, max_levels<4>> table [[buffer(5)]],
+                uint at [[thread_position_in_grid]]) {
+    intersector<triangle_data, instancing, world_space_data, max_levels<4>> i;
+    const ray along = made(rays[at]);
+    i.intersect(along, scene, s.mask, table, 0u,
+                [&](intersection_result_ref<triangle_data, instancing, world_space_data, max_levels<4>> found, const ray_data uint &most) {
+        Hit hit = {0, along.max_distance, 0, 0, 0, 0, float2(0), 0, 0};
+        Way way = {0, {}, float3(0)};
+        if (found.get_type() != intersection_type::none) {
+            way.count = found.get_instance_count();
+            for (uint n = 0; n < way.count; n++) way.ids[n] = found.get_instance_id(n), hit.user += found.get_user_instance_id(n);
+            hit = {most < way.count ? 9u : 1u, found.get_distance(), found.get_primitive_id(), found.get_geometry_id(), hit.user, hit.user,
+                   found.get_triangle_barycentric_coord(), found.is_triangle_front_facing(), 0};
+            way.point = found.get_world_to_object_transform() * float4(along.origin + along.direction * hit.distance, 1);
+        }
+        hits[at] = hit;
+        ways[at] = way;
+    });
+}
+)metal"});
+    NSArray<id<MTLFunction>> *callable = @[function(functions, @"half_")];
+    id<MTLComputePipelineState> state = calling(functions, callable);
+    id<MTLIntersectionFunctionTable> table = ::table(state, callable, {0});
+    nested.check(state, aim(rng, 2048), [&](const Candidate &c) { return nested.takes(c) ? c.distance : -1; },
+                 ^(id<MTLComputeCommandEncoder> encoder) { [encoder setIntersectionFunctionTable:table atBufferIndex:5]; });
 }
 
 // Functions by their handles in a buffer: the function at first + step * geometry + the instance's offset judges a triangle.
@@ -1117,7 +1249,80 @@ kernel void run(instance_acceleration_structure scene [[buffer(0)]], const devic
     }
 }
 
-// A picture of the scene by a fragment function, whose structure lies in an argument buffer.
+// Each command traces its part of the rays. They have the structure from an argument buffer, or from the encoder with everything else.
+CASE("ray-tracing.in-indirect-commands") {
+    needsRayTracing();
+    std::mt19937 rng(19);
+    const std::vector<Model> models = {modelOf({cloud(rng, 200, 2)})};
+    Scene scene;
+    for (uint32_t i = 0; i < 10; i++) scene.push_back({.model = &models[0], .matrix = placed(rng, 0.2, 0.5), .user = i + 1});
+    id<MTLAccelerationStructure> structure = built(of(scene));
+    id<MTLLibrary> functions = joined({tracing, @R"metal(
+struct Scene { instance_acceleration_structure structure; };
+Hit traced(ray along, instance_acceleration_structure scene) {
+    intersector<triangle_data, instancing> i;
+    auto r = i.intersect(along, scene);
+    Hit hit = hitOf(r);
+    if (hit.type) hit.instance = r.instance_id, hit.user = r.user_instance_id;
+    return hit;
+}
+kernel void own(constant Scene &scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
+                uint at [[thread_position_in_grid]]) {
+    hits[at] = traced(made(rays[at]), scene.structure);
+}
+kernel void inherited(instance_acceleration_structure scene [[buffer(0)]], const device Ray *rays [[buffer(1)]], device Hit *hits [[buffer(2)]],
+                      uint at [[thread_position_in_grid]]) {
+    hits[at] = traced(made(rays[at]), scene);
+}
+)metal"});
+    constexpr NSUInteger count = 2048, parts = 4;
+    const std::vector<Ray> rays = aim(rng, count);
+    id<MTLBuffer> all = buffer(rays), argument = buffer(std::vector<MTLResourceID>{structure.gpuResourceID});
+    for (bool inherits : {false, true}) {
+        MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = function(functions, inherits ? @"inherited" : @"own");
+        descriptor.supportIndirectCommandBuffers = YES;
+        NSError *error;
+        id<MTLComputePipelineState> state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone
+                                                                               reflection:nil error:&error];
+        require(state, @"no pipeline: %@", error.localizedDescription);
+        MTLIndirectCommandBufferDescriptor *what = [MTLIndirectCommandBufferDescriptor new];
+        what.commandTypes = MTLIndirectCommandTypeConcurrentDispatchThreads;
+        what.inheritPipelineState = NO;
+        what.inheritBuffers = inherits;
+        what.maxKernelBufferBindCount = 3;
+        what.supportRayTracing = YES;
+        const NSUInteger commands = inherits ? 1 : parts, each = count / commands;
+        id<MTLIndirectCommandBuffer> buffer = [device newIndirectCommandBufferWithDescriptor:what maxCommandCount:commands options:0];
+        require(buffer, @"no indirect command buffer");
+        id<MTLBuffer> hits = ::buffer(count * sizeof(Hit));
+        for (NSUInteger i = 0; i < commands; i++) {
+            id<MTLIndirectComputeCommand> command = [buffer indirectComputeCommandAtIndex:i];
+            [command setComputePipelineState:state];
+            if (!inherits) {
+                [command setKernelBuffer:argument offset:0 atIndex:0];
+                [command setKernelBuffer:all offset:i * each * sizeof(Ray) atIndex:1];
+                [command setKernelBuffer:hits offset:i * each * sizeof(Hit) atIndex:2];
+            }
+            [command concurrentDispatchThreads:MTLSizeMake(each, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
+        compute(^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder useResource:structure usage:MTLResourceUsageRead];
+            useAll(encoder, models);
+            for (id<MTLBuffer> read : {argument, all}) [encoder useResource:read usage:MTLResourceUsageRead];
+            [encoder useResource:hits usage:MTLResourceUsageWrite];
+            if (inherits) {
+                [encoder setAccelerationStructure:structure atBufferIndex:0];
+                [encoder setBuffer:all offset:0 atIndex:1];
+                [encoder setBuffer:hits offset:0 atIndex:2];
+            }
+            [encoder executeCommandsInBuffer:buffer withRange:NSMakeRange(0, commands)];
+        });
+        expectHits(inherits ? @"the encoder's buffers" : @"buffers of the commands", scene, rays, contents<Hit>(hits));
+    }
+}
+
+// A picture of the scene by a fragment function, whose structure lies in an argument buffer, in a draw of the encoder's and in a command.
 CASE("ray-tracing.in-a-fragment-function") {
     needsRayTracing();
     expect(device.supportsRaytracingFromRender, @"it is not supported in render passes");
@@ -1140,28 +1345,45 @@ fragment float4 f(float4 at [[position]], constant Scene &scene [[buffer(0)]]) {
     id<MTLBuffer> encoded = buffer(arguments.encodedLength);
     [arguments setArgumentBuffer:encoded offset:0];
     [arguments setAccelerationStructure:structure atIndex:3];
+    descriptor.supportIndirectCommandBuffers = YES;
     id<MTLRenderPipelineState> state = pipeline(descriptor);
-    id<MTLTexture> image = target(64, 64);
-    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
-        [encoder setRenderPipelineState:state];
-        [encoder setFragmentBuffer:encoded offset:0 atIndex:0];
-        [encoder useResource:structure usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
-        [encoder useResource:models[0].structure usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    });
-    const std::vector<Color> pixels = read<Color>(image);
+    MTLIndirectCommandBufferDescriptor *what = [MTLIndirectCommandBufferDescriptor new];
+    what.commandTypes = MTLIndirectCommandTypeDraw;
+    what.inheritPipelineState = NO;
+    what.inheritBuffers = NO;
+    what.maxFragmentBufferBindCount = 1;
+    what.supportRayTracing = YES;
+    id<MTLIndirectCommandBuffer> commands = [device newIndirectCommandBufferWithDescriptor:what maxCommandCount:1 options:0];
+    require(commands, @"no indirect command buffer");
+    id<MTLIndirectRenderCommand> command = [commands indirectRenderCommandAtIndex:0];
+    [command setRenderPipelineState:state];
+    [command setFragmentBuffer:encoded offset:0 atIndex:0];
+    [command drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:1 baseInstance:0];
     std::vector<simd_double4x4> inverses;
     for (const Instance &instance : scene) inverses.push_back(simd_inverse(instance.matrix));
-    size_t seen = 0;
-    for (size_t i = 0; i < pixels.size(); i++) {
-        const Ray ray = {{(float(i % 64) + 0.5f) / 8 - 4, (float(i / 64) + 0.5f) / 8 - 4, -20}, 0, {0, 0, 1}, INFINITY};
-        const Want want = cast(scene, inverses, ray, {}, nullptr);
-        if (want.unsure) continue;
-        seen += want.hit;
-        const bool same = want.hit ? pixels[i][3] == 1 && std::fabs(pixels[i][0] - want.distance) < 0.01 && pixels[i][1] == want.primitive->number &&
-                                         pixels[i][2] == want.instance->user
-                                   : pixels[i][3] == 0;
-        if (!same) fail(@"pixel (%zu, %zu) is %@", i % 64, i / 64, text(pixels[i]));
+    for (bool commanded : {false, true}) {
+        id<MTLTexture> image = target(64, 64);
+        render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+            for (id<MTLResource> read : {(id<MTLResource>)encoded, (id<MTLResource>)structure, (id<MTLResource>)models[0].structure})
+                [encoder useResource:read usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+            if (commanded) return [encoder executeCommandsInBuffer:commands withRange:NSMakeRange(0, 1)];
+            [encoder setRenderPipelineState:state];
+            [encoder setFragmentBuffer:encoded offset:0 atIndex:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        });
+        const std::vector<Color> pixels = read<Color>(image);
+        size_t seen = 0;
+        for (size_t i = 0; i < pixels.size(); i++) {
+            const Ray ray = {{(float(i % 64) + 0.5f) / 8 - 4, (float(i / 64) + 0.5f) / 8 - 4, -20}, 0, {0, 0, 1}, INFINITY};
+            const Want want = cast(scene, inverses, ray, {}, nullptr);
+            if (want.unsure) continue;
+            seen += want.hit;
+            const Color &p = pixels[i];
+            const bool same = want.hit ? p[3] == 1 && std::fabs(p[0] - want.distance) < 0.01 && p[1] == want.primitive->number &&
+                                             p[2] == want.instance->user
+                                       : p[3] == 0;
+            if (!same) fail(@"%s: pixel (%zu, %zu) is %@", commanded ? "a command" : "a draw", i % 64, i / 64, text(p));
+        }
+        expect(seen > 200, @"only %zu pixels show anything", seen);
     }
-    expect(seen > 200, @"only %zu pixels show anything", seen);
 }

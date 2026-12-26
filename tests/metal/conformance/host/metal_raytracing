@@ -88,6 +88,28 @@ template <bool given, class T, int n> using when = std::conditional_t<given, T, 
 template <class... Tags> struct intersection_result : hit, when<among<instancing, Tags...>, typename instances_of<Tags...>::type, 0>, when<among<triangle_data, Tags...>, triangle_hit, 1>,
                                                       when<among<world_space_data, Tags...>, world_hit, 2> {};
 
+// What a callback gets: the same by functions.
+template <class... Tags> struct intersection_result_ref {
+    static constexpr bool instanced = among<instancing, Tags...>, levels = !std::is_same_v<typename instances_of<Tags...>::type, instanced_hit>;
+    intersection_type get_type() const;
+    float get_distance() const;
+    uint get_primitive_id() const;
+    uint get_geometry_id() const;
+    const void *get_primitive_data() const;
+    float3 get_ray_origin() const;
+    float3 get_ray_direction() const;
+    float get_ray_min_distance() const;
+    uint get_instance_id() const requires(instanced && !levels);
+    uint get_user_instance_id() const requires(instanced && !levels);
+    uint get_instance_count() const requires levels;
+    uint get_instance_id(uint) const requires levels;
+    uint get_user_instance_id(uint) const requires levels;
+    float2 get_triangle_barycentric_coord() const requires among<triangle_data, Tags...>;
+    bool is_triangle_front_facing() const requires among<triangle_data, Tags...>;
+    float4x3 get_object_to_world_transform() const requires among<world_space_data, Tags...>;
+    float4x3 get_world_to_object_transform() const requires among<world_space_data, Tags...>;
+};
+
 template <class... Tags> struct intersector : intersection_params {
     using result_type = intersection_result<Tags...>;
     result_type intersect(ray, primitive_acceleration_structure) const requires(!among<instancing, Tags...>);
@@ -96,12 +118,16 @@ template <class... Tags> struct intersector : intersection_params {
     result_type intersect(ray, instance_acceleration_structure, uint = 0) const requires among<instancing, Tags...>;
     result_type intersect(ray, instance_acceleration_structure, uint, intersection_function_table<Tags...>) const requires among<instancing, Tags...>;
     template <class T> result_type intersect(ray, instance_acceleration_structure, uint, intersection_function_table<Tags...>, T &) const requires among<instancing, Tags...>;
+    result_type intersect(ray, primitive_acceleration_structure, intersection_function_buffer_arguments, const void *) const
+        requires(!among<instancing, Tags...> && among<intersection_function_buffer, Tags...> && among<user_data, Tags...>);
     template <class T> result_type intersect(ray, instance_acceleration_structure, intersection_function_buffer_arguments, const void *, T &) const
         requires(among<instancing, Tags...> && among<intersection_function_buffer, Tags...> && among<user_data, Tags...>);
+    template <class T, std::invocable<intersection_result_ref<Tags...>, const T &> Callback>
+    void intersect(ray, instance_acceleration_structure, uint, intersection_function_table<Tags...>, const T &, Callback) const requires among<instancing, Tags...> {}
 };
 
 template <class... Tags> struct intersection_query {
-    static constexpr bool instanced = among<instancing, Tags...>;
+    static constexpr bool instanced = among<instancing, Tags...>, levels = !std::is_same_v<typename instances_of<Tags...>::type, instanced_hit>;
     void reset(ray, primitive_acceleration_structure, intersection_params) requires(!instanced);
     void reset(ray, instance_acceleration_structure, uint, intersection_params) requires instanced;
     bool next();
@@ -116,10 +142,17 @@ template <class... Tags> struct intersection_query {
     uint get_committed_primitive_id();
     uint get_candidate_geometry_id();
     uint get_committed_geometry_id();
-    uint get_candidate_instance_id() requires instanced;
-    uint get_committed_instance_id() requires instanced;
-    uint get_candidate_user_instance_id() requires instanced;
-    uint get_committed_user_instance_id() requires instanced;
+    uint get_candidate_instance_id() requires(instanced && !levels);
+    uint get_committed_instance_id() requires(instanced && !levels);
+    uint get_candidate_user_instance_id() requires(instanced && !levels);
+    uint get_committed_user_instance_id() requires(instanced && !levels);
+    uint get_candidate_instance_count() requires levels;
+    uint get_committed_instance_count() requires levels;
+    uint get_candidate_instance_id(uint) requires levels;
+    uint get_committed_instance_id(uint) requires levels;
+    uint get_candidate_user_instance_id(uint) requires levels;
+    uint get_committed_user_instance_id(uint) requires levels;
+    float4x3 get_committed_world_to_object_transform() requires instanced;
     float3 get_candidate_ray_origin();
     float3 get_candidate_ray_direction();
     float2 get_committed_triangle_barycentric_coord() requires among<triangle_data, Tags...>;

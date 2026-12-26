@@ -237,6 +237,10 @@ template <class T, interpolation> struct interpolant {
     T interpolate_at_offset(float2) const;
 };
 
+template <class T> struct array_ref {
+    const T &operator[](uint) const;
+    uint size() const;
+};
 template <class T> struct patch_control_point { T operator[](uint) const; };
 struct MTLQuadTessellationFactorsHalf {
     half edgeTessellationFactor[4], insideTessellationFactor[2];

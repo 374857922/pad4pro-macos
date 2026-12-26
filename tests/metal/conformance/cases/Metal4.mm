@@ -1152,20 +1152,34 @@ kernel void run(device uint *out [[buffer(0)]], visible_function_table<uint(uint
     }
 }
 
-// Builds that follow one another by barriers, and a dispatch through both structures that an argument table knows by resource ID.
-CASE("metal4.acceleration-structures") {
-    metal4();
+namespace {
+
+// Triangles that a ray from the origin along z meets, one at each of these distances.
+id<MTLBuffer> across(const std::vector<float> &distances) {
+    std::vector<float> corners;
+    for (float z : distances) corners.insert(corners.end(), {-1, -1, z, 0, 1, z, 1, -1, z});
+    return usedBuffer(corners);
+}
+MTL4PrimitiveAccelerationStructureDescriptor *of(id<MTLBuffer> corners, bool opaque = true) {
     if (!device.supportsRaytracing) refused(@"supportsRaytracing is NO");
-    // One triangle at z = 5, and two instances of it: where it is, and moved by 10 to the right and 2 away.
-    id<MTLBuffer> corners = usedBuffer(std::vector<float>{-1, -1, 5, 0, 1, 5, 1, -1, 5});
     MTL4AccelerationStructureTriangleGeometryDescriptor *geometry = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
     geometry.vertexBuffer = MTL4BufferRangeMake(corners.gpuAddress, corners.length);
     geometry.vertexStride = 12;
     geometry.vertexFormat = MTLAttributeFormatFloat3;
-    geometry.triangleCount = 1;
-    geometry.opaque = YES;
+    geometry.triangleCount = corners.length / 36;
+    geometry.opaque = opaque;
     MTL4PrimitiveAccelerationStructureDescriptor *primitives = [MTL4PrimitiveAccelerationStructureDescriptor new];
     primitives.geometryDescriptors = @[geometry];
+    return primitives;
+}
+
+}  // namespace
+
+// Builds that follow one another by barriers, and a dispatch through both structures that an argument table knows by resource ID.
+CASE("metal4.acceleration-structures") {
+    metal4();
+    // One triangle, and two instances of it: where it is, and moved by 10 to the right and 2 away.
+    MTL4PrimitiveAccelerationStructureDescriptor *primitives = of(across({5}));
     const MTLAccelerationStructureSizes ofPrimitives = [device accelerationStructureSizesWithDescriptor:primitives];
     id<MTLAccelerationStructure> triangle = used([device newAccelerationStructureWithSize:ofPrimitives.accelerationStructureSize]);
 
@@ -1209,7 +1223,8 @@ kernel void run(primitive_acceleration_structure triangle [[buffer(0)]], instanc
         [encoder buildAccelerationStructure:triangle descriptor:primitives scratchBuffer:space];
         [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageAccelerationStructure visibilityOptions:MTL4VisibilityOptionDevice];
         [encoder buildAccelerationStructure:scene descriptor:instances scratchBuffer:space];
-        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch
+                         visibilityOptions:MTL4VisibilityOptionDevice];
         [encoder setComputePipelineState:state];
         [encoder setArgumentTable:bound];
         [encoder dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
@@ -1220,6 +1235,127 @@ kernel void run(primitive_acceleration_structure triangle [[buffer(0)]], instanc
         const simd_float4 got = contents<simd_float4>(out)[i];
         expect(simd_all(simd_abs(got - want[i]) < 1e-4), @"ray %d: (%g, %g, %g, %g), not (%g, %g, %g, %g)", i, got.x, got.y, got.z, got.w, want[i].x, want[i].y, want[i].z, want[i].w);
     }
+}
+
+CASE("metal4.refit-and-compaction") {
+    metal4();
+    id<MTLBuffer> corners = across({5}), later = across({8});
+    MTL4PrimitiveAccelerationStructureDescriptor *still = of(across({5})), *moving = of(corners);
+    moving.usage = MTLAccelerationStructureUsageRefit;
+    const MTLAccelerationStructureSizes ofStill = [device accelerationStructureSizesWithDescriptor:still],
+                                        ofMoving = [device accelerationStructureSizesWithDescriptor:moving];
+    id<MTLBuffer> scratch = used(buffer(ofStill.buildScratchBufferSize, MTLResourceStorageModePrivate)),
+                  more = used(buffer(std::max(ofMoving.buildScratchBufferSize, ofMoving.refitScratchBufferSize), MTLResourceStorageModePrivate)),
+                  size = usedBuffer(std::vector<uint64_t>{~0ull, ~0ull});
+    const auto structure = [](NSUInteger bytes) { return used([device newAccelerationStructureWithSize:bytes]); };
+    std::vector<id<MTLAccelerationStructure>> all = {structure(ofStill.accelerationStructureSize), structure(ofMoving.accelerationStructureSize),
+                                                     structure(ofMoving.accelerationStructureSize)};
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        const MTL4BufferRange space = MTL4BufferRangeMake(more.gpuAddress, more.length);
+        [encoder buildAccelerationStructure:all[0] descriptor:still scratchBuffer:MTL4BufferRangeMake(scratch.gpuAddress, scratch.length)];
+        [encoder buildAccelerationStructure:all[1] descriptor:moving scratchBuffer:space];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageAccelerationStructure | MTLStageBlit
+                         visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder writeCompactedAccelerationStructureSize:all[0] toBuffer:MTL4BufferRangeMake(size.gpuAddress, 8)];
+        [encoder copyFromBuffer:later sourceOffset:0 toBuffer:corners destinationOffset:0 size:corners.length];
+        [encoder barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageAccelerationStructure
+                         visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder refitAccelerationStructure:all[1] descriptor:moving destination:all[2] scratchBuffer:space];
+        [encoder endEncoding];
+    });
+    const uint64_t bytes = contents<uint64_t>(size)[0];
+    require(bytes && bytes <= ofStill.accelerationStructureSize && contents<uint64_t>(size)[1] == ~0ull, @"%llu bytes are left of %lu", bytes,
+            ofStill.accelerationStructureSize);
+    all.push_back(structure(bytes));
+
+    id<MTLComputePipelineState> state = made(named(library(@R"metal(
+using namespace metal::raytracing;
+kernel void run(primitive_acceleration_structure scene [[buffer(0)]], device float *out [[buffer(1)]]) {
+    *out = intersector<triangle_data>().intersect(ray(float3(0), float3(0, 0, 1)), scene).distance;
+}
+)metal"), @"run"));
+    id<MTLBuffer> out = used(buffer(16));
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder copyAndCompactAccelerationStructure:all[0] toAccelerationStructure:all[3]];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch
+                         visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder setComputePipelineState:state];
+        id<MTL4ArgumentTable> bound = table(2);
+        [encoder setArgumentTable:bound];
+        for (NSUInteger i = 0; i < 4; i++) {
+            [bound setResource:all[i].gpuResourceID atBufferIndex:0];
+            [bound setAddress:out.gpuAddress + 4 * i atIndex:1];
+            [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        }
+        [encoder endEncoding];
+    });
+    const simd_float4 got = *contents<simd_float4>(out);
+    expect(simd_all(simd_abs(got - simd_make_float4(5, 5, 8, 5)) < 1e-4),
+           @"built, built to move, moved and compacted, the triangle is at %g, %g, %g and %g, not at 5, 5, 8 and 5", got[0], got[1], got[2], got[3]);
+}
+
+// Intersection functions that an argument table leads to: by a table of them, and by a buffer of their handles.
+CASE("metal4.intersection-functions") {
+    metal4();
+    MTL4PrimitiveAccelerationStructureDescriptor *primitives = of(across({5, 6, 7}), false);
+    const MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:primitives];
+    id<MTLAccelerationStructure> scene = used([device newAccelerationStructureWithSize:sizes.accelerationStructureSize]);
+    id<MTLBuffer> scratch = used(buffer(sizes.buildScratchBufferSize, MTLResourceStorageModePrivate));
+    id<MTLLibrary> functions = library(@R"metal(
+using namespace metal::raytracing;
+[[intersection(triangle, triangle_data)]]
+bool fromTable(uint number [[primitive_id]], constant uint &wanted [[buffer(0)]]) { return number == wanted; }
+[[intersection(triangle, triangle_data, intersection_function_buffer, user_data)]]
+bool fromBuffer(uint number [[primitive_id]], const device uint *wanted [[user_data_buffer]]) { return number == *wanted; }
+kernel void run(primitive_acceleration_structure scene [[buffer(0)]], intersection_function_table<triangle_data> table [[buffer(1)]],
+                const device void *handles [[buffer(2)]], const device uint *wanted [[buffer(3)]], device float *out [[buffer(4)]]) {
+    ray along(float3(0), float3(0, 0, 1));
+    intersection_function_buffer_arguments arguments;
+    arguments.intersection_function_buffer = handles;
+    arguments.intersection_function_buffer_size = 8;
+    arguments.intersection_function_stride = 8;
+    out[0] = intersector<triangle_data>().intersect(along, scene).distance;
+    out[1] = intersector<triangle_data>().intersect(along, scene, table).distance;
+    out[2] = intersector<triangle_data, intersection_function_buffer, user_data>().intersect(along, scene, arguments, wanted).distance;
+}
+)metal");
+    MTL4ComputePipelineDescriptor *descriptor = [MTL4ComputePipelineDescriptor new];
+    descriptor.computeFunctionDescriptor = named(functions, @"run");
+    descriptor.staticLinkingDescriptor = [MTL4StaticLinkingDescriptor new];
+    descriptor.staticLinkingDescriptor.functionDescriptors = @[named(functions, @"fromTable"), named(functions, @"fromBuffer")];
+    NSError *error;
+    id<MTLComputePipelineState> state = [metal4().compiler newComputePipelineStateWithDescriptor:descriptor compilerTaskOptions:nil error:&error];
+    require(state, @"no pipeline: %@", error);
+    MTLIntersectionFunctionTableDescriptor *places = [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor];
+    places.functionCount = 1;
+    id<MTLIntersectionFunctionTable> callable = used([state newIntersectionFunctionTableWithDescriptor:places]);
+    id<MTLFunctionHandle> first = [state functionHandleWithName:@"fromTable"], second = [state functionHandleWithName:@"fromBuffer"];
+    require(callable && first && second, @"no table or no handles");
+    id<MTLBuffer> wanted = usedBuffer(std::vector<uint32_t>{1, 2}), handles = usedBuffer(std::vector<MTLResourceID>{second.gpuResourceID}),
+                  out = used(buffer(16));
+    [callable setFunction:first atIndex:0];
+    [callable setBuffer:wanted offset:0 atIndex:0];
+    id<MTL4ArgumentTable> bound = table(5);
+    [bound setResource:scene.gpuResourceID atBufferIndex:0];
+    [bound setResource:callable.gpuResourceID atBufferIndex:1];
+    [bound setAddress:handles.gpuAddress atIndex:2];
+    [bound setAddress:wanted.gpuAddress + 4 atIndex:3];
+    [bound setAddress:out.gpuAddress atIndex:4];
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder buildAccelerationStructure:scene descriptor:primitives scratchBuffer:MTL4BufferRangeMake(scratch.gpuAddress, scratch.length)];
+        [encoder barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch
+                         visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder setComputePipelineState:state];
+        [encoder setArgumentTable:bound];
+        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [encoder endEncoding];
+    });
+    const simd_float3 got = *contents<simd_float3>(out);
+    expect(simd_all(simd_abs(got - simd_make_float3(5, 6, 7)) < 1e-4),
+           @"without a function, by a table and by a buffer the hits are at %g, %g and %g, not at 5, 6 and 7", got[0], got[1], got[2]);
 }
 
 CASE("metal4.meshes") {

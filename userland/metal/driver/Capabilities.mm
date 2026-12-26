@@ -170,8 +170,8 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsIntersectionFunctionBuffers { return _gpu->limits.rayTracing; }
 - (BOOL)supportsRayTracingBuffersFromTables { return _gpu->limits.rayTracing; }
 - (BOOL)supportsRayTracingGPUTableUpdateBuffers { return _gpu->limits.rayTracing; }
-- (BOOL)supportsRayTracingICBs { return NO; }
-- (BOOL)supportsRayTracingDirectIntersectionResultAccess { return NO; }
+- (BOOL)supportsRayTracingICBs { return _gpu->limits.rayTracing; }
+- (BOOL)supportsRayTracingDirectIntersectionResultAccess { return _gpu->limits.rayTracing; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
 - (BOOL)supportsRayTracingPerComponentMotionInterpolation { return NO; }
 - (BOOL)supportsRayTracingCurves { return NO; }
