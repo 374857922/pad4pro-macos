@@ -5,10 +5,12 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class AdrenoBuffer, AdrenoMemory, AdrenoQueue;
+@class AdrenoBuffer, AdrenoMemory;
+class Submissions;
 
 // The one Metal device of a process.
 @interface AdrenoDevice : _MTLDevice <MTLDeviceSPI> {
@@ -28,8 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable AdrenoMemory *)takeMemoryless:(MTLSizeAndAlign)size;
 - (void)giveMemoryless:(AdrenoMemory *)memory;
 
-// What the unfinished command buffers of the device's queues use.
-- (void)add:(AdrenoQueue *)queue;
+// What the unfinished work of the device's queues uses.
+- (void)add:(const std::shared_ptr<Submissions> &)queue;
 - (bool)isUsing:(AdrenoMemory *)memory;
 - (void)waitForUseOf:(AdrenoMemory *)memory;
 

@@ -469,14 +469,6 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const shader::DrawCommands commandsOf = shader::DrawCommands::make(6, false, 3, 2), inheriting = shader::DrawCommands::make(6, true, 3, 2);
     CHECK(commandsOf.stride == 192 && inheriting.stride == 88 && !inheriting.draw);
     const Allocation memory = allocation(8192, Storage::Shared, 256), vertices = allocation(4096);
-    VkBuffer buffers[2];
-    for (VkBuffer &buffer : buffers) {
-        const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 4096,
-                                         .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
-        CHECK(vkCreateBuffer(device->handle, &info, nullptr, &buffer) == VK_SUCCESS);
-    }
-    CHECK(vkBindBufferMemory(device->handle, buffers[0], memory.memory, memory.offset) == VK_SUCCESS);
-    CHECK(vkBindBufferMemory(device->handle, buffers[1], vertices.memory, vertices.offset) == VK_SUCCESS);
     const Allocation scratch = allocation(rangeScratchBytes), range = allocation(8);
 
     // Each of these is drawn both ways. The index buffer is bound as large as the draw.
@@ -484,9 +476,8 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const auto pass = [&](auto body) {
         VkCommandBuffer buffer = commands();
         beginPass(buffer, target, {{0, 0}, {1024, 1024}});
-        const VkDeviceSize offsets[] = {256, 512, 768};
-        const VkBuffer bound[] = {buffers[1], buffers[1], buffers[1]};
-        vkCmdBindVertexBuffers(buffer, 0, 3, bound, offsets);
+        const Memory bound[] = {{vertices.address + 256, 3840}, {vertices.address + 512, 3584}, {vertices.address + 768, 3328}};
+        bindVertexBuffers(buffer, 0, bound, nullptr);
         draw(buffer, pipeline, {1024, 1024}, 1);
         body(buffer);
         draw(buffer, pipeline, {1024, 1024}, 1);
@@ -502,8 +493,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
                 vkCmdDraw(buffer, one.count, one.instances, one.baseVertex, one.baseInstance);
                 continue;
             }
-            vkCmdBindIndexBuffer2(buffer, buffers[1], one.indices - vertices.address, one.count * one.indexBytes,
-                                  one.indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+            bindIndices(buffer, {one.indices, one.count * one.indexBytes}, one.indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(buffer, one.count, one.instances, 0, int32_t(one.baseVertex), one.baseInstance);
         }
     });
@@ -544,15 +534,10 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         const uint32_t ranges[][2] = {{0, 6}, {1, 4}, {3, 2}, {1, 0}};
         for (const auto &some : ranges) {
             const std::vector<DrawSeen> seen = pass([&](VkCommandBuffer buffer) {
-                if (!some[0]) return adreno::draw(buffer, buffers[0], layout.stride, 0, 6);
+                if (!some[0]) return adreno::draw(buffer, memory.address, layout.stride, 0, 6);
                 memcpy(range.contents, some, sizeof some);
-                VkBuffer scratchBuffer;
-                const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = rangeScratchBytes, .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
-                CHECK(vkCreateBuffer(device->handle, &info, nullptr, &scratchBuffer) == VK_SUCCESS);
-                CHECK(vkBindBufferMemory(device->handle, scratchBuffer, scratch.memory, scratch.offset) == VK_SUCCESS);
                 memset(scratch.contents, 0, rangeScratchBytes);
-                adreno::draw(buffer, buffers[0], layout.stride, range.address, {scratch.contents, scratch.address, scratchBuffer, 0});
-                vkDestroyBuffer(device->handle, scratchBuffer, nullptr);
+                adreno::draw(buffer, memory.address, layout.stride, range.address, {scratch.contents, scratch.address});
             });
             const size_t skipped = some[0] ? some[0] - 1 : 0, each = std::min(some[1], 4u) + 2;
             CHECK(seen.size() == plain.size() / 6 * each);
@@ -578,7 +563,6 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
             }
         }
     }
-    for (VkBuffer buffer : buffers) vkDestroyBuffer(device->handle, buffer, nullptr);
     for (const Allocation &each : {memory, vertices, scratch, range}) free(device, each);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);

@@ -9,8 +9,10 @@
 #import "Queue.h"
 #import "ResidencySet.h"
 #import "States.h"
+#import "Submissions.h"
 #import "Texture.h"
 
+#include <algorithm>
 #include <chrono>
 #include <mach/mach_time.h>
 #include <mutex>
@@ -67,7 +69,8 @@ void startThread(const char *name, std::function<void()> run) {
     id _acceleratorService;
     __weak id _wrapper;
     NSMapTable<NSNumber *, AdrenoMemory *> *_surfaces;
-    NSHashTable<AdrenoQueue *> *_queues;
+    std::vector<std::weak_ptr<Submissions>> _queues;
+    std::mutex _queuesLock;
     adreno::Queue *_queue;                             // for work of the driver's own
     std::mutex _queueLock;
 
@@ -86,7 +89,6 @@ void startThread(const char *name, std::function<void()> run) {
     if (!(self = [super init]) || !(_gpu = adreno::open(accelerator)) || !(_queue = adreno::makeQueue(_gpu))) return nil;
     if (!(_compiler = [self newCompilerWithFlags:shader::serviceFlags])) return nil;
     _surfaces = [NSMapTable strongToWeakObjectsMapTable];
-    _queues = [NSHashTable weakObjectsHashTable];
     _noMemory = [AdrenoMemory noneYetOn:self];
     IOObjectRetain(accelerator);
     _accelerator = accelerator;
@@ -163,20 +165,24 @@ void startThread(const char *name, std::function<void()> run) {
     });
 }
 
-- (void)add:(AdrenoQueue *)queue {
-    @synchronized(_queues) { [_queues addObject:queue]; }
+- (void)add:(const std::shared_ptr<Submissions> &)queue {
+    std::lock_guard lock(_queuesLock);
+    std::erase_if(_queues, [](const auto &one) { return one.expired(); });
+    _queues.push_back(queue);
 }
-- (NSArray<AdrenoQueue *> *)queues {
-    @synchronized(_queues) { return _queues.allObjects; }
+- (std::vector<std::shared_ptr<Submissions>>)queues {
+    std::lock_guard lock(_queuesLock);
+    std::vector<std::shared_ptr<Submissions>> live;
+    for (const auto &one : _queues)
+        if (auto queue = one.lock()) live.push_back(std::move(queue));
+    return live;
 }
 - (bool)isUsing:(AdrenoMemory *)memory {
-    for (AdrenoQueue *queue in self.queues)
-        if ([queue newestValueUsing:memory]) return true;
-    return false;
+    return std::ranges::any_of(self.queues, [&](const auto &queue) { return queue->newestUsing(memory) != 0; });
 }
 - (void)waitForUseOf:(AdrenoMemory *)memory {
-    for (AdrenoQueue *queue in self.queues)
-        if (const uint64_t value = [queue newestValueUsing:memory]) [queue waitForValue:value];
+    for (const auto &queue : self.queues)
+        if (const uint64_t value = queue->newestUsing(memory)) queue->wait(value);
 }
 
 // ---- buffers

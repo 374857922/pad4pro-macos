@@ -9,14 +9,14 @@ draw, the CP can just run them where they lie.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/freedreno/vulkan/tu_cmd_buffer.cc | 47 +++++++++++++++++++++++++++
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 49 +++++++++++++++++++++++++++
  src/freedreno/vulkan/tu_cmd_buffer.h  |  4 +++
- 2 files changed, 51 insertions(+)
+ 2 files changed, 53 insertions(+)
 
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9686,6 +9686,53 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+@@ -9686,6 +9686,55 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
  }
  TU_GENX(tu_CmdDrawIndexed);
  
@@ -27,7 +27,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 + */
 +template <chip CHIP>
 +void
-+tu_draw_memory(struct tu_cmd_buffer *cmd, const struct tu_cs_entry *entry,
++tu_draw_memory(struct tu_cmd_buffer *cmd, uint64_t packets, uint32_t bytes,
 +               uint32_t draw_count)
 +{
 +   struct tu_cs *cs = &cmd->draw_cs;
@@ -60,7 +60,9 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   /* From here and not from the primary, which has the CP fetch the start of
 +    * one buffer while it runs the one before, with barriers yet to come.
 +    */
-+   tu_cs_emit_ib(cs, entry);
++   tu_cs_emit_pkt7(cs, CP_INDIRECT_BUFFER, 3);
++   tu_cs_emit_qw(cs, packets);
++   tu_cs_emit(cs, bytes / sizeof(uint32_t));
 +
 +   cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
 +   trace_end_draw(&cmd->rp_trace, cs);
@@ -78,7 +80,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
  void tu_dispatch(struct tu_cmd_buffer *cmd, const struct tu_dispatch_info *info);
  
 +template <chip CHIP>
-+void tu_draw_memory(struct tu_cmd_buffer *cmd, const struct tu_cs_entry *entry,
++void tu_draw_memory(struct tu_cmd_buffer *cmd, uint64_t packets, uint32_t bytes,
 +                    uint32_t draw_count);
 +
  void tu_dispatch_unaligned(VkCommandBuffer commandBuffer,

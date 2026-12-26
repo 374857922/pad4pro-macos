@@ -34,6 +34,9 @@ struct Barrier {
     void add(Units from, Units to) {
         forEachBit(from, [&](unsigned unit) { waits[unit] |= to; });
     }
+    void add(const Barrier &other) {
+        for (int unit = 0; unit < UnitCount; unit++) waits[unit] |= other.waits[unit];
+    }
     bool operator==(const Barrier &) const = default;
 };
 
@@ -132,6 +135,7 @@ public:
     }
     // The current scope waits for all that FROM did so far, whatever it was to.
     void wait(Units from, Units to) { _barrier.add(from, to); }
+    void wait(const Barrier &barrier) { _barrier.add(barrier); }
 
     // The barrier to record in front of the current scope.
     Barrier take() {

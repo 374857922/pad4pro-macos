@@ -95,7 +95,7 @@ UNANSWERED = {
     'AdrenoResidencySet': 'currentGeneration expiredGeneration generationForAllocation: setCurrentGeneration: setExpiredGeneration:',
     'AdrenoIndirectCommands': 'gpuAddress resourceIndex',
 }
-PARENTS = {'AdrenoBuffer': 'AdrenoResource', 'AdrenoTexture': 'AdrenoResource'}
+PARENTS = dict.fromkeys(('AdrenoBuffer', 'AdrenoTexture', 'AdrenoIndirectCommands'), 'AdrenoResource')
 
 
 class Contract:

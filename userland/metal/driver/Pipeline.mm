@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "Pipeline.h"
 #include "PipelineVariants.h"
-#import "CommandBuffer.h"
+#import "Recording.h"
 #include "Hazards.h"
 
 #include <algorithm>
@@ -178,19 +178,19 @@ NSString *const noMemory = @"out of memory for the pipeline";
 NSString *const uncoded = @"a texture of video or an extended range that the function cannot be compiled for";
 NSString *const tooWide = @"a threadgroup of no threads, or of more than the pipeline allows";
 
-// The variant for what is WANTED of the pipeline that MAKE compiles again for coded TEXTURES; without one COMMANDS fail, for the reason
+// The variant for what is WANTED of the pipeline that MAKE compiles again for coded TEXTURES; without one RECORDING fails, for the reason
 // REFUSAL.
 template <typename Pipeline, typename Make>
 Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t wanted, uint64_t textures, NSString *refusal,
-                                AdrenoCommandBuffer *commands, Make make) {
+                                Recording &recording, Make make) {
     const std::optional<Pipeline *> found = variants.find(wanted, [&]() -> std::optional<Pipeline *> {
         __block NSError *error = nil;
         Pipeline *made = makeForCodedTextures(textures, ^id { return make(&error); });
         if (!made && [error.localizedDescription isEqualToString:noMemory]) return std::nullopt;
         return made;
     });
-    if (!found) [commands failWithoutMemoryFor:@"a pipeline"];
-    else if (!*found) [commands fail:refusal];
+    if (!found) recording.failWithoutMemoryFor(@"a pipeline");
+    else if (!*found) recording.fail(refusal);
     return found.value_or(nil);
 }
 
@@ -364,9 +364,9 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     if (_pipeline) vkDestroyPipeline(_device->_gpu->handle, _pipeline, nullptr);
 }
 
-- (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands {
+- (AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
     if (codedTextures == _fragment.arguments.codedTextures) return self;
-    return findVariant(_coded, codedTextures, codedTextures, uncoded, commands, [&](NSError **error) {
+    return findVariant(_coded, codedTextures, codedTextures, uncoded, recording, [&](NSError **error) {
         AdrenoRenderPipeline *made = (id)[self->_device newRenderPipelineStateWithDescriptor:self->_descriptor options:MTLPipelineOptionNone reflection:nil error:error];
         return made && made->_fragment.arguments.codedTextures == codedTextures ? made : nil;
     });
@@ -440,9 +440,9 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
 - (NSInteger)forwardProgressUsage { return 0; }
 
-- (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(AdrenoCommandBuffer *)commands {
+- (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
     if (codedTextures == _kernel.arguments.codedTextures) return self;
-    return findVariant(_coded, codedTextures, codedTextures, uncoded, commands, [&](NSError **error) {
+    return findVariant(_coded, codedTextures, codedTextures, uncoded, recording, [&](NSError **error) {
         AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:self->_descriptor
                                                                                        options:MTLPipelineOptionNone
                                                                                     reflection:nil
@@ -453,15 +453,15 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 
 // A program that does not ask for the maximum may dispatch more threads than the code has registers for. Then the same function is compiled
 // for just that size, slower but whole. What does not fit on a core even so would wait at its first barrier for ever.
-- (AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(AdrenoCommandBuffer *)commands {
+- (AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording {
     const NSUInteger threads = size.width * size.height * size.depth;
     if (threads && threads <= _fitting) return self;
     if (!threads || threads > shader::mostThreads) {
-        [commands fail:tooWide];
+        recording.fail(tooWide);
         return nil;
     }
     const uint64_t packed = size.width | size.height << 16 | size.depth << 32;
-    return findVariant(_wide, packed, _kernel.arguments.codedTextures, tooWide, commands, [&](NSError **error) {
+    return findVariant(_wide, packed, _kernel.arguments.codedTextures, tooWide, recording, [&](NSError **error) {
         MTLComputePipelineDescriptor *exact = [self->_descriptor copy];
         exact.requiredThreadsPerThreadgroup = size;
         AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:exact

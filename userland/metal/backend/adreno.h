@@ -88,6 +88,21 @@ struct Dispatch {
 };
 void dispatch(VkCommandBuffer, const Dispatch &);
 
+// Commands on memory by its address, for which Vulkan wants a VkBuffer. VK_KHR_device_address_commands has them; Turnip has not got it yet.
+struct Memory { uint64_t address, bytes; };            // at address zero: none
+void bindVertexBuffers(VkCommandBuffer, uint32_t first, std::span<const Memory>, const VkDeviceSize *strides);
+void bindIndices(VkCommandBuffer, const Memory &, VkIndexType);
+void drawIndirect(VkCommandBuffer, uint64_t arguments);
+void drawIndexedIndirect(VkCommandBuffer, uint64_t arguments);
+void copy(VkCommandBuffer, uint64_t from, uint64_t to, uint64_t bytes);
+void copy(VkCommandBuffer, uint64_t from, VkImage to, const VkBufferImageCopy &);
+void copy(VkCommandBuffer, VkImage from, uint64_t to, const VkBufferImageCopy &);
+void fill(VkCommandBuffer, const Memory &, uint32_t word);
+void copyResult(VkCommandBuffer, VkQueryPool, uint32_t query, uint64_t to);         // 64 bits, once there is one
+// The time when the GPU gets here, or when everything before is done; see hostTime. A pass in tile memory has the time of its last tile.
+void writeTimestamp(VkCommandBuffer, uint64_t to, bool afterWork);
+void waitForTimestamps(VkCommandBuffer);               // before commands that read them
+
 // ---- commands in memory, see shader::DrawCommands
 
 struct CommandDraw {
@@ -103,13 +118,13 @@ void setVertexBuffer(void *command, uint32_t index, uint64_t address);
 void setFragmentBuffer(const shader::DrawCommands &, void *command, uint32_t index, uint64_t address);
 void setDraw(const shader::DrawCommands &, void *command, const CommandDraw *);      // null for none
 
-// Draws by the commands of a shader::DrawCommands that is all of a buffer, with what is bound. The GPU reads them when it gets there, as
-// it does the arguments of an indirect draw.
-void draw(VkCommandBuffer, VkBuffer commands, uint32_t stride, uint32_t first, uint32_t count);
+// Draws by the commands of the shader::DrawCommands at COMMANDS, with what is bound. The GPU reads them when it gets there, as it does the
+// arguments of an indirect draw.
+void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint32_t first, uint32_t count);
 // The first and the count are the two words at RANGE. SCRATCH has zeroes and is this draw's alone. For at most mostCommandBytes of commands.
 constexpr uint32_t rangeScratchBytes = 512, mostCommandBytes = 4 * ((1 << 20) - 2);     // a jump's length has 20 bits, of words
-struct Scratch { void *contents; uint64_t address; VkBuffer buffer; VkDeviceSize offset; };
-void draw(VkCommandBuffer, VkBuffer commands, uint32_t stride, uint64_t range, const Scratch &);
+struct Scratch { void *contents; uint64_t address; };
+void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint64_t range, const Scratch &);
 
 // Fills the texture of the CodedRows at the address ROWS from their codes, or stores its colours there as codes; or copies CopiedRows of
 // WIDTH words. The command buffer has another compute pipeline and other push constants afterwards.
@@ -145,7 +160,7 @@ bool wait(Device *, const Queue *, uint64_t value, uint64_t deadline);  // mach_
 bool wait(Device *, const Event *, uint64_t value, uint64_t deadline);  // the same
 constexpr size_t mostWaitPoints = 255;                 // that one call to the kernel can name
 bool waitAny(Device *, std::span<const EventPoint>);   // sleeps at once, until one is reached; false when the GPU is lost
-uint64_t hostTime(const Device *, uint64_t timestamp);                  // of what vkCmdWriteTimestamp2 wrote, as mach_absolute_time
+uint64_t hostTime(const Device *, uint64_t timestamp);                  // as mach_absolute_time
 bool lost(const Device *);
 
 // ---- windows of OpenGL, which the window server's library opens in this process: GpuWindow in gpu_abi.h

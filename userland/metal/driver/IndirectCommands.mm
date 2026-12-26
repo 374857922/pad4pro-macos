@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "IndirectCommands.h"
-#import "ComputeEncoder.h"
-#import "Pipeline.h"
+#import "Dispatches.h"
 
 #include <algorithm>
 
@@ -103,14 +102,14 @@ enum Setting : uint32_t { SetPipeline, SetRegion, SetKernelBuffer = 0x100, SetTh
     return true;
 }
 
-- (bool)executeRange:(NSRange)range inComputeEncoder:(AdrenoComputeEncoder *)encoder {
+- (bool)executeRange:(NSRange)range with:(Dispatches &)dispatches {
     if (_refused || NSMaxRange(range) > _dispatches.size()) return false;
     for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
         const IndirectDispatch &command = _dispatches[i];
-        if (command.barrier) [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+        if (command.barrier) dispatches.wait(bit(UnitCompute), bit(UnitCompute));
         if (!command.run) continue;
-        for (const auto &[setting, call] : command.state) call(encoder);
-        command.run(encoder);
+        for (const auto &[setting, call] : command.state) call(dispatches);
+        command.run(dispatches);
     }
     return true;
 }
@@ -256,22 +255,22 @@ REFUSED(setMeshBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(N
 - (void)clearBarrier { _commands->_dispatches[_index].barrier = false; }
 
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline {
-    [self set:SetPipeline to:[=](AdrenoComputeEncoder *encoder) { [encoder setComputePipelineState:pipeline]; }];
+    [self set:SetPipeline to:[=](Dispatches &dispatches) { dispatches.setPipeline((AdrenoComputePipeline *)pipeline); }];
 }
 - (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
-    [self set:SetKernelBuffer + index to:[=](AdrenoComputeEncoder *encoder) { [encoder setBuffer:buffer offset:offset atIndex:index]; }];
+    [self set:SetKernelBuffer + index to:[=](Dispatches &dispatches) { dispatches.setBuffer((AdrenoBuffer *)buffer, offset, index); }];
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
-    [self set:SetThreadgroupMemory + index to:[=](AdrenoComputeEncoder *encoder) { [encoder setThreadgroupMemoryLength:length atIndex:index]; }];
+    [self set:SetThreadgroupMemory + index to:[=](Dispatches &dispatches) { dispatches.setThreadgroupMemory(length, index); }];
 }
 - (void)setStageInRegion:(MTLRegion)region {
-    [self set:SetRegion to:[=](AdrenoComputeEncoder *encoder) { [encoder setStageInRegion:region]; }];
+    [self set:SetRegion to:[=](Dispatches &dispatches) { dispatches.setStageInRegion(region); }];
 }
 - (void)concurrentDispatchThreadgroups:(MTLSize)threadgroups threadsPerThreadgroup:(MTLSize)threads {
-    [self run:[=](AdrenoComputeEncoder *encoder) { [encoder dispatchThreadgroups:threadgroups threadsPerThreadgroup:threads]; }];
+    [self run:[=](Dispatches &dispatches) { dispatches.dispatchThreadgroups(threadgroups, threads); }];
 }
 - (void)concurrentDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)threads {
-    [self run:[=](AdrenoComputeEncoder *encoder) { [encoder dispatchThreads:grid threadsPerThreadgroup:threads]; }];
+    [self run:[=](Dispatches &dispatches) { dispatches.dispatchThreads(grid, threads); }];
 }
 
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
