@@ -350,8 +350,8 @@ EXPORT void gpu_open() {
     CHECK(AllocateCommandBuffers(device, &cai, &commands));
 }
 
-// A texture of VkImageViewType view at this slot, which also serves as an attachment.
-EXPORT void gpu_texture(uint32_t slot, uint32_t view, uint32_t format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers, uint32_t levels, uint32_t samples, uint32_t texelBytes) {
+// A texture of VkImageViewType view at this slot, which also serves as an attachment. Its other slots lie APART.
+EXPORT void gpu_texture(uint32_t slot, uint32_t apart, uint32_t view, uint32_t format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers, uint32_t levels, uint32_t samples, uint32_t texelBytes) {
     Texture &t = textures.at(slot);
     t = {.format = VkFormat(format), .extent = {width, height, depth}, .layers = layers, .levels = levels, .samples = samples, .texelBytes = texelBytes};
     const bool depthFormat = format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM;
@@ -383,7 +383,7 @@ EXPORT void gpu_texture(uint32_t slot, uint32_t view, uint32_t format, uint32_t 
     CHECK(CreateImageView(device, &vci, nullptr, &t.attachment));
     for (; vci.subresourceRange.baseMipLevel < levels; ++vci.subresourceRange.baseMipLevel) {
         CHECK(CreateImageView(device, &vci, nullptr, &info.imageView));
-        describe(0, Storage, slot + vci.subresourceRange.baseMipLevel, kinds[Storage], &info);
+        describe(0, Storage, shader::writableSlot(slot, vci.subresourceRange.baseMipLevel, apart) - shader::writableSlot(0), kinds[Storage], &info);
     }
 }
 

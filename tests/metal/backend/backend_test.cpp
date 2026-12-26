@@ -340,6 +340,46 @@ static void writesToATextureNotMadeForThemAreLost(Queue *queue) {
     destroy(target);
 }
 
+// COUNT views whose slots to sample lie side by side, in a heap that has to grow by more than its double for them.
+static void aPoolIsAsLongAsItsSlotsLieApart(Queue *queue) {
+    constexpr uint32_t count = 5000;
+    const Picture target = picture(64, 64);
+    const VkImageView levels[] = {target.view, target.view};
+    const uint32_t texture = reserveTexture(device, 2), pool = reservePool(device, count), after = reserveTexture(device, 1);
+    CHECK(pool && (after < pool || after >= pool + count * (1 + maxLevels)));
+    writeTexture(device, texture, target.view, levels);
+    copyTexture(device, {texture, 1}, {pool + count - 1, count}, 2);
+    copyTexture(device, {pool + count - 1, count}, {after, 1}, 1);
+    VkPipeline kernel = compute("kernel");
+    const auto used = [&] {
+        VkCommandBuffer buffer = commands();
+        vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, kernel);
+        dispatch(buffer, {.threadsPerThreadgroup = {32, 1, 1}, .threadgroups = {1, 1, 1}});
+        CHECK(run(queue, buffer));
+        recycle(device, buffer);
+        return heapBase(fake::jobs.back(), computeHeap);
+    };
+    fake::finishAtOnce(false);
+    const uint64_t base = used();
+    for (uint32_t slot = 0; slot < count * (1 + maxLevels); slot++) {
+        const uint32_t row = slot / count;
+        CHECK(!*descriptor(base, pool + slot) == !(slot % count == count - 1 && row < 3));
+        if (row < 3 && slot % count == count - 1) CHECK(!memcmp(descriptor(base, pool + slot), descriptor(base, texture + row), shader::heapSlotBytes));
+    }
+    CHECK(!memcmp(descriptor(base, after), descriptor(base, texture), 2 * shader::heapSlotBytes));
+    releaseSlot(device, pool);
+    const uint32_t meanwhile = reservePool(device, count);
+    CHECK(meanwhile != pool);                          // the job may still read it
+    fake::finish(1);
+    CHECK(reservePool(device, count - 100) == pool);
+    CHECK(!*descriptor(used(), pool + count - 1));     // and nothing is left of it
+    fake::finish(1);
+    fake::finishAtOnce(true);
+    for (uint32_t slot : {texture, after, pool, meanwhile}) releaseSlot(device, slot);
+    vkDestroyPipeline(device->handle, kernel, nullptr);
+    destroy(target);
+}
+
 static void theHeapMovesUnderCommandsBeingRecorded(Queue *queue) {
     const Picture target = picture(64, 64);
     VkPipeline pipeline = graphics("fragment0"), kernel = compute("kernel");
@@ -1506,6 +1546,7 @@ int main(int, char **arguments) {
     writesToATextureNotMadeForThemAreLost(queue);
     anyAllocationMayBeRefused(queue);
     theHeapMovesUnderCommandsBeingRecorded(queue);
+    aPoolIsAsLongAsItsSlotsLieApart(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
     primitivesAreTheHardwares(queue);

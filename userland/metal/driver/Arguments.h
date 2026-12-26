@@ -5,6 +5,7 @@
 #import "Buffer.h"
 #import "Pipeline.h"
 #import "Texture.h"
+#import "metal4/TextureViewPool.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -46,7 +47,10 @@ public:
     }
     void setStride(NSUInteger stride, NSUInteger index) { _buffers[index].stride = uint32_t(stride); }
     void setTexture(AdrenoTexture *_Nullable texture, NSUInteger index) { setTexture(texture ? texture->_slot : 0, texture, index); }
-    void setTextureSlot(uint32_t slot, NSUInteger index) { setTexture(slot, nil, index); }
+    void setTextureID(MTLResourceID texture, NSUInteger index) {
+        setTexture(uint32_t(texture._impl), nil, index);
+        _textures[index].pooled = texture._impl >> 32 > 1;
+    }
     void setSampler(uint32_t slot, NSUInteger index) {
         _samplers[index] = slot;
         _version++;
@@ -71,7 +75,12 @@ public:
         for (int half = 0; half < 2; half++) forEachBit(arguments.textures[half], [&](unsigned i) { *word++ = _textures[64 * half + i].slot; });
         for (int half = 0; half < 2; half++)
             forEachBit(arguments.writtenTextures[half], [&](unsigned i) {
-                const AdrenoTexture *texture = _textures[64 * half + i].texture;
+                const BoundTexture &bound = _textures[64 * half + i];
+                const AdrenoTexture *texture = bound.texture;
+                if (bound.pooled) {
+                    const uint32_t slot = slotToWrite(bound.slot);
+                    memcpy(static_cast<char *>(record.contents) + arguments.textureOffset(64 * half + i), &slot, sizeof slot);
+                }
                 if (texture && !texture->_shadersWrite)
                     logRefusal([NSString stringWithFormat:@"a shader's writes to a texture of pixel format %lu, usage %#lx",
                                                           texture->_shape.pixelFormat, texture->_shape.usage]);
@@ -124,11 +133,12 @@ public:
 private:
     struct BoundTexture {
         uint32_t slot;
+        bool pooled;                                   // see AdrenoTextureViewPool
         AdrenoTexture *__unsafe_unretained _Nullable texture;           // null when all that is known is its slot
     };
 
     void setTexture(uint32_t slot, AdrenoTexture *_Nullable texture, NSUInteger index) {
-        _textures[index] = {slot, texture};
+        _textures[index] = {slot, false, texture};
         if (index < 64) {
             const uint64_t bit = uint64_t(1) << index;
             _coded = texture && texture->_codes ? _coded | bit : _coded & ~bit;

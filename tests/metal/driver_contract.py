@@ -52,6 +52,7 @@ OBJECTS = {
     'AdrenoComputeEncoder4': ('_MTL4ComputeCommandEncoder', 'MTL4ComputeCommandEncoderSPI'),
     'AdrenoArgumentTable': ('_MTL4ArgumentTable', 'MTL4ArgumentTableSPI'),
     'AdrenoCounterHeap': ('NSObject', 'MTL4CounterHeap'),
+    'AdrenoTextureViewPool': ('_MTLTextureViewPool', 'MTLTextureViewPoolSPI'),
     'AdrenoCompiler4': ('_MTL4Compiler', 'MTL4CompilerSPI'),
     'AdrenoBinaryFunction': ('_MTL4BinaryFunction', 'MTL4BinaryFunctionSPI'),
 }

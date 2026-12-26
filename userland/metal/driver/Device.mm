@@ -17,6 +17,7 @@
 #import "metal4/Compiler4.h"
 #import "metal4/CounterHeap.h"
 #import "metal4/Queue4.h"
+#import "metal4/TextureViewPool.h"
 
 #include <algorithm>
 #include <chrono>
@@ -32,7 +33,7 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t memorylessKept = 4;
 constexpr std::chrono::seconds memorylessIdle(2);
 
-constexpr uint64_t isSpecial = uint64_t(1) << 32;      // in a MTLResourceID, of which shaders read the lower half
+constexpr uint64_t isSpecial = uint64_t(1) << 63;      // in an MTLResourceID, where shaders do not look
 
 }  // namespace
 
@@ -141,7 +142,7 @@ void startThread(const char *name, std::function<void()> run) {
 
 - (MTLResourceID)resourceIDOfSpecial:(AdrenoTexture *)texture {
     @synchronized(_specialTextures) { [_specialTextures setObject:texture forKey:@(texture->_slot)]; }
-    return {texture->_slot | isSpecial};
+    return {shader::textureID(texture->_slot) | isSpecial};
 }
 - (AdrenoTexture *)specialTextureAt:(MTLResourceID)resource {
     if (!(resource._impl & isSpecial)) return nil;
@@ -367,6 +368,11 @@ void startThread(const char *name, std::function<void()> run) {
     if (!heap && error) *error = driverError(@"out of memory for the counters");
     return heap;
 }
+- (id<MTLTextureViewPool>)newTextureViewPoolWithDescriptor:(MTLResourceViewPoolDescriptor *)descriptor error:(NSError **)error {
+    AdrenoTextureViewPool *pool = [[AdrenoTextureViewPool alloc] initWithDevice:self descriptor:descriptor];
+    if (!pool && error) *error = driverError([NSString stringWithFormat:@"no room for %lu views of textures", descriptor.resourceViewCount]);
+    return pool;
+}
 - (NSUInteger)sizeOfCounterHeapEntry:(MTL4CounterHeapType)type { return sizeof(MTL4TimestampHeapEntry); }
 - (uint64_t)queryTimestampFrequency { return NSEC_PER_SEC; }
 
@@ -377,7 +383,6 @@ void startThread(const char *name, std::function<void()> run) {
         return nil;                                                                                                                   \
     }
 NOT_SUPPORTED(@"archives of pipelines", newArchiveWithURL:(NSURL *)url)
-NOT_SUPPORTED(@"pools of texture views", newTextureViewPoolWithDescriptor:(MTLResourceViewPoolDescriptor *)descriptor)
 NOT_SUPPORTED(@"tensors", newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor)
 NOT_SUPPORTED(@"tensors", newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor attachments:(id)attachments)
 - (MTLSizeAndAlign)tensorSizeAndAlignWithDescriptor:(MTLTensorDescriptor *)descriptor { return {}; }

@@ -408,6 +408,39 @@ declare void @air.write_texture_cube.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 
         self.assertEqual([0] * 3, [first(cube, 3, level) for level in range(3)])
         self.assertEqual(0, first(other, 0, 0))
 
+    def test_handles_from_memory_are_written(self):
+        """The levels of a texture alone and of those in a pool, whose handles count up; and which of the handles is none."""
+        heap = lab.Heap()
+        alone, first = heap.texture(1, R32F, 4, 4, 4, levels=3), heap.pool(5, R32F, 4, 4, 4, 3)
+        handles = [lab.handle(alone), *(lab.handle(first, 5) + n for n in (0, 2, 4)), 0]
+        source = air.kernel("""%level = urem i32 %i, 3
+%which = udiv i32 %i, 3
+%p = getelementptr ptr addrspace(1), ptr addrspace(2) %many, i32 %which
+%t = load ptr addrspace(1), ptr addrspace(2) %p
+%null = call i1 @air.is_null_texture_2d(ptr addrspace(1) %t)
+%r0 = zext i1 %null to i32
+br i1 %null, label %none, label %one
+one:
+%n = add i32 %i, 1
+%a = uitofp i32 %n to float
+%v = insertelement <4 x float> zeroinitializer, float %a, i32 0
+call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, <4 x float> %v, i32 %level, i32 3)
+%back = call <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> zeroinitializer, i32 %level, i32 3)
+br label %none
+none:
+%r1 = phi <4 x float> [ zeroinitializer, %0 ], [ %back, %one ]""", [], ['i32', '<4 x float>'], """declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
+declare <4 x float> @air.read_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, i32, i32)
+declare i1 @air.is_null_texture_2d(ptr addrspace(1))""",
+                            extra=[('ptr addrspace(2) %many', '!"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read"')])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        null, back, many = lab.Buffer(bytes(4 * 15)), lab.Buffer(bytes(16 * 15)), lab.Buffer(struct.pack('<5Q', *handles))
+        lab.dispatch(nir, header, lab.record(header, heap, {0: null.address, 1: back.address, 2: many.address}), (5, 1, 1), (3, 1, 1))
+        value = lambda slot, level: struct.unpack_from('<f', lab.download(slot, (4 >> level) ** 2 * 4, level))[0]
+        self.assertEqual([[3 * n + level + 1 for level in range(3)] for n in range(4)], [[value(slot, level) for level in range(3)] for slot in (alone, first, first + 2, first + 4)])
+        self.assertEqual([[0] * 3] * 2, [[value(first + n, level) for level in range(3)] for n in (1, 3)])
+        self.assertEqual([0] * 12 + [1] * 3, list(struct.unpack('<15I', null.bytes())))
+        self.assertEqual([*range(1, 13), 0, 0, 0], [v[0] for v in air.unpack('<4 x float>', back.bytes())])
+
     def test_each_level_is_read_back(self):
         heap = lab.Heap()
         pyramid = heap.texture(1, R32F, 4, 4, 4, levels=3)

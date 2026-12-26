@@ -749,7 +749,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 - (BOOL)isDrawable { return self.iosurface != nil; }
 - (BOOL)isFramebufferOnly { return _shape.usage == MTLTextureUsageRenderTarget; }
 
-- (MTLResourceID)gpuResourceID { return _codes || _copied ? [_device resourceIDOfSpecial:self] : MTLResourceID{_slot}; }
+- (MTLResourceID)gpuResourceID { return _codes || _copied ? [_device resourceIDOfSpecial:self] : MTLResourceID{shader::textureID(_slot)}; }
 - (NSUInteger)gpuHandle { return self.gpuResourceID._impl; }
 // MetalSerializer and MetalTools send this without asking; IOGPUMetalTexture and MTLIOAccelTexture return self.
 - (uint64_t)uniqueIdentifier { return uintptr_t((__bridge void *)self); }

@@ -58,10 +58,15 @@ Purgeable setPurgeable(Device *, const Allocation &, Purgeable);
 // in, since a shader may try. The heap keeps no view.
 constexpr uint32_t maxLevels = 15;
 uint32_t reserveTexture(Device *, uint32_t writableLevels);
+// As many textures of maxLevels as COUNT, whose slots lie COUNT apart: the first of them at the slot returned, the second right behind it.
+constexpr uint32_t mostPooled = 1 << 22;
+uint32_t reservePool(Device *, uint32_t count);
 uint32_t reserveSampler(Device *, const shader::SamplerState &);        // equal samplers share a slot
 void writeTexture(Device *, uint32_t slot, VkImageView sampled, std::span<const VkImageView> writable);
 void writeTexelBuffer(Device *, uint32_t slot, uint64_t address, VkDeviceSize bytes, VkFormat);      // with one level to write
-void releaseSlot(Device *, uint32_t slot);
+struct TextureSlots { uint32_t first, apart; };        // of one texture, see shader::writableSlot
+void copyTexture(Device *, TextureSlots from, TextureSlots to, uint32_t writableLevels);
+void releaseSlot(Device *, uint32_t slot);             // or a pool
 
 // ---- shaders
 

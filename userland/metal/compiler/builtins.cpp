@@ -444,6 +444,7 @@ Value fillMemory(const Call &c) {
 Value nothing(const Call &) { return {}; }
 Value first(const Call &c) { return c.t.get(c.operand(0)); }
 Value zeroOf(const Call &c) { return c.t.zero(c.call.getType()); }
+Value isNullTexture(const Call &c) { return {nir_ieq_imm(c.b(), c.t.heapSlot(c.operand(0)), 0)}; }
 Value isZero(const Call &c) { return {nir_ieq_imm(c.b(), c.def(0), 0)}; }
 Value discard(const Call &c) { return nir_demote(c.b()), Value{}; }
 
@@ -662,7 +663,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 // Families whose names go on with a shape, tried in order when the table has no entry.
 constexpr std::pair<const char *, Emit> prefixes[] = {
     {"convert.", convert}, {"atomic.", atomic}, {"load.device_coherent", coherentLoad}, {"load.system_coherent", coherentLoad}, {"store.device_coherent", coherentStore},
-    {"store.system_coherent", coherentStore}, {"get_null_texture", zeroOf}, {"get_null_depth", zeroOf}, {"is_null_texture", isZero}, {"is_null_depth", isZero},
+    {"store.system_coherent", coherentStore}, {"get_null_texture", zeroOf}, {"get_null_depth", zeroOf}, {"is_null_texture", isNullTexture}, {"is_null_depth", isNullTexture},
     {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"gather_", emitTexture},
     {"atomic_", emitTexture}, {"calculate_", emitTexture}, {"get_width_", emitTexture}, {"get_height_", emitTexture}, {"get_depth_", emitTexture},
     {"get_array_size_", emitTexture}, {"get_num_mip_levels_", emitTexture}, {"get_num_samples_", emitTexture}};

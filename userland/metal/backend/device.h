@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -61,7 +62,9 @@ struct Heap {
     std::atomic<uint64_t> address = 0;                 // changes only while State::submitting is held
     uint32_t capacity = 0, touched = 0;                // slots
     std::vector<uint32_t> free[2 + maxLevels];         // by how many slots there are in a row
-    std::vector<uint8_t> counts;                       // which is kept at the first of them
+    std::vector<uint8_t> counts;                       // which is kept at the first of them: zero for a pool
+    std::unordered_map<uint32_t, uint32_t> pools;      // how many slots that has
+    std::multimap<uint32_t, uint32_t> freePools;       // how many, and the first
     std::deque<std::pair<uint64_t, uint32_t>> freed;   // job, slot
     struct Sampler { uint32_t slot, uses; };
     std::unordered_map<shader::SamplerState, Sampler, SamplerHash> samplers;

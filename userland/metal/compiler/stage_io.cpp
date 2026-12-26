@@ -77,6 +77,17 @@ nir_def *Translator::constantSampler(const shader::SamplerState &state) {
 }
 nir_def *Translator::plainSampler(VkFilter filter) { return constantSampler(plain(filter)); }
 
+// The MTLResourceID of the texture at a slot of the record.
+static nir_def *textureID(nir_builder *b, nir_def *slot) { return nir_pack_64_2x32_split(b, slot, nir_imm_int(b, 1)); }
+
+nir_def *Translator::writableSlot(const llvm::Value *texture, nir_def *level) {
+    nir_def *id = def(texture), *slot = nir_unpack_64_2x32_split_x(&b, id), *apart = nir_unpack_64_2x32_split_y(&b, id);
+    auto *made = nir_def_instr(id)->type == nir_instr_type_alu ? nir_def_as_alu(id) : nullptr;
+    if (made && made->op == nir_op_pack_64_2x32_split && nir_src_is_const(made->src[1].src) && nir_src_as_uint(made->src[1].src) == 1)
+        return nir_iadd_imm(&b, level ? nir_iadd(&b, slot, level) : slot, shader::writableSlot(0));
+    return nir_iadd(&b, nir_imul24(&b, apart, level ? nir_iadd_imm(&b, level, 1) : nir_imm_int(&b, 1)), slot);
+}
+
 nir_def *Translator::samplerSlot(const llvm::Value *sampler, bool integers) {
     auto constant = entry.samplers.find(sampler->stripPointerCasts());
     return integers && constant != entry.samplers.end() ? constantSampler(unfiltered(constant->second)) : heapSlot(sampler);
@@ -231,7 +242,7 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
         return {&nir_build_deref_var(&b, copy)->def};
     }
     if (isTexture) {
-        nir_def *slot = nir_u2u64(&b, recordWords(offset, 1));
+        nir_def *slot = textureID(&b, recordWords(offset, 1));
         if (index < 64 && a.codedTextures >> index & 1) codedSlots[slot] = index;
         return {slot};
     }
@@ -269,7 +280,7 @@ nir_def *Translator::kept(nir_def *pointer, llvm::Type *t) {
 
 // The element of 64 bits at that place. A slot takes half of that in the record.
 nir_def *Translator::tableEntry(nir_builder *b, const Table &table, nir_def *at) {
-    return table.addresses ? nir_pack_64_2x32(b, loadRecord(b, entry.stage, table.offset, 2, at)) : nir_u2u64(b, loadRecord(b, entry.stage, table.offset, 1, nir_ushr_imm(b, at, 1)));
+    return table.addresses ? nir_pack_64_2x32(b, loadRecord(b, entry.stage, table.offset, 2, at)) : textureID(b, loadRecord(b, entry.stage, table.offset, 1, nir_ushr_imm(b, at, 1)));
 }
 
 nir_def *Translator::readResource(nir_def *address) {
@@ -279,7 +290,7 @@ nir_def *Translator::readResource(nir_def *address) {
         at = nir_bcsel(&b, own, recordAddress(&b, entry.stage), at);
     }
     nir_def *words = nir_load_global(&b, 2, 32, at, .access = gl_access_qualifier(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER), .align_mul = 4);
-    nir_def *resource = nir_pack_64_2x32_split(&b, nir_channel(&b, words, 0), nir_bcsel(&b, slots, nir_imm_int(&b, 0), nir_channel(&b, words, 1)));
+    nir_def *resource = nir_pack_64_2x32_split(&b, nir_channel(&b, words, 0), nir_bcsel(&b, slots, nir_imm_int(&b, 1), nir_channel(&b, words, 1)));
     if (!own) return resource;
     nir_def *place = nir_bcsel(&b, own, nir_u2u32(&b, address), nir_imm_int(&b, 0));
     return nir_bcsel(&b, own, nir_load_deref(&b, nir_build_deref_cast(&b, place, nir_var_function_temp, glsl_uint64_t_type(), 8)), resource);

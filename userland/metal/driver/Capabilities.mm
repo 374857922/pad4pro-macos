@@ -99,7 +99,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsIndirectTessellation { return YES; }
 - (BOOL)supportsIndirectStageInRegion { return YES; }
 
-// The base class asks an Apple GPU's family for each part of Metal 4. Placement sparse resources, tensors and views in pools are not here.
+// The base class asks an Apple GPU's family for each part of Metal 4. Placement sparse resources and tensors are not here.
 - (BOOL)supportsMTL4CommandQueue { return YES; }
 - (BOOL)supportsMTL4CommandAllocator { return YES; }
 - (BOOL)supportsMTL4RenderCommandEncoder { return YES; }
@@ -108,6 +108,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsMTL4PSOSpecialization { return YES; }
 - (BOOL)supportsMTL4Counters { return YES; }
 - (BOOL)supportsMTL4LateBoundRenderTargets { return YES; }
+- (BOOL)supportsMTLTextureViewPools { return YES; }
 
 // Memory is one for the CPU and the GPU.
 - (BOOL)hasUnifiedMemory { return YES; }

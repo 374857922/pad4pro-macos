@@ -267,10 +267,9 @@ struct Image {
     glsl_sampler_dim dim;
     bool array;
 };
-Image image(const Call &c, const Shape &s, nir_def *slot, nir_def *coordinate) {
-    static_assert(shader::writableSlot(0, 1) == shader::writableSlot(1), "a level is added to the slot");
+Image image(const Call &c, const Shape &s, nir_def *coordinate, nir_def *level = nullptr) {
     const Shape a = addressed(s);
-    return {nir_iadd_imm(c.b(), slot, shader::writableSlot(0)), nir_pad_vec4(c.b(), coordinate), a.dim, a.array};
+    return {c.t.writableSlot(c.operand(0), level), nir_pad_vec4(c.b(), coordinate), a.dim, a.array};
 }
 
 // (texture, [sampler], [i32], coordinate, [face], [layer], [offset], level or sample, access); the sampler and the offset came with the
@@ -298,7 +297,7 @@ Value read(const Call &c) {
     nir_def *level = o.at + 1 < c.count() ? o.index() : nir_imm_int(b, 0);
     if (sampler) coordinate = addressTexel(c, s, slot, coordinate, level, sampler);
     if (access == readWrite) {                         // through the level's writable view, to see what this function wrote
-        auto i = image(c, s, nir_iadd(b, slot, level), coordinate);
+        auto i = image(c, s, coordinate, level);
         nir_def *texel = nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, nir_imm_int(b, 0), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
                                              .access = ACCESS_NON_UNIFORM, .dest_type = nir_alu_type(number | 32));
         return withResidency(c, texel);
@@ -324,13 +323,13 @@ Value write(const Call &c) {
     if (c.t.codedTexture(c.operand(0))) c.refuse("does not take textures of video or BGR10_XR");
     const Shape s = shapeOf(c);
     Operands o{c};
-    nir_def *slot = o.slot(), *coordinate = texelCoordinate(c, s, o);
+    o.skip();
+    nir_def *coordinate = texelCoordinate(c, s, o);
     auto *t = o.peek()->getType();
-    nir_def *texel = o.next();
-    if (!s.buffer() && o.at + 1 < c.count() && !isZero(o.peek())) slot = nir_iadd(b, slot, o.index());
+    nir_def *texel = o.next(), *level = !s.buffer() && o.at + 1 < c.count() && !isZero(o.peek()) ? o.index() : nullptr;
     const auto number = numberOf(c, t);
     if (texel->bit_size < 16) texel = number == nir_type_int ? nir_i2i32(b, texel) : nir_u2u32(b, texel);
-    auto i = image(c, s, slot, coordinate);
+    auto i = image(c, s, coordinate, level);
     nir_image_heap_store(b, i.slot, i.coordinate, nir_imm_int(b, 0), nir_pad_vec4(b, texel), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
                          .access = gl_access_qualifier(ACCESS_NON_READABLE | ACCESS_NON_UNIFORM), .src_type = nir_alu_type(number | texel->bit_size));
     return {};
@@ -344,13 +343,14 @@ Value atomic(const Call &c) {
     operation.consume_front("fetch_");
     const bool isSigned = c.name.contains(".s.");
     Operands o{c};
-    nir_def *slot = o.slot(), *value = operation == "store" ? o.next() : nullptr, *coordinate = texelCoordinate(c, s, o);
+    o.skip();
+    nir_def *value = operation == "store" ? o.next() : nullptr, *coordinate = texelCoordinate(c, s, o);
     const unsigned rest = operation == "load" || operation == "store" ? 2 : operation == "compare_exchange_weak" ? 5 : 3;
     if (o.at + rest < c.count()) {
         if (!isZero(o.peek())) coordinate = nir_iadd(b, coordinate, s.array ? append(b, o.signedIndex(), nir_imm_int(b, 0)) : o.signedIndex());
         else o.skip();
     }
-    auto i = image(c, s, slot, coordinate);
+    auto i = image(c, s, coordinate);
     nir_def *zero = nir_imm_int(b, 0);
     constexpr auto access = gl_access_qualifier(ACCESS_COHERENT | ACCESS_NON_UNIFORM);
     const auto number = nir_alu_type((isSigned ? nir_type_int : nir_type_uint) | 32);

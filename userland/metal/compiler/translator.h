@@ -20,7 +20,7 @@
 namespace compiler {
 
 // A scalar, vector or pointer in def, an aggregate's members in members. A pointer to memory of the shader itself is a 32-bit
-// deref or offset, one to a buffer a 64-bit deref or address; a texture or sampler is its heap slot, widened to 64 bits.
+// deref or offset, one to a buffer a 64-bit deref or address; a texture or sampler is its MTLResourceID.
 struct Value {
     nir_def *def = nullptr;
     std::vector<Value> members;
@@ -83,7 +83,8 @@ public:
     void fill(const llvm::Value *to, uint8_t byte, uint64_t bytes, unsigned align);
 
     // stage_io.cpp
-    nir_def *heapSlot(const llvm::Value *resource) { return nir_u2u32(&b, def(resource)); }
+    nir_def *heapSlot(const llvm::Value *resource) { return nir_unpack_64_2x32_split_x(&b, def(resource)); }
+    nir_def *writableSlot(const llvm::Value *texture, nir_def *level = nullptr);         // null: the first
     nir_def *recordWords(uint32_t offset, unsigned words) { return loadRecord(&b, entry.stage, offset, words); }
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);

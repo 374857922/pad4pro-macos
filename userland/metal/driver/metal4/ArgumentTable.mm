@@ -20,7 +20,7 @@
     if (special && !_special) _special = [NSMutableDictionary dictionary];
     if (_special) _special[@(index)] = special;
     if (special) _arguments.setTexture(special, index);
-    else _arguments.setTextureSlot(uint32_t(texture._impl), index);
+    else _arguments.setTextureID(texture, index);
 }
 - (void)setSamplerState:(MTLResourceID)sampler atIndex:(NSUInteger)index { _arguments.setSampler(uint32_t(sampler._impl), index); }
 // The ID of what is bound as a buffer is its address.

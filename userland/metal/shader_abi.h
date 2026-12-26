@@ -143,10 +143,13 @@ constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOff
 constexpr uint32_t mostPushConstantBytes = 48;
 constexpr uint32_t pushConstantBytes(bool takesCommands) { return takesCommands ? mostPushConstantBytes : 16; }
 
-// One heap of 64-byte descriptors holds every texture and sampler of the process; MTLResourceID is the slot. A texture is a slot to
-// sample or read, followed by one to write each of the levels it was made to be written at. Those show a cube as an array of its faces.
+// One heap of 64-byte descriptors holds every texture and sampler of the process, and the lower half of an MTLResourceID is a slot. A
+// texture is a slot to sample or read, and one to write each of the levels it was made to be written at. Those show a cube as an array of
+// its faces. They all lie as far apart as the upper half of the ID says (24 bits of it): side by side, as every slot in a record of
+// arguments has them; or, in a pool of views, whose IDs have to count up, in rows as long as the pool.
 constexpr uint32_t heapSlotBytes = 64;
-constexpr uint32_t writableSlot(uint32_t texture, uint32_t level = 0) { return texture + 1 + level; }
+constexpr uint32_t writableSlot(uint32_t texture, uint32_t level = 0, uint32_t apart = 1) { return texture + apart * (1 + level); }
+constexpr uint64_t textureID(uint32_t slot, uint32_t apart = 1) { return uint64_t(apart) << 32 | slot; }
 
 constexpr uint8_t filterCubic = 2;                     // VK_FILTER_CUBIC_EXT does not fit
 

@@ -77,7 +77,7 @@ def gpu():
         _gpu.gpu_copy.argtypes = [c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p, c.c_bool]
         _gpu.gpu_dispatch.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64 * 6, c.c_uint32 * 3, c.c_uint32 * 3, c.c_uint32, c.c_uint32]
         _gpu.gpu_draw.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(Draw)]
-        _gpu.gpu_texture(0, 1, 37, 1, 1, 1, 1, 1, 1, 4)                   # what slot zero reads as, a texture nobody bound: zeroes
+        _gpu.gpu_texture(0, 1, 1, 37, 1, 1, 1, 1, 1, 1, 4)                   # what slot zero reads as, a texture nobody bound: zeroes
         _gpu.gpu_copy(0, 0, 0, bytes(4), False)
     return _gpu
 
@@ -117,13 +117,25 @@ class Heap:
 
     def texture(self, view, fmt, texel_bytes, width, height=1, depth=1, layers=1, levels=1, samples=1):
         slot, self.next = self.next, self.next + 1 + levels
-        gpu().gpu_texture(slot, view, fmt, width, height, depth, layers, levels, samples, texel_bytes)
+        gpu().gpu_texture(slot, 1, view, fmt, width, height, depth, layers, levels, samples, texel_bytes)
         return slot
+
+    def pool(self, count, fmt, texel_bytes, width, height, levels):
+        """Flat textures whose slots to sample lie side by side."""
+        first, self.next = self.next, self.next + count * (1 + levels)
+        for slot in range(first, first + count):
+            gpu().gpu_texture(slot, count, 1, fmt, width, height, 1, 1, levels, 1, texel_bytes)
+        return first
 
     def sampler(self, state):
         slot, self.next = self.next, self.next + 1
         gpu().gpu_sampler(slot, state)
         return slot
+
+
+def handle(slot, apart=1):
+    """The MTLResourceID of a texture."""
+    return apart << 32 | slot
 
 
 def upload(slot, data, level=0, layer=0):

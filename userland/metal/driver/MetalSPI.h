@@ -348,3 +348,7 @@ typedef union {
 @end
 
 NS_ASSUME_NONNULL_END
+@interface _MTLTextureViewPool : _MTLObjectWithLabel <MTLTextureViewPool>
+- (nullable instancetype)initWithDescriptor:(MTLResourceViewPoolDescriptor *)descriptor device:(id<MTLDevice>)device;
+@end
+
