@@ -30,6 +30,9 @@ flips, a ladder of four steps (`sm8750-dpu-flip=1..4`), the last of which serves
   and clock words, the DPU's configuration) and the panel re-initialised with the board's on-commands. A power-off step that fails
   puts back what it took down (the panel keeps its power); a failed rebuild leaves the display dark without touching unpowered
   blocks; either turns the cold path off for the boot. 0 keeps the panel powered through the sleep (only the timing engines stop).
+  When `sm8750_s2idle_touch_armed()` is true (touch gesture wake armed for `s2idle`), `keepPanelPower` still sends DCS `0x28`/`0x10`
+  and collapses the DSI link, MDSS, and MMCX sleep vote while keeping panel rails (`vddio`, `VSP`, `VSN`) and `reset_gpio` up; on wake
+  it skips rail re-enable and runs the normal reset pulse and panel init (`ErhaiSleepPanelPowerKept`).
   `sysctl machdep.sm8750_dpu_cold=N` sets the depth of the next sleeps, from 0 up to the boot's value, so one boot can compare
   depths. Lines: `cold #N: off to depth ...`, `cold #N: on from depth ...`.
 
