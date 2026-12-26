@@ -91,6 +91,9 @@ bool Translator::inShader(const llvm::Value *p) {
         if (auto *gep = dyn_cast<llvm::GEPOperator>(v)) open.push_back(gep->getPointerOperand());
         else if (auto *phi = dyn_cast<llvm::PHINode>(v)) open.append(phi->value_op_begin(), phi->value_op_end());
         else if (auto *choice = dyn_cast<llvm::SelectInst>(v)) open.append({choice->getTrueValue(), choice->getFalseValue()});
+        else if (auto *member = dyn_cast<llvm::ExtractValueInst>(v)) open.push_back(member->getAggregateOperand());
+        // A constant table has addresses of nothing but others.
+        else if (auto *load = dyn_cast<llvm::LoadInst>(v); load && load->getPointerAddressSpace() == Constant) open.push_back(load->getPointerOperand());
     }
     return false;
 }
@@ -195,14 +198,19 @@ nir_def *Translator::address(const llvm::GEPOperator &gep) {
 nir_constant *Translator::initializer(const llvm::Constant *c) {
     auto *r = rzalloc(shader, nir_constant);
     auto *t = c->getType();
-    auto scalar = [](const llvm::Constant *lane) {
+    auto scalar = [&](const llvm::Constant *lane) {
         if (auto *i = dyn_cast<llvm::ConstantInt>(lane)) return nir_const_value_for_raw_uint(i->getZExtValue(), std::max(8u, heldBits(i->getBitWidth())));
         if (auto *f = dyn_cast<llvm::ConstantFP>(lane)) {
             auto bits = f->getValueAPF().bitcastToAPInt();
             return nir_const_value_for_raw_uint(bits.getZExtValue(), bits.getBitWidth());
         }
-        if (!isa<llvm::UndefValue>(lane) && !lane->isNullValue()) throw Refusal("A constant table holds an address");
-        return nir_const_value{};
+        if (isa<llvm::UndefValue>(lane) || lane->isNullValue()) return nir_const_value{};
+        llvm::APInt offset(64, 0);
+        auto *table = lane->getType()->isPointerTy() ? dyn_cast<llvm::GlobalVariable>(lane->stripAndAccumulateConstantOffsets(layout, offset, true)) : nullptr;
+        if (!table || table->getAddressSpace() != Constant || !table->isConstant() || entry.samplers.contains(table))
+            throw Refusal("A constant table holds the address of " + lane->stripPointerCasts()->getName().str());
+        addressesInTables = true;
+        return nir_const_value_for_raw_uint(variableOf(table)->data.driver_location + offset.getZExtValue(), 64);
     };
     r->is_null_constant = c->isNullValue() || isa<llvm::UndefValue>(c);
     if (t->isAggregateType()) {
@@ -224,6 +232,10 @@ nir_constant *Translator::initializer(const llvm::Constant *c) {
 
 nir_def *Translator::global(const llvm::GlobalVariable *g) {
     if (auto found = entry.samplers.find(g); found != entry.samplers.end()) return nir_u2u64(&b, constantSampler(found->second));
+    return &nir_build_deref_var(&b, variableOf(g))->def;
+}
+
+nir_variable *Translator::variableOf(const llvm::GlobalVariable *g) {
     auto &variable = globals[g];
     if (!variable) {
         const bool threadgroup = g->getAddressSpace() == Threadgroup, own = g->getAddressSpace() == Private && g->isThreadLocal();
@@ -233,9 +245,16 @@ nir_def *Translator::global(const llvm::GlobalVariable *g) {
         auto *held = stored(g->getValueType());
         auto name = g->getName().str();
         variable = own || computed ? nir_local_variable_create(impl, held, name.c_str()) : nir_variable_create(shader, threadgroup ? nir_var_mem_shared : nir_var_mem_constant, held, name.c_str());
+        if (variable->data.mode == nir_var_mem_constant) {
+            // Its place, as nir_lower_vars_to_explicit_types will find it: another table may have its address.
+            unsigned bytes, alignment;
+            glsl_get_explicit_type_for_size_align(held, layoutOf, &bytes, &alignment);
+            variable->data.driver_location = align(tableBytes, alignment);
+            tableBytes = variable->data.driver_location + bytes;
+        }
         if (!threadgroup) variable->constant_initializer = initializer(g->getInitializer());
     }
-    return &nir_build_deref_var(&b, variable)->def;
+    return variable;
 }
 
 // ---- loads and stores
@@ -259,7 +278,7 @@ Value Translator::load(nir_deref_instr *d, llvm::Type *t, unsigned access) {
     }
     if (isMatrix(t)) d = nir_build_deref_array_imm(&b, d, 0);
     nir_def *x = nir_load_deref_with_access(&b, d, gl_access_qualifier(access));
-    if (t->isPointerTy()) x = nir_u2uN(&b, x, pointerBits(t));
+    if (t->isPointerTy()) x = nir_u2uN(&b, x, t->getPointerAddressSpace() == Constant && nir_deref_mode_is(d, nir_var_mem_constant) ? 32 : pointerBits(t));
     if (t->isIntegerTy(1)) x = nir_ine_imm(&b, nir_iand_imm(&b, x, 1), 0);
     return {x};
 }
@@ -310,6 +329,7 @@ static llvm::ArrayType *piecesOf(llvm::LLVMContext &context, uint64_t bytes, uns
 static nir_deref_instr *element(nir_builder *b, nir_deref_instr *array, nir_def *n) { return nir_build_deref_array(b, array, nir_u2uN(b, n, array->def.bit_size)); }
 
 void Translator::copy(const llvm::Value *to, const llvm::Value *from, uint64_t bytes, unsigned toAlign, unsigned fromAlign, bool overlapping) {
+    if (addressesInTables && mode(from) == nir_var_mem_constant) throw Refusal("A copy of a constant table with addresses is not supported");
     const auto reads = gl_access_qualifier(access(from, bytes));
     overlapping &= to->getType() == from->getType();   // else in different memory
     auto *pieces = piecesOf(module.getContext(), bytes, std::min(toAlign, fromAlign));
@@ -520,6 +540,7 @@ void Translator::lowerMemory() {
     const auto constant = nir_var_mem_constant;
     shader->constant_data_size = firstOffset(shader, constant);
     NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, constant, layoutOf);
+    assert(!shader->constant_data_size || shader->constant_data_size == tableBytes);
     if (shader->constant_data_size) {
         shader->constant_data = rzalloc_size(shader, shader->constant_data_size);
         nir_gather_explicit_io_initializers(shader, shader->constant_data, shader->constant_data_size, constant);

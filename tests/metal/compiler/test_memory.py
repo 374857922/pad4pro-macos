@@ -191,6 +191,49 @@ store i32 %v, ptr addrspace(1) %b
         with self.assertRaisesRegex(lab.Refused, 'constant table'):
             compile(source, '@table = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]\n')
 
+    def test_in_a_constant_table(self):
+        """Shapes that name their points, one of which names the next: reached with an index that only the GPU knows."""
+        tables = '''%shape = type { i32, ptr addrspace(2), ptr addrspace(2) }
+@line = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]
+@square = internal addrspace(2) constant [4 x i32] [i32 11, i32 12, i32 13, i32 14]
+@shapes = internal addrspace(2) constant [3 x %shape] [
+%shape { i32 2, ptr addrspace(2) @line, ptr addrspace(2) getelementptr ([3 x %shape], ptr addrspace(2) @shapes, i64 0, i64 1) },
+%shape { i32 3, ptr addrspace(2) getelementptr ([4 x i32], ptr addrspace(2) @square, i64 0, i64 1), ptr addrspace(2) null }, %shape zeroinitializer]
+'''
+        source = '''%i = load i32, ptr addrspace(1) %b
+%o = getelementptr i32, ptr addrspace(1) %b, i64 1
+%n = load i32, ptr addrspace(1) %o
+%s = getelementptr [3 x %shape], ptr addrspace(2) @shapes, i32 0, i32 %i
+%nextAt = getelementptr %shape, ptr addrspace(2) %s, i32 0, i32 2
+%next = load ptr addrspace(2), ptr addrspace(2) %nextAt
+%last = icmp eq ptr addrspace(2) %next, null
+%t = select i1 %last, ptr addrspace(2) %s, ptr addrspace(2) %next
+%whole = load %shape, ptr addrspace(2) %t
+%points = extractvalue %shape %whole, 1
+%none = icmp eq ptr addrspace(2) %points, null
+br i1 %none, label %store, label %read
+read:
+%p = getelementptr i32, ptr addrspace(2) %points, i32 %n
+%v = load i32, ptr addrspace(2) %p
+br label %store
+store:
+%r = phi i32 [ 0, %0 ], [ %v, %read ]
+store i32 %r, ptr addrspace(1) %b
+'''
+        for i, n, want in ((0, 0, 12), (0, 2, 14), (1, 1, 13), (2, 0, 0)):
+            self.assertEqual([want, n], run(source, [i, n], tables))
+        first = '''%s = getelementptr [3 x %shape], ptr addrspace(2) @shapes, i32 0, i32 0, i32 1
+%points = load ptr addrspace(2), ptr addrspace(2) %s
+%p = getelementptr i32, ptr addrspace(2) %points, i32 1
+%v = load i32, ptr addrspace(2) %p
+store i32 %v, ptr addrspace(1) %b
+'''
+        self.assertEqual([6], run(first, [0], tables))
+        with self.assertRaisesRegex(lab.Refused, 'address of callee'):
+            compile('''%f = load ptr, ptr addrspace(2) @functions
+store i32 1, ptr addrspace(1) %b
+''', 'declare void @callee()\n@functions = internal addrspace(2) constant [1 x ptr] [ptr @callee]\n')
+
     def test_to_a_constant_table_is_not_null(self):
         source = '''%i = load i32, ptr addrspace(1) %b
 %first = icmp eq i32 %i, 0

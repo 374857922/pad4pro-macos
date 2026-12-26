@@ -116,6 +116,7 @@ private:
 
     // memory.cpp
     nir_def *global(const llvm::GlobalVariable *);
+    nir_variable *variableOf(const llvm::GlobalVariable *);
     nir_def *address(const llvm::GEPOperator &);
     nir_def *bytes(const llvm::Value *index, uint64_t stride);
     bool inShader(const llvm::Value *pointer);         // whether it leads to the shader's own memory
@@ -148,6 +149,8 @@ private:
     Frame *frame = nullptr;
     std::vector<const llvm::Function *> calls;         // the functions being inlined
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
+    unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
+    bool addressesInTables = false;
     std::unordered_map<const llvm::Type *, const glsl_type *> types;
     std::unordered_map<const nir_def *, unsigned> codedSlots;             // of the coded textures, by the value that holds the slot
     struct Table { uint32_t offset; unsigned first; bool addresses; };

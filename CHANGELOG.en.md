@@ -15,7 +15,8 @@ With this version the GPU computes as well as draws: Metal 4 is supported, PyTor
 - **Long computations no longer hold up other applications**: programs take turns by the GPU time they have used, and one that has just come goes first. While one program computes without a pause, a short job of another used to wait from several hundred milliseconds to more than ten seconds, and now waits about 4 milliseconds. Thanks to @s2198145561-source for tracing it (#686).
 - **WebGPU**: Safari's WebGPU draws and computes on the GPU, render bundles included.
 - **OpenGL applications no longer crash**: applications such as Baidu Netdisk no longer quit when they clear depth or stencil in the middle of drawing. Thanks to @lester2pastm for the report and a fix (#723, #740).
-- **The browser's window no longer stays white**: when a web page makes the GPU fail, only that page's picture is affected, and Chrome's own window goes on. Thanks to @stmtc233 for tracing it (#734).
+- **The browser's window no longer stays white**: when a web page makes the GPU fail, only that page's picture is affected, and Chrome's own window goes on. Thanks to @stmtc233 for tracing and fixing it (#734, #744).
+- **Shaders of more applications compile**: a constant table can hold the addresses of others, which is where Goodnotes stopped when it opened a document. Thanks to @wwwmichaelsvip666-prog for the logs (#741).
 - **Steam and Blender**: Steam no longer shows white windows, and Blender 5 no longer quits as it starts; the GPU draws both. Thanks to @MOXIAO2233 (#682) and @3292829622 (#676) for the reports.
 
 **Pen, keyboard cover and screen**
