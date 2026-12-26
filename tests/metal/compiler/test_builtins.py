@@ -263,6 +263,11 @@ class Builtins(unittest.TestCase):
                 worst = max((abs(g - expected(*row)) / 2.0 ** (max(math.frexp(expected(*row))[1], -125) - 24), row, g) for row, g in zip(zip(*(air.unpack(F, air.pack(F, c)) for c in columns)), got))
                 self.assertLessEqual(worst[0], limit, worst)
 
+    def test_powers_of_whole_numbers_are_whole(self):
+        rows = [(float(x), float(y)) for y in range(1, 4) for x in range(1, 101)]
+        got, = self.evaluate('%r0 = call float @air.pow.f32(float %x0, float %x1)', [F, F], [F], [list(c) for c in zip(*rows)], 'declare float @air.pow.f32(float, float)')
+        self.assertEqual(got, [x ** y for x, y in rows])
+
     def test_of_infinity(self):
         for name, pairs in {'sin': {inf: nan}, 'cos': {-inf: nan}, 'exp': {inf: inf, -inf: 0.0, nan: nan, 100.0: inf, -200.0: 0.0}, 'exp10': {39.0: inf, inf: inf}, 'sinpi': {inf: nan, 3.0: 0.0}, 'sqrt': {inf: inf, -1.0: nan, 0.0: 0.0}}.items():
             got, = self.evaluate(f'%r0 = call float @air.{name}.f32(float %x0)', [F], [F], [list(pairs)], f'declare float @air.{name}.f32(float)')

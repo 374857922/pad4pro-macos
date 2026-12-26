@@ -104,7 +104,10 @@ nir_def *powerOfMagnitude(nir_builder *b, nir_def *x, nir_def *y) {
     const Pair scaled = product(b, y, log);
     nir_def *bounded = nir_fmin(b, nir_fmax(b, scaled.high, nir_imm_float(b, -160)), nir_imm_float(b, 130)), *whole = nir_fround_even(b, bounded);
     nir_def *low = nir_bcsel(b, nir_feq(b, bounded, scaled.high), nir_fadd(b, scaled.low, nir_fmul(b, y, rest)), nir_imm_float(b, 0));
-    nir_def *result = nir_ldexp(b, nir_fexp2(b, nir_fadd(b, nir_fsub(b, bounded, whole), low)), nir_f2i32(b, whole));
+    // The hardware's power of two is not exact enough for whole numbers to have whole squares and cubes. This is 2^r - 1 over r.
+    nir_def *r = nir_fadd(b, nir_fsub(b, bounded, whole), low);
+    nir_def *slope = polynomial(b, r, {1.5195480e-5, 1.5467514e-4, 1.3333944e-3, 9.6180355e-3, 5.5504102e-2, 0.24022651, M_LN2});
+    nir_def *result = nir_ldexp(b, nir_fadd_imm(b, nir_fmul(b, r, slope), 1), nir_f2i32(b, whole));
     nir_def *ordinary = nir_iand(b, nir_ult_imm(b, nir_iadd_imm(b, x, -(1 << 23)), 254u << 23), nir_flt_imm(b, nir_fabs(b, y), INFINITY));
     return nir_bcsel(b, nir_feq_imm(b, x, 1), nir_imm_float(b, 1), nir_bcsel(b, ordinary, result, nir_fpow(b, x, y)));
 }
