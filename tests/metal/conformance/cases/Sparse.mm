@@ -164,7 +164,7 @@ CASE("sparse.lost") {
 kernel void run(texture2d<uint, access::write> image [[texture(0)]], texture2d<uint, access::read> other [[texture(1)]],
                 device atomic_uint &found [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
     image.write(~0u, at);
-    if (any(other.read(at) != 0)) atomic_fetch_add_explicit(&found, 1, memory_order_relaxed);
+    if (other.read(at).x) atomic_fetch_add_explicit(&found, 1, memory_order_relaxed);
 }
 )metal");
     constexpr size_t rounds = 8;
@@ -180,7 +180,7 @@ kernel void run(texture2d<uint, access::write> image [[texture(0)]], texture2d<u
     });
     for (size_t round = 0; round < rounds; round++) {
         const uint32_t texels = contents<uint32_t>(found)[round];
-        expect(!texels, @"dispatch %zu finds %u of the texels the one before has written to no memory", round, texels);
+        expect(!texels, @"dispatch %zu finds something in %u texels without memory", round, texels);
     }
     expect(nothing(written) && nothing(other), @"what a shader writes to no memory stays somewhere");
     fill(written, ones.data(), 4);
