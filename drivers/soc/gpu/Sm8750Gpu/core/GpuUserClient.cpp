@@ -1,15 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "GpuUserClient.h"
-#include "Adreno830Status.h"
-#include "AppleARMIODevice.h"
 #include "GpuSurfaceCache.h"
-#include "NativeAdrenoPciIdentity.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
-#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
-#include <libkern/c++/OSData.h>
 #include <string.h>
 #include <sys/kernel_types.h>
 
@@ -29,7 +24,6 @@ uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv")
 
 namespace {
 GpuDevice *gDevice;
-IOService *gService;
 IOService *gSurfaceRoot;
 
 bool callerIsRenderServer()
@@ -264,38 +258,14 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
     return kIOReturnSuccess;
 }
 
-/* What the accelerator (AGXAccelerator, the board's) matches on. An Apple GPU is an AppleARMIODevice of the type "sgx", and
- * Unreal Engine looks for one as that. */
-class NativeAdrenoGpuPublished final : public AppleARMIODevice {
-    OSDeclareFinalStructors(NativeAdrenoGpuPublished)
-public:
-    IOReturn newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **handler) APPLE_KEXT_OVERRIDE
-    {return GpuNewUserClient(this,task,security,type,properties,handler);}
-};
-OSDefineMetaClassAndFinalStructors(NativeAdrenoGpuPublished,AppleARMIODevice)
-
-static void setBytes(const char *key,const void *bytes,unsigned count)
+IOReturn GpuStart(GpuDevice *device,IOService *service,GpuDeviceConfig config)
 {
-    if(OSData *data=OSData::withBytes(bytes,count)) {gService->setProperty(key,data);data->release();}
-}
-IOReturn GpuPublish(GpuDevice *device,GpuDeviceConfig config)
-{
-    auto *service=new NativeAdrenoGpuPublished;
-    if(!GpuWindowsStart() || !service || !service->init() || !service->attach(IOService::getPlatform())) {OSSafeReleaseNULL(service);return kIOReturnNoMemory;}
-    service->setName("NativeAdrenoGpu");
+    if(!GpuWindowsStart())return kIOReturnNoMemory;
     GpuSurfaceCachesStart(device,service,&config.services);
     config.services.surface=findSurface;
     config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
     const IOReturn status=device->start(config);
-    if(status) {service->detach(IOService::getPlatform());service->release();return status;}
-    gService=service;
-    const NativeAdrenoPciBytes vendor=NativeAdrenoPciLe32(NativeAdrenoPciVendorQualcomm),chip=NativeAdrenoPciLe32(config.info.chip_id);
-    setBytes(NativeAdrenoPciVendorKey,vendor.b,sizeof vendor.b);
-    setBytes(NativeAdrenoPciDeviceKey,chip.b,sizeof chip.b);
-    setBytes("device_type","sgx",sizeof "sgx");
-    __atomic_store_n(&gDevice,device,__ATOMIC_RELEASE);
-    service->registerService();
-    return kIOReturnSuccess;
+    if(!status)__atomic_store_n(&gDevice,device,__ATOMIC_RELEASE);
+    return status;
 }
-GpuDevice *GpuPublished() {return __atomic_load_n(&gDevice,__ATOMIC_ACQUIRE);}
-extern "C" void adreno830_board_status(const Adreno830Status *status) {if(GpuPublished())setBytes("Adreno830Status",status,sizeof *status);}
+GpuDevice *GpuStarted() {return __atomic_load_n(&gDevice,__ATOMIC_ACQUIRE);}

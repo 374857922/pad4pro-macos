@@ -2,9 +2,8 @@
 #ifndef GPU_SPACE_H
 #define GPU_SPACE_H
 #include "ArmSmmu4KPaged.h"
+#include "GpuHardware.h"
 #include "GpuMemory.h"
-#include "GpuPlatform.h"
-#include "NativeAdrenoSmmuContext.h"
 
 /* A stretch of GPU addresses, owned by whoever embeds it. */
 struct GpuRange {
@@ -20,14 +19,6 @@ struct GpuSpaceConfig {
     uint64_t bytes;                                    /* the space is [0, bytes) */
     uint64_t pool_start,pool_end;                      /* where reserve() looks */
 };
-/* Registers of the SMMU answer only while the GPU is awake. */
-struct GpuSpacePower {
-    void *context;
-    bool (*begin)(void *);                             /* false: they do not answer, though a job may still run */
-    void (*end)(void *);
-    bool (*still)(void *);                             /* after that, may wait: no job runs before settle(); false: ask begin again */
-};
-
 /* One SMMU context's address space: which ranges are taken, and the page tables, whose pages come as they are needed. */
 class GpuSpace final {
 public:
@@ -35,8 +26,7 @@ public:
     GpuSpace(const GpuSpace &)=delete;
     GpuSpace &operator=(const GpuSpace &)=delete;
     IOReturn prepare(const GpuSpaceConfig &,uint64_t *root);
-    IOReturn attach(const NativeAdrenoSmmuBinding &);
-    void setPower(const GpuSpacePower &power) {power_=power;}
+    IOReturn attach(const GpuWalker &);
 
     /* The lowest free addresses of the pool, 64 KiB aligned and never across a 4 GiB line, which the firmware cannot fetch over. Refused
      * when less than kept would be left. */
@@ -70,12 +60,7 @@ private:
     Chunk *chunks_=nullptr;
     size_t chunk_count_=0,free_pages_=0;
     uint64_t free_head_=0;                             /* free table pages, linked through their first word */
-    NativeAdrenoSmmuProgrammer programmer_{};
-    ArmSmmu4KStream streams_[NativeAdrenoSmmuContext::MaxStreams]{};
-    size_t stream_count_=0;
-    unsigned bank_=0,asid_=0;
-    uint64_t context_offset_=0;
-    GpuSpacePower power_{};
+    GpuWalker walker_{};
     bool attached_=false,dead_=false,stale_=false;
 
     size_t after(uint64_t iova) const;
@@ -83,7 +68,6 @@ private:
     IOReturn grow(size_t pages);
     IOReturn addChunk(size_t bytes);
     IOReturn mapRuns(GpuRange *,const ArmSmmu4KPagedRuns &,GpuAccess);
-    void invalidate(const GpuRange *);
     bool flush(const GpuRange *);
     void fail();
     static int tableAllocate(void *,uint64_t *,volatile uint64_t **);

@@ -8,7 +8,7 @@
 #include <thread>
 
 using Tags=std::vector<uint32_t>;
-static uint64_t now() {return a830Now();}
+static uint64_t now() {return GpuNow();}
 
 static void memory()
 {
@@ -293,7 +293,7 @@ static void surfaceOrder()
     /* The display waits for its surface's writes and nobody else's. */
     GpuRun run{};
     CHECK(rig.device.waitSurface(Rig::surfaces()[2].get(),now()+1000000,&run)==kIOReturnTimeout);
-    CHECK(a830HostLastExact());
+    CHECK(HostLastExact());
     int unknown = 0;
     CHECK(!rig.device.waitSurface(&unknown,now(),&run) && !run.done);
     while(rig.onRing())if(!rig.step())rig.rings.look();   /* the writer comes once its ring has room, the reader after it */
@@ -676,7 +676,7 @@ static void waiting()
     CHECK(a.wait({{q.handle,1}},now())==kIOReturnTimeout);
     CHECK(!a.wait({{q.handle,1},{e.handle,1}},now(),GpuWaitAny));
     CHECK(a.wait({{q.handle,1},{e.handle,1}},now()+2000000)==kIOReturnTimeout);
-    CHECK(!a830HostLastExact());
+    CHECK(!HostLastExact());
     IOReturn status=kIOReturnBusy;
     std::thread waiter([&] {status=a.wait({{q.handle,1},{e.handle,2}},UINT64_MAX);});
     while(!rig.device.lost() && !a.c->slots.waiting)std::this_thread::yield();
@@ -1009,8 +1009,8 @@ static void lostWriters()
     std::atomic<IOReturn> status=kIOReturnBusy;
     uint32_t &waiting=a.c->first->queue->waiting;
     std::thread cpu([&] {GpuRun run{};status=rig.device.waitSurface(Rig::surfaces()[1].get(),UINT64_MAX,&run);});
-    while(!a830HostWaiting(&waiting))std::this_thread::yield();
-    CHECK(!a830HostLastExact());
+    while(!HostWaiting(&waiting))std::this_thread::yield();
+    CHECK(!HostLastExact());
     b.submit(b.queue().handle,{{b.ib(2)},{{in_b.handle,GpuSurfaceWrite,0}}});
     uint32_t replayed=0;
     rig.device.halt(true);
@@ -1019,7 +1019,7 @@ static void lostWriters()
     rig.device.lose();
     for(int i=0;i<100 && status==kIOReturnBusy;++i)std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(status==kIOReturnAborted);
-    a830Wakeup(&waiting);
+    GpuWakeup(&waiting);
     cpu.join();
 }
 
@@ -1113,7 +1113,7 @@ static void refusals()
     CHECK(rig.device.signal(a.c,{q.handle,5})==kIOReturnBadArgument && rig.device.signal(b.c,{e.handle+(UINT64_C(7)<<32),5})==kIOReturnBadArgument);
     CHECK(a.wait({},0)==kIOReturnBadArgument && a.wait({{bo.handle,1}},0)==kIOReturnBadArgument && a.wait({{e.handle,0}},0,2)==kIOReturnBadArgument);
     rig.run();
-    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==2+2*GpuRings+4);
+    CHECK(rig.ran==Tags{1} && rig.faults.empty() && rig.space.rangeCount()==2+2*GpuRings::Count+4);
 }
 
 static void clocks()
@@ -1251,7 +1251,7 @@ int main()
     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
     order();surfaceOrder();promises();governor();limits();fairness();shares();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
     recoveryOfQueues();skippedWriter();recoveryLimits();recovery();recoveryOfBoth();endless();lostWriters();asleep();recovering();refusals();clocks();switching();
-    a830HostShutdown();
+    HostShutdown();
     if(!failures)std::puts("gpu device: ok");
     return failures!=0;
 }

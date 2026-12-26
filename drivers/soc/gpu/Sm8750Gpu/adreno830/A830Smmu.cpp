@@ -1057,7 +1057,7 @@ IOReturn A830SmmuBindMmio(A830SmmuMmio *,ArmSmmu4KIo *io)
 }
 #endif
 
-#ifndef ADRENO830_HOST_TEST
+#ifndef GPU_HOST_TEST
 namespace {
 struct KernelPlatform {Sm8750Scm *scm;void (*notify)(void *);void *cookie;} kernelPlatform;
 uint64_t kernelNowUs(void *)

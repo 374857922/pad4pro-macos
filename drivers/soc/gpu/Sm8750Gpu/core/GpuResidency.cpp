@@ -158,7 +158,7 @@ IOReturn GpuDevice::setBoState(GpuConnection *c,const GpuBoState &request,uint32
         }
     } while(missing);
     if(charged)refund(charged);
-    a830CallEnter(sweeper_);
+    GpuCallEnter(sweeper_);
     return status;
 }
 
@@ -195,7 +195,7 @@ IOReturn GpuDevice::importSurface(GpuConnection *c,void *task,uint32_t id,GpuBoC
         }
     }
     if(surface)services.surface_done(surface,watch);
-    if(status)a830CallEnter(sweeper_);
+    if(status)GpuCallEnter(sweeper_);
     return status;
 }
 /* worker_ is their thread: wiring a large surface takes milliseconds, most of them for zeroing its pages. */
@@ -205,10 +205,10 @@ void GpuDevice::askLocked(GpuSurface *s,bool render_server)
     s->for_render_server|=render_server;
     if(s->pages!=GpuSurfacePages::Cold)return;
     s->pages=GpuSurfacePages::Asked;++s->jobs;
-    s->asked=a830Now();
+    s->asked=GpuNow();
     s->next_asked=nullptr;
     *asked_last_=s;asked_last_=&s->next_asked;
-    a830CallEnter(worker_);
+    GpuCallEnter(worker_);
 }
 void GpuDevice::work()
 {
@@ -238,9 +238,9 @@ void GpuDevice::work()
             if(lost) {
                 char line[96];
                 snprintf(line,sizeof line,"a surface's pages cannot be the GPU's (%#x): skipped %u jobs",unsigned(status),lost);
-                config_.services.log(line);
+                config_.power.log(line);
             }
-            const auto took=uint32_t(a830AbsToNs(a830Now()-s->asked)/1000);
+            const auto took=uint32_t(GpuAbsToNs(GpuNow()-s->asked)/1000);
             if(arrivals_.add(took))arrivals_.longest=took;
             if(!--s->jobs)s->idle_since=ticks_;
         }
@@ -338,7 +338,7 @@ void GpuDevice::tick()
 {
     if(!started_)return;
     __atomic_fetch_add(&ticks_,1,__ATOMIC_RELAXED);
-    a830CallEnter(sweeper_);
+    GpuCallEnter(sweeper_);
 }
 void GpuDevice::sweepCall(void *self,void *)
 {
@@ -352,13 +352,13 @@ void GpuDevice::probe()
     const uint32_t tick=__atomic_load_n(&ticks_,__ATOMIC_RELAXED);
     if(tick==probed_)return;
     probed_=tick;
-    const GpuServices &services=config_.services;
-    if(!scheduler_.running() || services.acquire(services.context))return;
+    const GpuPower &power=config_.power;
+    if(!scheduler_.running() || power.acquire(power.context))return;
     bool well;
     {
         GpuHeld held(lock_);
         well=scheduler_.tick();
     }
-    services.release(services.context);
-    if(!well)services.ring_failed(services.context);
+    power.release(power.context);
+    if(!well)power.ring_failed(power.context);
 }

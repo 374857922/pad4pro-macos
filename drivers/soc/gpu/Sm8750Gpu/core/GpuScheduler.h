@@ -14,7 +14,6 @@ struct GpuJob {
     GpuTimeline *queue=nullptr;
     uint64_t value=0;                                  /* the queue's value once it is done */
     uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
-    int pid=0;
     bool desktop=false;                                /* the render server's */
     GpuTimeline *held_by=nullptr;                      /* not in the line yet: on this timeline's list */
     GpuJob *next_marked=nullptr;                       /* jobs whose surfaces one thread marks */
@@ -43,10 +42,9 @@ inline GpuJob *GpuJobList::pop() {GpuJob *job=first;if(job && !(first=job->next)
  * after another with the caches flushed between them. */
 class GpuScheduler final {
 public:
-    enum : size_t {MaxIbs=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)};
     enum : unsigned {RingDepth=2};                     /* one runs, one is ready behind it; the rest wait in software */
     /* The caller's lock serializes everything but complete() and takeDone(). */
-    bool init(A830Rings *);
+    bool init(GpuRings *);
     void add(GpuJob *job) {pending_.add(job);}
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED)!=nullptr;}
     /* Puts every job that can run on its ring; placed: whether there was one. The GPU is held awake. */
@@ -74,23 +72,22 @@ public:
     GpuSpin &completion() {return completion_;}
 
 private:
-    A830Rings *rings_=nullptr;
-    enum : unsigned {NotYet=~0u,FreeRing=A830Rings::Count};
-    /* A ring's jobs, in its order; since when it has had any; its fence at the last look, for the trace; the first job at the last tick. */
+    GpuRings *rings_=nullptr;
+    enum : unsigned {NotYet=~0u,FreeRing=GpuRings::Count};
+    /* A ring's jobs, in its order; since when it has had any; the first job at the last tick. */
     struct Lane {
         GpuJobList running;
         const GpuConnection *owner=nullptr;            /* of its last job */
         uint64_t busy_since=0;
-        uint32_t seen=0,ticked=0,jobs=0;
+        uint32_t ticked=0,jobs=0;
         unsigned depth() const {return __atomic_load_n(&jobs,__ATOMIC_RELAXED);}
     };
     GpuSpin completion_;
     GpuJobList pending_;                               /* the line */
-    Lane lanes_[A830Rings::Count];                     /* under completion_, as the next one */
+    Lane lanes_[GpuRings::Count];                     /* under completion_, as the next one */
     GpuJobList done_;
     uint64_t placed_=0;                                /* jobs put on the rings */
     bool halted_=false;
-    uint32_t words_[MaxIbs*(4+NativeAdrenoRingBetweenWords)]{};
     unsigned ringFor(GpuJob *) const;
     unsigned freeRing() const;
     IOReturn emit(GpuJob *,unsigned ring);

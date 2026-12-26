@@ -4,20 +4,10 @@
 #include "GpuMemory.h"
 #include "GpuScheduler.h"
 #include "GpuSpace.h"
-#include "A830Regs.h"
 class IOMemoryMap;
 
-/* What the core asks of the rest of the kernel. */
+/* What IOKit does for the core: GpuUserClient.cpp and GpuSurfaceCache.cpp, or a test. */
 struct GpuServices {
-    void *context;
-    /* Held while jobs go on the ring; acquire wakes the GPU and fails while it is lost or the system sleeps. */
-    IOReturn (*acquire)(void *);
-    void (*release)(void *);
-    bool (*awake)(void *);                             /* acquire would not have to wait */
-    void (*placed)(void *);                            /* the GPU got jobs: the governor's sign of work */
-    bool (*polled)(void *);                            /* no fence interrupt comes */
-    void (*ring_failed)(void *);                       /* the ring takes nothing until a recovery */
-    void (*log)(const char *line);
     /* An IOSurface the task may look up (retained), with its memory. */
     bool (*surface)(void *task,uint32_t id,void **surface,IOMemoryDescriptor **memory,uint64_t *offset,uint64_t *bytes);
     /* For a surface the GPU may write: null when there is no memory. Once it was marked as written, the next CPU lock of the surface takes
@@ -31,8 +21,9 @@ struct GpuServices {
     void (*page_done)(void *page_owner);               /* nothing writes a connection's shared page any more */
 };
 struct GpuDeviceConfig {
-    A830Rings *rings;
+    GpuRings *rings;
     GpuSpace *space;
+    GpuPower power;
     GpuServices services;
     GpuInfo info;                                      /* page is the connection's */
     unsigned output_bits;
@@ -79,7 +70,7 @@ struct GpuConnection {
     /* Unfinished ones: 64 queues of 64 command buffers, an MTLCommandQueue's default. */
     enum : uint32_t {MaxJobs=4096};
     /* A program that hangs the GPU so many times, each within HangMemory of the last, gets no more of it (what Metal calls
-     * MTLCommandBufferErrorAccessRevoked): an endless shader stops everybody for A830Rings::SwitchNs. The render server always does,
+     * MTLCommandBufferErrorAccessRevoked): an endless shader stops everybody until the hardware's driver calls it hung. The render server always does,
      * or the screen is gone. */
     enum : uint32_t {MaxHangs=3};
     static constexpr uint64_t HangMemory=UINT64_C(60000000000);   /* ns */
@@ -94,7 +85,7 @@ struct GpuConnection {
     size_t capacity=0,free_from=0;                     /* no free entry below free_from */
     GpuJob *first=nullptr,*last=nullptr;               /* unfinished, in the order of submission */
     uint64_t submitted=0;
-    uint64_t used=0;                                   /* the GPU time its jobs have had, as A830Rings counts it */
+    uint64_t used=0;                                   /* the GPU time its jobs have had, as GpuRings counts it */
     uint32_t unfinished=0,hangs=0;
     uint64_t hung_at=0;
     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
@@ -161,7 +152,7 @@ private:
      * and the space's. */
     GpuMutex pages_,lock_;
     GpuScheduler scheduler_;
-    A830Call *sweeper_=nullptr,*worker_=nullptr;
+    GpuCall *sweeper_=nullptr,*worker_=nullptr;
     GpuConnection *connections_=nullptr;
     GpuSurface *surfaces_=nullptr;
     GpuSurface *asked_=nullptr,**asked_last_=&asked_;  /* in the order they were asked for */
@@ -228,25 +219,26 @@ private:
 template<class Ready> IOReturn GpuDevice::sleep(uint32_t *waiting,const bool *closed,uint64_t deadline,Ready ready)
 {
     if(ready())return kIOReturnSuccess;
-    const GpuServices &services=config_.services;
+    enum : uint64_t {PollNs=1000000,LostNs=16000000};  /* how long an interrupt that does not come can go unnoticed */
+    const GpuPower &power=config_.power;
     __atomic_fetch_add(waiting,1,__ATOMIC_SEQ_CST);
     IOReturn status=kIOReturnTimeout;
     for(bool interrupted=false;!interrupted;) {
-        const bool polled=services.polled(services.context);
+        const bool polled=power.polled(power.context);
         if(polled)retired();
-        const uint64_t now=a830Now();
+        const uint64_t now=GpuNow();
         const uint64_t slice=!polled && !scheduler_.running()?UINT64_MAX:
-            now+a830NsToAbs(uint64_t(polled?A830_FENCE_POLL_SLICE_US:A830_FENCE_WAIT_SLICE_US)*1000);
-        int result=a830AssertWait(waiting,slice<deadline?slice:deadline,closed!=nullptr,deadline<slice && !closed);
+            now+GpuNsToAbs(polled?PollNs:LostNs);
+        int result=GpuAssertWait(waiting,slice<deadline?slice:deadline,closed!=nullptr,deadline<slice && !closed);
         scheduler_.complete();
         const bool left=closed && __atomic_load_n(closed,__ATOMIC_ACQUIRE),done=ready();
         if(left || done || lost() || now>=deadline) {
-            if(result==A830WaitWaiting)a830ClearWait();
+            if(result==GpuWaitWaiting)GpuClearWait();
             status=left?kIOReturnAborted:done?kIOReturnSuccess:lost()?kIOReturnAborted:kIOReturnTimeout;
             break;
         }
-        if(result==A830WaitWaiting)result=a830Block();
-        interrupted=result==A830WaitInterrupted;
+        if(result==GpuWaitWaiting)result=GpuBlock();
+        interrupted=result==GpuWaitInterrupted;
     }
     __atomic_fetch_sub(waiting,1,__ATOMIC_SEQ_CST);
     return status;

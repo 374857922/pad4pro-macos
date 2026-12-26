@@ -93,7 +93,7 @@ class Runner:
                 if result.returncode:
                     return None, result.stdout + result.stderr
                 objects.append(obj)
-            command = [*cxx(), '-std=c++23', *FLAGS, '-pthread', '-DADRENO830_HOST_TEST', *includes, *cpp_sources, test,
+            command = [*cxx(), '-std=c++23', *FLAGS, '-pthread', '-DGPU_HOST_TEST', *includes, *cpp_sources, test,
                        *objects, '-o', binary]
         result = run(command)
         if result.returncode:

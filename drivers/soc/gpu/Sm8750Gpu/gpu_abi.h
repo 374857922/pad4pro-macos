@@ -5,7 +5,10 @@
 
 /* The GPU driver's interface to user space. Three objects: memory (Bo), a timeline (Event) and a stream of jobs (Queue, which is
  * itself a timeline). A handle names one of them within one connection. A field documented as zero is refused when it is not. */
-enum { GpuOpenType = 0x4133, GpuWindowOpenType = 0x20 };       /* the second is IOKit's, of its IOAccelSurface functions: GpuWindows.cpp */
+/* What a program opens the driver with carries this version, and the kernel knows its own only: raised by every change of this file that a
+ * program and a kernel built apart would not both understand. */
+enum { GpuAbiVersion = 1, GpuOpenType = 0x41330000 | GpuAbiVersion };
+enum { GpuWindowOpenType = 0x20 };                   /* IOKit's, of its IOAccelSurface functions: GpuWindows.cpp */
 
 enum GpuMethod {               /* input -> output */
     GpuMethodInfo,             /* none -> GpuInfo */

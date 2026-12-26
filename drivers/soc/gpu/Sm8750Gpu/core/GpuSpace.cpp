@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "GpuSpace.h"
-#include "ArmSmmu4KProgram.h"
 #include <IOKit/IOLib.h>
 #include <string.h>
 
 namespace {
 enum : uint64_t {PoolAlign=0x10000,Line=UINT64_C(1)<<32};
-enum : unsigned {SyncBudget=262144};                   /* TLBSTATUS reads before the SMMU is given up */
 constexpr uint64_t alignUp(uint64_t v,uint64_t a) {return (v+a-1)&~(a-1);}
 
 struct RunCursor {const GpuSpan *span;};
@@ -99,16 +97,11 @@ IOReturn GpuSpace::prepare(const GpuSpaceConfig &config,uint64_t *root)
     *root=space_.root_physical;
     return kIOReturnSuccess;
 }
-IOReturn GpuSpace::attach(const NativeAdrenoSmmuBinding &smmu)
+IOReturn GpuSpace::attach(const GpuWalker &walker)
 {
-    if(!space_.prepared || attached_ || !smmu.programmer || smmu.stream_count>NativeAdrenoSmmuContext::MaxStreams ||
-        !smmu.context->lower || smmu.context->lower->table_physical!=space_.root_physical)return kIOReturnBadArgument;
-    programmer_=*smmu.programmer;bank_=smmu.bank;asid_=smmu.context->asid;context_offset_=smmu.context_offset;
-    for(size_t i=0;i<smmu.stream_count;++i)streams_[i]=smmu.streams[i];
-    stream_count_=smmu.stream_count;
-    const IOReturn status=programmer_.verify(programmer_.cookie,bank_,streams_,stream_count_);
-    attached_=!status;
-    return status;
+    if(!space_.prepared || attached_ || walker.root!=space_.root_physical)return kIOReturnBadArgument;
+    walker_=walker;attached_=true;
+    return kIOReturnSuccess;
 }
 
 /* ---- addresses */
@@ -187,7 +180,7 @@ void GpuSpace::release(GpuRange *range)
 void GpuSpace::fail()
 {
     dead_=true;
-    programmer_.fault(programmer_.cookie,bank_,streams_,stream_count_);
+    walker_.fault(walker_.context);
 }
 IOReturn GpuSpace::map(GpuRange *range,const GpuMemory &memory,GpuAccess access)
 {
@@ -227,20 +220,12 @@ IOReturn GpuSpace::mapRuns(GpuRange *range,const ArmSmmu4KPagedRuns &runs,GpuAcc
         if(status)return status;
     }
 }
-/* range null: everything of the context. */
-void GpuSpace::invalidate(const GpuRange *range)
-{
-    const ArmSmmu4KStatus status=range && range->bytes<=size_t(ArmSmmu4KTlbPageLimit)*GpuPageSize?
-        ArmSmmu4KSyncContextTlbPages(programmer_.io,context_offset_,asid_,range->iova,range->bytes,SyncBudget):
-        ArmSmmu4KSyncContextTlb(programmer_.io,context_offset_,asid_,SyncBudget);
-    if(status)fail();
-}
 /* Under lock_. False: left to settle(). */
 bool GpuSpace::flush(const GpuRange *range)
 {
-    if(power_.begin && !power_.begin(power_.context)) {stale_=true;return false;}
-    invalidate(range);
-    if(power_.end)power_.end(power_.context);
+    const IOReturn status=walker_.flush(walker_.context,range->iova,range->bytes);
+    if(status==kIOReturnNotReady) {stale_=true;return false;}
+    if(status)fail();
     return true;
 }
 void GpuSpace::unmap(GpuRange *range)
@@ -255,7 +240,7 @@ void GpuSpace::unmap(GpuRange *range)
         if(ArmSmmu4KPagedUnmap(&space_,range->iova,range->bytes,&range->attrs,nullptr,0,&plan)) {fail();return;}
         flushed=flush(range);
     }
-    while(!flushed && !power_.still(power_.context)) {
+    while(!flushed && !walker_.still(walker_.context)) {
         GpuHeld held(lock_);
         flushed=dead_ || flush(range);
     }
@@ -265,7 +250,7 @@ void GpuSpace::settle()
     GpuHeld held(lock_);
     if(!stale_ || dead_)return;
     stale_=false;
-    invalidate(nullptr);
+    if(walker_.settle(walker_.context))fail();
 }
 
 bool GpuSpace::readable(uint32_t owner,uint64_t iova,uint64_t bytes)

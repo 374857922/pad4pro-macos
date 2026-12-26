@@ -1,16 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "GpuDevice.h"
-#include "A830Regs.h"
-#include "AdrenoPM4.h"
-#ifndef ADRENO830_HOST_TEST
-#include "FrameTrace.h"
-extern "C" ErhaiTraceRing erhai_trace_gpu;
-#endif
 
 static bool passed(uint32_t fence,uint32_t seq) {return int32_t(fence-seq)>=0;}
 static uint64_t used(const GpuJob *job) {return __atomic_load_n(&job->owner->used,__ATOMIC_RELAXED);}
 
-bool GpuScheduler::init(A830Rings *rings)
+bool GpuScheduler::init(GpuRings *rings)
 {
     rings_=rings;
     return completion_.init();
@@ -19,7 +13,7 @@ bool GpuScheduler::init(A830Rings *rings)
 unsigned GpuScheduler::ringFor(GpuJob *job) const
 {
     if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || (job->cold && !job->skipped))return NotYet;
-    unsigned ring=job->desktop?unsigned(A830Rings::Desktop):1;
+    unsigned ring=job->desktop?unsigned(GpuRings::Desktop):1;
     while(!job->desktop && ring<FreeRing && !(lanes_[ring].depth() && lanes_[ring].owner==job->owner))++ring;
     if(ring!=FreeRing && lanes_[ring].depth()>=RingDepth)return NotYet;
     /* A ring runs its jobs in order, so what waits for one may follow it there. The other rings' have to be done. */
@@ -36,39 +30,26 @@ unsigned GpuScheduler::ringFor(GpuJob *job) const
 unsigned GpuScheduler::freeRing() const
 {
     const unsigned current=rings_->current();
-    if(current!=A830Rings::Desktop && !lanes_[current].depth())return current;
-    for(unsigned ring=1;ring<A830Rings::Count;++ring)if(!lanes_[ring].depth())return ring;
+    if(current!=GpuRings::Desktop && !lanes_[current].depth())return current;
+    for(unsigned ring=1;ring<GpuRings::Count;++ring)if(!lanes_[ring].depth())return ring;
     return NotYet;
 }
 
 IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
 {
-    NativeAdrenoRing &ring=(*rings_)[on];
-    size_t count=0;
-    for(unsigned i=0;!job->skipped && i<job->ibs;++i) {
-        const GpuIb &ib=job->ib()[i];
-        if(i && ib.flags&GpuIbBegins)count+=ring.between(words_+count);
-        AdrenoPM4Type7(A8XX_PM4_CP_INDIRECT_BUFFER,3,&words_[count++]);
-        words_[count++]=uint32_t(ib.iova);words_[count++]=uint32_t(ib.iova>>32);words_[count++]=ib.dwords;
-    }
-    if(!count) {AdrenoPM4Type7(A8XX_PM4_CP_NOP,1,&words_[count++]);words_[count++]=0;}
-    ring.useContext(job->context);
-    const IOReturn status=ring.submitFramed(words_,count,&job->seq);
+    const IOReturn status=rings_->submit(on,job->context,job->ib(),job->skipped?0:job->ibs,&job->seq);
     if(status)return status;
     job->queue->promised[on]=job->value;
     for(unsigned i=0;i<job->signals;++i) {
         const GpuMoment &moment=job->signal()[i];
         if(moment.value>moment.timeline->promised[on])moment.timeline->promised[on]=moment.value;
     }
-#ifndef ADRENO830_HOST_TEST
-    ERHAI_TRACE(&erhai_trace_gpu,kErhaiTraceGpuSubmit,job->seq,uint32_t(job->pid),job->context);
-#endif
     job->queue->served=++placed_;
     {
         GpuHeld held(completion_);
         Lane &lane=lanes_[on];
         lane.owner=job->owner;
-        if(!lane.running.first)lane.busy_since=a830Now();
+        if(!lane.running.first)lane.busy_since=GpuNow();
         lane.running.add(job);
         __atomic_fetch_add(&lane.jobs,1,__ATOMIC_RELAXED);
     }
@@ -88,7 +69,7 @@ IOReturn GpuScheduler::place(bool *placed)
         const auto sooner=[&](const GpuJob *job,unsigned ring) {
             if(!best)return true;
             const GpuJob *const than=*best;
-            const auto kind=[](unsigned to) {return to==FreeRing?1:to==A830Rings::Desktop?0:2;};
+            const auto kind=[](unsigned to) {return to==FreeRing?1:to==GpuRings::Desktop?0:2;};
             if(kind(ring)!=kind(on))return kind(ring)<kind(on);
             if(ring==FreeRing && job->owner!=than->owner)return used(job)<used(than);
             return job->queue->served<than->queue->served;
@@ -116,7 +97,7 @@ void GpuScheduler::finish(GpuJob *job,unsigned ring)
     GpuTimeline &queue=*job->queue;
     if(job->skipped && queue.faults.slots)queue.faults.slots->store(queue.faults.slot,job->value);
     if(rings_->used(ring)>used(job))__atomic_store_n(&job->owner->used,rings_->used(ring),__ATOMIC_RELAXED);
-    queue.run={job->seq,lanes_[ring].busy_since,a830Now()};
+    queue.run={job->seq,lanes_[ring].busy_since,GpuNow()};
     queue.advance(job->value);
     for(unsigned i=0;i<job->signals;++i)job->signal()[i].timeline->advance(job->signal()[i].value);
     __atomic_fetch_sub(&lanes_[ring].jobs,1,__ATOMIC_RELAXED);
@@ -128,13 +109,9 @@ bool GpuScheduler::complete()
     rings_->look();
     GpuHeld held(completion_);
     bool any=false;
-    for(unsigned ring=0;ring<A830Rings::Count;++ring) {
+    for(unsigned ring=0;ring<GpuRings::Count;++ring) {
         Lane &lane=lanes_[ring];
-        const uint32_t fence=(*rings_)[ring].completed();
-#ifndef ADRENO830_HOST_TEST
-        if(fence!=lane.seen)ERHAI_TRACE(&erhai_trace_gpu,kErhaiTraceGpuRetire,fence,lane.seen,0);
-#endif
-        lane.seen=fence;
+        const uint32_t fence=rings_->completed(ring);
         for(;lane.running.first && passed(fence,lane.running.first->seq);any=true)finish(lane.running.pop(),ring);
     }
     return any;
@@ -161,7 +138,7 @@ bool GpuScheduler::tick()
     {
         GpuHeld held(completion_);
         bool alone=true;
-        for(unsigned ring=0;ring<A830Rings::Count;++ring) {
+        for(unsigned ring=0;ring<GpuRings::Count;++ring) {
             Lane &lane=lanes_[ring];
             const GpuJob *const job=lane.running.first;
             alone&=ring==current?job && job->seq==lane.ticked:!job;
@@ -171,9 +148,8 @@ bool GpuScheduler::tick()
         halted_=lanes_[current].running.first->skipped;
     }
     if(halted_)return false;
-    uint32_t nop[2]={},seq;
-    AdrenoPM4Type7(A8XX_PM4_CP_NOP,1,nop);
-    return !(*rings_)[current==A830Rings::Desktop].submitFramed(nop,2,&seq);
+    uint32_t seq;
+    return !rings_->submit(current==GpuRings::Desktop,0,nullptr,0,&seq);
 }
 
 GpuJob *GpuScheduler::rewind(bool blame,Replay &replay)
