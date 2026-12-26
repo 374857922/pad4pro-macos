@@ -52,7 +52,8 @@ OBJECTS = {
     'AdrenoCompiler4': ('_MTL4Compiler', 'MTL4CompilerSPI'),
 }
 # Optional methods that are left out. A client that asks respondsToSelector: takes its other way, which a refusal would keep it from, and
-# no framework of the desktop sends one of these to a driver's object without asking: only wrappers, which pass on what they are sent.
+# neither a framework of the desktop nor its OpenGL sends one of these to a driver's object without asking: only wrappers, which pass on what
+# they are sent.
 UNANSWERED = {
     # Resource groups, fixed addresses, captures, and shaders from compiled graphs.
     'AdrenoDevice': """
@@ -71,15 +72,15 @@ UNANSWERED = {
         computeCommandEncoderWithDispatchType:substreamCount: doCorruptCBSPI: dropResourceGroups:count:
         encodeCacheHintFinalize:resourceGroups:count: encodeCacheHintTag:resourceGroups:count: setResourceGroups:count:
         videoCommandEncoder""",
-    # What OpenGL has and Metal does not, and tile functions.
+    # What OpenGL has and Metal does not, which its renderer asks for first or sends only to the GPUs it knows, and tile functions.
     'AdrenoRenderEncoder': """
         dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:
         dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition: dispatchThreadsPerTile:withCondition:
         enableNullBufferBinds: resetTileCondition setAlphaTestReferenceValue: setClipPlane:p2:p3:p4:atIndex:
         setColorResolveTexture:slice:depthPlane:level:atIndex: setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:
-        setCommandDataCorruptModeSPI: setDepthCleared setDepthResolveTexture:slice:depthPlane:level:
+        setCommandDataCorruptModeSPI: setDepthResolveTexture:slice:depthPlane:level:
         setDepthResolveTexture:slice:depthPlane:level:yInvert: setFragmentSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:
-        setPointSize: setPrimitiveRestartEnabled: setPrimitiveRestartEnabled:index: setProvokingVertexMode: setStencilCleared
+        setPointSize: setPrimitiveRestartEnabled: setPrimitiveRestartEnabled:index: setProvokingVertexMode:
         setStencilResolveTexture:slice:depthPlane:level: setStencilResolveTexture:slice:depthPlane:level:yInvert:
         setTransformFeedbackState: setTriangleFrontFillMode:backFillMode: setVertexSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:
         setViewportTransformEnabled: useResourceGroup:usage:stages:""",

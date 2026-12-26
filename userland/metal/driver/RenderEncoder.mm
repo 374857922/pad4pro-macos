@@ -243,6 +243,10 @@ STAGE(Fragment, fragment)
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range.gpuAddress + offset)) [self refuse:_cmd];
 }
 
+// OpenGL's next draw clears all of the attachment, so that what was in it need not be loaded.
+- (void)setDepthCleared {}
+- (void)setStencilCleared {}
+
 // ---- what draws reach without being given it
 
 - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
