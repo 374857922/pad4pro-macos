@@ -3,6 +3,20 @@
 
 [中文](CHANGELOG.md)
 
+## 0.18.0
+
+The GPU can now compute: PyTorch, MLX and llama.cpp train and run models on it, with the same results as on the CPU, and the desktop and other applications stay smooth while they do. More of the video in Photos and in browsers is decoded in hardware, and a damaged file no longer takes a restart of the tablet to get over. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.
+
+- **PyTorch, MLX and llama.cpp**: 8×8 SIMD matrices are supported. These frameworks multiply matrices with them, and until now such functions failed to compile. With MLX, Qwen3 0.6B in 4 bits goes from about 6 to about 75 tokens a second, and a product of 2048×2048 matrices from 9 to about 290 GFLOPS. With very small models the CPU can still be faster: in llama.cpp the same model makes about 150 tokens a second on four CPU threads and about 33 on the GPU. Thanks to @s2198145561-source (#685) for the report and to @cyq1017 for further tests.
+- **More exact results**: checked against MLX's own tests, a number of wrong results are fixed, among them convolutions with padding at the edges, `argmin` and `argmax`, and products of complex matrices. The maths functions outside of fast math are as exact as Metal requires; `sin` near π, for example, was off by more than 60,000 units in the last place and is now within 2.3.
+- **Long computations no longer hold up other applications**: programs take turns by the GPU time they have used, and one that has just come goes first. While one program computes without a pause, a short job of another used to wait from several hundred milliseconds to more than ten seconds, and now waits about 4 milliseconds. A computation that takes long is no longer taken for a hang and ended. Thanks to @s2198145561-source for tracing it (#686).
+- **Faster compute shaders**: about 1,900 variants of the system's own compute functions no longer keep temporary data in memory.
+- **Video in Photos and browsers**: the driver no longer judges every field of a stream; the video hardware decides what it can decode. HEVC and H.264 files that were refused by mistake are decoded in hardware again, and so are HEIC pictures made of tiles. Thanks to @Jack4A for tracing it (#677, #678).
+- **A damaged file no longer turns the video hardware off**: after a single failure of the video hardware it stayed off until the tablet was restarted, and the CPU decoded every video. It now starts again by itself, and the next video is decoded in hardware as usual.
+- **AirPlay to a Mac**: "Mirror or Extend to" no longer asks for 4:4:4 encoding, which this chip cannot do, and no longer stays black for that reason. Thanks to @stmtc233 for the logs (#591).
+
+**Upgrading**: no reinstallation is needed. From `0.17.0`, open "Install and update" in the tablet's boot menu and tap "Check for update"; no computer is needed. From earlier versions, `fastboot boot` this version's `installer.img` from a computer and choose Update on the welcome screen. From `0.16.0` and `0.17.0` only the boot components are downloaded; from `0.15.0` macOS is replaced too, a download of about 13 GiB, see [Changing the macOS version](docs/INSTALL.en.md#changing-the-macos-version).
+
 ## 0.17.0
 
 The pen has pressure and tilt, the keyboard cover goes on typing when it is taken off, and new versions can from now on be installed on the tablet without a computer. Each start is 30 seconds shorter, a still screen uses less power, the screen's white follows the light around you, and the rear camera focuses by itself. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.

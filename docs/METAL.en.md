@@ -126,7 +126,7 @@ The kernel's interface has twelve methods and three kinds of object: memory, tim
 - A process may free memory at any time; the kernel reclaims it once the GPU is done with it. User space has no deferred freeing and no cache keyed by address, so the structure leaves no room for stale pictures and leaked memory;
 - a submission names the IOSurfaces it uses and whether it reads or writes them. The kernel runs a reader after the writer, across processes too, and the display driver waits for a picture to be finished by the same rule;
 - when a job is done, the kernel writes the progress to a page of memory; each process has a page of its own, mapped read-only. A waiting thread sees it directly, without a system call;
-- when a program hangs the GPU, only its own jobs end. The GPU is back in about 7 ms, and other applications' unfinished jobs are run again. A computation may take as long as it likes: every second the kernel asks it to make room for others for a moment, and only a job that has not done so within two seconds counts as hung. A program that hangs the GPU three times, each within a minute of the last, gets no more of it; the compositor is exempt.
+- when a program hangs the GPU, only its own jobs end. The GPU is back in about 7 ms, and other applications' unfinished jobs are run again. A computation may take as long as it likes: every second the kernel asks it to make room for others for a moment, and only a job that has not done so within five seconds counts as hung. A program that hangs the GPU three times, each within a minute of the last, gets no more of it; the compositor is exempt.
 
 ### How a picture reaches the screen
 
@@ -191,6 +191,7 @@ Each route has its strengths. An own command stream uses less CPU when recording
 - Tile shaders, imageblocks beyond programmable blending, function pointers, dynamic libraries, ray tracing and sparse textures. The queries for them answer no, and the system's own components take other paths;
 - Mesh shaders, vertex amplification, rasterization rate maps, GPU counter sampling, and tessellation whose arguments the GPU writes. The GPU families reported are Apple 1–3, Mac 1–2 and Common 1–3 only; the queries for the Metal 3 and Metal 4 families answer no;
 - raster order groups outside the framebuffer;
+- an `fma()` that rounds once: this GPU rounds a multiplication and its addition separately, also in `a * b + c` of halves, so the last place may differ from an Apple GPU's;
 - WebGPU in Safari.
 
 ## Sources and thanks
