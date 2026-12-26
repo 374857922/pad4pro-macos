@@ -44,6 +44,7 @@
 0042-ir3-Take-the-derivatives-for-at_offset-where-all-of-.patch
 0043-ir3-Extrapolate-1-w-for-at_offset-not-w.patch
 0044-tu-Keep-the-LRZ-writes-in-front-of-a-secondary-s-own.patch
+0046-vulkan-bvh-Sort-the-leaves-by-radix.patch
 0047-tu-Let-packets-from-memory-set-the-strides-of-vertex.patch
 0054-ir3-Keep-the-end-block-of-a-shader-that-never-ends.patch
 0055-ir3-Allocate-registers-for-loops-of-one-block.patch

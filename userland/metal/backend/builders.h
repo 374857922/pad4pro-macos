@@ -79,8 +79,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL makePipeline(VkDevice handle, VkPipelineCa
 // A step of vk_acceleration_structure.c, as tu_CmdBuildAccelerationStructuresKHR has it compiled.
 inline void compile(PrintedDevice &device, vk_meta_object_key_type type, std::span<const uint32_t> code, size_t constants, bool unaligned) {
     const vk_acceleration_structure_build_args args = {.subgroup_size = device.vk.physical->properties.subgroupSize,
-                                                       .bvh_bounds_offset = offsetof(tu_accel_struct_header, aabb),
-                                                       .morton_sort_workgroup_size = 512, .morton_sort_kvs_per_thread = 2};
+                                                       .bvh_bounds_offset = offsetof(tu_accel_struct_header, aabb)};
     const struct { vk_meta_object_key_type type; uint32_t flags; } key = {type, 0};
     device.key = {reinterpret_cast<const uint8_t *>(&key), sizeof key};
     VkPipeline pipeline;
