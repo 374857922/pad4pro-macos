@@ -55,6 +55,7 @@ uint64_t newOrigin() {
     if ((self = [super initWithFunctionDescriptor:descriptor])) _function = function;
     return self;
 }
+- (NSString *)name { return _function.name; }
 - (MTLFunctionType)functionType { return _function.functionType; }
 
 @end

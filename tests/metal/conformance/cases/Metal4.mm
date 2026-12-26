@@ -1053,7 +1053,8 @@ kernel void run(device uint *out [[buffer(0)]], visible_function_table<uint(uint
         descriptor.options = options;
         id<MTL4BinaryFunction> function = [metal4().compiler newBinaryFunctionWithDescriptor:descriptor compilerTaskOptions:nil error:&error];
         require(function, @"no binary function %@: %@", name, error);
-        expect([function.name isEqualToString:name] && function.functionType == MTLFunctionTypeVisible, @"the binary function is %@", function);
+        expect([function.name isEqualToString:name] && function.functionType == MTLFunctionTypeVisible, @"the binary function %@ is %@ of type %lu",
+               name, function.name, function.functionType);
         return function;
     };
     id<MTL4BinaryFunction> negate = binary(@"negate", MTL4BinaryFunctionOptionNone);
