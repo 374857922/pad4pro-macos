@@ -156,12 +156,12 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 
 - (int)llvmVersion { return shader::bitcodeVersion; }
 
-// What the driver's part of a universal file goes by. AIR has the same type and one of a few small numbers: with one of those, Metal would
-// take the AIR of such a file for the driver's part.
+// What the driver's part of a universal file goes by. Metal writes only architectures that it knows, and those of GPUs either ask more of
+// the plug-in or are not read back. This is AIR 1.6's, which the AIR in the same file never has: dynamic libraries need a later one.
 - (MTLTargetDeviceArchitecture *)targetDeviceArchitecture {
     MTLTargetDeviceArchitecture *architecture = [MTLTargetDeviceArchitecture new];
     architecture.cpuType = 0x01000017;
-    architecture.subType = shader::chipID;
+    architecture.subType = 1;
     architecture.version = {1, 0, 0};
     architecture.driverVersion = 1;
     return architecture;
