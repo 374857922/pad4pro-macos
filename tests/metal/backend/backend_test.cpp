@@ -1575,7 +1575,7 @@ static void stepsHaveAThreadForEveryTexel(Queue *queue) {
     const Allocation rows = allocation(sizeof(CodedRows));
     for (unsigned one = 0; one < unsigned(Step::Count); one++) {
         VkCommandBuffer buffer = commands();
-        CHECK(step(device, buffer, Step(one), rows.address, 37, 5));
+        CHECK(step(device, buffer, Step(one), rows.address, {.threadsPerGrid = {37, 5, 1}}));
         CHECK(run(queue, buffer));
         unsigned dispatches = 0;
         Streams streams([&](const Packet &packet) {

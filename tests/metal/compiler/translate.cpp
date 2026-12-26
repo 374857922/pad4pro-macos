@@ -34,12 +34,14 @@ static int64_t write(const std::vector<nir_shader *> &shaders, void *nir, size_t
     return written;
 }
 
-// What the GPU does between object and mesh functions: the NIR of shader::makeMeshRoom.
-extern "C" __attribute__((visibility("default"))) int64_t meshRoom(void *nir, size_t capacity) {
+// What the GPU does in front of object and mesh functions and behind them: the NIR of shader::makeMeshRoom and of shader::makeMeshletDraw.
+extern "C" __attribute__((visibility("default"))) int64_t meshStep(bool draws, void *nir, size_t capacity) {
     static compiler::CodeGenerator generator;
-    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, generator.options(), "room");
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, generator.options(), "step");
     b.shader->info.workgroup_size_variable = true;
-    shader::makeMeshRoom(&b, nir_pack_64_2x32(&b, compiler::pushConstant(&b, 0, 2)));
+    nir_def *record = nir_pack_64_2x32(&b, compiler::pushConstant(&b, 0, 2));
+    if (draws) shader::makeMeshletDraw(&b, record, nir_channel(&b, nir_load_workgroup_id(&b), 0));
+    else shader::makeMeshRoom(&b, record);
     nir_shader_gather_info(b.shader, b.impl);
     return write({b.shader}, nir, capacity);
 }

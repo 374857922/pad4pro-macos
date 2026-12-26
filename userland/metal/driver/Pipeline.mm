@@ -272,6 +272,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     if (!problem && meshed) {
         _mesh = meshFunction(device->_gpu, _vertexStage, vertex->_compiled);
         _corners = vertex->_compiled.corners;
+        _sharesVertices = vertex->_compiled.sharesVertices;
         if (object) {
             _object = meshFunction(device->_gpu, _objectStage, object->_compiled);
             _payloadBytes = object->_compiled.meshBytes;

@@ -34,6 +34,7 @@ public:
     // Does STEP in the current scope with the record at that address, and says what memory it reads and writes, where that is known.
     void step(adreno::Step step, uint64_t record, uint32_t width, uint32_t height, std::initializer_list<AdrenoMemory *_Nullable> read = {},
               AdrenoMemory *_Nullable written = nil);
+    void step(adreno::Step step, uint64_t record, const adreno::Dispatch &grid);
 
     // These may be called on any thread. The first thing that could not be encoded is the failure, and none of the work runs.
     void fail(NSString *reason);

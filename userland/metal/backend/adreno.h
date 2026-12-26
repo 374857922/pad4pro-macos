@@ -177,7 +177,7 @@ void drawAt(VkCommandBuffer, uint64_t jump);
 void dispatch(VkCommandBuffer, const CommandRangeInMemory &, const shader::KernelPipeline *pipeline);
 
 // The command buffer has another compute pipeline and other push constants afterwards. False without memory for the step's pipeline.
-bool step(Device *, VkCommandBuffer, Step, uint64_t record, uint32_t width, uint32_t height);
+bool step(Device *, VkCommandBuffer, Step, uint64_t record, Dispatch grid);
 
 // ---- acceleration structures
 

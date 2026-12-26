@@ -367,6 +367,75 @@ fragment float4 g(Read in [[stage_in]]) { return in.a + in.b + in.c + in.d; }
     fail(@"four command buffers in a row have no memory for them");
 }
 
+CASE("meshes.a-thousand-of-every-size") {
+    // Whatever the draws are made of: meshes of no to 64 cells, 256 empty ones in a row, vertex 255 of mesh 255, and all in order.
+    id<MTLLibrary> functions = joined({cells, @R"metal(
+uint cellsOf(uint mesh) { return mesh / 256 == 1 ? 0 : mesh % 256 == 255 ? 64 : mesh % 4; }
+struct Tint { float4 color [[user(color)]]; };
+struct Place { float4 position [[position]]; };
+[[mesh]] void shared(mesh<Corner, void, 256, 128, topology::triangle> out, constant uint &first [[buffer(0)]],
+                     uint at [[threadgroup_position_in_grid]]) {
+    uint number = first + at, count = cellsOf(number);
+    for (uint i = 0; i < count; i++) drawCell(out, i, (number + i) % 16, float4(number, i, 0, 1));
+    out.set_primitive_count(2 * count);
+}
+[[mesh]] void apart(mesh<Place, Tint, 256, 128, topology::triangle> out, constant uint &first [[buffer(0)]],
+                    uint at [[threadgroup_position_in_grid]]) {
+    uint number = first + at, count = cellsOf(number);
+    for (uint i = 0; i < count; i++) {
+        uint cell = (number + i) % 16;
+        for (uint n = 0; n < 4; n++) out.set_vertex(4 * i + n, Place{place((float2(cell % 4, cell / 4) + float2(n & 1, n >> 1)) * 8, 32)});
+        for (uint n = 0; n < 6; n++) out.set_index(6 * i + n, 4 * i + (n < 3 ? n : n - 2));
+        for (uint n = 0; n < 2; n++) out.set_primitive(2 * i + n, Tint{float4(number, i, 0, 1)});
+    }
+    out.set_primitive_count(2 * count);
+}
+struct Painted { float4 last [[color(0)]]; float4 count [[color(1)]]; };
+fragment Painted g(Shaded in [[stage_in]]) { return Painted{in.color, float4(1)}; }
+)metal"});
+    struct Draw {
+        uint32_t first, meshes;
+        uint64_t samples = 0;
+    } draws[3] = {{0, 4}, {256, 256}, {0, 1024}};
+    Color last[16] = {}, count[16] = {};
+    for (Draw &draw : draws)
+        for (uint32_t number = draw.first; number < draw.first + draw.meshes; number++)
+            for (uint32_t i = 0; i < (number / 256 == 1 ? 0 : number % 256 == 255 ? 64 : number % 4); i++, draw.samples += 64) {
+                const uint32_t cell = (number + i) % 16;
+                last[cell] = {float(number), float(i), 0, 1};
+                for (float &one : count[cell]) one++;
+            }
+    const Draw *drawn = draws;
+    const Color *lasts = last, *counts = count;
+    for (NSString *mesh in @[@"shared", @"apart"]) {
+        MTLMeshRenderPipelineDescriptor *descriptor = meshDescriptor(functions, nil, mesh, @"g");
+        MTLRenderPipelineColorAttachmentDescriptor *counted = descriptor.colorAttachments[1];
+        counted.pixelFormat = MTLPixelFormatRGBA16Float;
+        counted.blendingEnabled = YES;
+        counted.destinationRGBBlendFactor = counted.destinationAlphaBlendFactor = MTLBlendFactorOne;
+        id<MTLRenderPipelineState> state = meshPipeline(descriptor);
+        id<MTLTexture> image = target(32, 32), times = target(32, 32, MTLPixelFormatRGBA16Float);
+        id<MTLBuffer> passed = buffer(8 * 3);
+        MTLRenderPassDescriptor *pass = passTo(image);
+        pass.colorAttachments[1] = passTo(times).colorAttachments[0];
+        pass.visibilityResultBuffer = passed;
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+            [encoder setRenderPipelineState:state];
+            for (NSUInteger i = 0; i < 3; i++) {
+                [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8 * i];
+                [encoder setMeshBytes:&drawn[i].first length:4 atIndex:0];
+                [encoder drawMeshThreadgroups:MTLSizeMake(drawn[i].meshes, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:one];
+            }
+        });
+        expectPixels(image, [mesh stringByAppendingString:@": the last mesh of a cell"], ^Color(int x, int y) { return lasts[cellAt(x, y)]; });
+        expectPixels(times, [mesh stringByAppendingString:@": how many it had"], ^Color(int x, int y) { return counts[cellAt(x, y)]; });
+        for (size_t i = 0; i < 3; i++) {
+            const uint64_t samples = contents<uint64_t>(passed)[i];
+            expect(samples == draws[i].samples, @"%@: draw %zu has %llu samples of %llu", mesh, i, samples, draws[i].samples);
+        }
+    }
+}
+
 CASE("meshes.points-lines-and-clip-distances") {
     id<MTLLibrary> functions = joined({cells, @R"metal(
 struct Dot { float4 position [[position]]; float size [[point_size]]; float4 color [[user(color)]]; };

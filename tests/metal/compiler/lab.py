@@ -35,8 +35,9 @@ class Arguments(c.Structure):
 class CompiledStage(c.Structure):
     _fields_ = [('key', CompileKey), ('arguments', Arguments), ('constantSamplers', c.c_uint32), ('constantSampler', SamplerState * 16),
                 ('threadgroupBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
-                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('ordered', c.c_bool), ('corners', c.c_uint8), ('meshBytes', c.c_uint32),
-                ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32), ('codeBytes', c.c_uint32 * 3)]
+                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('ordered', c.c_bool), ('corners', c.c_uint8), ('sharesVertices', c.c_bool),
+                ('meshBytes', c.c_uint32), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32),
+                ('codeBytes', c.c_uint32 * 3)]
 
 
 class Draw(c.Structure):
@@ -50,7 +51,7 @@ class Draw(c.Structure):
 BUILD = Path(os.environ['METAL_COMPILER_LAB'])
 _compiler = c.CDLL(str(BUILD / 'compiler.so'), os.RTLD_LOCAL | os.RTLD_NOW)
 _compiler.translate.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(CompileKey), c.POINTER(CompiledStage), c.c_void_p, c.c_size_t, c.c_char_p]
-_compiler.translate.restype = _compiler.meshRoom.restype = c.c_int64
+_compiler.translate.restype = _compiler.meshStep.restype = c.c_int64
 _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
@@ -68,9 +69,9 @@ def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tesse
     return _nir.raw[:size], header
 
 
-def mesh_room():
-    """The NIR of the step between object and mesh functions."""
-    size = _compiler.meshRoom(_nir, c.c_size_t(len(_nir)))
+def mesh_step(draws):
+    """The NIR of the step in front of object and mesh functions, or of the one that makes DRAWS of what they left."""
+    size = _compiler.meshStep(c.c_bool(draws), _nir, c.c_size_t(len(_nir)))
     return _nir.raw[:size]
 
 

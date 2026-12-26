@@ -370,11 +370,12 @@ static_assert(std::has_unique_object_representations_v<DispatchCommand>);
 
 // ---- mesh pipelines
 
-// Object and mesh functions run before the render pass, as compute functions. A mesh threadgroup puts what it made into memory and writes a
-// DrawCommand for it, and the pass runs those in the order of the threadgroups. Their vertex function comes with the mesh function: it
-// takes the address of the MeshDraw for its record's, and finds its threadgroup's vertices and primitives so many units of 16 bytes into
-// the heap as the push constants at baseInstanceOffset and baseVertexOffset say. A primitive is a byte for each corner, the number of a
-// vertex, and then its own data. Without any the corners are all there is, the indices of an indexed draw.
+// Object and mesh functions run before the render pass, as compute functions. A mesh threadgroup puts what it made into the heap and leaves a
+// Meshlet. For the pass to have few draws to read, there is one for so many threadgroups in a row, with a list of all their corners in
+// order: which meshlet of the draw, in the upper half of an index, and which of its vertices. If primitives have data of their own, no two
+// have a vertex in common and the lower half counts the corners. The vertex function comes with the mesh function. It takes the address of
+// the MeshDraw for its record's, and the push constant at baseVertexOffset is the number of the draw's first meshlet. A primitive in the
+// heap is a byte for each corner, the number of a vertex, and then its own data.
 constexpr uint32_t meshUnitBytes = 16;
 
 // Memory that the GPU takes pieces of as it finds out how much it needs. When more was used than there is, not all has been drawn.
@@ -384,7 +385,7 @@ struct MeshHeap {
 };
 
 struct MeshThreadgroups {                              // of one of the two functions
-    uint64_t memory;                                   // a MeshGrid and then a payload for each object threadgroup, a DrawCommand for each mesh's
+    uint64_t memory;                                   // a MeshGrid and then a payload for each object threadgroup; or what Meshlet says
     uint32_t count;
     uint32_t grid[3];                                  // as they are dispatched
 };
@@ -393,14 +394,15 @@ struct MeshGrid {
     uint32_t first;                                    // the number of those before them
 };
 
-struct MeshDraw {
-    MeshThreadgroups objects, meshes;
-    uint64_t heap;                                     // a MeshHeap's address
-    uint64_t memory;                                   // which is its own
-    uint64_t jump;                                     // a Jump's to the commands, where the GPU counts the mesh threadgroups
-    uint32_t payloadBytes;                             // of an object threadgroup, a multiple of 16
+// What a mesh threadgroup made. Behind all of a MeshDraw's lie the DrawCommands.
+struct Meshlet {
+    uint32_t vertices, primitives;                     // so many units into the heap
+    uint32_t count;                                    // of the primitives, zero if there was no room
     uint32_t unused;
+    static constexpr uint32_t perDraw = 256;
+    static constexpr uint32_t indexBits(bool shared) { return shared ? 16 : 32; }
 };
+static_assert(sizeof(Meshlet) == meshUnitBytes);
 
 // Nothing, then CP_INDIRECT_BUFFER_CHAIN, whose address is aligned. A jump to no commands is nothing throughout.
 struct alignas(16) Jump {
@@ -411,13 +413,23 @@ struct alignas(16) Jump {
     }
 };
 
+struct MeshDraw {
+    MeshThreadgroups objects, meshes;
+    uint64_t heap;                                     // a MeshHeap's address
+    uint64_t memory;                                   // which is its own
+    uint32_t payloadBytes;                             // of an object threadgroup, a multiple of 16
+    uint32_t corners, shared;                          // of a primitive, and whether primitives share vertices
+    uint32_t draws[3];                                 // a grid of as many threadgroups
+    Jump jump;                                         // to the draws
+    static constexpr uint32_t mostMeshes = Jump::most / DrawCommand::words * Meshlet::perDraw;
+};
+
 // Threadgroups that the GPU has counted get their memory from the heap, between the functions. The memory holds this for it.
 struct MeshRoom {
     uint64_t draw;                                     // a MeshDraw's address
     uint32_t meshes;                                   // whether for those of the mesh function, not the object function's
     uint32_t launched;                                 // whether object threadgroups say how many there are, or the grid that is there
     static constexpr uint32_t most = 65534;            // threadgroups; the products of larger grids would not fit in 32 bits
-    static constexpr uint32_t mostMeshes = Jump::most / DrawCommand::words;
 };
 
 // What the compiler returns for a function: this, then the code of each hardware stage in turn.
@@ -433,6 +445,7 @@ struct CompiledStage {
     uint8_t writesAttachments;
     bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
     uint8_t corners;                                   // mesh: of a primitive
+    bool sharesVertices;                               // mesh: see MeshDraw
     uint32_t meshBytes;                                // object: of the payload it declares; mesh: the most that a threadgroup makes
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers

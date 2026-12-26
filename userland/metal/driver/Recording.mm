@@ -32,8 +32,11 @@ void Recording::step(adreno::Step step, uint64_t record, uint32_t width, uint32_
         if (memory) hazards.access(memory, bit(UnitCompute), 0);
     if (written) hazards.access(written, 0, bit(UnitCompute));
     recordBarrier();
+    this->step(step, record, {.threadsPerGrid = {width, height, 1}});
+}
+void Recording::step(adreno::Step step, uint64_t record, const adreno::Dispatch &grid) {
     steps++;
-    if (!adreno::step(device->_gpu, commands(), step, record, width, height)) failWithoutMemoryFor(@"a pipeline");
+    if (!adreno::step(device->_gpu, commands(), step, record, grid)) failWithoutMemoryFor(@"a pipeline");
 }
 
 void Recording::failWith(NSError *error) {

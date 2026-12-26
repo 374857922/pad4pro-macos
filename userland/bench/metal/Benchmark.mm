@@ -505,7 +505,8 @@ void layers() {
     }
 }
 
-// ---- meshes: a sheet of 10000 meshlets of 128 triangles, drawn in three ways
+// ---- meshes: a sheet of 10000 meshlets of 128 triangles, drawn in three ways, and in one of them for a single pixel: what is left then is
+// mostly the time to make them
 
 NSString *const meshlets = @R"metal(
 #include <metal_stdlib>
@@ -592,6 +593,11 @@ void meshes() {
     });
     time("10000 meshlets, a mesh threadgroup each", ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:each];
+        [encoder drawMeshThreadgroups:MTLSizeMake(10000, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+    time("10000 meshlets, a mesh threadgroup each, one pixel", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:each];
+        [encoder setScissorRect:MTLScissorRect{0, 0, 1, 1}];
         [encoder drawMeshThreadgroups:MTLSizeMake(10000, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
     });
     time("10000 meshlets, launched by 400 objects", ^(id<MTLRenderCommandEncoder> encoder) {

@@ -80,18 +80,18 @@ bool isInMemory(const MeshDraw &draw) { return first(draw).dispatch.indirect; }
 bool isCounted(const MeshDraw &draw, bool meshes) { return draw.object.pipeline ? meshes || isInMemory(draw) : meshes && isInMemory(draw); }
 
 void describe(const MeshDraw &draw, MeshMemory &memory) {
-    shader::MeshDraw said = {.heap = memory.heap(), .memory = memory.start(), .jump = draw.jumps.address, .payloadBytes = draw.payloadBytes};
+    using shader::Meshlet, shader::DrawCommand;
+    shader::MeshDraw said = {.heap = memory.heap(), .memory = memory.start(), .payloadBytes = draw.payloadBytes, .corners = draw.corners,
+                             .shared = draw.shared};
     if (draw.object.pipeline && !isInMemory(draw)) {
         said.objects.count = draw.threadgroups;
         said.objects.memory = memory.take(draw.threadgroups * uint64_t(sizeof(shader::MeshGrid) + draw.payloadBytes));
     } else if (!isInMemory(draw)) {
+        const uint32_t draws = (draw.threadgroups - 1) / Meshlet::perDraw + 1, meshletBytes = draw.threadgroups * sizeof(Meshlet);
         said.meshes.count = draw.threadgroups;
-        said.meshes.memory = memory.take(draw.threadgroups * uint64_t(4 * shader::DrawCommand::words));
-        for (uint32_t i = 0; i < draw.jumpCount; i++) {
-            constexpr uint32_t most = shader::MeshRoom::mostMeshes, words = shader::DrawCommand::words;
-            const uint32_t some = std::min(draw.threadgroups - i * most, most);
-            static_cast<shader::Jump *>(draw.jumps.contents)[i] = shader::Jump::to(said.meshes.memory + uint64_t(i) * most * words * 4, some * words);
-        }
+        said.meshes.memory = memory.take(meshletBytes + draws * uint64_t(4 * DrawCommand::words));
+        std::ranges::copy(std::array{draws, 1u, 1u}, said.draws);
+        said.jump = shader::Jump::to(said.meshes.memory + meshletBytes, draws * DrawCommand::words);
     }
     memcpy(draw.memory.contents, &said, sizeof said);
 }
@@ -157,6 +157,10 @@ void runMeshes(Recording &recording, std::span<const MeshDraw> draws) {
         for (last = first + 1; last < draws.size() && !draws[last].waits;) last++;
         runTogether(recording, draws.subspan(first, last - first));
     }
+    for (const MeshDraw &draw : draws) {
+        const uint64_t said = draw.memory.address;
+        recording.step(adreno::Step::MakeMeshletDraws, said, {.indirect = said + offsetof(shader::MeshDraw, draws)});
+    }
     Barrier drawn;                                     // and what else they wrote is there for the fragments
     drawn.add(bit(UnitCompute), bit(UnitCommand) | bit(UnitVertex) | bit(UnitFragment));
     record(recording.commands(), drawn);
@@ -206,10 +210,11 @@ void Draws::drawMeshes(const adreno::Dispatch &first, uint64_t threadgroups, MTL
     if (!_pipeline || !_pipeline->_mesh.pipeline) return _recording.fail(@"a mesh draw without a mesh pipeline");
     if (_drawsBeforeMeshes) return _recording.fail(@"object and mesh functions that wait for draws of their own pass");
     if (!first.indirect && !threadgroups) return;
-    if (threadgroups > UINT32_MAX) return _recording.fail(@"a mesh draw of more than 2^32 threadgroups");
+    if (threadgroups > shader::MeshDraw::mostMeshes) return _recording.fail(@"a mesh draw of so many threadgroups");
     const AdrenoRenderPipeline *pipeline = _pipeline;
     const bool launches = pipeline->_object.pipeline;
-    MeshDraw draw = {.threadgroups = uint32_t(threadgroups), .payloadBytes = (pipeline->_payloadBytes + 15) & ~15u, .jumpCount = 1};
+    MeshDraw draw = {.threadgroups = uint32_t(threadgroups), .payloadBytes = (pipeline->_payloadBytes + 15) & ~15u,
+                     .corners = pipeline->_corners, .shared = pipeline->_sharesVertices};
     (launches ? draw.object : draw.mesh).dispatch = first;
     MeshStages &stages = meshStages();
     if (launches && !prepare(stages.object, pipeline->_object, object, draw.object)) return;
@@ -217,13 +222,11 @@ void Draws::drawMeshes(const adreno::Dispatch &first, uint64_t threadgroups, MTL
     static constexpr MTLPrimitiveType types[] = {MTLPrimitiveTypePoint, MTLPrimitiveTypeLine, MTLPrimitiveTypeTriangle};
     if (!prepare(topologies[types[pipeline->_corners - 1]], true)) return;
 
-    if (!launches && !first.indirect) draw.jumpCount = (draw.threadgroups - 1) / shader::MeshRoom::mostMeshes + 1;
     draw.memory = upkeep.allocate(sizeof(shader::MeshDraw));
-    draw.jumps = upkeep.allocate(draw.jumpCount * sizeof(shader::Jump));
     draw.waits = std::exchange(_meshesWait, false);
     vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Vertex),
                        sizeof draw.memory.address, &draw.memory.address);
-    for (uint32_t i = 0; i < draw.jumpCount; i++) adreno::drawAt(_commands, draw.jumps.address + i * sizeof(shader::Jump));
+    adreno::drawAt(_commands, draw.memory.address + offsetof(shader::MeshDraw, jump));
     _part.readsArguments |= first.indirect != 0;
     _part.meshes.push_back(draw);
 }

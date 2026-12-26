@@ -33,13 +33,15 @@ static VkPipeline pipeline(Device *d, Step step) {
     return made;
 }
 
-bool step(Device *d, VkCommandBuffer commands, Step step, uint64_t record, uint32_t width, uint32_t height) {
+bool step(Device *d, VkCommandBuffer commands, Step step, uint64_t record, Dispatch grid) {
     const VkPipeline function = pipeline(d, step);
     if (!function)
         return false;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, function);
     vkCmdPushConstants(commands, d->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Compute), sizeof record, &record);
-    dispatch(commands, {.threadsPerThreadgroup = {stepThreads, stepThreads, 1}, .threadsPerGrid = {width, height, 1}});
+    grid.threadsPerThreadgroup[0] = grid.threadsPerThreadgroup[1] = stepThreads;
+    grid.threadsPerThreadgroup[2] = 1;
+    dispatch(commands, grid);
     return true;
 }
 

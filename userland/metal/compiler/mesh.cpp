@@ -8,7 +8,7 @@
 namespace compiler {
 
 using llvm::cast, llvm::dyn_cast;
-using shader::MeshDraw, shader::MeshGrid, shader::MeshHeap, shader::MeshThreadgroups, shader::DrawCommand;
+using shader::MeshDraw, shader::MeshGrid, shader::MeshHeap, shader::Meshlet;
 
 namespace {
 
@@ -137,6 +137,7 @@ void Translator::beginThreadgroup() {
     shader->info.shared_size = primitivesAt + unit * primitivePart.units(mesh.primitives);
     stage.meshBytes = shader->info.shared_size - unit;
     stage.corners = mesh.corners;
+    stage.sharesVertices = sharesVertices();
     verticesSet = nir_local_variable_create(impl, glsl_uint_type(), "vertices");
     nir_store_var(&b, verticesSet, nir_imm_int(&b, 0), 1);
     when(isFirstThread(), [&] { nir_store_shared(&b, nir_imm_zero(&b, 2, 32), nir_imm_int(&b, 0), .align_mul = unit); });
@@ -215,17 +216,12 @@ void Translator::endMesh() {
         nir_def *heap = drawAddress(offsetof(MeshDraw, heap));
         nir_def *size = nir_load_global(&b, 1, 32, nir_iadd_imm(&b, heap, offsetof(MeshHeap, units)), .access = unchanging, .align_mul = 4);
         nir_def *place = nir_global_atomic(&b, 32, nir_iadd_imm(&b, heap, offsetof(MeshHeap, used)), units, .atomic_op = nir_atomic_op_iadd);
-        nir_def *fits = nir_iand(&b, any, nir_uge(&b, size, nir_iadd(&b, place, units))), *primitives = nir_iadd(&b, place, vertexUnits);
+        nir_def *fits = nir_iand(&b, any, nir_uge(&b, size, nir_iadd(&b, place, units)));
         nir_store_shared(&b, nir_bcsel(&b, fits, place, nir_imm_int(&b, nowhere)), nir_imm_int(&b, offsetof(Made, place)), .align_mul = 4);
 
-        static constexpr unsigned types[] = {0, 1, 3};         // MTLPrimitiveType, by the corners
-        const unsigned corners = entry.mesh.corners;
-        nir_def *zero = nir_imm_int(&b, 0);
-        auto words = shader::drawWords(&b, nir_imm_int(&b, types[corners - 1]), nir_imul_imm(&b, count, corners), sharesVertices() ? unitAt(primitives) : nullptr, 8, nir_imm_int(&b, 1), zero, zero);
-        words[DrawCommand::VertexAdded] = primitives;
-        words[DrawCommand::InstanceAdded] = place;
-        words[0] = nir_bcsel(&b, fits, words[0], nir_imm_int(&b, shader::packet(shader::CP_NOP, DrawCommand::words - 1)));
-        shader::storeWords(&b, offsetBy(&b, drawAddress(offsetof(MeshDraw, meshes.memory)), nir_imul_imm(&b, threadgroup, 4 * DrawCommand::words)), words);
+        nir_def *meshlet = nir_vec3(&b, place, nir_iadd(&b, place, vertexUnits), nir_bcsel(&b, fits, count, nir_imm_int(&b, 0)));
+        nir_def *own = nir_imul_imm(&b, threadgroup, sizeof(Meshlet));
+        nir_store_global(&b, meshlet, offsetBy(&b, drawAddress(offsetof(MeshDraw, meshes.memory)), own), .align_mul = sizeof(Meshlet));
     });
     waitForThreadgroup(&b, nir_var_mem_shared);
 
@@ -250,20 +246,26 @@ nir_shader *Translator::meshVertices(const nir_shader_compiler_options *options)
     b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, options, "mesh");
     shader = b.shader;
     impl = b.impl;
-    nir_def *memory = nir_pack_64_2x32(&b, loadRecord(&b, shader::Stage::Vertex, offsetof(MeshDraw, memory), 2));
-    const auto address = [&](uint32_t constant, nir_def *n, uint32_t bytes) {
-        nir_def *start = nir_imul_imm(&b, nir_u2u64(&b, pushConstant(&b, constant, 1)), unit);
+    const auto addressOf = [&](uint32_t offset) { return nir_pack_64_2x32(&b, loadRecord(&b, shader::Stage::Vertex, offset, 2)); };
+    // What an index says, see Meshlet.
+    const unsigned half = Meshlet::indexBits(sharesVertices()) / 2;
+    nir_def *index = nir_load_vertex_id(&b), *vertex = nir_iand_imm(&b, index, BITFIELD_MASK(half));
+    nir_def *which = nir_iadd(&b, pushConstant(&b, shader::baseVertexOffset, 1), nir_ushr_imm(&b, index, half));
+    nir_def *own = offsetBy(&b, addressOf(offsetof(MeshDraw, meshes.memory)), nir_imul_imm(&b, which, sizeof(Meshlet)));
+    nir_def *meshlet = nir_load_global(&b, 2, 32, own, .access = unchanging, .align_mul = sizeof(Meshlet));
+    nir_def *memory = addressOf(offsetof(MeshDraw, memory));
+    const auto address = [&](unsigned part, nir_def *n, uint32_t bytes) {
+        nir_def *start = nir_imul_imm(&b, nir_u2u64(&b, nir_channel(&b, meshlet, part)), unit);
         return offsetBy(&b, nir_iadd(&b, memory, start), nir_imul_imm(&b, n, bytes));
     };
     const auto read = [&](const MeshPart::Field &field, nir_def *start) {
         const unsigned alignment = std::max<unsigned>(1, layout.getTypeStoreSize(field.type->getScalarType()->isArrayTy() ? field.type->getArrayElementType() : field.type->getScalarType()));
         return load(nir_build_deref_cast_with_alignment(&b, nir_iadd_imm(&b, start, field.offset), nir_var_mem_global, stored(field.type), 0, alignment, 0), field.type, unchanging);
     };
-    // With data of its own, no two primitives have a vertex in common.
-    nir_def *vertex = nir_load_vertex_id(&b), *number = nullptr, *primitive = nullptr, *culled = nullptr;
+    nir_def *number = nullptr, *primitive = nullptr, *culled = nullptr;
     if (!sharesVertices()) {
         number = nir_udiv_imm(&b, vertex, mesh.corners);
-        primitive = address(shader::baseVertexOffset, number, primitivePart.bytes);
+        primitive = address(1, number, primitivePart.bytes);
         nir_def *corner = nir_isub(&b, vertex, nir_imul_imm(&b, number, mesh.corners));
         vertex = nir_u2u32(&b, nir_load_global(&b, 1, 8, offsetBy(&b, primitive, corner), .access = unchanging, .align_mul = 1));
     }
@@ -274,7 +276,7 @@ nir_shader *Translator::meshVertices(const nir_shader_compiler_options *options)
         else if (name == "primitive_id") number = nir_u2u32(&b, value.def);
         else output(*field.item, value, field.type);
     }
-    nir_def *start = address(shader::baseInstanceOffset, vertex, vertexPart.bytes);
+    nir_def *start = address(0, vertex, vertexPart.bytes);
     for (auto &field : vertexPart.fields) {
         Value value = read(field, start);
         // A culled primitive has no area, and lies where not even a point would reach the target.

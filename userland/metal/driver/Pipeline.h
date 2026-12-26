@@ -39,6 +39,7 @@ struct MeshFunction {
     StageInterface _vertex, _fragment;
     MeshFunction _object, _mesh;                       // instead of a vertex function
     uint32_t _corners;                                 // of the mesh's primitives
+    bool _sharesVertices;                              // they do
     uint32_t _payloadBytes;                            // of an object threadgroup
     NSUInteger _mostLaunched;                          // mesh threadgroups by one of those, if the descriptor says so
     VertexBuffers _vertexBuffers;

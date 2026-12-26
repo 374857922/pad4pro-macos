@@ -29,10 +29,10 @@ struct MeshDraw {
     };
     Run object, mesh;
     uint32_t threadgroups;                             // in that grid, unless its size is in memory
-    uint32_t payloadBytes;
+    uint32_t payloadBytes, corners;                    // as in the shader::MeshDraw
+    bool shared;
     bool waits;                                        // for the functions of the draws before it
-    Slice memory, jumps;                               // a shader::MeshDraw, and a shader::Jump for each part of the commands
-    uint32_t jumpCount;
+    Slice memory;                                      // a shader::MeshDraw
 };
 
 // Runs the functions of DRAWS, which can be drawn after that.

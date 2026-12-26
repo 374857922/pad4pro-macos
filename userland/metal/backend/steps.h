@@ -14,6 +14,7 @@ enum class Step : uint8_t {
     WriteDispatch,                                     // of WrittenDispatch, a single thread
     Instances,                                         // of an acceleration structure, InstanceRows, a thread for each
     MakeMeshRoom,                                      // of shader::MeshRoom, a whole threadgroup
+    MakeMeshletDraws,                                  // of shader::MeshDraw, a whole threadgroup for each draw
     Count
 };
 
