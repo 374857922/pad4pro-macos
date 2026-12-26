@@ -63,5 +63,67 @@ class Names(unittest.TestCase):
                         net.check_names()
 
 
+class IPConfig(unittest.TestCase):
+    def test_validate_ip_config_accepts_and_rejects_addresses(self):
+        net = load()
+        iface, gw, dns = net.validate_ip_config('192.168.33.50', '192.168.33.2', '223.5.5.5, 1.1.1.1')
+        self.assertEqual(str(iface), '192.168.33.50/24')
+        self.assertEqual(str(gw), '192.168.33.2')
+        self.assertEqual(dns, ['223.5.5.5', '1.1.1.1'])
+        for bad in [('192.168.33.0/24', '', ''), ('192.168.33.50/24', '10.0.0.1', ''),
+                    ('192.168.33.50/24', '192.168.33.50', ''), ('127.0.0.1/8', '', ''),
+                    ('', '', '1.1.1.1,8.8.8.8,9.9.9.9,223.5.5.5')]:
+            with self.assertRaises(SystemExit) as stop:
+                net.validate_ip_config(*bad)
+            self.assertEqual(stop.exception.code, 'ip')
+
+    def test_apply_ip_static_and_dhcp_gateway_override(self):
+        net = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            net.RESOLV = Path(tmp) / 'resolv.conf'
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(net.subprocess, 'run', side_effect=fake_run), \
+                 mock.patch.object(net, 'set_clock'):
+                net.apply_ip('wlan0', '192.168.33.50/24', '192.168.33.2', '223.5.5.5,1.1.1.1')
+            self.assertIn(['ip', 'addr', 'add', '192.168.33.50/24', 'dev', 'wlan0'], calls)
+            self.assertIn(['ip', 'route', 'add', 'default', 'via', '192.168.33.2', 'dev', 'wlan0'], calls)
+            self.assertEqual(net.read_resolv(), ['223.5.5.5', '1.1.1.1'])
+
+            calls.clear()
+            with mock.patch.object(net.subprocess, 'run', side_effect=fake_run), \
+                 mock.patch.object(net, 'iface_ipv4', return_value=('192.168.33.88', 24)), \
+                 mock.patch.object(net, 'set_clock'):
+                net.apply_ip('wlan0', '', '192.168.33.2', '8.8.8.8')
+            self.assertTrue(any(c[0] == 'udhcpc' for c in calls))
+            self.assertIn(['ip', 'route', 'add', 'default', 'via', '192.168.33.2', 'dev', 'wlan0'], calls)
+            self.assertEqual(net.read_resolv(), ['8.8.8.8'])
+
+    def test_configure_and_disconnect(self):
+        net = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            net.RESOLV = Path(tmp) / 'resolv.conf'
+            net.RESOLV.write_text('nameserver 1.1.1.1\n')
+            wpa = mock.Mock(ifname='wlan0')
+            wpa.status.return_value = {'wpa_state': 'DISCONNECTED'}
+            with self.assertRaises(SystemExit) as stop:
+                net.configure(wpa, '', '192.168.33.2', '')
+            self.assertEqual(stop.exception.code, 'timeout')
+
+            wpa.status.return_value = {'wpa_state': 'COMPLETED'}
+            with mock.patch.object(net, 'apply_ip') as apply_mock:
+                net.configure(wpa, '192.168.33.50/24', '192.168.33.2', '223.5.5.5')
+            apply_mock.assert_called_once_with('wlan0', '192.168.33.50/24', '192.168.33.2', '223.5.5.5')
+
+            with mock.patch.object(net.subprocess, 'run', return_value=mock.Mock(returncode=0)):
+                net.disconnect(wpa)
+            wpa.request.assert_called_with('REMOVE_NETWORK all')
+            self.assertEqual(net.read_resolv(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

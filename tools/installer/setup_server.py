@@ -6,6 +6,7 @@ EFI/erhai-installer/install.log once the ESP can be written. An HTTP proxy typed
 every request of the session."""
 import contextlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,61 @@ REBOOT_SECONDS = 10
 PROXY = re.compile(r'(?:http://)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})')
 # Linux sends a SYN at 0, 1 and 3 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): three tries.
 PROXY_TIMEOUT = 5
+_UNSET = object()
+
+
+def validate_ssid(ssid):
+    if not isinstance(ssid, str) or not ssid or len(ssid.encode('utf-8')) > 32:
+        return False
+    return not any(ord(ch) < 32 or ord(ch) == 127 for ch in ssid)
+
+
+def validate_ip_params(ip_mode, ip='', gateway='', dns=''):
+    """Validate and normalize IPv4 mode/address/gateway/DNS parameters. Returns (ip_cidr, gw, dns_csv) or None."""
+    if ip_mode not in ('dhcp', 'static'):
+        return None
+    ip = (ip or '').strip()
+    gateway = (gateway or '').strip()
+    dns = (dns or '').strip()
+    try:
+        iface = None
+        if ip_mode == 'static':
+            if not ip:
+                return None
+            raw = ip if '/' in ip else f'{ip}/24'
+            iface = ipaddress.IPv4Interface(raw)
+            if iface.network.prefixlen < 1 or iface.network.prefixlen > 32:
+                return None
+            if iface.ip.is_unspecified or iface.ip.is_loopback or iface.ip.is_multicast:
+                return None
+            if iface.network.prefixlen <= 30 and iface.ip in (iface.network.network_address, iface.network.broadcast_address):
+                return None
+        gw = None
+        if gateway:
+            gw = ipaddress.IPv4Address(gateway)
+            if gw.is_unspecified or gw.is_loopback or gw.is_multicast:
+                return None
+            if iface is not None:
+                if gw not in iface.network or gw == iface.ip:
+                    return None
+                if iface.network.prefixlen <= 30 and gw in (iface.network.network_address, iface.network.broadcast_address):
+                    return None
+        dns_list = []
+        if dns:
+            for part in re.split(r'[\s,]+', dns):
+                if not part:
+                    continue
+                addr = ipaddress.IPv4Address(part)
+                if addr.is_unspecified or addr.is_loopback or addr.is_multicast:
+                    return None
+                text = str(addr)
+                if text not in dns_list:
+                    dns_list.append(text)
+            if len(dns_list) > 3:
+                return None
+    except ValueError:
+        return None
+    return (str(iface) if iface is not None else '', str(gw) if gw is not None else '', ','.join(dns_list))
 
 
 class Log(io.TextIOBase):
@@ -225,10 +281,22 @@ class Server(tablet.Events):
         self.progress = None
         self.transfer = Transfer(self)
         self.last_sent = 0.0
+        self.esp = {}
         self.esp_ready = False
         self.probe = None
         self.stopping = False
         self.mark = mark or (lambda: subprocess.run([MARK]))
+        self.saved_wifi = []
+        self.pending_wifi_save = False
+        self.proxy_raw = ''
+        self.active_ip_cfg = None
+        self.wifi_manage = False
+        self.net_lock = threading.Lock()
+        self.wifi_auto_stop = threading.Event()
+        self.wifi_auto_thread = None
+        self.wifi_auto_ssid = None
+        self.auto_proc = None
+        self.last_scan = []
 
     # Messages.
 
@@ -260,9 +328,12 @@ class Server(tablet.Events):
                 self.probe.connect()
                 self.esp = self.probe.read_esp()
                 self.esp_ready = bool(self.esp)
+                self.saved_wifi = list(self.esp.get('wifi') or [])
                 self.stopped = self.esp.get('state') or {}
                 self.region = self.stopped.get('region', self.region)
                 self.send(self.welcome())
+                if self.saved_wifi and not self.try_net_status():
+                    self.start_auto_wifi()
             except Exception as error:
                 self.fail('check', error)
 
@@ -282,13 +353,15 @@ class Server(tablet.Events):
         device = dict(model=probe.model['name'].upper(), ram_gb=round(ram / 1e9 / 4) * 4,
                       disk_gb=min((128, 256, 512, 1024), key=lambda size: abs(size * 1e9 - disk)), battery=battery,
                       charging=charging, unlocked=probe.fb.variable('unlocked') == 'yes', systems=systems)
+        wifi_info = self.wifi_summary()
         return dict(screen='welcome', device=device, version=self.release.get('version'),
                     macos=self.release.get('macos'),
                     installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None,
                     can_ota=bool('update' in modes and version and len(systems) <= 2 and 'state' not in self.esp
-                                 and self.release.get('ota_public_key') and probe.ota_board), update_check=self.update_check)
+                                 and self.release.get('ota_public_key') and probe.ota_board), update_check=self.update_check,
+                    wifi=wifi_info)
 
     def show_welcome(self, update_check=None):
         self.update_check = update_check
@@ -373,65 +446,302 @@ class Server(tablet.Events):
             return (self.target_release or {}).get('image_size') or INSTALLER_DOWNLOAD_BYTES
         return UPDATE_DOWNLOAD_BYTES if self.mode == 'update' and not self.change else NOMINAL_BYTES['download']
 
-    def wifi(self, networks=None, connecting=None, error=None):
+    def saved_wifi_public(self):
+        return [dict(ssid=p['ssid'], has_psk=bool(p.get('psk')), ip_mode=p.get('ip_mode', 'dhcp'),
+                     ip=p.get('ip', ''), gateway=p.get('gateway', ''), dns=p.get('dns', ''),
+                     proxy=p.get('proxy', '')) for p in self.saved_wifi]
+
+    def find_saved_wifi(self, ssid):
+        return next((p for p in self.saved_wifi if p['ssid'] == ssid), None)
+
+    def format_status(self, raw):
+        if not isinstance(raw, dict) or raw.get('state') != 'COMPLETED' or not raw.get('ip'):
+            return None
+        ip = raw.get('ip') or ''
+        prefix = raw.get('prefix')
+        prefix = prefix if isinstance(prefix, int) and prefix > 0 else 0
+        cidr = f'{ip}/{prefix}' if prefix else ip
+        dns = raw.get('dns')
+        dns_str = ', '.join(dns) if isinstance(dns, list) else (dns or '')
+        ip_mode = self.active_ip_cfg[0] if self.active_ip_cfg else 'dhcp'
+        return dict(state='connected', ssid=raw.get('ssid') or '', ip=ip, prefix=prefix, cidr=cidr,
+                    gateway=raw.get('gateway') or '', dns=dns_str, proxy=self.proxy_raw, ip_mode=ip_mode)
+
+    def try_net_status(self):
+        try:
+            with self.net_lock:
+                raw = json.loads(self.erhai_net('status'))
+            return self.format_status(raw)
+        except (OSError, RuntimeError, ValueError, AttributeError, subprocess.TimeoutExpired):
+            return None
+
+    def wifi_summary(self):
+        if self.wifi_auto_ssid:
+            return dict(state='connecting', ssid=self.wifi_auto_ssid, ip='', prefix=0, cidr='',
+                        gateway='', dns='', proxy=self.proxy_raw, ip_mode='dhcp')
+        return self.try_net_status()
+
+    def wifi(self, networks=None, connecting=None, error=None, connected=_UNSET):
         previous = self.current() if self.current() and self.current()['screen'] == 'wifi' else {}
-        return dict(screen='wifi', networks=networks if networks is not None else previous.get('networks', []),
-                    connecting=connecting, error=error, download_gib=round(self.download_bytes() / GIB, 1))
+        if networks is None:
+            networks = previous.get('networks', self.last_scan)
+        if connected is _UNSET:
+            if connecting:
+                connected = None
+            elif error:
+                connected = previous.get('connected')
+            else:
+                connected = self.try_net_status()
+        return dict(screen='wifi', networks=networks, connecting=connecting, error=error,
+                    download_gib=round(self.download_bytes() / GIB, 1),
+                    connected=connected, saved=self.saved_wifi_public(), manage=self.wifi_manage)
 
     def online(self):
         try:
-            status = json.loads(self.erhai_net('status'))
+            with self.net_lock:
+                status = json.loads(self.erhai_net('status'))
             return status.get('state') == 'COMPLETED' and bool(status.get('ip'))
         except (RuntimeError, ValueError, AttributeError):
             return False
 
-    def erhai_net(self, *args):
-        result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
-        self.report(f'erhai-net {args[0]}: exit {result.returncode}')
-        if result.returncode:
-            raise RuntimeError(result.stdout.strip())
-        return result.stdout
+    def erhai_net(self, *args, auto=False):
+        if auto:
+            proc = subprocess.Popen([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.auto_proc = proc
+            try:
+                out, _ = proc.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+            finally:
+                if self.auto_proc is proc:
+                    self.auto_proc = None
+            rc = proc.returncode
+        else:
+            result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+            out, rc = result.stdout, result.returncode
+        self.report(f'erhai-net {args[0]}: exit {rc}')
+        if rc:
+            raise RuntimeError(out.strip())
+        return out
 
-    def scan(self):
+    def scan(self, auto=False):
         networks = []
         try:
-            for line in self.erhai_net('scan').splitlines():
+            with self.net_lock:
+                out = self.erhai_net('scan', auto=auto)
+            for line in out.splitlines():
                 if line.strip():
                     item = json.loads(line)
                     networks.append(dict(ssid=item['ssid'], signal=item.get('signal', 0), secure=item.get('secure', True)))
         except (RuntimeError, ValueError, KeyError) as error:
             self.report(f'Wi-Fi scan failed: {error}')
+        self.last_scan = networks
         return networks
 
-    def connect(self, ssid, psk, proxy):
-        typed, proxy = proxy.strip(), PROXY.fullmatch(proxy.strip())
-        if typed and not (proxy and 1 <= int(proxy[2]) <= 65535):
+    def ip_cli_args(self, ip_mode, norm_ip, norm_gw, norm_dns):
+        args = []
+        if ip_mode == 'static' and norm_ip:
+            args += ['--ip', norm_ip]
+        if norm_gw:
+            args += ['--gateway', norm_gw]
+        if norm_dns:
+            args += ['--dns', norm_dns]
+        return args
+
+    def persist_wifi(self):
+        """Write saved_wifi to macos_esp if present, or mark pending until a fresh install creates the ESP."""
+        if not self.probe:
+            return
+        try:
+            saved = self.probe.save_wifi(self.saved_wifi)
+            self.pending_wifi_save = not saved and bool(self.saved_wifi)
+        except Exception as error:
+            self.report(f'Wi-Fi profiles not saved to ESP: {error}')
+
+    def stop_auto_wifi(self):
+        self.wifi_auto_stop.set()
+        proc = self.auto_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        thread = self.wifi_auto_thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5)
+        self.wifi_auto_ssid = None
+
+    def refresh_if_showing(self, screens):
+        cur = self.current()
+        if not cur or cur.get('screen') not in screens:
+            return
+        if cur['screen'] == 'welcome' and self.probe:
+            self.send(self.welcome())
+        elif cur['screen'] == 'wifi':
+            self.send(self.wifi(connecting=self.wifi_auto_ssid))
+
+    def start_auto_wifi(self):
+        self.wifi_auto_stop.clear()
+        self.wifi_auto_thread = threading.Thread(target=self.auto_connect_worker, daemon=True)
+        self.wifi_auto_thread.start()
+
+    def auto_connect_worker(self):
+        try:
+            scanned = self.scan(auto=True)
+            if self.wifi_auto_stop.is_set():
+                return
+            visible = {n['ssid'] for n in scanned}
+            candidates = [p for p in self.saved_wifi if p['ssid'] in visible]
+            candidates += [p for p in self.saved_wifi if p['ssid'] not in visible and p.get('hidden')]
+            for profile in candidates:
+                if self.wifi_auto_stop.is_set():
+                    return
+                ssid = profile['ssid']
+                ip_mode = profile.get('ip_mode', 'dhcp')
+                validated = validate_ip_params(ip_mode, profile.get('ip', ''), profile.get('gateway', ''),
+                                               profile.get('dns', ''))
+                if validated is None:
+                    continue
+                norm_ip, norm_gw, norm_dns = validated
+                proxy_raw = (profile.get('proxy') or '').strip()
+                proxy_match = PROXY.fullmatch(proxy_raw) if proxy_raw else None
+                if proxy_raw and not (proxy_match and 1 <= int(proxy_match[2]) <= 65535):
+                    continue
+                self.wifi_auto_ssid = ssid
+                self.refresh_if_showing(('welcome', 'wifi'))
+                prev_proxy = self.proxy_raw
+                self.apply_proxy_raw(proxy_raw)
+                args = ['connect', ssid, profile.get('psk', '')] + self.ip_cli_args(ip_mode, norm_ip, norm_gw, norm_dns)
+                try:
+                    with self.net_lock:
+                        if self.wifi_auto_stop.is_set():
+                            self.apply_proxy_raw(prev_proxy)
+                            return
+                        self.erhai_net(*args, auto=True)
+                    if proxy_raw:
+                        socket.create_connection((proxy_match[1].strip('[]'), int(proxy_match[2])),
+                                                 timeout=PROXY_TIMEOUT).close()
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    self.apply_proxy_raw(prev_proxy)
+                    if self.wifi_auto_stop.is_set():
+                        return
+                    continue
+                self.active_ip_cfg = (ip_mode, norm_ip, norm_gw, norm_dns)
+                self.wifi_auto_ssid = None
+                self.refresh_if_showing(('welcome', 'wifi'))
+                return
+        except Exception as error:
+            self.report(f'Auto Wi-Fi failed: {error}')
+        finally:
+            if self.wifi_auto_ssid is not None:
+                self.wifi_auto_ssid = None
+                if not self.wifi_auto_stop.is_set():
+                    self.refresh_if_showing(('welcome', 'wifi'))
+
+    def apply_proxy_raw(self, raw):
+        raw = (raw or '').strip()
+        if not raw:
+            self.proxy_raw = ''
+            self.use_proxy(None)
+            return True
+        match = PROXY.fullmatch(raw)
+        if not (match and 1 <= int(match[2]) <= 65535):
+            return False
+        self.proxy_raw = f'{match[1]}:{int(match[2])}'
+        self.use_proxy(f'http://{self.proxy_raw}')
+        return True
+
+    def connect(self, ssid, psk, proxy='', ip_mode='dhcp', ip='', gateway='', dns='', remember=False):
+        self.stop_auto_wifi()
+        if not validate_ssid(ssid):
+            self.send(self.wifi(error='ssid'))
+            return
+        typed = (proxy or '').strip()
+        proxy_match = PROXY.fullmatch(typed) if typed else None
+        if typed and not (proxy_match and 1 <= int(proxy_match[2]) <= 65535):
             self.send(self.wifi(error='proxy'))
             return
-        self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
+        validated = validate_ip_params(ip_mode or 'dhcp', ip, gateway, dns)
+        if validated is None:
+            self.send(self.wifi(error='ip'))
+            return
+        norm_ip, norm_gw, norm_dns = validated
+        ip_mode = ip_mode or 'dhcp'
+        saved = self.find_saved_wifi(ssid)
+        connected = None if psk else self.try_net_status()
+        effective_psk = psk if psk else (saved['psk'] if saved else '')
+        same_link = bool(connected and connected['ssid'] == ssid and not psk)
+        prev_proxy = self.proxy_raw
+        self.apply_proxy_raw(typed)
         self.send(self.wifi(connecting=ssid))
+        ip_args = self.ip_cli_args(ip_mode, norm_ip, norm_gw, norm_dns)
         try:
-            self.erhai_net('connect', ssid, psk)
+            if same_link:
+                need_reconfig = (self.active_ip_cfg != (ip_mode, norm_ip, norm_gw, norm_dns)) or (not typed and not connected.get('dns'))
+                if need_reconfig:
+                    with self.net_lock:
+                        self.erhai_net('configure', *ip_args)
+            else:
+                with self.net_lock:
+                    self.erhai_net('connect', ssid, effective_psk, *ip_args)
         except RuntimeError as error:
+            self.apply_proxy_raw(prev_proxy)
             reason = str(error).split()[0] if str(error).split() else 'timeout'
-            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
+            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'ip', 'timeout') else 'timeout'))
             return
         except subprocess.TimeoutExpired:
+            self.apply_proxy_raw(prev_proxy)
             self.send(self.wifi(error='timeout'))
             return
         if typed:
             try:
-                socket.create_connection((proxy[1].strip('[]'), int(proxy[2])), timeout=PROXY_TIMEOUT).close()
+                socket.create_connection((proxy_match[1].strip('[]'), int(proxy_match[2])), timeout=PROXY_TIMEOUT).close()
             except OSError as error:
                 self.report(f'HTTP proxy: {error}')
+                self.apply_proxy_raw(prev_proxy)
                 self.send(self.wifi(error='proxy'))
                 return
+        self.active_ip_cfg = (ip_mode, norm_ip, norm_gw, norm_dns)
+        if remember:
+            visible = {n['ssid'] for n in (self.current() or {}).get('networks', self.last_scan)}
+            hidden = ssid not in visible and (saved.get('hidden', True) if saved else True)
+            profile = dict(ssid=ssid, psk=effective_psk, ip_mode=ip_mode,
+                           ip=norm_ip if ip_mode == 'static' else '',
+                           gateway=norm_gw, dns=norm_dns, proxy=self.proxy_raw, hidden=hidden)
+            self.saved_wifi = [profile] + [p for p in self.saved_wifi if p['ssid'] != ssid]
+            self.saved_wifi = self.saved_wifi[:tablet.WIFI_MAX]
+            self.persist_wifi()
+        if self.history and self.history[0].get('screen') == 'welcome' and self.probe:
+            self.history[0] = self.welcome()
+        if self.wifi_manage:
+            self.send(self.wifi(connecting=None, error=None))
+            return
         # Back from the next screen shows the list, not the connection that has finished.
         self.history[-1] = self.wifi()
         if self.mode == 'check-update':
             self.check_for_update()
             return
         self.send(self.confirm())
+
+    def disconnect_wifi(self):
+        self.stop_auto_wifi()
+        try:
+            with self.net_lock:
+                self.erhai_net('disconnect')
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            self.report(f'Wi-Fi disconnect failed: {error}')
+        self.apply_proxy_raw('')
+        self.active_ip_cfg = None
+        if self.history and self.history[0].get('screen') == 'welcome' and self.probe:
+            self.history[0] = self.welcome()
+        self.send(self.wifi(connecting=None, error=None, connected=None))
+
+    def forget_wifi(self, ssid):
+        self.saved_wifi = [p for p in self.saved_wifi if p['ssid'] != ssid]
+        self.persist_wifi()
+        self.send(self.wifi(connecting=None, error=None))
 
     def use_proxy(self, url):
         """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
@@ -538,6 +848,11 @@ class Server(tablet.Events):
             with installer.esp(write=True) as root:
                 if (root / tablet.DIR).is_dir():
                     installer.put_bytes(root, tablet.LOG, self.log.text().encode())
+                    if self.pending_wifi_save and self.saved_wifi:
+                        cleaned = tablet.normalize_wifi_profiles(self.saved_wifi)
+                        payload = json.dumps(dict(version=1, networks=cleaned), ensure_ascii=False, indent=2).encode('utf-8') + b'\n'
+                        installer.put_bytes(root, tablet.WIFI, payload)
+                        self.pending_wifi_save = False
                     self.esp_ready = True
         except Exception as error:
             self.report(f'Log not copied to the ESP: {error}')
@@ -611,6 +926,7 @@ class Server(tablet.Events):
             # The interface switches by itself; the language goes into the log only.
             self.lang = action.get('value', self.lang)
         elif kind in ('check_update', 'check_preview') and screen == 'welcome' and self.current().get('can_ota'):
+            self.wifi_manage = False
             self.layout = self.android_gib = None
             self.account = {}
             self.preview_ota = kind == 'check_preview'
@@ -626,6 +942,7 @@ class Server(tablet.Events):
             else:
                 self.check_for_update()
         elif kind == 'mode' and action.get('value') in ('install', 'update', 'restore-android', 'reinstall-macos'):
+            self.wifi_manage = False
             self.mode = action['value']
             self.change = None
             self.target_release = None
@@ -666,10 +983,22 @@ class Server(tablet.Events):
             # Back from the next screen shows the fields, not a fault that has been corrected.
             self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
+        elif kind == 'wifi_open' and screen == 'welcome':
+            self.wifi_manage = True
+            networks = self.last_scan if self.wifi_auto_ssid else self.scan()
+            self.send(self.wifi(networks=networks, connecting=self.wifi_auto_ssid))
         elif kind == 'wifi_scan':
+            self.stop_auto_wifi()
             self.send(self.wifi(networks=self.scan()))
         elif kind == 'wifi_connect':
-            self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
+            self.connect(action.get('ssid', ''), action.get('psk', ''), action.get('proxy', ''),
+                         ip_mode=action.get('ip_mode', 'dhcp'), ip=action.get('ip', ''),
+                         gateway=action.get('gateway', ''), dns=action.get('dns', ''),
+                         remember=bool(action.get('remember', False)))
+        elif kind == 'wifi_disconnect':
+            self.disconnect_wifi()
+        elif kind == 'wifi_forget':
+            self.forget_wifi(action.get('ssid', ''))
         elif kind == 'confirm' and screen == 'confirm':
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
@@ -696,7 +1025,11 @@ class Server(tablet.Events):
                 self.send(self.confirm())
             return
         if len(self.history) > 1:
-            self.history.pop()
+            popped = self.history.pop()
+            if popped.get('screen') == 'wifi':
+                self.wifi_manage = False
+        if self.history and self.history[-1].get('screen') == 'welcome' and self.probe:
+            self.history[-1] = self.welcome()
         self.resend()
 
     def needs_network(self):

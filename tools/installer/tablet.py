@@ -40,6 +40,8 @@ from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
 STATE = DIR + '/state.json'
+WIFI = DIR + '/wifi.json'
+WIFI_MAX = 16
 BACKUP = DIR + '/backup'
 SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
@@ -94,6 +96,35 @@ def parse_version(text):
     """Parse a release tag or version string ('v0.16.0' or '0.16.0') into (major, minor, patch), or None."""
     match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', (text or '').strip())
     return tuple(int(part) for part in match.groups()) if match else None
+
+
+def normalize_wifi_profiles(data):
+    """Validate and deduplicate saved Wi-Fi profiles from EFI/erhai-installer/wifi.json."""
+    items = data.get('networks') if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+    out, seen = [], set()
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        ssid = raw.get('ssid')
+        if not isinstance(ssid, str) or not ssid or len(ssid.encode('utf-8')) > 32 or ssid in seen:
+            continue
+        psk = raw.get('psk', '')
+        if not isinstance(psk, str):
+            continue
+        ip_mode = raw.get('ip_mode', 'dhcp')
+        if ip_mode not in ('dhcp', 'static'):
+            ip_mode = 'dhcp'
+        profile = dict(ssid=ssid, psk=psk, ip_mode=ip_mode, hidden=bool(raw.get('hidden', False)))
+        for key in ('ip', 'gateway', 'dns', 'proxy'):
+            val = raw.get(key, '')
+            profile[key] = val.strip() if isinstance(val, str) else ''
+        seen.add(ssid)
+        out.append(profile)
+        if len(out) >= WIFI_MAX:
+            break
+    return out
 
 
 def latest_release(releases_url=RELEASES_API, timeout=HTTP_TIMEOUT, *, preview=False, mirror=None):
@@ -268,6 +299,13 @@ class TabletInstaller(main.Installer):
                         except json.JSONDecodeError:
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
+                if (root / WIFI).is_file():
+                    try:
+                        found['wifi'] = normalize_wifi_profiles(json.loads((root / WIFI).read_text('utf-8')))
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        found['wifi'] = []
+                else:
+                    found['wifi'] = []
                 try:
                     menu = (root / main.MENU).read_text()
                     found['debug'] = main.menu_config.debug_channel(menu)
@@ -347,6 +385,23 @@ class TabletInstaller(main.Installer):
         if self.state.get('esp'):
             with self.esp(write=True) as root:
                 self.put_bytes(root, STATE, json.dumps(self.state, indent=2).encode() + b'\n')
+
+    def save_wifi(self, profiles):
+        """Persist saved Wi-Fi profiles to EFI/erhai-installer/wifi.json on macos_esp, or unlink when empty."""
+        if not self.has_esp():
+            return False
+        cleaned = normalize_wifi_profiles(profiles)
+        payload = json.dumps(dict(version=1, networks=cleaned), ensure_ascii=False, indent=2).encode('utf-8') + b'\n'
+        try:
+            with self.esp(write=True) as root:
+                (root / DIR).mkdir(parents=True, exist_ok=True)
+                if cleaned:
+                    self.put_bytes(root, WIFI, payload)
+                else:
+                    (root / WIFI).unlink(missing_ok=True)
+            return True
+        finally:
+            self.channel.run('blockdev --setro ' + CFG['disk'])
 
     def saved_work(self, root):
         """Put what this installation keeps in RAM-only work beside its state, or back into work when resuming."""

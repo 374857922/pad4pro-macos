@@ -19,8 +19,9 @@ def key(row, x):
     return {'tap': [x, 1250 + row * 196 + 88]}
 
 
-PASSWORD = {'tap': [2356, 540]}
-PROXY = {'tap': [2506, 790]}
+PASSWORD = {'tap': [2356, 598]}
+PROXY = {'tap': [2506, 778]}
+GATEWAY = {'tap': [2506, 754]}
 
 
 def main():
@@ -34,6 +35,7 @@ def main():
         first.setdefault(msg['screen'], msg)
     welcome_installed = next(m for m in samples if m['screen'] == 'welcome' and m['installed'])
     wifi = first['wifi']
+    wifi_connected = next(m for m in samples if m['screen'] == 'wifi' and m.get('connected'))
     progress = first['progress']
     errors = [m for m in samples if m['screen'] == 'error']
     reserved = [m for m in samples if m.get('reserved')]
@@ -47,7 +49,7 @@ def main():
                                      if step['id'] == 'download' else step for step in progress['steps']])
 
     feed = [
-        first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': '开始'},
+        first['welcome'], {'tap': 'English'}, {'tap': '中文'}, {'tap': 'Wi‑Fi 与网络设置'}, {'tap': '开始'},
         dict(welcome_installed, can_ota=True), {'tap': '检查新版本'}, {'tap': '含测试版'},
         dict(welcome_installed, update_check={'state': 'up_to_date', 'version': '0.14.0'}),
         {'tap': '当前已是最新版本 (0.14.0)'},
@@ -65,7 +67,11 @@ def main():
         key(2, 357), key(3, 412), key(2, 692), key(3, 412), key(2, 692), key(3, 2980), key(2, 1026),
         PROXY, key(0, 340), key(4, 442), key(2, 3050), key(0, 641), {'tap': '显示'}, PASSWORD, key(3, 3050),
         {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), wifi, dict(wifi, error='dhcp'),
-        dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='proxy'), dict(wifi, networks=[]),
+        dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='ip'),
+        dict(wifi, error='proxy'), dict(wifi, error='ssid'), dict(wifi, networks=[]),
+        # Enter connected Wi-Fi settings from welcome: pre-fills IP/GW/DNS/proxy, edit GW on IP tab, forget, disconnect
+        welcome_installed, wifi_connected, {'tap': 'IP 与网关'}, GATEWAY, key(3, 2980), key(0, 940),
+        {'tap': '应用设置'}, {'tap': 'Wi‑Fi 与代理'}, {'tap': '忘记'}, {'tap': '断开'},
         *reserved, first['confirm'], {'tap': '返回'}, {'press': '按住 2 秒开始'}, {'wait': 1000}, {'release': 1},
         {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
         downloading('running'), {'tap': '暂停下载'}, downloading('paused'), {'tap': '继续下载'},
@@ -95,13 +101,17 @@ def main():
                          input='\n'.join(lines) + '\n', text=True, capture_output=True)
     got = [json.loads(line) for line in run.stdout.splitlines()]
     want = [
-        {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'mode', 'value': 'install'},
+        {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'wifi_open'}, {'action': 'mode', 'value': 'install'},
         {'action': 'check_update'}, {'action': 'check_preview'},
         {'action': 'mode', 'value': 'reinstall-macos'},
         {'action': 'android_size', 'gib': 32},
         {'action': 'layout', 'id': 'android-linux-macos', 'region': 'en_US'}, {'action': 'back'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
-        {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
+        {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2',
+                                    'ip_mode': 'dhcp', 'ip': '', 'gateway': '', 'dns': '', 'remember': True},
+        {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': '', 'proxy': '192.168.33.2:7890',
+         'ip_mode': 'static', 'ip': '192.168.33.50/24', 'gateway': '192.168.33.3', 'dns': '223.5.5.5', 'remember': True},
+        {'action': 'wifi_forget', 'ssid': 'Home-5G'}, {'action': 'wifi_disconnect'},
         {'action': 'back'}, {'action': 'confirm'},
         {'action': 'pause'}, {'action': 'resume'}, {'action': 'cancel_download'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},

@@ -35,8 +35,11 @@ enum {
     S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
     S_MAINTAIN, S_INSTALLED, S_UNFINISHED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
-    S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
-    S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
+    S_WIFI_NEED, S_WIFI_MANAGE_HINT, S_WIFI_SETTINGS, S_WIFI_LABEL, S_WIFI_OFF, S_WIFI_CONNECTED, S_SAVED_BADGE,
+    S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_SSID_HINT, S_PASSWORD, S_PSK_SAVED_HINT, S_SHOW, S_HIDE,
+    S_PROXY, S_PROXY_HINT, S_TAB_CONN, S_TAB_IP, S_DHCP, S_STATIC_IP, S_DHCP_HINT,
+    S_IP_ADDR, S_GATEWAY, S_DNS, S_REMEMBER, S_FORGET, S_DISCONNECT, S_APPLY,
+    S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_IP, S_ERR_PROXY, S_ERR_SSID, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_PAUSE, S_RESUME, S_CANCEL_DOWNLOAD, S_CANCELLING,
@@ -71,14 +74,22 @@ static const char *const STR[S_COUNT][2] = {
     [S_REGION] = { "语言与地区", "Language and region" },
     [S_CONTINUE] = { "继续", "Continue" },
     [S_BACK] = { "返回", "Back" },
-    [S_WIFI_TITLE] = { "连接 Wi‑Fi", "Connect to Wi‑Fi" },
+    [S_WIFI_TITLE] = { "Wi‑Fi 与网络", "Wi‑Fi & network" },
     [S_WIFI_NEED] = { "安装需要下载约 %.1f GiB，请连接可以上网的网络。",
                       "The installer downloads about %.1f GiB. Join a network with internet access." },
+    [S_WIFI_MANAGE_HINT] = { "选择或输入网络，查看已连接参数，保存常用 Wi‑Fi、网关、DNS 与代理。",
+                             "Join or edit a network, inspect active settings, and save Wi‑Fi, gateway, DNS and proxy." },
+    [S_WIFI_SETTINGS] = { "Wi‑Fi 与网络设置", "Wi‑Fi & network settings" },
+    [S_WIFI_LABEL] = { "Wi‑Fi", "Wi‑Fi" },
+    [S_WIFI_OFF] = { "未连接", "Not connected" },
+    [S_WIFI_CONNECTED] = { "已连接", "Connected" },
+    [S_SAVED_BADGE] = { "已保存", "Saved" },
     [S_SCAN] = { "刷新", "Refresh" },
     [S_NO_NETWORKS] = { "没有找到网络", "No networks found" },
     [S_OPEN] = { "开放", "Open" },
-    [S_NETWORK] = { "网络", "Network" },
-    [S_PICK_NETWORK] = { "在左边选择网络", "Choose a network on the left" },
+    [S_NETWORK] = { "网络名称 (SSID)", "Network name (SSID)" },
+    [S_SSID_HINT] = { "点左侧选择，或输入隐藏网络名", "Pick on the left or type hidden SSID" },
+    [S_PSK_SAVED_HINT] = { "已保存密码，留空沿用", "Saved password (leave blank to keep)" },
     [S_ACCOUNT] = { "macOS 管理员", "macOS administrator" },
     [S_USER] = { "用户名", "Username" },
     [S_REPEAT] = { "确认密码", "Confirm password" },
@@ -93,13 +104,28 @@ static const char *const STR[S_COUNT][2] = {
     [S_HIDE] = { "隐藏", "Hide" },
     [S_PROXY] = { "HTTP 代理（可选）", "HTTP proxy (optional)" },
     [S_PROXY_HINT] = { "主机:端口", "host:port" },
+    [S_TAB_CONN] = { "Wi‑Fi 与代理", "Wi‑Fi & proxy" },
+    [S_TAB_IP] = { "IP 与网关", "IP & gateway" },
+    [S_DHCP] = { "DHCP 自动", "DHCP" },
+    [S_STATIC_IP] = { "静态 IP", "Static IP" },
+    [S_DHCP_HINT] = { "自动获取 IP；下方网关和 DNS 留空则使用路由器下发，填写则覆盖。",
+                      "Automatic IP; leave gateway and DNS blank to use DHCP, or fill to override." },
+    [S_IP_ADDR] = { "IP 地址 / 前缀", "IP address / prefix" },
+    [S_GATEWAY] = { "默认网关（可选）", "Gateway (optional)" },
+    [S_DNS] = { "DNS 服务器（可选，逗号分隔）", "DNS servers (optional, comma-separated)" },
+    [S_REMEMBER] = { "记住此网络（存入 ESP）", "Remember network (ESP)" },
+    [S_FORGET] = { "忘记", "Forget" },
+    [S_DISCONNECT] = { "断开", "Disconnect" },
+    [S_APPLY] = { "应用设置", "Apply settings" },
     [S_CONNECT] = { "连接", "Connect" },
     [S_CONNECTING] = { "正在连接 %s…", "Connecting to %s…" },
     [S_ERR_AUTH] = { "密码不对，请重新输入。", "The password is not correct." },
     [S_ERR_DHCP] = { "已连上，但没有拿到网络地址。", "Joined, but no network address was assigned." },
-    [S_ERR_DNS] = { "已连上，但这个网络没有提供 DNS。请换一个网络，或填写 IP 地址形式的 HTTP 代理。",
-                    "Joined, but this network provides no DNS. Choose another network, or enter an HTTP proxy by its IP address." },
+    [S_ERR_DNS] = { "已连上，但这个网络没有提供 DNS。请填写自定义 DNS，或填写 IP 地址形式的 HTTP 代理。",
+                    "Joined, but this network provides no DNS. Enter custom DNS, or an HTTP proxy by its IP address." },
+    [S_ERR_IP] = { "IP、网关或 DNS 格式无效，请检查地址和子网。", "Invalid IP, gateway or DNS. Check the address and subnet." },
     [S_ERR_PROXY] = { "连不上这个 HTTP 代理，请检查地址和端口。", "Cannot reach this HTTP proxy. Check its address and port." },
+    [S_ERR_SSID] = { "请输入有效的网络名称（1–32 字节）。", "Enter a valid network name (1–32 bytes)." },
     [S_ERR_TIMEOUT] = { "连接超时。", "The connection timed out." },
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
     [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
@@ -335,9 +361,11 @@ static cJSON *cur;
 static char cur_screen[32];
 static char sel_layout[64], sel_region[16];
 #define FIELD_MAX 128
+enum { WF_SSID, WF_PSK, WF_PROXY, WF_IP, WF_GW, WF_DNS };
 static char sel_ssid[128], tried_ssid[128], psk[FIELD_MAX], proxy[FIELD_MAX];
-static int psk_shown, kb_mode, typing_proxy;
-static lv_obj_t *ta, *proxy_ta, *kb, *focused_field;
+static char ip_buf[FIELD_MAX], gw_buf[FIELD_MAX], dns_buf[FIELD_MAX];
+static int psk_shown, kb_mode, wifi_tab, wifi_ip_static, wifi_remember = 1, wifi_focus = WF_PSK;
+static lv_obj_t *ssid_ta, *ta, *proxy_ta, *ip_ta, *gw_ta, *dns_ta, *go_btn, *kb, *focused_field;
 static lv_obj_t *username, *password, *repeat_password;
 static int countdown;
 static lv_timer_t *done_timer;
@@ -505,6 +533,30 @@ static void build_welcome(const cJSON *m)
     hline(card, 1112);
     int unlocked = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(dev, "unlocked"));
     device_row(card, T(S_BOOTLOADER), T(unlocked ? S_UNLOCKED : S_LOCKED), unlocked ? C_FG : C_AMBER);
+    hline(card, 1112);
+    const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(m, "wifi");
+    const char *wst = jstr(wifi, "state");
+    uint32_t wcol = C_MUTED;
+    if (wst && !strcmp(wst, "connected")) {
+        const char *ws = jstr(wifi, "ssid"), *wi = jstr(wifi, "ip");
+        snprintf(a, sizeof a, "%s%s%s", ws ? ws : "", (ws && *ws && wi && *wi) ? " · " : "", wi ? wi : "");
+        wcol = C_FG;
+    } else if (wst && !strcmp(wst, "connecting")) {
+        snprintf(a, sizeof a, T(S_CONNECTING), jstr(wifi, "ssid") ? jstr(wifi, "ssid") : "");
+        wcol = C_AMBER;
+    } else {
+        snprintf(a, sizeof a, "%s", T(S_WIFI_OFF));
+    }
+    lv_obj_t *wrow = box(card, 0, 0, 1112, 128, -1, -1, 0, 0);
+    lv_obj_t *wl = text(wrow, T(S_WIFI_LABEL), F44, C_MUTED, 0);
+    lv_obj_align(wl, LV_ALIGN_LEFT_MID, 0, 0);
+    wl = text(wrow, a, F44, wcol, 0);
+    lv_label_set_long_mode(wl, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(wl, 860);
+    lv_obj_set_style_text_align(wl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(wl, LV_ALIGN_RIGHT_MID, 0, 0);
+    box(card, 0, 0, 1, 12, -1, -1, 0, 0);
+    button(card, 1112, 120, T(S_WIFI_SETTINGS), 0, on_action, "wifi_open");
 }
 
 /* ---- layouts ---- */
@@ -680,7 +732,7 @@ static void on_key(lv_event_t *e)
     if (id == LV_BUTTONMATRIX_BUTTON_NONE)
         return;
     const char *k = lv_buttonmatrix_get_button_text(bm, id);
-    if (!k)
+    if (!k || !focused_field)
         return;
     if (!strcmp(k, "⇧"))
         kb_mode = kb_mode == KB_UPPER ? KB_LOWER : KB_UPPER;
@@ -698,25 +750,40 @@ static void on_key(lv_event_t *e)
 
 static void on_field_text(lv_event_t *e)
 {
-    snprintf(lv_event_get_user_data(e), FIELD_MAX, "%s", lv_textarea_get_text(lv_event_get_target(e)));
+    char *buf = lv_event_get_user_data(e);
+    snprintf(buf, FIELD_MAX, "%s", lv_textarea_get_text(lv_event_get_target(e)));
+    if (buf == sel_ssid && go_btn && !jstr(cur, "connecting"))
+        lv_obj_set_style_bg_opa(go_btn, sel_ssid[0] ? LV_OPA_COVER : LV_OPA_40, 0);
 }
 
 /* The keyboard types into the field tapped last. */
 static void on_field_tap(lv_event_t *e)
 {
-    lv_obj_remove_state(focused_field, LV_STATE_FOCUSED);
+    if (focused_field)
+        lv_obj_remove_state(focused_field, LV_STATE_FOCUSED);
     focused_field = lv_event_get_target(e);
     lv_obj_add_state(focused_field, LV_STATE_FOCUSED);
-    typing_proxy = focused_field == proxy_ta;
+    if (focused_field == ssid_ta)
+        wifi_focus = WF_SSID;
+    else if (focused_field == ta)
+        wifi_focus = WF_PSK;
+    else if (focused_field == proxy_ta)
+        wifi_focus = WF_PROXY;
+    else if (focused_field == ip_ta)
+        wifi_focus = WF_IP;
+    else if (focused_field == gw_ta)
+        wifi_focus = WF_GW;
+    else if (focused_field == dns_ta)
+        wifi_focus = WF_DNS;
 }
 
 /* A one-line text field over BUF, with a cursor while focused. Focus is set here, not by LVGL's click focus, which
  * a key tap would take away. */
-static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
+static lv_obj_t *field_h(int x, int y, int w, int h, char *buf, int focused)
 {
     lv_obj_t *t = lv_textarea_create(root);
     lv_obj_set_pos(t, x, y);
-    lv_obj_set_size(t, w, 140);
+    lv_obj_set_size(t, w, h);
     lv_textarea_set_one_line(t, true);
     lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_set_style_text_font(t, font[F52], 0);
@@ -727,8 +794,8 @@ static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
     lv_obj_set_style_border_color(t, lv_color_hex(C_BDR), 0);
     lv_obj_set_style_border_width(t, 2, 0);
     lv_obj_set_style_radius(t, 24, 0);
-    lv_obj_set_style_pad_hor(t, 36, 0);
-    lv_obj_set_style_pad_ver(t, 36, 0);
+    lv_obj_set_style_pad_hor(t, 32, 0);
+    lv_obj_set_style_pad_ver(t, (h - 60) / 2, 0);
     lv_obj_set_style_border_color(t, lv_color_hex(C_FG), LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(t, 4, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_side(t, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);
@@ -745,12 +812,60 @@ static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
     return t;
 }
 
+static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
+{
+    return field_h(x, y, w, 140, buf, focused);
+}
+
+static const cJSON *find_saved_wifi(const cJSON *m, const char *ssid)
+{
+    if (!m || !ssid || !*ssid)
+        return NULL;
+    const cJSON *saved = cJSON_GetObjectItemCaseSensitive(m, "saved"), *p;
+    cJSON_ArrayForEach(p, saved) {
+        const char *s = jstr(p, "ssid");
+        if (s && !strcmp(s, ssid))
+            return p;
+    }
+    return NULL;
+}
+
+static void load_wifi_form(const cJSON *m, const char *ssid)
+{
+    snprintf(sel_ssid, sizeof sel_ssid, "%s", ssid ? ssid : "");
+    psk[0] = 0;
+    const cJSON *saved = find_saved_wifi(m, sel_ssid);
+    const cJSON *conn = cJSON_GetObjectItemCaseSensitive(m, "connected");
+    const char *cs = jstr(conn, "ssid");
+    int is_conn = cs && sel_ssid[0] && !strcmp(cs, sel_ssid);
+    if (is_conn) {
+        const char *im = jstr(conn, "ip_mode");
+        wifi_ip_static = im && !strcmp(im, "static");
+        const char *cip = wifi_ip_static && saved && jstr(saved, "ip") && *jstr(saved, "ip")
+                          ? jstr(saved, "ip") : jstr(conn, "cidr");
+        snprintf(ip_buf, sizeof ip_buf, "%s", cip ? cip : "");
+        snprintf(gw_buf, sizeof gw_buf, "%s", jstr(conn, "gateway") ? jstr(conn, "gateway") : "");
+        snprintf(dns_buf, sizeof dns_buf, "%s", jstr(conn, "dns") ? jstr(conn, "dns") : "");
+        snprintf(proxy, sizeof proxy, "%s", jstr(conn, "proxy") ? jstr(conn, "proxy") : "");
+    } else if (saved) {
+        const char *im = jstr(saved, "ip_mode");
+        wifi_ip_static = im && !strcmp(im, "static");
+        snprintf(ip_buf, sizeof ip_buf, "%s", jstr(saved, "ip") ? jstr(saved, "ip") : "");
+        snprintf(gw_buf, sizeof gw_buf, "%s", jstr(saved, "gateway") ? jstr(saved, "gateway") : "");
+        snprintf(dns_buf, sizeof dns_buf, "%s", jstr(saved, "dns") ? jstr(saved, "dns") : "");
+        snprintf(proxy, sizeof proxy, "%s", jstr(saved, "proxy") ? jstr(saved, "proxy") : "");
+    } else {
+        wifi_ip_static = 0;
+        ip_buf[0] = gw_buf[0] = dns_buf[0] = proxy[0] = 0;
+    }
+}
+
 static void on_ssid(lv_event_t *e)
 {
     const char *s = lv_event_get_user_data(e);
     if (strcmp(s, sel_ssid))
-        psk[0] = 0;
-    snprintf(sel_ssid, sizeof sel_ssid, "%s", s);
+        load_wifi_form(cur, s);
+    wifi_focus = WF_PSK;
     redraw();
 }
 
@@ -759,6 +874,51 @@ static void on_show(lv_event_t *e)
     (void)e;
     psk_shown ^= 1;
     redraw();
+}
+
+static void on_wifi_tab(lv_event_t *e)
+{
+    int tab = (int)(intptr_t)lv_event_get_user_data(e);
+    if (wifi_tab == tab)
+        return;
+    wifi_tab = tab;
+    wifi_focus = tab == 0 ? WF_PSK : (wifi_ip_static ? WF_IP : WF_GW);
+    redraw();
+}
+
+static void on_ip_mode(lv_event_t *e)
+{
+    int st = (int)(intptr_t)lv_event_get_user_data(e);
+    wifi_ip_static = st;
+    if (st && cur) {
+        const cJSON *conn = cJSON_GetObjectItemCaseSensitive(cur, "connected");
+        const char *cs = jstr(conn, "ssid");
+        if (cs && !strcmp(cs, sel_ssid)) {
+            if (!ip_buf[0] && jstr(conn, "cidr"))
+                snprintf(ip_buf, sizeof ip_buf, "%s", jstr(conn, "cidr"));
+            if (!gw_buf[0] && jstr(conn, "gateway"))
+                snprintf(gw_buf, sizeof gw_buf, "%s", jstr(conn, "gateway"));
+            if (!dns_buf[0] && jstr(conn, "dns"))
+                snprintf(dns_buf, sizeof dns_buf, "%s", jstr(conn, "dns"));
+        }
+    }
+    wifi_focus = st ? WF_IP : WF_GW;
+    redraw();
+}
+
+static void on_remember(lv_event_t *e)
+{
+    (void)e;
+    wifi_remember ^= 1;
+    redraw();
+}
+
+static void on_forget(lv_event_t *e)
+{
+    (void)e;
+    if (!sel_ssid[0])
+        return;
+    send_action("wifi_forget", "ssid", sel_ssid, NULL, NULL);
 }
 
 static void on_connect(lv_event_t *e)
@@ -772,94 +932,217 @@ static void on_connect(lv_event_t *e)
     cJSON_AddStringToObject(m, "ssid", sel_ssid);
     cJSON_AddStringToObject(m, "psk", psk);
     cJSON_AddStringToObject(m, "proxy", proxy);
+    cJSON_AddStringToObject(m, "ip_mode", wifi_ip_static ? "static" : "dhcp");
+    cJSON_AddStringToObject(m, "ip", wifi_ip_static ? ip_buf : "");
+    cJSON_AddStringToObject(m, "gateway", gw_buf);
+    cJSON_AddStringToObject(m, "dns", dns_buf);
+    cJSON_AddBoolToObject(m, "remember", wifi_remember ? 1 : 0);
     ui_send(m);
 }
 
 static void signal_bars(lv_obj_t *p, int level)
 {
     for (int i = 0; i < 4; i++)
-        box(p, 48 + i * 18, 82 - (i + 1) * 14, 12, (i + 1) * 14, i < level ? C_FG : C_BDR, -1, 0, 3);
+        box(p, 44 + i * 18, 78 - (i + 1) * 14, 12, (i + 1) * 14, i < level ? C_FG : C_BDR, -1, 0, 3);
+}
+
+static void add_wifi_row(lv_obj_t *list, const char *ssid, int signal, int secure, int is_conn, int is_saved)
+{
+    int sel = !strcmp(ssid, sel_ssid);
+    lv_obj_t *row = box(list, 0, 0, 1468, 120, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
+    lv_obj_set_clickable(row, true);
+    lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
+    signal_bars(row, signal);
+    lv_obj_t *l = text(row, ssid, F52, C_FG, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(l, 960);
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 152, 0);
+    if (is_conn)
+        lv_obj_align(text(row, T(S_WIFI_CONNECTED), F44, C_FG, 0), LV_ALIGN_RIGHT_MID, -36, 0);
+    else if (is_saved)
+        lv_obj_align(text(row, T(S_SAVED_BADGE), F44, C_AMBER, 0), LV_ALIGN_RIGHT_MID, -36, 0);
+    else if (!secure)
+        lv_obj_align(text(row, T(S_OPEN), F44, C_MUTED, 0), LV_ALIGN_RIGHT_MID, -36, 0);
 }
 
 static void keyboard(void);
 
 static void build_wifi(const cJSON *m)
 {
-    char a[256];
+    char a[512];
     const char *connecting = jstr(m, "connecting");
     const char *error = jstr(m, "error");
+    const cJSON *conn = cJSON_GetObjectItemCaseSensitive(m, "connected");
+    const char *conn_ssid = jstr(conn, "ssid");
+    int manage = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "manage"));
     if (connecting)
         snprintf(sel_ssid, sizeof sel_ssid, "%s", connecting);
 
-    lv_obj_t *l = text(root, T(S_WIFI_TITLE), F96, C_FG, 0);
-    lv_obj_set_pos(l, M, 190);
-    snprintf(a, sizeof a, T(S_WIFI_NEED), jnum(m, "download_gib", 0));
-    l = text(root, a, F44, C_MUTED, 0);
-    lv_obj_set_pos(l, M, 330);
-    lv_obj_t *scan = button(root, 300, 120, T(S_SCAN), 0, on_action, "wifi_scan");
-    lv_obj_set_pos(scan, M + 1500 - 300, 200);
+    lv_obj_t *l = text(root, T(S_WIFI_TITLE), F64, C_FG, 0);
+    lv_obj_set_pos(l, M, 194);
+    lv_obj_t *back = button(root, 240, 120, T(S_BACK), 0, on_action, "back");
+    lv_obj_set_pos(back, M + 1500 - 504, 176);
+    lv_obj_t *scan = button(root, 240, 120, T(S_SCAN), 0, on_action, "wifi_scan");
+    lv_obj_set_pos(scan, M + 1500 - 240, 176);
 
-    lv_obj_t *list = box(root, M, 450, 1500, 760, C_IDLE, C_BDR, 2, 28);
+    if (conn_ssid && *conn_ssid) {
+        lv_obj_t *card = box(root, M, 316, 1500, 164, C_IDLE, C_BDR_SEL, 2, 24);
+        snprintf(a, sizeof a, "%s · %s", T(S_WIFI_CONNECTED), conn_ssid);
+        l = text(card, a, F44, C_FG, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(l, 1180);
+        lv_obj_set_pos(l, 32, 20);
+        const char *cip = jstr(conn, "cidr");
+        const char *cgw = jstr(conn, "gateway");
+        const char *cdns = jstr(conn, "dns");
+        const char *cprx = jstr(conn, "proxy");
+        snprintf(a, sizeof a, "IP %s%s%s%s%s%s%s",
+                 cip && *cip ? cip : "-",
+                 cgw && *cgw ? " · GW " : "", cgw && *cgw ? cgw : "",
+                 cdns && *cdns ? " · DNS " : "", cdns && *cdns ? cdns : "",
+                 cprx && *cprx ? " · Proxy " : "", cprx && *cprx ? cprx : "");
+        l = text(card, a, F36, C_MUTED, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(l, 1180);
+        lv_obj_set_pos(l, 32, 92);
+        lv_obj_t *disc = button(card, 240, 120, T(S_DISCONNECT), 0, on_action, "wifi_disconnect");
+        lv_obj_align(disc, LV_ALIGN_RIGHT_MID, -24, 0);
+    } else {
+        if (manage)
+            snprintf(a, sizeof a, "%s", T(S_WIFI_MANAGE_HINT));
+        else
+            snprintf(a, sizeof a, T(S_WIFI_NEED), jnum(m, "download_gib", 0));
+        l = text(root, a, F44, C_MUTED, 1500);
+        lv_obj_set_pos(l, M, 330);
+    }
+
+    lv_obj_t *list = box(root, M, 496, 1500, 724, C_IDLE, C_BDR, 2, 24);
     lv_obj_set_scrollable(list, true);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_style_pad_all(list, 16, 0);
+    lv_obj_set_style_pad_all(list, 14, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(list, 8, 0);
     const cJSON *nets = cJSON_GetObjectItemCaseSensitive(m, "networks"), *n;
-    if (cJSON_GetArraySize(nets) == 0)
-        lv_obj_center(text(list, T(S_NO_NETWORKS), F44, C_MUTED, 0));
+    const cJSON *saved_arr = cJSON_GetObjectItemCaseSensitive(m, "saved"), *sp;
+    int rows = 0;
     cJSON_ArrayForEach(n, nets) {
         const char *ssid = jstr(n, "ssid");
         if (!ssid)
             continue;
-        int sel = !strcmp(ssid, sel_ssid);
-        lv_obj_t *row = box(list, 0, 0, 1464, 128, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
-        lv_obj_set_clickable(row, true);
-        lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
-        lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
-        signal_bars(row, (int)jnum(n, "signal", 0));
-        l = text(row, ssid, F52, C_FG, 0);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_width(l, 1080);
-        lv_obj_align(l, LV_ALIGN_LEFT_MID, 160, 0);
-        if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(n, "secure")))
-            lv_obj_align(text(row, T(S_OPEN), F44, C_MUTED, 0), LV_ALIGN_RIGHT_MID, -40, 0);
+        int is_conn = conn_ssid && !strcmp(conn_ssid, ssid);
+        int is_saved = find_saved_wifi(m, ssid) != NULL;
+        add_wifi_row(list, ssid, (int)jnum(n, "signal", 0),
+                     cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(n, "secure")), is_conn, is_saved);
+        rows++;
     }
+    cJSON_ArrayForEach(sp, saved_arr) {
+        const char *ssid = jstr(sp, "ssid");
+        if (!ssid)
+            continue;
+        int in_scan = 0;
+        cJSON_ArrayForEach(n, nets) {
+            const char *ns = jstr(n, "ssid");
+            if (ns && !strcmp(ns, ssid)) {
+                in_scan = 1;
+                break;
+            }
+        }
+        if (in_scan)
+            continue;
+        int is_conn = conn_ssid && !strcmp(conn_ssid, ssid);
+        add_wifi_row(list, ssid, 0, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sp, "has_psk")), is_conn, 1);
+        rows++;
+    }
+    if (rows == 0)
+        lv_obj_center(text(list, T(S_NO_NETWORKS), F44, C_MUTED, 0));
 
     int rx = 1820, rw = W - M - rx;
-    l = text(root, T(S_NETWORK), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 200);
-    l = text(root, sel_ssid[0] ? sel_ssid : T(S_PICK_NETWORK), F64, sel_ssid[0] ? C_FG : C_MUTED, 0);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_width(l, rw);
-    lv_obj_set_pos(l, rx, 260);
-    l = text(root, T(S_PASSWORD), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 400);
-    ta = field(rx, 470, rw - 300, psk, !typing_proxy);
-    lv_textarea_set_password_bullet(ta, "•");
-    lv_textarea_set_password_mode(ta, !psk_shown);
-    lv_obj_t *show = button(root, 276, 140, T(psk_shown ? S_HIDE : S_SHOW), 0, on_show, NULL);
-    lv_obj_set_pos(show, W - M - 276, 470);
-    l = text(root, T(S_PROXY), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 650);
-    proxy_ta = field(rx, 720, rw, proxy, typing_proxy);
-    lv_textarea_set_placeholder_text(proxy_ta, T(S_PROXY_HINT));
+    int tw = (rw - 20) / 2;
+    lv_obj_t *t0 = button(root, tw, 120, T(S_TAB_CONN), wifi_tab == 0, on_wifi_tab, (void *)0);
+    lv_obj_set_pos(t0, rx, 176);
+    lv_obj_t *t1 = button(root, tw, 120, T(S_TAB_IP), wifi_tab == 1, on_wifi_tab, (void *)1);
+    lv_obj_set_pos(t1, rx + tw + 20, 176);
 
-    lv_obj_t *go = button(root, rw, 150, T(S_CONNECT), 1, on_connect, NULL);
-    lv_obj_set_pos(go, rx, 910);
+    const cJSON *sel_saved = find_saved_wifi(m, sel_ssid);
+    int sel_has_psk = sel_saved && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sel_saved, "has_psk"));
+    int sel_is_conn = conn_ssid && sel_ssid[0] && !strcmp(conn_ssid, sel_ssid);
+
+    if (wifi_tab == 0) {
+        if (wifi_focus != WF_SSID && wifi_focus != WF_PSK && wifi_focus != WF_PROXY)
+            wifi_focus = WF_PSK;
+        lv_obj_set_pos(text(root, T(S_NETWORK), F36, C_MUTED, 0), rx, 312);
+        ssid_ta = field_h(rx, 358, rw, 120, sel_ssid, wifi_focus == WF_SSID);
+        lv_textarea_set_placeholder_text(ssid_ta, T(S_SSID_HINT));
+
+        lv_obj_set_pos(text(root, T(S_PASSWORD), F36, C_MUTED, 0), rx, 492);
+        ta = field_h(rx, 538, rw - 296, 120, psk, wifi_focus == WF_PSK);
+        lv_textarea_set_password_bullet(ta, "•");
+        lv_textarea_set_password_mode(ta, !psk_shown);
+        lv_textarea_set_placeholder_text(ta, T(sel_has_psk ? S_PSK_SAVED_HINT : S_PASSWORD));
+        lv_obj_t *show = button(root, 276, 120, T(psk_shown ? S_HIDE : S_SHOW), 0, on_show, NULL);
+        lv_obj_set_pos(show, W - M - 276, 538);
+
+        lv_obj_set_pos(text(root, T(S_PROXY), F36, C_MUTED, 0), rx, 672);
+        proxy_ta = field_h(rx, 718, rw, 120, proxy, wifi_focus == WF_PROXY);
+        lv_textarea_set_placeholder_text(proxy_ta, T(S_PROXY_HINT));
+
+        int rem_w = sel_saved ? rw - 320 : rw;
+        snprintf(a, sizeof a, "%s %s", wifi_remember ? "✓" : "○", T(S_REMEMBER));
+        lv_obj_t *rem = button(root, rem_w, 120, a, 0, on_remember, NULL);
+        lv_obj_set_pos(rem, rx, 856);
+        if (wifi_remember) {
+            lv_obj_set_style_bg_color(rem, lv_color_hex(C_SEL), 0);
+            lv_obj_set_style_border_color(rem, lv_color_hex(C_BDR_SEL), 0);
+        }
+        if (sel_saved) {
+            lv_obj_t *fg = button(root, 300, 120, T(S_FORGET), 0, on_forget, NULL);
+            lv_obj_set_pos(fg, W - M - 300, 856);
+        }
+    } else {
+        if (wifi_ip_static && wifi_focus != WF_IP && wifi_focus != WF_GW && wifi_focus != WF_DNS)
+            wifi_focus = WF_IP;
+        if (!wifi_ip_static && wifi_focus != WF_GW && wifi_focus != WF_DNS)
+            wifi_focus = WF_GW;
+        lv_obj_t *md = button(root, tw, 120, T(S_DHCP), !wifi_ip_static, on_ip_mode, (void *)0);
+        lv_obj_set_pos(md, rx, 326);
+        lv_obj_t *ms = button(root, tw, 120, T(S_STATIC_IP), wifi_ip_static, on_ip_mode, (void *)1);
+        lv_obj_set_pos(ms, rx + tw + 20, 326);
+
+        if (wifi_ip_static) {
+            lv_obj_set_pos(text(root, T(S_IP_ADDR), F36, C_MUTED, 0), rx, 466);
+            ip_ta = field_h(rx, 512, rw, 120, ip_buf, wifi_focus == WF_IP);
+            lv_textarea_set_placeholder_text(ip_ta, "192.168.1.50/24");
+        } else {
+            lv_obj_set_pos(text(root, T(S_DHCP_HINT), F36, C_MUTED, rw), rx, 492);
+        }
+
+        lv_obj_set_pos(text(root, T(S_GATEWAY), F36, C_MUTED, 0), rx, 648);
+        gw_ta = field_h(rx, 694, rw, 120, gw_buf, wifi_focus == WF_GW);
+        lv_textarea_set_placeholder_text(gw_ta, "192.168.1.1");
+
+        lv_obj_set_pos(text(root, T(S_DNS), F36, C_MUTED, 0), rx, 830);
+        dns_ta = field_h(rx, 876, rw, 120, dns_buf, wifi_focus == WF_DNS);
+        lv_textarea_set_placeholder_text(dns_ta, "223.5.5.5, 1.1.1.1");
+    }
+
+    const char *btn_text = (sel_is_conn && !psk[0]) ? T(S_APPLY) : T(S_CONNECT);
+    go_btn = button(root, rw, 132, btn_text, 1, on_connect, NULL);
+    lv_obj_set_pos(go_btn, rx, 1008);
     if (!sel_ssid[0] || connecting)
-        lv_obj_set_style_bg_opa(go, LV_OPA_40, 0);
+        lv_obj_set_style_bg_opa(go_btn, LV_OPA_40, 0);
     if (connecting)
         snprintf(a, sizeof a, T(S_CONNECTING), connecting);
-    else if (error && !strcmp(sel_ssid, tried_ssid))
+    else if (error && (!strcmp(sel_ssid, tried_ssid) || !strcmp(error, "ssid")))
         snprintf(a, sizeof a, "%s", !strcmp(error, "auth") ? T(S_ERR_AUTH) : !strcmp(error, "dhcp") ? T(S_ERR_DHCP) :
-                                     !strcmp(error, "dns") ? T(S_ERR_DNS) : !strcmp(error, "proxy") ? T(S_ERR_PROXY) :
+                                     !strcmp(error, "dns") ? T(S_ERR_DNS) : !strcmp(error, "ip") ? T(S_ERR_IP) :
+                                     !strcmp(error, "proxy") ? T(S_ERR_PROXY) : !strcmp(error, "ssid") ? T(S_ERR_SSID) :
                                      !strcmp(error, "timeout") ? T(S_ERR_TIMEOUT) : error);
     else
         a[0] = 0;
     l = text(root, a, F44, connecting ? C_FG : C_AMBER, rw);
-    lv_obj_set_pos(l, rx, 1100);
+    lv_obj_set_pos(l, rx, 1152);
 
     keyboard();
 }
@@ -1266,7 +1549,7 @@ static void draw(const cJSON *m, int entering)
     lv_obj_clean(root);
     pg_steps = NULL;
     hold_fill = NULL;
-    ta = proxy_ta = kb = NULL;
+    ssid_ta = ta = proxy_ta = ip_ta = gw_ta = dns_ta = go_btn = kb = focused_field = NULL;
     frame();
     if (!strcmp(s, "welcome"))
         build_welcome(m);
@@ -1312,14 +1595,31 @@ void ui_show(cJSON *m)
         if (!strcmp(s, "layouts")) {
             snprintf(sel_layout, sizeof sel_layout, "%s", jstr(m, "selected") ? jstr(m, "selected") : "");
             snprintf(sel_region, sizeof sel_region, "%s", jstr(m, "region") ? jstr(m, "region") : "");
-        } else if (!strcmp(s, "wifi") || !strcmp(s, "account")) {
+        } else if (!strcmp(s, "wifi")) {
             kb_mode = KB_LOWER;
             psk_shown = 0;
-            typing_proxy = 0;
+            wifi_tab = 0;
+            wifi_remember = 1;
+            wifi_focus = WF_PSK;
+            const cJSON *conn = cJSON_GetObjectItemCaseSensitive(m, "connected");
+            const char *cs = jstr(conn, "ssid");
+            if (cs && *cs)
+                load_wifi_form(m, cs);
+            else
+                load_wifi_form(m, "");
+        } else if (!strcmp(s, "account")) {
+            kb_mode = KB_LOWER;
+            psk_shown = 0;
         } else if (!strcmp(s, "confirm")) {
             hold_fired = 0;
             hold_start = 0;
         }
+    } else if (!strcmp(s, "wifi")) {
+        const cJSON *conn = cJSON_GetObjectItemCaseSensitive(m, "connected");
+        const char *cs = jstr(conn, "ssid");
+        int finished = cur && jstr(cur, "connecting") && !jstr(m, "connecting") && !jstr(m, "error");
+        if (cs && *cs && (!sel_ssid[0] || (finished && !strcmp(cs, sel_ssid))))
+            load_wifi_form(m, cs);
     }
     if (!strcmp(s, "done")) {
         countdown = (int)jnum(m, "reboot_in", 0);

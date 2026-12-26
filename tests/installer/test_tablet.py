@@ -1247,11 +1247,12 @@ class Protocol(unittest.TestCase):
 
     SCREENS = {
         'welcome': {'device': dict, 'version': (str, type(None)), 'macos': (str, type(None)),
-                    'installed': (dict, type(None)), 'modes': list, 'can_ota': bool, 'update_check': (dict, type(None)), 'change': (dict, type(None))},
+                    'installed': (dict, type(None)), 'modes': list, 'can_ota': bool, 'update_check': (dict, type(None)),
+                    'change': (dict, type(None)), 'wifi': (dict, type(None))},
         'layouts': {'disk_gb': int, 'options': list, 'selected': str, 'region': str, 'regions': list},
         'account': {'error': (str, type(None))},
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
-                 'download_gib': (int, float)},
+                 'download_gib': (int, float), 'connected': (dict, type(None)), 'saved': list, 'manage': bool},
         'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list, 'target_version': (str, type(None)),
                     'change': (dict, type(None))},
         'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list},
@@ -1262,7 +1263,7 @@ class Protocol(unittest.TestCase):
               'unlocked': bool, 'systems': list}
     IDS = dict(erase={'android_data', 'android_system', 'macos_data', 'linux_data', 'all'},
                step={'check', 'partition', 'download', 'assemble', 'boot'}, reserved={'linux'},
-               state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'dns', 'proxy', 'timeout', None},
+               state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'dns', 'ip', 'proxy', 'ssid', 'timeout', None},
                mode={'update', 'reinstall-macos', 'install', 'restore-android'})
 
     def check(self, line):
@@ -1936,6 +1937,123 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(msg['screen'], 'welcome')
         self.assertEqual(msg['update_check'], {'state': 'up_to_date', 'version': '0.16.0'})
         self.assertEqual(len(server.history), 1)
+
+    def test_wifi_persistence_autoconnect_and_reconfigure(self):
+        # Save Wi-Fi profile to macos_esp, confirm it survives OTA stage_env_files and auto-connects on boot.
+        shell = FakeShell(self.tablet)
+        opts = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'w')
+        inst = tablet.TabletInstaller('install', **opts)
+        inst.connect()
+        self.assertTrue(inst.save_wifi([
+            dict(ssid='Home-5G', psk='super-secret-psk', ip_mode='dhcp', ip='', gateway='192.168.33.2',
+                 dns='223.5.5.5', proxy='', hidden=False),
+        ]))
+        self.assertEqual(shell.commands[-1], 'blockdev --setro ' + CFG['disk'])
+        esp = inst.read_esp()
+        self.assertEqual(len(esp['wifi']), 1)
+        self.assertEqual(esp['wifi'][0]['gateway'], '192.168.33.2')
+
+        # OTA stage_env_files preserves EFI/erhai-installer/wifi.json.
+        staged = self.dir / 'staged-wifi'
+        staged.mkdir()
+        for name in tablet.ENV:
+            (staged / name).write_bytes(b'ota ' + name.encode())
+        inst.stage_env_files(self.esp_dir, staged)
+        self.assertTrue((self.esp_dir / tablet.WIFI).is_file())
+
+        # Stateful fake erhai-net tracking association, gateway/IP/DNS, and command history.
+        state_file = self.dir / 'net-state.json'
+        calls_file = self.dir / 'net-calls.log'
+        net = self.dir / 'erhai-net'
+        net.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, sys\n'
+            f'SF, CF = {str(state_file)!r}, {str(calls_file)!r}\n'
+            'with open(CF, "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+            'cmd = sys.argv[1]\n'
+            'def load():\n'
+            '    try: return json.load(open(SF))\n'
+            '    except OSError: return {"state":"DISCONNECTED","ssid":"","ip":None,"prefix":0,"gateway":"","dns":[]}\n'
+            'def parse_flags(args):\n'
+            '    out = {"ip": "", "gateway": "", "dns": ""}\n'
+            '    i = 0\n'
+            '    while i < len(args):\n'
+            '        if args[i] in ("--ip", "--gateway", "--dns"):\n'
+            '            out[args[i][2:]] = args[i+1]; i += 2\n'
+            '        else: i += 1\n'
+            '    return out\n'
+            'if cmd == "scan":\n'
+            '    print(json.dumps({"ssid":"Home-5G","signal":4,"secure":True}))\n'
+            'elif cmd == "status":\n'
+            '    print(json.dumps(load()))\n'
+            'elif cmd == "connect":\n'
+            '    fl = parse_flags(sys.argv[4:])\n'
+            '    ip, pref = (fl["ip"].split("/") if "/" in fl["ip"] else ("192.168.33.50", "24"))\n'
+            '    st = {"state":"COMPLETED","ssid":sys.argv[2],"ip":ip,"prefix":int(pref),\n'
+            '          "gateway":fl["gateway"] or "192.168.33.1","dns":[d for d in fl["dns"].split(",") if d] or ["192.168.33.1"]}\n'
+            '    json.dump(st, open(SF, "w"))\n'
+            'elif cmd == "configure":\n'
+            '    st = load()\n'
+            '    fl = parse_flags(sys.argv[2:])\n'
+            '    if fl["ip"]:\n'
+            '        ip, pref = fl["ip"].split("/")\n'
+            '        st["ip"], st["prefix"] = ip, int(pref)\n'
+            '    st["gateway"] = fl["gateway"] or "192.168.33.1"\n'
+            '    st["dns"] = [d for d in fl["dns"].split(",") if d] or ["192.168.33.1"]\n'
+            '    json.dump(st, open(SF, "w"))\n'
+            'elif cmd == "disconnect":\n'
+            '    json.dump({"state":"DISCONNECTED","ssid":"","ip":None,"prefix":0,"gateway":"","dns":[]}, open(SF, "w"))\n'
+        )
+        net.chmod(0o755)
+
+        sent = []
+        server = setup.Server(sent.append, net=str(net), release=self.local,
+                              reboot=lambda action: None, installer_options=opts, mark=lambda: None)
+        server.start()
+        if server.wifi_auto_thread:
+            server.wifi_auto_thread.join(timeout=5)
+
+        # Auto-connect succeeded and refreshed welcome without leaking PSK.
+        last = json.loads(sent[-1])
+        self.assertEqual(last['screen'], 'welcome')
+        self.assertEqual(last['wifi']['ssid'], 'Home-5G')
+        self.assertEqual(last['wifi']['gateway'], '192.168.33.2')
+        self.assertNotIn('super-secret-psk', ''.join(sent) + server.log.text())
+
+        # Open Wi-Fi management screen and change gateway + static IP without re-entering PSK.
+        server.handle({'action': 'wifi_open'})
+        w = json.loads(sent[-1])
+        self.assertEqual((w['screen'], w['manage']), ('wifi', True))
+        self.assertEqual(w['connected']['gateway'], '192.168.33.2')
+        self.assertEqual(w['saved'][0]['has_psk'], True)
+        self.assertNotIn('psk', w['saved'][0])
+
+        # Bad IP rejected cleanly before calling erhai-net.
+        server.handle({'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': '', 'proxy': '',
+                       'ip_mode': 'static', 'ip': '192.168.33.50/24', 'gateway': '10.0.0.1', 'dns': '', 'remember': True})
+        self.assertEqual(json.loads(sent[-1])['error'], 'ip')
+
+        # Valid static IP + new gateway calls configure in place and persists to ESP.
+        server.handle({'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': '', 'proxy': '',
+                       'ip_mode': 'static', 'ip': '192.168.33.66/24', 'gateway': '192.168.33.3',
+                       'dns': '1.1.1.1', 'remember': True})
+        w = json.loads(sent[-1])
+        self.assertEqual(w['screen'], 'wifi')
+        self.assertIsNone(w['error'])
+        self.assertEqual(w['connected']['ip'], '192.168.33.66')
+        self.assertEqual(w['connected']['gateway'], '192.168.33.3')
+        calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+        self.assertIn(['configure', '--ip', '192.168.33.66/24', '--gateway', '192.168.33.3', '--dns', '1.1.1.1'], calls)
+        self.assertEqual(inst.read_esp()['wifi'][0]['gateway'], '192.168.33.3')
+
+        # Forget removes wifi.json from ESP; disconnect clears link; back refreshes welcome.
+        server.handle({'action': 'wifi_forget', 'ssid': 'Home-5G'})
+        self.assertFalse((self.esp_dir / tablet.WIFI).exists())
+        server.handle({'action': 'wifi_disconnect'})
+        self.assertIsNone(json.loads(sent[-1])['connected'])
+        server.handle({'action': 'back'})
+        self.assertEqual(json.loads(sent[-1])['screen'], 'welcome')
+        self.assertIsNone(json.loads(sent[-1])['wifi'])
 
 
 if __name__ == '__main__':
