@@ -179,6 +179,10 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         logRefusal([NSString stringWithFormat:@"texture of pixel format %lu", _shape.pixelFormat]);
         return false;
     }
+    if (!format::takesSamples(format::info(_shape.pixelFormat), _shape.samples)) {
+        logRefusal([NSString stringWithFormat:@"texture of pixel format %lu with %lu samples", _shape.pixelFormat, _shape.samples]);
+        return false;
+    }
     const VkImageDrmFormatModifierExplicitCreateInfoEXT placed = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
         .drmFormatModifier = _compressed ? compressedModifier : linearModifier,

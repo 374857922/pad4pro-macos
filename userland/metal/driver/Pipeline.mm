@@ -214,8 +214,12 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         key.codedTextures = fragment->_compiled.key.codedTextures;
         problem = stageProblem(fragment->_output, key);
     }
-    for (unsigned i = 0; i < 8 && !problem; i++)
-        if (!colorCode(descriptor.colorAttachments[i])) problem = @"BGR10_XR cannot be blended with these factors";
+    for (unsigned i = 0; i < 8 && !problem; i++) {
+        MTLRenderPipelineColorAttachmentDescriptor *color = descriptor.colorAttachments[i];
+        if (!colorCode(color)) problem = @"BGR10_XR cannot be blended with these factors";
+        else if (!format::takesSamples(format::info(color.pixelFormat), descriptor.rasterSampleCount))
+            problem = [NSString stringWithFormat:@"pixel format %lu does not take %lu samples", color.pixelFormat, descriptor.rasterSampleCount];
+    }
     forEachBit(vertex->_compiled.vertexAttributes, [&](unsigned location) {
         if (!problem && !attributeFormat(descriptor.vertexDescriptor, vertex->_compiled, location))
             problem = [NSString stringWithFormat:@"attribute %u cannot be fetched from vertex format %lu", location,

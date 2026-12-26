@@ -78,6 +78,13 @@ CASE("msaa.counts") {
     if (device.supports32BitMSAA) formats.push_back(MTLPixelFormatRGBA32Float);
     for (NSUInteger samples : sampleCounts())
         for (MTLPixelFormat format : formats) {
+            if (samples == 8 && format == MTLPixelFormatRGBA32Float) {             // whose samples may be too large, which it has to say then
+                MTLTextureDescriptor *descriptor = textureDescriptor(format, 32, 32, MTLTextureUsageRenderTarget);
+                descriptor.textureType = MTLTextureType2DMultisample;
+                descriptor.sampleCount = samples;
+                descriptor.storageMode = MTLStorageModePrivate;
+                if (![device newTextureWithDescriptor:descriptor]) continue;
+            }
             id<MTLRenderPipelineState> state = sampling(drawShape, samples, ^(MTLRenderPipelineDescriptor *descriptor) {
                 descriptor.colorAttachments[0].pixelFormat = format;
             });
