@@ -1151,11 +1151,12 @@ void Sm8750Bluetooth::pump()
       if (fShim->sawLeMaskThisFrame && fShim->leMaskCount <= 16)
         note("bt-lemask1: LE event mask %016llx -> %016llx", (unsigned long long)fShim->lastLeMaskFrom,
              (unsigned long long)fShim->lastLeMaskTo);
-      ++fTxPackets;
       // Bounded 1000 ms per-frame GENI UART TX deadline (BtBringup.h portSend).
       const int rc = portSend(p, fShim->txBuf, n, 1000);
+      if (rc == kBtCancelled) break;                   // the frame goes after the sleep
+      ++fTxPackets;
       fShim->consumeForwarded();
-      if (rc && rc != kBtCancelled) {
+      if (rc) {
         fBootError = EIO;
         note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
         fUartIrq.mask(true);
