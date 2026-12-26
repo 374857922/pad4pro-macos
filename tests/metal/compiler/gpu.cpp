@@ -53,9 +53,10 @@ void check(VkResult result, const char *what) {
 
 // ---- the heap: one array per kind of descriptor that shader_abi.h's single heap holds
 
-enum Kind { Sampled, Storage, Sampler, UniformTexels, StorageTexels, Kinds };
+enum Kind { Sampled, Storage, Sampler, UniformTexels, StorageTexels, Attachments, Kinds };
 constexpr VkDescriptorType kinds[Kinds] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                           VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER};
+                                           VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
 
 struct Heap {
     std::map<std::pair<unsigned, const glsl_type *>, nir_variable *> variables;
@@ -64,7 +65,7 @@ struct Heap {
 nir_deref_instr *descriptor(nir_builder *b, Heap &heap, Kind kind, const glsl_type *type, nir_def *slot) {
     auto &variable = heap.variables[{kind, type}];
     if (!variable) {
-        const bool image = kind == Storage || kind == StorageTexels;
+        const bool image = kind == Storage || kind == StorageTexels || kind == Attachments;
         variable = nir_variable_create(b->shader, image ? nir_var_image : nir_var_uniform, glsl_array_type(type, slots, 0), "heap");
         variable->data.binding = kind;
         if (image) variable->data.image.format = PIPE_FORMAT_NONE;
@@ -101,6 +102,8 @@ bool useSets(nir_builder *b, nir_instr *instruction, void *data) {
         return true;
     }
     static const std::map<nir_intrinsic_op, nir_intrinsic_op> images = {{nir_intrinsic_image_heap_load, nir_intrinsic_image_deref_load},
+                                                                       {nir_intrinsic_image_load, nir_intrinsic_image_deref_load},
+                                                                       {nir_intrinsic_image_store, nir_intrinsic_image_deref_store},
                                                                        {nir_intrinsic_image_heap_store, nir_intrinsic_image_deref_store},
                                                                        {nir_intrinsic_image_heap_atomic, nir_intrinsic_image_deref_atomic},
                                                                        {nir_intrinsic_image_heap_atomic_swap, nir_intrinsic_image_deref_atomic_swap}};
@@ -111,11 +114,16 @@ bool useSets(nir_builder *b, nir_instr *instruction, void *data) {
     if (nir_intrinsic_has_dest_type(op)) base = nir_get_glsl_base_type_for_nir_type(nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_dest_type(op)) | 32));
     if (nir_intrinsic_has_src_type(op)) base = nir_get_glsl_base_type_for_nir_type(nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_src_type(op)) | 32));
     auto *type = glsl_image_type(dim, nir_intrinsic_image_array(op), base);
+    const bool attachment = op->intrinsic == nir_intrinsic_image_load || op->intrinsic == nir_intrinsic_image_store;
     op->intrinsic = it->second;
     if (op->intrinsic == nir_intrinsic_image_deref_store && nir_src_bit_size(op->src[3]) == 16) {         // the software driver takes 32 bits
         nir_def *x = op->src[3].ssa;
         nir_src_rewrite(&op->src[3], base == GLSL_TYPE_FLOAT ? nir_f2f32(b, x) : base == GLSL_TYPE_INT ? nir_i2i32(b, x) : nir_u2u32(b, x));
         nir_intrinsic_set_src_type(op, nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_src_type(op)) | 32));
+    }
+    if (attachment) {                                  // of the pass that a tile function runs in
+        nir_src_rewrite(&op->src[0], &descriptor(b, heap, Attachments, type, op->src[0].ssa)->def);
+        return true;
     }
     // The compiler names a texture's writable view, which here has the texture's own index in another array.
     nir_def *slot = nir_iadd_imm(b, op->src[0].ssa, -int64_t(shader::writableSlot(0)));
@@ -430,6 +438,12 @@ EXPORT void gpu_sampler(uint32_t slot, const shader::SamplerState *s) {
     CHECK(CreateSampler(device, &info, nullptr, &sampler));
     VkDescriptorImageInfo image{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     describe(0, Sampler, slot, kinds[Sampler], &image);
+}
+
+// What a tile function finds as colour attachment INDEX.
+EXPORT void gpu_attach(uint32_t index, uint32_t slot) {
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, textures.at(slot).attachment, VK_IMAGE_LAYOUT_GENERAL};
+    describe(0, Attachments, index, kinds[Attachments], &info);
 }
 
 EXPORT void gpu_dispatch(const void *nir, size_t size, const uint64_t constants[8], const uint32_t threads[3],

@@ -153,6 +153,7 @@ STAGE(Vertex, vertex)
 STAGE(Fragment, fragment)
 STAGE(Object, meshStages().object.arguments)
 STAGE(Mesh, meshStages().mesh.arguments)
+STAGE(Tile, tileStage().arguments)
 #undef STAGE
 
 - (void)reachThrough:(AdrenoFunctionTable *)table in:(MTLRenderStages)stage __attribute__((objc_direct)) {
@@ -372,6 +373,7 @@ STAGE(Mesh, meshStages().mesh.arguments)
 - (void)insertSplit {}
 - (void)addSplitHandler:(void (^)(void))handler {}
 
-#include "RenderRefused.inc"
+REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
+REFUSED(dispatchThreadsPerTile:(MTLSize)threads inRegion:(MTLRegion)region)
 
 @end

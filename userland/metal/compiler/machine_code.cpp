@@ -70,6 +70,9 @@ bool useDescriptors(nir_builder *b, nir_instr *instruction, void *) {
     case nir_intrinsic_image_heap_atomic_swap:
         nir_rewrite_image_intrinsic(image, descriptor(b, image->src[0].ssa), nir_image_intrinsic_type_bindless);
         return true;
+    case nir_intrinsic_image_load: case nir_intrinsic_image_store:         // of an attachment
+        nir_rewrite_image_intrinsic(image, nir_bindless_resource_ir3(b, 32, image->src[0].ssa, .desc_set = shader::attachmentSet), nir_image_intrinsic_type_bindless);
+        return true;
     default: return false;
     }
 }

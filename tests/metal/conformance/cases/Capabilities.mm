@@ -450,7 +450,7 @@ kernel void run(imageblock<Pixel, imageblock_layout_implicit> pixels, ushort2 at
     NSError *error;
     id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithTileDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
                                                                                   error:&error];
-    if (![device supportsFamily:MTLGPUFamilyApple4]) expectRefusal(@"the family Apple4", state, error);
+    if (!state && ![device supportsFamily:MTLGPUFamilyApple4]) expectRefusal(@"the family Apple4", state, error);
     require(state, @"no tile pipeline: %@", error.localizedDescription);
     id<MTLTexture> image = target(32, 32, MTLPixelFormatRGBA16Float);
     render(passTo(image, MTLClearColorMake(1, 2, 3, 4)), ^(id<MTLRenderCommandEncoder> encoder) {

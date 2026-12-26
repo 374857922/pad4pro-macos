@@ -174,25 +174,25 @@ MeshStages &Draws::meshStages() {
 }
 
 // Puts what a draw runs FUNCTION with into RUN, whose dispatch has the grid. False when it cannot run.
-bool Draws::prepare(MeshStage &stage, const MeshFunction &function, MTLSize threads, MeshDraw::Run &run) {
+bool Draws::prepare(KernelStage &stage, const KernelFunction &function, MTLSize threads, const void *draw, MeshDraw::Run &run) {
     const NSUInteger count = threads.width * threads.height * threads.depth;
     const shader::Arguments &used = function.interface.arguments;
     if (!count || count > function.mostThreads) {
-        _recording.fail([NSString stringWithFormat:@"an object or mesh threadgroup of %lu threads, not of 1 to %u", count, function.mostThreads]);
+        _recording.fail([NSString stringWithFormat:@"a threadgroup of %lu threads, not of 1 to %u, in a render pass", count, function.mostThreads]);
         return false;
     }
     if (stage.bound->coded(used)) {
-        _recording.fail(@"a texture of video or an extended range in an object or mesh function");
+        _recording.fail(@"a texture of video or an extended range in an object, mesh or tile function");
         return false;
     }
     const uint32_t declared = (function.threadgroupBytes + 15) & ~15u;
     const bool sameGrid = !used.readsGrid || !memcmp(run.dispatch.threadsPerGrid, stage.grid.threads, sizeof stage.grid.threads);
-    if (stage.function != &function || stage.bound.changed() || !sameGrid) {
+    if (stage.function != &function || stage.bound.changed() || !sameGrid || draw) {
         stage.bound->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, bit(UnitCompute), written); });
         stage.bound->forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
         memcpy(stage.grid.threads, run.dispatch.threadsPerGrid, sizeof stage.grid.threads);
         const KernelArguments kernel = {stage.grid, stage.threadgroupBytes, declared};
-        stage.record = stage.bound->write(upkeep, function.interface, &kernel, nullptr);
+        stage.record = stage.bound->write(upkeep, function.interface, &kernel, draw);
         stage.bound.written();
         stage.function = &function;
     }
@@ -217,8 +217,8 @@ void Draws::drawMeshes(const adreno::Dispatch &first, uint64_t threadgroups, MTL
                      .corners = pipeline->_corners, .shared = pipeline->_sharesVertices};
     (launches ? draw.object : draw.mesh).dispatch = first;
     MeshStages &stages = meshStages();
-    if (launches && !prepare(stages.object, pipeline->_object, object, draw.object)) return;
-    if (!prepare(stages.mesh, pipeline->_mesh, mesh, draw.mesh)) return;
+    if (launches && !prepare(stages.object, pipeline->_object, object, nullptr, draw.object)) return;
+    if (!prepare(stages.mesh, pipeline->_mesh, mesh, nullptr, draw.mesh)) return;
     static constexpr MTLPrimitiveType types[] = {MTLPrimitiveTypePoint, MTLPrimitiveTypeLine, MTLPrimitiveTypeTriangle};
     if (!prepare(topologies[types[pipeline->_corners - 1]], true)) return;
 

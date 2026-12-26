@@ -180,6 +180,22 @@ static nir_shader *patchEvaluation(const nir_shader_compiler_options *options, t
     return b.shader;
 }
 
+// Halves the first attachment of the pass it is dispatched in, a texel for each thread.
+static nir_shader *tile(const nir_shader_compiler_options *options) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "tile");
+    b.shader->info.workgroup_size_variable = true;
+    b.shader->info.api_subgroup_size = b.shader->info.max_subgroup_size = b.shader->info.min_subgroup_size = 64;
+    nir_def *first = nir_load_global_offset(&b, 2, 32, pointer(&b, 0), nir_imm_int(&b, 16), .access = ACCESS_NON_WRITEABLE, .align_mul = 16);
+    nir_def *group = nir_iadd(&b, nir_trim_vector(&b, nir_load_workgroup_id(&b), 2), first);
+    nir_def *at = nir_iadd(&b, nir_ishl_imm(&b, group, 5), nir_trim_vector(&b, nir_load_local_invocation_id(&b), 2));
+    nir_def *attachment = nir_bindless_resource_ir3(&b, 32, nir_imm_int(&b, 0), .desc_set = 1), *zero = nir_imm_int(&b, 0);
+    nir_def *color = nir_bindless_image_load(&b, 4, 32, attachment, nir_pad_vec4(&b, at), zero, zero, .image_dim = GLSL_SAMPLER_DIM_2D,
+                                             .dest_type = nir_type_float32);
+    nir_bindless_image_store(&b, attachment, nir_pad_vec4(&b, at), zero, nir_fmul_imm(&b, color, 0.5), zero,
+                             .image_dim = GLSL_SAMPLER_DIM_2D, .src_type = nir_type_float32);
+    return b.shader;
+}
+
 int main(int, char **arguments) {
     const fd_dev_id id = {.chip_id = chipID};
     const struct fd_dev_info info = fd_dev_info(&id);
@@ -207,6 +223,7 @@ int main(int, char **arguments) {
         {{"triangles vertex", patchVertex(options)}, {"triangles control", patchControl(options)},
          {"triangles", patchEvaluation(options, TESS_PRIMITIVE_TRIANGLES)}},
         {{"quads vertex", patchVertex(options)}, {"quads control", patchControl(options)}, {"quads", patchEvaluation(options, TESS_PRIMITIVE_QUADS)}},
+        {{"tile", tile(options)}},
     };
     for (const auto &together : shaders) {
         nir_shader *stages[MESA_SHADER_STAGES] = {};

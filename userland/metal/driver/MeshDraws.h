@@ -8,17 +8,17 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// One of the two functions, as an encoder has it: what is bound for it, and the record of that which its last draw had.
-struct MeshStage {
+// A function that runs as a compute function, as an encoder has it: what is bound for it, and the record of that which it last ran with.
+struct KernelStage {
     StageArguments arguments;                          // that Metal 3 sets one by one, until a table is set
     BoundArguments bound{arguments};
     uint32_t threadgroupBytes[31] = {};
-    const MeshFunction *_Nullable function = nullptr;
+    const KernelFunction *_Nullable function = nullptr;
     shader::Grid grid = {};
     uint64_t record = 0;
 };
 struct MeshStages {
-    MeshStage object, mesh;
+    KernelStage object, mesh;
 };
 
 struct MeshDraw {

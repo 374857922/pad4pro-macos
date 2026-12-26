@@ -42,6 +42,7 @@ struct PassPart {
     bool draws, readsArguments;                        // from memory, or whole commands
     VkRect2D drawn;                                    // the scissors of every draw together
     uint8_t usedColors;                                // the colour attachments that a draw may have written or read
+    uint64_t tiles;                                    // a shader::Tiles, for tile functions if there are any
     bool commandsMatter() const { return draws || !queries.empty(); }
 };
 
@@ -65,6 +66,8 @@ public:
     uint32_t height() const { return _height; }
     uint32_t colors() const { return _colors; }
     uint32_t samples() const { return _samples; }
+    uint32_t layers() const { return _layers; }
+    VkExtent2D tile() const { return _tile; }          // as its tile functions see it: the GPU's own are larger
     shader::SamplePositions samplePositions(id<MTLDevice> device) const;
     bool hasVisibilityBuffer() const { return _visibility != nil; }
 
@@ -82,6 +85,7 @@ private:
 
     Attachment _color[8] = {}, _depth = {}, _stencil = {};
     uint32_t _colors = 0, _width = 0, _height = 0, _layers = 1;
+    VkExtent2D _tile = {32, 32};
     VkSampleCountFlagBits _samples = VK_SAMPLE_COUNT_1_BIT;
     MTLSamplePosition _positions[8];                   // of the samples in a pixel, when the client chose them
     bool _hasPositions = false;

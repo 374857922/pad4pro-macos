@@ -101,6 +101,8 @@ typedef struct {
 @property (nonatomic) unsigned long long driverVersion;
 @end
 
+@class MTLCompiler;
+
 @interface _MTLDevice : NSObject <MTLDevice>
 - (const MTLDeviceLimits *)limits;
 - (void)initLimits;
@@ -112,6 +114,7 @@ typedef struct {
 - (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
                                completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler;
 - (BOOL)validateDynamicLibraryURL:(NSURL *)url error:(NSError **)error;
+- (MTLCompiler *)compiler;
 @end
 
 // The class the system instantiates for a graphics accelerator, in IOGPU.framework.
@@ -259,6 +262,7 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 
 @interface _MTLRenderPipelineState : NSObject <MTLRenderPipelineState>
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device pipelineStateDescriptor:(MTLRenderPipelineDescriptor *)descriptor;
+- (nullable instancetype)initWithDeviceAndTileDesc:(id<MTLDevice>)device tilePipelineStateDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor;
 @end
 
 @interface _MTLComputePipelineState : NSObject <MTLComputePipelineState>
@@ -297,6 +301,18 @@ struct MultiLevelBinaryCache;
                                                                  reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
                                                                       error:(NSError **)error
                                                           completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                                                        options:(MTLPipelineOption)options
+                                                                     reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                                          error:(NSError *_Nullable *_Nullable)error
+                                                              completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptorInternal:(MTLTileRenderPipelineDescriptor *)descriptor
+                                                                                 options:(NSUInteger)options
+                                                                              reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                                destinationBinaryArchive:(nullable id<MTLBinaryArchive>)archive
+                                                                                   error:(NSError **)error
+                                                                            compilerTask:(nullable id)compilerTask
+                                                                       completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
 - (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptorInternal:(MTLRenderPipelineDescriptor *)descriptor
                                                                              options:(NSUInteger)options
                                                                           reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection

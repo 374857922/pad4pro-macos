@@ -50,15 +50,16 @@ constexpr unsigned primitiveNumberVarying = 29;
 // Everything outside the function itself that its machine code depends on.
 struct CompileKey {                                    // and after it the files of dynamic libraries, a uint32_t with its size before each
     Stage stage;
-    uint8_t samples;               // fragment: the raster sample count
-    uint8_t amplification : 7;     // vertex, fragment: the most views one vertex may go to
+    uint8_t samples : 4;           // fragment, and a compute function that is a tile function: the raster sample count
+    uint8_t amplification : 2;     // vertex, fragment: the most views one vertex may go to
     uint8_t meshed : 1;            // fragment: of what a mesh function makes; mesh: of what an object function launches
     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
     uint8_t takesCommands : 1;     // indirect command buffers may use the pipeline
-    uint8_t deeperCalls : 6;       // how many calls through a table there may be inside of one, one behind the other
+    uint8_t deeperCalls : 7;       // how many calls through a table there may be inside of one, one behind the other
+    uint8_t srgbColors;            // tile function: the colour attachments that hold sRGB, which the hardware turns only a fragment's colours into
     Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
-    uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment
+    uint16_t colorCodes;           // fragment, tile function: a ColorCode of two bits per colour attachment
     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
     uint32_t varyings[32];         // vertex, mesh: CompiledStage::varyings of the fragment function
 
@@ -120,19 +121,35 @@ struct Grid {
     Region region;
 };
 
+// A render pass with tile functions has one of these. Each tile is a threadgroup of theirs. The GPU renders some at a time, and keeps the first
+// part up to date: an indirect dispatch for those, and the place of the first one in the pass.
+struct Tiles {
+    uint32_t threadgroups[3], unused;
+    uint32_t first[2];
+    uint32_t size[2];              // of a tile, in pixels
+    uint32_t count[2];             // in the whole pass
+};
+struct TileArguments {             // of one dispatch
+    uint64_t tiles;                // the address of the pass's
+    uint32_t threads[2];           // in each tile
+};
+// The descriptor set of the pass's colour attachments, by their numbers: images that tile functions load from and store to.
+constexpr uint32_t attachmentSet = 1;
+
 constexpr uint32_t bufferTableStride = 16;             // address n of a table lies n times this in
 
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the
 // Metal index n. The record holds, for used indices only and in this order, a GPU address per buffer (uint64_t), then a heap slot
 // per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the coded textures, and last the grid, the
-// tessellation factors or the samples' positions.
+// tessellation factors, the samples' positions or the tiles.
 struct Arguments {
     uint32_t buffers, writtenBuffers;
     uint64_t textures[2], writtenTextures[2];
     uint32_t samplers;             // bits 0-15 the API's, bits 16-31 the function's own constant samplers
     uint32_t threadgroupBuffers;
     uint16_t readsGrid;            // compute: the record has a Grid
-    uint16_t readsPositions;       // fragment: the record has SamplePositions
+    uint8_t readsPositions;        // fragment: the record has SamplePositions
+    uint8_t readsTiles;            // compute: the record has TileArguments
     uint32_t tessellated;          // vertex: the record has TessellationFactors
     uint64_t codedTextures;        // a TextureCodes each
     uint32_t strides;              // vertex, compute: of the buffers that the encoder or the command says it for
@@ -149,8 +166,10 @@ struct Arguments {
         return threadgroupOffset(32) + (buffersApart ? 0 : 4 * std::popcount(strides)) + sizeof(TextureCodes) * below(codedTextures, n);
     }
     constexpr uint32_t gridOffset() const { return codesOffset(64); }
-    constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of the factors or the positions
-    constexpr uint32_t drawBytes() const { return tessellated ? sizeof(TessellationFactors) : readsPositions ? sizeof(SamplePositions) : 0; }
+    constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of what follows
+    constexpr uint32_t drawBytes() const {
+        return tessellated ? sizeof(TessellationFactors) : readsPositions ? sizeof(SamplePositions) : readsTiles ? sizeof(TileArguments) : 0;
+    }
     // Those of the same kernel when it takes commands, which have its grid and its threadgroup memory.
     constexpr Arguments ofCommands() const {
         Arguments arguments = *this;

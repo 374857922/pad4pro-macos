@@ -20,6 +20,7 @@ MTLLinkedFunctions *_Nullable linkMore(MTLLinkedFunctions *_Nullable linked, NSA
 // DESCRIPTOR, or a copy in which the binary functions are among those to link from source.
 MTLComputePipelineDescriptor *linkedFromSource(MTLComputePipelineDescriptor *descriptor);
 MTLRenderPipelineDescriptor *linkedFromSource(MTLRenderPipelineDescriptor *descriptor);
+MTLTileRenderPipelineDescriptor *linkedFromSource(MTLTileRenderPipelineDescriptor *descriptor);
 
 // What FUNCTION and those linked with it import, PRELOADED before the libraries they were made with, as it follows a shader::CompileKey.
 NSData *_Nullable dynamicLibraries(id<MTLFunction> _Nullable function, MTLLinkedFunctions *_Nullable linked,

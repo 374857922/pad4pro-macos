@@ -139,6 +139,10 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     _width = uint32_t(descriptor.renderTargetWidth ? std::min(width, descriptor.renderTargetWidth) : width);
     _height = uint32_t(descriptor.renderTargetHeight ? std::min(height, descriptor.renderTargetHeight) : height);
     _layers = uint32_t(std::max<NSUInteger>(descriptor.renderTargetArrayLength, 1));
+    if (descriptor.tileWidth) _tile.width = uint32_t(descriptor.tileWidth);
+    if (descriptor.tileHeight) _tile.height = uint32_t(descriptor.tileHeight);
+    if ((_tile.width != 16 && _tile.width != 32) || (_tile.height != 16 && _tile.height != 32))
+        return [NSString stringWithFormat:@"tiles of %u by %u pixels", _tile.width, _tile.height];
     _samples = VkSampleCountFlagBits(std::max<NSUInteger>(attached ? samples : descriptor.defaultRasterSampleCount, 1));
     // Metal takes no other count here than 0 and the one the program set.
     const NSUInteger positions = [descriptor getSamplePositions:nil count:0];
@@ -294,6 +298,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
     VkCommandBuffer commands = recording.commands();
 
     bool matters = false;
+    std::vector<uint64_t> tiles;
     VkRect2D drawn = {};
     uint8_t usedColors = 0;
     hazards.beginEncoder();
@@ -301,6 +306,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         matters |= part->commandsMatter();
         drawn = join(drawn, part->drawn);
         usedColors |= part->usedColors;
+        if (part->tiles) tiles.push_back(part->tiles);
         part->copies.refresh(recording);
     }
     leaveOutUnused(usedColors);
@@ -355,6 +361,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
             .pDepthAttachment = _depth.texture ? &depth : nullptr,
             .pStencilAttachment = _stencil.texture ? &stencil : nullptr,
         };
+        if (!tiles.empty()) adreno::expectTileFunctions(commands, tiles, _tile);
         vkCmdBeginRendering(commands, &rendering);
         for (PassPart *part : parts)
             if (part->commandsMatter()) vkCmdExecuteCommands(commands, 1, &part->commands);

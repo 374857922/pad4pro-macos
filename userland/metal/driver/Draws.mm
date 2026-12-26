@@ -151,6 +151,7 @@ void Draws::setTable(const StageArguments &table, MTLRenderStages stages) {
     if (stages & MTLRenderStageFragment) _fragment.set(table);
     if (stages & MTLRenderStageObject) meshStages().object.bound.set(table);
     if (stages & MTLRenderStageMesh) meshStages().mesh.bound.set(table);
+    if (stages & MTLRenderStageTile) tileStage().bound.set(table);
 }
 
 // ---- counting visible samples
@@ -266,8 +267,8 @@ void Draws::placeColors(const EachColor &placed) {
 
 // Everything a draw needs besides itself; false when it cannot be drawn.
 bool Draws::prepare(const Topology &topology, bool meshed) {
-    if (!_pipeline || (_pipeline->_mesh.pipeline && !meshed)) {
-        _recording.fail(_pipeline ? @"a draw of vertices with a mesh pipeline" : @"a draw without a render pipeline");
+    if (!_pipeline || _pipeline->_tile.pipeline || (_pipeline->_mesh.pipeline && !meshed)) {
+        _recording.fail(!_pipeline ? @"a draw without a render pipeline" : @"a draw of vertices with a mesh or tile pipeline");
         return false;
     }
     if (_pipelineChanged || _fragment.changed()) {
@@ -367,6 +368,40 @@ void Draws::drawPatchesIndirect(const adreno::Memory &indices, uint64_t argument
     adreno::drawIndexedIndirect(_commands, indexed.address);
 }
 
+// ---- tile functions
+
+KernelStage &Draws::tileStage() {
+    if (!_tileStage) _tileStage = std::make_unique<KernelStage>();
+    return *_tileStage;
+}
+
+void Draws::dispatchThreadsPerTile(MTLSize threads) {
+    if (!_pipeline || !_pipeline->_tile.pipeline) return _recording.fail(@"dispatchThreadsPerTile: without a tile pipeline");
+    if (_pass.layers() > 1) return _recording.fail(@"tile functions in a pass of several layers");
+    const VkExtent2D tile = _pass.tile();
+    if (!_part.tiles) {
+        const auto across = [](uint32_t pixels, uint32_t side) { return (pixels + side - 1) / side; };
+        const shader::Tiles tiles = {
+            .size = {tile.width, tile.height},
+            .count = {across(_pass.width(), tile.width), across(_pass.height(), tile.height)},
+        };
+        _part.tiles = upkeep.copy(&tiles, sizeof tiles).address;
+    }
+    const shader::TileArguments arguments = {_part.tiles, {uint32_t(threads.width), uint32_t(threads.height)}};
+    MeshDraw::Run run = {};
+    if (!prepare(tileStage(), _pipeline->_tile, threads, &arguments, run)) return;
+    vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, run.pipeline);
+    vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Compute),
+                       sizeof run.record, &run.record);
+    adreno::dispatchTiles(_commands, _part.tiles, arguments.threads, run.dispatch.threadgroupBytes);
+    _vertex.rewrite();                                 // whose record had its address there
+    _part.usedColors |= _pipeline->_usedColors;
+    _part.drawn = {{0, 0}, {_pass.width(), _pass.height()}};
+    _part.draws = true;
+}
+
+// ---- commands of an indirect command buffer
+
 // Commands bring pipelines that are not known here, and only PIPELINE's samples are theirs too.
 void Draws::expectPipelines(AdrenoIndirectCommands *commands) {
     _part.usedColors = 0xff;
@@ -462,8 +497,9 @@ void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachme
         _meshesWait = true;
         _drawsBeforeMeshes |= _part.draws && (attachments || after & ~stagesOfMeshes);
     }
-    after &= ~stagesOfMeshes;                              // which are done before the first draw
-    before &= ~stagesOfMeshes;
+    // Those are done before the first draw. Tile functions wait for all that is in front of them, and all behind them does for them.
+    after &= ~(stagesOfMeshes | MTLRenderStageTile);
+    before &= ~(stagesOfMeshes | MTLRenderStageTile);
     // Draws find their arguments and commands before their vertex functions run.
     if (before & MTLRenderStageVertex) _beforeArguments |= unitsOf(after);
     Barrier barrier;

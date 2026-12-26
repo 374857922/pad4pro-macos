@@ -97,6 +97,12 @@ struct Dispatch {
 };
 void dispatch(VkCommandBuffer, const Dispatch &);
 
+// The pass that begins next has tile functions, which find a shader::Tiles of it at one of these addresses. A tile measures 16 or 32 pixels
+// either way. The list has to stay until the pass ends.
+void expectTileFunctions(VkCommandBuffer, std::span<const uint64_t> tiles, VkExtent2D tile);
+// Runs the bound one for every tile, behind the draws before it and in front of those after it. Push constants from 0 on are like dispatch's.
+void dispatchTiles(VkCommandBuffer, uint64_t tiles, const uint32_t (&threadsPerTile)[2], uint32_t threadgroupBytes);
+
 // Commands on memory by its address, for which Vulkan wants a VkBuffer. VK_KHR_device_address_commands has them; Turnip has not got it yet.
 struct Memory { uint64_t address, bytes; };            // at address zero: none
 void bindVertexBuffers(VkCommandBuffer, uint32_t first, std::span<const Memory>, const VkDeviceSize *strides);

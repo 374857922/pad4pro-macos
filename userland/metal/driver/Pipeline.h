@@ -20,8 +20,8 @@ struct VertexBuffers {
     uint32_t strides[31];
 };
 
-// An object or mesh function, which runs as a compute function: see shader::MeshDraw.
-struct MeshFunction {
+// An object or mesh function, which runs as a compute function, see shader::MeshDraw; and a tile function, which is one.
+struct KernelFunction {
     VkPipeline pipeline;                               // null: there is none
     StageInterface interface;
     MTLSize requiredThreads;
@@ -37,7 +37,9 @@ struct MeshFunction {
     uint64_t _origin;                                  // see AdrenoFunctionHandle
     VkPipeline _pipeline;
     StageInterface _vertex, _fragment;
-    MeshFunction _object, _mesh;                       // instead of a vertex function
+    KernelFunction _object, _mesh;                     // instead of a vertex function
+    KernelFunction _tile;                              // instead of all the others, and of _descriptor
+    MTLTileRenderPipelineDescriptor *_Nullable _tileDescriptor;
     uint32_t _corners;                                 // of the mesh's primitives
     bool _sharesVertices;                              // they do
     uint32_t _payloadBytes;                            // of an object threadgroup
@@ -47,7 +49,7 @@ struct MeshFunction {
     MTLTessellationFactorStepFunction _factorStep;
     bool _scalesFactors;
     float _mostFactor;
-    uint8_t _usedColors;                               // the colour attachments its fragments read or may write
+    uint8_t _usedColors;                               // the colour attachments its fragments or tiles read or may write
     bool _takesCommands;                               // from indirect command buffers
     bool _mapsColors;                                  // to attachments by the encoder's map
     bool _ordered;                                     // its fragments wait for those of the primitives before, or read what they wrote
@@ -60,6 +62,10 @@ struct MeshFunction {
                                  object:(nullable AdrenoFunctionVariant *)object
                                  vertex:(AdrenoFunctionVariant *)vertex                       // or the mesh function
                                fragment:(nullable AdrenoFunctionVariant *)fragment
+                                  error:(NSString *_Nullable *_Nullable)error;
+- (nullable instancetype)initWithDevice:(AdrenoDevice *)device
+                         tileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                   tile:(AdrenoFunctionVariant *)tile
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
 - (nullable NSString *)refusalForCommands;             // why commands cannot bring it

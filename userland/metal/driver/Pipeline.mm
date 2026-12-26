@@ -75,7 +75,7 @@ VkPipeline makeCompute(adreno::Device *gpu, const adreno::ShaderLink &link) {
     return pipeline;
 }
 
-MeshFunction meshFunction(adreno::Device *gpu, const LoadedStage &stage, const shader::CompiledStage &compiled) {
+KernelFunction kernelFunction(adreno::Device *gpu, const LoadedStage &stage, const shader::CompiledStage &compiled) {
     return {
         .pipeline = makeCompute(gpu, stage.link(0)),
         .interface = stage.interface(),
@@ -229,7 +229,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
 // ---- render pipelines
 
 @implementation AdrenoRenderPipeline {
-    LoadedStage _objectStage, _vertexStage, _fragmentStage;
+    LoadedStage _objectStage, _vertexStage, _fragmentStage, _tileStage;
     PipelineVariants<AdrenoRenderPipeline *> _coded;
     adreno::Allocation _chosen;                        // with _forCommands
     std::atomic<bool> _known;                          // to shaders, by its ID
@@ -271,11 +271,11 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
                      ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr]))
         problem = noMemory;
     if (!problem && meshed) {
-        _mesh = meshFunction(device->_gpu, _vertexStage, vertex->_compiled);
+        _mesh = kernelFunction(device->_gpu, _vertexStage, vertex->_compiled);
         _corners = vertex->_compiled.corners;
         _sharesVertices = vertex->_compiled.sharesVertices;
         if (object) {
-            _object = meshFunction(device->_gpu, _objectStage, object->_compiled);
+            _object = kernelFunction(device->_gpu, _objectStage, object->_compiled);
             _payloadBytes = object->_compiled.meshBytes;
         }
         if (!_mesh.pipeline || (object && !_object.pipeline)) problem = noMemory;
@@ -301,6 +301,33 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         return nil;
     }
     return self;
+}
+
+// Metal reads and writes attachments of every format as colours. Here a tile function does that as compute functions do with images.
+- (instancetype)initWithDevice:(AdrenoDevice *)device
+                tileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                          tile:(AdrenoFunctionVariant *)tile
+                         error:(NSString **)error {
+    if (!(self = [super initWithDeviceAndTileDesc:device tilePipelineStateDescriptor:descriptor])) return nil;
+    _device = device;
+    _tileDescriptor = [descriptor copy];
+    _origin = newOrigin();
+    const shader::CompiledStage &compiled = tile->_compiled;
+    NSString *problem = stageProblem(tile->_output, tileKey(descriptor));
+    if (!problem && compiled.arguments.threadgroupBuffers) problem = @"threadgroup memory that the encoder of a tile function sets is not supported";
+    _usedColors = compiled.readsAttachments | compiled.writesAttachments;
+    forEachBit(_usedColors, [&](unsigned i) {
+        const MTLPixelFormat color = descriptor.colorAttachments[i].pixelFormat;
+        const VkFormat format = format::info(color).format;
+        if (!problem && format && !(format::features(device->_gpu->physical, format) & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT))
+            problem = [NSString stringWithFormat:@"compute functions of this GPU, and so tile functions, do not write pixel format %lu", color];
+    });
+    if (!problem && (!_tileStage.load(device->_gpu, tile->_output) ||
+                     !(_tile = kernelFunction(device->_gpu, _tileStage, compiled)).pipeline))
+        problem = noMemory;
+    if (!problem) return self;
+    if (error) *error = problem;
+    return nil;
 }
 
 - (NSString *)refusalForCommands {
@@ -479,7 +506,7 @@ uint32_t disputedStrides(AdrenoDevice *device) {
 
 - (void)dealloc {
     if (_forCommands) adreno::free(_device->_gpu, _chosen);
-    for (VkPipeline pipeline : {_pipeline, _object.pipeline, _mesh.pipeline})
+    for (VkPipeline pipeline : {_pipeline, _object.pipeline, _mesh.pipeline, _tile.pipeline})
         if (pipeline) vkDestroyPipeline(_device->_gpu->handle, pipeline, nullptr);
 }
 
@@ -491,6 +518,8 @@ uint32_t disputedStrides(AdrenoDevice *device) {
     });
 }
 
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return _tileDescriptor.maxTotalThreadsPerThreadgroup ?: _tile.mostThreads; }
+- (MTLSize)requiredThreadsPerTileThreadgroup { return _tile.requiredThreads; }
 - (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return _descriptor.maxTotalThreadsPerObjectThreadgroup ?: _object.mostThreads; }
 - (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return _descriptor.maxTotalThreadsPerMeshThreadgroup ?: _mesh.mostThreads; }
 - (NSUInteger)objectThreadExecutionWidth { return _object.executionWidth; }

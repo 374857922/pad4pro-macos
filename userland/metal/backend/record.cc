@@ -51,6 +51,19 @@ void dispatch(VkCommandBuffer commands, const Dispatch &work) {
     TU_CALLX(cmd->device, tu_dispatch)(cmd, &info);
 }
 
+static_assert(sizeof(tu_pass_blocks) == offsetof(shader::Tiles, size) && offsetof(tu_pass_blocks, first) == offsetof(shader::Tiles, first));
+static_assert(shader::attachmentSet == TU_ATTACHMENTS_SET);
+
+void expectTileFunctions(VkCommandBuffer commands, std::span<const uint64_t> tiles, VkExtent2D tile) {
+    tu_set_pass_blocks(commands, uint32_t(tiles.size()), tiles.data(), tile);
+}
+
+void dispatchTiles(VkCommandBuffer commands, uint64_t tiles, const uint32_t (&threads)[2], uint32_t threadgroupBytes) {
+    tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
+    const tu_dispatch_info info = {.indirect = tiles, .local_size = {uint16_t(threads[0]), uint16_t(threads[1]), 1}, .shared_size = threadgroupBytes};
+    TU_CALLX(cmd->device, tu_dispatch_pass_blocks)(cmd, &info);
+}
+
 // ---- commands on memory by its address
 
 void bindVertexBuffers(VkCommandBuffer commands, uint32_t first, std::span<const Memory> memory, const VkDeviceSize *strides) {

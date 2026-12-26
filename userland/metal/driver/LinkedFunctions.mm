@@ -28,13 +28,15 @@ MTLLinkedFunctions *linkMore(MTLLinkedFunctions *linked, NSArray<id<MTLFunction>
     return linked;
 }
 
-MTLComputePipelineDescriptor *linkedFromSource(MTLComputePipelineDescriptor *descriptor) {
+template <class Descriptor> static Descriptor *kernelLinkedFromSource(Descriptor *descriptor) {
     MTLLinkedFunctions *linked = descriptor.linkedFunctions;
     if (!linked.binaryFunctions.count) return descriptor;
     descriptor = [descriptor copy];
     descriptor.linkedFunctions = linkedFromSource(linked);
     return descriptor;
 }
+MTLComputePipelineDescriptor *linkedFromSource(MTLComputePipelineDescriptor *descriptor) { return kernelLinkedFromSource(descriptor); }
+MTLTileRenderPipelineDescriptor *linkedFromSource(MTLTileRenderPipelineDescriptor *descriptor) { return kernelLinkedFromSource(descriptor); }
 MTLRenderPipelineDescriptor *linkedFromSource(MTLRenderPipelineDescriptor *descriptor) {
     MTLLinkedFunctions *vertex = descriptor.vertexLinkedFunctions, *fragment = descriptor.fragmentLinkedFunctions;
     if (!vertex.binaryFunctions.count && !fragment.binaryFunctions.count) return descriptor;
@@ -122,7 +124,9 @@ NSArray<id<MTLFunction>> *sourcesOf(NSArray<id<MTL4BinaryFunction>> *functions) 
 - (uint64_t)originOf:(MTLRenderStages)stage __attribute__((objc_direct)) { return _origin + (stage == MTLRenderStageFragment); }
 
 - (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)name stage:(MTLRenderStages)stage {
-    MTLLinkedFunctions *linked = stage == MTLRenderStageVertex ? _descriptor.vertexLinkedFunctions : _descriptor.fragmentLinkedFunctions;
+    MTLLinkedFunctions *linked = stage == MTLRenderStageTile     ? _tileDescriptor.linkedFunctions
+                                 : stage == MTLRenderStageVertex ? _descriptor.vertexLinkedFunctions
+                                                                 : _descriptor.fragmentLinkedFunctions;
     return handleOf(name, linked, [self originOf:stage], _device);
 }
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function stage:(MTLRenderStages)stage {
@@ -142,22 +146,34 @@ NSArray<id<MTLFunction>> *sourcesOf(NSArray<id<MTL4BinaryFunction>> *functions) 
 
 - (id<MTLRenderPipelineState>)pipelineWithVertex:(NSArray<id<MTLFunction>> *)vertex
                                         fragment:(NSArray<id<MTLFunction>> *)fragment
+                                            tile:(NSArray<id<MTLFunction>> *)tile
                                            error:(NSError **)error __attribute__((objc_direct)) {
-    MTLRenderPipelineDescriptor *descriptor = [_descriptor copy];
-    descriptor.vertexLinkedFunctions = linkMore(descriptor.vertexLinkedFunctions, vertex);
-    descriptor.fragmentLinkedFunctions = linkMore(descriptor.fragmentLinkedFunctions, fragment);
-    AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
+    AdrenoRenderPipeline *made;
+    if (_tileDescriptor) {
+        MTLTileRenderPipelineDescriptor *descriptor = [_tileDescriptor copy];
+        descriptor.linkedFunctions = linkMore(descriptor.linkedFunctions, tile);
+        made = (id)[_device newRenderPipelineStateWithTileDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
+    } else {
+        MTLRenderPipelineDescriptor *descriptor = [_descriptor copy];
+        descriptor.vertexLinkedFunctions = linkMore(descriptor.vertexLinkedFunctions, vertex);
+        descriptor.fragmentLinkedFunctions = linkMore(descriptor.fragmentLinkedFunctions, fragment);
+        made = (id)[_device newRenderPipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
+    }
     if (made) made->_origin = _origin;
     return made;
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)functions
                                                                             error:(NSError **)error {
-    return [self pipelineWithVertex:functions.vertexAdditionalBinaryFunctions fragment:functions.fragmentAdditionalBinaryFunctions error:error];
+    return [self pipelineWithVertex:functions.vertexAdditionalBinaryFunctions
+                           fragment:functions.fragmentAdditionalBinaryFunctions
+                               tile:functions.tileAdditionalBinaryFunctions
+                              error:error];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithBinaryFunctions:(MTL4RenderPipelineBinaryFunctionsDescriptor *)functions
                                                                   error:(NSError **)error {
     return [self pipelineWithVertex:sourcesOf(functions.vertexAdditionalBinaryFunctions)
                            fragment:sourcesOf(functions.fragmentAdditionalBinaryFunctions)
+                               tile:sourcesOf(functions.tileAdditionalBinaryFunctions)
                               error:error];
 }
 

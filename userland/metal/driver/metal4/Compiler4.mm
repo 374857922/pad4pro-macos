@@ -254,7 +254,8 @@ static id<MTLRenderPipelineState> newPipeline(AdrenoCompiler4 *self, From *given
                                                               error:(NSError **)error {
     if ([descriptor isKindOfClass:MTL4MeshRenderPipelineDescriptor.class])
         return [self newMeshPipeline:(MTL4MeshRenderPipelineDescriptor *)descriptor linking:linking options:options error:error];
-    if (![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"tile pipelines are not supported");
+    if ([descriptor isKindOfClass:MTL4TileRenderPipelineDescriptor.class])
+        return [self newTilePipeline:(MTL4TileRenderPipelineDescriptor *)descriptor linking:linking.tileLinkingDescriptor options:options error:error];
     auto *from = (MTL4RenderPipelineDescriptor *)descriptor;
     NSError *problem = nil;
     const Stage vertex = stageOf(from.vertexFunctionDescriptor, from.vertexStaticLinkingDescriptor, linking.vertexLinkingDescriptor, _device,
@@ -316,6 +317,37 @@ static id<MTLRenderPipelineState> newPipeline(AdrenoCompiler4 *self, From *given
     to.payloadMemoryLength = from.payloadMemoryLength;
     to.maxTotalThreadgroupsPerMeshGrid = from.maxTotalThreadgroupsPerMeshGrid;
     return newPipeline(self, from, to, options, error);
+}
+- (id<MTLRenderPipelineState>)newTilePipeline:(MTL4TileRenderPipelineDescriptor *)from
+                                      linking:(MTL4PipelineStageDynamicLinkingDescriptor *)linking
+                                      options:(MTL4CompilerTaskOptions *)options
+                                        error:(NSError **)error __attribute__((objc_direct)) {
+    NSError *problem = nil;
+    const Stage tile = stageOf(from.tileFunctionDescriptor, from.staticLinkingDescriptor, linking, _device, &problem);
+    if (problem) {
+        if (error) *error = problem;
+        return nil;
+    }
+    MTLTileRenderPipelineDescriptor *to = [MTLTileRenderPipelineDescriptor new];
+    if (from.label) to.label = from.label;
+    to.tileFunction = tile.function;
+    to.linkedFunctions = tile.linked;
+    to.preloadedLibraries = tile.libraries;
+    to.maxCallStackDepth = tile.callStackDepth;
+    to.rasterSampleCount = std::max<NSUInteger>(from.rasterSampleCount, 1);
+    for (unsigned i = 0; i < 8; i++) to.colorAttachments[i].pixelFormat = from.colorAttachments[i].pixelFormat;
+    to.threadgroupSizeMatchesTileSize = from.threadgroupSizeMatchesTileSize;
+    to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
+    to.requiredThreadsPerThreadgroup = from.requiredThreadsPerThreadgroup;
+    to.shaderValidation = from.options.shaderValidation;
+    to.binaryArchives = [self archivesOf:options];
+    MTLRenderPipelineReflection *reflection = nil;
+    AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithTileDescriptor:to options:[self optionsOf:from] reflection:&reflection
+                                                                                 error:error];
+    if (!made) return nil;
+    [self record:from add:^(id<MTLBinaryArchive> archive, NSError **e) { return [archive addTileRenderPipelineFunctionsWithDescriptor:to error:e]; }];
+    if (from.options.shaderReflection) made->_reflection = reflection;
+    return made;
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options

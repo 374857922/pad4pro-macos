@@ -49,6 +49,8 @@ nir_def *pushConstant(nir_builder *, uint32_t offset, unsigned words);
 // The first vertex or instance, with what a command adds to it from that push constant.
 nir_def *addPushed(nir_builder *, const shader::CompileKey &, nir_def *base, uint32_t offset);
 nir_def *loadPushed(nir_builder *, uint32_t constant, uint32_t offset, unsigned words);       // of memory whose address is that push constant
+nir_def *loadArguments(nir_builder *, nir_def *address, uint32_t offset, unsigned words, nir_def *more = nullptr);         // of any other
+nir_def *tileWords(nir_builder *, const shader::Arguments &, uint32_t offset, unsigned words);         // of the pass's shader::Tiles
 
 nir_def *loadInstance(nir_builder *, nir_def *base);   // Metal's instance_id, which counts from the base instance
 
@@ -116,6 +118,9 @@ public:
     nir_def *bufferWords(uint32_t offset, unsigned words);
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);
+    nir_def *encoded(unsigned attachment, nir_def *color);                // as the attachment holds it, see shader::ColorCode
+    nir_def *decoded(unsigned attachment, nir_def *texel);
+    nir_def *tileThread();                             // imageblock.cpp: thread_index_in_threadgroup of a tile function
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
@@ -131,6 +136,8 @@ public:
     std::map<unsigned, nir_def *> hitFunctions;        // which of a buffer the hit of a query had, for an intersection_result_ref
 
     Value call(const llvm::Function &, std::vector<Value> arguments);
+
+    bool isTile() const { return entry.stage == shader::Stage::Compute && key.samples; }          // a function that a render pass dispatches
 
     // mesh.cpp
     void launch(nir_def *threadgroups);
@@ -186,6 +193,7 @@ private:
     Value slots(const Input &, llvm::Type *, unsigned index);
     nir_def *boundMemory(unsigned index);
     void readCommandGrids();
+    void placeTiles();                                 // imageblock.cpp
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_variable *inputVariable(unsigned location, bool isFloat, unsigned components, const Item *);

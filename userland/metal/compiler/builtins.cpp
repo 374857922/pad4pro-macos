@@ -67,6 +67,10 @@ nir_def *convertFloat(nir_builder *b, nir_def *x, const llvm::Type *from, const 
     return to->getScalarType()->isHalfTy() && x->bit_size == 32 ? nir_f2f16_rtne(b, x) : nir_f2fN(b, x, to->getScalarSizeInBits());
 }
 
+nir_def *srgbColour(nir_builder *b, nir_def *x, nir_def *(*curve)(nir_builder *, nir_def *)) {
+    return nir_vector_insert_imm(b, nir_pad_vec4(b, curve(b, nir_trim_vector(b, x, 3))), nir_channel(b, x, 3), 3);
+}
+
 namespace {
 
 // convert.<kind>.<type>.<kind>.<type>[.<rounding>[.sat]]
@@ -311,9 +315,6 @@ nir_def *packFields(nir_builder *b, nir_def *x, std::initializer_list<Field> fie
     }
     return word;
 }
-nir_def *srgbColour(nir_builder *b, nir_def *x, nir_def *(*curve)(nir_builder *, nir_def *)) {       // alpha is linear
-    return nir_vector_insert_imm(b, nir_pad_vec4(b, curve(b, nir_trim_vector(b, x, 3))), nir_channel(b, x, 3), 3);
-}
 
 constexpr std::initializer_list<Field> bytes4 = {{0, 8}, {8, 8}, {16, 8}, {24, 8}}, words2 = {{0, 16}, {16, 16}}, tens = {{0, 10}, {10, 10}, {20, 10}, {30, 2}},
                                        r5g6b5 = {{0, 5}, {5, 6}, {11, 5}};
@@ -398,7 +399,7 @@ nir_variable_mode memories(uint64_t flags) {
     unsigned modes = 0;
     if (flags & (1 | 16)) modes |= nir_var_mem_global | nir_var_mem_ssbo;            // 16 is a payload's
     if (flags & (2 | 8)) modes |= nir_var_mem_shared;
-    if (flags & 4) modes |= nir_var_image;
+    if (flags & (4 | 8)) modes |= nir_var_image;       // 8 is an imageblock's
     return nir_variable_mode(modes);
 }
 
@@ -752,6 +753,12 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"simdgroup_matrix_8x8_multiply_accumulate", multiplyAccumulate}, {"agx2.f32matmad8x8", multiplyAccumulate}, {"agx2.f16matmad8x8", multiplyAccumulate},
         {"agx2.f32matmad4x4", multiplyAccumulate4}, {"agx2.f16matmad4x4", multiplyAccumulate4},
         {"agx3.fgemm16x16x16", multiplyAccumulate16}, {"agx3.igemm", multiplyIntegers},
+
+        // tile functions, whose passes have one sample a pixel
+        {"load.implicit_imageblock", loadImageblock}, {"store.implicit_imageblock", storeImageblock}, {"store.implicit_imageblock.mask", storeImageblock},
+        {"get_imageblock_width", imageblockSize}, {"get_imageblock_height", imageblockSize},
+        {"get_imageblock_num_samples", A(nir_imm_int(b, 1))}, {"get_imageblock_num_colors", A(nir_imm_int(b, 1))},
+        {"get_color_coverage_mask", A(nir_b2i32(b, nir_ieq_imm(b, x[1], 0)))},
 
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},

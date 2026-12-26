@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // How a stage finds its arguments and hands on its results: the argument record of shader_abi.h, varyings, system values,
 // attachments.
-#include "translator.h"
+#include "builtins.h"
 
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/xxhash.h"
 
 #include "compiler/nir/nir_deref.h"
+#include "compiler/nir/nir_format_convert.h"
 
 #include <limits>
 
@@ -129,6 +130,7 @@ void Translator::assignArguments() {
         }
     }
     a.codedTextures = key.codedTextures & a.textures[0];
+    a.readsTiles = isTile();
     if (key.takesCommands && entry.stage == shader::Stage::Compute) a = a.ofCommands();
     a.buffersApart = key.takesCommands;
     std::vector<shader::SamplerState> samplers;
@@ -149,7 +151,7 @@ nir_def *pushConstant(nir_builder *b, uint32_t offset, unsigned words) {
 
 static nir_def *recordAddress(nir_builder *b, shader::Stage stage) { return nir_pack_64_2x32(b, pushConstant(b, shader::recordAddressOffset(stage), 2)); }
 
-static nir_def *loadArguments(nir_builder *b, nir_def *address, uint32_t offset, unsigned words, nir_def *more = nullptr) {
+nir_def *loadArguments(nir_builder *b, nir_def *address, uint32_t offset, unsigned words, nir_def *more) {
     auto *g = vector(GLSL_TYPE_UINT, words);
     auto *record = nir_build_deref_cast_with_alignment(b, address, nir_var_mem_global, glsl_array_type(g, 0, 4), 0, 16, 0);
     nir_def *index = nir_imm_int64(b, offset / 4);
@@ -347,7 +349,7 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
     if (kind.contains("simdgroup") || is("thread_execution_width")) stage.threadExecutionWidth = simdgroupThreads;
     static_assert(offsetof(shader::CommandGrid, region) == offsetof(shader::Grid, region));
     auto grid = [&](uint32_t member) {
-        if (entry.stage == shader::Stage::Mesh) return nir_imm_zero(&b, 3, 32);         // is always one of whole threadgroups
+        if (entry.stage == shader::Stage::Mesh || isTile()) return nir_imm_zero(&b, 3, 32);             // is always one of whole threadgroups
         if (key.takesCommands) return loadCommandGrid(&b, member, 3);
         stage.arguments.readsGrid = 1;
         return recordWords(stage.arguments.gridOffset() + member, 3);
@@ -396,6 +398,7 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         if (is("thread_position_in_grid")) return nir_load_global_invocation_id(&b, 32);
         if (is("thread_position_in_threadgroup")) return nir_load_local_invocation_id(&b);
         if (is("thread_index_in_threadgroup")) {
+            if (isTile()) return tileThread();
             nir_def *size = sizeHere(), *at = nir_load_local_invocation_id(&b);
             nir_def *row = nir_iadd(&b, nir_imul(&b, nir_channel(&b, at, 2), nir_channel(&b, size, 1)), nir_channel(&b, at, 1));
             return nir_iadd(&b, nir_imul(&b, row, nir_channel(&b, size, 0)), nir_channel(&b, at, 0));
@@ -532,11 +535,19 @@ nir_def *Translator::attachment(unsigned index, llvm::Type *t) {
     nir_def *none = nir_imm_int(&b, 0);
     nir_def *texel = nir_image_deref_input_attachment_load(&b, 4, 32, &nir_build_deref_var(&b, v)->def, nir_imm_ivec2(&b, 0, 0), multisampled ? nir_load_sample_id(&b) : none, none,
                                                           .image_dim = dim, .access = ACCESS_NON_WRITEABLE, .dest_type = isFloat ? nir_type_float32 : nir_type_uint32, .base = int(index), .range = 1);
-    if (key.colorCode(index) != shader::ColorCode::Plain) {
-        nir_def *colour = nir_fdiv_imm(&b, nir_fadd_imm(&b, nir_trim_vector(&b, texel, 3), -codeOfZero), codesPerUnit);
-        texel = nir_vector_insert_imm(&b, nir_pad_vec4(&b, colour), nir_imm_float(&b, 1), 3);
-    }
-    return fit(texel, t);
+    return fit(decoded(index, texel), t);
+}
+
+nir_def *Translator::decoded(unsigned attachment, nir_def *texel) {
+    if (key.srgbColors >> attachment & 1) return srgbColour(&b, texel, nir_format_srgb_to_linear);
+    if (key.colorCode(attachment) == shader::ColorCode::Plain) return texel;
+    nir_def *colour = nir_fdiv_imm(&b, nir_fadd_imm(&b, nir_trim_vector(&b, texel, 3), -codeOfZero), codesPerUnit);
+    return nir_vector_insert_imm(&b, nir_pad_vec4(&b, colour), nir_imm_float(&b, 1), 3);
+}
+nir_def *Translator::encoded(unsigned attachment, nir_def *color) {
+    if (key.srgbColors >> attachment & 1) return srgbColour(&b, nir_f2f32(&b, color), nir_format_linear_to_srgb);
+    const auto code = key.colorCode(attachment);
+    return code == shader::ColorCode::Plain ? color : encode(&b, color, code);
 }
 
 Value Translator::argument(const Input &input) {
@@ -566,6 +577,10 @@ Value Translator::argument(const Input &input) {
     }
     if (kind == "mesh" || kind == "mesh_grid_properties") return zero(t);            // only names what the function sets
     if (kind == "render_target") return {attachment(input.integer(0), t)};
+    if (kind == "imageblock") {                        // only names what the function calls
+        if (input.has("explicit")) throw Refusal("The imageblock " + input.name() + ", which has an explicit layout, is not supported");
+        return zero(t);
+    }
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices) {
         const uint32_t pushed = shader::patchOffset + offsetof(shader::PatchConstants, controlPointIndices);
@@ -628,7 +643,7 @@ void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
         const unsigned target = item.integer(0);
         if (target > 7) throw Refusal("The function writes colour attachment " + std::to_string(target) + ", above Metal's limit");
         stage.writesAttachments |= 1u << target;
-        if (auto code = key.colorCode(target); isFloat && code != shader::ColorCode::Plain) x = encode(&b, x, code);
+        if (isFloat) x = encoded(target, x);
         outputVariable(FRAG_RESULT_DATA0 + target, isFloat ? x->bit_size == 16 ? GLSL_TYPE_FLOAT16 : GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? x : index(x), item.integer(1));
     } else throw Refusal("The output attribute " + kind.str() + " is not supported");
 }

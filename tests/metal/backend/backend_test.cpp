@@ -1532,6 +1532,78 @@ static Launch launch(Queue *queue, VkPipeline pipeline, const Dispatch &work) {
 
 static uint32_t field(uint32_t value, unsigned low, unsigned bits) { return value >> low & ((1u << bits) - 1); }
 
+// A dispatch in a pass goes to every tile of it once, whether the hardware renders all at a time or some, and finds the attachment where the
+// draws beside it do. Those are over before it reads, and wait until it has written.
+static void aTileFunctionRunsForEveryTile(Queue *queue) {
+    constexpr VkExtent2D size = {2000, 1900}, tile = {32, 32};         // more than fits into tile memory
+    const Picture target = picture(size.width, size.height);
+    VkPipeline draws = graphics("fragment0"), halves = compute("tile");
+    const Allocation memory = allocation(sizeof(shader::Tiles));
+    const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+    const VkCommandBufferInheritanceRenderingInfo inherited = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    const VkCommandBufferInheritanceInfo inheritance = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, .pNext = &inherited};
+    for (const uint64_t mode : {tileMemory, noTileMemory}) {
+        tu_env.debug = mode;
+        VkCommandBuffer child = begin(device, VK_COMMAND_BUFFER_LEVEL_SECONDARY, &inheritance), buffer = commands();
+        draw(child, draws, size);
+        vkCmdBindPipeline(child, VK_PIPELINE_BIND_POINT_COMPUTE, halves);
+        vkCmdPushConstants(child, device->layout, VK_SHADER_STAGE_ALL, 0, sizeof memory.address, &memory.address);
+        dispatchTiles(child, memory.address, {tile.width, tile.height}, 0);
+        draw(child, draws, size, 1);
+        CHECK(vkEndCommandBuffer(child) == VK_SUCCESS);
+        expectTileFunctions(buffer, {&memory.address, 1}, tile);
+        beginPass(buffer, target, {{0, 0}, size}, VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
+        vkCmdExecuteCommands(buffer, 1, &child);
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+
+        constexpr uint32_t across = DIV_ROUND_UP(size.width, tile.width), down = DIV_ROUND_UP(size.height, tile.height);
+        std::vector<int> reached(across * down);
+        unsigned dispatches = 0, drawn = 0, condition = 0;
+        bool flushed = false, waited = false, dispatched = false;
+        Streams streams([&](const Packet &packet) {
+            const auto &p = packet.payload;
+            const auto word = [&](uint32_t reg) { return packet.registers.at(reg); };
+            if (packet.opcode == CP_COND_REG_EXEC) condition = p[0];
+            if (packet.opcode == CP_EVENT_WRITE7 && (p[0] & CP_EVENT_WRITE7_0_EVENT__MASK) == CCU_CLEAN_COLOR) flushed = true, waited = false;
+            if (packet.opcode == CP_WAIT_FOR_IDLE) waited = true, dispatched = false;
+            if (packet.opcode == CP_DRAW_INDX_OFFSET) {
+                CHECK(!dispatched);
+                drawn++;
+                flushed = false;
+            }
+            if (packet.opcode != CP_EXEC_CS_INDIRECT) return;
+            CHECK(flushed && waited && (p[1] | uint64_t(p[2]) << 32) == memory.address);
+            CHECK((condition & CP_COND_REG_EXEC_0_GMEM) && (condition & CP_COND_REG_EXEC_0_SYSMEM) && !(condition & CP_COND_REG_EXEC_0_BINNING));
+            CHECK(field(p[3], 2, 10) == tile.width - 1 && field(p[3], 12, 10) == tile.height - 1);
+            dispatched = true;
+            dispatches++;
+            shader::Tiles tiles;
+            memcpy(&tiles, memory.contents, sizeof tiles);
+            CHECK(tiles.threadgroups[2] == 1 && tiles.first[0] + tiles.threadgroups[0] <= across && tiles.first[1] + tiles.threadgroups[1] <= down);
+            for (uint32_t y = 0; y < tiles.threadgroups[1]; y++)
+                for (uint32_t x = 0; x < tiles.threadgroups[0]; x++) reached[(tiles.first[1] + y) * across + tiles.first[0] + x]++;
+
+            // Like the attachment of the draws: at an offset in tile memory, or where the picture is.
+            const uint64_t set = (word(computeHeap + 2) | uint64_t(word(computeHeap + 3)) << 32) & ~63ull;
+            const uint64_t surface = word(REG_A6XX_RB_MRT_BASE(0)) | uint64_t(word(REG_A6XX_RB_MRT_BASE(0) + 1)) << 32;
+            CHECK(tu_desc_get_addr<A8XX>(const_cast<uint32_t *>(descriptor(set, 0))) ==
+                  (mode == tileMemory ? word(REG_A6XX_RB_MRT_BASE_GMEM(0)) : surface));
+        });
+        streams.run(fake::jobs.back());
+        CHECK(dispatches && std::ranges::all_of(reached, [](int times) { return times == 1; }));
+        CHECK((dispatches > 1) == (mode == tileMemory) && drawn >= 2 * dispatches);
+        recycle(device, buffer);
+        recycle(device, child);
+    }
+    tu_env.debug = 0;
+    free(device, memory);
+    for (VkPipeline pipeline : {draws, halves}) vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
 static void theDispatchSetsTheThreadgroup(Queue *queue) {
     VkPipeline pipeline = compute("anysize");
     auto last = [](const Launch &l) { return l.registers.at(REG_A7XX_SP_CS_NDRANGE_7); };
@@ -2029,6 +2101,7 @@ int main(int, char **arguments) {
     aLargerStencilKeepsItsEdges(queue);
     memorylessStencilTakesNoMemory(queue);
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
+    aTileFunctionRunsForEveryTile(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
     dispatchesFromMemoryAreLikeOthers(queue);

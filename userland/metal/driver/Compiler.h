@@ -21,6 +21,7 @@ shader::CompileKey vertexKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunc
 shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor);
 shader::CompileKey objectKey(MTLRenderPipelineDescriptor *descriptor);
 shader::CompileKey meshKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFunctionVariant *_Nullable fragment);
+shader::CompileKey tileKey(MTLTileRenderPipelineDescriptor *descriptor);
 shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor);
 
 // How ATTACHMENT holds what is written to it; nothing when blending leaves no way to.

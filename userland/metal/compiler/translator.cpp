@@ -561,7 +561,8 @@ void Translator::finish() {
     NIR_PASS(_, shader, nir_lower_goto_ifs);
     NIR_PASS(_, shader, nir_lower_variable_initializers, nir_var_function_temp);
     if (entry.stage == shader::Stage::Vertex) NIR_PASS(_, shader, nir_propagate_invariant, false);
-    if (entry.stage == shader::Stage::Compute && key.takesCommands) readCommandGrids();
+    if (isTile()) placeTiles();
+    else if (entry.stage == shader::Stage::Compute && key.takesCommands) readCommandGrids();
     lowerMemory();
     if (rayQueries) placeRayQueries(shader, impl, rayQueries, rayLevels);
     NIR_PASS(_, shader, nir_opt_dce);

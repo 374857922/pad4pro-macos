@@ -16,7 +16,7 @@ class Refused(Exception):
 
 
 class CompileKey(c.Structure):
-    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8, 7), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('takesCommands', c.c_uint8, 1), ('deeperCalls', c.c_uint8, 6),
+    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8, 4), ('amplification', c.c_uint8, 2), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('takesCommands', c.c_uint8, 1), ('deeperCalls', c.c_uint8, 7), ('srgbColors', c.c_uint8),
                 ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
 
 
@@ -28,7 +28,7 @@ class SamplerState(c.Structure):
 
 class Arguments(c.Structure):
     _fields_ = [('buffers', c.c_uint32), ('writtenBuffers', c.c_uint32), ('textures', c.c_uint64 * 2), ('writtenTextures', c.c_uint64 * 2),
-                ('samplers', c.c_uint32), ('threadgroupBuffers', c.c_uint32), ('readsGrid', c.c_uint16), ('readsPositions', c.c_uint16), ('tessellated', c.c_uint32), ('codedTextures', c.c_uint64),
+                ('samplers', c.c_uint32), ('threadgroupBuffers', c.c_uint32), ('readsGrid', c.c_uint16), ('readsPositions', c.c_uint8), ('readsTiles', c.c_uint8), ('tessellated', c.c_uint32), ('codedTextures', c.c_uint64),
                 ('strides', c.c_uint32), ('buffersApart', c.c_uint32)]
 
 
@@ -56,10 +56,11 @@ _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
 
-def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0, libraries=(), meshed=False):
-    """The NIR of a function and the header that says how to call it. libraries: the bitcode of dynamic libraries."""
-    key = CompileKey(stage=stage, samples=samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
-                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, meshed=meshed, varyings=(c.c_uint32 * 32)(*varyings))
+def compile(bitcode, stage, samples=None, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0, libraries=(), meshed=False, srgb_colors=0):
+    """The NIR of a function and the header that says how to call it. libraries: the bitcode of dynamic libraries. A compute function with
+    samples is a tile function."""
+    key = CompileKey(stage=stage, samples=int(stage == FRAGMENT) if samples is None else samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
+                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, meshed=meshed, srgbColors=srgb_colors, varyings=(c.c_uint32 * 32)(*varyings))
     header, error = CompiledStage(), c.create_string_buffer(512)
     files = [struct.pack('<4s68x2Q', b'MTLB', 88, len(one)) + one for one in libraries]
     rest = b''.join(struct.pack('<I', len(file)) + file for file in files)
@@ -170,9 +171,9 @@ def _bits(mask):
 
 
 def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b'',
-           positions=(0x88,) * 8, strides=None):
+           positions=(0x88,) * 8, tiles=(0, 0, 0), strides=None):
     """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid; factors and
-    positions: TessellationFactors and SamplePositions. Returns it with the threadgroup memory a dispatch needs."""
+    positions: TessellationFactors and SamplePositions; tiles: the address of the Tiles and the threads in each. Returns it with the threadgroup memory a dispatch needs."""
     a, out, total = header.arguments, b'', header.threadgroupBytes
     for i in _bits(0 if a.buffersApart else a.buffers):
         out += (buffers or {}).get(i, 0).to_bytes(8, 'little')
@@ -190,8 +191,8 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
         out += codes[i]
     if a.readsGrid:
         out += b''.join(n.to_bytes(4, 'little') for n in (*grid, *(0,) * 6)[:9])
-    if a.tessellated or a.readsPositions:
-        out += bytes(-len(out) % 8) + (factors if a.tessellated else bytes(positions))
+    if a.tessellated or a.readsPositions or a.readsTiles:
+        out += bytes(-len(out) % 8) + (factors if a.tessellated else bytes(positions) if a.readsPositions else struct.pack('<QII', *tiles))
     return Buffer(out or bytes(8)), total
 
 

@@ -41,6 +41,7 @@ public:
     // The tables that Metal 3 sets one by one, until others are set.
     StageArguments vertex, fragment;
     MeshStages &meshStages();
+    KernelStage &tileStage();
     void setTable(const StageArguments &table, MTLRenderStages stages);
 
     // ---- draws
@@ -55,6 +56,7 @@ public:
     void drawMeshThreadgroups(MTLSize grid, MTLSize object, MTLSize mesh);
     void drawMeshThreads(MTLSize grid, MTLSize object, MTLSize mesh);
     void drawMeshIndirect(uint64_t threadgroups, MTLSize object, MTLSize mesh);
+    void dispatchThreadsPerTile(MTLSize threads);
     // False for commands that cannot be executed. The second takes their range from memory.
     bool execute(AdrenoIndirectCommands *commands, NSRange range);
     bool execute(AdrenoIndirectCommands *commands, uint64_t range);
@@ -79,7 +81,7 @@ private:
     void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *_Nullable draw);
     bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology, bool meshed = false);
-    bool prepare(MeshStage &stage, const MeshFunction &function, MTLSize threads, MeshDraw::Run &run);
+    bool prepare(KernelStage &stage, const KernelFunction &function, MTLSize threads, const void *_Nullable draw, MeshDraw::Run &run);
     void drawMeshes(const adreno::Dispatch &first, uint64_t threadgroups, MTLSize object, MTLSize mesh);
     void readArguments();
     bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline, bool any);
@@ -113,6 +115,7 @@ private:
     bool _counting = false;
     Units _beforeArguments = 0;                        // as in HazardTracker, within the pass
     std::unique_ptr<MeshStages> _meshStages;           // for encoders that have mesh draws
+    std::unique_ptr<KernelStage> _tileStage;           // and tile functions
     bool _meshesWait = false;                          // the next mesh draw, for the functions of the last
     bool _drawsBeforeMeshes = false;                   // that functions would have to wait for, which run before the whole pass
 };

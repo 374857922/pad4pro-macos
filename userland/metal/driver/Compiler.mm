@@ -47,7 +47,7 @@ static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescrip
         if (descriptor.vertexDescriptor.layouts[i].stride == MTLBufferLayoutStrideDynamic) takesCommands = false;
     return {
         .stage = stage,
-        .amplification = uint8_t(std::max<NSUInteger>(descriptor.maxVertexAmplificationCount, 1)),
+        .amplification = uint8_t(std::clamp<NSUInteger>(descriptor.maxVertexAmplificationCount, 1, 2)),
         .takesCommands = descriptor.supportIndirectCommandBuffers && takesCommands,
         .deeperCalls = deeperCalls(callStackDepth),
     };
@@ -94,6 +94,21 @@ shader::CompileKey meshKey(MTLRenderPipelineDescriptor *descriptor, AdrenoFuncti
     key.meshed = descriptor.objectFunction != nil;
     setThreads(key, descriptor.requiredThreadsPerMeshThreadgroup);
     if (fragment) std::ranges::copy(fragment->_compiled.varyings, key.varyings);
+    return key;
+}
+
+shader::CompileKey tileKey(MTLTileRenderPipelineDescriptor *descriptor) {
+    shader::CompileKey key = {
+        .stage = shader::Stage::Compute,
+        .samples = uint8_t(std::max<NSUInteger>(descriptor.rasterSampleCount, 1)),
+        .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
+    };
+    setThreads(key, descriptor.requiredThreadsPerThreadgroup);
+    for (unsigned i = 0; i < 8; i++) {
+        const MTLPixelFormat color = descriptor.colorAttachments[i].pixelFormat;
+        if (color == MTLPixelFormatBGR10_XR) key.colorCodes |= unsigned(shader::ColorCode::Coded) << 2 * i;
+        if (format::twin(color) < color) key.srgbColors |= 1 << i;          // of the two, Metal counts sRGB last
+    }
     return key;
 }
 
@@ -148,6 +163,17 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
     return [super newComputePipelineStateWithDescriptorInternal:linkedFromSource(descriptor) options:options pipelineCache:cache
                                        destinationBinaryArchive:archive reflection:reflection error:error compilerTask:compilerTask
                                               completionHandler:handler];
+}
+
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptorInternal:(MTLTileRenderPipelineDescriptor *)descriptor
+                                                                                 options:(NSUInteger)options
+                                                                              reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                                destinationBinaryArchive:(nullable id<MTLBinaryArchive>)archive
+                                                                                   error:(NSError **)error
+                                                                            compilerTask:(nullable id)compilerTask
+                                                                       completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    return [super newRenderPipelineStateWithTileDescriptorInternal:linkedFromSource(descriptor) options:options reflection:reflection
+                                          destinationBinaryArchive:archive error:error compilerTask:compilerTask completionHandler:handler];
 }
 
 // Metal leaves out what a cache had, also when an archive is to be filled. The archive then lacks the reflection of a function that was
@@ -239,6 +265,14 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 }
 - (void)freeMeshFunctionKey:(void *)key meshKeySize:(NSUInteger)size { free(key); }
 
+- (void *)tileFunctionKeyWithTilePipelineDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                            options:(NSUInteger)options
+                                            keySize:(NSUInteger *)size {
+    NSData *libraries = dynamicLibraries(descriptor.tileFunction, descriptor.linkedFunctions, descriptor.preloadedLibraries);
+    return copyKey(tileKey(descriptor), libraries, size);
+}
+- (void)freeTileFunctionKey:(void *)key keySize:(NSUInteger)size { free(key); }
+
 - (void *)computeFunctionKeyWithComputePipelineDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                   options:(NSUInteger)options
                                                   keySize:(NSUInteger *)size {
@@ -259,6 +293,11 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 - (MTLFunctionVariant *)newMeshVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
     return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
 }
+- (MTLFunctionVariant *)newTileVariantWithCompilerOutput:(dispatch_data_t)output
+                                pipelineStatisticsOutput:(dispatch_data_t)statistics
+                                            functionType:(MTLFunctionType)type {
+    return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
+}
 - (MTLFunctionVariant *)newComputeVariantWithCompilerOutput:(dispatch_data_t)output pipelineStatisticsOutput:(dispatch_data_t)statistics {
     return [[AdrenoFunctionVariant alloc] initWithCompilerOutput:output];
 }
@@ -275,6 +314,11 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               fragmentVariant:(AdrenoFunctionVariant *)fragment
                                                  errorMessage:(NSString *__autoreleasing *)message {
     return [[AdrenoRenderPipeline alloc] initWithDevice:self descriptor:descriptor object:object vertex:mesh fragment:fragment error:message];
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                                      tileVariant:(AdrenoFunctionVariant *)tile
+                                                     errorMessage:(NSString *__autoreleasing *)message {
+    return [[AdrenoRenderPipeline alloc] initWithDevice:self tileDescriptor:descriptor tile:tile error:message];
 }
 - (id<MTLComputePipelineState>)newComputePipelineWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
                                                         variant:(AdrenoFunctionVariant *)kernel
@@ -330,6 +374,26 @@ static void (^completionOf(MTLMeshRenderPipelineDescriptor *descriptor))(id<MTLR
         complete(state);
         handler(state, error);
     }];
+}
+
+@end
+
+@interface AdrenoDevice (TilePipelines)
+@end
+
+// The base class refuses these.
+@implementation AdrenoDevice (TilePipelines)
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                                               options:(MTLPipelineOption)options
+                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
+                                                                 error:(NSError **)error {
+    return [self.compiler newRenderPipelineStateWithTileDescriptor:descriptor options:options reflection:reflection error:error completionHandler:nil];
+}
+- (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+                                         options:(MTLPipelineOption)options
+                               completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    [self.compiler newRenderPipelineStateWithTileDescriptor:descriptor options:options reflection:nil error:nil completionHandler:handler];
 }
 
 @end

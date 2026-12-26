@@ -52,20 +52,18 @@
     _draws->drawMeshThreads(threads, object, mesh);
 }
 - (void)setObjectThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
-    MeshStage &object = _draws->meshStages().object;
+    KernelStage &object = _draws->meshStages().object;
     object.threadgroupBytes[index] = uint32_t(length);
     object.bound.rewrite();
 }
+- (void)dispatchThreadsPerTile:(MTLSize)threads { _draws->dispatchThreadsPerTile(threads); }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
 
 - (BOOL)isMemorylessRender { return NO; }
-- (NSUInteger)tileWidth { return 0; }
-- (NSUInteger)tileHeight { return 0; }
+- (NSUInteger)tileWidth { return _pass->tile().width; }
+- (NSUInteger)tileHeight { return _pass->tile().height; }
 
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages)
-
-// Tile functions.
-REFUSED(dispatchThreadsPerTile:(MTLSize)threads)
 REFUSED(setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index)

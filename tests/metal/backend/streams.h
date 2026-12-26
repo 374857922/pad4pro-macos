@@ -128,6 +128,9 @@ private:
         case CP_REG_TEST:
             if (p[0] & A6XX_CP_REG_TEST_0_PRED_UPDATE) off = (off & ~p[1]) | (p[1] & ~p[2]);
             break;
+        case CP_MEM_WRITE:
+            memcpy(const_cast<uint32_t *>(words(address(0), p.size() - 2)), &p[2], 4 * (p.size() - 2));
+            break;
         case CP_CONTEXT_REG_BUNCH:
             for (size_t i = 0; i + 1 < p.size(); i += 2)
                 registers[p[i]] = p[i + 1];

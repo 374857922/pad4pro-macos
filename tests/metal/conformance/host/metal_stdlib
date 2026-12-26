@@ -125,7 +125,7 @@ bool quad_any(bool);
 bool quad_all(bool);
 
 enum memory_order { memory_order_relaxed };
-enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture };
+enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture, mem_threadgroup_imageblock };
 void threadgroup_barrier(mem_flags);
 void simdgroup_barrier(mem_flags);
 template <class T> struct atomic { T value; };
@@ -303,6 +303,8 @@ struct mesh_grid_properties { void set_threadgroups_per_grid(uint3); };
 
 struct imageblock_layout_implicit {};
 template <class T, class Layout> struct imageblock {
+    ushort get_width() const;
+    ushort get_height() const;
     T read(ushort2) const;
     void write(T, ushort2);
 };

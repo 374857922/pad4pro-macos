@@ -26,7 +26,7 @@ constexpr Synchronization synchronization[UnitCount] = {
 
 Units unitsOf(MTLRenderStages stages) {
     return (stages & MTLRenderStageVertex ? bit(UnitVertex) : 0) | (stages & MTLRenderStageFragment ? bit(UnitFragment) : 0) |
-           (stages & stagesOfMeshes ? bit(UnitCompute) : 0);
+           (stages & (stagesOfMeshes | MTLRenderStageTile) ? bit(UnitCompute) : 0);
 }
 
 Units everyUnitOf(MTLStages stages) {
