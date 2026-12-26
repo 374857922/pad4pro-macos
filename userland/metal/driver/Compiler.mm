@@ -146,16 +146,6 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
                                               completionHandler:handler];
 }
 
-// A dynamic library is linked from its source too, so there is nothing to compile it to. A file then holds the AIR alone, and Metal
-// makes a library of that when it reads the file.
-- (void)compileDynamicLibraryWithDescriptor:(id)descriptor
-                  computePipelineDescriptor:(nullable MTLComputePipelineDescriptor *)compute
-                               compilerTask:(nullable id)compilerTask
-                          completionHandler:(void (^)(const MTLBinaryRequestReply *_Nullable, NSError *_Nullable))handler {
-    const MTLBinaryRequestReply reply = {.binary = dispatch_data_empty};
-    handler(&reply, nil);
-}
-
 @end
 
 @implementation AdrenoDevice (Compiler)

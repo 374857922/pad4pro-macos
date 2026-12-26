@@ -110,6 +110,7 @@ typedef struct {
                                                                        error:(NSError **)error;
 - (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor
                                completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler;
+- (BOOL)validateDynamicLibraryURL:(NSURL *)url error:(NSError **)error;
 @end
 
 // The class the system instantiates for a graphics accelerator, in IOGPU.framework.
@@ -268,16 +269,19 @@ typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
 @end
 
 @interface _MTLDynamicLibrary : NSObject <MTLDynamicLibrary>
-- (nullable dispatch_data_t)airData;                   // its AIR, a file of its own
+// With the driver's compiled form of the library, BINARY.
+- (nullable instancetype)initWithLibrary:(id<MTLLibrary>)library
+                              binaryData:(dispatch_data_t)binary
+                                  device:(id<MTLDevice>)device
+                                   error:(NSError **)error;
+- (nullable instancetype)initWithURL:(NSURL *)url device:(id<MTLDevice>)device options:(NSUInteger)options error:(NSError **)error;
+- (nullable dispatch_data_t)airData NS_RETURNS_RETAINED;                                      // its AIR, a file of its own
+- (BOOL)serializeToURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error;
 @end
 
-// All that is read of an answer to compileDynamicLibrary.
-typedef struct {
-    const void *_Nullable others[3];
-    __unsafe_unretained dispatch_data_t binary;
-    const void *_Nullable more[9];
-    const void *_Nullable debugData;
-} MTLBinaryRequestReply;
+@interface MTLDynamicLibraryDescriptorSPI : NSObject
+@property (nonatomic, readonly) id<MTLLibrary> library;
+@end
 
 @interface MTLCompiler : NSObject
 - (nullable instancetype)initWithTargetData:(dispatch_data_t)targetData

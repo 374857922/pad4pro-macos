@@ -39,6 +39,8 @@ OBJECTS = {
     'AdrenoRenderPipeline': ('_MTLRenderPipelineState', 'MTLRenderPipelineStateSPI'),
     'AdrenoComputePipeline': ('_MTLComputePipelineState', 'MTLComputePipelineStateSPI'),
     'AdrenoFunctionHandle': ('_MTLFunctionHandle', 'MTLFunctionHandleSPI'),
+    # Metal's own class has not all of the SPI either.
+    'AdrenoDynamicLibrary': ('_MTLDynamicLibrary', 'MTLDynamicLibrary'),
     'AdrenoFunctionTable': ('_MTLResource', 'MTLVisibleFunctionTableSPI MTLIntersectionFunctionTableSPI'),
     'AdrenoArgumentEncoder': ('_MTLIndirectArgumentEncoder', 'MTLArgumentEncoder'),
     'AdrenoEvent': ('_MTLObjectWithLabel', 'MTLSharedEventSPI'),
