@@ -737,6 +737,68 @@ store ptr addrspace(8) %whole, ptr %k1
         self.assertEqual((20, 0, 0, 10), struct.unpack('<4I', out.bytes()))
 
 
+class EndlessLoops(unittest.TestCase):
+    """Loops without a way out, which a function may have for a case that its program never asks for."""
+
+    def test_a_function_that_never_returns(self):
+        lab.compile(air.assemble(air.kernel("""br label %again
+again:
+store volatile i32 1, ptr addrspace(1) %b0, align 4
+br label %again
+after:
+%r0 = add i32 0, 0""", [], ['i32'])), lab.COMPUTE)
+
+    def test_a_loop_that_some_threads_never_leave(self):
+        """What is written before the loop and read in it keeps its registers. The lab checks them while it compiles."""
+        def sample(name, texture, place, offset='i1 false, <2 x i32> zeroinitializer'):
+            return f"""%s{name} = call {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1) {texture}, ptr addrspace(2) null, <2 x float> {place}, {offset}, i1 false, float 0.0, i32 0)
+%{name} = extractvalue {{ <4 x float>, i8 }} %s{name}, 0"""
+
+        def write(place, color):
+            return f'call void @air.write_texture_2d.v4f32(ptr addrspace(1) %target, <2 x i32> {place}, <4 x float> {color})'
+        lab.compile(air.assemble(f"""declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>)
+declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, i32)
+define void @test(ptr addrspace(1) %source, ptr addrspace(1) %target, i16 %thread, i16 %group) {{
+entry:
+%product = mul i16 %group, %thread
+%column = zext i16 %product to i32
+%top = insertelement <2 x i32> zeroinitializer, i32 %column, i64 0
+%stays = icmp eq i16 %thread, 0
+{write('%top', 'zeroinitializer')}
+br i1 %stays, label %again, label %after
+again:
+%from = phi <2 x float> [ <float 1.0, float 1.0>, %again ], [ zeroinitializer, %entry ]
+%place = phi <2 x i32> [ %below, %again ], [ %top, %entry ]
+{sample('a', 'null', 'zeroinitializer')}
+{sample('b', 'null', '%from')}
+{sample('c', '%source', 'zeroinitializer')}
+{sample('d', 'null', 'zeroinitializer', 'i1 true, <2 x i32> <i32 1, i32 1>')}
+%minus_b = fsub <4 x float> zeroinitializer, %b
+%a_minus_c = fsub <4 x float> %a, %c
+%minus_d = fsub <4 x float> zeroinitializer, %d
+{write('%place', '<float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000>')}
+%row = extractelement <2 x i32> %place, i64 1
+%row1 = add i32 %row, 1
+%place1 = insertelement <2 x i32> %top, i32 %row1, i64 1
+{write('%place1', '%minus_b')}
+{write('<i32 1, i32 1>', '%a_minus_c')}
+{write('zeroinitializer', '%minus_d')}
+%row4 = add i32 %row, 4
+%below = insertelement <2 x i32> %top, i32 %row4, i64 1
+br label %again
+after:
+ret void
+}}
+!air.kernel = !{{!0}}
+!0 = !{{ptr @test, !{{}}, !1}}
+!1 = !{{!2, !3, !4, !5}}
+!2 = !{{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample"}}
+!3 = !{{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.write"}}
+!4 = !{{i32 2, !"air.thread_index_in_threadgroup"}}
+!5 = !{{i32 3, !"air.threadgroup_position_in_grid"}}
+"""), lab.COMPUTE)
+
+
 class Threads(unittest.TestCase):
     def test_the_threadgroups_at_the_edge_are_smaller(self):
         """7 by 3 threads by 4 by 2, of which the software driver runs those beyond the grid too."""

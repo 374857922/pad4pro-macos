@@ -644,3 +644,33 @@ kernel void alone(device uint4 *in [[buffer(0)]], device uint4 *out [[buffer(1)]
     id<MTLComputePipelineState> asked = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:nil];
     expect(asked.maxTotalThreadsPerThreadgroup == 1024, @"asked for 1024 threads, the pipeline allows %lu", asked.maxTotalThreadsPerThreadgroup);
 }
+
+CASE("compute.endless-loops") {
+    id<MTLLibrary> functions = library(@R"metal(
+kernel void run(device const uint *in [[buffer(0)]], device uint *out [[buffer(1)]], device atomic_uint *rounds [[buffer(2)]],
+                uint at [[thread_position_in_grid]]) {
+    uint value = in[at] * 3 + at, other = value ^ in[at + 1];
+    if (in[at] == 0)
+        for (uint i = value;; i += other) atomic_fetch_add_explicit(&rounds[i % 64], value + i, memory_order_relaxed);
+    out[at] = value * 7 + other;
+}
+kernel void forever(device atomic_uint *rounds [[buffer(0)]]) {
+    for (;;) atomic_fetch_add_explicit(rounds, 1, memory_order_relaxed);
+}
+)metal");
+    // Only to be made: nothing could wait for it.
+    kernel(functions, @"forever");
+
+    std::vector<uint32_t> values = numbers(1001, 1);
+    id<MTLBuffer> in = buffer(values), out = buffer(1000 * 4), rounds = buffer(64 * 4);
+    dispatch(kernel(functions, @"run"), MTLSizeMake(1000, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:in offset:0 atIndex:0];
+        [encoder setBuffer:out offset:0 atIndex:1];
+        [encoder setBuffer:rounds offset:0 atIndex:2];
+    });
+    expectWords(@"threads that leave the loop out", out, 1000, ^uint32_t(uint32_t i) {
+        const uint32_t value = (i + 1) * 3 + i;
+        return value * 7 + (value ^ (i + 2));
+    });
+    expectWords(@"rounds", rounds, 64, ^uint32_t(uint32_t) { return 0; });
+}
