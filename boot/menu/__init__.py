@@ -11,9 +11,11 @@ from .config import (
     MacosEntry,
     debug_channel,
     generate_unixnu_toml,
+    installer_directory,
     parse_unixnu_toml,
     set_debug_channel,
     set_default_system,
+    set_installer,
 )
 
 __all__ = [
@@ -26,7 +28,9 @@ __all__ = [
     "MacosEntry",
     "debug_channel",
     "generate_unixnu_toml",
+    "installer_directory",
     "parse_unixnu_toml",
     "set_debug_channel",
     "set_default_system",
+    "set_installer",
 ]

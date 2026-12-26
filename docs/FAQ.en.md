@@ -174,6 +174,12 @@ The mapping expires when the system restarts or the keyboard service is removed.
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## How do I go on using the keyboard cover off the tablet
+
+Log in and attach the cover. A few seconds later macOS shows "Connection Request from: OnePlus Pad 2 Pro Keyboard"; click Connect. From then on the cover types and points over Bluetooth when it is taken off, and returns to its contacts when it is attached.
+
+If the request does not show up, or you clicked Cancel, take the cover off and attach it again. To stop using it this way, forget the device in System Settings › Bluetooth.
+
 ## What if the stylus does not write
 
 A stylus sends nothing to the screen until it gets a command from the tablet over Bluetooth. ErhaiPen, an application that runs once you log in, does this:

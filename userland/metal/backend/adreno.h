@@ -125,4 +125,12 @@ bool waitAny(Device *, std::span<const EventPoint>);   // sleeps at once, until 
 uint64_t hostTime(const Device *, uint64_t timestamp);                  // of what vkCmdWriteTimestamp2 wrote, as mach_absolute_time
 bool lost(const Device *);
 
+// ---- windows of OpenGL, which the window server's library opens in this process: GpuWindow in gpu_abi.h
+
+struct Window { uint32_t id, mode, width, height; };
+bool findWindow(Device *, uint32_t id, Window *);
+// HELD becomes the image INDEX, 0 or 1, that the window has: SURFACE unless that is zero. False when the window is gone or has another
+// size than WINDOW says.
+bool windowImage(Device *, const Window &window, uint32_t index, uint32_t surfaceID, uint32_t *held);
+
 }  // namespace adreno

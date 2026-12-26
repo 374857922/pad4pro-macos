@@ -189,6 +189,15 @@ static inline int nt36536_recovery_report(const uint8_t *report)
     return 1;
 }
 
+/* The stock driver's nvt_wdt_fw_recovery: the firmware's watchdog ran out, and it says so until it is loaded again. */
+#define NT36536_WATCHDOG_REPORTS 4
+static inline int nt36536_watchdog_report(const uint8_t *report)
+{
+    for (unsigned i = 0; i < 6; ++i)
+        if (report[i] != 0xfd && report[i] != 0xfe) return 0;
+    return 1;
+}
+
 /* nt36536.c nvt_report_checksum over the touch half. */
 static inline int nt36536_touch_checksum_ok(const uint8_t *report)
 {

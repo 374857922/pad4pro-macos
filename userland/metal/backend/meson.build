@@ -14,6 +14,7 @@ tu_link_with += static_library(
     'record.cc',
     'shader.cc',
     'tu_knl_darwin.cc',
+    'windows.cc',
   ),
   tu_drirc[1], tu_entrypoints[0], tu_tracepoints[1], freedreno_xml_header_files,
   include_directories : [libtu_includes, include_directories('../..')],

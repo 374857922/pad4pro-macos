@@ -270,6 +270,8 @@ class Server(tablet.Events):
         probe = self.probe
         battery, charging = probe.power()
         layout = probe.installed_layout()
+        if layout and self.stopped:
+            layout = self.stopped.get("layout") or layout
         systems = list(LAYOUT_SYSTEMS[layout]) if layout else ['android'] + (
             ['linux'] if probe.existing == 'linux' else [])
         version = (self.esp.get('version') or {}).get('version') if layout else None
@@ -282,7 +284,7 @@ class Server(tablet.Events):
                       charging=charging, unlocked=probe.fb.variable('unlocked') == 'yes', systems=systems)
         return dict(screen='welcome', device=device, version=self.release.get('version'),
                     macos=self.release.get('macos'),
-                    installed=dict(version=version, layout=layout) if layout else None, modes=modes,
+                    installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None,
                     can_ota=bool('update' in modes and version and len(systems) <= 2 and 'state' not in self.esp

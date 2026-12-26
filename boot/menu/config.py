@@ -3,7 +3,7 @@
 """Generate and update EFI/UniXNU/unixnu.toml from installed operating systems."""
 import argparse
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import runpy
 import sys
@@ -314,6 +314,33 @@ def set_debug_channel(text: str, on: bool) -> str:
         entry.pop("args", None)
     if tomllib.loads(updated) != doc:
         raise ValueError("Could not change the macOS entry's args in place in unixnu.toml")
+    return updated
+
+
+INSTALLER_FILES = dict(path="Image", initrd="initramfs.img", dtb="erhai.dtb", args_file="cmdline")
+
+
+def installer_directory(text: str) -> str | None:
+    """The ESP directory of the installer environment that unixnu.toml's "Install and update" starts, or None."""
+    entry = next((e for e in tomllib.loads(text).get("entry", []) if e.get("id") == "installer"), None)
+    return entry and str(PurePosixPath(entry["path"]).parent).lstrip("/")
+
+
+def set_installer(text: str, directory: str) -> str:
+    """unixnu.toml with "Install and update", added when it has none, starting the environment in DIRECTORY on the ESP."""
+    files = {key: f"/{directory}/{name}" for key, name in INSTALLER_FILES.items()}
+    if installer_directory(text) is None:
+        updated = text + '\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\n' + "".join(
+            f"{key} = {_toml_quote(path, key)}\n" for key, path in files.items())
+    else:
+        blocks = re.split(r"^(?=[ \t]*\[)", text, flags=re.M)
+        at = next(i for i, block in enumerate(blocks) if re.search(r"""^\s*id\s*=\s*["']installer["']""", block, re.M))
+        for key, path in files.items():
+            blocks[at] = re.sub(rf"^(\s*{key}\s*=\s*).*$", lambda match: match[1] + _toml_quote(path, key), blocks[at], flags=re.M)
+        updated = "".join(blocks)
+    entry = next(e for e in tomllib.loads(updated)["entry"] if e["id"] == "installer")
+    if {key: entry.get(key) for key in files} != files:
+        raise ValueError("Could not change the installer entry in place in unixnu.toml")
     return updated
 
 

@@ -24,16 +24,12 @@ struct Adreno830Level {             /* one GPU frequency (ascending; GMU level 0
 static_assert(sizeof(Adreno830Level)==16 && offsetof(Adreno830Level,acd)==12,
               "the generated Sm8750GpuLevel tables are handed over as they are");
 struct Adreno830Firmware {const uint8_t *bytes;uint64_t length;uint8_t sha256[32];};   /* length: embedded; sha256: pinned */
-/* LLCC v6 windows of the runtime DT cache-controller@24800000 (ARCHITECTURE 3.2 B, 4.15), in reg-names order. */
-enum Adreno830Llcc : unsigned {Adreno830Llcc0,Adreno830Llcc1,Adreno830Llcc2,Adreno830Llcc3,Adreno830LlccBroadcastOr,
-                               Adreno830LlccBroadcastAnd,Adreno830LlccWindows};
-
 /* Boot-argument knobs (ARCHITECTURE 3.6), in this order. Adreno830ParseKnobs sets bit (1 << index) of Adreno830Board::flags
  * for every knob given on the command line, so a stage can tell a default from an explicit value (perf, ddr). */
 enum Adreno830Knob : uint32_t {
     Adreno830KnobStop,Adreno830KnobStatus,Adreno830KnobAsync,Adreno830KnobRails,Adreno830KnobDdrBoot,Adreno830KnobDdrFloor,
     Adreno830KnobActlr,Adreno830KnobDcvs,Adreno830KnobDcvsMin,Adreno830KnobPerf,
-    Adreno830KnobLlcc,Adreno830KnobSpeedbin,Adreno830KnobAcd,Adreno830KnobHfi,Adreno830KnobDiag,Adreno830KnobQmp,
+    Adreno830KnobSpeedbin,Adreno830KnobAcd,Adreno830KnobHfi,Adreno830KnobDiag,Adreno830KnobQmp,
     /* M13 single-variable switches the design leaves unnamed (IMPLEMENTATION_PLAN M13 c, e, f; ARCHITECTURE 4.4.2, 4.17):
      * all default to the design's P0 (no slumber, no IFPC, no CX_AHB timeout detection). */
     Adreno830KnobSlumber,Adreno830KnobIfpc,Adreno830KnobAhbTimeout,
@@ -61,7 +57,6 @@ struct Adreno830Board {
     uint32_t magic,version;
     Adreno830Window gpu,rscc,cx_dbgc,cx_misc,gmu,gmu_ao,gpucc,gcc,smmu,cmd_db,smem,zap,qfprom,rsc_drv2,
                     aoss_msgram,ipcc,tsens_tm;           /* the last three are optional: the M3 QMP step, M11 thermal */
-    Adreno830Window llcc[Adreno830LlccWindows];      /* optional (M11): zero windows leave the LLCC slices untouched */
     uint32_t chip_id,soc_id;                          /* 0x44050001, 618 */
     uint32_t irq_gpu,irq_cx_host,irq_hfi,irq_gmu;    /* 332, 112, 336, 337 */
     uint32_t irq_smmu_global,irq_smmu_cb[4];         /* 706, 710..713 */
@@ -82,7 +77,7 @@ struct Adreno830Board {
     Adreno830Firmware gmu_fw,sqe_fw,aqe_fw,zap_fw;
     uint32_t flags;                                  /* Adreno830Knob bits: boot arguments given */
     struct Adreno830Knobs {uint32_t stop,status,async,rails,ddr_boot,ddr_floor,actlr,
-                           dcvs,dcvs_min_mhz,perf,llcc,speedbin,acd,hfi,diag,
+                           dcvs,dcvs_min_mhz,perf,speedbin,acd,hfi,diag,
                            qmp,
                            slumber,ifpc,ahbto,          /* slumber 0 off, 1 P1 full, 2 P1 keeping CX; ifpc 0/1 (P2); ahbto 0/1 */
                            hwsched,                     /* 0 (reserved) */
@@ -105,7 +100,6 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
     {"pagani-gpu-dcvs",&Adreno830Board::Adreno830Knobs::dcvs},
     {"pagani-gpu-dcvs-min",&Adreno830Board::Adreno830Knobs::dcvs_min_mhz},
     {"pagani-gpu-perf",&Adreno830Board::Adreno830Knobs::perf},
-    {"pagani-gpu-llcc",&Adreno830Board::Adreno830Knobs::llcc},
     {"pagani-gpu-speedbin",&Adreno830Board::Adreno830Knobs::speedbin},
     {"pagani-gpu-acd",&Adreno830Board::Adreno830Knobs::acd},
     {"pagani-gpu-hfi",&Adreno830Board::Adreno830Knobs::hfi},

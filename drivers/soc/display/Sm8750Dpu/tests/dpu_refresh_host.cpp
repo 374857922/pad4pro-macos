@@ -168,6 +168,22 @@ static void testModes()
   CHECK(timing::change(deaf, kCtl, kModes[0], kModes[1]) && !deaf.regs[dsiReg(0, kDsiTimingDb)]);
 }
 
+static void testStill()
+{
+  for (const Mode &m : kModes) {
+    Lit p(0.3);
+    if (&m != kModes) CHECK(!timing::change(p, kCtl, kModes[0], m));
+    p.live[intfReg(1, kIntfAvrVtotal)] = p.live[intfReg(2, kIntfAvrVtotal)] = 0;
+    CHECK(timing::prepareStill(p, kCtl, m) && !p.flush);
+    for (unsigned i = 1; i <= 2; ++i) CHECK(p.live[intfReg(i, kIntfAvrVtotal)] * kPixelNs * timing::kStillHz > 0.99e9 &&
+                                            p.live[intfReg(i, kIntfAvrVtotal)] * kPixelNs * timing::kStillHz < 1.01e9);
+    CHECK((p.regs[dsiReg(0, kDsiVidCfg0)] & p.regs[dsiReg(1, kDsiVidCfg0)]) == kDsiVidAvr);
+  }
+  Lit deaf(0);
+  deaf.deaf = true;
+  CHECK(!timing::prepareStill(deaf, kCtl, kModes[0]));
+}
+
 static void testGuard()
 {
   // The INTF timing words a porch switch wrote: refused on both INTFs, with or without the panel slice's CTL.
@@ -277,6 +293,7 @@ static void testArgs()
 int main()
 {
   testModes();
+  testStill();
   testGuard();
   testArgs();
   std::printf(failures ? "Sm8750Dpu refresh host tests: %d failures\n" : "Sm8750Dpu refresh host tests: all passed\n", failures);

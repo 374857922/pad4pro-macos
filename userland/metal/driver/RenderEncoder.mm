@@ -97,6 +97,7 @@ VkIndexType indexType(MTLIndexType type) { return type == MTLIndexTypeUInt16 ? V
     [self setCullMode:MTLCullModeNone];
     [self setFrontFacingWinding:MTLWindingClockwise];
     [self setTriangleFillMode:MTLTriangleFillModeFill];
+    [self setLineWidth:1];
     [self setDepthClipMode:MTLDepthClipModeClip];
     [self setDepthBias:0 slopeScale:0 clamp:0];
     [self setDepthTestMinBound:0 maxBound:1];
@@ -219,9 +220,7 @@ VkIndexType indexType(MTLIndexType type) { return type == MTLIndexTypeUInt16 ? V
     vkCmdSetStencilReference(_commands, VK_STENCIL_FACE_FRONT_BIT, front);
     vkCmdSetStencilReference(_commands, VK_STENCIL_FACE_BACK_BIT, back);
 }
-- (void)setLineWidth:(float)width {
-    if (width != 1) [self refuse:_cmd];
-}
+- (void)setLineWidth:(float)width { vkCmdSetLineWidth(_commands, std::clamp(width, 1.f, _device.limits->maxLineWidth)); }
 - (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)mappings {
     if (count != 1 || (mappings && (mappings->viewportArrayIndexOffset || mappings->renderTargetArrayIndexOffset))) [self refuse:_cmd];
 }

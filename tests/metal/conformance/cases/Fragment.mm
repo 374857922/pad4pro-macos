@@ -2,6 +2,7 @@
 // What a fragment function is given and what becomes of its results.
 #import "../Gpu.h"
 #include "../expect/Raster.h"
+#include <limits>
 
 using expect::centre;
 using expect::Triangle;
@@ -38,6 +39,83 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.perspective, in.screen
         double inverse = interpolate(triangle, even, {1 / w[0], 1 / w[1], 1 / w[2]}, p);
         return {float(interpolate(triangle, w, value, p)), float(interpolate(triangle, even, value, p)), 10, float(inverse)};
     }, 0.01f);
+}
+
+// Metal rounds the largest number to an infinite half. This GPU cuts it off as it interpolates, and to round costs an instruction for every
+// half component of every shader.
+constexpr float mostHalf = 65504;
+
+CASE("fragment.infinite-varyings") {
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float positive;
+    float negative;
+    half narrowed;
+};
+vertex Out v(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]]) {
+    float4 corner = corners[id];
+    Out out;
+    out.position = place(corner.xy, 64, 0.5, corner.z);
+    out.positive = as_type<float>(0x7F800000u);
+    out.negative = as_type<float>(0xFF800000u);
+    out.narrowed = as_type<half>(ushort(0x7C00));
+    return out;
+}
+fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative, float(in.narrowed), 1); }
+)metal");
+    Triangle triangle = {{{2, 3}, {60, 10}, {20, 62}}};
+    std::vector<Color> corners;
+    for (size_t i = 0; i < 3; i++) corners.push_back({float(triangle[i].x), float(triangle[i].y), 1, 0});
+    id<MTLBuffer> vertices = buffer(corners);
+    id<MTLTexture> image = target(64, 64);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setVertexBuffer:vertices offset:0 atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    const float most = std::numeric_limits<float>::max();
+    expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
+        if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
+        return {most, -most, mostHalf, 1};
+    });
+}
+
+CASE("fragment.infinite-varyings-perspective") {
+    id<MTLRenderPipelineState> state = pipeline(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float positive;
+    float negative;
+    half narrowed;
+};
+vertex Out v(uint id [[vertex_id]], constant float4 *corners [[buffer(0)]]) {
+    float4 corner = corners[id];
+    Out out;
+    out.position = place(corner.xy, 64, 0.5, corner.z);
+    out.positive = as_type<float>(0x7F800000u);
+    out.negative = as_type<float>(0xFF800000u);
+    out.narrowed = as_type<half>(ushort(0x7C00));
+    return out;
+}
+fragment float4 f(Out in [[stage_in]]) { return float4(in.positive, in.negative, float(in.narrowed), 1); }
+)metal");
+    Triangle triangle = {{{2, 3}, {60, 10}, {20, 62}}};
+    std::array<double, 3> w = {1, 4, 2};
+    std::vector<Color> corners;
+    for (size_t i = 0; i < 3; i++) corners.push_back({float(triangle[i].x), float(triangle[i].y), float(w[i]), 0});
+    id<MTLBuffer> vertices = buffer(corners);
+    id<MTLTexture> image = target(64, 64);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setVertexBuffer:vertices offset:0 atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    });
+    const float most = std::numeric_limits<float>::max();
+    expectPixels(image, @"positive, negative, half", ^Color(int x, int y) {
+        if (!covers(triangle, centre(x, y))) return {0, 0, 0, 0};
+        return {most, -most, mostHalf, 1};
+    });
 }
 
 CASE("fragment.position-and-derivatives") {
@@ -140,23 +218,25 @@ fragment float4 f() { return 1; }
 CASE("fragment.primitive-id-and-barycentrics") {
     if (!device.supportsShaderBarycentricCoordinates) refused(@"supportsShaderBarycentricCoordinates is NO");
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
-vertex float4 v(uint id [[vertex_id]], constant float2 *points [[buffer(0)]]) { return place(points[id], 64); }
+vertex float4 v(uint id [[vertex_id]], constant float2 *points [[buffer(0)]]) { return place(points[id], 96); }
 fragment float4 f(float3 weights [[barycentric_coord]], uint primitive [[primitive_id]]) { return float4(weights, primitive); }
 )metal");
-    Triangle triangles[] = {{{{0, 0}, {30, 0}, {0, 60}}}, {{{34, 60}, {60, 4}, {62, 62}}}};
+    // Both windings, and the first vertex in each place the rasterizer may start from.
+    Triangle triangles[] = {{{{0, 0}, {30, 0}, {0, 30}}}, {{{34, 30}, {60, 2}, {62, 31}}}, {{{79, 1}, {94, 30}, {65, 20}}},
+                            {{{0, 32}, {0, 62}, {30, 32}}}, {{{60, 34}, {34, 62}, {62, 63}}}, {{{65, 52}, {79, 33}, {94, 62}}}};
     std::vector<Float2> points;
     for (const Triangle &triangle : triangles)
         for (expect::Position point : triangle) points.push_back({float(point.x), float(point.y)});
     id<MTLBuffer> vertices = buffer(points);
-    id<MTLTexture> image = target(64, 64);
+    id<MTLTexture> image = target(96, 96);
     render(passTo(image, MTLClearColorMake(9, 9, 9, 9)), ^(id<MTLRenderCommandEncoder> encoder) {
         [encoder setRenderPipelineState:state];
         [encoder setVertexBuffer:vertices offset:0 atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:18];
     });
     const Triangle *drawn = triangles;
     expectPixels(image, @"weights and primitive", ^Color(int x, int y) {
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 6; i++) {
             if (!covers(drawn[i], centre(x, y))) continue;
             std::array<double, 3> weight = weights(drawn[i], centre(x, y));
             return {float(weight[0]), float(weight[1]), float(weight[2]), float(i)};

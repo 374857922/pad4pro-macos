@@ -3,6 +3,7 @@
 #import "ArgumentBuffer.h"
 #import "Buffer.h"
 #import "Events.h"
+#import "GLDrawable.h"
 #import "Heap.h"
 #import "IndirectCommands.h"
 #import "Queue.h"
@@ -60,7 +61,8 @@ void startThread(const char *name, std::function<void()> run) {
 }
 
 @implementation AdrenoDevice {
-    MTLCompiler *_compiler;
+    MTLCompiler *_compiler, *_openGLCompiler;
+    std::once_flag _openGL;
     io_service_t _accelerator;
     id _acceleratorService;
     __weak id _wrapper;
@@ -82,7 +84,7 @@ void startThread(const char *name, std::function<void()> run) {
 
 - (instancetype)initWithAccelerator:(io_service_t)accelerator {
     if (!(self = [super init]) || !(_gpu = adreno::open(accelerator)) || !(_queue = adreno::makeQueue(_gpu))) return nil;
-    if (!(_compiler = [self newCompiler])) return nil;
+    if (!(_compiler = [self newCompilerWithFlags:shader::serviceFlags])) return nil;
     _surfaces = [NSMapTable strongToWeakObjectsMapTable];
     _queues = [NSHashTable weakObjectsHashTable];
     _noMemory = [AdrenoMemory noneYetOn:self];
@@ -296,6 +298,26 @@ void startThread(const char *name, std::function<void()> run) {
 }
 - (id<MTLArgumentEncoder>)newIndirectArgumentEncoderWithLayout:(_MTLIndirectArgumentBufferLayout *)layout {
     return [[AdrenoArgumentEncoder alloc] initWithDevice:self layout:(AdrenoArgumentLayout *)layout];
+}
+
+// ---- OpenGL
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                           options:(MTLPipelineOption)options
+                                                        reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
+                                                             error:(NSError **)error {
+    if (!descriptor.openGLModeEnabled) return [super newRenderPipelineStateWithDescriptor:descriptor options:options reflection:reflection error:error];
+    std::call_once(_openGL, [self] { self->_openGLCompiler = [self newCompilerWithFlags:shader::openGLServiceFlags]; });
+    return [_openGLCompiler newRenderPipelineStateWithDescriptor:descriptor options:options reflection:reflection error:error completionHandler:nil];
+}
+- (id)newGLDrawable { return [[AdrenoGLDrawable alloc] initWithDevice:self]; }
+- (int)getSurfaceMode:(uint64_t *)mode width:(uint32_t *)width height:(uint32_t *)height forId:(uint32_t)window {
+    adreno::Window found;
+    if (!adreno::findWindow(_gpu, window, &found)) return kIOReturnNotFound;
+    *mode = found.mode;
+    *width = found.width;
+    *height = found.height;
+    return 0;
 }
 
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor { return {}; }

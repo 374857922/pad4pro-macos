@@ -132,6 +132,7 @@ set-next-boot)
         android) val='\001'; inv='\376'; want='Af4=' ;;
         macos)   val='\002'; inv='\375'; want='Av0=' ;;
         linux)   val='\003'; inv='\374'; want='A/w=' ;;
+        menu)    val='\004'; inv='\373'; want='BPs=' ;;
         *) echo "Unknown next-boot target: ${2:-}" >&2; exit 1 ;;
     esac
     nv=$(sdam_nvmem) || { echo 'PMIC SDAM2 nvmem not found' >&2; exit 1; }

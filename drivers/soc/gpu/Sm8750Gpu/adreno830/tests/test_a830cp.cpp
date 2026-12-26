@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /* A830Cp over a register-level CP model: the S6 write sequence and values against a list written out here and the generated
- * tables, the aperture discipline, the LLCC route read back, the ring start, the SQE start and CP_ME_INIT, the idle criterion and
+ * tables, the aperture discipline, the ring start, the SQE start and CP_ME_INIT, the idle criterion and
  * its timeout dump, the secure exit with the GMEM protect rewrite after it, the power-up list, the clock gating (P2S timeout not
  * fatal), the recovery halts and the fault reads.
  * host-test: A830Cp.cpp NativeAdrenoRing.cpp NativeAdrenoPwrup.cpp */
 #include "XnuMemoryFixture.h"
+#include "A830Clock.h"
 #include "A830Cp.h"
 #include "A830HwInit.h"
 #include "A830Regs.h"
@@ -34,7 +35,9 @@ struct Model {
     bool sqeRunning=false,consume=true,secure=true,p2s=true,gxAck=true,cxAck=true,meInit=false;
     unsigned locks=0,unlocks=0,depth=0,barriers=0,sleeps=0,delays=0,failWrite=0,failRead=0;
     uint64_t clock=0;
-    uint32_t meInitWords[8]={};
+    uint32_t meInitWords[8]={},threads=A8XX_CP_THREAD_BOTH;
+    bool mayLeave=false;                                    /* the last packet was a yield, and both threads read it */
+    volatile uint64_t *clockSlot=nullptr;
 } m;
 uint32_t pipeOf(uint32_t aperture) {return (aperture>>12)&0xf;}
 void execute(uint32_t from,uint32_t to)
@@ -47,6 +50,9 @@ void execute(uint32_t from,uint32_t to)
             const uint32_t opcode=(header>>16)&0x7fu,n=header&0x3fffu;
             if(opcode==A8XX_PM4_CP_SET_SECURE_MODE && ringMem[(i+1)&8191]==0)m.secure=false;
             if(opcode==A8XX_PM4_CP_ME_INIT) {m.meInit=true;for(uint32_t k=0;k<7 && k<n;++k)m.meInitWords[k]=ringMem[(i+1+k)&8191];}
+            if(opcode==A8XX_PM4_CP_THREAD_CONTROL && ringMem[(i+1)&8191]&3u)m.threads=ringMem[(i+1)&8191]&3u;
+            if(opcode==A8XX_PM4_CP_REG_TO_MEM)*m.clockSlot=m.clock+1000;
+            m.mayLeave=opcode==A8XX_PM4_CP_CONTEXT_SWITCH_YIELD && m.threads==A8XX_CP_THREAD_BOTH;
             count=1+n;
         } else if((header>>28)==4u)count=1+(header&0x7fu);
         i=(i+count)&8191;
@@ -141,7 +147,7 @@ void reset()
     m.regs[A8XX_GMUCX_POWER_COUNTER_SELECT_XOCLK_0]=0x00001234u;
 }
 struct Expect {uint32_t reg,value,pipe;};
-std::vector<Expect> hwInitSequence(uint32_t scid)
+std::vector<Expect> hwInitSequence()
 {
     std::vector<Expect> e;
     auto add=[&e](uint32_t reg,uint32_t value,uint32_t pipe=0) {e.push_back({reg,value,pipe});};
@@ -156,7 +162,7 @@ std::vector<Expect> hwInitSequence(uint32_t scid)
         0x0000ac2b,0x0000f01d,0x00114412,0x0021980a,0x0051ec05,0x0000380e,0x3ff09001,0x3fc10bfa,0x3f9193f7,0x3f7227f7};
     for(uint32_t i=0;i<20;++i)add(0xb606+i,bicubic[i]);                            /* 8 */
     add(0xe11,0x81);                                                               /* 9 */
-    if(scid) {add(0x3c02,0x09249249);add(0x3c01,0x02492500);}                     /* 9a (SCID 9) */
+    add(0x3c02,0x09249249);add(0x3c01,0x02492500);                     /* 9a (SCID 9) */
     for(uint32_t pipe:{0u,1u,2u,4u,5u,6u,7u})                                      /* 10 */
         for(uint32_t i=0;i<A830_HWINIT_NONCTXT_COUNT;++i)
             if(A830HwInitNonctxt[i].pipes&(1u<<pipe))add(A830HwInitNonctxt[i].offset,A830HwInitNonctxt[i].value,pipe);
@@ -200,14 +206,14 @@ int main()
     unsigned cases=0;
     /* S6 hardware init: the exact write sequence and values (steps 1-16 with the generated tables), every pipe register
      * under its aperture, the aperture only moved under the lock and back at 0, the halt read-backs recorded. */
-    for(uint32_t scid:{0u,9u}) {
+    {
         reset();NativeAdrenoRing r;A830Cp cp;
         CHECK(attachRing(r)==kIOReturnSuccess && cp.attach(&cpio,&r,&smmuCheck)==kIOReturnSuccess);
-        A830HwInitConfig config=A830HwInitDefaults();config.llcc_scid=scid;
+        A830HwInitConfig config=A830HwInitDefaults();
         CHECK(config.ubwc_mode==5 && config.highest_bank_bit==16 && config.min_access_length==32 && config.gmem_base==0x4000000 &&
               config.uche_trap_base==0x1fffffffff000ull);
         CHECK(cp.hwInit(config)==kIOReturnSuccess);
-        CHECK(sameSequence(withoutAperture(),hwInitSequence(scid)));   /* all of hw_init holds the device MMIO lock */
+        CHECK(sameSequence(withoutAperture(),hwInitSequence()));   /* all of hw_init holds the device MMIO lock */
         CHECK(m.aperture==0 && m.writes.front().reg==A8XX_CP_APERTURE_CNTL_HOST && m.writes.front().value==0);
         CHECK(m.writes.back().reg==A8XX_RBBM_INT_0_MASK && m.locks==1 && m.unlocks==1);
         CHECK(m.reads[0].first==0x3c45 && m.reads[1].first==0x0a);
@@ -217,13 +223,6 @@ int main()
         /* a GPU error bit or a stale halt does not stop it */
         m.regs[A8XX_RBBM_INT_0_STATUS]=A8XX_RBBM_INT_0_CP_HW_ERROR;m.forced[A8XX_GBIF_HALT]=0x8;
         CHECK(cp.hwInit(config)==kIOReturnSuccess && cp.record().gbif_halt==0x8 && cp.record().hw_inits==2);
-        /* the LLCC route is confirmed: a word that does not take the slice stops hw_init */
-        for(uint32_t reg:{0x3c02u,0x3c01u}) {
-            m.forced={{reg,0x1111}};
-            CHECK(cp.hwInit(config)==(scid?kIOReturnIOError:kIOReturnSuccess));
-            CHECK(!scid || (cp.failure().step==A830CpStepScache && cp.failure().reason==A830ReasonReadback &&
-                            cp.failure().reg==A830_GPU_REG_PHYS(reg) && cp.failure().value==0x1111 && m.aperture==0 && m.locks==m.unlocks));
-        }
         ++cases;
     }
     /* SQE/AQE bases, the ring registers in KGSL order (0x808 only ever holds the BV RPTR shadow address), the CP start. */
@@ -267,6 +266,7 @@ int main()
         /* then the ring may be left: the pseudo registers with its record, and a chance to leave */
         CHECK(((ringMem[12]>>16)&0x7fu)==0x5f && ringMem[13]==0 && ((ringMem[14]>>16)&0x7fu)==0x56);
         CHECK(r.writeIndex()==14+NativeAdrenoRingSwitchWords+NativeAdrenoRingYieldWords);
+        CHECK(m.mayLeave);
         size_t at=0;
         CHECK(m.writes[at].reg==0x807 && m.writes[at].value==12 && m.writes[at].secure);
         ++at;
@@ -298,6 +298,12 @@ int main()
         CHECK(tail.size()==8);
         for(size_t i=0;i<8;++i)CHECK(tail[i].reg==hwcg[i].reg && tail[i].value==hwcg[i].value);
         CHECK(cp.record().hwcg_timeouts==0 && cp.record().p2s_status==1 && m.aperture==0 && m.locks==m.unlocks);
+        /* The clocks are paired after that, on BR alone: the CP must still be able to leave the ring. */
+        volatile uint64_t slot=0;
+        m.clockSlot=&slot;
+        A830ClockPair clocks{};
+        CHECK(a830PairClocks(r,&slot,0x400000,10,[] {return m.clock;},&clocks)==kIOReturnSuccess && clocks.gpu==m.clock+1000);
+        CHECK(m.mayLeave);
         /* A second secure exit does not patch the list again (Linux: once). */
         CHECK(cp.exitSecure(A830_T_CP_IDLE_US)==kIOReturnSuccess && cp.record().secure_exits==2);
         ++cases;

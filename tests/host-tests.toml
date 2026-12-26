@@ -80,6 +80,11 @@ paths = ["drivers/board/erhai/touch/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "touch-pen-events"
+paths = ["drivers/board/erhai/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/pen-events.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "touch-native"
 paths = ["drivers/board/erhai/touch/", "drivers/common/touch/", "drivers/common/include/TouchRotation.h", "boards/erhai/board.toml"]
 run = '''
@@ -320,8 +325,13 @@ make -s -C drivers/soc/camera test OUT="$OUT" CXX="c++ -fsanitize=address,undefi
 
 [[test]]
 name = "camera-extension-isp"
-paths = ["userland/camera/", "userland/camera-extension/", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/ErhaiCameraIsp.h", "drivers/soc/camera/Sm8750CameraABI.h"]
+paths = ["userland/camera/", "userland/camera-extension/", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/ErhaiCameraIsp.h", "drivers/soc/camera/ErhaiCameraShading.h", "drivers/soc/camera/Sm8750CameraABI.h"]
 run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Iuserland/camera -Iuserland/camera-extension userland/camera-extension/tests/isp_host.c -lm -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "camera-focus"
+paths = ["userland/camera-extension/tests/focus_host.c", "drivers/soc/camera/ErhaiCameraFocus.h", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/Sm8750CameraABI.h"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/camera userland/camera-extension/tests/focus_host.c -lm -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "audio-data-source"
@@ -611,11 +621,6 @@ paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750GpuCeiling.h", "drivers/soc/gpu/
 run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_ceiling.cpp -o "$OUT/t" && "$OUT/t"'
 
 [[test]]
-name = "gpu-llcc-island"
-paths = ["drivers/soc/gpu/Sm8750Gpu/board/Sm8750LlccIsland.h", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_llcc_island.cpp"]
-run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_llcc_island.cpp -o "$OUT/t" && "$OUT/t"'
-
-[[test]]
 name = "gpu-a830-zap"
 paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
 run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830zap'
@@ -641,7 +646,7 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "gpu-sm8750-platform"
 paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --out "$OUT" test_sm8750_aossqmp test_sm8750_llcc test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens'
+run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --out "$OUT" test_sm8750_aossqmp test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens'
 
 [[test]]
 name = "power-battmgr"
@@ -672,6 +677,11 @@ run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OU
 name = "power-wired"
 paths = ["drivers/soc/power/"]
 run = "python3 drivers/soc/power/compile.py --header drivers/soc/power/tests/wired/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/wired -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/wired/wired.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-erhai-gauge"
+paths = ["drivers/soc/power/ErhaiGauge.h", "drivers/soc/power/protocol/BatteryBattmgr.h", "drivers/soc/power/tests/erhai_gauge.cpp"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/erhai_gauge.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-reserve"
@@ -1074,6 +1084,11 @@ paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/"
 run = "python3 tests/build/test_build_keys.py"
 
 [[test]]
+name = "build-preflight"
+paths = ["tools/build-support/preflight.py", "tests/build/test_preflight.py"]
+run = "python3 -m unittest -v tests/build/test_preflight.py"
+
+[[test]]
 name = "gop-shot"
 paths = ["userland/gop-shot/"]
 run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/gop-shot userland/gop-shot/tests/gop_shot_host.c -o $OUT/t && $OUT/t"
@@ -1212,7 +1227,11 @@ paths = ["userland/bench/", "drivers/soc/frametrace/"]
 run = '''
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/bench/tests/test_bench_host.c -lm -o "$OUT/test_bench_host"
 "$OUT/test_bench_host"
-cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c -o "$OUT/erhai-bench"
+bench_libs=()
+if [ "$(uname -s)" = Darwin ]; then
+  bench_libs=(-framework CoreFoundation -framework CoreGraphics -framework IOKit)
+fi
+cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c "${bench_libs[@]}" -o "$OUT/erhai-bench"
 "$OUT/erhai-bench" cpu 0.1 2
 "$OUT/erhai-bench" wakeup 0.2 1000 0
 "$OUT/erhai-bench" wakeup 0.2 1000 2

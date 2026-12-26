@@ -63,7 +63,7 @@ static void testVscAndRxFramerAcrossSessions()
   txIn.push({0x01, 0x1a, 0xfc, 0x06, 6, 5, 4, 3, 2, 1});  // SRS Write_BD_ADDR -> 0x00
   txIn.push({0x01, 0xd0, 0xfd, 0x02, 0x01, 0x17});        // SRS ReadVerboseConfigVersionInfo -> 0x79b8 (0xb8/SRS_7932) rev 1
   txIn.push({0x01, 0xd0, 0xfd, 0x04, 0x02, 0x99, 0xaa, 0xbb});  // Other SRS 0xfdd0 -> 0x01 echoing [sub1, sub2]
-  txIn.push({0x01, 0xd0, 0xfd, 0x01, 0x05});              // Short SRS 0xfdd0 (<2 B) -> 0x01
+  txIn.push({0x01, 0xd0, 0xfd, 0x01, 0x05});              // Short SRS 0xfdd0 (<2 B) -> 0x01, padded
   txIn.push({0x01, 0x2e, 0xfc, 0x00});              // Broadcom Download_Minidriver -> 0x01 Unknown Command
   txIn.push({0x01, 0x01, 0x10, 0x00});              // Read_Local_Version_Information -> forwarded
 
@@ -85,8 +85,8 @@ static void testVscAndRxFramerAcrossSessions()
       0x04, 0x0e, 0x04, 0x01, 0x1a, 0xfc, 0x00,
       0x04, 0x0e, 0x09, 0x01, 0xd0, 0xfd, 0x00, 0x01, 0x17, 0xb8, 0x79, 0x01,
       0x04, 0x0e, 0x06, 0x01, 0xd0, 0xfd, 0x01, 0x02, 0x99,
-      0x04, 0x0e, 0x04, 0x01, 0xd0, 0xfd, 0x01,
-      0x04, 0x0e, 0x04, 0x01, 0x2e, 0xfc, 0x01,
+      0x04, 0x0e, 0x06, 0x01, 0xd0, 0xfd, 0x01, 0x05, 0x00,
+      0x04, 0x0e, 0x06, 0x01, 0x2e, 0xfc, 0x01, 0x00, 0x00,
   };
   assert(toHost == expectedVsc);
 
@@ -345,12 +345,13 @@ static void testHfpScoVscRoutingAndFraming()
   std::vector<uint8_t> toHost;
   drainAllTx(shim, txIn, toCtrl, toHost);
   assert(toCtrl.empty());
-  assert(toHost.size() == 8u * 7u);
+  assert(toHost.size() == 8u * 9u);
   for (size_t i = 0; i < 8u; ++i) {
-    const uint8_t *ev = toHost.data() + i * 7u;
-    assert(ev[0] == 0x04 && ev[1] == 0x0e && ev[2] == 0x04 && ev[3] == 0x01);
+    const uint8_t *ev = toHost.data() + i * 9u;
+    assert(ev[0] == 0x04 && ev[1] == 0x0e && ev[2] == 0x06 && ev[3] == 0x01);
     assert(ev[4] == uint8_t(liveUnknowns[i].op & 0xffu) && ev[5] == uint8_t(liveUnknowns[i].op >> 8));
     assert(ev[6] == 0x01u);  // Unknown HCI Command
+    assert(ev[7] == (liveUnknowns[i].plen ? 0x11u : 0u) && ev[8] == ev[7]);
   }
 
   // 2. Documented Broadcom SCO/WBS VSCs (0xfc1c/0xfc1e/0xfc7e): valid lengths return 0x00, bad lengths return 0x12.
@@ -452,6 +453,12 @@ static void testVoiceLinkCommands()
   assert(send(setup(0x04, 0x60)) == enhanced(0x04, 0x02, 0x04, 16000));
   assert(send(setup(0x03, 0x63)) == enhanced(0x03, 0x03, 0x03, 8000));
   wbs(0, 0x04);
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x05, 0x04, 32000));
+  // The same through the Broadcom command, which bluetoothd uses once it has read the chip's version.
+  assert(send({0x01, 0x02, 0xfd, 0x05, 0x00, 0x02, 0x00, 0x03, 0x00}).empty() && toCtrl.empty());
+  assert((toHost == std::vector<uint8_t>{0x04, 0x0e, 0x04, 0x01, 0x02, 0xfd, 0x00}));
+  assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x02, 0x04, 16000));
+  assert(send({0x01, 0x02, 0xfd, 0x05, 0x01, 0x02, 0x00, 0x03, 0x00}).empty() && toCtrl.empty());
   assert(send(setup(0x03, 0x60)) == enhanced(0x03, 0x05, 0x04, 32000));
   // A-law on the air has no enhanced equivalent here; a malformed command is the controller's to refuse.
   assert(send(setup(0x03, 0x62)) == setup(0x03, 0x62));
@@ -1047,6 +1054,23 @@ static void testSrsAtomicScanTranslation()
   });
   assert((rxOut == std::vector<uint8_t>{0x04, 0x0e, 0x06, 0x01, 0xd0, 0xfd, 0x00, 0x04, 0x39}));
   assert(!shim.leScanActive && !shim.txPending());
+
+  // 6. _BCM_OlympicLESetScanEnable (0xfe29) -> one 0x2042, which leaves the parameters as 0x2041 set them -> its own reply.
+  for (const bool on : {true, false}) {
+    toCtrl.clear();
+    txIn.push({0x01, 0x29, 0xfe, 0x09, uint8_t(on ? 0x43 : 0x00), 0x02, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00});
+    drainAllTx(shim, txIn, toCtrl, toHost);
+    assert(toCtrl.size() == 1u);
+    assert((toCtrl[0] == std::vector<uint8_t>{0x01, 0x42, 0x20, 0x06, on, on, 0x00, 0x00, 0x00, 0x00}));
+    assert(shim.forwardRealRx(cc2042Ok, sizeof(cc2042Ok), [](const uint8_t *, size_t n) { return n; }) == 7u);
+    rxOut.clear();
+    shim.drainRx([&](const uint8_t *p, size_t n) {
+      rxOut.insert(rxOut.end(), p, p + n);
+      return n;
+    });
+    assert((rxOut == std::vector<uint8_t>{0x04, 0x0e, 0x04, 0x01, 0x29, 0xfe, 0x00}));
+    assert(shim.leScanActive == on && !shim.txPending());
+  }
 }
 
 static void testExtAdvSetRandDeferredReplay()

@@ -30,7 +30,8 @@
       "IOProviderClass": "NativeAdrenoGpuPublished",
       "IOMatchCategory": "IOAccelerator",
       "MetalPluginName": "TurnipMetal",
-      "MetalPluginClassName": "TurnipMetalDevice"
+      "MetalPluginClassName": "TurnipMetalDevice",
+      "IOGLBundleName": "AppleMetalOpenGLRenderer"
     }
   },
   "vtable": {

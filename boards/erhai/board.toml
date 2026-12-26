@@ -384,6 +384,13 @@ input_overcurrent_ua = 4500000
 # The primary pump's io-channel-names, in that order (battery, then USB): [thermal] connector names.
 connectors = ["battery-connector", "usb-connector"]
 
+[power.gauge]
+# The bq27z561 fuel gauge of the boards whose stock dtbo carries it (oplus,gauge-id 2 overlays: erhai_GDPR, erhai-O_EU):
+# qupv3_hub_i2c1 at 100 kHz (qcom,clk-freq-out), SDA gpio66 and SCL gpio67 (i2chub0_se1, bias-pull-up). DarwinLoader
+# publishes its address from the live device tree; boards without it have no such node.
+tlmm = 0x0f100000
+pins = [66, 67]
+
 [stylus.charger]
 # Linux sm8750-erhai.dts &i2c_hub_3 / pen-charger@41 (CPS8601), sm8750.dtsi hub_i2c3_data_clk,
 # and stock OPD2413 DTBO fragment@76/77 (project 24926): 100 kHz I2C at 0x41 on gpio70/71,
@@ -570,6 +577,8 @@ firmware_path = "Sm8750Video/vpu35_4v.mbn"
 # matrix describes bmi3x0. Light/proximity uses stk3b6x and magnetism mxg4300.
 [sensors]
 mount_matrix = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+# the stk37600 behind the hub's "ambient_light" too, with the colour temperature in the same event
+light = "rgb"
 context_bank = 3
 stream_groups = [[0x1003, 0x80], [0x1043, 0x20]]
 esp_label = "macos_esp"
@@ -640,6 +649,8 @@ rear_mclk_gpio = 90
 rear_reset_ppid = 0x88c
 rear_phy = 4
 rear_link_hz = 600000000
+rear_lens_address = 0x0c     # CN3927 focus motor
+rear_eeprom_address = 0x50
 front_address = 0x10
 front_sda = 4
 front_scl = 5
@@ -653,6 +664,7 @@ lanes = 4
 # cmd-db name, SPMI SID, LDO number, minimum millivolts
 rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
          ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
+         ["ldob9", 1, 9, 2800],
          ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
 
 [gpu]
@@ -818,6 +830,8 @@ sha256 = "8d7fd146170a4307b1b1c1aaac8acbf2316e740567e6e276ae8a88a470a6f79d"
 # The pin of pins/kernel-build.lock.toml with the device tree a no-Android boot image gives the bootloader, in an Android v2
 # header. A board without this key gets a v4 header and no device tree: its bootloader uses the one in flash.
 device_tree = "linux_boot"
+# Its reservations for a modem and for tracing, 361 MiB: every erhai overlay of the stock dtbo disables the same four.
+unused_reservations = ["qdss", "dsm-partition-1", "dsm-partition-2", "mpss"]
 # The SoCs this board exists with, as (SMEM SoC id, revision): the root qcom,msm-id every erhai overlay of the stock dtbo has.
 # 0x26a SM8750, 0x27f SM8750P; bit 24 marks the part with the alternative thermal profile.
 socs = [[0x27f, 0x10000], [0x27f, 0x20000], [0x100027f, 0x10000], [0x100027f, 0x20000],

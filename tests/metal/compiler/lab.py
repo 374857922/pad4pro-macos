@@ -15,8 +15,8 @@ class Refused(Exception):
 
 
 class CompileKey(c.Structure):
-    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('zero', c.c_uint8),
-                ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64)]
+    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('flipsPointCoord', c.c_uint8),
+                ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
 
 
 class SamplerState(c.Structure):
@@ -33,7 +33,7 @@ class Arguments(c.Structure):
 class CompiledStage(c.Structure):
     _fields_ = [('key', CompileKey), ('arguments', Arguments), ('constantSamplers', c.c_uint32), ('constantSampler', SamplerState * 16),
                 ('threadgroupBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
-                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('codeBytes', c.c_uint32 * 3)]
+                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32), ('codeBytes', c.c_uint32 * 3)]
 
 
 class Draw(c.Structure):
@@ -52,10 +52,10 @@ _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
 
-def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0):
+def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=()):
     """The NIR of a function and the header that says how to call it."""
     key = CompileKey(stage=stage, samples=samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
-                     colorCodes=color_codes, codedTextures=coded_textures)
+                     colorCodes=color_codes, codedTextures=coded_textures, varyings=(c.c_uint32 * 32)(*varyings))
     header, error = CompiledStage(), c.create_string_buffer(512)
     size = _compiler.translate(bitcode, len(bitcode), key, header, _nir, len(_nir), error)
     if size < 0:

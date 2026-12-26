@@ -43,7 +43,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Compiler.mm: how functions get compiled.
 @interface AdrenoDevice (Compiler)
-- (nullable MTLCompiler *)newCompiler;
+- (nullable MTLCompiler *)newCompilerWithFlags:(uint64_t)flags;
 @end
 
 void logRefusal(NSString *what);                       // once per text and process, to the unified log

@@ -30,6 +30,7 @@ facts, the ladder, the properties and the pack's commands: `docs/drivers/sensors
 | `SensorsGuard.c/.h`, `SensorsHealth.h` | new: when the client may act at all (DSP and charger first, tokens, backoff); Sm8750Power's report as its input |
 | `SensorsClient.c/.h` | new: level 3's SNS client on one QRTR port (SUID lookups, attributes) |
 | `SensorsStream.c/.h` | new: level 4's streams, each on its own QRTR port: the requests (514 / 513 / 10), the reports (1025, 768, 130), Sm8750Rotate's AutoStream rules, the outputs, the sleep teardown, a rate-limited log |
+| `SensorsColour.h` | new: the XYZ of light known by its lux and colour temperature, for the HID event True Tone reads |
 | `SensorsLoad.c/.h`, `FatVolume.c/.h` | new: the pack read whole from the ESP and checked; Sm8750Power's FAT reader (copy) |
 | `SmmuStream.h` | Sm8750Dwc3's bypass-bank planner (copy) for the sensors PD's four stream ids |
 | `SensorsPolicy.c/.h` | new: piano's facts, the light curve with smoothing and hysteresis, panel edge and rotation with the cover lock |

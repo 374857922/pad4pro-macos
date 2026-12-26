@@ -174,6 +174,12 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
 
+## 键盘盖取下后怎么继续用
+
+登录后吸附键盘盖，几秒后系统会显示“连接请求来自：OnePlus Pad 2 Pro Keyboard”，点“连接”。以后取下来就能经蓝牙打字、用触控板，吸回去自动换回触点。
+
+没有看到提示，或者点了“取消”，把键盘盖取下再吸附一次。不想再用，在“系统设置 › 蓝牙”里忽略这个设备。
+
 ## 手写笔写不出来怎么办
 
 手写笔要先经蓝牙收到平板的指令，才向屏幕发信号。登录后运行的应用 ErhaiPen 负责这一步：

@@ -33,7 +33,7 @@
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
     S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_CHARGING, S_BOOTLOADER, S_UNLOCKED, S_LOCKED,
-    S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
+    S_MAINTAIN, S_INSTALLED, S_UNFINISHED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
@@ -64,6 +64,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_UNLOCKED] = { "已解锁", "Unlocked" },
     [S_LOCKED] = { "未解锁", "Locked" },
     [S_MAINTAIN] = { "安装与更新", "Install and update" },
+    [S_UNFINISHED] = { "上次没有装完 · %s", "Not finished last time · %s" },
     [S_INSTALLED] = { "已安装 %s · %s", "Installed %s · %s" },
     [S_THIS_RELEASE] = { "本版 %s · macOS %s", "This release %s · macOS %s" },
     [S_LAYOUT_TITLE] = { "选择布局", "Choose a layout" },
@@ -439,7 +440,10 @@ static void build_welcome(const cJSON *m)
         button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
     } else {
         text(left, T(S_MAINTAIN), F128, C_FG, 1560);
-        snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "",
+        if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(installed, "finished")))
+            snprintf(a, sizeof a, T(S_UNFINISHED), layout_text(jstr(installed, "layout"), b, sizeof b));
+        else
+            snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "",
                  layout_text(jstr(installed, "layout"), b, sizeof b));
         text(left, a, F44, C_MUTED, 0);
         snprintf(a, sizeof a, T(S_THIS_RELEASE), version, macos);

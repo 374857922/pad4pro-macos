@@ -4,6 +4,7 @@
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/IR/InlineAsm.h>
 
 namespace compiler {
 
@@ -22,6 +23,7 @@ bool hasOddWidth(llvm::Type *type) {
 bool leavesOddWidths(const llvm::Instruction &i) {
     using I = llvm::Instruction;
     static constexpr unsigned those[] = {I::Trunc, I::ZExt, I::UIToFP, I::And, I::Or, I::Xor, I::LShr, I::UDiv, I::URem, I::Select, I::Freeze};
+    if (auto *call = dyn_cast<llvm::CallInst>(&i)) return call->getIntrinsicID() == llvm::Intrinsic::bitreverse;
     auto *compare = dyn_cast<llvm::ICmpInst>(&i);
     return compare ? !compare->isSigned() : llvm::is_contained(those, i.getOpcode());
 }
@@ -76,6 +78,7 @@ Translation Translator::run() {
     const bool aggregate = !result.members.empty();
     for (unsigned i = 0; i < entry.outputs.size(); ++i)
         if (auto &item = entry.outputs[i]) output(*item, aggregate ? result.members.at(i) : result, aggregate ? memberType(entry.function->getReturnType(), i) : entry.function->getReturnType());
+    if (entry.stage == shader::Stage::Vertex && key.varyings[shader::vertexNumberVarying] == shader::vertexNumbers) numberVertex();
     nir_goto(&b, impl->end_block);
     finish();
     Translation translation;
@@ -314,6 +317,11 @@ Value Translator::callLinked(const llvm::CallInst &c) {
 }
 
 Value Translator::invoke(const llvm::CallInst &c) {
+    if (const auto *assembly = dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
+        // Chromium keeps the compiler from dropping its loops with an empty statement in each.
+        if (!assembly->getAsmString().empty() || !c.getType()->isVoidTy()) throw Refusal("Inline assembly is not supported");
+        return {};
+    }
     const auto *f = dyn_cast<llvm::Function>(c.getCalledOperand()->stripPointerCasts());
     if (!f) return callLinked(c);
     if (f->isDeclaration()) return emitBuiltin(*this, c, f->getName());

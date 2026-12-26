@@ -147,6 +147,8 @@ llvm::StringRef Item::text(llvm::StringRef key) const {
     return at ? stringOf(operandOf(node, at + 1)) : llvm::StringRef();
 }
 
+llvm::StringRef Item::semantic() const { return stringOf(operandOf(node, kindAt + 1)); }
+
 std::string Item::name() const {
     auto given = text("arg_name");
     return (given.empty() ? kind() : given).str();

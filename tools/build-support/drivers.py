@@ -187,7 +187,7 @@ def compile_graphics(root):
     sources += [a / ('A830' + n + '.cpp') for n in
                 'Smmu GmuFirmware Gmu Votes Hfi Rings Cp Zap Irq Fence SelfTest PowerState Recovery Dcvs'.split()]
     sources += [a / 'Adreno830Start.cpp']
-    sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Llcc Tsens'.split()]
+    sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Tsens'.split()]
     sources += [soc / 'Sm8750BandwidthVotes.cpp']
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
     sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
@@ -295,7 +295,8 @@ def platform_standin():
                    DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp',
                    plat / 'SepManagerStandIn.cpp',
                    plat / 'KeyStoreStandIn.cpp',
-                   plat / 'DiagnosticDataReadOnly.cpp'],
+                   plat / 'DiagnosticDataReadOnly.cpp',
+                   plat / 'WifiModuleVendor.cpp'],
                    descriptor=plat / 'ARMPlatformStandIn.json')
 
 

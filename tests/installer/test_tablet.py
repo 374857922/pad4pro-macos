@@ -316,6 +316,14 @@ class FakeSystem:
         room = sum(size // 24 for size in self.tablet.free) >= len(sizes)
         return [(1000 * i, size // BLOCK) for i, size in enumerate(sizes, 1)] if room else None
 
+    def complete_isc(self, mkapfs, uuids):
+        assert mkapfs.name == 'mkapfs' and 'iSCPreboot' in uuids
+        if not getattr(self.tablet, 'lacks_volume', False):
+            return None
+        self.tablet.lacks_volume = False
+        self.tablet.events.append(('isc',))
+        return types.SimpleNamespace(STEPS=('pages', 'commit'), pages=1, blocks=lambda step: [(3, step.encode().ljust(BLOCK, b'\0'))])
+
     def replace(self):
         page = lambda text: text.ljust(BLOCK, b'\0')   # noqa: E731
         steps = dict(pages=[(self.DATA, page(b'new'))], bitmap=[(1, page(b'bits'))],
@@ -968,8 +976,11 @@ class TabletFlows(unittest.TestCase):
         t, _ = self.install('android-macos')
         boot = self.boot_a(t)
         t.events.clear()
+        t.lacks_volume = True
         app = self.installer(t, 'update')
         self.run_installer(app)
+        self.assertEqual([e for e in t.events if e[0] == 'isc'], [('isc',)])
+        self.assertTrue(t.macos().read_bytes()[3 * BLOCK:].startswith(b'commit'))
         files = self.esp_files(t)
         self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
         self.assertEqual(files['EFI/DARWIN/BOOT.PREV.BIN'], b'payload test-new')

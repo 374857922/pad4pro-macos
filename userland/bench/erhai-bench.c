@@ -1046,7 +1046,7 @@ static int cmd_drmframes(double seconds, int want_crtc, double refresh_hz) {
 #endif
 
 /* ---- 7. Touch-to-display latency (50 samples default, both platforms) ---- */
-static int cmd_touchlat(unsigned samples, unsigned settle_ms, int x0, int y0, int dx) {
+static int cmd_touchlat(unsigned samples, unsigned settle_ms, int x0, int y0, int dx, int pen) {
     double *lat_ms = (double *)calloc(samples, sizeof(double));
     double *sub_ms = (double *)calloc(samples, sizeof(double));
     if (!lat_ms || !sub_ms) { free(lat_ms); free(sub_ms); return 1; }
@@ -1070,7 +1070,9 @@ static int cmd_touchlat(unsigned samples, unsigned settle_ms, int x0, int y0, in
         char script[160];
         /* Hold stationary 80 ms so the down frame settles, move horizontally over 40 ms, then lift. */
         int x1 = x0 + dx;
-        snprintf(script, sizeof(script), "0:%d,%d 80:%d,%d 120:%d,%d 150:", x0, y0, x0, y0, x1, y0);
+        const char *p = pen ? "p" : "", *press = pen ? ",8000" : "";
+        snprintf(script, sizeof(script), "0:%s%d,%d%s 80:%s%d,%d%s 120:%s%d,%d%s 150:",
+                 p, x0, y0, press, p, x0, y0, press, p, x1, y0, press);
         if (sysctlbyname("machdep.erhai_touch_inject", NULL, NULL, script, strlen(script)) != 0) {
             (void)sysctl_set_int("machdep.erhai_trace_display_on", 0);
             fprintf(stderr, "touchlat: machdep.erhai_touch_inject write failed: %s\n", strerror(errno));
@@ -1116,6 +1118,11 @@ static int cmd_touchlat(unsigned samples, unsigned settle_ms, int x0, int y0, in
         sleep_ms_exact(settle_ms);
     }
 #else
+    if (pen) {
+        fprintf(stderr, "touchlat: the pen is injected on macOS only\n");
+        free(lat_ms); free(sub_ms);
+        return 2;
+    }
     const char *tfs = find_tracefs();
     if (!tfs) {
         fprintf(stderr, "touchlat: tracefs not mounted (run as root)\n");
@@ -1519,7 +1526,9 @@ int main(int argc, char **argv) {
         long x0 = argc > 4 ? strtol(argv[4], &end, 10) : 1200;
         long y0 = argc > 5 ? strtol(argv[5], &end, 10) : 900;
         long dx = argc > 6 ? strtol(argv[6], &end, 10) : 300;
-        return cmd_touchlat((unsigned)samples, (unsigned)settle, (int)x0, (int)y0, (int)dx);
+        int pen = argc > 7;
+        if (pen && strcmp(argv[7], "pen")) return 2;
+        return cmd_touchlat((unsigned)samples, (unsigned)settle, (int)x0, (int)y0, (int)dx, pen);
     }
     if (!strcmp(argv[1], "telemetry")) {
         char *end = NULL;
@@ -1544,7 +1553,7 @@ usage:
     fprintf(stderr,
             "Usage: %s cpu [s=5] [threads] | freq | frames [s=10] | wakeup [s=10] [us=1000] [stress=0] |\n"
             "       stream [mb=64] [iters=10] [threads] | storage <dir> [mb=256] [rand_ops=4000] |\n"
-            "       trace <on|off|dump|capture|analyze> ... | touchlat [samples=50] [settle_ms=150] |\n"
+            "       trace <on|off|dump|capture|analyze> ... | touchlat [samples=50] [settle_ms=150] [x y dx [pen]] |\n"
             "       telemetry [s=10]"
 #ifdef __APPLE__
             " | modes [WxH]"

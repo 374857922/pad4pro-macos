@@ -65,6 +65,7 @@ SCAN = 'EFI/DARWIN/scan'   # on the ESP: what an update needs of the installed s
 MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS build it was made for
 # Each read reports progress: at 25 KB/s (#428) 256 KiB takes about 10 s, setup_server's rate window.
 READ = 256 << 10
+CONNECTIONS, PIECE = 8, 4 * MIB
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 
@@ -189,75 +190,119 @@ def _check(url, path, sha256):
         raise ValueError(f'{url}: SHA-256 {digest}, expected {sha256}')
 
 
+class Piece(threading.Thread):
+    """URL's bytes from START, over a connection of its own. What a lost connection brought is kept."""
+
+    def __init__(self, url, start, persistent, progress, limit):
+        super().__init__(daemon=True)
+        self.url, self.first, self.persistent = str(url), start, persistent
+        self.data, self.error = bytearray(), None
+        self.end = self.size = None   # of this piece and of the file, once the server has answered
+        self.progress, self.limit = progress, limit
+        self.start()
+
+    def take(self):
+        self.progress.checkpoint()
+        at = self.first + len(self.data)
+        request = urllib.request.Request(self.url, headers={'Range': f'bytes={at}-{self.first + PIECE - 1}'})
+        try:
+            stream = urllib.request.urlopen(request, timeout=120)
+        except urllib.error.HTTPError as error:
+            if error.code != 416:
+                raise
+            self.end = self.size = at   # nothing after what is here
+            return
+        with stream:
+            if stream.status == 206:
+                header = stream.headers.get('Content-Range', '')
+                match = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+)', header, re.I)
+                if not match or int(match[1]) != at:
+                    raise OSError(f'expected a range starting at {at}, got {header!r}')
+                end, size = int(match[2]) + 1, int(match[3])
+                if not at < end <= min(size, self.first + PIECE) or (
+                        stream.length is not None and stream.length != end - at):
+                    raise OSError(f'inconsistent Content-Range {header!r}')
+                if self.size is not None and self.size != size:
+                    raise OSError('file size changed during download')
+                self.size = size
+                self.end = min(size, self.first + PIECE)
+                skip = 0
+            elif stream.status == 200:
+                end = self.end = self.size = stream.length
+                skip = at
+            else:
+                raise OSError(f'unexpected download status {stream.status}')
+            if self.limit is not None and self.size is not None and self.size > self.limit:
+                raise ValueError('Download exceeds the target partition size')
+            while block := stream.read1(min(skip, READ) or READ):
+                self.progress.checkpoint()
+                if skip:
+                    skip -= len(block)
+                else:
+                    at += len(block)
+                    if self.limit is not None and at > self.limit:
+                        raise ValueError('Download exceeds the target partition size')
+                    if end is not None and at > end:
+                        raise OSError('response exceeds the declared byte range')
+                    self.data += block
+        if self.end is not None and self.first + len(self.data) < self.end:
+            raise ConnectionError(f'the connection closed after {self.first + len(self.data)} of {self.size} bytes')
+
+    def run(self):
+        while True:
+            before = len(self.data)
+            try:
+                return self.persistent(self.take)
+            except OSError as error:
+                if isinstance(error, urllib.error.HTTPError) or len(self.data) <= before:
+                    self.error = error
+                    return
+            except Exception as error:
+                self.error = error
+                return
+
+
 def download(url, destination, progress, check, *, limit=None):
     with progress.active(Path(destination).name):
         return _download(url, destination, progress, check, limit)
 
 
 def _download(url, destination, progress, check, limit=None):
-    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
-    attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
-    it is fetched once more, whole."""
+    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, in order, which a failed attempt or a
+    reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's: it is fetched
+    once more, whole."""
     destination = Path(destination)
     part = destination.with_name(destination.name + '.part')
     persistent = _fetch_inputs()['apple_aea'].persistent
-    done = start = part.stat().st_size if part.is_file() else 0
-    progress.add(done)
-
-    def take():
-        nonlocal done
-        progress.checkpoint()
-        progress.add(0)   # still at it: the session ends after a while without a sign
-        request = urllib.request.Request(str(url), headers={'Range': f'bytes={done}-'} if done else {})
-        try:
-            stream = urllib.request.urlopen(request, timeout=120)
-        except urllib.error.HTTPError as error:
-            if done and error.code == 416:   # nothing after what is here
-                return
-            raise
-        with stream, open(part, 'ab', buffering=0) as out:
-            size = stream.length
-            if stream.status == 206:
-                # RFC 9110 §14.4. Only append a range contiguous with the bytes on disk.
-                header = stream.headers.get('Content-Range', '')
-                match = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)', header, re.I)
-                if not match or int(match[1]) != done:
-                    raise OSError(f'expected a range starting at {done}, got {header!r}')
-                end = int(match[2]) + 1
-                size = end if match[3] == '*' else int(match[3])
-                if end <= done or end > size or (stream.length is not None and stream.length != end - done):
-                    raise OSError(f'inconsistent Content-Range {header!r} with length {stream.length}')
-            elif stream.status != 200:
-                raise OSError(f'unexpected download status {stream.status}')
-            elif done:   # a server without ranges sends the whole file again
-                out.truncate(0)
-                progress.add(-done)
-                done = 0
-            while block := stream.read(READ):
-                progress.checkpoint()
-                if limit is not None and done + len(block) > limit:
-                    raise ValueError('Download exceeds the target partition size')
-                if stream.status == 206 and done + len(block) > end:
-                    raise OSError('response exceeds the declared byte range')
-                try:
-                    if out.write(block) != len(block):
-                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-                except OSError as error:
-                    raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
-                done += len(block)
-                progress.add(len(block))
-            if size and done < size:
-                raise ConnectionError(f'the connection closed after {done} of {size} bytes')
-
-    while True:
-        before = done
-        try:
-            persistent(take)
-            break
-        except OSError as error:
-            if isinstance(error, urllib.error.HTTPError) or done <= before:
-                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, what '
-                              f'has arrived is kept') from error
+    start = done = part.stat().st_size if part.is_file() else 0   # DONE: what the part holds
+    told, pieces = 0, [Piece(url, start, persistent, progress, limit)]
+    with open(part, 'ab', buffering=0) as out:
+        while pieces:
+            first = pieces[0]
+            progress.checkpoint()
+            first.join(1)
+            waiting = first.is_alive()
+            data = bytes(first.data[done - first.first:])
+            try:
+                if out.write(data) != len(data):
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            except OSError as error:
+                raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
+            done += len(data)
+            arrived = done + sum(len(piece.data) for piece in pieces[1:])
+            progress.add(arrived - told)   # also without news: the session ends after a while without a sign
+            told = arrived
+            while (last := pieces[-1]).end is not None and last.end < last.size and len(pieces) < CONNECTIONS:
+                pieces.append(Piece(url, last.end, persistent, progress, limit))
+            if waiting:
+                continue
+            progress.checkpoint()
+            if error := first.error:
+                if not isinstance(error, OSError):
+                    raise error
+                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, it '
+                              f'goes on after {done / MIB:.0f} MiB') from error
+            pieces.pop(0)
     try:
         check(part)
     except (ValueError, RuntimeError):

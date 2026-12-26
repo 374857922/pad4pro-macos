@@ -30,7 +30,7 @@ ESP_SHIM = "esp-shim.bin"
 BOARD_DTB = "erhai-hw.dtb"
 
 def abl_dtb(hook, path, splash_region):
-    dtb = hook["list_socs"](path.read_bytes())
+    dtb = hook["disable_reservations"](hook["list_socs"](path.read_bytes()), BOARD["CONFIG"]["boot"]["unused_reservations"])
     if not splash_region:
         return dtb
     # The stock display driver looks up /reserved-memory/splash_region. Preserve the overlay

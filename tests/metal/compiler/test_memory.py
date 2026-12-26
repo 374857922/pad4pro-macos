@@ -112,6 +112,24 @@ class Moves(unittest.TestCase):
 
 
 class Pointers(unittest.TestCase):
+    def test_past_the_end_of_a_vector(self):
+        """OpenGL's shaders name every float of a uniform block as an element of the vector that the block begins with."""
+        body = '''%i = load i32, ptr addrspace(1) %b
+%n = zext i32 %i to i64
+%p = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 9
+%q = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 %n
+%r = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 0, i64 2
+%v = load i32, ptr addrspace(1) %p
+%w = load i32, ptr addrspace(1) %q
+%x = load i32, ptr addrspace(1) %r
+%s = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 1, i64 1
+%t = getelementptr <4 x i32>, ptr addrspace(1) %b, i64 1, i64 6
+store i32 %v, ptr addrspace(1) %b
+store i32 %w, ptr addrspace(1) %s
+store i32 %x, ptr addrspace(1) %t
+'''
+        self.assertEqual([109, 101, 102, 103, 104, 111, 106, 107, 108, 109, 102, 111], run(body, [11, *range(101, 112)]))
+
     def test_to_a_constant_table_is_not_kept_in_memory(self):
         source = '''%x = alloca [2 x ptr addrspace(2)]
 %i = load i32, ptr addrspace(1) %b

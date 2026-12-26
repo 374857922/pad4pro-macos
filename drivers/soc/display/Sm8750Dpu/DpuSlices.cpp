@@ -283,6 +283,7 @@ bool gAsleep, gEnginesStopped, gPanelBroken, gPanelUnsafe, gPccBroken;
 panel::Fetch gPanelFetch;
 #endif
 uint32_t gSleeps, gPccApplies, gPccFailures;
+unsigned gNightShiftEnabled;   // the DSPPs whose PCC the last change left on
 pcc::Matrix gPccBase = pcc::identity(), gPccLast = pcc::identity();
 bool gPccLastValid;
 pcc::PanelPcc gNightShiftBase, gNightShiftLast;
@@ -488,9 +489,15 @@ void nightShiftUpdateLocked(bool replay, const char *why)
     if (changed) {
       const auto &p = a.readback[first];
       // Ascending offsets +0x10..+0x30, grouped by input R/G/B.
-      note("night shift: PCC read back apply %u, %s, dspps %x, en %x, %d us; DSPP%u %05x %05x %05x | %05x %05x %05x | %05x %05x %05x",
-           gPccApplies, why, a.dspps, enMask, a.latchUs, first,
-           p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], p[0][2], p[1][2], p[2][2]);
+      char line[96];
+      snprintf(line, sizeof line, "%05x %05x %05x | %05x %05x %05x | %05x %05x %05x",
+               p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], p[0][2], p[1][2], p[2][2]);
+      gService->setProperty("sm8750-dpu-night-shift-pcc", line);
+      // True Tone fades in hundreds of steps: only the switch between on and off is worth a line.
+      if (enMask != gNightShiftEnabled)
+        note("night shift: PCC read back apply %u, %s, dspps %x, en %x, %d us; DSPP%u %s", gPccApplies, why, a.dspps, enMask, a.latchUs,
+             first, line);
+      gNightShiftEnabled = enMask;
     } else if (replay) {
       note("night shift: %s, %s; dspps %x read back (en %x), one CTL flush latched in %d us, apply %u",
            why, state.neutral() ? "base" : "matrix and correction", a.dspps, enMask, a.latchUs, gPccApplies);

@@ -134,22 +134,31 @@ class DecryptionKey(unittest.TestCase):
 
 
 class Asset(http.server.BaseHTTPRequestHandler):
-    """A release asset, over connections that close after server.each bytes."""
+    """A release asset, over server.answers connections that close after server.each bytes."""
 
     def do_GET(self):
         server, at = self.server, 0
+        end = len(server.content)
         if (asked := self.headers.get('Range')) and server.ranges:
-            at = int(asked.removeprefix('bytes=').rstrip('-'))
+            at, last = map(int, asked.removeprefix('bytes=').split('-'))
+            end = min(end, last + 1)
         server.asked.append(at)
+        time.sleep(server.silent)
+        if len(server.asked) > server.answers:
+            self.send_error(503)
+            return
         if server.refuse or at >= len(server.content):
             self.send_error(server.refuse or 416)
             return
-        self.send_response(206 if at else 200)
-        if at:
-            self.send_header('Content-Range', f'bytes {at}-{len(server.content) - 1}/{len(server.content)}')
-        self.send_header('Content-Length', str(len(server.content) - at))
+        self.send_response(206 if server.ranges else 200)
+        if server.sized:
+            self.send_header('Content-Length', str(end - at))
+        else:
+            self.close_connection = True
+        if server.ranges:
+            self.send_header('Content-Range', f'bytes {at}-{end - 1}/{len(server.content)}')
         self.end_headers()
-        self.wfile.write(server.content[at:at + server.each])
+        self.wfile.write(server.content[at:min(end, at + server.each)])
 
     def log_message(self, *args):
         pass
@@ -158,8 +167,8 @@ class Asset(http.server.BaseHTTPRequestHandler):
 class ReleaseAssets(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Asset)
-        self.server.content, self.server.each, self.server.ranges = os.urandom(1 << 20), 1 << 30, True
-        self.server.refuse, self.server.asked = None, []
+        self.server.content, self.server.each, self.server.ranges, self.server.sized = os.urandom(1 << 20), 1 << 30, True, True
+        self.server.refuse, self.server.asked, self.server.silent, self.server.answers = None, [], 0, 1 << 30
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -241,6 +250,13 @@ class ReleaseAssets(unittest.TestCase):
         self.server.each = 300 << 10
         self.fetched([0, 300 << 10, 600 << 10, 900 << 10])
 
+    def test_a_large_file_comes_over_several_connections(self):
+        piece = ASSEMBLY['PIECE']
+        self.server.content, self.server.each = os.urandom(12 * piece + 5), piece - 1   # and each is lost once
+        self.assertEqual(self.get().read_bytes(), self.server.content)
+        self.assertEqual(sorted(self.server.asked), sorted(n * piece + lost for n in range(13) for lost in (0, piece - 1) if n < 12 or not lost))
+        self.assertEqual(self.progress.done, len(self.server.content))
+
     def test_a_connection_that_always_closes_soon_still_gets_there(self):
         self.server.each = (1 << 20) // (3 * self.aea.RETRIES)
         self.assertEqual(self.get().read_bytes(), self.server.content)
@@ -255,8 +271,17 @@ class ReleaseAssets(unittest.TestCase):
 
     def test_a_server_without_ranges_sends_it_again(self):
         self.server.ranges = False
-        (self.dir / 'asset.part').write_bytes(bytes(4096))
+        (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
         self.fetched([0])
+
+    def test_a_server_without_length_delivers_the_file(self):
+        errors = []
+        previous = threading.excepthook
+        threading.excepthook = errors.append
+        self.addCleanup(setattr, threading, 'excepthook', previous)
+        self.server.ranges = self.server.sized = False
+        self.fetched([0])
+        self.assertEqual(errors, [])
 
     def test_a_part_of_another_file_is_fetched_whole(self):
         (self.dir / 'asset.part').write_bytes(bytes(4096))
@@ -268,14 +293,24 @@ class ReleaseAssets(unittest.TestCase):
             self.get()
         self.assertEqual((self.server.asked, list(self.dir.iterdir())), ([0], []))
 
+    def test_what_arrived_before_the_server_was_gone_is_kept(self):
+        self.server.each, self.server.answers = 300 << 10, 2
+        with self.assertRaisesRegex(OSError, 'Service Unavailable.*goes on after 1 MiB'):
+            self.get()
+        self.assertEqual((self.dir / 'asset.part').read_bytes(), self.server.content[:600 << 10])
+
     def test_the_error_says_what_is_missing_and_that_the_rest_is_kept(self):
         self.server.shutdown()
         self.server.server_close()
         (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
-        with self.assertRaisesRegex(OSError, 'asset: the download keeps failing .*refused.*try again.*kept'):
+        with self.assertRaisesRegex(OSError, 'asset: the download keeps failing .*refused.*try again.*goes on after 0 MiB'):
             self.get()
         self.assertEqual((self.dir / 'asset.part').stat().st_size, 4096)
-        self.assertGreater(len(self.signs), self.aea.RETRIES)
+
+    def test_a_server_that_says_nothing_yet_does_not_look_like_a_hang(self):
+        self.server.silent = 2.5
+        self.fetched([0])
+        self.assertGreater(len(self.signs), 3)
 
     def test_a_refusal_is_not_repeated(self):
         self.server.refuse = 404

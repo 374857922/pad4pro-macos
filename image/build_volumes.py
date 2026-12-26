@@ -42,7 +42,8 @@ BOARD = runpy.run_path(str(HERE.parent / 'tools/board.py'))['CONFIG']
 # /chosen/owner-preboot-uuid) and the project image by its own.
 UUID = {'Data': '8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6', 'Preboot': BOARD['adt']['chosen']['string']['owner-preboot-uuid'],
         'VM': '94D9A681-30FD-4E05-A25B-CCC880E223F4', 'xART': 'BEAD0774-B5B1-4340-AA3E-281CFF2E0EF1',
-        'Hardware': '309C890D-A9BD-4465-9741-9826BB6C3C70', 'Project': '5E1D2B7C-93A4-4F06-8C2E-6B0F4D9A71C3'}
+        'Hardware': '309C890D-A9BD-4465-9741-9826BB6C3C70', 'iSCPreboot': '8A7B9546-1F9B-402A-BB56-19ABF4557660',
+        'Project': '5E1D2B7C-93A4-4F06-8C2E-6B0F4D9A71C3'}
 VOLUME = {'System': 0, 'Data': 1, 'Preboot': 2, 'VM': 3}   # the main container's volumes, by the Linux driver's vol=
 RECIPE_VOLUMES = ('Data', 'Project')
 MOUNTS = '.project-mounts'
@@ -132,7 +133,7 @@ def original_settings(tools, os_image, tmp):
     """OS_IMAGE: Apple's OS container, an image path or a container window (volume_job)."""
     archive = tmp / 'originals.tar'
     empty(archive, 16 << 20)
-    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED, seed.SETUP)))
+    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED)))
     script = f'''cd System/Library/Templates/Data
 set --
 for path in {sources} {q(seed.TEMPLATE)}/*/{q(seed.GLOBAL)}; do

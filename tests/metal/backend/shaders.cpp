@@ -81,6 +81,22 @@ static nir_shader *fragment(const nir_shader_compiler_options *options, bool fet
     return b.shader;
 }
 
+// A blur of 243 samples in one direction, whose offsets do not all fit into registers.
+static nir_shader *blur(const nir_shader_compiler_options *options) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, options, "blur");
+    nir_variable *uv = variable(&b, nir_var_shader_in, "uv", VARYING_SLOT_VAR0);
+    nir_variable *color = variable(&b, nir_var_shader_out, "color", FRAG_RESULT_DATA0);
+    nir_def *arguments = nir_load_global_offset(&b, 4, 32, pointer(&b, 8), nir_imm_int(&b, 0), .access = constant, .align_mul = 16);
+    nir_def *center = nir_trim_vector(&b, nir_load_var(&b, uv), 2), *step = nir_trim_vector(&b, arguments, 2), *sum = nir_imm_float(&b, 0);
+    for (int i = -121; i <= 121; ++i) {
+        nir_def *at = nir_fadd(&b, center, nir_fmul_imm(&b, step, i));
+        nir_def *texel = sample(&b, at, nir_channel(&b, arguments, 2), nir_channel(&b, arguments, 3));
+        sum = nir_fadd(&b, sum, nir_fmul_imm(&b, nir_channel(&b, texel, 3), 1.0f / (3 + i * i)));
+    }
+    nir_store_var(&b, color, nir_replicate(&b, sum, 4), 0xf);
+    return b.shader;
+}
+
 static nir_shader *kernelShader(const nir_shader_compiler_options *options) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "kernel");
     b.shader->info.workgroup_size[0] = 32;
@@ -129,6 +145,7 @@ int main(int, char **arguments) {
         {"fragment1", fragment(options, false, 0.5f)},
         {"fragment2", fragment(options, false, 0.75f)},
         {"fetch", fragment(options, true, 1.0f)},
+        {"blur", blur(options)},
         {"kernel", kernelShader(options)},
         {"anysize", anySize(options)},
     };
@@ -153,6 +170,11 @@ int main(int, char **arguments) {
         FILE *file = fopen((std::string(arguments[1]) + "/" + name).c_str(), "wb");
         fwrite(code.data, 1, code.size, file);
         fclose(file);
-        printf("%s: %zu bytes, %u instructions\n", name, code.size, compiled[stage]->variant->info.instrs_count);
+        const ir3_info &result = compiled[stage]->variant->info;
+        printf("%s: %zu bytes, %u instructions\n", name, code.size, result.instrs_count);
+        if (result.stp_count || result.ldp_count) {
+            printf("%s: keeps registers in memory, %u stores and %u loads\n", name, result.stp_count, result.ldp_count);
+            return 1;
+        }
     }
 }

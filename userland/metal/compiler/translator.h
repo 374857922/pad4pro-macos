@@ -117,11 +117,14 @@ private:
     // stage_io.cpp
     void assignArguments();
     Value argument(const Input &);
+    std::optional<unsigned> varying(const Item &);
     nir_def *patchInput(unsigned lane);
     Value slots(const Input &, llvm::Type *, unsigned index);
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
+    nir_def *vertexWeights(bool perspective);
+    void numberVertex();
     void output(const Item &, const Value &, llvm::Type *);
     void outputVariable(unsigned location, glsl_base_type, nir_def *, unsigned index = 0);
     nir_def *constantSampler(const shader::SamplerState &);                // one that assignArguments foresaw

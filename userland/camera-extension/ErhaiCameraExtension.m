@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <unistd.h>
 
+#include "ErhaiCameraFocus.h"
 #include "ErhaiCameraIsp.h"
 #include "Sm8750CameraABI.h"
 
@@ -492,6 +493,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
     os_log(gLog, "ABI 2 live stream started sensor=%u ring=%llu bytes", _sensor, (unsigned long long)ringLen);
 
     ErhaiIspAwbState awb = {0};
+    ErhaiFocus focus = {0};
     erhaiIspDenoiseReset(&denoiseBuf);
     uint64_t sessionSent = 0;
     uint64_t prevSeq = 0;
@@ -530,6 +532,11 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
           if (haveSeq && f.sequence > prevSeq + 1u) hadDrop = YES;
           prevSeq = f.sequence;
           haveSeq = YES;
+          const uint32_t searches = focus.scans;
+          erhaiFocusLive(&focus, conn, (const uint8_t *)(uintptr_t)(ringAddr + offset), &f);
+          if (focus.scans != searches)
+            os_log(gLog, "focus %u: lens %u, sharpness %.4f, frame %llu", focus.scans, focus.want, focus.sharpness,
+                   (unsigned long long)f.sequence);
           const size_t need = (size_t)f.width * f.height;
           if (need > linCap) {
             uint16_t *nextBuf = (uint16_t *)realloc(linBuf, need * sizeof(uint16_t));
@@ -570,7 +577,7 @@ static void erhaiAttachColorSpace(CVPixelBufferRef pb, int is420v)
               const uint8_t *rawPtr = (const uint8_t *)(uintptr_t)(ringAddr + offset);
               const float sensorGain = erhaiIspSensorGain(f.gain, f.gainUnit);
               int ispRc = erhaiIspRenderSensor(_sensor, rawPtr, f.bytes, f.width, f.height, f.stride, f.bayer, f.black,
-                                               linBuf, linCap, &awb, sensorGain, &denoiseBuf,
+                                               linBuf, linCap, &awb, sensorGain, f.exposure, &denoiseBuf,
                                                spec->is420v, p0, s0, p1, s1, spec->width, spec->height);
               CVPixelBufferUnlockBaseAddress(pb, 0);
 

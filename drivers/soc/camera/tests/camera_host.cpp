@@ -188,9 +188,35 @@ struct Board {
   enum { tRearVddd, tRearVdda, tRearVddio, tRearAfvdd, tRearMclk, tRearReset, tFrontVddio, tFrontDvdd, tFrontAvdd, tFrontMclk,
          tFrontReset, tRearResetLow, tRearMclkOff, tRearVdddOff, tRearVddaOff, tFrontResetLow, tFrontMclkOff, tFrontRailOff };
   Slave rearSlave, frontSlave;
+  // The focus motor: it answers with its supply up, and drops what is written while it still moves (lensMoveUs).
+  struct Lens {
+    std::map<uint8_t, uint8_t> reg;
+    std::vector<unsigned> positions;
+    uint64_t movedAt = 0, railAt = 0;
+    unsigned dropped = 0, rested = ~0u;   // rested: the position when the supply went
+    bool absent = false, onLiveBus = false;   // onLiveBus: its supply came up after the controller's reset
+  } lens;
+  static constexpr uint64_t lensMoveUs = 10710;   // 3/4 of 14.28 ms
+  bool lensWrite(const std::vector<uint8_t> &bytes)
+  {
+    if (lens.absent || !railOn(kRailRearLens) || !railOn(kRailRearVddio) || now < lens.railAt + 10000) return false;
+    if (!lens.positions.empty() && now < lens.movedAt + lensMoveUs) {
+      ++lens.dropped;
+      return true;
+    }
+    for (unsigned i = 1; i < bytes.size(); ++i) lens.reg[uint8_t(bytes[0] + i - 1)] = bytes[i];
+    if (bytes[0] == 3 && bytes.size() == 3) {
+      lens.positions.push_back(unsigned(bytes[1]) << 8 | bytes[2]);
+      lens.movedAt = now;
+    }
+    return true;
+  }
+  const uint8_t eeprom[6] = {0x34, 0x02, 0x68, 0x01, 0xc8, 0x01};   // at 0x40; made up
+  uint16_t eepromPointer = 0;
   // CCI
   std::vector<uint32_t> queue[2];
   std::vector<uint32_t> readFifo;
+  bool cciReset = false;
   unsigned railVotes = 0;
   std::vector<std::string> vrmLog;
   // Level 3: CAMCC PLL0, the CAMSS blocks, the SMMU, the frame buffer, the frames.
@@ -939,6 +965,7 @@ struct Board {
   {
     const unsigned m = kCciMaster;
     if (off == kCciResetCmd) {
+      cciReset = true;
       queue[0].clear();
       queue[1].clear();
       r[kCci0 + kCciIrqStatus] |= kCciRstDone;
@@ -988,6 +1015,12 @@ struct Board {
           bytes.push_back(uint8_t(queue[q][word] >> (8 * (b % 4))));
         }
         i += (count + 1 + 3) / 4 - 1;
+        if (address == ERHAI_CAMERA_REAR_LENS_ADDRESS && lensWrite(bytes)) continue;
+        if (address == ERHAI_CAMERA_REAR_EEPROM_ADDRESS && sensorReady(true)) {
+          if (bytes.size() != 2) violations.push_back("a write to the module's EEPROM");
+          eepromPointer = uint16_t(bytes[0] << 8 | bytes[1]);
+          continue;
+        }
         const bool exposure = count >= 2 && uint16_t(bytes[0] << 8 | bytes[1]) == 0x3e00;
         if (exposure) ++exposureWrites;
         if (!cciPinsPulled || address != rearSlave.address || !sensorReady(true) ||
@@ -1000,13 +1033,15 @@ struct Board {
         for (unsigned b = 2; b < count; ++b) rearSlave.reg[rearSlave.pointer++] = bytes[b];
       } else if (cmd == kCciRead) {
         const unsigned count = (w >> 4) & 0xf;
-        if (!cciPinsPulled || address != rearSlave.address || !sensorReady(true)) {
+        const bool stored = address == ERHAI_CAMERA_REAR_EEPROM_ADDRESS;
+        if (!cciPinsPulled || (address != rearSlave.address && !stored) || !sensorReady(true)) {
           error = true;
           status |= cciNack(m, q) | (1u << 13);
           break;
         }
         std::vector<uint8_t> data = {uint8_t(address << 1 | 1)};
-        for (unsigned b = 0; b < count; ++b) {
+        for (unsigned b = 0; stored && b < count; ++b) data.push_back(eeprom[(eepromPointer - 0x40 + b) % sizeof eeprom]);
+        for (unsigned b = 0; !stored && b < count; ++b) {
           const uint16_t p = rearSlave.pointer++;
           uint8_t val = rearSlave.reg.count(p) ? rearSlave.reg[p] : 0;
           if (p == 0x3107) val = uint8_t(rearId >> 8);
@@ -1074,6 +1109,10 @@ struct Board {
         const bool was = l.en & 0x80;
         l.en = cmds[i].value ? 0x80 : 0;
         if (!was && cmds[i].value) {
+          if (rail == kRailRearLens) {
+            lens.railAt = now;
+            lens.onLiveBus = cciReset;
+          }
           if (rail == kRailRearVddd) at[tRearVddd] = int64_t(now);
           if (rail == kRailRearVddio) at[tRearVddio] = int64_t(now);
           if (rail == kRailRearAfvdd) at[tRearAfvdd] = int64_t(now);
@@ -1081,6 +1120,7 @@ struct Board {
           if (rail == kRailFrontDvdd) at[tFrontDvdd] = int64_t(now);
         }
         if (was && !cmds[i].value) {
+          if (rail == kRailRearLens) lens.rested = lens.positions.empty() ? 0 : lens.positions.back();
           if (rail == kRailRearVddd) at[tRearVdddOff] = int64_t(now);
           if (rail == kRailFrontVddio || rail == kRailFrontDvdd) at[tFrontRailOff] = int64_t(now);
         }
@@ -1256,6 +1296,25 @@ struct TestOps {
   {
     return (liveLimit && liveFrames >= liveLimit) || (cancelAtUs && b.now >= cancelAtUs) ||
            (cancelStep && !steps.empty() && steps.back() >= cancelStep);
+  }
+  // The client's lens requests: lensAt[n] is asked for once frame n is out.
+  std::map<unsigned, unsigned> lensAt;
+  std::vector<bool> lensReady;
+  std::vector<uint8_t> lensStored;
+  bool lensWanted(unsigned &position)
+  {
+    const auto it = lensAt.find(liveFrames);
+    if (it == lensAt.end()) return false;
+    position = it->second;
+    lensAt.erase(it);
+    return true;
+  }
+  template <class Lens>
+  void lensChanged(const Lens &lens)
+  {
+    CHECK(lens.position() == (lens.moves() && lens.ready() ? b.lens.positions.back() : 0));
+    lensReady.push_back(lens.ready());
+    lensStored.assign(lens.stored(), lens.stored() + 6);
   }
   uint64_t hostTicks() { return b.now; }
   void livePaced(uint64_t missing)
@@ -1442,11 +1501,11 @@ static void testSensors() {
     for (unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i));
     verify(r.b);
   }
-  for(int stop: {211,212,213,214,215}) {
+  for(int stop: {211,212,213,214,215,216}) {
     Rig r; PowerOptions po; po.stopAt=stop;
     auto result=r.run(Sensor::rear,po);
     CHECK(result.failure==Failure::stopped && result.failedStep==-stop && result.cleanOff);
-    CHECK(!r.b.rearReleased); for(unsigned i=0;i<6;++i) CHECK(!r.b.railOn(i)); verify(r.b);
+    CHECK(!r.b.rearReleased); for(unsigned i=0;i<kRailCsiphy1p2;++i) CHECK(!r.b.railOn(i)); verify(r.b);
   }
   Rig bad; bad.b.rearId=0x1234; CHECK(!bad.run(Sensor::rear,PowerOptions{}).idOk); verify(bad.b);
 }
@@ -1729,6 +1788,46 @@ static void testLiveTargets() {
     verify(l.r.b);
   }
 }
+static void testLens() {
+  {   // powered with the module, before the bus; never moved without a request
+    LiveRun l(false);
+    CHECK(l.run().ok && l.r.b.lens.rested == 0 && !l.r.b.lens.onLiveBus);
+    CHECK((l.r.ops.lensReady == std::vector<bool>{true}) && !l.r.b.railOn(kRailRearLens));
+    CHECK(l.r.ops.lensStored == std::vector<uint8_t>(l.r.b.eeprom, l.r.b.eeprom + 6));
+    verify(l.r.b);
+  }
+  {   // requests while streaming: no frame lost, let down to rest before the supply goes
+    LiveRun l(false);
+    l.r.ops.lensAt = {{1, 400}, {2, 400}, {3, 860}};
+    l.r.ops.contiguous = true;
+    const auto &res = l.run();
+    auto &m = l.r.b.lens;
+    CHECK(res.ok && res.cleanOff && l.r.ops.liveFrames == 8 && l.r.b.framesDropped == 0 && l.r.ops.missingSum == 0);
+    CHECK(m.reg[0xed] == 0xab && m.reg[6] == 0x84 && m.reg[7] == 1 && m.reg[8] == 0x6f);
+    CHECK((m.positions == std::vector<unsigned>{400, 860, 430, 215, 107}) && m.dropped == 0 && m.rested == 107);
+    CHECK((l.r.ops.lensReady == std::vector<bool>{true, true, true}) && !l.r.b.railOn(kRailRearLens));
+    verify(l.r.b);
+  }
+  for (int fault : {0, 1, 2}) {   // no motor, no supply, no answer mid-stream: the video goes on and the power-down stays clean
+    LiveRun l(false);
+    l.r.b.lens.absent = fault == 0;
+    if (fault == 1) l.r.b.vrmFail = kRailRearLens;
+    l.r.ops.lensAt = {{1, 400}, {3, 500}, {5, 600}};
+    if (fault == 2) l.r.b.frameHook = [&](unsigned frame, bool) { l.r.b.lens.absent = frame >= 4; };
+    const auto &res = l.run();
+    CHECK(res.ok && res.cleanOff && l.r.ops.liveFrames == 8 && l.r.b.framesDropped == 0);
+    CHECK(l.r.ops.lensReady.front() == (fault == 2) && !l.r.ops.lensReady.back());
+    CHECK(!l.r.b.railOn(kRailRearLens));
+    verify(l.r.b);
+  }
+  {   // the front camera has none
+    LiveRun l(true);
+    l.r.ops.lensAt = {{1, 400}};
+    CHECK(l.run().ok && l.r.ops.lensReady.empty() && l.r.b.lens.reg.empty());
+    verify(l.r.b);
+  }
+}
+
 static void testPllStandbyReopen() {
   Rig r;
   PowerOptions po;
@@ -1997,7 +2096,7 @@ static void testSmmuL3ScatterGatherAndLifecycle() {
 int main() {
   testBoard(); testSensors(); testClient(); testFailures();
   testStream(false,false); testStream(true,false); testStream(false,true); testStream(true,true); testStream(false,false,true); testStream(true,false,true);
-  testPairLayout(); testLiveTargets();
+  testPairLayout(); testLiveTargets(); testLens();
   testPllStandbyReopen();
   testAntiBanding();
   testSmmuL3ScatterGatherAndLifecycle();

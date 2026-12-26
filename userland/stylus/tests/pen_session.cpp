@@ -17,7 +17,7 @@ static std::string hex(const PenFrames &out) {
     return s;
 }
 
-static std::string receive(PenSession &s, std::initializer_list<uint8_t> bytes) { return hex(penReceived(&s, bytes.begin(), bytes.size())); }
+static void receive(PenSession &s, std::initializer_list<uint8_t> bytes) { penReceived(&s, bytes.begin(), bytes.size()); }
 
 int main() {
     // Undocked pens advertise these names; the tablet's own keyboard must not be taken for one.
@@ -38,11 +38,15 @@ int main() {
     assert(hex(penFirmwareRead(&s, "4D45.03.00.12")) == "2c90010101 2c390101");
     assert(penScanType(s.docked, -1, s.type) == 3);
 
-    // Its echo of our start gets no answer; idle and writing are said back once each.
-    assert(receive(s, {0x2c, 0x90, 1, 1, 1}).empty());
-    assert(receive(s, {0x2c, 0x90, 1, 1, 0}) == "2c90010100" && receive(s, {0x2c, 0x90, 1, 1, 0}).empty());
-    assert(receive(s, {0x2c, 0x90, 1, 1, 1}) == "2c90010101" && receive(s, {0x2c, 0x90, 1, 1, 1}).empty());
-    assert(receive(s, {0x2c, 0x90, 1, 1}).empty() && receive(s, {0x2c, 0x90, 1, 1, 7}).empty() && receive(s, {}).empty());
+    // Its status reports say no more than whether it is in hand.
+    assert(penInUse(&s, 3) && !penInUse(&s, 0));
+    receive(s, {0x2c, 0x90, 1, 1, 0});
+    receive(s, {0x2c, 0x90, 1, 1});
+    receive(s, {});
+    assert(!penInUse(&s, 3));
+    receive(s, {0x2c, 0x90, 1, 1, 1});
+    assert(penInUse(&s, 3));
+    assert(s.type == 3 && std::string(s.firmware) == "4D45.03.00.12");
 
     // Attached: the pen is told and the screen stops scanning, whatever the user chose. Lifted: both again.
     assert(hex(penDock(&s, true)) == "2c380101");
@@ -63,7 +67,9 @@ int main() {
     // Another pen must not inherit that type; its own reply sets it.
     penLinked(&s, 0);
     assert(hex(penFirmwareRead(&s, nullptr)) == "2c90010101 2c390101 2c060105" && s.type == 0);
-    assert(receive(s, {0x2c, 0x06, 1, 5}).empty() && s.type == 0);
-    assert(receive(s, {0x2c, 0x06, 1, 5, 0x4d, 0x45, 0x04, 0x00, 0x12}).empty() && s.type == 5);
+    receive(s, {0x2c, 0x06, 1, 5});
+    assert(s.type == 0);
+    receive(s, {0x2c, 0x06, 1, 5, 0x4d, 0x45, 0x04, 0x00, 0x12});
+    assert(s.type == 5);
     assert(std::string(s.firmware) == "4D45.04.00.12");
 }

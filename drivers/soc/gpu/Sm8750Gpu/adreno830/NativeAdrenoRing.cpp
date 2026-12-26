@@ -288,6 +288,14 @@ IOReturn NativeAdrenoRing::begin()
     if(n)n=yield(words,n);
     return n?submitRaw(words,n,&wptr):poison();
 }
+IOReturn NativeAdrenoRing::rest()
+{
+    uint32_t words[2+NativeAdrenoRingYieldWords],wptr;
+    const uint32_t both=RingThreadBoth;
+    size_t n=packet(words,0,RingThreadControl,&both,1);
+    if(n)n=yield(words,n);
+    return n?submitRaw(words,n,&wptr):poison();
+}
 IOReturn NativeAdrenoRing::recover()
 {
     if(!attached_)return kIOReturnNotReady;

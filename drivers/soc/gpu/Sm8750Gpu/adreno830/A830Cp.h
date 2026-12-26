@@ -45,16 +45,15 @@ struct A830CpSmmu {
     /* Record only: read sGFSR and the CB0/CB2 FSR, write the FSRs back to clear them, store into the status sticky words. */
     void (*recordSticky)(void *cookie);
 };
-/* S6 inputs (board values and the M11 LLCC result). */
+/* S6 inputs (board values). */
 struct A830HwInitConfig {
     uint32_t ubwc_mode;          /* qcom,ubwc-mode: 5 (UBWC 5.0); 3 and 4 are encoded as KGSL does */
     uint32_t highest_bank_bit;   /* 16 (13..17) */
     uint32_t min_access_length;  /* qcom,min-access-length: 32 (64 sets mal) */
     uint64_t gmem_base;          /* UCHE_CCHE/SP_HLSQ GC GMEM range minimum: A830_GMEM_BASE (64 MiB) */
     uint64_t uche_trap_base;     /* UCHE trap and write-through bases: A830_UCHE_TRAP_ADDR */
-    uint32_t llcc_scid;          /* step 9a: the active LLCC GPU slice id (9), 0 = LLCC off (pagani-gpu-llcc=0) */
 };
-/* The board defaults of ARCHITECTURE 4.8/4.14.3 (LLCC off). */
+/* The board defaults of ARCHITECTURE 4.8/4.14.3. */
 A830HwInitConfig A830HwInitDefaults();
 
 /* Step numbers in the status block (ARCHITECTURE 8.3), written so the overlay's two hex digits read as the design's step:
@@ -113,8 +112,6 @@ struct A830CpRecord {
     uint32_t idle_us;                       /* the last waitIdle's duration */
     uint32_t gbif_ack[3];                   /* recovery halt acknowledges: RBBM GX, client, arbiter */
     uint32_t hw_inits,cp_starts,secure_exits;
-    uint32_t scache_cntl1,scache_cntl0;     /* step 9a GBIF readback */
-    uint32_t scache_valid;                /* bit 0: CNTL0 read succeeded; bit 1: CNTL1 read succeeded */
 };
 
 class A830Cp final {

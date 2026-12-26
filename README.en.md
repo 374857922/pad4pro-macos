@@ -53,7 +53,7 @@ All captured on the tablet; click one to enlarge it.
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | System | macOS 27.3.1 (26C91), boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
-| ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on the 16 GB model |
+| ✅ | Performance | All eight CPU cores enabled; about 15.2 GiB usable on the 16 GB model |
 | ✅ | Storage | Installed on the internal storage; data persists across restarts |
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
 | ✅ | Menu bar | [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus): clean icon bar; Bento popover shows CPU, memory, charging protocol/power and expandable full telemetry; quick controls for auto-rotation, keeping awake and reversing mouse and trackpad scrolling separately; restarts into Ubuntu or Android in one click; checks for updates |
@@ -65,11 +65,11 @@ All captured on the tablet; click one to enlarge it.
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz by default with 90 Hz and 144 Hz to choose in the Displays pane of System Settings, hardware cursor and five HiDPI scales |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration with [TurnipMetal](docs/METAL.en.md), this project's own Metal driver, 120 Hz by default with 90 Hz and 144 Hz to choose in the Displays pane of System Settings, hardware cursor and five HiDPI scales; applications that use OpenGL or OpenCL are accelerated by the GPU too |
 | ✅ | Brightness and rotation | Brightness control, native auto-brightness and auto-rotation in all four orientations, with touch following; Auto-Rotate is a one-click switch at the top of the menu bar panel |
 | ✅ | Touchscreen | Native multi-touch: direct finger operation, scrolling with momentum, pinch zoom and multi-finger gestures; with no keyboard connected, a tap on a text field raises the on-screen keyboard, in landscape and portrait, and connecting one puts it away; the lock screen and the login window use the system's on-screen keyboard |
-| ✅ | Stylus | Writing with pressure and tilt; attach it once on [first use](docs/FAQ.en.md#what-if-the-stylus-does-not-write) and it connects by itself from then on; charges the stylus while it is attached to the tablet |
-| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad |
+| 🟡 | Stylus | Writing with pressure and tilt; attach it once on [first use](docs/FAQ.en.md#what-if-the-stylus-does-not-write) and it connects by itself from then on; a stylus whose model is not recognised needs its type set in the terminal; charges the stylus while it is attached to the tablet |
+| ✅ | Keyboard cover | Command on both sides of the space bar, Option outside it ([Left Alt+C to copy, Left Alt+V to paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)), the magnifier key as 🌐 when pressed and fn when held, media keys, Caps Lock indicator and trackpad. Once you accept the connection request shown after attaching it, it goes on working over Bluetooth when taken off |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
 | ✅ | External displays | Picture over a USB-C cable or a dock, extended or mirrored, up to 4K at 60 Hz and 1440p at 144 Hz; with the keyboard cover closed and power connected, only the external display is used; sound through the display |
 
@@ -96,14 +96,14 @@ All captured on the tablet; click one to enlarge it.
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
-| 🟡 | Camera | Both cameras are system cameras that FaceTime, Photo Booth, browsers and other apps can select, the front one by default; one of them can be used at a time; fixed focus |
+| 🟡 | Camera | Both cameras are system cameras that FaceTime, Photo Booth, browsers and other apps can select, the front one by default; one of them can be used at a time; the rear one focuses by itself |
 | ✅ | Flashlight | Run `erhai-torch on` or `erhai-torch off` in Terminal; no administrator rights are needed |
 | ✅ | Video playback | Hardware decoding for H.264, HEVC (8-bit and 10-bit), VP9 and AV1, including 4K, through VideoToolbox; used by default in Safari, and for H.264 video in Chrome 159 or later; Chrome 158 or earlier decodes in software |
 | ✅ | Video encoding | Hardware encoding for H.264 (`avc1`), HEVC 8-bit (`hvc1`) and HEVC 10-bit Main 10 (`P010`), from 640×480 up to 4K, through VideoToolbox |
 
 ## Install
 
-This branch integrates upstream `f99b98645db8` for macOS 27.3.1 (26C91). `VERSION` still reads 0.15.0. Follow the [source build guide](docs/BUILD.en.md#source-build) without `--prebuilt`. The released 0.15.0 installer does not contain these display changes.
+This branch integrates upstream `03aee4990260` (including 0.16.0 changes) for macOS 27.3.1 (26C91). Follow the [source build guide](docs/BUILD.en.md#source-build) without `--prebuilt`.
 
 Back up your data and retain the previous bundle before [upgrading with update](docs/BUILD.en.md#upgrading-with-update). Match the installed layout and model. The upgrade replaces macOS. A clean install erases user data.
 
@@ -117,7 +117,7 @@ For [USB-C testing](https://github.com/yzddmr6/onepluspad-2pro-macos/issues/617)
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; "Restore Android" in "Install and update" goes back to stock Android)
 - [Why is there no system image to download](docs/FAQ.en.md#why-is-there-no-system-image-to-download) (the tablet downloads Apple's files itself during installation and assembles them on the device; the result contains Apple files and GPL/APSL-linked code and cannot be distributed; the Release provides the installation environment and prebuilt archives without Apple files)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
-- [How to upgrade](docs/INSTALL.en.md#upgrade) (start the new version's `installer.img` and choose "Update", keeping user files and settings, also when the new version changes macOS)
+- [How to upgrade](docs/INSTALL.en.md#upgrade) (choose "Check for update" in "Install and update"; user files and settings stay, also when the new version changes macOS; from 0.16.0 or earlier a computer is needed once more)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact, so fastboot can always start the installer again, with automatic fallback and resume support)
 
 More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).

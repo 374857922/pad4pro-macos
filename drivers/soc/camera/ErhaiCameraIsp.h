@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Steady-state zero-per-frame-allocation RAW10 Bayer ISP shared by the Erhai camera app, CLI, and CoreMediaIO extension:
-// sensor-indexed mounting rotation and row-normalized gain-adaptive 3x3 linear CCM,
+// sensor-indexed mounting rotation, lens shading and row-normalized gain-adaptive 3x3 linear CCM,
 // gain-adaptive 5x5 Malvar-He-Cutler / 3x3 bilinear demosaic, Q20 divide-free scaling,
 // warm-preserving neutral-midtone AWB, C1 filmic highlight shoulder + sRGB S-curve LUT,
 // edge-preserving 2D spatial and linear motion-adaptive 3D temporal denoising, and BT.709 420v / 32BGRA output.
 #pragma once
 
 #include "CameraIsp.h"
+#include "ErhaiCameraShading.h"
 #include "Sm8750CameraABI.h"
 
 #include <math.h>
@@ -24,6 +25,7 @@ typedef struct {
   float gainR;
   float gainB;
   float digital;
+  float missing; // gain the picture still lacks to its brightness target, without the limits of `digital`
   int initialized;
 } ErhaiIspAwbState;
 
@@ -161,8 +163,18 @@ static inline ErhaiIspCcm erhaiIspBuildCcm(uint32_t noiseLevel)
 }
 
 typedef struct {
+  const float (*gains)[13][17];
+  const float (*warm)[13][17]; // under incandescent light, NULL when the stock tuning has one table for every light
+  const float (*lux)[2];
+  uint32_t luxCount;
+  float lineNs;
+  float outside; // share of the binned readout's columns on each side that the full-size mode, and so the table, leaves out
+} ErhaiIspShadingTable;
+
+typedef struct {
   int rotate180;
   ErhaiIspCcm ccm;
+  ErhaiIspShadingTable shading;
 } ErhaiIspSensorParams;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -174,10 +186,14 @@ _Static_assert(kSm8750CameraRear == 1 && kSm8750CameraFront == 2, "sensor table 
 // readout in SmartSens.h.
 static inline const ErhaiIspSensorParams *erhaiIspSensorParams(uint32_t sensor)
 {
+  // SmartSens.h: a frame of 1/30 s is 3200 lines (rear) or 2500 (front), and the rear's binned readout is 2104 columns wide
+  // where half of the full-size mode is 2080.
   static const ErhaiIspSensorParams kParams[3] = {
-      {0, {0, 0, 0, 0, 0, 0, 0, 0, 0}},
-      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraRear (1) */
-      {1, ERHAI_ISP_DEFAULT_CCM}, /* kSm8750CameraFront (2) */
+      {0, {0, 0, 0, 0, 0, 0, 0, 0, 0}, {NULL, NULL, NULL, 0u, 0.0f, 0.0f}},
+      {1, ERHAI_ISP_DEFAULT_CCM, /* kSm8750CameraRear (1) */
+       {kErhaiShadingRear, NULL, kErhaiShadingRearLux, 8u, 1e9f / 30.0f / 3200.0f, 12.0f / 2104.0f}},
+      {1, ERHAI_ISP_DEFAULT_CCM, /* kSm8750CameraFront (2) */
+       {kErhaiShadingFront, kErhaiShadingFrontWarm, kErhaiShadingFrontLux, 4u, 1e9f / 30.0f / 2500.0f, 0.0f}},
   };
   if (sensor != kSm8750CameraRear && sensor != kSm8750CameraFront) return NULL;
   return &kParams[sensor];
@@ -275,7 +291,115 @@ static inline int erhaiIspCropRect(uint32_t srcW, uint32_t srcH, uint32_t dstW, 
   return 0;
 }
 
-// Unpack MIPI RAW10 (4 pixels in 5 bytes) into linear uint16_t minus black level.
+// Lens shading gains for one frame, on a mesh four times as fine as the stock table so that straight steps follow its curve.
+enum { kErhaiShadingCols = 65, kErhaiShadingRows = 49 };
+typedef struct {
+  float gain[4][kErhaiShadingRows][kErhaiShadingCols]; // by Bayer phase, in the output's orientation
+  uint16_t pair[kErhaiShadingCols];                    // first Bayer pair of each mesh column
+  float u0, du;                                        // mesh column of the first pair, and columns per pair
+  float rowsPerLine;
+} ErhaiIspShading;
+
+// How much of the correction the stock tuning keeps: less in dim light, where it would lift the corners' noise.
+// `gain` is the gain that brings the picture to its brightness target at this exposure.
+static inline float erhaiIspShadingStrength(const ErhaiIspShadingTable *t, float gain, uint32_t exposure)
+{
+  // The stock lux index: log base 1.03 of gain x exposure over the first entry of its exposure table, 10040 ns at 1x.
+  const float lux = logf(gain * (float)exposure * t->lineNs / 10040.0f) / logf(1.03f);
+  uint32_t i = 0;
+  while (i < t->luxCount && lux >= t->lux[i][0]) ++i;
+  if (i == 0u) return t->lux[0][1];
+  if (i == t->luxCount) return t->lux[i - 1u][1];
+  const float f = (lux - t->lux[i - 1u][0]) / (t->lux[i][0] - t->lux[i - 1u][0]);
+  return t->lux[i - 1u][1] + f * (t->lux[i][1] - t->lux[i - 1u][1]);
+}
+
+// A Catmull-Rom curve through n points, sampled at quarter steps; the ends continue straight.
+static inline void erhaiIspRefine4(const float *in, uint32_t n, size_t inStep, float *out, size_t outStep)
+{
+  static const float kW[4][4] = {
+      {0.0f, 1.0f, 0.0f, 0.0f},
+      {-0.0703125f, 0.8671875f, 0.2265625f, -0.0234375f},
+      {-0.0625f, 0.5625f, 0.5625f, -0.0625f},
+      {-0.0234375f, 0.2265625f, 0.8671875f, -0.0703125f},
+  };
+  for (uint32_t i = 0; i + 1u < n; ++i) {
+    const float b = in[i * inStep], c = in[(i + 1u) * inStep];
+    const float a = i ? in[(i - 1u) * inStep] : 2.0f * b - c;
+    const float d = i + 2u < n ? in[(i + 2u) * inStep] : 2.0f * c - b;
+    for (uint32_t k = 0; k < 4u; ++k)
+      out[(i * 4u + k) * outStep] = kW[k][0] * a + kW[k][1] * b + kW[k][2] * c + kW[k][3] * d;
+  }
+  out[(n - 1u) * 4u * outStep] = in[(n - 1u) * inStep];
+}
+
+static inline void erhaiIspShadingPrepare(const ErhaiIspShadingTable *t, int rotate180, uint32_t w, uint32_t h,
+                                          float sensorGain, uint32_t exposure, const ErhaiIspAwbState *awb,
+                                          ErhaiIspShading *s)
+{
+  const float strength =
+      erhaiIspShadingStrength(t, awb->initialized ? sensorGain * awb->missing : sensorGain, exposure);
+  // The stock tuning's white points at 4000 K and at 2856 K (refPtV1) give 1.1 and 1.9 as this white balance reports them.
+  float warm = 0.0f;
+  if (t->warm && awb->initialized) warm = (awb->gainB / awb->gainR - 1.1f) / (1.9f - 1.1f);
+  if (!(warm > 0.0f)) warm = 0.0f;
+  if (warm > 1.0f) warm = 1.0f;
+
+  for (uint32_t c = 0; c < 4u; ++c) {
+    float wide[13][kErhaiShadingCols];
+    for (uint32_t j = 0; j < 13u; ++j) {
+      float node[17];
+      for (uint32_t i = 0; i < 17u; ++i) {
+        const uint32_t tj = rotate180 ? 12u - j : j, ti = rotate180 ? 16u - i : i;
+        float g = t->gains[c][tj][ti];
+        if (warm > 0.0f) g += warm * (t->warm[c][tj][ti] - g);
+        node[i] = 1.0f + strength * (g - 1.0f);
+      }
+      erhaiIspRefine4(node, 17u, 1u, wide[j], 1u);
+    }
+    for (uint32_t i = 0; i < kErhaiShadingCols; ++i)
+      erhaiIspRefine4(&wide[0][i], 13u, kErhaiShadingCols, &s->gain[c][0][i], kErhaiShadingCols);
+  }
+
+  const float cols = (float)(kErhaiShadingCols - 1), field = (float)w * (1.0f - 2.0f * t->outside);
+  s->u0 = (1.0f - (float)w * t->outside) * cols / field;
+  s->du = 2.0f * cols / field;
+  s->rowsPerLine = (float)(kErhaiShadingRows - 1) / (float)h;
+  s->pair[0] = 0u;
+  for (uint32_t k = 1; k + 1u < kErhaiShadingCols; ++k)
+    s->pair[k] = (uint16_t)ceilf(((float)k - s->u0) / s->du);
+  s->pair[kErhaiShadingCols - 1u] = (uint16_t)(w / 2u);
+}
+
+// Apply the gains to output row y, whose first site has this Bayer phase. A clipped site stays at the clipping level.
+static inline void erhaiIspShadeRow(const ErhaiIspShading *s, uint32_t y, uint32_t phase, float full, uint16_t *row)
+{
+  const float v = ((float)y + 0.5f) * s->rowsPerLine;
+  const uint32_t j = (uint32_t)v;
+  const float fv = v - (float)j;
+  float g[2][kErhaiShadingCols];
+  for (uint32_t c = 0; c < 2u; ++c) {
+    const float *a = s->gain[phase ^ c][j], *b = s->gain[phase ^ c][j + 1u];
+    for (uint32_t i = 0; i < kErhaiShadingCols; ++i) g[c][i] = a[i] + fv * (b[i] - a[i]);
+  }
+  for (uint32_t k = 0; k + 1u < kErhaiShadingCols; ++k) {
+    const uint32_t p0 = s->pair[k], n = s->pair[k + 1u] - p0;
+    const float fu = s->u0 + s->du * (float)p0 - (float)k;
+    const float d0 = g[0][k + 1u] - g[0][k], d1 = g[1][k + 1u] - g[1][k];
+    const float g0 = g[0][k] + fu * d0, g1 = g[1][k] + fu * d1;
+    const float s0 = d0 * s->du, s1 = d1 * s->du;
+    uint16_t *px = row + (size_t)p0 * 2u;
+    for (uint32_t i = 0; i < n; ++i) {
+      const float x = (float)(int32_t)i;
+      const float even = (float)px[i * 2u] * (g0 + s0 * x) + 0.5f;
+      const float odd = (float)px[i * 2u + 1u] * (g1 + s1 * x) + 0.5f;
+      px[i * 2u] = (uint16_t)(int32_t)(even < full ? even : full);
+      px[i * 2u + 1u] = (uint16_t)(int32_t)(odd < full ? odd : full);
+    }
+  }
+}
+
+// Unpack MIPI RAW10 (4 pixels in 5 bytes) into linear uint16_t minus black level, and correct the lens shading.
 // When rotate180 is non-zero, output (dx, dy) receives source (srcW-1-dx, srcH-1-dy)
 // and the effective Bayer order flips by XOR 3 (BGGR <-> RGGB, GRBG <-> GBRG).
 typedef struct {
@@ -286,6 +410,8 @@ typedef struct {
   uint32_t stride;
   uint32_t black;
   int rotate180;
+  uint32_t effBayer;
+  const ErhaiIspShading *shading; // NULL: leave the frame as it is
   uint32_t strips;
 } ErhaiIspUnpackJob;
 
@@ -319,6 +445,8 @@ static inline void erhaiIspUnpackRows(const ErhaiIspUnpackJob *job, uint32_t y0,
         dst[rx - 3u] = (uint16_t)(v[3] > blk ? v[3] - blk : 0u);
       }
     }
+    if (job->shading)
+      erhaiIspShadeRow(job->shading, dy, sm8750BayerPhase(job->effBayer, dy, 0u), (float)(1023u - blk), dst);
   }
 }
 
@@ -394,7 +522,7 @@ static inline void erhaiIspUpdateAwb(const uint16_t *lin, uint32_t srcW, uint32_
     }
   }
 
-  float tR = 1.0f, tB = 1.0f, tDig = 1.0f;
+  float tR = 1.0f, tB = 1.0f, tDig = 1.0f, tMissing = 1.0f;
   const uint64_t useR = (neutralN * 8u >= samples && neutralR > 0) ? neutralR : sumR;
   const uint64_t useG = (neutralN * 8u >= samples && neutralG > 0) ? neutralG : sumG;
   const uint64_t useB = (neutralN * 8u >= samples && neutralB > 0) ? neutralB : sumB;
@@ -435,6 +563,7 @@ static inline void erhaiIspUpdateAwb(const uint16_t *lin, uint32_t srcW, uint32_
     } else {
       roiGain = hiCap;
     }
+    tMissing = roiGain;
     const float maxDig = sensorGain >= 8.0f ? 2.15f : 3.00f;
     tDig = roiGain < hiCap ? roiGain : hiCap;
     if (tDig < 0.85f) tDig = 0.85f;
@@ -445,11 +574,13 @@ static inline void erhaiIspUpdateAwb(const uint16_t *lin, uint32_t srcW, uint32_
     awb->gainR = tR;
     awb->gainB = tB;
     awb->digital = tDig;
+    awb->missing = tMissing;
     awb->initialized = 1;
   } else {
     awb->gainR = 0.85f * awb->gainR + 0.15f * tR;
     awb->gainB = 0.85f * awb->gainB + 0.15f * tB;
     awb->digital = 0.85f * awb->digital + 0.15f * tDig;
+    awb->missing = 0.85f * awb->missing + 0.15f * tMissing;
   }
 }
 
@@ -951,6 +1082,7 @@ static inline int erhaiIspRenderCore(const uint8_t *raw, size_t rawBytes,
                                      uint32_t srcW, uint32_t srcH, uint32_t srcStride,
                                      uint32_t bayer, uint32_t black, int rotate180,
                                      ErhaiIspCcm baseCcm,
+                                     const ErhaiIspShadingTable *table, uint32_t exposure,
                                      uint16_t *lin, size_t linCount,
                                      ErhaiIspAwbState *awb,
                                      float sensorGain,
@@ -982,15 +1114,19 @@ static inline int erhaiIspRenderCore(const uint8_t *raw, size_t rawBytes,
   uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
   if (erhaiIspCropRect(srcW, srcH, dstW, dstH, &cropX, &cropY, &cropW, &cropH) != 0) return -1;
 
+  ErhaiIspShading shading;
+  if (table) erhaiIspShadingPrepare(table, rotate180, srcW, srcH, sensorGain, exposure, awb, &shading);
+
   const uint32_t strips = 6u;
-  ErhaiIspUnpackJob ujob = {raw, lin, srcW, srcH, srcStride, black, rotate180, strips};
+  const uint32_t effBayer = rotate180 ? (bayer ^ 3u) : bayer;
+  ErhaiIspUnpackJob ujob = {raw, lin, srcW, srcH, srcStride, black, rotate180, effBayer,
+                            table ? &shading : NULL, strips};
 #ifdef __APPLE__
   dispatch_apply_f(strips, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ujob, erhaiIspUnpackStrip);
 #else
   erhaiIspUnpackRows(&ujob, 0, srcH);
 #endif
 
-  const uint32_t effBayer = rotate180 ? (bayer ^ 3u) : bayer;
   erhaiIspUpdateAwb(lin, srcW, srcH, effBayer, black, sensorGain, awb);
 
   // Map effective total gain (analogue * digital) into noiseLevel [0..256].
@@ -1080,7 +1216,7 @@ static inline int erhaiIspRenderEx(const uint8_t *raw, size_t rawBytes,
                                    uint32_t dstW, uint32_t dstH)
 {
   const ErhaiIspCcm baseCcm = ERHAI_ISP_DEFAULT_CCM;
-  return erhaiIspRenderCore(raw, rawBytes, srcW, srcH, srcStride, bayer, black, rotate180, baseCcm,
+  return erhaiIspRenderCore(raw, rawBytes, srcW, srcH, srcStride, bayer, black, rotate180, baseCcm, NULL, 0u,
                             lin, linCount, awb, sensorGain, dn, is420v, plane0, stride0, plane1, stride1, dstW, dstH);
 }
 
@@ -1090,7 +1226,7 @@ static inline int erhaiIspRenderSensor(uint32_t sensor,
                                        uint32_t bayer, uint32_t black,
                                        uint16_t *lin, size_t linCount,
                                        ErhaiIspAwbState *awb,
-                                       float sensorGain,
+                                       float sensorGain, uint32_t exposure,
                                        ErhaiIspDenoiseBuf *dn,
                                        int is420v,
                                        uint8_t *plane0, size_t stride0,
@@ -1100,6 +1236,7 @@ static inline int erhaiIspRenderSensor(uint32_t sensor,
   const ErhaiIspSensorParams *sp = erhaiIspSensorParams(sensor);
   if (!sp) return -1;
   return erhaiIspRenderCore(raw, rawBytes, srcW, srcH, srcStride, bayer, black, sp->rotate180, sp->ccm,
+                            &sp->shading, exposure,
                             lin, linCount, awb, sensorGain, dn, is420v, plane0, stride0, plane1, stride1, dstW, dstH);
 }
 

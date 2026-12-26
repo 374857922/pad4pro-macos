@@ -152,6 +152,23 @@ typedef struct {
 - (nullable instancetype)initWithCompilerOutput:(dispatch_data_t)output;
 @end
 
+// What OpenGL's renderer sets and Metal has no public word for. It clips z and picks the vertex of a flat primitive in its shaders.
+typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
+    MTLLogicOperationClear, MTLLogicOperationSet, MTLLogicOperationCopy, MTLLogicOperationCopyInverted, MTLLogicOperationNoop,
+    MTLLogicOperationInvert, MTLLogicOperationAnd, MTLLogicOperationNand, MTLLogicOperationOr, MTLLogicOperationNor, MTLLogicOperationXor,
+    MTLLogicOperationEquivalence, MTLLogicOperationAndReverse, MTLLogicOperationAndInverted, MTLLogicOperationOrReverse,
+    MTLLogicOperationOrInverted,
+};
+@interface MTLRenderPipelineDescriptor (SPI)
+@property (nonatomic, readonly, getter=isLogicOperationEnabled) BOOL logicOperationEnabled;
+@property (nonatomic, readonly) MTLLogicOperation logicOperation;
+@property (nonatomic, readonly) NSUInteger sampleMask;
+@property (nonatomic, readonly) float sampleCoverage;
+@property (nonatomic, readonly) BOOL sampleCoverageInvert;
+@property (nonatomic, readonly, getter=isPointCoordLowerLeft) BOOL pointCoordLowerLeft;
+@property (nonatomic, readonly) BOOL openGLModeEnabled;
+@end
+
 @interface _MTLRenderPipelineState : NSObject <MTLRenderPipelineState>
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device pipelineStateDescriptor:(MTLRenderPipelineDescriptor *)descriptor;
 @end
@@ -166,6 +183,11 @@ typedef struct {
                                  pluginPath:(NSString *)pluginPath
                                      device:(id<MTLDevice>)device
                               compilerFlags:(NSUInteger)flags;
+- (nullable id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                                    options:(MTLPipelineOption)options
+                                                                 reflection:(MTLAutoreleasedRenderPipelineReflection _Nullable *_Nullable)reflection
+                                                                      error:(NSError **)error
+                                                          completionHandler:(nullable MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler;
 @end
 
 // ---- argument buffers

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """What connects stages with each other and with a draw: varyings, attachments, patches, linked functions."""
+import math
 import struct
 import unittest
 
@@ -61,8 +62,8 @@ class Target:
 def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0):
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
-    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation)
     shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes)
+    vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings)
     records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers)[0]]
     d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
@@ -88,6 +89,47 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         draw(vertex, shade, [target])
         self.assertEqual({(1.0, 2.0, 3.0, 4.0)}, set(target.pixels()))
 
+    def test_infinite_float_varyings_are_signed_max_finite(self):
+        """Metal interpolates an infinite varying as the largest finite value of its sign; Adreno's bary.f returns NaN."""
+        vertex = corners([('float', '0x7FF0000000000000', 0),
+                          ('<3 x float>', '<float 0xFFF0000000000000, float 1.5, float 2.25>', 1)])
+        shade = fragment('''%a0 = insertelement <4 x float> undef, float %a, i32 0
+%b0 = extractelement <3 x float> %b, i32 0
+%b1 = extractelement <3 x float> %b, i32 1
+%b2 = extractelement <3 x float> %b, i32 2
+%a1 = insertelement <4 x float> %a0, float %b0, i32 1
+%a2 = insertelement <4 x float> %a1, float %b1, i32 2
+%r = insertelement <4 x float> %a2, float %b2, i32 3
+ret <4 x float> %r''', [('float %a', varying(0, 0)), ('<3 x float> %b', varying(1, 1))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        for pixel in target.pixels():
+            self.assertEqual((3.4028234663852886e+38, -3.4028234663852886e+38, 1.5, 2.25), pixel)
+
+    def test_infinite_half_varyings_are_infinite(self):
+        vertex = corners([('half', '0xH7C00', 0), ('<2 x half>', '<half 0xH7C00, half 0xHFC00>', 1)])
+        shade = fragment('''%f = fpext half %h to float
+%v0 = extractelement <2 x half> %v, i32 0
+%v1 = extractelement <2 x half> %v, i32 1
+%f0 = fpext half %v0 to float
+%f1 = fpext half %v1 to float
+%r0 = insertelement <4 x float> undef, float %f, i32 0
+%r1 = insertelement <4 x float> %r0, float %f0, i32 1
+%r = insertelement <4 x float> %r1, float %f1, i32 2
+ret <4 x float> %r''', [('half %h', varying(0, 0)), ('<2 x half> %v', varying(1, 1))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        for pixel in target.pixels():
+            self.assertEqual((math.inf, math.inf, -math.inf), pixel[:3])
+
+    def test_infinite_integer_varying_is_unchanged(self):
+        vertex = corners([('i32', '-8388608', 0)])
+        shade = fragment('%f = sitofp i32 %k to float\n%r = insertelement <4 x float> undef, float %f, i32 0\nret <4 x float> %r',
+                         [('i32 %k', varying(0, 0))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        self.assertEqual({-8388608.0}, {pixel[0] for pixel in target.pixels()})
+
     def test_a_name_is_no_attribute(self):
         ramp = VERTEX.format(types='<4 x float>, float', parameters='', outputs=', !{!"air.vertex_output", !"v0", !"air.location", i32 0}',
                              body='%r1 = insertvalue <{ <4 x float>, float }> %r0, float %x, 1\nret <{ <4 x float>, float }> %r1')
@@ -97,8 +139,21 @@ ret <4 x float> %u''', [('float %a', varying(0, 2)), ('half %c1', varying(2, 1))
         self.assertAlmostEqual(-1 + 1 / SIZE, target.pixels()[0][0], 5)
         self.assertAlmostEqual(1 - 1 / SIZE, target.pixels()[SIZE - 1][0], 5)
 
+    def test_names_connect_what_has_no_location(self):
+        """As OpenGL's stages are: here the fragment function reads the vertex function's third output, then its first."""
+        named = lambda n, how: f'!"air.fragment_input", !"v{n}", !"air.center", !"air.{how}"'
+        vertex = corners([('float', '1.0', None), ('float', '9.0', None), ('<2 x i32>', '<i32 -2, i32 3>', None)])
+        shade = fragment('''%f = sitofp <2 x i32> %b to <2 x float>
+%w = shufflevector <2 x float> %f, <2 x float> undef, <4 x i32> <i32 0, i32 1, i32 2, i32 2>
+%r = insertelement <4 x float> %w, float %a, i32 2
+%s = insertelement <4 x float> %r, float 4.0, i32 3
+ret <4 x float> %s''', [('<2 x i32> %b', named(2, 'flat')), ('float %a', named(0, 'perspective'))])
+        target = Target(lab.Heap())
+        draw(vertex, shade, [target])
+        self.assertEqual({(-2.0, 3.0, 1.0, 4.0)}, set(target.pixels()))
+
     def test_an_input_nothing_connects_is_refused(self):
-        shade = fragment('ret <4 x float> %a', [('<4 x float> %a', '!"air.fragment_input", !"v0", !"air.center", !"air.perspective", !"air.arg_name", !"tint"')])
+        shade = fragment('ret <4 x float> %a', [('<4 x float> %a', varying(0, -1) + ', !"air.arg_name", !"tint"')])
         with self.assertRaisesRegex(lab.Refused, 'tint has no location'):
             lab.compile(air.assemble(shade), lab.FRAGMENT)
 

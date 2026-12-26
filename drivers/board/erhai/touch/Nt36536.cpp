@@ -17,9 +17,13 @@
 #include "../../../common/privilege/CallerPrivilege.h"
 #include <Sm8750BoardServices.h>
 #include <Sm8750DisplayFollow.h>
+#include <Sm8750DpuSteady.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/hidevent/IOHIDEventService.h>
+#include <IOKit/hidsystem/IOHIDParameter.h>
+#include <IOKit/hidsystem/IOLLEvent.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
@@ -36,12 +40,13 @@
 #include "TouchInject.h"
 #include "TouchSpi.h"
 #include "Nt36536Protocol.h"
-#include "StylusHid.h"
+#include "PenEvents.h"
 
 using namespace erhai;
 using namespace erhaitouch;
 using namespace sm8750touch;
 
+#define PEN_IN_USE "ErhaiPenInUse"
 extern "C" void sm8750_cpu_input_boost(void);
 extern "C" void sm8750_gpu_input_boost(void);
 
@@ -102,24 +107,120 @@ IOBufferMemoryDescriptor *loadImage() {
 }
 }
 
-constexpr uint32_t kStylusVendorId = 0x1af4, kStylusProductId = 0x5055;
+// The pen as the driver of a graphics tablet presents one. IOHIDEventDriver's digitizer events lose the pressure and the tilt in
+// WindowServer (SkyLight, EventTranslator::hidevent_to_nxevent_translation reads the pressure as an integer of 0 or 1), but an
+// NXEventExt inside a vendor event of this usage, IOHIDSystem::postEvent's form, is taken as the event itself.
+class ErhaiPenService : public IOHIDEventService {
+    OSDeclareDefaultStructors(ErhaiPenService)
+    static constexpr uint32_t kPageAppleVendor = 0xff00, kUsageNXEvent = 0x17;   // AppleHIDUsageTables.h
+    static constexpr uint16_t kVendorId = 0x1af4, kTabletId = 0x5055;
+    static constexpr uint16_t kGeneralStylus = 0x0802;   // Wacom's transducer code, by which Qt knows a stylus (qnsview_tablet.mm)
+    uint32_t modifiers = 0;
+    uint32_t clickMs = 500;   // EV_DCLICKTIME, until the double-click speed of System Settings arrives
 
-class ErhaiStylusHID : public IOHIDDevice {
-    OSDeclareDefaultStructors(ErhaiStylusHID)
+protected:
+    bool handleStart(IOService *provider) override;
+    OSString *getTransport() override { return OSDynamicCast(OSString, getProperty(kIOHIDTransportKey)); }
+    OSString *getProduct() override { return OSDynamicCast(OSString, getProperty(kIOHIDProductKey)); }
+    OSArray *getDeviceUsagePairs() override { return OSDynamicCast(OSArray, getProperty(kIOHIDDeviceUsagePairsKey)); }
+
 public:
-    IOReturn newReportDescriptor(IOMemoryDescriptor **d) const override {
-        const auto &desc=erhaitouch::stylus::kPenDescriptor;
-        *d=IOBufferMemoryDescriptor::withBytes(desc.bytes,desc.length,kIODirectionNone);
-        return *d?kIOReturnSuccess:kIOReturnNoMemory;
-    }
-    OSString *newTransportString() const override{return OSString::withCString("SPI");}
-    OSString *newProductString() const override{return OSString::withCString("NT36536 Active Pen");}
-    OSNumber *newVendorIDNumber() const override{return OSNumber::withNumber(kStylusVendorId,32);}
-    OSNumber *newProductIDNumber() const override{return OSNumber::withNumber(kStylusProductId,32);}
-    OSNumber *newPrimaryUsagePageNumber() const override{return OSNumber::withNumber(0x0d,32);}
-    OSNumber *newPrimaryUsageNumber() const override{return OSNumber::withNumber(2,32);}
+    IOReturn setSystemProperties(OSDictionary *properties) override;
+    uint32_t doubleClickMs() const { return __atomic_load_n(&clickMs, __ATOMIC_RELAXED); }
+    void post(const erhaitouch::stylus::PenEvent &pen);
 };
-OSDefineMetaClassAndStructors(ErhaiStylusHID,IOHIDDevice)
+OSDefineMetaClassAndStructors(ErhaiPenService, IOHIDEventService)
+
+bool ErhaiPenService::handleStart(IOService *provider) {
+    if (!IOHIDEventService::handleStart(provider)) return false;
+    OSDictionary *pair = OSDictionary::withCapacity(2);
+    OSNumber *page = OSNumber::withNumber(kPageAppleVendor, 32), *usage = OSNumber::withNumber(kUsageNXEvent, 32);
+    const OSObject *first = pair;
+    OSArray *pairs = nullptr;
+    if (pair && page && usage && pair->setObject(kIOHIDDeviceUsagePageKey, page) && pair->setObject(kIOHIDDeviceUsageKey, usage))
+        pairs = OSArray::withObjects(&first, 1);
+    // The event system sends the modifier keys to a service that asks for them, as IOHIDSystem does: an NXEventExt carries its own.
+    const bool ok = pairs && setProperty(kIOHIDDeviceUsagePairsKey, pairs) && setProperty(kIOHIDServiceGlobalModifiersUsageKey, 1, 32) &&
+                    setProperty(kIOHIDTransportKey, "SPI") && setProperty(kIOHIDProductKey, "NT36536 Active Pen") &&
+                    setProperty(kIOHIDBuiltInKey, true);
+    OSSafeReleaseNULL(pairs);
+    OSSafeReleaseNULL(usage);
+    OSSafeReleaseNULL(page);
+    OSSafeReleaseNULL(pair);
+    return ok;
+}
+
+IOReturn ErhaiPenService::setSystemProperties(OSDictionary *properties) {
+    if (properties) {
+        if (auto *flags = OSDynamicCast(OSNumber, properties->getObject(kIOHIDKeyboardGlobalModifiersKey)))
+            __atomic_store_n(&modifiers, flags->unsigned32BitValue(), __ATOMIC_RELAXED);
+        if (auto *ns = OSDynamicCast(OSNumber, properties->getObject(kIOHIDClickTimeKey)))
+            __atomic_store_n(&clickMs, uint32_t(ns->unsigned64BitValue() / 1000000), __ATOMIC_RELAXED);
+    }
+    return IOHIDEventService::setSystemProperties(properties);
+}
+
+void ErhaiPenService::post(const erhaitouch::stylus::PenEvent &pen) {
+    using namespace erhaitouch::stylus;
+    const PenAxes &axes = pen.sample.axes;
+    const uint16_t device = pen.eraser ? 2 : 1;
+    const uint64_t now = mach_absolute_time();
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(now, &ns);
+
+    NXEventExt out{};
+    NXEventData &data = out.payload.data;
+    out.payload.time = ns;
+    out.payload.flags = SInt32(__atomic_load_n(&modifiers, __ATOMIC_RELAXED));
+    out.payload.service_id = getRegistryEntryID();
+    if (pen.kind == PenEvent::Enter || pen.kind == PenEvent::Leave) {
+        out.payload.type = NX_TABLETPROXIMITY;
+        out.extension.flags = NX_EVENT_EXTENSION_LOCATION_INVALID;
+        data.proximity.vendorID = kVendorId;
+        data.proximity.tabletID = kTabletId;
+        data.proximity.pointerID = data.proximity.deviceID = device;
+        data.proximity.vendorPointerType = kGeneralStylus;
+        data.proximity.uniqueID = data.proximity.pointerSerialNumber = 1;
+        data.proximity.capabilityMask = NX_TABLET_CAPABILITY_DEVICEIDMASK | NX_TABLET_CAPABILITY_ABSXMASK |
+            NX_TABLET_CAPABILITY_ABSYMASK | NX_TABLET_CAPABILITY_BUTTONSMASK | NX_TABLET_CAPABILITY_TILTXMASK |
+            NX_TABLET_CAPABILITY_TILTYMASK | NX_TABLET_CAPABILITY_PRESSUREMASK;
+        data.proximity.pointerType = pen.eraser ? NX_TABLET_POINTER_ERASER : NX_TABLET_POINTER_PEN;
+        data.proximity.enterProximity = pen.kind == PenEvent::Enter;
+    } else {
+        NXTabletPointData point{};
+        point.x = pen.sample.point.x;
+        point.y = pen.sample.point.y;
+        point.buttons = (axes.flags & kTip ? NX_TABLET_BUTTON_PENTIPMASK : 0) |
+                        (axes.flags & kBarrel ? NX_TABLET_BUTTON_PENLOWERSIDEMASK : 0);
+        point.pressure = UInt16(axes.pressure * 65535 / kPressureMax);
+        // The full range is the pen's; y grows away from the user, unlike the panel's.
+        point.tilt.x = SInt16(axes.tiltX * 32767 / kTiltMax);
+        point.tilt.y = SInt16(-axes.tiltY * 32767 / kTiltMax);
+        point.deviceID = device;
+        out.payload.location.x = SInt32(unitFloat(uint32_t(pen.sample.point.x), kXMax));
+        out.payload.location.y = SInt32(unitFloat(uint32_t(pen.sample.point.y), kYMax));
+        out.extension.flags = NX_EVENT_EXTENSION_LOCATION_TYPE_FLOAT | NX_EVENT_EXTENSION_LOCATION_DEVICE_SCALED;
+        if (pen.kind == PenEvent::Down || pen.kind == PenEvent::Up) {
+            const bool press = pen.kind == PenEvent::Down;
+            out.payload.type = pen.right ? (press ? NX_RMOUSEDOWN : NX_RMOUSEUP) : (press ? NX_LMOUSEDOWN : NX_LMOUSEUP);
+            data.mouse.eventNum = SInt16(pen.press);
+            data.mouse.click = pen.clicks;
+            data.mouse.pressure = UInt8(point.pressure ? max(point.pressure >> 8, 1) : 0);
+            data.mouse.buttonNumber = pen.right;
+            data.mouse.subType = NX_SUBTYPE_TABLET_POINT;
+            data.mouse.tablet.point = point;
+        } else {
+            out.payload.type = pen.kind == PenEvent::Move ? NX_MOUSEMOVED : pen.right ? NX_RMOUSEDRAGGED : NX_LMOUSEDRAGGED;
+            data.mouseMove.subType = NX_SUBTYPE_TABLET_POINT;
+            data.mouseMove.tablet.point = point;
+        }
+    }
+    IOHIDEvent *event = IOHIDEvent::vendorDefinedEvent(now, kPageAppleVendor, kUsageNXEvent, 0,
+                                                       reinterpret_cast<UInt8 *>(&out), sizeof(out));
+    if (!event) return;
+    dispatchEvent(event);
+    event->release();
+}
 
 class ErhaiTouchHID : public IOService {
     OSDeclareDefaultStructors(ErhaiTouchHID)
@@ -158,18 +259,16 @@ class ErhaiTouchHID : public IOService {
     void waitWorker(volatile uint32_t *event, uint32_t seen, uint32_t waitMs);
     static void pollTick(OSObject *owner, IOTimerEventSource *timer);
     uint64_t edges = 0;
-    uint32_t badChecksums = 0;
+    uint32_t badChecksums = 0, watchdogReports = 0;
     PatRotation rotation{};
     bool contactsDown = false;
-    ErhaiStylusHID *pen=nullptr;
-    erhaitouch::stylus::NtPen penCodec{};
+    ErhaiPenService *pen=nullptr;
+    erhaitouch::stylus::PenTracker penTracker{};
     erhaitouch::stylus::PenRange penRange{};
     uint32_t penWanted=0;
     uint8_t penApplied=0;
     bool penKnown=false;
-    uint8_t penReport[10]={1};
     uint32_t penAngle=0;
-    IOBufferMemoryDescriptor *penReportBuf = nullptr;
     uint64_t spiReadCount = 0, spiReadTotalUs = 0;
     uint32_t spiReadMaxUs = 0;
     uint64_t penFrames = 0;
@@ -208,28 +307,16 @@ class ErhaiTouchHID : public IOService {
     }
     bool releasePen(){
         penRange.near=false;
-        if(!penReport[1] && !penReport[6] && !penReport[7] && !penReport[8] && !penReport[9])return false;
-        penReport[1]=0;penReport[6]=penReport[7]=penReport[8]=penReport[9]=0;
-        sendPen();
-        return true;
+        return penTracker.leave([this](const erhaitouch::stylus::PenEvent &e){if(pen)pen->post(e);});
     }
     void movePen(const erhaitouch::stylus::PenSample &sensor){
-        if(!penReport[1])penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
+        if(!penRange.near)penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
         penRange.frame(nowMs());
         __atomic_add_fetch(&penFrames,1u,__ATOMIC_RELAXED);
-        erhaitouch::stylus::packPenReport(erhaitouch::stylus::mapSensorPen(sensor,penAngle),0,penReport,sizeof(penReport));
-        sendPen();
-    }
-    void sendPen(){
         if(!pen)return;
-        if(penReport[1]){sm8750_cpu_input_boost();sm8750_gpu_input_boost();}
-        if(penReportBuf){
-            memcpy(penReportBuf->getBytesNoCopy(),penReport,sizeof(penReport));
-            pen->handleReport(penReportBuf);
-            return;
-        }
-        auto *data=IOBufferMemoryDescriptor::withBytes(penReport,sizeof(penReport),kIODirectionNone);
-        if(data){pen->handleReport(data);data->release();}
+        sm8750_cpu_input_boost();sm8750_gpu_input_boost();
+        penTracker.frame(erhaitouch::stylus::mapPen(sensor,penAngle),penRange.lastMs,pen->doubleClickMs(),
+                         [this](const erhaitouch::stylus::PenEvent &e){pen->post(e);});
     }
     static bool eventServicePublished(void *target, void *, IOService *service, IONotifier *);
     void publishNativeProps();
@@ -513,7 +600,7 @@ void ErhaiTouchHID::playInject() {
             if (!pts[j].pen) { pts[fingers++] = pts[j]; continue; }
             using namespace erhaitouch::stylus;
             movePen({{kPanelH - 1 - 10 * pts[j].py, 10 * pts[j].px},
-                     {uint8_t(kInRange | (pts[j].pressure ? kTip : 0)), pts[j].pressure, 0, 0}});
+                     {uint8_t(pts[j].pressure ? kTip : 0), pts[j].pressure, 0, 0}});
         }
         if (penRange.expire(nowMs())) releasePen();
         processContacts(pts, fingers);
@@ -562,6 +649,20 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
         if(callerPrivilege(current_task())==CallerPrivilege::None)return kIOReturnNotPrivileged;
         __atomic_store_n(&penWanted,uint32_t(v),__ATOMIC_RELEASE);
         kickWorker();
+        return kIOReturnSuccess;
+    }
+    // ErhaiPen says when the pen is in hand. Its scan needs the panel at 120 Hz: a still picture leaves it there meanwhile, and
+    // erhai-panel-rate, which hears of it here, takes it there.
+    if(auto *inUse=OSDynamicCast(OSBoolean,dict ? dict->getObject(PEN_IN_USE) : nullptr)){
+        if(dict->getCount()!=1)return kIOReturnBadArgument;
+        if(callerPrivilege(current_task())==CallerPrivilege::None)return kIOReturnNotPrivileged;
+        setProperty(PEN_IN_USE,inUse);
+        OSDictionary *match=serviceMatching("Sm8750Dpu");
+        IOService *display=match ? copyMatchingService(match) : nullptr;
+        OSSafeReleaseNULL(match);
+        if(display)display->callPlatformFunction(kSm8750DpuSteadyFunction,false,reinterpret_cast<void *>(uintptr_t(inUse->isTrue())),nullptr,nullptr,nullptr);
+        OSSafeReleaseNULL(display);
+        messageClients(kIOMessageServicePropertyChange,const_cast<char *>(PEN_IN_USE));
         return kIOReturnSuccess;
     }
     auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;
@@ -623,7 +724,9 @@ bool ErhaiTouchHID::report() {
         setProperty("TouchSpiReadMeanUs", uint64_t(spiReadTotalUs / spiReadCount), 32);
         setProperty("TouchSpiReadMaxUs", uint64_t(spiReadMaxUs), 32);
     }
-    if (nt36536_recovery_report(frame)) {
+    watchdogReports = nt36536_watchdog_report(frame) ? watchdogReports + 1 : 0;
+    if (nt36536_recovery_report(frame) || watchdogReports >= NT36536_WATCHDOG_REPORTS) {
+        watchdogReports = 0;
         recoveryPending = true;
         releasePen();
         cancelAllTouches();
@@ -638,7 +741,7 @@ bool ErhaiTouchHID::report() {
     if(penActive){
         const uint8_t penId = frame[65];
         erhaitouch::stylus::PenSample sample;
-        const auto kind = penCodec.decodeFrame(frame, sizeof(frame), sample);
+        const auto kind = erhaitouch::stylus::decodePen(frame, sizeof(frame), sample);
         if (kind == erhaitouch::stylus::PenDecode::Sample) {
             movePen(sample);
         } else if (kind == erhaitouch::stylus::PenDecode::Release) {
@@ -868,7 +971,6 @@ void ErhaiTouchHID::releaseBus() {
     OSSafeReleaseNULL(firmware);
     cancelAllTouches();
     screen.close();
-    OSSafeReleaseNULL(penReportBuf);
     if (injectLock) { IOLockFree(injectLock); injectLock = nullptr; }
     if (injectNext) { IOFreeData(injectNext, sizeof(InjectScript)); injectNext = nullptr; }
     if (injectPlay) { IOFreeData(injectPlay, sizeof(InjectScript)); injectPlay = nullptr; }
@@ -886,8 +988,6 @@ void ErhaiTouchHID::releaseBus() {
 bool ErhaiTouchHID::start(IOService *provider) {
     injectEnabled = bootArgU32("erhai-touch-inject", 0) != 0;
     spi.setRate(spiMaxHz);
-    penReportBuf = IOBufferMemoryDescriptor::withCapacity(sizeof(penReport), kIODirectionNone);
-    if (penReportBuf) penReportBuf->setLength(sizeof(penReport));
 
     char why[160]{};
     bool irqOk=false;
@@ -927,11 +1027,10 @@ bool ErhaiTouchHID::start(IOService *provider) {
     setProperty(PAT_PROPERTY, 0ULL, 32);
     setProperty("Built-In",true);
     if (!IOService::start(provider)) { releaseBus(); return false; }
-    pen=new ErhaiStylusHID;
+    pen=OSTypeAlloc(ErhaiPenService);
     if(!pen || !pen->init()){OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
     if(!pen->attach(this)){OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
     if(!pen->start(this)){pen->detach(this);OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
-    pen->registerService();
 
     if (!screen.open(eventServicePublished, this)) { releaseBus(); IOService::stop(provider); return false; }
 

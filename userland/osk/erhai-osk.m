@@ -4,7 +4,7 @@
 // ErhaiTouchKeyboard does not start or dies. The system starts an input method when a text first has the focus, so the daemon starts it.
 //
 // Runs in both LoginWindow and Aqua sessions via org.erhai.osk.plist. Event-driven, with zero polling:
-//   - ErhaiKeyboard's "erhai-keyboard-attached" property (kIOMessageServicePropertyChange)
+//   - ErhaiKeyboard's "erhai-keyboard-in-use" property (kIOMessageServicePropertyChange)
 //   - IOHIDDevice arrival/termination: external keyboards (PrimaryUsage 0x01/0x06) and ErhaiTouchKeyboard's
 //   - Universal Access's Assistive Control settings change, also posted when the user closes the keyboard
 //   - The screen locking and unlocking
@@ -38,7 +38,7 @@ _Static_assert(ERHAI_OSK_HID_PAGE_GENERIC_DESKTOP == kHIDPage_GenericDesktop &&
 
 #define APP_ID "org.erhai.osk"
 #define COVER_SERVICE SM8750_KEYBOARD_SERVICE
-#define COVER_ATTACH_KEY "erhai-keyboard-attached"
+#define COVER_IN_USE_KEY "erhai-keyboard-in-use"
 // Posted to the distributed center by UAVirtualKeyboardSetEnabled (UniversalAccessCore) after it writes the setting,
 // with the poster's pid in userInfo (libUAPreferences UAPreferencesSendNotification).
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
@@ -85,7 +85,7 @@ static IONotificationPortRef gPort = NULL;
 static io_iterator_t gCoverMatchIter = 0;
 static io_service_t gCoverService = 0;
 static io_object_t gCoverInterest = 0;
-static bool gCoverAttached = false;
+static bool gCoverInUse = false;
 
 static io_iterator_t gHidMatchIter = 0;
 static io_iterator_t gHidTermIter = 0;
@@ -241,12 +241,17 @@ static void inspectHidDevice(io_service_t service, ExternalKeyboard *info, bool 
     hidInspectUsages(service, &info->primaryUsagePage, &info->primaryUsage, hasUsage);
     bool builtIn = false;
     readBoolProperty(service, CFSTR(kIOHIDBuiltInKey), &builtIn);
+    CFTypeRef descriptor = IORegistryEntryCreateCFProperty(service, CFSTR(kIOHIDReportDescriptorKey), kCFAllocatorDefault, 0);
+    const bool typesLetters = descriptor && CFGetTypeID(descriptor) == CFDataGetTypeID() &&
+        erhai_osk_types_letters(CFDataGetBytePtr(descriptor), (size_t)CFDataGetLength(descriptor));
+    if (descriptor) CFRelease(descriptor);
     *isExternal = erhai_osk_is_external_keyboard(builtIn,
                                                  info->vendorId,
                                                  info->productId,
                                                  info->transport,
                                                  info->primaryUsagePage,
-                                                 info->primaryUsage);
+                                                 info->primaryUsage,
+                                                 typesLetters);
 }
 
 // The one of this login session.
@@ -279,19 +284,19 @@ static bool removeExternalKeyboard(uint64_t regId, ExternalKeyboard *removed) {
     return false;
 }
 
-static void refreshCoverAttached(void) {
-    bool attached = false;
-    if (gCoverService && readBoolProperty(gCoverService, CFSTR(COVER_ATTACH_KEY), &attached)) {
-        gCoverAttached = attached;
+static void refreshCoverInUse(void) {
+    bool inUse = false;
+    if (gCoverService && readBoolProperty(gCoverService, CFSTR(COVER_IN_USE_KEY), &inUse)) {
+        gCoverInUse = inUse;
     } else {
-        gCoverAttached = false;
+        gCoverInUse = false;
     }
 }
 
 static ErhaiOskFacts facts(void) {
     return (ErhaiOskFacts){
         .switchControl = gUa.switchControlEnabled && gUa.switchControlEnabled(),
-        .keyboard = gCoverAttached || gExternalCount > 0,
+        .keyboard = gCoverInUse || gExternalCount > 0,
         .loginOrLocked = gLocked || atLoginWindow(),
         .touchKeyboard = gTouchKeyboard,
     };
@@ -369,15 +374,15 @@ static void coverInterestCallback(void *ctx, io_service_t service, natural_t mes
         if (gCoverService) IOObjectRelease(gCoverService);
         gCoverInterest = 0;
         gCoverService = 0;
-        gCoverAttached = false;
+        gCoverInUse = false;
         if (gRunning) reconcile("cover-terminated");
         return;
     }
     if (messageType == kIOMessageServicePropertyChange) {
-        const bool prev = gCoverAttached;
-        refreshCoverAttached();
-        if (prev != gCoverAttached) {
-            note("%s %s=%d", COVER_SERVICE, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
+        const bool prev = gCoverInUse;
+        refreshCoverInUse();
+        if (prev != gCoverInUse) {
+            note("%s %s=%d", COVER_SERVICE, COVER_IN_USE_KEY, gCoverInUse ? 1 : 0);
         }
         if (gRunning) reconcile("cover-property");
     }
@@ -427,8 +432,8 @@ static void drainCoverIterator(io_iterator_t iterator, bool notifyReconcile) {
         }
         gCoverService = s;
         IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, coverInterestCallback, NULL, &gCoverInterest);
-        refreshCoverAttached();
-        note("watching %s (%s=%d)", COVER_SERVICE, COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
+        refreshCoverInUse();
+        note("watching %s (%s=%d)", COVER_SERVICE, COVER_IN_USE_KEY, gCoverInUse ? 1 : 0);
         foundNew = true;
     }
     if (foundNew && notifyReconcile && gRunning) reconcile("cover-matched");
@@ -494,7 +499,7 @@ static void hidTerminatedCallback(void *ctx, io_iterator_t iterator) {
 }
 
 static void scanSnapshot(bool verboseProbe) {
-    gCoverAttached = false;
+    gCoverInUse = false;
     gExternalCount = 0;
     gTouchKeyboard = ERHAI_TOUCH_FAILED;
     readLocked();
@@ -503,7 +508,7 @@ static void scanSnapshot(bool verboseProbe) {
     bool coverFound = false;
     if (cover) {
         coverFound = true;
-        readBoolProperty(cover, CFSTR(COVER_ATTACH_KEY), &gCoverAttached);
+        readBoolProperty(cover, CFSTR(COVER_IN_USE_KEY), &gCoverInUse);
         IOObjectRelease(cover);
     }
 
@@ -516,7 +521,7 @@ static void scanSnapshot(bool verboseProbe) {
                    gUa.isEnabled() ? 1 : 0,
                    (gUa.switchControlEnabled && gUa.switchControlEnabled()) ? 1 : 0);
         }
-        printf("  cover: %s %s=%d\n", coverFound ? "found" : "absent", COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
+        printf("  cover: %s %s=%d\n", coverFound ? "found" : "absent", COVER_IN_USE_KEY, gCoverInUse ? 1 : 0);
         printf("  keyboard HID devices:\n");
     }
 
@@ -617,7 +622,7 @@ int main(int argc, char **argv) {
 
         gRunning = true;
         note("started (session=%s cover=%d ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
-             atLoginWindow() ? "loginwindow" : "aqua", gCoverAttached, gExternalCount, gTouchKeyboard == ERHAI_TOUCH_THERE, gLocked, gUa.isEnabled());
+             atLoginWindow() ? "loginwindow" : "aqua", gCoverInUse, gExternalCount, gTouchKeyboard == ERHAI_TOUCH_THERE, gLocked, gUa.isEnabled());
         reconcile("startup");
         // The distributed center delivers on the main run loop, which also drains the main queue.
         CFRunLoopRun();
