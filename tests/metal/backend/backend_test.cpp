@@ -16,7 +16,8 @@
 #include <unistd.h>
 
 #include <mach/mach_time.h>
-#include "darwin/backend/adreno.h"
+#include "darwin/backend/device.h"
+#include "tu_image.h"
 #include "tu_util.h"
 #include "../../../drivers/common/include/SurfacePixels.h"
 #include "streams.h"
@@ -1027,6 +1028,138 @@ static void memorylessStencilTakesNoMemory(Queue *queue) {
     vkDestroyPipeline(device->handle, draws, nullptr);
 }
 
+// ---- memory by page
+
+static const fake::Bo *kernels(const Allocation &a) { return fake::byHandle(tu_darwin_handle(tu_device_memory_from_handle(a.memory)->bo)); }
+
+static void addressesGetMemoryPageByPage(Queue *queue) {
+    const uint64_t before = fake::liveBytes();
+    const Allocation sparse = allocation(64 << 20, Storage::Sparse), small = allocation(3 * pageBytes, Storage::Private, pageBytes),
+                     large = allocation(8 << 20, Storage::Private);
+    CHECK(sparse.address && !sparse.contents && !sparse.offset && sparse.bytes == 64 << 20);
+    CHECK(fake::liveBytes() <= before + (64 << 20) && fake::liveBytes() >= before + (8 << 20));
+    const auto &bound = kernels(sparse)->bound;
+    const auto memoryOf = [](const Allocation &a, uint32_t page) { return kernels(a)->memory + a.offset + page * pageBytes; };
+
+    fake::finishAtOnce(false);
+    const size_t job = fake::jobs.size();
+    const uint64_t first = bindPages(device, queue, sparse, &small, {{9, 2}, {4, 0}, {5, 1}});
+    CHECK(first && fake::jobs.size() == job + 1 && fake::jobs[job].ranges.size() == 2 && fake::jobs[job].ranges[0].pages == 2 && bound.empty());
+    CHECK(bindPages(device, queue, sparse, nullptr, {{5, 0}}) == first + 1);
+    fake::finish(1);
+    CHECK(bound.size() == 3 && bound.at(4) == memoryOf(small, 0) && bound.at(5) == memoryOf(small, 1) && bound.at(9) == memoryOf(small, 2));
+    fake::finish(1);
+    CHECK(bound.size() == 2 && !bound.count(5));
+    fake::finishAtOnce(true);
+
+    std::vector<PageBinding> scattered;                // more than a message holds
+    for (uint32_t i = 0; i < 1000; i++)
+        scattered.push_back({16000 - 3 * i, i});
+    const size_t jobs = fake::jobs.size();
+    CHECK(bindPages(device, queue, sparse, &large, scattered) && fake::jobs.size() == jobs + 3 && bound.size() == 1002);
+    for (const PageBinding &each : scattered)
+        CHECK(bound.at(each.page) == memoryOf(large, each.memory));
+    CHECK(bindPages(device, queue, sparse, nullptr, scattered) && bound.size() == 2);
+
+    fake::refuseSubmit = true;
+    CHECK(!bindPages(device, queue, sparse, &large, {{0, 0}}));
+    fake::refuseSubmit = false;
+    for (const Allocation &each : {sparse, small, large})
+        free(device, each);
+}
+
+static VkImage sparseImage(VkFormat format, VkExtent3D size, uint32_t levels, uint32_t layers, VkSampleCountFlagBits samples) {
+    const bool depth = aspects(format) != VK_IMAGE_ASPECT_COLOR_BIT;
+    const VkImageCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
+        .imageType = size.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D, .format = format, .extent = size, .mipLevels = levels,
+        .arrayLayers = layers, .samples = samples, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : 0u)};
+    VkImage image;
+    CHECK(vkCreateImage(device->handle, &info, nullptr, &image) == VK_SUCCESS);
+    return image;
+}
+
+// Against Mesa's copies by the CPU, which know where the hardware looks for each texel.
+static void tilesHaveTheirTexels(const fdl_layout &layout, Tile where, uint32_t tileBytes, const std::vector<PageBinding> &pages) {
+    static const std::vector<char> ones(pageBytes, char(0xff));
+    static std::vector<char> image;
+    const uint32_t bytes = layout.slices[where.level].size0, start = fdl_surface_offset(&layout, where.level, where.slice) / pageBytes;
+    if (image.size() < bytes)
+        image.resize(bytes);
+    uint32_t width, height;
+    fdl6_get_ubwc_macrotile_size(&layout, &width, &height);
+    const TileShape tile = tileShape(layout.cpp, tileBytes);
+    for (const PageBinding &each : pages) {
+        const uint32_t across = tile.width / width, left = where.x * tile.width + each.memory % across * width,
+                       top = where.y * tile.height + each.memory / across * height;
+        fdl6_memcpy_linear_to_tiled(left, top, width, height, image.data(), ones.data(), &layout, where.level, width * layout.cpp,
+                                    &state(device).tu->physical_device->ubwc_config);
+        char *page = image.data() + uint64_t(each.page - start) * pageBytes;
+        CHECK(page + pageBytes <= image.data() + bytes && !memcmp(page, ones.data(), pageBytes));
+        memset(page, 0, pageBytes);
+    }
+}
+
+static void tilesAreWhereTheHardwareLooks() {
+    const struct { VkFormat format; VkSampleCountFlagBits samples; bool copied; } formats[] = {
+        {VK_FORMAT_R8_UNORM, VK_SAMPLE_COUNT_1_BIT, true},       {VK_FORMAT_R16_UNORM, VK_SAMPLE_COUNT_1_BIT, true},
+        {VK_FORMAT_R8G8_UNORM, VK_SAMPLE_COUNT_1_BIT, false},    {VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, true},
+        {VK_FORMAT_R16G16B16A16_UINT, VK_SAMPLE_COUNT_1_BIT, true}, {VK_FORMAT_R32G32B32A32_SFLOAT, VK_SAMPLE_COUNT_1_BIT, true},
+        {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_SAMPLE_COUNT_1_BIT, true}, {VK_FORMAT_ASTC_6x5_UNORM_BLOCK, VK_SAMPLE_COUNT_1_BIT, true},
+        {VK_FORMAT_D32_SFLOAT, VK_SAMPLE_COUNT_1_BIT, true},     {VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_4_BIT, false}};
+    const VkExtent3D sizes[] = {{1000, 777, 1}, {4096, 4096, 1}, {600, 520, 9}, {90, 1500, 1}, {40, 30, 1}};
+    for (const auto &[format, samples, copied] : formats)
+        for (const VkExtent3D &size : sizes) {
+            if (size.depth > 1 && (samples > 1 || format == VK_FORMAT_D32_SFLOAT))
+                continue;
+            const uint32_t layers = size.depth > 1 ? 1 : 2, levels = samples > 1 ? 1 : util_logbase2(std::max(size.width, size.height)) + 1;
+            const VkImage image = sparseImage(format, size, levels, layers, samples);
+            const fdl_layout &layout = tu_image_from_handle(image)->layout[0];
+            CHECK(!tu_image_from_handle(image)->lrz_layout.lrz_total_size && !layout.ubwc);
+            for (const uint32_t tileBytes : {16384, 65536, 262144}) {
+                const TileShape tile = tileShape(layout.cpp, tileBytes);
+                CHECK(tile.width * tile.height * layout.cpp == tileBytes && (tile.width == tile.height || tile.width == 2 * tile.height));
+                const Tail tail = tailOf(image, tileBytes);
+                std::vector<bool> taken(tu_image_from_handle(image)->total_size / pageBytes);
+                const auto tilePages = [&](Tile where) {
+                    std::vector<PageBinding> pages;
+                    addPages(device, image, tileBytes, where, 0, &pages);
+                    for (const PageBinding &each : pages) {
+                        CHECK(each.page < taken.size() && !taken[each.page] && each.memory < tileBytes / pageBytes);
+                        taken[each.page] = true;
+                    }
+                    return pages;
+                };
+                for (uint32_t level = 0; level < std::min(tail.firstLevel, levels); level++) {
+                    const uint32_t columns = util_format_get_nblocksx(layout.format, u_minify(size.width, level)),
+                                   rows = util_format_get_nblocksy(layout.format, u_minify(size.height, level));
+                    CHECK(columns >= tile.width && rows >= tile.height);
+                    for (uint32_t slice = 0; slice < (size.depth > 1 ? u_minify(size.depth, level) : layers); slice++)
+                        for (uint32_t y = 0; y * tile.height < rows; y++)
+                            for (uint32_t x = 0; x * tile.width < columns; x++) {
+                                const std::vector<PageBinding> pages = tilePages({level, slice, x, y});
+                                const bool whole = (x + 1) * tile.width <= columns && (y + 1) * tile.height <= rows;
+                                CHECK(whole ? pages.size() == tileBytes / pageBytes : !pages.empty());
+                                if (copied && slice)
+                                    tilesHaveTheirTexels(layout, {level, slice, x, y}, tileBytes, pages);
+                            }
+                }
+                CHECK((tail.firstLevel == levels) == !tail.tiles);
+                for (uint32_t slice = 0; tail.tiles && slice < layers; slice++) {
+                    for (uint32_t x = 0; x < tail.tiles; x++)
+                        CHECK(!tilePages({tail.firstLevel, slice, x, 0}).empty());
+                    for (uint32_t level = tail.firstLevel; level < levels; level++) {
+                        const uint64_t bytes = uint64_t(layout.slices[level].size0) * (size.depth > 1 ? u_minify(size.depth, level) : 1);
+                        const uint64_t from = fdl_surface_offset(&layout, level, slice);
+                        for (uint64_t page = from / pageBytes; page * pageBytes < from + bytes; page++)
+                            CHECK(taken[page]);
+                    }
+                }
+            }
+            vkDestroyImage(device->handle, image, nullptr);
+        }
+}
+
 // A picture of WIDTH x HEIGHT in the compression that the display reads too, as Texture.mm makes them: over a surface when LAYOUT places it
 // there.
 static VkImage compressedImage(uint32_t width, uint32_t height, const VkSubresourceLayout *layout) {
@@ -1600,6 +1733,8 @@ int main(int, char **arguments) {
     aRangeIsReusedOnceTheGpuIsDone(queue);
     largeAllocationsAreTheKernels(queue);
     importsKeepTheirIdentity();
+    addressesGetMemoryPageByPage(queue);
+    tilesAreWhereTheHardwareLooks();
     equalSamplersShareASlot();
     writesToATextureNotMadeForThemAreLost(queue);
     anyAllocationMayBeRefused(queue);

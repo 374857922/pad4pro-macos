@@ -5,6 +5,7 @@
 #include <IOKit/IOKitLib.h>
 #include <mach/mach_time.h>
 #include <span>
+#include <vector>
 #include "../shader_abi.h"
 #include "steps.h"
 
@@ -29,7 +30,8 @@ Device *open(io_service_t accelerator);
 
 // ---- memory
 
-enum class Storage : uint8_t { Private, Shared, Cached, Memoryless };   // Shared is write-combined for the CPU, Cached is not
+// Shared is write-combined for the CPU, Cached is not. Sparse is addresses, whose pages get memory from bindPages().
+enum class Storage : uint8_t { Private, Shared, Cached, Memoryless, Sparse };
 
 struct Block;                                          // memory that small allocations share
 
@@ -37,7 +39,7 @@ struct Allocation {
     VkDeviceMemory memory;
     VkDeviceSize offset, bytes;
     uint64_t address;
-    void *contents;                                    // null for Private, Memoryless and surfaces
+    void *contents;                                    // only of Shared, Cached and importPages
     Block *block;                                      // null for an allocation with its own memory
 };
 
@@ -213,6 +215,25 @@ uint64_t hostTime(const Device *, uint64_t timestamp);                  // as ma
 uint64_t nanoseconds(uint64_t timestamp);              // since the GPU's counter was 0; all ones stay so, for a timestamp there is none of
 uint64_t gpuTime(const Device *, uint64_t hostTime);                    // the nanoseconds of then
 bool lost(const Device *);
+
+// ---- memory for Sparse addresses. What has none reads as zeros, and loses what is written to it
+
+constexpr uint32_t pageBytes = 4096;
+struct PageBinding { uint32_t page, memory; };         // a page of the addresses, and the one of the memory that it gets
+
+// Submits a job as submit does: it gives those pages of ADDRESSES memory, or takes away what they have when MEMORY is null. No page twice.
+uint64_t bindPages(Device *, Queue *, const Allocation &addresses, const Allocation *memory, std::vector<PageBinding>);
+
+// An image that gets its memory tile by tile is made with VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT and bound to the start of Sparse addresses.
+// Memory has the same texels in tiles of the same shape, whichever image and level they are of.
+struct TileShape { uint32_t width, height; };          // in blocks of the format
+TileShape tileShape(uint32_t blockBytes, uint32_t tileBytes);            // BLOCKBYTES has all the samples
+// The levels from the first that is smaller than a tile lie together in each slice, in tiles of their own.
+struct Tail { uint32_t firstLevel, tiles; };
+Tail tailOf(VkImage, uint32_t tileBytes);
+struct Tile { uint32_t level, slice, x, y; };          // a plane of a 3D image is a slice; x counts a tail's tiles, all at its first level
+// Adds the pages that the image has of the tile, with those of memory from the page MEMORY on.
+void addPages(Device *, VkImage, uint32_t tileBytes, const Tile &, uint32_t memory, std::vector<PageBinding> *);
 
 // ---- windows of OpenGL, which the window server's library opens in this process: GpuWindow in gpu_abi.h
 
