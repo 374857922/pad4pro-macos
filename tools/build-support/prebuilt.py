@@ -199,7 +199,7 @@ def expected_components(build):
         'stage0': build['stage0_version'](),
         'installer': installer_mod['installer_version'](900),
         'abl_dtb_sha256': pin['linux_boot']['dtb_sha256'],
-        'graphics': build['graphics_versions']()['graphics'],
+        'graphics': build['graphics_version'](),
         'utilities': utilities_mod['version'](),
         'wifi_user': wifi_mod['artifacts_version'](),
         'rotate': rotate_mod['version'](),

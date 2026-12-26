@@ -176,7 +176,7 @@ class PrebuiltTests(unittest.TestCase):
             self.assertEqual(self.build['boot_parts'](hydrated, inputs),
                              [hydrated / 'boot-inputs/esp-shim.bin', hydrated / 'boot-inputs/erhai-hw.dtb'])
             self.assertEqual((hydrated / 'graphics.inputs.sha256').read_text(),
-                             f"{self.build['graphics_versions']()['graphics']}\nprebuilt")
+                             f"{self.build['graphics_version']()}\nprebuilt")
 
             # Verify repeat hydrate is an idempotent no-op.
             self.assertEqual(self.prebuilt['hydrate'](str(dist), inputs, hydrated, self.build), host_tools)

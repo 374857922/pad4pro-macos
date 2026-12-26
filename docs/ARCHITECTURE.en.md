@@ -141,22 +141,15 @@ The reason: an update that keeps macOS replaces only the boot components, adds t
 
 ## Graphics
 
-Applications draw through the system's Metal.framework, and this project supplies the device driver it needs, TurnipMetal. This section covers only the structure; why it is designed this way, how it compares with other approaches and what we measured is in [TurnipMetal: design and implementation](METAL.en.md). The driver has four modules:
+Applications draw through the system's Metal.framework, and the device driver it needs is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal), in its own repository: Metal's rules, the backend on Mesa's Turnip, the shader compiler, and the kernel core that owns memory, order and timelines. Its structure and design are in its [Architecture](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.md). The build takes it as `pins/turnipmetal.lock.toml` pins it, and this repository has only the tablet's part:
 
-| Module | Location | Responsible for |
+| Part | Location | Responsible for |
 | --- | --- | --- |
-| Driver | `userland/metal/driver/` | Metal's rules: resources, encoders, barriers. Its objects inherit Metal.framework's own base classes, so the state of command buffers, function libraries, reflection and the shader cache are the system's |
-| Backend | `userland/metal/backend/` | Turning what is to be drawn into Adreno commands: Mesa's Turnip is linked in as a library, with the changes in `userland/metal/mesa/` |
-| Compiler | `userland/metal/compiler/` | Translating a shader's AIR into the GPU's machine code. It is a plug-in that the system's Metal compiler service loads into its own process |
-| Kernel | `drivers/soc/gpu/` | Who owns memory, which jobs are done, which job runs first |
+| Hardware driver | `drivers/soc/gpu/Sm8750Gpu/adreno830/` | Power, firmware, frequency, SMMU and command rings of the Adreno 830; to the kernel core it is the interface in `GpuHardware.h` |
+| Board | `drivers/soc/gpu/Sm8750Gpu/board/` | The IOKit services, the inputs from the device tree and the stock partitions, sleep and thermal limits |
+| Userland | `userland/firmware-loader/`, `userland/metal-probe/` | Hands the GPU's firmware to the kernel at boot; checks that the system uses this driver |
 
-Whether an application uses Metal as it was or Metal 4 differs only at the driver's entry: the encoders and queues of both hand over to one layer of C++ that records and submits (`Recording`, `Draws`, `Dispatches`, `Transfers`, `Submissions`). The entry of Metal 4 is `userland/metal/driver/metal4/`.
-
-The driver and the backend link into the executable of `TurnipMetal.bundle`; the compiler is `libAdrenoCompiler.dylib` in that bundle. The modules meet only in three header files:
-
-- `userland/metal/backend/adreno.h` (driver and backend): drawing commands are Vulkan functions, called directly; the header holds only what Vulkan has no word for;
-- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h` (backend and kernel): thirteen methods and three kinds of object, namely memory, timelines and queues; two of the methods are for OpenGL's windows only, and one binds memory to addresses page by page, in the order of a queue;
-- `userland/metal/shader_abi.h` (compiler and driver): which pipeline state affects machine code, and how a shader finds its resources. Both sides compile this one file, and it is part of the shader cache's identity together with the compiler, so a new version never runs old machine code.
+The kernel core and the hardware driver are compiled into one kernel extension. The display driver takes `SurfacePixels.h` from TurnipMetal, which says how the pixels of a surface lie in memory.
 
 When a pipeline is created, Metal.framework looks in the system's shader cache first; only on a miss does the compiler service run the compiler, and the result goes into the cache.
 
@@ -272,7 +265,7 @@ The installer assumes any step can be interrupted, so after every step the table
 | macOS userland and system disk | `userland/`, `image/` | Userland tools, the Metal driver, system disk assembly and the project image |
 | External inputs and host tools | `pins/`, `tools/` | External inputs with URL, version and SHA-256 in `pins/`; build, install and check tools in `tools/` |
 
-Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; Mesa and LLVM are not copied into the repository but fetched by the build as pinned in `pins/`, and the changes to Mesa are the patch series under `userland/metal/mesa/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
+Drivers are source maintained directly in the tree. Directories imported whole from upstream carry an `ORIGIN.toml` at their root with the source commit, and `tools/upstream-diff` compares them with upstream; TurnipMetal is not copied into the repository but fetched by the build as pinned in `pins/`. Hardware addresses, timings and power-up sequences follow this model's mainline Linux drivers and device tree.
 
 ## How each subsystem is implemented
 
@@ -280,7 +273,7 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 | --- | --- | --- | --- |
 | CPU, memory and thermal | macOS: XNU, `IOPlatformExpert`; Linux: `scmi-cpufreq`, `tsens-v2`, `qcom-spmi-adc5-gen3` | All eight CPU cores enabled; usable memory follows the memory map computed at boot, about 15.2 GiB on the 16 GB model (see [Memory map at boot](#memory-map-at-boot)); Sm8750Thermal reads hardware temperatures, scales frequency with load and keeps thermal protection | `kernel/`, `boot/darwin/`, `drivers/soc/thermal/` |
 | System root volume | macOS: `IOBlockStorageDevice`; Linux: `ufs-qcom` | macOS is read from internal UFS storage | `drivers/soc/ufs/`, `drivers/common/ramblock/` |
-| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; the panel's refresh rate is chosen in System Settings, 120, 144 or 90 Hz, 120 by default (measured about 119.876 Hz; `userland/panel-rate` starts a new combination of displays at 120 or the rate the panel had, and takes it to 120 while the pen is in use); a still picture is refreshed at 30 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/metal/`, `userland/panel-rate/` |
+| Display and graphics | macOS: Metal; Linux: `drm/msm`, Turnip | Rendered by the Adreno 830 GPU, see [Graphics](#graphics), with native 4-LM DPU zero-copy flips, `DMA4+DMA5` hardware cursor plane and neutral PCC color matrix; the panel's refresh rate is chosen in System Settings, 120, 144 or 90 Hz, 120 by default (measured about 119.876 Hz; `userland/panel-rate` starts a new combination of displays at 120 or the rate the panel had, and takes it to 120 while the pen is in use); a still picture is refreshed at 30 Hz | `drivers/soc/gpu/`, `drivers/soc/display/`, `userland/panel-rate/` |
 | Applications | macOS: XNU, AppKit | Command-line programs and AppKit graphical apps, including ad-hoc signed applications | `kernel/`, `image/` |
 | Touchscreen | macOS: `IOHIDDevice`; Linux: `nt36536` | Controller initialization, firmware communication and native multi-touch HID input; without a physical keyboard the desktop has the on-screen keyboard `ErhaiTouchKeyboard` (an input method of the palette kind that rises when the focus enters a text field and types through a virtual HID keyboard); with one it rises only from its menu bar icon; the login window and the lock screen have the system's Accessibility Keyboard, and `erhai-osk` chooses between them | `drivers/common/touch/`, `drivers/board/erhai/touch/`, `userland/osk/` |
 | Active pen | macOS: `IOHIDEventService`; Linux: `nt36536` | Tablet events with position, pressure, tilt, eraser and side button; scan type; `ErhaiPen` connects to the pen over Bluetooth after login and activates it; the touch controller does not hear the pen at 144 Hz, so the panel stays at 120 Hz while the pen is in hand | `drivers/board/erhai/touch/`, `userland/stylus/` |

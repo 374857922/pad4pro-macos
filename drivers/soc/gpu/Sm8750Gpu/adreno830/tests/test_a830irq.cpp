@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* host-test: A830Irq.cpp A830Fence.cpp Adreno830Status.cpp drivers/soc/gpu/tests/HostSched.cpp */
+/* host-test: A830Irq.cpp A830Fence.cpp Adreno830Status.cpp tests/kernel/HostSched.cpp */
 /* A830Irq over a fake GIC and a fake RBBM register file (ARCHITECTURE 4.12, PLAN M6/M10/M13): the 332 wiring, the top half's
  * register discipline (only 0x6A/0x61/0x62; no aperture), errors handed to faultWork, fatal masking, global losses through the
  * sink, the storm guard of 332 and of the other lines with and without armcpu_spi_disable, optional lines that only record,

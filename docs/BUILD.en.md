@@ -729,7 +729,7 @@ Parallelism defaults to the host's available CPUs; the environment variable `ERH
 
 The stock firmware shipped with the repository is in `firmware/vendor/erhai/`: the C.34 UEFI configuration, four Adreno firmware files, six WCN7860 files, the NT36536 touch firmware and the Iris VPU video firmware. The build reads and checks them directly. Their stock partitions, member paths and SHA-256 are in the [firmware manifest](../pins/vendor-firmware.lock.toml). Other firmware is not packed but read by the drivers from the tablet's stock partitions: the ADSP firmware from `modem_a` (`modem_b` if that fails) and the Bluetooth firmware from `bluetooth_a`; the installer reads the sensor calibration from `persist` and generates a pack per tablet.
 
-Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`; Mesa and LLVM, for graphics, are in `pins/mesa.lock.toml` and `pins/metal-compiler.lock.toml`.
+Every other input goes into the directory given by `--inputs`; the build downloads missing pinned dependencies as needed. Versions, URLs, file names and SHA-256 are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`; TurnipMetal, the Metal driver, is in `pins/turnipmetal.lock.toml`, and its own `pins/` has the Mesa and LLVM it uses.
 
 | Path in `--inputs` | Source and use |
 | --- | --- |
@@ -741,7 +741,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives (`pins/metal-compiler.lock.toml`) go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives TurnipMetal uses go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `TurnipMetal` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
 
 ### Apple SDKs on Linux
 
@@ -846,13 +846,15 @@ Products: `volumes/disk.img` (the system disk), `volumes/disk.json` (where the t
 tools/build graphics --inputs /path/to/inputs --output /path/to/build
 ```
 
-In the build container it takes three steps, each checked against its own inputs and not repeated when they are unchanged:
+It takes the [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) that `pins/turnipmetal.lock.toml` pins into `turnipmetal/source` of the output directory, builds `TurnipMetal.bundle` with TurnipMetal's own `tools/build`, then compiles the firmware loader and the probe. How TurnipMetal is built, and what a change makes it repeat, is in its [Building](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/BUILDING.md); the container, the SDK, the downloads and the compile cache are this repository's.
 
-1. **Backend**: takes the upstream Mesa pinned in `pins/mesa.lock.toml`, applies `userland/metal/mesa/series`, places `userland/metal/backend` in Turnip's source tree and builds two static libraries under `metal-backend/`: `driver/libadreno.a` for the driver, without the shader compiler, and `compiler/libturnip.a` for the compiler. Turnip's own builtin shaders are compiled first, by the host's build of the same compiler;
-2. **Compiler**: builds `metal-compiler/libMetalCompiler.dylib` from `userland/metal/compiler`, `libturnip.a` and the parts of LLVM that read bitcode (`pins/metal-compiler.lock.toml`);
-3. **Driver**: compiles `userland/metal/driver`, links it with `libadreno.a`, puts it into `TurnipMetal.bundle` with the compiler and signs both, then compiles the firmware loader and the probe.
+To change TurnipMetal at the same time, name a local checkout instead of the pinned commit; changes not yet committed count:
 
-A change to `userland/metal/driver` repeats only step 3; one to `userland/metal/compiler` steps 2 and 3; one to `userland/metal/backend` steps 1 and 3; one to Mesa's patches, its commit or `shader_abi.h` all three. The compiler and the driver must come from one Mesa, since compiled shaders are Turnip's structures as they lie in memory; the build makes both libraries from one patched source tree. `git/mesa` can serve as a local mirror of Mesa.
+```sh
+tools/build graphics --turnipmetal /path/to/TurnipMetal --inputs /path/to/inputs --output /path/to/build
+```
+
+`--turnipmetal` works with every target: the GPU's kernel extension and the display driver take sources from there as well. When it is right, commit it in TurnipMetal first, then change the pinned commit.
 
 `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` and sign with `rcodesign`. [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement.
 
@@ -963,16 +965,9 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 
 ## Checks
 
-`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`); the inputs pinned in `pins/` it fetches itself.
+`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu`); the inputs pinned in `pins/` it fetches itself.
 
-A change to `userland/metal/compiler`, `userland/metal/mesa` or `shader_abi.h` first needs the shader compiler's test environment, or the `metal-compiler` test is skipped. It also takes `llvm-21-dev` and `libdrm-dev`:
-
-```sh
-python3 tests/metal/compiler/build.py MESA_STORE /usr/lib/llvm-21 /path/to/lab
-METAL_COMPILER_LAB=/path/to/lab tools/pr-check
-```
-
-`MESA_STORE` is a Mesa Git repository that holds the commit named in `pins/mesa.lock.toml`.
+The `gpu-*` and `display` tests use the pinned TurnipMetal commit. Its own tests run in its repository (`tools/test`), see its [Testing](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/TESTING.md). `TURNIPMETAL_DIR=/path/to/TurnipMetal` makes the tests here use a local checkout.
 
 Offline regressions do not touch devices:
 

@@ -18,6 +18,7 @@ WORK = Path.cwd()
 INPUTS = Path('/build/driver-inputs')
 MACOS_SDK = Path(os.environ.get('MACOS_SDK', '/macos-sdk'))
 DRIVERS = PROJECT / 'drivers'
+TURNIPMETAL = Path('/turnipmetal')
 BOARD = runpy.run_path(str(PROJECT / 'tools/board.py'))
 COMMON_INCLUDES = [
     DRIVERS / 'common/include',
@@ -172,16 +173,14 @@ def display_abi():
 
 
 def graphics():
-    # The driver and the shared headers it includes are drivers/soc/gpu's, not the native checkout's.
-    compile_graphics(DRIVERS / 'soc/gpu/Sm8750Gpu')
-
-
-def compile_graphics(root):
-    a = root / 'adreno830'
+    # The core that owns memory, order and timelines is TurnipMetal's; the Adreno 830 under it is here.
+    gpu = DRIVERS / 'soc/gpu'
+    a = gpu / 'Sm8750Gpu/adreno830'
     soc = a / 'platform/sm8750'
-    kits = root / 'kits'
-    board = root / 'board'
-    core = root / 'core'
+    pm4 = gpu / 'Sm8750Gpu/kits/AdrenoPM4'
+    board = gpu / 'Sm8750Gpu/board'
+    core = TURNIPMETAL / 'kernel'
+    smmu = core / 'ArmSmmu4K'
     units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
     sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
@@ -191,12 +190,11 @@ def compile_graphics(root):
     sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh SocInfo AossQmp Tsens'.split()]
     sources += [soc / 'Sm8750BandwidthVotes.cpp']
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
-    sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
+    sources += [pm4 / 'AdrenoPM4.c', *sorted(smmu.glob('ArmSmmu4K*.c'))]
     sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuPublished.cpp', 'Sm8750GpuSurvey.cpp']]
-    gpu = DRIVERS / 'soc/gpu'
     compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
-                   [root, core, a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu,
-                    BOARD['DRIVERS'] / 'gpu'], descriptor=gpu / 'Sm8750Gpu.json')
+                   [TURNIPMETAL, core, a, soc, smmu, pm4, board, INCLUDE, gpu, BOARD['DRIVERS'] / 'gpu'],
+                   descriptor=gpu / 'Sm8750Gpu.json')
 
 
 def display_driver():
@@ -211,7 +209,7 @@ def display_driver():
                    [INCLUDE, adapter], ['SM8750_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'Sm8750Dpu.json')
     # GopShot.h, the frame capture layout, is the one of userland/gop-shot.
     compile_driver('NativeGopDisplay', [display / 'NativeGopDisplay/NativeGopDisplay.cpp'],
-                   [INCLUDE, display, PROJECT / 'userland/gop-shot'], ['NATIVE_GOP_IOMFB_ABI=2'],
+                   [INCLUDE, display, PROJECT / 'userland/gop-shot', TURNIPMETAL], ['NATIVE_GOP_IOMFB_ABI=2'],
                    descriptor=display / 'gop/NativeGopDisplay.json')
 
 
