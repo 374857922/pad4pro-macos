@@ -12,6 +12,8 @@
 - (void)setFrontFacingWinding:(MTLWinding)winding { _draws->setFrontFacing(winding); }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)mode { _draws->setFillMode(mode); }
 - (void)setDepthClipMode:(MTLDepthClipMode)mode { _draws->setDepthClipMode(mode); }
+- (void)setDepthClipModeSPI:(NSUInteger)mode { [self setDepthClipMode:MTLDepthClipMode(mode)]; }
+- (void)setLineWidth:(float)width { _draws->setLineWidth(width); }
 - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp { _draws->setDepthBias(bias, slope, clamp); }
 - (void)setDepthTestMinBound:(float)min maxBound:(float)max { _draws->setDepthBounds(min, max); }
 - (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha { _draws->setBlendColor(red, green, blue, alpha); }
@@ -19,6 +21,9 @@
 - (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back { _draws->setStencilReferences(front, back); }
 - (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)mappings {
     if (count != 1 || (mappings && (mappings->viewportArrayIndexOffset || mappings->renderTargetArrayIndexOffset))) [self refuse:_cmd];
+}
+- (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value {
+    if (value > 1) [self refuse:_cmd];
 }
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset { _draws->setVisibilityResult(mode, offset); }
 
@@ -43,8 +48,11 @@
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
 
+- (BOOL)isMemorylessRender { return NO; }
 - (NSUInteger)tileWidth { return 0; }
 - (NSUInteger)tileHeight { return 0; }
+
+REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages)
 
 // Tile, object and mesh functions.
 REFUSED(dispatchThreadsPerTile:(MTLSize)threads)

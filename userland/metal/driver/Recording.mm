@@ -38,6 +38,7 @@ void Recording::failWithoutMemoryFor(NSString *what) {
 }
 
 void Recording::use(AdrenoResidencySet *set) {
+    if (!set) return;                                  // see Submissions::add
     os_unfair_lock_lock(&_lock);
     _residencySets.push_back(set);
     os_unfair_lock_unlock(&_lock);
@@ -46,6 +47,11 @@ void Recording::use(AdrenoResidencySet *set) {
 void Recording::waitForEvent(AdrenoEvent *event, uint64_t value) {
     if (_segments.empty() || _segments.back().commands || !_segments.back().signals.empty()) _segments.emplace_back();
     _segments.back().waits.push_back({event->_event, value});
+    upkeep.retain(event);
+}
+void Recording::waitBeforeAll(AdrenoEvent *event, uint64_t value) {
+    if (_segments.empty()) _segments.emplace_back();
+    _segments.front().waits.push_back({event->_event, value});
     upkeep.retain(event);
 }
 void Recording::signalEvent(AdrenoEvent *event, uint64_t value) {

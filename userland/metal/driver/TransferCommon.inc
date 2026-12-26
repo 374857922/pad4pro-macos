@@ -115,3 +115,5 @@
 
 REFUSED(copyFromTensor:(id)source sourceOrigin:(id)sourceOrigin sourceDimensions:(id)sourceDimensions toTensor:(id)destination
      destinationOrigin:(id)origin destinationDimensions:(id)dimensions)
+REFUSED(copyFromTensor:(id)source sourceOrigin:(id)sourceOrigin sourceDimensions:(id)sourceDimensions sourcePlane:(NSInteger)sourcePlane
+              toTensor:(id)destination destinationOrigin:(id)origin destinationDimensions:(id)dimensions destinationPlane:(NSInteger)plane)

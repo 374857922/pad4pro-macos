@@ -32,6 +32,7 @@ public:
     void use(AdrenoResidencySet *set);
 
     void waitForEvent(AdrenoEvent *event, uint64_t value);
+    void waitBeforeAll(AdrenoEvent *event, uint64_t value);
     void signalEvent(AdrenoEvent *event, uint64_t value);
     void updateFence(AdrenoFence *fence, Units after);
     void waitForFence(AdrenoFence *fence, Units before);

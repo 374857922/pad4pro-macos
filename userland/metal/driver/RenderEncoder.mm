@@ -72,13 +72,6 @@ adreno::Memory memoryOf(AdrenoBuffer *buffer, NSUInteger offset) {
 - (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {}
 - (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {}
 
-- (void)setDepthClipModeSPI:(NSUInteger)mode { [self setDepthClipMode:MTLDepthClipMode(mode)]; }
-- (void)setLineWidth:(float)width { _draws->setLineWidth(width); }
-- (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value {
-    if (value > 1) [self refuse:_cmd];
-}
-- (BOOL)isMemorylessRender { return NO; }
-
 // ---- arguments
 
 #define STAGE(NAME, TABLE)                                                                                                            \

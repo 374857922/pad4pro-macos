@@ -55,6 +55,7 @@ public:
     void setStoreAction(MTLStoreAction, unsigned color);
     void setDepthStoreAction(MTLStoreAction action) { _depth.store = action; }
     void setStencilStoreAction(MTLStoreAction action) { _stencil.store = action; }
+    void storeAs(const RenderPass &last);              // the pass that goes on with this one
 
     void record(Recording &recording, std::span<PassPart *const> parts);
 

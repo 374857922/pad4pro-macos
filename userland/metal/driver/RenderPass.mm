@@ -155,6 +155,19 @@ VkCommandBuffer RenderPass::beginPart(adreno::Device *gpu) const {
 
 void RenderPass::setStoreAction(MTLStoreAction action, unsigned color) { _color[color].store = action; }
 
+void RenderPass::storeAs(const RenderPass &last) {
+    const auto take = [](Attachment &one, const Attachment &from) {
+        one.store = from.store;
+        one.resolveTexture = from.resolveTexture;
+        one.resolveLevel = from.resolveLevel;
+        one.resolveSlice = from.resolveSlice;
+        one.resolveMode = from.resolveMode;
+    };
+    for (uint32_t i = 0; i < _colors; i++) take(_color[i], last._color[i]);
+    take(_depth, last._depth);
+    take(_stencil, last._stencil);
+}
+
 bool RenderPass::onlyLoads() {
     bool only = true;
     forEachAttachment([&](const Attachment &one) {
