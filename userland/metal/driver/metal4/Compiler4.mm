@@ -91,8 +91,28 @@ bool isUnspecialized(MTL4RenderPipelineDescriptor *descriptor) {
     return false;
 }
 
+// What `one` leaves open is as in `other`. With the state of blending so are the factors and operations nobody set: Apple's own example leaves
+// open only the state.
+void settle(MTL4RenderPipelineColorAttachmentDescriptor *one, MTL4RenderPipelineColorAttachmentDescriptor *other) {
+    const bool blending = one.blendingState == MTL4BlendStateUnspecialized;
+    const auto factor = [=](MTLBlendFactor own, MTLBlendFactor initial, MTLBlendFactor others) {
+        return own == MTLBlendFactorUnspecialized || (blending && own == initial) ? others : own;
+    };
+    const auto operation = [=](MTLBlendOperation own, MTLBlendOperation others) {
+        return own == MTLBlendOperationUnspecialized || (blending && own == MTLBlendOperationAdd) ? others : own;
+    };
+    if (one.pixelFormat == MTLPixelFormatUnspecialized) one.pixelFormat = other.pixelFormat;
+    if (one.writeMask == MTLColorWriteMaskUnspecialized) one.writeMask = other.writeMask;
+    if (blending) one.blendingState = other.blendingState;
+    one.sourceRGBBlendFactor = factor(one.sourceRGBBlendFactor, MTLBlendFactorOne, other.sourceRGBBlendFactor);
+    one.destinationRGBBlendFactor = factor(one.destinationRGBBlendFactor, MTLBlendFactorZero, other.destinationRGBBlendFactor);
+    one.rgbBlendOperation = operation(one.rgbBlendOperation, other.rgbBlendOperation);
+    one.sourceAlphaBlendFactor = factor(one.sourceAlphaBlendFactor, MTLBlendFactorOne, other.sourceAlphaBlendFactor);
+    one.destinationAlphaBlendFactor = factor(one.destinationAlphaBlendFactor, MTLBlendFactorZero, other.destinationAlphaBlendFactor);
+    one.alphaBlendOperation = operation(one.alphaBlendOperation, other.alphaBlendOperation);
+}
+
 void describeAttachment(MTL4RenderPipelineColorAttachmentDescriptor *from, MTLRenderPipelineColorAttachmentDescriptor *to) {
-    if (isUnspecialized(from)) return;                 // nothing draws with the pipeline before it is specialized
     to.pixelFormat = from.pixelFormat;
     to.writeMask = from.writeMask;
     to.blendingEnabled = from.blendingState == MTL4BlendStateEnabled;
@@ -102,6 +122,16 @@ void describeAttachment(MTL4RenderPipelineColorAttachmentDescriptor *from, MTLRe
     to.sourceAlphaBlendFactor = from.sourceAlphaBlendFactor;
     to.destinationAlphaBlendFactor = from.destinationAlphaBlendFactor;
     to.alphaBlendOperation = from.alphaBlendOperation;
+}
+
+MTL4RenderPipelineDescriptor *settled(MTL4RenderPipelineDescriptor *open, MTL4RenderPipelineDescriptor *_Nullable with) {
+    MTL4RenderPipelineDescriptor *whole = [open copy];
+    MTL4RenderPipelineColorAttachmentDescriptor *defaults = [MTL4RenderPipelineColorAttachmentDescriptor new];
+    for (unsigned i = 0; i < 8; i++) {
+        if (with) settle(whole.colorAttachments[i], with.colorAttachments[i]);
+        settle(whole.colorAttachments[i], defaults);
+    }
+    return whole;
 }
 
 }  // namespace
@@ -169,13 +199,15 @@ void describeAttachment(MTL4RenderPipelineColorAttachmentDescriptor *from, MTLRe
     to.inputPrimitiveTopology = from.inputPrimitiveTopology;
     to.supportIndirectCommandBuffers = from.supportIndirectCommandBuffers == MTL4IndirectCommandBufferSupportStateEnabled;
     to.shaderValidation = from.options.shaderValidation;
+    MTL4RenderPipelineDescriptor *const open = isUnspecialized(from) ? [from copy] : nil;
+    if (open) from = settled(from, nil);
     for (unsigned i = 0; i < 8; i++) describeAttachment(from.colorAttachments[i], to.colorAttachments[i]);
     // Metal 4 leaves these to the pass, and so does the GPU: only a pipeline that never has any does without its fragment function.
     to.depthAttachmentPixelFormat = to.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     MTLRenderPipelineReflection *reflection = nil;
     AdrenoRenderPipeline *made = (id)[_device newRenderPipelineStateWithDescriptor:to options:reflectionOf(from.options) reflection:&reflection
                                                                              error:error];
-    if (made && isUnspecialized(from)) made->_unspecialized = [from copy];
+    if (made) made->_unspecialized = open;
     if (made && from.options.shaderReflection) made->_reflection = reflection;
     return made;
 }
@@ -190,10 +222,9 @@ void describeAttachment(MTL4RenderPipelineColorAttachmentDescriptor *from, MTLRe
 - (id<MTLRenderPipelineState>)newRenderPipelineStateBySpecializationWithDescriptor:(MTL4PipelineDescriptor *)descriptor
                                                                           pipeline:(id<MTLRenderPipelineState>)pipeline
                                                                              error:(NSError **)error {
-    MTL4RenderPipelineDescriptor *whole = [((AdrenoRenderPipeline *)pipeline)->_unspecialized copy];
-    if (!whole || ![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"the pipeline has nothing to specialize");
-    for (unsigned i = 0; i < 8; i++) whole.colorAttachments[i] = ((MTL4RenderPipelineDescriptor *)descriptor).colorAttachments[i];
-    return [self newRenderPipelineStateWithDescriptor:whole compilerTaskOptions:nil error:error];
+    MTL4RenderPipelineDescriptor *open = ((AdrenoRenderPipeline *)pipeline)->_unspecialized;
+    if (!open || ![descriptor isKindOfClass:MTL4RenderPipelineDescriptor.class]) return fail(error, @"the pipeline has nothing to specialize");
+    return [self newRenderPipelineStateWithDescriptor:settled(open, (id)descriptor) compilerTaskOptions:nil error:error];
 }
 
 - (id<MTL4CompilerTask>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor

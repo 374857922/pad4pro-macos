@@ -722,6 +722,18 @@ fragment float4 f() { return float4(0.5, 0.25, 1, 0.5); }
         one.blendingState = MTL4BlendStateDisabled;
         one.writeMask = MTLColorWriteMaskRed;
     });
+    // Only the blending is open; what is said of the rest does not count, and what nobody says has its default.
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    descriptor.colorAttachments[0].writeMask = MTLColorWriteMaskRed;
+    descriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorUnspecialized;
+    open = made(descriptor);
+    rest = [MTL4RenderPipelineDescriptor new];
+    draw(MTLPixelFormatRGBA8Unorm, @"blended alone", {0.25f, 1, 0, 1}, ^(MTL4RenderPipelineColorAttachmentDescriptor *one) {
+        one.blendingState = MTL4BlendStateEnabled;
+        one.destinationRGBBlendFactor = MTLBlendFactorUnspecialized;
+        one.writeMask = MTLColorWriteMaskAll;
+    });
 }
 
 CASE("metal4.depth-alone") {
