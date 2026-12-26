@@ -102,11 +102,12 @@ bool useSets(nir_builder *b, nir_instr *instruction, void *data) {
     }
     static const std::map<nir_intrinsic_op, nir_intrinsic_op> images = {{nir_intrinsic_image_heap_load, nir_intrinsic_image_deref_load},
                                                                        {nir_intrinsic_image_heap_store, nir_intrinsic_image_deref_store},
-                                                                       {nir_intrinsic_image_heap_atomic, nir_intrinsic_image_deref_atomic}};
+                                                                       {nir_intrinsic_image_heap_atomic, nir_intrinsic_image_deref_atomic},
+                                                                       {nir_intrinsic_image_heap_atomic_swap, nir_intrinsic_image_deref_atomic_swap}};
     auto it = images.find(op->intrinsic);
     if (it == images.end()) return false;
     const auto dim = nir_intrinsic_image_dim(op);
-    auto base = GLSL_TYPE_UINT;
+    auto base = nir_intrinsic_infos[op->intrinsic].has_dest && op->def.bit_size == 64 ? GLSL_TYPE_UINT64 : GLSL_TYPE_UINT;
     if (nir_intrinsic_has_dest_type(op)) base = nir_get_glsl_base_type_for_nir_type(nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_dest_type(op)) | 32));
     if (nir_intrinsic_has_src_type(op)) base = nir_get_glsl_base_type_for_nir_type(nir_alu_type(nir_alu_type_get_base_type(nir_intrinsic_src_type(op)) | 32));
     auto *type = glsl_image_type(dim, nir_intrinsic_image_array(op), base);

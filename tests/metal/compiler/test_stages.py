@@ -12,7 +12,7 @@ import unittest
 import air
 import lab
 
-R32F, RGBA32UI, RGBA32SI, RGBA32F, D32F = 100, 107, 108, 109, 126
+R32UI, R32F, RG32UI, RGBA32UI, RGBA32SI, RGBA32F, R64UI, D32F = 98, 100, 101, 107, 108, 109, 110, 126
 SIZE = 16
 VERTEX = '''define <{{ {types} }}> @corners(i32 %id{parameters}) {{
 %one = icmp eq i32 %id, 1
@@ -328,6 +328,75 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         first, second = ([v[0] for v in air.unpack('<4 x float>', o.bytes())] for o in out)
         self.assertEqual([1000 * (n >> 6) + (n & 63) for n in range(384)], first)
         self.assertEqual([1000 * (n >> 6) + 100 + (n >> 4 & 3) * 4 + (n >> 1 & 3) for n in range(384)], second)
+
+    def exchange(self, body, declarations, textures):
+        """What a kernel of 64 threads leaves in three words each, after it had these textures."""
+        source = air.kernel(body, [], ['i32'] * 3, declarations, extra=[
+            (f'ptr addrspace(1) %{name}', f'!"air.texture", !"air.location_index", i32 {n}, i32 1, !"air.read_write"') for n, name in enumerate('tu'[:len(textures)])])
+        nir, header = lab.compile(air.assemble(source), lab.COMPUTE)
+        out = [lab.Buffer(bytes(4 * 64)) for _ in range(3)]
+        lab.dispatch(nir, header, lab.record(header, self.heap, {n: o.address for n, o in enumerate(out)}, dict(enumerate(textures))), (1, 1, 1), (64, 1, 1))
+        return [list(struct.unpack('<64I', o.bytes())) for o in out]
+
+    def test_a_texel_is_exchanged_with_what_it_is_expected_to_be(self):
+        self.heap = lab.Heap()
+        flat, layers = self.heap.texture(1, R32UI, 4, 8, 8), self.heap.texture(5, R32UI, 4, 8, 8, layers=2)
+        lab.upload(flat, struct.pack('<64I', *(n & ~1 for n in range(64))))
+        lab.upload(layers, struct.pack('<64I', *[4] * 64), layer=1)
+        done, seen, second = self.exchange("""%row = lshr i32 %i, 3
+%column = and i32 %i, 7
+%at0 = insertelement <2 x i32> undef, i32 %column, i32 0
+%at = insertelement <2 x i32> %at0, i32 %row, i32 1
+%expected = alloca <4 x i32>
+%all0 = insertelement <4 x i32> undef, i32 %i, i32 0
+%all = shufflevector <4 x i32> %all0, <4 x i32> undef, <4 x i32> zeroinitializer
+store <4 x i32> %all, ptr %expected
+%new = add <4 x i32> %all, <i32 100, i32 100, i32 100, i32 100>
+%same = call i1 @air.atomic_compare_exchange_weak_explicit_texture_2d.u.v4i32(ptr addrspace(1) %t, <2 x i32> %at, ptr %expected, <4 x i32> %new, i32 0, i32 0, i32 3)
+%r0 = zext i1 %same to i32
+%r1 = load i32, ptr %expected
+%again = call i1 @air.atomic_compare_exchange_weak_explicit_texture_2d_array.u.v4i32(ptr addrspace(1) %u, <2 x i32> %at, i32 1, <2 x i32> zeroinitializer, ptr %expected, <4 x i32> %new, i32 0, i32 0, i32 3)
+%r2 = zext i1 %again to i32""", """declare i1 @air.atomic_compare_exchange_weak_explicit_texture_2d.u.v4i32(ptr addrspace(1), <2 x i32>, ptr, <4 x i32>, i32, i32, i32)
+declare i1 @air.atomic_compare_exchange_weak_explicit_texture_2d_array.u.v4i32(ptr addrspace(1), <2 x i32>, i32, <2 x i32>, ptr, <4 x i32>, i32, i32, i32)""", [flat, layers])
+        self.assertEqual(([1, 0] * 32, [n & ~1 for n in range(64)], [n in (4, 5) for n in range(64)]), (done, seen, second))
+        self.assertEqual([n & ~1 if n % 2 else n + 100 for n in range(64)], list(struct.unpack('<64I', lab.download(flat, 256))))
+        self.assertEqual([n + 100 if n in (4, 5) else 4 for n in range(64)], list(struct.unpack('<64I', lab.download(layers, 256, layer=1))))
+
+    def test_a_texel_of_64_bits(self):
+        """The most and the least of what 64 threads bring, and what a function writes and reads of the two words of such a texel."""
+        self.heap = lab.Heap()
+        most, least = (self.heap.texture(1, R64UI, 8, 1, 1) for _ in range(2))
+        lab.upload(least, struct.pack('<Q', 1 << 63))
+        brought = [(n * 37 % 64 << 32) | (63 - n) for n in range(64)]
+        body = """%turned = mul i32 %i, 37
+%high = and i32 %turned, 63
+%low = sub i32 63, %i
+%pair0 = insertelement <2 x i32> undef, i32 %low, i32 0
+%pair = insertelement <2 x i32> %pair0, i32 %high, i32 1
+%whole = bitcast <2 x i32> %pair to i64
+%all0 = insertelement <4 x i64> undef, i64 %whole, i32 0
+%all = shufflevector <4 x i64> %all0, <4 x i64> undef, <4 x i32> zeroinitializer
+"""
+        self.exchange(body + ''.join(f'call void @air.atomic_{name}_explicit_texture_2d.u.v4i64(ptr addrspace(1) %{texture}, <2 x i32> zeroinitializer, <4 x i64> %all, i32 0, i32 3)\n'
+                                     for name, texture in (('max', 't'), ('min', 'u'))) + '\n'.join(f'%r{n} = add i32 0, 0' for n in range(3)),
+                      ''.join(f'declare void @air.atomic_{name}_explicit_texture_2d.u.v4i64(ptr addrspace(1), <2 x i32>, <4 x i64>, i32, i32)\n' for name in ('max', 'min')), [most, least])
+        self.assertEqual([max(brought), min(brought)], [struct.unpack('<Q', lab.download(slot, 8))[0] for slot in (most, least)])
+
+        words = self.heap.texture(1, RG32UI, 8, 64, 1)
+        low, high, rest = self.exchange(body + """%at = insertelement <2 x i32> zeroinitializer, i32 %i, i32 0
+call void @air.write_texture_2d.u.v4i64(ptr addrspace(1) %t, <2 x i32> %at, <4 x i64> %all, i32 0, i32 3)
+%texel = call <4 x i64> @air.read_texture_2d.u.v4i64(ptr addrspace(1) %t, <2 x i32> %at, i32 0, i32 3)
+%red = extractelement <4 x i64> %texel, i32 0
+%r0 = trunc i64 %red to i32
+%upper = lshr i64 %red, 32
+%r1 = trunc i64 %upper to i32
+%green = extractelement <4 x i64> %texel, i32 1
+%alpha = extractelement <4 x i64> %texel, i32 3
+%both = add i64 %green, %alpha
+%r2 = trunc i64 %both to i32""", """declare <4 x i64> @air.read_texture_2d.u.v4i64(ptr addrspace(1), <2 x i32>, i32, i32)
+declare void @air.write_texture_2d.u.v4i64(ptr addrspace(1), <2 x i32>, <4 x i64>, i32, i32)""", [words])
+        self.assertEqual((brought, [1] * 64), ([a | b << 32 for a, b in zip(low, high)], rest))
+        self.assertEqual(brought, list(struct.unpack('<64Q', lab.download(words, 512))))
 
     def test_a_wave_loads_its_handles_once(self):
         """Where every thread would, each texture and sampler costs every wave a trip to memory. The compiler of the GPU tells where it put the load."""

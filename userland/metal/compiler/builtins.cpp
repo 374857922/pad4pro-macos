@@ -416,14 +416,15 @@ Value atomic(const Call &c) {
     if (memory != "global" && memory != "local") c.refuse();
     auto *b = c.b();
     auto *t = operation == "store" ? c.operand(1)->getType() : c.call.getType()->isVoidTy() ? c.operand(1)->getType() : c.call.getType();
-    if (t->getScalarSizeInBits() != 32) c.refuse("needs 64-bit atomics, which the GPU does not have");
+    const unsigned bits = t->getScalarSizeInBits();
+    if (bits != 32 && (bits != 64 || memory == "local")) c.refuse("needs an atomic operation that the GPU does not have");
     auto *cell = c.t.deref(c.operand(0), t);
     constexpr auto coherent = gl_access_qualifier(ACCESS_COHERENT | ACCESS_ATOMIC);
     if (operation == "load") return c.t.load(cell, t, coherent);
     if (operation == "store") return c.t.store(cell, t, c.t.get(c.operand(1)), coherent), Value{};
     if (operation == "cmpxchg.weak") {                 // returns the old value and also leaves it in the expected one
         auto *expected = c.t.deref(c.operand(1), t);
-        nir_def *old = nir_deref_atomic_swap(b, 32, &cell->def, nir_load_deref(b, expected), c.def(2), .access = coherent, .atomic_op = nir_atomic_op_cmpxchg);
+        nir_def *old = nir_deref_atomic_swap(b, bits, &cell->def, nir_load_deref(b, expected), c.def(2), .access = coherent, .atomic_op = nir_atomic_op_cmpxchg);
         nir_store_deref(b, expected, old, 1);
         return {old};
     }
@@ -431,7 +432,8 @@ Value atomic(const Call &c) {
     if (it == operations.end()) c.refuse();
     nir_def *x = c.def(1);
     if (operation.starts_with("sub")) x = t->isFloatTy() ? nir_fneg(b, x) : nir_ineg(b, x);
-    return {nir_deref_atomic(b, 32, &cell->def, x, .access = coherent, .atomic_op = it->second)};
+    auto change = [&] { return nir_deref_atomic(b, bits, &cell->def, x, .access = coherent, .atomic_op = it->second); };
+    return {bits == 64 ? c.atomic64(change) : change()};
 }
 
 // load.device_coherent.<type>.<pointer>, load.system_coherent.volatile...
@@ -746,6 +748,10 @@ Emit find(StringRef name) {
 }
 
 }  // namespace
+
+nir_def *Call::atomic64(llvm::function_ref<nir_def *()> then) const {
+    return t.choose(nir_inot(b(), isHelper(b())), then, nir_imm_int64(b(), 0));
+}
 
 Value emitBuiltin(Translator &t, const llvm::CallInst &call, StringRef name) {
     StringRef bare = name;

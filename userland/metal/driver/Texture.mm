@@ -12,7 +12,7 @@
 namespace {
 
 constexpr uint64_t linearModifier = 0, compressedModifier = 5ull << 56 | 1;     // DRM_FORMAT_MOD_LINEAR and _QCOM_COMPRESSED
-constexpr MTLTextureUsage written = MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
+constexpr MTLTextureUsage writtenByShaders = MTLTextureUsageShaderWrite | MTLTextureUsageShaderAtomic, written = MTLTextureUsageRenderTarget | writtenByShaders;
 
 VkImageViewType viewType(MTLTextureType type, bool storage) {
     switch (type) {
@@ -169,7 +169,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (self.storageMode == MTLStorageModeMemoryless)  // read by nobody, but by the step that resolves a depth of several samples
         return flags | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | (depth && _shape.samples > 1 ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
     flags |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (may(usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (may(usage, writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (_codedRows) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     return flags;
 }
@@ -196,7 +196,9 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         .pPlaneLayouts = layout,
     };
     const MTLPixelFormat twin = format::twin(_shape.pixelFormat);
-    const VkFormat twins[] = {_format, twin == _shape.pixelFormat ? _format : format::info(twin).format};
+    VkFormat twins[] = {_format, twin == _shape.pixelFormat ? _format : format::info(twin).format};
+    // Atomic operations of 64 bits take such texels, but not compressed; Turnip knows them by this format.
+    if (_shape.pixelFormat == MTLPixelFormatRG32Uint && (_shape.usage & MTLTextureUsageShaderAtomic)) twins[1] = VK_FORMAT_R64_UINT;
     const VkImageFormatListCreateInfo list = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
         .pNext = layout ? &placed : nullptr,
@@ -541,7 +543,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     std::vector<VkImageView> views = {
         [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT],
     };
-    _shadersWrite = may(_shape.usage, MTLTextureUsageShaderWrite) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
+    _shadersWrite = may(_shape.usage, writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
     if (_shadersWrite) {
         range.levelCount = 1;
         for (NSUInteger level = 0; level < _shape.levels; level++, range.baseMipLevel++)

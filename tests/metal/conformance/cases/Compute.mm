@@ -252,6 +252,36 @@ kernel void run(device atomic_uint *a [[buffer(0)]], device atomic_int *s [[buff
     expectWords(@"tickets", seen, threads, ^uint32_t(uint32_t) { return 1; });
 }
 
+// Values that mostly differ in one of their halves alone.
+CASE("compute.atomics-of-64-bits") {
+    constexpr uint32_t threads = 8192, cells = 37;
+    id<MTLBuffer> most = buffer(std::vector<uint64_t>(cells, 5)), least = buffer(std::vector<uint64_t>(cells, ~0ull - 5));
+    dispatch(kernel(@R"metal(
+kernel void run(device atomic_ulong *most [[buffer(0)]], device atomic_ulong *least [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    uint mixed = at * 2654435761u;
+    ulong value = ulong(mixed >> 30) << 32 | mixed * 40503u;
+    atomic_max_explicit(&most[at % 37], value, memory_order_relaxed);
+    atomic_min_explicit(&least[at % 37], value, memory_order_relaxed);
+}
+)metal"), MTLSizeMake(threads, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:most offset:0 atIndex:0];
+        [encoder setBuffer:least offset:0 atIndex:1];
+    });
+    uint64_t wanted[2][cells];
+    std::fill_n(wanted[0], cells, 5);
+    std::fill_n(wanted[1], cells, ~0ull - 5);
+    for (uint32_t at = 0; at < threads; at++) {
+        const uint32_t mixed = at * 2654435761u;
+        const uint64_t value = uint64_t(mixed >> 30) << 32 | mixed * 40503u;
+        wanted[0][at % cells] = std::max(wanted[0][at % cells], value);
+        wanted[1][at % cells] = std::min(wanted[1][at % cells], value);
+    }
+    for (uint32_t i = 0; i < cells; i++) {
+        expect(contents<uint64_t>(most)[i] == wanted[0][i], @"max %u: %#llx, not %#llx", i, contents<uint64_t>(most)[i], wanted[0][i]);
+        expect(contents<uint64_t>(least)[i] == wanted[1][i], @"min %u: %#llx, not %#llx", i, contents<uint64_t>(least)[i], wanted[1][i]);
+    }
+}
+
 CASE("compute.indirect") {
     id<MTLLibrary> functions = library(@R"metal(
 kernel void sizes(device uint *arguments [[buffer(0)]]) {

@@ -376,6 +376,31 @@ after:
         with self.assertRaisesRegex(lab.Refused, 'Inline assembly'):
             self.evaluate(loop.replace('TEXT', 'nop'), [I], [I], [[1]])
 
+    def test_atomics_of_64_bits(self):
+        bitcode = air.assemble("""define void @test(ptr addrspace(1) %most, i32 %i) {
+%turned = mul i32 %i, 37
+%high = and i32 %turned, 63
+%pair0 = insertelement <2 x i32> undef, i32 %i, i32 0
+%pair = insertelement <2 x i32> %pair0, i32 %high, i32 1
+%whole = bitcast <2 x i32> %pair to i64
+%least = getelementptr i64, ptr addrspace(1) %most, i64 1
+call void @air.atomic.global.max.u.i64(ptr addrspace(1) %most, i64 %whole, i32 0, i32 2, i1 true)
+call void @air.atomic.global.min.u.i64(ptr addrspace(1) %least, i64 %whole, i32 0, i32 2, i1 true)
+ret void
+}
+declare void @air.atomic.global.max.u.i64(ptr addrspace(1), i64, i32, i32, i1)
+declare void @air.atomic.global.min.u.i64(ptr addrspace(1), i64, i32, i32, i1)
+!air.kernel = !{!0}
+!0 = !{ptr @test, !{}, !{!1, !2}}
+!1 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write"}
+!2 = !{i32 1, !"air.thread_position_in_grid"}
+""")
+        nir, header = lab.compile(bitcode, lab.COMPUTE)
+        memory = lab.Buffer(struct.pack('<2Q', 0, 2**64 - 1))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: memory.address}), (1, 1, 1), (64, 1, 1))
+        brought = [(n * 37 % 64 << 32) | n for n in range(64)]
+        self.assertEqual((max(brought), min(brought)), struct.unpack('<2Q', memory.bytes()))
+
     def test_any_and_all(self):
         rows = [(0, 0, 0), (1, 0, 1), (1, 1, 1)]
         any_, all_ = self.evaluate('%b = icmp ne <3 x i32> %x0, zeroinitializer\n%r0 = call i1 @air.any.v3i1(<3 x i1> %b)\n%r1 = call i1 @air.all.v3i1(<3 x i1> %b)', ['<3 x i32>'],

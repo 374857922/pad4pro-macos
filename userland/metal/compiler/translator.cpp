@@ -210,7 +210,7 @@ void Translator::when(nir_def *condition, llvm::function_ref<void()> then) {
 
 nir_def *Translator::choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise) {
     const unsigned mask = nir_component_mask(otherwise->num_components);
-    auto *result = nir_local_variable_create(impl, glsl_vec_type(otherwise->num_components), "choice");
+    auto *result = nir_local_variable_create(impl, glsl_vector_type(otherwise->bit_size == 64 ? GLSL_TYPE_UINT64 : GLSL_TYPE_FLOAT, otherwise->num_components), "choice");
     nir_store_var(&b, result, otherwise, mask);
     when(condition, [&] { nir_store_var(&b, result, then(), mask); });
     return nir_load_var(&b, result);

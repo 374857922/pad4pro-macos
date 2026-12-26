@@ -120,7 +120,7 @@ public:
     void repeat(nir_def *count, llvm::function_ref<void(nir_def *)>);
     void repeatWhile(llvm::function_ref<nir_def *()> condition, llvm::function_ref<void()> body);
     Value choose(nir_def *condition, llvm::Type *, llvm::function_ref<Value()> then, const Value &otherwise);
-    nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // vectors of 32-bit floats
+    nir_def *choose(nir_def *condition, llvm::function_ref<nir_def *()> then, nir_def *otherwise);       // of 32 or 64 bits
 
     unsigned newRayQuery(unsigned levels) { rayLevels = std::max(rayLevels, levels); return ++rayQueries; }      // its number, see raytracing.cpp
 

@@ -16,6 +16,9 @@ struct Call {
     nir_def *def(unsigned i) const { return t.def(operand(i)); }
     std::optional<uint64_t> constant(unsigned i) const;
     uint64_t immediate(unsigned i) const;              // refuses what is not constant
+    // The GPU's 64-bit atomics are exchanges alone. The others become a loop around one, which would keep a helper thread, whose exchanges
+    // do nothing, for ever.
+    nir_def *atomic64(llvm::function_ref<nir_def *()> then) const;
     [[noreturn]] void refuse(const std::string &why = "is not supported") const;
 };
 

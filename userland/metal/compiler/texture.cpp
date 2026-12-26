@@ -85,10 +85,13 @@ Texel withCode(const Call &c, nir_def *both) {
     return {nir_trim_vector(c.b(), both, last), nir_channel(c.b(), both, last)};
 }
 
-// Bit 0 of the status says that memory was missing.
+// Bit 0 of the status says that memory was missing. A texel of 64 bits is in the two words of an RG32Uint texture.
 Value withResidency(const Call &c, Texel texel) {
     auto *b = c.b();
-    nir_def *value = c.t.fit(texel.value, texelOf(c));
+    nir_def *value = texel.value;
+    if (texelOf(c)->getScalarSizeInBits() == 64)
+        value = nir_vec4(b, nir_pack_64_2x32(b, nir_trim_vector(b, value, 2)), nir_imm_int64(b, 0), nir_imm_int64(b, 0), nir_imm_int64(b, 1));
+    value = c.t.fit(value, texelOf(c));
     if (!c.call.getType()->isStructTy()) return {value};
     return {nullptr, {{value}, {texel.code ? nir_b2i8(b, nir_inot(b, nir_is_sparse_texels_resident(b, 1, texel.code))) : nir_imm_intN_t(b, 0, 8)}}};
 }
@@ -357,6 +360,7 @@ Value write(const Call &c) {
     auto *t = o.peek()->getType();
     nir_def *texel = o.next(), *level = !s.buffer() && o.at + 1 < c.count() && !isZero(o.peek()) ? o.index() : nullptr;
     const auto number = numberOf(c, t);
+    if (texel->bit_size == 64) texel = nir_unpack_64_2x32(b, nir_channel(b, texel, 0));
     if (texel->bit_size < 16) texel = number == nir_type_int ? nir_i2i32(b, texel) : nir_u2u32(b, texel);
     auto i = image(c, s, coordinate, level);
     nir_image_heap_store(b, i.slot, i.coordinate, nir_imm_int(b, 0), nir_pad_vec4(b, texel), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
@@ -364,7 +368,8 @@ Value write(const Call &c) {
     return {};
 }
 
-// atomic_<operation>_explicit_<texture>: (texture, coordinate, [layer], [offset], value, order, access); a store has its value first.
+// atomic_<operation>_explicit_<texture>: (texture, coordinate, [layer], [offset], value, order, access); a store has its value first, and a
+// compare-exchange before the value a pointer to the expected one, where it leaves the old one, and after it another order.
 Value atomic(const Call &c) {
     auto *b = c.b();
     const Shape s = shapeOf(c);
@@ -383,12 +388,23 @@ Value atomic(const Call &c) {
     nir_def *zero = nir_imm_int(b, 0);
     constexpr auto access = gl_access_qualifier(ACCESS_COHERENT | ACCESS_NON_UNIFORM);
     const auto number = nir_alu_type((isSigned ? nir_type_int : nir_type_uint) | 32);
-    const auto format = isSigned ? PIPE_FORMAT_R32_SINT : PIPE_FORMAT_R32_UINT;
+    const unsigned bits = c.name.ends_with("i64") ? 64 : 32;
+    const auto format = bits == 64 ? PIPE_FORMAT_R64_UINT : isSigned ? PIPE_FORMAT_R32_SINT : PIPE_FORMAT_R32_UINT;
     if (operation == "load")
         return {c.t.fit(nir_image_heap_load(b, 4, 32, i.slot, i.coordinate, zero, zero, .image_dim = i.dim, .image_array = i.array, .format = format, .access = access, .dest_type = number), c.call.getType())};
     if (operation == "store") {
         nir_image_heap_store(b, i.slot, i.coordinate, zero, value, zero, .image_dim = i.dim, .image_array = i.array, .format = format, .access = access, .src_type = number);
         return {};
+    }
+    if (operation == "compare_exchange_weak" && bits == 32) {
+        auto *texel = c.operand(o.at + 1)->getType();
+        auto *expected = c.t.deref(o.peek(), texel);
+        o.skip();
+        nir_def *was = nir_channel(b, nir_load_deref(b, expected), 0), *next = nir_channel(b, o.next(), 0);
+        nir_def *old = nir_image_heap_atomic_swap(b, 32, i.slot, i.coordinate, zero, was, next, .image_dim = i.dim, .image_array = i.array, .format = format, .access = access,
+                                                  .atomic_op = nir_atomic_op_cmpxchg);
+        nir_store_deref(b, expected, nir_vec4(b, old, zero, zero, nir_imm_int(b, 1)), 15);
+        return {nir_ieq(b, old, was)};
     }
     static constexpr std::pair<const char *, nir_atomic_op> operations[] = {
         {"add", nir_atomic_op_iadd}, {"sub", nir_atomic_op_iadd}, {"and", nir_atomic_op_iand}, {"or", nir_atomic_op_ior}, {"xor", nir_atomic_op_ixor}, {"exchange", nir_atomic_op_xchg}};
@@ -396,11 +412,14 @@ Value atomic(const Call &c) {
     for (auto [spelled, each] : operations) if (operation == spelled) op = each;
     if (operation == "min") op = isSigned ? nir_atomic_op_imin : nir_atomic_op_umin;
     if (operation == "max") op = isSigned ? nir_atomic_op_imax : nir_atomic_op_umax;
-    if (!op || o.peek()->getType()->getScalarSizeInBits() != 32) c.refuse();
+    if (!op || o.peek()->getType()->getScalarSizeInBits() != bits) c.refuse();
     value = nir_channel(b, o.next(), 0);
     if (operation == "sub") value = nir_ineg(b, value);
-    nir_def *old = nir_image_heap_atomic(b, 32, i.slot, i.coordinate, zero, value, .image_dim = i.dim, .image_array = i.array, .format = format, .access = access, .atomic_op = *op);
-    return {nir_vec4(b, old, zero, zero, nir_imm_int(b, 1))};
+    auto change = [&] {
+        return nir_image_heap_atomic(b, bits, i.slot, i.coordinate, zero, value, .image_dim = i.dim, .image_array = i.array, .format = format, .access = access, .atomic_op = *op);
+    };
+    if (bits == 64) return c.atomic64(change), Value{};
+    return {nir_vec4(b, change(), zero, zero, nir_imm_int(b, 1))};
 }
 
 Value query(const Call &c) {

@@ -642,6 +642,86 @@ kernel void run(texture2d<TYPE, access::read_write> image [[texture(0)]], device
     }
 }
 
+CASE("texture.compare-and-exchange") {
+    constexpr uint32_t threads = 4096, width = 7;
+    MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatR32Uint, width, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderAtomic);
+    id<MTLTexture> sums = texture(descriptor);
+    std::vector<uint32_t> wanted(width, 1000);
+    fill(sums, wanted.data(), 4);
+    id<MTLBuffer> gaveUp = buffer(4);
+    dispatch(kernel(@R"metal(
+kernel void run(texture2d<uint, access::read_write> sums [[texture(0)]], device atomic_uint &gaveUp [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    uint2 place = uint2(at % 7, 0);
+    uint4 old = 0;
+    uint tries = 0;
+    while (!sums.atomic_compare_exchange_weak(place, &old, uint4(old.x + at, 0, 0, 0)) && ++tries < 100000) {}
+    if (tries == 100000) atomic_fetch_add_explicit(&gaveUp, 1, memory_order_relaxed);
+}
+)metal"), MTLSizeMake(threads, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:sums atIndex:0];
+        [encoder setBuffer:gaveUp offset:0 atIndex:0];
+    });
+    expect(!*contents<uint32_t>(gaveUp), @"%u threads never exchanged", *contents<uint32_t>(gaveUp));
+    for (uint32_t at = 0; at < threads; at++) wanted[at % width] += at;
+    const std::vector<uint32_t> got = read<uint32_t>(sums);
+    for (uint32_t i = 0; i < width; i++) expect(got[i] == wanted[i], @"sum %u is %u, not %u", i, got[i], wanted[i]);
+}
+
+// The texels are those of RG32Uint, which this GPU compresses for everybody else.
+CASE("texture.atomics-of-64-bits") {
+    constexpr uint32_t width = 200, height = 90, texels = width * height, threads = 4 * texels;
+    const auto valueOf = [](uint32_t at) { return uint64_t(at * 2654435761u >> 30) << 32 | at * 2654435761u * 40503u; };
+    MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatRG32Uint, width, height, MTLTextureUsageShaderRead | MTLTextureUsageShaderAtomic);
+    id<MTLTexture> most = texture(descriptor);
+    descriptor.textureType = MTLTextureType2DArray;
+    descriptor.arrayLength = 2;
+    id<MTLTexture> least = texture(descriptor);
+    std::vector<uint64_t> wanted[3];
+    for (uint32_t i = 0; i < texels; i++) {
+        wanted[0].push_back(valueOf(i + threads));
+        for (int layer = 0; layer < 2; layer++) wanted[1 + layer].push_back(i % 3 ? ~0ull : valueOf(i + 2 * threads));
+    }
+    fill(most, wanted[0].data(), 8);
+    for (int layer = 0; layer < 2; layer++) fill(least, wanted[1 + layer].data(), 8, 0, layer);
+    id<MTLBuffer> read = buffer(texels * 8);
+    id<MTLComputePipelineState> state = kernel(@R"metal(
+kernel void run(texture2d<ulong, access::read_write> most [[texture(0)]], texture2d_array<ulong, access::read_write> least [[texture(1)]],
+                uint at [[thread_position_in_grid]]) {
+    uint mixed = at * 2654435761u, texel = at * 7 % 18000;
+    ulong value = ulong(mixed >> 30) << 32 | mixed * 40503u;
+    most.atomic_max(uint2(texel % 200, texel / 200), value);
+    least.atomic_min(uint2(texel % 200, texel / 200), at >> 5 & 1, value);
+}
+)metal"), look = kernel(@R"metal(
+kernel void run(texture2d<ulong> most [[texture(0)]], device ulong *out [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    out[at] = most.read(uint2(at % 200, at / 200)).x;
+}
+)metal");
+    compute(^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:most atIndex:0];
+        [encoder setTexture:least atIndex:1];
+        [encoder setBuffer:read offset:0 atIndex:0];
+        [encoder setComputePipelineState:state];
+        [encoder dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder setComputePipelineState:look];
+        [encoder dispatchThreads:MTLSizeMake(texels, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    });
+    for (uint32_t at = 0; at < threads; at++) {
+        const uint32_t texel = at * 7 % texels;
+        uint64_t &least = wanted[1 + (at >> 5 & 1)][texel];
+        wanted[0][texel] = std::max(wanted[0][texel], valueOf(at));
+        least = std::min(least, valueOf(at));
+    }
+    auto check = [](NSString *what, const uint64_t *got, const std::vector<uint64_t> &wanted) {
+        for (uint32_t i = 0; i < texels; i++)
+            if (got[i] != wanted[i]) return mismatch(@"%@: at %u, %u is %#llx, not %#llx", what, i % width, i / width, got[i], wanted[i]);
+    };
+    check(@"max, read by a shader", contents<uint64_t>(read), wanted[0]);
+    check(@"max", ::read<uint64_t>(most).data(), wanted[0]);
+    for (int layer = 0; layer < 2; layer++)
+        check([NSString stringWithFormat:@"min in layer %d", layer], ::read<uint64_t>(least, 0, layer).data(), wanted[1 + layer]);
+}
+
 CASE("texture.of-a-buffer") {
     // A linear texture and a texture buffer show the buffer's own bytes.
     NSUInteger alignment = [device minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Uint];
