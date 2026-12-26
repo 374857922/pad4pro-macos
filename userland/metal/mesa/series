@@ -42,3 +42,4 @@
 0040-tu-Let-ray-queries-go-through-instances-of-instances.patch
 0041-tu-Keep-LRZ-from-images-with-sparse-residency.patch
 0042-ir3-Take-the-derivatives-for-at_offset-where-all-of-.patch
+0043-ir3-Extrapolate-1-w-for-at_offset-not-w.patch
