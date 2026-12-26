@@ -57,6 +57,7 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
         hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);
     });
     hazards.access(_indirect);
+    if (asked.indirect) hazards.readArguments();
     if (indirect) hazards.access(indirect, bit(UnitCommand), 0);
     _recording.recordBarrier();
 

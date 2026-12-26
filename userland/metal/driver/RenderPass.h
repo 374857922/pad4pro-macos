@@ -37,7 +37,7 @@ struct PassPart {
         VkDeviceSize offset;                           // in the visibility result buffer
     };
     std::vector<Query> queries;
-    bool draws;
+    bool draws, readsArguments;                        // from memory, or whole commands
     VkRect2D drawn;                                    // the scissors of every draw together
     uint8_t usedColors;                                // the colour attachments that a draw may have written or read
     bool commandsMatter() const { return draws || !queries.empty(); }

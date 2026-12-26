@@ -133,9 +133,16 @@ public:
     void access(const AccessTable<Memory> &accesses) {
         for (const auto &entry : accesses.entries()) access(entry.memory, entry.state.reads, entry.state.writes);
     }
-    // The current scope waits for all that FROM did so far, whatever it was to.
-    void wait(Units from, Units to) { _barrier.add(from, to); }
-    void wait(const Barrier &barrier) { _barrier.add(barrier); }
+    // The current scope waits for all that FROM did so far, whatever it was to. The command processor does not before it has something to
+    // read: hardly any work takes its arguments from memory, and the wait would hold up all of it.
+    void wait(Units from, Units to) {
+        if (to & bit(UnitCommand)) _beforeArguments |= from;
+        _barrier.add(from, Units(to & ~bit(UnitCommand)));
+    }
+    void wait(const Barrier &barrier) {
+        for (int from = 0; from < UnitCount; from++) wait(Units(1 << from), barrier.waits[from]);
+    }
+    void readArguments() { _barrier.add(std::exchange(_beforeArguments, 0), bit(UnitCommand)); }     // which the current scope does
 
     // The barrier to record in front of the current scope.
     Barrier take() {
@@ -155,6 +162,7 @@ public:
         _scope = _encoder = 1;
         std::ranges::fill(&_synchronized[0][0], &_synchronized[0][0] + UnitCount * UnitCount, 0u);
         _barrier = {};
+        _beforeArguments = 0;
     }
 
 private:
@@ -197,4 +205,5 @@ private:
     uint32_t _scope = 1, _encoder = 1;                 // the current scope, and the first of the current encoder
     uint32_t _synchronized[UnitCount][UnitCount] = {}; // the last scope in front of which unit t waited for unit s
     Barrier _barrier;
+    Units _beforeArguments = 0;                        // what the command processor waits for before it reads any
 };

@@ -552,6 +552,7 @@ kernel void count(device atomic_uint *sum [[buffer(0)]]) { atomic_fetch_add_expl
         [encoder barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
         [arguments setAddress:sum.gpuAddress atIndex:0];
         [encoder setComputePipelineState:count];
+        [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 2, 1)];      // the barrier is for the next as well
         [encoder dispatchThreadgroupsWithIndirectBuffer:counts.gpuAddress + 36 threadsPerThreadgroup:MTLSizeMake(4, 2, 1)];
         [encoder endEncoding];
         id<MTL4RenderCommandEncoder> drawing = [commands renderCommandEncoderWithDescriptor:onto(image)];
@@ -566,7 +567,7 @@ kernel void count(device atomic_uint *sum [[buffer(0)]]) { atomic_fetch_add_expl
         [drawing executeCommandsInBuffer:commandsKept indirectBuffer:range.gpuAddress];
         [drawing endEncoding];
     });
-    expect(*contents<uint32_t>(sum) == 48, @"%u threads ran, not 48", *contents<uint32_t>(sum));
+    expect(*contents<uint32_t>(sum) == 56, @"%u threads ran, not 56", *contents<uint32_t>(sum));
     expectPixels(image, @"tiles", ^Color(int x, int y) { return tileColor(x, y); });
 }
 

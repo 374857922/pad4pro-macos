@@ -236,6 +236,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
     for (PassPart *part : parts) {
         for (const PassPart::FenceUse &wait : part->waits) recording.waitForFence(wait.fence, wait.units);
         hazards.wait(part->before);
+        if (part->readsArguments) hazards.readArguments();
         hazards.access(part->accesses);
         for (const PassPart::Query &query : part->queries) vkCmdResetQueryPool(commands, query.pool, query.index, 1);
     }

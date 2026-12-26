@@ -284,11 +284,14 @@ void Draws::drawIndexed(MTLPrimitiveType type, const adreno::Memory &indices, MT
 // Metal and Vulkan lay the arguments of indirect draws out alike.
 void Draws::drawIndirect(MTLPrimitiveType type, uint64_t arguments) {
     static_assert(sizeof(MTLDrawPrimitivesIndirectArguments) == sizeof(VkDrawIndirectCommand));
-    if (prepare(type)) adreno::drawIndirect(_commands, arguments);
+    if (!prepare(type)) return;
+    readArguments();
+    adreno::drawIndirect(_commands, arguments);
 }
 void Draws::drawIndexedIndirect(MTLPrimitiveType type, const adreno::Memory &indices, MTLIndexType indexType, uint64_t arguments) {
     static_assert(sizeof(MTLDrawIndexedPrimitivesIndirectArguments) == sizeof(VkDrawIndexedIndirectCommand));
     if (!prepare(type)) return;
+    readArguments();
     adreno::bindIndices(_commands, indices, vulkanType(indexType));
     adreno::drawIndexedIndirect(_commands, arguments);
 }
@@ -309,6 +312,7 @@ bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipel
         return false;
     }
     if (!prepare(MTLPrimitiveTypeTriangle)) return false;
+    readArguments();
     upkeep.retain(commands);
     use(commands->_memory, bit(UnitCommand) | bit(UnitVertex) | bit(UnitFragment), false);
     return true;
@@ -343,10 +347,17 @@ bool Draws::execute(AdrenoIndirectCommands *commands, uint64_t range) {
 
 // ---- order
 
+void Draws::readArguments() {
+    _part.readsArguments = true;
+    Barrier barrier;
+    barrier.add(std::exchange(_beforeArguments, 0), bit(UnitCommand));
+    record(_commands, barrier, VK_DEPENDENCY_BY_REGION_BIT);
+}
 void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachments) {
     // Draws find their arguments and commands before their vertex functions run.
+    if (before & MTLRenderStageVertex) _beforeArguments |= unitsOf(after);
     Barrier barrier;
-    barrier.add(unitsOf(after), unitsOf(before) | (before & MTLRenderStageVertex ? bit(UnitCommand) : 0));
+    barrier.add(unitsOf(after), unitsOf(before));
     // The client reads its attachments as textures now, at any place: naming the vertex functions as readers takes the pass out of tile
     // memory, where only an attachment's own pixel could be read.
     if (attachments) barrier.add(bit(UnitAttachment), unitsOf(before) | bit(UnitVertex));

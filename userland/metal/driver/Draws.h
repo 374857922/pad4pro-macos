@@ -68,6 +68,7 @@ private:
     void writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const shader::TessellationFactors *_Nullable factors);
     bool prepare(MTLPrimitiveType type);
     bool prepare(const Topology &topology);
+    void readArguments();
     bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline);
 
     Recording &_recording;
@@ -88,6 +89,7 @@ private:
     VkQueryPool _queries = VK_NULL_HANDLE;
     uint32_t _queriesUsed = 0;
     bool _counting = false;
+    Units _beforeArguments = 0;                        // as in HazardTracker, within the pass
 };
 
 NS_ASSUME_NONNULL_END
