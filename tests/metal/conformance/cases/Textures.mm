@@ -506,6 +506,35 @@ kernel void f(texture2d<float> image [[texture(0)]], texture2d_array<float> view
     for (int i = 0; i < 2; i++) expect(near(read[i], {0.2f, 0.4f, 0.6f, 1}, 0.003f), @"%s: %@", i ? "its view" : "itself", text(read[i]));
 }
 
+CASE("texture.usage-left-open") {
+    // It is everything, and the texture says so: Core Image draws into nothing that does not say that shaders write it.
+    MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatBGRA8Unorm, 16, 16);
+    descriptor.usage = MTLTextureUsageUnknown;
+    descriptor.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> image = texture(descriptor);
+    const MTLTextureUsage read = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    expect(image.usage == (read | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget), @"the usage is %#lx", image.usage);
+    render(passTo(image, MTLClearColorMake(0.2, 0.4, 0.6, 1)), ^(id<MTLRenderCommandEncoder>) {});
+    id<MTLBuffer> out = buffer(32);
+    dispatch(kernel(@R"metal(
+kernel void run(texture2d<float, access::read_write> image [[texture(0)]], texture2d<uint> words [[texture(1)]], device uint4 *out [[buffer(0)]]) {
+    out[0] = words.read(uint2(3));
+    image.write(float4(1, 0, 0, 1), uint2(3));
+    image.fence();
+    out[1] = uint4(image.read(uint2(3)) * 255);
+}
+)metal"), MTLSizeMake(1, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:image atIndex:0];
+        [encoder setTexture:[image newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Uint] atIndex:1];
+        [encoder setBuffer:out offset:0 atIndex:0];
+    });
+    const uint32_t *got = contents<uint32_t>(out), want[] = {153, 102, 51, 255, 255, 0, 0, 255};
+    for (int i = 0; i < 8; i++) expect(got[i] == want[i], @"%s, channel %d: %u, not %u", i < 4 ? "cleared" : "written", i % 4, got[i], want[i]);
+
+    descriptor.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleBlue, MTLTextureSwizzleGreen, MTLTextureSwizzleRed, MTLTextureSwizzleAlpha);
+    expect(texture(descriptor).usage == read, @"the usage of a swizzled one is %#lx", texture(descriptor).usage);
+}
+
 // Metal 4.1's reads take a sampler, for clamp_to_edge, and an offset. The edge is that of the level.
 CASE("texture.read-to-the-edge") {
     MTLCompileOptions *options = [MTLCompileOptions new];

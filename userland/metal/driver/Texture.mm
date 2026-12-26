@@ -49,7 +49,13 @@ MTLTextureSwizzleChannels compose(MTLTextureSwizzleChannels swizzle, MTLTextureS
     return {through(swizzle.red), through(swizzle.green), through(swizzle.blue), through(swizzle.alpha)};
 }
 
-bool may(MTLTextureUsage usage, MTLTextureUsage what) { return usage == MTLTextureUsageUnknown || (usage & what); }
+// As Metal's own check of a descriptor takes a usage that is left open. A swizzled texture is only read.
+MTLTextureUsage usageOf(MTLTextureDescriptor *descriptor) {
+    if (descriptor.usage != MTLTextureUsageUnknown) return descriptor.usage;
+    const MTLTextureSwizzleChannels swizzle = descriptor.swizzle, plain = MTLTextureSwizzleChannelsDefault;
+    const MTLTextureUsage read = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    return memcmp(&swizzle, &plain, sizeof plain) ? read : read | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+}
 
 format::YCbCrMatrix matrixOf(IOSurfaceRef surface) {
     CFTypeRef value = IOSurfaceCopyValue(surface, CFSTR("IOSurfaceYCbCrMatrix"));
@@ -120,7 +126,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
         .samples = descriptor.sampleCount,
         .layers = descriptor.arrayLength,
         .tileBytes = bytesOf(descriptor.placementSparsePageSize),
-        .usage = descriptor.usage,
+        .usage = usageOf(descriptor),
         .swizzle = descriptor.swizzle,
         .optimizedContents = descriptor.allowGPUOptimizedContents,
     };
@@ -161,7 +167,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const MTLTextureUsage usage = _shape.usage;
     const bool depth = _aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     VkImageUsageFlags flags = 0;
-    if (may(usage, MTLTextureUsageRenderTarget)) {
+    if (usage & MTLTextureUsageRenderTarget) {
         if (depth) flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
         else if (_features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)
             flags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
@@ -169,7 +175,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     if (self.storageMode == MTLStorageModeMemoryless)  // read by nobody, but by the step that resolves a depth of several samples
         return flags | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | (depth && _shape.samples > 1 ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
     flags |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (may(usage, writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if ((usage & writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (_codedRows) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     return flags;
 }
@@ -212,7 +218,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     VkImageUsageFlags usage = self.imageUsage;
     // The memory of a copy is out of the CPU's reach, which has the rows themselves.
     _hostTransfer = !layout && !_copied && self.storageMode != MTLStorageModePrivate && self.storageMode != MTLStorageModeMemoryless &&
-                    !_shape.tileBytes && !may(_shape.usage, MTLTextureUsageRenderTarget) && _shape.samples == 1 &&
+                    !_shape.tileBytes && !(_shape.usage & MTLTextureUsageRenderTarget) && _shape.samples == 1 &&
                     (_features & VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT);
     if (_hostTransfer) usage |= VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
     const VkImageCreateInfo info = {
@@ -543,7 +549,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     std::vector<VkImageView> views = {
         [self viewWithType:viewType(_shape.type, false) range:range swizzle:_shape.swizzle usage:VK_IMAGE_USAGE_SAMPLED_BIT],
     };
-    _shadersWrite = may(_shape.usage, writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
+    _shadersWrite = (_shape.usage & writtenByShaders) && (_features & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
     if (_shadersWrite) {
         range.levelCount = 1;
         for (NSUInteger level = 0; level < _shape.levels; level++, range.baseMipLevel++)
