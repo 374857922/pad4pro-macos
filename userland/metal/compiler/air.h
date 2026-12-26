@@ -54,6 +54,12 @@ struct IntersectionFunction {
     std::vector<std::optional<Item>> outputs;
 };
 
+struct MeshType {                                      // mesh<...>, which a mesh function fills
+    std::vector<Item> vertex, primitive;               // what it sets of each
+    unsigned vertices, primitives;                     // the most of them
+    unsigned corners;                                  // of a primitive
+};
+
 struct EntryPoint {
     shader::Stage stage;
     llvm::Function *function;
@@ -64,6 +70,7 @@ struct EntryPoint {
     uint16_t threads[3] = {};                          // [[required_threads_per_threadgroup]]
     unsigned maxTotalThreads = 0;                      // [[max_total_threads_per_threadgroup]]
     unsigned patchVertices = 0;                        // post-tessellation vertex functions: 3 or 4, of the domain
+    MeshType mesh{};                                   // of a mesh function
     std::vector<const llvm::Function *> constructors;  // compute the program-scope constants that nothing folded
     std::vector<const llvm::Function *> linked;        // visible functions, by handleOf
     std::vector<IntersectionFunction> intersections;   // by handleOf too

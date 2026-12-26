@@ -27,36 +27,10 @@ struct Place {
     void fill(nir_def *address, uint32_t word, uint32_t count) const {
         shader::storeWords(b, address, std::vector<nir_def *>(count, nir_imm_int(b, word)));
     }
-    void writeDraw(nir_def *(&words)[DrawCommand::words]) const {
+    void writeDraw(std::span<nir_def *const> words) const {
         shader::storeWords(b, nir_iadd(b, command, nir_u2u64(b, header(offsetof(Commands, work)))), words);
     }
 };
-
-void writeDraw(const Call &c, nir_def *type, nir_def *count, nir_def *indices, unsigned indexBits, nir_def *instances, nir_def *baseVertex, nir_def *baseInstance) {
-    auto *b = c.b();
-    nir_def *words[DrawCommand::words];
-    for (unsigned i = 0; i < DrawCommand::words; ++i) words[i] = nir_imm_int(b, DrawCommand::packets[i]);
-    words[DrawCommand::BaseVertex] = words[DrawCommand::VertexAdded] = baseVertex;
-    words[DrawCommand::BaseInstance] = words[DrawCommand::InstanceAdded] = baseInstance;
-    words[DrawCommand::Instances] = instances;
-    words[DrawCommand::Count] = count;
-    nir_def *initiator = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::primitives), nir_imul_imm(b, type, 4)), 15);
-    if (indices) {
-        nir_def *restarts = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, DrawCommand::strips), type), 1);
-        words[DrawCommand::Restarts] = words[DrawCommand::RestartsVertices] = restarts;
-        words[DrawCommand::RestartIndex] = nir_imm_int(b, indexBits == 16 ? 0xffff : 0xffffffff);
-        initiator = nir_ior_imm(b, initiator, indexBits == 16 ? DrawCommand::indices16 : DrawCommand::indices32);
-        words[DrawCommand::Indices] = nir_unpack_64_2x32_split_x(b, indices);
-        words[DrawCommand::Indices + 1] = nir_unpack_64_2x32_split_y(b, indices);
-        words[DrawCommand::MostIndices] = count;
-    } else {
-        initiator = nir_ior_imm(b, initiator, DrawCommand::plain);
-        words[DrawCommand::drawAt] = nir_imm_int(b, DrawCommand::plainDraw);
-        words[DrawCommand::restAt] = nir_imm_int(b, DrawCommand::plainRest);
-    }
-    words[DrawCommand::Initiator] = initiator;
-    Place(c).writeDraw(words);
-}
 
 nir_def *word(const Call &c, unsigned i) { return nir_u2u32(c.b(), c.def(i)); }
 
@@ -104,12 +78,12 @@ Value setCommandFragmentBuffer(const Call &c) { return setTableBuffer(c, 3, offs
 
 // (commands, index, type, first vertex, count, instances, base instance)
 Value drawFromCommand(const Call &c) {
-    writeDraw(c, word(c, 2), word(c, 4), nullptr, 0, word(c, 5), word(c, 3), word(c, 6));
+    Place(c).writeDraw(shader::drawWords(c.b(), word(c, 2), word(c, 4), nullptr, 0, word(c, 5), word(c, 3), word(c, 6)));
     return {};
 }
 // (commands, index, type, count, indices, instances, base vertex, base instance)
 Value drawIndexedFromCommand(const Call &c) {
-    writeDraw(c, word(c, 2), word(c, 3), c.def(4), c.name.ends_with("i16") ? 16 : 32, word(c, 5), word(c, 6), word(c, 7));
+    Place(c).writeDraw(shader::drawWords(c.b(), word(c, 2), word(c, 3), c.def(4), c.name.ends_with("i16") ? 16 : 32, word(c, 5), word(c, 6), word(c, 7)));
     return {};
 }
 

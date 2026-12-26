@@ -13,6 +13,7 @@ enum class Step : uint8_t {
     PickSample,                                        // of DepthSamples, a thread per pixel, the layers below each other
     WriteDispatch,                                     // of WrittenDispatch, a single thread
     Instances,                                         // of an acceleration structure, InstanceRows, a thread for each
+    MakeMeshRoom,                                      // of shader::MeshRoom, a whole threadgroup
     Count
 };
 

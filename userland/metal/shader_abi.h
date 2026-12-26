@@ -24,7 +24,8 @@ constexpr uint64_t serviceFlags = 1 << 3 | 1 << 4 | 1 << 8;
 // input. With bit 5 it does not compare or number them, so the driver connects the stages, as Apple's do.
 constexpr uint64_t openGLServiceFlags = serviceFlags | 1 << 5;
 
-enum class Stage : uint8_t { Vertex, Fragment, Compute };
+enum class Stage : uint8_t { Vertex, Fragment, Compute, Object, Mesh };
+constexpr bool computes(Stage stage) { return stage >= Stage::Compute; }        // or runs as a compute function, see MeshDraw
 
 struct Tessellation {
     uint8_t vertices;              // of the domain: 3 triangle, 4 quad, 0 no tessellation
@@ -42,12 +43,16 @@ enum class ColorCode : uint8_t { Plain, Coded, CodedTimesAlpha, CodedWithoutCons
 // there, twice: read from the first vertex, and at each corner the rasterizer has.
 constexpr uint32_t vertexNumbers = 1;
 constexpr unsigned vertexNumberVarying = 30;
+// And one that asks for the primitive_id that a mesh function gave names the varying before those this.
+constexpr uint32_t primitiveNumbers = 2;
+constexpr unsigned primitiveNumberVarying = 29;
 
 // Everything outside the function itself that its machine code depends on.
 struct CompileKey {                                    // and after it the files of dynamic libraries, a uint32_t with its size before each
     Stage stage;
     uint8_t samples;               // fragment: the raster sample count
-    uint8_t amplification;         // vertex, fragment: the most views one vertex may go to
+    uint8_t amplification : 7;     // vertex, fragment: the most views one vertex may go to
+    uint8_t meshed : 1;            // fragment: of what a mesh function makes; mesh: of what an object function launches
     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
     uint8_t takesCommands : 1;     // indirect command buffers may use the pipeline
     uint8_t deeperCalls : 6;       // how many calls through a table there may be inside of one, one behind the other
@@ -55,7 +60,7 @@ struct CompileKey {                                    // and after it the files
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
     uint16_t colorCodes;           // fragment: a ColorCode of two bits per colour attachment
     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
-    uint32_t varyings[32];         // vertex: CompiledStage::varyings of the fragment function
+    uint32_t varyings[32];         // vertex, mesh: CompiledStage::varyings of the fragment function
 
     constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 2 * attachment & 3); }
     bool operator==(const CompileKey &) const = default;
@@ -150,6 +155,7 @@ constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a 
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
 constexpr uint32_t bufferTableOffset(Stage stage) { return stage == Stage::Vertex ? 24 : 16; }
 constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOffset = 36;
+constexpr uint32_t meshDrawOffset = 8;                 // object, mesh: the address of the MeshDraw
 constexpr uint32_t mostPushConstantBytes = 48;
 constexpr uint32_t pushConstantBytes(bool takesCommands) { return takesCommands ? mostPushConstantBytes : 16; }
 
@@ -216,7 +222,7 @@ constexpr uint32_t oddParity(uint32_t value) { return ~std::popcount(value) & 1;
 constexpr uint32_t registerPacket(uint32_t first, uint32_t count) { return 4u << 28 | count | oddParity(count) << 7 | first << 8 | oddParity(first) << 27; }
 constexpr uint32_t packet(uint32_t opcode, uint32_t words) { return 7u << 28 | words | oddParity(words) << 15 | opcode << 16 | oddParity(opcode) << 23; }
 constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_DRAW_INDX_OFFSET = 0x38,
-                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f;
+                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f, CP_INDIRECT_BUFFER_CHAIN = 0x57;
 constexpr uint32_t PC_CNTL = 0x9b01, VPC_PC_CNTL = 0x930f, PC_RESTART_INDEX = 0x9b15, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
                    SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab30;
 constexpr uint32_t nothing = packet(CP_NOP, 0);
@@ -263,7 +269,7 @@ struct DrawCommand {
     // The initiator for MTLPrimitiveType TYPE is primitives >> 4 * TYPE & 15, with one of these. After Metal's come OpenGL's line loop
     // and triangle fan.
     static constexpr uint32_t primitives = 0x5764329;
-    static constexpr uint32_t plain = 1 << 8 | 2 << 6, indices16 = 1 << 8 | 1 << 10, indices32 = 1 << 8 | 2 << 10;
+    static constexpr uint32_t plain = 1 << 8 | 2 << 6, indices8 = 1 << 8, indices16 = 1 << 8 | 1 << 10, indices32 = 1 << 8 | 2 << 10;
     static constexpr uint32_t strips = 0b1110100;      // the types that an index of all ones starts again
 
     static constexpr Commands layout(uint32_t count, bool inheritsBuffers, uint32_t vertexBuffers, uint32_t fragmentBuffers) {
@@ -345,6 +351,58 @@ struct DispatchCommand {
 };
 static_assert(std::has_unique_object_representations_v<DispatchCommand>);
 
+// ---- mesh pipelines
+
+// Object and mesh functions run before the render pass, as compute functions. A mesh threadgroup puts what it made into memory and writes a
+// DrawCommand for it, and the pass runs those in the order of the threadgroups. Their vertex function comes with the mesh function: it
+// takes the address of the MeshDraw for its record's, and finds its threadgroup's vertices and primitives so many units of 16 bytes into
+// the heap as the push constants at baseInstanceOffset and baseVertexOffset say. A primitive is a byte for each corner, the number of a
+// vertex, and then its own data. Without any the corners are all there is, the indices of an indexed draw.
+constexpr uint32_t meshUnitBytes = 16;
+
+// Memory that the GPU takes pieces of as it finds out how much it needs. When more was used than there is, not all has been drawn.
+struct MeshHeap {
+    uint64_t memory;
+    uint32_t units, used;
+};
+
+struct MeshThreadgroups {                              // of one of the two functions
+    uint64_t memory;                                   // a MeshGrid and then a payload for each object threadgroup, a DrawCommand for each mesh's
+    uint32_t count;
+    uint32_t grid[3];                                  // as they are dispatched
+};
+struct MeshGrid {
+    uint32_t threadgroups[3];                          // that an object threadgroup launches
+    uint32_t first;                                    // the number of those before them
+};
+
+struct MeshDraw {
+    MeshThreadgroups objects, meshes;
+    uint64_t heap;                                     // a MeshHeap's address
+    uint64_t memory;                                   // which is its own
+    uint64_t jump;                                     // a Jump's to the commands, where the GPU counts the mesh threadgroups
+    uint32_t payloadBytes;                             // of an object threadgroup, a multiple of 16
+    uint32_t unused;
+};
+
+// Nothing, then CP_INDIRECT_BUFFER_CHAIN, whose address is aligned. A jump to no commands is nothing throughout.
+struct alignas(16) Jump {
+    uint32_t words[5];
+    static constexpr uint32_t most = (1 << 20) - 1;    // words that it gets to
+    static constexpr Jump to(uint64_t address, uint32_t count) {
+        return {{nothing, packet(CP_INDIRECT_BUFFER_CHAIN, 3), uint32_t(address), uint32_t(address >> 32), count}};
+    }
+};
+
+// Threadgroups that the GPU has counted get their memory from the heap, between the functions. The memory holds this for it.
+struct MeshRoom {
+    uint64_t draw;                                     // a MeshDraw's address
+    uint32_t meshes;                                   // whether for those of the mesh function, not the object function's
+    uint32_t launched;                                 // whether object threadgroups say how many there are, or the grid that is there
+    static constexpr uint32_t most = 65534;            // threadgroups; the products of larger grids would not fit in 32 bits
+    static constexpr uint32_t mostMeshes = Jump::most / DrawCommand::words;
+};
+
 // What the compiler returns for a function: this, then the code of each hardware stage in turn.
 struct CompiledStage {
     CompileKey key;                                    // the one it was compiled for
@@ -357,9 +415,12 @@ struct CompiledStage {
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
     bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
+    uint8_t corners;                                   // mesh: of a primitive
+    uint32_t meshBytes;                                // object: of the payload it declares; mesh: the most that a threadgroup makes
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers
-    // Vertex, then tessellation control and evaluation. Of a kernel, its code; and if the key says so, that which takes commands.
+    // Vertex, then tessellation control and evaluation. Of a kernel, its code; and if the key says so, that which takes commands. Of a mesh
+    // function, its code and that of the vertex function that draws what it makes.
     uint32_t codeBytes[3];
 };
 

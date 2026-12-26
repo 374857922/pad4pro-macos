@@ -104,7 +104,7 @@ nir_variable_mode Translator::mode(const llvm::Value *p) {
     case Private: case RayData: return nir_var_function_temp;
     case Threadgroup: return nir_var_mem_shared;
     case Constant: return def(p)->bit_size == 32 ? nir_var_mem_constant : nir_var_mem_global;
-    case Device: case Resources: return nir_var_mem_global;
+    case Device: case ObjectData: case Resources: return nir_var_mem_global;
     }
     throw Refusal("Memory in address space " + std::to_string(p->getType()->getPointerAddressSpace()) + " is not supported");
 }
@@ -551,9 +551,12 @@ void Translator::lowerMemory() {
     NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_shader_temp, layoutOf);
     NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_shader_temp, nir_address_format_32bit_offset);
     if (shader->scratch_size) leaveScratch(shader);
-    if (entry.stage == shader::Stage::Compute) {
+    if (computes(entry.stage)) {
         NIR_PASS(_, shader, nir_lower_vars_to_explicit_types, nir_var_mem_shared, layoutOf);
         stage.threadgroupBytes = align(shader->info.shared_size, 16);
+        if (stage.threadgroupBytes > shader::mostThreadgroupBytes)
+            throw Refusal("Threadgroup memory of " + std::to_string(stage.threadgroupBytes) + " bytes, of which there are " +
+                          std::to_string(shader::mostThreadgroupBytes) + ", is not supported");
         if (stage.arguments.threadgroupBuffers || key.takesCommands)
             shader->info.shared_size = std::max(shader->info.shared_size, 1u);       // more comes with each dispatch
         NIR_PASS(_, shader, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);

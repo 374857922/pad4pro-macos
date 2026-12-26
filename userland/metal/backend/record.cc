@@ -129,7 +129,7 @@ void waitForTimestamps(VkCommandBuffer commands) { tu_cs_emit_pkt7(&tu_cmd_buffe
 using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::KernelPipeline;
 
 static_assert(shader::CP_NOP == ::CP_NOP && shader::CP_DRAW_INDX_OFFSET == ::CP_DRAW_INDX_OFFSET);
-static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER);
+static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER && shader::CP_INDIRECT_BUFFER_CHAIN == ::CP_INDIRECT_BUFFER_CHAIN);
 static_assert(shader::CP_WAIT_FOR_ME == ::CP_WAIT_FOR_ME && shader::CP_WAIT_FOR_IDLE == ::CP_WAIT_FOR_IDLE && shader::CP_EXEC_CS == ::CP_EXEC_CS);
 static_assert(shader::CP_CCHE_INVALIDATE == ::CP_CCHE_INVALIDATE);
 static_assert(shader::PC_CNTL == REG_A8XX_PC_CNTL && shader::VPC_PC_CNTL == REG_A8XX_VPC_PC_CNTL && shader::PC_RESTART_INDEX == REG_A8XX_PC_RESTART_INDEX);
@@ -137,6 +137,7 @@ static_assert(shader::VFD_INDEX_OFFSET == REG_A6XX_VFD_INDEX_OFFSET && shader::V
 static_assert(shader::VFD_VERTEX_BUFFER == REG_A6XX_VFD_VERTEX_BUFFER_BASE(0) && shader::VFD_VERTEX_BUFFER + 4 == REG_A6XX_VFD_VERTEX_BUFFER_BASE(1));
 static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A8XX_SP_SHARED_CONSTANT_GFX(0));
 static_assert(DrawCommand::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
+static_assert(DrawCommand::indices8 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_8_BIT)));
 static_assert(DrawCommand::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
 static_assert(DrawCommand::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT)));
 static_assert(DrawCommand::primitives == (DI_PT_POINTLIST | DI_PT_LINELIST << 4 | DI_PT_LINESTRIP << 8 | DI_PT_TRILIST << 12 | DI_PT_TRISTRIP << 16 |
@@ -158,8 +159,7 @@ template <typename Run> static void forEachJump(const CommandRange &range, Run r
 // The command processor works out a jump to the range, in memory. It can add, so it multiplies bit by bit. In tile memory two processors
 // run this at once: every place gets one value ever, so each finds what the other wrote or what it would write.
 struct RangeWork {
-    uint32_t jump[5];                                  // nothing, then CP_INDIRECT_BUFFER_CHAIN, whose address is aligned
-    uint32_t unused;
+    shader::Jump jump;
     uint64_t zero, one, start;
     uint64_t firsts[12], counts[12];                   // the first and the count, and what comes of multiplying them
 };
@@ -167,8 +167,7 @@ static_assert(sizeof(RangeWork) <= rangeScratchBytes);
 
 static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
     auto *work = static_cast<RangeWork *>(range.scratch.contents);
-    work->jump[0] = shader::nothing;
-    work->jump[1] = shader::packet(CP_INDIRECT_BUFFER_CHAIN, 3);
+    work->jump = shader::Jump::to(0, 0);
     work->one = 1;
     work->start = range.commands + offsetof(Commands, last);
 
@@ -192,8 +191,8 @@ static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
     add(firsts, range.range, zero, zero, 0);
     add(counts, range.range + 4, zero, zero, 0);
     // One word early, since a jump may not be of no length.
-    add(at(offsetof(RangeWork, jump[2])), multiply(firsts, range.stride), at(offsetof(RangeWork, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
-    add(at(offsetof(RangeWork, jump[4])), multiply(counts, range.stride / 4), at(offsetof(RangeWork, one)), zero, 0);
+    add(at(offsetof(RangeWork, jump.words[2])), multiply(firsts, range.stride), at(offsetof(RangeWork, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
+    add(at(offsetof(RangeWork, jump.words[4])), multiply(counts, range.stride / 4), at(offsetof(RangeWork, one)), zero, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
 }
@@ -207,7 +206,11 @@ void draw(VkCommandBuffer commands, const CommandRangeInMemory &range) {
     tu_cmd_buffer *cmd = recorded(commands);
     TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
     workOutJump(&cmd->draw_cs, range);
-    TU_CALLX(cmd->device, tu_draw_memory)(cmd, range.scratch.address, sizeof(RangeWork::jump), 1);
+    drawAt(commands, range.scratch.address);
+}
+void drawAt(VkCommandBuffer commands, uint64_t jump) {
+    tu_cmd_buffer *cmd = recorded(commands);
+    if (jump) TU_CALLX(cmd->device, tu_draw_memory)(cmd, jump, sizeof(shader::Jump::words), 1);
 }
 
 // Dispatches with the packets at PACKETS. They jump to a pipeline's, and three levels of buffers is all there is: so they go on where a
@@ -237,7 +240,7 @@ void dispatch(VkCommandBuffer commands, const CommandRangeInMemory &range, const
     tu_cmd_buffer *cmd = recorded(commands);
     TU_CALLX(cmd->device, tu_emit_cache_flush)(cmd);
     workOutJump(&cmd->cs, range);
-    dispatchFrom(cmd, pipeline, range.scratch.address, sizeof(RangeWork::jump));
+    dispatchFrom(cmd, pipeline, range.scratch.address, sizeof(shader::Jump::words));
 }
 
 }  // namespace adreno

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import struct
 
-VERTEX, FRAGMENT, COMPUTE = range(3)
+VERTEX, FRAGMENT, COMPUTE, OBJECT, MESH = range(5)
 
 
 class Refused(Exception):
@@ -16,7 +16,7 @@ class Refused(Exception):
 
 
 class CompileKey(c.Structure):
-    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8), ('flipsPointCoord', c.c_uint8, 1), ('takesCommands', c.c_uint8, 1), ('deeperCalls', c.c_uint8, 6),
+    _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8), ('amplification', c.c_uint8, 7), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('takesCommands', c.c_uint8, 1), ('deeperCalls', c.c_uint8, 6),
                 ('tessellation', c.c_uint8 * 4), ('threads', c.c_uint16 * 3), ('colorCodes', c.c_uint16), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
 
 
@@ -35,7 +35,8 @@ class Arguments(c.Structure):
 class CompiledStage(c.Structure):
     _fields_ = [('key', CompileKey), ('arguments', Arguments), ('constantSamplers', c.c_uint32), ('constantSampler', SamplerState * 16),
                 ('threadgroupBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
-                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('ordered', c.c_bool), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32), ('codeBytes', c.c_uint32 * 3)]
+                ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('ordered', c.c_bool), ('corners', c.c_uint8), ('meshBytes', c.c_uint32),
+                ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32), ('codeBytes', c.c_uint32 * 3)]
 
 
 class Draw(c.Structure):
@@ -49,15 +50,15 @@ class Draw(c.Structure):
 BUILD = Path(os.environ['METAL_COMPILER_LAB'])
 _compiler = c.CDLL(str(BUILD / 'compiler.so'), os.RTLD_LOCAL | os.RTLD_NOW)
 _compiler.translate.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(CompileKey), c.POINTER(CompiledStage), c.c_void_p, c.c_size_t, c.c_char_p]
-_compiler.translate.restype = c.c_int64
+_compiler.translate.restype = _compiler.meshRoom.restype = c.c_int64
 _nir = c.create_string_buffer(64 << 20)
 _gpu = None
 
 
-def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0, libraries=()):
+def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tessellation=(0, 0, 0, 0), color_codes=0, coded_textures=0, varyings=(), takes_commands=False, deeper_calls=0, libraries=(), meshed=False):
     """The NIR of a function and the header that says how to call it. libraries: the bitcode of dynamic libraries."""
     key = CompileKey(stage=stage, samples=samples, amplification=amplification, threads=(c.c_uint16 * 3)(*threads), tessellation=(c.c_uint8 * 4)(*tessellation),
-                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, varyings=(c.c_uint32 * 32)(*varyings))
+                     colorCodes=color_codes, codedTextures=coded_textures, takesCommands=takes_commands, deeperCalls=deeper_calls, meshed=meshed, varyings=(c.c_uint32 * 32)(*varyings))
     header, error = CompiledStage(), c.create_string_buffer(512)
     files = [struct.pack('<4s68x2Q', b'MTLB', 88, len(one)) + one for one in libraries]
     rest = b''.join(struct.pack('<I', len(file)) + file for file in files)
@@ -65,6 +66,20 @@ def compile(bitcode, stage, samples=1, amplification=1, threads=(0, 0, 0), tesse
     if size < 0:
         raise Refused(error.value.decode())
     return _nir.raw[:size], header
+
+
+def mesh_room():
+    """The NIR of the step between object and mesh functions."""
+    size = _compiler.meshRoom(_nir, c.c_size_t(len(_nir)))
+    return _nir.raw[:size]
+
+
+def shaders(nir):
+    """The NIR of each hardware stage by itself, as compile() returns them."""
+    while nir:
+        size = 8 + struct.unpack_from('<Q', nir)[0]
+        yield nir[:size]
+        nir = nir[size:]
 
 
 def gpu():
@@ -180,5 +195,5 @@ def dispatch(nir, header, arguments, groups, threads, simdgroup=4, more=()):
     """MORE push constants follow the address of the record."""
     memory, threadgroup_bytes = arguments
     three = c.c_uint32 * 3
-    size = [header.threads[i] or threads[i] for i in range(3)]
+    size = [header.threads[i] or threads[i] for i in range(3)] if header else threads
     gpu().gpu_dispatch(nir, len(nir), (c.c_uint64 * 6)(memory.address, *more), three(*size), three(*groups), threadgroup_bytes, simdgroup)

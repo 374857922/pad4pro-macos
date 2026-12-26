@@ -35,7 +35,7 @@ inline bool isMatrix(const llvm::Type *t) {
     return lane && (lane->isFloatTy() || lane->isHalfTy() || lane->isBFloatTy() || lane->isIntegerTy(1));
 }
 
-enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, RayData = 5, Resources = 8 };
+enum AddressSpace { Private = 0, Device = 1, Constant = 2, Threadgroup = 3, Imageblock = 4, RayData = 5, ObjectData = 6, Resources = 8 };
 
 // An integer that is known, though the front end left it to functions without arguments.
 std::optional<uint64_t> constantOf(const llvm::Value *);
@@ -44,6 +44,9 @@ uint64_t tensorBytes(unsigned rank);                   // of the description of 
 
 // So many words of a stage's argument record, more bytes past offset.
 nir_def *loadRecord(nir_builder *, shader::Stage, uint32_t offset, unsigned words, nir_def *more = nullptr);
+
+nir_def *pushConstant(nir_builder *, uint32_t offset, unsigned words);
+nir_def *loadPushed(nir_builder *, uint32_t constant, uint32_t offset, unsigned words);       // of memory whose address is that push constant
 
 nir_def *loadInstance(nir_builder *, nir_def *base);   // Metal's instance_id, which counts from the base instance
 
@@ -54,8 +57,23 @@ constexpr unsigned patchLocation = VARYING_SLOT_PATCH0;
 
 void placeRayQueries(nir_shader *, nir_function_impl *, unsigned count, unsigned levels);
 
+// What a mesh function sets of a vertex or a primitive, one field behind the other in memory. What nobody reads is left out.
+struct MeshPart {
+    struct Field {
+        const Item *item;
+        llvm::Type *type;
+        uint32_t offset;
+    };
+    std::vector<Field> fields;
+    uint32_t bytes = 0;
+
+    uint32_t units(unsigned count) const;              // shader::meshUnitBytes that so many take
+    const Field *find(llvm::StringRef name, int64_t data) const;
+};
+
 struct Translation {
     std::vector<nir_shader *> stages;                  // the caller frees them with ralloc_free
+    nir_shader *vertices = nullptr;                    // of a mesh function: draws what it made
     shader::CompiledStage stage;                       // all but codeBytes and threadExecutionWidth
 };
 
@@ -80,7 +98,7 @@ public:
     // memory.cpp
     const glsl_type *type(llvm::Type *);
     const glsl_type *stored(llvm::Type *);             // as memory holds it
-    static bool inBuffers(unsigned space) { return space == Device || space == Constant || space == Resources; }
+    static bool inBuffers(unsigned space) { return space == Device || space == Constant || space == ObjectData || space == Resources; }
     static unsigned pointerBits(const llvm::Type *t) { return inBuffers(t->getPointerAddressSpace()) ? 64 : 32; }
     nir_deref_instr *deref(const llvm::Value *pointer, llvm::Type *pointee, unsigned align = 0);
     unsigned access(const llvm::Value *pointer, uint64_t bytes);          // what is known of all memory it leads to
@@ -107,6 +125,12 @@ public:
     unsigned newRayQuery(unsigned levels) { rayLevels = std::max(rayLevels, levels); return ++rayQueries; }      // its number, see raytracing.cpp
 
     Value call(const llvm::Function &, std::vector<Value> arguments);
+
+    // mesh.cpp
+    void launch(nir_def *threadgroups);
+    void setPrimitives(nir_def *count);
+    void setCorners(nir_def *first, nir_def *vertices);
+    void setMesh(llvm::StringRef name, int64_t data, nir_def *element, nir_def *number, const llvm::Value *);
 
     // calls.cpp
     // Emits then for each of functions, sorted by handleOf, where it is the one that handle names. The handle has to be one of theirs.
@@ -159,11 +183,26 @@ private:
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_def *shaderInput(unsigned location, llvm::Type *, const Item *);
+    void keepFree(unsigned first, const char *what);
+    nir_def *meshPrimitive();
     nir_def *vertexWeights(bool perspective);
     void numberVertex();
     void output(const Item &, const Value &, llvm::Type *);
     void outputVariable(unsigned location, glsl_base_type, nir_def *, unsigned index = 0);
     nir_def *constantSampler(const shader::SamplerState &);                // one that assignArguments foresaw
+
+    // mesh.cpp
+    bool asksPrimitives() const { return key.varyings[shader::primitiveNumberVarying] == shader::primitiveNumbers; }       // the fragment function
+    bool asksVertices() const { return key.varyings[shader::vertexNumberVarying] == shader::vertexNumbers; }
+    bool sharesVertices() const { return primitivePart.fields.empty() && !asksPrimitives(); }
+    MeshPart arrange(const std::vector<Item> &, uint32_t start);
+    nir_def *drawWords(uint32_t offset, unsigned words);
+    nir_def *drawAddress(uint32_t offset);
+    nir_def *isFirstThread();
+    nir_def *launchingObject(nir_def *grids, nir_def *objects);
+    void beginThreadgroup();
+    void endMesh();
+    nir_shader *meshVertices(const nir_shader_compiler_options *);
 
     const llvm::Module &module;
     nir_shader *shader = nullptr;
@@ -188,6 +227,14 @@ private:
     nir_def *tableAddress(nir_def *place);
     nir_def *kept(nir_def *pointer, llvm::Type *);     // a pointer as memory holds it
     nir_def *readResource(nir_def *address);
+
+    // of object and mesh functions
+    nir_def *threadgroup = nullptr;                    // its number
+    nir_def *payload = nullptr, *grid = nullptr;       // addresses: the object threadgroup's payload and MeshGrid
+    nir_def *launchedGrid = nullptr, *launchedAt = nullptr;                // of a mesh threadgroup that an object threadgroup launched
+    MeshPart vertexPart, primitivePart;
+    uint32_t primitivesAt = 0;                         // in threadgroup memory
+    nir_variable *verticesSet = nullptr;               // by this thread: one more than the highest
 };
 
 }  // namespace compiler

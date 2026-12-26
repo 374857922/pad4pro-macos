@@ -70,7 +70,7 @@ std::optional<uint64_t> constantOf(const llvm::Value *v) {
 
 Translator::Translator(const EntryPoint &entry, const llvm::Module &module, const shader::CompileKey &key, const nir_shader_compiler_options *options)
     : entry(entry), key(key), layout(module.getDataLayout()), module(module) {
-    static constexpr mesa_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_COMPUTE};
+    static constexpr mesa_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_COMPUTE, MESA_SHADER_COMPUTE, MESA_SHADER_COMPUTE};
     const bool evaluation = key.tessellation.vertices != 0;
     shader = nir_shader_create(nullptr, evaluation ? MESA_SHADER_TESS_EVAL : stages[int(entry.stage)], options);
     shader->info.name = ralloc_strdup(shader, entry.function->getName().str().c_str());
@@ -94,6 +94,8 @@ Translator::~Translator() { ralloc_free(shader); }
 
 Translation Translator::run() {
     assignArguments();
+    const bool isMesh = entry.stage == shader::Stage::Mesh;
+    if (isMesh || entry.stage == shader::Stage::Object) beginThreadgroup();
     std::vector<Value> arguments(entry.function->arg_size());
     for (auto &a : entry.function->args()) arguments[a.getArgNo()] = zero(a.getType());
     for (auto &input : entry.inputs)
@@ -104,12 +106,15 @@ Translation Translator::run() {
     const bool aggregate = !result.members.empty();
     for (unsigned i = 0; i < entry.outputs.size(); ++i)
         if (auto &item = entry.outputs[i]) output(*item, aggregate ? result.members.at(i) : result, aggregate ? memberType(entry.function->getReturnType(), i) : entry.function->getReturnType());
-    if (entry.stage == shader::Stage::Vertex && key.varyings[shader::vertexNumberVarying] == shader::vertexNumbers) numberVertex();
+    if (entry.stage == shader::Stage::Vertex && asksVertices()) numberVertex();
+    if (isMesh) endMesh();
     nir_goto(&b, impl->end_block);
     finish();
     Translation translation;
     if (key.tessellation.vertices) translation.stages = patchStages(key.tessellation, stage.arguments, shader->options);
+    const auto *options = shader->options;
     translation.stages.push_back(std::exchange(shader, nullptr));
+    if (isMesh) translation.vertices = meshVertices(options);
     translation.stage = stage;
     return translation;
 }
@@ -526,7 +531,7 @@ Value Translator::emit(const llvm::Instruction &i) {
 
 void Translator::finish() {
     auto &info = shader->info;
-    if (entry.stage == shader::Stage::Compute) {
+    if (computes(entry.stage)) {
         for (int i = 0; i < 3; ++i) info.workgroup_size[i] = stage.threads[i] = key.threads[0] ? key.threads[i] : entry.threads[i];
         info.workgroup_size_variable = !stage.threads[0];
     } else if (entry.stage == shader::Stage::Fragment) {

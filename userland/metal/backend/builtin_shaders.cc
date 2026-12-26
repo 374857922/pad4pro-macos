@@ -248,6 +248,8 @@ void instances(const Rows &rows) {
 }
 static_assert(sizeof(VkAccelerationStructureInstanceKHR) == 64 && offsetof(VkAccelerationStructureInstanceKHR, accelerationStructureReference) == 56);
 
+void makeMeshRoom(const Rows &rows) { shader::makeMeshRoom(rows.b, rows.record); }
+
 nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const Rows &)) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "step");
     b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = adreno::stepThreads;
@@ -345,7 +347,7 @@ int main() {
         printf("{tu_builtin_shader_%u, %zu},\n", i, sizes[i]);
     printf("};\n");
 
-    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample, writeDispatch, instances};
+    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample, writeDispatch, instances, makeMeshRoom};
     static_assert(std::size(steps) == size_t(adreno::Step::Count));
     size_t bytes[std::size(steps)];
     for (unsigned i = 0; i < std::size(steps); i++)

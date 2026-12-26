@@ -606,6 +606,18 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
             }
         }
     }
+    // The works alone, one behind the other, are what a mesh function leaves; a jump may also lead to none.
+    fill(inheriting);
+    constexpr size_t work = 4 * shader::DrawCommand::words;
+    auto *jumps = static_cast<shader::Jump *>(scratch.contents);
+    for (uint32_t i = 0; i < 4; i++)
+        memcpy(static_cast<char *>(memory.contents) + 4096 + i * work, static_cast<char *>(memory.contents) + sizeof inheriting + (i + 1) * inheriting.stride, work);
+    jumps[0] = shader::Jump::to(memory.address + 4096, 4 * shader::DrawCommand::words);
+    for (uint32_t &word : jumps[1].words) word = shader::nothing;
+    CHECK(pass([&](VkCommandBuffer buffer) { adreno::draw(buffer, {memory.address, inheriting.stride, 1, 4}); }) == pass([&](VkCommandBuffer buffer) {
+        drawAt(buffer, scratch.address + sizeof(shader::Jump));
+        drawAt(buffer, scratch.address);
+    }));
     for (const Allocation &each : {memory, vertices, scratch, range}) free(device, each);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);

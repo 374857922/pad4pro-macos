@@ -66,4 +66,10 @@ Value dispatchThreadgroupsFromCommand(const Call &);
 Value dispatchThreadsFromCommand(const Call &);
 Value commandCount(const Call &);
 
+// mesh.cpp
+Value setMeshThreadgroups(const Call &);
+Value setPrimitiveCount(const Call &);
+Value setIndices(const Call &);
+Value setMeshOutput(const Call &);
+
 }  // namespace compiler

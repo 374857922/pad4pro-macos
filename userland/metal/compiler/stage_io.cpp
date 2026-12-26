@@ -141,7 +141,7 @@ void Translator::assignArguments() {
     a.samplers |= ((1u << samplers.size()) - 1) << 16;
 }
 
-static nir_def *pushConstant(nir_builder *b, uint32_t offset, unsigned words) {
+nir_def *pushConstant(nir_builder *b, uint32_t offset, unsigned words) {
     return nir_load_push_constant(b, words, 32, nir_imm_int(b, offset), .base = 0, .range = offset + 4 * words);
 }
 
@@ -159,9 +159,10 @@ nir_def *loadRecord(nir_builder *b, shader::Stage stage, uint32_t offset, unsign
     return loadArguments(b, recordAddress(b, stage), offset, words, more);
 }
 
-static nir_def *loadCommandGrid(nir_builder *b, uint32_t offset, unsigned words) {
-    return loadArguments(b, nir_pack_64_2x32(b, pushConstant(b, shader::commandGridOffset, 2)), offset, words);
+nir_def *loadPushed(nir_builder *b, uint32_t constant, uint32_t offset, unsigned words) {
+    return loadArguments(b, nir_pack_64_2x32(b, pushConstant(b, constant, 2)), offset, words);
 }
+static nir_def *loadCommandGrid(nir_builder *b, uint32_t offset, unsigned words) { return loadPushed(b, shader::commandGridOffset, offset, words); }
 
 // What the hardware is told of a dispatch and Turnip is not, as it is a command that says it.
 static bool readCommandGrid(nir_builder *b, nir_intrinsic_instr *i, void *) {
@@ -338,6 +339,7 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
     if (kind.contains("simdgroup") || is("thread_execution_width")) stage.threadExecutionWidth = simdgroupThreads;
     static_assert(offsetof(shader::CommandGrid, region) == offsetof(shader::Grid, region));
     auto grid = [&](uint32_t member) {
+        if (entry.stage == shader::Stage::Mesh) return nir_imm_zero(&b, 3, 32);         // is always one of whole threadgroups
         if (key.takesCommands) return loadCommandGrid(&b, member, 3);
         stage.arguments.readsGrid = 1;
         return recordWords(stage.arguments.gridOffset() + member, 3);
@@ -372,10 +374,17 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
         }
         if (is("sample_id")) return nir_load_sample_id(&b);
         if (is("sample_mask_in")) return nir_load_sample_mask_in(&b);
-        if (is("primitive_id")) return nir_load_primitive_id(&b);
+        if (is("primitive_id")) return key.meshed ? meshPrimitive() : nir_load_primitive_id(&b);
         if (is("render_target_array_index")) return nir_load_layer_id(&b);
         if (is("viewport_array_index")) return shaderInput(VARYING_SLOT_VIEWPORT, llvm::Type::getInt32Ty(module.getContext()), nullptr);
     } else {
+        if (launchedAt) {
+            if (is("threadgroup_position_in_grid")) return launchedAt;
+            if (is("threadgroups_per_grid")) return launchedGrid;
+            nir_def *size = nir_load_workgroup_size(&b);
+            if (is("threads_per_grid")) return nir_imul(&b, launchedGrid, size);
+            if (is("thread_position_in_grid")) return nir_iadd(&b, nir_imul(&b, launchedAt, size), nir_load_local_invocation_id(&b));
+        }
         if (is("thread_position_in_grid")) return nir_load_global_invocation_id(&b, 32);
         if (is("thread_position_in_threadgroup")) return nir_load_local_invocation_id(&b);
         if (is("thread_index_in_threadgroup")) {
@@ -421,21 +430,38 @@ nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *i
 
 // The service numbers what connects the two stages. Where it does not, the fragment function does, and the vertex function follows.
 std::optional<unsigned> Translator::varying(const Item &item) {
-    if (auto location = item.value("location")) return *location < 0 ? std::nullopt : std::optional<unsigned>(*location);
     const bool numbers = entry.stage == shader::Stage::Fragment;
     auto &names = numbers ? stage.varyings : stage.key.varyings;
     const auto name = uint32_t(llvm::xxHash64(item.semantic()));
+    // A mesh function goes by the names in any case.
+    if (auto location = item.value("location"); location && entry.stage != shader::Stage::Mesh) {
+        if (*location < 0) return std::nullopt;
+        if (key.meshed && *location < int64_t(std::size(names))) names[*location] = name;
+        return *location;
+    }
     auto *found = llvm::find(names, name);
     if (found == std::end(names) && numbers && (found = llvm::find(names, 0u)) != std::end(names)) *found = name;
     return found == std::end(names) ? std::nullopt : std::optional<unsigned>(found - std::begin(names));
 }
 
+// Of the last varyings, which stand for what the function asks of the rasterizer.
+void Translator::keepFree(unsigned first, const char *what) {
+    for (auto &input : entry.inputs)
+        if (input.kind() == "fragment_input" && input.value("location").value_or(0) >= int64_t(first))
+            throw Refusal(std::string("A fragment function with ") + what + " has more than " + std::to_string(first) + " inputs");
+}
+
+// What the mesh function set: the hardware counts the primitives of each of its threadgroups.
+nir_def *Translator::meshPrimitive() {
+    keepFree(shader::primitiveNumberVarying, "the primitive_id of a mesh");
+    stage.varyings[shader::primitiveNumberVarying] = shader::primitiveNumbers;
+    return shaderInput(VARYING_SLOT_VAR0 + shader::primitiveNumberVarying, llvm::Type::getInt32Ty(module.getContext()), nullptr);
+}
+
 // The rasterizer starts at any corner of a triangle, another one for each, and goes on in the vertices' order. Its weights belong to the
 // vertices from there. The corner whose number is the first vertex's says where that is.
 nir_def *Translator::vertexWeights(bool perspective) {
-    for (auto &input : entry.inputs)
-        if (input.kind() == "fragment_input" && input.value("location").value_or(0) >= int64_t(shader::vertexNumberVarying))
-            throw Refusal("A fragment function with barycentric coordinates has more than 30 inputs");
+    keepFree(shader::vertexNumberVarying, "barycentric coordinates");
     auto numbers = [&](unsigned varying, const glsl_type *g, glsl_interp_mode mode) {
         stage.varyings[varying] = shader::vertexNumbers;
         auto *v = nir_variable_create(shader, nir_var_shader_in, g, "vertex number");
@@ -500,6 +526,11 @@ Value Translator::argument(const Input &input) {
         if (!slot) throw Refusal("The fragment input " + input.name() + " has no location");
         return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
     }
+    if (kind == "payload") {
+        if (!payload) throw Refusal("The mesh function takes a payload, and the pipeline has no object function");
+        return {payload};
+    }
+    if (kind == "mesh" || kind == "mesh_grid_properties") return zero(t);            // only names what the function sets
     if (kind == "render_target") return {attachment(input.integer(0), t)};
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices)
@@ -540,7 +571,7 @@ void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
     }
     nir_def *x = value.def;
     if (!x) throw Refusal("The output attribute " + kind.str() + " is not supported");
-    if (kind == "vertex_output") {                     // without a location, no fragment function reads it
+    if (kind == "vertex_output" || kind == "mesh_vertex_data" || kind == "mesh_primitive_data") {      // without a location nobody reads it
         if (auto slot = varying(item))
             outputVariable(VARYING_SLOT_VAR0 + *slot, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT, isFloat ? finite(&b, number(x)) : index(x));
     } else if (kind == "position") {

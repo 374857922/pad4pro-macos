@@ -126,6 +126,22 @@ void readAttribute(EntryPoint &entry, const llvm::Metadata *metadata) {
         entry.patchVertices = stringOf(operandOf(node, 1)) == "triangle" ? 3 : 4;
 }
 
+// The kind of node, the items of a vertex, those of a primitive, the most vertices, the most primitives, the topology.
+MeshType readMeshType(const llvm::MDNode *node) {
+    if (!node || keyOf(operandOf(node, 0)) != "mesh_type_info") throw Refusal("The mesh function's mesh is not described");
+    auto items = [&](unsigned at) {
+        std::vector<Item> all;
+        for (auto &operand : nodeOf(operandOf(node, at))->operands())
+            if (auto one = item(nodeOf(operand), 0)) all.push_back(*one);
+        return all;
+    };
+    auto number = [&](unsigned at) { return unsigned(integerOf(operandOf(node, at)).value_or(0)); };
+    const auto topology = keyOf(operandOf(node, 5));
+    const unsigned corners = topology == "point" ? 1 : topology == "line" ? 2 : topology == "triangle" ? 3 : 0;
+    if (!corners || !number(3) || !number(4)) throw Refusal("The mesh function's mesh has a topology or a size that is not supported");
+    return {items(1), items(2), number(3), number(4), corners};
+}
+
 }  // namespace
 
 llvm::StringRef Item::kind() const { return keyOf(operandOf(node, kindAt)); }
@@ -148,7 +164,8 @@ llvm::StringRef Item::text(llvm::StringRef key) const {
     return at ? stringOf(operandOf(node, at + 1)) : llvm::StringRef();
 }
 
-llvm::StringRef Item::semantic() const { return stringOf(operandOf(node, kindAt + 1)); }
+// Behind the number of an attribute that has one.
+llvm::StringRef Item::semantic() const { return stringOf(operandOf(node, kindAt + (integerOf(operandOf(node, kindAt + 1)) ? 2 : 1))); }
 
 std::string Item::name() const {
     auto given = text("arg_name");
@@ -175,17 +192,21 @@ EntryPoint readEntryPoint(llvm::Module &module) {
     EntryPoint entry;
     const llvm::MDNode *found = nullptr;
     static constexpr std::pair<const char *, shader::Stage> lists[] = {
-        {"air.vertex", shader::Stage::Vertex}, {"air.fragment", shader::Stage::Fragment}, {"air.kernel", shader::Stage::Compute}};
+        {"air.vertex", shader::Stage::Vertex}, {"air.fragment", shader::Stage::Fragment}, {"air.kernel", shader::Stage::Compute},
+        {"air.object", shader::Stage::Object}, {"air.mesh", shader::Stage::Mesh}};
     for (auto [name, stage] : lists)
         if (auto *list = module.getNamedMetadata(name); list && list->getNumOperands()) {
             if (found || list->getNumOperands() > 1) throw Refusal("The module has more than one entry point");
             found = list->getOperand(0);
             entry.stage = stage;
         }
-    if (!found) throw Refusal("The module has no vertex, fragment or kernel function");
+    if (!found) throw Refusal("The module has no function of a stage");
     entry.function = definedBy(found);
     if (!entry.function) throw Refusal("The entry point has no body");
     readInterface(found, entry.function, entry.outputs, entry.inputs);
+    for (auto &operand : nodeOf(operandOf(found, 2))->operands())
+        if (auto *input = nodeOf(operand); keyOf(operandOf(input, 1)) == "mesh") entry.mesh = readMeshType(nodeOf(operandOf(input, 2)));
+    if ((entry.stage == shader::Stage::Mesh) != (entry.mesh.corners != 0)) throw Refusal("The mesh function does not say what mesh it makes");
     for (unsigned i = 3; i < found->getNumOperands(); ++i) readAttribute(entry, found->getOperand(i));
     if (auto *states = module.getNamedMetadata("air.sampler_states"))
         for (auto *node : states->operands())

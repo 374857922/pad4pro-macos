@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The compiler for the tests: bitcode and key to the header of a compiled stage and the NIR of its hardware stages, each serialized
-// behind its size. The GPU's own code, which nothing here can run, has to come out as well.
+// The compiler for the tests: bitcode and key to the header of a compiled stage and the NIR of its hardware stages, and of the vertex
+// function that a mesh function comes with, each serialized behind its size. The GPU's own code, which nothing here can run, has to come out as well.
 #include "../../../userland/metal/compiler/compiler.h"
 #include "../../../userland/metal/compiler/machine_code.h"
+#include "../../../userland/metal/nir_commands.h"
 
 #include <cstring>
 #include <llvm/IR/LLVMContext.h>
@@ -13,6 +14,35 @@
 #include "util/blob.h"
 
 bool tu_nir_lower_ray_queries(nir_shader *);
+
+// Consumes the shaders.
+static int64_t write(const std::vector<nir_shader *> &shaders, void *nir, size_t capacity) {
+    auto *to = static_cast<uint8_t *>(nir);
+    size_t written = 0;
+    for (auto *s : shaders) {
+        blob bytes;
+        blob_init(&bytes);
+        nir_serialize(&bytes, s, false);
+        ralloc_free(s);
+        const uint64_t length = bytes.size;
+        if (written + sizeof length + length > capacity) throw compiler::Refusal("The NIR does not fit");
+        memcpy(to + written, &length, sizeof length);
+        memcpy(to + written + sizeof length, bytes.data, length);
+        written += sizeof length + length;
+        blob_finish(&bytes);
+    }
+    return written;
+}
+
+// What the GPU does between object and mesh functions: the NIR of shader::makeMeshRoom.
+extern "C" __attribute__((visibility("default"))) int64_t meshRoom(void *nir, size_t capacity) {
+    static compiler::CodeGenerator generator;
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, generator.options(), "room");
+    b.shader->info.workgroup_size_variable = true;
+    shader::makeMeshRoom(&b, nir_pack_64_2x32(&b, compiler::pushConstant(&b, 0, 2)));
+    nir_shader_gather_info(b.shader, b.impl);
+    return write({b.shader}, nir, capacity);
+}
 
 // Returns the NIR's size, or -1 with a sentence in error.
 extern "C" __attribute__((visibility("default"))) int64_t translate(const void *bitcode, size_t size, const void *libraries, size_t libraryBytes, const shader::CompileKey *key, shader::CompiledStage *stage, void *nir, size_t capacity, char error[512]) try {
@@ -29,27 +59,15 @@ extern "C" __attribute__((visibility("default"))) int64_t translate(const void *
     compiler::Translator translator(entry, *module, *key, generator.options());
     translator.stage.threadgroupBytes = stage->threadgroupBytes;
     auto result = translator.run();
-    auto *to = static_cast<uint8_t *>(nir);
-    size_t written = 0;
+    if (result.vertices) result.stages.push_back(result.vertices);
     for (auto *s : result.stages) {
         nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
-        if (s->info.ray_queries) {                     // as tu_shader.cc does
-            nir_opt_ray_queries(s);
-            nir_opt_ray_query_ranges(s);
-            tu_nir_lower_ray_queries(s);
-        }
-        blob bytes;
-        blob_init(&bytes);
-        nir_serialize(&bytes, s, false);
-        ralloc_free(s);
-        const uint64_t length = bytes.size;
-        if (written + sizeof length + length > capacity) throw compiler::Refusal("The NIR does not fit");
-        memcpy(to + written, &length, sizeof length);
-        memcpy(to + written + sizeof length, bytes.data, length);
-        written += sizeof length + length;
-        blob_finish(&bytes);
+        if (!s->info.ray_queries) continue;
+        nir_opt_ray_queries(s);                        // as tu_shader.cc does
+        nir_opt_ray_query_ranges(s);
+        tu_nir_lower_ray_queries(s);
     }
-    return written;
+    return write(result.stages, nir, capacity);
 } catch (const std::exception &e) {
     snprintf(error, 512, "%s", e.what());
     return -1;

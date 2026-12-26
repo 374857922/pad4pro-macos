@@ -359,7 +359,7 @@ nir_def *quadShuffleAndFill(nir_builder *b, nir_def **x, bool above) {
 
 nir_variable_mode memories(uint64_t flags) {
     unsigned modes = 0;
-    if (flags & 1) modes |= nir_var_mem_global | nir_var_mem_ssbo;
+    if (flags & (1 | 16)) modes |= nir_var_mem_global | nir_var_mem_ssbo;            // 16 is a payload's
     if (flags & (2 | 8)) modes |= nir_var_mem_shared;
     if (flags & 4) modes |= nir_var_image;
     return nir_variable_mode(modes);
@@ -625,6 +625,13 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"set_threadgroup_memory_length_compute_command", setCommandThreadgroupMemory}, {"set_barrier_compute_command", setCommandBarrier},
         {"clear_barrier_compute_command", clearCommandBarrier}, {"concurrent_dispatch_threadgroups_compute_command", dispatchThreadgroupsFromCommand},
         {"concurrent_dispatch_threads_compute_command", dispatchThreadsFromCommand}, {"set_stage_in_region_compute_command", setCommandRegion},
+
+        // what an object or a mesh function makes
+        {"set_threadgroups_per_grid_mesh_properties", setMeshThreadgroups}, {"set_primitive_count_mesh", setPrimitiveCount},
+        {"set_index_mesh", setIndices}, {"set_indices_mesh", setIndices}, {"set_position_mesh", setMeshOutput}, {"set_point_size_mesh", setMeshOutput},
+        {"set_clip_distance_mesh", setMeshOutput}, {"set_vertex_data_mesh", setMeshOutput}, {"set_primitive_data_mesh", setMeshOutput},
+        {"set_primitive_culled_mesh", setMeshOutput}, {"set_primitive_id_mesh", setMeshOutput}, {"set_render_target_array_index_mesh", setMeshOutput},
+        {"set_viewport_array_index_mesh", setMeshOutput},
 
         // tables of functions
         {"get_function_pointer_visible_function_table", tableFunction}, {"is_null_visible_function_table", isZero}, {"is_null_intersection_function_table", isZero},

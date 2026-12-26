@@ -92,7 +92,8 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
     const auto module = readModule(bitcode, libraries, context);
     const EntryPoint entry = readEntryPoint(*module);
     if (entry.stage != key.stage) return "The function is not of the stage its key names";
-    if (key.codedTextures && key.stage == shader::Stage::Vertex) return "Textures of video or BGR10_XR are not supported in vertex functions";
+    if (key.codedTextures && key.stage != shader::Stage::Fragment && key.stage != shader::Stage::Compute)
+        return "Textures of video or BGR10_XR are supported only in fragment functions and kernels";
     if (entry.patchVertices != key.tessellation.vertices) return "The function is not made for the pipeline's patches";
 
     struct Reply {
@@ -102,9 +103,16 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
     shader::CompileKey dispatched = key;               // by an encoder
     if (key.stage == shader::Stage::Compute) dispatched.takesCommands = 0;
     auto translate = [&] {
-        auto [stages, stage] = Translator(entry, *module, dispatched, state->generator.options()).run();
+        auto [stages, vertices, stage] = Translator(entry, *module, dispatched, state->generator.options()).run();
         Reply reply{std::vector<uint8_t>(sizeof stage)};
         reply.privateAccesses = state->generator.generate(std::move(stages), dispatched, entry.maxTotalThreads, stage, reply.bytes);
+        if (vertices) {
+            shader::CompileKey drawn = dispatched;
+            drawn.takesCommands = 1;                   // each of its draws is a command
+            shader::CompiledStage taken{};
+            state->generator.generate({vertices}, drawn, 0, taken, reply.bytes);
+            stage.codeBytes[1] = taken.codeBytes[0];
+        }
         memcpy(reply.bytes.data(), &stage, sizeof stage);
         return reply;
     };
@@ -120,7 +128,7 @@ std::variant<std::vector<uint8_t>, std::string> Compiler::compile(std::span<cons
         memcpy(&stage, reply.bytes.data(), sizeof stage);
         Translator translator(entry, *module, key, state->generator.options());
         translator.stage.threadgroupBytes = stage.threadgroupBytes;
-        auto [stages, taken] = translator.run();
+        auto [stages, vertices, taken] = translator.run();
         state->generator.generate(std::move(stages), key, stage.maxTotalThreads, taken, reply.bytes);
         stage.key = key;
         stage.maxTotalThreads = taken.maxTotalThreads;

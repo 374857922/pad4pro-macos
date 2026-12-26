@@ -158,6 +158,8 @@ struct CommandRangeInMemory {
     struct { void *contents; uint64_t address; } scratch;
 };
 void draw(VkCommandBuffer, const CommandRangeInMemory &);
+// Runs the works of DrawCommands that the shader::Jump at that address leads to, once the GPU gets there. They bring their own topology.
+void drawAt(VkCommandBuffer, uint64_t jump);
 void dispatch(VkCommandBuffer, const CommandRangeInMemory &, const shader::KernelPipeline *pipeline);
 
 // The command buffer has another compute pipeline and other push constants afterwards. False without memory for the step's pipeline.
