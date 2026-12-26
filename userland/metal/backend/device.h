@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "adreno.h"
+#include "tu_buffer.h"
 #include "tu_device.h"
 #include "tu_knl_darwin.h"
 #include "util/vma.h"
@@ -80,12 +81,23 @@ struct State : Device {
     VkCommandPool commands;
     std::mutex submitting;
     Jobs jobs;
-    std::mutex stepsMutex;
+    std::mutex stepsMutex;                             // for the builders too
     VkPipeline steps[size_t(Step::Count)] = {};        // made when they are first used
+};
+
+// A buffer that lies wherever it is wanted, for as long as a call takes.
+struct BufferAt : tu_buffer {
+    BufferAt() : tu_buffer{} { vk.base.type = VK_OBJECT_TYPE_BUFFER; }
+    BufferAt(uint64_t address, uint64_t bytes) : BufferAt() {
+        vk.device_address = address;
+        vk.size = bytes;
+    }
+    operator VkBuffer() { return tu_buffer_to_handle(this); }
 };
 
 inline State &state(Device *device) { return *static_cast<State *>(device); }
 
+VkPipeline makeBuiltin(Device *, std::span<const uint8_t> code);        // of a shader that builtin_shaders.cc compiled
 bool makeHeap(Device *);
 uint64_t heapAddress(Device *);
 

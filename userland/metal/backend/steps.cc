@@ -5,7 +5,7 @@
 
 namespace adreno {
 
-static VkPipeline makeBuiltin(Device *d, std::span<const uint8_t> code) {
+VkPipeline makeBuiltin(Device *d, std::span<const uint8_t> code) {
     ShaderCode *shader = loadShader(d, code);
     if (!shader)
         return VK_NULL_HANDLE;

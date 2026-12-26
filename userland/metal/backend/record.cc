@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "device.h"
-#include "tu_buffer.h"
 #include "tu_cmd_buffer.h"
 
 namespace adreno {
@@ -52,16 +51,6 @@ void dispatch(VkCommandBuffer commands, const Dispatch &work) {
 }
 
 // ---- commands on memory by its address
-
-// A buffer that lies wherever it is wanted, for as long as a call takes.
-struct BufferAt : tu_buffer {
-    BufferAt() : tu_buffer{} { vk.base.type = VK_OBJECT_TYPE_BUFFER; }
-    BufferAt(uint64_t address, uint64_t bytes) : BufferAt() {
-        vk.device_address = address;
-        vk.size = bytes;
-    }
-    operator VkBuffer() { return tu_buffer_to_handle(this); }
-};
 
 void bindVertexBuffers(VkCommandBuffer commands, uint32_t first, std::span<const Memory> memory, const VkDeviceSize *strides) {
     BufferAt buffers[MAX_VBS];

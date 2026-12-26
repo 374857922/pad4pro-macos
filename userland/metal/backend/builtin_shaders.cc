@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Runs at build time. Prints the header of Turnip's turnip-builtin-shaders option: its builtin shaders and, for steps.cc, the backend's own.
+// Runs at build time. Prints the header of Turnip's turnip-builtin-shaders option: its builtin shaders and, for steps.cc and acceleration.cc,
+// the backend's own.
 #include <cstdio>
 #include <iterator>
 #include "../nir_commands.h"
+#include "builders.h"
 #include "gpu_abi.h"
 #include "steps.h"
 #include "tu_clear_blit.h"
@@ -43,10 +45,11 @@ struct Rows {
     }
     nir_def *word(uint32_t offset) const { return load(offset, 1); }
     nir_def *address(uint32_t offset) const { return nir_pack_64_2x32(b, load(offset, 2)); }
-    nir_def *texel(uint32_t base, uint32_t bytesPerRow, unsigned bytes) const {
-        nir_def *offset = nir_iadd(b, nir_imul(b, nir_channel(b, at, 1), word(bytesPerRow)), nir_imul_imm(b, nir_channel(b, at, 0), bytes));
+    nir_def *texel(uint32_t base, uint32_t bytesPerRow, nir_def *bytes) const {
+        nir_def *offset = nir_iadd(b, nir_imul(b, nir_channel(b, at, 1), word(bytesPerRow)), nir_imul(b, nir_channel(b, at, 0), bytes));
         return nir_iadd(b, address(base), nir_u2u64(b, offset));
     }
+    nir_def *texel(uint32_t base, uint32_t bytesPerRow, unsigned bytes) const { return texel(base, bytesPerRow, nir_imm_int(b, bytes)); }
     nir_def *packed() const { return texel(offsetof(adreno::CodedRows, colors), offsetof(adreno::CodedRows, bytesPerRow), 4); }
     nir_def *words() const { return texel(offsetof(adreno::CodedRows, colors), offsetof(adreno::CodedRows, bytesPerRow), 8); }
     nir_def *alpha() const { return texel(offsetof(adreno::CodedRows, alpha), offsetof(adreno::CodedRows, alphaBytesPerRow), 1); }
@@ -125,9 +128,11 @@ void encode(const Rows &rows) {
 }
 
 void copy(const Rows &rows) {
-    nir_def *from = rows.texel(offsetof(adreno::CopiedRows, from), offsetof(adreno::CopiedRows, bytesPerRowFrom), 4);
+    nir_builder *b = rows.b;
+    nir_def *from = rows.texel(offsetof(adreno::CopiedRows, from), offsetof(adreno::CopiedRows, bytesPerRowFrom),
+                               rows.word(offsetof(adreno::CopiedRows, bytesPerWordFrom)));
     nir_def *to = rows.texel(offsetof(adreno::CopiedRows, to), offsetof(adreno::CopiedRows, bytesPerRowTo), 4);
-    nir_store_global(rows.b, nir_load_global(rows.b, 1, 32, from, .align_mul = 4), to, .align_mul = 4);
+    nir_store_global(b, nir_load_global(b, 1, 32, from, .align_mul = 4), to, .align_mul = 4);
 }
 
 void nanoseconds(const Rows &rows) {
@@ -183,6 +188,65 @@ void writeDispatch(const Rows &rows) {
     };
     shader::writeDispatch(rows.b, rows.address(offsetof(adreno::WrittenDispatch, to)), load(0), load(3 * sizeof(uint32_t)));
 }
+void instances(const Rows &rows) {
+    using adreno::InstanceRows;
+    nir_builder *b = rows.b;
+    nir_def *index = nir_iadd(b, nir_channel(b, rows.at, 0), rows.word(offsetof(InstanceRows, first)));
+    const auto element = [&](uint32_t base, nir_def *bytes) { return nir_iadd(b, rows.address(base), nir_umul_2x32_64(b, index, bytes)); };
+    nir_def *descriptor = element(offsetof(InstanceRows, descriptors), rows.word(offsetof(InstanceRows, bytesPerDescriptor)));
+    nir_def *instance = element(offsetof(InstanceRows, instances), nir_imm_int(b, sizeof(VkAccelerationStructureInstanceKHR)));
+    const auto words = [&](nir_def *address, unsigned count) {
+        return nir_load_global(b, count, 32, address, .access = ACCESS_NON_WRITEABLE, .align_mul = 4);
+    };
+
+    nir_def *most = rows.word(offsetof(InstanceRows, most)), *counter = rows.address(offsetof(InstanceRows, count));
+    nir_push_if(b, nir_ine_imm(b, counter, 0));
+    nir_def *counted = words(counter, 1);
+    nir_pop_if(b, nullptr);
+    nir_push_if(b, nir_ult(b, index, nir_if_phi(b, counted, most)));
+
+    nir_def *columns[4], *rowMajor = nir_ine_imm(b, rows.word(offsetof(InstanceRows, rowMajor)), 0);
+    for (unsigned c = 0; c < 4; c++)
+        columns[c] = words(nir_iadd_imm(b, descriptor, c * 12), 3);
+    for (unsigned r = 0; r < 3; r++) {
+        nir_def *row[4];
+        for (unsigned c = 0; c < 4; c++)
+            row[c] = nir_bcsel(b, rowMajor, nir_channel(b, columns[(r * 4 + c) / 3], (r * 4 + c) % 3), nir_channel(b, columns[c], r));
+        nir_store_global(b, nir_vec(b, row, 4), nir_iadd_imm(b, instance, r * 16), .align_mul = 16);
+    }
+
+    // MTLIndirectAccelerationStructureInstanceDescriptor has the address where the others end, behind an index.
+    nir_def *fields = words(nir_iadd_imm(b, descriptor, 48), 4), *structures = rows.address(offsetof(InstanceRows, structures));
+    nir_push_if(b, nir_ine_imm(b, structures, 0));
+    nir_def *chosen = words(nir_iadd(b, structures, nir_u2u64(b, nir_imul_imm(b, nir_channel(b, fields, 3), 8))), 2);
+    nir_push_else(b, nullptr);
+    nir_def *given = words(nir_iadd_imm(b, descriptor, 64), 2);
+    nir_pop_if(b, nullptr);
+    nir_def *structure = nir_if_phi(b, chosen, given);
+
+    // Metal's options are Vulkan's flags, bit by bit. The mask here has what tu_nir_lower_ray_query.cc makes of a ray's.
+    nir_def *mask = nir_channel(b, fields, 1), *tableOffset = nir_channel(b, fields, 2), *folded = mask;
+    folded = nir_ior(b, folded, nir_ushr_imm(b, folded, 16));
+    folded = nir_ior(b, folded, nir_ushr_imm(b, folded, 8));
+    nir_store_global(b, nir_vec4(b, nir_ishl_imm(b, folded, 24), nir_ishl_imm(b, nir_channel(b, fields, 0), 24),
+                                 nir_channel(b, structure, 0), nir_channel(b, structure, 1)),
+                     nir_iadd_imm(b, instance, 48), .align_mul = 16);
+
+    nir_def *userWord = rows.word(offsetof(InstanceRows, userWord)), *none = nir_imm_int(b, 0);
+    nir_push_if(b, nir_ine_imm(b, userWord, 0));
+    nir_def *user = words(nir_iadd(b, descriptor, nir_u2u64(b, nir_imul_imm(b, userWord, 4))), 1);
+    nir_pop_if(b, nullptr);
+    user = nir_if_phi(b, user, none);
+    nir_def *kept = element(offsetof(InstanceRows, structure), nir_imm_int(b, sizeof(struct tu_instance_descriptor)));
+    nir_store_global(b, nir_vec3(b, user, mask, tableOffset),
+                     nir_iadd_imm(b, kept, sizeof(struct tu_accel_struct_header) + offsetof(struct tu_instance_descriptor, user_index)), .align_mul = 4);
+
+    nir_push_else(b, nullptr);
+    for (unsigned at = 0; at < sizeof(VkAccelerationStructureInstanceKHR); at += 16)      // without a structure, so left out
+        nir_store_global(b, nir_imm_ivec4(b, 0, 0, 0, 0), nir_iadd_imm(b, instance, at), .align_mul = 16);
+    nir_pop_if(b, nullptr);
+}
+static_assert(sizeof(VkAccelerationStructureInstanceKHR) == 64 && offsetof(VkAccelerationStructureInstanceKHR, accelerationStructureReference) == 56);
 
 nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const Rows &)) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "step");
@@ -198,10 +262,10 @@ nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const 
 
 // ---- printing
 
-void print(const char *name, unsigned index, struct blob &blob) {
+void print(const char *name, unsigned index, std::span<const uint8_t> bytes) {
     printf("alignas(8) [[maybe_unused]] static const uint8_t %s_%u[] = {", name, index);
-    for (size_t i = 0; i < blob.size; i++)
-        printf("%u,", blob.data[i]);
+    for (uint8_t byte : bytes)
+        printf("%u,", byte);
     printf("};\n");
 }
 
@@ -210,7 +274,17 @@ size_t print(unsigned index, const struct ir3_shader_variant *shader) {
     blob_init(&blob);
     ir3_blob_write writer{&blob};
     writer.variant(shader);
-    print("tu_builtin_shader", index, blob);
+    print("tu_builtin_shader", index, {blob.data, blob.size});
+    const size_t size = blob.size;
+    blob_finish(&blob);
+    return size;
+}
+
+size_t print(const char *name, unsigned index, struct tu_shader *shader) {
+    struct blob blob;
+    blob_init(&blob);
+    tu_shader_write(shader, &blob);
+    print(name, index, {blob.data, blob.size});
     const size_t size = blob.size;
     blob_finish(&blob);
     return size;
@@ -228,13 +302,23 @@ size_t printStep(struct tu_compiler &compiler, unsigned index, void (*work)(cons
     tu_preprocess_nir(&compiler, nir, &keys[MESA_SHADER_COMPUTE]);
     if (tu_compile_nir(&compiler, stages, keys, &layout, nullptr, false, compiled, nullptr, feedback) != VK_SUCCESS)
         return 0;
-    struct blob blob;
-    blob_init(&blob);
-    tu_shader_write(compiled[MESA_SHADER_COMPUTE], &blob);
-    print("adreno_step", index, blob);
-    const size_t size = blob.size;
-    blob_finish(&blob);
-    return size;
+    return print("adreno_step", index, compiled[MESA_SHADER_COMPUTE]);
+}
+
+bool printBuilders(const struct tu_compiler &compiler, uint32_t threads) {
+    unsigned count = 0;
+    size_t keys[8], sizes[8];
+    const bool compiled = builders::compile(compiler, threads, [&](std::span<const uint8_t> key, struct tu_shader *shader) {
+        print("adreno_builder_key", count, key);
+        keys[count] = key.size();
+        sizes[count] = print("adreno_builder", count, shader);
+        count++;
+    });
+    printf("[[maybe_unused]] static const struct { const uint8_t *key; size_t keySize; const uint8_t *data; size_t size; } adreno_builders[] = {\n");
+    for (unsigned i = 0; i < count; i++)
+        printf("{adreno_builder_key_%u, %zu, adreno_builder_%u, %zu},\n", i, keys[i], i, sizes[i]);
+    printf("};\n");
+    return compiled;
 }
 
 }  // namespace
@@ -261,7 +345,7 @@ int main() {
         printf("{tu_builtin_shader_%u, %zu},\n", i, sizes[i]);
     printf("};\n");
 
-    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample, writeDispatch};
+    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample, writeDispatch, instances};
     static_assert(std::size(steps) == size_t(adreno::Step::Count));
     size_t bytes[std::size(steps)];
     for (unsigned i = 0; i < std::size(steps); i++)
@@ -271,4 +355,5 @@ int main() {
     for (unsigned i = 0; i < std::size(steps); i++)
         printf("{adreno_step_%u, %zu},\n", i, bytes[i]);
     printf("};\n");
+    return printBuilders(compiler, info.threadsize_base) ? 0 : 1;
 }

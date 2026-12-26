@@ -14,6 +14,7 @@ struct Limits {
     uint64_t workingSetBytes, maxBufferBytes;
     uint32_t linearTextureAlignment;                   // bytes, of address and row
     bool cachedMemory;                                 // Storage::Cached exists
+    bool rayTracing;                                   // the intersection unit is there: structures may be built, shaders may ask for rays
 };
 
 struct Device {
@@ -159,6 +160,26 @@ void dispatch(VkCommandBuffer, const CommandRangeInMemory &, const shader::Kerne
 
 // The command buffer has another compute pipeline and other push constants afterwards. False without memory for the step's pipeline.
 bool step(Device *, VkCommandBuffer, Step, uint64_t record, uint32_t width, uint32_t height);
+
+// ---- acceleration structures
+
+// One is memory that a build or a copy writes, at a multiple of structureAlignment. Its address is what shaders and instances know it by.
+constexpr uint32_t structureAlignment = 256;
+struct Build {
+    std::span<const VkAccelerationStructureGeometryKHR> geometries;     // all triangles, all boxes, or one of instances
+    const uint32_t *primitives;                        // of each geometry
+    VkBuildAccelerationStructureFlagsKHR flags;
+    uint64_t userBytes;                                // of the structure for the caller to fill, from userBytesOffset on; not with instances
+};
+constexpr uint32_t userBytesOffset = 128;
+struct BuildSizes { uint64_t structure, scratch; };
+BuildSizes sizes(Device *, const Build &);
+uint32_t positionBytes(VkFormat);                      // of a vertex; zero for a format that no triangle can have
+// Both compute, and leave what is bound as it was. For barriers a copy also reads the arguments of an indirect dispatch, in FROM.
+// False without memory for the pipelines.
+bool build(Device *, VkCommandBuffer, const Build &, uint64_t structure, uint64_t scratch);
+bool copyStructure(Device *, VkCommandBuffer, uint64_t from, uint64_t to);         // as small as it can be
+constexpr uint32_t compactedSizeOffset = 48;           // in a structure, of the 64 bits that say how many bytes copyStructure writes
 
 // ---- running
 

@@ -1323,6 +1323,64 @@ static void stepsHaveAThreadForEveryTexel(Queue *queue) {
     free(device, rows);
 }
 
+// ---- acceleration structures
+
+static VkAccelerationStructureGeometryKHR triangles(uint64_t vertices) {
+    return {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+            .geometry = {.triangles = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                                       .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT, .vertexData = {.deviceAddress = vertices}, .vertexStride = 12,
+                                       .maxVertex = UINT32_MAX, .indexType = VK_INDEX_TYPE_NONE_KHR}}};
+}
+static VkAccelerationStructureGeometryKHR boxes(uint64_t data) {
+    return {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, .geometryType = VK_GEOMETRY_TYPE_AABBS_KHR,
+            .geometry = {.aabbs = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR, .data = {.deviceAddress = data}, .stride = 24}}};
+}
+static VkAccelerationStructureGeometryKHR instances(uint64_t data) {
+    return {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+            .geometry = {.instances = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR, .data = {.deviceAddress = data}}}};
+}
+
+// Mesa may choose other steps for few primitives, for many and for a fast build. A step without a compiled shader fails the command buffer.
+static void structuresOfAnySizeAreBuiltAndCopied(Queue *queue) {
+    CHECK(device->limits.rayTracing);
+    const Allocation input = allocation(64);
+    for (uint32_t count : {0u, 1u, 3u, 5u, 1000u, 100000u})
+        for (const auto &geometry : {triangles(input.address), boxes(input.address), instances(input.address)})
+            for (VkBuildAccelerationStructureFlagsKHR flags : {0, int(VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR),
+                                                               int(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR),
+                                                               int(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)}) {
+                const VkAccelerationStructureGeometryKHR two[] = {geometry, geometry};
+                const uint32_t primitives[] = {count, 7};
+                Build build = {.geometries = {two, geometry.geometryType == VK_GEOMETRY_TYPE_INSTANCES_KHR ? 1u : 2u}, .primitives = primitives, .flags = flags};
+                const uint64_t bare = sizes(device, build).structure;
+                build.userBytes = 4096;
+                const BuildSizes needed = sizes(device, build);
+                CHECK(needed.structure == bare + 4096 && needed.scratch);
+
+                const Allocation structure = allocation(needed.structure, Storage::Private, structureAlignment), scratch = allocation(needed.scratch);
+                VkCommandBuffer buffer = commands();
+                CHECK(adreno::build(device, buffer, build, structure.address, scratch.address + 4));
+                CHECK(copyStructure(device, buffer, structure.address, structure.address + needed.structure));
+                CHECK(run(queue, buffer));
+                unsigned headers = 0, copies = 0;
+                Streams streams([&](const Packet &packet) {
+                    const auto address = [&](size_t i) { return packet.payload[i] | uint64_t(packet.payload[i + 1]) << 32; };
+                    if (packet.opcode == CP_MEM_WRITE && address(0) - structure.address < userBytesOffset) {
+                        headers++;
+                        CHECK(address((structure.address + 80 - address(0)) / 4 + 2) == structure.address);          // self_ptr
+                    }
+                    if (packet.opcode == CP_EXEC_CS_INDIRECT)
+                        copies += address(1) == structure.address + 36;                                              // copy_dispatch_size
+                });
+                streams.run(fake::jobs.back());
+                CHECK(headers == 1 && copies == 1);
+                recycle(device, buffer);
+                free(device, structure);
+                free(device, scratch);
+            }
+    free(device, input);
+}
+
 // ---- running
 
 static void aJobNamesWhatItTouches(Queue *queue) {
@@ -1564,6 +1622,7 @@ int main(int, char **arguments) {
     dispatchesFromMemoryAreLikeOthers(queue);
     argumentsAreCopied(queue);
     stepsHaveAThreadForEveryTexel(queue);
+    structuresOfAnySizeAreBuiltAndCopied(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);
     aSubmissionNamesAnyNumberOfSurfaces(queue);
