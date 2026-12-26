@@ -49,6 +49,7 @@ VECTORS(float) VECTORS(half) VECTORS(int) VECTORS(uint) VECTORS(short) VECTORS(u
 #define uint4(...) make<uint4>(__VA_ARGS__)
 #define short2(...) make<short2>(__VA_ARGS__)
 #define ushort2(...) make<ushort2>(__VA_ARGS__)
+struct packed_uint3 { uint x, y, z; };
 
 namespace metal {
 
