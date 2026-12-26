@@ -11,6 +11,14 @@
 - (instancetype)initWithCommands:(AdrenoIndirectCommands *)commands index:(NSUInteger)index;
 @end
 
+// Of what the families Apple9 and Apple10 add.
+static NSString *_Nullable refusalOf(MTLIndirectCommandBufferDescriptor *descriptor) {
+    if (descriptor.commandTypes & (MTLIndirectCommandTypeDrawMeshThreadgroups | MTLIndirectCommandTypeDrawMeshThreads)) return @"mesh draws";
+    const bool inheritsState = descriptor.inheritDepthStencilState && descriptor.inheritDepthBias && descriptor.inheritDepthClipMode &&
+                               descriptor.inheritCullMode && descriptor.inheritFrontFacingWinding && descriptor.inheritTriangleFillMode;
+    return inheritsState ? nil : @"commands with depth, stencil or raster state of their own";
+}
+
 @implementation AdrenoIndirectCommands {
 @package
     std::vector<id> _pipelines;                        // of each command, unless they inherit the encoder's
@@ -20,6 +28,10 @@
                     descriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
                          count:(NSUInteger)count
                        options:(MTLResourceOptions)options {
+    if (NSString *refusal = refusalOf(descriptor)) {
+        logRefusal([@"an indirect command buffer for " stringByAppendingString:refusal]);
+        return nil;
+    }
     constexpr MTLIndirectCommandType dispatches = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
     constexpr MTLIndirectCommandType patches = MTLIndirectCommandTypeDrawPatches | MTLIndirectCommandTypeDrawIndexedPatches;
     const bool inheritsBuffers = descriptor.inheritBuffers;
@@ -248,7 +260,7 @@
     adreno::setPatches(_commands->_layout, _packets, draw, constants);
 }
 
-// The state supportsExtendedIndirectRenderCommand is about; commands have the encoder's.
+// No descriptor gets as far as to commands that could have these.
 REFUSED(setDepthStencilState:(id<MTLDepthStencilState>)state)
 REFUSED(setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp)
 REFUSED(setDepthClipMode:(MTLDepthClipMode)mode)

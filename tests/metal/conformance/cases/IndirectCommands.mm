@@ -632,6 +632,28 @@ fragment float4 f(Out in [[stage_in]]) { return in.color; }
     }
 }
 
+CASE("indirect-commands.no-more-than-the-family-has") {
+    // Mesh draws in commands come with the family Apple9, and depth, stencil and raster state of their own with Apple10. A device of neither
+    // makes no buffer for them, rather than one whose commands draw something else.
+    const auto expectMade = [](NSString *what, MTLGPUFamily family, void (^ask)(MTLIndirectCommandBufferDescriptor *)) {
+        MTLIndirectCommandBufferDescriptor *descriptor = [MTLIndirectCommandBufferDescriptor new];
+        descriptor.commandTypes = MTLIndirectCommandTypeDraw;
+        descriptor.maxVertexBufferBindCount = descriptor.maxFragmentBufferBindCount = 1;
+        ask(descriptor);
+        const bool made = [device newIndirectCommandBufferWithDescriptor:descriptor maxCommandCount:1 options:0] != nil;
+        expect(made == [device supportsFamily:family], @"an indirect command buffer %@ is %@", what, made ? @"made" : @"not made");
+    };
+    expectMade(@"of nothing special", MTLGPUFamilyApple3, ^(MTLIndirectCommandBufferDescriptor *) {});
+    expectMade(@"with mesh draws", MTLGPUFamilyApple9, ^(MTLIndirectCommandBufferDescriptor *descriptor) {
+        descriptor.commandTypes |= MTLIndirectCommandTypeDrawMeshThreadgroups;
+        descriptor.maxMeshBufferBindCount = 1;
+    });
+    for (NSString *state in @[@"DepthStencilState", @"DepthBias", @"DepthClipMode", @"CullMode", @"FrontFacingWinding", @"TriangleFillMode"])
+        expectMade([@"with its own " stringByAppendingString:state], MTLGPUFamilyApple10, ^(MTLIndirectCommandBufferDescriptor *descriptor) {
+            [descriptor setValue:@NO forKey:[@"inherit" stringByAppendingString:state]];
+        });
+}
+
 CASE("indirect-commands.dispatches") {
     // A chain of dispatches in which each needs the one before it, kept in order by barriers in the commands.
     MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
