@@ -161,6 +161,7 @@ template <class T, access a = access::sample> struct texture1d_array : image {
 };
 template <class T, access a = access::sample> struct texture2d : image {
     vec<T, 4> read(uint2, uint = 0) const requires readable<a>;
+    vec<T, 4> read(sampler, int2, int2 = 0, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint2, uint = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float2, O...) const requires(a == access::sample);
     vec<T, 4> gather(sampler, float2, int2 = 0, component = component::x) const requires(a == access::sample);
@@ -170,14 +171,17 @@ template <class T, access a = access::sample> struct texture2d : image {
 template <class T, access a = access::sample> struct texture2d_array : image {
     vec<T, 4> read(uint2, uint, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint2, uint, uint = 0) const requires writable<a>;
+    template <lookup_option... O> vec<T, 4> sample(sampler, float2, uint, O...) const requires(a == access::sample);
 };
 template <class T, access a = access::sample> struct texture3d : image {
     vec<T, 4> read(uint3, uint = 0) const requires readable<a>;
+    vec<T, 4> read(sampler, int3, int3 = 0, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint3, uint = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float3, O...) const requires(a == access::sample);
 };
 template <class T, access a = access::sample> struct texturecube : image {
     vec<T, 4> read(uint2, uint, uint = 0) const requires readable<a>;
+    vec<T, 4> read(sampler, int2, uint, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint2, uint, uint = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float3, O...) const requires(a == access::sample);
 };

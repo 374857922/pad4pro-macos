@@ -410,6 +410,66 @@ kernel void f(texture2d<float> image [[texture(0)]], texture2d_array<float> view
     for (int i = 0; i < 2; i++) expect(near(read[i], {0.2f, 0.4f, 0.6f, 1}, 0.003f), @"%s: %@", i ? "its view" : "itself", text(read[i]));
 }
 
+// Metal 4.1's reads take a sampler, for clamp_to_edge, and an offset. The edge is that of the level.
+CASE("texture.read-to-the-edge") {
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion(4 << 16 | 1);
+    NSError *error;
+    id<MTLLibrary> made = [device newLibraryWithSource:@R"metal(
+#include <metal_stdlib>
+using namespace metal;
+kernel void run(texture2d<float> flat [[texture(0)]], texture3d<float> deep [[texture(1)]], texturecube<float> cube [[texture(2)]], device float *all [[buffer(0)]],
+                uint index [[thread_position_in_grid]]) {
+    constexpr sampler edge(address::clamp_to_edge), zero(address::clamp_to_zero);
+    int2 at = int2(index % 20, index / 20) - 8;
+    device float *mine = all + index * 6;
+    mine[0] = flat.read(edge, at).x;
+    mine[1] = flat.read(edge, at, int2(-3, 5)).x;
+    mine[2] = flat.read(edge, at, int2(0), 1).x;
+    mine[3] = flat.read(zero, at).x;
+    mine[4] = deep.read(edge, int3(at, at.x)).x;
+    mine[5] = cube.read(edge, at, 4u).x;
+}
+)metal" options:options error:&error];
+    if (!made) refused(@"no Metal 4.1: %@", error.localizedDescription);
+    auto filled = [](MTLTextureType type, int width, int height, int depth, int levels, float first) {
+        MTLTextureDescriptor *descriptor = textureDescriptor(MTLPixelFormatR32Float, width, height);
+        descriptor.textureType = type;
+        descriptor.depth = depth;
+        descriptor.mipmapLevelCount = levels;
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = texture(descriptor);
+        for (int level = 0; level < levels; level++) {
+            const int w = width >> level, h = height >> level;
+            std::vector<float> texels(w * h * depth);
+            for (size_t n = 0; n < texels.size(); n++) texels[n] = first + 1000 * level + n;
+            for (int slice = 0; slice < (type == MTLTextureTypeCube ? 6 : 1); slice++) {
+                if (type == MTLTextureTypeCube) for (size_t n = 0; n < texels.size(); n++) texels[n] = first + 100 * slice + n;
+                [image replaceRegion:MTLRegionMake3D(0, 0, 0, w, h, depth) mipmapLevel:level slice:slice withBytes:texels.data() bytesPerRow:w * 4 bytesPerImage:w * h * 4];
+            }
+        }
+        return image;
+    };
+    id<MTLTexture> flat = filled(MTLTextureType2D, 6, 4, 1, 2, 1), deep = filled(MTLTextureType3D, 3, 4, 5, 1, 5000), cube = filled(MTLTextureTypeCube, 4, 4, 1, 1, 7000);
+    id<MTLBuffer> out = buffer(400 * 6 * 4);
+    dispatch(kernel(made), MTLSizeMake(400, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:flat atIndex:0];
+        [encoder setTexture:deep atIndex:1];
+        [encoder setTexture:cube atIndex:2];
+        [encoder setBuffer:out offset:0 atIndex:0];
+    });
+    auto edge = [](int at, int size) { return std::min(std::max(at, 0), size - 1); };
+    for (int index = 0; index < 400; index++) {
+        const int x = index % 20 - 8, y = index / 20 - 8;
+        const bool inside = x >= 0 && x < 6 && y >= 0 && y < 4;
+        const float want[] = {1.f + edge(y, 4) * 6 + edge(x, 6), 1.f + edge(y + 5, 4) * 6 + edge(x - 3, 6), 1001.f + edge(y, 2) * 3 + edge(x, 3),
+                              inside ? 1.f + y * 6 + x : 0, 5000.f + (edge(x, 5) * 4 + edge(y, 4)) * 3 + edge(x, 3), 7400.f + edge(y, 4) * 4 + edge(x, 4)};
+        static const char *const names[] = {"2D", "2D with an offset", "level 1", "2D, clamp_to_zero", "3D", "a cube's face"};
+        const float *got = contents<float>(out) + index * 6;
+        for (int k = 0; k < 6; k++) require(got[k] == want[k], @"%s at %d, %d is %g, not %g", names[k], x, y, got[k], want[k]);
+    }
+}
+
 CASE("texture.swizzles") {
     id<MTLTexture> image = texture(textureDescriptor(MTLPixelFormatRGBA32Float, 4, 4, MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView));
     Color value = {0.1f, 0.2f, 0.3f, 0.4f};

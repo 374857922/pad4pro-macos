@@ -321,6 +321,57 @@ declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr
         self.assertEqual([1000 * (n >> 6) + (n & 63) for n in range(384)], first)
         self.assertEqual([1000 * (n >> 6) + 100 + (n >> 4 & 3) * 4 + (n >> 1 & 3) for n in range(384)], second)
 
+    def test_a_read_goes_no_further_than_the_edge(self):
+        """Only with a sampler that says clamp_to_edge, after the offset, and at the level's own size. Without one it finds zero outside."""
+        heap = lab.Heap()
+        pyramid, cube = heap.texture(1, R32F, 4, 4, 4, levels=2), heap.texture(3, R32F, 4, 4, 4, layers=6)
+        for level in range(2):
+            lab.upload(pyramid, struct.pack(f'<{16 >> 2 * level}f', *(100 * level + n + 1 for n in range(16 >> 2 * level))), level)
+        for face in range(6):
+            lab.upload(cube, struct.pack('<16f', *(100 * face + n + 1 for n in range(16))), 0, face)
+        read, flat, faces = '{ <4 x float>, i8 }', '@air.read_texture_2d.v4f32', '@air.read_texture_cube.v4f32'
+        calls = [f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> <i32 1, i32 -1>, i32 0, i32 1)',
+                 f'{flat}(ptr addrspace(1) %t, ptr addrspace(2) {{0}}, <2 x i32> %at, <2 x i32> zeroinitializer, i32 1, i32 1)',
+                 f'{faces}(ptr addrspace(1) %u, ptr addrspace(2) {{0}}, <2 x i32> %at, i32 3, i32 0, i32 1)']
+
+        def compiled(modes, sampler='@s'):
+            body = """%x = sub i32 %i, 3
+%at0 = insertelement <2 x i32> undef, i32 %x, i32 0
+%y = and i32 %x, 1
+%at = insertelement <2 x i32> %at0, i32 %y, i32 1
+%none = call ptr addrspace(2) @air.get_read_sampler()
+""" + '\n'.join(f'%t{n} = call {read} {call.format(sampler)}\n%v{n} = extractvalue {read} %t{n}, 0\n%r{n} = extractelement <4 x float> %v{n}, i32 0' for n, call in enumerate(calls))
+            source = air.kernel(body, [], ['float'] * 3, f"""@s = internal addrspace(2) constant i64 {modes}
+!air.sampler_states = !{{!9}}
+!9 = !{{!"air.sampler_state", ptr addrspace(2) @s}}
+declare ptr addrspace(2) @air.get_read_sampler()
+declare {read} {flat}(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
+declare {read} {faces}(ptr addrspace(1), ptr addrspace(2), <2 x i32>, i32, i32, i32)""",
+                                extra=[(f'ptr addrspace(1) %{name}', f'!"air.texture", !"air.location_index", i32 {n}, i32 1, !"air.sample"') for n, name in enumerate('tu')]
+                                + [('ptr addrspace(2) %given', '!"air.sampler", !"air.location_index", i32 0, i32 1')])
+            return lab.compile(air.assemble(source), lab.COMPUTE)
+
+        def run(modes, sampler='@s'):
+            nir, header = compiled(modes, sampler)
+            out = [lab.Buffer(bytes(40)) for _ in calls]
+            lab.dispatch(nir, header, lab.record(header, heap, {n: o.address for n, o in enumerate(out)}, {0: pyramid, 1: cube}), (1, 1, 1), (10, 1, 1))
+            return [air.unpack('float', o.bytes()) for o in out]
+
+        def expected(x_clamps, y_clamps):
+            def texel(size, first, x, y):
+                x, y = min(max(x, 0), size - 1) if x_clamps else x, min(max(y, 0), size - 1) if y_clamps else y
+                return first + y * size + x + 1 if 0 <= x < size and 0 <= y < size else 0
+            places = [(x, x & 1) for x in range(-3, 7)]
+            return [[texel(4, 0, x + 1, y - 1) for x, y in places], [texel(2, 100, x, y) for x, y in places], [texel(4, 300, x, y) for x, y in places]]
+
+        zero, edge, repeat = 0, 1, 2
+        self.assertEqual(expected(True, True), run(edge | edge << 3))
+        self.assertEqual(expected(True, False), run(edge | zero << 3))
+        self.assertEqual(expected(True, True), run(0, '%given'))
+        self.assertEqual(expected(False, False)[:2], run(0, '%none')[:2])
+        with self.assertRaisesRegex(lab.Refused, 'another address mode'):
+            compiled(repeat | repeat << 3)
+
     def test_each_level_is_written(self):
         heap = lab.Heap()
         pyramid, cube, other = heap.texture(1, R32F, 4, 4, 4, levels=3), heap.texture(3, R32F, 4, 4, 4, layers=6, levels=3), heap.texture(1, R32F, 4, 4, 4)
