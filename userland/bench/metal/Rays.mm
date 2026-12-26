@@ -243,7 +243,7 @@ int main(int argc, char **argv) {
                           right = simd_normalize(simd_cross(simd_float3{0, 1, 0}, ahead));
         const struct {
             simd_float3 from, right, down, ahead;
-        } camera = {from, right * 0.6f, simd_cross(right, ahead) * -0.6f * float(height) / width, ahead};
+        } camera = {from, right * 0.6f, simd_cross(right, ahead) * 0.6f * float(height) / width, ahead};
 
         printf("device %s, %zu instances of %zu triangles\n%-34s %9s      %9s %9s\n", device.name.UTF8String, looks.size() - 1, ball().size() / 3, "",
                "median", "5%", "95%");
