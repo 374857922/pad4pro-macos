@@ -41,6 +41,7 @@ run(sys.executable,conformance/'host/check_shaders.py',cc+'++')
 device=root/'metal/MetalDevice.mm'
 programs={
     'erhai-metal-bench':[device,root/'metal/Benchmark.mm'],
+    'erhai-metal-rays':[device,root/'metal/Rays.mm'],
     'erhai-metal-conformance':[device,*sorted(f for d in (conformance,conformance/'cases') for f in d.iterdir() if f.suffix in ('.mm','.cpp'))],
 }
 def compile_metal(source):
@@ -52,7 +53,7 @@ sources=sorted({source for used in programs.values() for source in used})
 with ThreadPoolExecutor(int(os.environ.get('JOBS','4'))) as pool:
     objects=dict(zip(sources,pool.map(compile_metal,sources)))
 for name,used in programs.items():
-    link(name,[objects[source] for source in used],*(v for f in ('CoreVideo','Foundation','IOKit','IOSurface','Metal','QuartzCore') for v in ('-framework',f)),
+    link(name,[objects[source] for source in used],*(v for f in ('CoreGraphics','CoreVideo','Foundation','ImageIO','IOKit','IOSurface','Metal','QuartzCore') for v in ('-framework',f)),
          '-lobjc','-lc++',oldest='26.0')
 # Reuse the project's CodeDirectory reader; one line per macOS binary for trust_bundle.
 import runpy
