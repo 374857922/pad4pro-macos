@@ -414,7 +414,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _codedRows = [[AdrenoBuffer alloc] initWithDevice:_device length:sizeof(adreno::CodedRows) options:onlyWritten];
     _source = [[AdrenoBuffer alloc] initWithSurface:_memory];
     _conversionSlot = adreno::reserveTexture(gpu, 1);
-    if (!_codedRows || !_source || !_conversionSlot || !adreno::canConvert(gpu)) return false;
+    if (!_codedRows || !_source || !_conversionSlot) return false;
     const adreno::CodedRows rows = {
         .colors = _source->_address + _bufferOffset,
         .alpha = alpha.bytesPerRow ? _source->_address + alpha.offset : 0,
@@ -445,20 +445,17 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     };
 }
 
-- (void)convert:(adreno::Conversion)conversion in:(Recording &)recording __attribute__((objc_direct)) {
-    const bool decodes = conversion == adreno::Conversion::Decode;
+- (void)convert:(adreno::Step)step in:(Recording &)recording __attribute__((objc_direct)) {
+    AdrenoMemory *rows = _source->_memory;
+    const bool decodes = step == adreno::Step::Decode;
     recording.hazards.beginScope();
-    recording.hazards.access(decodes ? _source->_memory : _memory, bit(UnitCompute), 0);
-    recording.hazards.access(decodes ? _memory : _source->_memory, 0, bit(UnitCompute));
-    recording.recordBarrier();
-    recording.conversions++;
-    adreno::convert(_device->_gpu, recording.commands(), conversion, _codedRows->_address, uint32_t(_shape.width), uint32_t(_shape.height));
+    recording.step(step, _codedRows->_address, uint32_t(_shape.width), uint32_t(_shape.height), {decodes ? rows : _memory}, decodes ? _memory : rows);
 }
 
 - (void)refreshIn:(Recording &)recording {
     if (_second) [_second refreshIn:recording];
     if (!_source) return;
-    if (_codedRows) return [self convert:adreno::Conversion::Decode in:recording];
+    if (_codedRows) return [self convert:adreno::Step::Decode in:recording];
     recording.hazards.beginScope();
     recording.hazards.access(_source->_memory, bit(UnitTransfer), 0);
     recording.hazards.access(_memory, 0, bit(UnitTransfer));
@@ -468,7 +465,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 
 - (void)writeBackIn:(Recording &)recording {
     if (!_source) return;
-    if (_codedRows) return [self convert:adreno::Conversion::Encode in:recording];
+    if (_codedRows) return [self convert:adreno::Step::Encode in:recording];
     recording.hazards.beginScope();
     recording.hazards.access(_memory, bit(UnitTransfer), 0);
     recording.hazards.access(_source->_memory, 0, bit(UnitTransfer));

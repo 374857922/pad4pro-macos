@@ -38,7 +38,7 @@ private:
     AdrenoComputePipeline *__unsafe_unretained _Nullable _pipeline = nil;
     AdrenoComputePipeline *__unsafe_unretained _Nullable _coded = nil;  // the pipeline for the coded textures of the last dispatch
     AdrenoComputePipeline *__unsafe_unretained _Nullable _bound = nil;  // and for the size of its threadgroups
-    uint32_t _conversions = 0;                         // of the recording, when it was bound
+    uint32_t _steps = 0;                               // of the recording, when it was bound
     BoundArguments _arguments{arguments};
     uint32_t _threadgroupBytes[31] = {};
     shader::Grid _grid = {};                           // that the last record holds

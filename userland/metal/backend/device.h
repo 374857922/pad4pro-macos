@@ -77,8 +77,8 @@ struct State : Device {
     VkCommandPool commands;
     std::mutex submitting;
     Jobs jobs;
-    std::mutex conversionsMutex;
-    VkPipeline conversions[4] = {};                    // by Conversion
+    std::mutex stepsMutex;
+    VkPipeline steps[size_t(Step::Count)] = {};        // made when they are first used
 };
 
 inline State &state(Device *device) { return *static_cast<State *>(device); }

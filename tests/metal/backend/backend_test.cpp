@@ -1071,12 +1071,11 @@ static void theShaderSeesTheThreadgroup(Queue *queue) {
     vkDestroyPipeline(device->handle, pipeline, nullptr);
 }
 
-static void conversionsCoverEveryTexel(Queue *queue) {
-    CHECK(canConvert(device) && canConvert(device));
+static void stepsHaveAThreadForEveryTexel(Queue *queue) {
     const Allocation rows = allocation(sizeof(CodedRows));
-    for (Conversion conversion : {Conversion::Decode, Conversion::Encode, Conversion::Copy, Conversion::Nanoseconds}) {
+    for (unsigned one = 0; one < unsigned(Step::Count); one++) {
         VkCommandBuffer buffer = commands();
-        convert(device, buffer, conversion, rows.address, 37, 5);
+        CHECK(step(device, buffer, Step(one), rows.address, 37, 5));
         CHECK(run(queue, buffer));
         unsigned dispatches = 0;
         Streams streams([&](const Packet &packet) {
@@ -1328,7 +1327,7 @@ int main(int, char **arguments) {
     aCompressedSurfaceIsDrawnAsTheDisplayReadsIt(queue);
     theDispatchSetsTheThreadgroup(queue);
     theShaderSeesTheThreadgroup(queue);
-    conversionsCoverEveryTexel(queue);
+    stepsHaveAThreadForEveryTexel(queue);
     aJobNamesWhatItTouches(queue);
     aJobEndsWhereACommandBufferDoes(queue);
     aSubmissionNamesAnyNumberOfSurfaces(queue);

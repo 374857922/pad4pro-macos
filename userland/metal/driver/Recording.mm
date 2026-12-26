@@ -24,6 +24,16 @@ VkCommandBuffer Recording::commands() {
     return commands;
 }
 
+void Recording::step(adreno::Step step, uint64_t record, uint32_t width, uint32_t height, std::initializer_list<AdrenoMemory *> read,
+                     AdrenoMemory *written) {
+    for (AdrenoMemory *memory : read)
+        if (memory) hazards.access(memory, bit(UnitCompute), 0);
+    if (written) hazards.access(written, 0, bit(UnitCompute));
+    recordBarrier();
+    steps++;
+    if (!adreno::step(device->_gpu, commands(), step, record, width, height)) failWithoutMemoryFor(@"a pipeline");
+}
+
 void Recording::failWith(NSError *error) {
     logRefusal(error.localizedDescription);
     os_unfair_lock_lock(&_lock);

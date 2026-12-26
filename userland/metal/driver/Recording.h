@@ -4,6 +4,7 @@
 #import "Barriers.h"
 #import "Upkeep.h"
 
+#include <initializer_list>
 #include <os/lock.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -22,6 +23,9 @@ public:
 
     VkCommandBuffer commands();                        // to record in, outside any render pass
     void recordBarrier() { record(commands(), hazards.take()); }        // in front of the current scope
+    // Does STEP in the current scope with the record at that address, and says what memory it reads and writes, where that is known.
+    void step(adreno::Step step, uint64_t record, uint32_t width, uint32_t height, std::initializer_list<AdrenoMemory *_Nullable> read = {},
+              AdrenoMemory *_Nullable written = nil);
 
     // These may be called on any thread. The first thing that could not be encoded is the failure, and none of the work runs.
     void fail(NSString *reason);
@@ -47,7 +51,7 @@ public:
     AdrenoDevice *__unsafe_unretained const device;
     Hazards hazards;
     Upkeep upkeep;
-    uint32_t conversions = 0;                          // each of which left another compute pipeline and other push constants behind
+    uint32_t steps = 0;                                // each of which left another compute pipeline and other push constants behind
 
 private:
     std::vector<Segment> _segments;

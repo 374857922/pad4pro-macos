@@ -164,17 +164,11 @@ void Transfers::generateMipmaps(AdrenoTexture *texture) {
 // Copies ROWS, one to each of COUNT commands of DESTINATION.
 void Transfers::copyRows(const adreno::CopiedRows &rows, uint32_t words, NSUInteger count, AdrenoIndirectCommands *source,
                          AdrenoIndirectCommands *destination) {
-    adreno::Device *gpu = _recording.device->_gpu;
-    if (!adreno::canConvert(gpu)) return _recording.failWithoutMemoryFor(@"a pipeline");
-    Hazards &hazards = _recording.hazards;
-    if (_serial) hazards.beginScope();
+    if (_serial) _recording.hazards.beginScope();
     _recording.upkeep.retain(source);
     _recording.upkeep.retain(destination);
-    if (source) hazards.access(source->_memory, bit(UnitCompute), 0);
-    hazards.access(destination->_memory, 0, bit(UnitCompute));
-    _recording.recordBarrier();
-    _recording.conversions++;
-    adreno::convert(gpu, _recording.commands(), adreno::Conversion::Copy, _recording.upkeep.copy(&rows, sizeof rows).address, words, uint32_t(count));
+    const uint64_t record = _recording.upkeep.copy(&rows, sizeof rows).address;
+    _recording.step(adreno::Step::Copy, record, words, uint32_t(count), {source ? source->_memory : nil}, destination->_memory);
 }
 
 bool Transfers::reset(AdrenoIndirectCommands *commands, NSRange range) {

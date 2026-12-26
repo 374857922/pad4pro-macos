@@ -46,12 +46,12 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
     VkCommandBuffer commands = _recording.commands();
 
     _arguments->forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { refresh(texture, written); });
-    if (fitting != _bound || _conversions != _recording.conversions) {
+    if (fitting != _bound || _steps != _recording.steps) {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, fitting->_pipeline);
         _arguments.rewrite();
     }
     _bound = fitting;
-    _conversions = _recording.conversions;
+    _steps = _recording.steps;
     if (_serial) hazards.beginScope();
     _arguments->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
         hazards.access(memory, bit(UnitCompute), written ? bit(UnitCompute) : 0);

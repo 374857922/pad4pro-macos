@@ -31,18 +31,13 @@ constexpr NSUInteger entryBytes = sizeof(MTL4TimestampHeapEntry);
 }
 - (void)resolve:(NSRange)range to:(uint64_t)address in:(Recording &)recording {
     if (!range.length) return;
-    adreno::Device *gpu = recording.device->_gpu;
-    if (!adreno::canConvert(gpu)) return recording.failWithoutMemoryFor(@"a pipeline");
     recording.upkeep.retain(_entries);
-    recording.hazards.wait(bit(UnitTransfer), bit(UnitCompute));       // for caches without older entries
-    recording.recordBarrier();
     adreno::waitForTimestamps(recording.commands());
-    constexpr NSUInteger maxPerDispatch = 65535 * adreno::conversionThreads;        // Turnip's max_workgroup_count[0]
+    recording.hazards.wait(bit(UnitTransfer), bit(UnitCompute));       // for caches without older entries
     for (NSUInteger done = 0; done < range.length;) {
-        const uint32_t count = uint32_t(std::min(range.length - done, maxPerDispatch));
+        const uint32_t count = uint32_t(std::min<NSUInteger>(range.length - done, adreno::mostStepThreads));
         const adreno::CopiedRows rows = {.from = [self addressOf:range.location + done], .to = address + done * entryBytes};
-        recording.conversions++;
-        adreno::convert(gpu, recording.commands(), adreno::Conversion::Nanoseconds, recording.upkeep.copy(&rows, sizeof rows).address, count, 1);
+        recording.step(adreno::Step::Nanoseconds, recording.upkeep.copy(&rows, sizeof rows).address, count, 1);
         done += count;
     }
 }

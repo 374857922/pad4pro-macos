@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Runs at build time. Prints the header of Turnip's turnip-builtin-shaders option: its builtin shaders and, for conversions.cc, the
-// backend's own.
+// Runs at build time. Prints the header of Turnip's turnip-builtin-shaders option: its builtin shaders and, for steps.cc, the backend's own.
 #include <cstdio>
 #include <iterator>
 #include "../shader_abi.h"
-#include "coded_rows.h"
 #include "gpu_abi.h"
+#include "steps.h"
 #include "tu_clear_blit.h"
 #include "tu_device.h"
 #include "tu_shader.h"
@@ -15,7 +14,7 @@
 
 namespace {
 
-// ---- the shaders of adreno::convert
+// ---- the shaders of adreno::step
 
 nir_def *descriptor(nir_builder *b, nir_def *slot) { return nir_bindless_resource_ir3(b, 32, slot, .desc_set = 0); }
 
@@ -135,15 +134,15 @@ void nanoseconds(const Rows &rows) {
     nir_store_global(b, nir_unpack_64_2x32(b, time), to, .align_mul = 4);       // Metal's minConstantBufferAlignmentBytes
 }
 
-nir_shader *conversion(const nir_shader_compiler_options *options, void (*convert)(const Rows &)) {
-    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "conversion");
-    b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = adreno::conversionThreads;
+nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const Rows &)) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "step");
+    b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = adreno::stepThreads;
     b.shader->info.workgroup_size[2] = 1;
     b.shader->info.api_subgroup_size = b.shader->info.max_subgroup_size = b.shader->info.min_subgroup_size = 64;
     nir_def *record = nir_load_push_constant(&b, 2, 32, nir_imm_int(&b, shader::recordAddressOffset(shader::Stage::Compute)), .base = 0,
                                              .range = shader::pushConstantBytes(false));
-    nir_def *at = nir_iadd(&b, nir_imul_imm(&b, nir_load_workgroup_id(&b), adreno::conversionThreads), nir_load_local_invocation_id(&b));
-    convert({&b, nir_pack_64_2x32(&b, record), nir_trim_vector(&b, at, 2)});
+    nir_def *at = nir_iadd(&b, nir_imul_imm(&b, nir_load_workgroup_id(&b), adreno::stepThreads), nir_load_local_invocation_id(&b));
+    work({&b, nir_pack_64_2x32(&b, record), nir_trim_vector(&b, at, 2)});
     return b.shader;
 }
 
@@ -167,8 +166,8 @@ size_t print(unsigned index, const struct ir3_shader_variant *shader) {
     return size;
 }
 
-size_t printConversion(struct tu_compiler &compiler, unsigned index, void (*convert)(const Rows &)) {
-    nir_shader *nir = conversion(ir3_get_compiler_options(compiler.ir3), convert), *stages[MESA_SHADER_STAGES] = {nullptr};
+size_t printStep(struct tu_compiler &compiler, unsigned index, void (*work)(const Rows &)) {
+    nir_shader *nir = step(ir3_get_compiler_options(compiler.ir3), work), *stages[MESA_SHADER_STAGES] = {nullptr};
     struct tu_shader_key keys[MESA_SHADER_STAGES] = {};
     struct tu_shader *compiled[MESA_SHADER_STAGES] = {nullptr};
     VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES] = {};
@@ -182,7 +181,7 @@ size_t printConversion(struct tu_compiler &compiler, unsigned index, void (*conv
     struct blob blob;
     blob_init(&blob);
     tu_shader_write(compiled[MESA_SHADER_COMPUTE], &blob);
-    print("adreno_conversion", index, blob);
+    print("adreno_step", index, blob);
     const size_t size = blob.size;
     blob_finish(&blob);
     return size;
@@ -212,13 +211,14 @@ int main() {
         printf("{tu_builtin_shader_%u, %zu},\n", i, sizes[i]);
     printf("};\n");
 
-    void (*const conversions[])(const Rows &) = {decode, encode, copy, nanoseconds};  // by adreno::Conversion
-    size_t bytes[std::size(conversions)];
-    for (unsigned i = 0; i < std::size(conversions); i++)
-        if (!(bytes[i] = printConversion(compiler, i, conversions[i])))
+    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds};
+    static_assert(std::size(steps) == size_t(adreno::Step::Count));
+    size_t bytes[std::size(steps)];
+    for (unsigned i = 0; i < std::size(steps); i++)
+        if (!(bytes[i] = printStep(compiler, i, steps[i])))
             return 1;
-    printf("[[maybe_unused]] static const struct { const uint8_t *data; size_t size; } adreno_conversions[] = {\n");
-    for (unsigned i = 0; i < std::size(conversions); i++)
-        printf("{adreno_conversion_%u, %zu},\n", i, bytes[i]);
+    printf("[[maybe_unused]] static const struct { const uint8_t *data; size_t size; } adreno_steps[] = {\n");
+    for (unsigned i = 0; i < std::size(steps); i++)
+        printf("{adreno_step_%u, %zu},\n", i, bytes[i]);
     printf("};\n");
 }

@@ -6,7 +6,7 @@
 #include <mach/mach_time.h>
 #include <span>
 #include "../shader_abi.h"
-#include "coded_rows.h"
+#include "steps.h"
 
 namespace adreno {
 
@@ -127,12 +127,8 @@ constexpr uint32_t rangeScratchBytes = 512, mostCommandBytes = 4 * ((1 << 20) - 
 struct Scratch { void *contents; uint64_t address; };
 void draw(VkCommandBuffer, uint64_t commands, uint32_t stride, uint64_t range, const Scratch &);
 
-// Fills the texture of the CodedRows at the address ROWS from their codes, or stores its colours there as codes; or copies CopiedRows of
-// WIDTH words; or writes the nanoseconds of WIDTH timestamps, as nanoseconds() has them, from and to where CopiedRows says. The command
-// buffer has another compute pipeline and other push constants afterwards.
-enum class Conversion : uint8_t { Decode, Encode, Copy, Nanoseconds };
-bool canConvert(Device *);                             // before convert; false when there is no memory for its pipelines
-void convert(Device *, VkCommandBuffer, Conversion, uint64_t rows, uint32_t width, uint32_t height);
+// The command buffer has another compute pipeline and other push constants afterwards. False without memory for the step's pipeline.
+bool step(Device *, VkCommandBuffer, Step, uint64_t record, uint32_t width, uint32_t height);
 
 // ---- running
 
