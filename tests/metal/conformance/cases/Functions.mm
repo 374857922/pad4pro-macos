@@ -126,17 +126,19 @@ CASE("function.compiling-in-a-sandbox") {
 }
 
 CASE("function.asynchronous-pipelines") {
-    // All of them at once, from the blocks Metal calls when each is ready.
+    // All of them at once, from the blocks Metal calls when each is ready. The constants are ones that no cache has.
     id<MTLLibrary> functions = library(@R"metal(
 constant uint which [[function_constant(0)]];
 kernel void run(device uint4 *out [[buffer(0)]]) { *out = uint4(which, which * 2, 0, 0); }
 )metal");
-    constexpr uint32_t count = 16;
+    constexpr uint32_t count = 64;
+    const uint32_t first = arc4random();
     NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *states = [NSMutableDictionary dictionary];
     dispatch_group_t group = dispatch_group_create();
     for (uint32_t i = 0; i < count; i++) {
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-        [values setConstantValue:&i type:MTLDataTypeUInt atIndex:0];
+        const uint32_t which = first + i;
+        [values setConstantValue:&which type:MTLDataTypeUInt atIndex:0];
         dispatch_group_enter(group);
         [functions newFunctionWithName:@"run" constantValues:values completionHandler:^(id<MTLFunction> made, NSError *problem) {
             require(made, @"no function %u: %@", i, problem.localizedDescription);
@@ -148,7 +150,12 @@ kernel void run(device uint4 *out [[buffer(0)]]) { *out = uint4(which, which * 2
         }];
     }
     require(!dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)), @"only %lu of %u pipelines came", states.count, count);
-    for (uint32_t i = 0; i < count; i++) expectOutput(@"a pipeline made on the side", outputOf(states[@(i)]), {i, i * 2, 0, 0});
+    for (uint32_t i = 0; i < count; i++) expectOutput(@"a pipeline made on the side", outputOf(states[@(i)]), {first + i, (first + i) * 2, 0, 0});
+
+    const NSUInteger compilers = device.maximumConcurrentCompilationTaskCount, cores = NSProcessInfo.processInfo.activeProcessorCount;
+    device.shouldMaximizeConcurrentCompilation = YES;
+    const NSUInteger most = device.maximumConcurrentCompilationTaskCount;
+    expect(compilers > 1 && most >= compilers && most == cores, @"%lu compile at once, at most %lu, on %lu cores", compilers, most, cores);
 }
 
 CASE("function.private-links") {

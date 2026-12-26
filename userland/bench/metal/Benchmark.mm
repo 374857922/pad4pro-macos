@@ -649,7 +649,7 @@ void memory() {
     }
 }
 
-// ---- pipelines: compiled for the first time, again in this process, and again in another one
+// ---- pipelines: compiled for the first time, again in this process, and again in another one; and many at once
 
 void onePipeline(bool render, uint32_t seed, Samples &specializing, Samples &building) {
     @autoreleasepool {
@@ -675,6 +675,31 @@ void pipelines(uint32_t seed, const std::string &when) {
     }
 }
 
+// As a program makes them that has many to load.
+void manyPipelines(uint32_t seed) {
+    constexpr uint32_t count = 64;
+    uint32_t next = seed;
+    const auto time = [&](const std::string &how, void (^make)(void (^one)(size_t))) {
+        Samples took;
+        for (int i = 0; i < 5; i++, next += count) {
+            const uint32_t first = next;
+            const double began = now();
+            make(^(size_t at) {
+                Samples specializing, building;
+                onePipeline(true, first + uint32_t(at), specializing, building);
+            });
+            took.add(now() - began);
+        }
+        took.print("64 render pipelines, " + how, 1e3, "ms");
+    };
+    void (^together)(void (^)(size_t)) = ^(void (^one)(size_t)) { dispatch_apply(count, DISPATCH_APPLY_AUTO, one); };
+    time("one after another", ^(void (^one)(size_t)) { for (size_t i = 0; i < count; i++) one(i); });
+    time("at once", together);
+    device.shouldMaximizeConcurrentCompilation = YES;
+    time("at once, with the most compilers", together);
+    device.shouldMaximizeConcurrentCompilation = NO;
+}
+
 void pipelinesHereAndElsewhere(const char *program, NSString *driver) {
     double began = now();
     library();
@@ -691,6 +716,7 @@ void pipelinesHereAndElsewhere(const char *program, NSString *driver) {
     pid_t process;
     int status, error = posix_spawn(&process, program, nullptr, nullptr, const_cast<char **>(arguments.data()), environ);
     if (error || waitpid(process, &status, 0) != process || status) quit(@"the second process failed");
+    manyPipelines(seed + 20);                                                 // behind those of pipelines()
 }
 
 }  // namespace

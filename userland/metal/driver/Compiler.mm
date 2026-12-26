@@ -4,6 +4,7 @@
 
 #include <CommonCrypto/CommonDigest.h>
 #include <algorithm>
+#include <sys/sysctl.h>
 
 namespace {
 
@@ -176,6 +177,17 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
 }
 
 - (int)llvmVersion { return shader::bitcodeVersion; }
+
+// A process of Metal's compiler service works on many requests for Apple's GPUs at a time, but on one of any other driver. Metal starts
+// the next process when those before it are busy. Until a program asks for the most, the two fastest cores are left to it.
+- (int)threadsPerCompilerProcess { return 1; }
+- (int)maximumCompilerProcessesCount { return int(NSProcessInfo.processInfo.activeProcessorCount); }
+- (int)defaultCompilerProcessesCount {
+    int cores;
+    size_t size = sizeof cores;
+    const bool twoKinds = sysctlbyname("hw.perflevel1.logicalcpu", &cores, &size, nullptr, 0) == 0;
+    return twoKinds ? cores : self.maximumCompilerProcessesCount;
+}
 
 // What the driver's part of a universal file goes by. AIR has the same type and one of a few small numbers: with one of those, Metal would
 // make and read that part as AIR.
