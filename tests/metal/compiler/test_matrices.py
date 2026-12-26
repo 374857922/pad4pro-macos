@@ -64,6 +64,37 @@ def sums(a, b, c):
     return [c[8 * i + j] + sum(a[8 * i + k] * b[8 * k + j] for k in range(8)) for i in range(8) for j in range(8)]
 
 
+class Tiles(unittest.TestCase):
+    def test_a_simdgroup_copies_a_tile_together(self):
+        """Seven by five elements out of four by six: those that the source lacks are zero, or the nearest."""
+        given = list(range(1, 61))
+        copy = '@air.simdgroup_async_copy_2d.p3i8.p1i8'
+        for clamped in (0, 1):
+            with self.subTest(clamped=clamped):
+                text = air.kernel(f'''%event = alloca ptr
+%e = call ptr {copy}(i64 4, i64 4, ptr addrspace(3) @tile, i64 8, i64 1, <2 x i64> <i64 7, i64 5>, ptr addrspace(1) %b0, i64 9, i64 1, <2 x i64> <i64 4, i64 6>, <2 x i64> zeroinitializer, i32 {clamped})
+store ptr %e, ptr %event
+call void @air.wait_simdgroup_events(i32 1, ptr %event)
+%m0 = getelementptr i32, ptr addrspace(3) @tile, i32 %lane
+%m1 = getelementptr i32, ptr addrspace(3) %m0, i32 32
+%v0 = load i32, ptr addrspace(3) %m0
+%v1 = load i32, ptr addrspace(3) %m1
+%o0 = getelementptr i32, ptr addrspace(1) %b1, i32 %lane
+%o1 = getelementptr i32, ptr addrspace(1) %o0, i32 32
+store i32 %v0, ptr addrspace(1) %o0
+store i32 %v1, ptr addrspace(1) %o1''', ['i32', 'i32'], [], f'''@tile = internal addrspace(3) global [64 x i32] undef, align 4
+declare ptr {copy}(i64, i64, ptr addrspace(3), i64, i64, <2 x i64>, ptr addrspace(1), i64, i64, <2 x i64>, <2 x i64>, i32)
+declare void @air.wait_simdgroup_events(i32, ptr)
+''', extra=[('i32 %lane', '!"air.thread_index_in_simdgroup"')])
+                nir, header = lab.compile(air.assemble(text), lab.COMPUTE)
+                self.assertEqual(32, header.threadExecutionWidth)
+                source, out = lab.Buffer(struct.pack('<60i', *given)), lab.Buffer(bytes(256))
+                lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: source.address, 1: out.address}), (1, 1, 1), (32, 1, 1), simdgroup=32)
+                got = struct.unpack('<64i', out.bytes())
+                self.assertEqual([[given[9 * min(y, 5) + min(x, 3)] if clamped or x < 4 else 0 for x in range(7)] for y in range(5)],
+                                 [list(got[8 * y:8 * y + 7]) for y in range(5)])
+
+
 class Matrices(unittest.TestCase):
     def execute(self, body, buffers, declarations):
         """body over (type, values), in one simdgroup. Returns what the buffers hold then."""

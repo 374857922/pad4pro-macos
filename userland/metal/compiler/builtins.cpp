@@ -483,6 +483,39 @@ Value interpolate(const Call &c) {
     }), t)};
 }
 
+// A tile that the threads of a simdgroup copy together, each its share at once, so that an event says no more than that there is a copy to
+// wait for. What the source's tile does not have is zero or, clamped, the nearest it has.
+Value copyTile(const Call &c) {
+    auto *b = c.b();
+    enum { Size, Alignment, Target, TargetRow, TargetStep, TargetTile, Source, SourceRow, SourceStep, SourceTile, Origin, Clamped };
+    auto *origin = dyn_cast<llvm::Constant>(c.operand(Origin));
+    if (c.immediate(TargetStep) != 1 || c.immediate(SourceStep) != 1 || !origin || !origin->isNullValue()) c.refuse("copies whole tiles only");
+    const unsigned size = c.immediate(Size), piece = std::min<unsigned>(size & -size, std::min<unsigned>(c.immediate(Alignment), 4));
+    auto *element = llvm::ArrayType::get(llvm::IntegerType::get(c.call.getContext(), 8 * piece), size / piece);
+    auto word = [&](unsigned i) { return nir_u2u32(b, c.def(i)); };
+    auto at = [&](unsigned pointer, nir_def *place) {
+        auto *first = c.t.deref(c.operand(pointer), element, piece);
+        nir_def *n = nir_iadd(b, nir_imul(b, nir_channel(b, place, 1), word(pointer + 1)), nir_channel(b, place, 0));
+        return nir_build_deref_ptr_as_array(b, first, nir_u2uN(b, n, first->def.bit_size));
+    };
+    nir_def *tile = word(TargetTile), *held = word(SourceTile), *width = nir_channel(b, tile, 0);
+    nir_def *running = nir_channel(b, nir_ballot(b, 4, 32, nir_imm_true(b)), 0), *threads = nir_bit_count(b, running);
+    nir_def *rank = nir_bit_count(b, nir_iand(b, running, lowBits(b, lane(b), 32)));
+    nir_def *left = nir_usub_sat(b, nir_imul(b, width, nir_channel(b, tile, 1)), rank);
+    c.t.repeat(nir_udiv(b, nir_iadd(b, left, nir_iadd_imm(b, threads, -1)), threads), [&](nir_def *n) {
+        n = nir_iadd(b, nir_imul(b, n, threads), rank);
+        nir_def *place = nir_vec2(b, nir_umod(b, n, width), nir_udiv(b, n, width));
+        nir_def *from = c.immediate(Clamped) ? nir_umin(b, place, nir_iadd_imm(b, held, -1)) : place;
+        Value x = c.t.choose(nir_ball(b, nir_ult(b, from, held)), element, [&] { return c.t.load(at(Source, from), element, 0); }, c.t.zero(element));
+        c.t.store(at(Target, place), element, x, 0);
+    });
+    return {nir_iadd_imm(b, c.t.zero(c.call.getType()).def, 1)};
+}
+Value waitForCopies(const Call &c) {
+    nir_barrier(c.b(), .execution_scope = SCOPE_SUBGROUP, .memory_scope = SCOPE_SUBGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = memories(1 | 2));
+    return {};
+}
+
 Value reverseBits(const Call &c) {
     nir_def *x = c.def(0);
     return {nir_ushr_imm(c.b(), reversed(c.b(), x), x->bit_size - c.call.getType()->getScalarSizeInBits())};      // LLVM swaps two flags as an i2
@@ -656,6 +689,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 
         // memory
         {"wg.barrier", barrier}, {"simdgroup.barrier", barrier}, {"atomic.fence", fence},
+        {"simdgroup_async_copy_2d", copyTile}, {"wait_simdgroup_events", waitForCopies}, {"get_null_simdgroup_event", zeroOf}, {"is_null_simdgroup_event", isZero},
         {"memcpy", copyMemory<false>}, {"memmove", copyMemory<true>}, {"memset", fillMemory},
 
         // commands of an indirect command buffer; a barrier in one that draws is for mesh draws alone
@@ -777,7 +811,7 @@ Value emitBuiltin(Translator &t, const llvm::CallInst &call, StringRef name) {
     if (!bare.consume_front("air.") && !bare.consume_front("llvm.")) throw Refusal("The function " + name.str() + " is not linked in");
     auto emit = find(bare);
     if (!emit) throw Refusal("The function " + name.str() + " is not supported");
-    if (bare.starts_with("simd_") || bare.starts_with("simdgroup_matrix_")) t.stage.threadExecutionWidth = simdgroupThreads;
+    if (bare.starts_with("simd_") || bare.starts_with("simdgroup_")) t.stage.threadExecutionWidth = simdgroupThreads;
     return emit({t, call, bare});
 }
 
