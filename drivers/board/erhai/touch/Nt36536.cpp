@@ -913,6 +913,7 @@ IOReturn ErhaiTouchHID::sleepWakeEntry(void *target, void *, UInt32 type, IOServ
     if (__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
     if (type != kIOMessageSystemWillSleep && type != kIOMessageSystemWillNotSleep &&
         type != kIOMessageSystemHasPoweredOn) return kIOReturnSuccess;
+    if (!self->screen.lock) return kIOReturnSuccess;
     void *stale = nullptr;
     const bool sleeping = type == kIOMessageSystemWillSleep;
     // screen.open() succeeds before registering sleep interest. Serialize the
@@ -925,10 +926,13 @@ IOReturn ErhaiTouchHID::sleepWakeEntry(void *target, void *, UInt32 type, IOServ
             self->pendingSleepRef = note->powerRef;
             note->returnValue = 5000000;
         }
-    } else if (type == kIOMessageSystemWillNotSleep) {
-        self->sleepTrace.recordWillNotSleep(traceMs());
     } else {
-        self->sleepTrace.recordHasPoweredOn(traceMs());
+        stale = self->pendingSleepRef;
+        self->pendingSleepRef = nullptr;
+        if (type == kIOMessageSystemWillNotSleep)
+            self->sleepTrace.recordWillNotSleep(traceMs());
+        else
+            self->sleepTrace.recordHasPoweredOn(traceMs());
     }
     __atomic_store_n(&self->systemAsleep, sleeping ? 1u : 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&self->sleepTracePending, 1u, __ATOMIC_RELEASE);
@@ -1170,10 +1174,9 @@ uint32_t ErhaiTouchHID::serviceStep() {
             if (self->irqPin.ok) self->irqPin.mask();
             self->releasePen();
             self->cancelAllTouches();
-            const uint64_t parked = traceMs();
-            const bool acked = self->ackPendingSleep();
-            if (acked && inSystemSleep) {
-                self->sleepTrace.onAck(parked, disarmedForSleep);
+            if (inSystemSleep) {
+                const uint64_t parked = traceMs();
+                if (self->ackPendingSleep()) self->sleepTrace.onAck(parked, disarmedForSleep);
             }
         }
         void prepareGesture() {

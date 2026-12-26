@@ -140,7 +140,8 @@ struct TouchSleepTrace {
 
         if (snap.endSeq != seenEndSeq_) {
             seenEndSeq_ = snap.endSeq;
-            if (cycle != 0 && snap.endForSeq == cycle) {
+            if (cycle != 0 && snap.endForSeq == cycle && !endedThisCycle_) {
+                endedThisCycle_ = true;
                 endMs = snap.endMs;
                 durationMs = elapsedMs(endMs, willSleepMs);
                 awaitingAck_ = false;
@@ -268,12 +269,13 @@ private:
 
     void recordEnd(uint32_t kind, uint64_t nowMs)
     {
+        if (kind == kEndHasPoweredOn) ++inbox_.poweredOnCount;
+        if (kind == kEndWillNotSleep) ++inbox_.willNotSleepCount;
+        if (inbox_.willSleepSeq == 0 || inbox_.endForSeq == inbox_.willSleepSeq) return;
         ++inbox_.endSeq;
         inbox_.endForSeq = inbox_.willSleepSeq;
         inbox_.endKind = kind;
         inbox_.endMs = nowMs;
-        if (kind == kEndHasPoweredOn) ++inbox_.poweredOnCount;
-        if (kind == kEndWillNotSleep) ++inbox_.willNotSleepCount;
     }
 
     void beginCycle(uint32_t seq, uint64_t tsMs)
@@ -296,6 +298,7 @@ private:
         needsPostSnap_ = false;
         awaitingAck_ = true;
         ackedThisCycle_ = false;
+        endedThisCycle_ = false;
         awaitingReload_ = false;
     }
 
@@ -308,6 +311,7 @@ private:
     bool needsPostSnap_ = false;
     bool awaitingAck_ = false;
     bool ackedThisCycle_ = false;
+    bool endedThisCycle_ = false;
     bool awaitingReload_ = false;
     bool prevDisplayDark_ = false;
     uint32_t revision_ = 1;

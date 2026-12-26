@@ -3,6 +3,7 @@
 // and edge-latched GPIO162 state machine (including regression coverage for
 // resting-low GPIO162 with bias-disable per sm8750-erhai.dts).
 #include "TouchWake.h"
+#include "TouchSleepTrace.h"
 #include "TouchDoubleTap.h"
 #include <assert.h>
 #include <stdint.h>
@@ -441,6 +442,419 @@ int main()
         req.displayDark = false;
         assert(m.stepWithGesture(hw, req) == kActiveIdleWaitMs);
         assert(m.phase == WakePhase::Active && m.reloads == 1 && !m.forceReload);
+    }
+
+    // Stage-1 deep-sleep trace tests (TouchSleepTrace + TouchWakeMachine integration):
+    // covers display-off only, normal s2idle (HW & SW gesture armed), WillNotSleep cancel
+    // (both after ack and before worker runs), consecutive multi-cycles without stale carryover,
+    // reload retry & non-sleep ESD isolation, and stray end-event immunity.
+    struct SleepTraceRig {
+        FakeGestureHw hw{};
+        TouchWakeMachine wake{};
+        TouchSleepTrace trace{};
+        uint64_t clockMs = 1000;
+        uint32_t requestedMode = 0;  // 0=off, 1=hw, 2=sw
+        bool softwareArmed = false;
+        bool armSampledThisDark = false;
+        bool raceWillSleepInStep = false;
+        uint32_t armReset = 0xa0;
+        uint32_t armFirmware = 1;
+        uint32_t gpioLevel = 0;
+        bool pendingSleepRef = false;
+        uint32_t staleAcks = 0;
+        uint64_t edges = 0;
+
+        void fireWillSleep()
+        {
+            trace.recordWillSleep(clockMs);
+            if (pendingSleepRef) ++staleAcks;
+            pendingSleepRef = true;
+        }
+        void fireWillNotSleep()
+        {
+            if (pendingSleepRef) {
+                pendingSleepRef = false;
+                ++staleAcks;
+            }
+            trace.recordWillNotSleep(clockMs);
+        }
+        void fireHasPoweredOn()
+        {
+            if (pendingSleepRef) {
+                pendingSleepRef = false;
+                ++staleAcks;
+            }
+            trace.recordHasPoweredOn(clockMs);
+        }
+
+        uint32_t stepWorker(bool displayDark, bool systemAsleep, bool lidOpen, bool irqLive = true)
+        {
+            WakeRequest req{};
+            req.displayDark = displayDark;
+            req.systemAsleep = systemAsleep;
+            req.doubleTapEnabled = requestedMode != 0;
+            req.lidOpen = lidOpen;
+            req.irqLive = irqLive;
+
+            const bool wasArmed = wake.gestureArmed();
+            trace.consumeInbox();
+            if (raceWillSleepInStep) {
+                raceWillSleepInStep = false;
+                fireWillSleep();
+            }
+            if (!req.displayDark && !req.systemAsleep) armSampledThisDark = false;
+
+            if (trace.needsPreSnapshot() && req.systemAsleep) {
+                PreSleepSnapshot snap{};
+                if (wasArmed) {
+                    snap.armed = softwareArmed ? PreArmedKind::SoftwareDoubleTap : PreArmedKind::HardwareGesture;
+                }
+                snap.mode = requestedMode;
+                snap.lidOpen = req.lidOpen ? 1u : 0u;
+                snap.irqEnabled = hw.irqArmed ? 1u : 0u;
+                snap.irqLatched = hw.irqLatched() ? 1u : 0u;
+                snap.gpioLevel = gpioLevel;
+                snap.irqCount = edges + wake.doubleTap.gestureIrqs;
+                if (armSampledThisDark) {
+                    snap.fwAlive = armFirmware ? PreFwAliveKind::Alive : PreFwAliveKind::Dead;
+                    snap.resetState = armReset;
+                    snap.gestureAck = softwareArmed ? 0xffu : uint32_t(wake.doubleTap.lastArmAck);
+                }
+                trace.recordPreSnapshot(snap);
+                armSampledThisDark = false;
+            }
+            if (trace.needsPostSnapshot() && !req.systemAsleep) {
+                PostWakeSnapshot snap{};
+                snap.lidOpen = req.lidOpen ? 1u : 0u;
+                snap.irqEnabled = hw.irqArmed ? 1u : 0u;
+                snap.irqLatched = hw.irqLatched() ? 1u : 0u;
+                snap.gpioLevel = gpioLevel;
+                snap.irqCount = edges + wake.doubleTap.gestureIrqs;
+                trace.recordPostSnapshot(snap);
+            }
+
+            struct Ops {
+                SleepTraceRig *rig;
+                bool inSystemSleep;
+                bool disarmedForSleep;
+                void onSleep()
+                {
+                    rig->hw.onSleep();
+                    if (inSystemSleep) {
+                        const bool acked = rig->pendingSleepRef;
+                        rig->pendingSleepRef = false;
+                        if (acked) rig->trace.onAck(rig->clockMs, disarmedForSleep);
+                    }
+                }
+                void prepareGesture() { rig->hw.prepareGesture(); }
+                bool armGestureMode(uint8_t &ack)
+                {
+                    rig->softwareArmed = rig->requestedMode == 2;
+                    rig->armSampledThisDark = true;
+                    return rig->hw.armGestureMode(ack);
+                }
+                void disarmGesture()
+                {
+                    if (inSystemSleep) disarmedForSleep = true;
+                    rig->hw.disarmGesture();
+                }
+                GestureReadResult readGesture(uint8_t &id, uint8_t &code) { return rig->hw.readGesture(id, code); }
+                bool requestScreenWake() { return rig->hw.requestScreenWake(); }
+                void syncPen() { rig->hw.syncPen(); }
+                bool checkFirmwareAlive()
+                {
+                    const bool alive = rig->hw.checkFirmwareAlive();
+                    if (alive) rig->trace.onReloadSkippedAlive(rig->clockMs);
+                    return alive;
+                }
+                bool reloadFirmware()
+                {
+                    const bool ok = rig->hw.reloadFirmware();
+                    rig->trace.onReloadResult(ok, rig->clockMs);
+                    return ok;
+                }
+                bool irqLatched() { return rig->hw.irqLatched(); }
+                void maskAndClearIrq() { rig->hw.maskAndClearIrq(); }
+                void armIrq() { rig->hw.armIrq(); }
+                bool readFrame()
+                {
+                    ++rig->edges;
+                    return rig->hw.readFrame();
+                }
+            } ops{this, req.systemAsleep, false};
+
+            const uint32_t waitMs = wake.stepWithGesture(ops, req);
+            trace.onDisplayState(req.displayDark, req.systemAsleep);
+            return waitMs;
+        }
+    };
+
+    // 12. Display-off only (no system s2idle): distinguishes screen-off from system sleep;
+    //     display-on reload is never misattributed to a sleep cycle.
+    {
+        SleepTraceRig rig;
+        rig.requestedMode = 1;
+        assert(rig.trace.phase == SleepPhase::Awake && rig.trace.cycle == 0);
+        assert(rig.trace.needsPublish());
+        rig.trace.markPublished();
+
+        // Display goes dark without WillSleep -> arms HW gesture, increments displayOffCount only.
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.wake.gestureArmed());
+        assert(rig.trace.phase == SleepPhase::DisplayOffOnly);
+        assert(rig.trace.displayOffCount == 1);
+        assert(rig.trace.cycle == 0 && rig.trace.outcome == SleepOutcome::None);
+        assert(rig.trace.ackCount == 0 && rig.trace.poweredOnCount == 0 && rig.trace.willNotSleepCount == 0);
+        assert(rig.trace.needsPublish());
+        rig.trace.markPublished();
+
+        // Idle dark pass causes no spurious publish or extra displayOffCount.
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.trace.displayOffCount == 1 && !rig.trace.needsPublish());
+
+        // Display turns back on: reloads firmware, returns Awake, cycle stays 0, reloadResult stays NotStarted.
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.wake.phase == WakePhase::Active && rig.wake.reloads == 1);
+        assert(rig.trace.phase == SleepPhase::Awake && rig.trace.cycle == 0);
+        assert(rig.trace.reloadResult == ReloadOutcome::NotStarted && rig.trace.reloadAttempts == 0);
+    }
+
+    // 13. Normal s2idle cycle (HW gesture armed -> WillSleep -> disarm & ack -> HasPoweredOn
+    //     while display dark with latched edge -> display on -> reload fail then retry ok ->
+    //     subsequent ESD recovery does not overwrite sleep reload stats).
+    {
+        SleepTraceRig rig;
+        rig.requestedMode = 1;
+        rig.edges = 40;
+        rig.armReset = 0xa0;
+        rig.armFirmware = 1;
+        rig.hw.armAck = 0x00;
+
+        // Display turns off and arms hardware gesture mode.
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.wake.gestureArmed() && rig.trace.phase == SleepPhase::DisplayOffOnly);
+        rig.hw.pendingEdges = 2;
+        rig.hw.nextGesture = GestureReadResult::NoWake;
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.wake.doubleTap.gestureIrqs == 2);
+
+        // SystemWillSleep arrives at t=5000 ms; worker parks & acks at t=5012 ms.
+        rig.clockMs = 5000;
+        rig.fireWillSleep();
+        rig.clockMs = 5012;
+        rig.gpioLevel = 0;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        assert(rig.wake.phase == WakePhase::Asleep && !rig.hw.irqArmed);
+        assert(rig.trace.cycle == 1 && rig.trace.outcome == SleepOutcome::Acked);
+        assert(rig.trace.phase == SleepPhase::SystemSleepAcked);
+        assert(rig.trace.willSleepMs == 5000 && rig.trace.ackDelayMs == 12 && rig.trace.ackCount == 1);
+        assert(rig.trace.pre.armed == PreArmedKind::HardwareGesture && rig.trace.pre.mode == 1);
+        assert(rig.trace.preDisarmed == 1 && rig.trace.pre.lidOpen == 1);
+        assert(rig.trace.pre.irqEnabled == 1 && rig.trace.pre.irqLatched == 0 && rig.trace.pre.gpioLevel == 0);
+        assert(rig.trace.pre.irqCount == 42);
+        assert(rig.trace.pre.fwAlive == PreFwAliveKind::Alive && rig.trace.pre.resetState == 0xa0);
+        assert(rig.trace.pre.gestureAck == 0x00);
+        rig.trace.markPublished();
+
+        // Second idle pass while still in s2idle: no re-sampling, no double ack, no re-publish.
+        rig.clockMs = 65000;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        assert(rig.trace.ackCount == 1 && !rig.trace.needsPreSnapshot() && !rig.trace.needsPublish());
+
+        // HasPoweredOn at t=70000 ms while display is still dark,
+        // with a latched edge and gpioLevel=1 visible post-wake.
+        rig.clockMs = 70000;
+        rig.hw.pendingEdges = 1;
+        rig.gpioLevel = 1;
+        rig.fireHasPoweredOn();
+        // Display still dark -> stays Resuming, captures post-wake snapshot, no reload yet.
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.trace.outcome == SleepOutcome::HasPoweredOn && rig.trace.poweredOnCount == 1);
+        assert(rig.trace.durationMs == 65000 && rig.trace.phase == SleepPhase::Resuming);
+        assert(rig.trace.post.lidOpen == 1 && rig.trace.post.irqEnabled == 0);
+        assert(rig.trace.post.irqLatched == 1 && rig.trace.post.gpioLevel == 1 && rig.trace.post.irqCount == 42);
+        assert(rig.trace.reloadResult == ReloadOutcome::NotStarted && rig.trace.reloadAttempts == 0);
+
+        // Display turns on: first reload fails, retry succeeds.
+        rig.hw.reloadOk = false;
+        rig.clockMs = 70200;
+        assert(rig.stepWorker(false, false, true) == kAwakeCheckMs);
+        assert(rig.trace.reloadResult == ReloadOutcome::Failed && rig.trace.reloadAttempts == 1);
+        assert(rig.trace.phase == SleepPhase::Resuming && rig.trace.reloadMs == 0);
+
+        rig.hw.reloadOk = true;
+        rig.clockMs = 71750;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.reloadResult == ReloadOutcome::Succeeded && rig.trace.reloadAttempts == 2);
+        assert(rig.trace.reloadMs == 1750 && rig.trace.phase == SleepPhase::Awake);
+
+        // Later non-sleep ESD recovery reload must NOT overwrite the sleep cycle's reload stats.
+        rig.hw.pendingEdges = 1;
+        rig.hw.nextFrameRecovery = true;
+        assert(rig.stepWorker(false, false, true) == kDrainYieldMs);
+        rig.clockMs = 90000;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.reloadResult == ReloadOutcome::Succeeded && rig.trace.reloadAttempts == 2);
+        assert(rig.trace.reloadMs == 1750);
+    }
+
+    // 14. Cancelled sleep (WillNotSleep): both after worker ack and before worker runs.
+    {
+        // 14a. WillSleep -> worker disarms SW double-tap & acks -> WillNotSleep -> display on reloads.
+        SleepTraceRig rig;
+        rig.requestedMode = 2;  // software double-tap
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.wake.gestureArmed());
+
+        rig.clockMs = 2000;
+        rig.fireWillSleep();
+        rig.clockMs = 2005;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        assert(rig.trace.pre.armed == PreArmedKind::SoftwareDoubleTap && rig.trace.pre.mode == 2);
+        assert(rig.trace.pre.gestureAck == 0xffu && rig.trace.preDisarmed == 1);
+        assert(rig.trace.ackDelayMs == 5 && rig.trace.ackCount == 1);
+
+        rig.clockMs = 2040;
+        rig.fireWillNotSleep();
+        rig.clockMs = 2090;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.outcome == SleepOutcome::WillNotSleep && rig.trace.willNotSleepCount == 1);
+        assert(rig.trace.durationMs == 40 && rig.trace.reloadResult == ReloadOutcome::Succeeded);
+        assert(rig.trace.reloadMs == 50 && rig.trace.phase == SleepPhase::Awake);
+
+        // 14b. WillSleep -> WillNotSleep BEFORE worker runs: no ack counted, no reload required,
+        //      preValid stays false while postValid becomes true.
+        SleepTraceRig fast;
+        fast.clockMs = 3000;
+        fast.fireWillSleep();
+        fast.clockMs = 3015;
+        fast.fireWillNotSleep();
+        assert(!fast.pendingSleepRef && fast.staleAcks == 1);
+        assert(fast.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(fast.trace.cycle == 1 && fast.trace.outcome == SleepOutcome::WillNotSleep);
+        assert(!fast.trace.preValid && fast.trace.postValid);
+        assert(fast.trace.willNotSleepCount == 1 && fast.trace.ackCount == 0 && fast.trace.ackDelayMs == 0);
+        assert(fast.trace.durationMs == 15 && fast.trace.reloadResult == ReloadOutcome::NotStarted);
+        assert(fast.trace.phase == SleepPhase::Awake);
+    }
+
+    // 15. Consecutive multi-cycles and zero stale carryover + stray end-event immunity.
+    {
+        SleepTraceRig rig;
+        // Stray HasPoweredOn before any WillSleep is ignored for per-cycle outcome/duration.
+        rig.clockMs = 500;
+        rig.fireHasPoweredOn();
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.cycle == 0 && rig.trace.outcome == SleepOutcome::None && rig.trace.durationMs == 0);
+        assert(!rig.trace.preValid && !rig.trace.postValid);
+
+        // Cycle 1: HW armed, lid open, HasPoweredOn, reload succeeded.
+        rig.requestedMode = 1;
+        rig.armReset = 0xa1;
+        rig.armFirmware = 1;
+        rig.hw.armAck = 0x00;
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        rig.clockMs = 10000;
+        rig.fireWillSleep();
+        rig.clockMs = 10010;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        assert(rig.trace.preValid && !rig.trace.postValid);
+        rig.clockMs = 20000;
+        rig.fireHasPoweredOn();
+        rig.clockMs = 20600;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.cycle == 1 && rig.trace.reloadResult == ReloadOutcome::Succeeded);
+        assert(rig.trace.preValid && rig.trace.postValid);
+        assert(rig.trace.pre.resetState == 0xa1 && rig.trace.pre.gestureAck == 0x00 && rig.trace.pre.lidOpen == 1);
+
+        // Cycle 2: Display off with double-tap OFF and lid closed (no arming, no SPI probed).
+        // Verify ZERO stale carryover from Cycle 1!
+        rig.requestedMode = 0;
+        assert(rig.stepWorker(true, false, false) == kAsleepWaitMs);
+        rig.clockMs = 30000;
+        rig.fireWillSleep();
+        rig.clockMs = 30003;
+        assert(rig.stepWorker(true, true, false) == kAsleepWaitMs);
+        assert(rig.trace.cycle == 2 && rig.trace.outcome == SleepOutcome::Acked);
+        assert(rig.trace.preValid && !rig.trace.postValid);
+        assert(rig.trace.ackCount == 2 && rig.trace.ackDelayMs == 3 && rig.trace.durationMs == 0);
+        assert(rig.trace.pre.armed == PreArmedKind::None && rig.trace.pre.mode == 0 && rig.trace.preDisarmed == 0);
+        assert(rig.trace.pre.lidOpen == 0);
+        assert(rig.trace.pre.fwAlive == PreFwAliveKind::NotSampled);
+        assert(rig.trace.pre.resetState == 0 && rig.trace.pre.gestureAck == 0xffu);
+        assert(rig.trace.post.lidOpen == 0 && rig.trace.post.irqLatched == 0 && rig.trace.post.irqCount == 0);
+        assert(rig.trace.reloadResult == ReloadOutcome::NotStarted && rig.trace.reloadAttempts == 0 && rig.trace.reloadMs == 0);
+
+        rig.clockMs = 35000;
+        rig.fireWillNotSleep();
+        rig.clockMs = 35100;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.cycle == 2 && rig.trace.outcome == SleepOutcome::WillNotSleep);
+        assert(rig.trace.preValid && rig.trace.postValid);
+        assert(rig.trace.willNotSleepCount == 1 && rig.trace.durationMs == 5000);
+        assert(rig.trace.post.lidOpen == 1 && rig.trace.reloadResult == ReloadOutcome::Succeeded);
+        assert(rig.trace.reloadAttempts == 1 && rig.trace.reloadMs == 100);
+    }
+
+    // 16. Regression: WillSleep racing into a display-off-only pass (inSystemSleep == false)
+    //     must NOT prematurely swallow pendingSleepRef before consumeInbox() + pre-snapshot run.
+    {
+        SleepTraceRig rig;
+        rig.requestedMode = 0;
+        rig.clockMs = 40000;
+        rig.raceWillSleepInStep = true;
+        // Display-off pass runs onSleep() with inSystemSleep == false while WillSleep arrived mid-step.
+        assert(rig.stepWorker(true, false, true) == kAsleepWaitMs);
+        assert(rig.pendingSleepRef);
+        assert(rig.trace.cycle == 0 && rig.trace.ackCount == 0 && !rig.trace.preValid);
+
+        // Next kicked worker pass runs with inSystemSleep == true: captures pre-snapshot and acks cleanly.
+        rig.clockMs = 40004;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        assert(!rig.pendingSleepRef);
+        assert(rig.trace.cycle == 1 && rig.trace.outcome == SleepOutcome::Acked);
+        assert(rig.trace.phase == SleepPhase::SystemSleepAcked);
+        assert(rig.trace.preValid && !rig.trace.postValid);
+        assert(rig.trace.ackCount == 1 && rig.trace.ackDelayMs == 4);
+    }
+
+    // 17. Duplicate/stray HasPoweredOn or WillNotSleep for an already-ended cycle (e.g. dark-wake
+    //     to full-wake) must preserve outcome/duration/reload and never wedge phase in Resuming.
+    {
+        SleepTraceRig rig;
+        rig.clockMs = 50000;
+        rig.fireWillSleep();
+        rig.clockMs = 50005;
+        assert(rig.stepWorker(true, true, true) == kAsleepWaitMs);
+        rig.clockMs = 60000;
+        rig.fireHasPoweredOn();
+        rig.clockMs = 60120;
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.cycle == 1 && rig.trace.outcome == SleepOutcome::HasPoweredOn);
+        assert(rig.trace.durationMs == 10000 && rig.trace.reloadResult == ReloadOutcome::Succeeded);
+        assert(rig.trace.reloadMs == 120 && rig.trace.phase == SleepPhase::Awake);
+
+        // Duplicate HasPoweredOn after cycle 1 already ended and reloaded.
+        rig.clockMs = 90000;
+        rig.fireHasPoweredOn();
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.poweredOnCount == 2);
+        assert(rig.trace.outcome == SleepOutcome::HasPoweredOn && rig.trace.durationMs == 10000);
+        assert(rig.trace.reloadResult == ReloadOutcome::Succeeded && rig.trace.reloadMs == 120);
+        assert(rig.trace.phase == SleepPhase::Awake && !rig.trace.awaitingReload());
+
+        // Cycle 2: back-to-back WillNotSleep + stray HasPoweredOn before worker consumes inbox.
+        rig.clockMs = 100000;
+        rig.fireWillSleep();
+        rig.clockMs = 100020;
+        rig.fireWillNotSleep();
+        rig.clockMs = 105000;
+        rig.fireHasPoweredOn();
+        assert(!rig.pendingSleepRef && rig.staleAcks == 1);
+        assert(rig.stepWorker(false, false, true) == kActiveIdleWaitMs);
+        assert(rig.trace.cycle == 2 && rig.trace.outcome == SleepOutcome::WillNotSleep);
+        assert(rig.trace.durationMs == 20 && rig.trace.willNotSleepCount == 1 && rig.trace.poweredOnCount == 3);
+        assert(rig.trace.reloadResult == ReloadOutcome::NotStarted && rig.trace.phase == SleepPhase::Awake);
     }
 
     return 0;
