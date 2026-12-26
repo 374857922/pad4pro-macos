@@ -263,6 +263,26 @@ class Builtins(unittest.TestCase):
                 worst = max((abs(g - expected(*row)) / 2.0 ** (max(math.frexp(expected(*row))[1], -125) - 24), row, g) for row, g in zip(zip(*(air.unpack(F, air.pack(F, c)) for c in columns)), got))
                 self.assertLessEqual(worst[0], limit, worst)
 
+    def test_division_across_exponents(self):
+        """By numbers so large that the hardware takes their reciprocal for zero, and so small that a product loses its last places."""
+        small, large = 2.0 ** -126, float.fromhex('0x1.fffffep127')
+        rows = [(1e38, 2e38), (3e38, -3e38), (2, 2.0 ** 127), (-5, large), (3e38, 1.5), (large, 1), (large, 3), (1, 2.0 ** 126),
+                (small, small), (3 * small, 5 * small), (small, 1), (1, small), (1e-15, 7e-37), (-1, 3e-37)]
+        rows = [(single(x), single(y)) for x, y in rows]
+        got, = self.evaluate('%r0 = fdiv float %x0, %x1', [F, F], [F], list(zip(*rows)))
+        for (x, y), g in zip(rows, got):
+            with self.subTest(x=x, y=y):
+                self.assertEqual(g, single(x / y))
+
+    def test_division_mixed_lanes(self):
+        large = 2.0 ** 127
+        x = [(large, -0.0, 1.0, -large), (inf, -1.0, 3.0, nan)]
+        y = [(-large, large, -0.0, 0.25), (inf, inf, 2.0, 1.0)]
+        got, = self.evaluate('%r0 = fdiv <4 x float> %x0, %x1', [V4, V4], [V4], [x, y])
+        self.assertEqual(air.pack(V4, got[:1]), air.pack(V4, [(-1.0, -0.0, -inf, -inf)]))
+        self.assertEqual(air.pack(F, got[1][1:3]), air.pack(F, [-0.0, 1.5]))
+        self.assertTrue(math.isnan(got[1][0]) and math.isnan(got[1][3]))
+
     def test_powers_of_whole_numbers_are_whole(self):
         rows = [(float(x), float(y)) for y in range(1, 4) for x in range(1, 101)]
         got, = self.evaluate('%r0 = call float @air.pow.f32(float %x0, float %x1)', [F, F], [F], [list(c) for c in zip(*rows)], 'declare float @air.pow.f32(float, float)')
