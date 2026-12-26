@@ -260,6 +260,7 @@ struct render_command {
     void reset();
     void set_render_pipeline_state(render_pipeline_state);
     template <class T> void set_vertex_buffer(T *, uint);
+    template <class T> void set_vertex_buffer(T *, ulong, uint);
     template <class T> void set_fragment_buffer(T *, uint);
     void draw_primitives(primitive_type, uint, uint, uint, uint);
     template <class T> void draw_indexed_primitives(primitive_type, uint, T *, uint, uint, uint);

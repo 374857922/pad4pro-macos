@@ -129,9 +129,9 @@ struct CommandDraw {
 void clear(const shader::Commands &commands, void *contents, uint64_t address);
 void reset(const shader::Commands &, void *command);
 void clearWork(const shader::Commands &, uint32_t *words);              // the words from Commands::work on that a reset leaves
-// Each writes a part of one command. An address of zero is no buffer.
-void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address);
-void setVertexBuffer(void *command, uint32_t index, uint64_t address);
+// Each writes a part of one command. An address of zero is no buffer. THIRD is the word behind it: a kernel's buffer has its stride there.
+void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address, uint32_t third = 0);
+void setVertexBuffer(const shader::Commands &, void *command, uint32_t index, uint64_t address, uint64_t stride);
 void setDraw(const shader::Commands &, void *command, const CommandDraw &);
 void setPipeline(const shader::Commands &, void *command, const shader::RenderPipeline *);              // or null, for none
 bool hasPipeline(const shader::Commands &, const void *command);
@@ -148,7 +148,8 @@ bool makeKernelPipeline(Device *, VkPipeline pipeline, uint32_t declaredBytes, b
 struct ChosenPipeline {
     VkPipeline pipeline;
     std::span<const uint32_t> vertexRecord, fragmentRecord;
-    std::span<const uint32_t> strides;                 // of the vertex buffers
+    const uint32_t *strides;                           // of the vertex buffers, and which of them it says: others are the encoder's or commands'
+    uint32_t ownStrides;
     bool onlyStencil;                                  // the pass has a stencil attachment without depth
 };
 bool makeRenderPipeline(Device *, const ChosenPipeline &, Allocation *memory);

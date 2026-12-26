@@ -29,25 +29,27 @@ NOTHING = 0x70108000
 RESTART, DRAW = (0x409b0181, 0x40930f01, 0x409b1501), 0x70380007
 
 
-def header(count, stride, copied, work, work_words, vertex=0, fragment=0, kernel=0, threadgroup=0, fragment_table=0, kernel_table=0, draw=0):
+def header(count, stride, copied, work, work_words, vertex=0, fragment=0, kernel=0, threadgroup=0, fragment_table=0, kernel_table=0, strides=0,
+           draw=0):
     return struct.pack('<16I', count, stride, copied, work, work_words, vertex, fragment, kernel, threadgroup, fragment_table, kernel_table,
-                       0, draw, 0, 0, NOTHING)
+                       0, strides, draw, 0, NOTHING)
 
 
-def layout(vertex, fragment, inherits=False, pipelines=False):
+def layout(vertex, fragment, inherits=False, pipelines=False, strides=False):
     table = 24 + 16 * vertex
     work = 0 if inherits else table + 16 * fragment
-    draw = work + 32 * pipelines
-    stride, words = draw + 88, 20 + 8 * pipelines
-    if inherits: return header(4, stride, 0, work, words, draw=draw), stride, draw
-    return header(4, stride, 20, work, words, vertex, fragment, fragment_table=table, draw=draw), stride, draw
+    own = work + 32 * pipelines
+    draw = own + 8 * vertex * strides
+    stride, words = draw + 88, (draw - work) // 4 + 20
+    if inherits: return header(4, stride, 0, work, words, strides=own, draw=draw), stride, draw
+    return header(4, stride, 20, work, words, vertex, fragment, fragment_table=table, strides=own, draw=draw), stride, draw
 
 
 class Written(unittest.TestCase):
-    def run_(self, body, data=0, inherits=False, pipelines=False):
+    def run_(self, body, data=0, inherits=False, pipelines=False, strides=False):
         """The words of the command after the function wrote it: four commands of two vertex buffers and one of the fragment function."""
-        header, stride, draw = layout(2, 1, inherits, pipelines)
-        self.before = bytes(range(1, 256)) * 9
+        header, stride, draw = layout(2, 1, inherits, pipelines, strides)
+        self.before = bytes(range(1, 256)) * 10
         commands = lab.Buffer(header + self.before[:4 * stride])
         values, argument = lab.Buffer(struct.pack('<8I', *range(data, data + 8))), lab.Buffer(struct.pack('<Q', commands.address))
         nir, compiled = lab.compile(air.assemble(WRITER.format(body=body)), lab.COMPUTE)
@@ -84,6 +86,22 @@ call void @air.set_fragment_buffer_render_command.p2i8(ptr addrspace(1) %command
         struct.pack_into('<QI', expected, 40, address, 0xffffffff)
         struct.pack_into('<Q', expected, 56, address)
         self.assertEqual(bytes(expected), command)
+
+    def test_strides(self):
+        """Of both vertex buffers behind the pipeline: a register's packet or nothing, in commands that may set them."""
+        both = '''call void @air.set_vertex_buffer_render_command.p1i8(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %data, i64 24, i32 {})
+call void @air.set_vertex_buffer_render_command.p1i8(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %data, i64 -1, i32 {})
+'''
+        reset = 'call void @air.reset_render_command(ptr addrspace(1) %commands, i32 2)'
+        for given in (0, 1):
+            command, old, draw, _ = self.run_(both.format(given, 1 - given), pipelines=True, strides=True)
+            entries = [(NOTHING, NOTHING)] * 2
+            entries[given] = packet4(0xa013 + 4 * given, 1), 24
+            self.assertEqual(old[72:draw - 16] + struct.pack('<4I', *entries[0], *entries[1]) + old[draw:], command[72:])
+            command, old, draw, _ = self.run_(both.format(given, 1 - given) + reset, pipelines=True, strides=True)
+            self.assertEqual(struct.pack('<24I', *(NOTHING,) * 24) + old[draw + 80:], command[draw - 16:])
+            command, old, draw, _ = self.run_(both.format(given, 1 - given), pipelines=True)
+            self.assertEqual(old[56:], command[56:])
 
     def test_draw(self):
         for inherits, pipelines in ((False, False), (True, False), (False, True)):
@@ -164,11 +182,11 @@ class WrittenDispatches(unittest.TestCase):
         self.assertEqual(old[:5] + (NOTHING,) * 24 + old[29:30] + (0,) * 19 + old[49:], new)
 
     def test_buffers(self):
-        old, new = self.run_(*(self.call('set_kernel_buffer', 'ptr addrspace(1) %data', 'i64 -1', f'i32 {n}', overload='.p1i8') for n in (2, 3)),
+        old, new = self.run_(*(self.call('set_kernel_buffer', 'ptr addrspace(1) %data', 'i64 12', f'i32 {n}', overload='.p1i8') for n in (2, 3)),
                              empty=False)
         address = new[self.TABLE + 8:self.TABLE + 10]
         self.assertNotEqual((0, 0), address)
-        self.assertEqual(old[:self.TABLE + 8] + address + old[self.TABLE + 10:], new)
+        self.assertEqual(old[:self.TABLE + 8] + address + (12,) + old[self.TABLE + 11:], new)
 
     def test_barrier(self):
         waits = (packet7(0x26, 0), packet7(0x3a, 0), packet7(0x13, 0))
@@ -259,6 +277,30 @@ store <2 x i32> %shown, ptr addrspace(1) %b6
         found = [struct.unpack_from('<3I', o.bytes()) for o in out[:5]]
         self.assertEqual([(7, 3, 1), (2, 2, 1), (4, 2, 1), (1, 2, 3), (4, 5, 6)], found)
         self.assertEqual((32 + 32, 32 + 32 + 112 + 16), struct.unpack_from('<2I', out[6].bytes()))
+
+    def test_a_kernel_finds_the_strides_of_buffers(self):
+        """With the addresses in its record, or in the table beside them."""
+        parameters = 'ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %one, i32 %other'
+        items = '!{i32 0, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write"}, ' \
+            '!{i32 1, !"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read"}, ' \
+            '!{i32 2, !"air.buffer_stride", !"air.location_index", i32 4, i32 1}, !{i32 3, !"air.buffer_stride", !"air.location_index", i32 1, i32 1}'
+        body = '''%a = load i32, ptr addrspace(1) %in
+%b = insertelement <3 x i32> undef, i32 %a, i32 0
+%c = insertelement <3 x i32> %b, i32 %one, i32 1
+%d = insertelement <3 x i32> %c, i32 %other, i32 2
+store <3 x i32> %d, ptr addrspace(1) %out
+'''
+        source = f'define void @test({parameters}) {{\n{body}ret void\n}}\n!air.kernel = !{{!0}}\n!0 = !{{ptr @test, !{{}}, !{{{items}}}}}\n'
+        out, given = lab.Buffer(bytes(16)), lab.Buffer(struct.pack('<I', 77))
+        for apart in (False, True):
+            nir, compiled = lab.compile(air.assemble(source), lab.COMPUTE, takes_commands=apart)
+            self.assertEqual(1 << 4 | 1 << 1, compiled.arguments.strides)
+            table = lab.Buffer(struct.pack('<10Q', 0, 0, out.address, 20, 0, 0, 0, 0, given.address, 44))
+            grid = lab.Buffer(struct.pack('<17I4I', *(1,) * 17, 0, 0, 0, 0))
+            arguments = lab.record(compiled, lab.Heap(), {1: out.address, 4: given.address}, strides={1: 20, 4: 44})
+            lab.dispatch(nir, compiled, arguments, (1, 1, 1), (1, 1, 1), more=(grid.address, table.address) if apart else ())
+            self.assertEqual((77, 44, 20), struct.unpack_from('<3I', out.bytes()))
+            lab.c.memset(out.address, 0, 16)
 
 
 VERTEX = '''define <{ <4 x float>, i32 }> @corners(i32 %id, i32 %instance, i32 %first, i32 %base, ptr addrspace(2) %places, ptr addrspace(1) %seen) {

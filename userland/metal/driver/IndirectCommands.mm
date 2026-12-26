@@ -26,7 +26,8 @@
         ? shader::DispatchCommand::layout(uint32_t(count), inheritsBuffers, uint32_t(descriptor.maxKernelBufferBindCount),
                                           uint32_t(descriptor.maxKernelThreadgroupMemoryBindCount))
         : shader::DrawCommand::layout(uint32_t(count), descriptor.inheritPipelineState, inheritsBuffers,
-                                      uint32_t(descriptor.maxVertexBufferBindCount), uint32_t(descriptor.maxFragmentBufferBindCount));
+                                      uint32_t(descriptor.maxVertexBufferBindCount), uint32_t(descriptor.maxFragmentBufferBindCount),
+                                      descriptor.supportDynamicAttributeStride);
     // Private ones are the client's CPU's no more, but still this driver's.
     const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
     AdrenoBuffer *buffer = [[AdrenoBuffer alloc] initWithDevice:device
@@ -159,8 +160,13 @@
     adreno::setPipeline(_commands->_layout, _packets, nullptr);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
-    if (index >= _commands->_layout.vertexBuffers) return [self refuse:_cmd];
-    adreno::setVertexBuffer(_packets, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0);
+    [self setVertexBuffer:buffer offset:offset attributeStride:MTLAttributeStrideStatic atIndex:index];
+}
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
+    static_assert(MTLAttributeStrideStatic == shader::DrawCommand::pipelineStride);
+    const shader::Commands &layout = _commands->_layout;
+    if (index >= layout.vertexBuffers || (stride != MTLAttributeStrideStatic && layout.strides == layout.draw)) return [self refuse:_cmd];
+    adreno::setVertexBuffer(layout, _packets, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0, stride);
 }
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.fragmentBuffers) return [self refuse:_cmd];
@@ -201,8 +207,6 @@
     adreno::setDraw(_commands->_layout, _packets, draw);
 }
 
-// Its stride is the pipeline's or the encoder's.
-REFUSED(setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
 REFUSED(drawPatches:(NSUInteger)controlPoints patchStart:(NSUInteger)start patchCount:(NSUInteger)count
         patchIndexBuffer:(id<MTLBuffer>)indices patchIndexBufferOffset:(NSUInteger)indexOffset
            instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)base
@@ -265,8 +269,11 @@ REFUSED(setMeshBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(N
     adreno::setPipeline(*_command, *pipeline->_forCommands);
 }
 - (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    [self setKernelBuffer:buffer offset:offset attributeStride:MTLAttributeStrideStatic atIndex:index];
+}
+- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.kernelBuffers) return [self refuse:_cmd];
-    adreno::setBuffer(_command, _commands->_layout.kernelTable, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0);
+    adreno::setBuffer(_command, _commands->_layout.kernelTable, uint32_t(index), buffer ? buffer.gpuAddress + offset : 0, uint32_t(stride));
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
     if (index >= _commands->_layout.threadgroupBuffers) return [self refuse:_cmd];
@@ -284,6 +291,5 @@ REFUSED(setMeshBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(N
 }
 
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
-REFUSED(setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
 
 @end

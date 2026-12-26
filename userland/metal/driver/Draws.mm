@@ -366,6 +366,9 @@ void Draws::drawPatchesIndirect(const adreno::Memory &indices, uint64_t argument
 void Draws::expectPipelines(AdrenoIndirectCommands *commands) {
     _part.usedColors = 0xff;
     if (!commands->_layout.work) {                     // any of the encoder's buffers may be theirs
+        // A pipeline's own stride stays until another pipeline's or a command's.
+        if (disputedStrides(_recording.device))
+            return _recording.fail(@"commands with the encoder's vertex buffers, whose strides only some of the pipelines a shader may choose have");
         static constexpr StageInterface any = {{.buffers = 0x7fffffff, .writtenBuffers = 0x7fffffff, .buffersApart = 1}};
         VertexBuffers bound = {.dynamicStrides = ~0u};
         for (unsigned i = 0; i < 31; i++) if (_vertex->buffer(i).start) bound.used |= 1u << i;

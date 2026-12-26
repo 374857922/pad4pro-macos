@@ -44,6 +44,23 @@
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     _dispatches->setBuffer((AdrenoBuffer *)buffer, offset, index);
 }
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
+    _dispatches->setBuffer((AdrenoBuffer *)buffer, offset, index);
+    _dispatches->arguments.setStride(stride, index);
+}
+- (void)setBufferOffset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
+    _dispatches->arguments.setBufferOffset(offset, index);
+    _dispatches->arguments.setStride(stride, index);
+}
+- (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger[])offsets
+    attributeStrides:(const NSUInteger[])strides withRange:(NSRange)range {
+    for (NSUInteger i = 0; i < range.length; i++)
+        [self setBuffer:buffers[i] offset:offsets[i] attributeStride:strides[i] atIndex:range.location + i];
+}
+- (void)setBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
+    [self setBytes:bytes length:length atIndex:index];
+    _dispatches->arguments.setStride(stride, index);
+}
 - (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index { _dispatches->arguments.setBufferOffset(offset, index); }
 - (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger[])offsets withRange:(NSRange)range {
     for (NSUInteger i = 0; i < range.length; i++) [self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location + i];
@@ -171,13 +188,6 @@
 
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
-
-// The stride of a stage-in buffer is compiled into the function.
-REFUSED(setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
-REFUSED(setBufferOffset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
-REFUSED(setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger[])offsets
-  attributeStrides:(const NSUInteger[])strides withRange:(NSRange)range)
-REFUSED(setBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index)
 
 // Dispatches that run while, or if, a value in memory says so.
 REFUSED(encodeStartWhile:(id<MTLBuffer>)buffer offset:(NSUInteger)offset comparison:(NSUInteger)comparison referenceValue:(uint32_t)value)

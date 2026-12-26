@@ -108,7 +108,9 @@ void Translator::assignArguments() {
     privateResources = keepsPrivateResources(module);
     auto &a = stage.arguments;
     for (auto &input : entry.inputs) {
-        if (input.argument->use_empty() || !isResource(input.kind())) continue;
+        if (input.argument->use_empty()) continue;
+        if (input.kind() == "buffer_stride") a.strides |= 1u << input.location();
+        if (!isResource(input.kind())) continue;
         stage.ordered |= input.has("raster_order_group");
         const bool written = input.has("write") || input.has("read_write");
         const unsigned first = input.location(), end = first + input.count();
@@ -229,7 +231,6 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     auto &a = stage.arguments;
     const uint32_t offset = recordOffset(input, index);
     const bool isTexture = input.kind() == "texture", isSampler = input.kind() == "sampler";
-    const bool isBuffer = !isTexture && !isSampler && t->getPointerAddressSpace() != Threadgroup;
     if (t->getPointerAddressSpace() == Private) {      // an array, whose elements may be chosen while the function runs
         auto *type = glsl_array_type(glsl_uint64_t_type(), input.count(), 8);
         const Table table{offset, isTexture ? index : 0, !isTexture && !isSampler};
@@ -250,8 +251,13 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
     }
     if (isSampler) return {nir_u2u64(&b, recordWords(offset, 1))};
     if (t->getPointerAddressSpace() == Threadgroup) return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
-    nir_def *apart = isBuffer && a.buffersApart ? nir_pack_64_2x32(&b, pushConstant(&b, shader::bufferTableOffset(entry.stage), 2)) : nullptr;
-    return {nir_pack_64_2x32(&b, apart ? loadArguments(&b, apart, offset, 2) : recordWords(offset, 2))};
+    return {nir_pack_64_2x32(&b, bufferWords(offset, 2))};
+}
+
+// At OFFSET of where the buffers are.
+nir_def *Translator::bufferWords(uint32_t offset, unsigned words) {
+    if (!stage.arguments.buffersApart) return recordWords(offset, words);
+    return loadPushed(&b, shader::bufferTableOffset(entry.stage), offset, words);
 }
 
 const Translator::Table *Translator::tableOf(nir_deref_instr *place) {
@@ -551,6 +557,7 @@ Value Translator::argument(const Input &input) {
         }
         return {shaderInput(VARYING_SLOT_VAR0 + *slot, t, &input)};
     }
+    if (kind == "buffer_stride") return {fit(bufferWords(stage.arguments.strideOffset(input.location()), 1), t)};
     if (kind == "payload") {
         if (!payload) throw Refusal("The mesh function takes a payload, and the pipeline has no object function");
         return {payload};

@@ -306,7 +306,6 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     const auto takesTextures = [](const shader::Arguments &a) { return a.textures[0] || a.textures[1] || uint16_t(a.samplers); };
     if (!_takesCommands) return @"without supportIndirectCommandBuffers, or of patches";
     if (takesTextures(_vertex.arguments) || takesTextures(_fragment.arguments)) return @"with textures or samplers outside argument buffers";
-    if (_vertexBuffers.dynamicStrides) return @"that leaves a stride to the encoder";
     if (_mapsColors) return @"whose colours the encoder maps";
     if (_ordered) return @"whose fragments wait for others or read the attachments";
     if (_fragment.arguments.readsPositions) return @"whose fragments ask for the sample positions of the pass";
@@ -319,7 +318,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         .pipeline = _pipeline,
         .vertexRecord = records[0],
         .fragmentRecord = records[1],
-        .strides = {_vertexBuffers.strides, size_t(std::bit_width(_vertexBuffers.used))},
+        .strides = _vertexBuffers.strides,
+        .ownStrides = _vertexBuffers.used & ~_vertexBuffers.dynamicStrides,
         .onlyStencil = has(_descriptor.stencilAttachmentPixelFormat) && !has(_descriptor.depthAttachmentPixelFormat),
     };
     if (!adreno::makeRenderPipeline(_device->_gpu, chosen, &_chosen)) return false;
@@ -345,6 +345,16 @@ AdrenoRenderPipeline *knownPipeline(AdrenoDevice *device, NSUInteger samples) {
     for (AdrenoRenderPipeline *one in known)
         if (one->_device == device && one->_descriptor.rasterSampleCount == samples) return one;
     return nil;
+}
+uint32_t disputedStrides(AdrenoDevice *device) {
+    std::lock_guard lock(knownLock);
+    uint32_t own = 0, open = 0;
+    for (AdrenoRenderPipeline *one in known) {
+        if (one->_device != device) continue;
+        open |= one->_vertexBuffers.dynamicStrides;
+        own |= one->_vertexBuffers.used & ~one->_vertexBuffers.dynamicStrides;
+    }
+    return own & open;
 }
 
 - (bool)makePipelineWithVertex:(const shader::CompiledStage &)vertex fragment:(const shader::CompiledStage *)fragment {

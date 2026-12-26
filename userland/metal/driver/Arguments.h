@@ -50,7 +50,10 @@ public:
         _buffers[index].offset = offset;
         _version++;
     }
-    void setStride(NSUInteger stride, NSUInteger index) { _buffers[index].stride = uint32_t(stride); }
+    void setStride(NSUInteger stride, NSUInteger index) {
+        _buffers[index].stride = uint32_t(stride);
+        _version++;
+    }
     void setTexture(AdrenoTexture *_Nullable texture, NSUInteger index) { setTexture(texture ? texture->_slot : 0, texture, index); }
     void setTextureID(MTLResourceID texture, NSUInteger index) {
         setTexture(uint32_t(texture._impl), nil, index);
@@ -97,6 +100,7 @@ public:
                 start += (kernel->threadgroupBytes[i] + 15) & ~15u;
             });
         }
+        if (!arguments.buffersApart) forEachBit(arguments.strides, [&](unsigned i) { *word++ = _buffers[i].stride; });
         forEachBit(arguments.codedTextures, [&](unsigned i) {
             memcpy(word, _textures[i].texture->_codes.get(), sizeof(shader::TextureCodes));
             word += sizeof(shader::TextureCodes) / sizeof *word;
@@ -110,10 +114,10 @@ public:
     uint64_t writeBuffers(Upkeep &upkeep, const shader::Arguments &arguments) const {
         const uint32_t count = std::bit_width(arguments.buffers);
         if (!count) return 0;
-        struct Entry { uint64_t address, unused; };
+        struct Entry { uint64_t address, stride; };
         static_assert(sizeof(Entry) == shader::bufferTableStride);
         const Slice table = upkeep.allocate(count * sizeof(Entry));
-        for (uint32_t i = 0; i < count; i++) static_cast<Entry *>(table.contents)[i] = {_buffers[i].address(), 0};
+        for (uint32_t i = 0; i < count; i++) static_cast<Entry *>(table.contents)[i] = {_buffers[i].address(), _buffers[i].stride};
         return table.address;
     }
 

@@ -111,6 +111,7 @@ public:
     nir_def *heapSlot(const llvm::Value *resource) { return nir_unpack_64_2x32_split_x(&b, def(resource)); }
     nir_def *writableSlot(const llvm::Value *texture, nir_def *level = nullptr);         // null: the first
     nir_def *recordWords(uint32_t offset, unsigned words) { return loadRecord(&b, entry.stage, offset, words); }
+    nir_def *bufferWords(uint32_t offset, unsigned words);
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes

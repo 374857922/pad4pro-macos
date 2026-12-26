@@ -66,6 +66,8 @@ struct MeshFunction {
 @end
 // One of those pipelines whose ID a shader may know to choose them by.
 AdrenoRenderPipeline *_Nullable knownPipeline(AdrenoDevice *device, NSUInteger samples);
+// The vertex buffers whose stride one of them has and another leaves open.
+uint32_t disputedStrides(AdrenoDevice *device);
 
 @interface AdrenoComputePipeline : _MTLComputePipelineState {
 @public

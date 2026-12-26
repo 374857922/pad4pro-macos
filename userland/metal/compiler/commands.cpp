@@ -29,14 +29,10 @@ struct Place {
     }
     nir_def *partAt(uint32_t offset) const { return nir_iadd(b, command, nir_u2u64(b, header(offset))); }      // which the header has at OFFSET
     void writeDraw(std::span<nir_def *const> words) const { shader::storeWords(b, partAt(offsetof(Commands, draw)), words); }
-    nir_def *hasPipeline() const { return nir_ine(b, header(offsetof(Commands, work)), header(offsetof(Commands, draw))); }
+    nir_def *hasPipeline() const { return nir_ine(b, header(offsetof(Commands, work)), header(offsetof(Commands, strides))); }
 };
 
 nir_def *word(const Call &c, unsigned i) { return nir_u2u32(c.b(), c.def(i)); }
-
-void refuseStride(const Call &c, unsigned i) {
-    if (c.constant(i) != ~uint64_t(0)) c.refuse("with a stride is not supported");
-}
 
 }  // namespace
 
@@ -49,6 +45,8 @@ Value resetDraw(const Call &c) {
     std::ranges::fill(words, nir_imm_int(at.b, shader::nothing));
     at.writeDraw(words);
     c.t.when(at.hasPipeline(), [&] { at.fill(at.partAt(offsetof(Commands, work)), RenderPipeline::none, 1); });
+    nir_def *strides = at.header(offsetof(Commands, strides)), *size = nir_isub(at.b, at.header(offsetof(Commands, draw)), strides);
+    c.t.repeat(nir_ushr_imm(at.b, size, 2), [&](nir_def *n) { at.fill(at.element(strides, n, 4), shader::nothing, 1); });
     return {};
 }
 
@@ -67,29 +65,41 @@ Value setDrawPipeline(const Call &c) {
 
 // (commands, index, address, stride, buffer index). The stride is for a pipeline that leaves it open.
 Value setCommandVertexBuffer(const Call &c) {
-    refuseStride(c, 3);
     const Place at(c);
     auto *b = c.b();
     nir_def *index = word(c, 4), *address = c.def(2), *known = nir_ult(b, index, at.header(offsetof(Commands, vertexBuffers)));
+    nir_def *strides = at.header(offsetof(Commands, strides)), *setsStrides = nir_ine(b, strides, at.header(offsetof(Commands, draw)));
     c.t.when(known, [&] {
         nir_def *size = nir_bcsel(b, nir_ieq_imm(b, address, 0), nir_imm_int(b, 0), nir_imm_int(b, -1));
         nir_def *words = nir_vec3(b, nir_unpack_64_2x32_split_x(b, address), nir_unpack_64_2x32_split_y(b, address), size);
         nir_store_global(b, words, at.element(nir_imm_int(b, DrawCommand::vertexTable), index, shader::bufferTableStride), .align_mul = 8);
     });
+    c.t.when(nir_iand(b, known, setsStrides), [&] {
+        nir_def *given = nir_ine_imm(b, c.def(3), DrawCommand::pipelineStride), *none = nir_imm_int(b, shader::nothing);
+        nir_def *at4 = nir_iadd_imm(b, nir_ishl_imm(b, index, 2), DrawCommand::strideRegister(0));
+        nir_def *parity = nir_ishl_imm(b, nir_iand_imm(b, nir_bit_count(b, at4), 1), 27);
+        nir_def *packet = nir_ixor(b, nir_ior(b, nir_ishl_imm(b, at4, 8), parity), nir_imm_int(b, shader::registerPacket(0, 1)));
+        at.store(at.element(strides, index, 8), {nir_bcsel(b, given, packet, none), nir_bcsel(b, given, word(c, 3), none)});
+    });
     return {};
 }
 
-static Value setTableBuffer(const Call &c, unsigned number, uint32_t tableOffset, uint32_t countOffset) {
+// STRIDE is null for a table that has none.
+static Value setTableBuffer(const Call &c, unsigned number, uint32_t tableOffset, uint32_t countOffset, nir_def *stride) {
     const Place at(c);
     auto *b = c.b();
     nir_def *index = word(c, number), *table = at.header(tableOffset), *known = nir_ult(b, index, at.header(countOffset));
     c.t.when(known, [&] {
-        nir_store_global(b, nir_unpack_64_2x32(b, c.def(2)), at.element(table, index, shader::bufferTableStride), .align_mul = 8);
+        nir_def *words = nir_unpack_64_2x32(b, c.def(2));
+        if (stride) words = nir_vec3(b, nir_channel(b, words, 0), nir_channel(b, words, 1), stride);
+        nir_store_global(b, words, at.element(table, index, shader::bufferTableStride), .align_mul = 8);
     });
     return {};
 }
 // (commands, index, address, buffer index)
-Value setCommandFragmentBuffer(const Call &c) { return setTableBuffer(c, 3, offsetof(Commands, fragmentTable), offsetof(Commands, fragmentBuffers)); }
+Value setCommandFragmentBuffer(const Call &c) {
+    return setTableBuffer(c, 3, offsetof(Commands, fragmentTable), offsetof(Commands, fragmentBuffers), nullptr);
+}
 
 // (commands, index, type, first vertex, count, instances, base instance)
 Value drawFromCommand(const Call &c) {
@@ -150,8 +160,7 @@ Value setCommandPipeline(const Call &c) {
 
 // (commands, index, address, stride, buffer index)
 Value setCommandKernelBuffer(const Call &c) {
-    refuseStride(c, 3);
-    return setTableBuffer(c, 4, offsetof(Commands, kernelTable), offsetof(Commands, kernelBuffers));
+    return setTableBuffer(c, 4, offsetof(Commands, kernelTable), offsetof(Commands, kernelBuffers), word(c, 3));
 }
 
 // (commands, index, length, buffer index)

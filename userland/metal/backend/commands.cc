@@ -21,7 +21,7 @@ static void clearBuffers(const Commands &commands, uint32_t *command, uint64_t a
     writeAddress(command + 3, address + DrawCommand::vertexTable);
     for (uint32_t n = 0; n < commands.vertexBuffers; n++) {
         command[5 + 4 * n] = DrawCommand::vertexPacket(n);
-        setVertexBuffer(command, n, 0);
+        setVertexBuffer(commands, command, n, 0, DrawCommand::pipelineStride);
     }
     if (!commands.fragmentBuffers) return;
     uint32_t *table = command + commands.fragmentTable / 4;
@@ -49,7 +49,7 @@ void clear(const Commands &commands, void *contents, uint64_t address) {
 void clearWork(const Commands &commands, uint32_t *words) {
     std::fill_n(words, commands.workWords, shader::nothing);
     if (!commands.grid) {
-        if (commands.draw != commands.work) words[0] = RenderPipeline::none;
+        if (commands.strides != commands.work) words[0] = RenderPipeline::none;
         return;
     }
     const uint32_t rest = (offsetof(DispatchCommand, rest) - commands.work) / 4, left = commands.stride / 4 - offsetof(DispatchCommand, grid) / 4 - 1;
@@ -59,15 +59,21 @@ void clearWork(const Commands &commands, uint32_t *words) {
 
 void reset(const Commands &commands, void *command) { clearWork(commands, wordsAt(command, commands.work)); }
 
-void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address) {
-    writeAddress(wordsAt(command, table + index * shader::bufferTableStride), address);
+void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address, uint32_t third) {
+    uint32_t *words = wordsAt(command, table + index * shader::bufferTableStride);
+    writeAddress(words, address);
+    words[2] = third;
 }
 
 // ---- draws
 
-void setVertexBuffer(void *command, uint32_t index, uint64_t address) {
-    setBuffer(command, DrawCommand::vertexTable, index, address);
-    wordsAt(command, DrawCommand::vertexTable + index * shader::bufferTableStride)[2] = address ? ~0u : 0;       // its size
+void setVertexBuffer(const Commands &commands, void *command, uint32_t index, uint64_t address, uint64_t stride) {
+    setBuffer(command, DrawCommand::vertexTable, index, address, address ? ~0u : 0);           // its size
+    if (commands.strides == commands.draw) return;
+    const bool given = stride != DrawCommand::pipelineStride;
+    uint32_t *words = wordsAt(command, commands.strides) + 2 * index;
+    words[0] = given ? shader::registerPacket(DrawCommand::strideRegister(index), 1) : shader::nothing;
+    words[1] = given ? uint32_t(stride) : shader::nothing;
 }
 
 void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {

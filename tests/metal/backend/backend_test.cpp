@@ -511,8 +511,13 @@ static std::vector<DrawSeen> drawsOf(const fake::Job &job, uint32_t passes = CP_
 static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const Picture target = picture(1024, 1024);
     VkPipeline pipeline = graphics("fragment0");
-    const shader::Commands commandsOf = shader::DrawCommand::layout(6, true, false, 3, 2), inheriting = shader::DrawCommand::layout(6, true, true, 3, 2);
-    CHECK(commandsOf.stride == 192 && inheriting.stride == 88 && !inheriting.work);
+    const auto layoutWith = [](bool inheritsBuffers, bool setsStrides) {
+        return shader::DrawCommand::layout(6, true, inheritsBuffers, 3, 2, setsStrides);
+    };
+    const shader::Commands commandsOf = layoutWith(false, false), withStrides = layoutWith(false, true), inheriting = layoutWith(true, true);
+    CHECK(commandsOf.stride == 192 && withStrides.stride == 216 && inheriting.stride == 88 && !inheriting.work);
+    const VkDeviceSize strides[] = {12, 16, 28};
+    const auto strideOf = [](uint32_t command, uint32_t n) { return n == 1 ? shader::DrawCommand::pipelineStride : 4 * (command + n); };
     const Allocation memory = allocation(8192, Storage::Shared, 256), vertices = allocation(4096);
     const Allocation scratch = allocation(rangeScratchBytes), range = allocation(8);
 
@@ -522,7 +527,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         VkCommandBuffer buffer = commands();
         beginPass(buffer, target, {{0, 0}, {1024, 1024}});
         const Memory bound[] = {{vertices.address + 256, 3840}, {vertices.address + 512, 3584}, {vertices.address + 768, 3328}};
-        bindVertexBuffers(buffer, 0, bound, nullptr);
+        bindVertexBuffers(buffer, 0, bound, strides);
         draw(buffer, pipeline, {1024, 1024}, 1);
         body(buffer);
         draw(buffer, pipeline, {1024, 1024}, 1);
@@ -549,7 +554,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         for (uint32_t i = 0; i < 4; i++) {
             void *command = static_cast<char *>(memory.contents) + sizeof layout + (i + 1) * layout.stride;
             if (layout.vertexBuffers) {
-                for (uint32_t n = 0; n < 3; n++) setVertexBuffer(command, n, vertices.address + 256 * (n + 1));
+                for (uint32_t n = 0; n < 3; n++) setVertexBuffer(layout, command, n, vertices.address + 256 * (n + 1), strideOf(i + 1, n));
                 setBuffer(command, layout.fragmentTable, 1, 0x123456789a00);
             }
             setDraw(layout, command, wanted[i]);
@@ -560,7 +565,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const auto alike = [&](DrawSeen a, DrawSeen b, bool indexed, uint32_t type) {
         std::vector<uint32_t> own = {REG_A8XX_PC_RESTART_INDEX, REG_A8XX_SP_UPDATE_CNTL};
         for (uint32_t i = 4; i < 10; i++) own.push_back(REG_A8XX_SP_SHARED_CONSTANT_GFX(i));
-        for (uint32_t i = 0; i < 3; i++) own.push_back(REG_A6XX_VFD_VERTEX_BUFFER_SIZE(i));
+        for (uint32_t i = 0; i < 3; i++) own.insert(own.end(), {REG_A6XX_VFD_VERTEX_BUFFER_SIZE(i), REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(i)});
         for (uint32_t at : own) {
             a.registers.erase(at);
             b.registers.erase(at);
@@ -574,7 +579,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
             if (a.packet[i] != b.packet[i]) fprintf(stderr, "draw of type %u: word %zu is %#x, not %#x\n", type, i, b.packet[i], a.packet[i]);
         return a == b;
     };
-    for (const auto &layout : {commandsOf, inheriting}) {
+    for (const auto &layout : {commandsOf, withStrides, inheriting}) {
         fill(layout);
         const uint32_t ranges[][2] = {{0, 6}, {1, 4}, {3, 2}, {1, 0}};
         for (const auto &some : ranges) {
@@ -600,6 +605,10 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
                 CHECK(((seen[i].packet[0] & CP_DRAW_INDX_OFFSET_0_PRIM_TYPE__MASK) == std::array{DI_PT_POINTLIST, DI_PT_LINELIST, DI_PT_LINESTRIP, DI_PT_TRILIST, DI_PT_TRISTRIP}[one.type]));
                 CHECK(registers[REG_A8XX_PC_CNTL] == (one.indexBytes && (one.type == 2 || one.type == 4)) && registers[REG_A8XX_PC_CNTL] == registers[REG_A8XX_VPC_PC_CNTL]);
                 CHECK(!one.indexBytes || registers[REG_A8XX_PC_RESTART_INDEX] == (one.indexBytes == 2 ? 0xffff : ~0u));
+                for (uint32_t n = 0; n < 3; n++) {
+                    const bool own = layout.strides != layout.draw && n != 1;
+                    CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == (own ? strideOf(uint32_t(draw), n) : strides[n]));
+                }
                 if (!layout.vertexBuffers) continue;
                 const uint64_t command = memory.address + sizeof layout + draw * layout.stride;
                 CHECK(constant(4) == command + layout.fragmentTable && constant(6) == command + shader::DrawCommand::vertexTable);
@@ -633,11 +642,14 @@ static void commandsBringPipelines(Queue *queue) {
     static_assert(TU_DYNAMIC_STATE_PATCH_CONTROL_POINTS == TU_DYNAMIC_STATE_COUNT - 2);
     static_assert(TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE == TU_DYNAMIC_STATE_COUNT - 1);
     for (VkPipeline each : pipelines) CHECK(tu_pipeline_from_handle(each)->set_state_mask >> TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE & 1);
-    const uint32_t record[] = {1, 2, 3, 4, 5}, strides[] = {12, 0, 20};
+    const uint32_t record[] = {1, 2, 3, 4, 5}, strides[2][3] = {{12, 99, 20}, {12, 16, 20}};            // of the first pipeline the second is open
     Allocation chosen[2];
-    for (int i = 0; i < 2; i++) CHECK(makeRenderPipeline(device, {pipelines[i], i ? record : std::span<const uint32_t>(), record, strides, false}, &chosen[i]));
+    for (int i = 0; i < 2; i++) {
+        const std::span<const uint32_t> vertexRecord = i ? record : std::span<const uint32_t>();
+        CHECK(makeRenderPipeline(device, {pipelines[i], vertexRecord, record, strides[i], i ? 7u : 5u, false}, &chosen[i]));
+    }
 
-    const shader::Commands layout = shader::DrawCommand::layout(6, false, true, 0, 0);
+    const shader::Commands layout = shader::DrawCommand::layout(6, false, true, 0, 0, false);
     CHECK(layout.stride == 120 && !layout.work && layout.draw == 32 && layout.workWords == 28);
     const Allocation memory = allocation(4096, Storage::Shared, 256);
     clear(layout, memory.contents, memory.address);
@@ -678,7 +690,7 @@ static void commandsBringPipelines(Queue *queue) {
                 const auto constant = [&](uint32_t n) { return registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n)] | uint64_t(registers[REG_A8XX_SP_SHARED_CONSTANT_GFX(n + 1)]) << 32; };
                 const auto is = [&](uint64_t address, uint32_t words) { return !memcmp(fake::find(address)->memory + (address - fake::find(address)->iova), record, 4 * words); };
                 CHECK(is(constant(0), order[at - 1] ? 5 : 0) && is(constant(2), 5));
-                for (uint32_t n = 0; n < 3; n++) CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == strides[n]);
+                for (uint32_t n = 0; n < 3; n++) CHECK(registers[REG_A6XX_VFD_VERTEX_BUFFER_STRIDE(n)] == strides[1][n]);
             }
             for (auto *of : {&registers, &others}) {
                 of->erase(REG_A8XX_SP_UPDATE_CNTL);

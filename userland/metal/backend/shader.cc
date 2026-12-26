@@ -148,7 +148,7 @@ bool makeRenderPipeline(Device *d, const ChosenPipeline &chosen, Allocation *mem
         pass.states.push_back(pipeline->prim_order.state_gmem);
         u_foreach_bit (i, pipeline->set_state_mask) pass.states.push_back(pipeline->dynamic_state[i]);
         for (const tu_draw_state &state : pass.states) words += state.size;
-        words += more + 2 * chosen.strides.size();
+        words += more + 2 * std::popcount(chosen.ownStrides);
     }
     const auto rounded = [](size_t count) { return align(count, 4); };
     const uint32_t data = rounded(chosen.vertexRecord.size()) + rounded(chosen.fragmentRecord.size()) + rounded(sizeof vertexNumbers / 4) +
@@ -180,7 +180,7 @@ bool makeRenderPipeline(Device *d, const ChosenPipeline &chosen, Allocation *mem
         if (pass.passes != CP_SET_DRAW_STATE__0_BINNING)
             loadUniforms(&cs, CP_LOAD_STATE6_FRAG, SB6_FS_SHADER, fragment->const_state.fdm_ubo, fragmentUniforms);
         TU_CALLX(state(d).tu, emitDepthMode)(&cs, depthMode(fragment, samples.alpha_to_coverage_enable, chosen.onlyStencil));
-        for (size_t i = 0; i < chosen.strides.size(); i++) tu_cs_emit_regs(&cs, A6XX_VFD_VERTEX_BUFFER_STRIDE(i, chosen.strides[i]));
+        u_foreach_bit (i, chosen.ownStrides) tu_cs_emit_regs(&cs, A6XX_VFD_VERTEX_BUFFER_STRIDE(i, chosen.strides[i]));
         static_assert(!shader::recordAddressOffset(shader::Stage::Vertex) && shader::recordAddressOffset(shader::Stage::Fragment) == sizeof *records);
         tu_cs_emit(&cs, shader::registerPacket(shader::SP_SHARED_CONSTANT_GFX, 2 * std::size(records)));
         for (uint64_t record : records) tu_cs_emit_qw(&cs, record);

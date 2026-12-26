@@ -394,9 +394,12 @@ kernel void run(device Lane *out [[buffer(0)]], uint at [[thread_position_in_gri
     }
 }
 
-CASE("compute.stage-input") {
-    // A kernel that takes its input through a stage-in descriptor, over a part of the grid.
-    id<MTLLibrary> functions = library(@R"metal(
+namespace {
+
+// A kernel that takes two numbers for its column and one for its row from two buffers with these strides, and writes them out.
+id<MTLComputePipelineState> stageInputPipeline(NSUInteger acrossStride, NSUInteger downStride) {
+    MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+    descriptor.computeFunction = function(library(@R"metal(
 struct In {
     float2 across [[attribute(0)]];
     uint down [[attribute(1)]];
@@ -404,22 +407,29 @@ struct In {
 kernel void run(In in [[stage_in]], device float4 *out [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
     out[at.y * 8 + at.x] = float4(in.across, in.down, 1);
 }
-)metal");
-    MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
-    descriptor.computeFunction = function(functions, @"run");
+)metal"), @"run");
+    descriptor.supportIndirectCommandBuffers = YES;
     MTLStageInputOutputDescriptor *input = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];
     input.attributes[0].format = MTLAttributeFormatUShort2Normalized;
     input.attributes[1].format = MTLAttributeFormatUChar;
     input.attributes[1].bufferIndex = 1;
-    input.layouts[0].stride = 4;
+    input.layouts[0].stride = acrossStride;
     input.layouts[0].stepFunction = MTLStepFunctionThreadPositionInGridX;
-    input.layouts[1].stride = 1;
+    input.layouts[1].stride = downStride;
     input.layouts[1].stepFunction = MTLStepFunctionThreadPositionInGridY;
     descriptor.stageInputDescriptor = input;
     NSError *error;
     id<MTLComputePipelineState> state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
                                                                                 error:&error];
     require(state, @"no pipeline: %@", error.localizedDescription);
+    return state;
+}
+
+}  // namespace
+
+CASE("compute.stage-input") {
+    // A kernel that takes its input through a stage-in descriptor, over a part of the grid.
+    id<MTLComputePipelineState> state = stageInputPipeline(4, 1);
     std::vector<uint16_t> across;
     std::vector<uint8_t> down;
     for (uint16_t i = 0; i < 16; i++) across.push_back(uint16_t(i * 4000));
@@ -474,6 +484,55 @@ kernel void run(device uint *region [[buffer(0)]], constant uint *wanted [[buffe
         require(near(got, want, 1e-6f), @"thread (%zu, %zu) of the GPU's region %zu is given %@, not %@", i % 8, i % 64 / 8, i / 64,
                 text(got), text(want));
     }
+}
+
+CASE("compute.stage-input-strides") {
+    // The same with strides that come with the buffers, from the encoder and from a command.
+    id<MTLComputePipelineState> state = stageInputPipeline(MTLBufferLayoutStrideDynamic, MTLBufferLayoutStrideDynamic);
+    std::vector<uint16_t> across;
+    std::vector<uint8_t> down;
+    for (uint16_t i = 0; i < 64; i++) across.push_back(uint16_t(i * 1000));
+    for (uint8_t i = 0; i < 64; i++) down.push_back(uint8_t(i * 3));
+    id<MTLBuffer> first = buffer(across), second = buffer(down);
+    const auto check = [&](id<MTLBuffer> out, size_t acrossStride, size_t downStride, NSString *what) {
+        for (size_t i = 0; i < 64; i++) {
+            const size_t x = i % 8 * acrossStride / 2;
+            const Color got = contents<Color>(out)[i], want = {across[x] / 65535.f, across[x + 1] / 65535.f, float(down[i / 8 * downStride]), 1};
+            require(near(got, want, 1e-6f), @"%@: thread (%zu, %zu) is given %@, not %@", what, i % 8, i / 8, text(got), text(want));
+        }
+    };
+    NSArray<id<MTLBuffer>> *outs = @[buffer(64 * 16), buffer(64 * 16), buffer(64 * 16)];
+    MTLIndirectCommandBufferDescriptor *descriptor = [MTLIndirectCommandBufferDescriptor new];
+    descriptor.commandTypes = MTLIndirectCommandTypeConcurrentDispatchThreads;
+    descriptor.inheritBuffers = descriptor.inheritPipelineState = NO;
+    descriptor.maxKernelBufferBindCount = 3;
+    descriptor.supportDynamicAttributeStride = YES;
+    id<MTLIndirectCommandBuffer> commands = [device newIndirectCommandBufferWithDescriptor:descriptor maxCommandCount:1 options:0];
+    id<MTLIndirectComputeCommand> command = [commands indirectComputeCommandAtIndex:0];
+    [command setComputePipelineState:state];
+    [command setKernelBuffer:first offset:0 attributeStride:12 atIndex:0];
+    [command setKernelBuffer:second offset:0 attributeStride:5 atIndex:1];
+    [command setKernelBuffer:outs[2] offset:0 atIndex:2];
+    [command setStageInRegion:MTLRegionMake2D(0, 0, 8, 8)];
+    [command concurrentDispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+    compute(^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setComputePipelineState:state];
+        [encoder setStageInRegion:MTLRegionMake2D(0, 0, 8, 8)];
+        [encoder setBuffer:first offset:0 attributeStride:4 atIndex:0];
+        [encoder setBuffer:second offset:0 attributeStride:7 atIndex:1];
+        [encoder setBuffer:outs[0] offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+        [encoder setBufferOffset:0 attributeStride:16 atIndex:0];
+        [encoder setBuffer:outs[1] offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+        [encoder useResource:first usage:MTLResourceUsageRead];
+        [encoder useResource:second usage:MTLResourceUsageRead];
+        [encoder useResource:outs[2] usage:MTLResourceUsageWrite];
+        [encoder executeCommandsInBuffer:commands withRange:NSMakeRange(0, 1)];
+    });
+    check(outs[0], 4, 7, @"strides 4 and 7");
+    check(outs[1], 16, 7, @"strides 16 and 7");
+    check(outs[2], 12, 5, @"a command's strides, 12 and 5");
 }
 
 CASE("compute.required-and-largest-threadgroups") {

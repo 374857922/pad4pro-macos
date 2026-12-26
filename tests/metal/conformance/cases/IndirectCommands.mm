@@ -20,8 +20,9 @@ id<MTLRenderPipelineState> tilePipeline() {
 }
 
 id<MTLIndirectCommandBuffer> commandBuffer(MTLIndirectCommandType types, NSUInteger count, bool inherits, MTLStorageMode storage,
-                                           bool inheritsBuffers = false) {
+                                           bool inheritsBuffers = false, bool strides = false) {
     MTLIndirectCommandBufferDescriptor *descriptor = [MTLIndirectCommandBufferDescriptor new];
+    descriptor.supportDynamicAttributeStride = strides;
     descriptor.commandTypes = types;
     descriptor.inheritPipelineState = inherits;
     descriptor.inheritBuffers = inheritsBuffers;
@@ -379,6 +380,94 @@ fragment float4 f(constant float4 &color [[buffer(1)]]) { return color; }
             if (tile == 14 || (tile >= 17 && tile < 20) || (which == 2 && x % 2)) return {9, 8, 7, 6};
             if (which == 3) return {float(tile * 3 - 1), float(tile - 1), 0, 0};
             return {float(which == 1 ? tile * 6 + 3 : tile * 3), float(tile), float(which + 1), 1};
+        });
+    }
+}
+
+CASE("indirect-commands.strides-of-their-buffers") {
+    // Each command fetches one of the values, at its instance times a stride: a command's own, or every fourth time that of its pipeline. The
+    // CPU writes the commands, and then a kernel does.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Commands { command_buffer list [[id(0)]]; array<render_pipeline_state, 2> pipelines [[id(1)]]; };
+kernel void run(device Commands &commands [[buffer(0)]], constant uint *tiles [[buffer(1)]], constant float *values [[buffer(2)]],
+                uint at [[thread_position_in_grid]]) {
+    render_command command(commands.list, at);
+    const bool fixed = at % 4 == 3;
+    command.set_render_pipeline_state(commands.pipelines[fixed]);
+    command.set_vertex_buffer(tiles + at, 0);
+    if (fixed) command.set_vertex_buffer(values, 1);
+    else command.set_vertex_buffer(values, 4 * (at % 5), 1);
+    command.draw_primitives(primitive_type::triangle_strip, 0, 4, 1, at);
+}
+struct Out {
+    float4 position [[position]];
+    float4 color [[flat]];
+};
+struct Fetched { float value [[attribute(0)]]; };
+vertex Out fetches(Fetched in [[stage_in]], uint id [[vertex_id]], constant uint &tile [[buffer(0)]]) {
+    float2 corner = float2(tile % 8, tile / 8) + float2(id == 1 || id == 3, id >= 2);
+    return {place(corner, 8), float4(in.value, tile, 0, 1)};
+}
+fragment float4 plain(Out in [[stage_in]]) { return in.color; }
+)metal");
+    const auto make = [&](NSUInteger stride) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.vertexFunction = function(functions, @"fetches");
+        descriptor.fragmentFunction = function(functions, @"plain");
+        descriptor.supportIndirectCommandBuffers = YES;
+        MTLVertexDescriptor *fetched = [MTLVertexDescriptor vertexDescriptor];
+        fetched.attributes[0].format = MTLVertexFormatFloat;
+        fetched.attributes[0].bufferIndex = 1;
+        fetched.layouts[1].stride = stride;
+        fetched.layouts[1].stepFunction = MTLVertexStepFunctionPerInstance;
+        descriptor.vertexDescriptor = fetched;     // which copies it
+        return pipeline(descriptor);
+    };
+    id<MTLRenderPipelineState> chosen[] = {make(MTLBufferLayoutStrideDynamic), make(28)};
+    std::vector<float> counted(64 * 7);
+    for (size_t i = 0; i < counted.size(); i++) counted[i] = float(i);
+    id<MTLBuffer> numbers = tileNumbers(), values = buffer(counted);
+    for (bool byShader : {false, true}) {
+        id<MTLIndirectCommandBuffer> commands = commandBuffer(MTLIndirectCommandTypeDraw, 64, false, MTLStorageModeShared, false, true);
+        id<MTLBuffer> table;
+        for (NSUInteger i = 0; i < 64 && !byShader; i++) {
+            id<MTLIndirectRenderCommand> command = [commands indirectRenderCommandAtIndex:i];
+            [command setRenderPipelineState:chosen[i % 4 == 3]];
+            [command setVertexBuffer:numbers offset:4 * i atIndex:0];
+            // The second replaces what the first said, whatever it was.
+            [command setVertexBuffer:values offset:0 attributeStride:100 atIndex:1];
+            if (i % 4 == 3) [command setVertexBuffer:values offset:0 atIndex:1];
+            else [command setVertexBuffer:values offset:0 attributeStride:4 * (i % 5) atIndex:1];
+            [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:i];
+        }
+        if (byShader) {
+            id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+            table = buffer(arguments.encodedLength);
+            [arguments setArgumentBuffer:table offset:0];
+            [arguments setIndirectCommandBuffer:commands atIndex:0];
+            [arguments setRenderPipelineStates:chosen withRange:NSMakeRange(1, 2)];
+        }
+        id<MTLTexture> image = target(64, 64);
+        submit(^(id<MTLCommandBuffer> work) {
+            if (table) {
+                id<MTLComputeCommandEncoder> encoding = [work computeCommandEncoder];
+                [encoding setComputePipelineState:kernel(functions)];
+                [encoding setBuffer:table offset:0 atIndex:0];
+                [encoding setBuffer:numbers offset:0 atIndex:1];
+                [encoding setBuffer:values offset:0 atIndex:2];
+                [encoding useResource:commands usage:MTLResourceUsageWrite];
+                [encoding dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                [encoding endEncoding];
+            }
+            id<MTLRenderCommandEncoder> encoder = [work renderCommandEncoderWithDescriptor:passTo(image)];
+            id<MTLResource> used[] = {numbers, values};
+            [encoder useResources:used count:2 usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+            [encoder executeCommandsInBuffer:commands withRange:NSMakeRange(0, 64)];
+            [encoder endEncoding];
+        });
+        expectPixels(image, byShader ? @"a kernel's commands" : @"the CPU's commands", ^Color(int x, int y) {
+            const int tile = y / 8 * 8 + x / 8;
+            return {float(tile * (tile % 4 == 3 ? 7 : tile % 5)), float(tile), 0, 1};
         });
     }
 }

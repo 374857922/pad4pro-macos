@@ -29,7 +29,7 @@ class SamplerState(c.Structure):
 class Arguments(c.Structure):
     _fields_ = [('buffers', c.c_uint32), ('writtenBuffers', c.c_uint32), ('textures', c.c_uint64 * 2), ('writtenTextures', c.c_uint64 * 2),
                 ('samplers', c.c_uint32), ('threadgroupBuffers', c.c_uint32), ('readsGrid', c.c_uint16), ('readsPositions', c.c_uint16), ('tessellated', c.c_uint32), ('codedTextures', c.c_uint64),
-                ('buffersApart', c.c_uint64)]
+                ('strides', c.c_uint32), ('buffersApart', c.c_uint32)]
 
 
 class CompiledStage(c.Structure):
@@ -170,7 +170,7 @@ def _bits(mask):
 
 
 def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b'',
-           positions=(0x88,) * 8):
+           positions=(0x88,) * 8, strides=None):
     """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid; factors and
     positions: TessellationFactors and SamplePositions. Returns it with the threadgroup memory a dispatch needs."""
     a, out, total = header.arguments, b'', header.threadgroupBytes
@@ -184,6 +184,8 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
     for i in _bits(a.threadgroupBuffers):
         out += total.to_bytes(4, 'little')
         total += ((threadgroup or {}).get(i, 0) + 15) & ~15
+    for i in _bits(0 if a.buffersApart else a.strides):
+        out += strides[i].to_bytes(4, 'little')
     for i in _bits(a.codedTextures):
         out += codes[i]
     if a.readsGrid:
