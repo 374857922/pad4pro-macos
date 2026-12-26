@@ -46,10 +46,15 @@ void clear(const Commands &commands, void *contents, uint64_t address) {
     }
 }
 
+static void offerPipeline(uint32_t *words, uint64_t address) {
+    words[0] = RenderPipeline::none;
+    writeAddress(words + 1, address);
+}
+
 void clearWork(const Commands &commands, uint32_t *words) {
     std::fill_n(words, commands.workWords, shader::nothing);
     if (!commands.grid) {
-        if (commands.strides != commands.work) words[0] = RenderPipeline::none;
+        if (commands.strides != commands.work) offerPipeline(words, 0);
         return;
     }
     const uint32_t rest = (offsetof(DispatchCommand, rest) - commands.work) / 4, left = commands.stride / 4 - offsetof(DispatchCommand, grid) / 4 - 1;
@@ -113,11 +118,10 @@ void setPatches(const Commands &commands, void *command, const CommandDraw &draw
     memcpy(wordsAt(command, commands.draw), &patches, sizeof patches);
 }
 
-void setPipeline(const Commands &commands, void *command, const RenderPipeline *pipeline) {
-    uint32_t *words = wordsAt(command, commands.work);
-    if (pipeline) memcpy(words, pipeline->bind, sizeof pipeline->bind);
-    else words[0] = RenderPipeline::none;
+void setPipeline(const Commands &commands, void *command, const RenderPipeline &pipeline) {
+    memcpy(wordsAt(command, commands.work), pipeline.bind, sizeof pipeline.bind);
 }
+void offerPipeline(const Commands &commands, void *command, uint64_t address) { offerPipeline(wordsAt(command, commands.work), address); }
 bool hasPipeline(const Commands &commands, const void *command) {
     return *wordsAt(const_cast<void *>(command), commands.work) != RenderPipeline::none;
 }

@@ -265,6 +265,7 @@ struct render_pipeline_state {};
 struct render_command {
     render_command(command_buffer, uint);
     void reset();
+    void copy_command(render_command);
     void set_render_pipeline_state(render_pipeline_state);
     template <class T> void set_vertex_buffer(T *, uint);
     template <class T> void set_vertex_buffer(T *, ulong, uint);
@@ -278,6 +279,7 @@ struct compute_pipeline_state {};
 struct compute_command {
     compute_command(command_buffer, uint);
     void reset();
+    void copy_command(compute_command);
     void set_compute_pipeline_state(compute_pipeline_state);
     template <class T> void set_kernel_buffer(T *, uint);
     void set_threadgroup_memory_length(uint, uint);

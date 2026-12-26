@@ -232,6 +232,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     LoadedStage _objectStage, _vertexStage, _fragmentStage;
     PipelineVariants<AdrenoRenderPipeline *> _coded;
     adreno::Allocation _chosen;                        // with _forCommands
+    std::atomic<bool> _known;                          // to shaders, by its ID
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -312,6 +313,10 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     if (_fragment.arguments.readsPositions) return @"whose fragments ask for the sample positions of the pass";
     return _descriptor.rasterizationEnabled ? nil : @"without rasterization";
 }
+static std::mutex choosableLock;
+static NSHashTable<AdrenoRenderPipeline *> *choosable;                  // those with _forCommands
+static std::atomic<bool> copied;                       // whether a kernel copies commands that draw, with the pipelines the CPU chose
+
 - (bool)makeForCommands __attribute__((objc_direct)) {
     const std::vector<uint32_t> records[] = {recordForCommands(_vertex), recordForCommands(_fragment)};
     const auto has = [](MTLPixelFormat format) { return format != MTLPixelFormatInvalid; };
@@ -325,33 +330,36 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     };
     if (!adreno::makeRenderPipeline(_device->_gpu, chosen, &_chosen)) return false;
     _forCommands = static_cast<const shader::RenderPipeline *>(_chosen.contents);
+    std::lock_guard lock(choosableLock);
+    if (!choosable) choosable = [NSHashTable weakObjectsHashTable];
+    [choosable addObject:self];
     return true;
 }
-
-static std::mutex knownLock;
-static NSHashTable<AdrenoRenderPipeline *> *known;
+- (uint64_t)addressForCommands {
+    NSString *refusal = copied ? self.refusalForCommands : nil;
+    if (refusal) logRefusal([@"copies that a kernel makes of commands with a render pipeline " stringByAppendingString:refusal]);
+    return _chosen.address;
+}
 
 - (MTLResourceID)gpuResourceID {
     if (NSString *refusal = self.refusalForCommands) {
         logRefusal([@"the resource ID of a render pipeline " stringByAppendingString:refusal]);
         return {};
     }
-    std::lock_guard lock(knownLock);
-    if (!known) known = [NSHashTable weakObjectsHashTable];
-    [known addObject:self];
+    _known = true;
     return {_chosen.address};
 }
-AdrenoRenderPipeline *knownPipeline(AdrenoDevice *device, NSUInteger samples) {
-    std::lock_guard lock(knownLock);
-    for (AdrenoRenderPipeline *one in known)
-        if (one->_device == device && one->_descriptor.rasterSampleCount == samples) return one;
+AdrenoRenderPipeline *chosenPipeline(AdrenoDevice *device, NSUInteger samples) {
+    std::lock_guard lock(choosableLock);
+    for (AdrenoRenderPipeline *one in choosable)
+        if ((one->_known || copied) && one->_device == device && one->_descriptor.rasterSampleCount == samples) return one;
     return nil;
 }
 uint32_t disputedStrides(AdrenoDevice *device) {
-    std::lock_guard lock(knownLock);
+    std::lock_guard lock(choosableLock);
     uint32_t own = 0, open = 0;
-    for (AdrenoRenderPipeline *one in known) {
-        if (one->_device != device) continue;
+    for (AdrenoRenderPipeline *one in choosable) {
+        if (!(one->_known || copied) || one->_device != device) continue;
         open |= one->_vertexBuffers.dynamicStrides;
         own |= one->_vertexBuffers.used & ~one->_vertexBuffers.dynamicStrides;
     }
@@ -537,6 +545,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     _threadgroupBytes = compiled.threadgroupBytes;
     _executionWidth = compiled.threadExecutionWidth;
     _fitting = compiled.maxTotalThreads;
+    if (compiled.copiesDraws) copied = true;
     return self;
 }
 

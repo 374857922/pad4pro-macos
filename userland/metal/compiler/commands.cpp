@@ -36,6 +36,23 @@ struct Place {
 
 nir_def *word(const Call &c, unsigned i) { return nir_u2u32(c.b(), c.def(i)); }
 
+void bindPipeline(const Place &at, nir_def *pipeline) {
+    nir_def *to = at.partAt(offsetof(Commands, work));
+    for (uint32_t offset = 0; offset < sizeof(RenderPipeline::bind); offset += 16) {
+        nir_def *words = nir_load_global(at.b, 4, 32, nir_iadd_imm(at.b, pipeline, offset), .align_mul = 16);
+        nir_store_global(at.b, words, nir_iadd_imm(at.b, to, offset), .align_mul = 4);
+    }
+}
+
+// What is not copied are the addresses of a command's own tables.
+void copyWords(const Call &c, const Place &to, const Place &from) {
+    auto *b = c.b();
+    nir_def *first = to.header(offsetof(Commands, copied)), *bytes = nir_isub(b, to.header(offsetof(Commands, stride)), first);
+    c.t.repeat(nir_ushr_imm(b, bytes, 2), [&](nir_def *n) {
+        nir_store_global(b, nir_load_global(b, 1, 32, from.element(first, n, 4), .align_mul = 4), to.element(first, n, 4), .align_mul = 4);
+    });
+}
+
 }  // namespace
 
 // ---- draws
@@ -46,7 +63,8 @@ Value resetDraw(const Call &c) {
     nir_def *words[DrawCommand::words];
     std::ranges::fill(words, nir_imm_int(at.b, shader::nothing));
     at.writeDraw(words);
-    c.t.when(at.hasPipeline(), [&] { at.fill(at.partAt(offsetof(Commands, work)), RenderPipeline::none, 1); });
+    nir_def *zero = nir_imm_int(at.b, 0);
+    c.t.when(at.hasPipeline(), [&] { at.store(at.partAt(offsetof(Commands, work)), {nir_imm_int(at.b, RenderPipeline::none), zero, zero}); });
     nir_def *strides = at.header(offsetof(Commands, strides)), *size = nir_isub(at.b, at.header(offsetof(Commands, draw)), strides);
     c.t.repeat(nir_ushr_imm(at.b, size, 2), [&](nir_def *n) { at.fill(at.element(strides, n, 4), shader::nothing, 1); });
     c.t.when(at.drawsPatches(), [&] {
@@ -59,12 +77,22 @@ Value resetDraw(const Call &c) {
 // (commands, index, pipeline)
 Value setDrawPipeline(const Call &c) {
     const Place at(c);
-    c.t.when(at.hasPipeline(), [&] {
-        nir_def *to = at.partAt(offsetof(Commands, work));
-        for (uint32_t offset = 0; offset < sizeof(RenderPipeline::bind); offset += 16) {
-            nir_def *words = nir_load_global(at.b, 4, 32, nir_iadd_imm(at.b, c.def(2), offset), .align_mul = 16);
-            nir_store_global(at.b, words, nir_iadd_imm(at.b, to, offset), .align_mul = 4);
-        }
+    c.t.when(at.hasPipeline(), [&] { bindPipeline(at, c.def(2)); });
+    return {};
+}
+
+// (commands, index, commands to copy from, index). The commands are alike.
+Value copyDraw(const Call &c) {
+    if (c.t.entry.stage != shader::Stage::Compute) c.refuse("is not in a kernel");
+    c.t.stage.copiesDraws = true;
+    const Place to(c), from(c, 2);
+    auto *b = c.b();
+    copyWords(c, to, from);
+    c.t.when(from.hasPipeline(), [&] {
+        nir_def *words = nir_load_global(b, 3, 32, from.partAt(offsetof(Commands, work)), .align_mul = 4);
+        nir_def *offered = nir_pack_64_2x32(b, nir_channels(b, words, 0b110));
+        nir_def *unset = nir_ieq_imm(b, nir_channel(b, words, 0), RenderPipeline::none);
+        c.t.when(nir_iand(b, unset, nir_ine_imm(b, offered, 0)), [&] { bindPipeline(to, offered); });
     });
     return {};
 }
@@ -249,6 +277,12 @@ Value dispatchThreadgroupsFromCommand(const Call &c) {
 // (commands, index, threads, threads per threadgroup)
 Value dispatchThreadsFromCommand(const Call &c) {
     shader::writeDispatch(c.b(), Place(c).command, c.def(2), c.def(3));
+    return {};
+}
+
+// (commands, index, commands to copy from, index). The commands are alike.
+Value copyDispatch(const Call &c) {
+    copyWords(c, Place(c), Place(c, 2));
     return {};
 }
 

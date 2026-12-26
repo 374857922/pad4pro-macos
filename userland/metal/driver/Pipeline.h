@@ -63,9 +63,10 @@ struct MeshFunction {
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
 - (nullable NSString *)refusalForCommands;             // why commands cannot bring it
+- (uint64_t)addressForCommands;                        // of _forCommands, or zero
 @end
-// One of those pipelines whose ID a shader may know to choose them by.
-AdrenoRenderPipeline *_Nullable knownPipeline(AdrenoDevice *device, NSUInteger samples);
+// One of those pipelines that a shader may give to a command, since it knows the ID or copies another command.
+AdrenoRenderPipeline *_Nullable chosenPipeline(AdrenoDevice *device, NSUInteger samples);
 // The vertex buffers whose stride one of them has and another leaves open.
 uint32_t disputedStrides(AdrenoDevice *device);
 

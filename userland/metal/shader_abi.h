@@ -268,7 +268,9 @@ static_assert(sizeof(Commands) == 64);
 // What the MTLResourceID of a render pipeline that takes commands is the address of.
 struct RenderPipeline {
     uint32_t bind[8];                                  // the packets that make the draws behind them this pipeline's
-    static constexpr uint32_t none = packet(CP_NOP, 7);                 // the first of them where nobody chose one
+    // The first of them where no shader chose one. The CPU keeps to itself which it chose, but the address of that follows, or zero, for
+    // shaders that copy the command.
+    static constexpr uint32_t none = packet(CP_NOP, 7);
 };
 
 // A command that draws sets the addresses of its two tables and the vertex buffers to fetch from, unless it inherits its buffers. Its work is
@@ -480,6 +482,7 @@ struct CompiledStage {
     bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
     uint8_t corners;                                   // mesh: of a primitive
     bool sharesVertices;                               // mesh: see MeshDraw
+    bool copiesDraws;                                  // compute: in indirect command buffers
     uint32_t meshBytes;                                // object: of the payload it declares; mesh: the most that a threadgroup makes
     uint32_t vertexAttributes, floatAttributes;        // vertex: attribute indices it fetches, and those of floating point
     uint32_t varyings[32];                             // fragment, of OpenGL: hashes of its inputs' names, by location; and vertexNumbers

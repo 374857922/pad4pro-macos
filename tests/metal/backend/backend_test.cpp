@@ -732,7 +732,7 @@ static void commandsBringPipelines(Queue *queue) {
     for (uint32_t i = 0; i < 6; i++) {
         void *command = static_cast<char *>(memory.contents) + sizeof layout + i * layout.stride;
         CHECK(!hasPipeline(layout, command));
-        setPipeline(layout, command, static_cast<const shader::RenderPipeline *>(chosen[order[i]].contents));
+        setPipeline(layout, command, *static_cast<const shader::RenderPipeline *>(chosen[order[i]].contents));
         CHECK(hasPipeline(layout, command));
         setDraw(layout, command, {3, 3, 1, 0, 0});
     }

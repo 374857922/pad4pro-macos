@@ -74,6 +74,8 @@ Value clearCommandBarrier(const Call &);
 Value dispatchThreadgroupsFromCommand(const Call &);
 Value dispatchThreadsFromCommand(const Call &);
 Value commandCount(const Call &);
+Value copyDraw(const Call &);
+Value copyDispatch(const Call &);
 
 // mesh.cpp
 Value setMeshThreadgroups(const Call &);

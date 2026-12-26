@@ -101,7 +101,7 @@ static NSString *_Nullable refusalOf(MTLIndirectCommandBufferDescriptor *descrip
         AdrenoRenderPipeline *__unsafe_unretained pipeline = _pipelines[i];
         // Those of dispatches are there from the start.
         if (pipeline && !adreno::hasPipeline(_layout, [self commandAtIndex:i]) && !pipeline.refusalForCommands)
-            adreno::setPipeline(_layout, [self commandAtIndex:i], pipeline->_forCommands);
+            adreno::setPipeline(_layout, [self commandAtIndex:i], *pipeline->_forCommands);
     }
 }
 - (bool)forEachPartOf:(NSRange)range any:(AdrenoRenderPipeline *)any draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *, NSRange))draw {
@@ -166,7 +166,7 @@ static NSString *_Nullable refusalOf(MTLIndirectCommandBufferDescriptor *descrip
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline {
     if (_index >= _commands->_pipelines.size()) return [self refuse:_cmd];
     _commands->_pipelines[_index] = pipeline;
-    adreno::setPipeline(_commands->_layout, _packets, nullptr);
+    adreno::offerPipeline(_commands->_layout, _packets, ((AdrenoRenderPipeline *)pipeline).addressForCommands);
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     [self setVertexBuffer:buffer offset:offset attributeStride:MTLAttributeStrideStatic atIndex:index];

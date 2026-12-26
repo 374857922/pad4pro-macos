@@ -73,10 +73,33 @@ class Written(unittest.TestCase):
             command, old, draw, _ = self.run_(choose, 100, inherits, pipelines=True)
             self.assertEqual(old[:draw - 32] + struct.pack('<8I', *range(100, 108)) + old[draw:], command)
             command, old, draw, _ = self.run_(choose + 'call void @air.reset_render_command(ptr addrspace(1) %commands, i32 2)', 100, inherits, pipelines=True)
-            skip = struct.pack('<8I', packet7(0x10, 7), *range(101, 108))
+            skip = struct.pack('<8I', packet7(0x10, 7), 0, 0, *range(103, 108))
             self.assertEqual(old[:draw - 32] + skip + struct.pack('<20I', *(NOTHING,) * 20) + old[draw + 80:], command)
             command, old, _, _ = self.run_(choose, 100, inherits)
             self.assertEqual(old, command)
+
+    def test_copy(self):
+        """All but the addresses of its tables. In place of the pipeline that the CPU chose, whose address is there, come its packets."""
+        source = WRITER.replace('define void', 'declare void @air.copy_render_command(ptr addrspace(1), i32, ptr addrspace(1), i32)\ndefine void')
+        source = source.format(body='call void @air.copy_render_command(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %commands, i32 0)')
+        nir, compiled = lab.compile(air.assemble(source), lab.COMPUTE)
+        self.assertTrue(compiled.copiesDraws)
+        chosen = lab.Buffer(struct.pack('<8I', *range(8)))
+        for inherits, pipelines, strides, patches in ((True, False, False, False), (False, True, True, True), (True, True, False, False)):
+            head, stride, draw = layout(2, 1, inherits, pipelines, strides, patches)
+            work = struct.unpack_from('<I', head, 12)[0]
+            for offered in (None, 0, chosen.address):
+                old = bytearray((bytes(range(1, 256)) * 10)[:4 * stride])
+                if offered is not None: struct.pack_into('<IQ', old, work, packet7(0x10, 7), offered)
+                commands = lab.Buffer(head + old)
+                argument = lab.Buffer(struct.pack('<Q', commands.address))
+                lab.dispatch(nir, compiled, lab.record(compiled, lab.Heap(), {0: argument.address, 1: argument.address}), (1, 1, 1), (1, 1, 1))
+                copy = bytearray(old[:stride])
+                if offered and pipelines: copy[work:work + 32] = chosen.bytes()
+                if not inherits: copy[:20] = old[2 * stride:2 * stride + 20]
+                self.assertEqual(bytes(head + old[:2 * stride] + copy + old[3 * stride:]), commands.bytes())
+        refused = source.replace('air.kernel', 'air.vertex')
+        with self.assertRaisesRegex(lab.Refused, 'is not in a kernel'): lab.compile(air.assemble(refused), lab.VERTEX)
 
     def test_buffers(self):
         command, old, _, address = self.run_('''call void @air.set_vertex_buffer_render_command.p1i8(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %data, i64 -1, i32 1)
@@ -163,6 +186,7 @@ declare void @air.set_stage_in_region_compute_command(ptr addrspace(1), i32, <3 
 declare void @air.concurrent_dispatch_threadgroups_compute_command(ptr addrspace(1), i32, <3 x i32>, <3 x i32>)
 declare void @air.concurrent_dispatch_threads_compute_command(ptr addrspace(1), i32, <3 x i32>, <3 x i32>)
 declare i32 @air.get_size_command_buffer(ptr addrspace(1))
+declare void @air.copy_compute_command(ptr addrspace(1), i32, ptr addrspace(1), i32)
 ''' + WRITER[WRITER.index('define'):]
 
 
@@ -261,6 +285,13 @@ class WrittenDispatches(unittest.TestCase):
         for none in (three(0, 1, 1), three(1, 0, 1), three(1, 1, 0)):
             _, new = self.run_(self.call('concurrent_dispatch_threads', none, three(8, 1, 1)), empty=False)
             self.assertEqual((NOTHING,) * 15, new[14:29])
+
+    def test_copy(self):
+        copy = 'call void @air.copy_compute_command(ptr addrspace(1) %commands, i32 2, ptr addrspace(1) %commands, i32 1)'
+        stride = 4 * self.TABLE + 16 * self.BUFFERS
+        old, new = self.run_(copy, empty=False)
+        source = struct.unpack(f'<{stride // 4}I', (bytes(range(1, 256)) * 8)[stride:2 * stride])
+        self.assertEqual(old[:5] + source[5:], new)
 
     def test_the_number_of_commands(self):
         _, new = self.run_('%n = call i32 @air.get_size_command_buffer(ptr addrspace(1) %commands)',

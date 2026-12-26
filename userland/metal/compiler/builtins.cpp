@@ -760,7 +760,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"agx3.load.with.emask.global", maskedLoad}, {"agx3.store.with.emask.global", maskedStore}, {"agx2.device.load.cachectl", hintedLoad},
 
         // commands of an indirect command buffer; a barrier in one that draws is for mesh draws alone
-        {"get_size_command_buffer", commandCount},
+        {"get_size_command_buffer", commandCount}, {"copy_render_command", copyDraw}, {"copy_compute_command", copyDispatch},
         {"reset_render_command", resetDraw}, {"set_pipeline_state_render_command", setDrawPipeline},
         {"set_vertex_buffer_render_command", setCommandVertexBuffer}, {"set_fragment_buffer_render_command", setCommandFragmentBuffer},
         {"draw_primitives_render_command", drawFromCommand}, {"draw_indexed_primitives_render_command", drawIndexedFromCommand},

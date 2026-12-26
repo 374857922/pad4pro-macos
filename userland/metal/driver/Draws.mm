@@ -411,7 +411,7 @@ bool Draws::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipel
 }
 // Null unless a shader may have chosen their pipelines.
 AdrenoRenderPipeline *Draws::anyPipelineOf(AdrenoIndirectCommands *commands) {
-    return commands.mayHaveChosenPipelines ? knownPipeline(_recording.device, _pass.samples()) : nil;
+    return commands.mayHaveChosenPipelines ? chosenPipeline(_recording.device, _pass.samples()) : nil;
 }
 bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
     AdrenoRenderPipeline *own = _pipeline, *any = anyPipelineOf(commands);

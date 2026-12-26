@@ -134,7 +134,8 @@ void setBuffer(void *command, uint32_t table, uint32_t index, uint64_t address, 
 void setVertexBuffer(const shader::Commands &, void *command, uint32_t index, uint64_t address, uint64_t stride);
 void setDraw(const shader::Commands &, void *command, const CommandDraw &);
 void setPatches(const shader::Commands &, void *command, const CommandDraw &, const shader::PatchConstants &);
-void setPipeline(const shader::Commands &, void *command, const shader::RenderPipeline *);              // or null, for none
+void setPipeline(const shader::Commands &, void *command, const shader::RenderPipeline &);
+void offerPipeline(const shader::Commands &, void *command, uint64_t address);                // for shaders to set, in a copy
 bool hasPipeline(const shader::Commands &, const void *command);
 void setPipeline(shader::DispatchCommand &, const shader::KernelPipeline &);
 void setThreadgroupMemory(shader::DispatchCommand &, uint32_t index, uint32_t bytes);

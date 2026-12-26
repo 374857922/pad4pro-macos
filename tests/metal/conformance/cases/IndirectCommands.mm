@@ -384,6 +384,80 @@ fragment float4 f(constant float4 &color [[buffer(1)]]) { return color; }
     }
 }
 
+CASE("indirect-commands.copies-by-a-kernel") {
+    // As a program culls: a kernel copies the commands that are wanted one behind the other, those that the CPU wrote and those that got their
+    // pipeline from another kernel, and one that is copied over and then reset.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Commands { command_buffer from [[id(0)]]; command_buffer to [[id(1)]]; render_pipeline_state pipeline [[id(2)]]; };
+kernel void choose(device Commands &commands [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    render_command(commands.from, 4 * at).set_render_pipeline_state(commands.pipeline);
+}
+kernel void run(device Commands &commands [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    render_command to(commands.to, at);
+    to.reset();
+    if (at < 60) to.copy_command(render_command(commands.from, at + at / 15 + 1));                // none of the first column of four rows
+    if (at == 30) to.reset();
+}
+struct Out {
+    float4 position [[position]];
+    float4 color [[flat]];
+};
+vertex Out v(uint id [[vertex_id]], uint instance [[instance_id]], constant uint &tile [[buffer(0)]], constant float *values [[buffer(1)]]) {
+    float2 corner = float2(tile % 8, tile / 8) + float2(id == 1 || id == 3, id >= 2);
+    return {place(corner, 8), float4(values[0], instance, tile, 1)};
+}
+fragment float4 f(Out in [[stage_in]]) { return in.color; }
+fragment float4 doubles(Out in [[stage_in]]) { return in.color * 2; }
+fragment float4 negates(Out in [[stage_in]]) { return -in.color; }
+)metal");
+    std::vector<id<MTLRenderPipelineState>> pipelines;
+    for (NSString *name in @[@"f", @"doubles", @"negates"]) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.fragmentFunction = function(functions, name);
+        descriptor.supportIndirectCommandBuffers = YES;
+        pipelines.push_back(pipeline(descriptor));
+    }
+    id<MTLIndirectCommandBuffer> from = commandBuffer(MTLIndirectCommandTypeDraw, 64, false, MTLStorageModeShared);
+    id<MTLIndirectCommandBuffer> to = commandBuffer(MTLIndirectCommandTypeDraw, 64, false, MTLStorageModePrivate);
+    id<MTLBuffer> numbers = tileNumbers(), values = tileValues();
+    for (NSUInteger i = 0; i < 64; i++) {
+        id<MTLIndirectRenderCommand> command = [from indirectRenderCommandAtIndex:i];
+        [command setRenderPipelineState:pipelines[i % 2]];
+        [command setVertexBuffer:numbers offset:i * 4 atIndex:0];
+        [command setVertexBuffer:values offset:i * 4 atIndex:1];
+        [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:i];
+    }
+    id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+    id<MTLBuffer> table = buffer(arguments.encodedLength);
+    [arguments setArgumentBuffer:table offset:0];
+    [arguments setIndirectCommandBuffer:from atIndex:0];
+    [arguments setIndirectCommandBuffer:to atIndex:1];
+    [arguments setRenderPipelineState:pipelines[2] atIndex:2];
+    id<MTLTexture> image = target(64, 64);
+    submit(^(id<MTLCommandBuffer> work) {
+        id<MTLComputeCommandEncoder> encoding = [work computeCommandEncoder];
+        [encoding setBuffer:table offset:0 atIndex:0];
+        [encoding useResource:from usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [encoding useResource:to usage:MTLResourceUsageWrite];
+        [encoding setComputePipelineState:kernel(functions, @"choose")];
+        [encoding dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+        [encoding setComputePipelineState:kernel(functions)];
+        [encoding dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        [encoding endEncoding];
+        id<MTLRenderCommandEncoder> encoder = [work renderCommandEncoderWithDescriptor:passTo(image, MTLClearColorMake(7, 7, 7, 7))];
+        id<MTLResource> used[] = {numbers, values};
+        [encoder useResources:used count:2 usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+        [encoder executeCommandsInBuffer:to withRange:NSMakeRange(0, 64)];
+        [encoder endEncoding];
+    });
+    expectPixels(image, @"tiles", ^Color(int x, int y) {
+        const int tile = y / 8 * 8 + x / 8;
+        if (tile % 16 == 0 || tile == 33) return {7, 7, 7, 7};
+        const float scale = tile % 4 == 0 ? -1 : tile % 2 ? 2 : 1;
+        return {scale * float(tile * 3), scale * float(tile), scale * float(tile), scale};
+    });
+}
+
 CASE("indirect-commands.strides-of-their-buffers") {
     // Each command fetches one of the values, at its instance times a stride: a command's own, or every fourth time that of its pipeline. The
     // CPU writes the commands, and then a kernel does.
@@ -898,6 +972,59 @@ CASE("indirect-commands.dispatch-copies-and-resets") {
             if (missing) expect(!seen->threads, @"command %lu ran", i);
             else expectAnswer(answers, i, gridOf(i).threads, gridOf(i).size, i % 2);
         }
+    }
+}
+
+CASE("indirect-commands.dispatch-copies-by-a-kernel") {
+    // The odd commands, copied one behind the other over commands that were of other kernels and sizes.
+    id<MTLLibrary> functions = joined({asking, @R"metal(
+struct Commands { command_buffer from [[id(0)]]; command_buffer to [[id(1)]]; };
+kernel void run(device Commands &commands [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    compute_command to(commands.to, at);
+    to.copy_command(compute_command(commands.from, 2 * at + 1));
+}
+)metal"});
+    id<MTLComputePipelineState> state = commanded(functions, @"meet"), other = commanded(functions, @"tell");
+    id<MTLBuffer> numbers = threadNumbers(), answers = buffer(24 * answerWords * 4);
+    constexpr MTLIndirectCommandType types = MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
+    id<MTLIndirectCommandBuffer> from = commandBuffer(types, 24, false, MTLStorageModeShared);
+    id<MTLIndirectCommandBuffer> to = commandBuffer(types, 12, false, MTLStorageModeShared);
+    const auto fill = [&](id<MTLIndirectCommandBuffer> commands, NSUInteger i, NSUInteger as) {
+        id<MTLIndirectComputeCommand> command = [commands indirectComputeCommandAtIndex:i];
+        const Grid grid = gridOf(as);
+        [command setComputePipelineState:as % 3 ? state : other];
+        [command setKernelBuffer:answers offset:as * answerWords * 4 atIndex:0];
+        [command setKernelBuffer:numbers offset:0 atIndex:2];
+        [command setThreadgroupMemoryLength:256 atIndex:0];
+        [command setThreadgroupMemoryLength:304 atIndex:1];
+        [command concurrentDispatchThreads:MTLSizeMake(grid.threads.x, grid.threads.y, grid.threads.z)
+                     threadsPerThreadgroup:MTLSizeMake(grid.size.x, grid.size.y, grid.size.z)];
+    };
+    for (NSUInteger i = 0; i < 24; i++) fill(from, i, i);
+    for (NSUInteger i = 0; i < 12; i++) fill(to, i, 2 * i);
+    id<MTLArgumentEncoder> arguments = [function(functions, @"run") newArgumentEncoderWithBufferIndex:0];
+    id<MTLBuffer> table = buffer(arguments.encodedLength);
+    [arguments setArgumentBuffer:table offset:0];
+    [arguments setIndirectCommandBuffer:from atIndex:0];
+    [arguments setIndirectCommandBuffer:to atIndex:1];
+    submit(^(id<MTLCommandBuffer> work) {
+        id<MTLComputeCommandEncoder> encoder = [work computeCommandEncoder];
+        [encoder setComputePipelineState:kernel(functions)];
+        [encoder setBuffer:table offset:0 atIndex:0];
+        [encoder useResource:from usage:MTLResourceUsageRead];
+        [encoder useResource:to usage:MTLResourceUsageWrite];
+        [encoder dispatchThreads:MTLSizeMake(12, 1, 1) threadsPerThreadgroup:MTLSizeMake(12, 1, 1)];
+        [encoder endEncoding];
+        encoder = [work computeCommandEncoder];
+        [encoder useResource:answers usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [encoder useResource:numbers usage:MTLResourceUsageRead];
+        [encoder executeCommandsInBuffer:to withRange:NSMakeRange(0, 12)];
+        [encoder endEncoding];
+    });
+    for (NSUInteger i = 0; i < 24; i++) {
+        const uint32_t threads = reinterpret_cast<const Answer *>(contents<uint32_t>(answers) + i * answerWords)->threads;
+        if (i % 2 == 0) expect(!threads, @"command %lu ran, which was copied over", i);
+        else expectAnswer(answers, i, gridOf(i).threads, gridOf(i).size, i % 3);
     }
 }
 
