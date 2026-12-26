@@ -11,6 +11,7 @@ enum class Step : uint8_t {
     Copy,                                              // CopiedRows, a thread per word
     Nanoseconds,                                       // CopiedRows of timestamps, a thread for each: see nanoseconds()
     PickSample,                                        // of DepthSamples, a thread per pixel, the layers below each other
+    WriteDispatch,                                     // of WrittenDispatch, a single thread
     Count
 };
 
@@ -37,6 +38,10 @@ struct DepthSamples {
     uint32_t samples;                                  // 2, 4 or 8
     uint32_t greatest;                                 // or the least
     uint32_t depthTexture, stencilTexture;             // the slots of arrays of layers
+};
+// An MTLDispatchThreadsIndirectArguments, for the shader::DispatchCommand at TO to dispatch.
+struct WrittenDispatch {
+    uint64_t from, to;
 };
 
 constexpr uint32_t stepThreads = 8;                    // in a row and in a column of a threadgroup

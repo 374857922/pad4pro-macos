@@ -24,6 +24,7 @@ public:
     void dispatchThreadgroups(MTLSize threadgroups, MTLSize threads);
     void dispatchThreads(MTLSize grid, MTLSize threads);
     void dispatchIndirect(uint64_t threadgroups, AdrenoMemory *_Nullable memory, MTLSize threads);
+    void dispatchThreadsIndirect(uint64_t arguments);  // MTLDispatchThreadsIndirectArguments
     // False for commands that cannot be executed. The second takes their range from memory.
     bool execute(AdrenoIndirectCommands *commands, NSRange range);
     bool execute(AdrenoIndirectCommands *commands, uint64_t range, AdrenoMemory *_Nullable memory);

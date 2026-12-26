@@ -65,6 +65,7 @@ struct VertexBuffers {
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
 - (nullable AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording;
+- (nullable AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording;           // with _forCommands
 - (bool)takesThreadgroup:(MTLSize)size;                // as it is
 @end
 

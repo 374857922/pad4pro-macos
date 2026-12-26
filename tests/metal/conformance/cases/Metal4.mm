@@ -580,6 +580,76 @@ kernel void count(device atomic_uint *sum [[buffer(0)]]) { atomic_fetch_add_expl
     expectPixels(image, @"tiles", ^Color(int x, int y) { return tileColor(x, y); });
 }
 
+CASE("metal4.threads-from-the-gpu") {
+    // Three grids, one of them empty, and the threadgroups they are cut into, as a kernel writes them. Pipelines are not asked for this ahead.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Arguments { packed_uint3 threads, size; };
+kernel void run(device Arguments *out [[buffer(0)]]) {
+    out[1] = {packed_uint3(33, 5, 2), packed_uint3(8, 4, 1)};
+    out[2] = {packed_uint3(0, 7, 1), packed_uint3(4, 1, 1)};
+    out[3] = {packed_uint3(48, 1, 3), packed_uint3(16, 1, 3)};
+}
+struct Told { uint3 grid, groups, size, last; float4 color; atomic_uint threads, wrong; };
+kernel void tell(device Told &out [[buffer(0)]], texture2d<float> image [[texture(0)]], threadgroup uint *numbers [[threadgroup(2)]],
+                 uint3 at [[thread_position_in_grid]], uint3 grid [[threads_per_grid]], uint3 groups [[threadgroups_per_grid]],
+                 uint3 size [[dispatch_threads_per_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
+                 uint local [[thread_index_in_threadgroup]], uint count [[threads_per_threadgroup]]) {
+    threadgroup uint own[48];
+    own[local] = local + 7;
+    numbers[local] = local * 3;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint other = count - 1 - local;
+    if (own[other] != other + 7 || numbers[other] != other * 3) atomic_fetch_add_explicit(&out.wrong, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&out.threads, 1, memory_order_relaxed);
+    if (any(at != grid - 1)) return;
+    out.grid = grid;
+    out.groups = groups;
+    out.size = size;
+    out.last = group;
+    out.color = image.read(uint2(0, 0));
+}
+)metal");
+    id<MTLComputePipelineState> write = made(named(functions, @"run")), tell = made(named(functions, @"tell"));
+    struct Told {
+        simd_uint3 grid, groups, size, last;
+        simd_float4 color;
+        uint32_t threads, wrong;
+    };
+    id<MTLBuffer> grids = used(buffer(4 * 24, MTLResourceStorageModePrivate)), told = used(buffer(3 * 256));
+    id<MTLTexture> image = used(texture(textureDescriptor(MTLPixelFormatRGBA32Float, 1, 1)));
+    const Color color = {2, 3, 4, 5};
+    fill(image, &color, sizeof color);
+    run(^(id<MTL4CommandBuffer> commands) {
+        id<MTL4ArgumentTable> arguments = table(1, 1);
+        [arguments setAddress:grids.gpuAddress atIndex:0];
+        [arguments setTexture:image.gpuResourceID atIndex:0];
+        id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setArgumentTable:arguments];
+        [encoder setComputePipelineState:write];
+        [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [encoder barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+        [encoder setComputePipelineState:tell];
+        [encoder setThreadgroupMemoryLength:192 atIndex:2];
+        for (NSUInteger i = 0; i < 3; i++) {
+            [arguments setAddress:told.gpuAddress + i * 256 atIndex:0];
+            [encoder dispatchThreadsWithIndirectBuffer:grids.gpuAddress + (i + 1) * 24];
+        }
+        [encoder endEncoding];
+    });
+    const Told wanted[] = {{{33, 5, 2}, {5, 2, 2}, {8, 4, 1}, {4, 1, 1}, {2, 3, 4, 5}, 330, 0}, {},
+                           {{48, 1, 3}, {3, 1, 1}, {16, 1, 3}, {2, 0, 0}, {2, 3, 4, 5}, 144, 0}};
+    for (NSUInteger i = 0; i < 3; i++) {
+        const Told &got = *reinterpret_cast<const Told *>(contents<char>(told) + i * 256), &want = wanted[i];
+        const auto same = [](simd_uint3 a, simd_uint3 b) { return simd_all(a == b); };
+        expect(got.threads == want.threads && !got.wrong, @"grid %lu has %u threads, not %u, and %u found another's number in threadgroup memory", i,
+               got.threads, want.threads, got.wrong);
+        expect(same(got.grid, want.grid) && same(got.groups, want.groups) && same(got.size, want.size) && same(got.last, want.last),
+               @"grid %lu is told as (%u %u %u) in (%u %u %u) groups of (%u %u %u), the last (%u %u %u)", i, got.grid.x, got.grid.y, got.grid.z,
+               got.groups.x, got.groups.y, got.groups.z, got.size.x, got.size.y, got.size.z, got.last.x, got.last.y, got.last.z);
+        expect(simd_all(got.color == want.color), @"grid %lu reads another texture", i);
+    }
+}
+
 CASE("metal4.copies") {
     // Between buffers and textures, with levels made on the way, all in one encoder that also dispatches.
     constexpr NSUInteger row = 64 * 4;

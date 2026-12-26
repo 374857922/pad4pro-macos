@@ -389,7 +389,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     NSUInteger _fitting;                               // the threads this code has registers for
     VkPipeline _commandPipeline;                       // the function as commands run it
     adreno::Allocation _chosen;                        // with _forCommands
-    PipelineVariants<AdrenoComputePipeline *> _coded, _wide;
+    PipelineVariants<AdrenoComputePipeline *> _coded, _wide, _commanded;
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -466,11 +466,21 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
     if (codedTextures == _kernel.arguments.codedTextures) return self;
     return findVariant(_coded, codedTextures, codedTextures, uncoded, recording, [&](NSError **error) {
-        AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:self->_descriptor
-                                                                                       options:MTLPipelineOptionNone
-                                                                                    reflection:nil
-                                                                                         error:error];
+        AdrenoComputePipeline *made = [self makeWith:self->_descriptor error:error];
         return made && made->_kernel.arguments.codedTextures == codedTextures ? made : nil;
+    });
+}
+- (AdrenoComputePipeline *)makeWith:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error __attribute__((objc_direct)) {
+    return (id)[_device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
+}
+
+- (AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording {
+    if (_forCommands) return self;
+    static NSString *const refusal = @"a compute function that a command cannot run";
+    return findVariant(_commanded, 0, _kernel.arguments.codedTextures, refusal, recording, [&](NSError **error) {
+        MTLComputePipelineDescriptor *commanded = [self->_descriptor copy];
+        commanded.supportIndirectCommandBuffers = YES;
+        return [self makeWith:commanded error:error];
     });
 }
 
@@ -493,10 +503,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
         MTLComputePipelineDescriptor *exact = [self->_descriptor copy];
         exact.requiredThreadsPerThreadgroup = size;
         exact.supportIndirectCommandBuffers = NO;
-        AdrenoComputePipeline *made = (id)[self->_device newComputePipelineStateWithDescriptor:exact
-                                                                                       options:MTLPipelineOptionNone
-                                                                                    reflection:nil
-                                                                                         error:error];
+        AdrenoComputePipeline *made = [self makeWith:exact error:error];
         return made && threads <= made->_fitting ? made : nil;
     });
 }

@@ -55,6 +55,7 @@
 - (void)dispatchThreadgroupsWithIndirectBuffer:(MTLGPUAddress)arguments threadsPerThreadgroup:(MTLSize)threads {
     _dispatches->dispatchIndirect(arguments, nil, threads);
 }
+- (void)dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)arguments { _dispatches->dispatchThreadsIndirect(arguments); }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_dispatches->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
 }
@@ -88,7 +89,6 @@
     _recording->updateFence((AdrenoFence *)fence, everyUnitOf(stages));
 }
 
-REFUSED(dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)arguments)
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index)
 REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(fillTexture:(id<MTLTexture>)texture level:(NSUInteger)level slice:(NSUInteger)slice region:(MTLRegion)region

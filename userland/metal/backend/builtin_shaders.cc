@@ -2,7 +2,7 @@
 // Runs at build time. Prints the header of Turnip's turnip-builtin-shaders option: its builtin shaders and, for steps.cc, the backend's own.
 #include <cstdio>
 #include <iterator>
-#include "../shader_abi.h"
+#include "../nir_commands.h"
 #include "gpu_abi.h"
 #include "steps.h"
 #include "tu_clear_blit.h"
@@ -177,6 +177,13 @@ void pickSample(const Rows &rows) {
     nir_pop_if(b, nullptr);
 }
 
+void writeDispatch(const Rows &rows) {
+    const auto load = [&](uint32_t offset) {
+        return nir_load_global(rows.b, 3, 32, nir_iadd_imm(rows.b, rows.address(offsetof(adreno::WrittenDispatch, from)), offset), .align_mul = 4);
+    };
+    shader::writeDispatch(rows.b, rows.address(offsetof(adreno::WrittenDispatch, to)), load(0), load(3 * sizeof(uint32_t)));
+}
+
 nir_shader *step(const nir_shader_compiler_options *options, void (*work)(const Rows &)) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, options, "step");
     b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = adreno::stepThreads;
@@ -254,7 +261,7 @@ int main() {
         printf("{tu_builtin_shader_%u, %zu},\n", i, sizes[i]);
     printf("};\n");
 
-    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample};
+    void (*const steps[])(const Rows &) = {decode, encode, copy, nanoseconds, pickSample, writeDispatch};
     static_assert(std::size(steps) == size_t(adreno::Step::Count));
     size_t bytes[std::size(steps)];
     for (unsigned i = 0; i < std::size(steps); i++)

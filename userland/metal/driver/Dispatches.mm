@@ -136,6 +136,38 @@ void Dispatches::bindForCommands(const StageInterface &kernel, bool inheritsPipe
     _bound = nil;                                      // the push constants are not a dispatch's either
 }
 
+// The command processor cannot divide a grid into threadgroups, so the GPU first writes a command from the arguments.
+void Dispatches::dispatchThreadsIndirect(uint64_t arguments) {
+    if (!_pipeline) return _recording.fail(@"a dispatch without a compute pipeline");
+    AdrenoComputePipeline *fitting = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
+    if (!(fitting = [fitting pipelineForCommandsIn:_recording])) return;
+
+    constexpr shader::Commands layout = shader::DispatchCommand::layout(1, true, 0, std::extent_v<decltype(_threadgroupBytes)>);
+    alignas(shader::Commands) char written[sizeof layout + layout.stride];
+    const Slice memory = _recording.upkeep.allocate(sizeof written), step = _recording.upkeep.allocate(sizeof(adreno::WrittenDispatch));
+    const uint64_t at = memory.address + sizeof layout;
+    adreno::clear(layout, written, memory.address);
+    auto &command = *reinterpret_cast<shader::DispatchCommand *>(written + sizeof layout);
+    command.grid.region = _grid.region;
+    command.grid.pipeline = fitting->_forCommands->memory;               // which is bound already, but for the threadgroup memory
+    forEachBit(fitting->_kernel.arguments.threadgroupBuffers, [&](unsigned i) { adreno::setThreadgroupMemory(command, i, _threadgroupBytes[i]); });
+    memcpy(memory.contents, written, sizeof written);
+    *static_cast<adreno::WrittenDispatch *>(step.contents) = {arguments, at};
+
+    StageInterface kernel = fitting->_kernel;
+    kernel.arguments = kernel.arguments.ofCommands();
+    refreshCopies(kernel.arguments);
+    order(kernel.arguments, false, nil);
+    _recording.step(adreno::Step::WriteDispatch, step.address, 1, 1);
+    VkCommandBuffer commands = _recording.commands();
+    Barrier barrier;
+    barrier.add(bit(UnitCompute), bit(UnitCommand) | bit(UnitCompute));
+    record(commands, barrier);
+    if (_region) copyRegion(at + offsetof(shader::DispatchCommand, grid.region));
+    bindForCommands(kernel, true);
+    adreno::dispatch(commands, {memory.address, layout.stride, 0, 1}, fitting->_forCommands);
+}
+
 // Everything the dispatches of COMMANDS need besides themselves, and the encoder's PIPELINE when they inherit it; false when it is none of
 // theirs. RANGE has their range.
 bool Dispatches::prepareToExecute(AdrenoIndirectCommands *commands, AdrenoMemory *range, const shader::KernelPipeline **pipeline) {
