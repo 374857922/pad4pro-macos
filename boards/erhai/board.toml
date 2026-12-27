@@ -626,7 +626,7 @@ reserved = [
     ["trust-ui-vm", 0xf3800000, 0x4400000],
     ["oem-vm", 0xf7c00000, 0x4c00000],
     ["llcc-lpi", 0xff800000, 0x800000],
-    ["ramoops", 0xafff00000, 0x100000],
+    ["ramoops", 0x9fff00000, 0x100000],
 ]
 
 [adt.chosen.erhai-torch.u64]
@@ -870,8 +870,8 @@ recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]
 # Where ABL loads the UEFI image (firmware/erhai/uefi-erhai.patch is built for it) and its size.
 base = 0xA7000000
 size = 0x2A8000
-# The ramoops region of erhai.dts, and the console record in it.
-ramoops_base = 0xAFFF00000
+# The ramoops region of erhai.dts, and the console record in it. The boot menu gives Linux the same region.
+ramoops_base = 0x9FFF00000
 console_offset = 0xA0000
 console_size = 0x40000
 # SecParti.cfg of the vendor firmware, as the stock UEFI holds it.

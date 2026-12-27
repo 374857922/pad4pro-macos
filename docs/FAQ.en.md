@@ -5,7 +5,7 @@
 
 ## Which devices are supported
 
-The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The installer reads the capacity and memory from the tablet; there is nothing to choose. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
+The OnePlus Pad 2 Pro (OPD2413) with 8 GB, 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The installer reads the capacity and memory from the tablet; there is nothing to choose. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
 
 The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; the installer on the tablet recognises the model by itself, and on the computer route the build takes `--model opd2409` or `--model opd2415`.
 
@@ -117,7 +117,6 @@ Known limitations:
 - The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
 - One external display can be connected at a time. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
 - When you connect from the tablet to another Mac with Screen Sharing, choose Standard: High Performance uses 4:4:4 video, this chip decodes 4:2:0 only, and the picture stays black.
-- The 8 GB RAM version is not supported.
 - On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 

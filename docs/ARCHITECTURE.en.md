@@ -82,7 +82,7 @@ The computer route's trial boot uses the same counters: a new boot image is writ
 
 ## Memory map at boot
 
-The 12 GB and 16 GB models differ in memory size and reserved regions, and all of this is in the live device tree ABL hands to the kernel. At every boot, the board UEFI's early phase and DarwinLoader parse that device tree with the same rules (`boot/darwin/ErhaiMemoryFdt.c`) to produce the UEFI memory map and the memory properties in `/chosen` of the Apple device tree. One bundle therefore serves both memory sizes, and the build does not need the tablet.
+The 8 GB, 12 GB and 16 GB models differ in memory size and reserved regions, and all of this is in the live device tree ABL hands to the kernel. At every boot, the board UEFI's early phase and DarwinLoader parse that device tree with the same rules (`boot/darwin/ErhaiMemoryFdt.c`) to produce the UEFI memory map and the memory properties in `/chosen` of the Apple device tree. The area of the crash log has an address that every model has, and Linux gets it in its device tree. One bundle therefore serves all three memory sizes, and the build does not need the tablet.
 
 `tools/erhai-memory.py` implements the same rules. Before writing, the installer applies them to the tablet's `/sys/firmware/fdt` (the computer route downloads it from the installation environment first); if no memory map results, it refuses and writes nothing.
 

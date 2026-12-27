@@ -39,7 +39,7 @@
    - 只重装 macOS：保留 Android 和 Linux，清空 macOS；
    - 恢复：查看状态、续跑中断的安装、恢复原厂 Android。
 2. **型号和存储容量**：一加平板 2 Pro（OPD2413）、OPPO Pad 4 Pro（OPD2409）还是 OnePlus Pad 3（OPD2415），256 GB 还是 512 GB。OPD2409、OPD2415 构建时要加 `--model opd2409` 或 `--model opd2415`。256 GB 平板的扇区数不都一样：构建前让平板进 fastboot，用 Release 的 `installer.img` 运行只读的 `inspect`，读出 `Disk: N sectors`（见[容量与分区](BUILD.md#容量与分区)）；是 60817408 时构建加 `--disk-gib 256`，否则加 `--disk-sectors N`。
-3. **内存**：12 GB 或 16 GB 可以装，8 GB 不支持。
+3. **内存**：8 GB、12 GB 和 16 GB 都可以装，不用另外选择。
 4. **布局**：四种之一，见[构建安装包](BUILD.md#构建安装包)的表。`update` 和只重装 macOS 必须用已装的布局。
 5. **分区大小**：全新安装时是否用默认值；只重装 macOS 和 `update` 时，当初安装是否用过 `--android-gib`、`--linux-gib`，值是多少。
 6. **已装的版本、布局和备份**：平板上是否装过本项目，版本号多少，装的是哪种布局，当初安装的 `--work` 目录在哪。版本可以请用户在平板的“终端”里运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` 查看；布局看开机菜单里列出了哪些系统（`macos` 布局开机时按住音量键才显示菜单）。`update` 读已装的系统盘，在预览里说明能否保留 macOS 上的文件升级，见[用 update 升级](BUILD.md#用-update-升级)。装过本项目的，执行时都要加 `--android-backup <上次的 --work>/backup/android`；那个目录丢了，见[先预览](BUILD.md#先预览)。
