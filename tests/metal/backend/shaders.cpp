@@ -230,8 +230,11 @@ int main(int, char **arguments) {
         tu_shader_key keys[MESA_SHADER_STAGES] = {};
         tu_shader *compiled[MESA_SHADER_STAGES] = {};
         VkPipelineCreationFeedback feedback[MESA_SHADER_STAGES] = {};
+        // Compilation can consume the NIR. Keep the stage for each output before handing it over.
+        std::vector<std::pair<const char *, mesa_shader_stage>> outputs;
         for (const auto &[name, nir] : together) {
             const mesa_shader_stage stage = nir->info.stage;
+            outputs.emplace_back(name, stage);
             stages[stage] = nir;
             if (stage == MESA_SHADER_FRAGMENT) {
                 keys[stage].dynamic_renderpass = true;
@@ -242,8 +245,8 @@ int main(int, char **arguments) {
         }
         if (tu_compile_nir(&compiler, stages, keys, &layout, nullptr, false, compiled, nullptr, feedback) != VK_SUCCESS)
             return 1;
-        for (const auto &[name, nir] : together) {
-            tu_shader *shader = compiled[nir->info.stage];
+        for (const auto &[name, stage] : outputs) {
+            tu_shader *shader = compiled[stage];
             blob code;
             blob_init(&code);
             tu_shader_write(shader, &code);
