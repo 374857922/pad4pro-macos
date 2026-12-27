@@ -586,8 +586,11 @@ void GpuDevice::faulted(uint64_t iova)
     if(mark!=faults_)return;                           /* the 1st, 10th, 100th, ... */
     const GpuConnection *c=connections_;
     while(c && (!owner || c->id!=owner))c=c->next;
+    const GpuSurface *s=surfaces_;
+    while(s && iova-s->range.iova>=s->memory.bytes())s=s->next;
     char line[96];
-    snprintf(line,sizeof line,"page fault %u at %#llx: %s[%d]",faults_,static_cast<unsigned long long>(iova),c?c->name:"nobody's",c?c->pid:0);
+    snprintf(line,sizeof line,"page fault %u at %#llx: %s[%d]",faults_,static_cast<unsigned long long>(iova),
+        c?c->name:!s?"nobody's":s->pages==GpuSurfacePages::Wired?"a surface's":"a surface's, which no job named",c?c->pid:0);
     config_.power.log(line);
 }
 void GpuDevice::setClock(uint64_t gpu,uint64_t cpu)
