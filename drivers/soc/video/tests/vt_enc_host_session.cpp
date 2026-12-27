@@ -62,6 +62,7 @@ static unsigned gAcquireBusyCalls = 0;
 static std::vector<std::pair<uint32_t, uint64_t>> gHeldRawQueue;
 static std::vector<uint64_t> gReadyTokens;
 static std::vector<uint32_t> gSubmittedColorInfos;
+static std::vector<bool> gSubmittedKeyFrames;
 static unsigned gSubmittedFrames = 0;
 static unsigned gClosedCount = 0;
 static FakeSurface gFakeSurface;
@@ -94,6 +95,7 @@ void reset(bool forceBusy = false, bool largeBs = false, bool nativeErr = false,
   for (int i = 0; i < 4; ++i) gRawBusy[i] = false;
   gReadyTokens.clear();
   gSubmittedColorInfos.clear();
+  gSubmittedKeyFrames.clear();
   gSubmittedFrames = 0;
   gFakeSurface.id = 77;
   gFakeSurface.width = 320;
@@ -307,7 +309,7 @@ void sm8750_video_native_enc_abort_input(uint32_t session, uint32_t index)
   if (session == host_stub::gActiveSid && index < 4) host_stub::gRawBusy[index] = false;
 }
 
-int sm8750_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token, bool, uint32_t, int32_t, uint32_t dynamicColorInfo)
+int sm8750_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token, bool forceKeyFrame, uint32_t, int32_t, uint32_t dynamicColorInfo)
 {
   bool wake = false;
   {
@@ -317,6 +319,7 @@ int sm8750_video_native_enc_submit_input(uint32_t session, uint32_t index, uint6
     if (raw.empty() || raw[0] == 0xee || std::count(raw.begin(), raw.end(), 0x55) == 0) ++host_stub::gForeignRaw;
     ++host_stub::gSubmittedFrames;
     host_stub::gSubmittedColorInfos.push_back(dynamicColorInfo);
+    host_stub::gSubmittedKeyFrames.push_back(forceKeyFrame);
     if (host_stub::gHoldRawOnSubmit) {
       host_stub::gHeldRawQueue.push_back({index, token});
     } else {
@@ -703,6 +706,9 @@ void runFullSession(bool largeFragmented, bool hevc = false, bool main10 = false
     w.raw(cc(",dur"), cc("=tim"), dur, 24);
     uint8_t inUuid[16] = {0xaa, 0xbb, uint8_t(f + 1)};
     w.uuid(cc(",uui"), inUuid);
+    Plist options;
+    const int forceKey = options.string("EncoderForceKeyframe"), yes = options.boolean(true);
+    if (f == 1) w.plist(cc(",fpr"), options, options.dict(&forceKey, &yes, 1));
     const uint32_t sid = host_stub::gFakeSurface.id;
     assert(sm8750_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), &sid, 1) == 0);
     if (f == 0 && !largeFragmented) {
@@ -743,6 +749,7 @@ void runFullSession(bool largeFragmented, bool hevc = false, bool main10 = false
     assert(host_stub::gSubmittedColorInfos.size() == 2);
     assert(host_stub::gSubmittedColorInfos[0] == 0);
     assert((host_stub::gSubmittedColorInfos[1] & (1u << 25)) != 0);
+    assert((host_stub::gSubmittedKeyFrames == std::vector<bool>{false, true}));
   }
 
   // 8. einv + -enc clean teardown.
