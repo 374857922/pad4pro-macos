@@ -1874,6 +1874,27 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-page-ends"
+paths = [
+  "kernel/patches/xnu-12377.121.6/local/vm-end-what-programs-map-on-a-page-of-theirs.patch",
+  "kernel/patches/xnu-12377.121.6/local/ubc-read-zeros-after-a-file-s-end-in-the-process-s-last-page.patch",
+  "kernel/patches/xnu-12377.121.6/local/vm-keep-copies-between-maps-to-the-pages-of-each.patch",
+  "tests/kernel/test_page_ends.c",
+]
+run = '''
+for f in vm_map_enter_fill_last_page vnode_pagein_after_end vm_map_copy_trim_to_target; do
+  sed -n "/^+$f($/,/^+}$/p" \
+    kernel/patches/xnu-12377.121.6/local/vm-end-what-programs-map-on-a-page-of-theirs.patch \
+    kernel/patches/xnu-12377.121.6/local/ubc-read-zeros-after-a-file-s-end-in-the-process-s-last-page.patch \
+    kernel/patches/xnu-12377.121.6/local/vm-keep-copies-between-maps-to-the-pages-of-each.patch \
+    | sed 's/^+//; 1s/^/static '"$([ $f = vnode_pagein_after_end ] && echo bool || echo void)"' /'
+done > "$OUT/ends.h"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT" tests/kernel/test_page_ends.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-armcpu-spi-counts"
 paths = [
   "kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch",
