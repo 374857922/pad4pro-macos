@@ -152,6 +152,40 @@ fragment float4 f() { return 1; }
     for (int row = 0; row < 6; row++) expect(masks[row + 1] == 0x3f, @"row %d of the mesh has the vertices %#x, not all six", row, masks[row + 1]);
 }
 
+CASE("tessellation.the-number-of-control-points") {
+    // A function adds up what the control points of its patch hold, as many as it is told there are.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Corner { float value [[attribute(0)]]; };
+struct Patch { patch_control_point<Corner> corners; };
+struct Out {
+    float4 position [[position]];
+    float2 found [[flat]];
+};
+[[patch(quad, 5)]] vertex Out v(Patch in [[stage_in]], float2 at [[position_in_patch]]) {
+    float sum = 0;
+    for (uint i = 0; i < in.corners.size(); i++) sum += in.corners[i].value;
+    return {place(at * 64, 64), float2(in.corners.size(), sum)};
+}
+fragment float4 f(Out in [[stage_in]]) { return float4(in.found, 0, 1); }
+)metal");
+    MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+    MTLVertexDescriptor *input = [MTLVertexDescriptor vertexDescriptor];
+    input.attributes[0].format = MTLVertexFormatFloat;
+    input.layouts[0].stride = 4;
+    input.layouts[0].stepFunction = MTLVertexStepFunctionPerPatchControlPoint;
+    descriptor.vertexDescriptor = input;
+    id<MTLRenderPipelineState> state = pipeline(descriptor);
+    id<MTLBuffer> values = buffer(std::vector<float>{1, 2, 4, 8, 16}), factors = halves({1, 1, 1, 1, 1, 1});
+    id<MTLTexture> image = target(8, 8);
+    render(passTo(image), ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:state];
+        [encoder setVertexBuffer:values offset:0 atIndex:0];
+        [encoder setTessellationFactorBuffer:factors offset:0 instanceStride:0];
+        [encoder drawPatches:5 patchStart:0 patchCount:1 patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:0];
+    });
+    expectPixels(image, @"the patch", ^Color(int, int) { return {5, 31, 0, 1}; });
+}
+
 CASE("tessellation.patches-counted-by-the-gpu") {
     // A kernel writes the arguments of three draws: patches 1 to 3 of the instances 4 and 5, two patches that an index buffer names, and none.
     id<MTLLibrary> functions = library(@R"metal(

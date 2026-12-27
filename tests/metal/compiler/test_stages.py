@@ -1021,9 +1021,9 @@ POW2, INTEGER, ODD, EVEN = range(4)
 
 class Patches(unittest.TestCase):
     def draw(self, factors, partition=INTEGER, vertices=4, clockwise=1, scale=1.0, most=16.0, patches=1, instances=1, instance_bytes=0, indices=None, points=None,
-             commanded=False):
+             commanded=False, corners=0):
         """factors: one tuple per patch; points: control point indices, the first of a patch standing for its number; commanded: with what a
-        command pushes. Returns the pixels and the marked places."""
+        command pushes; corners: how many control points a patch has, which its tag then counts too. Returns the pixels and the marked places."""
         marks, target = lab.Buffer(bytes(4 * 65 * 65)), Target(lab.Heap())
         size = 2 * len(factors[0])
         memory = lab.Buffer(b''.join(struct.pack(f'<{len(f)}e', *f) for f in factors))
@@ -1039,7 +1039,10 @@ class Patches(unittest.TestCase):
 %place = getelementptr i16, ptr addrspace(1) %points, i32 %first
 %point = load i16, ptr addrspace(1) %place
 %patch = zext i16 %point to i32""").replace('!"air.read_write"}', '!"air.read_write"}, !{i32 4, !"air.control_point_index_buffer"}')
-        draw(source, TAGGED, [target], patches, instances, (vertices, partition, clockwise, 0), {1: marks.address}, header, indices, pushed=pushed)
+        if corners:
+            source = source.replace('mul i32 %instance, 10', 'call i32 @air.get_num_patch_control_points(ptr null)')
+            source += 'declare i32 @air.get_num_patch_control_points(ptr)'
+        draw(source, TAGGED, [target], patches, instances, (vertices, partition, clockwise, corners), {1: marks.address}, header, indices, pushed=pushed)
         cells = struct.unpack(f'<{65 * 65}I', marks.bytes())
         return target.pixels(), {(n % 65, n // 65) for n, marked in enumerate(cells) if marked}
 
@@ -1084,6 +1087,10 @@ class Patches(unittest.TestCase):
         for commanded in (False, True):
             pixels, _ = self.draw([(2.0,) * 6] * 2, patches=2, points=[3, 0, 0, 0, 1, 0, 0, 0], commanded=commanded)
             self.assertEqual([None] * 4 + [1.0] * 4 + [None] * 4 + [3.0] * 4, [p[0] if p[3] else None for p in pixels[:SIZE]])
+
+    def test_the_function_knows_how_many_control_points_there_are(self):
+        pixels, _ = self.draw([(2.0,) * 6] * 2, patches=2, corners=25)
+        self.assertEqual([25.0] * 4 + [26.0] * 4, [p[0] for p in pixels[:8]])
 
     def test_winding(self):
         for vertices in (3, 4):

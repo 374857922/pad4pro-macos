@@ -245,7 +245,10 @@ template <class T> struct array_ref {
     const T &operator[](uint) const;
     uint size() const;
 };
-template <class T> struct patch_control_point { T operator[](uint) const; };
+template <class T> struct patch_control_point {
+    T operator[](uint) const;
+    uint size() const;
+};
 struct MTLQuadTessellationFactorsHalf {
     half edgeTessellationFactor[4], insideTessellationFactor[2];
 };

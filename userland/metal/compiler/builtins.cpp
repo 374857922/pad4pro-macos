@@ -638,6 +638,12 @@ const std::unordered_map<std::string_view, Emit> &preciseTable() {
 }
 
 // By name without prefix, sign (where it does not matter) and type.
+Value controlPoints(const Call &c) {
+    const unsigned count = c.t.key.tessellation.controlPoints;
+    if (!count) c.refuse("asks for a number that the function does not say");
+    return {c.t.fit(nir_imm_int(c.b(), count), c.call.getType())};
+}
+
 const std::unordered_map<std::string_view, Emit> &table() {
     static const std::unordered_map<std::string_view, Emit> entries = {
         // float
@@ -800,6 +806,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"is_null_global_tensor", isZero}, {"get_null_global_tensor", zeroOf},
 
         // fragments
+        {"get_num_patch_control_points", controlPoints},
         {"discard_fragment", discard}, {"get_num_samples", [](const Call &c) -> Value { return {c.t.fit(nir_imm_int(c.b(), std::max<unsigned>(c.t.key.samples, 1)), c.call.getType())}; }},
 
         {"get_sample_position", [](const Call &c) -> Value { return {c.t.samplePosition(c.def(0))}; }},
