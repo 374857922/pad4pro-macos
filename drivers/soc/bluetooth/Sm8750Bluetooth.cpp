@@ -1214,7 +1214,7 @@ void Sm8750Bluetooth::pump()
 
 void Sm8750Bluetooth::survey()
 {
-  char line[300];
+  char line[360];
   const bool codecOk = codecSelfCheck(line, sizeof line);
   note("codec self check: %s", line);
 
@@ -1249,14 +1249,13 @@ void Sm8750Bluetooth::survey()
   const int level = btEnLevel(gBtEn);
   const FwRevision fw = decodeFwRevision(s.fwRevision);
   const PinDecode wlan = decodePin(p.pin[kPinWlanEn].cfg, p.pin[kPinWlanEn].io);
-  char summary[240];
-  snprintf(summary, sizeof summary, "bt_en %s owner %s | wlan_en %u | se6 %s%s | uart pins %s | smmu 0x423 %s | codec %s",
+  snprintf(line, sizeof line, "bt_en %s owner %s | wlan_en %u | se6 %s%s | uart pins %s | smmu 0x423 %s | codec %s",
            level < 0 ? "?" : level ? "high" : "low", gBtEn.read ? (gBtEn.owner == 0 ? "apps" : "other") : "?", wlan.out,
            c.seOn ? "clocked" : "unclocked", s.read ? (fw.protocol == kProtoUart ? " uart" : " NOT-uart") : "", pinsAsDt ? "as dt" : "not as dt",
            m.error ? "?" : !m.count ? "none" : ((m.found[0].s2cr >> 16) & 3u) == 1 ? "bypass" : "translate",
            codecOk ? "ok" : "FAILED");
-  setProperty("sm8750-bt-survey", summary);
-  note("summary: %s", summary);
+  setProperty("sm8750-bt-survey", line);
+  note("summary: %s", line);
   if (s.read && fw.protocol != kProtoUart)
     note("verdict: SE6 does not carry the UART protocol (protocol %u): stop; the boot chain configures SE6 differently than "
          "for Ubuntu", fw.protocol);
@@ -1268,11 +1267,9 @@ void Sm8750Bluetooth::survey()
   stage(6, "the survey is done");
   note("survey: %llu MMIO loads, 0 MMIO stores; %u SPMI observer reads; %u pages mapped, %u map failures", (unsigned long long)gLoads,
        gSpmiReads, gPageCount, gMapFailures);
-  {   // the SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's
-    char lockLine[360];
-    sm8750spmi::format(lockLine, sizeof lockLine);
-    note("%s", lockLine);
-  }
+  // The SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's.
+  sm8750spmi::format(line, sizeof line);
+  note("%s", line);
   unmapAll();
 }
 
