@@ -416,16 +416,6 @@ class TabletInstaller(main.Installer):
             with self.esp(write=True) as root:
                 self.put_bytes(root, STATE, json.dumps(self.state, indent=2).encode() + b'\n')
 
-    def saved_work(self, root):
-        """Put what this installation keeps in RAM-only work beside its state, or back into work when resuming."""
-        for rel in SAVED_FILES:
-            here, there = self.work / rel, root / SAVED / rel
-            if here.is_file() and not there.is_file():
-                self.put(root, f'{SAVED}/{rel}', here)
-            elif there.is_file() and not here.is_file():
-                here.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(there, here)
-
     def esp_backup(self, root):
         """Keep the first backup an installation made on this tablet: the one restore-android goes back to. A fresh ESP gets
         back the one it held."""
@@ -716,7 +706,14 @@ class TabletInstaller(main.Installer):
             for directory in ('EFI/DARWIN', 'EFI/UniXNU', DIR):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             self.esp_backup(root)
-            self.saved_work(root)
+            if not self.resumed:
+                # A reinstall reuses the ESP. Its last run's work must not become this run's resume data.
+                for rel in SAVED_FILES:
+                    source = self.work / rel
+                    if source.is_file():
+                        self.put(root, f'{SAVED}/{rel}', source)
+                    else:
+                        (root / SAVED / rel).unlink(missing_ok=True)
             self.state['esp'] = True
             self.put_bytes(root, STATE, json.dumps(self.state, indent=2).encode() + b'\n')
 
@@ -742,7 +739,12 @@ class TabletInstaller(main.Installer):
     def write_esp_files(self, table, keep):
         tree = Path(self.assembled['esp'])
         with self.esp(write=True, table=table) as root:
-            self.saved_work(root)
+            if self.resumed:
+                for rel in SAVED_FILES:
+                    saved = root / SAVED / rel
+                    if saved.is_file():
+                        (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(saved, self.work / rel)
             if keep:
                 # The ESP the installed macOS used, but for the installer's own directory.
                 for entry in sorted(root.iterdir()):

@@ -714,6 +714,7 @@ class TabletFlows(unittest.TestCase):
     def test_a_stopped_reinstall_of_macos_carries_on(self):
         t, _ = self.install('android-linux-macos')
         identity, table = self.esp_files(t)[main.identity.FILE], t.table
+        menu = t.root / 'espfs' / f'sda{table.part("macos_esp").number}' / main.MENU
         t.events.clear()
 
         def stop_amid_the_esp_files(app):
@@ -728,6 +729,12 @@ class TabletFlows(unittest.TestCase):
         for index, (key, amid) in enumerate([('format:macos_esp', False), ('flash:macos_nvram', False), ('assemble:macos', False),
                                              ('files:macos_esp', True), ('files:macos_esp', False), ('boot:boot_a', False)]):
             with self.subTest(stop=key, amid=amid):
+                # The previous reinstall left its own saved menu. Keep this run's choice, including no menu.
+                target = ('android', 'linux', None)[index % 3]
+                if target:
+                    menu.write_text(main.menu_config.set_default_system(menu.read_text(), target))
+                else:
+                    menu.unlink()
                 first = self.installer(t, 'reinstall-macos', run=2 * index)
                 if amid:
                     stop_amid_the_esp_files(first)
@@ -739,6 +746,7 @@ class TabletFlows(unittest.TestCase):
                 self.run_installer(again)
                 self.check_installed(t, 'android-linux-macos')
                 self.assertEqual(self.esp_files(t)[main.identity.FILE], identity)
+                self.assertEqual(main.menu_config.parse_unixnu_toml(menu.read_text())['default'], target or 'macos')
                 self.assertEqual(t.table, table)
                 self.assertFalse([e for e in t.events if e[0] in ('table', 'format', 'erase')])
 
