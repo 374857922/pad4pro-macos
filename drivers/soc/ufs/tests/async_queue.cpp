@@ -895,10 +895,67 @@ static void testCpuQosLifecycle ()
   assert (port.activeHandle < 0);
 }
 
+// The virtual machine driver does not drain before a sleep: the last end may overlap quiesce or resume.
+struct RacingQosPort {
+  std::atomic<int> active { -1 };
+  std::atomic<bool> pending { false };
+  std::function<void ()> onHold;
+  std::mutex mutex;
+  uint64_t now () { return 1; }
+  uint64_t ticks (uint32_t us) { return us; }
+  int hold (uint32_t) { if (onHold) onHold (); active = 1; return 1; }
+  void release (int) { active = -1; }
+  bool wanted () { return true; }
+  void arm (uint64_t) { pending = true; }
+  void cancel () { pending = false; }
+  void lock () { mutex.lock (); }
+  void unlock () { mutex.unlock (); }
+};
+
+static void testCpuQosEndDuringResume ()
+{
+  RacingQosPort port;
+  Sm8750CpuQos q;
+  sm8750CpuQosQuiesce (port, q);
+  sm8750CpuQosBegin (port, q);
+  port.onHold = [&] { sm8750CpuQosEnd (port, q); };
+  sm8750CpuQosResume (port, q);
+  assert (port.active < 0 || port.pending);   // something will release it
+}
+
+static void testCpuQosEndDuringQuiesce ()
+{
+  RacingQosPort port;
+  Sm8750CpuQos q;
+  std::atomic<unsigned> round { 0 }, done { 0 };
+  constexpr unsigned kRounds = 200000;
+  std::thread ending ([&] {
+    for (unsigned i = 1; i <= kRounds; ++i) {
+      while (round.load () != i) {}
+      sm8750CpuQosEnd (port, q);
+      done = i;
+    }
+  });
+  for (unsigned i = 1; i <= kRounds; ++i) {
+    port.pending = false;
+    q.armed = false;
+    sm8750CpuQosBegin (port, q);
+    round = i;
+    for (volatile unsigned spin = 0; spin < i % 64; spin = spin + 1) {}
+    sm8750CpuQosQuiesce (port, q);
+    while (done.load () != i) {}
+    assert (port.active < 0 && (!q.armed || port.pending));   // or no later end would arm the timer
+    sm8750CpuQosResume (port, q);
+  }
+  ending.join ();
+}
+
 } // namespace
 
 int main ()
 {
+  testCpuQosEndDuringResume ();
+  testCpuQosEndDuringQuiesce ();
   testTransportLayoutPrdCapacity ();
   testRead10RangeBounds ();
   testSlotPoolAndRecoverySlot ();

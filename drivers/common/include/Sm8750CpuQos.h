@@ -43,6 +43,9 @@ static inline void sm8750CpuQosTakeLocked (Port &port, Sm8750CpuQos &q)
   __atomic_store_n (&q.handle, h, __ATOMIC_SEQ_CST);
   ++q.holds;
   q.since = port.now ();
+  // The last end may have come before the handle was there to see: nobody else would arm the timer.
+  if (!__atomic_load_n (&q.inflight, __ATOMIC_SEQ_CST) && !__atomic_exchange_n (&q.armed, true, __ATOMIC_SEQ_CST))
+    port.arm (port.ticks (q.lingerUs));
 }
 
 template <class Port>
@@ -106,10 +109,11 @@ static inline void sm8750CpuQosQuiesce (Port &port, Sm8750CpuQos &q)
 {
   port.lock ();
   q.quiesced = true;
-  __atomic_store_n (&q.armed, false, __ATOMIC_SEQ_CST);
   sm8750CpuQosGiveLocked (port, q);
   port.unlock ();
   port.cancel ();
+  // After the cancel: an end that saw the handle before may just have armed the timer.
+  __atomic_store_n (&q.armed, false, __ATOMIC_SEQ_CST);
 }
 
 // Allow holds again after resume.
