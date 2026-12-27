@@ -29,7 +29,8 @@
 //           PHY LDOs read (a voted rail that cannot be read refuses the vote unless `blind`); the six rails in piano's DT supply
 //           order, one VRM transaction each: mode NPM, a voltage (the DT minimum, or what the PMIC reports when that is higher and
 //           within the DT maximum; no voltage command above the maximum) and the enable; 5 ms; every rail read again: none lower,
-//           none that was enabled now disabled, the PHY LDOs (one is the UFS PHY's PLL) never voted. Success sets bit 31, the
+//           none that was enabled now disabled, the PHY LDOs (one is the UFS PHY's PLL) never voted; then the reference clock, which
+//           stays voted. Success sets bit 31, the
 //           added-enable bits and the client's bit; a failure adds no owner bit and, when no owner was there, withdraws the enables
 //           this attempt added. Idempotent per client.
 //   put     under the lock: the client's bit dropped. When no owner is left and the caller passes SM8750_WCN_RELEASE, the enables this
@@ -78,7 +79,8 @@ enum {
     Sm8750WcnBusy = -16,                       // the PMU lock stayed held past the bound
 };
 // Where get/put stopped (Sm8750WcnRails::step; negative where it failed), Sm8750Wifi's numbers for the same steps.
-enum { Sm8750WcnStepRead = 201, Sm8750WcnStepVote = 202, Sm8750WcnStepCheck = 203, Sm8750WcnStepVerify = 211, Sm8750WcnStepRelease = 221 };
+enum { Sm8750WcnStepRead = 201, Sm8750WcnStepVote = 202, Sm8750WcnStepCheck = 203, Sm8750WcnStepVerify = 211,
+       Sm8750WcnStepClock = 212, Sm8750WcnStepRelease = 221 };
 
 // The six PMU rails and the PHY's two LDOs, in piano's DT order (wcn7860-pmu's vdd*-supply; the regulators' cmd-db names and the
 // DT's voltage ranges): the same facts as package/Sm8750Wifi/WifiHw.h kRails, from the running Ubuntu DT (out/inputs/sm8750-boot.dtb)
@@ -92,6 +94,9 @@ typedef struct Sm8750WcnRail {
     uint8_t min_mode;
 } Sm8750WcnRail;
 enum { SM8750_WCN_RAIL_COUNT = 8, SM8750_WCN_VOTED_RAILS = 6 };
+// The PMU's reference clock, RPMH_RF_CLK1 of the stock bt_peach node and of mainline's wcn7860-pmu: a VRM resource with an enable
+// only. Without it neither radio answers; whether the boot loader leaves it running differs from board to board.
+#define SM8750_WCN_REF_CLOCK "rfclka1"
 #include "ErhaiWifiBoard.h"
 #define WCN_RAIL(supply, label, resource, sid, smps, ldo, order, lo, hi, mode) \
     {supply, label, resource, sid, smps, ldo, order, lo, hi, mode},
@@ -125,7 +130,7 @@ enum {
 
 typedef struct Sm8750WcnRailsOps {
     void *context;
-    // One VRM transaction of `count` (1..3) commands for the resource called `resource` in cmd-db, on apps DRV-2 under the DRV-2
+    // One VRM transaction of `count` (1..3) commands for the resource called `resource` in cmd-db (a rail or the clock), on apps DRV-2 under the DRV-2
     // lock. 0, or negative.
     int (*vrm)(void *context, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned count);
     // One regulator over the SPMI observer channel (reads only): STATUS1 (0x08), the set point (0x40/0x41, mV), MODE (0x45), EN_CTL
@@ -312,7 +317,7 @@ static inline uint32_t sm8750_wcn_rails_withdraw(Sm8750WcnRails *r, uint32_t mas
     return done;
 }
 
-// Steps 201..203. *added gets the rail bits whose enable this vote added. 0, or the error (r->step negative where it failed).
+// Steps 201..203, then the reference clock (never withdrawn). *added gets the rail bits whose enable this vote added. 0, or the error (r->step negative where it failed).
 static inline int sm8750_wcn_rails_vote(Sm8750WcnRails *r, uint32_t *added)
 {
     *added = 0;
@@ -387,6 +392,12 @@ static inline int sm8750_wcn_rails_vote(Sm8750WcnRails *r, uint32_t *added)
             r->step = -Sm8750WcnStepCheck;
             return r->error = Sm8750WcnRailDropped;
         }
+    }
+    r->step = Sm8750WcnStepClock;
+    const Sm8750WcnVrmCmd clock = {Sm8750WcnVrmEnable, 1};
+    if (r->ops->vrm(r->ops->context, SM8750_WCN_REF_CLOCK, &clock, 1)) {
+        r->step = -Sm8750WcnStepClock;
+        return r->error = Sm8750WcnRailVote;
     }
     return Sm8750WcnOk;
 }

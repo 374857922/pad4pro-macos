@@ -510,9 +510,9 @@ int hwVoteLock(void *, int take)
   return 0;
 }
 
-// ---- the rails: cmd-db for the six resources, one VRM transaction on apps DRV-2 under the DRV-2 lock (BtRpmh.h), the regulators over
+// ---- the rails: cmd-db for the six rails and the clock, one VRM transaction on apps DRV-2 under the DRV-2 lock (BtRpmh.h), the regulators over
 // the observer channel. Wrapped by the shared helper (Sm8750WcnRails.h), whose words are Sm8750Gpu's.
-uint32_t gRailAddress[SM8750_WCN_VOTED_RAILS];
+struct { const char *name; uint32_t address; } gResource[SM8750_WCN_VOTED_RAILS + 1];   // the rails, then the reference clock
 bool gCmdDbRead;
 
 bool readCmdDb()
@@ -536,13 +536,14 @@ bool readCmdDb()
   char line[300];
   size_t n = 0;
   bool all = true;
-  for (unsigned i = 0; i < SM8750_WCN_VOTED_RAILS && n < sizeof line; ++i) {
-    const char *name = sm8750_wcn_rail_table[i].cmd_db;
-    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, name, &gRailAddress[i]);
-    if (rc) gRailAddress[i] = 0;
+  for (unsigned i = 0; i <= SM8750_WCN_VOTED_RAILS && n < sizeof line; ++i) {
+    const char *name = i < SM8750_WCN_VOTED_RAILS ? sm8750_wcn_rail_table[i].cmd_db : SM8750_WCN_REF_CLOCK;
+    uint32_t address = 0;
+    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, name, &address);
+    gResource[i] = {name, rc ? 0 : address};
     all = all && !rc;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", name, rc)
-                   : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, gRailAddress[i]));
+                   : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, address));
   }
   IOFreeData(copy, kCmdDbBytes);
   note("cmd-db: %s", line);
@@ -560,8 +561,8 @@ int wcnVrm(void *, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned c
     }
   }
   uint32_t base = 0;
-  for (unsigned i = 0; i < SM8750_WCN_VOTED_RAILS; ++i)
-    if (!strncmp(sm8750_wcn_rail_table[i].cmd_db, resource, 8)) base = gRailAddress[i];
+  for (const auto &r : gResource)
+    if (r.name && !strncmp(r.name, resource, 8)) base = r.address;
   if (!base || !count || count > 3) {
     note("rsc: %s: no RPMh resource of that name (or invalid count %u), nothing sent", resource, count);
     return -19;
