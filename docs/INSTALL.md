@@ -34,7 +34,7 @@
 | 电脑 | Windows、macOS 或 Linux 都可以，只用来运行一次 `fastboot boot` |
 | 程序 | Google 的 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)，其中的 `fastboot` |
 | 连接 | 一根 USB-C 数据线 |
-| 网络 | 一个能上网的 Wi‑Fi（开放、WPA2 或 WPA3 个人网络）。平板从 GitHub（`github.com`、`objects.githubusercontent.com`）下载本版的预构建包和 `installer.img`，约 120 MiB；从 Apple 下载系统文件（`updates.cdn-apple.com`）和它们的解密密钥（`wkms-public.apple.com`），约 13 GiB。Wi‑Fi 屏上会写明这次要下载多少。访问不了 GitHub 的网络，见[平板连不上 GitHub 或下载很慢](FAQ.md#平板连不上-github-或下载很慢怎么办) |
+| 网络 | 一个能上网的 Wi‑Fi（开放、WPA2 或 WPA3 个人网络）。平板从 GitHub（`github.com`、`objects.githubusercontent.com`）下载本版的预构建包和 `installer.img`，约 110 MiB；从 Apple 下载系统文件（`updates.cdn-apple.com`）和它们的解密密钥（`wkms-public.apple.com`），约 13 GiB。Wi‑Fi 屏上会写明这次要下载多少。访问不了 GitHub 的网络，见[平板连不上 GitHub 或下载很慢](FAQ.md#平板连不上-github-或下载很慢怎么办) |
 | 充电器 | 安装过程中一直接着 |
 
 ### 进入 fastboot
@@ -111,7 +111,7 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | `macos_esp` | 格式化为 FAT32，写入启动文件、本机身份、传感器校准包、安装环境和安装器的备份（见[恢复](#恢复)） |
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
-| `linux_rootfs`、`linux_data` | 含 Linux 的布局：只建分区，不写内容 |
+| `linux_rootfs`、`linux_data` | 含 Linux 的布局：重新建立并擦除，原有的 Ubuntu 数据会丢失；不写入系统 |
 | `boot_a` | 最后写入，写完整分区读回核对；随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
 | `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
@@ -141,7 +141,7 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | --- | --- |
 | 更新到 N | 数据全部保留，只换启动文件和内核。见[升级](#升级) |
 | 重装 macOS | 清空 macOS，Android 和 Ubuntu 不动。见[只重装 macOS](#只重装-macos) |
-| 全新安装 | 重新选择布局，按布局清空 |
+| 全新安装 | 重新选择布局，清空 Android、Ubuntu 和 macOS 的全部数据 |
 | 恢复 Android | 移除 macOS，回到原厂 Android 布局。见[恢复 Android](#恢复-android) |
 
 `fastboot boot installer.img` 启动的安装环境也是同样的选项。

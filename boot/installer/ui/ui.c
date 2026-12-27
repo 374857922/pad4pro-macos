@@ -189,7 +189,7 @@ static const struct name MODE_NAMES[] = {
 static const struct name MODE_NOTES[] = {
     { "update", "数据全部保留，只换启动文件和内核", "Keeps all data; replaces the boot files and kernel" },
     { "reinstall-macos", "清空 macOS，Android 和 Ubuntu 不动", "Erases macOS; Android and Ubuntu stay" },
-    { "install", "重新选择布局，按布局清空", "Choose a layout again; erases what the layout replaces" },
+    { "install", "重新选择布局，清空全部数据，包括 Android 和 Ubuntu", "Choose a layout again; erases everything, Android and Ubuntu too" },
     { "restore-android", "移除 macOS，回到原厂 Android 布局", "Removes macOS and returns to the stock Android layout" },
     { NULL, NULL, NULL },
 };
