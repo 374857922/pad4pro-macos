@@ -671,15 +671,16 @@ class PrCheckTests(unittest.TestCase):
             run_git(repo, 'commit', '-q', '-m', 'base: a version')
             run_git(repo, 'checkout', '-q', '-b', 'feat')
             spdx = '<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->\n'
-            (repo / 'docs/guide.md').write_text(spdx + '# 指南\n\n## 步骤\n\n[构建](BUILD.md)\n[别处](https://example.org/a.zh-CN.md)\n', encoding='utf-8')
+            (repo / 'docs/guide.md').write_text(spdx + '# 指南\n\n## 步骤\n\n[构建](BUILD.md)\n[别处](https://example.org/a.zh-CN.md)\n![图](a.jpg)\n', encoding='utf-8')
             (repo / 'docs/guide.en.md').write_text(spdx + '# Guide\n\n[Build](BUILD.md)\n<!-- Check: the step -->\n'
-                                                   'See v0.1.0.\n[Elsewhere](https://example.org/a.md)\n', encoding='utf-8')
+                                                   'See v0.1.0.\n[Elsewhere](https://example.org/a.md)\n![Picture](a.en.jpg)\n', encoding='utf-8')
             run_git(repo, 'add', '.')
             run_git(repo, 'commit', '-q', '-m', 'docs: a guide')
             res = self.run_check(repo, '--base', 'main', '--no-tests')
             self.assertIn('FAIL docs docs/guide.md:6: missing link target BUILD.md', res.stdout)
             self.assertIn('FAIL docs docs/guide.md / docs/guide.en.md: heading levels differ', res.stdout)
             self.assertNotIn('link targets differ', res.stdout)
+            self.assertNotIn('images differ', res.stdout)
             # What the base already had (CONTRIBUTING's links into files the fixture lacks) is not this range's.
             self.assertNotIn('CONTRIBUTING.en.md', res.stdout)
             self.assertNotIn('FAIL release', res.stdout)

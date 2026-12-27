@@ -818,8 +818,8 @@ def doc_findings(head):
                                + ' vs ' + (f'{english.rel}:{b[0]} "{b[2]}"' if b else 'the end')))
                 break
         for image in (False, True):
-            ours = Counter(re.sub(r'\.(en|zh-CN)\.md$', '.md', (resolve(rel, t) or (t,))[0]) for _, i, t in doc.links if i == image)
-            theirs = Counter(re.sub(r'\.(en|zh-CN)\.md$', '.md', (resolve(english.rel, t) or (t,))[0])
+            ours = Counter(re.sub(r'\.(en|zh-CN)\.(md|jpg|png)$', r'.\2', (resolve(rel, t) or (t,))[0]) for _, i, t in doc.links if i == image)
+            theirs = Counter(re.sub(r'\.(en|zh-CN)\.(md|jpg|png)$', r'.\2', (resolve(english.rel, t) or (t,))[0])
                              for _, i, t in english.links if i == image)
             if ours != theirs:
                 errors.append((where, f'{"images" if image else "link targets"} differ; only Chinese: '
