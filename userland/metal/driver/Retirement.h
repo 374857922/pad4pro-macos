@@ -46,15 +46,11 @@ public:
     // The queue's own thread, until stop.
     void run() {
         for (uint64_t next = 1;;) {
-            {
-                std::unique_lock lock(_lock);
-                _changed.wait(lock, [&] { return _stopping || _pushed >= next; });
-                if (_stopping) return;
-            }
-            _timeline.wait(next);
+            _timeline.sleep(next);
             uint64_t reached;                          // before looking for work: what comes after is for the next round
             {
                 std::unique_lock lock(_lock);
+                _changed.wait(lock, [&] { return _stopping || _pushed >= next; });
                 if (_stopping) return;
                 reached = std::min(_timeline.completed(), _pushed);
             }
@@ -62,11 +58,12 @@ public:
             next = std::max(next, reached) + 1;
         }
     }
-    // Wait for published work before entering the timeline wait, so stopping an idle queue needs no synthetic submission.
+    // The thread frees the timeline's queue and its alarm as it leaves, so it may do so only after this has rung it.
     void stop() {
         {
             std::lock_guard lock(_lock);
             _stopping = true;
+            _timeline.ring();
         }
         _changed.notify_all();
     }

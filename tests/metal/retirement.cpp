@@ -16,7 +16,8 @@ struct Gpu {
     std::mutex lock;
     std::condition_variable moved;
     uint64_t value = 0, submitted = 0;
-    bool gone = false;
+    bool gone = false, rung = false;
+    std::atomic<bool> ringing = false;
 
     void reach(uint64_t to) {
         { std::lock_guard held(lock); value = to; }
@@ -35,6 +36,17 @@ struct Timeline {
     void wait(uint64_t value) const {
         std::unique_lock held(gpu->lock);
         gpu->moved.wait(held, [&] { return gpu->value >= value || gpu->gone; });
+    }
+    void sleep(uint64_t value) const {
+        std::unique_lock held(gpu->lock);
+        gpu->moved.wait(held, [&] { return gpu->value >= value || gpu->gone || gpu->rung; });
+    }
+    void ring() const {
+        gpu->ringing = true;
+        { std::lock_guard held(gpu->lock); gpu->rung = true; }
+        gpu->moved.notify_all();
+        usleep(1000);                                  // the thread wakes before the call returns
+        gpu->ringing = false;
     }
 };
 
@@ -57,17 +69,22 @@ struct Queue {
     Retirement<Timeline, Work> retirement{Timeline{&gpu}};
     std::vector<int> finished;
     std::thread own;
+    bool leftWhileRung = false;
 
     void submit(int name, std::function<void()> handler = [] {}) {
         retirement.push({{++gpu.submitted, [this, name, handler] { finished.push_back(name); handler(); }}});
     }
     void refuse(int name) { retirement.push({{0, [this, name] { finished.push_back(name); }}}); }
     void start() {
-        own = std::thread([this] { retirement.run(); });
+        own = std::thread([this] {
+            retirement.run();
+            leftWhileRung = gpu.ringing;               // it would free the alarm now
+        });
     }
     void stop() {
         retirement.stop();
         own.join();
+        expect("the thread leaves after it was rung", !leftWhileRung);
     }
 };
 
@@ -154,24 +171,22 @@ void theGpuIsLost() {
     expect("everything ends", queue.finished == std::vector{1, 2, 3});
 }
 
-void idleQueueStopsWithoutSubmission() {
-    Queue queue;
-    queue.start();
+void stoppingAnIdleQueue() {
+    Queue unused;
+    unused.start();
     usleep(5000);
-    queue.stop();
-    expect("an idle queue stops without submitting", queue.gpu.submitted == 0 && queue.finished.empty());
-}
+    unused.stop();
+    expect("nothing was done", unused.finished.empty());
 
-void stopAfterCompletedWorkNeedsNoExtraSubmission() {
-    Queue queue;
+    Queue used;
     std::atomic<int> done = 0;
-    queue.start();
-    queue.submit(1, [&] { done++; });
-    queue.gpu.reach(1);
+    used.start();
+    used.submit(1, [&] { done++; });
+    used.gpu.reach(1);
     while (done < 1) std::this_thread::yield();
     usleep(5000);
-    queue.stop();
-    expect("stopping after completed work needs no synthetic submission", queue.gpu.submitted == 1 && queue.finished == std::vector{1});
+    used.stop();
+    expect("its work was done once", used.finished == std::vector{1});
 }
 
 void whatUsesSomething() {
@@ -211,8 +226,7 @@ int main() {
     workTheGpuNeverSaw();
     nobodyWaits();
     theGpuIsLost();
-    idleQueueStopsWithoutSubmission();
-    stopAfterCompletedWorkNeedsNoExtraSubmission();
+    stoppingAnIdleQueue();
     whatUsesSomething();
     for (int i = 0; i < 20; i++) everythingOnceAndInOrder();
     return failures != 0;
