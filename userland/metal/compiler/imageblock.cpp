@@ -102,9 +102,34 @@ Value storeImageblock(const Call &c) {
     return {};
 }
 
+// ---- explicit layouts: threadgroup memory
+
+PixelBlock::PixelBlock(const Call &c) : mode(nir_var_mem_shared) {
+    const shader::Arguments &arguments = c.t.stage.arguments;
+    if (!(arguments.threadgroupBuffers >> shader::imageblockMemory)) c.refuse("is only there in a function with an imageblock");
+    auto *b = c.b();
+    nir_def *word = c.t.recordWords(arguments.threadgroupOffset(shader::imageblockMemory), 1);
+    start = nir_ishl_imm(b, nir_iand_imm(b, word, 0x7ff), 4);
+    for (unsigned i = 0; i < 2; ++i) size[i] = nir_iadd_imm(b, nir_ubitfield_extract_imm(b, word, 11 + 10 * i, 10), 1);
+    pixelBytes = nir_imm_int(b, c.t.stage.imageblockBytes);
+    rowBytes = nir_imul(b, size[0], pixelBytes);
+}
+
+nir_def *PixelBlock::at(nir_builder *b, nir_def *x, nir_def *y) const {
+    return nir_iadd(b, start, nir_u2uN(b, nir_iadd(b, nir_imul(b, y, rowBytes), nir_imul(b, x, pixelBytes)), start->bit_size));
+}
+
+// (coordinate, sample or colour, which of them): the address of the pixel
+Value imageblockData(const Call &c) {
+    auto *b = c.b();
+    nir_def *place = nir_u2u32(b, c.def(0));
+    return {PixelBlock(c).at(b, nir_channel(b, place, 0), nir_channel(b, place, 1))};
+}
+
 Value imageblockSize(const Call &c) {
-    if (!c.t.isTile()) c.refuse("is only there in a tile function of a render pass");
-    return {c.t.fit(tileWords(c.b(), c.t.stage.arguments, offsetof(shader::Tiles, size) + (c.name == "get_imageblock_height" ? 4 : 0), 1), c.call.getType())};
+    const bool height = c.name == "get_imageblock_height";
+    nir_def *size = c.t.isTile() ? tileWords(c.b(), c.t.stage.arguments, offsetof(shader::Tiles, size) + 4 * height, 1) : PixelBlock(c).size[height];
+    return {c.t.fit(size, c.call.getType())};
 }
 
 }  // namespace compiler

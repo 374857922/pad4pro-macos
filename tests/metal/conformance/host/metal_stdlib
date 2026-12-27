@@ -12,6 +12,7 @@
 #define constant
 #define device
 #define threadgroup
+#define threadgroup_imageblock
 #define thread
 #define object_data
 
@@ -126,6 +127,7 @@ bool quad_all(bool);
 
 enum memory_order { memory_order_relaxed };
 enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture, mem_threadgroup_imageblock };
+mem_flags operator|(mem_flags, mem_flags);
 void threadgroup_barrier(mem_flags);
 void simdgroup_barrier(mem_flags);
 template <class T> struct atomic { T value; };
@@ -172,6 +174,9 @@ template <class T> struct sparse_color {
     bool resident() const;
     T value() const;
 };
+struct imageblock_layout_implicit {};
+struct imageblock_layout_explicit {};
+template <class E, class Layout> struct imageblock_slice {};
 template <class T, access a = access::sample> struct texture1d : image {
     vec<T, 4> read(uint, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint, uint = 0) const requires writable<a>;
@@ -184,6 +189,7 @@ template <class T, access a = access::sample> struct texture2d : image {
     vec<T, 4> read(uint2, uint = 0) const requires readable<a>;
     vec<T, 4> read(sampler, int2, int2 = 0, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint2, uint = 0) const requires writable<a>;
+    template <class E, class L> void write(imageblock_slice<E, L>, ushort2, ushort = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float2, O...) const requires(a == access::sample);
     vec<T, 4> gather(sampler, float2, int2 = 0, component = component::x) const requires(a == access::sample);
     sparse_color<vec<T, 4>> sparse_read(uint2, uint = 0) const requires readable<a>;
@@ -199,6 +205,7 @@ template <class T, access a = access::sample> struct texture2d : image {
 template <class T, access a = access::sample> struct texture2d_array : image {
     vec<T, 4> read(uint2, uint, uint = 0) const requires readable<a>;
     void write(vec<T, 4>, uint2, uint, uint = 0) const requires writable<a>;
+    template <class E, class L> void write(imageblock_slice<E, L>, ushort2, ushort, ushort = 0) const requires writable<a>;
     template <lookup_option... O> vec<T, 4> sample(sampler, float2, uint, O...) const requires(a == access::sample);
     void atomic_min(uint2, uint, ulong4) const requires(a == access::read_write && sizeof(T) == 8);
 };
@@ -304,12 +311,14 @@ template <class V, class P, uint vertices, uint primitives, topology> struct mes
 };
 struct mesh_grid_properties { void set_threadgroups_per_grid(uint3); };
 
-struct imageblock_layout_implicit {};
 template <class T, class Layout> struct imageblock {
     ushort get_width() const;
     ushort get_height() const;
-    T read(ushort2) const;
-    void write(T, ushort2);
+    T read(ushort2) const requires std::is_same_v<Layout, imageblock_layout_implicit>;
+    void write(T, ushort2) requires std::is_same_v<Layout, imageblock_layout_implicit>;
+    T *data(ushort2) const requires std::is_same_v<Layout, imageblock_layout_explicit>;
+    template <class E> imageblock_slice<E, Layout> slice(const E &) const;
+    template <class E> imageblock_slice<E, Layout> slice(const E &, ushort2) const;
 };
 
 }  // namespace metal

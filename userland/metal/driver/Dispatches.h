@@ -16,6 +16,7 @@ public:
     void setPipeline(AdrenoComputePipeline *_Nullable pipeline);
     void setBuffer(AdrenoBuffer *_Nullable buffer, NSUInteger offset, NSUInteger index);
     void setThreadgroupMemory(NSUInteger bytes, NSUInteger index);
+    void setImageblock(NSUInteger width, NSUInteger height) { _imageblockSize = {uint32_t(width), uint32_t(height)}; }
     void setStageInRegion(const MTLRegion &region);
     void setStageInRegion(uint64_t address, AdrenoMemory *_Nullable memory);        // which a dispatch reads when the GPU gets to it
     StageArguments arguments;                          // that Metal 3 sets one by one, until a table is set
@@ -35,6 +36,7 @@ public:
 
 private:
     void dispatch(const adreno::Dispatch &asked, AdrenoMemory *_Nullable indirect);
+    bool placeImageblock(AdrenoComputePipeline *pipeline, const uint32_t *threads);
     void refreshCopies(const shader::Arguments &used);
     void copyRegion(uint64_t to);
     void order(const shader::Arguments &used, bool fromMemory, AdrenoMemory *_Nullable indirect);
@@ -51,7 +53,9 @@ private:
     AdrenoComputePipeline *__unsafe_unretained _Nullable _bound = nil;  // and for the size of its threadgroups
     uint32_t _steps = 0;                               // of the recording, when it was bound
     BoundArguments _arguments{arguments};
-    uint32_t _threadgroupBytes[31] = {};
+    uint32_t _threadgroupBytes[shader::imageblockMemory + 1] = {};
+    using Size = std::array<uint32_t, 2>;
+    Size _imageblockSize = {}, _imageblock = {};       // that the client set, or zero; and that the last record holds
     shader::Grid _grid = {};                           // that the last record holds
     uint64_t _region = 0;                              // where its region is instead, or zero
     AdrenoMemory *__unsafe_unretained _Nullable _regionMemory = nil;

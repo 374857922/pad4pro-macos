@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "../Gpu.h"
+#import "../Metal4.h"
 
 namespace {
 
@@ -224,6 +225,93 @@ kernel void run(device uint *out [[buffer(0)]], constant uint &words [[buffer(1)
         [encoder dispatchThreadgroups:MTLSizeMake(40, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     });
     expectWords(@"wrong words in all of the threadgroup memory", wrong, 64 * 40, ^uint32_t(uint32_t) { return 0; });
+}
+
+CASE("compute.imageblocks") {
+    // Outside of render passes: memory that a threadgroup has together, of which a member goes to a texture at once.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Pixel {
+    half4 color;
+    float value;
+    uint number;
+};
+kernel void run(imageblock<Pixel, imageblock_layout_explicit> block, texture2d<half, access::write> colors [[texture(0)]],
+                texture2d<float, access::write> values [[texture(1)]], texture2d_array<uint, access::write> numbers [[texture(2)]],
+                threadgroup uint *beside [[threadgroup(0)]], ushort2 at [[thread_position_in_threadgroup]],
+                ushort2 threads [[threads_per_threadgroup]], ushort2 group [[threadgroup_position_in_grid]],
+                ushort thread_index [[thread_index_in_threadgroup]]) {
+    const ushort2 size = ushort2(block.get_width(), block.get_height()), corner = group * size;
+    beside[thread_index] = 7;
+    for (ushort y = at.y; y < size.y; y += threads.y)
+        for (ushort x = at.x; x < size.x; x += threads.x) {
+            threadgroup_imageblock Pixel *pixel = block.data(ushort2(x, y));
+            pixel->color = half4(x, y, group.x, group.y);
+            pixel->number = (corner.y + y) * 1000 + corner.x + x;
+        }
+    threadgroup_barrier(mem_flags::mem_threadgroup_imageblock | mem_flags::mem_threadgroup);
+    for (ushort y = at.y; y < size.y; y += threads.y)
+        for (ushort x = at.x; x < size.x; x += threads.x)
+            block.data(ushort2(x, y))->value = block.data(size - 1 - ushort2(x, y))->number + beside[threads.x * threads.y - 1 - thread_index];
+    threadgroup_barrier(mem_flags::mem_threadgroup_imageblock);
+    if (thread_index != 3) return;
+    const threadgroup_imageblock Pixel *first = block.data(ushort2(0));
+    colors.write(block.slice(first->color), corner);
+    values.write(block.slice(first->value, ushort2(5, 3)), corner + 1);
+    numbers.write(block.slice(first->number), corner, 1);
+}
+)metal");
+    id<MTLComputePipelineState> state = kernel(functions);
+    const NSUInteger reserved = [state imageblockMemoryLengthForDimensions:MTLSizeMake(32, 32, 1)];
+    expect(reserved >= 32 * 32 * 16, @"imageblockMemoryLengthForDimensions says %lu bytes for 32 by 32 pixels of 16", reserved);
+    auto check = [&](NSString *name, int side, void (^encode)(id<MTLTexture>, id<MTLTexture>, id<MTLTexture>)) {
+        const int wide = 3 * side, high = 2 * side;
+        MTLTextureDescriptor *layered = textureDescriptor(MTLPixelFormatR32Uint, NSUInteger(wide), NSUInteger(high), anyUse);
+        layered.textureType = MTLTextureType2DArray;
+        layered.arrayLength = 2;
+        id<MTLTexture> image = texture(textureDescriptor(MTLPixelFormatRGBA16Float, NSUInteger(wide), NSUInteger(high), anyUse)), numbers = texture(layered),
+                       values = texture(textureDescriptor(MTLPixelFormatR32Float, NSUInteger(wide), NSUInteger(high), anyUse));
+        fill(values, std::vector<float>(size_t(wide * high), -1).data(), 4);
+        encode(image, values, numbers);
+        expectPixels(image, [name stringByAppendingString:@", colors"], ^Color(int x, int y) {
+            return {float(x % side), float(y % side), float(x / side), float(y / side)};
+        });
+        expectPixels(values, [name stringByAppendingString:@", values"], ^Color(int x, int y) {
+            const int cornerX = x / side * side, cornerY = y / side * side, inX = x - cornerX - 1, inY = y - cornerY - 1;
+            const bool written = inX >= 0 && inX < 5 && inY >= 0 && inY < 3;
+            return {written ? float((cornerY + side - 1 - inY) * 1000 + cornerX + side - 1 - inX + 7) : -1, 0, 0, 1};
+        });
+        expectPixels(colors(numbers, 0, 1), wide, [name stringByAppendingString:@", numbers"], ^Color(int x, int y) {
+            return {float(y * 1000 + x), 0, 0, 1};
+        });
+    };
+    for (NSUInteger side : {8, 32, 16})                    // the first has the size of the threadgroup
+        check([NSString stringWithFormat:@"%lu by %lu pixels", side, side], int(side), ^(id<MTLTexture> image, id<MTLTexture> values, id<MTLTexture> numbers) {
+            compute(^(id<MTLComputeCommandEncoder> encoder) {
+                const id<MTLTexture> all[] = {image, values, numbers};
+                [encoder setComputePipelineState:state];
+                [encoder setTextures:all withRange:NSMakeRange(0, 3)];
+                [encoder setThreadgroupMemoryLength:64 * 4 atIndex:0];
+                if (side > 8) [encoder setImageblockWidth:side height:side];
+                [encoder dispatchThreadgroups:MTLSizeMake(3, 2, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            });
+        });
+    if (![device supportsFamily:MTLGPUFamilyMetal4]) return;
+    check(@"Metal 4", 32, ^(id<MTLTexture> image, id<MTLTexture> values, id<MTLTexture> numbers) {
+        id<MTLComputePipelineState> state4 = made(named(functions, @"run"));
+        id<MTL4ArgumentTable> arguments = table(0, 3);
+        [arguments setTexture:used(image).gpuResourceID atIndex:0];
+        [arguments setTexture:used(values).gpuResourceID atIndex:1];
+        [arguments setTexture:used(numbers).gpuResourceID atIndex:2];
+        run(^(id<MTL4CommandBuffer> commands) {
+            id<MTL4ComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+            [encoder setComputePipelineState:state4];
+            [encoder setArgumentTable:arguments];
+            [encoder setThreadgroupMemoryLength:64 * 4 atIndex:0];
+            [encoder setImageblockWidth:32 height:32];
+            [encoder dispatchThreadgroups:MTLSizeMake(3, 2, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            [encoder endEncoding];
+        });
+    });
 }
 
 CASE("compute.barriers-in-a-threadgroup") {

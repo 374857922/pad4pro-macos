@@ -82,7 +82,14 @@ Value copyDispatch(const Call &);
 // imageblock.cpp
 Value loadImageblock(const Call &);
 Value storeImageblock(const Call &);
+Value imageblockData(const Call &);
 Value imageblockSize(const Call &);
+struct PixelBlock {                                    // with an explicit layout, that of the function
+    nir_def *start, *size[2], *pixelBytes, *rowBytes;
+    nir_variable_mode mode;
+    explicit PixelBlock(const Call &);
+    nir_def *at(nir_builder *, nir_def *x, nir_def *y) const;           // the address of that pixel
+};
 
 // mesh.cpp
 Value setMeshThreadgroups(const Call &);

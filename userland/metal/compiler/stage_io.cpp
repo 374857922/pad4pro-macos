@@ -109,6 +109,11 @@ void Translator::assignArguments() {
     privateResources = keepsPrivateResources(module);
     auto &a = stage.arguments;
     for (auto &input : entry.inputs) {
+        if (input.kind() == "imageblock" && input.semantic() == "explicit") {        // which the calls do not name
+            if (isTile() || key.takesCommands) throw Refusal("The imageblock " + input.name() + ", which has an explicit layout, is not supported in render passes and commands");
+            stage.imageblockBytes = input.value("imageblock_data_size").value_or(0);
+            a.threadgroupBuffers |= 1u << shader::imageblockMemory;
+        }
         if (input.argument->use_empty()) continue;
         if (input.kind() == "buffer_stride") a.strides |= 1u << input.location();
         if (!isResource(input.kind())) continue;
@@ -577,10 +582,7 @@ Value Translator::argument(const Input &input) {
     }
     if (kind == "mesh" || kind == "mesh_grid_properties") return zero(t);            // only names what the function sets
     if (kind == "render_target") return {attachment(input.integer(0), t)};
-    if (kind == "imageblock") {                        // only names what the function calls
-        if (input.has("explicit")) throw Refusal("The imageblock " + input.name() + ", which has an explicit layout, is not supported");
-        return zero(t);
-    }
+    if (kind == "imageblock") return zero(t);          // only names what the function calls
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices) {
         const uint32_t pushed = shader::patchOffset + offsetof(shader::PatchConstants, controlPointIndices);

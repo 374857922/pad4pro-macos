@@ -574,6 +574,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
     _kernel = _stage.interface();
     _requiredThreads = MTLSizeMake(compiled.threads[0], compiled.threads[1], compiled.threads[2]);
     _threadgroupBytes = compiled.threadgroupBytes;
+    _imageblockBytes = compiled.imageblockBytes;
     _executionWidth = compiled.threadExecutionWidth;
     _fitting = compiled.maxTotalThreads;
     if (compiled.copiesDraws) copied = true;
@@ -604,6 +605,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _descriptor.maxTotalThreadsPerThreadgroup ?: _fitting; }
 - (NSUInteger)threadExecutionWidth { return _executionWidth; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _threadgroupBytes; }
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)size { return size.width * size.height * size.depth * _imageblockBytes; }
 - (MTLComputePipelineReflection *)reflection { return _reflection; }
 - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
 - (NSInteger)forwardProgressUsage { return 0; }

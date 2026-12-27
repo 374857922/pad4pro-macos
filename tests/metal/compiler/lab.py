@@ -34,7 +34,7 @@ class Arguments(c.Structure):
 
 class CompiledStage(c.Structure):
     _fields_ = [('key', CompileKey), ('arguments', Arguments), ('constantSamplers', c.c_uint32), ('constantSampler', SamplerState * 16),
-                ('threadgroupBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
+                ('threadgroupBytes', c.c_uint32), ('imageblockBytes', c.c_uint32), ('threads', c.c_uint16 * 3), ('threadExecutionWidth', c.c_uint16), ('maxTotalThreads', c.c_uint16),
                 ('readsAttachments', c.c_uint8), ('writesAttachments', c.c_uint8), ('ordered', c.c_bool), ('corners', c.c_uint8), ('sharesVertices', c.c_bool), ('copiesDraws', c.c_bool),
                 ('meshBytes', c.c_uint32), ('vertexAttributes', c.c_uint32), ('floatAttributes', c.c_uint32), ('varyings', c.c_uint32 * 32),
                 ('codeBytes', c.c_uint32 * 3)]
@@ -170,11 +170,17 @@ def _bits(mask):
     return [i for i in range(mask.bit_length()) if mask >> i & 1]
 
 
+IMAGEBLOCK_MEMORY = 31                                 # shader::imageblockMemory
+
+
 def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup=None, grid=(0,) * 9, codes=None, factors=b'',
-           positions=(0x88,) * 8, tiles=(0, 0, 0), strides=None):
+           positions=(0x88,) * 8, tiles=(0, 0, 0), strides=None, imageblock=(1, 1)):
     """The argument record of shader_abi.h. threadgroup: bytes by index; codes: a TextureCodes by index; grid: a Grid; factors and
-    positions: TessellationFactors and SamplePositions; tiles: the address of the Tiles and the threads in each. Returns it with the threadgroup memory a dispatch needs."""
+    positions: TessellationFactors and SamplePositions; tiles: the address of the Tiles and the threads in each; imageblock: its size. Returns it with the
+    threadgroup memory a dispatch needs."""
     a, out, total = header.arguments, b'', header.threadgroupBytes
+    width, height = imageblock
+    sizes = {**(threadgroup or {}), IMAGEBLOCK_MEMORY: width * height * header.imageblockBytes}
     for i in _bits(0 if a.buffersApart else a.buffers):
         out += (buffers or {}).get(i, 0).to_bytes(8, 'little')
     for i in _bits(a.textures[0] | a.textures[1] << 64):
@@ -183,8 +189,8 @@ def record(header, heap, buffers=None, textures=None, samplers=None, threadgroup
         slot = heap.sampler(header.constantSampler[i - 16]) if i >= 16 else (samplers or {}).get(i, 0)
         out += slot.to_bytes(4, 'little')
     for i in _bits(a.threadgroupBuffers):
-        out += total.to_bytes(4, 'little')
-        total += ((threadgroup or {}).get(i, 0) + 15) & ~15
+        out += (total if i < IMAGEBLOCK_MEMORY else total >> 4 | (width - 1) << 11 | (height - 1) << 21).to_bytes(4, 'little')
+        total += (sizes.get(i, 0) + 15) & ~15
     for i in _bits(0 if a.buffersApart else a.strides):
         out += strides[i].to_bytes(4, 'little')
     for i in _bits(a.codedTextures):

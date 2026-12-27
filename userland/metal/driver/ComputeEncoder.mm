@@ -102,6 +102,7 @@
     _dispatches->arguments.setStructure(bound, index);
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { _dispatches->setThreadgroupMemory(length, index); }
+- (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height { _dispatches->setImageblock(width, height); }
 
 - (void)setTable:(AdrenoFunctionTable *)table atIndex:(NSUInteger)index __attribute__((objc_direct)) {
     [self setBuffer:table offset:0 atIndex:index];
@@ -186,7 +187,6 @@
 - (void)insertSplit {}
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled {}
 
-REFUSED(setImageblockWidth:(NSUInteger)width height:(NSUInteger)height)
 REFUSED(sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier)
 
 // Dispatches that run while, or if, a value in memory says so.

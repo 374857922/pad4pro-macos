@@ -349,6 +349,12 @@ Value read(const Call &c) {
     return withResidency(c, texel);
 }
 
+void store(nir_builder *b, const Image &i, nir_def *texel, nir_alu_type number) {
+    if (texel->bit_size < 16) texel = number == nir_type_int ? nir_i2i32(b, texel) : nir_u2u32(b, texel);
+    nir_image_heap_store(b, i.slot, i.coordinate, nir_imm_int(b, 0), nir_pad_vec4(b, texel), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
+                         .access = gl_access_qualifier(ACCESS_NON_READABLE | ACCESS_NON_UNIFORM), .src_type = nir_alu_type(number | texel->bit_size));
+}
+
 // (texture, coordinate, [face], [layer], texel, [level], access)
 Value write(const Call &c) {
     auto *b = c.b();
@@ -361,10 +367,42 @@ Value write(const Call &c) {
     nir_def *texel = o.next(), *level = !s.buffer() && o.at + 1 < c.count() && !isZero(o.peek()) ? o.index() : nullptr;
     const auto number = numberOf(c, t);
     if (texel->bit_size == 64) texel = nir_unpack_64_2x32(b, nir_channel(b, texel, 0));
-    if (texel->bit_size < 16) texel = number == nir_type_int ? nir_i2i32(b, texel) : nir_u2u32(b, texel);
-    auto i = image(c, s, coordinate, level);
-    nir_image_heap_store(b, i.slot, i.coordinate, nir_imm_int(b, 0), nir_pad_vec4(b, texel), nir_imm_int(b, 0), .image_dim = i.dim, .image_array = i.array,
-                         .access = gl_access_qualifier(ACCESS_NON_READABLE | ACCESS_NON_UNIFORM), .src_type = nir_alu_type(number | texel->bit_size));
+    store(b, image(c, s, coordinate, level), texel, number);
+    return {};
+}
+
+// (texture, place of a member in the first pixel of the imageblock, has size, zero, size, coordinate, [face], [layer], level, false, access)
+Value writeSlice(const Call &c) {
+    auto *b = c.b();
+    if (c.t.codedTexture(c.operand(0))) c.refuse("does not take textures of video or BGR10_XR");
+    const Shape s = shapeOf(c);
+    if (addressed(s).dim != GLSL_SAMPLER_DIM_2D) c.refuse("writes to another texture than a 2D or cube texture");
+    auto name = c.name.rsplit('.').second;                                  // half4 is v4f16
+    const unsigned lanes = name.consume_front("v") ? name.front() - '0' : 1;
+    if (lanes > 1) name = name.drop_front();
+    auto &context = c.call.getContext();
+    auto *lane = name == "f32" ? llvm::Type::getFloatTy(context) : name == "f16" ? llvm::Type::getHalfTy(context) : name == "i32" ? llvm::Type::getInt32Ty(context)
+               : name == "i16" ? llvm::Type::getInt16Ty(context) : name == "i8" ? llvm::Type::getInt8Ty(context) : nullptr;
+    if (!lane) c.refuse();
+    auto *type = lanes > 1 ? static_cast<llvm::Type *>(llvm::FixedVectorType::get(lane, lanes)) : lane;
+
+    PixelBlock block(c);
+    block.start = c.def(1);
+    nir_def *size[] = {block.size[0], block.size[1]};
+    if (c.immediate(2))
+        for (unsigned i = 0; i < 2; ++i) size[i] = nir_u2u32(b, nir_channel(b, c.def(4), i));
+    Operands o{c, 5};
+    nir_def *corner = texelCoordinate(c, s, o), *level = isZero(o.peek()) ? nullptr : o.index();
+    Image i = image(c, s, corner, level);
+    corner = i.coordinate;
+    // One thread calls it for all of the threadgroup.
+    c.t.repeat(size[1], [&](nir_def *y) {
+        c.t.repeat(size[0], [&](nir_def *x) {
+            auto *member = nir_build_deref_cast(b, block.at(b, x, y), block.mode, c.t.stored(type), 0);
+            i.coordinate = nir_iadd(b, corner, nir_pad_vector_imm_int(b, nir_vec2(b, x, y), 0, 4));
+            store(b, i, c.t.load(member, type, 0).def, numberOf(c, type));
+        });
+    });
     return {};
 }
 
@@ -452,6 +490,7 @@ Value emitTexture(const Call &c) {
     auto starts = [&](const char *prefix) { return c.name.starts_with(prefix); };
     if (starts("sample_") || starts("gather_")) return sample(c);
     if (starts("read_")) return read(c);
+    if (starts("write_imageblock_slice_")) return writeSlice(c);
     if (starts("write_")) return write(c);
     if (starts("atomic_")) return atomic(c);
     if (starts("calculate_")) return levelOfDetail(c);

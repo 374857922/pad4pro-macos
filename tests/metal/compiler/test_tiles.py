@@ -122,5 +122,97 @@ store <4 x i32> %s2, ptr addrspace(1) %o0
                 lab.compile(source, lab.COMPUTE, samples=samples)
 
 
+class Explicit(unittest.TestCase):
+    """The imageblock of a compute function, whose layout the function gives."""
+    DECLARATIONS = '''%"struct.metal::_imageblock_base" = type { ptr addrspace(4) }
+%P = type { <4 x half>, float, i32 }
+declare ptr addrspace(4) @air.imageblock_data(<2 x i16>, i32, i16)
+declare i16 @air.get_imageblock_width()
+declare i16 @air.get_imageblock_height()
+declare void @air.wg.barrier(i32, i32)
+declare void @air.write_imageblock_slice_to_texture_2d.i16.v4f16(ptr addrspace(1), ptr addrspace(4), i1, <2 x i16>, <2 x i16>, <2 x i16>, i16, i1, i32)
+declare void @air.write_imageblock_slice_to_texture_2d.f32(ptr addrspace(1), ptr addrspace(4), i1, <2 x i16>, <2 x i16>, <2 x i32>, i32, i1, i32)
+declare void @air.write_imageblock_slice_to_texture_2d_array.i16.i32(ptr addrspace(1), ptr addrspace(4), i1, <2 x i16>, <2 x i16>, <2 x i16>, i16, i16, i1, i32)
+'''
+    INPUTS = ['!"air.imageblock", !"explicit", !"air.imageblock_data_size", i32 16',
+              *(f'!"air.texture", !"air.location_index", i32 {n}, i32 1, !"air.write"' for n in range(3)),
+              '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.buffer_size", i32 4, !"air.read_write"',
+              '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 3',
+              '!"air.thread_position_in_threadgroup"', '!"air.threadgroup_position_in_grid"', '!"air.thread_index_in_threadgroup"']
+
+    def source(self):
+        """Threads of 8x4 fill an imageblock of 16x8, four pixels each; after the barrier one of them writes the slices."""
+        fill = '''%x = extractelement <2 x i16> %at, i32 0
+%y = extractelement <2 x i16> %at, i32 1
+store i32 77, ptr addrspace(3) %apart
+'''
+        for n in range(4):
+            fill += f'''%x{n} = add i16 %x, {8 * (n % 2)}
+%y{n} = add i16 %y, {4 * (n // 2)}
+%a{n} = insertelement <2 x i16> undef, i16 %x{n}, i32 0
+%b{n} = insertelement <2 x i16> %a{n}, i16 %y{n}, i32 1
+%p{n} = call ptr addrspace(4) @air.imageblock_data(<2 x i16> %b{n}, i32 0, i16 0)
+%fx{n} = uitofp i16 %x{n} to half
+%fy{n} = uitofp i16 %y{n} to half
+%c{n} = insertelement <4 x half> <half 0.0, half 0.0, half 2.0, half 3.0>, half %fx{n}, i32 0
+%d{n} = insertelement <4 x half> %c{n}, half %fy{n}, i32 1
+store <4 x half> %d{n}, ptr addrspace(4) %p{n}
+%q{n} = getelementptr %P, ptr addrspace(4) %p{n}, i32 0, i32 1
+%ww{n} = zext i16 %y{n} to i32
+%wm{n} = mul i32 %ww{n}, 100
+%wx{n} = zext i16 %x{n} to i32
+%w{n} = add i32 %wm{n}, %wx{n}
+%f{n} = uitofp i32 %w{n} to float
+store float %f{n}, ptr addrspace(4) %q{n}
+%r{n} = getelementptr %P, ptr addrspace(4) %p{n}, i32 0, i32 2
+store i32 %w{n}, ptr addrspace(4) %r{n}
+'''
+        body = fill + '''call void @air.wg.barrier(i32 10, i32 1)
+%one = icmp eq i32 %thread, 5
+br i1 %one, label %write, label %done
+write:
+%width = call i16 @air.get_imageblock_width()
+%height = call i16 @air.get_imageblock_height()
+%gx = extractelement <2 x i16> %group, i32 0
+%tx = mul i16 %gx, %width
+%corner = insertelement <2 x i16> zeroinitializer, i16 %tx, i32 0
+%wide = zext <2 x i16> %corner to <2 x i32>
+%first = call ptr addrspace(4) @air.imageblock_data(<2 x i16> zeroinitializer, i32 0, i16 0)
+%second = getelementptr %P, ptr addrspace(4) %first, i32 0, i32 1
+%third = getelementptr %P, ptr addrspace(4) %first, i32 0, i32 2
+call void @air.write_imageblock_slice_to_texture_2d.i16.v4f16(ptr addrspace(1) %t0, ptr addrspace(4) %first, i1 false, <2 x i16> zeroinitializer, <2 x i16> undef, <2 x i16> %corner, i16 0, i1 false, i32 2)
+call void @air.write_imageblock_slice_to_texture_2d.f32(ptr addrspace(1) %t1, ptr addrspace(4) %second, i1 true, <2 x i16> zeroinitializer, <2 x i16> <i16 5, i16 3>, <2 x i32> %wide, i32 0, i1 false, i32 2)
+call void @air.write_imageblock_slice_to_texture_2d_array.i16.i32(ptr addrspace(1) %t2, ptr addrspace(4) %third, i1 false, <2 x i16> zeroinitializer, <2 x i16> undef, <2 x i16> %corner, i16 1, i16 0, i1 false, i32 2)
+%kept = load i32, ptr addrspace(3) %apart
+%h = zext i16 %height to i32
+%sum = add i32 %kept, %h
+store i32 %sum, ptr addrspace(1) %out
+br label %done
+done:'''
+        parameters = ['%"struct.metal::_imageblock_base" %block', *(f'ptr addrspace(1) %t{n}' for n in range(3)), 'ptr addrspace(1) %out', 'ptr addrspace(3) %apart',
+                      '<2 x i16> %at', '<2 x i16> %group', 'i32 %thread']
+        metadata = ', '.join(f'!{{i32 {n}, {m}}}' for n, m in enumerate(self.INPUTS))
+        return air.assemble(f'{self.DECLARATIONS}\ndefine void @k({", ".join(parameters)}) {{\n{body}\nret void\n}}\n!air.kernel = !{{!0}}\n!0 = !{{ptr @k, !{{}}, !{{{metadata}}}}}\n')
+
+    def test_threads_fill_it_and_one_writes_its_slices(self):
+        nir, header = lab.compile(self.source(), lab.COMPUTE)
+        self.assertEqual((16, 1 << 31 | 1), (header.imageblockBytes, header.arguments.threadgroupBuffers))
+        heap, out = lab.Heap(), lab.Buffer(bytes(4))
+        slots = [heap.texture(1, RGBA32F, 16, 32, 8), heap.texture(1, 100, 4, 32, 8), heap.texture(5, 98, 4, 32, 8, layers=2)]
+        for slot, texel in zip(slots, (16, 4, 4)): lab.upload(slot, bytes(32 * 8 * texel))
+        arguments = lab.record(header, heap, {0: out.address}, dict(enumerate(slots)), threadgroup={0: 4}, imageblock=(16, 8))
+        self.assertEqual(16 + 16 * 8 * 16, arguments[1])
+        lab.dispatch(nir, header, arguments, (2, 1, 1), (8, 4, 1))
+        place = [(x % 16, y) for y in range(8) for x in range(32)]
+        self.assertEqual([(x, y, 2, 3) for x, y in place], air.unpack('<4 x float>', lab.download(slots[0], 32 * 8 * 16)))
+        self.assertEqual([100 * y + x if x < 5 and y < 3 else 0 for x, y in place], air.unpack('float', lab.download(slots[1], 32 * 8 * 4)))
+        self.assertEqual([100 * y + x for x, y in place], air.unpack('i32', lab.download(slots[2], 32 * 8 * 4, layer=1)))
+        self.assertEqual(77 + 8, air.unpack('i32', out.bytes())[0])
+
+    def test_a_render_pass_has_none(self):
+        with self.assertRaisesRegex(lab.Refused, 'explicit layout'):
+            lab.compile(self.source(), lab.COMPUTE, samples=1)
+
+
 if __name__ == '__main__':
     unittest.main()

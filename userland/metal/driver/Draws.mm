@@ -213,7 +213,7 @@ void Draws::writeArguments(BoundArguments &bound, const StageInterface &function
     const Units unit = bit(stage == shader::Stage::Vertex ? UnitVertex : UnitFragment);
     bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, unit, written); });
     bound->forEachCopy(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
-    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, nullptr, draw));
+    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, {.draw = draw}));
     bound.written();
     if (!arguments.buffersApart) return;
     push(shader::bufferTableOffset(stage), bound->writeBuffers(upkeep, arguments));

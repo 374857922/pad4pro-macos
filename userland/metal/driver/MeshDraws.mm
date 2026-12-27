@@ -185,14 +185,14 @@ bool Draws::prepare(KernelStage &stage, const KernelFunction &function, MTLSize 
         _recording.fail(@"a texture of video or an extended range in an object, mesh or tile function");
         return false;
     }
-    const uint32_t declared = (function.threadgroupBytes + 15) & ~15u;
+    uint32_t places[std::extent_v<decltype(stage.threadgroupBytes)>];
+    run.dispatch.threadgroupBytes = placeThreadgroupMemory(used, function.threadgroupBytes, stage.threadgroupBytes, places);
     const bool sameGrid = !used.readsGrid || !memcmp(run.dispatch.threadsPerGrid, stage.grid.threads, sizeof stage.grid.threads);
     if (stage.function != &function || stage.bound.changed() || !sameGrid || draw) {
         stage.bound->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, bit(UnitCompute), written); });
         stage.bound->forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
         memcpy(stage.grid.threads, run.dispatch.threadsPerGrid, sizeof stage.grid.threads);
-        const KernelArguments kernel = {stage.grid, stage.threadgroupBytes, declared};
-        stage.record = stage.bound->write(upkeep, function.interface, &kernel, draw);
+        stage.record = stage.bound->write(upkeep, function.interface, {&stage.grid, places, draw});
         stage.bound.written();
         stage.function = &function;
     }
@@ -200,8 +200,6 @@ bool Draws::prepare(KernelStage &stage, const KernelFunction &function, MTLSize 
     run.record = stage.record;
     const NSUInteger sides[] = {threads.width, threads.height, threads.depth};
     std::ranges::copy(sides, run.dispatch.threadsPerThreadgroup);
-    run.dispatch.threadgroupBytes = declared;
-    forEachBit(used.threadgroupBuffers, [&](unsigned i) { run.dispatch.threadgroupBytes += (stage.threadgroupBytes[i] + 15) & ~15u; });
     return true;
 }
 

@@ -185,6 +185,11 @@ private:
 
 constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a threadgroup; the latter is Mesa's cs_shared_mem_size
 
+// The imageblock of a compute function outside of render passes is threadgroup memory behind that which an encoder sets, with
+// CompiledStage::imageblockBytes for each pixel, row by row. In the record its size is beside its offset, a multiple of 16.
+constexpr unsigned imageblockMemory = 31;
+constexpr uint32_t imageblockPlace(uint32_t offset, uint32_t width, uint32_t height) { return offset >> 4 | (width - 1) << 11 | (height - 1) << 21; }
+
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one. The functions of a pipeline that takes
 // commands have more: the addresses of their tables of buffers and of a kernel's CommandGrid, what to add to the first vertex and instance
 // they are told, and the PatchConstants. So do those of an amplifying pipeline, which has no patches, see viewPlace.
@@ -499,6 +504,7 @@ struct CompiledStage {
     uint32_t constantSamplers;
     SamplerState constantSampler[16];
     uint32_t threadgroupBytes;                         // compute: threadgroup memory the function itself declares
+    uint32_t imageblockBytes;                          // compute: a pixel of its imageblock, if that has an explicit layout
     uint16_t threads[3];                               // compute: the size the function or the key requires, or zero
     uint16_t threadExecutionWidth, maxTotalThreads;
     uint8_t readsAttachments;                          // fragment: colour attachments it reads

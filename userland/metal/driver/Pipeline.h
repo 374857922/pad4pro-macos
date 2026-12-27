@@ -86,6 +86,7 @@ uint32_t disputedStrides(AdrenoDevice *device);
     StageInterface _kernel;
     MTLSize _requiredThreads;                          // zero: whatever a dispatch asks for
     uint32_t _threadgroupBytes;                        // that the function declares itself
+    uint32_t _imageblockBytes;                         // of a pixel
     const shader::KernelPipeline *_Nullable _forCommands;               // how those of indirect command buffers bind it, if they may
     MTLComputePipelineReflection *_Nullable _reflection;                // when Metal 4 was asked for it
 }

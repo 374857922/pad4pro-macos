@@ -68,6 +68,20 @@ void Dispatches::copyRegion(uint64_t to) {
     record(_recording.commands(), barrier);
 }
 
+// It has the threadgroup's size if the client gave none. False when it does not fit.
+bool Dispatches::placeImageblock(AdrenoComputePipeline *pipeline, const uint32_t *threads) {
+    const Size size = _imageblockSize[0] && _imageblockSize[1] ? _imageblockSize : Size{threads[0], threads[1]};
+    const uint32_t bytes = uint32_t([pipeline imageblockMemoryLengthForDimensions:MTLSizeMake(size[0], size[1], 1)]);
+    if (size[0] > 1024 || size[1] > 1024 || bytes > shader::mostThreadgroupBytes) {
+        _recording.fail([NSString stringWithFormat:@"an imageblock of %u by %u pixels", size[0], size[1]]);
+        return false;
+    }
+    if (size != _imageblock || bytes != _threadgroupBytes[shader::imageblockMemory]) _arguments.rewrite();
+    _imageblock = size;
+    _threadgroupBytes[shader::imageblockMemory] = bytes;
+    return true;
+}
+
 void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect) {
     if (!_pipeline) return _recording.fail(@"a dispatch without a compute pipeline");
     if (_arguments.changed()) _coded = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
@@ -75,6 +89,8 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
     AdrenoComputePipeline *fitting = [_coded pipelineForThreadgroup:MTLSizeMake(size[0], size[1], size[2]) in:_recording];
     if (!fitting) return;
     const shader::Arguments &used = fitting->_kernel.arguments;
+    const bool hasImageblock = used.threadgroupBuffers >> shader::imageblockMemory;
+    if (hasImageblock && !placeImageblock(fitting, size)) return;
     VkCommandBuffer commands = _recording.commands();
 
     refreshCopies(used);
@@ -91,18 +107,17 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
         memcpy(_grid.threads, asked.threadsPerGrid, sizeof _grid.threads);
         _arguments.rewrite();
     }
-    const uint32_t declared = (_bound->_threadgroupBytes + 15) & ~15u;
+    uint32_t places[std::extent_v<decltype(_threadgroupBytes)>];
+    adreno::Dispatch dispatch = asked;
+    dispatch.threadgroupBytes = placeThreadgroupMemory(used, _bound->_threadgroupBytes, _threadgroupBytes, places);
     const bool copiesRegion = used.readsGrid && _region;
     if (_arguments.changed() || copiesRegion) {
-        const KernelArguments kernel = {_grid, _threadgroupBytes, declared};
-        const uint64_t written = _arguments->write(_recording.upkeep, _bound->_kernel, &kernel, nullptr);
+        if (hasImageblock) places[shader::imageblockMemory] = shader::imageblockPlace(places[shader::imageblockMemory], _imageblock[0], _imageblock[1]);
+        const uint64_t written = _arguments->write(_recording.upkeep, _bound->_kernel, {.grid = &_grid, .threadgroup = places});
         if (copiesRegion) copyRegion(written + used.gridOffset() + offsetof(shader::Grid, region));
         push(shader::recordAddressOffset(shader::Stage::Compute), written);
         _arguments.written();
     }
-    adreno::Dispatch dispatch = asked;
-    dispatch.threadgroupBytes = declared;
-    forEachBit(used.threadgroupBuffers, [&](unsigned i) { dispatch.threadgroupBytes += (_threadgroupBytes[i] + 15) & ~15u; });
     adreno::dispatch(commands, dispatch);
 }
 
@@ -131,7 +146,7 @@ void Dispatches::dispatchIndirect(uint64_t threadgroups, AdrenoMemory *memory, M
 
 // What they find of the encoder's: its arguments, as far as KERNEL uses them.
 void Dispatches::bindForCommands(const StageInterface &kernel, bool inheritsPipeline) {
-    if (inheritsPipeline) push(shader::recordAddressOffset(shader::Stage::Compute), _arguments->write(_recording.upkeep, kernel, nullptr, nullptr));
+    if (inheritsPipeline) push(shader::recordAddressOffset(shader::Stage::Compute), _arguments->write(_recording.upkeep, kernel, {}));
     push(shader::bufferTableOffset(shader::Stage::Compute), _arguments->writeBuffers(_recording.upkeep, kernel.arguments));
     _bound = nil;                                      // the push constants are not a dispatch's either
 }
@@ -142,7 +157,7 @@ void Dispatches::dispatchThreadsIndirect(uint64_t arguments) {
     AdrenoComputePipeline *fitting = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
     if (!(fitting = [fitting pipelineForCommandsIn:_recording])) return;
 
-    constexpr shader::Commands layout = shader::DispatchCommand::layout(1, true, 0, std::extent_v<decltype(_threadgroupBytes)>);
+    constexpr shader::Commands layout = shader::DispatchCommand::layout(1, true, 0, shader::imageblockMemory);
     alignas(shader::Commands) char written[sizeof layout + layout.stride];
     const Slice memory = _recording.upkeep.allocate(sizeof written), step = _recording.upkeep.allocate(sizeof(adreno::WrittenDispatch));
     const uint64_t at = memory.address + sizeof layout;

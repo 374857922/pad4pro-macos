@@ -762,7 +762,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 
         // tile functions, whose passes have one sample a pixel
         {"load.implicit_imageblock", loadImageblock}, {"store.implicit_imageblock", storeImageblock}, {"store.implicit_imageblock.mask", storeImageblock},
-        {"get_imageblock_width", imageblockSize}, {"get_imageblock_height", imageblockSize},
+        {"imageblock_data", imageblockData}, {"get_imageblock_width", imageblockSize}, {"get_imageblock_height", imageblockSize},
         {"get_imageblock_num_samples", A(nir_imm_int(b, 1))}, {"get_imageblock_num_colors", A(nir_imm_int(b, 1))},
         {"get_color_coverage_mask", A(nir_b2i32(b, nir_ieq_imm(b, x[1], 0)))},
 
@@ -835,7 +835,7 @@ const std::unordered_map<std::string_view, Emit> &table() {
 constexpr std::pair<const char *, Emit> prefixes[] = {
     {"convert.", convert}, {"atomic.", atomic}, {"load.device_coherent", coherentLoad}, {"load.system_coherent", coherentLoad}, {"store.device_coherent", coherentStore},
     {"store.system_coherent", coherentStore}, {"get_null_texture", zeroOf}, {"get_null_depth", zeroOf}, {"is_null_texture", isNullTexture}, {"is_null_depth", isNullTexture},
-    {"interpolate_", interpolate}, {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"gather_", emitTexture},
+    {"interpolate_", interpolate}, {"fence_texture", fenceTexture}, {"sample_", emitTexture}, {"read_", emitTexture}, {"write_texture", emitTexture}, {"write_imageblock_slice_to_", emitTexture}, {"gather_", emitTexture},
     {"atomic_", emitTexture}, {"calculate_", emitTexture}, {"get_width_", emitTexture}, {"get_height_", emitTexture}, {"get_depth_", emitTexture},
     {"get_array_size_", emitTexture}, {"get_num_mip_levels_", emitTexture}, {"get_num_samples_", emitTexture}, {"get_descriptor_size_tensor", emitTensor},
     {"get_unique_identifier_global_tensor", emitTensor}, {"get_extent_", emitTensor}, {"get_stride_", emitTensor}, {"get_data_pointer_", emitTensor},
