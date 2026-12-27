@@ -95,8 +95,8 @@ def parse_version(text):
 
 
 def latest_release(releases_url=RELEASES_API):
-    """Newest non-draft release from the GitHub Releases list (all releases are pre-releases, so /releases/latest
-    skips them) that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
+    """Newest non-draft release from the GitHub Releases list (/releases/latest skips the pre-releases before 1.0.0)
+    that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
     request = urllib.request.Request(
         releases_url,
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
