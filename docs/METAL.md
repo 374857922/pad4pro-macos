@@ -258,7 +258,7 @@ Snapintosh 的 [SnapMetal](https://github.com/Snapintosh/SnapMetal) 介于后两
 
 ## 验证
 
-- **一致性测试**：356 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件、光线追踪、网格与 tile 着色器、稀疏资源、Metal 4 和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
+- **一致性测试**：357 个用例在平板上运行，覆盖资源、混合、多重采样、曲面细分、间接命令、参数缓冲、事件、光线追踪、网格与 tile 着色器、稀疏资源、Metal 4 和故障恢复，结果与按规范独立算出的参考值比较，`tests/metal/conformance/`；
 - **着色器**：macOS 27.3 系统卷里着色器库的 26,990 个函数，编过 26,956 个（99.87%）。拒绝的函数都写明原因；
 - **计算框架**：MLX 自带的测试逐项运行；PyTorch 的 16 种运算和一次训练与 CPU 的结果一致；
 - **系统计算库**：MPSGraph、Metal Performance Shaders、Core Image、Vision 和 Core ML 的约 480 项运算，与 CPU 参考和上一版逐项比较；
