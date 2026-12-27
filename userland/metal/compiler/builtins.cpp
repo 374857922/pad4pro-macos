@@ -807,9 +807,9 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"get_quadgroups_per_threadgroup", S("quadgroups_per_threadgroup")}, {"get_simdgroup_size", S("threads_per_simdgroup")},
 
         // what carries no work
-        {"normalize_function_constant_predicate", first}, {"get_read_sampler", zeroOf},
+        {"normalize_function_constant_predicate", first}, {"get_read_sampler", zeroOf}, {"get_private_data", zeroOf},
         {"lifetime.start", nothing}, {"lifetime.end", nothing}, {"assume", nothing}, {"dbg.value", nothing}, {"dbg.declare", nothing}, {"dbg.label", nothing},
-        {"experimental.noalias.scope.decl", nothing}, {"donothing", nothing},
+        {"experimental.noalias.scope.decl", nothing}, {"donothing", nothing}, {"va_end", nothing},
     };
     return entries;
 }

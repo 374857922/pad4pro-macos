@@ -149,6 +149,7 @@ private:
     // translator.cpp
     Value filled(llvm::Type *, bool zero);
     Value constant(const llvm::Constant *);
+    Value variableArguments(const llvm::CallInst &, unsigned first);
     Value invoke(const llvm::CallInst &);
     Value instruction(const llvm::Instruction &);
     Value emit(const llvm::Instruction &);

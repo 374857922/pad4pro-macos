@@ -6,6 +6,7 @@
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/IntrinsicInst.h>
 
 namespace compiler {
 
@@ -290,6 +291,7 @@ Value Translator::call(const llvm::Function &f, std::vector<Value> arguments) {
     Frame local;
     Frame *outer = std::exchange(frame, &local);
     for (auto &a : f.args()) local[&a] = std::move(arguments.at(a.getArgNo()));
+    if (f.isVarArg()) local[&f] = std::move(arguments.at(f.arg_size()));
 
     std::unordered_map<const llvm::BasicBlock *, nir_block *> blocks;
     std::unordered_map<const llvm::PHINode *, Leaves> phis;
@@ -343,6 +345,15 @@ Value Translator::call(const llvm::Function &f, std::vector<Value> arguments) {
     return value;
 }
 
+// The address of those from FIRST on, which lie in memory as the members of a structure do.
+Value Translator::variableArguments(const llvm::CallInst &c, unsigned first) {
+    std::vector<llvm::Type *> types;
+    for (unsigned i = first; i < c.arg_size(); ++i) types.push_back(c.getArgOperand(i)->getType());
+    auto *held = nir_build_deref_var(&b, nir_local_variable_create(impl, stored(llvm::StructType::get(module.getContext(), types)), "arguments"));
+    for (unsigned i = 0; i < types.size(); ++i) store(nir_build_deref_struct(&b, held, i), types[i], get(c.getArgOperand(first + i)), 0);
+    return {&held->def};
+}
+
 Value Translator::invoke(const llvm::CallInst &c) {
     if (const auto *assembly = dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
         // Chromium keeps the compiler from dropping its loops with an empty statement in each.
@@ -351,10 +362,16 @@ Value Translator::invoke(const llvm::CallInst &c) {
     }
     const auto *f = dyn_cast<llvm::Function>(c.getCalledOperand()->stripPointerCasts());
     if (!f) return callThroughTable(c);
+    if (auto *start = dyn_cast<llvm::VAStartInst>(&c)) {
+        auto *place = start->getArgList();
+        store(deref(place, place->getType()), place->getType(), frame->at(c.getFunction()), 0);
+        return {};
+    }
     if (f->isDeclaration()) return emitBuiltin(*this, c, f->getName());
     if (f->getFunctionType() != c.getFunctionType()) throw Refusal("A call does not match the definition of " + f->getName().str());
     std::vector<Value> arguments;
-    for (auto &a : c.args()) arguments.push_back(get(a));
+    for (unsigned i = 0; i < f->arg_size(); ++i) arguments.push_back(get(c.getArgOperand(i)));
+    if (f->isVarArg()) arguments.push_back(variableArguments(c, f->arg_size()));
     return call(*f, std::move(arguments));
 }
 

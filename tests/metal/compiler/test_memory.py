@@ -289,6 +289,44 @@ store ptr addrspace(2) %c, ptr %x1
                 lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: results.address, 1: buffer.address}), (1, 1, 1), (6, 1, 1))
                 self.assertEqual(want, air.unpack('i32', results.bytes()))
 
+    def test_to_variable_arguments(self):
+        """They lie in memory as in a structure. @sum adds the 32-bit words at offsets that depend on how many there are."""
+        declarations = """declare void @llvm.va_start.p0(ptr)
+declare void @llvm.va_end.p0(ptr)
+define internal i32 @sum(i32 %count, ...) {
+%list = alloca ptr
+call void @llvm.va_start.p0(ptr %list)
+%first = load ptr, ptr %list
+%none = icmp eq i32 %count, 0
+br i1 %none, label %done, label %each
+each:
+%p = phi ptr [ %first, %0 ], [ %next, %each ]
+%n = phi i32 [ 0, %0 ], [ %m, %each ]
+%s = phi i32 [ 0, %0 ], [ %t, %each ]
+%w = load i32, ptr %p
+%next = getelementptr i8, ptr %p, i64 8
+%a = mul i32 %s, 10
+%t = add i32 %a, %w
+%m = add i32 %n, 1
+%end = icmp eq i32 %m, %count
+br i1 %end, label %done, label %each
+done:
+%r = phi i32 [ 9, %0 ], [ %t, %each ]
+call void @llvm.va_end.p0(ptr %list)
+ret i32 %r
+}
+"""
+        body = """%i = load i32, ptr addrspace(1) %b
+%wide = sext i32 %i to i64
+%v0 = insertelement <2 x i32> undef, i32 %i, i32 0
+%v = insertelement <2 x i32> %v0, i32 8, i32 1
+%x = call i32 (i32, ...) @sum(i32 4, i32 3, i64 %wide, i32 5, <2 x i32> %v)
+%y = call i32 (i32, ...) @sum(i32 0)
+%z = add i32 %x, %y
+store i32 %z, ptr addrspace(1) %b
+"""
+        self.assertEqual([3454 + 9], run(body, [4], declarations))
+
     def test_to_what_only_a_condition_makes_readable(self):
         """A reference promises its memory where the function is called, and not in front of the condition, where the GPU reads constants."""
         compile("""%i = load i32, ptr addrspace(1) %b
