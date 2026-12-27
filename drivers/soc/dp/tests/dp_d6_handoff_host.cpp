@@ -134,6 +134,97 @@ void testWide()
   r.m.off();
 }
 
+// 5120x2880 at 60 Hz and the VICs at 594 MHz are beyond two lanes.
+std::vector<uint8_t> wideMonitor()
+{
+  Block block{0x70, 0x12, 23, 3, 0, 3, 1, 20, 0xdc, 0x79, 1, 0x84, 0xff, 19, 103, 1, 23, 128, 95, 0, 63, 11, 61, 0, 47, 0, 7, 0};
+  checksum(block, 1, 28);
+  return makeEdid(kUhd60Rb, {kCta, block});
+}
+constexpr std::array<uint8_t, 16> kDsc12{1, 0x21, 0, 0, 0x0a, 0, 1, 0, 0, 1, 2, 1, 8};   // two or four slices of 340 MHz
+
+// A display that takes compressed modes is driven as one that takes none until such a mode is chosen, and again after it.
+void testUncompressedStays()
+{
+  for (const auto &edid : {uhdMonitor(), wideMonitor(), makeEdid(kUhd60, {kCta, displayId()}), makeEdid(kHd60, {kCta, Block{2, 3, 4}, displayId()})}) {
+    for (const uint8_t pin : {uint8_t(3), uint8_t(4)}) {
+      Rig plain, able;
+      able.m.dsc = kDsc12;
+      for (Rig *r : {&plain, &able}) {
+        r->m.edid = edid;
+        r->port(true, false, pin);
+        r->run();
+      }
+      const Sm8750DpDisplay &a = plain.m.shown, &b = able.m.shown;
+      CHECK(able.m.writes == plain.m.writes && b.count >= a.count && b.current == a.current);
+      CHECK(std::equal(a.modes, a.modes + a.count, b.modes));
+      if (b.count == a.count) continue;
+      able.d.mode = b.modes[a.count].timing;
+      able.run();
+      CHECK(able.m.scannedDsc.slices && able.m.scanned == able.d.mode);
+      able.d.mode = plain.d.mode = a.modes[a.current].timing;
+      able.run();
+      plain.m.linkLost = true;   // trained once more, too
+      plain.port(true, true);
+      plain.run();
+      plain.m.linkLost = false;
+      plain.port(true, true);
+      plain.run();
+      CHECK(able.m.scanned == plain.m.scanned && !able.m.scannedDsc.slices && !able.m.fecReady && !able.m.dscOn);
+      for (const auto &[at, value] : able.m.regs) {
+        const bool pps = at.first == DpBlock::Dp && at.second >= kLink + kLinkPpsHeader && at.second < kLink + kLinkPps + kDpPpsBytes;
+        if (at.first == DpBlock::Dp && at.second >= kLink && at.second != kLink + kLinkFlush && at.second != kLink + kLinkLevels && !pps)
+          CHECK(value == plain.m.reg(at.first, at.second));
+      }
+    }
+  }
+}
+
+void testCompressed()
+{
+  Rig r;
+  r.m.edid = wideMonitor();
+  r.m.dsc = kDsc12;
+  r.port(true);
+  CHECK(r.run() == kUp && r.m.scanned.width == 3840 && !r.m.scannedDsc.slices);
+  const unsigned plain = r.m.shown.count - 2;   // 594 MHz and 5K follow
+  const auto uhd = r.m.scanned, wide = r.m.shown.modes[plain].timing;
+  CHECK(wide.width == 5120 && r.m.shown.modes[plain + 1].timing.pixelKhz == 594000);
+  r.d.mode = wide;
+  CHECK((r.run() == Log{"stop", "start 5120", "plugged"}) && r.run().empty());
+  CHECK(r.m.scanned == wide && r.m.scannedDsc.slices == 4 && r.m.scannedDsc.sliceHeight == 16 && r.m.fecReady && r.m.dscOn);
+  CHECK(r.out.link().rateKhz == kDpHbr2Khz);   // 967.33 MHz at 8 bits
+  CHECK(r.link(kLinkCompressionCtrl) == (1280u << 16 | 10 << 10 | 3 << 5 | 1 << 3 | 1) && r.link(kLinkFlush) == 1);
+  CHECK(r.m.reg(DpBlock::Dp, kP0 + kP0DscDtoCount) == 853 && r.m.reg(DpBlock::Dp, kP0 + kP0DscDto) == 0x30109);
+  CHECK(r.link(kLinkPps) == 0x89000012 && r.link(kLinkPps + 84) == 0x7463344b);
+  r.awake = false;
+  r.run();
+  r.m.off();
+  r.awake = true;
+  CHECK((r.run() == Log{"hold", "power", "start 5120", "plugged"}));
+  r.port(false);
+  CHECK(r.run() == kDown);
+  r.m.off();
+
+  // Without the sink's error correction, or on a cable that carries less, the display runs as it did, and offers what it did.
+  for (const bool cable : {false, true}) {
+    r.d.mode = {};
+    r.m.corrects = true;
+    r.m.goodRate = kDpHbr3Khz;
+    r.port(true);
+    CHECK(r.run() == kUp && r.m.scanned == uhd);
+    r.d.mode = wide;
+    r.m.corrects = cable;
+    r.m.goodRate = cable ? kDpHbrKhz : kDpHbr3Khz;
+    r.run();
+    CHECK(r.out.status() == Hotplug::Active && !r.m.scannedDsc.slices && !r.m.fecReady && !r.m.dscOn && r.run().empty());
+    CHECK(cable ? r.m.scanned.width == 1920 : r.m.scanned == uhd && r.m.shown.count == plain);
+    r.port(false);
+    CHECK(r.run() == kDown);
+    r.m.off();
+  }
+}
+
 void testSidesAndLanes()
 {
   Rig r;
@@ -744,6 +835,8 @@ int main()
 {
   testPlug();
   testWide();
+  testUncompressedStays();
+  testCompressed();
   testSidesAndLanes();
   testModes();
   testBlocks();

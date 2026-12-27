@@ -17,7 +17,7 @@ Developers who want to build a bundle on a computer and install from there, see 
 | Item | Requirement |
 | --- | --- |
 | Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. The installer recognises the model from the partition table; there is nothing to choose |
-| Memory and storage | 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage. The 8 GB RAM version is not supported |
+| Memory and storage | 8 GB, 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage |
 | Bootloader | Unlocked |
 | Active slot | A: `fastboot getvar current-slot` shows `a` |
 | Stock system | Development and testing use ColorOS 16 `OPD2413_11.C.34_1340_202607031844`, the update package the bundled stock firmware comes from; installation on ColorOS 15 (`A.25`) has also worked. Do not move to ColorOS 17, for the reason in [Do not take Android system updates](#do-not-take-android-system-updates) |
@@ -168,11 +168,12 @@ With the same macOS version, "Update to N" downloads only the one Apple file the
 | `VERSION`, `Ext4Dxe.efi` and the installation environment on the ESP | Replaced |
 | `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored. Either way it is marked as started successfully, as on a fresh installation |
 | Menu configuration, device identity, sensor calibration pack | Kept |
-| The macOS system disk (your files and settings), Android, Ubuntu, the partition layout | Not touched |
+| The macOS system with your files and settings, Android, Ubuntu, the partition layout | Not touched |
+| The iBoot system container (on the `macos` partition, with none of your files) | Given the iSCPreboot volume when it lacks it |
 
 The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
 
-The system disk stays as it is, and so do the accounts, passwords and files on it. On a system updated from 0.14.x or earlier where another administrator was created in Users & Groups, the account created during installation still cannot pass the password checks of Find My Mac and Open Anyway; that administrator can enable it in Terminal: `sysadminctl -secureTokenOn INSTALLED_ACCOUNT -password - -adminUser ADMINISTRATOR -adminPassword -`.
+The macOS system and its data stay as they are, and so do the accounts, passwords and files on it. On a system updated from 0.14.x or earlier where another administrator was created in Users & Groups, the account created during installation still cannot pass the password checks of Find My Mac and Open Anyway; that administrator can enable it in Terminal: `sysadminctl -secureTokenOn INSTALLED_ACCOUNT -password - -adminUser ADMINISTRATOR -adminPassword -`.
 
 The new boot payload is made from the scan of the system on the ESP (`EFI/DARWIN/scan/`). Every system installed with the tablet installer on this page has it; one installed from a computer has it once a computer has installed or upgraded it with 0.16.0 or later. Without it, "Update" puts the system on the disk anew, as it does for [another macOS version](#changing-the-macos-version).
 
@@ -187,7 +188,7 @@ For a new version that brings another macOS version, "Update to N" also replaces
 - **Space**: the new system is assembled in the free space of the macOS partition, which takes two pieces of 24 GiB, each unbroken. Without them the installer stops before it writes anything and says how much is free and how large the two largest pieces are. With too little free in all, free some space in macOS or upgrade with `tools/install update` on a computer; with enough, but not in such pieces, upgrade on a computer. That takes about 20 GiB, not in one piece (see [Building: upgrading from a computer](BUILD.en.md#upgrading-from-a-computer)).
 - **Download**: about 13 GiB, the same system files as for an installation.
 - **Stopped midway**: the new system is written completely, its metadata and the store's bitmap are read back and compared, and the last write switches from one to the other; until then the installed macOS stays as it is. Stopped before that, the tablet starts the old macOS; choose "Update to N" again. If it stopped while downloading or assembling, choose "Install and update" in the boot menu before macOS starts: what has been downloaded is still used. Once macOS has run, or the new system has begun to be written to its place, it is downloaded again. Stopped after it, choose "Install and update" and "Update to N": only the boot files are left to do.
-- **Going back**: run `fastboot boot` on the earlier version's `installer.img` and choose "Update to N", which puts the earlier macOS back in the same way. Versions before 0.16.0 cannot do this on the tablet; use `tools/install update` with their installation bundle. Your files stay, but what applications of the newer macOS have upgraded, such as the Photos or Mail library, may not open in the earlier one, so back up first.
+- **Going back**: run `fastboot boot` on the earlier version's `installer.img` and choose "Update to N", which puts the earlier macOS back in the same way. Versions before 0.16.0 cannot do this on the tablet; run `update` from a computer with their installation bundle and the `tools/install` of the same version. Your files stay, but what applications of the newer macOS have upgraded, such as the Photos or Mail library, may not open in the earlier one, so back up first.
 
 ## Multi-boot
 
@@ -195,7 +196,9 @@ For a new version that brings another macOS version, "Update to N" also replaces
 
 Multi-boot layouts show the UniXNU boot menu at power-on and start the default system (macOS after installation) after a 5-second countdown. Tap an entry to start it, or move with the volume keys and select with the power key; the menu also has "Install and update", `Restart`, `Power off` and `Fastboot`. The macOS-only layout boots straight into macOS; hold a volume key while powering on to open the menu.
 
-In Ubuntu, `boot-switch list` shows the entries and `sudo boot-switch default macos|linux|android` changes the default. The countdown is `timeout` in the `[boot]` section of `EFI/UniXNU/unixnu.toml` on the ESP (seconds, 0 for none); to change it, mount `/dev/disk/by-partlabel/macos_esp` in Ubuntu and edit the file. Updates keep it. macOS cannot see this partition, so on a layout without Ubuntu the default and the countdown cannot be changed after installation: choose in the menu at each boot, or use `boot-switch next` below.
+To change the default, open “Install and update” from the boot menu. Under “This tablet” → “Default system”, the current choice is highlighted. Tap another system to save it. This row appears after installation when the boot menu detects at least two available systems.
+
+In Ubuntu, `boot-switch list` shows the entries and `sudo boot-switch default macos|linux|android` changes the default. The countdown is `timeout` in the `[boot]` section of `EFI/UniXNU/unixnu.toml` on the ESP (seconds, 0 for none); to change it, mount `/dev/disk/by-partlabel/macos_esp` in Ubuntu and edit the file. Updates keep it. macOS cannot access the ESP, so changing the countdown still requires Ubuntu.
 
 ### Switching from a running system
 

@@ -354,6 +354,7 @@ struct StressSink {
     }
   }
 
+  bool compress(const Sm8750DpuDscConfig &) { return false; }
   bool startStream(DpLink link, const DpExternalTiming &mode)
   {
     CHECK(!streaming && ++starts == 1 && pattern == Pattern::Disabled);

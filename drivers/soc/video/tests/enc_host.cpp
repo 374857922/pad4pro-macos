@@ -388,7 +388,7 @@ void testScriptedEncodeSession(bool expectInvalidate)
     const bool forceIdr = (f == 15);
     const uint32_t dynBr = (f == 20) ? 6000000u : 0u;
     const int32_t dynGop = (f == 25) ? 29 : -1;
-    assert(enc.submitInput(idx, 1000 + f, forceIdr, dynBr, dynGop) == 0);
+    assert(enc.submitInput(idx, 1000 + f, EncFrame{forceIdr, dynBr, dynGop}) == 0);
     assert(enc.pump() == 0);
     EncOutput out;
     while (enc.popOutput(out)) {
@@ -420,6 +420,70 @@ void testScriptedEncodeSession(bool expectInvalidate)
   assert(owner.seen[beforeStop + 0].type == enc_hfi::kCmdStop && owner.seen[beforeStop + 0].port == enc_hfi::kPortRaw);
   assert(owner.seen[beforeStop + 1].type == enc_hfi::kCmdStop && owner.seen[beforeStop + 1].port == enc_hfi::kPortBitstream);
   assert(owner.seen[beforeStop + 2].type == enc_hfi::kCmdClose && owner.seen[beforeStop + 2].port == enc_hfi::kPortNone);
+}
+
+// A client that brings its own rate control: every property goes to the firmware before the frame it belongs to.
+void testClientRateControl()
+{
+  MockOwner<MockHwCached> owner;
+  Layout layout;
+  layout.cpu = owner.dma.arena;
+  EncSession<MockOwner<MockHwCached>> enc(owner, layout);
+  EncParams p;
+  p.width = 320;
+  p.height = 240;
+  p.rateControl = 3;
+  p.stage1 = true;
+  p.ltrCount = 2;
+  assert(enc.start(0x56360002u, p) == 0);
+
+  EncGeometry plain;
+  assert(plain.configure(320, 240, true, true));
+  // Two more reference pictures: (240 + 128) * 384 bytes of luma and chroma, 2 * 4096 of metadata each.
+  assert(enc.geom.dpb == plain.dpb + 2 * (((240 + 31) / 32 * 32 + 128) * 384 + 2 * 4096));
+  // And their motion vectors: 48 bytes for each of the 20 * 15 macroblocks and 32 more, in units of 256.
+  assert(enc.geom.comv == plain.comv + 2 * 16128);
+  EncGeometry big;
+  assert(big.configure(1280, 720, true, true, false, 8, 2) && big.comv == 784896);
+  assert(big.configure(1280, 720, true, true, true, 8, 2) && big.comv == 325120);
+
+  auto count = [&](uint32_t type, uint32_t port, uint32_t value) {
+    unsigned n = 0;
+    for (const auto &pkt : owner.seen) n += pkt.type == type && pkt.port == port && pkt.words.size() == 1 && pkt.words[0] == value;
+    return n;
+  };
+  assert(count(enc_hfi::kPropRateControl, enc_hfi::kPortBitstream, 3) == 1);
+  assert(count(enc_hfi::kPropLtrCount, enc_hfi::kPortBitstream, 2) == 1);
+  assert(count(enc_hfi::kPropQpPacked, enc_hfi::kPortBitstream, 0x07141414u) == 1);
+
+  auto send = [&](const EncFrame &f) {
+    uint32_t idx = 0, cap = 0;
+    uint8_t *dst = nullptr;
+    assert(enc.acquireInput(idx, dst, cap) == 0);
+    const size_t first = owner.seen.size();
+    assert(enc.submitInput(idx, 1, f) == 0 && enc.pump() == 0);
+    std::vector<std::pair<uint32_t, uint32_t>> sent;
+    for (size_t i = first; i < owner.seen.size(); ++i) {
+      const auto &pkt = owner.seen[i];
+      if (pkt.type == enc_hfi::kCmdBuffer) break;
+      assert(pkt.port == enc_hfi::kPortRaw);
+      sent.push_back({pkt.type, pkt.words[0]});
+    }
+    EncOutput out;
+    while (enc.popOutput(out)) assert(enc.releaseOutput(out.index) == 0);
+    return sent;
+  };
+  using Sent = std::vector<std::pair<uint32_t, uint32_t>>;
+  EncFrame f;
+  f.key = true; f.qp = 31; f.markLtr = 1;
+  assert((send(f) == Sent{{enc_hfi::kPropRequestSyncFrame, 2}, {enc_hfi::kPropQpPacked, 0x071f1f1fu}, {enc_hfi::kPropLtrMark, 1}}));
+  f = EncFrame{};
+  f.qp = 40; f.useLtr = 2;
+  assert((send(f) == Sent{{enc_hfi::kPropQpPacked, 0x07282828u}, {enc_hfi::kPropLtrUse, 2}}));
+  f = EncFrame{};
+  f.bitrate = 123456; // nothing for the firmware to spend it on
+  assert(send(f).empty());
+  assert(enc.shutdown() == 0);
 }
 
 void testScriptedHevcSession()
@@ -461,7 +525,7 @@ void testScriptedHevcSession()
   uint32_t idx = 0, cap = 0; uint8_t *dst = nullptr;
   assert(enc.acquireInput(idx, dst, cap) == 0);
   memset(dst, 0x33, enc.geom.raw);
-  assert(enc.submitInput(idx, 2000, true) == 0);
+  assert(enc.submitInput(idx, 2000, EncFrame{true}) == 0);
   assert(enc.pump() == 0);
   EncOutput out;
   assert(enc.popOutput(out) && out.bytes == 64 && out.token == 2000);
@@ -508,7 +572,7 @@ void testScriptedHevc10Session()
       sawDbgCfg = true;
     if (pkt.type == enc_hfi::kPropDebugLogLevel && pkt.session == 0 && pkt.port == enc_hfi::kPortNone &&
         pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 &&
-        pkt.words[0] == enc_hfi::kDebugLogErrFatalHigh && !sawOpen)
+        pkt.words[0] == enc_hfi::kDebugLogFatalErrHigh && !sawOpen)
       sawDbgLvl = true;
     if (pkt.type == enc_hfi::kCmdOpen) sawOpen = true;
     if (pkt.type == enc_hfi::kPropCodec && pkt.words.size() == 1 && pkt.words[0] == enc_hfi::kCodecEncodeHevc) sawCodec4 = true;
@@ -552,7 +616,7 @@ void testScriptedHevc10Session()
   uint32_t idx = 0, cap = 0; uint8_t *dst = nullptr;
   assert(enc.acquireInput(idx, dst, cap) == 0);
   memset(dst, 0x44, enc.geom.raw);
-  assert(enc.submitInput(idx, 2010, true) == 0);
+  assert(enc.submitInput(idx, 2010, EncFrame{true}) == 0);
   assert(enc.pump() == 0);
   EncOutput out;
   assert(enc.popOutput(out) && out.bytes == 64 && out.token == 2010);
@@ -836,7 +900,7 @@ void testBackpressureAndErrorPaths()
     uint32_t idx = 0, cap = 0; uint8_t *cpu = nullptr;
     owner.autoRespondRaw = false;
     assert(enc.acquireInput(idx, cpu, cap) == 0);
-    assert(enc.submitInput(idx, 55, false, 0, -1, 0x16020901u) == 0);
+    assert(enc.submitInput(idx, 55, EncFrame{false, 0, -1, 0x16020901u}) == 0);
     bool sawColorProp = false;
     for (const auto &pkt : owner.seen) {
       if (pkt.type == enc_hfi::kPropSignalColorInfo && pkt.words.size() == 1 && pkt.words[0] == 0x16020901u)
@@ -1378,6 +1442,7 @@ int main()
   testGeometryAndArena();
   testScriptedEncodeSession<MockHw<false>>(false);
   testScriptedEncodeSession<MockHwCached>(true);
+  testClientRateControl();
   testScriptedHevcSession();
   testScriptedHevc10Session();
   testVgaPrepare();

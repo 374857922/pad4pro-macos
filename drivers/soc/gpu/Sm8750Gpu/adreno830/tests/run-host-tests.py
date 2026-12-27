@@ -11,6 +11,7 @@ Sm8750Gpu/ (kits/, core/) or to the repository root (drivers/); without that lin
 the platform/sm8750 (or drivers/common/scm) sources whose name contains <name>.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -71,31 +72,28 @@ class Runner:
         return [flag for folder in folders for flag in ('-I', folder)] + self.macos
 
     def kit_objects(self):
-        if not self.objects:
-            for source in [*(self.kits / 'ArmSmmu4K' / f'{stem}.c' for stem in SMMU_HOST), self.kits / 'AdrenoPM4/AdrenoPM4.c']:
-                obj = self.out / f'{source.stem}-host.o'
-                result = run([*cc(), '-std=c11', *FLAGS, '-c', source, '-o', obj])
-                if result.returncode:
-                    raise SystemExit(f'host kit {source.stem}: {result.stderr[-2000:]}')
-                self.objects.append(obj)
-        return self.objects
+        for source in [*(self.kits / 'ArmSmmu4K' / f'{stem}.c' for stem in SMMU_HOST), self.kits / 'AdrenoPM4/AdrenoPM4.c']:
+            obj = self.out / f'{source.stem}-host.o'
+            result = run([*cc(), '-std=c11', *FLAGS, '-c', source, '-o', obj])
+            if result.returncode:
+                raise SystemExit(f'host kit {source.stem}: {result.stderr[-2000:]}')
+            self.objects.append(obj)
 
-    def build(self, name, test, sources):
+    def build(self, name, test, sources, includes):
         binary = self.out / name
         c_sources = [s for s in sources if s.suffix == '.c']
         cpp_sources = [s for s in sources if s.suffix == '.cpp']
-        includes = self.includes(test)
         if test.suffix == '.c':
             command = [*cc(), '-std=c11', *FLAGS, *includes, test, *c_sources, '-o', binary]
         else:
-            objects = list(self.kit_objects())
+            objects = list(self.objects)
             for source in c_sources:
                 obj = self.out / f'{name}-{source.stem}.o'
                 result = run([*cc(), '-std=c11', *FLAGS, *includes, '-c', source, '-o', obj])
                 if result.returncode:
                     return None, result.stdout + result.stderr
                 objects.append(obj)
-            command = [*cxx(), '-std=c++23', *FLAGS, '-pthread', '-DADRENO830_HOST_TEST', *includes, *cpp_sources, test,
+            command = [*cxx(), '-std=c++23', *FLAGS, '-pthread', '-DGPU_HOST_TEST', *includes, *cpp_sources, test,
                        *objects, '-o', binary]
         result = run(command)
         if result.returncode:
@@ -147,6 +145,8 @@ def main():
     if unknown_names:
         parser.error('unknown tests: ' + ', '.join(unknown_names))
     runner = Runner(args)
+    runner.kit_objects()
+    chosen = []
     for test in tests:
         name = test.stem
         if args.names and name not in args.names:
@@ -160,7 +160,10 @@ def main():
             sources = [ROOT / s for s in sources]
         else:
             sources, expected = discovered_sources(test, args.unixnu), None
-        binary, error = runner.build(name, test, sources)
+        chosen.append((expected, (name, test, sources, runner.includes(test))))
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+        built = list(pool.map(lambda item: runner.build(*item[1]), chosen))
+    for (expected, (name, *_)), (binary, error) in zip(chosen, built):
         if not binary:
             runner.failures.append(f'{name}: build failed\n{error[-3000:]}')
             print(f'FAIL {name}: build')

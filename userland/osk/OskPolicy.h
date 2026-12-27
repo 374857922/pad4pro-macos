@@ -89,6 +89,7 @@ static inline bool erhai_osk_starts_touch(enum ErhaiTouchKeyboard *touch, bool w
 typedef struct {
     bool switchControl;  // it draws a keyboard of its own
     bool keyboard;       // the cover's or an external one
+    bool coverUnknown;   // ErhaiKeyboard has not said yet whether the cover is there
     bool loginOrLocked;  // no input method runs there, the system's keyboard does
     enum ErhaiTouchKeyboard touchKeyboard;
 } ErhaiOskFacts;
@@ -107,7 +108,7 @@ typedef struct {
 
 static inline ErhaiOskTarget erhai_osk_target(ErhaiOskFacts now) {
     ErhaiOskTarget target = {ERHAI_OSK_LEAVE, ERHAI_OSK_LEAVE};
-    if (now.switchControl) return target;
+    if (now.switchControl || (now.coverUnknown && !now.keyboard)) return target;
     if (now.keyboard) {
         target.touch = target.system = ERHAI_OSK_OFF;
     } else {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the time of Metal work goes, through the public API.
 //
-//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | memory | pipelines]...
+//   metal-bench [--driver BUNDLE] [submits | encoding | passes | layers | meshes | memory | pipelines]...
 //
 // Without a section all of them run. --driver measures that driver bundle's device, loaded into this program only. A line has a name,
 // the median, the 5th and 95th percentiles and the number of samples. Hold the GPU's clock still for numbers that are compared: the
@@ -105,6 +105,10 @@ vertex Varyings dot_(uint id [[vertex_id]], constant float4 *places [[buffer(0)]
     float2 corner = float2(id == 1 || id == 3, id >= 2);
     return {float4((place.xy + corner * place.zw) * 2 - 1, 0, 1), corner};
 }
+vertex Varyings sheetAt(uint id [[vertex_id]], uint layer [[instance_id]], constant float4 &place [[buffer(0)]]) {
+    float2 corner = float2(id == 1 || id == 3, id >= 2);
+    return {float4((place.xy + corner * place.zw) * 2 - 1, 0.9f - 0.05f * layer, 1), corner};
+}
 constexpr sampler closest(filter::nearest, address::clamp_to_edge);
 constexpr sampler smooth(filter::linear, address::clamp_to_edge);
 
@@ -160,9 +164,9 @@ id<MTLComputePipelineState> computePipeline(id<MTLFunction> kernel) {
 }
 
 struct Target {
-    MTLPixelFormat format = MTLPixelFormatBGRA8Unorm;
+    MTLPixelFormat format = MTLPixelFormatBGRA8Unorm, depth = MTLPixelFormatInvalid;
     NSUInteger samples = 1;
-    bool blends = false;
+    bool blends = false, forCommands = false;
 };
 id<MTLRenderPipelineState> renderPipeline(id<MTLFunction> vertex, id<MTLFunction> fragment, Target target = {}) {
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
@@ -170,6 +174,8 @@ id<MTLRenderPipelineState> renderPipeline(id<MTLFunction> vertex, id<MTLFunction
     descriptor.fragmentFunction = fragment;
     descriptor.rasterSampleCount = target.samples;
     descriptor.colorAttachments[0].pixelFormat = target.format;
+    descriptor.depthAttachmentPixelFormat = target.depth;
+    descriptor.supportIndirectCommandBuffers = target.forCommands;
     descriptor.colorAttachments[0].blendingEnabled = target.blends;
     descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -278,7 +284,8 @@ void submits() {
     }
 }
 
-// ---- encoding: what one more draw or dispatch costs
+// ---- encoding: what one more draw or dispatch costs, and a draw that is a command in memory: with the pipeline of the pass, or with one of
+// its own where shaders may have chosen it, which the GPU then has to read from the command
 
 void perCommand(const std::string &name, int count, void (^record)(id<MTLCommandBuffer>, int count)) {
     Samples recording, process, gpu;
@@ -339,6 +346,43 @@ void encoding() {
             }
             [encoder endEncoding];
         });
+
+    // Two that differ in more than the last bit of their state, and cost the same.
+    id<MTLRenderPipelineState> pair[] = {renderPipeline(function(@"dot_"), function(@"plain"), {.forCommands = true}),
+                                         renderPipeline(function(@"sheetAt"), function(@"plain"), {.forCommands = true})};
+    enum Choice { Inherited, Same, Alternating };
+    const char *choices[] = {"draw in memory", "draw in memory, with its pipeline", "draw in memory, with another pipeline each"};
+    for (Choice choice : {Inherited, Same, Alternating}) {
+        constexpr NSUInteger most = 10000;
+        MTLIndirectCommandBufferDescriptor *descriptor = [MTLIndirectCommandBufferDescriptor new];
+        descriptor.commandTypes = MTLIndirectCommandTypeDraw;
+        descriptor.inheritPipelineState = choice == Inherited;
+        descriptor.inheritBuffers = YES;
+        id<MTLIndirectCommandBuffer> draws = [device newIndirectCommandBufferWithDescriptor:descriptor maxCommandCount:most
+                                                                                    options:MTLResourceStorageModeShared];
+        // Who asks for these may pass them to a shader.
+        if (choice != Inherited && (!draws.gpuResourceID._impl || !pair[0].gpuResourceID._impl || !pair[1].gpuResourceID._impl))
+            quit(@"shaders cannot choose the pipeline of a draw");
+        for (NSUInteger i = 0; i < most; i++) {
+            id<MTLIndirectRenderCommand> command = [draws indirectRenderCommandAtIndex:i];
+            if (choice != Inherited) [command setRenderPipelineState:pair[choice == Alternating ? i % 2 : 0]];
+            [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:0];
+        }
+        id<MTLRenderPipelineState> inherited = pair[0];
+        perCommand(choices[choice], most, ^(id<MTLCommandBuffer> commands, int count) {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = target;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            const float tint[] = {1, 1, 1, 1};
+            [encoder setRenderPipelineState:inherited];
+            [encoder setVertexBuffer:places offset:0 atIndex:0];
+            [encoder setFragmentBytes:tint length:sizeof tint atIndex:0];
+            [encoder executeCommandsInBuffer:draws withRange:NSMakeRange(0, NSUInteger(count))];
+            [encoder endEncoding];
+        });
+    }
 
     id<MTLComputePipelineState> touch = computePipeline(function(@"touch"));
     id<MTLBuffer> words = buffer(256 * 256);
@@ -450,6 +494,157 @@ void passes() {
                                      .load = MTLLoadActionClear, .resolve = half}});
 }
 
+// ---- layers: 16 blurred sheets over the whole panel, each nearer than the last, of which the GPU shades one if it knows the depths of those
+// to come. It has to do without them from the first draw on that is blended and writes depth, here a small one.
+
+void layers() {
+    constexpr NSUInteger width = 3392, height = 2400;
+    const Target opaque = {.depth = MTLPixelFormatDepth32Float}, blends = {.depth = MTLPixelFormatDepth32Float, .blends = true};
+    id<MTLFunction> sheet = function(@"sheetAt"), blur = function(@"blur");
+    id<MTLRenderPipelineState> blurring = renderPipeline(sheet, blur, opaque), blending = renderPipeline(sheet, blur, blends);
+    id<MTLTexture> screen = image(width, height), picture = image(width, height), depth = image(width, height, MTLPixelFormatDepth32Float);
+    MTLDepthStencilDescriptor *nearer = [MTLDepthStencilDescriptor new];
+    nearer.depthCompareFunction = MTLCompareFunctionLess;
+    nearer.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> test = [device newDepthStencilStateWithDescriptor:nearer];
+    id<MTLCommandBuffer> clear = [queue commandBuffer];
+    encode(clear, {.target = picture, .load = MTLLoadActionClear});
+    finish(clear);
+    const std::pair<const char *, int> scenes[] = {{"16 layers", 0}, {"16 layers, then a blended one", 16}, {"16 layers, a blended one after 8", 8}};
+    for (const auto &[name, before] : scenes) {
+        Samples gpu;
+        for (int i = 0; i < 40; i++) @autoreleasepool {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = screen;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.depthAttachment.texture = depth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            [encoder setDepthStencilState:test];
+            [encoder setFragmentTexture:picture atIndex:0];
+            const float whole[] = {0, 0, 1, 1}, small[] = {0.45, 0.45, 0.1, 0.1}, step[] = {1.f / width, 0, 0, 0};
+            [encoder setFragmentBytes:step length:sizeof step atIndex:0];
+            const auto draw = [&](id<MTLRenderPipelineState> state, const float *place, int layer) {
+                [encoder setRenderPipelineState:state];
+                [encoder setVertexBytes:place length:sizeof whole atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:NSUInteger(layer)];
+            };
+            for (int layer = 0; layer < 16; layer++) {
+                draw(blurring, whole, layer);
+                if (layer + 1 == before) draw(blending, small, layer + 1);
+            }
+            [encoder endEncoding];
+            finish(commands);
+            if (i >= 5) gpu.add(gpuTime(commands));
+        }
+        gpu.print(name, 1e3, "ms");
+    }
+}
+
+// ---- meshes: a sheet of 10000 meshlets of 128 triangles, drawn in three ways, and in one of them for a single pixel: what is left then is
+// mostly the time to make them
+
+NSString *const meshlets = @R"metal(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Corner {
+    float4 position [[position]];
+    float3 color;
+};
+Corner corner(uint meshlet, uint n) {
+    float2 at = (float2(meshlet % 100, meshlet / 100) + float2(n % 9, n / 9) / 8) / 50 - 1;
+    return {float4(at, 0.5f + 0.2f * sin(at.x * 9) * cos(at.y * 7), 1), float3(at, 1)};
+}
+vertex Corner indexed(uint n [[vertex_id]], uint meshlet [[instance_id]]) { return corner(meshlet, n); }
+
+using Meshlet = mesh<Corner, void, 81, 128, topology::triangle>;
+void fill(Meshlet out, uint meshlet, uint i) {
+    if (i < 81) out.set_vertex(i, corner(meshlet, i));
+    uint first = i / 16 * 9 + i / 2 % 8;
+    out.set_index(3 * i, first + (i & 1));
+    out.set_index(3 * i + 1, first + (i & 1 ? 10 : 1));
+    out.set_index(3 * i + 2, first + 9);
+    if (i == 0) out.set_primitive_count(128);
+}
+[[mesh]] void each(Meshlet out, uint meshlet [[threadgroup_position_in_grid]], uint i [[thread_index_in_threadgroup]]) { fill(out, meshlet, i); }
+
+struct Row { uint first; };
+[[object]] void row(object_data Row &row [[payload]], mesh_grid_properties grid, uint at [[threadgroup_position_in_grid]]) {
+    row.first = at * 25;
+    grid.set_threadgroups_per_grid(uint3(25, 1, 1));
+}
+[[mesh]] void launched(Meshlet out, const object_data Row &row [[payload]], uint at [[threadgroup_position_in_grid]],
+                       uint i [[thread_index_in_threadgroup]]) {
+    fill(out, row.first + at, i);
+}
+fragment float4 shade(Corner in [[stage_in]]) { return float4(in.color, 1); }
+)metal";
+
+void meshes() {
+    NSError *error;
+    id<MTLLibrary> functions = [device newLibraryWithSource:meshlets options:nil error:&error];
+    if (!functions) quit(@"the meshlets' shaders do not compile", error);
+    const auto pipeline = [&](NSString *object, NSString *mesh) {
+        MTLMeshRenderPipelineDescriptor *descriptor = [MTLMeshRenderPipelineDescriptor new];
+        if (object) descriptor.objectFunction = [functions newFunctionWithName:object];
+        descriptor.meshFunction = [functions newFunctionWithName:mesh];
+        descriptor.fragmentFunction = [functions newFunctionWithName:@"shade"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        NSError *problem;
+        id<MTLRenderPipelineState> made = [device newRenderPipelineStateWithMeshDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil
+                                                                                     error:&problem];
+        if (!made) quit(mesh, problem);
+        return made;
+    };
+    id<MTLRenderPipelineState> indexed = renderPipeline([functions newFunctionWithName:@"indexed"], [functions newFunctionWithName:@"shade"]);
+    id<MTLRenderPipelineState> each = pipeline(nil, @"each"), launched = pipeline(@"row", @"launched");
+    id<MTLBuffer> indices = buffer(128 * 3 * 2);
+    for (uint16_t i = 0; i < 128; i++) {
+        const uint16_t first = i / 16 * 9 + i / 2 % 8, corners[] = {uint16_t(first + i % 2), uint16_t(first + (i % 2 ? 10 : 1)), uint16_t(first + 9)};
+        memcpy(static_cast<uint16_t *>(indices.contents) + 3 * i, corners, sizeof corners);
+    }
+    id<MTLTexture> screen = image(1920, 1080);
+    const auto time = [&](const char *name, void (^draw)(id<MTLRenderCommandEncoder>)) {
+        Samples gpu;
+        for (int i = 0; i < 40; i++) @autoreleasepool {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = screen;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+            draw(encoder);
+            [encoder endEncoding];
+            finish(commands);
+            if (i >= 5) gpu.add(gpuTime(commands));
+        }
+        gpu.print(name, 1e3, "ms");
+    };
+    const MTLSize one = MTLSizeMake(1, 1, 1), threads = MTLSizeMake(128, 1, 1);
+    time("10000 meshlets, an indexed draw of instances", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:indexed];
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:384 indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0
+                         instanceCount:10000];
+    });
+    time("10000 meshlets, a mesh threadgroup each", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:each];
+        [encoder drawMeshThreadgroups:MTLSizeMake(10000, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+    time("10000 meshlets, a mesh threadgroup each, one pixel", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:each];
+        [encoder setScissorRect:MTLScissorRect{0, 0, 1, 1}];
+        [encoder drawMeshThreadgroups:MTLSizeMake(10000, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+    time("10000 meshlets, launched by 400 objects", ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setRenderPipelineState:launched];
+        [encoder drawMeshThreadgroups:MTLSizeMake(400, 1, 1) threadsPerObjectThreadgroup:one threadsPerMeshThreadgroup:threads];
+    });
+}
+
 // ---- memory: how fast the CPU and the GPU reach a large buffer in each storage mode
 
 void memory() {
@@ -499,7 +694,7 @@ void memory() {
     }
 }
 
-// ---- pipelines: compiled for the first time, again in this process, and again in another one
+// ---- pipelines: compiled for the first time, again in this process, and again in another one; and many at once
 
 void onePipeline(bool render, uint32_t seed, Samples &specializing, Samples &building) {
     @autoreleasepool {
@@ -525,6 +720,31 @@ void pipelines(uint32_t seed, const std::string &when) {
     }
 }
 
+// As a program makes them that has many to load.
+void manyPipelines(uint32_t seed) {
+    constexpr uint32_t count = 64;
+    uint32_t next = seed;
+    const auto time = [&](const std::string &how, void (^make)(void (^one)(size_t))) {
+        Samples took;
+        for (int i = 0; i < 5; i++, next += count) {
+            const uint32_t first = next;
+            const double began = now();
+            make(^(size_t at) {
+                Samples specializing, building;
+                onePipeline(true, first + uint32_t(at), specializing, building);
+            });
+            took.add(now() - began);
+        }
+        took.print("64 render pipelines, " + how, 1e3, "ms");
+    };
+    void (^together)(void (^)(size_t)) = ^(void (^one)(size_t)) { dispatch_apply(count, DISPATCH_APPLY_AUTO, one); };
+    time("one after another", ^(void (^one)(size_t)) { for (size_t i = 0; i < count; i++) one(i); });
+    time("at once", together);
+    device.shouldMaximizeConcurrentCompilation = YES;
+    time("at once, with the most compilers", together);
+    device.shouldMaximizeConcurrentCompilation = NO;
+}
+
 void pipelinesHereAndElsewhere(const char *program, NSString *driver) {
     double began = now();
     library();
@@ -541,6 +761,7 @@ void pipelinesHereAndElsewhere(const char *program, NSString *driver) {
     pid_t process;
     int status, error = posix_spawn(&process, program, nullptr, nullptr, const_cast<char **>(arguments.data()), environ);
     if (error || waitpid(process, &status, 0) != process || status) quit(@"the second process failed");
+    manyPipelines(seed + 20);                                                 // behind those of pipelines()
 }
 
 }  // namespace
@@ -565,13 +786,15 @@ int main(int argc, char **argv) {
             pipelines(uint32_t(strtoul(seed, nullptr, 10)), "another process");
             return 0;
         }
-        if (sections.empty()) sections = {"submits", "encoding", "passes", "memory", "pipelines"};
+        if (sections.empty()) sections = {"submits", "encoding", "passes", "layers", "meshes", "memory", "pipelines"};
         printf("device %s\n%-58s %10s      %10s %10s\n", device.name.UTF8String, "", "median", "5%", "95%");
         for (const std::string &section : sections) {
             clockCheck();
             if (section == "submits") submits();
             else if (section == "encoding") encoding();
             else if (section == "passes") passes();
+            else if (section == "layers") layers();
+            else if (section == "meshes") meshes();
             else if (section == "memory") memory();
             else if (section == "pipelines") pipelinesHereAndElsewhere(NSBundle.mainBundle.executablePath.UTF8String, driver);
             else quit([NSString stringWithFormat:@"there is no section %s", section.c_str()]);

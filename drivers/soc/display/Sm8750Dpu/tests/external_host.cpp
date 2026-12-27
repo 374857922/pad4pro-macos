@@ -103,10 +103,11 @@ struct Display : DpuModel {
       if (now(kC + kCtlLayerActive) >> m & 1u) mixers.push_back(m);
     if (mixers.empty() || mixers.size() > 2 || (now(kI + kIntfMux) & 0xfu) != mixers[0]) return wrong("INTF0 has no mixer");
     const unsigned pair = mixers[0] / 2;
-    const bool two = mixers.size() == 2;
+    const bool two = mixers.size() == 2, dsc = now(kI + kIntfConfig2) >> 12 & 1, merges = two && !dsc;
     if (two && mixers[1] != mixers[0] + 1) wrong("the mixers are no pair");
-    if (now(kMdp + kMerge3dBase[pair] + kMerge3dMode) != (two ? 3u : 0u) || now(kC + kCtlMerge3dActive) != (two ? 1u << pair : 0u))
+    if (now(kMdp + kMerge3dBase[pair] + kMerge3dMode) != (merges ? 3u : 0u) || now(kC + kCtlMerge3dActive) != (merges ? 1u << pair : 0u))
       wrong("MERGE_3D does not fit the mixers");
+    if (now(kC + kCtlDscActive) != (dsc ? 0x30u : 0u) || (dsc && !two)) wrong("the encoders do not fit the picture");
     const uint32_t part = width / unsigned(mixers.size());
     shown.clear();
     pointer.clear();
@@ -376,6 +377,41 @@ static void testMode(const Sm8750DpuTiming &t, unsigned mixers)
   failures += int(p.dpu.problems.size());
 }
 
+// A compressed picture takes the third DSC block, never the panel's two, and the next plain one is started as if there had been none.
+static void testCompressed()
+{
+  const Sm8750DpuTiming &t = k2160p60;
+  const Sm8750DpuDscConfig dsc{.slices = 2, .versionMinor = 2, .lineBufDepth = 9, .blockPred = true, .width = 3840, .height = 2160,
+                               .sliceWidth = 1920, .sliceHeight = 108, .initialDecDelay = 1216, .scaleIncrementInterval = 4257,
+                               .scaleDecrementInterval = 26, .nflBpgOffset = 230, .sliceBpgOffset = 68, .finalOffset = 4336};
+  Pair p, fresh;
+  std::vector<Store> stores, plain;
+  FakeSurface a(0x910000000ull, uint64_t(t.width) * 4 * t.height);
+  Sm8750DpuFlipRequest q = outReq(&a, t);
+  p.ext.stores = &stores;
+  CHECK(p.out.start(t, kExternalMixer, dsc) && p.black());
+  CHECK(p.out.request(q) == kSm8750DpuFlipShown && p.shows(a, t.width * 4));
+  const uint32_t left = (t.htotal() - t.width) / 2;
+  CHECK(p.dpu.now(Display::kI + kIntfConfig2) == 0x1011 && p.dpu.now(Display::kI + kIntfActDataHctl) == ((left + 639) << 16 | left));
+  CHECK(p.out.stop());
+  const uint64_t block = kMdp + kDscBase + 2 * kDscStride;
+  std::map<uint64_t, uint32_t> last;
+  for (const Store &s : stores)
+    if (s.pa >= kMdp + kDscBase && s.pa < kMdp + kDscBase + kDscCount * kDscStride) {
+      CHECK(s.pa >= block && s.pa < block + kDscStride);
+      last[s.pa] = s.value;
+    }
+  for (unsigned i = 0; i < 2; ++i) CHECK(last.at(block + kDscCtl[i]) == 0xf && !last.at(block + kDscCtl[i] + 4) && !last.at(block + kDscEnc[i] + 0x30));
+  stores.clear();
+  fresh.ext.stores = &plain;
+  CHECK(p.out.start(t, kExternalMixer) && p.black() && fresh.out.start(t, kExternalMixer) && fresh.black());
+  for (std::vector<Store> *v : {&stores, &plain})
+    for (Store &s : *v) s.us = 0;
+  CHECK(!plain.empty() && stores == plain);
+  for (const std::string &w : p.dpu.problems) std::printf("FAIL compressed: %s\n", w.c_str());
+  failures += int(p.dpu.problems.size());
+}
+
 static void testTrouble()
 {
   const Sm8750DpuTiming &t = k1440p60;
@@ -488,6 +524,7 @@ int main()
   testMode({3840, 49, 32, 79, 2160, 3, 5, 54, 533250, false, true}, 2);   // odd porches
   testMode({1366, 70, 143, 213, 768, 3, 3, 24, 85500, false, false}, 1);   // DMT: an odd sync as well
   testMode(k1440p144, 2);
+  testCompressed();
   testTrouble();
   testVsync();
   testPanel();

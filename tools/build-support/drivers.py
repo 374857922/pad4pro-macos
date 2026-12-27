@@ -191,7 +191,7 @@ def compile_graphics(root):
     sources += [soc / 'Sm8750BandwidthVotes.cpp']
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
     sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
-    sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuSurvey.cpp']]
+    sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuPublished.cpp', 'Sm8750GpuSurvey.cpp']]
     gpu = DRIVERS / 'soc/gpu'
     compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
                    [root, core, a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu,

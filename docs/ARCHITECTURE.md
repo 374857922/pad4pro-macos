@@ -66,7 +66,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 ### XNU
 
-原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。用户态的地址分配仍按 16 KiB 对齐，原版的 macOS 程序照常运行。
+原厂的 Gunyah 虚拟化层占着 EL2，替换不了，XNU 只能跑在 EL1。Apple 发布的内核用 16 KiB 页，而 SM8750 的 CPU 硬件不支持 16 KiB 页粒度（`ID_AA64MMFR0_EL1` 的 `TGran16` 为 0），所以内核是从 Apple 公开的 XNU 源码自编的 4 KiB 页 arm64e 内核，补丁在 `kernel/patches/`。64 位进程看到的仍是 16 KiB 页，每页由内核的 4 页组成，和 Mac 一样，原版的 macOS 程序照常运行。
 
 ### 启动守卫与回退
 
@@ -82,7 +82,7 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 
 ## 开机时生成内存表
 
-12 GB 和 16 GB 机型的内存大小和保留区域不同，这些信息都在 ABL 交给内核的实时设备树里。板级 UEFI 的早期阶段和 DarwinLoader 每次开机用同一套规则（`boot/darwin/ErhaiMemoryFdt.c`）解析这棵设备树，生成 UEFI 的内存映射和 Apple 设备树 `/chosen` 里的内存属性。所以同一个安装包适用于两种内存，构建时不需要连接平板。
+8 GB、12 GB 和 16 GB 机型的内存大小和保留区域不同，这些信息都在 ABL 交给内核的实时设备树里。板级 UEFI 的早期阶段和 DarwinLoader 每次开机用同一套规则（`boot/darwin/ErhaiMemoryFdt.c`）解析这棵设备树，生成 UEFI 的内存映射和 Apple 设备树 `/chosen` 里的内存属性。崩溃日志区取三种内存都有的地址，启动 Linux 时写进它的设备树。所以同一个安装包适用于三种内存，构建时不需要连接平板。
 
 `tools/erhai-memory.py` 实现同一套规则。安装器写盘之前，按这套规则对平板的 `/sys/firmware/fdt` 算一遍（电脑路线先从安装环境下载它），算不出来就拒绝安装，什么都不写。
 
@@ -137,7 +137,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 本项目自己的组件（驱动的用户态部分、图形插件、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件、开机脚本）打成一个只读的项目映像，放在 `BOOT.BIN` 里。开机时它只读地叠在本项目专属的目录上，例如 `/opt/erhai`、`/Library/Application Support/onepluspad-2pro-macos` 和几个固件目录，清单是 `tools/build-support/desktop.py` 的 `PROJECT_MOUNTS`。`/usr/local/bin`、“应用程序”等共用目录照常可写，里面只放指向 `/opt/erhai` 的链接，每次开机核对一遍。
 
-这样做的原因：macOS 版本不变的更新只换 ESP 上的文件，不写系统盘；组件都在 `BOOT.BIN` 里，换 `BOOT.BIN` 就把它们连同对应的信任缓存一起换了，系统盘上的用户数据不受影响。
+这样做的原因：macOS 版本不变的更新只换启动组件，最多再给 iBoot 系统容器补上缺的卷，不写 System 卷和 Data 卷；组件都在 `BOOT.BIN` 里，换 `BOOT.BIN` 就把它们连同对应的信任缓存一起换了，系统盘上的用户数据不受影响。
 
 ## 图形
 
@@ -155,7 +155,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
 
 - `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
-- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十二个方法，三种对象，即内存、时间线和队列；其中两个只给 OpenGL 的窗口用；
+- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十三个方法，三种对象，即内存、时间线和队列；其中两个只给 OpenGL 的窗口用，一个按队列的顺序把内存逐页绑定到地址；
 - `userland/metal/shader_abi.h`（编译器和驱动）：哪些管线状态影响机器码，着色器怎样找到资源。两边编译的是同一份文件，它和编译器一起算出着色器缓存的标识，换了版本就不会用到旧的机器码。
 
 创建管线时，Metal.framework 先查系统的着色器缓存，没有命中才让编译服务运行编译器，结果存回缓存。
@@ -296,7 +296,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 | 睡眠与唤醒 | macOS: `IOPMrootDomain`；Linux: `pm8941-pwrkey` | `s2idle` 系统深度睡眠（核心电源域断电）。唤醒来源：电源键、打开键盘盖、USB-C 口的供电变化、用户预约的时间，以及触屏双击（`GPIO162` → PDC pin `109` → GIC INTID `652` 下降沿，`SM8750_SRC_TOUCH=0x20`、`SM8750_WAKE_TOUCH=10`；仅在开盖、触控已发送 `0x13` 且 `Sm8750Dpu` 保持面板供电时布防，合盖即撤防，非双击触控中断保持 `piano.touch.dark` 暗唤醒）；系统自己安排的后台维护不唤醒。合盖睡不睡由 macOS 按 Mac 的规则决定，驱动只报告盖子和供电。唤醒后 Wi‑Fi 自动重连 | `kernel/`、`drivers/soc/input/`、`drivers/soc/power/`、`drivers/soc/display/`、`drivers/board/erhai/touch/` |
 | USB-C | macOS: `IOUSBHostFamily`；Linux: `ucsi_glink`、`dwc3`、`phy-qcom-qmp-combo` | 一个线程管整个口：Type-C UCSI 角色感知、SBU 切换、组合 PHY 在 USB 3 与显示之间的分配、xHCI 主机控制器借还切换；默认含 CDC-NCM 网络与内核日志，USB 调试 shell、输入注入与 `erhai-bt-probe` 仅 `--development` 启用，见[安全说明](../SECURITY.md) | `drivers/soc/usb/`、`drivers/soc/power/`、`userland/usb-shell/` |
 | 视频编解码 | macOS: VideoToolbox；Linux: `qcom/iris` | Iris VPU 3.5 驱动默认接入 VideoToolbox，支持 H.264、HEVC（8/10 位）、VP9、AV1 硬件解码与 H.264、HEVC（8/10 位）硬件编码；Chrome 158 及更早版本由软件解码 | `drivers/soc/video/`, `userland/video-service/` |
-| 外接显示器 | Linux: `drm/msm/dp`、`phy-qcom-qmp-combo` | Sm8750Dp 跟随插拔、训练链路并送出画面；Sm8750Dpu 用板子 `[display.external]` 的混合器直接扫描 WindowServer 的画面，不复制，指针走单独的管线；NativeGopDisplay 是第二个显示接口，按显示器的 EDID 提供链路不压缩就能传送的模式，最高 5K 60 Hz 和 1440p 144 Hz，默认用不超过显示器自身尺寸、刷新率不低于 50 Hz 的最大模式。EDID 声明能放声音的显示器在连接期间是一个独立的声音输出，48 kHz 双声道 24 位：由 ADSP 向 DisplayPort 控制器送数据，音量在显示器上调 | `drivers/soc/dp/`、`drivers/soc/display/`、`drivers/soc/audio/` |
+| 外接显示器 | Linux: `drm/msm/dp`、`phy-qcom-qmp-combo` | Sm8750Dp 跟随插拔、训练链路并送出画面；Sm8750Dpu 用板子 `[display.external]` 的混合器直接扫描 WindowServer 的画面，不复制，指针走单独的管线；NativeGopDisplay 是第二个显示接口，按显示器的 EDID 提供链路能传送的模式：不压缩最高 5K 60 Hz 和 1440p 144 Hz，更高的带宽用显示流压缩（DSC）和前向纠错，例如 4K 120 Hz；驱动默认用不压缩、不超过显示器自身尺寸、刷新率不低于 50 Hz 的最大模式。EDID 声明能放声音的显示器在连接期间是一个独立的声音输出，48 kHz 双声道 24 位：由 ADSP 向 DisplayPort 控制器送数据，音量在显示器上调 | `drivers/soc/dp/`、`drivers/soc/display/`、`drivers/soc/audio/` |
 | 相机 | macOS: CoreMediaIO、AVFoundation；Linux: `qcom/camss`、`sc1300cs`、`sc820cs` | 前后摄以 CoreMediaIO 扩展（`ErhaiCameraExtension`）注册为系统摄像头（默认 `Front Camera`，另提供 `Back Camera`，同一时刻单路取流，另一路繁忙时立即报错），任何应用可用，30 fps，抗 50/60 Hz 频闪，后摄自动对焦；`ErhaiCamera.app` / `erhai-camera` 前后摄 PNG 抓帧；不含双摄并发 | `drivers/soc/camera/`、`userland/camera/`、`userland/camera-extension/` |
 | 手电筒 | Linux: `leds-qcom-flash` | 后置闪光灯的两组 LED 各以额定的 500 mA 常亮（维护者的平板上第二组读出开路，只有第一组发光），开灯时按模块温度降额；状态栏面板和 `erhai-torch` 控制，root 和控制台用户可用 | `drivers/soc/torch/`、`userland/torch/` |
 

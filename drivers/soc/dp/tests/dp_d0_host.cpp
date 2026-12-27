@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using namespace sm8750dp;
@@ -825,6 +826,44 @@ static void testStreamMath()
   const DpTransferUnit wide = dpTransferUnit(533250, 3840, 160, kDpHbr3Khz, 2), one = dpTransferUnit(241500, 2560, 160, kDpHbr3Khz, 2);
   CHECK(wide.tu == 0x1f && wide.validBoundary == 0xc0020 && wide.validBoundary2 == 0x23003f);
   CHECK(one.tu == 0x23 && one.validBoundary == 0x260011 && one.validBoundary2 == 0x910021);
+  // Qualcomm's _dp_panel_calc_tu, four slices.
+  const DpTransferUnit four = dpTransferUnit(1188000, 3840, 560, kDpHbr3Khz, 4, 4), two = dpTransferUnit(1188000, 3840, 560, kDpHbr3Khz, 2, 4);
+  CHECK(four.tu == 0x34 && four.validBoundary == 0x2b0014 && four.validBoundary2 == 0);
+  CHECK(two.tu == 0x21 && two.validBoundary == 0x15001a && two.validBoundary2 == 0x230033);
+}
+
+// The sets drm_dsc_pps_payload_pack makes of 3840x2160 for DSC 1.2 and of 5120x2880 for DSC 1.1, four slices each.
+static void testDsc()
+{
+  uint8_t caps[16]{1, 0x21, 0, 0, 0x0a, 0, 1, 0, 0, 1, 2, 1, 8};
+  static constexpr uint8_t uhd[] = {
+    0x12, 0x00, 0x00, 0x89, 0x30, 0x80, 0x08, 0x70, 0x0f, 0x00, 0x00, 0x6c, 0x03, 0xc0, 0x03, 0xc0, 0x02, 0x00, 0x02, 0xe0, 0x00, 0x20,
+    0x0d, 0x8a, 0x00, 0x0d, 0x00, 0x0c, 0x00, 0xe6, 0x00, 0x88, 0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00, 0x06, 0x0b, 0x0b, 0x33,
+    0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40, 0x09, 0xbe,
+    0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8, 0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xb6, 0x2a, 0xf4, 0x2a, 0xf4, 0x4b, 0x34, 0x63, 0x74};
+  static constexpr uint8_t wide[] = {
+    0x11, 0x00, 0x00, 0x88, 0x10, 0x80, 0x0b, 0x40, 0x14, 0x00, 0x00, 0x10, 0x05, 0x00, 0x05, 0x00, 0x02, 0x00, 0x03, 0x81, 0x00, 0x20,
+    0x02, 0x1f, 0x00, 0x11, 0x00, 0x0c, 0x06, 0x67, 0x02, 0xa5, 0x18, 0x00, 0x10, 0xd0, 0x03, 0x0c, 0x20, 0x00, 0x06, 0x0b, 0x0b, 0x33,
+    0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40, 0x09, 0xbe,
+    0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8, 0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xf6, 0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4};
+  uint8_t pps[kDpPpsBytes];
+  Sm8750DpuDscConfig dsc = dpDscConfig(3840, 2160, 1188000, dpDscSinkCaps(caps));
+  dpDscPps(dsc, pps);
+  CHECK(dsc.slices == 4 && std::equal(std::begin(pps), std::end(pps), std::begin(uhd), std::end(uhd)));
+  CHECK(dpDscConfig(3840, 2160, 594000, dpDscSinkCaps(caps)).slices == 2);   // 340 MHz each
+  CHECK(!dpDscConfig(3840, 2160, 1400000, dpDscSinkCaps(caps)).slices && !dpDscConfig(3840, 2161, 594000, dpDscSinkCaps(caps)).slices);
+  caps[1] = 0x11;
+  caps[5] = 8;
+  caps[6] = 0;
+  dsc = dpDscConfig(5120, 2880, 967330, dpDscSinkCaps(caps));
+  dpDscPps(dsc, pps);
+  CHECK(std::equal(std::begin(pps), std::end(pps), std::begin(wide), std::end(wide)));
+  // A sink that does not say it: no DSC, a later version, no RGB, not at 8 bits, no throughput, a line too wide.
+  for (const auto &[at, value] : {std::array<uint8_t, 2>{0, 0}, {1, 0x31}, {9, 2}, {10, 4}, {11, 0}, {12, 3}}) {
+    const uint8_t had = std::exchange(caps[at], value);
+    CHECK(!dpDscConfig(5120, 2880, 967330, dpDscSinkCaps(caps)).slices);
+    caps[at] = had;
+  }
 }
 
 static void testBandwidthMatrix()
@@ -1073,6 +1112,7 @@ struct HotplugSink : Sink {
 
   bool wanted() { return !gone; }
 
+  bool compress(const Sm8750DpuDscConfig &) { return false; }
   bool startStream(DpLink link, const DpExternalTiming &mode)
   {
     CHECK(phyOn && !streamOn && current == Pattern::Disabled && mode.pixelHz);
@@ -1326,6 +1366,7 @@ int main()
   testTrainErrors();
   testReceiverCaps();
   testStreamMath();
+  testDsc();
   testBandwidthMatrix();
   testExternalModes();
   testHotplug();

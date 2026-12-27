@@ -25,7 +25,7 @@ constexpr uint32_t kCmdBuffer = 0x01000009u;
 constexpr uint32_t kPropDebugConfig = 0x0300000au;
 constexpr uint32_t kPropDebugLogLevel = 0x0300000bu;
 constexpr uint32_t kDebugConfigDefault = 0u;
-constexpr uint32_t kDebugLogErrFatalHigh = 0x0000000bu; // ERROR | FATAL | HIGH
+constexpr uint32_t kDebugLogFatalErrHigh = 0x0000001cu; // FATAL 0x10 | ERROR 0x8 | HIGH 0x4; MEDIUM is 0x2, LOW 0x1
 
 // HFI Gen2 property IDs (Linux iris_hfi_gen2_defines.h).
 constexpr uint32_t kPropCodec = 0x03000100u;
@@ -44,8 +44,14 @@ constexpr uint32_t kPropCabacSession = 0x03000121u;
 constexpr uint32_t kPropBufHostMaxCount = 0x03000123u;
 constexpr uint32_t kPropRateControl = 0x0300012au;
 constexpr uint32_t kPropTimeDeltaRc = 0x0300012bu;
+constexpr uint32_t kPropQpPacked = 0x0300012eu;
 constexpr uint32_t kPropMinQpPacked = 0x0300012fu;
 constexpr uint32_t kPropMaxQpPacked = 0x03000130u;
+constexpr uint32_t kPropLtrCount = 0x03000134u;
+constexpr uint32_t kPropLtrMark = 0x03000135u;
+constexpr uint32_t kPropLtrUse = 0x03000136u;
+constexpr uint32_t kPropLayerEncodingType = 0x03000138u;
+constexpr uint32_t kPropLayerCount = 0x03000139u;
 constexpr uint32_t kPropTotalBitrate = 0x0300013bu;
 constexpr uint32_t kPropRequestSyncFrame = 0x03000145u;
 constexpr uint32_t kPropMaxGopFrames = 0x03000146u;
@@ -72,6 +78,7 @@ constexpr uint32_t kColorFmtNv12 = 1;
 constexpr uint32_t kColorFmtP010 = 3;
 constexpr uint32_t kSeqHeaderPrefixWithSyncFrame = 4;
 constexpr uint32_t kSyncFrameWithPrefixSeqHdr = 2;
+constexpr uint32_t kHierPSlidingWindow = 1;
 constexpr uint32_t kBufFlagHostHold = 0x200u;
 constexpr uint32_t kPortNone = 0, kPortBitstream = 1, kPortRaw = 2;
 
@@ -105,6 +112,20 @@ struct EncParams {
   bool hevc = false;
   bool stage1 = false;
   bool qpValid = false;
+  uint32_t ltrCount = 0;       // long-term reference pictures the client may mark
+  uint32_t layers = 0;         // temporal layers, 0 = none
+};
+
+// What one input frame changes. The firmware applies a property on the RAW port to the next input buffer.
+struct EncFrame {
+  bool key = false;
+  uint32_t bitrate = 0;
+  int32_t gop = -1;
+  uint32_t colorInfo = 0;
+  uint32_t qp = 0;             // with rate control off; 10-bit counts from -12
+  int32_t markLtr = -1;        // long-term slot this picture goes into
+  uint32_t useLtr = 0;         // mask of the long-term slots to predict from
+  uint32_t layers = 0;
 };
 
 struct EncOutput {
@@ -213,9 +234,9 @@ public:
   int txDebugConfig()
   {
     if (o.ids.header == 0xffffffffu || o.ids.packet >= 0xfffffffeu) return fatalFail(kErrHfi);
-    // Match SM8750 Iris VPU 3.5 session-open debug enable (ERROR | FATAL | HIGH on Q2).
+    // Match SM8750 Iris VPU 3.5 session-open debug enable (FATAL | ERROR | HIGH on Q2).
     const uint32_t cfg = enc_hfi::kDebugConfigDefault;
-    const uint32_t lvl = enc_hfi::kDebugLogErrFatalHigh;
+    const uint32_t lvl = enc_hfi::kDebugLogFatalErrHigh;
     hfi::begin(o.tx, 0, o.ids);
     hfi::add(o.tx, enc_hfi::kPropDebugConfig, 0, enc_hfi::kPayloadU32Enum, &cfg, 1, o.ids, enc_hfi::kPortNone);
     hfi::add(o.tx, enc_hfi::kPropDebugLogLevel, 0, enc_hfi::kPayloadU32Enum, &lvl, 1, o.ids, enc_hfi::kPortNone);
@@ -302,7 +323,7 @@ public:
   int start(uint32_t sid, const EncParams &p)
   {
     if (!sid || !geom.configure(p.width, p.height, p.stage1,
-                                p.rateControl == 2 || p.rateControl == 3, p.hevc, p.bitDepth))
+                                p.rateControl == 2 || p.rateControl == 3, p.hevc, p.bitDepth, p.ltrCount))
       return fail(kErrHfi);
     if (!populateEncLayout(layout, geom)) return fail(kErrNoMemory);
     sessionId = sid;
@@ -354,6 +375,16 @@ public:
     if (int rc = prop1(enc_hfi::kPropSeqHeaderMode, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32Enum,
                        enc_hfi::kSeqHeaderPrefixWithSyncFrame)) return rc;
     if (int rc = prop1(enc_hfi::kPropRateControl, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32Enum, p.rateControl)) return rc;
+    if (p.rateControl == 3) {
+      if (int rc = prop1(enc_hfi::kPropQpPacked, enc_hfi::kPortBitstream, enc_hfi::kPayload32Packed, packedQp(kDefaultQp))) return rc;
+    }
+    if (p.ltrCount) {
+      if (int rc = prop1(enc_hfi::kPropLtrCount, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.ltrCount)) return rc;
+    }
+    if (p.layers) {
+      if (int rc = prop1(enc_hfi::kPropLayerEncodingType, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32Enum, enc_hfi::kHierPSlidingWindow)) return rc;
+      if (int rc = prop1(enc_hfi::kPropLayerCount, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.layers)) return rc;
+    }
     if (int rc = prop1(enc_hfi::kPropTimeDeltaRc, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, 0)) return rc;
     if (int rc = prop1(enc_hfi::kPropTotalBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.bitrate)) return rc;
     if (p.rateControl == 1 || p.peakBitrate >= p.bitrate) {
@@ -451,8 +482,11 @@ public:
 
   uint64_t deadlineUs() const { return cleanup ? UINT64_MAX : deadline; }
 
-  int submitInput(uint32_t index, uint64_t token, bool forceKeyFrame = false,
-                  uint32_t dynamicBitrate = 0, int32_t dynamicGop = -1, uint32_t dynamicColorInfo = 0)
+  static constexpr uint32_t kDefaultQp = 20; // Linux iris_platform_common.h DEFAULT_QP
+  // One quantiser for I, P and B pictures, all three enabled (Linux iris_ctrls.c iris_set_frame_qp).
+  static uint32_t packedQp(uint32_t qp) { return qp | qp << 8 | qp << 16 | 7u << 24; }
+
+  int submitInput(uint32_t index, uint64_t token, const EncFrame &frame = {})
   {
     if (stats.error) return stats.error;
     if (!stats.started || index >= EncGeometry::kInputSlots || !inputBusy[index]) return fail(kErrHfi);
@@ -461,29 +495,42 @@ public:
 
     // Coherent WB-RWA / SH_IS SMMU arena: barrier orders CPU RAW writes before HFI doorbell (VideoSession.h).
     o.hw.barrier();
-    if (dynamicBitrate && dynamicBitrate != params.bitrate) {
-      if (int rc = prop1(enc_hfi::kPropTotalBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, dynamicBitrate))
+    if (frame.bitrate && frame.bitrate != params.bitrate && params.rateControl != 3) {
+      if (int rc = prop1(enc_hfi::kPropTotalBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, frame.bitrate))
         return rc;
       if (params.rateControl == 1) {
-        if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, dynamicBitrate))
+        if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, frame.bitrate))
           return rc;
       }
-      params.bitrate = dynamicBitrate;
+      params.bitrate = frame.bitrate;
     }
-    if (dynamicGop >= 0 && uint32_t(dynamicGop) != params.gopFrames) {
-      if (int rc = prop1(enc_hfi::kPropMaxGopFrames, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, uint32_t(dynamicGop)))
+    if (frame.gop >= 0 && uint32_t(frame.gop) != params.gopFrames) {
+      if (int rc = prop1(enc_hfi::kPropMaxGopFrames, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, uint32_t(frame.gop)))
         return rc;
-      params.gopFrames = uint32_t(dynamicGop);
+      params.gopFrames = uint32_t(frame.gop);
     }
-    if (dynamicColorInfo && dynamicColorInfo != params.colorInfo) {
-      if (int rc = prop1(enc_hfi::kPropSignalColorInfo, enc_hfi::kPortRaw, enc_hfi::kPayload32Packed, dynamicColorInfo))
+    if (frame.colorInfo && frame.colorInfo != params.colorInfo) {
+      if (int rc = prop1(enc_hfi::kPropSignalColorInfo, enc_hfi::kPortRaw, enc_hfi::kPayload32Packed, frame.colorInfo))
         return rc;
-      params.colorInfo = dynamicColorInfo;
+      params.colorInfo = frame.colorInfo;
     }
-    if (forceKeyFrame) {
+    if (frame.key) {
       if (int rc = prop1(enc_hfi::kPropRequestSyncFrame, enc_hfi::kPortRaw, enc_hfi::kPayloadU32Enum,
                          enc_hfi::kSyncFrameWithPrefixSeqHdr))
         return rc;
+    }
+    if (frame.qp && params.rateControl == 3) {
+      if (int rc = prop1(enc_hfi::kPropQpPacked, enc_hfi::kPortRaw, enc_hfi::kPayload32Packed, packedQp(frame.qp))) return rc;
+    }
+    if (frame.layers && frame.layers != params.layers) {
+      if (int rc = prop1(enc_hfi::kPropLayerCount, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, frame.layers)) return rc;
+      params.layers = frame.layers;
+    }
+    if (frame.markLtr >= 0) {
+      if (int rc = prop1(enc_hfi::kPropLtrMark, enc_hfi::kPortRaw, enc_hfi::kPayloadU32, uint32_t(frame.markLtr))) return rc;
+    }
+    if (frame.useLtr) {
+      if (int rc = prop1(enc_hfi::kPropLtrUse, enc_hfi::kPortRaw, enc_hfi::kPayloadU32, frame.useLtr)) return rc;
     }
     inputToken[index] = token;
     if (int rc = queueBuf(*b, enc_hfi::kBufFlagHostHold, 0, geom.raw, token)) return rc;

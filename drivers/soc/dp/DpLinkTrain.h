@@ -256,7 +256,7 @@ constexpr DpLink bestDpLink(unsigned pinLanes, const DpReceiverCaps &caps)
 // As i915 and amdgpu do, the slowest rate that carries the mode comes first: it has the most margin and needs the least power.
 // Then the faster ones, then the ones that carry less, the fastest first; fewer lanes last.
 template <typename Io>
-DpTrainResult trainWithCaps(Io &io, unsigned pinLanes, const DpReceiverCaps &caps, uint32_t pixelKhz)
+DpTrainResult trainWithCaps(Io &io, unsigned pinLanes, const DpReceiverCaps &caps, uint32_t pixelKhz, bool dsc = false)
 {
   DpTrainResult result{.status = DpTrainStatus::InvalidCaps, .link = {}, .enhancedFraming = caps.enhancedFraming};
   constexpr uint32_t rates[] = {kDpRbrKhz, kDpHbrKhz, kDpHbr2Khz, kDpHbr3Khz};
@@ -265,7 +265,7 @@ DpTrainResult trainWithCaps(Io &io, unsigned pinLanes, const DpReceiverCaps &cap
   const DpLink best = bestDpLink(pinLanes, caps);
   for (unsigned lanes = best.lanes; lanes; lanes /= 2) {
     unsigned enough = 0;
-    while (enough < count && !dpCarries({rates[enough], lanes}, pixelKhz)) ++enough;
+    while (enough < count && !dpCarries({rates[enough], lanes}, pixelKhz, dsc)) ++enough;
     for (unsigned i = 0; i < count; ++i) {
       const uint32_t rate = rates[enough + i < count ? enough + i : count - 1 - i];
       if (rate > best.rateKhz) continue;

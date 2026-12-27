@@ -332,8 +332,10 @@ def download(source, member, directory, jobs, progress=None, stop=None, checkpoi
                 first = index * CHUNK
                 length = min(CHUNK, total - first)
                 high = 0
-                os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1, source['bytes'],
-                                        advance if progress else None, stop, checkpoint), first)
+                written = os.pwrite(fd, get_range(source['url'], start + first, start + first + length - 1,
+                                                  source['bytes'], advance if progress else None, stop, checkpoint), first)
+                if written != length:
+                    raise OSError(f'short write at {first}: {written} of {length} bytes')
                 with lock:
                     done.add(index)
                     received[0] += length
@@ -369,20 +371,29 @@ def download(source, member, directory, jobs, progress=None, stop=None, checkpoi
 
 def finish(member, part, final):
     """Check the downloaded entry against the ZIP CRC-32; return (path of the content, its sha256)."""
+    def reject(reason):
+        for path in {part, content}:
+            path.unlink(missing_ok=True)
+        part.with_name(part.name + '.json').unlink(missing_ok=True)
+        raise Failed(f'{member["file"]}: {reason}: removed, run again')
+
     crc, sha, size = 0, hashlib.sha256(), 0
     if member['method'] == 8:
         content = final.with_name(final.name + '.inflate')
         engine = zlib.decompressobj(-15)
-        with open(part, 'rb') as source, open(content, 'wb') as out:
-            while block := source.read(16 << 20):
-                data = engine.decompress(block)
+        try:
+            with open(part, 'rb') as source, open(content, 'wb') as out:
+                while block := source.read(16 << 20):
+                    data = engine.decompress(block)
+                    crc, size = zlib.crc32(data, crc), size + len(data)
+                    sha.update(data)
+                    out.write(data)
+                data = engine.flush()
                 crc, size = zlib.crc32(data, crc), size + len(data)
                 sha.update(data)
                 out.write(data)
-            data = engine.flush()
-            crc, size = zlib.crc32(data, crc), size + len(data)
-            sha.update(data)
-            out.write(data)
+        except zlib.error as error:
+            reject(error)
     elif member['method'] == 0:
         content = part
         with open(part, 'rb') as source:
@@ -392,11 +403,7 @@ def finish(member, part, final):
     else:
         raise Failed(f'{member["file"]}: ZIP method {member["method"]}')
     if size != member['bytes'] or f'{crc:08x}' != member['crc32']:
-        for path in {part, content}:
-            path.unlink(missing_ok=True)
-        part.with_name(part.name + '.json').unlink(missing_ok=True)
-        raise Failed(f'{member["file"]}: {size} bytes, CRC-32 {crc:08x}; the ZIP says {member["bytes"]}, '
-                     f'{member["crc32"]}: removed, run again')
+        reject(f'{size} bytes, CRC-32 {crc:08x}; the ZIP says {member["bytes"]}, {member["crc32"]}')
     return content, sha.hexdigest()
 
 

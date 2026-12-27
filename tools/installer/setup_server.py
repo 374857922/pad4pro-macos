@@ -361,7 +361,7 @@ class Server(tablet.Events):
             except Exception as error:
                 self.fail('check', error)
 
-    def welcome(self):
+    def welcome(self, saved=False):
         probe = self.probe
         battery, charging = probe.power()
         layout = self.present_layout()
@@ -376,9 +376,14 @@ class Server(tablet.Events):
                       disk_gb=min((128, 256, 512, 1024), key=lambda size: abs(size * 1e9 - disk)), battery=battery,
                       charging=charging, unlocked=probe.fb.variable('unlocked') == 'yes', systems=systems)
         wifi_info = self.wifi_summary()
+        installed = dict(version=version, layout=layout, finished=not self.stopped) if layout else None
+        if installed and not self.stopped:
+            installed['boot'] = probe.boot_choices(self.esp, systems)
+            if saved and installed['boot']:
+                installed['boot']['saved'] = True
         return dict(screen='welcome', device=device, version=self.release.get('version'),
                     macos=self.release.get('macos'),
-                    installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
+                    installed=installed, modes=modes,
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None,
                     can_ota=bool('update' in modes and version and len(systems) <= 2 and 'state' not in self.esp
@@ -638,7 +643,7 @@ class Server(tablet.Events):
                 self.refresh_if_showing(('welcome', 'wifi'))
                 prev_proxy = self.proxy_raw
                 self.apply_proxy_raw(proxy_raw)
-                args = ['connect', ssid, profile.get('psk', '')] + self.ip_cli_args(ip_mode, norm_ip, norm_gw, norm_dns)
+                args = ['connect', *self.ip_cli_args(ip_mode, norm_ip, norm_gw, norm_dns), '--', ssid, profile.get('psk', '')]
                 try:
                     with self.net_lock:
                         if self.wifi_auto_stop.is_set():
@@ -710,7 +715,7 @@ class Server(tablet.Events):
                         self.erhai_net('configure', *ip_args)
             else:
                 with self.net_lock:
-                    self.erhai_net('connect', ssid, effective_psk, *ip_args)
+                    self.erhai_net('connect', *ip_args, '--', ssid, effective_psk)
         except RuntimeError as error:
             self.apply_proxy_raw(prev_proxy)
             reason = str(error).split()[0] if str(error).split() else 'timeout'
@@ -959,7 +964,18 @@ class Server(tablet.Events):
             return
         if self.yield_to_host():
             return
-        if kind in ('check_update', 'check_preview') and screen == 'welcome' and self.current().get('can_ota'):
+        if kind == 'default_system' and screen == 'welcome':
+            boot = (self.current()['installed'] or {}).get('boot')
+            target = action.get('value')
+            if boot and target in boot['systems'] and target != boot['default']:
+                self.history.clear()   # Retry must re-read the menu even if unmount failed after the rename.
+                with contextlib.redirect_stdout(self.log):
+                    self.probe.set_default_system(target)
+                    self.esp = self.probe.read_esp()
+                if self.esp.get('default') != target:
+                    raise RuntimeError('Could not verify the default system on the ESP')
+                self.send(self.welcome(saved=True))
+        elif kind in ('check_update', 'check_preview') and screen == 'welcome' and self.current().get('can_ota'):
             self.wifi_manage = False
             self.layout, self.sizes = None, {}
             self.account = {}

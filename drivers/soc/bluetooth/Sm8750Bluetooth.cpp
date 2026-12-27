@@ -7,8 +7,8 @@
 // (QcaCodec.h: the rampatch and NVM from the tablet's own bluetooth_a, 3.2 Mbit/s, the unit's address), and publishes the POSIX H4
 // endpoint that the unmodified BlueTool and bluetoothd use. The first failure leaves everything safe (BtBringup.h safeOff); system
 // sleep takes the radio down the same way and the wake brings it back.
-// The host's LE Set Event Mask gets LE Data Length Change and LE PHY Update Complete ORed in: bluetoothd's type-zero mask lacks
-// both, and its LE link-ready state machine waits for them.
+// The host's LE Set Event Mask gets LE Connection Update Complete, LE Data Length Change, and LE PHY Update Complete ORed in:
+// bluetoothd's type-zero mask lacks the latter two, and its sleep mask (0x61a7b) clears bit 2 and stays active after wake.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>

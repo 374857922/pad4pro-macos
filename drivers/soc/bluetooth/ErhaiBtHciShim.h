@@ -367,6 +367,10 @@ struct ErhaiBtHciShim {
         params[5] = uint8_t(params[5] & ~0x01u);
       }
       if ((params[0] & 0x01u) != 0u) {
+        // Keep LE Connection Update Complete (bit 2, 0x04) enabled: bluetoothd's sleep mask (0x61a7b)
+        // clears bit 2 and is not restored on wake after BD_VSC_SET_VS_EVENT_MASK fails, leaving
+        // post-sleep LE HID reconnects stuck in "Controller connection update pending" at 30 ms.
+        params[0] = uint8_t(params[0] | 0x04u);
         if (!hasLeFeatures || (leFeatures[0] & 0x20u) != 0u) params[0] = uint8_t(params[0] | 0x40u);
         if (!hasLeFeatures || (leFeatures[1] & 0x09u) != 0u) params[1] = uint8_t(params[1] | 0x08u);
       }
@@ -653,6 +657,10 @@ struct ErhaiBtHciShim {
   void onScanTransComplete(uint8_t ncmd, uint8_t status)
   {
     if (scanTrans == ScanTrans::WaitDisable) {
+      if (status != 0x00u) {
+        completeScanReply(ncmd, status);
+        return;
+      }
       leScanActive = false;
       scanTrans = ScanTrans::WaitParams;
       stageSynthTx(scanParamsCmd, sizeof(scanParamsCmd));
@@ -667,7 +675,7 @@ struct ErhaiBtHciShim {
         stageSynthTx(enCmd, sizeof(enCmd));
       }
     } else if (scanTrans == ScanTrans::WaitFinalEnable) {
-      leScanActive = (scanTargetEnable != 0u) && (status == 0x00u);
+      if (status == 0x00u) leScanActive = (scanTargetEnable != 0u);
       completeScanReply(ncmd, status);
     }
   }

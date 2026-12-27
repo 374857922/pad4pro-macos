@@ -15,6 +15,7 @@ import types
 import unittest
 from unittest import mock
 import urllib.error
+import zlib
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'image'))
@@ -245,16 +246,19 @@ class MemberDownload(unittest.TestCase):
     CHUNK, CHUNKS, RETRIES = 4096, 10, 3
     clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: time.sleep(0.01))   # no retry back-off
 
-    def setUp(self):
-        self.content = bytes(range(256)) * (self.CHUNK * self.CHUNKS // 256 - 3)   # the last chunk short
+    def serve(self, method, data):
         name = b'm.bin'
-        header = b'PK\x03\x04' + bytes(4) + (0).to_bytes(2, 'little') + bytes(16) + len(name).to_bytes(2, 'little') + bytes(2)
-        self.ipsw = header + name + self.content
-        crc = __import__('zlib').crc32(self.content)
-        self.member = dict(file='m.bin', path='m.bin', header=0, method=0, compressed=len(self.content),
+        header = b'PK\x03\x04' + bytes(4) + method.to_bytes(2, 'little') + bytes(16) + len(name).to_bytes(2, 'little') + bytes(2)
+        self.ipsw = header + name + data
+        crc = zlib.crc32(self.content)
+        self.member = dict(file='m.bin', path='m.bin', header=0, method=method, compressed=len(data),
                            bytes=len(self.content), crc32=f'{crc:08x}', sha256=hashlib.sha256(self.content).hexdigest())
         self.source = dict(url='test.ipsw', bytes=len(self.ipsw))
         self.data_at = len(header) + len(name)
+
+    def setUp(self):
+        self.content = bytes(range(256)) * (self.CHUNK * self.CHUNKS // 256 - 3)   # the last chunk short
+        self.serve(0, self.content)
         self.requested, self.failed, self.fail_from = [], [], None
         self.failure, self.failures = OSError('connection reset'), self.RETRIES
         folder = tempfile.TemporaryDirectory()
@@ -387,6 +391,23 @@ class MemberDownload(unittest.TestCase):
             self.download()
         self.assertEqual(len(self.failed), len(set(self.failed)))
 
+    def test_a_short_write_leaves_only_that_chunk_to_download(self):
+        write = os.pwrite
+        last = self.CHUNKS - 1
+
+        def short_write(fd, data, offset):
+            if offset == last * self.CHUNK:
+                data = data[:len(data) // 2]
+            return write(fd, data, offset)
+
+        with mock.patch.object(os, 'pwrite', short_write), self.assertRaisesRegex(FETCH['Failed'], 'short write'):
+            self.download()
+        self.assertFalse((self.directory / 'm.bin').exists())
+        self.assertEqual(json.loads((self.directory / 'm.bin.part.json').read_text())['done'], list(range(last)))
+        self.requested.clear()
+        self.assertEqual(self.download().read_bytes(), self.content)
+        self.assertEqual(self.requested, [last])
+
     def test_a_full_disk_is_reported_as_such(self):
         full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         with mock.patch.object(os, 'pwrite', side_effect=full), self.assertRaisesRegex(FETCH['Failed'], 'No space left'):
@@ -402,6 +423,21 @@ class MemberDownload(unittest.TestCase):
         self.assertEqual(self.download().read_bytes(), self.content)
         self.assertEqual(sorted(self.requested), list(range(self.CHUNKS)))
 
+    def test_a_member_that_cannot_inflate_is_fetched_again(self):
+        compressed = zlib.compress(self.content, wbits=-15)
+        self.serve(8, compressed)
+        other = self.directory / 'other.part'
+        other.write_bytes(self.content)
+        (self.directory / 'm.bin.part').write_bytes(bytes(len(compressed)))
+        (self.directory / 'm.bin.part.json').write_text(json.dumps(dict(
+            path='m.bin', chunk=self.CHUNK, bytes=len(compressed), start=self.data_at, done=[0])))
+        with self.assertRaisesRegex(FETCH['Failed'], r'm\.bin'):
+            self.download()
+        self.assertEqual(self.requested, [])
+        self.assertEqual(list(self.directory.iterdir()), [other])
+        self.assertEqual(other.read_bytes(), self.content)
+        self.assertEqual(self.download().read_bytes(), self.content)
+        self.assertEqual(self.requested, [0])
 
     def test_a_resumed_member_that_fails_its_pin_starts_afresh(self):
         self.fail_from = 6
@@ -417,6 +453,60 @@ class MemberDownload(unittest.TestCase):
         self.requested = []
         self.assertEqual(self.download().read_bytes(), self.content)
         self.assertEqual(sorted(self.requested), list(range(self.CHUNKS)))
+
+
+class GuestJobCleanup(unittest.TestCase):
+    def run_job(self, folder, disk, run_side_effect=None, returncode=0, log_text=apfs_vm.OK + '\n'):
+        work = Path(folder) / 'sub'
+        work.mkdir(exist_ok=True)
+        tools = types.SimpleNamespace(work=work, kernel=lambda: 'vmlinuz')
+        log = Path(folder) / 'guest.log'
+        created = []
+
+        def fake_initramfs(_tools, _script, path, _binaries):
+            Path(path).write_bytes(b'initramfs')
+            created.append(Path(path))
+            return Path(path)
+
+        def fake_run(_cmd, stdout=None, **_kwargs):
+            if run_side_effect is not None:
+                raise run_side_effect
+            if stdout is not None:
+                stdout.write(log_text)
+            return types.SimpleNamespace(returncode=returncode)
+
+        with mock.patch.object(apfs_vm, 'initramfs', side_effect=fake_initramfs), \
+             mock.patch.object(apfs_vm.subprocess, 'run', side_effect=fake_run):
+            try:
+                return apfs_vm.job(tools, 'test', 'true', [(disk, False)], log, timeout=5), created[0]
+            except Exception:
+                raise
+
+    def test_timeout_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk.img'
+            disk.write_bytes(b'x')
+            initramfs_path = Path(folder) / 'test.initramfs'
+            with self.assertRaisesRegex(apfs_vm.Failed, 'no result in 5 s'):
+                self.run_job(folder, disk, run_side_effect=apfs_vm.subprocess.TimeoutExpired(['qemu'], 5))
+            self.assertFalse(initramfs_path.exists())
+
+    def test_non_regular_disk_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            not_a_file = Path(folder) / 'missing.img'
+            initramfs_path = Path(folder) / 'test.initramfs'
+            with self.assertRaisesRegex(apfs_vm.Failed, 'regular image files'):
+                self.run_job(folder, not_a_file)
+            self.assertFalse(initramfs_path.exists())
+
+    def test_success_removes_initramfs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk.img'
+            disk.write_bytes(b'x')
+            text, initramfs_path = self.run_job(folder, disk)
+            self.assertIn(apfs_vm.OK, text)
+            self.assertFalse(initramfs_path.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

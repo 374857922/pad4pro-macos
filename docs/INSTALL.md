@@ -17,7 +17,7 @@
 | 项目 | 要求 |
 | --- | --- |
 | 型号 | 一加平板 2 Pro，型号 OPD2413。刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以。OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）由社区适配，维护者没有实机验证。安装器从分区表认出型号，不用另外选 |
-| 内存与存储 | 12 GB 或 16 GB 内存，256 GB 或 512 GB 存储。8 GB 内存的版本不支持 |
+| 内存与存储 | 8 GB、12 GB 或 16 GB 内存，256 GB 或 512 GB 存储 |
 | Bootloader | 已解锁 |
 | 活动槽 | A。`fastboot getvar current-slot` 显示 `a` |
 | 原厂系统 | 开发和测试用 ColorOS 16 `OPD2413_11.C.34_1340_202607031844`，随仓的原厂固件也取自这个更新包；在 ColorOS 15（`A.25`）上也装成过。不要升级到 ColorOS 17，原因见[不要接收 Android 的系统更新](#不要接收-android-的系统更新) |
@@ -168,11 +168,12 @@ macOS 版本不变时，“更新到 N”只下载内核集合要用的那一个
 | ESP 上的 `VERSION`、`Ext4Dxe.efi`、安装环境 | 换成新的 |
 | `boot_a` | 与新版本相同时不动；不同时写入新的并读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都标记为“启动成功”，同全新安装 |
 | 菜单配置、本机身份、传感器校准包 | 保留 |
-| macOS 的系统盘（你的文件和设置）、Android、Ubuntu、分区布局 | 不动 |
+| macOS 的系统和你的文件、设置，Android、Ubuntu、分区布局 | 不动 |
+| iBoot 系统容器（`macos` 分区上，不含你的文件） | 缺 iSCPreboot 卷时补上 |
 
 项目自己的组件（图形驱动、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）都在 `BOOT.BIN` 里，所以更新会一起换掉它们，见[架构](ARCHITECTURE.md#项目映像)。新版本连续启动失败时，启动固件自动改用上一版的 `BOOT.PREV.BIN`。
 
-系统盘不动，已有的账户、密码和文件都保持原样。从 0.14.x 或更早版本更新上来、又在“用户与群组”里另建过管理员的，安装时建的账户仍通不过“查找我的 Mac”和“仍要打开”的密码验证，在“终端”里用那个管理员补上即可：`sysadminctl -secureTokenOn 安装时建的账户 -password - -adminUser 那个管理员 -adminPassword -`。
+macOS 的系统和数据不动，已有的账户、密码和文件都保持原样。从 0.14.x 或更早版本更新上来、又在“用户与群组”里另建过管理员的，安装时建的账户仍通不过“查找我的 Mac”和“仍要打开”的密码验证，在“终端”里用那个管理员补上即可：`sysadminctl -secureTokenOn 安装时建的账户 -password - -adminUser 那个管理员 -adminPassword -`。
 
 新的启动载荷用 ESP 上的系统扫描结果（`EFI/DARWIN/scan/`）生成。用本页的平板安装器装的系统都有；从电脑安装的系统，要用 0.16.0 或更新的版本从电脑安装或升级过才有。没有时，“更新”会像[换 macOS 版本](#换-macos-版本)那样把系统重新装到磁盘上。
 
@@ -187,7 +188,7 @@ macOS 版本不变时，“更新到 N”只下载内核集合要用的那一个
 - **空间**：新系统在 macOS 分区的空闲空间里组装，要两段各 24 GiB，每段都要连续。没有时安装器在写盘之前停下，写明空闲多少、最大的两段多大。总量不够，在 macOS 里腾出空间，或者用电脑上的 `tools/install update` 升级；总量够、只是没有这么长的连续空间，用电脑升级。电脑升级要约 20 GiB，不必连续，见[构建：从电脑升级](BUILD.md#从电脑升级)。
 - **下载**：约 13 GiB，与安装时的系统文件相同。
 - **中途停下**：新系统先写全，它的元数据和存储位图读回核对，最后一次写入才切换过去；在那之前已装的 macOS 保持原样。在那之前停下，平板照常启动旧的 macOS，再选一次“更新到 N”；如果停在下载或组装时，在 macOS 启动之前从启动菜单选“安装与更新”，已经下载的内容还能用，macOS 运行过、或者新系统已经开始往它的位置写，就要重新下载。在那之后停下，从启动菜单选“安装与更新”，再选“更新到 N”，只剩启动文件要做完。
-- **回退**：对旧版本的 `installer.img` 运行 `fastboot boot`，选“更新到 N”，用同样的办法换回旧的 macOS。0.16.0 之前的版本在平板上做不到，用它们的安装包在电脑上运行 `tools/install update`。文件都保留，但新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开，先做好备份。
+- **回退**：对旧版本的 `installer.img` 运行 `fastboot boot`，选“更新到 N”，用同样的办法换回旧的 macOS。0.16.0 之前的版本在平板上做不到，用它们的安装包和同版本的 `tools/install` 在电脑上运行 `update`。文件都保留，但新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开，先做好备份。
 
 ## 多系统
 
@@ -195,7 +196,9 @@ macOS 版本不变时，“更新到 N”只下载内核集合要用的那一个
 
 多系统布局开机显示 UniXNU 启动菜单，倒计时 5 秒后进默认系统（装好时是 macOS）。点一下就启动那一项，也可以用音量键移动、电源键确认；菜单里还有“安装与更新”、`Restart`、`Power off` 和 `Fastboot`。只装 macOS 的布局开机直接进 macOS，开机时按住音量键可以打开菜单。
 
-在 Ubuntu 里可以用 `boot-switch list` 查看、用 `sudo boot-switch default macos|linux|android` 修改默认系统。倒计时是 ESP 上 `EFI/UniXNU/unixnu.toml` 里 `[boot]` 段的 `timeout`（秒，0 为不停留），要改就在 Ubuntu 里挂载 `/dev/disk/by-partlabel/macos_esp` 后编辑；更新会保留这个文件。macOS 看不到这个分区，所以没有 Ubuntu 的布局装好后不能改默认系统和倒计时，只能每次开机在菜单里选，或用下面的 `boot-switch next`。
+要改默认系统，从启动菜单进入「安装与更新」，在「这台平板」的「默认系统」一栏点选其他系统即可保存。当前默认项会高亮显示。安装完成且启动菜单检测到至少两个可用系统时才显示这一栏。
+
+在 Ubuntu 里可以用 `boot-switch list` 查看、用 `sudo boot-switch default macos|linux|android` 修改默认系统。倒计时是 ESP 上 `EFI/UniXNU/unixnu.toml` 里 `[boot]` 段的 `timeout`（秒，0 为不停留），要改就在 Ubuntu 里挂载 `/dev/disk/by-partlabel/macos_esp` 后编辑；更新会保留这个文件。macOS 看不到这个分区，改倒计时仍需 Ubuntu。
 
 ### 在系统里切换
 

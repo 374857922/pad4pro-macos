@@ -22,7 +22,7 @@ constexpr DpExternalTiming kTest2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2
 
 // Host supplies DpSource's Hw and
 //   hold()                                        the display subsystem's power; false: not yet, another pass comes for it
-//   scanout(Sm8750DpuOutputOp, timing or null)    the DPU's start, stop and release; false: it did not
+//   scanout(Sm8750DpuOutputOp, timing or null, compression)   the DPU's start, stop and release; false: it did not
 //   power(on)                                     the controller's
 //   plugged(display), unplugged()                 the client
 //   sound(Sm8750DpSound, display), soundAsked()   the client of its sound
@@ -108,10 +108,11 @@ class DpOutput {
   void setPattern(DpTrainingPattern pattern) { source_.setPattern(pattern); }
   void delayUs(unsigned us) { source_.delayUs(us); }
   bool wanted() { return host_.wanted(); }
+  bool compress(const Sm8750DpuDscConfig &dsc) { return source_.compress(dsc); }
   bool startStream(DpLink link, const DpExternalTiming &timing)
   {
     const Sm8750DpuTiming scanned = dpuTiming(timing);
-    return black_ = scanning_ = source_.videoOn(link, timing) && host_.scanout(kSm8750DpuOutputStart, &scanned);
+    return black_ = scanning_ = source_.videoOn(link, timing) && host_.scanout(kSm8750DpuOutputStart, &scanned, source_.dsc());
   }
   // msm's order: the sound stopped while the link still takes it, the sink told, the DPU stopped at a frame's end, then the clocks it ran on.
   void teardown()
