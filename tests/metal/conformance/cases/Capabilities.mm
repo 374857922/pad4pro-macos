@@ -295,13 +295,16 @@ fragment float4 f(float4 at [[position]], constant uint &rounds [[buffer(0)]]) {
     }).seconds;
     checkRenderTimes(together, @"a parallel render pass");
 
-    // The time of a pass is not that of the work before it, which nobody sampled.
-    submit(^(id<MTLCommandBuffer> commands) {
-        work(commands, [MTLComputePassDescriptor computePassDescriptor], computed.rounds);
-        work(commands, sampledCompute(taken, 0, 1), computed.rounds / 16);
-    });
-    const std::vector<uint64_t> times = timesIn(taken);
-    const double sixteenth = double(times[1] - times[0]) / 1e9;
+    // The time of a pass is not that of the work before it, which nobody sampled. The least of some, for another process's work in between.
+    double sixteenth = INFINITY;
+    for (int i = 0; i < 8; i++) {
+        submit(^(id<MTLCommandBuffer> commands) {
+            work(commands, [MTLComputePassDescriptor computePassDescriptor], computed.rounds);
+            work(commands, sampledCompute(taken, 0, 1), computed.rounds / 16);
+        });
+        const std::vector<uint64_t> times = timesIn(taken);
+        sixteenth = std::min(sixteenth, double(times[1] - times[0]) / 1e9);
+    }
     expect(sixteenth < computed.seconds / 4, @"a sixteenth of %g ms of work takes %g ms after the whole", computed.seconds * 1e3, sixteenth * 1e3);
 }
 
