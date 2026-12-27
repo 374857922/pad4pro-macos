@@ -287,7 +287,7 @@ struct Session {
     PbmState battery;
     Sm8750ChargeContract contract;
     UsbcPan port;
-    ChargeModel model;
+    ChargeModel model;             // last: reset() clears what is before it
 };
 static Session session;
 static bool usbDecided;            // the model has decided on the USB fields: its online stands for the source
@@ -302,13 +302,11 @@ static void clearMeasurements();
 static void connector(uint64_t now);
 static Facts facts(uint64_t now);
 static void reset(uint32_t epoch, uint32_t pd, bool ready) {
-    ChargeModel model = session.model;
     // A new charger service generation cleared the firmware's own state; a
     // rebuilt channel only lost the replies in flight.
-    if (pd != session.pd) model.firmwareReset();
-    else model.transportReset();
-    bzero(&session, sizeof(session));
-    session.model = model;
+    if (pd != session.pd) session.model.firmwareReset();
+    else session.model.transportReset();
+    bzero(&session, offsetof(Session, model));
     relinkAt = 0;
     session.epoch = epoch; session.pd = pd; session.ready = ready;
     erhai_battery_init(&session.battery);
