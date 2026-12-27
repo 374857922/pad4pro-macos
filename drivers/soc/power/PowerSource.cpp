@@ -224,10 +224,10 @@ public:
             }
             batteryData->release();
         }
-        number("DesignCapacity", v[PbmDesign] / 1000);
-        number("AppleRawCurrentCapacity", v[PbmChargeCounter] / 1000);
-        number("AppleRawMaxCapacity", v[PbmFull] / 1000);
-        number("NominalChargeCapacity", v[PbmFull] / 1000);
+        number("DesignCapacity", p.designMah);
+        number("AppleRawCurrentCapacity", p.rawMah);
+        number("AppleRawMaxCapacity", p.fullMah);
+        number("NominalChargeCapacity", p.fullMah);
         if (packCycles.known) setCycleCount((int)packCycles.count);
         number("AvgTimeToFull", p.toFull);
         number("AvgTimeToEmpty", p.toEmpty);

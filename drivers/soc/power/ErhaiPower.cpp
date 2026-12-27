@@ -345,6 +345,8 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"PackVoltageUV", PbmVoltage, false},
     {"PackDischargeCurrentUA", PbmCurrent, true},
     {"PackChargeCounterUAH", PbmChargeCounter, false},
+    {"PackFullUAH", PbmFull, false},
+    {"PackDesignUAH", PbmDesign, false},
     {"PackTemperatureCentiC", PbmTemperature, true},
     {"BatteryStatus", PbmStatus, false},
     {"BatteryHealth", PbmHealth, false},
