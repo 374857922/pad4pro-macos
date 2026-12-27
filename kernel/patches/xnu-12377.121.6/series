@@ -175,3 +175,4 @@ local/config-build-without-the-assertions-and-boot-self-tests.patch
 local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch
 local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch
 local/vm-give-64-bit-processes-16-KiB-pages-again.patch
+local/vm-keep-madvise-and-mincore-to-the-pages-their-callers-mean.patch
