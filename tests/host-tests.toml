@@ -1859,6 +1859,21 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-fault-range"
+paths = [
+  "kernel/patches/xnu-12377.121.6/local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch",
+  "tests/kernel/test_fault_range.c",
+]
+run = '''
+printf 'static inline uint64_t lock_end(uint64_t vaddr, uint64_t fault_page_mask) { return %s; }\n' \
+  "$(sed -n 's/^+\t\t *\(vaddr + .*\), flags);$/\1/p' \
+     kernel/patches/xnu-12377.121.6/local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch)" > "$OUT/range.h"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT" tests/kernel/test_fault_range.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-armcpu-spi-counts"
 paths = [
   "kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch",
