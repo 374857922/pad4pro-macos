@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the time of Metal work goes, through the public API.
 //
-//   erhai-metal-bench [--driver BUNDLE] [submits | encoding | passes | layers | meshes | memory | pipelines]...
+//   metal-bench [--driver BUNDLE] [submits | encoding | passes | layers | meshes | memory | pipelines]...
 //
 // Without a section all of them run. --driver measures that driver bundle's device, loaded into this program only. A line has a name,
 // the median, the 5th and 95th percentiles and the number of samples. Hold the GPU's clock still for numbers that are compared: the
