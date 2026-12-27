@@ -2148,3 +2148,8 @@ listing = runpy.run_path('tools/build-support/desktop.py')['relocate'](files, ou
 assert listing.read_text() == f'Library/{bundle}\topt/erhai/{bundle}\n', listing.read_text()
 PY
 '''
+
+[[test]]
+name = "gunyah-abi"
+paths = ["drivers/soc/virt/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/virt drivers/soc/virt/tests/abi_host.cpp -o $OUT/t && $OUT/t"
