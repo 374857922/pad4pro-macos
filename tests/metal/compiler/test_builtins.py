@@ -434,11 +434,47 @@ after:
                 self.assertEqual([want, [signed(w) for w in want], [int(signed(w) < signed(b)) for w, (_, b) in zip(want, pairs)]], got)
 
     def test_types_without_a_register(self):
-        """Those that LLVM's own passes make of others, each cast from one that there is and back."""
+        """Those that LLVM's own passes make of others: vectors are held in larger ones, wider integers are refused."""
+        numbers = [[3, -7, 0x7654321], [2, 5, -6], [1, 1000000, 9]]
         for whole, given in (('<3 x i64>', '<6 x i32>'), ('<3 x i32>', '<12 x i8>'), ('<4 x i32>', 'i128')):
-            with self.subTest(given), self.assertRaisesRegex(lab.Refused, f'The type {given} is not supported'):
-                body = f'%w = insertelement {whole} zeroinitializer, {whole[5:-1]} 7, i32 0\n%c = bitcast {whole} %w to {given}\n%d = bitcast {given} %c to {whole}\n%e = extractelement {whole} %d, i32 0\n'
-                self.evaluate(body + ('%r0 = trunc i64 %e to i32' if 'i64' in whole else '%r0 = add i32 %e, 0'), [], ['i32'], [[0]])
+            element = whole[5:-1]
+            body = '\n'.join(f'%n{n} = sext i32 %x{n} to i64\n%c{n} = trunc i64 %n{n} to {element}' if element == 'i32' else f'%c{n} = sext i32 %x{n} to i64' for n in range(3)) + f"""
+%w0 = insertelement {whole} undef, {element} %c0, i32 0
+%w1 = insertelement {whole} %w0, {element} %c1, i32 1
+%w2 = insertelement {whole} %w1, {element} %c2, i32 2
+%g = bitcast {whole} %w2 to {given}
+%f = freeze {given} %g
+%d = bitcast {given} %f to {whole}
+""" + '\n'.join(f'%e{n} = extractelement {whole} %d, i32 {n}\n%h{n} = lshr {element} %e{n}, {8 * n}\n' + (f'%r{n} = trunc i64 %h{n} to i32' if element == 'i64' else f'%r{n} = add i32 %h{n}, 0') for n in range(3))
+            with self.subTest(given):
+                if given == 'i128':
+                    with self.assertRaisesRegex(lab.Refused, f'The type {given} is not supported'):
+                        self.evaluate(body, ['i32'] * 3, ['i32'] * 3, numbers)
+                    continue
+                want = [[(v & (1 << int(element[1:])) - 1) >> 8 * n & 0xffffffff for v in row] for n, row in enumerate(numbers)]
+                self.assertEqual(want, [[v & 0xffffffff for v in row] for row in self.evaluate(body, ['i32'] * 3, ['i32'] * 3, numbers)])
+
+    def test_vectors_of_ten(self):
+        """Multiplies the lanes in turn, takes %x1 of them, and shuffles them with others."""
+        got = self.evaluate("""br label %each
+each:
+%v = phi <10 x i32> [ <i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10>, %0 ], [ %w, %each ]
+%k = phi i32 [ 0, %0 ], [ %next, %each ]
+%old = extractelement <10 x i32> %v, i32 %k
+%new = mul i32 %old, %x0
+%w = insertelement <10 x i32> %v, i32 %new, i32 %k
+%next = add i32 %k, 1
+%end = icmp eq i32 %next, 10
+br i1 %end, label %done, label %each
+done:
+%r0 = extractelement <10 x i32> %w, i32 %x1
+%large = add <10 x i32> %w, splat (i32 100)
+%some = shufflevector <10 x i32> %w, <10 x i32> %large, <10 x i32> <i32 9, i32 0, i32 10, i32 19, i32 1, i32 2, i32 3, i32 4, i32 15, i32 5>
+%r1 = extractelement <10 x i32> %some, i32 %x1
+%r2 = extractelement <10 x i32> %some, i32 3""", ['i32', 'i32'], ['i32'] * 3, [[2] * 10, list(range(10))])
+        self.assertEqual([[2 * n for n in range(1, 11)], [20, 2, 102, 120, 4, 6, 8, 10, 112, 12], [120] * 10], got)
+        with self.assertRaisesRegex(lab.Refused, 'A vector of 10 lanes in memory'):
+            self.evaluate('%w = load <10 x i32>, ptr addrspace(1) %p0\n%r0 = extractelement <10 x i32> %w, i32 7', ['i32'], ['i32'], [[1]])
 
     def test_two_results(self):
         sine, cosine = self.evaluate('%c = alloca float\n%r0 = call float @air.sincos.f32(float %x0, ptr %c)\n%r1 = load float, ptr %c', [F], [F, F], [GENERAL],

@@ -44,7 +44,7 @@ const glsl_type *Translator::type(llvm::Type *t) {
     };
     const glsl_type *g;
     if (auto *v = dyn_cast<llvm::FixedVectorType>(t)) {
-        unsigned lanes = isMatrix(t) ? 2 : v->getNumElements();
+        const unsigned count = v->getNumElements(), lanes = isMatrix(t) ? 2 : count > 5 ? llvm::PowerOf2Ceil(count) : count;      // those NIR has
         if (!nir_num_components_valid(lanes) || v->getElementType()->isPointerTy()) throw Refusal("The type " + text() + " is not supported");
         g = glsl_vector_type(glsl_get_base_type(type(v->getElementType())), lanes);
     } else if (auto *a = dyn_cast<llvm::ArrayType>(t)) {
@@ -73,6 +73,8 @@ const glsl_type *Translator::type(llvm::Type *t) {
 // A matrix has room for all its lanes, two to an element of an array.
 const glsl_type *Translator::stored(llvm::Type *t) {
     if (isMatrix(t)) return glsl_array_type(type(t), 32, layout.getTypeAllocSize(t) / 32);
+    if (auto *v = dyn_cast<llvm::FixedVectorType>(t); v && v->getNumElements() != glsl_get_vector_elements(type(t)))
+        throw Refusal("A vector of " + std::to_string(v->getNumElements()) + " lanes in memory is not supported");
     return t->isIntegerTy(1) ? glsl_uint8_t_type() : type(t);
 }
 

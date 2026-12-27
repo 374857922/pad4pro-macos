@@ -177,7 +177,7 @@ Value Translator::constant(const llvm::Constant *c) {
     auto *g = type(t);
     const unsigned count = glsl_get_vector_elements(g);
     nir_const_value lanes[NIR_MAX_VEC_COMPONENTS]{};
-    if (t->isVectorTy()) for (unsigned i = 0; i < count; ++i) lanes[i] = scalar(c->getAggregateElement(i));
+    if (auto *v = dyn_cast<llvm::FixedVectorType>(t)) for (unsigned i = 0; i < std::min(count, v->getNumElements()); ++i) lanes[i] = scalar(c->getAggregateElement(i));
     else lanes[0] = scalar(c);
     return {nir_build_imm(&b, count, glsl_get_bit_size(g), lanes)};
 }
@@ -468,9 +468,13 @@ Value Translator::emit(const llvm::Instruction &i) {
     case I::FPToSI: return {convertNumber(&b, x(0), 'f', 's', bits)};
     case I::PtrToInt: case I::IntToPtr: return {nir_u2uN(&b, x(0), t->isPointerTy() ? pointerBits(t) : bits)};
     case I::Freeze: case I::AddrSpaceCast: return get(i.getOperand(0));
-    case I::BitCast:
-        if (t->isPointerTy() || x(0)->bit_size == bits) return get(i.getOperand(0));
-        return {nir_bitcast_vector(&b, x(0), bits)};
+    case I::BitCast: {
+        nir_def *all = x(0);
+        if (t->isPointerTy() || all->bit_size == bits) return {all};
+        const unsigned count = glsl_get_vector_elements(type(t)), read = std::max(1u, count * bits / all->bit_size);
+        if (all->num_components < read) all = nir_pad_vector(&b, all, read);
+        return {nir_extract_bits(&b, &all, 1, 0, count, bits)};
+    }
     case I::ExtractElement: {
         auto *k = dyn_cast<llvm::ConstantInt>(i.getOperand(1));
         return {k ? lane(&b, x(0), k->getZExtValue()) : nir_vector_extract(&b, x(0), convertNumber(&b, x(1), 'u', 'u', 32))};
@@ -483,9 +487,10 @@ Value Translator::emit(const llvm::Instruction &i) {
     case I::ShuffleVector: {
         nir_def *l = x(0), *r = x(1), *lanes[NIR_MAX_VEC_COMPONENTS];
         const int given = cast<llvm::FixedVectorType>(i.getOperand(0)->getType())->getNumElements();
+        const auto mask = cast<llvm::ShuffleVectorInst>(i).getShuffleMask();
         const unsigned count = glsl_get_vector_elements(type(t));
         for (unsigned n = 0; n < count; ++n) {
-            const int m = cast<llvm::ShuffleVectorInst>(i).getMaskValue(n);           // -1 where it does not matter
+            const int m = n < mask.size() ? mask[n] : -1;                            // -1 where it does not matter
             lanes[n] = m < given ? lane(&b, l, m) : lane(&b, r, m - given);
         }
         return {nir_vec(&b, lanes, count)};
