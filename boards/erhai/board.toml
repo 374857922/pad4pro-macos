@@ -71,6 +71,12 @@ sub-product-type = "Mac17,11"
 # RES_FSDIF (0x52) has no board override and retains its inherited value.
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
+[usb.gadget]
+# The development gadget's USB name, and the MAC addresses of its network but their last byte. Locally administered, derived
+# from nothing on the tablet.
+name = "erhai"
+mac = "02:50:49:41:4e"
+
 [usb.host]
 # SBU and D+/D- switch (qcom,wcd9395-usbss) on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B.
 sbu_i2c_address = 0x0e
