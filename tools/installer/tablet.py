@@ -650,6 +650,9 @@ class TabletInstaller(main.Installer):
             self.identity_file()
             backup_dir = self.prepare_backup(esp)
             record = json.loads((backup_dir / 'backup.json').read_text())
+            if record['android_source'] == 'current-stock-layout':
+                # Both copies are the same. Even without Android, write_boot needs the original boot version.
+                runpy.run_path(str(main.HOOK_TOOL))['parse_avb_footer']((backup_dir / 'android/boot_a.img').read_bytes())
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,

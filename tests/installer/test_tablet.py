@@ -1192,6 +1192,17 @@ class TabletFlows(unittest.TestCase):
         self.run_installer(self.installer(t, 'restore-android', run=1))
         self.assertEqual(t.table, host.stock_table())
 
+    def test_bad_stock_boot_footer_stops_before_partitioning(self):
+        boot = bytearray(self.android_boot)
+        boot[HOOK['PAGE']] ^= 1   # the backup will match the source, but the payload no longer matches its footer
+        for layout in LAYOUT_SYSTEMS:
+            with self.subTest(layout=layout):
+                t = self.tablet(boot=bytes(boot), name=layout)
+                app = self.installer(t, 'install', layout)
+                with self.assertRaisesRegex(ValueError, 'AVB payload digest mismatch'), contextlib.redirect_stdout(self.log):
+                    app.run()
+                self.assertEqual(t.events, [])
+
     def test_low_battery_without_charger_stops_before_any_write(self):
         t = self.tablet()
         t.power(29, False)
