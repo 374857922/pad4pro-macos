@@ -49,12 +49,16 @@ MTLTextureSwizzleChannels compose(MTLTextureSwizzleChannels swizzle, MTLTextureS
     return {through(swizzle.red), through(swizzle.green), through(swizzle.blue), through(swizzle.alpha)};
 }
 
+bool isPlain(MTLTextureSwizzleChannels swizzle) {
+    const MTLTextureSwizzleChannels plain = MTLTextureSwizzleChannelsDefault;
+    return !memcmp(&swizzle, &plain, sizeof plain);
+}
+
 // As Metal's own check of a descriptor takes a usage that is left open. A swizzled texture is only read.
 MTLTextureUsage usageOf(MTLTextureDescriptor *descriptor) {
     if (descriptor.usage != MTLTextureUsageUnknown) return descriptor.usage;
-    const MTLTextureSwizzleChannels swizzle = descriptor.swizzle, plain = MTLTextureSwizzleChannelsDefault;
     const MTLTextureUsage read = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
-    return memcmp(&swizzle, &plain, sizeof plain) ? read : read | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    return isPlain(descriptor.swizzle) ? read | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget : read;
 }
 
 format::YCbCrMatrix matrixOf(IOSurfaceRef surface) {
@@ -373,11 +377,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _texelBytes = info.blockBytes;
     _bytesPerRow = bytesPerRow;
     if (char *contents = static_cast<char *>(buffer.contents)) _rows = contents + offset;
-    if (!texelBuffer) return [self showRowsOf:buffer bytes:bytes] ? self : nil;
-    if (![self reserveSlotForLevels:1]) return nil;
-    _shadersWrite = true;
-    adreno::writeTexelBuffer(_device->_gpu, _slot, buffer->_address + offset, bytes, _format);
-    return self;
+    const bool shown = texelBuffer ? [self describe] : [self showRowsOf:buffer bytes:bytes];
+    return shown ? self : nil;
 }
 
 - (instancetype)initWithSurface:(AdrenoMemory *)surface plane:(NSUInteger)plane descriptor:(MTLTextureDescriptor *)descriptor {
@@ -538,6 +539,11 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
 // Puts the texture in the heap. Shaders sample textures which were made without MTLTextureUsageShaderRead as well: the usage tells
 // Metal what to optimize for, and Vulkan drivers over it depend on that.
 - (bool)describe {
+    if (_shape.type == MTLTextureTypeTextureBuffer) {
+        _shadersWrite = [self reserveSlotForLevels:1];
+        if (_shadersWrite) adreno::writeTexelBuffer(_device->_gpu, _slot, _buffer->_address + _bufferOffset, _shape.width * _texelBytes, _format);
+        return _shadersWrite;
+    }
     const format::Coded *coded = format::coded(_shape.pixelFormat);
     if (coded && coded->format == _format && !_codes) _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, {}, false));
     if (self.storageMode == MTLStorageModeMemoryless && !_parent) return true;
@@ -651,8 +657,11 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
                                 slices:(NSRange)slices
                                swizzle:(MTLTextureSwizzleChannels)swizzle
                                 minLOD:(float)minLOD __attribute__((objc_direct)) {
-    if (!_image || !levels.length || !slices.length || NSMaxRange(levels) > _shape.levels || NSMaxRange(slices) > _shape.slices()) {
-        logRefusal(@"a view of a texture buffer, or of levels or slices that the texture does not have");
+    const bool isTexels = _shape.type == MTLTextureTypeTextureBuffer;
+    const bool fits = isTexels ? type == _shape.type && format::info(pixelFormat).blockBytes == _texelBytes && isPlain(swizzle) : _image != VK_NULL_HANDLE;
+    if (!fits || !levels.length || !slices.length || NSMaxRange(levels) > _shape.levels || NSMaxRange(slices) > _shape.slices()) {
+        logRefusal([NSString stringWithFormat:@"a view of type %lu and pixel format %lu of a texture of type %lu and pixel format %lu", type, pixelFormat,
+                                              _shape.type, _shape.pixelFormat]);
         return nil;
     }
     if (_codedRows && pixelFormat != _shape.pixelFormat) {                         // to which the codes are other colours

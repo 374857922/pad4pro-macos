@@ -884,4 +884,31 @@ kernel void run(texture_buffer<uint, access::read_write> words [[texture(0)]], u
         uint32_t want = i < 64 ? i : i * 2 + 5120;
         require(contents<uint32_t>(words)[i] == want, @"word %u is %u, not %u", i, contents<uint32_t>(words)[i], want);
     }
+
+    // And the same bytes as texels of another format.
+    id<MTLTexture> halves = [view newTextureViewWithPixelFormat:MTLPixelFormatRG16Uint];
+    id<MTLTexture> floats = [view newTextureViewWithPixelFormat:MTLPixelFormatR32Float textureType:MTLTextureTypeTextureBuffer
+                                                         levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
+    require(halves && floats, @"no view of a texture buffer");
+    expect(halves.parentTexture == view && halves.width == texels && halves.pixelFormat == MTLPixelFormatRG16Uint, @"the view is not what was asked for");
+    for (uint32_t i = 0; i < texels; i++) contents<uint32_t>(words)[64 + i] = 0x3f800000 + i * 0x10003;
+    id<MTLBuffer> loaded = buffer(texels * 4);
+    dispatch(kernel(@R"metal(
+kernel void run(texture_buffer<float> floats [[texture(0)]], device float *loaded [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    loaded[at] = floats.read(at).x;
+}
+)metal"), MTLSizeMake(texels, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setTexture:floats atIndex:0];
+        [encoder setBuffer:loaded offset:0 atIndex:0];
+    });
+    dispatch(kernel(@R"metal(
+kernel void run(texture_buffer<uint, access::read_write> halves [[texture(0)]], uint at [[thread_position_in_grid]]) {
+    halves.write(halves.read(at).yxxx, at);
+}
+)metal"), MTLSizeMake(texels, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) { [encoder setTexture:halves atIndex:0]; });
+    for (uint32_t i = 0; i < texels; i++) {
+        const uint32_t word = 0x3f800000 + i * 0x10003, swapped = word << 16 | word >> 16;
+        require(contents<uint32_t>(loaded)[i] == word, @"texel %u is read as %#x, not %#x", i, contents<uint32_t>(loaded)[i], word);
+        require(contents<uint32_t>(words)[64 + i] == swapped, @"texel %u is %#x, not %#x", i, contents<uint32_t>(words)[64 + i], swapped);
+    }
 }
