@@ -170,6 +170,7 @@ private:
     nir_def *address(const llvm::GEPOperator &);
     nir_def *bytes(const llvm::Value *index, uint64_t stride);
     bool inShader(const llvm::Value *pointer);         // whether it leads to the shader's own memory
+    nir_def *amongBuffers(nir_def *pointer);
     nir_variable_mode mode(const llvm::Value *pointer);
     nir_constant *initializer(const llvm::Constant *);
     void lowerMemory();
@@ -222,7 +223,7 @@ private:
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
     std::unordered_map<const nir_def *, uint64_t> readable;                // bytes from there on, whether or not the program gets to the load
     unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
-    bool addressesInTables = false;
+    bool addressesInTables = false, tablesAmongBuffers = false;            // whether tables have addresses, and pointers may lead to either
     std::unordered_map<const llvm::Type *, const glsl_type *> types;
     std::unordered_map<const nir_def *, std::optional<unsigned>> textureArguments;    // with the index of a coded one
     struct Table { uint32_t offset; unsigned first; bool addresses; };

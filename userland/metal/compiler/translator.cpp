@@ -253,10 +253,7 @@ void Translator::put(const Value &v, const Leaves &leaves, unsigned &at) {
         nir_variable *to = leaves.at(at++);
         nir_def *x = v.def;
         if (glsl_get_bit_size(to->type) == 64 && tableOf(x)) x = tableAddress(x);
-        if (glsl_get_bit_size(to->type) != x->bit_size) {
-            if (!nir_def_is_const(x)) throw Refusal("A pointer that may lead to a constant table or to a buffer is not supported");
-            x = nir_u2uN(&b, x, glsl_get_bit_size(to->type));
-        }
+        if (glsl_get_bit_size(to->type) != x->bit_size) x = glsl_get_bit_size(to->type) == 64 ? amongBuffers(x) : nir_u2uN(&b, x, 32);
         nir_store_var(&b, to, x, nir_component_mask(x->num_components));
     }
     for (auto &member : v.members) put(member, leaves, at);
@@ -370,7 +367,7 @@ Value Translator::select(nir_def *condition, const Value &x, const Value &y, llv
         if (l->bit_size != r->bit_size) {
             if (nir_def_is_const(l)) l = nir_u2uN(&b, l, r->bit_size);
             else if (nir_def_is_const(r)) r = nir_u2uN(&b, r, l->bit_size);
-            else throw Refusal("A pointer that may lead to a constant table or to a buffer is not supported");
+            else l = amongBuffers(l), r = amongBuffers(r);
         }
         v.def = nir_bcsel(&b, condition, l, r);
     }
@@ -380,10 +377,7 @@ Value Translator::select(nir_def *condition, const Value &x, const Value &y, llv
 
 nir_def *Translator::compare(const llvm::CmpInst &i, nir_def *x, nir_def *y) {
     using C = llvm::CmpInst;
-    if (x->bit_size != y->bit_size) {                  // pointers to different memory: only null compares
-        x = nir_u2u64(&b, x);
-        y = nir_u2u64(&b, y);
-    }
+    if (x->bit_size != y->bit_size) x = amongBuffers(x), y = amongBuffers(y);
     // The unordered predicates are the negated opposites of the ordered ones, which NIR's are.
     switch (i.getPredicate()) {
     case C::ICMP_EQ: return nir_ieq(&b, x, y);

@@ -227,17 +227,67 @@ store i32 %v, ptr addrspace(1) %b
 '''
         self.assertEqual([11, 12, 13, 14, 15, 16, 12], run(body, [11, 12, 13, 14, 15, 16, -2], '%three = type { i32, i32, i32 }\n', at=6))
 
-    def test_to_a_constant_table_is_not_kept_in_memory(self):
-        source = '''%x = alloca [2 x ptr addrspace(2)]
-%i = load i32, ptr addrspace(1) %b
-%p = getelementptr [2 x ptr addrspace(2)], ptr %x, i32 0, i32 %i
-store ptr addrspace(2) @table, ptr %p
-%q = load ptr addrspace(2), ptr %p
-%v = load i32, ptr addrspace(2) %q
-store i32 %v, ptr addrspace(1) %b
+    def test_to_a_constant_table_or_to_a_buffer(self):
+        """%p leads to a table for the first three threads and to a buffer for the others, and each reads another word there."""
+        declarations = '''@table = internal addrspace(2) constant [3 x i32] [i32 5, i32 6, i32 7]
+@tables = internal addrspace(2) constant [2 x ptr addrspace(2)] [ptr addrspace(2) @table, ptr addrspace(2) null]
+declare void @llvm.memcpy.p0.p2.i64(ptr, ptr addrspace(2), i64, i1)
+define internal { ptr addrspace(2), i32 } @choose(i1 %one, ptr addrspace(2) %a) {
+br i1 %one, label %fixed, label %bound
+fixed:
+ret { ptr addrspace(2), i32 } { ptr addrspace(2) @table, i32 0 }
+bound:
+%x = insertvalue { ptr addrspace(2), i32 } undef, ptr addrspace(2) %a, 0
+%y = insertvalue { ptr addrspace(2), i32 } %x, i32 0, 1
+ret { ptr addrspace(2), i32 } %y
+}
 '''
-        with self.assertRaisesRegex(lab.Refused, 'constant table'):
-            compile(source, '@table = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]\n')
+        start = '''%x = alloca [2 x ptr addrspace(2)]
+%which = udiv i32 %i, 3
+%n = urem i32 %i, 3
+%fixed = icmp eq i32 %which, 0
+%xi = getelementptr [2 x ptr addrspace(2)], ptr %x, i32 0, i32 %which
+'''
+        read = '''%e = getelementptr i32, ptr addrspace(2) %p, i32 %n
+%r0 = load i32, ptr addrspace(2) %e'''
+        walk = '''%turn = add i32 %n, 1
+br label %each
+each:
+%p = phi ptr addrspace(2) [ @table, %0 ], [ %next, %each ]
+%sum = phi i32 [ 0, %0 ], [ %r0, %each ]
+%k = phi i32 [ 0, %0 ], [ %after, %each ]
+%v = load i32, ptr addrspace(2) %p
+%r0 = add i32 %sum, %v
+%after = add i32 %k, 1
+%turns = icmp eq i32 %after, %turn
+%step = getelementptr i32, ptr addrspace(2) %p, i64 1
+%next = select i1 %turns, ptr addrspace(2) %c, ptr addrspace(2) %step
+%end = icmp eq i32 %after, 4
+br i1 %end, label %done, label %each
+done:'''
+        each = [5, 6, 7, 21, 22, 23]
+        for name, body, want in (
+                ('selected', '%p = select i1 %fixed, ptr addrspace(2) @table, ptr addrspace(2) %c\n' + read, each),
+                ('returned', '''%s = call { ptr addrspace(2), i32 } @choose(i1 %fixed, ptr addrspace(2) %c)
+%p = extractvalue { ptr addrspace(2), i32 } %s, 0
+''' + read, each),
+                ('kept in memory', '''store ptr addrspace(2) @table, ptr %x
+%x1 = getelementptr [2 x ptr addrspace(2)], ptr %x, i32 0, i32 1
+store ptr addrspace(2) %c, ptr %x1
+%p = load ptr addrspace(2), ptr %xi
+''' + read, each),
+                ('from the copy of a table', '''call void @llvm.memcpy.p0.p2.i64(ptr align 8 %x, ptr addrspace(2) align 8 @tables, i64 16, i1 false)
+%q = load ptr addrspace(2), ptr %xi
+%none = icmp eq ptr addrspace(2) %q, null
+%p = select i1 %none, ptr addrspace(2) %c, ptr addrspace(2) %q
+''' + read, each),
+                ('one after the other', walk, [sum(each[:n + 1] + each[3:6 - n]) for n in (0, 1, 2)] * 2)):
+            with self.subTest(name):
+                text = air.kernel(start + body, [], ['i32'], declarations, extra=[('ptr addrspace(2) %c', '!"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read"')])
+                nir, header = lab.compile(air.assemble(text), lab.COMPUTE)
+                buffer, results = lab.Buffer(air.pack('i32', [21, 22, 23])), lab.Buffer(bytes(24))
+                lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: results.address, 1: buffer.address}), (1, 1, 1), (6, 1, 1))
+                self.assertEqual(want, air.unpack('i32', results.bytes()))
 
     def test_to_what_only_a_condition_makes_readable(self):
         """A reference promises its memory where the function is called, and not in front of the condition, where the GPU reads constants."""

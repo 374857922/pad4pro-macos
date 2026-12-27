@@ -98,6 +98,36 @@ kernel void run(device uint *out [[buffer(0)]], uint at [[thread_position_in_gri
     expectWords(@"sums", out, 3, ^uint32_t(uint32_t i) { return i == 0 ? 21 * 27 + 161 : i == 1 ? 161 : 0; });
 }
 
+// Pointers that lead to a table or to a buffer: one of the two, out of a structure, and from the one into the other.
+CASE("compute.constant-tables-or-buffers") {
+    id<MTLComputePipelineState> state = kernel(@R"metal(
+constant uint table[] = {5, 6, 7};
+struct Source { constant uint *words; uint at; };
+__attribute__((noinline)) Source source(constant uint *bound, uint at) { return {at % 2 ? bound : table, at / 2 % 3}; }
+kernel void run(constant uint *bound [[buffer(0)]], device uint *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    constant uint *some = at % 2 ? bound : table, *next = table;
+    Source other = source(bound, at);
+    uint sum = 0;
+    for (uint i = 0; i < 4; i++) {
+        sum = sum * 100 + *next;
+        next = i == at % 3 ? bound : next + 1;
+    }
+    out[at * 3] = some[at / 2 % 3];
+    out[at * 3 + 1] = other.words[other.at];
+    out[at * 3 + 2] = sum;
+}
+)metal");
+    id<MTLBuffer> bound = buffer(std::vector<uint32_t>{21, 22, 23}), out = buffer(48 * 12);
+    dispatch(state, MTLSizeMake(48, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:bound offset:0 atIndex:0];
+        [encoder setBuffer:out offset:0 atIndex:1];
+    });
+    expectWords(@"words", out, 48 * 3, ^uint32_t(uint32_t i) {
+        const uint32_t at = i / 3, sums[] = {5212223, 5062122, 5060721};
+        return i % 3 == 2 ? sums[at % 3] : at / 2 % 3 + (at % 2 ? 21 : 5);
+    });
+}
+
 // The memory of a reference is there where the function is called, which is no promise for threads that do not call it.
 CASE("compute.references-behind-a-condition") {
     id<MTLComputePipelineState> state = kernel(@R"metal(
