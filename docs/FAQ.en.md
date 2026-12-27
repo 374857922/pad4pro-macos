@@ -117,7 +117,7 @@ Known limitations:
 - The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
 - One external display can be connected at a time. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
 - When you connect from the tablet to another Mac with Screen Sharing, choose Standard: High Performance uses 4:4:4 video, this chip decodes 4:2:0 only, and the picture stays black.
-- On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
+- Without Ubuntu, you can change the default system under “Install and update” but cannot change the countdown. See [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
 ## Do AirDrop and Handoff work while signed in to an Apple Account

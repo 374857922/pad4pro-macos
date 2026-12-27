@@ -240,7 +240,7 @@ class Server(tablet.Events):
             except Exception as error:
                 self.fail('check', error)
 
-    def welcome(self):
+    def welcome(self, saved=False):
         probe = self.probe
         battery, charging = probe.power()
         layout = self.present_layout()
@@ -254,9 +254,14 @@ class Server(tablet.Events):
         device = dict(model=probe.model['name'].upper(), ram_gb=round(ram / 1e9 / 4) * 4,
                       disk_gb=min((128, 256, 512, 1024), key=lambda size: abs(size * 1e9 - disk)), battery=battery,
                       charging=charging, systems=systems)
+        installed = dict(version=version, layout=layout, finished=not self.stopped) if layout else None
+        if installed and not self.stopped:
+            installed['boot'] = probe.boot_choices(self.esp, systems)
+            if saved and installed['boot']:
+                installed['boot']['saved'] = True
         return dict(screen='welcome', device=device, version=self.release.get('version'),
                     macos=self.release.get('macos'),
-                    installed=dict(version=version, layout=layout, finished=not self.stopped) if layout else None, modes=modes,
+                    installed=installed, modes=modes,
                     change=probe.macos_change(self.esp['version'])[1] if 'update' in modes and
                     self.esp['version'].get('macos') != self.release.get('macos') else None,
                     update_check=None)
@@ -569,7 +574,18 @@ class Server(tablet.Events):
         if self.yield_to_host():
             return
         self.checking = None   # any other action leaves the welcome screen, or asks anew
-        if kind == 'check_update':
+        if kind == 'default_system' and screen == 'welcome':
+            boot = (self.current()['installed'] or {}).get('boot')
+            target = action.get('value')
+            if boot and target in boot['systems'] and target != boot['default']:
+                self.history.clear()   # Retry must re-read the menu even if unmount failed after the rename.
+                with contextlib.redirect_stdout(self.log):
+                    self.probe.set_default_system(target)
+                    self.esp = self.probe.read_esp()
+                if self.esp.get('default') != target:
+                    raise RuntimeError('Could not verify the default system on the ESP')
+                self.send(self.welcome(saved=True))
+        elif kind == 'check_update':
             self.mode = 'check-update'
             self.change = self.target_release = None
             if self.online():

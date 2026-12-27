@@ -32,7 +32,8 @@
 
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
-    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_NONE, S_BATTERY, S_PLUGGED, S_UNFINISHED,
+    S_PRODUCT, S_MEMORY, S_SYSTEMS, S_DEFAULT_SYSTEM, S_AUTO_SAVE, S_SAVED, S_RESTART_NOW, S_NONE,
+    S_BATTERY, S_PLUGGED, S_UNFINISHED,
     S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_RESIZE,
     S_RESIZE_TITLE, S_RESIZE_NOTE, S_RANGE, S_REST, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
@@ -58,6 +59,10 @@ static const char *const STR[S_COUNT][2] = {
     [S_PRODUCT] = { "一加平板 2 Pro", "OnePlus Pad 2 Pro" },
     [S_MEMORY] = { "内存与存储", "Memory and storage" },
     [S_SYSTEMS] = { "现有系统", "Installed systems" },
+    [S_DEFAULT_SYSTEM] = { "默认系统", "Default system" },
+    [S_AUTO_SAVE] = { "点选即保存", "Tap to save" },
+    [S_SAVED] = { "已保存", "Saved" },
+    [S_RESTART_NOW] = { "立即重启", "Restart now" },
     [S_NONE] = { "无", "None" },
     [S_BATTERY] = { "电量", "Battery" },
     [S_PLUGGED] = { "已接电源", "power connected" },
@@ -443,11 +448,18 @@ static void battery_text(const cJSON *m, char *out, size_t size)
     snprintf(out, size, "%s%s%s", value, plugged ? " · " : "", plugged ? T(S_PLUGGED) : "");
 }
 
+static void on_default_system(lv_event_t *e)
+{
+    send_action("default_system", "value", lv_event_get_user_data(e), NULL, NULL);
+}
+
 static void build_welcome(const cJSON *m)
 {
     char a[256], b[256];
     const cJSON *dev = cJSON_GetObjectItemCaseSensitive(m, "device");
     const cJSON *installed = cJSON_GetObjectItemCaseSensitive(m, "installed");
+    const cJSON *boot = cJSON_GetObjectItemCaseSensitive(installed, "boot");
+    int saved = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(boot, "saved"));
     const cJSON *modes = cJSON_GetObjectItemCaseSensitive(m, "modes");
     const char *version = jstr(m, "version") ? jstr(m, "version") : "";
     const char *macos = jstr(m, "macos") ? jstr(m, "macos") : "";
@@ -500,7 +512,7 @@ static void build_welcome(const cJSON *m)
         button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
         if (finished)   /* an installation that stopped is carried on first */
             button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
-        button(row, 360, 130, T(S_REBOOT_MENU), 0, on_reboot, NULL);
+        button(row, 360, 130, T(saved ? S_RESTART_NOW : S_REBOOT_MENU), 0, on_reboot, NULL);
         const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
         const char *st = jstr(uc, "state");
         if (st && !strcmp(st, "checking")) {
@@ -531,6 +543,38 @@ static void build_welcome(const cJSON *m)
     hline(card, 1112);
     battery_text(dev, a, sizeof a);
     device_row(card, T(S_BATTERY), a, C_FG);
+
+    const cJSON *choices = cJSON_GetObjectItemCaseSensitive(boot, "systems");
+    const char *current = jstr(boot, "default");
+    int count = cJSON_GetArraySize(choices);
+    if (current && count > 1) {
+        hline(card, 1112);
+        lv_obj_t *group = stack(card, LV_FLEX_FLOW_COLUMN, 24);
+        lv_obj_set_style_pad_top(group, 32, 0);
+        lv_obj_t *heading = box(group, 0, 0, 1112, 68, -1, -1, 0, 0);
+        lv_obj_align(text(heading, T(S_DEFAULT_SYSTEM), F44, C_FG, 0), LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_align(text(heading, T(saved ? S_SAVED : S_AUTO_SAVE), F44, saved ? 0x82DAA4 : 0xACB5C2, 0),
+                     LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_t *row = stack(group, LV_FLEX_FLOW_ROW, 24);
+        int width = (1112 - (count - 1) * 24) / count;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, choices) {
+            if (!cJSON_IsString(it))
+                continue;
+            int selected = !strcmp(current, it->valuestring);
+            lv_obj_t *choice = button(row, width, 130, name_of(SYSTEM_NAMES, it->valuestring),
+                                      0, selected ? NULL : on_default_system, it->valuestring);
+            if (selected) {
+                lv_obj_set_style_bg_color(choice, lv_color_hex(0x1B283D), 0);
+                lv_obj_set_style_border_color(choice, lv_color_hex(0x9CBEFF), 0);
+                lv_obj_t *label = lv_obj_get_child(choice, 0);
+                lv_obj_align(label, LV_ALIGN_CENTER, (48 + 18) / 2, 0);
+                lv_obj_t *mark = box(choice, 0, 0, 48, 48, 0x9CBEFF, -1, 0, 24);
+                lv_obj_align_to(mark, label, LV_ALIGN_OUT_LEFT_MID, -18, 0);
+                check(mark, 48);
+            }
+        }
+    }
 }
 
 /* ---- layouts ---- */
