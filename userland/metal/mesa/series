@@ -49,3 +49,4 @@
 0048-tu-Update-acceleration-structures-in-place.patch
 0054-ir3-Keep-the-end-block-of-a-shader-that-never-ends.patch
 0055-ir3-Allocate-registers-for-loops-of-one-block.patch
+0056-ir3-Keep-only-live-names-for-each-block.patch
