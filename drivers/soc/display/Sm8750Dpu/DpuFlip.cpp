@@ -1091,7 +1091,7 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   IOLockLock(lock);
   if (!gBlock.mdss || __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
     IOLockUnlock(lock);
-    return EAGAIN;
+    return ENXIO;   // XNU runs the handler again for as long as it returns EAGAIN, and nothing can kill the caller
   }
   unsigned mixers = cursor::kMixers;
 #if SM8750_DPU_EXTERNAL
