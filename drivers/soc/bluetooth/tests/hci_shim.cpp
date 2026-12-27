@@ -840,6 +840,94 @@ static void testPlacementNewAndPassiveBle50()
   shim->~ErhaiBtHciShim();
 }
 
+static void testDirectScanCompletion()
+{
+  ErhaiBtHciShim shim;
+  Fifo in;
+  std::vector<std::vector<uint8_t>> tx;
+  std::vector<uint8_t> rx;
+  auto send = [&] {
+    tx.clear();
+    drainAllTx(shim, in, tx, rx);
+  };
+  auto reply = [&](std::vector<uint8_t> event) {
+    rx.clear();
+    for (auto b : event)
+      assert(shim.forwardRealRx(&b, 1, [&](const uint8_t *p, size_t n) {
+        rx.insert(rx.end(), p, p + n);
+        return n;
+      }) == 1);
+    assert(rx == event);
+  };
+  const std::initializer_list<uint8_t> start = {1, 0x42, 0x20, 6, 1, 0, 0, 0, 0, 0};
+  const std::initializer_list<uint8_t> stop = {1, 0x42, 0x20, 6, 0, 0, 0, 0, 0, 0};
+  const std::vector<uint8_t> ok = {4, 0x0e, 4, 1, 0x42, 0x20, 0};
+  for (bool extended : {false, true}) {
+    shim.resetController();
+    const uint8_t op = extended ? 0x42 : 0x0c;
+    for (bool on : {true, false}) {
+      for (uint8_t status : {0x0c, 0}) {
+        if (extended) in.push(on ? start : stop);
+        else in.push({1, op, 0x20, 2, uint8_t(on), 0});
+        send();
+        assert(tx.size() == 1 && shim.leScanActive != on);
+        reply({4, 0x0e, 4, 1, 0x01, 0x0c, 0});
+        assert(shim.leScanActive != on);
+        reply({4, 0x0e, 4, 1, op, 0x20, status});
+        assert(shim.leScanActive == (status ? !on : on));
+      }
+    }
+  }
+
+  // An unrelated frame can pass. The second scan and then SRS must use the preceding result.
+  in.push(start);
+  in.push({1, 1, 0x10, 0});
+  in.push(stop);
+  in.push({1, 0xd0, 0xfd, 11, 4, 1, 1, 0, 1, 1, 0, 0x60, 0, 0x30, 0});
+  send();
+  assert(tx.size() == 2 && tx[1][1] == 1 && !shim.hasTxWork());
+  reply(ok);
+  send();
+  assert(tx.size() == 1 && tx[0] == std::vector<uint8_t>(stop));
+  reply({4, 0x0e, 4, 1, 0x42, 0x20, 0x0c});
+  send();
+  assert(tx.size() == 1 && tx[0] == std::vector<uint8_t>(stop));
+
+  // A sent command survives close; an unsent one does not.
+  shim.resetController();
+  in.push(start);
+  send();
+  shim.resetSession();
+  reply(ok);
+  assert(shim.leScanActive);
+  in.push(stop);
+  assert(shim.pullFrame([&](uint8_t *dst, uint32_t n) { return in.take(dst, n); }) == 1);
+  shim.resetSession();
+  reply(ok);
+  assert(shim.leScanActive);
+
+  // A rejected scan can be held behind the advertising reply filter as the client closes.
+  in.push(stop);
+  std::vector<uint8_t> adv = {1, 0x36, 0x20, 25};
+  adv.resize(4 + 25);
+  in.push(adv.data(), adv.size());
+  send();
+  assert(tx.size() == 2);
+  const uint8_t reject[] = {4, 0x0f, 4, 0x0c, 1, 0x42, 0x20};
+  assert(shim.forwardRealRx(reject, sizeof(reject), [](const uint8_t *, size_t) { return 1; }) == sizeof(reject));
+  shim.resetSession();
+  in.push(stop);
+  send();
+  assert(tx.size() == 1 && shim.leScanActive);
+  reply(ok);
+  in.push(start);
+  send();
+  assert(tx.size() == 1);
+  shim.resetController();
+  reply(ok);
+  assert(!shim.leScanActive);
+}
+
 static void testSrsAtomicScanTranslation()
 {
   ErhaiBtHciShim shim;
@@ -1419,6 +1507,7 @@ int main()
   testConnectionSubratingIsNotOffered();
   testLeEventMaskAndLinkReadySynthesis();
   testPlacementNewAndPassiveBle50();
+  testDirectScanCompletion();
   testSrsAtomicScanTranslation();
   testExtAdvSetRandDeferredReplay();
   std::puts("hci_shim: Broadcom VSCs, SRS atomic scan translation, deferred ExtAdv rand-addr replay, continuous RX framer, LE address/mask/PB sanitization, ready events, HFP/SCO routing, oversized drop and A2DP MTU PASS");
