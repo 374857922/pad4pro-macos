@@ -177,3 +177,4 @@ local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch
 local/vm-give-64-bit-processes-16-KiB-pages-again.patch
 local/vm-keep-madvise-and-mincore-to-the-pages-their-callers-mean.patch
 local/vm-show-user-space-one-page-size.patch
+local/vm-end-what-programs-map-on-a-page-of-theirs.patch
