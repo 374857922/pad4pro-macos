@@ -670,6 +670,33 @@ class TabletFlows(unittest.TestCase):
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
 
+    def test_failed_store_readback_leaves_assembly_pending(self):
+        t = self.tablet()
+        assemble, pread = t.assembly.assemble, os.pread
+
+        def bad_header(**kwargs):
+            def read(fd, length, offset):
+                return pread(fd, length, offset) if offset else bytes(length)
+            with mock.patch.object(os, 'pread', read):
+                ASSEMBLY['store_commit'](t.macos(), 1, (1, set()))
+            return assemble(**kwargs)
+
+        with mock.patch.object(t.assembly, 'assemble', bad_header), self.assertRaisesRegex(OSError, 'read'):
+            self.install('macos', t)
+        esp = t.esp()
+        completed = json.loads(esp[tablet.STATE])['completed']
+        self.assertEqual(completed[-1], 'environment:macos_esp')
+        self.assertNotIn('assemble:macos', completed)
+        self.assertNotIn('EFI/DARWIN/BOOT.BIN', esp)
+        self.assertEqual(self.boot_a(t), self.android_boot)
+        backup = self.backup(t)
+        self.assertEqual(backup[tablet.BACKUP + '/gpt.bin'], json.loads(esp[tablet.BACKUP + '/backup.json'])['gpt_sha256'])
+        again = self.installer(t, 'install', 'macos', run=1)
+        self.run_installer(again)
+        self.assertTrue(again.resumed)
+        self.assertEqual(self.backup(t), backup)
+        self.check_installed(t, 'macos')
+
     def test_a_stop_after_every_write_resumes(self):
         layout = 'android-linux-macos'
         reference, _ = self.install(layout, self.tablet(name='reference'))

@@ -48,6 +48,58 @@ class StoreCommit(unittest.TestCase):
             self.assertEqual(have, set(range(70000)) | {pages - 1, 70001})
             self.assertEqual(read([0])[0], system_disk.store_header(pages, present))
 
+    def test_short_bitmap_or_header_fails_the_commit(self):
+        pages = 8 * PAGE + 1   # the last bit needs a second bitmap block
+        pwrite = os.pwrite
+        for at in (PAGE, 0):
+            with self.subTest(offset=at), tempfile.TemporaryDirectory() as folder:
+                partition = Path(folder) / 'macos'
+                partition.write_bytes(bytes(3 * PAGE))
+
+                def short(fd, data, offset):
+                    return pwrite(fd, data[:len(data) // 2] if offset == at else data, offset)
+
+                with mock.patch.object(os, 'pwrite', short), self.assertRaisesRegex(OSError, 'short write'):
+                    TABLET['store_commit'](partition, pages, (1, {pages - 1}))
+                if at == PAGE:
+                    self.assertEqual(partition.read_bytes()[:PAGE], bytes(PAGE))
+
+    def test_bitmap_must_read_back_before_the_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            partition = Path(folder) / 'macos'
+            for result in (b'', bytes(PAGE)):
+                with self.subTest(length=len(result)):
+                    partition.write_bytes(bytes(2 * PAGE))
+                    with mock.patch.object(os, 'pread', return_value=result), self.assertRaisesRegex(OSError, 'read'):
+                        TABLET['store_commit'](partition, 1, (1, set()))
+                    self.assertEqual(partition.read_bytes()[:PAGE], bytes(PAGE))
+
+    def test_invalid_bitmap_ranges_write_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            partition = Path(folder) / 'macos'
+            for present in ((-1, set()), (2, set()), (0, {-1}), (0, {1})):
+                with self.subTest(present=present):
+                    partition.write_bytes(bytes(2 * PAGE))
+                    with self.assertRaises(ValueError):
+                        TABLET['store_commit'](partition, 1, present)
+                    self.assertEqual(partition.read_bytes(), bytes(2 * PAGE))
+            partition.write_bytes(bytes(PAGE))
+            with self.assertRaises(ValueError):
+                TABLET['store_commit'](partition, 1, (1, set()))
+            self.assertEqual(partition.read_bytes(), bytes(PAGE))
+
+    def test_failed_header_clear_stops_before_zeroing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            partition = Path(folder) / 'macos'
+            with partition.open('wb') as handle:
+                handle.truncate(64 << 30)
+            assemble = TABLET['assemble']
+            zero = mock.Mock(side_effect=AssertionError('zeroed the workspace'))
+            with mock.patch.dict(assemble.__globals__, zero=zero), mock.patch.object(TABLET['subprocess'], 'run'), \
+                    mock.patch.object(os, 'pwrite', return_value=0), self.assertRaisesRegex(OSError, 'short write'):
+                assemble(partition, 'macos', None, folder, out=folder)
+            zero.assert_not_called()
+
 
 class Workspace(unittest.TestCase):
     def test_the_least_partition_holds_the_disk_and_the_downloads(self):
@@ -81,6 +133,18 @@ class DiskCopy(unittest.TestCase):
 
 
 class PartitionTableEnd(unittest.TestCase):
+    def test_short_backup_page_stops_the_remaining_writes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk'
+            with disk.open('wb') as handle:
+                handle.truncate(64 << 30)
+            with mock.patch.object(system_disk, 'volume_tools') as tools, \
+                    mock.patch.object(os, 'pwrite', return_value=PAGE - 1) as write:
+                tools.return_value.Image.return_value.changed = set()
+                with self.assertRaisesRegex(OSError, 'short write'):
+                    system_disk.finish(disk, None)
+                write.assert_called_once()
+
     def test_whole_pages_of_the_backup(self):
         logical = 64 << 30
         _, main = system_disk.geometry(logical)

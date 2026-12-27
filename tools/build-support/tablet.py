@@ -502,6 +502,8 @@ def esp_tree(esp, layout_name, output, payload, version, scan):
 def store_commit(partition, pages, present_pages):
     """The bitmap marking PRESENT_PAGES (a set and a [0, n) prefix), then the header: the store opens only once both are in."""
     prefix, extra = present_pages
+    if not 0 <= prefix <= pages or any(not 0 <= page < pages for page in extra):
+        raise ValueError(f'bitmap range outside the {pages}-page system disk')
     bitmap = bytearray(system_disk.bitmap_blocks(pages) * PAGE)
     bitmap[:prefix // 8] = b'\xff' * (prefix // 8)
     for page in [*range(prefix // 8 * 8, prefix), *extra]:
@@ -509,10 +511,8 @@ def store_commit(partition, pages, present_pages):
     present = sum(bin(b).count('1') for b in bitmap)   # int.bit_count needs 3.10; this is fine for a ~3 MiB bitmap
     fd = os.open(partition, os.O_RDWR | os.O_CLOEXEC)
     try:
-        os.pwrite(fd, bytes(bitmap), PAGE)
-        os.fsync(fd)
-        os.pwrite(fd, system_disk.store_header(pages, present), 0)
-        os.fsync(fd)
+        system_disk.write_metadata(fd, {1: bitmap})
+        system_disk.write_metadata(fd, {0: system_disk.store_header(pages, present)})
     finally:
         os.close(fd)
     return present
@@ -666,8 +666,7 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, modu
     subprocess.run(['blockdev', '--setrw', partition], check=True)   # the installation environment starts disks read-only
     fd = os.open(partition, os.O_RDWR | os.O_CLOEXEC)
     try:
-        os.pwrite(fd, bytes(PAGE), 0)
-        os.fsync(fd)
+        system_disk.write_metadata(fd, {0: bytes(PAGE)})
     finally:
         os.close(fd)
     stats['zeroed'] = zero(partition, first * PAGE, workspace * PAGE)
