@@ -239,7 +239,7 @@ private:
     nir_function_impl *impl = nullptr;
     Frame *frame = nullptr;
     std::vector<const llvm::Function *> calls;         // the functions being inlined
-    unsigned throughTables = 0, inlinedForTables = 0;  // calls: how many of them are, and how many ever were
+    unsigned throughTables = 0;                        // how many of them are
 
     unsigned rayQueries = 0, rayLevels = 0;            // of instances that one goes through
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;

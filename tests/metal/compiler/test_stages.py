@@ -1198,6 +1198,26 @@ ret i32 %r }"""
         self.assertEqual([0, 1, 2, 3], self.run_kernel(functions, body, lab.function_table(['down']), ['down'], 4, deeper_calls=3))
         self.assertEqual([0, 1], self.run_kernel(functions, body, lab.function_table(['down']), ['down'], 2, deeper_calls=1))
 
+    def test_functions_call_each_other_in_thousands_of_ways(self):
+        """Three functions, six calls deep: 3 + 9 + ... + 3 ** 7 are inlined."""
+        names = ['f0', 'f1', 'f2']
+        call = """%m = urem i32 %x, 3
+%f = call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %m)
+"""
+        functions = ''.join(f"""define i32 @f{n}(ptr addrspace(1) %table, i32 %x) {{
+%end = icmp eq i32 %x, 0
+br i1 %end, label %stop, label %more
+stop: ret i32 {n}
+more:
+{call}%y = sub i32 %x, 1
+%z = call i32 %f(ptr addrspace(1) %table, i32 %y)
+%t = mul i32 %z, 3
+%r = add i32 %t, {n}
+ret i32 %r }}
+""" for n in range(3))
+        value = lambda n, x: 3 * value(x % 3, x - 1) + n if x else n
+        self.assertEqual([value(x % 3, x) for x in range(7)], self.run_kernel(functions, call.replace('%x', '%i') + '%r = call i32 %f(ptr addrspace(1) %table, i32 %i)', lab.function_table(names), names, 7, deeper_calls=6))
+
     def test_with_nothing_linked_in_there_is_nothing_to_call(self):
         """Many of the system's functions are made into pipelines before anybody knows whether their tables will be used."""
         self.assertEqual([7, 8], self.run_kernel('', """%no = call i1 @air.is_null_visible_function_table(ptr addrspace(1) %absent)
