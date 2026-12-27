@@ -833,9 +833,8 @@ void frame(const uint8_t *f) {
                     session.changed=r;session.awaitChange=false;
                 }
             }
-            if (devices[1] && erhaimt::shouldReleaseOnHeartbeat(devices[1]->pad.delivered, session.touchRxErr,
-                                                                session.lastTouchRx, session.lastRx))
-                releaseInput();
+            if (devices[1] && devices[1]->pad.shouldReleaseOnHeartbeat(session.touchRxErr, session.lastTouchRx, session.lastRx))
+                releaseTouch();
         }
         return;
     }
@@ -873,7 +872,7 @@ void drain() {
             const unsigned errBefore = session.parser.crcErrors + session.parser.badTail;
             if(session.parser.push(scratch[i]))frame(session.parser.frame);
             else if(session.parser.crcErrors + session.parser.badTail != errBefore &&
-                    devices[1] && devices[1]->pad.delivered.occupied())
+                    devices[1] && devices[1]->pad.occupied())
                 session.touchRxErr = true;
         }
     }
