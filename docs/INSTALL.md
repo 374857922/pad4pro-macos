@@ -16,7 +16,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 型号 | 一加平板 2 Pro，型号 OPD2413。刷了海外版 OxygenOS、项目号变为 24976 的同一台平板也可以。OPPO Pad 4 Pro（OPD2409）和 OnePlus Pad 3（OPD2415）由社区适配，维护者没有实机验证。安装器从分区表认出型号，不用另外选 |
+| 型号 | 一加平板 2 Pro（OPD2413）、OPPO Pad 4 Pro（OPD2409）或 OnePlus Pad 3（OPD2415）。刷了海外版 OxygenOS、项目号变为 24976 的 OPD2413 也可以。三个型号用同一个 `installer.img`，安装器从分区表认出型号，不用另外选 |
 | 内存与存储 | 8 GB、12 GB 或 16 GB 内存，256 GB 或 512 GB 存储 |
 | Bootloader | 已解锁 |
 | 活动槽 | A。`fastboot getvar current-slot` 显示 `a` |

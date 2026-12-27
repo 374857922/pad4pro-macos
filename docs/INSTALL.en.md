@@ -16,7 +16,7 @@ Developers who want to build a bundle on a computer and install from there, see 
 
 | Item | Requirement |
 | --- | --- |
-| Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. The installer recognises the model from the partition table; there is nothing to choose |
+| Model | OnePlus Pad 2 Pro (OPD2413), OPPO Pad 4 Pro (OPD2409) or OnePlus Pad 3 (OPD2415). An OPD2413 flashed with the global OxygenOS, whose project ID becomes 24976, also works. All three models use the same `installer.img`; the installer recognises the model from the partition table, and there is nothing to choose |
 | Memory and storage | 8 GB, 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage |
 | Bootloader | Unlocked |
 | Active slot | A: `fastboot getvar current-slot` shows `a` |

@@ -55,6 +55,7 @@ This is the first full release. Metal's main features are now in place: ray trac
 
 **Installing and updating**
 
+- **The OPPO Pad 4 Pro and OnePlus Pad 3 are officially supported**: they use the same `installer.img` as the OnePlus Pad 2 Pro, and the installer recognises the model by itself. Thanks to @cescqh-cloud, @nadelacruz-00 and @Zarloc for the ports, and to everyone who tested and reported on these two models.
 - **Tablets with 8 GB of memory can be installed**, with the same package for 8, 12 and 16 GB, thanks to @tzy66666 (#782).
 - **The system that starts by default** can be chosen on the installer's maintenance page; the network or proxy can be changed during a download; progress counts bytes, and the battery level and power source are shown. By @percyHu1997 (#884, #829, #803).
 - **An update says how much it really downloads** before it begins; an EFI partition damaged by a power cut is repaired by itself and is no longer reported as read-only (#795).
