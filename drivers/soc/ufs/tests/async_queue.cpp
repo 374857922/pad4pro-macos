@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host ASan+UBSan tests for UfsAsyncQueue.h, UfsCpuQos.h, and RootTransportLayout.h:
+// Host ASan+UBSan tests for UfsAsyncQueue.h, Sm8750CpuQos.h, and RootTransportLayout.h:
 //   1. Slot allocation, atomic batch allocation, reclamation, and panic slot (slot 31) isolation
 //   2. Non-blocking 31-slot async submission, out-of-order IRQ completion, lazy one-shot watchdog, and timing counters
 //   3. Direct primary-IRQ wakeup (zero thread_call hop); a timeout or fatal IRQ takes mixed direct/callback commands back for the
@@ -10,7 +10,7 @@
 //   6. Fatal controller interrupt handling (IE masked, fatal IS preserved, finished commands completed, the rest requeued)
 //   7. CPU exit-latency QoS hold/linger/quiesce/resume state machine
 #include "../UfsAsyncQueue.h"
-#include "../UfsCpuQos.h"
+#include "Sm8750CpuQos.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -839,59 +839,59 @@ static void testDeliveryThreadsMissNoWake ()
 static void testCpuQosLifecycle ()
 {
   FakeQosPort port;
-  UfsCpuQos q;
+  Sm8750CpuQos q;
 
   // First command acquires latency hold; second concurrent command takes lockless fast path.
-  ufsCpuQosBegin (port, q);
-  assert (port.holdCalls == 1 && port.lastLimit == kUfsCpuQosLimitUs && port.activeHandle >= 0);
+  sm8750CpuQosBegin (port, q);
+  assert (port.holdCalls == 1 && port.lastLimit == kSm8750CpuQosLimitUs && port.activeHandle >= 0);
   const unsigned locksAfterFirst = port.lockCalls;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 1 && port.lockCalls == locksAfterFirst);
 
   // First command completes while second is still in flight -> no linger timer armed yet.
   port.nowUs += 50;
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
   assert (port.armCalls == 0 && port.activeHandle >= 0);
 
   // Last command completes -> arms one-shot 10 ms linger timer.
   port.nowUs += 50;
-  ufsCpuQosEnd (port, q);
-  assert (port.armCalls == 1 && port.lastDelayUs == kUfsCpuQosLingerUs && port.activeHandle >= 0);
+  sm8750CpuQosEnd (port, q);
+  assert (port.armCalls == 1 && port.lastDelayUs == kSm8750CpuQosLingerUs && port.activeHandle >= 0);
 
   // New command runs within linger window -> fast path, no re-hold; early timer firing re-arms remaining window.
   port.nowUs += 4000;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   port.nowUs += 100;
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
   assert (port.holdCalls == 1 && port.armCalls == 1);
   port.nowUs += 2000; // only 2 ms idle since lastIdle, need 8 ms more
-  ufsCpuQosTimer (port, q);
+  sm8750CpuQosTimer (port, q);
   assert (port.releaseCalls == 0 && port.activeHandle >= 0);
-  assert (port.armCalls == 2 && port.lastDelayUs == kUfsCpuQosLingerUs - 2000);
+  assert (port.armCalls == 2 && port.lastDelayUs == kSm8750CpuQosLingerUs - 2000);
 
   // Timer fires after full linger idle -> releases hold and accounts heldTicks.
-  port.nowUs += kUfsCpuQosLingerUs;
-  ufsCpuQosTimer (port, q);
+  port.nowUs += kSm8750CpuQosLingerUs;
+  sm8750CpuQosTimer (port, q);
   assert (port.releaseCalls == 1 && port.activeHandle < 0 && q.heldTicks > 0);
 
   // Re-acquires on next burst, then quiesce immediately releases and suppresses holds during sleep.
   port.nowUs += 50000;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 2 && port.activeHandle >= 0);
-  ufsCpuQosEnd (port, q);
-  ufsCpuQosQuiesce (port, q);
+  sm8750CpuQosEnd (port, q);
+  sm8750CpuQosQuiesce (port, q);
   assert (port.releaseCalls == 2 && port.activeHandle < 0 && port.cancelCalls == 1);
 
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 2 && port.activeHandle < 0); // suppressed while quiesced
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
 
   // Resume re-enables holds.
-  ufsCpuQosResume (port, q);
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosResume (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 3 && port.activeHandle >= 0);
-  ufsCpuQosEnd (port, q);
-  ufsCpuQosQuiesce (port, q);
+  sm8750CpuQosEnd (port, q);
+  sm8750CpuQosQuiesce (port, q);
   assert (port.activeHandle < 0);
 }
 
