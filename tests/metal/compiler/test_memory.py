@@ -239,6 +239,23 @@ store i32 %v, ptr addrspace(1) %b
         with self.assertRaisesRegex(lab.Refused, 'constant table'):
             compile(source, '@table = internal addrspace(2) constant [2 x i32] [i32 5, i32 6]\n')
 
+    def test_to_what_only_a_condition_makes_readable(self):
+        """A reference promises its memory where the function is called, and not in front of the condition, where the GPU reads constants."""
+        compile("""%i = load i32, ptr addrspace(1) %b
+%some = icmp eq i32 %i, 7
+br i1 %some, label %call, label %done
+call:
+%v = call <4 x i32> @gain(ptr addrspace(2) null)
+store <4 x i32> %v, ptr addrspace(1) %b
+br label %done
+done:
+""", """define internal <4 x i32> @gain(ptr addrspace(2) align 16 dereferenceable(1024) %options) {
+%at = getelementptr <4 x i32>, ptr addrspace(2) %options, i64 32
+%v = load <4 x i32>, ptr addrspace(2) %at, align 16
+ret <4 x i32> %v
+}
+""")
+
     def test_in_a_constant_table(self):
         """Shapes that name their points, one of which names the next: reached with an index that only the GPU knows."""
         tables = '''%shape = type { i32, ptr addrspace(2), ptr addrspace(2) }

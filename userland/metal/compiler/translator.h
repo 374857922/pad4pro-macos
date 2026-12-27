@@ -220,6 +220,7 @@ private:
 
     unsigned rayQueries = 0, rayLevels = 0;            // of instances that one goes through
     std::unordered_map<const llvm::GlobalVariable *, nir_variable *> globals;
+    std::unordered_map<const nir_def *, uint64_t> readable;                // bytes from there on, whether or not the program gets to the load
     unsigned tableBytes = 16;                          // of the constant tables so far; none is at zero, the null pointer
     bool addressesInTables = false;
     std::unordered_map<const llvm::Type *, const glsl_type *> types;

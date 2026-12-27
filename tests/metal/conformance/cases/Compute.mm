@@ -98,6 +98,30 @@ kernel void run(device uint *out [[buffer(0)]], uint at [[thread_position_in_gri
     expectWords(@"sums", out, 3, ^uint32_t(uint32_t i) { return i == 0 ? 21 * 27 + 161 : i == 1 ? 161 : 0; });
 }
 
+// The memory of a reference is there where the function is called, which is no promise for threads that do not call it.
+CASE("compute.references-behind-a-condition") {
+    id<MTLComputePipelineState> state = kernel(@R"metal(
+struct Options { uint4 others[32], gain; };
+struct Arguments { constant Options *options; };
+__attribute__((noinline)) uint4 gained(constant Options &options, uint at) { return options.gain * at; }
+kernel void run(constant Arguments &arguments [[buffer(0)]], device uint4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    out[at] = arguments.options ? gained(*arguments.options, at) : uint4(at);
+}
+)metal");
+    std::vector<uint32_t> values(33 * 4, 1);
+    for (uint32_t i = 0; i < 4; i++) values[32 * 4 + i] = i + 2;
+    id<MTLBuffer> options = buffer(values), out = buffer(64 * 16);
+    for (bool present : {false, true}) {
+        id<MTLBuffer> arguments = buffer(std::vector<uint64_t>{present ? options.gpuAddress : 0});
+        dispatch(state, MTLSizeMake(64, 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+            [encoder setBuffer:arguments offset:0 atIndex:0];
+            [encoder setBuffer:out offset:0 atIndex:1];
+            [encoder useResource:options usage:MTLResourceUsageRead];
+        });
+        expectWords(present ? @"options" : @"none", out, 64 * 4, ^uint32_t(uint32_t i) { return i / 4 * (present ? i % 4 + 2 : 1); });
+    }
+}
+
 // Metal has no limit to them, while Vulkan's is 65535: a compiler that knows a position to be short multiplies its low half only.
 CASE("compute.many-threadgroups") {
     id<MTLComputePipelineState> state = kernel(@R"metal(

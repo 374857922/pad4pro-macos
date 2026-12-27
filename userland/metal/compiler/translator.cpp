@@ -99,7 +99,10 @@ Translation Translator::run() {
     std::vector<Value> arguments(entry.function->arg_size());
     for (auto &a : entry.function->args()) arguments[a.getArgNo()] = zero(a.getType());
     for (auto &input : entry.inputs)
-        if (!input.argument->use_empty()) arguments[input.argument->getArgNo()] = argument(input);
+        if (!input.argument->use_empty()) {
+            auto &value = arguments[input.argument->getArgNo()] = argument(input);
+            if (const uint64_t bytes = input.argument->getDereferenceableBytes()) readable[value.def] = bytes;
+        }
 
     for (auto *constructor : entry.constructors) call(*constructor, {});
     Value result = call(*entry.function, std::move(arguments));

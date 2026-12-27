@@ -194,6 +194,9 @@ nir_def *Translator::address(const llvm::GEPOperator &gep) {
             d = nir_build_deref_ptr_as_array(&b, nir_build_deref_cast(&b, &d->def, d->modes, g, it.getSequentialElementStride(layout)), index(it.getOperand()));
         } else d = nir_build_deref_array(&b, d, index(it.getOperand()));
     }
+    llvm::APInt offset(64, 0);
+    if (auto known = readable.find(def(base)); known != readable.end() && gep.accumulateConstantOffset(layout, offset) && offset.ule(known->second))
+        readable.emplace(&d->def, known->second - offset.getZExtValue());
     return &d->def;
 }
 
@@ -263,11 +266,8 @@ nir_variable *Translator::variableOf(const llvm::GlobalVariable *g) {
 
 unsigned Translator::access(const llvm::Value *p, uint64_t bytes) {
     if (p->getType()->getPointerAddressSpace() != Constant) return 0;
-    llvm::APInt offset(64, 0);
-    auto *base = p->stripAndAccumulateConstantOffsets(layout, offset, true);
-    auto *a = dyn_cast<llvm::Argument>(base);
-    const bool readable = a && !offset.isNegative() && offset.getZExtValue() + bytes <= a->getDereferenceableBytes();
-    return ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | (readable ? ACCESS_CAN_SPECULATE : 0);
+    auto known = readable.find(def(p));
+    return ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | (known != readable.end() && bytes <= known->second ? ACCESS_CAN_SPECULATE : 0);
 }
 
 Value Translator::load(nir_deref_instr *d, llvm::Type *t, unsigned access) {
