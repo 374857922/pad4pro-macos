@@ -211,7 +211,18 @@ void Draws::push(uint32_t offset, const auto &constants) {
 void Draws::writeArguments(BoundArguments &bound, const StageInterface &function, shader::Stage stage, const void *draw) {
     const shader::Arguments &arguments = function.arguments;
     const Units unit = bit(stage == shader::Stage::Vertex ? UnitVertex : UnitFragment);
-    bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, unit, written); });
+    bool reads = false, writes = false;                // what an ordered fragment wrote, and at all
+    bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) {
+        reads |= !written && _part.accesses[memory].writes & unit;
+        writes |= written;
+        use(memory, unit, written);
+    });
+    if (stage == shader::Stage::Fragment && _pipeline->_ordered) {
+        // Metal's fragments see what the ones they wait for wrote, whatever draw those are of. The GPU's order leaves the texture cache as
+        // it was, so a read of a texture may still find what it held before.
+        if (reads && _orderedWrites) barrier(MTLRenderStageFragment, MTLRenderStageFragment, false);
+        _orderedWrites |= writes;
+    }
     bound->forEachCopy(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
     push(shader::recordAddressOffset(stage), bound->write(upkeep, function, {.threadgroup = _tileMemory, .draw = draw}));
     bound.written();
@@ -520,6 +531,7 @@ void Draws::barrier(MTLRenderStages after, MTLRenderStages before, bool attachme
     before &= ~(stagesOfMeshes | MTLRenderStageTile);
     // Draws find their arguments and commands before their vertex functions run.
     if (before & MTLRenderStageVertex) _beforeArguments |= unitsOf(after);
+    if (after & before & MTLRenderStageFragment) _orderedWrites = false;
     Barrier barrier;
     barrier.add(unitsOf(after) | more, unitsOf(before) | more);
     // The client reads its attachments as textures now, at any place: naming the vertex functions as readers takes the pass out of tile

@@ -123,6 +123,7 @@ private:
     std::unique_ptr<MeshStages> _meshStages;           // for encoders that have mesh draws
     std::unique_ptr<KernelStage> _tileStage;           // and tile functions
     uint32_t _tileMemory[31] = {};                     // the offset of each index in the threadgroup memory of a tile
+    bool _orderedWrites = false;                       // by fragments of ordered pipelines, that no barrier has shown to others yet
     bool _meshesWait = false;                          // the next mesh draw, for the functions of the last
     bool _drawsBeforeMeshes = false;                   // that functions would have to wait for, which run before the whole pass
 };
