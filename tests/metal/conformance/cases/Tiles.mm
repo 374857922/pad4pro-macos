@@ -224,16 +224,6 @@ fragment float4 last(Part part [[imageblock_data(Surface)]]) { return float4(0, 
     expectPixels(orders, @"order", ^Color(int x, int y) { return {float(drawn(x, y).order + 1000000), 0, 0, 1}; });
 }
 
-// The same again with every pass in the memory for tiles, and with every pass in the images. Turnip looks at this variable; another driver
-// does twice what it did before.
-void again(const char *steps) {
-    for (const char *where : {"gmem", "sysmem"}) {
-        setenv("TU_DEBUG", where, 1);
-        Partner partner(steps);
-        expect(partner.channel.receive() == 1, @"with TU_DEBUG=%s", where);
-        partner.finish();
-    }
-}
 PARTNER(tradeAgain) {
     trade();
     channel.send(1);

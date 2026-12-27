@@ -294,6 +294,10 @@ void startThread(const char *name, std::function<void()> run) {
     return [[AdrenoDepthStencil alloc] initWithDevice:self descriptor:descriptor];
 }
 
+- (id<MTLRasterizationRateMap>)newRasterizationRateMapWithDescriptor:(MTLRasterizationRateMapDescriptor *)descriptor {
+    return [[AdrenoRateMap alloc] initWithDevice:self descriptor:descriptor];
+}
+
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)descriptor {
     return [[AdrenoQueue alloc] initWithDevice:self descriptor:descriptor];
 }

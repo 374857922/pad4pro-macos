@@ -36,6 +36,7 @@ OBJECTS = {
     'AdrenoHeap': ('_MTLHeap', 'MTLHeapSPI'),
     'AdrenoSampler': ('_MTLSamplerState', 'MTLSamplerStateSPI'),
     'AdrenoDepthStencil': ('_MTLDepthStencilState', 'MTLDepthStencilStateSPI'),
+    'AdrenoRateMap': ('_MTLRasterizationRateMap', 'MTLRasterizationRateMapSPI'),
     'AdrenoRenderPipeline': ('_MTLRenderPipelineState', 'MTLRenderPipelineStateSPI'),
     'AdrenoComputePipeline': ('_MTLComputePipelineState', 'MTLComputePipelineStateSPI'),
     'AdrenoFunctionHandle': ('_MTLFunctionHandle', 'MTLFunctionHandleSPI'),

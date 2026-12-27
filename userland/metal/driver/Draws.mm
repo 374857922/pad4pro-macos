@@ -284,9 +284,9 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
         // The fragment function is compiled for the textures that hold codes.
         AdrenoRenderPipeline *fitting = [_pipeline pipelineForCodedTextures:_fragment->coded(_pipeline->_fragment.arguments) in:_recording];
         if (!fitting) return false;
-        if (fitting->_pipeline != _bound) {
-            vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, fitting->_pipeline);
-            _bound = fitting->_pipeline;
+        if (const VkPipeline wanted = _pass.rates() ? [fitting pipelineForRates] : fitting->_pipeline; wanted != _bound) {
+            vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+            _bound = wanted;
         }
         shader::PassArguments pass = {};
         if (fitting->_fragment.arguments.readsPositions) pass.positions = _pass.samplePositions(_recording.device);

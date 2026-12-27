@@ -132,7 +132,6 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     });
     // The GPU hangs in the first draw with them.
     if (_depth.texture && _stencil.texture && _depth.texture->_format == VK_FORMAT_D16_UNORM) return @"Depth16Unorm with a stencil attachment";
-    if (descriptor.rasterizationRateMap) return @"a rasterization rate map";
 
     const bool attached = width != NSUIntegerMax;
     if (!attached && (!descriptor.renderTargetWidth || !descriptor.renderTargetHeight)) return @"neither attachments nor a size";
@@ -149,6 +148,7 @@ NSString *RenderPass::describe(MTLRenderPassDescriptor *descriptor) {
     if (positions && positions != _samples) return [NSString stringWithFormat:@"%lu positions for %u samples", positions, _samples];
     if (positions) [descriptor getSamplePositions:_positions count:positions];
     _hasPositions = positions;
+    _rateMap = (AdrenoRateMap *)descriptor.rasterizationRateMap;
     _visibility = (AdrenoBuffer *)descriptor.visibilityResultBuffer;
     _accumulates = descriptor.visibilityResultType == MTLVisibilityResultTypeAccumulate;
     return nil;
@@ -190,6 +190,11 @@ shader::SamplePositions RenderPass::samplePositions(id<MTLDevice> device) const 
     std::transform(_hasPositions ? _positions : usual, (_hasPositions ? _positions : usual) + _samples, packed.of,
                    [&](MTLSamplePosition one) { return sixteenths(one.x) | sixteenths(one.y) << 4; });
     return packed;
+}
+
+AdrenoTexture *RenderPass::rates() const {
+    const MTLSize screen = _rateMap.screenSize;
+    return _layers == 1 && _samples <= VK_SAMPLE_COUNT_4_BIT && _width <= screen.width && _height <= screen.height ? _rateMap->_rates : nil;
 }
 
 void RenderPass::setStoreAction(MTLStoreAction action, unsigned color) { _color[color].store = action; }
@@ -373,8 +378,16 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         for (uint32_t i = 0; i < _colors; i++) colors[i] = renderingInfo(_color[i], _layers);
         const VkRenderingAttachmentInfo depth = renderingInfo(_depth, _layers, picks(_depth) || picks(_stencil));
         const VkRenderingAttachmentInfo stencil = renderingInfo(_stencil, _layers, picks(_stencil));
+        const VkRenderingFragmentShadingRateAttachmentInfoKHR shading = {
+            .sType = VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR,
+            .imageView = rates() ? [rates() attachmentViewOfLevel:0 slice:0 layers:1] : VK_NULL_HANDLE,
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .shadingRateAttachmentTexelSize = {8, 8},
+        };
+        if (rates()) recording.upkeep.retain(rates());
         const VkRenderingInfo rendering = {
             .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+            .pNext = rates() ? &shading : nullptr,
             .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
             // What is not drawn to need not be loaded and stored again, if the pass does nothing else to it.
             .renderArea = partial && drawn.extent.width && drawn.extent.height ? inWholeBlocks(drawn, recording.device->_gpu)

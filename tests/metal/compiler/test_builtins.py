@@ -488,6 +488,16 @@ done:
                                     'declare float @air.fract.f32(float, ptr)')
         self.assertEqual([[0.75, 0.25], [2.0, -3.0]], [part, whole])
 
+    def test_coordinates_of_a_rate_map(self):
+        """AdrenoRateMap squeezes nothing, so the functions look at nothing of it."""
+        body = '\n'.join(f'%r{n} = call <2 x float> @air.map_{way}_coordinates.v2f32.p2i8.i32(<2 x float> %x0, ptr addrspace(2) null, i32 0)'
+                         for n, way in enumerate(('screen_to_physical', 'physical_to_screen')))
+        places = [(0.0, 0.0), (17.25, 3.5)]
+        got = self.evaluate(body, ['<2 x float>'], ['<2 x float>'] * 2, [places],
+                            '\n'.join(f'declare <2 x float> @air.map_{way}_coordinates.v2f32.p2i8.i32(<2 x float>, ptr addrspace(2), i32)'
+                                      for way in ('screen_to_physical', 'physical_to_screen')))
+        self.assertEqual([places, places], [[tuple(p) for p in column] for column in got])
+
     def test_barrier_of_opencl(self):
         """Its flags may be a variable, and a fence swaps the two of them."""
         got, = self.evaluate("""call void @air.wg.barrier(i32 %x0, i32 1)

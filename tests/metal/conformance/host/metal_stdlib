@@ -300,6 +300,13 @@ struct compute_command {
     void concurrent_dispatch_threads(uint3, uint3);
 };
 
+struct rasterization_rate_map_data;
+struct rasterization_rate_map_decoder {
+    explicit rasterization_rate_map_decoder(constant rasterization_rate_map_data &);
+    float2 map_screen_to_physical_coordinates(float2, uint = 0) const;
+    float2 map_physical_to_screen_coordinates(float2, uint = 0) const;
+};
+
 enum class topology { point, line, triangle };
 template <class V, class P, uint vertices, uint primitives, topology> struct mesh {
     void set_primitive_count(uint);

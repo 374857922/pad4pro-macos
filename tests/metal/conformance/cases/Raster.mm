@@ -469,3 +469,102 @@ CASE("raster.guard-band") {
         }
     }
 }
+
+// All of the quality on the left, a quarter of it on the right, and half from the top to the bottom.
+static void rate() {
+    constexpr int side = 256;
+    const float across[] = {1, 1, 0.25, 0.25}, down[] = {0.5, 0.5};
+    const MTLSize samples = MTLSizeMake(4, 2, 0);
+    MTLRasterizationRateLayerDescriptor *layer = [[MTLRasterizationRateLayerDescriptor alloc] initWithSampleCount:samples horizontal:across vertical:down];
+    id<MTLRasterizationRateMap> map = [device newRasterizationRateMapWithDescriptor:
+        [MTLRasterizationRateMapDescriptor rasterizationRateMapDescriptorWithScreenSize:MTLSizeMake(side, side, 0) layer:layer]];
+    require(map, @"no rate map");
+    const MTLSize physical = [map physicalSizeForLayer:0];
+    require(physical.width >= 160 && physical.width <= side && physical.height >= side / 2 && physical.height <= side,
+            @"%d pixels of these qualities are %lu by %lu", side, physical.width, physical.height);
+
+    std::vector<Float2> places;                            // on the screen
+    for (int y = 6; y < side; y += 20)
+        for (int x = 6; x < side; x += 20) places.push_back({float(x), float(y)});
+    id<MTLBuffer> screen = buffer(places), there = buffer(places.size() * sizeof(Float2)), back = buffer(places.size() * sizeof(Float2));
+    const MTLSizeAndAlign size = map.parameterBufferSizeAndAlign;
+    id<MTLBuffer> data = buffer(size.align + size.size);
+    [map copyParameterDataToBuffer:data offset:size.align];
+    id<MTLComputePipelineState> maps = kernel(@R"metal(
+kernel void run(constant rasterization_rate_map_data &data [[buffer(0)]], device const float2 *screen [[buffer(1)]],
+                device float2 *there [[buffer(2)]], device float2 *back [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    rasterization_rate_map_decoder map(data);
+    there[i] = map.map_screen_to_physical_coordinates(screen[i]);
+    back[i] = map.map_physical_to_screen_coordinates(there[i]);
+}
+)metal");
+    dispatch(maps, MTLSizeMake(places.size(), 1, 1), ^(id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:data offset:size.align atIndex:0];
+        [encoder setBuffer:screen offset:0 atIndex:1];
+        [encoder setBuffer:there offset:0 atIndex:2];
+        [encoder setBuffer:back offset:0 atIndex:3];
+    });
+
+    // The first draw leaves where on the screen each fragment is and counts them, the second adds one to each pixel, which it reads.
+    id<MTLLibrary> functions = library(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float2 screen;
+};
+vertex Out v(uint id [[vertex_id]]) {
+    float4 position = cover(id);
+    return {position, (position.xy * float2(1, -1) + 1) * 128};
+}
+fragment float4 f(Out in [[stage_in]], device atomic_uint *counts [[buffer(0)]]) {
+    if (in.screen.x < 80 || in.screen.x > 176) atomic_fetch_add_explicit(&counts[in.screen.x > 176], 1, memory_order_relaxed);
+    return float4(in.screen, 0, 1);
+}
+fragment float4 add(float4 color [[color(0)]]) { return color + float4(0, 0, 1, 0); }
+)metal");
+    MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+    id<MTLRenderPipelineState> state = pipeline(descriptor);
+    descriptor.fragmentFunction = function(functions, @"add");
+    id<MTLRenderPipelineState> adds = pipeline(descriptor);
+    id<MTLTexture> image = target(physical.width, physical.height);
+    id<MTLBuffer> counts = buffer(8);
+    MTLRenderPassDescriptor *pass = passTo(image);
+    pass.rasterizationRateMap = map;
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setViewport:{0, 0, side, side, 0, 1}];
+        [encoder setFragmentBuffer:counts offset:0 atIndex:0];
+        for (id<MTLRenderPipelineState> one : {state, adds}) {
+            [encoder setRenderPipelineState:one];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+    });
+
+    const std::vector<Color> drawn = colors(image);
+    for (size_t i = 0; i < places.size(); i++) {
+        const auto [x, y] = places[i];
+        const MTLCoordinate2D at = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(x, y) forLayer:0];
+        const MTLCoordinate2D again = [map mapPhysicalToScreenCoordinates:at forLayer:0];
+        const Float2 mapped = contents<Float2>(there)[i], unmapped = contents<Float2>(back)[i];
+        expect(at.x <= x && at.y <= y && fabsf(again.x - x) < 0.1f && fabsf(again.y - y) < 0.1f,
+               @"(%g, %g) is mapped to (%g, %g) and back to (%g, %g)", x, y, at.x, at.y, again.x, again.y);
+        expect(fabsf(mapped[0] - at.x) < 0.1f && fabsf(mapped[1] - at.y) < 0.1f && fabsf(unmapped[0] - x) < 0.1f && fabsf(unmapped[1] - y) < 0.1f,
+               @"in a kernel (%g, %g) is mapped to (%g, %g), not (%g, %g), and back to (%g, %g)", x, y, mapped[0], mapped[1], at.x, at.y, unmapped[0],
+               unmapped[1]);
+        const Color pixel = drawn[size_t(at.y) * physical.width + size_t(at.x)];
+        expect(fabsf(pixel[0] - x) <= 4 && fabsf(pixel[1] - y) <= 2 && pixel[2] == 1 && pixel[3] == 1, @"the pixel for (%g, %g) is %@", x, y,
+               text(pixel));
+    }
+    const uint32_t *fragments = contents<uint32_t>(counts), all = 80 * side;
+    expect(fragments[0] >= all / 2 && fragments[0] <= all, @"%u fragments for %u pixels of half the quality", fragments[0], all);
+    expect(fragments[1] >= all / 8 && fragments[1] <= all / 2, @"%u fragments for %u pixels of an eighth of the quality", fragments[1], all);
+}
+PARTNER(rateAgain) {
+    rate();
+    channel.send(1);
+}
+
+CASE("raster.rate-map", 60) {
+    expect([device supportsRasterizationRateMapWithLayerCount:1], @"supportsRasterizationRateMapWithLayerCount: is NO for one layer");
+    expect(![device supportsRasterizationRateMapWithLayerCount:0], @"supportsRasterizationRateMapWithLayerCount: is YES for none");
+    rate();
+    again("rateAgain");
+}

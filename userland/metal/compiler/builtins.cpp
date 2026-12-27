@@ -760,6 +760,9 @@ const std::unordered_map<std::string_view, Emit> &table() {
         {"agx2.f32matmad4x4", multiplyAccumulate4}, {"agx2.f16matmad4x4", multiplyAccumulate4},
         {"agx3.fgemm16x16x16", multiplyAccumulate16}, {"agx3.igemm", multiplyIntegers},
 
+        // rate maps, which squeeze nothing: AdrenoRateMap
+        {"map_screen_to_physical_coordinates", A(x[0])}, {"map_physical_to_screen_coordinates", A(x[0])},
+
         // tile functions, whose passes have one sample a pixel
         {"load.implicit_imageblock", loadImageblock}, {"store.implicit_imageblock", storeImageblock}, {"store.implicit_imageblock.mask", storeImageblock},
         {"imageblock_data", imageblockData}, {"get_imageblock_width", imageblockSize}, {"get_imageblock_height", imageblockSize},

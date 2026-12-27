@@ -59,6 +59,8 @@ id<MTLDepthStencilState> depthTest(MTLCompareFunction, bool writes);
 void finish(id<MTLCommandBuffer>);
 void submit(void (^)(id<MTLCommandBuffer>));
 void render(MTLRenderPassDescriptor *, void (^)(id<MTLRenderCommandEncoder>));
+// The same again, by a PARTNER that sends 1 at its end: with every pass in the memory for tiles, and with every pass in the images.
+void again(const char *part);
 void compute(void (^)(id<MTLComputeCommandEncoder>));
 void blit(void (^)(id<MTLBlitCommandEncoder>));
 // The kernel once for each of width x height x depth threads.

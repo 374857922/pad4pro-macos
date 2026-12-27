@@ -203,6 +203,11 @@ typedef struct {
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device depthStencilDescriptor:(MTLDepthStencilDescriptor *)descriptor;
 @end
 
+// A map that squeezes nothing.
+@interface _MTLRasterizationRateMap : NSObject <MTLRasterizationRateMap>
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRasterizationRateMapDescriptor *)descriptor;
+@end
+
 @interface _MTLFence : _MTLObjectWithLabel <MTLFence>
 @end
 

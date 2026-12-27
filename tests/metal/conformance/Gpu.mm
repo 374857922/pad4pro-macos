@@ -168,6 +168,16 @@ void render(MTLRenderPassDescriptor *pass, void (^record)(id<MTLRenderCommandEnc
     });
 }
 
+// Turnip looks at this variable; another driver does twice what it did before.
+void again(const char *part) {
+    for (const char *where : {"gmem", "sysmem"}) {
+        setenv("TU_DEBUG", where, 1);
+        Partner partner(part);
+        expect(partner.channel.receive() == 1, @"with TU_DEBUG=%s", where);
+        partner.finish();
+    }
+}
+
 void compute(void (^record)(id<MTLComputeCommandEncoder>)) {
     submit(^(id<MTLCommandBuffer> commands) {
         id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];

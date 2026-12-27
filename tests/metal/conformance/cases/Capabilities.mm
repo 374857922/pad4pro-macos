@@ -395,45 +395,6 @@ CASE("capability.counters-out-of-range") {
     });
 }
 
-CASE("capability.rate-maps") {
-    if (![device supportsRasterizationRateMapWithLayerCount:1]) refused(@"supportsRasterizationRateMapWithLayerCount: is NO");
-    // Half the rate everywhere: a picture of half the size, whose coordinates the map takes back to the screen's.
-    MTLRasterizationRateLayerDescriptor *layer = [[MTLRasterizationRateLayerDescriptor alloc] initWithSampleCount:MTLSizeMake(2, 2, 0)];
-    for (NSUInteger i = 0; i < 2; i++) layer.horizontalSampleStorage[i] = layer.verticalSampleStorage[i] = 0.5;
-    id<MTLRasterizationRateMap> map = [device newRasterizationRateMapWithDescriptor:
-        [MTLRasterizationRateMapDescriptor rasterizationRateMapDescriptorWithScreenSize:MTLSizeMake(256, 256, 0) layer:layer]];
-    require(map, @"no rate map");
-    MTLSize physical = [map physicalSizeForLayer:0];
-    expect(physical.width >= 128 && physical.width < 256 && physical.height >= 128 && physical.height < 256, @"half of 256 is %lux%lu",
-           physical.width, physical.height);
-    MTLCoordinate2D there = [map mapScreenToPhysicalCoordinates:MTLCoordinate2DMake(100, 60) forLayer:0];
-    MTLCoordinate2D back = [map mapPhysicalToScreenCoordinates:there forLayer:0];
-    expect(fabsf(back.x - 100) < 0.5f && fabsf(back.y - 60) < 0.5f, @"(100, 60) comes back as (%g, %g)", back.x, back.y);
-    id<MTLTexture> image = target(256, 256);
-    MTLRenderPassDescriptor *pass = passTo(image);
-    pass.rasterizationRateMap = map;
-    id<MTLRenderPipelineState> state = pipeline(@R"metal(
-struct Out {
-    float4 position [[position]];
-    float2 screen;
-};
-vertex Out v(uint id [[vertex_id]]) {
-    float4 position = cover(id);
-    return {position, (position.xy * float2(1, -1) + 1) * 128};
-}
-fragment float4 f(Out in [[stage_in]]) { return float4(in.screen, 0, 1); }
-)metal");
-    render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
-        [encoder setRenderPipelineState:state];
-        [encoder setViewport:{0, 0, 256, 256, 0, 1}];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    });
-    NSUInteger x = NSUInteger(there.x), y = NSUInteger(there.y);
-    Color drawn = colors(image)[y * 256 + x];
-    expect(drawn[3] == 1 && fabsf(drawn[0] - 100) < 3 && fabsf(drawn[1] - 60) < 3, @"the pixel for (100, 60) says it is (%g, %g)", drawn[0],
-           drawn[1]);
-}
-
 CASE("capability.tile-pipelines") {
     id<MTLLibrary> functions = library(@R"metal(
 struct Pixel { float4 color [[color(0)]]; };

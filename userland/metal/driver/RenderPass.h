@@ -4,6 +4,7 @@
 #pragma once
 #import "Buffer.h"
 #import "MeshDraws.h"
+#import "States.h"
 #import "Texture.h"
 
 #include <algorithm>
@@ -71,6 +72,7 @@ public:
     VkExtent2D tile() const { return _tile; }          // as its tile functions see it: the GPU's own are larger
     shader::SamplePositions samplePositions(id<MTLDevice> device) const;
     bool hasVisibilityBuffer() const { return _visibility != nil; }
+    AdrenoTexture *_Nullable rates() const;            // of its map's, if any, see AdrenoRateMap
 
 private:
     template <typename Visit> void forEachAttachment(Visit visit) {
@@ -91,6 +93,7 @@ private:
     VkSampleCountFlagBits _samples = VK_SAMPLE_COUNT_1_BIT;
     MTLSamplePosition _positions[8];                   // of the samples in a pixel, when the client chose them
     bool _hasPositions = false;
+    AdrenoRateMap *_Nullable _rateMap = nil;
     AdrenoBuffer *_Nullable _visibility = nil;
     bool _accumulates = false;                         // adds its visibility results to those in the buffer
 };

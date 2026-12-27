@@ -81,7 +81,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 - (BOOL)supportsSampleCount:(NSUInteger)count { return [self supportsTextureSampleCount:count]; }
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1 || count == 2; }
 - (BOOL)supportsVertexAmplification { return YES; }
-- (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)count { return NO; }
+- (NSUInteger)maxRasterizationRateLayerCount { return 1; }
 // Between draws, dispatches or copies the GPU would have to wait for each before the next.
 - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)point { return point == MTLCounterSamplingPointAtStageBoundary; }
 - (NSArray<id<MTLCounterSet>> *)counterSets { return counterSets(); }

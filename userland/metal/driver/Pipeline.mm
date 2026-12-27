@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <math.h>
+#include <mutex>
 
 namespace {
 
@@ -233,6 +234,9 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     PipelineVariants<AdrenoRenderPipeline *> _coded;
     adreno::Allocation _chosen;                        // with _forCommands
     std::atomic<bool> _known;                          // to shaders, by its ID
+    shader::CompiledStage _vertexCode;
+    VkPipeline _rated;                                 // see pipelineForRates, once one asked for it
+    std::once_flag _ratedOnce;
 }
 
 - (instancetype)initWithDevice:(AdrenoDevice *)device
@@ -265,10 +269,12 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
             problem = [NSString stringWithFormat:@"attribute %u cannot be fetched from vertex format %lu", location,
                                                  descriptor.vertexDescriptor.attributes[location].format];
     });
+    _ordered = fragment && (fragment->_compiled.readsAttachments || fragment->_compiled.ordered);
+    _vertexCode = vertex->_compiled;
     if (descriptor.maxVertexAmplificationCount > 2) problem = @"vertices of more than two views are not supported";
     if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output)) ||
                      (object && !_objectStage.load(device->_gpu, object->_output)) ||
-                     ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr]))
+                     !(_pipeline = [self makePipelineWithVertex:_vertexCode rated:false])))
         problem = noMemory;
     if (!problem && meshed) {
         _mesh = kernelFunction(device->_gpu, _vertexStage, vertex->_compiled);
@@ -296,7 +302,6 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _factorStep = descriptor.tessellationFactorStepFunction;
     _scalesFactors = descriptor.tessellationFactorScaleEnabled;
     _mostFactor = float(descriptor.maxTessellationFactor);
-    _ordered = fragment && (fragment->_compiled.readsAttachments || fragment->_compiled.ordered);
     _imageblockBytes = fragment ? fragment->_compiled.imageblockBytes : 0;
     if (!self.refusalForCommands && ![self makeForCommands]) {
         if (error) *error = noMemory;
@@ -396,7 +401,8 @@ uint32_t disputedStrides(AdrenoDevice *device) {
     return own & open;
 }
 
-- (bool)makePipelineWithVertex:(const shader::CompiledStage &)vertex fragment:(const shader::CompiledStage *)fragment {
+// Null without memory for it.
+- (VkPipeline)makePipelineWithVertex:(const shader::CompiledStage &)vertex rated:(bool)rated {
     MTLRenderPipelineDescriptor *descriptor = _descriptor;
     _tessellation = vertex.key.tessellation;
 
@@ -411,7 +417,7 @@ uint32_t disputedStrides(AdrenoDevice *device) {
         links[stageCount] = _vertexStage.link(part);
         stages[stageCount] = stageInfo(links[stageCount], vertexParts[part - first]);
     }
-    if (fragment) {
+    if (_fragmentStage.parts()) {
         links[stageCount] = _fragmentStage.link(0);
         stages[stageCount] = stageInfo(links[stageCount], VK_SHADER_STAGE_FRAGMENT_BIT);
         stageCount++;
@@ -466,9 +472,8 @@ uint32_t disputedStrides(AdrenoDevice *device) {
     const VkPipelineColorBlendStateCreateInfo blendInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         // Overlapping fragments take turns, which costs a flush each, so only where one reads what the last one wrote.
-        .flags = fragment && (fragment->readsAttachments || fragment->ordered)
-                     ? VkPipelineColorBlendStateCreateFlags(VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT)
-                     : 0,
+        .flags = _ordered ? VkPipelineColorBlendStateCreateFlags(VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT)
+                          : 0,
         .logicOpEnable = descriptor.logicOperationEnabled,
         .logicOp = logicOp(descriptor.logicOperation),
         .attachmentCount = colors,
@@ -487,10 +492,17 @@ uint32_t disputedStrides(AdrenoDevice *device) {
         .depthAttachmentFormat = depth.aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? depth.format : VK_FORMAT_UNDEFINED,
         .stencilAttachmentFormat = stencil.aspects & VK_IMAGE_ASPECT_STENCIL_BIT ? stencil.format : VK_FORMAT_UNDEFINED,
     };
+    const VkPipelineFragmentShadingRateStateCreateInfoKHR rate = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR,
+        .pNext = &rendering,
+        .fragmentSize = {1, 1},
+        .combinerOps = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR},
+    };
     const VkGraphicsPipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .pNext = &rendering,
-        .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
+        .pNext = rated ? static_cast<const void *>(&rate) : &rendering,
+        .flags = VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT |
+                 (rated ? VkPipelineCreateFlags(VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR) : 0),
         .stageCount = stageCount,
         .pStages = stages,
         .pVertexInputState = &inputState,
@@ -504,12 +516,23 @@ uint32_t disputedStrides(AdrenoDevice *device) {
         .pDynamicState = &dynamic,
         .layout = _device->_gpu->layout,
     };
-    return vkCreateGraphicsPipelines(_device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &_pipeline) == VK_SUCCESS;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    vkCreateGraphicsPipelines(_device->_gpu->handle, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    return pipeline;
+}
+
+// Fragments that take turns, or that read or write what is kept for their own pixel, stay as large as a pixel. So do all others without
+// memory for the pipeline.
+- (VkPipeline)pipelineForRates {
+    std::call_once(_ratedOnce, [&] {
+        if (!_ordered) _rated = [self makePipelineWithVertex:_vertexCode rated:true];
+    });
+    return _rated ?: _pipeline;
 }
 
 - (void)dealloc {
     if (_forCommands) adreno::free(_device->_gpu, _chosen);
-    for (VkPipeline pipeline : {_pipeline, _object.pipeline, _mesh.pipeline, _tile.pipeline})
+    for (VkPipeline pipeline : {_pipeline, _rated, _object.pipeline, _mesh.pipeline, _tile.pipeline})
         if (pipeline) vkDestroyPipeline(_device->_gpu->handle, pipeline, nullptr);
 }
 

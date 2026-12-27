@@ -70,6 +70,7 @@ struct KernelFunction {
                                    tile:(AdrenoFunctionVariant *)tile
                                   error:(NSString *_Nullable *_Nullable)error;
 - (nullable AdrenoRenderPipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
+- (VkPipeline)pipelineForRates;                        // the same for a pass with a rate map
 - (nullable NSString *)refusalForCommands;             // why commands cannot bring it
 - (uint64_t)addressForCommands;                        // of _forCommands, or zero
 @end
