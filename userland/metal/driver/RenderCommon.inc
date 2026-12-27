@@ -20,7 +20,8 @@
 - (void)setStencilReferenceValue:(uint32_t)value { _draws->setStencilReferences(value, value); }
 - (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back { _draws->setStencilReferences(front, back); }
 - (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)mappings {
-    if (count != 1 || (mappings && (mappings->viewportArrayIndexOffset || mappings->renderTargetArrayIndexOffset))) [self refuse:_cmd];
+    if (count < 1 || count > 2) return [self refuse:_cmd];
+    _draws->setViews(count, mappings);
 }
 - (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value {
     if (value > 1) [self refuse:_cmd];

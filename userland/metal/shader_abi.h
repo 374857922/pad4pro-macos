@@ -51,7 +51,7 @@ constexpr unsigned primitiveNumberVarying = 29;
 struct CompileKey {                                    // and after it the files of dynamic libraries, a uint32_t with its size before each
     Stage stage;
     uint8_t samples : 4;           // fragment, and a compute function that is a tile function: the raster sample count
-    uint8_t amplification : 2;     // vertex, fragment: the most views one vertex may go to
+    uint8_t amplification : 2;     // vertex, fragment: the most views one vertex may go to, see viewPlace
     uint8_t meshed : 1;            // fragment: of what a mesh function makes; mesh: of what an object function launches
     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
     uint8_t takesCommands : 1;     // indirect command buffers may use the pipeline
@@ -187,13 +187,18 @@ constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a 
 
 // Push constants: one record address per stage, so a graphics pipeline's stages never share one. The functions of a pipeline that takes
 // commands have more: the addresses of their tables of buffers and of a kernel's CommandGrid, what to add to the first vertex and instance
-// they are told, and the PatchConstants.
+// they are told, and the PatchConstants. So do those of an amplifying pipeline, which has no patches, see viewPlace.
 constexpr uint32_t recordAddressOffset(Stage stage) { return stage == Stage::Fragment ? 8 : 0; }
 constexpr uint32_t bufferTableOffset(Stage stage) { return stage == Stage::Vertex ? 24 : 16; }
 constexpr uint32_t commandGridOffset = 8, baseVertexOffset = 32, baseInstanceOffset = 36, patchOffset = 40;
 constexpr uint32_t meshDrawOffset = 8;                 // object, mesh: the address of the MeshDraw
 constexpr uint32_t mostPushConstantBytes = patchOffset + sizeof(PatchConstants);
-constexpr uint32_t pushConstantBytes(bool takesCommands) { return takesCommands ? mostPushConstantBytes : 16; }
+constexpr uint32_t pushConstantBytes(bool all) { return all ? mostPushConstantBytes : 16; }
+
+// Amplified vertices are of two views, for each of which the vertex function runs. Behind the record of a pipeline that has them stands where
+// they go, from what the function says on: 11 bits for the layer and 4 for the viewport. The last bit is there if the view is.
+constexpr uint32_t viewsOffset = patchOffset;
+constexpr uint32_t viewPlace(unsigned view, uint32_t layer, uint32_t viewport) { return (1u << 15 | viewport << 11 | layer) << 16 * view; }
 
 // One heap of 64-byte descriptors holds every texture and sampler of the process, and the lower half of an MTLResourceID is a slot. A
 // texture is a slot to sample or read, and one to write each of the levels it was made to be written at. Those show a cube as an array of

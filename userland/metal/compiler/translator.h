@@ -194,6 +194,7 @@ private:
     nir_def *boundMemory(unsigned index);
     void readCommandGrids();
     void placeTiles();                                 // imageblock.cpp
+    void placeView();
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);
     nir_variable *inputVariable(unsigned location, bool isFloat, unsigned components, const Item *);

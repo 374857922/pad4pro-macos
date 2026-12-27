@@ -265,7 +265,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
             problem = [NSString stringWithFormat:@"attribute %u cannot be fetched from vertex format %lu", location,
                                                  descriptor.vertexDescriptor.attributes[location].format];
     });
-    if (!problem && descriptor.maxVertexAmplificationCount > 1) problem = @"vertex amplification is not supported";
+    if (descriptor.maxVertexAmplificationCount > 2) problem = @"vertices of more than two views are not supported";
     if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output)) ||
                      (object && !_objectStage.load(device->_gpu, object->_output)) ||
                      ![self makePipelineWithVertex:vertex->_compiled fragment:fragment ? &fragment->_compiled : nullptr]))
@@ -292,6 +292,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
         if (writes || compiled.readsAttachments >> i & 1) _usedColors |= 1 << i;
     }
     _takesCommands = vertex->_compiled.key.takesCommands;
+    _amplifies = descriptor.maxVertexAmplificationCount > 1;
     _factorStep = descriptor.tessellationFactorStepFunction;
     _scalesFactors = descriptor.tessellationFactorScaleEnabled;
     _mostFactor = float(descriptor.maxTessellationFactor);
@@ -336,6 +337,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     if (_tessellation.vertices) return @"of patches";
     if (takesTextures(_vertex.arguments) || takesTextures(_fragment.arguments)) return @"with textures or samplers outside argument buffers";
     if (_mapsColors) return @"whose colours the encoder maps";
+    if (_amplifies) return @"that amplifies vertices";
     if (_ordered) return @"whose fragments wait for others or read the attachments";
     if (_fragment.arguments.readsPositions) return @"whose fragments ask for the sample positions of the pass";
     return _descriptor.rasterizationEnabled ? nil : @"without rasterization";

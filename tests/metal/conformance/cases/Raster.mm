@@ -249,6 +249,113 @@ fragment float4 f(Out in [[stage_in]]) { return float4(in.view, in.layer, in.sha
     }
 }
 
+CASE("raster.amplified-views") {
+    // Where two views go, with a position of their own each: past the first 100 columns the second. An instance fills half the height.
+    if (![device supportsVertexAmplificationCount:2]) refused(@"supportsVertexAmplificationCount:2 is NO");
+    id<MTLLibrary> functions = library(@R"metal(
+struct Out {
+    float4 position [[position]];
+    float3 told [[flat]];
+};
+struct Placed {
+    float4 position [[position]];
+    float3 told [[flat]];
+    uint layer [[render_target_array_index]];
+};
+float4 corner(uint id, uint instance, uint view) {
+    return place(float2(id & 1 ? 600 : view * 100, (instance + (id >> 1)) * 400), float2(600, 800));
+}
+vertex Out v(uint id [[vertex_id]], uint instance [[instance_id]], ushort view [[amplification_id]], ushort views [[amplification_count]]) {
+    return {corner(id, instance, view), float3(view, views, instance)};
+}
+vertex Placed placed(uint id [[vertex_id]], uint instance [[instance_id]], ushort view [[amplification_id]],
+                     ushort views [[amplification_count]], constant uint &layer [[buffer(0)]]) {
+    return {corner(id, instance, view), float3(view, views, instance), layer};
+}
+fragment float4 f(Out in [[stage_in]], ushort view [[amplification_id]]) { return float4(in.told, view); }
+)metal");
+    static constexpr MTLVertexAmplificationViewMapping apart[] = {{0, 0}, {1, 1}}, beside[] = {{0, 1}, {1, 1}}, crossed[] = {{1, 1}, {0, 0}};
+    const struct {
+        NSString *name;
+        NSUInteger count;
+        const MTLVertexAmplificationViewMapping *mappings;
+        uint32_t base;                                     // the layer that the vertex function says
+        int layer[2], viewport[2];                         // where each view ends up
+    } ways[] = {
+        {@"a layer and a viewport for each", 2, apart, 0, {0, 1}, {0, 1}},
+        {@"in the second layer", 2, beside, 0, {1, 1}, {0, 1}},
+        {@"crossed", 2, crossed, 0, {1, 0}, {1, 0}},
+        {@"one layer further", 2, apart, 1, {1, 2}, {0, 1}},
+        {@"one of the two", 1, crossed, 0, {1}, {1}},
+        {@"one, by default", 0, nullptr, 0, {0}, {0}},
+    };
+    auto drawing = [&](NSString *vertex) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.vertexFunction = function(functions, vertex);
+        descriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+        descriptor.maxVertexAmplificationCount = 2;
+        return pipeline(descriptor);
+    };
+    id<MTLRenderPipelineState> plain = drawing(@"v"), placed = drawing(@"placed");
+    id<MTLBuffer> arguments = buffer(std::vector<uint32_t>{4, 2, 0, 0});
+    MTLTextureDescriptor *layered = textureDescriptor(MTLPixelFormatRGBA32Float, 1200, 800);     // more than one part of it for a tiling GPU
+    layered.textureType = MTLTextureType2DArray;
+    layered.arrayLength = 3;
+    id<MTLTexture> image = texture(layered);
+    for (const auto &way : ways) {
+        MTLRenderPassDescriptor *pass = passTo(image, MTLClearColorMake(-1, -1, -1, -1));
+        pass.renderTargetArrayLength = 3;
+        render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+            const MTLViewport viewports[] = {{0, 0, 600, 800, 0, 1}, {600, 0, 600, 800, 0, 1}};
+            [encoder setViewports:viewports count:2];
+            [encoder setRenderPipelineState:way.base ? placed : plain];
+            [encoder setVertexBytes:&way.base length:4 atIndex:0];
+            if (way.count) [encoder setVertexAmplificationCount:way.count viewMappings:way.mappings];
+            if (way.base) [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip indirectBuffer:arguments indirectBufferOffset:0];
+            else [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:2];
+        });
+        const int count = std::max<int>(int(way.count), 1);
+        for (int layer = 0; layer < 3; layer++)
+            expectPixels(colors(image, 0, NSUInteger(layer)), 1200, [NSString stringWithFormat:@"%@, %d", way.name, layer], ^Color(int x, int y) {
+                for (int view = 0; view < count; view++)
+                    if (way.layer[view] == layer && x / 600 == way.viewport[view] && x % 600 >= 100 * view)
+                        return {float(view), float(count), float(y / 400), float(view)};
+                return {-1, -1, -1, -1};
+            });
+    }
+}
+
+CASE("raster.amplified-patches-and-meshes") {
+    // It works or is refused, and that when the pipeline is made.
+    if (![device supportsVertexAmplificationCount:2]) refused(@"supportsVertexAmplificationCount:2 is NO");
+    id<MTLLibrary> functions = library(@R"metal(
+struct Vertex { float4 position [[position]]; };
+[[patch(quad, 4)]] vertex Vertex patch(float2 at [[position_in_patch]], ushort view [[amplification_id]]) { return {float4(at, view, 1)}; }
+[[mesh]] void meshes(mesh<Vertex, void, 3, 1, topology::triangle> out, ushort view [[amplification_id]]) {
+    out.set_primitive_count(1);
+    for (uint i = 0; i < 3; i++) {
+        out.set_vertex(i, {cover(i, view)});
+        out.set_index(i, i);
+    }
+}
+fragment float4 f() { return 1; }
+)metal");
+    NSError *error;
+    MTLRenderPipelineDescriptor *patches = renderDescriptor(functions);
+    patches.vertexFunction = function(functions, @"patch");
+    patches.maxVertexAmplificationCount = 2;
+    if (![device newRenderPipelineStateWithDescriptor:patches error:&error])
+        expect(error.localizedDescription.length, @"patches are refused without a reason");
+    error = nil;
+    MTLMeshRenderPipelineDescriptor *meshes = [MTLMeshRenderPipelineDescriptor new];
+    meshes.meshFunction = function(functions, @"meshes");
+    meshes.fragmentFunction = function(functions, @"f");
+    meshes.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    meshes.maxVertexAmplificationCount = 2;
+    if (![device newRenderPipelineStateWithMeshDescriptor:meshes options:MTLPipelineOptionNone reflection:nil error:&error])
+        expect(error.localizedDescription.length, @"meshes are refused without a reason");
+}
+
 CASE("raster.clip-distances") {
     id<MTLRenderPipelineState> state = pipeline(@R"metal(
 struct Out {

@@ -321,6 +321,27 @@ ret { <4 x float>, <4 x float> } %r1''', [('<4 x float> %a', '!"air.render_targe
             self.assertAlmostEqual(got, wanted, 6)
 
 
+class Amplification(unittest.TestCase):
+    """What the GPU does with two views is for the tests on a device."""
+    def test_a_fragment_that_reads_its_view_and_an_attachment_is_refused(self):
+        view, color = ('i32 %view', '!"air.amplification_id"'), ('<4 x float> %a', '!"air.render_target", i32 0')
+        for inputs, refused in (([view], False), ([color], False), ([view, color], True)):
+            returned = '%a' if color in inputs else 'zeroinitializer'
+            body = f'%x = uitofp i32 %view to float\n%r = insertelement <4 x float> {returned}, float %x, i32 0\nret <4 x float> %r' if view in inputs else f'ret <4 x float> {returned}'
+            source = air.assemble(fragment(body, inputs))
+            lab.compile(source, lab.FRAGMENT)
+            if not refused:
+                lab.compile(source, lab.FRAGMENT, amplification=2)
+                continue
+            with self.assertRaisesRegex(lab.Refused, 'amplification_id'):
+                lab.compile(source, lab.FRAGMENT, amplification=2)
+
+    def test_patches_are_refused(self):
+        lab.compile(air.assemble(corners()), lab.VERTEX, amplification=2)
+        with self.assertRaisesRegex(lab.Refused, 'patches'):
+            lab.compile(air.assemble(corners()), lab.VERTEX, amplification=2, tessellation=(3, 0, 0, 0))
+
+
 class Textures(unittest.TestCase):
     def test_a_gather_compares_each_texel(self):
         heap = lab.Heap()

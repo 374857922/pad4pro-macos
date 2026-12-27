@@ -187,6 +187,15 @@ void Draws::setColorMap(MTLLogicalToPhysicalColorAttachmentMap *map) {
     _colorMapChanged = true;
 }
 
+void Draws::setViews(NSUInteger count, const MTLVertexAmplificationViewMapping *mappings) {
+    _views = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const MTLVertexAmplificationViewMapping place = mappings ? mappings[i] : MTLVertexAmplificationViewMapping{};
+        _views |= shader::viewPlace(i, place.renderTargetArrayIndexOffset, place.viewportArrayIndexOffset);
+    }
+    _viewsChanged = true;
+}
+
 // ---- draws
 
 void Draws::use(AdrenoMemory *__unsafe_unretained memory, Units units, bool written) {
@@ -309,6 +318,8 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
         bindVertexBuffers(_pipeline->_vertexBuffers);
         writeArguments(_vertex, _pipeline->_vertex, shader::Stage::Vertex, tessellated ? &factors : nullptr);
     }
+    if (_pipeline->_amplifies && std::exchange(_viewsChanged, false))
+        vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::viewsOffset, sizeof _views, &_views);
     if (_pipelineChanged || _colorMapChanged) placeColors();
     _pipelineChanged = _colorMapChanged = false;
     if (topology.vulkan != _topology) {

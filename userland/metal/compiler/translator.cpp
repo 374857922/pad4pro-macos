@@ -81,8 +81,8 @@ Translator::Translator(const EntryPoint &entry, const llvm::Module &module, cons
     impl->structured = false;
     b = nir_builder_at(nir_after_impl(impl));
     stage.key = key;
+    if (key.amplification > 1 && (evaluation || entry.stage == shader::Stage::Mesh)) throw Refusal("Vertex amplification of patches and meshes is not supported");
     if (evaluation) {
-        if (key.amplification > 1) throw Refusal("Vertex amplification of patches is not supported");
         static constexpr gl_tess_spacing spacings[] = {TESS_SPACING_EQUAL, TESS_SPACING_EQUAL, TESS_SPACING_FRACTIONAL_ODD, TESS_SPACING_FRACTIONAL_EVEN};
         shader->info.tess._primitive_mode = key.tessellation.vertices == 3 ? TESS_PRIMITIVE_TRIANGLES : TESS_PRIMITIVE_QUADS;
         shader->info.tess.spacing = spacings[key.tessellation.partition & 3];
@@ -111,6 +111,7 @@ Translation Translator::run() {
     for (unsigned i = 0; i < entry.outputs.size(); ++i)
         if (auto &item = entry.outputs[i]) output(*item, aggregate ? result.members.at(i) : result, aggregate ? memberType(entry.function->getReturnType(), i) : entry.function->getReturnType());
     if (entry.stage == shader::Stage::Vertex && asksVertices()) numberVertex();
+    if (entry.stage == shader::Stage::Vertex && key.amplification > 1) placeView();
     if (isMesh) endMesh();
     nir_goto(&b, impl->end_block);
     finish();
@@ -570,6 +571,9 @@ void Translator::finish() {
         if (i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_image_deref_input_attachment_load)
             stage.readsAttachments |= 1u << nir_intrinsic_base(nir_instr_as_intrinsic(i));
     nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
+    // Turnip takes the view for the layer of what a fragment reads, which here is any other.
+    if (entry.stage == shader::Stage::Fragment && stage.readsAttachments && BITSET_TEST(info.system_values_read, SYSTEM_VALUE_VIEW_INDEX))
+        throw Refusal("A fragment function that reads both [[amplification_id]] and colour attachments is not supported");
 }
 
 }  // namespace compiler

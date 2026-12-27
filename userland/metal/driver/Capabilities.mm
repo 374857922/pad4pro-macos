@@ -46,7 +46,7 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
         .maxTessellationFactor = 64,
         .maxIndirectBuffers = 500000, .maxIndirectTextures = 500000, .maxIndirectSamplers = 500000, .maxIndirectSamplersPerDevice = 2048,
         .maxFenceInstances = 32768, .maxViewportCount = 16, .maxCustomSamplePositions = 8,
-        .maxVertexAmplificationFactor = 1, .maxVertexAmplificationCount = 1,
+        .maxVertexAmplificationFactor = 2, .maxVertexAmplificationCount = 2,
         .maxTextureBufferWidth = 1 << 27, .maxComputeAttributes = 31,
         .maxAccelerationStructureLevels = 32, .maxConstantBufferArguments = 31,
         .maxBufferLength = gpu->limits.maxBufferBytes,
@@ -79,8 +79,8 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
 
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4 || count == 8; }
 - (BOOL)supportsSampleCount:(NSUInteger)count { return [self supportsTextureSampleCount:count]; }
-- (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
-- (BOOL)supportsVertexAmplification { return NO; }
+- (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1 || count == 2; }
+- (BOOL)supportsVertexAmplification { return YES; }
 - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)count { return NO; }
 // Between draws, dispatches or copies the GPU would have to wait for each before the next.
 - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)point { return point == MTLCounterSamplingPointAtStageBoundary; }

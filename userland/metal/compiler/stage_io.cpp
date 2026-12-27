@@ -364,7 +364,7 @@ nir_def *Translator::systemValue(llvm::StringRef kind) {
     if (is("threads_per_quadgroup")) return nir_imm_int(&b, 4);
     if (is("thread_index_in_quadgroup")) return nir_iand_imm(&b, nir_load_subgroup_invocation(&b), 3);
     if (is("amplification_id")) return key.amplification > 1 ? nir_load_view_index(&b) : nir_imm_int(&b, 0);
-    if (is("amplification_count")) return nir_imm_int(&b, std::max<unsigned>(key.amplification, 1));
+    if (is("amplification_count")) return key.amplification > 1 ? nir_iadd_imm(&b, nir_ushr_imm(&b, pushConstant(&b, shader::viewsOffset, 1), 31), 1) : nir_imm_int(&b, 1);
     if (entry.stage == shader::Stage::Vertex && key.tessellation.vertices) {
         if (is("position_in_patch")) return nir_trim_vector(&b, nir_load_tess_coord(&b), key.tessellation.vertices == 3 ? 3 : 2);
         if (is("patch_id")) return patchInput(0);
@@ -600,6 +600,19 @@ void Translator::outputVariable(unsigned location, glsl_base_type base, nir_def 
     v->data.location = location;
     v->data.index = index;
     nir_store_var(&b, v, x, nir_component_mask(x->num_components));
+}
+
+// Adds the place of the view that this run of the function is for to the layer and the viewport it says. Nobody sees a view that is not there.
+void Translator::placeView() {
+    nir_def *place = nir_ushr(&b, pushConstant(&b, shader::viewsOffset, 1), nir_imul_imm(&b, nir_load_view_index(&b), 16));
+    auto change = [&](gl_varying_slot slot, llvm::function_ref<nir_def *(nir_def *)> changed) {
+        nir_variable *said = nir_find_variable_with_location(shader, nir_var_shader_out, slot);
+        if (said) nir_store_var(&b, said, changed(nir_load_var(&b, said)), nir_component_mask(glsl_get_vector_elements(said->type)));
+        else outputVariable(slot, GLSL_TYPE_INT, changed(nir_imm_int(&b, 0)));
+    };
+    change(VARYING_SLOT_LAYER, [&](nir_def *layer) { return nir_iadd(&b, layer, nir_iand_imm(&b, place, 0x7ff)); });
+    change(VARYING_SLOT_VIEWPORT, [&](nir_def *viewport) { return nir_iadd(&b, viewport, nir_iand_imm(&b, nir_ushr_imm(&b, place, 11), 15)); });
+    change(VARYING_SLOT_POS, [&](nir_def *position) { return nir_bcsel(&b, nir_test_mask(&b, place, 1u << 15), position, nir_imm_zero(&b, 4, 32)); });
 }
 
 void Translator::output(const Item &item, const Value &value, llvm::Type *t) {

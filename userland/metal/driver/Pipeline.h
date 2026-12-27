@@ -51,6 +51,7 @@ struct KernelFunction {
     float _mostFactor;
     uint8_t _usedColors;                               // the colour attachments its fragments or tiles read or may write
     bool _takesCommands;                               // from indirect command buffers
+    bool _amplifies;                                   // its vertices may be of two views, see shader::viewPlace
     bool _mapsColors;                                  // to attachments by the encoder's map
     bool _ordered;                                     // its fragments wait for those of the primitives before, or read what they wrote
     const shader::RenderPipeline *_Nullable _forCommands;               // how those of indirect command buffers bind it, unless refused

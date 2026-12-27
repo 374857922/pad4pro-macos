@@ -48,6 +48,7 @@
 0046-vulkan-bvh-Sort-the-leaves-by-radix.patch
 0047-tu-Let-packets-from-memory-set-the-strides-of-vertex.patch
 0048-tu-Update-acceleration-structures-in-place.patch
+0050-tu-Let-a-program-have-views-in-a-pass-that-has-none.patch
 0054-ir3-Keep-the-end-block-of-a-shader-that-never-ends.patch
 0055-ir3-Allocate-registers-for-loops-of-one-block.patch
 0056-ir3-Keep-only-live-names-for-each-block.patch

@@ -37,6 +37,7 @@ public:
     void setControlPointIndices(uint64_t address);
     void setVisibilityResult(MTLVisibilityResultMode mode, NSUInteger offset);
     void setColorMap(MTLLogicalToPhysicalColorAttachmentMap *_Nullable map);
+    void setViews(NSUInteger count, const MTLVertexAmplificationViewMapping *_Nullable mappings);
 
     // The tables that Metal 3 sets one by one, until others are set.
     StageArguments vertex, fragment;
@@ -109,6 +110,9 @@ private:
     EachColor _placed = alike;                         // the colour of the bound pipeline that each attachment is
     void placeColors();
     void placeColors(const EachColor &placed);
+
+    uint32_t _views = shader::viewPlace(0, 0, 0);
+    bool _viewsChanged = true;                         // since a pipeline was told
 
     VkQueryPool _queries = VK_NULL_HANDLE;
     uint32_t _queriesUsed = 0;
