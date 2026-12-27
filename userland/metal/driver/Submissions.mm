@@ -14,9 +14,12 @@ NSError *gpuIsGone() { return commandBufferError(MTLCommandBufferErrorDeviceRemo
 struct QueueTimeline {
     adreno::Device *gpu;
     adreno::Queue *queue;
+    adreno::Event *alarm;
     uint64_t completed() const { return adreno::completed(queue); }
     bool lost() const { return adreno::lost(gpu); }
     void wait(uint64_t value) const { adreno::wait(gpu, queue, value, UINT64_MAX); }
+    void sleep(uint64_t value) const { adreno::waitAny(gpu, queue, value, {alarm, 1}); }
+    void ring() const { adreno::signal(gpu, alarm, 1); }
 };
 
 struct Submitted {
@@ -73,13 +76,18 @@ Submissions::Submissions(std::unique_ptr<State> state) : _state(std::move(state)
 
 std::shared_ptr<Submissions> Submissions::make(AdrenoDevice *device) {
     adreno::Queue *queue = adreno::makeQueue(device->_gpu);
-    if (!queue) return nullptr;
-    const QueueTimeline timeline = {device->_gpu, queue};
+    adreno::Event *alarm = queue ? adreno::makeEvent(device->_gpu, 0) : nullptr;
+    if (!alarm) {
+        if (queue) adreno::freeQueue(device->_gpu, queue);
+        return nullptr;
+    }
+    const QueueTimeline timeline = {device->_gpu, queue, alarm};
     auto retirement = std::make_shared<QueueRetirement>(timeline);
     // Handlers run on this thread, or on one that waits for a command buffer.
     startThread("Metal completion", [retirement, timeline] {
         retirement->run();
         adreno::freeQueue(timeline.gpu, timeline.queue);
+        adreno::freeEvent(timeline.gpu, timeline.alarm);
     });
     std::shared_ptr<Submissions> made(new Submissions(std::make_unique<State>(State{device, queue, retirement, 0, [NSMutableSet set]})));
     [device add:made];
