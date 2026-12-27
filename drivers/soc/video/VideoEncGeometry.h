@@ -18,7 +18,6 @@ struct EncGeometry {
   // P010 only: 4096x2176 either way round, stock media_codecs_sun_vendor.xml c2.qti.hevc.encoder.hdr. Linux has no P010 encoder.
   static constexpr uint32_t kMaxSide10 = 4096, kMaxMbpf10 = 4096 * 2176 / 256;
   static constexpr unsigned kPipes = 4, kInputSlots = 4, kOutputSlots = 4;
-  static constexpr unsigned kNumRef = 1, kNumRecon = kNumRef + 1;
   static constexpr uint32_t kArpBytes = 204800; // Linux iris_vpu_buffer.h HFI_BUFFER_ARP_ENC
   static constexpr uint32_t kHdr10LutBytes = 8192; // SM8750 Iris VPU 3.5 HDR10_LUT_TBL_SIZE (2*1024*4) for HEVC Main10
 
@@ -38,7 +37,7 @@ struct EncGeometry {
   }
 
   bool configure(uint32_t w, uint32_t h, bool lowLatencyStage1 = false,
-                 bool constantQuality = false, bool isHevc = false, uint32_t depth = 8)
+                 bool constantQuality = false, bool isHevc = false, uint32_t depth = 8, uint32_t longTerm = 0)
   {
     *this = EncGeometry{};
     if (!supports(w, h, depth) || (depth != 8 && !(depth == 10 && isHevc))) return false;
@@ -73,11 +72,14 @@ struct EncGeometry {
     const uint64_t perPipe = align(binBase / 2, 256) + 64 * (((uint64_t(w) + 32) * (uint64_t(h) + 32)) >> 10) + 384;
     const uint64_t binBytes = align(align(perPipe, 256) * kPipes, 256) * totalStages + 512;
 
-    // COMV scratch buffer (Linux iris_vpu_buffer.c hfi_buffer_comv_enc, B-frames = 0).
+    // Reference pictures without B-frames and with at most two temporal layers (Linux hfi_buffer_get_recon_count).
+    const uint64_t refs = 1 + uint64_t(longTerm);
+
+    // COMV scratch buffer (Linux iris_vpu_buffer.c hfi_buffer_comv_enc): the references and the coded picture.
+    // The firmware refuses to start when it is too small.
     const uint64_t nl = ceil(w, lcu) * ceil(h, lcu);
     const uint64_t mbw = ceil(w, 16), mbh = ceil(h, 16);
-    const uint64_t mvBytes = isHevc ? align(16 * (nl * 4 + 32), 256) * kNumRecon
-                                    : align(48 * (nl + 32), 256) * kNumRecon;
+    const uint64_t mvBytes = align(isHevc ? 16 * (nl * 4 + 32) : 48 * (nl + 32), 256) * (refs + 1);
     const uint64_t rcComv = align(((mbw + 7) >> 3) * 32 * mbh, 256) * 6;
     const uint64_t comvBytes = mvBytes + rcComv;
 
@@ -125,7 +127,7 @@ struct EncGeometry {
       ? ref10Luma + ref10Chroma + 2 * ref10Meta
       : (align(h, 32) + align(h >> 1, 32)) * align(w, 128) +
         2 * align(align(ceil(w, 32), 64) * align(ceil(h, 8), 16), 4096);
-    const uint64_t dpbBytes = refPic * (kNumRef + 3) + 4096;
+    const uint64_t dpbBytes = refPic * (refs + 3) + 4096;
 
     if (rawBytes > UINT32_MAX || bsBytes > UINT32_MAX || binBytes > UINT32_MAX ||
         comvBytes > UINT32_MAX || nonComvBytes > UINT32_MAX || lineBytes > UINT32_MAX ||

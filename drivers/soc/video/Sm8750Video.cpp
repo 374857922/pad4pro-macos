@@ -1590,7 +1590,7 @@ static int prepareEncoder(uint32_t sid, const session::EncParams *params)
   if (!params) return -22;
   session::EncGeometry geom;
   if (!geom.configure(params->width, params->height, params->stage1,
-                      params->rateControl == 2 || params->rateControl == 3, params->hevc, params->bitDepth))
+                      params->rateControl == 2 || params->rateControl == 3, params->hevc, params->bitDepth, params->ltrCount))
     return -22;
   CoreHold hold;
   const int index = gSessions.index(sid);
@@ -1644,13 +1644,12 @@ extern "C" void sm8750_video_native_enc_abort_input(uint32_t sid, uint32_t index
   if (NativeEncOwner *o = encoder(sid)) o->tx.abortInput(index);
 }
 
-extern "C" int sm8750_video_native_enc_submit_input(uint32_t sid, uint32_t index, uint64_t token, bool forceKeyFrame,
-                                                   uint32_t dynamicBitrate, int32_t dynamicGop, uint32_t dynamicColorInfo)
+extern "C" int sm8750_video_native_enc_submit_input(uint32_t sid, uint32_t index, uint64_t token, const session::EncFrame *frame)
 {
   if (!gCoreLock) return -22;
   CoreHold hold;
   NativeEncOwner *o = encoder(sid);
-  return o ? o->tx.submitInput(index, token, forceKeyFrame, dynamicBitrate, dynamicGop, dynamicColorInfo) : -22;
+  return o ? o->tx.submitInput(index, token, *frame) : -22;
 }
 
 extern "C" int sm8750_video_native_enc_poll(uint32_t sid, native::EncOutput *out)
