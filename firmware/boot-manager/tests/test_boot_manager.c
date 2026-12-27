@@ -909,7 +909,7 @@ static void test_installed_os_inventory_and_filtering(void)
     assert(strcmp(filtered_ids[at.entry_index], "macos") == 0);
 }
 
-static unsigned decode_rle_count(const UINT8 *rle, size_t max_bytes, unsigned expected_pixels)
+static size_t check_rle(const UINT8 *rle, size_t max_bytes, unsigned expected_pixels)
 {
     unsigned pixels = 0U;
     size_t pos = 0U;
@@ -918,7 +918,8 @@ static unsigned decode_rle_count(const UINT8 *rle, size_t max_bytes, unsigned ex
         UINT8 b = rle[pos++];
         pixels += (unsigned)(b >> 2) + 1U;
     }
-    return pixels;
+    assert(pixels == expected_pixels);
+    return pos;
 }
 
 static void test_picker_layout_touch_and_assets(void)
@@ -994,25 +995,25 @@ static void test_picker_layout_touch_and_assets(void)
     assert(picker_confirm_zone(0U, 2U, 1) == PICKER_CFM_CANCEL);
 
     /* 4. Generated PickerAssets.h integrity: sorted glyphs, RLE counts, full glyph & BootHandoff coverage. */
+    size_t next = 0;
     for (unsigned i = 0U; i < 4U; ++i) {
-        size_t off = gPickerOsIconOff[i];
-        assert(off < sizeof(gPickerIconRle));
-        assert(decode_rle_count(&gPickerIconRle[off], sizeof(gPickerIconRle) - off,
-               PICKER_OS_ICON_PX * PICKER_OS_ICON_PX) == PICKER_OS_ICON_PX * PICKER_OS_ICON_PX);
+        assert(gPickerOsIconOff[i] == next);
+        assert(next < sizeof(gPickerIconRle));
+        next += check_rle(&gPickerIconRle[next], sizeof(gPickerIconRle) - next, PICKER_OS_ICON_PX * PICKER_OS_ICON_PX);
     }
     for (unsigned i = 0U; i < 4U; ++i) {
-        size_t off = gPickerUtilIconOff[i];
-        assert(off < sizeof(gPickerIconRle));
-        assert(decode_rle_count(&gPickerIconRle[off], sizeof(gPickerIconRle) - off,
-               PICKER_UT_ICON_PX * PICKER_UT_ICON_PX) == PICKER_UT_ICON_PX * PICKER_UT_ICON_PX);
+        assert(gPickerUtilIconOff[i] == next);
+        assert(next < sizeof(gPickerIconRle));
+        next += check_rle(&gPickerIconRle[next], sizeof(gPickerIconRle) - next, PICKER_UT_ICON_PX * PICKER_UT_ICON_PX);
     }
+    assert(next == sizeof(gPickerIconRle));
     for (unsigned i = 0U; i < PICKER_GLYPH_COUNT; ++i) {
         if (i > 0U) assert(gPickerGlyphs[i - 1U].Cp < gPickerGlyphs[i].Cp);
         unsigned expect = (unsigned)gPickerGlyphs[i].W * (unsigned)gPickerGlyphs[i].H;
         if (expect > 0U) {
             size_t off = gPickerGlyphs[i].Off;
             assert(off < sizeof(gPickerGlyphRle));
-            assert(decode_rle_count(&gPickerGlyphRle[off], sizeof(gPickerGlyphRle) - off, expect) == expect);
+            check_rle(&gPickerGlyphRle[off], sizeof(gPickerGlyphRle) - off, expect);
         }
     }
     /* Verify every codepoint in gPickerStr and gPickerNotices exists in gPickerGlyphs. */

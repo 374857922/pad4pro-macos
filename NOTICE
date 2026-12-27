@@ -13,6 +13,7 @@ Licences
   Code from Linux and VoodooInput  GPL-2.0-only
   Adreno 830 driver                MIT
   Boot picker bitmap font subset   OFL-1.1
+  Boot picker Android robot        CC-BY-3.0
   Bundled stock firmware           LicenseRef-OnePlus-C34-Stock and
                                    LicenseRef-LICENSE.qcom
   docs/images (photographs)        CC-BY-4.0
@@ -22,6 +23,11 @@ records provenance only and grants no rights.
 The macOS user interface and wallpaper shown on screen in the photographs
 and screenshots remain copyright Apple Inc. CC-BY-4.0 applies only to the
 photographs themselves.
+
+Boot picker
+  The Android robot is modified from work created and shared by Google
+  under the Creative Commons Attribution 3.0 License (LICENSES/CC-BY-3.0.txt).
+  The picker draws the robot with its own geometry and colours.
 
 Source only; build outputs must not be distributed
   This repository distributes source code and model-wide stock firmware.

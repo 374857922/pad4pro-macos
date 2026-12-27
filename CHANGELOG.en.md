@@ -30,6 +30,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **Downloads** go on from where they broke off. Third-party mirrors of GitHub can be allowed, and the fastest is chosen; by default only GitHub is used. Every file is checked against the checksum from GitHub.
 - **Fresh installation**: on some tablets it stopped halfway and Android could only start its recovery, because of a wrong entry in the partition table they come with; fixed (#1283). On some tablets the installation environment had a dark screen; fixed (#1282). After Retry without a network, going back no longer shows the confirmation twice, found by @matyle (#987).
 - **Installing again**: when the power goes during an installation over Ubuntu, the original boot images are still on the tablet, and Android can be restored afterwards.
+- **Boot menu**: macOS, Ubuntu and Android have redrawn icons, each in its own colour, and the selected card is blue, by @percyHu1997 (#885).
 - **When a new version does not start**, the tablet stays on the previous one, and the menu bar says so, until the next update. A partition you added yourself no longer stops an update.
 
 **Display, graphics and touch**
