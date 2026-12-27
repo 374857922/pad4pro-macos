@@ -4069,7 +4069,9 @@ bool NativeGopDisplay::createDisplayAttributes()
         // QuartzCore (AppleDisplay::update_display_limits) defaults IOMFBSupportsICC to true when absent;
         // neither NativeGopDisplay nor Sm8750Dpu implements IOMFB per-layer ICC LUT/matrix hooks yet.
         setProperty("IOMFBSupportsICC", kOSBooleanFalse);
-        char uuid[37] = "4E474F50-4449-5350-0000-000000008750";
+        char uuid[37];
+        static_assert(sizeof(uuid) == sizeof(sm8750dpu::kPanelUuid));
+        memcpy(uuid, sm8750dpu::kPanelUuid, sizeof(uuid));
         if (isExternal())
             gopexternal::uuid(fExternal, uuid);
         setProperty("IOMFBUUID", uuid);
