@@ -297,6 +297,7 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _scalesFactors = descriptor.tessellationFactorScaleEnabled;
     _mostFactor = float(descriptor.maxTessellationFactor);
     _ordered = fragment && (fragment->_compiled.readsAttachments || fragment->_compiled.ordered);
+    _imageblockBytes = fragment ? fragment->_compiled.imageblockBytes : 0;
     if (!self.refusalForCommands && ![self makeForCommands]) {
         if (error) *error = noMemory;
         return nil;
@@ -315,8 +316,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
     _origin = newOrigin();
     const shader::CompiledStage &compiled = tile->_compiled;
     NSString *problem = stageProblem(tile->_output, tileKey(descriptor));
-    if (!problem && compiled.arguments.threadgroupBuffers) problem = @"threadgroup memory that the encoder of a tile function sets is not supported";
     _usedColors = compiled.readsAttachments | compiled.writesAttachments;
+    _imageblockBytes = compiled.imageblockBytes;
     forEachBit(_usedColors, [&](unsigned i) {
         const MTLPixelFormat color = descriptor.colorAttachments[i].pixelFormat;
         const VkFormat format = format::info(color).format;
@@ -522,6 +523,16 @@ uint32_t disputedStrides(AdrenoDevice *device) {
 
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _tileDescriptor.maxTotalThreadsPerThreadgroup ?: _tile.mostThreads; }
 - (MTLSize)requiredThreadsPerTileThreadgroup { return _tile.requiredThreads; }
+- (NSUInteger)imageblockSampleLength {
+    NSUInteger bytes = _imageblockBytes;
+    for (unsigned i = 0; i < 8; i++)
+        bytes += format::info(_tileDescriptor ? _tileDescriptor.colorAttachments[i].pixelFormat : _descriptor.colorAttachments[i].pixelFormat).blockBytes;
+    return bytes;
+}
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)size {
+    const NSUInteger samples = _tileDescriptor ? _tileDescriptor.rasterSampleCount : _descriptor.rasterSampleCount;
+    return size.width * size.height * size.depth * std::max<NSUInteger>(samples, 1) * self.imageblockSampleLength;
+}
 - (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return _descriptor.maxTotalThreadsPerObjectThreadgroup ?: _object.mostThreads; }
 - (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return _descriptor.maxTotalThreadsPerMeshThreadgroup ?: _mesh.mostThreads; }
 - (NSUInteger)objectThreadExecutionWidth { return _object.executionWidth; }

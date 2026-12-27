@@ -571,6 +571,8 @@ void Translator::finish() {
         if (i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_image_deref_input_attachment_load)
             stage.readsAttachments |= 1u << nir_intrinsic_base(nir_instr_as_intrinsic(i));
     nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
+    if (stage.testsFirst && info.outputs_written & (BITFIELD64_BIT(FRAG_RESULT_DEPTH) | BITFIELD64_BIT(FRAG_RESULT_STENCIL)))
+        throw Refusal("A fragment function that returns both an imageblock with an explicit layout and its depth or stencil is not supported");
     // Turnip takes the view for the layer of what a fragment reads, which here is any other.
     if (entry.stage == shader::Stage::Fragment && stage.readsAttachments && BITSET_TEST(info.system_values_read, SYSTEM_VALUE_VIEW_INDEX))
         throw Refusal("A fragment function that reads both [[amplification_id]] and colour attachments is not supported");

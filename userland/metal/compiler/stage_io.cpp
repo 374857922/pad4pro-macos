@@ -104,16 +104,24 @@ static bool keepsPrivateResources(const llvm::Module &module) {
     return false;
 }
 
+static void refuseAliased(const Item &imageblock) {
+    for (auto *key : {"alias_implicit_imageblock", "alias_implicit_imageblock_color"})
+        if (imageblock.has(key)) throw Refusal("The imageblock " + imageblock.name() + ", which shares the memory of colour attachments, is not supported");
+}
+
 // Every index has to be known before the first argument is read, because each one's place depends on the others.
 void Translator::assignArguments() {
     privateResources = keepsPrivateResources(module);
     auto &a = stage.arguments;
     for (auto &input : entry.inputs) {
         if (input.kind() == "imageblock" && input.semantic() == "explicit") {        // which the calls do not name
-            if (isTile() || key.takesCommands) throw Refusal("The imageblock " + input.name() + ", which has an explicit layout, is not supported in render passes and commands");
+            const auto what = [&] { return "The imageblock " + input.name() + ", which has an explicit layout, is not supported "; };
+            if (key.takesCommands) throw Refusal(what() + "with indirect command buffers");
+            if (key.samples > 1) throw Refusal(what() + "in a pass with " + std::to_string(key.samples) + " samples a pixel");
             stage.imageblockBytes = input.value("imageblock_data_size").value_or(0);
-            a.threadgroupBuffers |= 1u << shader::imageblockMemory;
+            if (!isTile()) a.threadgroupBuffers |= 1u << shader::imageblockMemory;
         }
+        refuseAliased(input);
         if (input.argument->use_empty()) continue;
         if (input.kind() == "buffer_stride") a.strides |= 1u << input.location();
         if (!isResource(input.kind())) continue;
@@ -259,7 +267,10 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
         return {slot};
     }
     if (isSampler) return {nir_u2u64(&b, recordWords(offset, 1))};
-    if (t->getPointerAddressSpace() == Threadgroup) return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
+    if (t->getPointerAddressSpace() == Threadgroup) {
+        if (inPass()) return {tileMemory(recordWords(offset, 1))};
+        return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
+    }
     return {nir_pack_64_2x32(&b, bufferWords(offset, 2))};
 }
 
@@ -448,7 +459,7 @@ nir_def *Translator::shaderInput(unsigned location, llvm::Type *t, const Item *i
 
 nir_def *Translator::samplePosition(nir_def *sample) {
     stage.arguments.readsPositions = 1;
-    nir_def *all = recordWords(stage.arguments.drawOffset(), 2);
+    nir_def *all = recordWords(stage.arguments.drawOffset() + offsetof(shader::PassArguments, positions), 2);
     nir_def *word = nir_bcsel(&b, nir_ult_imm(&b, sample, 4), nir_channel(&b, all, 0), nir_channel(&b, all, 1));
     nir_def *one = nir_ushr(&b, word, nir_imul_imm(&b, nir_iand_imm(&b, sample, 3), 8));
     return nir_fmul_imm(&b, nir_u2f32(&b, nir_iand_imm(&b, nir_vec2(&b, one, nir_ushr_imm(&b, one, 4)), 15)), 1 / 16.);
@@ -583,6 +594,12 @@ Value Translator::argument(const Input &input) {
     if (kind == "mesh" || kind == "mesh_grid_properties") return zero(t);            // only names what the function sets
     if (kind == "render_target") return {attachment(input.integer(0), t)};
     if (kind == "imageblock") return zero(t);          // only names what the function calls
+    if (kind == "render_target_array_index" && isTile()) return zero(t);             // only passes of one layer run it
+    if (kind == "imageblock_data" && entry.stage == shader::Stage::Fragment) {
+        Value pixel = zero(t);
+        eachOfPixel(input, t, [&](unsigned member, llvm::Type *type, nir_deref_instr *place) { pixel.members[member] = load(place, type, 0); });
+        return pixel;
+    }
     if (kind == "barycentric_coord") return {fit(vertexWeights(!input.has("no_perspective")), t)};
     if (kind == "control_point_index_buffer" && key.tessellation.vertices) {
         const uint32_t pushed = shader::patchOffset + offsetof(shader::PatchConstants, controlPointIndices);
@@ -635,6 +652,11 @@ void Translator::output(const Item &item, const Value &value, llvm::Type *t) {
         shader->info.clip_distance_array_size = distances.size();
         for (unsigned i = 0; i < distances.size(); ++i) nir_store_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, v), i), distances[i], 1);
         return;
+    }
+    if (kind == "imageblock_data") {
+        refuseAliased(item);
+        stage.testsFirst = true;
+        return eachOfPixel(item, t, [&](unsigned member, llvm::Type *type, nir_deref_instr *place) { store(place, type, value.members.at(member), 0); });
     }
     nir_def *x = value.def;
     if (!x) throw Refusal("The output attribute " + kind.str() + " is not supported");

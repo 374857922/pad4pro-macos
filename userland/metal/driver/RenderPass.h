@@ -42,7 +42,8 @@ struct PassPart {
     bool draws, readsArguments;                        // from memory, or whole commands
     VkRect2D drawn;                                    // the scissors of every draw together
     uint8_t usedColors;                                // the colour attachments that a draw may have written or read
-    uint64_t tiles;                                    // a shader::Tiles, for tile functions if there are any
+    Slice tiles;                                       // a shader::Tiles, for functions that reach into them if there are any
+    uint32_t pixelBytes, tileBytes;                    // that these need in it, at least
     bool commandsMatter() const { return draws || !queries.empty(); }
 };
 
@@ -82,6 +83,7 @@ private:
     VkRect2D inWholeBlocks(VkRect2D area, const adreno::Device *gpu) const;
     bool onlyLoads();                                  // drawing nothing in this pass changes nothing
     void resolvePicked(Recording &recording) const;    // what the attachments of this GPU cannot resolve themselves
+    bool describeTiles(Recording &recording, std::span<PassPart *const> parts) const;
 
     Attachment _color[8] = {}, _depth = {}, _stencil = {};
     uint32_t _colors = 0, _width = 0, _height = 0, _layers = 1;

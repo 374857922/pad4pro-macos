@@ -81,7 +81,8 @@ const glsl_type *Translator::stored(llvm::Type *t) {
 // ---- pointers
 
 bool Translator::inShader(const llvm::Value *p) {
-    if (p->getType()->getPointerAddressSpace() != Constant) return !inBuffers(p->getType()->getPointerAddressSpace());
+    const unsigned space = p->getType()->getPointerAddressSpace();
+    if (!inBuffers(space) || (space != Constant && space != Threadgroup)) return !inBuffers(space);
     if (auto it = frame->find(p); it != frame->end()) return it->second.def->bit_size == 32;
     llvm::SmallPtrSet<const llvm::Value *, 8> seen;
     llvm::SmallVector<const llvm::Value *, 8> open{p};
@@ -117,7 +118,7 @@ nir_variable_mode Translator::mode(const llvm::Value *p) {
     if (auto *d = asDeref(def(p))) return d->modes;
     switch (p->getType()->getPointerAddressSpace()) {
     case Private: case RayData: return nir_var_function_temp;
-    case Threadgroup: case Imageblock: return nir_var_mem_shared;
+    case Threadgroup: case Imageblock: return def(p)->bit_size == 32 ? nir_var_mem_shared : nir_var_mem_global;
     case Constant: return def(p)->bit_size == 32 ? nir_var_mem_constant : nir_var_mem_global;
     case Device: case ObjectData: case Resources: return nir_var_mem_global;
     }

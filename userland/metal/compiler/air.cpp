@@ -164,6 +164,21 @@ llvm::StringRef Item::text(llvm::StringRef key) const {
     return at ? stringOf(operandOf(node, at + 1)) : llvm::StringRef();
 }
 
+// Offset, size, elements of an array or zero, type and name of each, some behind a description of the type and in front of more keys.
+std::vector<Item::Member> Item::members(llvm::StringRef key) const {
+    std::vector<Member> found;
+    auto *all = nodeOf(operandOf(node, position(key) + 1));
+    for (unsigned i = 0; i < all->getNumOperands();) {
+        if (keyOf(all->getOperand(i)) == "struct_type_info" || keyOf(all->getOperand(i)) == "raster_order_group") i += 2;
+        else if (auto offset = integerOf(all->getOperand(i))) {
+            const auto bytes = integerOf(operandOf(all, i + 1)), elements = integerOf(operandOf(all, i + 2));
+            found.push_back({stringOf(operandOf(all, i + 4)), uint32_t(*offset), uint32_t(bytes.value_or(0) * std::max<int64_t>(elements.value_or(0), 1))});
+            i += 5;
+        } else ++i;
+    }
+    return found;
+}
+
 // Behind the number of an attribute that has one.
 llvm::StringRef Item::semantic() const { return stringOf(operandOf(node, kindAt + (integerOf(operandOf(node, kindAt + 1)) ? 2 : 1))); }
 

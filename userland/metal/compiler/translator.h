@@ -102,8 +102,11 @@ public:
     // memory.cpp
     const glsl_type *type(llvm::Type *);
     const glsl_type *stored(llvm::Type *);             // as memory holds it
-    static bool inBuffers(unsigned space) { return space == Device || space == Constant || space == ObjectData || space == Resources; }
-    static unsigned pointerBits(const llvm::Type *t) { return inBuffers(t->getPointerAddressSpace()) ? 64 : 32; }
+    // What a render pass keeps for its tiles is in buffers, unlike the variables in the threadgroup memory of its tile functions.
+    bool inBuffers(unsigned space) const {
+        return space == Device || space == Constant || space == ObjectData || space == Resources || (inPass() && (space == Threadgroup || space == Imageblock));
+    }
+    unsigned pointerBits(const llvm::Type *t) const { return inBuffers(t->getPointerAddressSpace()) ? 64 : 32; }
     nir_deref_instr *deref(const llvm::Value *pointer, llvm::Type *pointee, unsigned align = 0);
     unsigned access(const llvm::Value *pointer, uint64_t bytes);          // what is known of all memory it leads to
     Value load(nir_deref_instr *, llvm::Type *, unsigned access);
@@ -120,7 +123,6 @@ public:
     nir_def *attachment(unsigned index, llvm::Type *);
     nir_def *encoded(unsigned attachment, nir_def *color);                // as the attachment holds it, see shader::ColorCode
     nir_def *decoded(unsigned attachment, nir_def *texel);
-    nir_def *tileThread();                             // imageblock.cpp: thread_index_in_threadgroup of a tile function
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes
     nir_def *samplerSlot(const llvm::Value *sampler, bool integers);      // for a texture of integers or not
     nir_def *plainSampler(VkFilter);                                      // one that assignArguments foresaw
@@ -138,6 +140,14 @@ public:
     Value call(const llvm::Function &, std::vector<Value> arguments);
 
     bool isTile() const { return entry.stage == shader::Stage::Compute && key.samples; }          // a function that a render pass dispatches
+
+    // imageblock.cpp
+    bool inPass() const { return isTile() || entry.stage == shader::Stage::Fragment; }
+    nir_def *tileThread();                             // thread_index_in_threadgroup of a tile function
+    nir_def *tileWords(uint32_t offset, unsigned words);                  // of the pass's shader::Tiles
+    nir_def *pixel();                                  // of the pass, a fragment's own
+    nir_def *tile();                                   // of the pass, that the function runs in
+    nir_def *tileMemory(nir_def *offset);              // the address of threadgroup memory that the tile keeps
 
     // mesh.cpp
     void launch(nir_def *threadgroups);
@@ -194,6 +204,7 @@ private:
     nir_def *boundMemory(unsigned index);
     void readCommandGrids();
     void placeTiles();                                 // imageblock.cpp
+    void eachOfPixel(const Item &, llvm::Type *, llvm::function_ref<void(unsigned member, llvm::Type *, nir_deref_instr *)>);
     void placeView();
     uint32_t recordOffset(const Input &, unsigned index);
     std::optional<unsigned> tableElement(nir_def *slot);

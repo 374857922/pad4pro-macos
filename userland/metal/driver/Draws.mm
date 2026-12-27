@@ -213,7 +213,7 @@ void Draws::writeArguments(BoundArguments &bound, const StageInterface &function
     const Units unit = bit(stage == shader::Stage::Vertex ? UnitVertex : UnitFragment);
     bound->forEachMemory(arguments, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, unit, written); });
     bound->forEachCopy(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
-    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, {.draw = draw}));
+    push(shader::recordAddressOffset(stage), bound->write(upkeep, function, {.threadgroup = _tileMemory, .draw = draw}));
     bound.written();
     if (!arguments.buffersApart) return;
     push(shader::bufferTableOffset(stage), bound->writeBuffers(upkeep, arguments));
@@ -288,10 +288,10 @@ bool Draws::prepare(const Topology &topology, bool meshed) {
             vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_GRAPHICS, fitting->_pipeline);
             _bound = fitting->_pipeline;
         }
-        shader::SamplePositions positions;
-        const bool readsPositions = fitting->_fragment.arguments.readsPositions;
-        if (readsPositions) positions = _pass.samplePositions(_recording.device);
-        writeArguments(_fragment, fitting->_fragment, shader::Stage::Fragment, readsPositions ? &positions : nullptr);
+        shader::PassArguments pass = {};
+        if (fitting->_fragment.arguments.readsPositions) pass.positions = _pass.samplePositions(_recording.device);
+        if (fitting->_fragment.arguments.readsTiles && !(pass.tiles = tiles())) return false;
+        writeArguments(_fragment, fitting->_fragment, shader::Stage::Fragment, &pass);
     }
     if (!meshed && (_pipelineChanged || _vertex.changed())) {
         if (_vertex->coded(_pipeline->_vertex.arguments)) {
@@ -379,7 +379,24 @@ void Draws::drawPatchesIndirect(const adreno::Memory &indices, uint64_t argument
     adreno::drawIndexedIndirect(_commands, indexed.address);
 }
 
-// ---- tile functions
+// ---- tiles
+
+uint64_t Draws::tiles() {
+    if (_pass.layers() > 1) {
+        _recording.fail(@"functions that reach into the tiles of a pass of several layers");
+        return 0;
+    }
+    if (!_part.tiles.address) _part.tiles = upkeep.allocate(sizeof(shader::Tiles));
+    _part.pixelBytes = std::max(_part.pixelBytes, _pipeline->_imageblockBytes);
+    return _part.tiles.address;
+}
+
+void Draws::setThreadgroupMemory(NSUInteger bytes, NSUInteger offset, NSUInteger index) {
+    _part.tileBytes = std::max(_part.tileBytes, uint32_t(offset + bytes));
+    _tileMemory[index] = uint32_t(offset);
+    _fragment.rewrite();
+    tileStage().bound.rewrite();
+}
 
 KernelStage &Draws::tileStage() {
     if (!_tileStage) _tileStage = std::make_unique<KernelStage>();
@@ -388,23 +405,13 @@ KernelStage &Draws::tileStage() {
 
 void Draws::dispatchThreadsPerTile(MTLSize threads) {
     if (!_pipeline || !_pipeline->_tile.pipeline) return _recording.fail(@"dispatchThreadsPerTile: without a tile pipeline");
-    if (_pass.layers() > 1) return _recording.fail(@"tile functions in a pass of several layers");
-    const VkExtent2D tile = _pass.tile();
-    if (!_part.tiles) {
-        const auto across = [](uint32_t pixels, uint32_t side) { return (pixels + side - 1) / side; };
-        const shader::Tiles tiles = {
-            .size = {tile.width, tile.height},
-            .count = {across(_pass.width(), tile.width), across(_pass.height(), tile.height)},
-        };
-        _part.tiles = upkeep.copy(&tiles, sizeof tiles).address;
-    }
-    const shader::TileArguments arguments = {_part.tiles, {uint32_t(threads.width), uint32_t(threads.height)}};
+    const shader::PassArguments arguments = {tiles(), {uint32_t(threads.width), uint32_t(threads.height)}, {}};
     MeshDraw::Run run = {};
-    if (!prepare(tileStage(), _pipeline->_tile, threads, &arguments, run)) return;
+    if (!arguments.tiles || !prepare(tileStage(), _pipeline->_tile, threads, &arguments, run)) return;
     vkCmdBindPipeline(_commands, VK_PIPELINE_BIND_POINT_COMPUTE, run.pipeline);
     vkCmdPushConstants(_commands, _recording.device->_gpu->layout, VK_SHADER_STAGE_ALL, shader::recordAddressOffset(shader::Stage::Compute),
                        sizeof run.record, &run.record);
-    adreno::dispatchTiles(_commands, _part.tiles, arguments.threads, run.dispatch.threadgroupBytes);
+    adreno::dispatchTiles(_commands, arguments.tiles, arguments.threads, run.dispatch.threadgroupBytes);
     _vertex.rewrite();                                 // whose record had its address there
     _part.usedColors |= _pipeline->_usedColors;
     _part.drawn = {{0, 0}, {_pass.width(), _pass.height()}};

@@ -57,6 +57,9 @@
     object.threadgroupBytes[index] = uint32_t(length);
     object.bound.rewrite();
 }
+- (void)setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+    _draws->setThreadgroupMemory(length, offset, index);
+}
 - (void)dispatchThreadsPerTile:(MTLSize)threads { _draws->dispatchThreadsPerTile(threads); }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range {
     if (!_draws->execute((AdrenoIndirectCommands *)commands, range)) [self refuse:_cmd];
@@ -67,4 +70,3 @@
 - (NSUInteger)tileHeight { return _pass->tile().height; }
 
 REFUSED(setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages)
-REFUSED(setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index)

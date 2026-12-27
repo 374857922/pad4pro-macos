@@ -71,7 +71,7 @@ class Target:
 
 
 def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0, 0), buffers=None, factors=b'', indices=None, color_codes=0, depth=-1, depth_compare=0,
-         positions=(0x88,) * 8, pushed=None):
+         positions=(0x88,) * 8, pushed=None, tiles=(0, 0, 0), threadgroup=None):
     """pushed: the push constants of a command, behind those that lead to the buffers of the functions."""
     heap = lab.Heap()
     heap.next = max(t.slot for t in targets) + 2
@@ -79,7 +79,8 @@ def draw(vertex, shade, targets, vertices=3, instances=1, tessellation=(0, 0, 0,
     shade_nir, shade_header = lab.compile(air.assemble(shade), lab.FRAGMENT, color_codes=color_codes, takes_commands=commanded)
     vertex_nir, vertex_header = lab.compile(air.assemble(vertex), lab.VERTEX, tessellation=tessellation, varyings=shade_header.varyings,
                                             takes_commands=commanded)
-    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0], lab.record(shade_header, heap, buffers, positions=positions)[0]]
+    records = [lab.record(vertex_header, heap, buffers, factors=factors)[0],
+               lab.record(shade_header, heap, buffers, positions=positions, tiles=tiles, threadgroup=threadgroup)[0]]
     d = lab.Draw(vertices=vertices, instances=instances, topology=3, width=SIZE, height=SIZE, layers=1, samples=1, depth=depth, depthCompare=depth_compare)
     for i in range(8):
         d.colours[i] = targets[i].slot if i < len(targets) else -1

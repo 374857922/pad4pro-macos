@@ -292,6 +292,29 @@ void RenderPass::resolvePicked(Recording &recording) const {
     if (samples.stencil) fill(_stencil, samples.stencil, VK_IMAGE_ASPECT_STENCIL_BIT);
 }
 
+// What functions keep in the tiles besides the attachments ends with the pass, as what is in memoryless textures. False without memory for it.
+bool RenderPass::describeTiles(Recording &recording, std::span<PassPart *const> parts) const {
+    const auto across = [](uint32_t pixels, uint32_t side) { return (pixels + side - 1) / side; };
+    shader::Tiles tiles = {.size = {_tile.width, _tile.height}, .count = {across(_width, _tile.width), across(_height, _tile.height)}};
+    for (const PassPart *part : parts) {
+        tiles.pixelBytes = std::max(tiles.pixelBytes, (part->pixelBytes + 3) & ~3u);
+        tiles.tileBytes = std::max(tiles.tileBytes, (part->tileBytes + 15) & ~15u);
+    }
+    const uint64_t count = uint64_t(tiles.count[0]) * tiles.count[1], pixels = (count * _tile.width * _tile.height * tiles.pixelBytes + 15) & ~15ull;
+    if (const uint64_t bytes = pixels + count * tiles.tileBytes) {
+        AdrenoMemory *memory = [recording.device takeMemoryless:{bytes, 64}];
+        if (!memory || !adreno::givePages(recording.device->_gpu, memory->_allocation)) return false;
+        recording.hazards.access(memory, 0, bit(UnitFragment) | bit(UnitCompute));
+        recording.upkeep.retain(memory);
+        [recording.device giveMemoryless:memory];
+        tiles.imageblocks = memory->_allocation.address;
+        tiles.threadgroupMemory = tiles.imageblocks + pixels;
+    }
+    for (const PassPart *part : parts)
+        if (part->tiles.address) memcpy(part->tiles.contents, &tiles, sizeof tiles);
+    return true;
+}
+
 void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) {
     if (recording.failure()) return;
     Hazards &hazards = recording.hazards;
@@ -306,7 +329,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
         matters |= part->commandsMatter();
         drawn = join(drawn, part->drawn);
         usedColors |= part->usedColors;
-        if (part->tiles) tiles.push_back(part->tiles);
+        if (part->tiles.address) tiles.push_back(part->tiles.address);
         part->copies.refresh(recording);
     }
     leaveOutUnused(usedColors);
@@ -342,6 +365,7 @@ void RenderPass::record(Recording &recording, std::span<PassPart *const> parts) 
             recording.upkeep.retain(one.resolveTexture);
             hazards.access(one.resolveTexture->_memory, 0, bit(UnitAttachment));
         });
+        if (!tiles.empty() && !describeTiles(recording, parts)) return recording.failWithoutMemoryFor(@"imageblocks and threadgroup memory");
         recording.recordBarrier();
         for (PassPart *part : parts) runMeshes(recording, part->meshes);
 

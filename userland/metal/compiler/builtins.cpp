@@ -395,9 +395,9 @@ nir_def *quadShuffleAndFill(nir_builder *b, nir_def **x, bool above) {
 
 // ---- memory
 
-nir_variable_mode memories(uint64_t flags) {
+nir_variable_mode memories(const Call &c, uint64_t flags) {
     unsigned modes = 0;
-    if (flags & (1 | 16)) modes |= nir_var_mem_global | nir_var_mem_ssbo;            // 16 is a payload's
+    if (flags & (1 | 16) || (flags & (2 | 8) && c.t.inPass())) modes |= nir_var_mem_global | nir_var_mem_ssbo;     // 16 is a payload's
     if (flags & (2 | 8)) modes |= nir_var_mem_shared;
     if (flags & (4 | 8)) modes |= nir_var_image;       // 8 is an imageblock's
     return nir_variable_mode(modes);
@@ -419,14 +419,14 @@ Value barrier(const Call &c) {
     const bool ordered = c.count() == 3;
     const uint64_t scope = c.immediate(ordered ? 2 : 1);
     const bool simdgroup = ordered ? c.name.starts_with("simdgroup") : scope == 4;
-    auto modes = memories(ordered ? c.immediate(0) : 1 | 2 | 4);
+    auto modes = memories(c, ordered ? c.immediate(0) : 1 | 2 | 4);
     nir_barrier(c.b(), .execution_scope = simdgroup ? SCOPE_SUBGROUP : SCOPE_WORKGROUP, .memory_scope = modes ? memoryScope(scope) : SCOPE_NONE,
                 .memory_semantics = modes ? NIR_MEMORY_ACQ_REL : nir_memory_semantics(0), .memory_modes = modes);
     return {};
 }
 Value fence(const Call &c) {
     auto *flags = dyn_cast<llvm::ConstantInt>(c.operand(0));                // OpenCL's may be a variable here too
-    if (auto modes = memories(flags ? flags->getZExtValue() : 1 | 2 | 4); modes && c.immediate(1))
+    if (auto modes = memories(c, flags ? flags->getZExtValue() : 1 | 2 | 4); modes && c.immediate(1))
         nir_barrier(c.b(), .execution_scope = SCOPE_NONE, .memory_scope = memoryScope(c.immediate(2)), .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = modes);
     return {};
 }
@@ -575,7 +575,7 @@ Value copyTile(const Call &c) {
     return {nir_iadd_imm(b, c.t.zero(c.call.getType()).def, 1)};
 }
 Value waitForCopies(const Call &c) {
-    nir_barrier(c.b(), .execution_scope = SCOPE_SUBGROUP, .memory_scope = SCOPE_SUBGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = memories(1 | 2));
+    nir_barrier(c.b(), .execution_scope = SCOPE_SUBGROUP, .memory_scope = SCOPE_SUBGROUP, .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = memories(c, 1 | 2));
     return {};
 }
 

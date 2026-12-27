@@ -192,7 +192,7 @@ bool Draws::prepare(KernelStage &stage, const KernelFunction &function, MTLSize 
         stage.bound->forEachMemory(used, [&](AdrenoMemory *__unsafe_unretained memory, bool written) { use(memory, bit(UnitCompute), written); });
         stage.bound->forEachCopy(used, [&](AdrenoTexture *__unsafe_unretained texture, bool written) { _part.copies.add(texture, written); });
         memcpy(stage.grid.threads, run.dispatch.threadsPerGrid, sizeof stage.grid.threads);
-        stage.record = stage.bound->write(upkeep, function.interface, {&stage.grid, places, draw});
+        stage.record = stage.bound->write(upkeep, function.interface, {&stage.grid, used.readsTiles ? _tileMemory : places, draw});
         stage.bound.written();
         stage.function = &function;
     }

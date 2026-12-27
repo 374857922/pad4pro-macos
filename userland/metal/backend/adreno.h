@@ -54,6 +54,7 @@ enum class Purgeable : uint8_t { Keep, Volatile, Empty };
 // The state it was in: always Keep for an allocation that shares its memory. Empty, and still so, when there is no memory for it to Keep.
 // Not for imports.
 Purgeable setPurgeable(Device *, const Allocation &, Purgeable);
+bool givePages(Device *, const Allocation &);          // to Memoryless, for what is no attachment; false without memory for them
 
 // ---- the heap of shader_abi.h
 

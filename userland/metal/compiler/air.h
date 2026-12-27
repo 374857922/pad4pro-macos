@@ -30,6 +30,8 @@ public:
     std::optional<int64_t> value(llvm::StringRef key, unsigned nth = 0) const;
     llvm::StringRef text(llvm::StringRef key) const;
     llvm::StringRef semantic() const;                          // the name that connects a varying of the two stages
+    struct Member { llvm::StringRef name; uint32_t offset, bytes; };
+    std::vector<Member> members(llvm::StringRef key) const;    // of the structure that is described there
     unsigned location() const { return value("location_index").value_or(0); }
     unsigned count() const { return value("location_index", 1).value_or(1); }
     std::string name() const;

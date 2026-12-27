@@ -121,17 +121,21 @@ struct Grid {
     Region region;
 };
 
-// A render pass with tile functions has one of these. Each tile is a threadgroup of theirs. The GPU renders some at a time, and keeps the first
-// part up to date: an indirect dispatch for those, and the place of the first one in the pass.
+// A render pass has one of these if functions reach into its tiles. Each tile is a threadgroup of its tile functions. The GPU renders some at
+// a time, and keeps the first part up to date: an indirect dispatch for those, and the place of the first one in the pass. What fragment and
+// tile functions share is in memory for all tiles at once: imageblocks with an explicit layout, row by row, and each tile's threadgroup memory.
 struct Tiles {
     uint32_t threadgroups[3], unused;
     uint32_t first[2];
     uint32_t size[2];              // of a tile, in pixels
     uint32_t count[2];             // in the whole pass
+    uint32_t pixelBytes, tileBytes;                    // of the two
+    uint64_t imageblocks, threadgroupMemory;
 };
-struct TileArguments {             // of one dispatch
-    uint64_t tiles;                // the address of the pass's
-    uint32_t threads[2];           // in each tile
+struct PassArguments {
+    uint64_t tiles;                // the address of the pass's Tiles
+    uint32_t threads[2];           // tile functions: in each tile
+    SamplePositions positions;     // fragment functions
 };
 // The descriptor set of the pass's colour attachments, by their numbers: images that tile functions load from and store to.
 constexpr uint32_t attachmentSet = 1;
@@ -141,15 +145,14 @@ constexpr uint32_t bufferTableStride = 16;             // address n of a table l
 // The arguments of a stage, as the shader finds them: a record whose address is the stage's push constant. Bit n of a mask is the
 // Metal index n. The record holds, for used indices only and in this order, a GPU address per buffer (uint64_t), then a heap slot
 // per texture and per sampler and a byte offset per threadgroup buffer (uint32_t each), then the coded textures, and last the grid, the
-// tessellation factors, the samples' positions or the tiles.
+// tessellation factors or what is known of the pass.
 struct Arguments {
     uint32_t buffers, writtenBuffers;
     uint64_t textures[2], writtenTextures[2];
     uint32_t samplers;             // bits 0-15 the API's, bits 16-31 the function's own constant samplers
     uint32_t threadgroupBuffers;
     uint16_t readsGrid;            // compute: the record has a Grid
-    uint8_t readsPositions;        // fragment: the record has SamplePositions
-    uint8_t readsTiles;            // compute: the record has TileArguments
+    uint8_t readsPositions, readsTiles;                // fragment, and compute: the record has PassArguments, with that
     uint32_t tessellated;          // vertex: the record has TessellationFactors
     uint64_t codedTextures;        // a TextureCodes each
     uint32_t strides;              // vertex, compute: of the buffers that the encoder or the command says it for
@@ -168,7 +171,7 @@ struct Arguments {
     constexpr uint32_t gridOffset() const { return codesOffset(64); }
     constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of what follows
     constexpr uint32_t drawBytes() const {
-        return tessellated ? sizeof(TessellationFactors) : readsPositions ? sizeof(SamplePositions) : readsTiles ? sizeof(TileArguments) : 0;
+        return tessellated ? sizeof(TessellationFactors) : readsPositions || readsTiles ? sizeof(PassArguments) : 0;
     }
     // Those of the same kernel when it takes commands, which have its grid and its threadgroup memory.
     constexpr Arguments ofCommands() const {
@@ -185,8 +188,8 @@ private:
 
 constexpr unsigned mostThreads = 1024, mostThreadgroupBytes = 32768;    // of a threadgroup; the latter is Mesa's cs_shared_mem_size
 
-// The imageblock of a compute function outside of render passes is threadgroup memory behind that which an encoder sets, with
-// CompiledStage::imageblockBytes for each pixel, row by row. In the record its size is beside its offset, a multiple of 16.
+// The imageblock with an explicit layout of a compute function outside of render passes is threadgroup memory behind that which an encoder
+// sets, with CompiledStage::imageblockBytes for each pixel, row by row. In the record its size is beside its offset, a multiple of 16.
 constexpr unsigned imageblockMemory = 31;
 constexpr uint32_t imageblockPlace(uint32_t offset, uint32_t width, uint32_t height) { return offset >> 4 | (width - 1) << 11 | (height - 1) << 21; }
 
@@ -504,12 +507,13 @@ struct CompiledStage {
     uint32_t constantSamplers;
     SamplerState constantSampler[16];
     uint32_t threadgroupBytes;                         // compute: threadgroup memory the function itself declares
-    uint32_t imageblockBytes;                          // compute: a pixel of its imageblock, if that has an explicit layout
+    uint32_t imageblockBytes;                          // compute, fragment: a pixel of its imageblock, if that has an explicit layout
     uint16_t threads[3];                               // compute: the size the function or the key requires, or zero
     uint16_t threadExecutionWidth, maxTotalThreads;
     uint8_t readsAttachments;                          // fragment: colour attachments it reads
     uint8_t writesAttachments;
     bool ordered;                                      // fragment: overlapping ones take turns, for memory in a raster order group
+    bool testsFirst;                                   // fragment: only those that pass the depth and stencil tests may write memory
     uint8_t corners;                                   // mesh: of a primitive
     bool sharesVertices;                               // mesh: see MeshDraw
     bool copiesDraws;                                  // compute: in indirect command buffers

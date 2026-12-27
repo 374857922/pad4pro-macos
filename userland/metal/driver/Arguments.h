@@ -77,7 +77,7 @@ public:
     struct Rest {
         const shader::Grid *_Nullable grid;
         const uint32_t *_Nullable threadgroup;         // the word of each index
-        const void *_Nullable draw;                    // the TessellationFactors, SamplePositions or TileArguments
+        const void *_Nullable draw;                    // the TessellationFactors or PassArguments
     };
     // Writes a record and returns its address.
     uint64_t write(Upkeep &upkeep, const StageInterface &stage, const Rest &rest) const {

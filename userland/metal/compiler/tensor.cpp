@@ -21,7 +21,7 @@ class Tensor {
 public:
     Tensor(const Call &c, const llvm::Value *descriptor, unsigned rank) : b(c.b()), rank(rank) {
         if (rank > shader::mostDimensions) c.refuse("has too many dimensions");
-        if (Translator::inBuffers(descriptor->getType()->getPointerAddressSpace())) record = c.t.def(descriptor);
+        if (c.t.inBuffers(descriptor->getType()->getPointerAddressSpace())) record = c.t.def(descriptor);
         else own = c.t.deref(descriptor, described(c.call.getContext(), tensorBytes(rank)));
     }
     nir_def *address() { return record ? load(record, 64) : nir_load_deref(b, nir_build_deref_struct(b, own, 0)); }
@@ -103,7 +103,7 @@ Value pointer(const Call &c) {
     Tensor tensor(c, c.operand(0), rank);
     nir_def *address = tensor.address();
     if (!isNull(c, 2)) address = nir_iadd(c.b(), address, nir_u2u64(c.b(), tensor.offset(integers(c, 2, rank))));
-    return {nir_u2uN(c.b(), address, Translator::pointerBits(c.call.getType()))};
+    return {nir_u2uN(c.b(), address, c.t.pointerBits(c.call.getType()))};
 }
 
 // (descriptor, rank, data, extents, strides, element type), and scales, which none has.

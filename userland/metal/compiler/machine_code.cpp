@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "tu_descriptor_set.h"
+#include "tu_lrz.h"
 #include "tu_shader.h"
 #include "util/blob.h"
 #include "vk_alloc.h"
@@ -150,6 +151,9 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
     for (auto *s : best.stages) {
         if (!s) continue;
         if (!best.failed) {
+            // The GPU tests early, as if the function wrote no memory, but not by the LRZ buffer: that has the depth of draws to come, and
+            // would leave out fragments that a later one covers.
+            if (stage.testsFirst && s->variant->type == MESA_SHADER_FRAGMENT) s->fs.lrz = {uint32_t(TU_LRZ_FORCE_DISABLE_LRZ), false};
             blob bytes;
             blob_init(&bytes);
             tu_shader_write(s, &bytes);

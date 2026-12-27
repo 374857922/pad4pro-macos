@@ -38,6 +38,7 @@ public:
     void setVisibilityResult(MTLVisibilityResultMode mode, NSUInteger offset);
     void setColorMap(MTLLogicalToPhysicalColorAttachmentMap *_Nullable map);
     void setViews(NSUInteger count, const MTLVertexAmplificationViewMapping *_Nullable mappings);
+    void setThreadgroupMemory(NSUInteger bytes, NSUInteger offset, NSUInteger index);       // in what each tile keeps
 
     // The tables that Metal 3 sets one by one, until others are set.
     StageArguments vertex, fragment;
@@ -88,6 +89,7 @@ private:
     bool prepareToExecute(AdrenoIndirectCommands *commands, AdrenoRenderPipeline *_Nullable pipeline, bool any);
     void expectPipelines(AdrenoIndirectCommands *commands);
     AdrenoRenderPipeline *_Nullable anyPipelineOf(AdrenoIndirectCommands *commands);
+    uint64_t tiles();                                  // the address of the shader::Tiles for the pipeline's functions, or zero if they cannot run
 
     Recording &_recording;
     RenderPass &_pass;
@@ -120,6 +122,7 @@ private:
     Units _beforeArguments = 0;                        // as in HazardTracker, within the pass
     std::unique_ptr<MeshStages> _meshStages;           // for encoders that have mesh draws
     std::unique_ptr<KernelStage> _tileStage;           // and tile functions
+    uint32_t _tileMemory[31] = {};                     // the offset of each index in the threadgroup memory of a tile
     bool _meshesWait = false;                          // the next mesh draw, for the functions of the last
     bool _drawsBeforeMeshes = false;                   // that functions would have to wait for, which run before the whole pass
 };

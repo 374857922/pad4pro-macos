@@ -117,8 +117,129 @@ kernel void raise(imageblock<Pixel, imageblock_layout_implicit> block, constant 
             return mismatch(@"tile %d, %d runs %u threads of %d", i % columns, i / columns, contents<uint32_t>(ran)[i], tileWidth * tileHeight);
 }
 
+// Fragments and tile functions share a layout of their own: each surface that passes the depth test changes what the one before it left.
+void defer() {
+    id<MTLLibrary> functions = library([everywhere stringByAppendingString:@R"metal(
+struct Surface {                                       // all that there is of a pixel
+    half4 color [[raster_order_group(0)]];
+    float depth [[raster_order_group(0)]];
+    uint order [[raster_order_group(0)]];
+};
+struct Part {
+    uint order;
+    half4 color;
+};
+struct Changed { Part part [[imageblock_data(Surface)]]; };
+struct Color { float4 value [[color(0)]]; };
+vertex float4 at(uint id [[vertex_id]], constant float &depth [[buffer(0)]]) { return cover(id, depth); }
+Changed next(Part old, float4 position, uint number) {
+    return {{old.order * 5 + number, half4(uint(position.x) % 256, uint(position.y) % 256, number, 1)}};
+}
+fragment Changed change(Part old [[imageblock_data(Surface)]], float4 position [[position]], constant uint &number [[buffer(0)]]) {
+    return next(old, position, number);
+}
+fragment Changed change_odd(Part old [[imageblock_data(Surface)]], float4 position [[position]], constant uint &number [[buffer(0)]]) {
+    if (uint(position.x) + uint(position.y) & 1) discard_fragment();
+    return next(old, position, number);
+}
+kernel void begin(imageblock<Surface, imageblock_layout_explicit> surfaces, ushort2 at [[thread_position_in_threadgroup]]) {
+    threadgroup_imageblock Surface *surface = surfaces.data(at);
+    surface->order = 1;
+    surface->color = 0;
+    surface->depth = 0.5;
+}
+kernel void finish(imageblock<Surface, imageblock_layout_explicit> surfaces, imageblock<Color, imageblock_layout_implicit> colors,
+                   texture2d<uint, access::write> orders [[texture(0)]], ushort2 at [[thread_position_in_threadgroup]],
+                   uint2 tile [[threadgroup_position_in_grid]]) {
+    const ushort2 size = ushort2(surfaces.get_width(), surfaces.get_height()), corner = ushort2(tile) * size;
+    threadgroup_imageblock Surface *surface = surfaces.data(at);
+    colors.write({float4(float3(surface->color.xyz), surface->depth)}, at);
+    surface->order += 1000000;
+    threadgroup_barrier(mem_flags::mem_threadgroup_imageblock);
+    if (all(at == 0))
+        orders.write(surfaces.slice(surfaces.data(ushort2(0))->order, min(size, ushort2(orders.get_width(), orders.get_height()) - corner)), corner);
+}
+fragment float4 last(Part part [[imageblock_data(Surface)]]) { return float4(0, 0, 0, part.order); }
+)metal"]);
+    const std::vector<MTLPixelFormat> formats{MTLPixelFormatRGBA32Float};
+    auto surfaces = [&](NSString *name, bool adds) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.vertexFunction = function(functions, @"at");
+        descriptor.fragmentFunction = function(functions, name);
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        descriptor.colorAttachments[0].blendingEnabled = adds;
+        descriptor.colorAttachments[0].destinationRGBBlendFactor = descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        return pipeline(descriptor);
+    };
+    id<MTLRenderPipelineState> begins = tilePipeline(functions, @"begin", formats), finishes = tilePipeline(functions, @"finish", formats);
+    id<MTLRenderPipelineState> changes = surfaces(@"change", false), changesOdd = surfaces(@"change_odd", false), adds = surfaces(@"last", true);
+    expect(begins.imageblockSampleLength >= 16, @"imageblockSampleLength is %lu, of a layout of 16 bytes", begins.imageblockSampleLength);
+    struct Draw {
+        float depth;
+        int left, top, right, bottom;
+        bool odd;                                      // discards every other pixel
+    };
+    static constexpr Draw draws[] = {{0.5, 0, 0, 700, height, false}, {0.75, 0, 0, width, height, false}, {0.25, 0, 0, width, 300, true},
+                                     {0.4, 100, 100, width, 500, false}, {0.4, 0, 0, width, height, true}};
+    id<MTLTexture> image = target(width, height), orders = texture(textureDescriptor(MTLPixelFormatR32Uint, width, height, anyUse));
+    MTLRenderPassDescriptor *pass = withDepth(passTo(image), memoryless(width, height, MTLPixelFormatDepth32Float), 1);
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    pass.imageblockSampleLength = std::max({begins.imageblockSampleLength, finishes.imageblockSampleLength, changes.imageblockSampleLength});
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+        dispatchTiles(encoder, begins);
+        [encoder setDepthStencilState:depthTest(MTLCompareFunctionLess, true)];
+        uint32_t number = 0;
+        for (const Draw &one : draws) {
+            number++;
+            [encoder setVertexBytes:&one.depth length:4 atIndex:0];
+            [encoder setFragmentBytes:&number length:4 atIndex:0];
+            [encoder setScissorRect:{NSUInteger(one.left), NSUInteger(one.top), NSUInteger(one.right - one.left), NSUInteger(one.bottom - one.top)}];
+            draw(encoder, one.odd ? changesOdd : changes);
+        }
+        [encoder setTileTexture:orders atIndex:0];
+        dispatchTiles(encoder, finishes);
+        [encoder setDepthStencilState:depthTest(MTLCompareFunctionAlways, false)];
+        [encoder setScissorRect:{0, 0, width, height}];
+        draw(encoder, adds);
+    });
+    struct Pixel { uint32_t order, number; };
+    auto drawn = [](int x, int y) {
+        Pixel pixel = {1, 0};
+        float nearest = 1;
+        for (uint32_t number = 1; const Draw &one : draws) {
+            const bool there = x >= one.left && x < one.right && y >= one.top && y < one.bottom && !(one.odd && ((x + y) & 1));
+            if (there && one.depth < nearest) {
+                nearest = one.depth;
+                pixel = {pixel.order * 5 + number, number};
+            }
+            number++;
+        }
+        return pixel;
+    };
+    expectPixels(image, @"color", ^Color(int x, int y) {
+        const Pixel pixel = drawn(x, y);
+        const bool any = pixel.number;
+        return {float(any ? x % 256 : 0), float(any ? y % 256 : 0), float(pixel.number), 0.5f + float(pixel.order + 1000000)};
+    });
+    expectPixels(orders, @"order", ^Color(int x, int y) { return {float(drawn(x, y).order + 1000000), 0, 0, 1}; });
+}
+
+// The same again with every pass in the memory for tiles, and with every pass in the images. Turnip looks at this variable; another driver
+// does twice what it did before.
+void again(const char *steps) {
+    for (const char *where : {"gmem", "sysmem"}) {
+        setenv("TU_DEBUG", where, 1);
+        Partner partner(steps);
+        expect(partner.channel.receive() == 1, @"with TU_DEBUG=%s", where);
+        partner.finish();
+    }
+}
 PARTNER(tradeAgain) {
     trade();
+    channel.send(1);
+}
+PARTNER(deferAgain) {
+    defer();
     channel.send(1);
 }
 
@@ -126,14 +247,62 @@ PARTNER(tradeAgain) {
 
 CASE("tile.imageblock", 60) {
     trade();
-    // The same again with every pass in the memory for tiles, and with every pass in the images. Turnip looks at this variable; another
-    // driver does twice what it did above.
-    for (const char *where : {"gmem", "sysmem"}) {
-        setenv("TU_DEBUG", where, 1);
-        Partner partner("tradeAgain");
-        expect(partner.channel.receive() == 1, @"with TU_DEBUG=%s", where);
-        partner.finish();
-    }
+    again("tradeAgain");
+}
+
+CASE("tile.explicit-imageblock", 60) {
+    defer();
+    again("deferAgain");
+}
+
+CASE("tile.threadgroup-memory") {
+    // What each tile keeps: one function empties it, a second fills it, and the fragments of two draws read other parts of it.
+    id<MTLLibrary> functions = library([everywhere stringByAppendingString:@R"metal(
+struct Pixel { float4 color [[color(0)]]; };
+fragment float4 number(float4 position [[position]]) { return float4(uint(position.x) * 3 + uint(position.y) * 7, 0, 0, 0); }
+kernel void empty(threadgroup uint *all [[threadgroup(1)]], uint index [[thread_index_in_threadgroup]]) {
+    if (index < 12) all[index] = 0;
+}
+kernel void gather(imageblock<Pixel, imageblock_layout_implicit> block, threadgroup atomic_uint *sums [[threadgroup(0)]],
+                   threadgroup atomic_uint *most [[threadgroup(2)]], ushort2 at [[thread_position_in_threadgroup]]) {
+    threadgroup uint own[1024];                        // beside it
+    const uint value = uint(block.read(at).color.x), index = at.y * 32 + at.x;
+    own[index] = value;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    atomic_fetch_add_explicit(&sums[at.x & 1], own[index ^ 1], memory_order_relaxed);
+    atomic_fetch_max_explicit(most, value, memory_order_relaxed);
+}
+fragment float4 show(const threadgroup uint *part [[threadgroup(3)]]) { return float4(0, part[0], part[1], 1); }
+)metal"]);
+    const std::vector<MTLPixelFormat> formats{MTLPixelFormatRGBA32Float};
+    id<MTLRenderPipelineState> numbers = drawing(functions, @"number", formats), shows = drawing(functions, @"show", formats);
+    id<MTLRenderPipelineState> empties = tilePipeline(functions, @"empty", formats), gathers = tilePipeline(functions, @"gather", formats);
+    id<MTLTexture> image = target(640, 480);
+    MTLRenderPassDescriptor *pass = passTo(image);
+    pass.tileWidth = pass.tileHeight = 32;
+    pass.threadgroupMemoryLength = 48;
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+        draw(encoder, numbers);
+        [encoder setThreadgroupMemoryLength:48 offset:0 atIndex:1];
+        dispatchTiles(encoder, empties);
+        [encoder setThreadgroupMemoryLength:16 offset:16 atIndex:0];
+        [encoder setThreadgroupMemoryLength:16 offset:32 atIndex:2];
+        dispatchTiles(encoder, gathers);
+        dispatchTiles(encoder, gathers);
+        for (NSUInteger half = 0; half < 2; half++) {
+            [encoder setScissorRect:{320 * half, 0, 320, 480}];
+            [encoder setThreadgroupMemoryLength:16 offset:16 + 16 * half atIndex:3];
+            draw(encoder, shows);
+        }
+    });
+    expectPixels(image, @"sums on the left, the greatest on the right", ^Color(int x, int y) {
+        const int left = x / 32 * 32, top = y / 32 * 32;
+        if (x >= 320) return {0, float((left + 31) * 3 + (top + 31) * 7), 0, 1};
+        int sums[2] = {};
+        for (int j = 0; j < 32; j++)
+            for (int i = 0; i < 32; i++) sums[~i & 1] += 2 * ((left + i) * 3 + (top + j) * 7);
+        return {0, float(sums[0]), float(sums[1]), 1};
+    });
 }
 
 CASE("tile.memoryless") {

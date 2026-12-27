@@ -232,7 +232,7 @@ struct RayTracing {
         if (kind == "world_to_object_transform" && instancing) return matrixFor(type, query, false);
         if (kind == "function_id" && functionBuffer) return {t.fit(bufferIndex(query, false), type)};
         if (kind == "user_data_buffer" && functionBuffer) return {userData ? c.def(firstOfTable() + 3) : nir_imm_int64(b, 0)};
-        if (type->isPointerTy() && Translator::inBuffers(type->getPointerAddressSpace()) && !functionBuffer)
+        if (type->isPointerTy() && c.t.inBuffers(type->getPointerAddressSpace()) && !functionBuffer)
             return {word(nir_iadd_imm(b, c.def(firstOfTable()), in.location() * sizeof(uint64_t)), 0, 64)};
         throw Refusal("The argument " + in.name() + " of the intersection function " + f.function->getName().str() + " is not supported");
     }

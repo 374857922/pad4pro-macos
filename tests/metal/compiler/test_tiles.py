@@ -5,6 +5,7 @@ import unittest
 
 import air
 import lab
+from test_stages import SIZE, Target, corners, draw, fragment
 
 RGBA8, RGBA32F, RGBA32UI, WIDE, HIGH, TILE = 37, 109, 107, 64, 48, 16
 IMAGEBLOCK = ('%"struct.metal::_imageblock_base" %block', '!"air.imageblock", !"implicit"')
@@ -84,7 +85,8 @@ call void @air.store.implicit_imageblock.v4f32(<4 x float> %c, i32 1, <2 x i16> 
     def test_the_grid_is_the_pass(self):
         """With fewer threads than pixels, and tiles that the GPU numbers from zero."""
         names = {'threadgroup_position_in_grid': '<3 x i32>', 'threadgroups_per_grid': '<3 x i32>', 'threads_per_grid': '<3 x i32>', 'threads_per_threadgroup': '<3 x i32>',
-                 'thread_index_in_threadgroup': 'i32', 'thread_index_in_quadgroup': 'i32', 'quadgroup_index_in_threadgroup': 'i32', 'quadgroups_per_threadgroup': 'i32'}
+                 'thread_index_in_threadgroup': 'i32', 'thread_index_in_quadgroup': 'i32', 'quadgroup_index_in_threadgroup': 'i32', 'quadgroups_per_threadgroup': 'i32',
+                 'render_target_array_index': 'i32'}
         body = '''%px = extractelement <3 x i32> %place, i32 0
 %py = extractelement <3 x i32> %place, i32 1
 %row = mul i32 %py, 64
@@ -109,7 +111,7 @@ store <4 x i32> %s2, ptr addrspace(1) %o0
             for x in range(32):
                 n = 64 * y + x
                 self.assertEqual(((TILE, TILE, 0, 0), (x // 8, y // 4, 0), (4, 3, 1), (32, 12, 1), (8, 4, 1)), (size[n], *(g[n] for g in got[:4])), (x, y))
-                self.assertEqual(8, got[7][n])
+                self.assertEqual((8, 0), (got[7][n], got[8][n]))
                 self.assertEqual((got[4][n] // 4, got[4][n] % 4, y % 2 * 2 + x % 2), (got[6][n], got[4][n] % 4, got[4][n] % 4))
                 self.assertEqual(got[4][n] // 4, got[4][64 * (y // 2 * 2) + x // 2 * 2] // 4)
         self.assertEqual(list(range(32)), sorted(got[4][64 * y + x] for y in range(4) for x in range(8)))
@@ -209,9 +211,88 @@ done:'''
         self.assertEqual([100 * y + x for x, y in place], air.unpack('i32', lab.download(slots[2], 32 * 8 * 4, layer=1)))
         self.assertEqual(77 + 8, air.unpack('i32', out.bytes())[0])
 
-    def test_a_render_pass_has_none(self):
-        with self.assertRaisesRegex(lab.Refused, 'explicit layout'):
-            lab.compile(self.source(), lab.COMPUTE, samples=1)
+    def test_several_samples_and_colour_attachments_are_refused(self):
+        with self.assertRaisesRegex(lab.Refused, '4 samples'):
+            lab.compile(self.source(), lab.COMPUTE, samples=4)
+
+
+class Shared(unittest.TestCase):
+    """What the fragment and the tile functions of a pass keep in its tiles: a layout of { float depth; half2 normal; int count; }, and
+    threadgroup memory. The pass has tiles of 8 by 8 pixels, and more bytes for each pixel and tile than the functions need."""
+    ALL = '!{i32 0, i32 4, i32 0, !"float", !"user(depth)", !"air.raster_order_group", i32 0, i32 4, i32 4, i32 0, !"half2", !"user(normal)", i32 8, i32 4, i32 0, !"int", !"user(count)"}'
+    PART = '!{i32 0, i32 4, i32 0, !"int", !"user(count)", i32 4, i32 4, i32 0, !"float", !"user(depth)"}'
+    PIXEL = f'!"air.imageblock_data", !"air.imageblock_data_size", i32 8, !"air.struct_type_info", {PART}, !"air.imageblock_master", {ALL}, !"air.arg_type_align_size", i32 4, !"air.arg_name", !"pixel"'
+    POSITION = ('<4 x float> %position', '!"air.position"')
+    WRITES = fragment('''%x0 = extractelement <4 x float> %position, i32 0
+%y0 = extractelement <4 x float> %position, i32 1
+%x = fptosi float %x0 to i32
+%y = fptosi float %y0 to i32
+%row = mul i32 %y, 100
+%count = add i32 %row, %x
+%depth = fadd float %x0, %y0
+%p0 = insertvalue { i32, float } undef, i32 %count, 0
+%p1 = insertvalue { i32, float } %p0, float %depth, 1
+%r0 = insertvalue <{ <4 x float>, { i32, float } }> undef, <4 x float> zeroinitializer, 0
+%r = insertvalue <{ <4 x float>, { i32, float } }> %r0, { i32, float } %p1, 1
+ret <{ <4 x float>, { i32, float } }> %r''', [POSITION], ('!{!"air.render_target", i32 0, i32 0}', f'!{{{PIXEL}}}'), '<{ <4 x float>, { i32, float } }>')
+    READS = fragment('''%count = extractvalue { i32, float } %pixel, 0
+%depth = extractvalue { i32, float } %pixel, 1
+%sum = load i32, ptr addrspace(3) %sums
+%c = sitofp i32 %count to float
+%s = sitofp i32 %sum to float
+%r0 = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %c, i32 0
+%r1 = insertelement <4 x float> %r0, float %depth, i32 1
+%r = insertelement <4 x float> %r1, float %s, i32 2
+ret <4 x float> %r''', [('{ i32, float } %pixel', PIXEL), ('ptr addrspace(3) %sums', '!"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read", !"air.address_space", i32 3')])
+    TILE = '''%"struct.metal::_imageblock_base" = type { ptr addrspace(4) }
+%P = type { float, <2 x half>, i32 }
+@own = internal addrspace(3) global [64 x i32] undef
+declare ptr addrspace(4) @air.imageblock_data(<2 x i16>, i32, i16)
+declare void @air.wg.barrier(i32, i32)
+declare i32 @air.atomic.local.add.s.i32(ptr addrspace(3), i32, i32, i32, i1)
+define void @tile(%"struct.metal::_imageblock_base" %block, <2 x i16> %at, ptr addrspace(3) %sums, i32 %thread) {
+%pixel = call ptr addrspace(4) @air.imageblock_data(<2 x i16> %at, i32 0, i16 0)
+%place = getelementptr %P, ptr addrspace(4) %pixel, i32 0, i32 2
+%count = load i32, ptr addrspace(4) %place
+%mine = getelementptr [64 x i32], ptr addrspace(3) @own, i32 0, i32 %thread
+store i32 %count, ptr addrspace(3) %mine
+%before = call i32 @air.atomic.local.add.s.i32(ptr addrspace(3) %sums, i32 %count, i32 0, i32 1, i1 true)
+call void @air.wg.barrier(i32 10, i32 1)
+%other = sub i32 63, %thread
+%theirs = getelementptr [64 x i32], ptr addrspace(3) @own, i32 0, i32 %other
+%value = load i32, ptr addrspace(3) %theirs
+%more = add i32 %value, 5
+store i32 %more, ptr addrspace(4) %place
+ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @tile, !{}, !{!{i32 0, !"air.imageblock", !"explicit", !"air.imageblock_data_size", i32 12}, !{i32 1, !"air.thread_position_in_threadgroup"},
+  !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 3}, !{i32 3, !"air.thread_index_in_threadgroup"}}}
+'''
+
+    def test_all_find_the_same(self):
+        pixels, sums = lab.Buffer(bytes(16 * SIZE * SIZE)), lab.Buffer(bytes(32 * 4))
+        tiles = lab.Buffer(struct.pack('<12I2Q', 2, 2, 1, 0, 0, 0, 8, 8, 2, 2, 16, 32, pixels.address, sums.address))
+        target = Target(lab.Heap())
+        draw(corners(), self.WRITES, [target], tiles=(tiles.address, 0, 0))
+        self.assertEqual([(x + y + 1.0, 100 * y + x) for y in range(SIZE) for x in range(SIZE)], [(p[0], p[3]) for p in struct.iter_unpack('<f2ei4x', pixels.bytes())])
+        nir, header = lab.compile(air.assemble(self.TILE), lab.COMPUTE, samples=1)
+        self.assertEqual((12, 256), (header.imageblockBytes, header.threadgroupBytes))
+        lab.dispatch(nir, header, lab.record(header, lab.Heap(), threadgroup={2: 16}, tiles=(tiles.address, 8, 8)), (2, 2, 1), (8, 8, 1))
+        draw(corners(), self.READS, [target], tiles=(tiles.address, 0, 0), threadgroup={2: 16})
+        total = lambda x, y: sum(100 * (y // 8 * 8 + j) + x // 8 * 8 + i for j in range(8) for i in range(8))
+        # Quads of threads are numbered one after the other, so the last pixel of the tile is across from the first.
+        self.assertEqual([(100 * (y // 8 * 8 + 7 - y % 8) + x // 8 * 8 + 7 - x % 8 + 5, x + y + 1, total(x, y), 1) for y in range(SIZE) for x in range(SIZE)], target.pixels())
+
+    def test_a_fragment_function_that_returns_a_pixel(self):
+        header = lab.compile(air.assemble(self.WRITES), lab.FRAGMENT)[1]
+        self.assertEqual((12, True, True, 1), (header.imageblockBytes, header.ordered, header.testsFirst, header.arguments.readsTiles))
+        for source, key, why in ((self.WRITES, {'samples': 4}, '4 samples'), (self.WRITES, {'takes_commands': True}, 'indirect command'),
+                                 (self.WRITES.replace('!"air.imageblock_master"', '!"air.alias_implicit_imageblock", !"air.imageblock_master"'), {}, 'shares the memory'),
+                                 (self.WRITES.replace('!"air.render_target", i32 0, i32 0', '!"air.depth", !"air.any"').replace('<4 x float> zeroinitializer', 'float 0.0')
+                                  .replace('<{ <4 x float>', '<{ float'), {}, 'its depth')):
+            with self.subTest(why), self.assertRaisesRegex(lab.Refused, why):
+                lab.compile(air.assemble(source), lab.FRAGMENT, **key)
 
 
 if __name__ == '__main__':

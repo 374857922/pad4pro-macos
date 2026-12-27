@@ -127,6 +127,10 @@ void free(Device *d, const Allocation &allocation) {
     pool.freed.push_back({state(d).jobs.newest(), allocation.block, allocation.address, align64(allocation.bytes, cacheLine)});
 }
 
+bool givePages(Device *d, const Allocation &allocation) {
+    return tu_allocate_lazy_memory(state(d).tu, tu_device_memory_from_handle(allocation.memory)) == VK_SUCCESS;
+}
+
 Purgeable setPurgeable(Device *, const Allocation &allocation, Purgeable wanted) {
     static_assert(int(Purgeable::Keep) == GpuBoKeep && int(Purgeable::Volatile) == GpuBoVolatile && int(Purgeable::Empty) == GpuBoEmpty);
     if (allocation.block)

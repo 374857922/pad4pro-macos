@@ -386,7 +386,7 @@ Value writeSlice(const Call &c) {
     if (!lane) c.refuse();
     auto *type = lanes > 1 ? static_cast<llvm::Type *>(llvm::FixedVectorType::get(lane, lanes)) : lane;
 
-    PixelBlock block(c);
+    PixelBlock block(c.t);
     block.start = c.def(1);
     nir_def *size[] = {block.size[0], block.size[1]};
     if (c.immediate(2))
