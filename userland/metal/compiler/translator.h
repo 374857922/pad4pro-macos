@@ -121,6 +121,7 @@ public:
     nir_def *bufferWords(uint32_t offset, unsigned words);
     nir_def *systemValue(llvm::StringRef kind);        // null when no such kind exists in this stage
     nir_def *attachment(unsigned index, llvm::Type *);
+    nir_alu_type numberOf(unsigned attachment, const llvm::Type *) const;                       // without its size
     nir_def *encoded(unsigned attachment, nir_def *color);                // as the attachment holds it, see shader::ColorCode
     nir_def *decoded(unsigned attachment, nir_def *texel);
     std::optional<unsigned> codedTexture(const llvm::Value *);            // its index, for one that TextureCodes describes

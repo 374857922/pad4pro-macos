@@ -28,6 +28,7 @@ uint8_t deeperCalls(NSUInteger callStackDepth) {
 // ---- the key
 
 std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescriptor *attachment) {
+    if (format::info(attachment.pixelFormat).values == format::Values::Signed) return shader::ColorCode::Signed;
     if (attachment.pixelFormat != MTLPixelFormatBGR10_XR) return shader::ColorCode::Plain;
     if (!attachment.blendingEnabled) return shader::ColorCode::Coded;
     const MTLBlendFactor source = attachment.sourceRGBBlendFactor, destination = attachment.destinationRGBBlendFactor;
@@ -59,7 +60,7 @@ shader::CompileKey fragmentKey(MTLRenderPipelineDescriptor *descriptor) {
     key.samples = uint8_t(descriptor.rasterSampleCount);
     key.flipsPointCoord = descriptor.pointCoordLowerLeft;
     for (unsigned i = 0; i < 8; i++)
-        key.colorCodes |= unsigned(colorCode(descriptor.colorAttachments[i]).value_or(shader::ColorCode::Plain)) << 2 * i;
+        key.setColorCode(i, colorCode(descriptor.colorAttachments[i]).value_or(shader::ColorCode::Plain));
     key.codedTextures = wantedCodedTextures;
     return key;
 }
@@ -106,8 +107,9 @@ shader::CompileKey tileKey(MTLTileRenderPipelineDescriptor *descriptor) {
     setThreads(key, descriptor.requiredThreadsPerThreadgroup);
     for (unsigned i = 0; i < 8; i++) {
         const MTLPixelFormat color = descriptor.colorAttachments[i].pixelFormat;
-        if (color == MTLPixelFormatBGR10_XR) key.colorCodes |= unsigned(shader::ColorCode::Coded) << 2 * i;
-        if (format::twin(color) < color) key.srgbColors |= 1 << i;          // of the two, Metal counts sRGB last
+        const bool srgb = format::twin(color) < color;                      // of the two, Metal counts sRGB last
+        key.setColorCode(i, format::info(color).values == format::Values::Signed ? shader::ColorCode::Signed : srgb ? shader::ColorCode::Srgb
+                            : color == MTLPixelFormatBGR10_XR ? shader::ColorCode::Coded : shader::ColorCode::Plain);
     }
     return key;
 }
@@ -116,9 +118,9 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
     const MTLSize threads = descriptor.requiredThreadsPerThreadgroup;
     return {
         .stage = shader::Stage::Compute,
+        .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
         .takesCommands = descriptor.supportIndirectCommandBuffers,
         .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
-        .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
         .codedTextures = wantedCodedTextures,
     };
 }

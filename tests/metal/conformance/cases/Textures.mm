@@ -159,6 +159,20 @@ kernel void run(IMAGE image [[texture(0)]], constant uint2 &which [[buffer(0)]],
     }
 }
 
+namespace {
+
+// What a function read of a texel. An sRGB texel may be off by half a step of its eight bits, and two bits of alpha come at half precision.
+bool isTexel(const expect::Format &format, const Texel &got, const Texel &want) {
+    bool same = true;
+    for (size_t c = 0; c < 4; c++) {
+        if (format.kind == Kind::Srgb && c < 3) same &= fabs(expect::srgbFromLinear(got[c]) - expect::srgbFromLinear(want[c])) <= 0.5 / 255;
+        else same &= fabs(got[c] - want[c]) <= (format.channel[c].bits == 2 ? 1. / 2048 : 2e-6) * fmax(1, fabs(want[c]));
+    }
+    return same;
+}
+
+}  // namespace
+
 CASE("texture.formats-read", 60) {
     constexpr NSUInteger side = 16;
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *readers = [NSMutableDictionary dictionary];
@@ -181,13 +195,7 @@ kernel void run(texture2d<TYPE> image [[texture(0)]], device TYPE4 *out [[buffer
         });
         for (size_t i = 0; i < side * side; i++) {
             Texel want = decode(format, &bytes[i * format.bytes]), got = fromWords(format.kind, contents<uint32_t>(out) + i * 4);
-            // An sRGB texel may be off by half a step of its eight bits, and two bits of alpha come at half precision.
-            bool same = true;
-            for (size_t c = 0; c < 4; c++) {
-                if (format.kind == Kind::Srgb && c < 3) same &= fabs(expect::srgbFromLinear(got[c]) - expect::srgbFromLinear(want[c])) <= 0.5 / 255;
-                else same &= fabs(got[c] - want[c]) <= (format.channel[c].bits == 2 ? 1. / 2048 : 2e-6) * fmax(1, fabs(want[c]));
-            }
-            if (same) continue;
+            if (isTexel(format, got, want)) continue;
             mismatch(@"%s: (%g, %g, %g, %g), not (%g, %g, %g, %g)", format.name, got[0], got[1], got[2], got[3], want[0], want[1], want[2],
                      want[3]);
             break;
@@ -284,9 +292,62 @@ kernel void run(texture2d<TYPE, access::write> image [[texture(0)]], constant fl
     }
 }
 
-CASE("texture.formats-tile-function", 60) {
-    // The function reads what an image held before the pass and leaves other values. A format no shader writes may be refused.
+namespace {
+
+// Functions of a pass read what an image held before it, into a buffer, and leave other values.
+void expectExchange(const PixelFormat &tested, void (^run)(id<MTLRenderCommandEncoder>, id<MTLBuffer> values, id<MTLBuffer> held)) {
     constexpr NSUInteger side = 16;
+    const expect::Format &format = tested.format;
+    std::vector<Color> before = representable(format, side * side), values(before.rbegin(), before.rend());
+    std::vector<uint8_t> bytes(side * side * format.bytes);
+    for (size_t i = 0; i < before.size(); i++) encode(format, {before[i][0], before[i][1], before[i][2], before[i][3]}, &bytes[i * format.bytes]);
+    id<MTLTexture> image = target(side, side, tested.metal);
+    fill(image, bytes.data(), format.bytes);
+    id<MTLBuffer> source = buffer(values), held = buffer(sizeof(Color) * side * side);
+    MTLRenderPassDescriptor *pass = passTo(image);
+    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    render(pass, ^(id<MTLRenderCommandEncoder> encoder) { run(encoder, source, held); });
+    for (size_t i = 0; i < before.size(); i++) {
+        Color got = contents<Color>(held)[i];
+        for (int c = 0; c < 4; c++) got[c] = format.channel[c].bits ? got[c] : before[i][c];
+        if (isTexel(format, {got[0], got[1], got[2], got[3]}, {before[i][0], before[i][1], before[i][2], before[i][3]})) continue;
+        mismatch(@"%s: %@ is read as %@", format.name, text(before[i]), text(got));
+        break;
+    }
+    expectEncoded(image, format, values, "left in");
+}
+
+}  // namespace
+
+CASE("texture.formats-attachment", 60) {
+    // A fragment function that takes [[color(0)]].
+    NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries = [NSMutableDictionary dictionary];
+    for (const PixelFormat &tested : pixelFormats()) {
+        if (!tested.has('R')) continue;
+        NSString *type = shaderType(tested.format.kind);
+        if (!libraries[type])
+            libraries[type] = library([@R"metal(
+vertex float4 v(uint id [[vertex_id]]) { return cover(id); }
+fragment TYPE4 f(TYPE4 old [[color(0)]], float4 position [[position]], constant float4 *values [[buffer(0)]], device float4 *held [[buffer(1)]]) {
+    const uint place = uint(position.y) * 16 + uint(position.x);
+    held[place] = float4(old);
+    return TYPE4(values[place]);
+}
+)metal" stringByReplacingOccurrencesOfString:@"TYPE" withString:type]);
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(libraries[type]);
+        descriptor.colorAttachments[0].pixelFormat = tested.metal;
+        id<MTLRenderPipelineState> state = pipeline(descriptor);
+        expectExchange(tested, ^(id<MTLRenderCommandEncoder> encoder, id<MTLBuffer> values, id<MTLBuffer> held) {
+            [encoder setRenderPipelineState:state];
+            [encoder setFragmentBuffer:values offset:0 atIndex:0];
+            [encoder setFragmentBuffer:held offset:0 atIndex:1];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        });
+    }
+}
+
+CASE("texture.formats-tile-function", 60) {
+    // A format no shader writes may be refused.
     NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries = [NSMutableDictionary dictionary];
     for (const PixelFormat &tested : pixelFormats()) {
         if (!tested.has('R')) continue;
@@ -312,32 +373,12 @@ kernel void run(imageblock<Pixel, imageblock_layout_implicit> block, constant fl
         if (!state && !tested.has('W') && error.localizedDescription.length) continue;
         if (!state && ![device supportsFamily:MTLGPUFamilyApple4]) refused(@"%@", error.localizedDescription);
         require(state, @"no tile pipeline for %s: %@", tested.format.name, error.localizedDescription);
-        std::vector<Color> before = representable(tested.format, side * side), values(before.rbegin(), before.rend());
-        std::vector<uint8_t> bytes(side * side * tested.format.bytes);
-        for (size_t i = 0; i < before.size(); i++)
-            encode(tested.format, {before[i][0], before[i][1], before[i][2], before[i][3]}, &bytes[i * tested.format.bytes]);
-        id<MTLTexture> image = target(side, side, tested.metal);
-        fill(image, bytes.data(), tested.format.bytes);
-        id<MTLBuffer> source = buffer(values), held = buffer(sizeof(Color) * side * side);
-        MTLRenderPassDescriptor *pass = passTo(image);
-        pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
-        render(pass, ^(id<MTLRenderCommandEncoder> encoder) {
+        expectExchange(tested, ^(id<MTLRenderCommandEncoder> encoder, id<MTLBuffer> values, id<MTLBuffer> held) {
             [encoder setRenderPipelineState:state];
-            [encoder setTileBuffer:source offset:0 atIndex:0];
+            [encoder setTileBuffer:values offset:0 atIndex:0];
             [encoder setTileBuffer:held offset:0 atIndex:1];
             [encoder dispatchThreadsPerTile:MTLSizeMake(encoder.tileWidth, encoder.tileHeight, 1)];
         });
-        for (size_t i = 0; i < before.size(); i++) {
-            Color got = contents<Color>(held)[i];
-            for (int c = 0; c < 4; c++) got[c] = tested.format.channel[c].bits ? got[c] : before[i][c];
-            const float tolerance = tested.format.kind == Kind::Srgb ? 1e-4f : 1e-6f;
-            bool same = true;
-            for (int c = 0; c < 4; c++) same &= std::fabs(got[c] - before[i][c]) <= tolerance * std::max(1.f, std::fabs(before[i][c]));
-            if (same) continue;
-            mismatch(@"%s: %@ is read as %@", tested.format.name, text(before[i]), text(got));
-            break;
-        }
-        expectEncoded(image, tested.format, values, "written by a tile function in");
     }
 }
 

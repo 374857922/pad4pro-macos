@@ -304,9 +304,9 @@ ret { <4 x float>, <4 x float> } %r1''', [('<4 x float> %a', '!"air.render_targe
         self.assertEqual((0, 1), (header.readsAttachments, header.writesAttachments))
 
     def test_extended_range_is_written_as_codes(self):
-        """See ColorCode: 0 plain, 1 coded, 2 coded times alpha, 3 without the constant."""
+        """See ColorCode: 0 plain, 3 coded, 4 coded times alpha, 5 without the constant."""
         shade = fragment('ret <4 x float> <float 1.0, float -0.5, float 0.25, float 0.5>', [])
-        for code, constant in ((0, None), (1, 384 / 1023), (2, 192 / 1023), (3, 0)):
+        for code, constant in ((0, None), (3, 384 / 1023), (4, 192 / 1023), (5, 0)):
             target = Target(lab.Heap())
             draw(corners(), shade, [target], color_codes=code)
             want = [1.0, -0.5, 0.25] if constant is None else [x * 510 / 1023 + constant for x in (1.0, -0.5, 0.25)]
@@ -317,7 +317,7 @@ ret { <4 x float>, <4 x float> } %r1''', [('<4 x float> %a', '!"air.render_targe
         heap = lab.Heap()
         targets = [Target(heap, (894 / 1023, 129 / 1023, 384 / 1023, 0.0)), Target(heap)]
         shade = fragment('ret <4 x float> %a', [('<4 x float> %a', '!"air.render_target", i32 0')], ('!{!"air.render_target", i32 1, i32 0}',))
-        draw(corners(), shade, targets, color_codes=1)
+        draw(corners(), shade, targets, color_codes=3)
         for got, wanted in zip(targets[1].pixels()[0], (1.0, -0.5, 0.0, 1.0)):
             self.assertAlmostEqual(got, wanted, 6)
 

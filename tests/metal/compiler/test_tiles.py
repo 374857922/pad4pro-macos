@@ -7,7 +7,7 @@ import air
 import lab
 from test_stages import SIZE, Target, corners, draw, fragment
 
-RGBA8, RGBA32F, RGBA32UI, WIDE, HIGH, TILE = 37, 109, 107, 64, 48, 16
+RGBA8, RGBA16SI, RGBA32F, RGBA32UI, RGBA32SI, WIDE, HIGH, TILE = 37, 96, 109, 107, 108, 64, 48, 16
 IMAGEBLOCK = ('%"struct.metal::_imageblock_base" %block', '!"air.imageblock", !"implicit"')
 AT = ('<2 x i16> %at', '!"air.thread_position_in_threadgroup"')
 DECLARATIONS = '''%"struct.metal::_imageblock_base" = type { ptr addrspace(4) }
@@ -75,12 +75,22 @@ call void @air.store.implicit_imageblock.mask.v4f32(<4 x float> <float 1.0, floa
         target, linear = self.attachment(0, RGBA8, texels), self.attachment(1, RGBA32F, bytes(16 * WIDE * HIGH))
         self.run_tiles(function('''%c = call <4 x float> @air.load.implicit_imageblock.v4f32(i32 0, <2 x i16> %at, i32 0, i16 0)
 call void @air.store.implicit_imageblock.v4f32(<4 x float> %c, i32 0, <2 x i16> %at, i32 0, i16 0)
-call void @air.store.implicit_imageblock.v4f32(<4 x float> %c, i32 1, <2 x i16> %at, i32 0, i16 0)''', [IMAGEBLOCK, AT]), srgb_colors=1)
+call void @air.store.implicit_imageblock.v4f32(<4 x float> %c, i32 1, <2 x i16> %at, i32 0, i16 0)''', [IMAGEBLOCK, AT]), color_codes=2)
         self.assertEqual(texels, lab.download(target, 4 * WIDE * HIGH))
         for got, codes in zip(air.unpack('<4 x float>', lab.download(linear, 16 * WIDE * HIGH)), struct.iter_unpack('4B', texels)):
             for c, code in enumerate(codes):
                 x = code / 255
                 self.assertAlmostEqual(x if c == 3 else x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4, got[c], places=5)
+
+    def test_integers_keep_their_sign(self):
+        """AIR has none for them: the pipeline knows the attachments."""
+        values = [(-1, -32768, 32767, 5)] * (WIDE * HIGH)
+        first, second = self.attachment(0, RGBA16SI, air.pack('<4 x i16>', values)), self.attachment(1, RGBA32SI, bytes(16 * WIDE * HIGH))
+        self.run_tiles(function('''%c = call <4 x i32> @air.load.implicit_imageblock.v4i32(i32 0, <2 x i16> %at, i32 0, i16 0)
+call void @air.store.implicit_imageblock.v4i32(<4 x i32> %c, i32 0, <2 x i16> %at, i32 0, i16 0)
+call void @air.store.implicit_imageblock.v4i32(<4 x i32> %c, i32 1, <2 x i16> %at, i32 0, i16 0)''', [IMAGEBLOCK, AT]), color_codes=1 | 1 << 3)
+        self.assertEqual(values, air.unpack('<4 x i16>', lab.download(first, 8 * WIDE * HIGH)))
+        self.assertEqual(values, air.unpack('<4 x i32>', lab.download(second, 16 * WIDE * HIGH)))
 
     def test_the_grid_is_the_pass(self):
         """With fewer threads than pixels, and tiles that the GPU numbers from zero."""

@@ -88,8 +88,6 @@ Texel texelOf(const Call &c, unsigned first) {         // the operands from ther
     return {attachment, nir_pad_vec4(b, nir_iadd(b, corner, nir_u2u32(b, c.def(first + 1))))};
 }
 
-nir_alu_type numberOf(const llvm::Type *t, unsigned bits) { return nir_alu_type((t->isFPOrFPVectorTy() ? nir_type_float : nir_type_uint) | bits); }
-
 }  // namespace
 
 // (attachment, coordinate, sample or colour, which of them)
@@ -100,21 +98,21 @@ Value loadImageblock(const Call &c) {
     c.t.stage.readsAttachments |= 1u << texel.attachment;
     nir_def *zero = nir_imm_int(b, 0);
     nir_def *color = nir_image_load(b, 4, 32, nir_imm_int(b, texel.attachment), texel.at, zero, zero, .image_dim = GLSL_SAMPLER_DIM_2D,
-                                    .dest_type = numberOf(t, 32));
+                                    .dest_type = nir_alu_type(c.t.numberOf(texel.attachment, t) | 32));
     return {c.t.fit(c.t.decoded(texel.attachment, color), t)};
 }
 
 // (value, attachment, coordinate, sample or colour, which of them), or the last a mask of samples
 Value storeImageblock(const Call &c) {
     auto *b = c.b();
-    auto *t = c.operand(0)->getType();
     const Texel texel = texelOf(c, 1);
+    const auto number = c.t.numberOf(texel.attachment, c.operand(0)->getType());
     c.t.stage.writesAttachments |= 1u << texel.attachment;
     nir_def *zero = nir_imm_int(b, 0), *color = c.t.encoded(texel.attachment, c.def(0));
-    if (color->bit_size < 16) color = nir_u2u32(b, color);
+    if (color->bit_size < 16) color = number == nir_type_int ? nir_i2i32(b, color) : nir_u2u32(b, color);
     auto store = [&] {
         nir_image_store(b, nir_imm_int(b, texel.attachment), texel.at, zero, nir_pad_vec4(b, color), zero, .image_dim = GLSL_SAMPLER_DIM_2D,
-                        .access = ACCESS_NON_READABLE, .src_type = numberOf(t, color->bit_size));
+                        .access = ACCESS_NON_READABLE, .src_type = nir_alu_type(number | color->bit_size));
     };
     if (c.name.contains(".mask.")) c.t.when(nir_test_mask(b, c.def(3), 1), store);
     else store();

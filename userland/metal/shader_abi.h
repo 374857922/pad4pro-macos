@@ -35,9 +35,10 @@ struct Tessellation {
     bool operator==(const Tessellation &) const = default;
 };
 
-// How a colour attachment holds what the fragment function writes. Coded is BGR10_XR: r * 510 / 1023 + 384 / 1023, and its inverse where
-// the function reads the attachment. The hardware blends the codes, so blending decides what becomes of the added constant.
-enum class ColorCode : uint8_t { Plain, Coded, CodedTimesAlpha, CodedWithoutConstant };
+// How a colour attachment holds what the function writes, if that needs to know. AIR has no sign for the integers of an attachment. Srgb is for
+// tile functions, as the hardware knows the curve for a fragment's colours only. Coded is BGR10_XR: r * 510 / 1023 + 384 / 1023, and its
+// inverse where the function reads the attachment. The hardware blends the codes, so blending decides what becomes of the added constant.
+enum class ColorCode : uint8_t { Plain, Signed, Srgb, Coded, CodedTimesAlpha, CodedWithoutConstant };
 
 // A fragment function with barycentric coordinates names its last two varyings this. The vertex function then puts a number of the vertex
 // there, twice: read from the first vertex, and at each corner the rasterizer has.
@@ -54,16 +55,16 @@ struct CompileKey {                                    // and after it the files
     uint8_t amplification : 2;     // vertex, fragment: the most views one vertex may go to, see viewPlace
     uint8_t meshed : 1;            // fragment: of what a mesh function makes; mesh: of what an object function launches
     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
-    uint8_t takesCommands : 1;     // indirect command buffers may use the pipeline
-    uint8_t deeperCalls : 7;       // how many calls through a table there may be inside of one, one behind the other
-    uint8_t srgbColors;            // tile function: the colour attachments that hold sRGB, which the hardware turns only a fragment's colours into
-    Tessellation tessellation;     // vertex
     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
-    uint16_t colorCodes;           // fragment, tile function: a ColorCode of two bits per colour attachment
+    uint32_t takesCommands : 1;    // indirect command buffers may use the pipeline
+    uint32_t deeperCalls : 7;      // how many calls through a table there may be inside of one, one behind the other
+    uint32_t colorCodes : 24;      // fragment, tile function: a ColorCode of three bits per colour attachment
+    Tessellation tessellation;     // vertex
     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
     uint32_t varyings[32];         // vertex, mesh: CompiledStage::varyings of the fragment function
 
-    constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 2 * attachment & 3); }
+    constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 3 * attachment & 7); }
+    constexpr void setColorCode(unsigned attachment, ColorCode code) { colorCodes |= unsigned(code) << 3 * attachment; }
     bool operator==(const CompileKey &) const = default;
 };
 static_assert(std::has_unique_object_representations_v<CompileKey>);

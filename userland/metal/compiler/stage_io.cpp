@@ -543,27 +543,33 @@ void Translator::numberVertex() {
 
 nir_def *Translator::attachment(unsigned index, llvm::Type *t) {
     if (index > 7) throw Refusal("The function reads colour attachment " + std::to_string(index) + ", above Metal's limit");
-    const bool multisampled = key.samples > 1, isFloat = t->isFPOrFPVectorTy();
+    const bool multisampled = key.samples > 1;
     const auto dim = multisampled ? GLSL_SAMPLER_DIM_SUBPASS_MS : GLSL_SAMPLER_DIM_SUBPASS;
-    auto *v = nir_variable_create(shader, nir_var_image, glsl_image_type(dim, false, isFloat ? GLSL_TYPE_FLOAT : GLSL_TYPE_UINT), "attachment");
+    const auto type = nir_alu_type(numberOf(index, t) | 32);
+    auto *v = nir_variable_create(shader, nir_var_image, glsl_image_type(dim, false, nir_get_glsl_base_type_for_nir_type(type)), "attachment");
     v->data.index = index;
     v->data.access = ACCESS_NON_WRITEABLE;
     nir_def *none = nir_imm_int(&b, 0);
     nir_def *texel = nir_image_deref_input_attachment_load(&b, 4, 32, &nir_build_deref_var(&b, v)->def, nir_imm_ivec2(&b, 0, 0), multisampled ? nir_load_sample_id(&b) : none, none,
-                                                          .image_dim = dim, .access = ACCESS_NON_WRITEABLE, .dest_type = isFloat ? nir_type_float32 : nir_type_uint32, .base = int(index), .range = 1);
+                                                          .image_dim = dim, .access = ACCESS_NON_WRITEABLE, .dest_type = type, .base = int(index), .range = 1);
     return fit(decoded(index, texel), t);
 }
 
+nir_alu_type Translator::numberOf(unsigned attachment, const llvm::Type *t) const {
+    return t->isFPOrFPVectorTy() ? nir_type_float : key.colorCode(attachment) == shader::ColorCode::Signed ? nir_type_int : nir_type_uint;
+}
+
 nir_def *Translator::decoded(unsigned attachment, nir_def *texel) {
-    if (key.srgbColors >> attachment & 1) return srgbColour(&b, texel, nir_format_srgb_to_linear);
-    if (key.colorCode(attachment) == shader::ColorCode::Plain) return texel;
+    const auto code = key.colorCode(attachment);
+    if (code == shader::ColorCode::Srgb) return srgbColour(&b, texel, nir_format_srgb_to_linear);
+    if (code < shader::ColorCode::Coded) return texel;
     nir_def *colour = nir_fdiv_imm(&b, nir_fadd_imm(&b, nir_trim_vector(&b, texel, 3), -codeOfZero), codesPerUnit);
     return nir_vector_insert_imm(&b, nir_pad_vec4(&b, colour), nir_imm_float(&b, 1), 3);
 }
 nir_def *Translator::encoded(unsigned attachment, nir_def *color) {
-    if (key.srgbColors >> attachment & 1) return srgbColour(&b, nir_f2f32(&b, color), nir_format_linear_to_srgb);
     const auto code = key.colorCode(attachment);
-    return code == shader::ColorCode::Plain ? color : encode(&b, color, code);
+    if (code == shader::ColorCode::Srgb) return srgbColour(&b, nir_f2f32(&b, color), nir_format_linear_to_srgb);
+    return code < shader::ColorCode::Coded ? color : encode(&b, color, code);
 }
 
 Value Translator::argument(const Input &input) {
