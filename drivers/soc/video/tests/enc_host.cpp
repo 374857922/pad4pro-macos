@@ -572,7 +572,7 @@ void testScriptedHevc10Session()
       sawDbgCfg = true;
     if (pkt.type == enc_hfi::kPropDebugLogLevel && pkt.session == 0 && pkt.port == enc_hfi::kPortNone &&
         pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 &&
-        pkt.words[0] == enc_hfi::kDebugLogErrFatalHigh && !sawOpen)
+        pkt.words[0] == enc_hfi::kDebugLogFatalErrHigh && !sawOpen)
       sawDbgLvl = true;
     if (pkt.type == enc_hfi::kCmdOpen) sawOpen = true;
     if (pkt.type == enc_hfi::kPropCodec && pkt.words.size() == 1 && pkt.words[0] == enc_hfi::kCodecEncodeHevc) sawCodec4 = true;

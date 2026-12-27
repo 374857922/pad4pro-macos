@@ -25,7 +25,7 @@ constexpr uint32_t kCmdBuffer = 0x01000009u;
 constexpr uint32_t kPropDebugConfig = 0x0300000au;
 constexpr uint32_t kPropDebugLogLevel = 0x0300000bu;
 constexpr uint32_t kDebugConfigDefault = 0u;
-constexpr uint32_t kDebugLogErrFatalHigh = 0x0000000bu; // ERROR | FATAL | HIGH
+constexpr uint32_t kDebugLogFatalErrHigh = 0x0000001cu; // FATAL 0x10 | ERROR 0x8 | HIGH 0x4; MEDIUM is 0x2, LOW 0x1
 
 // HFI Gen2 property IDs (Linux iris_hfi_gen2_defines.h).
 constexpr uint32_t kPropCodec = 0x03000100u;
@@ -234,9 +234,9 @@ public:
   int txDebugConfig()
   {
     if (o.ids.header == 0xffffffffu || o.ids.packet >= 0xfffffffeu) return fatalFail(kErrHfi);
-    // Match SM8750 Iris VPU 3.5 session-open debug enable (ERROR | FATAL | HIGH on Q2).
+    // Match SM8750 Iris VPU 3.5 session-open debug enable (FATAL | ERROR | HIGH on Q2).
     const uint32_t cfg = enc_hfi::kDebugConfigDefault;
-    const uint32_t lvl = enc_hfi::kDebugLogErrFatalHigh;
+    const uint32_t lvl = enc_hfi::kDebugLogFatalErrHigh;
     hfi::begin(o.tx, 0, o.ids);
     hfi::add(o.tx, enc_hfi::kPropDebugConfig, 0, enc_hfi::kPayloadU32Enum, &cfg, 1, o.ids, enc_hfi::kPortNone);
     hfi::add(o.tx, enc_hfi::kPropDebugLogLevel, 0, enc_hfi::kPayloadU32Enum, &lvl, 1, o.ids, enc_hfi::kPortNone);
