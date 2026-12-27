@@ -3,6 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include "CameraFrame.h"
 #include <stdlib.h>
+#include <time.h>
 _Static_assert(sizeof(Sm8750CameraLiveFrame)==72, "Camera response ABI");
 _Static_assert(sizeof(Sm8750CameraLiveStartArgs)==8 && sizeof(Sm8750CameraLiveReleaseArgs)==16, "Camera request ABI");
 
@@ -24,8 +25,10 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     uint8_t *_bgraBuf;
     size_t _bgraCap;
     ErhaiIspAwbState _awb;
+    ErhaiFocus _focus;
 }
 @synthesize lastError = _lastError;
+- (const ErhaiFocus *)focus { return &_focus; }
 - (BOOL)open {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750Camera"));
     if (!service) { _lastError = kIOReturnNotFound; return NO; }
@@ -35,6 +38,8 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
 }
 - (BOOL)start:(unsigned)sensor {
     _awb = (ErhaiIspAwbState){0};
+    _focus = (ErhaiFocus){0};
+    _focusNs = 0;
     Sm8750CameraLiveStartArgs args = {kSm8750CameraLiveVersion, sensor};
     _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraLiveStart, &args, sizeof args, NULL, NULL);
     if (_lastError) return NO;
@@ -53,6 +58,11 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     if (size == sizeof f && offset <= _length &&
         erhaiCameraFrameValid(&f, (size_t)(_length - offset)) &&
         erhaiCameraDefaultSize(&f, &w, &h) == 0) {
+        if (!_fixedLens) {
+            const uint64_t before = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+            erhaiFocusLive(&_focus, _connection, (const uint8_t *)(uintptr_t)(_ring + offset), &f);
+            _focusNs += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - before;
+        }
         const size_t needLin = (size_t)f.width * f.height;
         const size_t needBgra = (size_t)w * h * 4u;
         if (needLin > _linCap) {
@@ -84,6 +94,11 @@ static CGColorSpaceRef erhaiCameraSrgbSpace(void) {
     kern_return_t rc = IOConnectCallStructMethod(_connection, kSm8750CameraLiveRelease, &release, sizeof release, NULL, NULL);
     if (rc) { _lastError = rc; return nil; }
     return image;
+}
+- (BOOL)lens:(uint32_t)position state:(Sm8750CameraLiveLensState *)state {
+    Sm8750CameraLiveLensArgs args = {kSm8750CameraLiveVersion, position}; size_t size = sizeof *state;
+    _lastError = IOConnectCallStructMethod(_connection, kSm8750CameraLiveLens, &args, sizeof args, state, &size);
+    return !_lastError;
 }
 - (void)close {
     if (_started) {

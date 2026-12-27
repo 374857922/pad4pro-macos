@@ -59,7 +59,7 @@ IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), v
 IOReturn armcpu_spi_set_enabled(uint32_t intid, bool enabled);
 void sm8750_rpmh_adsp_handover(void);
 uint32_t sm8750_soccp_dstate(void);
-kern_return_t sm8750_rpmh_proxy_arc(uint32_t addr, uint32_t level);
+kern_return_t sm8750_rpmh_proxy_arc(uint32_t voter, uint32_t addr, uint32_t level);
 #include "QcomGlink.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
@@ -88,7 +88,7 @@ constexpr uint64_t kIpcc = ERHAI_ADSP_IPCC, kAoss = ERHAI_ADSP_AOSS, kRscDrv = E
 constexpr uint64_t kCmdDb = ERHAI_ADSP_CMD_DB, kCmdDbSize = ERHAI_ADSP_CMD_DB_SIZE;
 constexpr uint64_t kAdspBase = ERHAI_ADSP_IMAGE_BASE, kAdspSize = ERHAI_ADSP_IMAGE_SIZE;
 constexpr uint64_t kDtbBase = ERHAI_ADSP_DTB_BASE, kDtbSize = ERHAI_ADSP_DTB_SIZE;
-constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
+constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423, kItemGaugeAuth = 418;
 constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
 constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvSend = 16;
@@ -1259,13 +1259,11 @@ const char *soccpDstateName(uint32_t v) {
     return v == 0xffffffffu ? "not read" : v & kSoccpD3 ? "D3" : v & 4u ? "D1" : v & 2u ? "D0" : "unknown";
 }
 
-// CX and MX at their highest level while the image starts (Linux's proxy power domains). sm8750_rpmh_proxy_arc sends the maximum
-// of the level and the HLOS's own vote and keeps the proxy out of the cache, so taking it back leaves the GPU's or the boot chain's
-// vote on DRV-2 as it was.
+// CX and MX at their highest level while the image starts (Linux's proxy power domains), beside the other votes on DRV-2.
 bool soccpProxy(bool on) {
     if (!on) {
         if (!gCx.address) return true;
-        const kern_return_t cx = sm8750_rpmh_proxy_arc(gCx.address, 0xffffffffu), mx = sm8750_rpmh_proxy_arc(gMx.address, 0xffffffffu);
+        const kern_return_t cx = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.address, 0), mx = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.address, 0);
         say("soccp: CX/MX proxy votes taken back (kr %d, %d)", cx, mx);
         gCx = {}; gMx = {};
         return !cx && !mx;
@@ -1279,7 +1277,7 @@ bool soccpProxy(bool on) {
         say("soccp: cx.lvl/mx.lvl not found in cmd-db: no proxy votes, the start goes on at the rails' current levels");
         return false;
     }
-    const kern_return_t krc = sm8750_rpmh_proxy_arc(gCx.address, cx), krm = sm8750_rpmh_proxy_arc(gMx.address, mx);
+    const kern_return_t krc = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.address, cx), krm = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.address, mx);
     say("soccp: CX/MX proxy votes for the start: cx.lvl %#x level %u (kr %d), mx.lvl %#x level %u (kr %d)", gCx.address, cx, krc,
         gMx.address, mx, krm);
     return !krc && !krm;
@@ -1429,6 +1427,20 @@ extern "C" int sm8750_adsp_survey(Sm8750AdspSurvey *out) {
     if (!gStage) gStage = Sm8750AdspMapped;
     survey(out);
     return 0;
+}
+
+extern "C" int32_t sm8750_smem_gauge_auth_info(void *out, uint32_t capacity) {
+    QcomSmemPartition global;
+    uint32_t at = 0, size = 0;
+    if (qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global) ||
+        qcom_smem_find(&gSmem, &global, kItemGaugeAuth, &at, &size))
+        return -1;
+    auto *bytes = static_cast<uint8_t *>(out);
+    for (uint32_t n = 0; n < capacity && n < size; n += 4) {
+        const uint32_t word = qcom_smem_read32(&gSmem, at + n);
+        for (uint32_t k = 0; k < 4 && n + k < capacity && n + k < size; ++k) bytes[n + k] = uint8_t(word >> (8 * k));
+    }
+    return int32_t(size);
 }
 
 extern "C" Sm8750AdspChannel *sm8750_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,

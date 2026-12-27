@@ -137,7 +137,7 @@ enum A830FaultCause : uint8_t {
     A830FaultNone,
     A830FaultHang,          /* RBBM_INT_0_STATUS HANG_DETECT (bit 23) */
     A830FaultCpHwError,     /* RBBM_INT_0_STATUS CP_HW_ERROR (bit 9) */
-    A830FaultWatchdog,      /* software watchdog: 2 s without progress with work in flight */
+    A830FaultWatchdog,      /* the CP stands still with work in flight, or does not make room for another ring */
     A830FaultGmu,           /* GMU2HOST CM3 fault (bit 15), NMI, F2H error */
     A830FaultGmuWatchdog,   /* GMU AO WDOG_BITE (bit 0) */
     A830FaultWptrFence,     /* WPTR fenced write dropped 200 times (4.13.2) */
@@ -188,13 +188,6 @@ struct A830PowerStats {
     uint32_t coldFound;               /* wakes that cxLostFound turned cold after the entry had seen CX kept */
 };
 
-/* Host builds have no kIOReturnNotResponding in their IOKit double. */
-#ifdef ADRENO830_HOST_TEST
-inline constexpr IOReturn A830ReturnNotResponding=0x2ed;
-#else
-inline constexpr IOReturn A830ReturnNotResponding=kIOReturnNotResponding;
-#endif
-
 class A830PowerState {
 public:
     /* Copies the tables; validates that the members it calls are present (BadArgument otherwise). */
@@ -203,7 +196,7 @@ public:
     void start(uint8_t level,uint8_t bus);
 
     /* Submission path (thread context): keep the GPU usable. acquire wakes it from slumber (blocking, a few ms) and
-     * fails with A830ReturnNotResponding while it is lost or being recovered; release is lock-free. */
+     * fails with kIOReturnNotResponding while it is lost or being recovered; release is lock-free. */
     IOReturn acquire();
     void release();
     /* Short readers: true only while Active (P2 + gx: under OOB_GPU, so GX stays up); pair with accessEnd(same gx). */
@@ -224,7 +217,7 @@ public:
      * touch, screen or IFPC wake; tick() does nothing), waits for the GPU to be quiet (no holder, everything in flight retired or
      * failed by a recovery: a hang is the hang detection's and the recovery's, which end it) and enters the full slumber, from a
      * CX-keeping one through a wake. No deadline of its own: it ends with the GPU down, the entry failed (kIOReturnIOError: fail()
-     * gave the GPU to the recovery) or the GPU lost (A830ReturnNotResponding). On a failure the gate is open again. Thread context;
+     * gave the GPU to the recovery) or the GPU lost (kIOReturnNotResponding). On a failure the gate is open again. Thread context;
      * takes the mutex. resume() opens the gate and, with wakeNow, wakes the GPU at once (*wakeUs); a failed wake goes to the
      * recovery as any wake does. */
     struct SuspendInfo {uint32_t waitedUs,entryUs,warnings;bool alreadyAsleep;};

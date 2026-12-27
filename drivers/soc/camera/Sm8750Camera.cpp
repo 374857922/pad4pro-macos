@@ -72,6 +72,8 @@ IOBufferMemoryDescriptor *gLiveMemory;
 uint64_t gLiveToken;
 bool gLiveActive, gLiveStop, gSuspended, gHardwareUnsafe;
 uint32_t gLiveSensor, gLiveAntiBandingHz;
+Sm8750CameraLiveLensState gLens;
+uint32_t gLensWanted;   // kSm8750CameraLensKeep: nothing asked for
 
 void cancelLiveLocked()
 {
@@ -805,6 +807,27 @@ class Ops {
     IOLockUnlock(gServeLock);
     return cancelled;
   }
+  bool lensWanted(unsigned &position)
+  {
+    IOLockLock(gServeLock);
+    position = gLensWanted;
+    gLensWanted = kSm8750CameraLensKeep;
+    IOLockUnlock(gServeLock);
+    return position != kSm8750CameraLensKeep;
+  }
+  template <class Lens>
+  void lensChanged(const Lens &lens)   // powered up, moved, or given up
+  {
+    const uint64_t now = mach_absolute_time();
+    if (!lens.ready()) ::note("lens: the motor does not answer; the lens rests");
+    IOLockLock(gServeLock);
+    gLens.state = lens.ready() ? kSm8750CameraLensOn : kSm8750CameraLensFailed;
+    gLens.position = lens.position();
+    gLens.moves = lens.moves();
+    gLens.movedTicks = now;
+    memcpy(gLens.stored, lens.stored(), sizeof gLens.stored);
+    IOLockUnlock(gServeLock);
+  }
   void livePaced(uint64_t missing)
   {
     IOLockLock(gServeLock);
@@ -1040,6 +1063,7 @@ class Sm8750CameraUserClient : public IOUserClient {
 
  private:
   IOReturn liveMethod(uint32_t selector, IOExternalMethodArguments *a);
+  IOReturn liveLens(const Sm8750CameraLiveLensArgs &args, void *out);
   bool waitForWake();
   IOReturn startLive(const Sm8750CameraLiveStartArgs &args);
   IOBufferMemoryDescriptor *ring_ = nullptr;
@@ -1198,6 +1222,9 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   gLiveStatus = {};
   gLiveMissed = gLiveSlotFull = 0;
   gLiveStatus.version = kSm8750CameraLiveVersion;
+  gLens = {};
+  gLens.version = kSm8750CameraLiveVersion;
+  gLensWanted = kSm8750CameraLensKeep;
   gLiveStatus.sensor = args.sensor;
   gLiveStatus.state = kSm8750CameraStarting;
   for (auto &state : gSlotState) state = slotFree;
@@ -1208,6 +1235,22 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   IOLockWakeup(gServeLock, &gLiveActive, false);
   IOLockUnlock(gServeLock);
   return kIOReturnSuccess;
+}
+
+IOReturn Sm8750CameraUserClient::liveLens(const Sm8750CameraLiveLensArgs &args, void *out)
+{
+  if (args.version != kSm8750CameraLiveVersion || (args.position > kLensMax && args.position != kSm8750CameraLensKeep))
+    return kIOReturnBadArgument;
+  IOLockLock(gServeLock);
+  IOReturn rc = kIOReturnSuccess;
+  if (closed_ || !token_ || token_ != gLiveToken || !gLiveActive || gLiveStop) rc = kIOReturnNotOpen;
+  else if (gLiveSensor != kSm8750CameraRear) rc = kIOReturnUnsupported;
+  const bool move = !rc && args.position != kSm8750CameraLensKeep;
+  if (move) gLensWanted = args.position;
+  if (!rc) memcpy(out, &gLens, sizeof gLens);
+  IOLockUnlock(gServeLock);
+  if (move) gCsidWait.kick();   // the camera thread sleeps between a frame's interrupts
+  return rc;
 }
 
 IOReturn Sm8750CameraUserClient::liveMethod(uint32_t selector, IOExternalMethodArguments *a)
@@ -1221,6 +1264,14 @@ IOReturn Sm8750CameraUserClient::liveMethod(uint32_t selector, IOExternalMethodA
     Sm8750CameraLiveStartArgs args;
     memcpy(&args, a->structureInput, sizeof args);
     return startLive(args);
+  }
+  if (selector == kSm8750CameraLiveLens) {
+    if (!a->structureInput || a->structureInputSize != sizeof(Sm8750CameraLiveLensArgs) || !a->structureOutput ||
+        a->structureOutputSize != sizeof gLens)
+      return kIOReturnBadArgument;
+    Sm8750CameraLiveLensArgs args;
+    memcpy(&args, a->structureInput, sizeof args);
+    return liveLens(args, a->structureOutput);
   }
   Sm8750CameraLiveReleaseArgs release = {};
   if (selector == kSm8750CameraLiveRelease) {
@@ -1291,7 +1342,7 @@ IOReturn Sm8750CameraUserClient::externalMethod(uint32_t selector, IOExternalMet
     note("camera method failed selector=%u step=method-arguments result=%#x", selector, kIOReturnBadArgument);
     return kIOReturnBadArgument;
   }
-  if (selector >= kSm8750CameraLiveStart && selector <= kSm8750CameraLiveRelease) return liveMethod(selector, a);
+  if (selector >= kSm8750CameraLiveStart && selector <= kSm8750CameraLiveLens) return liveMethod(selector, a);
   return kIOReturnUnsupported;
 }
 

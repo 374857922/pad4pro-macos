@@ -5,9 +5,9 @@
 
 ## Which devices are supported
 
-The OnePlus Pad 2 Pro (OPD2413) with 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage; the 8 GB RAM version is not supported. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The installer reads the capacity and memory from the tablet; there is nothing to choose. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
+Three models: the OnePlus Pad 2 Pro (OPD2413), the OPPO Pad 4 Pro (OPD2409) and the OnePlus Pad 3 (OPD2415), with 8 GB, 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
 
-The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; the installer on the tablet recognises the model by itself, and on the computer route the build takes `--model opd2409` or `--model opd2415`.
+The three share one board and use the same `installer.img`; the installer reads the model, capacity and memory from the tablet, and there is nothing to choose. On the computer route the build takes `--model opd2409` for the OPD2409 and `--model opd2415` for the OPD2415. Once installed, About This Mac names the OnePlus Pad 2 Pro on all three.
 
 How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and a system update does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
@@ -44,14 +44,16 @@ The Release's prebuilt archives contain no Apple files and were never linked wit
 
 Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
 
-Only the computer route (custom partition sizes, changing the macOS version while keeping the data, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
+Only the computer route (preset files, building from source) needs x86_64 Linux; see [Building](BUILD.en.md).
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
-The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 120 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
+The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 110 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
 
 - use a network that reaches GitHub, for example one with a proxy configured on the router, or a hotspot shared by a computer or phone that runs a proxy;
 - or run a proxy app on a computer or phone with LAN connections allowed, and enter its address and port (for example `192.168.1.10:7890`) under "HTTP proxy (optional)" on the installer's Wi‑Fi screen; every download of the session goes through it. Only HTTP proxies are supported; the HTTP or mixed port of most proxy apps works.
+
+Both can still be changed during the download: "Change network or proxy" on the progress screen goes back to the Wi‑Fi screen.
 
 When the network provides no DNS server, the Wi‑Fi screen says so. An HTTP proxy entered by IP address resolves names itself, and the tablet needs no DNS then.
 
@@ -63,9 +65,13 @@ Over-the-air system updates do not work: the system is assembled at installation
 
 Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
 
+## What if an app cannot be added to Accessibility
+
+This is a new rule of macOS 27.3 and is the same on a Mac: when an app without Apple's assistive technology entitlement asks for this permission, the system shows no dialog and does not put the app in the Accessibility list. Open System Settings > Privacy & Security > System & App Protection Override, click +, pick the app under Recently Requested or with Choose Apps, and choose Override System Protections. Such an app can see and control everything, so allow only apps you trust.
+
 ## Can I back up with Time Machine
 
-Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
+Time Machine is part of macOS. This project neither changes it nor turns off the services it uses. Back up and restore something unimportant once before relying on it.
 
 - **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port.
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
@@ -79,7 +85,7 @@ With the default account, change the password after installation by running `pas
 
 ## How do I rescue a broken installation
 
-The installer stops at an error, and it has backed up the partition table and the boot partitions to the ESP before writing. The stock bootloaders are never changed, so the tablet can always enter fastboot and run `fastboot boot installer.img` again, and a stopped installation carries on where it stopped. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); how to read the error screen is under [When something goes wrong](INSTALL.en.md#when-something-goes-wrong). If you cannot solve it, open an issue with the error screen's reason and `EFI/erhai-installer/install.log`; see [How to collect logs](#how-to-collect-logs).
+The installer stops at an error, and it has backed up the partition table and the boot partitions to the ESP before writing. This project leaves the stock bootloaders unchanged: after the checks in [Entering fastboot](INSTALL.en.md#entering-fastboot), run `fastboot boot installer.img` again, and a stopped installation carries on where it stopped. Find the section for the tablet's current state under [Recovery](INSTALL.en.md#recovery); how to read the error screen is under [When something goes wrong](INSTALL.en.md#when-something-goes-wrong). If you cannot solve it, open an issue with the error screen's reason and `EFI/erhai-installer/install.log`; see [How to collect logs](#how-to-collect-logs).
 
 ## The tablet stops in fastboot, or starts Android without the boot menu
 
@@ -109,9 +115,9 @@ Not available:
 Known limitations:
 
 - The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover or plug in a charger, or at a time scheduled by an app or `pmset`.
-- An external display runs at up to 4K at 60 Hz, not 4K at 120 Hz. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
-- The 8 GB RAM version is not supported.
-- On multi-boot layouts without Ubuntu, the boot menu's default system and countdown cannot be changed after installation; see [Boot menu](INSTALL.en.md#boot-menu).
+- One external display can be connected at a time. The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
+- When you connect from the tablet to another Mac with Screen Sharing, choose Standard: High Performance uses 4:4:4 video, this chip decodes 4:2:0 only, and the picture stays black.
+- Without Ubuntu, you can change the default system under “Install and update” but cannot change the countdown. See [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
 ## Do AirDrop and Handoff work while signed in to an Apple Account
@@ -125,6 +131,12 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 ```
 
 Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
+
+## Can I run PyTorch and language models on the GPU?
+
+Yes. PyTorch from `pip` (with the device `mps`), MLX and the Metal build of llama.cpp train and run models on this GPU as they are. The desktop and other applications stay smooth while they compute.
+
+A model has to fit in the memory the GPU may use, about 8.2 GiB on a tablet with 16 GB. With very small ones the CPU can be faster: Qwen3 0.6B in 4 bits makes about 75 tokens a second on the GPU with MLX; with llama.cpp it makes about 150 on four CPU threads and about 33 on the GPU.
 
 ## Which settings differ from native macOS
 
@@ -173,6 +185,12 @@ The mapping expires when the system restarts or the keyboard service is removed.
 ```sh
 hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 ```
+
+## How do I go on using the keyboard cover off the tablet
+
+Log in and attach the cover. A few seconds later macOS shows "Connection Request from: OnePlus Pad 2 Pro Keyboard"; click Connect. From then on the cover types and points over Bluetooth when it is taken off, and returns to its contacts when it is attached.
+
+If the request does not show up, or you clicked Cancel, take the cover off and attach it again. To stop using it this way, forget the device in System Settings › Bluetooth.
 
 ## What if the stylus does not write
 

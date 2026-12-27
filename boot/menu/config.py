@@ -3,7 +3,7 @@
 """Generate and update EFI/UniXNU/unixnu.toml from installed operating systems."""
 import argparse
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import runpy
 import sys
@@ -317,13 +317,44 @@ def set_debug_channel(text: str, on: bool) -> str:
     return updated
 
 
+INSTALLER_FILES = dict(path="Image", initrd="initramfs.img", dtb="erhai.dtb", args_file="cmdline")
+
+
+def installer_directory(text: str) -> str | None:
+    """The ESP directory of the installer environment that unixnu.toml's "Install and update" starts, or None."""
+    entry = next((e for e in tomllib.loads(text).get("entry", []) if e.get("id") == "installer"), None)
+    return entry and str(PurePosixPath(entry["path"]).parent).lstrip("/")
+
+
+def set_installer(text: str, directory: str) -> str:
+    """unixnu.toml with "Install and update", added when it has none, starting the environment in DIRECTORY on the ESP."""
+    files = {key: f"/{directory}/{name}" for key, name in INSTALLER_FILES.items()}
+    if installer_directory(text) is None:
+        updated = text + '\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\n' + "".join(
+            f"{key} = {_toml_quote(path, key)}\n" for key, path in files.items())
+    else:
+        blocks = re.split(r"^(?=[ \t]*\[)", text, flags=re.M)
+        at = next(i for i, block in enumerate(blocks) if re.search(r"""^\s*id\s*=\s*["']installer["']""", block, re.M))
+        for key, path in files.items():
+            blocks[at] = re.sub(rf"^(\s*{key}\s*=\s*).*$", lambda match: match[1] + _toml_quote(path, key), blocks[at], flags=re.M)
+        updated = "".join(blocks)
+    entry = next(e for e in tomllib.loads(updated)["entry"] if e["id"] == "installer")
+    if {key: entry.get(key) for key in files} != files:
+        raise ValueError("Could not change the installer entry in place in unixnu.toml")
+    return updated
+
+
 def _write_atomic(path: Path, content: str) -> None:
     path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
-        tmp.write(content)
-        tmp_path = Path(tmp.name)
-    tmp_path.replace(path)
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(content)
+        Path(tmp.name).replace(path)
+    except OSError:
+        Path(tmp.name).unlink()
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:

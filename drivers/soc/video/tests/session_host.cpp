@@ -470,9 +470,8 @@ static void nativeTests()
   // the descriptor does not STOP/CLOSE or change any DMA ownership flags.
   for (uint64_t token : {0x1020304050607080ull, 0x55ull}) {
     Peer p; p.n = 9;
-    uint8_t sample[252], normalized[287];
-    vtwire::put32(sample, 248); memcpy(sample + 4, kAccessUnit + 38, 248);
-    CHECK(vtcontract::normalize(sample, sizeof sample, normalized, sizeof normalized) == sizeof normalized);
+    uint8_t normalized[sizeof kAccessUnit];
+    memcpy(normalized, kAccessUnit, sizeof normalized);
     p.expectedInput.assign(normalized, normalized + sizeof normalized); p.expectedToken = token;
     Layout l; CHECK(l.init()); l.cpu=p.arena.data();SelfTest<Peer> tx(p,l);
     CHECK(tx.nativeInput(0x56351234, normalized, sizeof normalized, token));
@@ -518,6 +517,20 @@ static void routingTests()
   }
   p.reply({Peer::packet(Stop, 4, 1, 0)}, 0x56360004);
   CHECK(a.pump() == 0 && p.router.dropped == 2 && p.router.delivered == 2);
+  // A routed session error (0x04000001) handled directly via shutdown(true, true) without a prior b.pump()
+  // must clear stale routedError and close cleanly by STOP/CLOSE instead of aborting.
+  {
+    b.openSent = b.inputStarted = true;
+    p.opened = true;
+    p.activeSid = b.sessionId;
+    const unsigned stopsBefore = p.stops, closesBefore = p.closes;
+    p.reply({Peer::packet(0x04000001, 4, 1, 0)}, b.sessionId);
+    CHECK(a.pump() == 0 && b.r.error == kErrHfi && b.routedError == kErrHfi && !b.coreFatal);
+    CHECK(b.sessionRecoverable());
+    CHECK(b.shutdown(true, true) == 0 && b.r.closed && p.stops == stopsBefore + 1 && p.closes == closesBefore + 1);
+    b.openSent = b.inputStarted = b.r.closed = false;
+    b.r.error = 0;
+  }
   // At most one route per session the core admits.
   std::vector<std::unique_ptr<SelfTest<Peer>>> more;
   for (unsigned i = 2; i < vload::kMaxSessions; ++i) {

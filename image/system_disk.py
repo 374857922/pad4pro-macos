@@ -2,8 +2,8 @@
 """The system disk: Apple's System volume and the Data volume in one APFS container, a volume group as on a Mac.
 
 The disk is what the native block driver serves from the macOS partition. Like a Mac's internal disk it holds a GUID
-partition table (512-byte sectors, the driver's block size) with the iBoot system container (Apple_APFS_ISC: the xART and
-Hardware volumes that launchd's mount phase looks for in a container of its own) and the main container. The main container
+partition table (512-byte sectors, the driver's block size) with the iBoot system container (Apple_APFS_ISC: the volumes that
+launchd's mount phase looks for in a container of its own) and the main container. The main container
 is Apple's OS image, grown in place to fill its partition, with the Data, Preboot and VM volumes added and the Data volume
 in a group with Apple's System volume (image/apfs-tools/scripts/apfs-add-volumes.py): of the System volume only its group
 UUID changes, as a restore leaves it.
@@ -34,7 +34,10 @@ from packed_ramdisk import data_ranges, logical_hash  # noqa: E402
 PAGE = 4096
 SECTOR = 512
 MIB = 1 << 20
-ISC_BYTES = 1024 * MIB   # mkapfs allows a volume per 512 MiB: room for xART and Hardware
+ISC_BYTES = 1024 * MIB
+# The volumes of the iBoot system container by role (apfs-add-volumes.py ROLES), and the volumes it has room for, as many as a
+# Mac's: mkapfs allows one per 512 MiB. launchd's first mount phase waits 30 s for each of iSCPreboot and Hardware it does not find.
+ISC_VOLUMES, ISC_SLOTS = {'xART': 'X', 'Hardware': 'H', 'iSCPreboot': 'B'}, 4
 APFS = uuid.UUID('7c3457ef-0000-11aa-aa11-00306543ecac')
 APFS_ISC = uuid.UUID('69646961-6700-11aa-aa11-00306543ecac')
 # The disk's own GUIDs are derived from these names, so the same inputs give the same bytes.
@@ -99,14 +102,14 @@ def copy_into(source, disk, offset):
     """Copy the data regions of SOURCE into DISK at OFFSET; its holes stay holes (on a block device: are not written)."""
     size = Path(source).stat().st_size
     with open(source, 'rb') as src, open(disk, 'r+b') as dst:
-        device = stat.S_ISBLK(os.fstat(dst.fileno()).st_mode)
+        copy_range = getattr(os, 'copy_file_range', None) if stat.S_ISREG(os.fstat(dst.fileno()).st_mode) else None
         for start, end in data_ranges(src, size):
             done = start
             while done < end:
-                if device:   # copy_file_range copies between regular files only
-                    done += os.pwrite(dst.fileno(), os.pread(src.fileno(), min(end - done, 4 * MIB), done), offset + done)
+                if copy_range:
+                    done += copy_range(src.fileno(), dst.fileno(), end - done, done, offset + done)
                 else:
-                    done += os.copy_file_range(src.fileno(), dst.fileno(), end - done, done, offset + done)
+                    done += os.pwrite(dst.fileno(), os.pread(src.fileno(), min(end - done, 4 * MIB), done), offset + done)
 
 
 def volume_tools(mkapfs=None):
@@ -120,7 +123,7 @@ def volume_tools(mkapfs=None):
 
 
 def isc_container(tools, mkapfs, path, uuids):
-    """The iBoot system container: an xART and a Hardware volume. mkapfs makes the first volume; its role is set in place."""
+    """The iBoot system container. mkapfs makes the first volume; its role is set in place."""
     with open(path, 'xb') as handle:
         handle.truncate(ISC_BYTES)
     tools.subprocess.run(['unshare', '-r', str(mkapfs), '-L', 'xART', '-u', uuids['xART'], str(path)], check=True,
@@ -129,8 +132,19 @@ def isc_container(tools, mkapfs, path, uuids):
     (_, _, block, apsb), = tools.Container(image).volumes()
     struct.pack_into('<H', apsb, tools.APSB_ROLE, tools.ROLES['X'])
     image.put(block, apsb)
-    image.map.flush()
-    tools.add_volumes(image, [('Hardware', tools.ROLES['H'], False, uuids['Hardware'])])
+    txn = tools.Transaction(tools.Blocks(image))
+    complete_isc(tools, txn, uuids)
+    txn.apply(image)
+
+
+def complete_isc(tools, txn, uuids):
+    """Add the volumes of ISC_VOLUMES that TXN's container lacks. False when it has them all."""
+    present = {struct.unpack_from('<H', apsb, tools.APSB_ROLE)[0] for _, _, _, apsb in txn.volumes()}
+    missing = [(name, tools.ROLES[role], False, uuids[name]) for name, role in ISC_VOLUMES.items() if tools.ROLES[role] not in present]
+    struct.pack_into('<I', txn.sb, tools.NX_MAX_FS, ISC_SLOTS)
+    if missing:
+        tools.put_volumes(txn, missing)
+    return bool(missing)
 
 
 def assemble(os_image, disk, logical, uuids, mkapfs, container=None, scratch=None):
@@ -145,7 +159,7 @@ def assemble(os_image, disk, logical, uuids, mkapfs, container=None, scratch=Non
     if not Path(disk).exists():
         with open(disk, 'xb') as handle:
             handle.truncate(logical)
-    end = main[0] + (container or main[1])
+    end = main[0] + container if container else logical
     with open(disk, 'r+b') as handle:
         for offset, data in gpt(logical):
             if offset < end:
@@ -430,7 +444,10 @@ class StoreImage:
                 blocks, offset = self.chunks[i]
                 n = min(end, self.starts[i] + blocks) - block
                 self.handle.seek(offset + (block - self.starts[i]) * PAGE)
-                out += self.handle.read(n * PAGE)
+                data = self.handle.read(n * PAGE)
+                if len(data) != n * PAGE:
+                    raise OSError(f'{self.handle.name}: short read at block {block} of the store image')
+                out += data
             else:
                 n = min(end, self.starts[i + 1] if i + 1 < len(self.starts) else end) - block
                 out += bytes(n * PAGE)
@@ -586,7 +603,7 @@ class SystemUpdate:
         try:
             yield
         except SystemExit as refusal:
-            raise ValueError(f'{refusal}; the installed system disk was not changed') from None
+            raise ValueError(f'{refusal}; nothing of this change was written to the system disk') from None
 
     def system(self, volumes):
         return {slot: volumes[slot][1] for slot in SYSTEM_SLOTS}
@@ -631,3 +648,14 @@ class SystemUpdate:
                     preboot_writers=self.writers[2],
                     metadata_blocks=len(writes), data_blocks=sum(count for _, _, _, count in txn.copies),
                     freed_blocks=sum(count for _, count in txn.freed)), StoreUpdate(self.store, self.first, writes, txn.copies, commit)
+
+    def complete_isc(self, mkapfs, uuids):
+        """The StoreUpdate that adds to the installed iBoot system container the volumes it lacks; None when it has them all."""
+        first = MIB // PAGE
+        with self.refusal():
+            tools = volume_tools(mkapfs)
+            txn = tools.Transaction(self.store.window(first))
+            if not complete_isc(tools, txn, uuids):
+                return None
+            writes, commit = txn.commit()
+        return StoreUpdate(self.store, first, writes, txn.copies, commit)

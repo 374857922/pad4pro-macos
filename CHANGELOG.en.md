@@ -3,6 +3,127 @@
 
 [中文](CHANGELOG.md)
 
+## 1.0.0
+
+2026-12-28
+
+This is the first full release. Metal's main features are now in place: ray tracing, mesh shaders and tile shaders run on the GPU, and 99.87% of the shaders that come with the system compile. The graphics driver is now a project of its own, [TurnipMetal](https://github.com/yzddmr6/TurnipMetal), for porting to other Snapdragon devices. An empty USB-C port no longer wakes the sleeping tablet, and a night of standby takes about 2% of the battery. External displays run at up to 5K 60 Hz and 4K 120 Hz, every app can use the built-in cameras, remote desktops and video meetings have low-latency encoding, and tablets with 8 GB of memory can be installed. Upgrading needs no reinstallation; see "Upgrading" at the end.
+
+**Graphics**
+
+- **Ray tracing**: the ray tracing units of the Adreno 830 find the intersections. Intersection functions, nested instances and refitting are supported. A mesh of 520,000 triangles is built in 25 milliseconds.
+- **Mesh shaders, tile shaders, imageblocks, variable rasterization rate and vertex amplification**: the features game engines and graphics samples rely on are available, and their results match reference values computed from the specification.
+- **Sparse textures, function tables, dynamic libraries and commands made by the GPU**: a large scene can keep only the visible textures in memory, and the GPU can decide what to draw and how much to dispatch.
+- **More apps draw correctly**: a texture buffer can be read in another format, so 3D scenes of Unreal Engine 5 no longer have a colour cast (#887); apps that let Core Image draw straight into their window are no longer black, thanks to @percyHu1997 (#742); the playback background of MeloX is no longer black (#913).
+- **Faster compilation in less memory**: six cores compile at once, and 64 new pipelines take 28.1 ms instead of 107.7 ms; compiling one large ray tracing function takes 490 MB instead of 2.4 GB. Of the shaders that come with the system 99.87% compile, up from 96.2%.
+- **Faster drawing**: the handles of textures and samplers are read only once, and a draw that blends no longer turns off depth culling for its whole pass, so what is hidden is not shaded. MotionMark 1.3.1 in Safari went up by about 14%.
+- **TurnipMetal is a project of its own**: the compiler, the driver, the part of the kernel driver that does not depend on the tablet and their tests are in [TurnipMetal](https://github.com/yzddmr6/TurnipMetal). This project uses a pinned version of it, and installing works as before.
+
+**External displays**
+
+- **Higher resolutions and refresh rates**: with a display that supports compression (DSC), modes the link could not carry are available, such as 4K at 120 Hz, or 4K at a high refresh rate through a dock that uses USB 3 at the same time. By @chentairan (#716). A 5K display runs at its own resolution, by @Jack4A.
+- **Steadier**: the link runs at the lowest rate that carries the picture, so weak cables and docks flicker less (#730); a change of resolution no longer reads the display's description again, and a screen on a dock is no longer lost, thanks to @percyHu1997 (#769).
+- **Pointer**: at scaled sizes the pointer matches where a click lands and reaches the right edge (#777); it keeps following the hand while the GPU is busy, thanks to @stmtc233.
+
+**Screen, keyboard and pen**
+
+- **The five sizes of the built-in screen** are now exact eighths and have precisely the shape of the panel, by @Jack4A.
+- **True Tone and Night Shift** show the right colours, and dragging black text no longer leaves a red trail, thanks to @wuyi-levard (#797). The display controller is fully reset after a power-off that timed out, and no longer leaves a corrupted picture, thanks to @Diagebulandu (#900).
+- **Keyboard cover**: a light swipe on the detached cover's touchpad no longer scrolls to the end (#851); the login window no longer brings up the on-screen keyboard while the cover is attached (#727).
+- **On-screen keyboard**: it can be opened from the menu bar while a keyboard is connected, thanks to @Kkverse404 (#704, #778); a mouse with programmable buttons is no longer taken for a keyboard (#831).
+
+**Video, camera and sound**
+
+- **Videos in Chrome no longer get stuck**: closing one that is still playing no longer stops the others (#820).
+- **Low-latency encoding**: remote desktops and meeting apps that ask for this mode can encode in hardware, in H.264 and HEVC; the median HEVC encoding latency at 720p and 60 frames a second is 3.9 ms (#509, #827). The encoder goes up to 8K, and 4K in portrait is encoded in hardware too.
+- **AirPlay to a Mac shows a picture**, thanks to @stmtc233 (#591).
+- **The cameras count as built in**: apps that only look for a built-in camera, such as Magnifier, can use them (#828).
+- **Sound**: a Bluetooth headset's wide-band microphone records speech and no longer noise, thanks to @wuyi-levard (#776); the speakers no longer drop very quiet sounds at low and middle volume, thanks to @cyq1017 (#793).
+
+**Power, connections and system**
+
+- **Less power in standby**: an empty USB-C port no longer keeps waking the tablet, which spends about 99% of its sleep in deep sleep (#787).
+- **Faster start**: six cores check the system's signatures at once and the disk is read in larger pieces, about 5 seconds less; a tablet installed with an older version and updated from a computer no longer waits 30 seconds for a missing system volume. Thanks to @stmtc233 (#889, #890, #891).
+- **Rare hangs**: in 0.17.0, about one start in forty still had a CPU core that went to sleep and never woke, and an app that was on it stopped responding. Cores no longer enter the deeper sleep state while the firmware runs a secure call (#899).
+- **A SUPERVOOC charger powers the tablet directly at the charge limit**, so the battery no longer cycles, by @SilverCoastR (#539). Power from a display that restarts it over and over no longer drops every 1.8 seconds (#785).
+- **Programs run with the 16 KiB memory pages of a Mac**: Bun 1.5 no longer crashes (#862), and memory is counted as on a Mac.
+- **Bluetooth mouse**: after waking and connecting again it keeps its report rate of 133 Hz, thanks to @SilverCoastR (#901).
+- **Sensors**: apps such as 3DMark can read temperature, voltage and current and no longer quit when a test begins, by @minjeg (#541).
+- **Wi‑Fi**: the tablet connects again by itself when the router changes the group key or has forgotten it, thanks to @chentairan for the logs (#823); 5 GHz networks with 160 MHz use the right channel, thanks to @cyq1017; AirDrop recovers after its service restarts, thanks to @stmtc233 (#772).
+- **Stuck at the progress bar after an update**: Apple's account updater is ended when it hangs for five minutes, and the login goes on (#775).
+- **Video calls**: the kernel no longer occasionally crashes when a call starts or when the video hardware restarts after an error (#911).
+
+**Installing and updating**
+
+- **The OPPO Pad 4 Pro and OnePlus Pad 3 are officially supported**: they use the same `installer.img` as the OnePlus Pad 2 Pro, and the installer recognises the model by itself. Thanks to @cescqh-cloud, @nadelacruz-00 and @Zarloc for the ports, and to everyone who tested and reported on these two models.
+- **Tablets with 8 GB of memory can be installed**, with the same package for 8, 12 and 16 GB, thanks to @tzy66666 (#782).
+- **The system that starts by default** can be chosen on the installer's maintenance page; the network or proxy can be changed during a download; progress counts bytes, and the battery level and power source are shown. By @percyHu1997 (#884, #829, #803).
+- **An update says how much it really downloads** before it begins; an EFI partition damaged by a power cut is repaired by itself and is no longer reported as read-only (#795).
+- **While a computer installs**, the tablet shows a screen of its own that cannot be touched by mistake, by @Kkverse404 (#720).
+- **Building from source** works on Ubuntu 22.04, and only the damaged parts of a bad download are fetched again, thanks to @John962-65.
+
+**Code quality**: thanks to @cyq1017, @percyHu1997, @John962-65, @stmtc233 and @Kkverse404, who fixed weak spots in memory safety, power, USB, video and the build one by one, and to the authors of #784, #794, #818, #830 and #810.
+
+**Upgrading**: no reinstallation is needed; data, accounts, apps and settings are kept. From `0.17.0` the tablet alone is enough: choose "Install and update" in the boot menu, then "Check for update"; it downloads about 140 MiB. From `0.16.0`, start this version's `installer.img` with `fastboot boot` and choose "Update" on the welcome screen. Earlier versions take the same steps, but macOS is replaced with 27.3.1 as well, a download of about 13 GiB; see [Changing the macOS version](docs/INSTALL.en.md#changing-the-macos-version).
+
+## 0.17.0
+
+2026-12-26
+
+With this version the GPU computes as well as draws: Metal 4 is supported, PyTorch, MLX and llama.cpp train and run models on it, Safari has WebGPU, and the desktop stays smooth while something large is computed in the background. The pen has pressure and tilt, the keyboard cover goes on typing when it is taken off, the installer lets you choose how much storage each system gets, and new versions can from now on be installed on the tablet without a computer. Each start is 30 seconds shorter, and a still screen uses less power. Upgrading takes an update and no reinstallation; see "Upgrading" at the end.
+
+**Graphics and compute**
+
+- **Metal 4**: applications can use Metal 4's command queue, argument tables, compiler and barriers. It shares its recording code with the Metal that was there before; the design is in [TurnipMetal](docs/METAL.en.md). Mesa's KosmicKrisp runs Vulkan programs on it. Thanks to @ggjj45830 for the proposal (#405).
+- **PyTorch, MLX and llama.cpp**: these frameworks multiply matrices with 8×8 SIMD matrices, and until now such functions failed to compile. They now train and run models on the GPU, with the same results as on the CPU. With MLX, Qwen3 0.6B in 4 bits makes about 75 tokens a second, and a product of 2048×2048 matrices runs at about 290 GFLOPS. Thanks to @s2198145561-source (#685, #728) and @cyq1017 for tests and fixes.
+- **More exact results**: checked against MLX's own tests, a number of wrong results are fixed, among them convolutions with padding at the edges, `argmin` and `argmax`, and products of complex matrices. The maths functions outside of fast math are as exact as Metal requires.
+- **Long computations no longer hold up other applications**: programs take turns by the GPU time they have used, and one that has just come goes first. While one program computes without a pause, a short job of another used to wait from several hundred milliseconds to more than ten seconds, and now waits about 4 milliseconds. Thanks to @s2198145561-source for tracing it (#686).
+- **WebGPU**: Safari's WebGPU draws and computes on the GPU, render bundles included.
+- **OpenGL applications no longer crash**: applications such as Baidu Netdisk no longer quit when they clear depth or stencil in the middle of drawing. Thanks to @lester2pastm for the report and a fix (#723, #740).
+- **The browser's window no longer stays white**: when a web page makes the GPU fail, only that page's picture is affected, and Chrome's own window goes on. Thanks to @stmtc233 for tracing and fixing it (#734, #744).
+- **Shaders of more applications compile**: a constant table can hold the addresses of others, which is where Goodnotes stopped when it opened a document. Thanks to @wwwmichaelsvip666-prog for the logs (#741).
+- **Textures shared between processes**: an application that creates one no longer crashes. Thanks to @wuyi-levard (#749).
+- **iOS Simulator**: a crash is fixed that stopped applications run in the simulator with the default settings of Xcode. Thanks to @stmtc233 for tracing and fixing it (#752, #765).
+- **Steam and Blender**: Steam no longer shows white windows, and Blender 5 no longer quits as it starts; the GPU draws both. Thanks to @MOXIAO2233 (#682) and @3292829622 (#676) for the reports.
+
+**Pen, keyboard cover and screen**
+
+- **Pen pressure and tilt**: the pen now reaches macOS as a graphics tablet, so drawing and photo applications read its pressure, tilt, eraser and side button. Before, applications got mouse events of a fixed pressure. Thanks to @EthanSmith888 for tracing it (#655).
+- **The pen at 144 Hz**: with the screen at 144 Hz the touch controller does not hear the pen. The screen now goes to 120 Hz while the pen is in hand and back when you put it down. Thanks to @qinzijian0316 for tracing it (#679).
+- **The keyboard cover works off the tablet**: accept the system's connection request once after attaching it, and from then on it goes on typing and pointing over Bluetooth when taken off, and returns to its contacts when attached. While you do not type on it, tapping a text field brings up the on-screen keyboard as usual.
+- **Less power for a still picture**: while nothing on the screen changes, it is refreshed 30 instead of 120 times a second, which saves the tablet about 0.87 W. A touch, a key or a new picture brings back the full rate with the next frame. Thanks to @Ayuilos for showing that this panel supports it (#606).
+- **True Tone**: the screen's white follows the colour of the light around you. It is on by default and can be switched off in System Settings, Displays. Thanks to @stmtc233 for finding the sensor that reports the colour temperature (#597).
+- **No black screen at the lowest brightness**: the left end of the brightness slider is the panel's least brightness and no longer switches the backlight off. Thanks to @MOXIAO2233 (#731).
+- **On-screen keyboard**: it also comes up while a first-generation OnePlus Pencil is connected. Thanks to @Xihe3208 (#669).
+
+**Installing, updating and starting**
+
+- **Choose each system's size when installing**: in a clean installation on the tablet, choose a layout, tap "Adjust sizes" and drag the dividers or enter a number: Android and Ubuntu get what you give them, macOS the rest. Until now only an installation from a computer could change this. Thanks to @yul482358 (#732), @DennisHu-hub (#628) and @owmhbry5 (#149) for asking.
+- **Updating on the tablet**: "Install and update" in the boot menu can now check for a new version, download its installation environment over Wi‑Fi and then update the system from it, without a computer. While there is a new version, the release notes window of the status item has "Restart and Update" too. It takes effect from the next version on. Thanks to @matyle for the design and the implementation (#624, #639).
+- **Status panel**: at the largest display scale, the title row of the panel is no longer pushed off the screen; what is below it scrolls. Thanks to @cyq1017.
+- **Each start is 30 seconds shorter**: macOS waited 30 seconds at every start for a system volume this project did not create. An update now adds it; no reinstallation is needed.
+- **Steadier updates**: on a tablet installed from a computer, choosing Update no longer stays at 0 KB/s; thanks to @cyq1017 for tracing and fixing it (#667). Downloads from GitHub use eight connections and no longer take half an hour where a single one is throttled; thanks to @qinzijian0316 for the measurements (#681). Tablets without Android also get the 361 MiB of memory that 0.16.0 freed by an update, which until now took a reinstallation; thanks to @yangjh0127 (#642).
+- **A way out of the installer**: the first screen of "Install and update" has a Restart button. Thanks to @Crane-jpg (#721).
+- **Programs start faster**: the kernel no longer carries checks that only serve debugging, and starting a program takes about 16% less time.
+- **Stability**: about one start in fifty lost a CPU core that went to sleep and never woke. The cores now begin to sleep once the system has started, as they do under Linux and stock Android.
+
+**Sound, camera, video and connections**
+
+- **Louder at low and middle volume**: at half volume the speakers were about 14 dB softer than under the stock system and are now close to it. Full volume is unchanged. Thanks to @yafei-sql for the comparison (#664).
+- **Camera**: the rear camera focuses by itself, about 0.6 seconds after it opens and again when the picture changes, so things close to it are no longer blurred. The lens shading of both cameras is corrected with the stock tuning data.
+- **Video in Photos and browsers**: the driver no longer judges every field of a stream; the video hardware decides what it can decode. HEVC and H.264 files that were refused by mistake are decoded in hardware again, and so are HEIC pictures made of tiles. Thanks to @Jack4A for tracing it (#677, #678).
+- **A damaged file no longer turns the video hardware off**: after a single failure it stayed off until the tablet was restarted. It now starts again by itself, and the next video is decoded in hardware as usual.
+- **Bluetooth recovers after a long sleep**: the firmware of the Bluetooth chip sometimes restarts after a long sleep. Bluetooth then could not be turned on, or lost the devices it was paired with. The system now notices and starts the chip again, and pairings stay. Thanks to @nextwa (#722, #725) and @cyq1017 (#713) for tracing it.
+- **AirPlay to a Mac**: "Mirror or Extend to" no longer asks for 4:4:4 encoding, which this chip cannot do, and no longer stays black for that reason. Thanks to @stmtc233 for the logs (#591).
+- **Copying to USB sticks**: Finder can copy files to exFAT and FAT volumes and no longer fails with error -1426. Thanks to @Xihe3208 (#662).
+- **The European OnePlus Pad 3 charges**: the system has to read the battery gauge of the EU OPD2415 itself; until now it showed 50% all the time and did not charge. Level, temperature and cycle count are now the real ones, and a PPS charger charges fast: 77% to 100% took 33 minutes. By @Zarloc, who tested it on a European tablet (#646, #688, #689, #690).
+
+**Building from source**: on Ubuntu 24.04 with restricted user namespaces the build says so before it starts and no longer fails after downloading 14 GiB. Thanks to @cyq1017 (#663). An image with the system disk now requires `--esp`; without it, Bluetooth pairings were lost when switching between two ways of starting. Thanks to @wuyi-levard (#650).
+
+**Code quality**: thanks to @cyq1017 (#694, #695, #697, #698, #699, #700, #711, #714) and @minjeg (#687, #701), who found and fixed weak spots in the drivers, the camera and the installer's tools one by one.
+
+**Upgrading**: no reinstallation is needed. `fastboot boot` this version's `installer.img` and choose Update on the welcome screen. From `0.16.0` only the boot components are downloaded; from `0.15.0` macOS is replaced too, a download of about 13 GiB, see [Changing the macOS version](docs/INSTALL.en.md#changing-the-macos-version).
+
 ## 0.16.0
 
 2026-12-25
@@ -33,7 +154,7 @@ This release opens up the USB-C port: one cable or one dock connects a display, 
 - **Bluetooth**: it no longer restarts once at every boot before it can be used. Turning it off and on takes about one second instead of more than ten, and no longer restarts the Bluetooth service and drops every device; thanks to @GitZhaoo for the logs (#638). Some Bluetooth Low Energy mice no longer drop the connection over and over and then fail to come back; thanks to @remiliaw for the comparison tests (#513).
 - **No more notices of macOS updates**: updates from Apple cannot be installed on this tablet, and their badge and notices no longer appear (#623). Security data still updates in the background.
 - **More of what macOS brings**: applications with controller support see a connected game controller; thanks to @Crane-jpg for finding the cause (#614). ISO and UDF disc images open, the Finder connects to WebDAV servers, and L2TP VPN works. Games on Unreal Engine find the GPU; thanks to @remiliaw for the analysis and the patch (#608).
-- **Stability**: in about one start out of thirty, a CPU core went to sleep while the system came up and never woke again. The tablet then restarted by itself after about a minute or after its first sleep, or did not finish starting. This is fixed.
+- **Stability**: in about one start out of fifty, a CPU core goes to sleep while the system comes up and never wakes again. The tablet then restarts by itself within about a minute or after its first sleep, and works normally afterwards. This release lets the cores sleep later during the start; it still happened once in testing after the release, so this is not solved.
 - **Installation**: the clock is set from Apple's servers, so a tablet with a wrong clock can download too; thanks to @viarotel (#604). A OnePlus Pad 2 Pro with the partition table of an OPD2409 installs normally. Reading a large partition over the serial port from a computer is checked piece by piece and no longer corrupts data; thanks to @qmwdy (#594). Restarting from Ubuntu into the installation environment no longer sometimes stops at "Checking the device"; thanks to @Sunshow (#587). When the last installation did not finish, the welcome screen says so instead of "Installed". The installer now shows a duration close to the real one.
 
 **Upgrading**: no reinstallation is needed. From `0.15.0`, `fastboot boot` this version's `installer.img` and choose "Update" on the welcome screen. This version changes macOS, so it downloads about 13 GiB and needs two free stretches of 24 GiB each on the macOS partition; see [Changing the macOS version](docs/INSTALL.en.md#changing-the-macos-version).

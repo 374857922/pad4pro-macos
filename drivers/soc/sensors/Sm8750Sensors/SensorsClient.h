@@ -24,7 +24,7 @@ enum {SC_ATTR_NONE = 0, SC_ATTR_TODO = 1, SC_ATTR_SENT = 2, SC_ATTR_READ = 3, SC
 #define SC_RESPONSE_MS 2000u
 #define SC_ATTR_MS 5000u
 #define SC_ATTR_TRIES 3u
-extern const char *const sc_type_name[SC_TYPES];   /* the data types: registry, accel, gyro, mag, ambient_light, proximity */
+extern const char *const sc_type_name[SC_TYPES];   /* the data types: registry, accel, gyro, mag, the board's light sensor, proximity */
 
 typedef struct {
     void *context;

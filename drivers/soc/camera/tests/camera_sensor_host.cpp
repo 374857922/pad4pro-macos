@@ -54,7 +54,7 @@ struct Model {
 };
 void sensorTests(Sensor sensor, const BoardSensor &board) {
     Model m{sensor, {}, {}}; SmartSens<Model> s(m, board, sensor);
-    assert(s.powerOn());
+    assert(s.powerOn() && s.identify());
     assert(!s.start());
     const std::vector<std::string> start={sensor==Sensor::rear ? "+5" : "+6","+7","assert","+0",sensor==Sensor::rear ? "+1" : "+2","+3","clock+","release","id"};
     assert(m.events==start);
@@ -79,10 +79,22 @@ void sensorTests(Sensor sensor, const BoardSensor &board) {
     for (unsigned fault=1;fault<=9;++fault) {
         Model broken{sensor, {}, {}}; broken.failAt=fault;
         SmartSens<Model> attempt(broken,board,sensor);
-        assert(!attempt.powerOn());
+        assert(!attempt.powerOn() || !attempt.identify());
         assert(!broken.clock && !broken.released);
         for (unsigned i=0;i<5;++i) assert(!broken.rails[i]);
     }
+    // After a failed stream-off followed by hardware reset, powerOff() must not write 0x0100 while held in reset.
+    Model resetAfterFail{sensor, {}, {}};
+    SmartSens<Model> stopped(resetAfterFail, board, sensor);
+    assert(stopped.powerOn() && stopped.identify() && stopped.configure() && stopped.start());
+    resetAfterFail.failAt = resetAfterFail.operations + 1;
+    assert(!stopped.stop());
+    assert(resetAfterFail.reset(board, false));
+    stopped.resetAsserted();
+    resetAfterFail.failAt = 0;
+    assert(stopped.powerOff());
+    assert(!resetAfterFail.clock && !resetAfterFail.released);
+    for (unsigned i=0;i<5;++i) assert(!resetAfterFail.rails[i]);
 }
 void ispTests() {
     // Verify canonical Bayer phase/channel/red-offset consistency across all 4 orders.

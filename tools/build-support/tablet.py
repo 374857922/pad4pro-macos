@@ -63,8 +63,9 @@ SUMS = Path('/opt/erhai/prebuilt.sha256')  # the release's prebuilt archives: SH
 APPLE = ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS', 'StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache')
 SCAN = 'EFI/DARWIN/scan'   # on the ESP: what an update needs of the installed system's trust (root-inventory.json, ...)
 MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS build it was made for
-# Each read reports progress: at 25 KB/s (#428) 256 KiB takes about 10 s, setup_server's rate window.
 READ = 256 << 10
+CONNECTIONS, PIECE = 8, 4 * MIB   # of a release's file: in some networks each connection to GitHub is slow, and only that (#681)
+PREBUILT_BYTES = 14 * MIB   # v0.17.0's four archives: 14.6 MB. The environment has their digests, not their sizes
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 
@@ -85,7 +86,7 @@ def preflight():
 
 
 class Progress:
-    """Bytes done of a step's total, reported through CALLBACK(step, done, total)."""
+    """Bytes done of a step's total, reported through CALLBACK(step, done, total). Where that returns False, a download ends."""
 
     def __init__(self, callback, step, total):
         self.callback, self.step, self.total, self.done = callback or (lambda *a: None), step, total, 0
@@ -93,7 +94,7 @@ class Progress:
 
     def add(self, count):
         self.done += count
-        self.callback(self.step, min(self.done, self.total), self.total)
+        return self.callback(self.step, min(self.done, self.total), self.total)
 
 
 def zero(path, start, length):
@@ -181,52 +182,96 @@ def _check(url, path, sha256):
         raise ValueError(f'{url}: SHA-256 {digest}, expected {sha256}')
 
 
-def download(url, destination, progress, check):
-    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, which a lost connection, a failed
-    attempt or a reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's:
-    it is fetched once more, whole."""
-    destination = Path(destination)
-    part = destination.with_name(destination.name + '.part')
-    persistent = _fetch_inputs()['apple_aea'].persistent
-    done = start = part.stat().st_size if part.is_file() else 0
-    progress.add(done)
+class Piece(threading.Thread):
+    """URL's bytes from START, over a connection of its own. What a lost connection brought is kept."""
 
-    def take():
-        nonlocal done
-        progress.add(0)   # still at it: the session ends after a while without a sign
-        request = urllib.request.Request(str(url), headers={'Range': f'bytes={done}-'} if done else {})
+    def __init__(self, url, start, persistent):
+        super().__init__(daemon=True)
+        self.url, self.first, self.persistent = str(url), start, persistent
+        self.stopped = False
+        self.data, self.error = bytearray(), None
+        self.end = self.size = None   # of this piece and of the file, once the server has answered
+        self.start()
+
+    def take(self):
+        if self.stopped:
+            return
+        at = self.first + len(self.data)
+        request = urllib.request.Request(self.url, headers={'Range': f'bytes={at}-{self.first + PIECE - 1}'})
         try:
             stream = urllib.request.urlopen(request, timeout=120)
         except urllib.error.HTTPError as error:
-            if done and error.code == 416:   # nothing after what is here
-                return
-            raise
-        with stream, open(part, 'ab', buffering=0) as out:
-            if done and stream.status != 206:   # a server without ranges sends the whole file again
-                out.truncate(0)
-                progress.add(-done)
-                done = 0
-            size = stream.length and done + stream.length
-            while block := stream.read(READ):
-                try:
-                    if out.write(block) != len(block):
-                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-                except OSError as error:
-                    raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
-                done += len(block)
-                progress.add(len(block))
-            if size and done < size:
-                raise ConnectionError(f'the connection closed after {done} of {size} bytes')
+            if error.code != 416:
+                raise
+            self.end = self.size = at   # nothing after what is here
+            return
+        with stream:
+            if stream.status == 206:
+                self.size = int(stream.headers['Content-Range'].rpartition('/')[2])
+                self.end = min(self.size, self.first + PIECE)
+                skip = 0
+            else:   # a server without ranges sends the whole file
+                self.end = self.size = stream.length
+                skip = at
+            while block := stream.read1(min(skip, READ) or READ):
+                if self.stopped:
+                    return
+                if skip:
+                    skip -= len(block)
+                else:
+                    self.data += block
+        if self.end is not None and self.first + len(self.data) < self.end:
+            raise ConnectionError(f'the connection closed after {self.first + len(self.data)} of {self.size} bytes')
 
-    while True:
-        before = done
-        try:
-            persistent(take)
-            break
-        except OSError as error:
-            if isinstance(error, urllib.error.HTTPError) or done <= before:
-                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, what '
-                              f'has arrived is kept') from error
+    def run(self):
+        while True:
+            before = len(self.data)
+            try:
+                return self.persistent(self.take)
+            except OSError as error:
+                if isinstance(error, urllib.error.HTTPError) or len(self.data) <= before:
+                    self.error = error
+                    return
+
+
+def download(url, destination, progress, check):
+    """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, in order, which a failed attempt or a
+    reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's: it is fetched
+    once more, whole."""
+    destination = Path(destination)
+    part = destination.with_name(destination.name + '.part')
+    persistent = _fetch_inputs()['apple_aea'].persistent
+    start = done = part.stat().st_size if part.is_file() else 0   # DONE: what the part holds
+    told, pieces = 0, [Piece(url, start, persistent)]
+    with open(part, 'ab', buffering=0) as out:
+        while pieces:
+            first = pieces[0]
+            first.join(1)
+            waiting = first.is_alive()
+            data = bytes(first.data[done - first.first:])
+            try:
+                if out.write(data) != len(data):
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            except OSError as error:
+                raise RuntimeError(f'{destination.name}: {error}') from error   # asking again would not help
+            done += len(data)
+            arrived = done + sum(len(piece.data) for piece in pieces[1:])
+            try:
+                if progress.add(arrived - told) is False:   # called also without news: the session ends after a while without a sign
+                    raise InterruptedError('download interrupted')
+            except BaseException:
+                for piece in pieces:
+                    piece.stopped = True   # memory only; the caller owns the file
+                raise
+            told = arrived
+            while (last := pieces[-1]).end is not None and last.end < last.size and len(pieces) < CONNECTIONS:
+                pieces.append(Piece(url, last.end, persistent))
+            if waiting:
+                continue
+            if error := first.error:
+                raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, it '
+                              f'goes on after {done / MIB:.0f} MiB') from error
+            pieces.pop(0)
     try:
         check(part)
     except (ValueError, RuntimeError):
@@ -239,15 +284,21 @@ def download(url, destination, progress, check):
     return destination
 
 
+def parse_sha256sums(text):
+    """Parse a SHA256SUMS file (64 hex digits, two spaces or space+*, filename) into {name: sha256}."""
+    want = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', line.strip())
+        if match:
+            want[match[2]] = match[1]
+    return want
+
+
 def prebuilt(source, sums, cache, output, progress=None):
     """The release's prebuilt archives from SOURCE (a release download URL or a directory), checked against SUMS (the
     installation environment's list), unpacked into OUTPUT as tools/build's hydrate leaves them."""
     module = runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-    want = {}
-    for line in Path(sums).read_text().splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64}) [ *](\S+)', line.strip())
-        if match:
-            want[match[2]] = match[1]
+    want = parse_sha256sums(Path(sums).read_text())
     names = list(module['ARCHIVE_NAMES'].values())
     if missing := [n for n in names if n not in want]:
         raise ValueError(f'{sums} lists no {", ".join(missing)}')
@@ -288,25 +339,33 @@ def download_member(source, member, directory, progress, mirror=None):
         return final
     fetch = _fetch_inputs()
     part = directory / (member['file'] + '.part.json')
-    done = threading.Event()
+    done, stop = threading.Event(), threading.Event()
     result = {}
+    received = 0
+
+    def arrived(count):
+        nonlocal received
+        received = count
 
     def run():
         try:
-            result['part'] = fetch['download'](source, member, directory, 4)
+            result['part'] = fetch['download'](source, member, directory, 4, arrived, stop)
         except BaseException as error:   # noqa: BLE001 - carried to the caller
             result['error'] = error
         done.set()
     threading.Thread(target=run, daemon=True).start()
     reported = 0
     while not done.wait(1):
+        got = received   # reported also when it stands still: the rate falls to zero
         try:
-            got = len(json.loads(part.read_text()).get('done', [])) * fetch['CHUNK']
-        except (OSError, ValueError):
-            continue
-        if got > reported:
-            progress.add(min(got, member['compressed']) - reported)
-            reported = min(got, member['compressed'])
+            if progress.add(got - reported) is False:
+                raise InterruptedError('download interrupted')
+        except BaseException:
+            # The scratch filesystem is unmounted next: no thread may still hold the part.
+            stop.set()
+            done.wait()
+            raise
+        reported = got
     if 'error' in result:
         raise result['error']
     progress.add(member['compressed'] - reported)
@@ -497,7 +556,7 @@ def make_system(disk, size, grown, logical, layout, recipe, downloads, progress,
     source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
     ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
     prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-                         ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else 50 * MIB
+                         ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else PREBUILT_BYTES
     fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()))
     prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
     runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
@@ -578,6 +637,12 @@ def macos_build():
     return _build()['PIN']['desktop_collection']['build']
 
 
+def workspace_of(partition_bytes, pages):
+    """The store's first page on the partition and the pages from it to assemble in, which leave SCRATCH after them."""
+    first = 1 + system_disk.bitmap_blocks(pages)
+    return first, min(WORKSPACE, partition_bytes - first * PAGE - SCRATCH) // PAGE
+
+
 def assemble(device, layout, recipe, downloads, progress=None, *, out=None, module=MODULE, programs=PROGRAMS, **sources):
     """Download the Apple files and the prebuilt archives and assemble the system disk on the macos partition DEVICE (a
     block device) for install layout LAYOUT; RECIPE: a recipe file as tools/build --recipe takes, None for the default
@@ -592,13 +657,10 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, modu
     partition_bytes = system_disk.size_of(partition)
     pages = system_disk.store_pages(partition_bytes)
     logical = pages * PAGE
-    first = 1 + system_disk.bitmap_blocks(pages)
-    workspace = min(WORKSPACE, logical) // PAGE
+    first, workspace = workspace_of(partition_bytes, pages)
     _, main = system_disk.geometry(logical)
     grown = (workspace * PAGE - main[0]) // CHUNK * CHUNK
     tail = partition_bytes - (first + workspace) * PAGE
-    if tail < SCRATCH:
-        raise ValueError(f'the macos partition of {partition_bytes} bytes leaves {tail} for the downloads, {SCRATCH} needed')
     stats = dict(partition_bytes=partition_bytes, logical=logical, workspace=workspace * PAGE, grown=grown)
     # No header (a store stopped from here on does not open), [0, WORKSPACE) zeros, the scratch filesystem on the rest.
     subprocess.run(['blockdev', '--setrw', partition], check=True)   # the installation environment starts disks read-only
@@ -664,6 +726,12 @@ def assemble_beside(device, place, layout, recipe, downloads, progress=None, *, 
     return dict(esp=esp, files=files, version=record, stats=stats, layout=made)
 
 
+def update_bytes():
+    """What update() downloads."""
+    _, members = apple_members(_build()['PIN']['desktop_collection']['build'])
+    return PREBUILT_BYTES + members['KernelCache']['compressed']
+
+
 def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebuilt_source=None, sums=SUMS,
            apple_mirror=None, module=MODULE, programs=PROGRAMS):
     """An update that keeps macOS: only the kernel collection member and the prebuilt archives are downloaded, into DOWNLOADS
@@ -681,7 +749,7 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
     ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
     kernelcache = members['KernelCache']
-    fetched = Progress(progress, 'download', 50 * MIB + kernelcache['compressed'])
+    fetched = Progress(progress, 'download', update_bytes())
     prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
     runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
     archive = download_member(ipsw, kernelcache, downloads, fetched, apple_mirror)

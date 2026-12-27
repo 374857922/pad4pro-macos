@@ -184,11 +184,11 @@ struct Rail {
 constexpr Rail kRails[] = {
  ERHAI_CAMERA_RAIL_0, ERHAI_CAMERA_RAIL_1, ERHAI_CAMERA_RAIL_2,
  ERHAI_CAMERA_RAIL_3, ERHAI_CAMERA_RAIL_4, ERHAI_CAMERA_RAIL_5,
- ERHAI_CAMERA_RAIL_6, ERHAI_CAMERA_RAIL_7, ERHAI_CAMERA_RAIL_8,
+ ERHAI_CAMERA_RAIL_6, ERHAI_CAMERA_RAIL_7, ERHAI_CAMERA_RAIL_8, ERHAI_CAMERA_RAIL_9,
 };
 constexpr unsigned kRailCount = sizeof kRails / sizeof kRails[0];
 enum : unsigned { kRailRearVddd, kRailRearVddio, kRailRearAfvdd, kRailFrontVddio, kRailFrontDvdd, kRailFrontAvdd,
- kRailCsiphy1p2, kRailL1f, kRailL3i };
+ kRailRearLens, kRailCsiphy1p2, kRailL1f, kRailL3i };
 constexpr bool sharedRail(unsigned i) { return i >= kRailCsiphy1p2; }
 constexpr uint8_t ldoPage(unsigned n) { return uint8_t(0xc0 + n); }
 constexpr uint8_t ldoPageAlt(unsigned n) { return uint8_t(0x40 + n - 1); }

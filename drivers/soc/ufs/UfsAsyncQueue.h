@@ -182,11 +182,15 @@ class UfsAsyncEngine {
     bool live = false;
   };
 
-  // What a locked section hands to the code after it: completions to deliver outside lockIrq.
+  // What a locked section hands to the code after it: direct wakes to deliver outside lockIrq.
   struct Deliveries {
     DirectWakeItem wakes[kUfsMaxSlots];
-    UfsAsyncCompletion calls[kUfsMaxSlots];
-    unsigned wakeCount = 0, callCount = 0;
+    unsigned wakeCount = 0;
+  };
+  // Only finishRecovery fails held callback commands outside lockIrq; keep them off the IRQ stack.
+  struct FailedCalls {
+    UfsAsyncCompletion items[kUfsMaxSlots];
+    unsigned count = 0;
   };
 
   static constexpr unsigned kReadyCap = 64;
@@ -280,22 +284,24 @@ class UfsAsyncEngine {
     armedDeadline = 0;
   }
 
-  void deliver (Deliveries &d, unsigned cbCount)
+  void deliver (Deliveries &d, unsigned cbCount, FailedCalls *calls = nullptr)
   {
     for (unsigned i = 0; i < d.wakeCount; ++i) port.wakeDirect (d.wakes[i].slot, d.wakes[i].status, d.wakes[i].ocs, d.wakes[i].live);
-    for (unsigned i = 0; i < d.callCount; ++i)
-      if (d.calls[i].callback) d.calls[i].callback (d.calls[i].ctx, d.calls[i].status, d.calls[i].ocs, d.calls[i].live);
+    if (calls)
+      for (unsigned i = 0; i < calls->count; ++i)
+        if (calls->items[i].callback)
+          calls->items[i].callback (calls->items[i].ctx, calls->items[i].status, calls->items[i].ocs, calls->items[i].live);
     if (cbCount) port.scheduleDelivery (cbCount);
   }
 
   // A held command that will not be rung fails now.
-  void failLocked (unsigned s, int status, bool live, Deliveries &d)
+  void failLocked (unsigned s, int status, bool live, Deliveries &d, FailedCalls &calls)
   {
     const SlotState st = slots[s];
     slots[s].active = false;
     slots[s].held = false;
     if (st.directWait) d.wakes[d.wakeCount++] = { s, status, kUfsOcsInvalid, live };
-    else d.calls[d.callCount++] = { s, kUfsOcsInvalid, status, live, 0, st.callback, st.ctx };
+    else calls.items[calls.count++] = { s, kUfsOcsInvalid, status, live, 0, st.callback, st.ctx };
   }
 
   bool submitInternal (unsigned slot, uint32_t entry, uint64_t deadline, bool directWait,
@@ -533,13 +539,21 @@ public:
         break;
       }
     }
+    if (anyExpired) {
+      // Reap commands the controller already completed before declaring a timeout recovery.
+      const uint32_t done = queue.completedMask (outstanding);
+      if (done) reapLocked (done, now, d, &cbCount);
+      const uint64_t next = nextEarliestLocked ();
+      anyExpired = next != 0 && now >= next;
+    }
     if (!anyExpired) {
       armedDeadline = nextEarliestLocked ();
       rearmDeadline = armedDeadline;
       port.unlockIrq ();
       if (rearmDeadline) port.armTimeout (rearmDeadline);
       port.unlockTimeout ();
-      return 0;
+      if (cbCount || d.wakeCount) deliver (d, cbCount);
+      return d.wakeCount + cbCount;
     }
     beginRecoveryLocked (kUfsAsyncTimeout, now, d, &cbCount);
     port.unlockIrq ();
@@ -575,9 +589,11 @@ public:
   // after prepareRequeue, and failed instead once it has been requeued kUfsRequeueMax times). !ok: every held command fails and the
   // transport stays down; `stopped` says the reset at least stopped the controller (HCE read 0), so no taken-back command can still
   // move data (live false), else live true (its pages must stay with it). Returns the commands rung again.
-  unsigned finishRecovery (bool ok, bool stopped)
+  // Not inlined: the error handler's own commands run below its caller, whose stack must not hold what it collects here.
+  __attribute__((noinline)) unsigned finishRecovery (bool ok, bool stopped)
   {
     Deliveries d;
+    FailedCalls calls;
     unsigned rung = 0;
     port.lockIrq ();
     if (!recovering) {
@@ -586,23 +602,24 @@ public:
     }
     if (!ok) {
       for (unsigned s = 0; s < maxSlots; ++s)
-        if (slots[s].active && slots[s].held) failLocked (s, slots[s].takenBack ? slots[s].cause : kUfsAsyncFatal, slots[s].takenBack && !stopped, d);
+        if (slots[s].active && slots[s].held) failLocked (s, slots[s].takenBack ? slots[s].cause : kUfsAsyncFatal, slots[s].takenBack && !stopped, d, calls);
       __atomic_store_n (&down, true, __ATOMIC_RELEASE);
       __atomic_store_n (&recovering, false, __ATOMIC_RELEASE);
       port.unlockIrq ();
-      deliver (d, 0);
+      deliver (d, 0, &calls);
       return 0;
     }
-    unsigned prep[kUfsMaxSlots], preps = 0;
+    uint32_t prep = 0;   // the taken-back slots to ring again
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || !slots[s].held || !slots[s].takenBack) continue;
-      if (slots[s].requeues >= kUfsRequeueMax) { failLocked (s, slots[s].cause, false, d); continue; }
+      if (slots[s].requeues >= kUfsRequeueMax) { failLocked (s, slots[s].cause, false, d, calls); continue; }
       ++slots[s].requeues;
       slots[s].takenBack = false;
-      prep[preps++] = s;
+      prep |= 1u << s;
     }
     port.unlockIrq ();
-    for (unsigned i = 0; i < preps; ++i) port.prepareRequeue (prep[i]);
+    for (unsigned s = 0; s < maxSlots; ++s)
+      if (prep >> s & 1) port.prepareRequeue (s);
     port.lockIrq ();
     const uint64_t nowTick = port.now ();
     for (unsigned s = 0; s < maxSlots; ++s) {
@@ -615,12 +632,12 @@ public:
       queue.submit (slots[s].entry);
       ++rung;
     }
-    requeued += preps;
+    requeued += __builtin_popcount (prep);
     ++recovered;
     __atomic_store_n (&recovering, false, __ATOMIC_RELEASE);
     queue.enableInterrupts (activeIrqMaskLocked ());
     port.unlockIrq ();
-    deliver (d, 0);
+    deliver (d, 0, &calls);
     if (rung) rearm ();
     return rung;
   }

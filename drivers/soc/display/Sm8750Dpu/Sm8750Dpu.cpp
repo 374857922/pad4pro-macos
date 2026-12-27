@@ -43,6 +43,7 @@
 #include "DpuPanel.h"
 #include "Sm8750DpuFlipClient.h"
 #include "Sm8750DpuOutput.h"
+#include "Sm8750DpuSteady.h"
 #include <Sm8750Bandwidth.h>
 
 using namespace sm8750dpu;
@@ -797,6 +798,7 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
     return scanoutRead(static_cast<Sm8750DpuScanoutRequest *>(p1));
 #if !SM8750_DPU_COMMAND_PANEL
   if (name && name->isEqualTo(kSm8750DpuModeFunction)) return modeFunction(unsigned(uintptr_t(p1)));
+  if (name && name->isEqualTo(kSm8750DpuSteadyFunction)) return steadyFunction(p1 != nullptr);
 #endif
 #if SM8750_DPU_EXTERNAL
   if (name && name->isEqualTo(kSm8750DpuOutputFunction)) return outputFunction(static_cast<Sm8750DpuOutputRequest *>(p1));

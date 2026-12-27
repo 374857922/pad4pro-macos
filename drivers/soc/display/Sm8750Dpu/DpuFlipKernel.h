@@ -32,6 +32,7 @@ IOReturn scanoutRead(Sm8750DpuScanoutRequest *request);
 void panelBandwidth(uint32_t kbps);                         // Sm8750Dpu.cpp: of its mode
 #if !SM8750_DPU_COMMAND_PANEL
 IOReturn modeFunction(unsigned mode);                       // Sm8750DpuFlipClient.h
+IOReturn steadyFunction(bool on);                           // Sm8750DpuSteady.h
 #endif
 #if SM8750_DPU_EXTERNAL
 IOReturn outputFunction(Sm8750DpuOutputRequest *request);   // Sm8750DpuOutput.h

@@ -5,7 +5,8 @@ They are known by what the environment records of itself: the initramfs by erhai
 kernel and DTB by /etc/erhai-installer.json inside that initramfs.
 
   erhai-self-image DIR               exit 0 when DIR holds them, 1 when it does not
-  erhai-self-image DIR --from IMAGE  check IMAGE, this release's installer.img, segment by segment and write them to DIR"""
+  erhai-self-image DIR --from IMAGE  check IMAGE, this release's installer.img, segment by segment and write them to DIR
+  erhai-self-image DIR --from IMAGE --any  unpack another release's installer.img, check its segments and write them to DIR"""
 import argparse
 import hashlib
 import json
@@ -45,7 +46,27 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('directory', type=Path)
     p.add_argument('--from', dest='image', type=Path)
+    p.add_argument('--any', action='store_true', help='Unpack another release image without matching the running one')
     args = p.parse_args()
+    if args.any:
+        if not args.image:
+            sys.exit('--any requires --from IMAGE')
+        kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+        try:
+            kernel = zlib.decompress(kernel_gz, wbits=31)
+        except zlib.error:
+            sys.exit('downloaded installer.img: Image is not valid gzip')
+        files = {'Image': kernel, 'initramfs.img': ramdisk, 'erhai.dtb': dtb}
+        for name, data in files.items():
+            if not data:
+                sys.exit(f'downloaded installer.img: {name} is empty')
+        initrd_sha = dict(w.split('=', 1) for w in cmdline.decode('ascii', 'replace').split() if '=' in w).get('erhai.initrd_sha256')
+        if initrd_sha != hashlib.sha256(ramdisk).hexdigest():
+            sys.exit('downloaded installer.img: cmdline erhai.initrd_sha256 does not match initramfs.img')
+        args.directory.mkdir(parents=True, exist_ok=True)
+        for name, data in {**files, 'cmdline': cmdline + b'\n'}.items():
+            (args.directory / name).write_bytes(data)
+        return
     meta = json.loads(Path('/etc/erhai-installer.json').read_text())
     words = Path('/proc/cmdline').read_text().split()
     initrd_sha = dict(w.split('=', 1) for w in words if '=' in w).get('erhai.initrd_sha256')

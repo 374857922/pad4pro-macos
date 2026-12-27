@@ -14,6 +14,7 @@ namespace timing {
 
 using namespace slices;
 
+using sm8750dpu::kStillHz;
 constexpr uint32_t kLatchUs = 84000;   // msm dpu_encoder_phys.h KICKOFF_TIMEOUT_MS
 // INTF_CONFIG2 (sde_hw_intf_setup_timing_engine for DPU 12): the peripherals latch with the flush, and at INTF_PROG_DR_START's line.
 constexpr uint32_t kDynamicRefresh = 1u << 24 | 1u << 28;
@@ -22,8 +23,14 @@ constexpr uint32_t kDynamicRefresh = 1u << 24 | 1u << 28;
 // programmable_fetch_get_num_lines() comes to the same line at 144 and 90 Hz, where the front porch is all there is to add.
 constexpr unsigned fetchLine(const cold::LinkTiming &t) { return t.vtotal - t.vfp + 1; }
 
+// sde_hw_intf_avr_setup extends the frame by whole lines before converting to pixel clocks.
+constexpr uint32_t stillPeriod(const cold::LinkTiming &t, unsigned hz)
+{
+  return uint32_t(uint64_t(t.vtotal) * hz / kStillHz * t.htotal);
+}
+
 template <class Io>
-void stage(Io &io, const cold::Image &to)
+void stage(Io &io, const cold::Image &to, unsigned hz)
 {
   // Qualcomm dsi_ctrl_async_timing_update(), the clock's master first.
   for (unsigned l = 0; l < kPanelLinks; ++l) {
@@ -39,6 +46,7 @@ void stage(Io &io, const cold::Image &to)
   for (unsigned i = 1; i <= kPanelLinks; ++i) {
     io.wr(intfReg(i, kIntfHsyncCtl), to.intf.hsyncCtl);
     io.wr(intfReg(i, kIntfVsyncPeriod), to.intf.vsyncPeriod);
+    io.wr(intfReg(i, kIntfAvrVtotal), stillPeriod(to.timing, hz));
     io.wr(intfReg(i, kIntfVsyncWidth), to.intf.vsyncWidth);
     io.wr(intfReg(i, kIntfDispVStart), to.intf.dispVStart);
     io.wr(intfReg(i, kIntfDispVEnd), to.intf.dispVEnd);
@@ -71,7 +79,7 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
     if (line >= first && line <= last) break;
     io.irqRestore(interrupts);
   }
-  stage(io, next);
+  stage(io, next, to.hz);
   io.wr(ctlReg(ctl, kCtlIntfFlush), kIntfFlushDsi);
   io.wr(ctlReg(ctl, kCtlFlush), kFlushIntf);
   io.irqRestore(interrupts);
@@ -88,6 +96,23 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
   if (waitFlush(io, ctl, kFlushIntf, kLatchUs) < 0) return "the timing engines did not take the mode";
   if (scanoutKbps(to) < scanoutKbps(from)) io.bandwidth(scanoutKbps(to));
   return nullptr;
+}
+
+// The engines' adaptive refresh (Qualcomm sde_hw_intf_avr_setup(), continuous): from here on a 1 in INTF_AVR_CONTROL stretches the
+// front porch up to kStillHz's frame, and a 0 in it starts the next frame at once. False: a 1 would stop the scanout.
+template <class Io>
+bool prepareStill(Io &io, unsigned ctl, const Mode &mode)
+{
+  cold::Image now;
+  if (!cold::image(mode, &now) || waitFlush(io, ctl, ~0u, kLatchUs) < 0) return false;
+  for (unsigned l = 0; l < kPanelLinks; ++l) io.wr(dsiReg(l, kDsiVidCfg0), io.rd(dsiReg(l, kDsiVidCfg0)) | kDsiVidAvr);
+  for (unsigned i = 1; i <= kPanelLinks; ++i) {
+    io.wr(intfReg(i, kIntfAvrMode), 0);
+    io.wr(intfReg(i, kIntfAvrVtotal), stillPeriod(now.timing, mode.hz));
+  }
+  io.wr(ctlReg(ctl, kCtlIntfFlush), kIntfFlushDsi);
+  io.wr(ctlReg(ctl, kCtlFlush), kFlushIntf);
+  return waitFlush(io, ctl, kFlushIntf, kLatchUs) >= 0;
 }
 
 }  // namespace timing

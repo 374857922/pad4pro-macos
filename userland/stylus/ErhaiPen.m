@@ -99,6 +99,7 @@ static void chargerMessage(void *pen, io_service_t service, natural_t type, void
     const int type = penScanType(session.docked, choice ? choice.intValue : -1, session.type);
     io_service_t touch = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ErhaiTouchHID"));
     IORegistryEntrySetCFProperty(touch, CFSTR("ErhaiPenType"), (__bridge CFNumberRef)@(type));
+    IORegistryEntrySetCFProperty(touch, CFSTR("ErhaiPenInUse"), penInUse(&session, type) ? kCFBooleanTrue : kCFBooleanFalse);
     IOObjectRelease(touch);
     for (unsigned i = 0; i < out.count; ++i)
         [peer writeValue:[NSData dataWithBytes:out.frame[i].bytes length:out.frame[i].size]

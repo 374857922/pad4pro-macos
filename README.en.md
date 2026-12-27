@@ -3,38 +3,36 @@
 
 # Native macOS on OPPO Pad 4 Pro (OPD2409)
 
-**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) hardware-verified companion repo synced to upstream `v0.16.0`**
+**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) hardware-verified companion repo synced to upstream `v1.0.0`**
 
-[![base](https://img.shields.io/badge/base-v0.16.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v1.0.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[Upstream Support](#upstream-v0160-native-opd2409-support) · [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v0160-no-build-required) · [Computer Upgrade](#fallback-computer-assisted-upgrade) · [Hardware Verification](#hardware-verification-status) · [Repo Additions](#opd2409-additions-kept-here) · [Docs](#documentation) · [简体中文](README.md)
+[Upstream `v1.0.0`](#upstream-v100-official-release) · [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v100-no-build-required) · [Computer Upgrade](#fallback-computer-assisted-upgrade) · [Hardware Verification](#hardware-verification-status) · [Repo Additions](#opd2409-additions-kept-here) · [Docs](#documentation) · [简体中文](README.md)
 
 </div>
 
-> **Preview & Data Warning**: A clean install repartitions storage and **erases all user data** (Android, Linux, macOS). To upgrade without wiping macOS data, follow the [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v0160-no-build-required) or [Computer Upgrade](#fallback-computer-assisted-upgrade) section below. Back up your files and stock partitions first (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
+> **Release & Data Warning**: A clean install repartitions storage and **erases all user data** (Android, Linux, macOS). To upgrade while keeping your data, follow [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v100-no-build-required) below (~140 MiB download from `v0.16.0`). Back up important files and stock partitions first (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
 
-## Upstream `v0.16.0` Native OPD2409 Support
+## Upstream `v1.0.0` Official Release
 
-Upstream [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) supports **OPPO Pad 4 Pro (`OPD2409`, `super_last_lba = 3643623`, `project_ids = ["24924", "24926", "24976"]`)** natively under `boards/erhai/board.toml` (`[[variants]]`). This repository is synced to **`v0.16.0` (`99d7077f`)**:
+Upstream [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) released its first stable version **`v1.0.0` (`4c19514f`)** on `2026-12-27`, officially listing **OPPO Pad 4 Pro (`OPD2409`, `super_last_lba = 3643623`, `project_ids = ["24924", "24926", "24976"]`)** as a supported model:
 
-- **macOS 27.3.1 (`26C91`) & on-tablet upgrades without building**: Starting with `v0.16.0`, any installed tablet with `VERSION` and `IDENTITY.BIN` on the ESP (including computer-installed ones) shows **"Update to 0.16.0"** after running `fastboot boot installer.img`, keeping user data even across macOS version changes.
-- **Full USB-C, 144 Hz, and GPU-accelerated OpenGL/OpenCL**: External displays up to 4K 60 Hz / 1440p 144 Hz with audio & clamshell mode, powered hubs with simultaneous USB 3 and charging (#13), optional 144 Hz, dual GPU queues, GPU OpenGL/OpenCL, and restored memory/storage throughput (sequential reads 1.9 → 2.8 GB/s).
-- **On-screen keyboard, auto stylus & touch boot menu**: Built-in touch keyboard pops up automatically without a cover attached, stylus auto-enables over Bluetooth, boot menu supports touch, and AirDrop works while signed in to Apple Account without a 6-digit code.
-- **100% upstream prebuilt compatibility**: Core sources are byte-identical to upstream `v0.16.0`, while [`tools/install-opd2409`](tools/install-opd2409) stays outside `tools/installer-build`'s `SOURCES`.
+- **Metal 4, ray tracing & mesh/tile shaders**: Graphics driver extracted as [TurnipMetal](https://github.com/yzddmr6/TurnipMetal), 99.87% system shader compilation rate, sparse textures, function tables, and GPU-generated commands.
+- **5K 60 Hz / 4K 120 Hz external displays & ~2% overnight sleep**: Fixed wakeups from an empty USB-C port (~2 W screen-on idle, ~2% overnight standby), plus up to 8K H.264/HEVC/AV1 (4K VP9) hardware video decode and low-latency encode.
+- **Self-contained on-tablet updates**: Starting from `v1.0.0`, future updates run right from **"Install and update" → "Check for updates"** in the boot menu with no computer needed.
+- **100% upstream prebuilt compatibility**: Core sources are byte-identical to upstream `v1.0.0`, while [`tools/install-opd2409`](tools/install-opd2409) stays outside `tools/installer-build`'s `SOURCES`.
 
-## Recommended: On-Tablet Upgrade to `v0.16.0` (No Build Required)
+## Recommended: On-Tablet Upgrade to `v1.0.0` (No Build Required)
 
-No WSL or local build is required to upgrade to `v0.16.0` while keeping your files, accounts, apps, and settings:
+Upgrading from `v0.16.0` to `v1.0.0` downloads only **~140 MiB** and keeps all files, accounts, apps, and settings:
 
-1. Download **`installer.img`** (96 MB) from the upstream [`v0.16.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v0.16.0).
-2. Boot the tablet into bootloader fastboot (`is-userspace: no`, `current-slot: a`, `unlocked: yes`) and run:
+1. Download **`installer.img`** (96 MB) from the upstream [`v1.0.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v1.0.0).
+2. Boot into bootloader fastboot (`is-userspace: no`, `current-slot: a`, `unlocked: yes`) and run:
    ```sh
    fastboot -s <DEVICE_SERIAL> boot installer.img
    ```
-   *(Do **not** use "Install and update" in the boot menu—that runs the old installed environment.)*
-3. Unplug the computer, **keep a charger connected**, confirm the UI detects **OPPO Pad 4 Pro (OPD2409)**, choose **"Update to 0.16.0"**, join Wi‑Fi, and hold to start (~13 GiB download, ~30 min).
-
-> **Space note**: Replacing macOS `27.3` with `27.3.1` on the tablet needs **two contiguous 24 GiB free runs** inside the `macos` partition. If space is fragmented or tight, the installer stops before writing anything; fall back to the computer `update` route below (~20 GiB total, non-contiguous).
+3. Unplug the computer, keep a charger connected, confirm **OPPO Pad 4 Pro (OPD2409)**, choose **"Update to 1.0.0"**, join Wi‑Fi, and hold to start.
+4. Once on `v1.0.0`, future updates need no computer—use **"Install and update" → "Check for updates"** in the boot menu.
 
 ## Fallback: Computer-Assisted Upgrade
 
@@ -117,7 +115,7 @@ Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, ch
 - **Verified `v0.14.0` in-place upgrade**: Confirmed end-to-end `v0.13.1` → `v0.14.0` data-preserving upgrade on `android-macos` (`--android-gib 50`) via Windows + WSL2 (`usbipd-win`) with `--prebuilt auto` and `tools/install-opd2409 update --execute` (~7m49s, Data volume & Android untouched, full ESP and `boot_a` readback verification).
 - **Verified `v0.15.0` in-place upgrade**: Confirmed end-to-end `v0.14.0` → `v0.15.0` data-preserving upgrade (`boot_a: unchanged`, ~1m24s; updated TurnipMetal `BOOT.BIN` to 137 MB with `BOOT.PREV.BIN` backup and marked slot A as started successfully in both GPT copies; Data volume and `boot_a` untouched).
 - **Verified `v0.16.0` in-place upgrade**: Confirmed end-to-end `v0.15.0` → `v0.16.0` (macOS `27.3` `26C62` → `27.3.1` `26C91`) computer-assisted data-preserving upgrade (`boot_a: unchanged`, 4-step atomic System/Preboot replacement of `20.1 GiB` with SHA-256 readback, installed touch-enabled `UniXNU.efi` and `EFI/DARWIN/scan/`, ~34 min; Data volume and `boot_a` untouched).
-- **`v0.16.0` highlights**: macOS 27.3.1 (`26C91`), on-tablet cross-version upgrades without building, USB-C external displays (4K 60 Hz / 1440p 144 Hz, audio, clamshell mode), powered USB 3 hubs without resets (#13), optional 144 Hz, dual GPU queues, GPU OpenGL/OpenCL, restored memory/storage speed, auto on-screen keyboard, auto stylus via Bluetooth, touch boot menu, sleep wakes on plug/timer/lid, and Apple Account AirDrop without 6-digit code.
+- **`v1.0.0` highlights**: Official stable release listing OPD2409 as supported; Metal 4, hardware ray tracing, mesh/tile shaders (99.87% system shaders compile, extracted [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)), 5K 60 Hz / 4K 120 Hz external displays, ~2% overnight standby, rear camera autofocus, Bluetooth recovery after long sleep, exFAT/FAT USB write fix, and self-contained **"Check for updates"** from the boot menu.
 
 ## OPD2409 Additions Kept Here
 
@@ -133,4 +131,4 @@ Connect a charger, confirm the touch UI detects **OPPO Pad 4 Pro (OPD2409)**, ch
 
 ## Credits and License
 
-Synced with [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.16.0`) and its upstream credits (UniXNU, UniXNU-xiaomipad8pro, Droid-VM, Mesa/Turnip, SunUEFI, etc.; see [NOTICE](NOTICE)). All original licenses and SPDX identifiers under [LICENSES/](LICENSES/) apply. This repository contains source code only and distributes no Apple binaries or build artifacts.
+Synced with [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v1.0.0`) and its upstream credits (UniXNU, UniXNU-xiaomipad8pro, Droid-VM, Mesa/Turnip, SunUEFI, etc.; see [NOTICE](NOTICE)). All original licenses and SPDX identifiers under [LICENSES/](LICENSES/) apply. This repository contains source code only and distributes no Apple binaries or build artifacts.

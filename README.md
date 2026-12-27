@@ -3,47 +3,43 @@
 
 # OPPO Pad 4 Pro（OPD2409）运行原生 macOS
 
-**OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`，Project ID `24924`）实机验证与上游 `v0.16.0` 同步仓**
+**OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`，Project ID `24924`）实机验证与上游 `v1.0.0` 正式版同步仓**
 
-[![base](https://img.shields.io/badge/base-v0.16.0-brightgreen)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v1.0.0-brightgreen)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[上游合入说明](#重要进展上游已原生支持-opd2409并同步至-v0160) · [平板端保留数据升级](#推荐平板端免构建保留数据升级到-v0160) · [电脑端备用升级](#备用从电脑端构建并升级) · [实机验证](#实机验证状态) · [本仓附加能力](#本仓保留的-opd2409-专属能力) · [审计文档](#审计与移植文档) · [English](README.en.md)
+[上游正式版说明](#重要里程碑上游发布首个正式版-v100opd2409-正式列为支持型号) · [平板端快速升级](#推荐平板端免构建保留数据升级到-v100) · [电脑端备用升级](#备用从电脑端构建并升级) · [实机验证](#实机验证状态) · [本仓附加能力](#本仓保留的-opd2409-专属能力) · [审计文档](#审计与移植文档) · [English](README.en.md)
 
 </div>
 
-> **预览版与数据警示**：全新安装会重新分区并**清除平板上的全部用户数据**（Android、Linux、macOS）；从 `v0.13.x` / `v0.14.x` / `v0.15.0` 升级请走下方[平板端保留数据升级](#推荐平板端免构建保留数据升级到-v0160)或[电脑端备用升级](#备用从电脑端构建并升级)。操作前请做好个人数据与原厂关键分区冷备份（详见 [RECOVERY_PLAN.md](RECOVERY_PLAN.md)），并阅读文末[免责声明](#免责声明)。
+> **正式版与数据警示**：全新安装会重新分区并**清除平板上的全部用户数据**（Android、Linux、macOS）；从 `v0.16.0` 或更早版本升级请走下方[平板端快速保留数据升级](#推荐平板端免构建保留数据升级到-v100)（从 `v0.16.0` 升级仅下载约 140 MiB 启动部分，macOS `27.3.1` 保持不变）。操作前请做好重要数据与原厂关键分区冷备份（详见 [RECOVERY_PLAN.md](RECOVERY_PLAN.md)），并阅读文末[免责声明](#免责声明)。
 
-## 重要进展：上游已原生支持 OPD2409，并同步至 `v0.16.0`
+## 重要里程碑：上游发布首个正式版 `v1.0.0`，OPD2409 正式列为支持型号
 
-上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) 已原生支持 **OPPO Pad 4 Pro（`OPD2409`，`super_last_lba = 3643623`，`project_ids = ["24924", "24926", "24976"]`）**。本仓现已同步至 **`v0.16.0`（commit `99d7077f`）**：
+上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) 经过 39 个预览版后，已于 `2026-12-27` 发布首个正式版 **`v1.0.0`（commit `4c19514f`）**，并将 **OPPO Pad 4 Pro（`OPD2409`，`super_last_lba = 3643623`，`project_ids = ["24924", "24926", "24976"]`）** 正式列为支持型号：
 
-- **macOS 27.3.1（`26C91`）与免构建平板端跨版本升级**：自 `v0.16.0` 起，只要 ESP 上有 `VERSION` 和 `IDENTITY.BIN`（包括此前从电脑装机的平板），即可直接对上游 `v0.16.0` 的 `installer.img` 执行一次 `fastboot boot`，在平板触控界面完成保留数据升级（含跨 macOS 版本换系统卷）。
-- **USB-C 全打通 + 144 Hz + OpenGL/OpenCL GPU 加速**：支持外接显示器（最高 4K 60 Hz / 1440p 144 Hz + 音频、合盖外接）、带供电扩展坞 + USB 3 + 充电并行（修复硬件复位 #13）、144 Hz 选项、桌面与长 GPU 计算双硬件队列、OpenGL/OpenCL GPU 加速、内存/存储速度回归并提速（顺序读 1.9 → 2.8 GB/s）。
-- **屏幕键盘、手写笔与触摸启动菜单**：没接键盘点输入框自动弹出屏幕键盘、手写笔吸附后蓝牙自动开启（免终端命令）、开机菜单支持直接点选、登录 Apple 账户下 AirDrop 免 6 位码可用。
-- **预构建包 100% 原生兼容**：本仓与上游 `v0.16.0` 核心源码字节级一致，同时保留 [`tools/install-opd2409`](tools/install-opd2409)（不改变预构建包指纹）供电脑端升级与 ColorOS 17 备用。
+- **Metal 4 + 硬件光追 + 网格/瓦片着色器**：图形驱动独立为 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，系统着色器编译率 **99.87%**，支持光线追踪、网格着色器、瓦片着色器、稀疏贴图、函数表与 GPU 生成命令。
+- **5K 60 Hz / 4K 120 Hz 外接显示器 & 2% 过夜待机**：修复睡着后被空 USB-C 口唤醒，待机一晚约耗电 **2%**，亮屏空闲整机约 **2 W**；支持 H.264 / HEVC / VP9 / AV1 硬解（最高 8K，VP9 4K）与低延迟编码。
+- **平板端全闭环升级**：装好 `v1.0.0` 之后，后续版本**无需电脑**，直接在启动菜单 → **“安装与更新”** → **“检查新版本”** 完成更新。
+- **预构建包 100% 原生兼容**：本仓与上游 `v1.0.0` 核心源码字节级一致，继续保留 [`tools/install-opd2409`](tools/install-opd2409)（不改变预构建指纹）供电脑端升级与 ColorOS 17 备用。
 
 ---
 
-## 推荐：平板端免构建保留数据升级到 `v0.16.0`
+## 推荐：平板端免构建保留数据升级到 `v1.0.0`
 
-从 `v0.16.0` 起，**无需 WSL、无需在电脑上构建**，只需一条 `fastboot boot` 命令即可在平板上完成保留数据升级（你的个人文件、账户、应用和设置全部保留）：
+**从 `v0.16.0` 升级到 `v1.0.0` 仅需下载约 140 MiB，几分钟完成**（无需 WSL、无需电脑构建，个人文件、账户、应用和设置全部保留）：
 
-1. 从上游 [`v0.16.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v0.16.0) 仅下载 **`installer.img`**（96 MB）；
+1. 从上游 [`v1.0.0` Release](https://github.com/yzddmr6/onepluspad-2pro-macos/releases/tag/v1.0.0) 仅下载 **`installer.img`**（96 MB）；
 2. 平板进入 bootloader fastboot（核对 `is-userspace: no`、`current-slot: a`、`unlocked: yes`），在电脑（Windows / macOS / Linux）运行：
    ```sh
    fastboot -s <DEVICE_SERIAL> boot installer.img
    ```
-   > **注意**：**不要**点开机菜单里的“安装与更新”，那是已装旧版本的安装环境，不能直接升到 `v0.16.0`。`installer.img` 本身为 Android v2 引导镜像，ColorOS 17 原厂 ABL 可直接 `fastboot boot`。
-3. 拔掉数据线、**全程接好充电器**，确认型号识别为 **OPPO Pad 4 Pro（OPD2409）**，选择 **“更新到 0.16.0”** → 连接 Wi‑Fi → 按住确认。
-4. 平板会自行下载约 **13 GiB**（macOS `27.3` → `27.3.1`），全程约 **30 分钟**。升级完成后 ESP 上会自动补齐 `EFI/DARWIN/scan/`，方便日后平板端小版本快速更新。
-
-> **空间提示**：换 macOS 版本需要 `macos` 分区里有**两段各 24 GiB 的连续空闲空间**；若空间不足，安装器会在写盘前直接停下提示差多少（不会损坏数据），此时可改用下方电脑端升级（仅需约 20 GiB 且不要求连续）。
+   > **说明**：`v0.16.0` 的 `macOS 27.3.1` 与 `v1.0.0` 相同，升级只替换启动部分；若从 `v0.15.0` 或更早版本升级，会连 macOS 一起无损换到 `27.3.1`（下载约 13 GiB，需两段各 24 GiB 连续空闲空间）。
+3. 拔掉数据线、接好充电器，确认型号识别为 **OPPO Pad 4 Pro（OPD2409）**，点击 **“更新到 1.0.0”** → 连接 Wi‑Fi → 按住确认即可。
+4. **装好 `v1.0.0` 之后**：今后升级无需再插电脑，直接开机菜单 → **“安装与更新”** → **“检查新版本”**。
 
 ---
 
 ## 备用：从电脑端构建并升级
-
-> **说明**：若平板端“更新”提示连续空闲空间不足（或需要自定义构建参数），可继续使用电脑路线保留数据升级。
 
 ### 1. 前置核对：确认原布局与自定义分区参数
 
@@ -173,9 +169,9 @@ python3 tools/install-opd2409 update \
 | `v0.14.0` 实机升级 | 已于 `v0.13.1` → `v0.14.0` 完成不重装保留数据升级实机验证（Windows + WSL2 `usbipd-win`，`--prebuilt auto` 构建 + `tools/install-opd2409 update --execute`，用时约 7 分 49 秒，ESP 与 `boot_a` 全量校验通过，Data 卷与 Android 分区零写入） |
 | `v0.15.0` 实机升级 | 已于 `v0.14.0` → `v0.15.0` 完成不重装保留数据升级实机验证（`boot_a: unchanged`，用时约 1 分 24 秒；更新 TurnipMetal `BOOT.BIN` 至 137 MB 并保留 `BOOT.PREV.BIN`，完成双份 GPT A 槽启动成功标记，Data 卷与 `boot_a` 零写入） |
 | `v0.16.0` 实机升级 | 已于 `v0.15.0` → `v0.16.0`（macOS `27.3` `26C62` → `27.3.1` `26C91`）完成电脑端不重装保留数据升级实机验证（`boot_a: unchanged`，四步原子替换 `20.1 GiB` System/Preboot 卷并读回校验通过，写入 `UniXNU.efi` 触摸菜单与 `EFI/DARWIN/scan/`，用时约 34 分钟，Data 卷与 `boot_a` 零写入） |
-| 历史验证里程碑 | 已于 `v0.10.0` ~ `v0.16.0` 完成全链路实机验证，并推动 `OPD2409` 正式合入上游主线 |
+| 历史验证里程碑 | 已于 `v0.10.0` ~ `v0.16.0` 完成全链路实机验证，并推动 `OPD2409` 成为上游 `v1.0.0` 正式支持型号 |
 
-### 系统能力概览（同步上游 `v0.16.0`）
+### 系统能力概览（同步上游 `v1.0.0` 正式版）
 
 ✅ 支持　🟡 部分支持　❌ 暂不支持
 
@@ -193,7 +189,7 @@ python3 tools/install-opd2409 update \
 
 ## 本仓保留的 OPD2409 专属能力
 
-相比直接克隆上游 `yzddmr6/onepluspad-2pro-macos`，本仓在不破坏上游 `v0.16.0` 预构建指纹的前提下保留了四项 OPPO Pad 4 Pro 专属增强：
+相比直接克隆上游 `yzddmr6/onepluspad-2pro-macos`，本仓在不破坏上游 `v1.0.0` 预构建指纹的前提下保留了四项 OPPO Pad 4 Pro 专属增强：
 
 1. **[`tools/install-opd2409`](tools/install-opd2409)（ColorOS 17 + Windows 兼容入口）**：
    - 在 ColorOS 17 原厂 ABL 对 Android v4 `boot-target.img` 执行 `fastboot boot` 报 `Invalid Parameter` 时，自动生成同源 Android v2 Stage 0 + UEFI 试跑镜像并完成 `macos_nvram` `(0, 0, 0, 0)` 启动健康检验（同时覆盖全新安装 `verify_boot_target` 与保留数据升级 `update_boot`）。
@@ -223,7 +219,7 @@ python3 -m unittest tests/installer/test_install.py -v
 
 ## 致谢与许可
 
-- 本项目同步自上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos)（`v0.16.0`），核心 XNU 补丁、TurnipMetal、原生驱动、UEFI/UniXNU 启动链与平板安装器框架均源自上游作者及其引用项目（UniXNU、Leo Zhang 的 UniXNU-xiaomipad8pro、Droid-VM、Mesa/Turnip、SunUEFI 等），完整来源与许可声明见 [NOTICE](NOTICE)。
+- 本项目同步自上游 [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos)（`v1.0.0`），核心 XNU 补丁、TurnipMetal、原生驱动、UEFI/UniXNU 启动链与平板安装器框架均源自上游作者及其引用项目（UniXNU、Leo Zhang 的 UniXNU-xiaomipad8pro、Droid-VM、Mesa/Turnip、SunUEFI 等），完整来源与许可声明见 [NOTICE](NOTICE)。
 - 原创代码采用 BSD-2-Clause-Patent，XNU 补丁采用 APSL-2.0，取自 Linux 的代码采用 GPL-2.0-only，Mesa/Turnip 补丁采用 MIT，项目图片采用 CC-BY-4.0。以各文件 SPDX 标识及 [LICENSES/](LICENSES/) 全文为准。本仓库仅发布源码，不提供也不分发任何构建产物与 Apple 二进制文件。
 
 ## 免责声明

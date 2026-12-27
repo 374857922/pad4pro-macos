@@ -54,8 +54,8 @@ This repository's own packages, copied because their owners do not change them f
 New here (UniXNU-piano): PianoSensors.cpp (the kext: levels 1-4 on PianoPower's client contract), SensorsGuard.c/.h (the safety
 governor), SensorsHealth.h (PianoPower's health report as the guard's observation), SensorsPolicy.c/.h (piano's facts, the arena check,
 the light curve, the rotation policy), SensorsClient.c/.h (level 3's SNS client: lookups and attributes), SensorsStream.c/.h (level 4's
-streams), SensorsLoad.c/.h (the pack from the ESP), tests/erhai_board.c, tests/bringup.c, tests/streams.c and tests/load.c (their tests
-and the independent cross-checks), tests/qrtr_frame.h, tests/run-host-tests.py.
+streams), SensorsColour.h (a colour temperature as XYZ), SensorsLoad.c/.h (the pack from the ESP), tests/erhai_board.c, tests/bringup.c,
+tests/streams.c and tests/load.c (their tests and the independent cross-checks), tests/qrtr_frame.h, tests/run-host-tests.py.
 
 This repository's own code compiled in from its package (not copied): package/PianoAuto/AutoStream.c/.h (a stream's off/on rules),
 linked into the kext for level 4.

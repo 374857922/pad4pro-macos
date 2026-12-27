@@ -3,7 +3,7 @@
 
 # Erhai Camera 客户端
 
-AppKit 窗口提供前后摄切换、实时帧预览和保存 PNG 到 `~/Pictures`。CLI 支持 `--probe`、`--rear PNG`、`--front PNG`、`--frames N`；`--frames` 取 N 帧后保存最后一帧。`--probe` 依次启动两颗摄像头各取一帧，会打开传感器，不是只读寄存器探查。
+AppKit 窗口提供前后摄切换、实时帧预览和保存 PNG 到 `~/Pictures`。CLI 支持 `--probe`、`--rear PNG`、`--front PNG`、`--frames N`、`--lens 0-1023`；`--frames` 取 N 帧后保存最后一帧，后摄自动对焦，`--lens` 改为把镜头固定在给定位置。`--probe` 依次启动两颗摄像头各取一帧，会打开传感器，不是只读寄存器探查。
 
 客户端依赖 Sm8750CameraUserClient ABI 2。取景采用相机提交帧的速度，不用界面定时器制造重复帧；30 fps 需要内核接收链与传感器达到该帧率。
 

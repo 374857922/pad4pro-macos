@@ -309,8 +309,8 @@ struct Latch {
   uint64_t latchTimeAbs = 0, latchSeq = 0;
 };
 
-// DRM-style vblank off delay for INTF1 vsync IRQ (kVsyncIntf1): keep the IRQ armed across active swaps
-// and turn it off after `idleLeft` consecutive vsync interrupts with no flip in flight or new activity.
+// Whether anything is going on: the vsync interrupt stays on across active swaps and goes off after `idleLeft` consecutive ones with no
+// flip in flight or new activity. Off, the panel's picture is still (Flipper::still).
 struct VblankGate {
   bool flipBusy = false;
   uint32_t idleLeft = 0;
@@ -457,6 +457,10 @@ class Flipper {
   uint32_t baseEn = 0;        // bits enabled whenever we run (the underruns, when their status does not latch by itself)
   VblankGate vblank;
   uint32_t vblankKeepFrames = 0;
+  bool stretches = false;     // the timing engines are ready for still() (timing::prepareStill)
+  bool stretched = false;     // the frames are long
+  bool leaving = false;       // until the next one starts
+  bool steady = false;        // no still() for now (Sm8750DpuSteady.h)
   bool rawLatch = true;       // TOP INTR_STATUS latches the vsync with its enable off
   uint32_t foundIntrEn = 0;
   uint32_t mdssBefore = 0;    // MDSS HW_INTR_STATUS after the DPU's enables went off: another block holds the line when not 0
@@ -517,8 +521,43 @@ class Flipper {
         irqEnable(intrEn);
         irqClear(Out::kVsync);
         hw.barrier();
+        still(true);
       }
     });
+  }
+  // With nothing new to show the panel's frames are timing::kStillHz's. A long frame is never cut short: the touch controller scans in
+  // its front porch, on the same chip, and its watchdog resets it one time in fifteen when that ends early. So the interrupt of the
+  // next frame's start ends it (frameStarted()), and what was flushed meanwhile is on the panel with that frame.
+  void still(bool on)
+  {
+    if (on && stretches && !steady) stretch(true);
+    else leaving = stretched;
+  }
+  // The vsync interrupt, under its lock. True: nothing goes on and it can go off.
+  bool frameStarted()
+  {
+    if (leaving) stretch(false);
+    if (!vblank.onVsyncIrq()) return false;
+    still(true);
+    return true;
+  }
+  // The panel at its mode's rate until vsyncOff(), for whoever counts its lines.
+  void hold()
+  {
+    if constexpr (Out::kPanel && !Out::kCommand) {
+      vsyncOn();
+      hw.withIntrLock([&] { still(false); });
+      for (uint32_t ms = 0; __atomic_load_n(&stretched, __ATOMIC_ACQUIRE) && ms < cfg.latchMs; ++ms) hw.sleepMs(1);
+    }
+  }
+  void stretch(bool on)
+  {
+    if constexpr (Out::kPanel && !Out::kCommand) {
+      for (unsigned i = 1; i <= kPanelLinks; ++i) hw.wr(kMdp + kIntfBase + kIntfStride * i + kIntfAvrControl, on);
+      hw.barrier();
+      leaving = false;
+      __atomic_store_n(&stretched, on, __ATOMIC_RELEASE);
+    }
   }
   // Underrun bits since the last call (the raw status, and what the handler cleared), cleared.
   uint32_t underruns()
@@ -534,6 +573,12 @@ class Flipper {
   {
     if constexpr (Out::kPanel) return kModes[mode].hz;
     else return uint32_t(uint64_t(layout.timing.pixelKhz) * 1000 / layout.timing.htotal() / layout.timing.vtotal());
+  }
+  // One frame rounded up to ms, plus 1 ms for waitVsync()'s step: a vsync always falls into it.
+  uint32_t latchSliceUs() const
+  {
+    const uint32_t hz = __atomic_load_n(&stretched, __ATOMIC_ACQUIRE) ? kStillHz : refresh();
+    return ((1000 + hz - 1) / hz + 1) * 1000;
   }
   uint32_t fsr() { return shared.smmuOn ? hw.smmuRd(shared.plan.cb + smmu::kFsr) : 0; }
   uint32_t frames()
@@ -551,6 +596,7 @@ class Flipper {
   void afterFlush()
   {
     if constexpr (Out::kCommand) link.commit(!programmed.surface);
+    hw.withIntrLock([&] { still(false); });
   }
   // The latch of mask; a frame that never started is sent the automatic way.
   Latch waitFlushed(uint64_t beforeSeq, uint32_t mask)
@@ -645,13 +691,15 @@ class Flipper {
       if (dt >= limit) return l;
       const bool live = hw.irqLive();
       const uint64_t before = hw.nowUs();
+      const uint32_t slice = latchSliceUs();
       ++l.slices;
-      const bool woke = hw.waitVsync(uint32_t(limit - dt < 10000 ? limit - dt : 10000));
+      const bool woke = hw.waitVsync(uint32_t(limit - dt < slice ? limit - dt : slice));
       if (woke) {
         ++l.irqs;
         hw.irqDelivered();
-      } else if (live && hw.nowUs() - before >= 10000 && (irqStatus() & intrEn & Out::kVsync)) {
+      } else if (live && hw.nowUs() - before >= slice && (irqStatus() & intrEn & Out::kVsync)) {
         hw.irqMiss();   // the vsync is pending with its enable on and the handler never cleared it: the interrupt was lost
+        if (stretched && !hw.irqLive()) hw.withIntrLock([&] { stretches = false, stretch(false); });
       }
     }
   }
@@ -681,17 +729,12 @@ class Flipper {
     hw.wr(path.flushPa(), mask);
     hw.barrier();
     afterFlush();
-    Latch l = waitFlushed(beforeSeq, mask);
+    // A new base may be covering a cursor hide that has yet to latch.
+    Latch l = waitFlushed(beforeSeq, mask | pendingFlushMask);
     l.waited = true;
     vsyncOff();
     if (l.ok) {
-      if (baseNext) current = *baseNext;
-      if (curNext && curFlush) {
-        cursorCurrent = cursorProgrammed;
-        cursorCurrent.dirtyPixels = false;
-      }
-      unlatched = false;
-      pendingFlushMask = 0;
+      acceptLatch();
     } else {
       unlatched = true;
       pendingFlushMask |= mask;
@@ -724,6 +767,12 @@ class Flipper {
   {
     const uint32_t mask = pendingFlushMask ? pendingFlushMask : path.flushMask;
     if (!unlatched || (hw.rd(path.flushPa()) & mask)) return;
+    acceptLatch();
+    ++st.lateLatches;
+  }
+  // All outstanding flush bits have cleared, including any left from an earlier timeout.
+  void acceptLatch()
+  {
     unlatched = false;
     pendingFlushMask = 0;
     if (programmedValid) current = programmed;
@@ -740,7 +789,6 @@ class Flipper {
     } else if (cursorProgrammedValid && !cursorProgrammed.visible()) {
       cursorSlots.shown = -1;
     }
-    ++st.lateLatches;
   }
   // Linux dpu_encoder_underrun_callback: counted and told, the frame stays.
   void noteUnderrun(uint32_t bits, const char *where)
@@ -1206,6 +1254,8 @@ class Flipper {
     const uint64_t t0 = hw.nowUs();
     r.latchUs = r.workUs = 0;
     if (state != State::ready || !cursorReady || slots.shown < 0) return refuse(r, kSm8750DpuFlipOff);
+    // A cursor-only update cannot replace a flip that settle() still sees in flight.
+    if (unlatched) return refuse(r, kSm8750DpuFlipLatch);
     PreparedCursor pc{};
     const uint32_t curErr = prepareCursor(r.cursor, pc, true);
     if (curErr != kSm8750DpuFlipShown) return refuse(r, curErr);
@@ -1228,8 +1278,6 @@ class Flipper {
       return refuse(r, kSm8750DpuFlipLatch);
     }
     if (const uint32_t u = underruns()) noteUnderrun(u, "at a cursor flip");
-    cursorSlots.shown = pc.slot;
-    cursorSlots.pending = -1;
     r.latched = 1;
     r.latchTimeAbs = l.latchTimeAbs;
     r.latchSeq = l.latchSeq;
@@ -1327,6 +1375,7 @@ class Flipper {
     const bool curNewProgram = pc.apply && (!cursorProgrammedValid || !cursorProgrammed.sameGeometry(pc.target) ||
                                             cursorSlots.pending >= 0);
     const bool curNeedsWait = pc.apply && (curNewProgram || !cursorCurrent.sameGeometry(pc.target));
+    if (!baseChanged && curNeedsWait && unlatched) return refuse(r, kSm8750DpuFlipLatch);
     if (!baseChanged && !curNeedsWait) {
       ++st.reshows;
       st.recordCleanShown(action);
@@ -1350,15 +1399,7 @@ class Flipper {
     }
     if (const uint32_t u = underruns()) noteUnderrun(u, "at a flip");
     noteDecodeErrors();
-    if (baseChanged) {
-      slots.shown = s;
-      slots.pending = -1;
-    }
-    if (curNewProgram) {
-      cursorSlots.shown = pc.slot;
-      cursorSlots.pending = -1;
-      ++st.cursorFlips;
-    }
+    if (curNewProgram) ++st.cursorFlips;
     if (l.waited) {
       r.latched = 1;
       r.latchTimeAbs = l.latchTimeAbs;
@@ -1406,8 +1447,6 @@ class Flipper {
       r.result = kSm8750DpuFlipLatch;
       return r.result;
     }
-    if (!baseBoot) slots.shown = slots.pending = -1;
-    if (!curHidden) cursorSlots.shown = cursorSlots.pending = -1;
     r.latched = 1;
     r.latchTimeAbs = l.latchTimeAbs;
     r.latchSeq = l.latchSeq;
@@ -1497,12 +1536,12 @@ class Flipper {
 
   // The external output up at a timing: its path connected and black, the flips served. The bank translates (the panel's ladder) and the
   // pixel clock runs.
-  bool start(const Sm8750DpuTiming &t, unsigned firstMixer)
+  bool start(const Sm8750DpuTiming &t, unsigned firstMixer, const Sm8750DpuDscConfig &dsc = {})
     requires(!Out::kPanel)
   {
-    const unsigned mixers = sm8750DpuMixers(t);
+    const unsigned mixers = sm8750DpuMixers(t, dsc.slices);
     if (state == State::ready || !shared.smmuOn || !shared.tables.external || !pages || !mixers) return false;
-    layout = {t, firstMixer, mixers};
+    layout = {t, firstMixer, mixers, dsc};
     width = t.width;
     height = t.height;
     plane = layout.plane();

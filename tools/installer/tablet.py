@@ -26,15 +26,17 @@ import shlex
 import shutil
 import struct
 import tempfile
+import urllib.request
 import uuid
 import zlib
 
+import isc_volumes
 import main
 import macos_release
 import system_disk
-from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan
+from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan, shares
 from sparse import zero_image
-from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
+from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
 
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
@@ -44,12 +46,15 @@ SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
 # Not the /run/esp a host's tools/install mounts through installer-server in the same session.
 ESP_MOUNT = '/run/setup-esp'
-# The installer environment the boot menu entry starts (erhai-self-image --esp).
+# The installer environment the boot menu entry starts, in a directory of its own (env_directory).
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
 SAVED_FILES = ('identity/IDENTITY.BIN', 'sensors/erhai-sensors.pack', 'kept/unixnu.toml')
 MIN_BATTERY = 30
-MODES = ('update', 'reinstall-macos', 'install', 'restore-android')
+MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
+RELEASES_API = 'https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases'
+# Linux sends a SYN at 0, 1, 3 and 7 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): four tries.
+RELEASE_TIMEOUT = 15
 # Language, locale and time zone of each region the installer offers; the Wi-Fi country code is the locale's region.
 REGIONS = {
     'zh_CN': ('zh-Hans', 'zh_CN', 'Asia/Shanghai'),
@@ -72,16 +77,54 @@ def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSW
             f'language = "{language}"\nlocale = "{locale}"\ntime_zone = "{zone}"\n')
 
 
-def menu_entry():
-    """The boot menu entry that starts the installer from the ESP."""
-    return (f'\n[[entry]]\nid = "installer"\ntitle = "Install and update"\ntype = "linux"\npath = "/{DIR}/Image"\n'
-            f'initrd = "/{DIR}/initramfs.img"\ndtb = "/{DIR}/erhai.dtb"\nargs_file = "/{DIR}/cmdline"\n')
-
+def env_directory(version, cmdline):
+    """The ESP directory of the installer environment of VERSION whose kernel command line is CMDLINE. The initramfs digest there
+    covers the kernel and device tree too, so another build of the same version gets a directory of its own."""
+    return f'{DIR}/{version}-{cmdline_words(cmdline)["erhai.initrd_sha256"][:8]}'
 
 
 def assets():
     """Where this version's release assets are, as the environment records it; None leaves the published release."""
     return json.loads(RELEASE.read_text()).get('assets') if RELEASE.is_file() else None
+
+
+def parse_version(text):
+    """Parse a release tag or version string ('v0.16.0' or '0.16.0') into (major, minor, patch), or None."""
+    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', (text or '').strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def latest_release(releases_url=RELEASES_API):
+    """Newest non-draft release from the GitHub Releases list (/releases/latest skips the pre-releases before 1.0.0)
+    that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
+    request = urllib.request.Request(
+        releases_url,
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
+    )
+    with urllib.request.urlopen(request, timeout=RELEASE_TIMEOUT) as response:
+        entries = json.loads(response.read().decode('utf-8'))
+    best = None
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict) or entry.get('draft'):
+            continue
+        tag = entry.get('tag_name') or ''
+        parsed = parse_version(tag)
+        if not parsed:
+            continue
+        by_name = {a.get('name'): a for a in entry.get('assets') or () if isinstance(a, dict)}
+        sums, img = by_name.get('PREBUILT-SHA256SUMS'), by_name.get('installer.img')
+        if not (sums and img and sums.get('browser_download_url') and img.get('browser_download_url')):
+            continue
+        candidate = (parsed, dict(
+            version='.'.join(str(n) for n in parsed),
+            tag=tag,
+            sums_url=sums['browser_download_url'],
+            image_url=img['browser_download_url'],
+        ))
+        if best is None or candidate[0] > best[0]:
+            best = candidate
+    return best[1] if best else None
+
 
 def attribute(path):
     """A sysfs attribute's text, '' where it cannot be read: qcom_battmgr's reads fail with EAGAIN while the ADSP is
@@ -108,25 +151,29 @@ class Events:
 
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
-                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None):
+                 assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
+                 target_release=None, sizes=None):
+        """SIZES: the GiB of Android and Linux an installation makes, where they are not the default."""
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
         self.mode = mode
         self.region = region
         self.account = account or {}
+        self.target_release = target_release
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
         self.env_bytes = 0
         self.resumed = False
+        self.esp_checked = False
         self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
         work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
         args = argparse.Namespace(
             serial=fastboot.variable('serialno'), fastboot='local', bundle=None, installer_image=None, port=None,
             layout=layout, action=mode, work=work, erase_android=True, execute=True, android_backup=None, backup=None,
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
-            android_gib=None, linux_gib=None)
+            android_gib=(sizes or {}).get('android'), linux_gib=(sizes or {}).get('linux'))
         super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
         self.work.mkdir(parents=True, exist_ok=True)
 
@@ -184,21 +231,57 @@ class TabletInstaller(main.Installer):
         table = table or self.table
         return any(p.name == 'macos_esp' and p.kind == TYPES['macos_esp'] for p in table.parts)
 
+    def open_esp(self):
+        """Let this transaction write to the ESP, whose FAT is repaired before the first time: one that a power cut left
+        inconsistent mounts, and Linux makes it read-only at the file that shows the damage."""
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        if self.esp_checked:
+            return
+        device = self.fb.device('macos_esp')
+        # An exclusive open is refused while the file system is mounted, and keeps it from being mounted meanwhile.
+        claim = os.open(self.path(device), os.O_RDONLY | os.O_EXCL)
+        try:
+            # Exit status 1: it found errors and repaired them.
+            print(self.channel.run(f'fsck.fat -a {device} || [ $? -eq 1 ]'), flush=True)
+        finally:
+            os.close(claim)
+        self.esp_checked = True
+
+    def need_writable(self, root):
+        if os.statvfs(root).f_flag & os.ST_RDONLY:
+            raise RuntimeError('macos_esp is read-only. The kernel logged: ' +
+                               self.channel.run("dmesg | grep -E 'FAT-fs|I/O error' | tail -n 3"))
+
     @contextmanager
     def esp(self, write=False, table=None):
         """The ESP mounted at ESP_MOUNT for the duration."""
         if write:
-            self.channel.run('blockdev --setrw ' + CFG['disk'])
-        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat -o {"rw" if write else "ro"} '
+            self.open_esp()
+        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
+        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {"-w" if write else "-o ro"} '
                          f'{self.esp_device(table)} {ESP_MOUNT}')
+        root = self.path(ESP_MOUNT)
         try:
-            yield self.path(ESP_MOUNT)
+            if write:
+                self.need_writable(root)
+                for lost in root.glob('FSCK*.REC'):   # what fsck.fat found of files without a name
+                    lost.unlink()
+            try:
+                yield root
+            finally:
+                if write:
+                    self.need_writable(root)   # says why, where the write that failed only says that it did
         finally:
             self.channel.run(f'sync; umount {ESP_MOUNT}')
 
+    def mounted_esp(self, esp, write=False):
+        if write:
+            self.open_esp()
+        return super().mounted_esp(esp, write)
+
     def read_esp(self):
-        """The installer's state and backup record, the installed VERSION and identity, and whether the boot menu turns
-        the USB debug channel on, from the ESP: {} without an ESP or one that does not mount."""
+        """The installer's state and backup record, the installed VERSION and identity, whether the boot menu turns the USB
+        debug channel on, and whether this environment is there, from the ESP: {} without an ESP or one that does not mount."""
         if not self.has_esp():
             return {}
         try:
@@ -211,10 +294,12 @@ class TabletInstaller(main.Installer):
                         except json.JSONDecodeError:
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
+                found['environment'] = all((root / self.own_env()[1] / name).is_file() for name in ENV)
                 try:
                     menu = (root / main.MENU).read_text()
                     found['debug'] = main.menu_config.debug_channel(menu)
-                    found['systems'] = main.menu_config.parse_unixnu_toml(menu)['systems']
+                    parsed = main.menu_config.parse_unixnu_toml(menu)
+                    found['systems'], found['default'] = parsed['systems'], parsed['default']
                 except (OSError, ValueError):
                     pass   # none, or one edited into something the boot menu does not read either
                 if 'backup' in found:
@@ -223,6 +308,36 @@ class TabletInstaller(main.Installer):
                 return found
         except RuntimeError:
             return {}
+
+    def boot_choices(self, esp, systems):
+        # The menu checks boot files too: a Linux partition alone can still be empty.
+        # boot/stage0/handoff.h: STAGE0_OS_* bits in a big-endian FDT cell.
+        bits = {'android': 1 << 1, 'macos': 1 << 2, 'linux': 1 << 3}
+        try:
+            raw = self.path('/proc/device-tree/chosen/erhai,installed-os').read_bytes()
+        except OSError:
+            return None
+        if len(raw) != 4:
+            return None
+        mask = int.from_bytes(raw, 'big')
+        choices = [s for s in esp.get('systems', ()) if s in systems and mask & bits[s]]
+        if len(choices) > 1:
+            # BootHandoff.h: boot_filter_installed_indices selects the first remaining entry.
+            return dict(systems=choices, default=esp['default'] if esp['default'] in choices else choices[0])
+
+    def set_default_system(self, system):
+        self.check_power()
+        try:
+            with self.esp(write=True) as root:
+                menu = root / main.MENU
+                updated = main.menu_config.set_default_system(menu.read_bytes().decode(), system)
+                # put_bytes verifies its destination. Keep the live menu until that check passes.
+                candidate = main.MENU + '.tmp'
+                self.put_bytes(root, candidate, updated.encode())
+                (root / candidate).replace(menu)
+        finally:
+            self.esp_checked = False
+            self.channel.run('blockdev --setro ' + CFG['disk'])
 
     @staticmethod
     def inspect_boot(path):
@@ -331,39 +446,104 @@ class TabletInstaller(main.Installer):
                 shutil.copyfile(target / 'android' / (name + '.img'), current)
         return target, record
 
-    def fetch_env(self, table):
-        """This release's installer environment in EFI/erhai-installer/, which the boot menu entry starts. It is fetched before
-        the assembly, so that nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
-        with self.esp(write=True, table=table) as root:
-            env = root / DIR
-            if self.channel.run(f'if erhai-self-image {quote(env)}; then echo present; fi') == 'present':
-                return
-            module, staged = self.assembly(), self.work / 'installer-env'
+    def own_env(self):
+        """The version and installer.img URL of the environment that runs, and its directory on the ESP."""
+        own = json.loads(self.path('/etc/erhai-installer.json').read_text())
+        return own, env_directory(own['version'], self.path('/proc/cmdline').read_text())
 
-            def arrived(name, done, total):
-                self.env_bytes = done
-                self.events.transferred(name, done, None)   # its total comes with the assembly's
-            image = module['download'](
-                json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
-                module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16)),
-                lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
+    def fetch_env(self, table):
+        """This release's installer environment on the ESP, started by the boot menu. It is fetched before the assembly, so that
+        nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
+        own, directory = self.own_env()
+        with self.esp(write=True, table=table) as root:
+            if self.channel.run(f'if erhai-self-image {quote(root / directory)}; then echo present; fi') == 'present':
+                self.start_env(root, directory)
+            else:
+                self.download_env(root, own['version'], own['url'])
+
+    def download_env(self, root, version, url, sha256=None):
+        """VERSION's installer.img from URL, put on the ESP for the boot menu: this release's, or, with its SHA256, another's."""
+        module, staged, image = self.assembly(), self.work / 'installer-env', root / DIR / 'installer.img'
+        image.parent.mkdir(parents=True, exist_ok=True)
+
+        def arrived(name, done, total):
+            self.env_bytes = done
+            return self.events.transferred(name, done, None)   # its total comes with the assembly's
+
+        def check(part):
+            if sha256:
+                need(main.digest(part) == sha256, f'{url}: SHA-256 {main.digest(part)}, expected {sha256}')
+            self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}' + (' --any' if sha256 else ''))
+        size = int(self.fb.variable('partition-size:boot_a'), 16)   # installer.img is sealed to it
+        part = image.with_name(image.name + '.part')
+        self.need_room(root, [size - part.stat().st_size if part.is_file() else size])
+        module['download'](url, image, module['Progress'](arrived, 'download', size), check)
+        image.unlink()
+        self.start_env(root, env_directory(version, (staged / 'cmdline').read_text()), staged)
+
+    def start_env(self, root, directory, staged=None):
+        """Have the boot menu start the installer environment in DIRECTORY, written there first when it comes from STAGED. The
+        whole environment is on the disk and read back before the menu, one file, names it in one rename; the one before goes
+        after that. So the menu starts a whole one wherever this stops."""
+        menu = root / main.MENU
+        text = menu.read_text() if menu.is_file() else None   # write_menu() makes a fresh ESP's
+        used = text and main.menu_config.installer_directory(text)
+        self.drop_envs(root, used, None if staged else directory)
+        if staged:
+            self.need_room(root, [(staged / name).stat().st_size for name in ENV])
             for name in ENV:
-                self.put(root, f'{DIR}/{name}', staged / name)
-            Path(image).unlink()
+                self.put(root, f'{directory}/{name}', staged / name)
+            self.channel.run('sync')
+        if used != directory and text is not None:
+            self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, directory).encode())
+            self.channel.run('sync')
+        if used and used != directory:
+            for name in ENV:
+                (root / used / name).unlink(missing_ok=True)
+        self.drop_envs(root, directory)
+        self.environment = directory   # for write_menu()
+
+    @staticmethod
+    def need_room(root, sizes):
+        """Stop before anything is written when files of SIZES do not fit on the ESP beside what it holds."""
+        disk = os.statvfs(root)
+        blocks = 2 + sum(-(-size // disk.f_frsize) for size in sizes)   # and their directory and the new menu
+        need(blocks <= disk.f_bavail, f'The new installation environment takes {blocks * disk.f_frsize >> 20} MiB on macos_esp, which '
+             f'has {disk.f_bavail * disk.f_frsize >> 20} MiB free; the one there stays as it is')
+
+    @staticmethod
+    def drop_envs(root, *kept):
+        """Remove the installer environments in directories of their own on the ESP, whole or not, but KEPT."""
+        for path in sorted((root / DIR).iterdir()):
+            if path.is_dir() and path.relative_to(root).as_posix() not in (BACKUP, SAVED, *kept):
+                shutil.rmtree(path)
+
+    def update_installer(self):
+        """Another release's installer environment in the place of this one, and the next start in the boot menu. The one-time
+        requests (boot/stage0/handoff.h) name the systems and the menu, not an entry of the menu."""
+        self.events.step('check')
+        self.check_power()
+        self.events.step('download')
+        module, release, sums = self.assembly(), self.target_release, self.work / 'PREBUILT-SHA256SUMS'
+        module['download'](release['sums_url'], sums, module['Progress'](None, 'download', 0), lambda part: None)
+        sha256 = module['parse_sha256sums'](sums.read_text()).get('installer.img')
+        need(sha256, 'PREBUILT-SHA256SUMS lists no installer.img')
+        with self.esp(write=True) as root:
+            self.download_env(root, release['version'], release['image_url'], sha256)
+        self.channel.run('installer-device set-next-boot menu')
+        print(f'Installer environment updated to {release["version"]}.', flush=True)
 
     def transferred(self, name, done, total):
         """The assembly's progress, its download counted on from fetch_env's."""
         before = self.env_bytes if name == 'download' else 0
-        self.events.transferred(name, done + before, total + before)
+        return self.events.transferred(name, done + before, total + before)
 
     def write_menu(self, root, kept=None):
         """unixnu.toml: the user's kept one or the layout's, with the USB debug channel as the tablet had it and the
         installer's entry."""
         text = main.menu_config.set_debug_channel(kept.read_text() if kept else main.menu_config.generate_unixnu_toml(
             LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml), self.state.get('debug_channel', False))
-        if 'id = "installer"' not in text:
-            text += menu_entry()
-        self.put_bytes(root, main.MENU, text.encode())
+        self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, self.environment).encode())
 
     # The backup, as the host makes it, from the ESP when an earlier installation left one there.
 
@@ -409,6 +589,10 @@ class TabletInstaller(main.Installer):
         table = Table(saved['sectors'], saved['last'], saved['guid'], [Partition(**p) for p in saved['parts']])
         if table != self.table:
             return None
+        made = shares(table, state['layout'])
+        if any(gib not in (None, made.get(system)) for system, gib in
+               (('android', self.args.android_gib), ('linux', self.args.linux_gib))):
+            return None
         self.args.layout = state['layout']
         return state
 
@@ -446,7 +630,8 @@ class TabletInstaller(main.Installer):
                 self.state.update(region=self.region, account=bool(self.account))
                 self.save_state()
         else:
-            new = self.table if keep else plan(self.table, self.args.layout, 0)
+            new = self.table if keep else plan(self.table, self.args.layout, 0, android_gib=self.args.android_gib,
+                                               linux_gib=self.args.linux_gib)
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
             cmd = commands(self.table, new)
             if keep:
@@ -558,7 +743,7 @@ class TabletInstaller(main.Installer):
         self.channel.download('/dev/disk/by-partlabel/boot_a', live)
         whole, _ = self.inspect_boot(live)
         if keep and whole and self.keeps_boot(live):
-            print('boot_a already carries this release\'s Stage 0 and UEFI; not written', flush=True)
+            print('this release does not change boot_a; not written', flush=True)
             return
         backup = self.work / 'backup/android/boot_a.img'
         if not backup.is_file() and (self.work / 'esp-backup/android/boot_a.img').is_file():
@@ -591,9 +776,6 @@ class TabletInstaller(main.Installer):
             (root / STATE).unlink(missing_ok=True)
         print('Installation written; boot_a written last and read back.', flush=True)
         self.fb.run('reboot')
-
-    def macos_device(self):
-        return CFG['disk'] + str(self.table.part(MACOS_NAME).number)
 
     def macos_change(self, version):
         """The free pieces assemble_beside() works in, and what the interface shows of a change from VERSION's macOS."""
@@ -644,10 +826,6 @@ class TabletInstaller(main.Installer):
         self.name_staged(self.installed_system(), self.esp_device())
         self.events.step('download')
         self.fetch_env(self.table)
-        with self.esp(write=True) as root:
-            menu = root / main.MENU
-            if menu.is_file() and 'id = "installer"' not in menu.read_text():
-                self.put_bytes(root, main.MENU, (menu.read_text() + menu_entry()).encode())
         self.outputs.update(self.assemble_beside(change['place']) if change else self.boot_components())
         version = json.loads(self.file('version').read_text())
         files = {role: dict(name=Path(path).name, bytes=Path(path).stat().st_size, sha256=main.digest(path))
@@ -690,8 +868,7 @@ class TabletInstaller(main.Installer):
     def read_macos(self, blocks):
         blocks = set(blocks)
         self.blocks_read = getattr(self, 'blocks_read', 0) + len(blocks)
-        with self.path(self.macos_device()).open('rb') as disk:
-            return {block: os.pread(disk.fileno(), system_disk.PAGE, block * system_disk.PAGE) for block in blocks}
+        return isc_volumes.read_blocks(self.path(self.macos_device()), blocks)
 
     def macos_digest(self, blocks):
         digest, data = hashlib.sha256(), self.read_macos(blocks)
@@ -710,19 +887,15 @@ class TabletInstaller(main.Installer):
         return system_disk.SystemUpdate(self.read_macos, system_disk.store_pages(self.table.part(MACOS_NAME).size), record, disk, held)
 
     def put_system(self, update, steps):
-        """Write STEPS of a StoreUpdate to the partition, each on the disk before the next, and forget this kernel's copy of it."""
-        device, assembly, done = self.macos_device(), self.assembly(), 0
-        self.channel.run('blockdev --setrw ' + CFG['disk'])
-        with self.path(device).open('r+b', buffering=0) as disk:
-            for step in steps:
-                for block, data in update.blocks(step):
-                    need(os.pwrite(disk.fileno(), data, block * system_disk.PAGE) == len(data), f'Short write to {device}')
-                    if step == 'pages':
-                        done += len(data) // system_disk.PAGE
-                        before, stages = assembly['BESIDE_STAGES'], assembly['STAGES']
-                        self.transferred('assemble', before * update.pages + (stages - before) * done, stages * update.pages)
-                os.fsync(disk.fileno())
-        self.channel.run(f'blockdev --flushbufs {device}')
+        """Write STEPS of a StoreUpdate that replaces macOS, with the assembly's progress."""
+        assembly, done = self.assembly(), 0
+
+        def wrote(pages):
+            nonlocal done
+            done += pages
+            before, stages = assembly['BESIDE_STAGES'], assembly['STAGES']
+            self.transferred('assemble', before * update.pages + (stages - before) * done, stages * update.pages)
+        isc_volumes.write_store(self.channel, self.macos_device(), update, steps, wrote)
         if 'pages' in steps:
             self.events.step('boot')
 
@@ -733,7 +906,7 @@ class TabletInstaller(main.Installer):
             boot_target, backup / 'boot_a.img', main.AVBTOOL, self.work / 'boot-sealed.img')
         try:
             self.fb.flash('boot_a', sealed)
-        except ValueError:
+        except (ValueError, OSError):
             if backed_up and not replaced:
                 self.install_files(backed_up, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')

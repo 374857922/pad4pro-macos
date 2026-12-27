@@ -6,7 +6,7 @@
 #pragma once
 #include <stdint.h>
 class IOMemoryDescriptor;
-namespace sm8750video { namespace codec { struct Config; } namespace session { struct EncParams; } namespace native {
+namespace sm8750video { namespace codec { struct Config; } namespace session { struct EncParams; struct EncFrame; } namespace native {
 struct EncOutput {
   const volatile uint8_t *cpu = nullptr;
   uint32_t bytes = 0, index = ~0u, flags = 0;
@@ -40,8 +40,8 @@ int sm8750_video_native_open(uint32_t *session);
 int sm8750_video_native_prepare(uint32_t session, const sm8750video::codec::Config *format);
 // Worker-only. First submit completes PSC/output setup;
 // subsequent submissions return 1 for input back-pressure, without mutation.
-int sm8750_video_native_submit(uint32_t session, const uint8_t *bytes, uint32_t size, uint64_t token,
-                              const sm8750video::codec::Config *format);
+// shown: whether the access unit gives a picture, which a VP9 or AV1 one need not.
+int sm8750_video_native_submit(uint32_t session, const uint8_t *bytes, uint32_t size, uint64_t token, bool shown);
 // Always pump HFI, including while the guest owes Dbuf/Demt. 0=picture, 1=none.
 int sm8750_video_native_poll(uint32_t session, sm8750video::native::Frame *frame);
 int sm8750_video_native_frame_release(uint32_t session, sm8750video::native::Frame *frame);
@@ -77,8 +77,8 @@ uint64_t sm8750_video_native_irq_count(void);
 int sm8750_video_native_enc_prepare(uint32_t session, const sm8750video::session::EncParams *params);
 int sm8750_video_native_enc_acquire_input(uint32_t session, uint32_t *index, uint8_t **cpu, uint32_t *capacity);
 void sm8750_video_native_enc_abort_input(uint32_t session, uint32_t index);
-int sm8750_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token, bool forceKeyFrame,
-                                        uint32_t dynamicBitrate, int32_t dynamicGop, uint32_t dynamicColorInfo = 0);
+int sm8750_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token,
+                                        const sm8750video::session::EncFrame *frame);
 // Pass out==nullptr to pump HFI RX without dequeuing completed bitstream frames.
 int sm8750_video_native_enc_poll(uint32_t session, sm8750video::native::EncOutput *out);
 int sm8750_video_native_enc_release_output(uint32_t session, uint32_t index);

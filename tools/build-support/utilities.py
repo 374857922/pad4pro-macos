@@ -20,7 +20,7 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'Applications/ErhaiStatus.app/Contents/MacOS/ErhaiStatus', 'Applications/ErhaiPen.app/Contents/MacOS/ErhaiPen',
             'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/sm8750-usb-shell',
             'usr/local/libexec/erhai-osk', 'Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard',
-            'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-thermald',
+            'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-cover', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
@@ -44,7 +44,7 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
                     'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist',
-                    'Library/LaunchAgents/org.erhai.pen.plist')
+                    'Library/LaunchAgents/org.erhai.pen.plist', 'Library/LaunchAgents/org.erhai.cover.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 
 
@@ -105,7 +105,7 @@ def version():
         PROJECT / 'boot/guard/boot_guard.h',
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'panel-rate', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'camera-extension', 'usb-shell', 'osk', 'panel-rate', 'cover', 'thermald', 'bt-probe', 'abi-probe', 'video-service')),
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         PROJECT / 'drivers/common/include/Sm8750BoardServices.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
@@ -130,7 +130,8 @@ def _container_compile():
         ('erhai-torch', 'torch', ('erhai-torch.c',), ('CoreFoundation', 'IOKit')),
         ('erhai-pen', 'stylus', ('erhai-pen.c',), ('CoreFoundation', 'IOKit')),
         ('erhai-bench', 'bench', ('erhai-bench.c',), ('CoreFoundation', 'CoreGraphics', 'IOKit')),
-        ('erhai-panel-rate', 'panel-rate', ('erhai-panel-rate.c',), ('CoreFoundation', 'CoreGraphics', 'ColorSync')),
+        ('erhai-panel-rate', 'panel-rate', ('erhai-panel-rate.c',), ('CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit')),
+        ('erhai-cover', 'cover', ('erhai-cover.m',), ('CoreBluetooth', 'CoreFoundation', 'Foundation', 'IOKit')),
     ]:
         source = PROJECT / 'userland' / folder
         objects = [work / (name + Path(src).suffix + '.o') for src in src_files]
@@ -144,11 +145,13 @@ def _container_compile():
                         '-syslibroot', sdk, '-o', binary, *objects,
                         *(v for f in frameworks for v in ('-framework', f)), '-lSystem',
                         *(['-lobjc'] if any(src.endswith('.m') for src in src_files) else [])], check=True)
-        subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier',
-                        'org.erhai.' + name, binary], check=True)
+        entitlements = source / 'entitlements.plist'
+        subprocess.run([signer, 'sign', '--config-file', '/dev/null', '--binary-identifier', 'org.erhai.' + name,
+                        *(['--entitlements-xml-file', entitlements] if entitlements.exists() else []), binary], check=True)
     agents = root / 'Library/LaunchAgents'
     agents.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(PROJECT / 'userland/panel-rate/org.erhai.panel-rate.plist', agents / 'org.erhai.panel-rate.plist')
+    shutil.copyfile(PROJECT / 'userland/cover/org.erhai.cover.plist', agents / 'org.erhai.cover.plist')
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/camera-extension/build.py', work], check=True,

@@ -826,6 +826,26 @@ static void testIrq()
   t.hw.nextFrame = t.hw.now + 60000;
   q = req(&a);
   CHECK(t.f.request(q) == kSm8750DpuFlipShown && q.latchUs > 50000 && t.hw.misses == 0 && t.hw.irqLive());
+  // Right after a frame start, in every mode and in a still picture's long frame: one wait lasts to the next one.
+  for (const Mode &m : kModes)
+    for (const bool still : {false, true}) {
+      Rig w;
+      CHECK(w.ready());
+      w.f.mode = unsigned(&m - kModes);
+      w.f.stretches = w.f.stretched = still;
+      w.hw.frameUs = 1000000 / (still ? kStillHz : m.hz) + 1;
+      w.hw.nextFrame = w.hw.now + w.hw.frameUs;
+      const Latch l = w.f.flushTo(Target{});
+      CHECK(l.ok && l.slices == 1 && l.irqs == 1 && w.hw.misses == 0);
+    }
+  // Interrupts lost in a still picture's long frames are still found, and the frames get the mode's length back.
+  Rig lost;
+  CHECK(lost.ready());
+  lost.hw.deliver = false;
+  lost.hw.frameUs = 33334;
+  lost.f.stretches = lost.f.stretched = true;
+  for (unsigned i = 0; i < 3; ++i) CHECK(lost.f.flushTo(Target{}).ok);
+  CHECK(!lost.hw.irqLive() && !lost.f.stretches && !lost.f.stretched);
 }
 
 // 2026-11-15 (zcflip1, zcflip-nc1): WindowServer's three frames got windows 0/1/2 at the first flips and kept them (a window is kept
@@ -1151,8 +1171,12 @@ static void testVblankOffDelay()
   // Full Flipper integration: INTF1 stays enabled across active flips and turns off after idle delay.
   Rig r;
   CHECK(r.ready());
-  r.hw.onVsyncIrq = [&] { return r.f.vblank.onVsyncIrq(); };
+  r.hw.onVsyncIrq = [&] { return r.f.frameStarted(); };
   r.f.vblankKeepFrames = 4;
+  const uint64_t avr1 = kMdp + kIntfBase + kIntfStride + kIntfAvrControl, avr2 = avr1 + kIntfStride;
+  r.f.still(true);
+  CHECK(!r.dpu.regs.count(avr1));   // the engines are not ready for it
+  r.f.stretches = true;
   FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
   Sm8750DpuFlipRequest q = req(&a);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
@@ -1169,6 +1193,33 @@ static void testVblankOffDelay()
   // Advance 5 frames idle: vsync IRQ turns itself off after 4 idle vsyncs.
   r.hw.advance(5 * 8333);
   CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
+  CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+
+  // A long frame ends where the next one starts, never before; a picture still again by then keeps it.
+  r.f.still(false);
+  CHECK(r.dpu.regs[avr1] == 1 && r.f.leaving);
+  r.f.still(true);
+  CHECK(!r.f.leaving && !r.f.frameStarted() && r.dpu.regs[avr1] == 1);
+  r.f.hold();
+  CHECK(!r.dpu.regs[avr1] && !r.dpu.regs[avr2] && !r.f.stretched && r.f.vblank.enabled);
+  r.f.steady = true;   // the pen is in hand
+  r.f.vsyncOff();
+  r.hw.advance(6 * 8333);
+  CHECK(!r.f.vblank.enabled && !r.dpu.regs[avr1]);
+  r.f.steady = false;
+  r.f.still(true);
+  CHECK(r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+
+  // The next flip is flushed before the still frame ends.
+  r.dpu.writes.clear();
+  q = req(&a);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && !r.dpu.regs[avr1] && !r.dpu.regs[avr2]);
+  size_t flushed = 0, ended = 0;
+  for (size_t i = 0; i < r.dpu.writes.size(); ++i) {
+    if (r.dpu.writes[i].first == DpuModel::kFlush) flushed = i;
+    if (r.dpu.writes[i].first == avr1) ended = i;
+  }
+  CHECK(flushed && flushed < ended);
 }
 
 // No CPU can copy a compressed frame: it is shown without a cursor the pipe does not take. A plain one is refused and copied.
@@ -1387,8 +1438,49 @@ static void testCursorOnlyMoves()
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.dpu.frameCount == frames + 1);
   CHECK(r.f.cursorCurrent.sameGeometry(r.f.cursorProgrammed) && r.f.st.cursorOnlyFlips == 3);
 
+  // A second hide matches the programmed cursor, but the old slot is still on screen.
+  const int shown = r.f.cursorSlots.shown;
+  r.dpu.latchNever = true;
+  q = curOnly(nullptr, 0, 0);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch && !q.latched);
+  const unsigned writes = r.dpu.flushWrites;
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch && !q.latched);
+  q = req(&d1);
+  q.cursor = curReq(nullptr, 0, 0);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch && !q.latched);
+  CHECK(r.dpu.flushWrites == writes && r.f.cursorSlots.shown == shown && r.f.cursorCurrent.visible());
+  r.dpu.latchNever = false;
+  r.hw.tick();
+  q = curOnly(nullptr, 0, 0);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && !q.latched && r.f.st.lateLatches == 1);
+  CHECK(!r.f.cursorCurrent.visible() && r.f.cursorSlots.shown < 0);
+
+  // A cursor-only move cannot take over a pending base flip.
+  r.dpu.latchNever = true;
+  q = req(&d0);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch);
+  const int pending = r.f.slots.pending;
+  CHECK(pending >= 0);
+  r.dpu.latchNever = false;
+  q = curOnly(&c0, 200, 300);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch && !q.latched && r.f.slots.pending == pending);
+  r.hw.tick();
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched && r.f.slots.shown == pending);
+
+  // A copied frame goes back to boot. Simulate only its base bits clearing before the hide.
+  r.dpu.latchNever = true;
+  q = curOnly(nullptr, 0, 0);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch);
+  const uint32_t hide = r.dpu.pendingFlush;
+  r.hw.onVsyncIrq = [&] { r.dpu.pendingFlush &= hide; return false; };
+  q = req(nullptr);
+  CHECK(r.f.request(q) == kSm8750DpuFlipLatch && !q.latched && r.dpu.pendingFlush == hide);
+  CHECK(r.f.cursorSlots.shown >= 0 && r.f.cursorCurrent.visible());
+  r.hw.onVsyncIrq = {};
+  r.dpu.latchNever = false;
   q = req(nullptr);
   CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && r.f.slots.shown == -1 && r.f.cursorSlots.shown == -1);
+  CHECK(!r.f.cursorCurrent.visible() && !r.f.unlatched && !r.dpu.pendingFlush);
   r.letGo();
   CHECK(r.dpu.refusedStores == 0);
   CHECK(r.hw.liveCookies == 0 && d0.refs == 0 && d1.refs == 0 && c0.refs == 0);

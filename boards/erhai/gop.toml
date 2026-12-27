@@ -16,7 +16,7 @@ panel-height-mm = 193
 framebuffer-base = 0xfc800000
 framebuffer-size = 0x2b00000
 
-# CoreBrightness takes a machine whose tree does not say for one with a colour sensor, and with True Tone on it then tints the panel
-# warm for good. The light sensor's driver reports no colour.
+# Without this CoreBrightness takes the machine for one with a colour sensor and offers True Tone even while no light sensor reports a
+# colour, which tints the panel warm for good. A light sensor that does report one says so itself, with its crgb property.
 [arm-io.aop.iop-aop-nub.als.u32]
 als-supports-color = 0

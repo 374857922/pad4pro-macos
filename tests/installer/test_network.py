@@ -139,20 +139,31 @@ class DecryptionKey(unittest.TestCase):
 
 
 class Asset(http.server.BaseHTTPRequestHandler):
-    """A release asset, over connections that close after server.each bytes."""
+    """A release asset, over server.answers connections that close after server.each bytes."""
 
     def do_GET(self):
         server, at = self.server, 0
+        end = len(server.content)
         if (asked := self.headers.get('Range')) and server.ranges:
-            at = int(asked.removeprefix('bytes=').rstrip('-'))
+            at, last = map(int, asked.removeprefix('bytes=').split('-'))
+            end = min(end, last + 1)
         server.asked.append(at)
+        time.sleep(server.silent)
+        if len(server.asked) > server.answers:
+            self.send_error(503)
+            return
         if server.refuse or at >= len(server.content):
             self.send_error(server.refuse or 416)
             return
-        self.send_response(206 if at else 200)
-        self.send_header('Content-Length', str(len(server.content) - at))
+        self.send_response(206 if server.ranges else 200)
+        if server.sized:
+            self.send_header('Content-Length', str(end - at))
+        else:
+            self.close_connection = True
+        if server.ranges:
+            self.send_header('Content-Range', f'bytes {at}-{end - 1}/{len(server.content)}')
         self.end_headers()
-        self.wfile.write(server.content[at:at + server.each])
+        self.wfile.write(server.content[at:min(end, at + server.each)])
 
     def log_message(self, *args):
         pass
@@ -161,8 +172,8 @@ class Asset(http.server.BaseHTTPRequestHandler):
 class ReleaseAssets(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Asset)
-        self.server.content, self.server.each, self.server.ranges = os.urandom(1 << 20), 1 << 30, True
-        self.server.refuse, self.server.asked = None, []
+        self.server.content, self.server.each, self.server.ranges, self.server.sized = os.urandom(1 << 20), 1 << 30, True, True
+        self.server.refuse, self.server.asked, self.server.silent, self.server.answers = None, [], 0, 1 << 30
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -187,9 +198,24 @@ class ReleaseAssets(unittest.TestCase):
         self.assertEqual(self.progress.done, len(self.server.content))
         self.assertEqual([p.name for p in self.dir.iterdir()], ['asset'])
 
+    def test_interrupted_asset_is_left_for_resume(self):
+        progress = ASSEMBLY['Progress'](lambda *args: False, 'download', len(self.server.content))
+        with self.assertRaises(InterruptedError):
+            ASSEMBLY['_get'](self.url, self.dir / 'asset', progress)
+        self.assertFalse((self.dir / 'asset').exists())
+        self.assertTrue((self.dir / 'asset.part').exists())
+        self.assertEqual(self.get().read_bytes(), self.server.content)
+
     def test_a_closed_connection_is_taken_up_where_it_stopped(self):
         self.server.each = 300 << 10
         self.fetched([0, 300 << 10, 600 << 10, 900 << 10])
+
+    def test_a_large_file_comes_over_several_connections(self):
+        piece = ASSEMBLY['PIECE']
+        self.server.content, self.server.each = os.urandom(12 * piece + 5), piece - 1   # and each is lost once
+        self.assertEqual(self.get().read_bytes(), self.server.content)
+        self.assertEqual(sorted(self.server.asked), sorted(n * piece + lost for n in range(13) for lost in (0, piece - 1) if n < 12 or not lost))
+        self.assertEqual(self.progress.done, len(self.server.content))
 
     def test_a_connection_that_always_closes_soon_still_gets_there(self):
         self.server.each = (1 << 20) // (3 * self.aea.RETRIES)
@@ -205,8 +231,17 @@ class ReleaseAssets(unittest.TestCase):
 
     def test_a_server_without_ranges_sends_it_again(self):
         self.server.ranges = False
-        (self.dir / 'asset.part').write_bytes(bytes(4096))
+        (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
         self.fetched([0])
+
+    def test_a_server_without_length_delivers_the_file(self):
+        errors = []
+        previous = threading.excepthook
+        threading.excepthook = errors.append
+        self.addCleanup(setattr, threading, 'excepthook', previous)
+        self.server.ranges = self.server.sized = False
+        self.fetched([0])
+        self.assertEqual(errors, [])
 
     def test_a_part_of_another_file_is_fetched_whole(self):
         (self.dir / 'asset.part').write_bytes(bytes(4096))
@@ -218,14 +253,24 @@ class ReleaseAssets(unittest.TestCase):
             self.get()
         self.assertEqual((self.server.asked, list(self.dir.iterdir())), ([0], []))
 
+    def test_what_arrived_before_the_server_was_gone_is_kept(self):
+        self.server.each, self.server.answers = 300 << 10, 2
+        with self.assertRaisesRegex(OSError, 'Service Unavailable.*goes on after 1 MiB'):
+            self.get()
+        self.assertEqual((self.dir / 'asset.part').read_bytes(), self.server.content[:600 << 10])
+
     def test_the_error_says_what_is_missing_and_that_the_rest_is_kept(self):
         self.server.shutdown()
         self.server.server_close()
         (self.dir / 'asset.part').write_bytes(self.server.content[:4096])
-        with self.assertRaisesRegex(OSError, 'asset: the download keeps failing .*refused.*try again.*kept'):
+        with self.assertRaisesRegex(OSError, 'asset: the download keeps failing .*refused.*try again.*goes on after 0 MiB'):
             self.get()
         self.assertEqual((self.dir / 'asset.part').stat().st_size, 4096)
-        self.assertGreater(len(self.signs), self.aea.RETRIES)
+
+    def test_a_server_that_says_nothing_yet_does_not_look_like_a_hang(self):
+        self.server.silent = 2.5
+        self.fetched([0])
+        self.assertGreater(len(self.signs), 3)
 
     def test_a_refusal_is_not_repeated(self):
         self.server.refuse = 404
@@ -283,6 +328,24 @@ class SelfImage(unittest.TestCase):
         self.assertIn('erhai.dtb differs from the running environment', result.stderr)
         self.assertFalse((self.dir / 'env').exists())
 
+    def test_any_unpacks_another_release_and_checks_initrd_sha256(self):
+        env = self.dir / 'other'
+        result = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image', env, '--from', self.image, '--any'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in env.iterdir()},
+                         {**self.files, 'cmdline': self.line.encode() + b'\n'})
+        # Tampered initramfs breaks erhai.initrd_sha256 check.
+        bad = self.dir / 'bad.img'
+        raw = bytearray(self.image.read_bytes())
+        raw[raw.index(b'initrd')] ^= 1
+        bad.write_bytes(raw)
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image', self.dir / 'bad-out', '--from', bad, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('erhai.initrd_sha256', rejected.stderr)
+        self.assertFalse((self.dir / 'bad-out').exists())
+
 
 class SessionProxy(unittest.TestCase):
     def setUp(self):
@@ -299,15 +362,15 @@ class SessionProxy(unittest.TestCase):
         self.addCleanup(subprocess.run, ['rm', '-rf', str(self.dir)])
         self.calls = self.dir / 'calls'
         net = self.dir / 'erhai-net'
-        net.write_text(f'#!/bin/sh\necho "$@" >>{self.calls}\n[ "$2" = no-dns ] && {{ echo dns; exit 1; }}\nexit 0\n')
+        net.write_text(f'#!/bin/sh\necho "$@" >>{self.calls}\n[ "$3" = no-dns ] && {{ echo dns; exit 1; }}\nexit 0\n')
         net.chmod(0o755)
         self.sent = []
         self.server = setup.Server(self.sent.append, net=str(net), release={}, reboot=lambda action: None,
                                    installer_options={}, mark=lambda: None)
         self.server.confirm = lambda: dict(screen='confirm')
 
-    def join(self, proxy, ssid='home'):
-        self.server.handle(dict(action='wifi_connect', ssid=ssid, psk='secret', proxy=proxy))
+    def join(self, proxy, ssid='home', psk='secret'):
+        self.server.handle(dict(action='wifi_connect', ssid=ssid, psk=psk, proxy=proxy))
         message = json.loads(self.sent[-1])
         return message.get('error') or message['screen']
 
@@ -358,7 +421,19 @@ class SessionProxy(unittest.TestCase):
         port = closed.getsockname()[1]
         closed.close()
         self.assertEqual(self.join(f'127.0.0.1:{port}'), 'proxy')
-        self.assertEqual(self.calls.read_text().split(), ['connect', 'home', 'secret'])
+        self.assertEqual(self.calls.read_text().split(), ['connect', '--', 'home', 'secret'])
+
+    def test_hyphen_prefixed_wifi_credentials_use_end_of_options(self):
+        self.assertEqual(self.join('', ssid='-Home', psk='-example01'), 'confirm')
+        self.assertEqual(self.calls.read_text().split(), ['connect', '--', '-Home', '-example01'])
+        net = erhai_net()
+        connected = []
+        with mock.patch.object(net, 'interface', return_value='wlan0'), \
+                mock.patch.object(net, 'Supplicant', return_value=object()), \
+                mock.patch.object(net, 'connect', side_effect=lambda w, s, p: connected.append((s, p))), \
+                mock.patch.object(sys, 'argv', ['erhai-net', 'connect', '--', '-Home', '-example01']):
+            net.main()
+        self.assertEqual(connected, [('-Home', '-example01')])
 
     def test_a_network_without_dns_is_reported(self):
         self.assertEqual(self.join('', ssid='no-dns'), 'dns')

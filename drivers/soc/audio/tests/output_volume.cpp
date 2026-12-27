@@ -83,7 +83,7 @@ int main()
     CHECK((erhai_output_level_dictionary<Dictionary, Array>(dict, 6U, setNumber, 2U)));
     CHECK(dict->numbers["minimum value"] == 0);
     CHECK(dict->numbers["maximum value"] == 100);
-    CHECK(dict->numbers["transfer function"] == 0);
+    CHECK(dict->numbers["transfer function"] == 5);
     CHECK(dict->numbers["left value"] == 6);
     CHECK(dict->numbers["center value"] == 6);
     CHECK(dict->numbers["right value"] == 6);
@@ -154,6 +154,8 @@ int main()
     const int16_t scaled6 = erhai_output_scale_sample(32767, erhai_output_volume_q15(6));
     CHECK(scaled6 == 50);
     CHECK(std::fabs(20.0 * std::log10(double(scaled6) / 32767.0) - (-56.4)) < 0.1);
+    CHECK(erhai_output_scale_sample(31, erhai_output_volume_q15(50)) == 1);
+    CHECK(erhai_output_scale_sample(-31, erhai_output_volume_q15(50)) == -1);
 
     delete range;
     delete map;

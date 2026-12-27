@@ -7,8 +7,8 @@
 // (QcaCodec.h: the rampatch and NVM from the tablet's own bluetooth_a, 3.2 Mbit/s, the unit's address), and publishes the POSIX H4
 // endpoint that the unmodified BlueTool and bluetoothd use. The first failure leaves everything safe (BtBringup.h safeOff); system
 // sleep takes the radio down the same way and the wake brings it back.
-// The host's LE Set Event Mask gets LE Data Length Change and LE PHY Update Complete ORed in: bluetoothd's type-zero mask lacks
-// both, and its LE link-ready state machine waits for them.
+// The host's LE Set Event Mask gets LE Connection Update Complete, LE Data Length Change, and LE PHY Update Complete ORed in:
+// bluetoothd's type-zero mask lacks the latter two, and its sleep mask (0x61a7b) clears bit 2 and stays active after wake.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -1074,7 +1074,7 @@ void Sm8750Bluetooth::linkEvent(const uint8_t *ev, size_t bytes)
     what = "voice link complete";
     status = ev[2];
     handle = le16(ev + 3) & 0xfffu;
-    extra = ev[18];   // Air_Mode: 2 CVSD, 3 transparent, which is what mSBC is on the air
+    extra = ev[18];   // Air_Mode: 2 CVSD, 3 transparent, 5 mSBC
   }
   if (what && (ev[0] == 0x2c || ++fLinkEventsLogged <= 32))
     note("bt-lemask1: %s status=%02x handle=%03x %s=%u", what, status, handle,
@@ -1098,10 +1098,12 @@ void Sm8750Bluetooth::pump()
     if (fShim->rxFramer.pos != 0 || !fShim->rxAvailable()) return;
     (void)fShim->drainRx(deliverToTty);
   };
-  auto flush = [&]() {
+  // False when the radio went down with the controller. The host opens the endpoint again, which brings both up from the start.
+  auto flush = [&]() -> bool {
     (void)fShim->drainHeldRx(deliverToTty);
     drainShimRx();
     if (p.rawHave > fObserved) {
+      bool failed = false;
       fRxDecoder.feed(gStream + fObserved, p.rawHave - fObserved, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
         if (!packet) return;
         ++fRxPackets;
@@ -1111,9 +1113,17 @@ void Sm8750Bluetooth::pump()
             note("bt-path1: command complete opcode=%04x status=%02x", le16(packet + 3), bytes > 5 ? packet[5] : 255);
         }
         if (type == kH4Event && bytes >= 3 && packet[0] == 0x3e && (packet[2] == 2 || packet[2] == 0x0d)) ++fLeReports;
-        if (type == kH4Event) linkEvent(packet, bytes);
+        if (type == kH4Event) {
+          linkEvent(packet, bytes);
+          failed |= controllerFailed(packet, bytes);
+        }
       });
       fObserved = p.rawHave;
+      if (failed || fRxDecoder.lost()) {
+        note("bt-path1: the controller %s; the radio goes down", failed ? "says that it failed" : "sent what is no packet");
+        tearDownRadio(EIO);
+        return false;
+      }
     }
     while (p.rawHave && !(fShim->rxFramer.pos == 0 && fShim->rxAvailable())) {
       const size_t taken = fShim->forwardRealRx(gStream, p.rawHave, [](const uint8_t *buf, size_t len) -> size_t {
@@ -1125,10 +1135,11 @@ void Sm8750Bluetooth::pump()
       fObserved -= taken;
       drainShimRx();
     }
+    return true;
   };
-  flush();
+  if (!flush()) return;
   (void)portPoll(p);
-  flush();
+  if (!flush()) return;
   if (!attached) {
     qbt_transport_finish_close();
   } else {
@@ -1151,28 +1162,18 @@ void Sm8750Bluetooth::pump()
       if (fShim->sawLeMaskThisFrame && fShim->leMaskCount <= 16)
         note("bt-lemask1: LE event mask %016llx -> %016llx", (unsigned long long)fShim->lastLeMaskFrom,
              (unsigned long long)fShim->lastLeMaskTo);
-      ++fTxPackets;
       // Bounded 1000 ms per-frame GENI UART TX deadline (BtBringup.h portSend).
       const int rc = portSend(p, fShim->txBuf, n, 1000);
-      fShim->consumeForwarded();
-      if (rc && rc != kBtCancelled) {
-        fBootError = EIO;
+      if (rc == kBtCancelled) break;                   // the frame goes after the sleep
+      if (rc) {
         note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
-        fUartIrq.mask(true);
-        safeOff(gB, gHw, bringupOptions(4, false));
-        gB.port.raw = nullptr;
-        gB.port.rawHave = 0;
-        fObserved = 0;
-        fRxDecoder.reset();
-        fShim->resetController();
-        fSessionActive = false;
-        qbt_transport_power_result(false, EIO, nullptr, kOperBaud);
-        qbt_transport_finish_close();
-        setProperty("sm8750-bt-host-ready", false);
+        tearDownRadio(EIO);
         return;
       }
+      ++fTxPackets;
+      fShim->consumeForwarded();
       (void)portPoll(p);
-      flush();
+      if (!flush()) return;
     }
     if (__atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE)) {
       const bool wireIdle = !fShim->txPending() &&
@@ -1213,7 +1214,7 @@ void Sm8750Bluetooth::pump()
 
 void Sm8750Bluetooth::survey()
 {
-  char line[300];
+  char line[360];
   const bool codecOk = codecSelfCheck(line, sizeof line);
   note("codec self check: %s", line);
 
@@ -1248,14 +1249,13 @@ void Sm8750Bluetooth::survey()
   const int level = btEnLevel(gBtEn);
   const FwRevision fw = decodeFwRevision(s.fwRevision);
   const PinDecode wlan = decodePin(p.pin[kPinWlanEn].cfg, p.pin[kPinWlanEn].io);
-  char summary[240];
-  snprintf(summary, sizeof summary, "bt_en %s owner %s | wlan_en %u | se6 %s%s | uart pins %s | smmu 0x423 %s | codec %s",
+  snprintf(line, sizeof line, "bt_en %s owner %s | wlan_en %u | se6 %s%s | uart pins %s | smmu 0x423 %s | codec %s",
            level < 0 ? "?" : level ? "high" : "low", gBtEn.read ? (gBtEn.owner == 0 ? "apps" : "other") : "?", wlan.out,
            c.seOn ? "clocked" : "unclocked", s.read ? (fw.protocol == kProtoUart ? " uart" : " NOT-uart") : "", pinsAsDt ? "as dt" : "not as dt",
            m.error ? "?" : !m.count ? "none" : ((m.found[0].s2cr >> 16) & 3u) == 1 ? "bypass" : "translate",
            codecOk ? "ok" : "FAILED");
-  setProperty("sm8750-bt-survey", summary);
-  note("summary: %s", summary);
+  setProperty("sm8750-bt-survey", line);
+  note("summary: %s", line);
   if (s.read && fw.protocol != kProtoUart)
     note("verdict: SE6 does not carry the UART protocol (protocol %u): stop; the boot chain configures SE6 differently than "
          "for Ubuntu", fw.protocol);
@@ -1267,11 +1267,9 @@ void Sm8750Bluetooth::survey()
   stage(6, "the survey is done");
   note("survey: %llu MMIO loads, 0 MMIO stores; %u SPMI observer reads; %u pages mapped, %u map failures", (unsigned long long)gLoads,
        gSpmiReads, gPageCount, gMapFailures);
-  {   // the SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's
-    char lockLine[360];
-    sm8750spmi::format(lockLine, sizeof lockLine);
-    note("%s", lockLine);
-  }
+  // The SPMI lock every kext shares (Sm8750Spmi.h): this kext's transactions and waits, and every kext's.
+  sm8750spmi::format(line, sizeof line);
+  note("%s", line);
   unmapAll();
 }
 
@@ -1388,7 +1386,7 @@ void Sm8750Bluetooth::run()
       const uint32_t obs = fUartIrq.wake.load();
       const uint64_t rxBefore = gB.port.rxBytes, txBefore = fTxPackets, shimBefore = fShimRxDelivered;
       pump();
-      const bool rxPending = (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
+      const bool rxPending = !fBootError && (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
       const bool drainPending = __atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE) != 0;
       const bool attached = qbt_transport_active();
       const bool txWork = attached && fShim->hasTxWork();

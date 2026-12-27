@@ -21,9 +21,11 @@ from boot.menu import (  # noqa: E402
     MacosEntry,
     debug_channel,
     generate_unixnu_toml,
+    installer_directory,
     parse_unixnu_toml,
     set_debug_channel,
     set_default_system,
+    set_installer,
 )
 from boot.menu.config import main as cli_main  # noqa: E402
 
@@ -190,6 +192,31 @@ class MenuConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_debug_channel(multiline, True)
 
+    def test_installer_entry_added_and_moved_in_place(self):
+        plain = generate_unixnu_toml(LAYOUTS["android-linux-macos"], default="linux")
+        self.assertIsNone(installer_directory(plain))
+        first = set_installer(plain, "EFI/erhai-installer")
+        self.assertTrue(first.startswith(plain))
+        self.assertEqual(installer_directory(first), "EFI/erhai-installer")
+
+        # The user's title, comments and the entries around it stay.
+        edited = first.replace("Install and update", "Setup") + "# operator note\n[[entry]]\nid = \"last\"\ntype = \"linux\"\npath = \"/x\"\n"
+        moved = set_installer(edited, "EFI/erhai-installer/0.17.0-0123abcd")
+        self.assertEqual(moved, edited.replace("/EFI/erhai-installer/", "/EFI/erhai-installer/0.17.0-0123abcd/"))
+        entry = next(e for e in parse_unixnu_toml(moved)["entries"] if e["id"] == "installer")
+        self.assertEqual([entry[key].rpartition("/")[2] for key in ("path", "initrd", "dtb", "args_file")],
+                         ["Image", "initramfs.img", "erhai.dtb", "cmdline"])
+        with self.assertRaises(ValueError):
+            set_installer(edited.replace("initrd = \"/EFI/erhai", "# initrd = \"/EFI/erhai"), "EFI/erhai-installer/0.17.0-0123abcd")
+
+        # Indented table headers are valid TOML: moving the installer must leave every other entry untouched.
+        indented = edited.replace("[[entry]]", "  [[entry]]")
+        moved_indented = set_installer(indented, "EFI/erhai-installer/0.17.0-0123abcd")
+        self.assertEqual(moved_indented, indented.replace("/EFI/erhai-installer/", "/EFI/erhai-installer/0.17.0-0123abcd/"))
+        before_others = {e["id"]: e for e in parse_unixnu_toml(indented)["entries"] if e["id"] != "installer"}
+        after_others = {e["id"]: e for e in parse_unixnu_toml(moved_indented)["entries"] if e["id"] != "installer"}
+        self.assertEqual(after_others, before_others)
+
     def test_debug_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "unixnu.toml"
@@ -211,6 +238,44 @@ class MenuConfigTests(unittest.TestCase):
             self.assertEqual(parse_unixnu_toml(cfg.read_text())["default"], "macos")
             self.assertEqual(cli_main(["default", str(cfg), "android"]), 0)
             self.assertEqual(parse_unixnu_toml(cfg.read_text())["default"], "android")
+
+    def test_write_atomic_unlinks_temp_on_error(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "unixnu.toml"
+            self.assertEqual(cli_main(["generate", "--layout", "android-macos", "-o", str(cfg)]), 0)
+            original = cfg.read_text(encoding="utf-8")
+
+            with mock.patch.object(Path, "replace", side_effect=OSError("rename failed")):
+                with self.assertRaisesRegex(OSError, "rename failed"):
+                    cli_main(["default", str(cfg), "android"])
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["unixnu.toml"])
+
+            real_ntf = tempfile.NamedTemporaryFile
+
+            class FailingWriter:
+                def __init__(self, inner):
+                    self._inner = inner
+                    self.name = inner.name
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+
+                def write(self, _data):
+                    raise OSError("disk full")
+
+            with mock.patch.object(tempfile, "NamedTemporaryFile", side_effect=lambda *a, **kw: FailingWriter(real_ntf(*a, **kw))):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    cli_main(["default", str(cfg), "android"])
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["unixnu.toml"])
 
 
 if __name__ == "__main__":

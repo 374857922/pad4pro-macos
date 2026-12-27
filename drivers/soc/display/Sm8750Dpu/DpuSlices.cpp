@@ -6,7 +6,7 @@
 // functions below only record a request and wake it.
 //   sm8750-dpu-pcc=1|2                    1: the PCC as found (the identity, normally) written once at the start, then macOS's colour
 //                                        matrices (NativeGopDisplay forwards swap_set_color_matrix); 2: also its gamma tables, fitted
-//   sm8750-dpu-pcc-encode=0               a diagonal as macOS sends it (default: from linear light to the encoded values)
+//   sm8750-dpu-pcc-encode=0               matrices as macOS sends them (default: from linear light to the encoded values)
 //   sm8750-dpu-pcc-negative=1             negative coefficients as two's complement S3.15 (default: clamped to 0)
 //   sm8750-dpu-pcc-test=R,G,B             a diagonal in thousandths written as the PCC's values after the start (e.g. 1000,1000,500)
 //   native-gop-display-night-shift=1      the location-9 matrix and correction through the active DSPPs
@@ -283,6 +283,7 @@ bool gAsleep, gEnginesStopped, gPanelBroken, gPanelUnsafe, gPccBroken;
 panel::Fetch gPanelFetch;
 #endif
 uint32_t gSleeps, gPccApplies, gPccFailures;
+unsigned gNightShiftEnabled;   // the DSPPs whose PCC the last change left on
 pcc::Matrix gPccBase = pcc::identity(), gPccLast = pcc::identity();
 bool gPccLastValid;
 pcc::PanelPcc gNightShiftBase, gNightShiftLast;
@@ -431,7 +432,7 @@ void pccStart()
   gPccBase = found[first];
   note("pcc: sm8750-dpu-pcc=%u, dspp mask %x (LMs %02x), found %s%s; encode %s, negative %s; macOS's matrices go %s it",
        gA.pcc, gPath.dspps, gPath.lms, enabled[first] ? "on" : "off", enabled[first] && !pcc::isIdentity(gPccBase) ? " (not the identity: kept as the base)" : "",
-       gA.pccEncode ? "diagonals to the encoded space" : "as sent", gA.pccNegative ? "two's complement" : "clamped to 0",
+       gA.pccEncode ? "linear light to the encoded space" : "as sent", gA.pccNegative ? "two's complement" : "clamped to 0",
        pcc::isIdentity(gPccBase) ? "in place of" : "before");
   logMatrix("base", gPccBase);
   if (!pccApply(gPccBase, pcc::isIdentity(gPccBase) ? "the identity (no visible change)" : "the found matrix again (no visible change)"))
@@ -450,7 +451,9 @@ void pccUpdate(bool force, const char *why)
   bool approximate = false;
   const pcc::Matrix m = pccWanted(&approximate);
   if (!force && gPccLastValid && pcc::same(m, gPccLast)) return;
-  if (approximate) note("pcc: the matrix is not a diagonal: applied to the encoded values as sent (an approximation)");
+  if (approximate)
+    note("pcc: the matrix is %s (an approximation)",
+         gA.pccEncode ? "not a diagonal: exact for greys only" : "applied to the encoded values as sent");
   logMatrix(why, m);
   pccApply(m, why);
 }
@@ -488,9 +491,15 @@ void nightShiftUpdateLocked(bool replay, const char *why)
     if (changed) {
       const auto &p = a.readback[first];
       // Ascending offsets +0x10..+0x30, grouped by input R/G/B.
-      note("night shift: PCC read back apply %u, %s, dspps %x, en %x, %d us; DSPP%u %05x %05x %05x | %05x %05x %05x | %05x %05x %05x",
-           gPccApplies, why, a.dspps, enMask, a.latchUs, first,
-           p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], p[0][2], p[1][2], p[2][2]);
+      char line[96];
+      snprintf(line, sizeof line, "%05x %05x %05x | %05x %05x %05x | %05x %05x %05x",
+               p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], p[0][2], p[1][2], p[2][2]);
+      gService->setProperty("sm8750-dpu-night-shift-pcc", line);
+      // True Tone fades in hundreds of steps: only the switch between on and off is worth a line.
+      if (enMask != gNightShiftEnabled)
+        note("night shift: PCC read back apply %u, %s, dspps %x, en %x, %d us; DSPP%u %s", gPccApplies, why, a.dspps, enMask, a.latchUs,
+             first, line);
+      gNightShiftEnabled = enMask;
     } else if (replay) {
       note("night shift: %s, %s; dspps %x read back (en %x), one CTL flush latched in %d us, apply %u",
            why, state.neutral() ? "base" : "matrix and correction", a.dspps, enMask, a.latchUs, gPccApplies);
