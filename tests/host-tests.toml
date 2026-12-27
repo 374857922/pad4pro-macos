@@ -495,7 +495,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 # The core's own tests on the machine of adreno830/tests/GpuMachine.h, then what only the Adreno 830's rings do.
 [[test]]
 name = "gpu-device"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -516,7 +516,7 @@ done
 
 [[test]]
 name = "gpu-bandwidth-votes"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/include/Sm8750Bandwidth.h", "drivers/common/rpmh/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py", "drivers/common/include/Sm8750Bandwidth.h", "drivers/common/rpmh/"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -548,7 +548,7 @@ c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=
 
 [[test]]
 name = "gpu-hang-recovery"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -567,7 +567,7 @@ c++ $flags drivers/soc/gpu/tests/cx-interrupt.cpp "$a/A830PowerState.cpp" "$a/A8
 
 [[test]]
 name = "gpu-cold-recovery"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -632,7 +632,7 @@ run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "gpu-a830-zap"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/scm/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py", "drivers/common/scm/"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -641,7 +641,7 @@ python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --turnipmeta
 
 [[test]]
 name = "gpu-a830-units"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/rpmh/", "drivers/common/scm/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py", "drivers/common/rpmh/", "drivers/common/scm/"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -652,7 +652,7 @@ python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --turnipmeta
 
 [[test]]
 name = "gpu-sm8750-platform"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/scm/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py", "drivers/common/scm/"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -1217,7 +1217,7 @@ run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "pins/turnipmetal.lock.toml", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
+paths = ["drivers/soc/display/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
