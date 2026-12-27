@@ -38,6 +38,8 @@ class DpHotplug {
   DpLink link() const { return link_; }
   const DpExternalModes &modes() const { return modes_; }
   size_t mode() const { return mode_; }   // the one streaming, an index of modes()
+  const DpExternalTiming &activeTiming() const { return modes_.modes[mode_]; }
+  const DpDscConfig &activeDsc() const { return activeDsc_; }
   const EdidInfo &edid() const { return edid_; }
   // What the sink said after the last pulse, DPCD 0x200 on.
   const uint8_t (&sinkStatus() const)[kDpSinkStatusBytes] { return sinkStatus_; }
@@ -75,6 +77,7 @@ class DpHotplug {
   Sm8750DpuTiming chosen_{};
   EdidInfo edid_{};
   DpReceiverCaps caps_{};
+  DpDscConfig activeDsc_{};
   uint8_t sinkStatus_[kDpSinkStatusBytes]{};
 
   template <typename Io>
@@ -86,6 +89,7 @@ class DpHotplug {
     mode_ = 0;
     edid_ = {};
     caps_ = {};
+    activeDsc_ = {};
     for (uint8_t &byte : sinkStatus_) byte = 0;
     status_ = DpHotplugStatus::Disconnected;
     pinLanes_ = 0;
@@ -168,23 +172,63 @@ class DpHotplug {
       const DpHotplugStatus read = readDisplay(io, edid);
       if (read != DpHotplugStatus::Active) return read;
     }
+
+    const DpLink best = dp_train_detail::bestDpLink(pinLanes_, caps);
+    if (caps.revision >= 0x14) {
+      bool needsDsc = false;
+      for (size_t i = 0; i < edid.modeCount; ++i) {
+        const EdidMode &em = edid.modes[i];
+        if (!em.rgb) continue;
+        const DpTiming &dt = em.timing;
+        if (dt.pixelKhz / 2 > kDpMaxPixelKhz) continue;
+        const Sm8750DpuTiming st{dt.hActive, dt.hSyncOffset, dt.hSyncWidth,
+                                 uint32_t(dt.hBlank - dt.hSyncOffset - dt.hSyncWidth),
+                                 dt.vActive, dt.vSyncOffset, dt.vSyncWidth,
+                                 uint32_t(dt.vBlank - dt.vSyncOffset - dt.vSyncWidth),
+                                 dt.pixelKhz, !dt.hSyncPositive, !dt.vSyncPositive};
+        if (!dpStreamFits(dt, best) || !sm8750DpuMixers(st)) {
+          needsDsc = true;
+          break;
+        }
+      }
+      if (needsDsc) dp_train_detail::readDscCaps(io, caps);
+    }
+
     // Offered is what the best link carries; the link runs as fast as the mode needs.
-    DpExternalModes modes = buildDpExternalModes(edid, dp_train_detail::bestDpLink(pinLanes_, caps), DpPixelFormat::Rgb8);
+    const DpDscSinkCaps *dscSink = caps.dscCaps.supported() ? &caps.dscCaps : nullptr;
+    DpExternalModes modes = buildDpExternalModes(edid, best, DpPixelFormat::Rgb8, dscSink);
     if (!modes.count) return DpHotplugStatus::NoMode;
     size_t mode = pick(modes);
-    const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps, modes.modes[mode].pixelHz / 1000);
+
+    // VESA DP 1.4 / Qualcomm dp_ctrl_setup_main_link: FEC_READY (DPCD 0x120 = 0x01) MUST be written BEFORE link training.
+    if (modes.modes[mode].dsc) {
+      const uint8_t fecReady = 0x01;
+      io.auxWrite(0x120, &fecReady, 1);
+    }
+
+    const uint32_t modeKhz = modes.modes[mode].pixelHz / 1000;
+    const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps, modeKhz, modes.modes[mode].dsc);
     if (training.status != DpTrainStatus::Trained) return DpHotplugStatus::TrainFailed;
-    if (!dpCarries(training.link, modes.modes[mode].pixelHz / 1000)) {
-      modes = buildDpExternalModes(edid, training.link, DpPixelFormat::Rgb8);
+    const bool carried = modes.modes[mode].dsc ? dpCarriesDsc(training.link, modeKhz) : dpCarries(training.link, modeKhz);
+    if (!carried) {
+      modes = buildDpExternalModes(edid, training.link, DpPixelFormat::Rgb8, dscSink);
       if (!modes.count) return DpHotplugStatus::NoMode;
       mode = pick(modes);
     }
-    if (!io.startStream(training.link, modes.modes[mode])) return DpHotplugStatus::StreamFailed;
+    DpDscConfig dscCfg{};
+    if (modes.modes[mode].dsc) {
+      const DpExternalTiming &chosen = modes.modes[mode];
+      if (!dpDscBuildConfig(chosen.horizontal.active, chosen.vertical.active, chosen.pixelHz / 1000, caps.dscCaps, dscCfg))
+        return DpHotplugStatus::StreamFailed;
+    }
+    if (!io.startStream(training.link, modes.modes[mode], dscCfg.enabled ? &dscCfg : nullptr))
+      return DpHotplugStatus::StreamFailed;
     link_ = training.link;
     modes_ = modes;
     mode_ = mode;
     edid_ = edid;
     caps_ = caps;
+    activeDsc_ = dscCfg;
     return DpHotplugStatus::Active;
   }
 };

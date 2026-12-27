@@ -261,6 +261,14 @@ struct StressSink {
       const std::array<uint8_t, 16> caps{0x14, 0x1e, 0x84, 0, 0, 0, 1}; // HBR3 sink, TPS2, 4 lanes
       return readReply(FaultAt::Caps, caps, bytes);
     }
+    if (address == 0x090 && size == 1) {
+      bytes[0] = 0;
+      return Aux::Ack;
+    }
+    if (address == 0x060 && size == 16) {
+      std::fill_n(bytes, size, 0);
+      return Aux::Ack;
+    }
 
     CHECK(address == 0x202 && size == 6 && !attempts.empty());
     CHECK(pattern == Pattern::Tps1 || pattern == Pattern::Tps2);
@@ -354,7 +362,7 @@ struct StressSink {
     }
   }
 
-  bool startStream(DpLink link, const DpExternalTiming &mode)
+  bool startStream(DpLink link, const DpExternalTiming &mode, const DpDscConfig * = nullptr)
   {
     CHECK(!streaming && ++starts == 1 && pattern == Pattern::Disabled);
     CHECK(!attempts.empty() && link.rateKhz == attempts.back().link.rateKhz && link.lanes == attempts.back().link.lanes);
