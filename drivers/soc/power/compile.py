@@ -42,7 +42,7 @@ def write_board_header(board_toml, output):
         f'#define ERHAI_PD_INPUT_MAX_UA {board["fixed_pd_max_input_ua"]}',
         f'#define ERHAI_PUMP_SOURCE_5V_UA {board["pump_source_5v_input_ua"]}',
         f'#define ERHAI_OTG_BOOST_MA {board["otg_boost_ma"]}',
-        # ErhaiPower needs them; the charge model's host tests build from board files without them.
+        # Only boards with a gauge the AP reads have [power.gauge].
         *([f'#define ERHAI_GAUGE_TLMM {gauge["tlmm"]:#x}ULL',
            f'#define ERHAI_GAUGE_PINS {{{gauge["pins"][0]}, {gauge["pins"][1]}}}'] if gauge else []),
         'namespace erhaipower {',

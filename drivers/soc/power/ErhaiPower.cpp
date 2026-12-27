@@ -988,6 +988,7 @@ static void worker(void *, wait_result_t) {
         if (dropped) number("DroppedMessages", dropped);
     }
 }
+#ifdef ERHAI_GAUGE_PINS
 // A board whose live device tree has the gauge: DarwinLoader's /chosen/erhai-battery-gauge, its 7-bit address. Its
 // fields are the gauge's from then on, unknown when the bus cannot be taken.
 static void gaugeStart() {
@@ -1005,6 +1006,7 @@ static void gaugeStart() {
     else IOLog("ErhaiPower: battery gauge at %#x: the I2C pins do not map; the battery stays unknown\n", address);
     number("BatteryGaugeAddress", address);
 }
+#endif
 static bool start(IOService *service) {
     if (runtime.service) return false;
     runtime.lock = IOLockAlloc();
@@ -1013,7 +1015,9 @@ static bool start(IOService *service) {
     PE_parse_boot_argn("erhai-charge-limit", &bootLimit, sizeof(bootLimit));
     chargeState = packSmcChargeState(validSmcChargeLimit(bootLimit) ? bootLimit : 0, 0);
     runtime.service = service;
+#ifdef ERHAI_GAUGE_PINS
     gaugeStart();
+#endif
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;
