@@ -556,7 +556,7 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
     const VkDeviceSize strides[] = {12, 16, 28};
     const auto strideOf = [](uint32_t command, uint32_t n) { return n == 1 ? shader::DrawCommand::pipelineStride : 4 * (command + n); };
     const Allocation memory = allocation(8192, Storage::Shared, 256), vertices = allocation(4096);
-    const Allocation scratch = allocation(rangeScratchBytes), range = allocation(8);
+    const Allocation scratch = allocation(1024), range = allocation(8);
 
     // Each of these is drawn both ways. The index buffer is bound as large as the draw.
     const CommandDraw wanted[] = {{0, 5, 2, 7, 3}, {4, 9, 1, uint32_t(-2), 1, 2, vertices.address + 64}, {2, 6, 1, 0, 0, 4, vertices.address + 128}, {3, 12, 4, 1, 0, 4, vertices.address}};
@@ -604,8 +604,8 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
             const std::vector<DrawSeen> seen = pass([&](VkCommandBuffer buffer) {
                 if (!some[0]) return adreno::draw(buffer, {memory.address, layout.stride, 0, 6});
                 memcpy(range.contents, some, sizeof some);
-                memset(scratch.contents, 0, rangeScratchBytes);
-                adreno::draw(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}});
+                memset(scratch.contents, 0, scratch.bytes);
+                adreno::draw(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}, layout.count});
             });
             const size_t skipped = some[0] ? some[0] - 1 : 0, each = std::min(some[1], 4u) + 2;
             CHECK(seen.size() == plain.size() / 6 * each);
@@ -648,6 +648,51 @@ static void drawsFromMemoryAreLikeOthers(Queue *queue) {
         drawAt(buffer, scratch.address);
     }));
     for (const Allocation &each : {memory, vertices, scratch, range}) free(device, each);
+    vkDestroyPipeline(device->handle, pipeline, nullptr);
+    destroy(target);
+}
+
+// More commands than one jump reaches. Those that draw, of so many vertices as they have numbers, lie where the jumps meet.
+static void longRangesFromMemory(Queue *queue) {
+    const Picture target = picture(64, 64);
+    VkPipeline pipeline = graphics("fragment0");
+    constexpr uint32_t count = 16384;
+    const shader::Commands layout = shader::DrawCommand::layout(count, true, false, 31, 31, false, false);
+    const uint32_t reached = (shader::Jump::most - 1) / (layout.stride / 4);
+    CHECK(count > 2 * reached + 102);
+    const Allocation memory = allocation(sizeof layout + size_t(count) * layout.stride, Storage::Shared, 256);
+    const Allocation scratch = allocation(rangeScratchBytes(layout.stride, count)), range = allocation(8);
+    clear(layout, memory.contents, memory.address);
+    std::vector<uint32_t> drawing = {0, 1, 100};
+    for (uint32_t start : {0u, 100u})
+        for (uint32_t end : {reached, 2 * reached})
+            for (uint32_t i = start + end - 1; i < start + end + 2; i++) drawing.push_back(i);
+    drawing.push_back(count - 1);
+    std::ranges::sort(drawing);
+    char *const first = static_cast<char *>(memory.contents) + sizeof layout;
+    for (uint32_t i : drawing) setDraw(layout, first + size_t(i) * layout.stride, {3, i + 1, 1, 0, 0});
+    const uint32_t ranges[][2] = {{0, count}, {0, reached}, {0, reached - 1}, {100, reached + 1}, {100, 2 * reached}, {100, 2 * reached + 1},
+                                  {count - 1, 1}, {count, 0}};
+    for (const auto &some : ranges) {
+        memcpy(range.contents, some, sizeof some);
+        memset(scratch.contents, 0, scratch.bytes);
+        VkCommandBuffer buffer = commands();
+        beginPass(buffer, target, {{0, 0}, {64, 64}});
+        draw(buffer, pipeline, {64, 64});
+        adreno::draw(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}, count});
+        vkCmdEndRendering(buffer);
+        CHECK(run(queue, buffer));
+        std::vector<uint32_t> wanted, seen;
+        for (uint32_t i : drawing)
+            if (i - some[0] < some[1]) wanted.push_back(i);
+        for (const DrawSeen &each : drawsOf(fake::jobs.back()))
+            if (each.packet[2] != 3) seen.push_back(each.packet[2] - 1);
+        // Once in each pass over the draws.
+        CHECK(wanted.empty() == seen.empty() && (wanted.empty() || seen.size() % wanted.size() == 0));
+        for (size_t i = 0; i < seen.size(); i++) CHECK(seen[i] == wanted[i % wanted.size()]);
+        recycle(device, buffer);
+    }
+    for (const Allocation &each : {memory, scratch, range}) free(device, each);
     vkDestroyPipeline(device->handle, pipeline, nullptr);
     destroy(target);
 }
@@ -1554,7 +1599,7 @@ static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
         CHECK(makeKernelPipeline(device, pipelines[i], declared, true, record, &chosen[i]));
         CHECK(!memcmp(static_cast<const shader::KernelPipeline *>(chosen[i].contents) + 1, record, sizeof record));
     }
-    const Allocation memory = allocation(8192, Storage::Shared, 256), scratch = allocation(rangeScratchBytes), range = allocation(8);
+    const Allocation memory = allocation(8192, Storage::Shared, 256), scratch = allocation(1024), range = allocation(8);
 
     struct Seen {
         Launch launch;
@@ -1613,8 +1658,8 @@ static void dispatchesFromMemoryAreLikeOthers(Queue *queue) {
                     vkCmdPushConstants(buffer, device->layout, VK_SHADER_STAGE_ALL, 0, sizeof encoders, &encoders);
                     if (!some[0]) return dispatch(buffer, {memory.address, layout.stride, 0, 6}, encoder);
                     memcpy(range.contents, some, sizeof some);
-                    memset(scratch.contents, 0, rangeScratchBytes);
-                    dispatch(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}}, encoder);
+                    memset(scratch.contents, 0, scratch.bytes);
+                    dispatch(buffer, {memory.address, layout.stride, range.address, {scratch.contents, scratch.address}, layout.count}, encoder);
                 });
                 const size_t skipped = some[0] ? some[0] - 1 : 0;
                 CHECK(seen.size() == std::min(some[1], 4u));
@@ -1970,6 +2015,7 @@ int main(int, char **arguments) {
     aPoolIsAsLongAsItsSlotsLieApart(queue);
     onlyShadersThatReadAttachmentsPayForOrder(queue);
     drawsFromMemoryAreLikeOthers(queue);
+    longRangesFromMemory(queue);
     patchesFromMemoryAreLikeOthers(queue);
     commandsBringPipelines(queue);
     primitivesAreTheHardwares(queue);

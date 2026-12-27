@@ -168,13 +168,14 @@ struct CommandRange {
 };
 void draw(VkCommandBuffer, const CommandRange &);
 void dispatch(VkCommandBuffer, const CommandRange &, const shader::KernelPipeline *pipeline);
-// The first and the count are the two words at RANGE. SCRATCH has zeroes and is this call's alone. For at most mostCommandBytes of commands.
-constexpr uint32_t rangeScratchBytes = 512, mostCommandBytes = 4 * ((1 << 20) - 2);     // a jump's length has 20 bits, of words
+// The first and the count are the two words at RANGE, of COUNT commands. SCRATCH has as many zeroes as for these, and is this call's alone.
+size_t rangeScratchBytes(uint32_t stride, uint32_t count);
 struct CommandRangeInMemory {
     uint64_t commands;
     uint32_t stride;
     uint64_t range;
     struct { void *contents; uint64_t address; } scratch;
+    uint32_t count;
 };
 void draw(VkCommandBuffer, const CommandRangeInMemory &);
 // Runs the works of DrawCommands that the shader::Jump at that address leads to, once the GPU gets there. They bring their own topology.

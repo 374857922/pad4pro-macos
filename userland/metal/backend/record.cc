@@ -164,22 +164,31 @@ template <typename Run> static void forEachJump(const CommandRange &range, Run r
     }
 }
 
-// The command processor works out a jump to the range, in memory. It can add, so it multiplies bit by bit. In tile memory two processors
+// The command processor works out the jumps to the range, in memory. It can add, so it multiplies bit by bit. In tile memory two processors
 // run this at once: every place gets one value ever, so each finds what the other wrote or what it would write.
 struct RangeWork {
-    shader::Jump jump;
     uint64_t zero, one, start;
     uint64_t firsts[12], counts[12];                   // the first and the count, and what comes of multiplying them
 };
-static_assert(sizeof(RangeWork) <= rangeScratchBytes);
+// What one jump reaches of the range. All but the last take as much as a jump can, or nothing once there is less than that.
+struct RangePart {
+    shader::Jump jump;
+    uint64_t left;                                     // words of the range from here on
+    uint64_t taken, middle;                            // words, and half the way to the next part
+};
+static uint32_t commandsInJump(uint32_t stride) { return (shader::Jump::most - 1) / (stride / 4); }
+static uint32_t partsOf(uint32_t stride, uint32_t count) { return std::max(1u, (count + commandsInJump(stride) - 1) / commandsInJump(stride)); }
+size_t rangeScratchBytes(uint32_t stride, uint32_t count) { return sizeof(RangePart) * partsOf(stride, count) + sizeof(RangeWork); }
 
-static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
-    auto *work = static_cast<RangeWork *>(range.scratch.contents);
-    work->jump = shader::Jump::to(0, 0);
+static void workOutJumps(tu_cs *cs, const CommandRangeInMemory &range) {
+    const uint32_t parts = partsOf(range.stride, range.count), most = commandsInJump(range.stride) * (range.stride / 4);
+    auto *const part = static_cast<RangePart *>(range.scratch.contents);
+    for (uint32_t i = 0; i < parts; i++) part[i].jump = shader::Jump::to(0, 1);
+    auto *work = reinterpret_cast<RangeWork *>(part + parts);
     work->one = 1;
     work->start = range.commands + offsetof(Commands, last);
 
-    auto at = [&](size_t offset) { return range.scratch.address + offset; };
+    auto at = [&](size_t offset) { return range.scratch.address + sizeof(RangePart) * parts + offset; };
     auto add = [&](uint64_t to, uint64_t a, uint64_t b, uint64_t c, uint32_t flags) {
         tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 9);
         tu_cs_emit(cs, flags | CP_MEM_TO_MEM_0_WAIT_FOR_MEM_WRITES);
@@ -198,9 +207,22 @@ static void workOutJump(tu_cs *cs, const CommandRangeInMemory &range) {
     const uint64_t firsts = at(offsetof(RangeWork, firsts)), counts = at(offsetof(RangeWork, counts));
     add(firsts, range.range, zero, zero, 0);
     add(counts, range.range + 4, zero, zero, 0);
+    constexpr size_t address = offsetof(RangePart, jump.words[2]), length = offsetof(RangePart, jump.words[4]);
+    uint64_t left = multiply(counts, range.stride / 4), own = range.scratch.address;
     // One word early, since a jump may not be of no length.
-    add(at(offsetof(RangeWork, jump.words[2])), multiply(firsts, range.stride), at(offsetof(RangeWork, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
-    add(at(offsetof(RangeWork, jump.words[4])), multiply(counts, range.stride / 4), at(offsetof(RangeWork, one)), zero, 0);
+    add(own + address, multiply(firsts, range.stride), at(offsetof(RangeWork, start)), zero, CP_MEM_TO_MEM_0_DOUBLE);
+    for (uint32_t i = 1; i < parts; i++) {
+        const uint64_t next = own + sizeof(RangePart), taken = own + offsetof(RangePart, taken), middle = own + offsetof(RangePart, middle);
+        tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+        cs->cond_write(tu_gpuva(taken), tu_gpuva(left), {.function = WRITE_GE, .ref = most, .write_data = most});
+        add(own + length, taken, at(offsetof(RangeWork, one)), zero, 0);
+        add(middle, own + address, taken, taken, CP_MEM_TO_MEM_0_DOUBLE);
+        add(next + address, middle, taken, taken, CP_MEM_TO_MEM_0_DOUBLE);
+        add(next + offsetof(RangePart, left), left, zero, taken, CP_MEM_TO_MEM_0_NEG_C);
+        left = next + offsetof(RangePart, left);
+        own = next;
+    }
+    add(own + length, left, at(offsetof(RangeWork, one)), zero, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
     tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
 }
@@ -222,8 +244,8 @@ void draw(VkCommandBuffer commands, const CommandRangeInMemory &range) {
     if (!range.scratch.address) return;                // the process has no memory for the GPU, and its command buffer will say so
     tu_cmd_buffer *cmd = recorded(commands);
     TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
-    workOutJump(&cmd->draw_cs, range);
-    drawAt(commands, range.scratch.address);
+    workOutJumps(&cmd->draw_cs, range);
+    for (uint32_t i = 0; i < partsOf(range.stride, range.count); i++) drawAt(commands, range.scratch.address + i * sizeof(RangePart));
 }
 void expectPipelines(VkCommandBuffer commands) {
     tu_cmd_buffer *cmd = recorded(commands);
@@ -266,8 +288,9 @@ void dispatch(VkCommandBuffer commands, const CommandRangeInMemory &range, const
     if (!range.scratch.address) return;
     tu_cmd_buffer *cmd = recorded(commands);
     TU_CALLX(cmd->device, tu_emit_cache_flush)(cmd);
-    workOutJump(&cmd->cs, range);
-    dispatchFrom(cmd, pipeline, range.scratch.address, sizeof(shader::Jump::words));
+    workOutJumps(&cmd->cs, range);
+    for (uint32_t i = 0; i < partsOf(range.stride, range.count); i++)
+        dispatchFrom(cmd, pipeline, range.scratch.address + i * sizeof(RangePart), sizeof(shader::Jump::words));
 }
 
 }  // namespace adreno

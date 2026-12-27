@@ -202,13 +202,10 @@ bool Dispatches::execute(AdrenoIndirectCommands *commands, NSRange range) {
 }
 bool Dispatches::execute(AdrenoIndirectCommands *commands, uint64_t range, AdrenoMemory *memory) {
     const NSRange all = NSMakeRange(0, commands.size);
-    if (![commands dispatches:all] || (commands->_inheritsPipeline && !_pipeline) || commands.bytes > adreno::mostCommandBytes) return false;
+    if (![commands dispatches:all] || (commands->_inheritsPipeline && !_pipeline)) return false;
     const shader::KernelPipeline *pipeline;
     if (!prepareToExecute(commands, memory, &pipeline)) return true;
-    const Slice scratch = _recording.upkeep.allocate(adreno::rangeScratchBytes);
-    memset(scratch.contents, 0, adreno::rangeScratchBytes);
-    adreno::dispatch(_recording.commands(),
-                     {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}}, pipeline);
+    adreno::dispatch(_recording.commands(), rangeFromGPU(commands, range, _recording.upkeep), pipeline);
     return true;
 }
 

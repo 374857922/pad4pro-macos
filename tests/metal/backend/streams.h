@@ -120,6 +120,11 @@ private:
             memcpy(const_cast<uint32_t *>(words(address(1), wide ? 2 : 1)), &sum, wide ? 8 : 4);
             break;
         }
+        case CP_COND_WRITE5:
+            if (p[0] == (CP_COND_WRITE5_0_FUNCTION(WRITE_GE) | CP_COND_WRITE5_0_POLL(POLL_MEMORY) | CP_COND_WRITE5_0_WRITE_MEMORY) &&
+                *words(address(1), 1) >= p[3])
+                *const_cast<uint32_t *>(words(address(5), 1)) = p[7];
+            break;
         case CP_REG_TEST:
             if (p[0] & A6XX_CP_REG_TEST_0_PRED_UPDATE) off = (off & ~p[1]) | (p[1] & ~p[2]);
             break;

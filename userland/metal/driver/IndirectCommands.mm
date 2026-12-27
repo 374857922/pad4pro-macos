@@ -19,6 +19,14 @@ static NSString *_Nullable refusalOf(MTLIndirectCommandBufferDescriptor *descrip
     return inheritsState ? nil : @"commands with depth, stencil or raster state of their own";
 }
 
+adreno::CommandRangeInMemory rangeFromGPU(AdrenoIndirectCommands *commands, uint64_t range, Upkeep &upkeep) {
+    const uint32_t stride = commands->_layout.stride, count = commands->_layout.count;
+    const size_t bytes = adreno::rangeScratchBytes(stride, count);
+    const Slice scratch = upkeep.allocate(bytes);
+    memset(scratch.contents, 0, bytes);
+    return {commands->_buffer->_address, stride, range, {scratch.contents, scratch.address}, count};
+}
+
 @implementation AdrenoIndirectCommands {
 @package
     std::vector<id> _pipelines;                        // of each command, unless they inherit the encoder's
@@ -56,7 +64,6 @@ static NSString *_Nullable refusalOf(MTLIndirectCommandBufferDescriptor *descrip
 }
 
 - (NSUInteger)size { return _layout.count; }
-- (uint64_t)bytes { return uint64_t(_layout.count) * _layout.stride; }
 - (void *)commandAtIndex:(NSUInteger)index __attribute__((objc_direct)) {
     return static_cast<char *>(_buffer.contents) + sizeof _layout + index * _layout.stride;
 }

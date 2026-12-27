@@ -706,6 +706,105 @@ fragment float4 f(Out in [[stage_in]]) { return in.color; }
     }
 }
 
+CASE("indirect-commands.long-ranges-from-the-gpu") {
+    // Commands of many megabytes, with as many buffers as they may have. Each that draws puts its number into a pixel of its own, and each
+    // that dispatches adds one to a word. What the range leaves out stays as it was.
+    constexpr NSUInteger side = 128, count = side * side;
+    MTLRenderPipelineDescriptor *descriptor = renderDescriptor(library(@R"metal(
+struct Out { float4 position [[position]]; float4 color [[flat]]; };
+vertex Out v(uint id [[vertex_id]], uint at [[instance_id]]) {
+    return {place(float2(at % 128, at / 128) + float2(id == 1 || id == 3, id >= 2), 128), float4(at, 1, 0, 0)};
+}
+fragment float4 f(Out in [[stage_in]]) { return in.color; }
+)metal"));
+    descriptor.supportIndirectCommandBuffers = YES;
+    id<MTLRenderPipelineState> drawing = pipeline(descriptor);
+    MTLComputePipelineDescriptor *adding = [MTLComputePipelineDescriptor new];
+    adding.computeFunction = function(library(@"kernel void run(device uint &word [[buffer(30)]]) { word += 1; }"), @"run");
+    adding.supportIndirectCommandBuffers = YES;
+    NSError *error;
+    id<MTLComputePipelineState> dispatching = [device newComputePipelineStateWithDescriptor:adding options:0 reflection:nil error:&error];
+    require(dispatching, @"no compute pipeline: %@", error.localizedDescription);
+
+    MTLIndirectCommandBufferDescriptor *large = [MTLIndirectCommandBufferDescriptor new];
+    large.commandTypes = MTLIndirectCommandTypeDraw;
+    large.inheritPipelineState = YES;
+    large.maxVertexBufferBindCount = large.maxFragmentBufferBindCount = large.maxKernelBufferBindCount = 31;
+    id<MTLIndirectCommandBuffer> draws = [device newIndirectCommandBufferWithDescriptor:large maxCommandCount:count options:0];
+    large.commandTypes = MTLIndirectCommandTypeConcurrentDispatchThreads;
+    id<MTLIndirectCommandBuffer> dispatches = [device newIndirectCommandBufferWithDescriptor:large maxCommandCount:count options:0];
+    require(draws && dispatches, @"no indirect command buffers");
+    id<MTLBuffer> words = buffer(count * 4);
+    for (NSUInteger i = 0; i < count; i++) {
+        [[draws indirectRenderCommandAtIndex:i] drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1
+                                                  baseInstance:i];
+        id<MTLIndirectComputeCommand> command = [dispatches indirectComputeCommandAtIndex:i];
+        [command setKernelBuffer:words offset:i * 4 atIndex:30];
+        [command concurrentDispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    }
+    const NSRange ranges[] = {{0, count}, {301, 15000}, {6000, 3000}, {count - 1, 1}, {9, 0}};
+    for (const NSRange range : ranges) {
+        id<MTLBuffer> given = buffer(std::vector<uint32_t>{uint32_t(range.location), uint32_t(range.length)});
+        memset(words.contents, 0, words.length);
+        id<MTLTexture> image = target(side, side);
+        submit(^(id<MTLCommandBuffer> work) {
+            id<MTLRenderCommandEncoder> encoder = [work renderCommandEncoderWithDescriptor:passTo(image)];
+            [encoder setRenderPipelineState:drawing];
+            [encoder executeCommandsInBuffer:draws indirectBuffer:given indirectBufferOffset:0];
+            [encoder endEncoding];
+            id<MTLComputeCommandEncoder> computing = [work computeCommandEncoder];
+            [computing setComputePipelineState:dispatching];
+            [computing useResource:words usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            [computing executeCommandsInBuffer:dispatches indirectBuffer:given indirectBufferOffset:0];
+            [computing endEncoding];
+        });
+        expectPixels(image, [NSString stringWithFormat:@"%lu commands from %lu on", range.length, range.location], ^Color(int x, int y) {
+            const NSUInteger at = NSUInteger(y) * side + NSUInteger(x);
+            return NSLocationInRange(at, range) ? Color{float(at), 1, 0, 0} : Color{};
+        });
+        const uint32_t *ran = contents<uint32_t>(words);
+        NSUInteger i = 0;
+        while (i < count && ran[i] == NSLocationInRange(i, range)) i++;
+        expect(i == count, @"of %lu commands from %lu on, dispatch %lu ran %u times", range.length, range.location, i, ran[i % count]);
+    }
+}
+
+CASE("indirect-commands.pipelines-in-a-range-from-the-gpu") {
+    // The CPU says the pipelines, of which there are three in turn, and the GPU which commands to run.
+    id<MTLLibrary> functions = joined({tiles, @R"metal(
+fragment float4 doubles(Out in [[stage_in]]) { return in.color * 2; }
+fragment float4 negates(Out in [[stage_in]]) { return -in.color; }
+)metal"});
+    std::vector<id<MTLRenderPipelineState>> pipelines;
+    for (NSString *name in @[@"f", @"doubles", @"negates"]) {
+        MTLRenderPipelineDescriptor *descriptor = renderDescriptor(functions);
+        descriptor.fragmentFunction = function(functions, name);
+        descriptor.supportIndirectCommandBuffers = YES;
+        pipelines.push_back(pipeline(descriptor));
+    }
+    id<MTLIndirectCommandBuffer> commands = commandBuffer(MTLIndirectCommandTypeDraw, 64, false, MTLStorageModeShared);
+    id<MTLBuffer> numbers = tileNumbers(), values = tileValues(), range = buffer(std::vector<uint32_t>{5, 50});
+    for (NSUInteger i = 0; i < 64; i++) {
+        id<MTLIndirectRenderCommand> command = [commands indirectRenderCommandAtIndex:i];
+        [command setRenderPipelineState:pipelines[i % 3]];
+        [command setVertexBuffer:numbers offset:i * 4 atIndex:0];
+        [command setVertexBuffer:values offset:i * 4 atIndex:1];
+        [command drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:i];
+    }
+    id<MTLTexture> image = target(64, 64);
+    render(passTo(image, MTLClearColorMake(7, 7, 7, 7)), ^(id<MTLRenderCommandEncoder> encoder) {
+        id<MTLResource> used[] = {numbers, values};
+        [encoder useResources:used count:2 usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+        [encoder executeCommandsInBuffer:commands indirectBuffer:range indirectBufferOffset:0];
+    });
+    expectPixels(image, @"tiles", ^Color(int x, int y) {
+        const int tile = y / 8 * 8 + x / 8;
+        if (tile < 5 || tile >= 55) return {7, 7, 7, 7};
+        const float scale = std::array{1.f, 2.f, -1.f}[size_t(tile % 3)];
+        return {scale * float(tile * 3), scale * float(tile), scale * float(tile), scale};
+    });
+}
+
 CASE("indirect-commands.no-more-than-the-family-has") {
     // Mesh draws in commands come with the family Apple9, and depth, stencil and raster state of their own with Apple10. A device of neither
     // makes no buffer for them, rather than one whose commands draw something else.

@@ -4,6 +4,7 @@
 // here for it to live.
 #pragma once
 #import "Buffer.h"
+#import "Upkeep.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,11 +29,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (bool)forEachPartOf:(NSRange)range any:(nullable AdrenoRenderPipeline *)any
                  draw:(NS_NOESCAPE void (^)(AdrenoRenderPipeline *_Nullable pipeline, NSRange part))draw;
 - (bool)dispatches:(NSRange)range;                     // whether they can be executed, as dispatches
-- (uint64_t)bytes;                                     // of the commands
 
 // What the CPU keeps of a copy or reset that the GPU makes of the rest.
 - (void)forget:(NSRange)range;
 - (void)recall:(NSRange)range of:(AdrenoIndirectCommands *)other at:(NSUInteger)index;
 @end
+// The first and the count are the two words at RANGE.
+adreno::CommandRangeInMemory rangeFromGPU(AdrenoIndirectCommands *commands, uint64_t range, Upkeep &upkeep);
 
 NS_ASSUME_NONNULL_END

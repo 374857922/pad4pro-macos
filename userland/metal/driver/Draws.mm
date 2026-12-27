@@ -425,17 +425,26 @@ bool Draws::execute(AdrenoIndirectCommands *commands, NSRange range) {
 bool Draws::execute(AdrenoIndirectCommands *commands, uint64_t range) {
     static_assert(sizeof(MTLIndirectCommandBufferExecutionRange) == 2 * sizeof(uint32_t));
     AdrenoRenderPipeline *own = _pipeline, *any = anyPipelineOf(commands), *used = nil;
-    int parts = 0;
-    const bool executable = [commands forEachPartOf:NSMakeRange(0, commands.size) any:any draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
-        used = pipeline;
-        parts++;
-    }];
-    // The GPU knows neither the pipelines of parts nor a way to jump further than that.
-    if (!executable || parts > 1 || commands.bytes > adreno::mostCommandBytes) return false;
+    int parts;
+    const auto divide = [&] {
+        parts = 0;
+        return [commands forEachPartOf:NSMakeRange(0, commands.size) any:any draw:[&](AdrenoRenderPipeline *pipeline, NSRange part) {
+            used = pipeline;
+            parts++;
+        }];
+    };
+    if (!divide()) return false;
+    // Which parts the GPU means is not known here, so the commands have to bring their pipelines.
+    if (parts > 1 && !any) {
+        any = used;
+        divide();
+    }
+    if (parts > 1 || (any && used == any && used.refusalForCommands)) {
+        _recording.fail(@"a range that the GPU gives, of commands with several render pipelines, one of which they cannot bring");
+        return true;
+    }
     if (!parts || !prepareToExecute(commands, used, any && used == any)) return true;
-    const Slice scratch = upkeep.allocate(adreno::rangeScratchBytes);
-    memset(scratch.contents, 0, adreno::rangeScratchBytes);
-    adreno::draw(_commands, {commands->_buffer->_address, commands->_layout.stride, range, {scratch.contents, scratch.address}});
+    adreno::draw(_commands, rangeFromGPU(commands, range, upkeep));
     setPipeline(own);
     return true;
 }
