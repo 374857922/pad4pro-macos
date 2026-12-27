@@ -464,8 +464,9 @@ void testHevcSettingsAnnexBHvcCAndSbuf()
     assert(setStr("H264EntropyMode", "CABAC") == -12900);
     assert(setStr("ProfileLevel", "HEVC_Main12_AutoLevel") == -12902);
     assert(setStr("ProfileLevel", "HEVC_Main444_AutoLevel") == -12902);
-    assert(setStr("ProfileLevel", "HEVC_Main_1_0") == -12902);
-    assert(setStr("ProfileLevel", "HEVC_Main10_6_2") == -12902);
+    assert(setStr("ProfileLevel", "HEVC_Main_7_0") == -12902);
+    assert(setStr("ProfileLevel", "HEVC_Main_1_0") == 0 && st.toHfiParams().level == sm8750video::hevc::level(30));
+    assert(setStr("ProfileLevel", "HEVC_Main10_6_2") == 0 && st.toHfiParams().level == sm8750video::hevc::level(186));
     assert(setStr("ProfileLevel", "HEVC_Main10_5_1") == 0);
     assert(st.bitDepth == 10 && st.toHfiParams().profile == 2 && st.toHfiParams().bitDepth == 10 &&
            st.toHfiParams().level == sm8750video::hevc::level(153));
