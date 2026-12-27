@@ -48,7 +48,7 @@ Only the computer route (preset files, building from source) needs x86_64 Linux;
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
-The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 120 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
+The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 110 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
 
 - use a network that reaches GitHub, for example one with a proxy configured on the router, or a hotspot shared by a computer or phone that runs a proxy;
 - or run a proxy app on a computer or phone with LAN connections allowed, and enter its address and port (for example `192.168.1.10:7890`) under "HTTP proxy (optional)" on the installer's Wi‑Fi screen; every download of the session goes through it. Only HTTP proxies are supported; the HTTP or mixed port of most proxy apps works.
@@ -71,7 +71,7 @@ This is a new rule of macOS 27.3 and is the same on a Mac: when an app without A
 
 ## Can I back up with Time Machine
 
-Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
+Time Machine is part of macOS. This project neither changes it nor turns off the services it uses. Back up and restore something unimportant once before relying on it.
 
 - **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port.
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
