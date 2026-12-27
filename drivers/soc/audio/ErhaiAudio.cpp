@@ -117,7 +117,7 @@ struct Speaker {
     static constexpr uint32_t kTokens=0, kPort=AR_PORT_DATA;
     static constexpr unsigned kOffset=0;
     Amplifiers amps;
-    bool clockHeld=false, acquiring=false, releasing=false;   // the TDM's clock at PRM
+    bool clockHeld=false, acquiring=false, releasing=false;   // the link's clock at PRM
 
     bool usable() const { return true; }
     bool probe() {
@@ -151,7 +151,7 @@ struct Speaker {
         if(acquiring && seq.done>=1 && !seq.dsp_down) {
             clockHeld=true;
             service->setProperty("PlaybackPRMHeldForIsland",kOSBooleanTrue);
-            IOLog("ErhaiAudio: holding TDM PRM clock across closes (LLCC ISLAND1 not reserved)\n");
+            IOLog("ErhaiAudio: holding the link's PRM clock across closes (LLCC ISLAND1 not reserved)\n");
         }
         if(releasing && !seq.undo_errors && !seq.dsp_down) {
             clockHeld=false;

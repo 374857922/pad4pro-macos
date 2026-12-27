@@ -46,5 +46,5 @@ void dmaInvalidate(void *address, unsigned bytes);
 bool ampsProbe();
 int ampsOn(void *);
 int ampsOff(void *);
-bool tdmPins(bool enable);
+bool linkPins(bool enable);
 }

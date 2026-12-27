@@ -313,8 +313,11 @@ pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
 i2c_pins = [[72, 73], [80, 81]]
 # Each bus has amplifiers at 0x34, 0x35, 0x36 in ascending address order.
 amp_channels = [[3, 1, 5], [0, 2, 6]]
-tdm_pins = [121, 122, 123, 124]
-tdm_slots = 8
+# Their registers, by channel: the stock ACF in firmware/vendor.
+amp_profile = "audio/aw88261_acf.bin"
+# The secondary audio interface as TDM: bit clock, data out, frame sync, data in.
+link_pins = [121, 122, 123, 124]
+link_slots = 8
 slot_width = 32
 sample_rate = 48000
 # AudioReach MFC Q14 mixing table from the board speaker topology.

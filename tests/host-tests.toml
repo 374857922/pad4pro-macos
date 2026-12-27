@@ -413,10 +413,12 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "audio-aw88261-sysst"
-paths = ["drivers/soc/audio/AwSysst.h", "drivers/soc/audio/AwRegisters.h", "drivers/soc/audio/Aw88261.cpp", "drivers/soc/audio/tests/aw88261_sysst.cpp"]
+paths = ["drivers/soc/audio/AwSysst.h", "drivers/soc/audio/AwRegisters.h", "drivers/soc/audio/AmpChip.h", "drivers/soc/audio/Aw88261.cpp", "drivers/soc/audio/SpeakerAmps.cpp", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/tests/aw88261_sysst.cpp"]
 run = '''
-grep -q 'aw88261_sysst_ready(value)' drivers/soc/audio/Aw88261.cpp
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/aw88261_sysst.cpp -o "$OUT/t"
+grep -q 'aw88261_ready, aw88261_ready' drivers/soc/audio/Aw88261.cpp
+grep -q 'ampReady(value,mask)' drivers/soc/audio/SpeakerAmps.cpp
+python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -I"$OUT" drivers/soc/audio/tests/aw88261_sysst.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 

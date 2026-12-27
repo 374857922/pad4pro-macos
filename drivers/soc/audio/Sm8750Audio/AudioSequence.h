@@ -79,14 +79,14 @@ void ar_seq_init_cleanup(ArSeq *s, const ArStep *steps, unsigned count, uint32_t
 const char *ar_seq_step_name(const ArSeq *s, int step);
 
 /* ---- a playback's plan: the device graph (LOG, MFC, sink) and the stream graph (WR_SH, DEC, CNV, LOG) opened and configured, the period
- * buffer mapped, both prepared and started; undone in reverse. The speaker's has the TDM bit clock (PRM) before all of it and the
+ * buffer mapped, both prepared and started; undone in reverse. The speaker's has the link's bit clock (PRM) before all of it and the
  * amplifiers powered up last, with the bit clock running. The external display's link carries sound before its graphs start, as Linux
  * prepares the codec before it triggers the stream. */
 typedef struct {
     const ArPlayback *graph;
-    ArTdm tdm;               /* the speaker's */
+    ArLink link;             /* the speaker's */
     ArFormat stream;         /* what the kernel writes: 48000, and 16, 4 (FL FR LS RS) for the speaker or 24, 2 for the display */
-    ArFormat device;         /* the TDM slots: 48000, 32, 4; the display as the stream */
+    ArFormat device;         /* the link's slots: 48000, 32 and the board's count; the display as the stream */
     uint64_t buffer_phys;    /* the period buffer: physical address (below 4 GiB, 4 KiB aligned) and size; mapped for the DSP as */
     uint32_t buffer_bytes;   /* ar_dsp_address(buffer_phys, stream_id) */
     uint32_t stream_id;      /* the DSP's SMMU stream for PCM buffers: 0x1001 */

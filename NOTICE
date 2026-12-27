@@ -30,7 +30,7 @@ Source only; build outputs must not be distributed
   extensions: drivers/board/erhai/keyboard (ErhaiKeyboard.cpp,
   PogoProtocol.h, PogoContacts.h, TrackpadFeatures.h, TrackpadMT.h,
   BleContacts.h, BleReports.h),
-  drivers/soc/audio/Aw88261.cpp and AwRegisters.h,
+  drivers/soc/audio/SpeakerAmps.cpp, Aw88261.cpp, Aw88461.cpp and AwRegisters.h,
   drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/qmp-sm8750-dp.tbl,
   DpSource.h, DpStreamMath.h and DpDsc.h, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
@@ -408,8 +408,8 @@ UniXNU-xiaomipad8pro (Leo Zhang), revision 3365412ecd7bfe63fd7a7c83e309a25c8bec6
 
 Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   drivers/soc/audio/AwRegisters.h retains Awinic's register definitions
-  from sound/soc/codecs/aw88261.h. Aw88261.cpp adapts the calibration and
-  amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
+  from sound/soc/codecs/aw88261.h. Aw88261.cpp and SpeakerAmps.cpp adapt the
+  calibration and amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
   stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
   drivers/soc/power/ChargeCell.h and
@@ -451,7 +451,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
 
 OnePlus Pad 2 Pro stock C.34 model audio firmware
   The ACF contains Awinic's model-wide Music register profiles. Member paths,
-  hashes and license provenance are recorded in pins/audio.lock.toml.
+  hashes and license provenance are recorded in pins/vendor-firmware.lock.toml.
 
 Native battery and USB-C contract reporting
   IssacL04/UniXNU-Pagani-Drivers, c888efd3ce1b817d13f28783a77cf689cb2255c9,

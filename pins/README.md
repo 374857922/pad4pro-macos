@@ -6,7 +6,6 @@
 Git 输入以 URL 和提交固定，下载文件以 SHA-256 固定。SDK settings 哈希只覆盖 SDKSettings.json，不代表整个 SDK。Apple 输入留在仓外。
 
 - [apple.lock.toml](apple.lock.toml)
-- [audio.lock.toml](audio.lock.toml)
 - [erhaistatus.lock.toml](erhaistatus.lock.toml)
 - [firmware.lock.toml](firmware.lock.toml)
 - [image-tools.lock.toml](image-tools.lock.toml)

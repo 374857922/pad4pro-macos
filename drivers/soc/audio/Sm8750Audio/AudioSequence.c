@@ -181,13 +181,14 @@ void ar_seq_init_cleanup(ArSeq *s, const ArStep *steps, unsigned count, uint32_t
 /* -------------------------------------------------------------------------------------------------- the playbacks' plans */
 static const ArPlaybackPlan *plan(const ArSeq *s) {return (const ArPlaybackPlan *)s->context;}
 static const ArPlayback *graph(const ArSeq *s) {return plan(s)->graph;}
-static uint32_t clock_on(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_prm_clock(o, c, s->prm_port, t, AR_CLK_SEC_TDM_IBIT, AR_TDM_BIT_CLOCK);}
-static uint32_t clock_off(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_prm_clock(o, c, s->prm_port, t, AR_CLK_SEC_TDM_IBIT, 0);}
+enum {kLinkClock = ERHAI_AUDIO_I2S_LINE ? AR_CLK_SEC_MI2S_IBIT : AR_CLK_SEC_TDM_IBIT};
+static uint32_t clock_on(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_prm_clock(o, c, s->prm_port, t, kLinkClock, AR_LINK_BIT_CLOCK);}
+static uint32_t clock_off(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_prm_clock(o, c, s->prm_port, t, kLinkClock, 0);}
 static uint32_t open_dev(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_open_playback_device(o, c, s->port, t, graph(s));}
 static uint32_t close_dev(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_graph_command(o, c, s->port, t, AR_OP_GRAPH_CLOSE, graph(s)->device);}
 static uint32_t dev_log(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_config_device_logger(o, c, s->port, t, graph(s));}
 static uint32_t dev_mfc(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_config_playback_mfc(o, c, s->port, t, graph(s), &plan(s)->device);}
-static uint32_t dev_tdm(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_config_speaker_tdm(o, c, s->port, t, &plan(s)->tdm, &plan(s)->device);}
+static uint32_t dev_link(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_config_speaker_link(o, c, s->port, t, &plan(s)->link, &plan(s)->device);}
 static uint32_t dev_dp(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_config_display_sink(o, c, s->port, t, &plan(s)->device);}
 static uint32_t open_str(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_open_playback_stream(o, c, s->port, t, graph(s));}
 static uint32_t close_str(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {return ar_graph_command(o, c, s->port, t, AR_OP_GRAPH_CLOSE, graph(s)->stream);}
@@ -231,22 +232,22 @@ static int sink_off(const ArSeq *s) {const ArPlaybackPlan *p = plan(s); return p
     {CMD("start stream", start_str, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_str, AR_OP_GRAPH_STOP, ArBasicResult), 0}
 #define SINK_STEP(name) {name, 0, 0, 0, sink_on, 0, 0, 0, sink_off, 0}
 #define SPEAKER_GRAPH_STEPS \
-    GRAPH_STEPS("open speaker device graph", "device MFC 4 x 32-bit FL FR LS RS", "device TDM interface", dev_tdm), \
+    GRAPH_STEPS("open speaker device graph", "device MFC with the board's mix", "device link interface", dev_link), \
     START_STEPS("start device (bit clock runs)"), SINK_STEP("amplifiers on")
 
 static const ArStep kSpeaker[] = {
-    {CMD("tdm bit clock 6.144 MHz", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
+    {CMD("link bit clock", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
     SPEAKER_GRAPH_STEPS,
 };
 
 static const ArStep kSpeakerHoldClock[] = {
-    {CMD("tdm bit clock 6.144 MHz", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), NOUNDO, 1},
+    {CMD("link bit clock", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), NOUNDO, 1},
     SPEAKER_GRAPH_STEPS,
 };
 
 /* The bit clock an earlier session held, released at this close. */
 static const ArStep kSpeakerReleaseHeld[] = {
-    {"tdm bit clock 6.144 MHz (held)", 0, 0, 0, 0, UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
+    {"link bit clock (held)", 0, 0, 0, 0, UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
     SPEAKER_GRAPH_STEPS,
 };
 
@@ -289,9 +290,9 @@ void ar_speaker_defaults(ArPlaybackPlan *p)
 {
     for (unsigned i = 0; i < sizeof *p; ++i) ((uint8_t *)p)[i] = 0;
     p->graph = &ar_speaker;
-    ar_sm8750_tdm(&p->tdm);
+    ar_sm8750_link(&p->link);
     p->stream.rate = 48000; p->stream.bits = 16; p->stream.channels = 4;
-    p->device.rate = 48000; p->device.bits = 32; p->device.channels = ERHAI_AUDIO_TDM_SLOTS;
+    p->device.rate = 48000; p->device.bits = 32; p->device.channels = ERHAI_AUDIO_LINK_SLOTS;
     p->stream_id = 0x1001;
 }
 
