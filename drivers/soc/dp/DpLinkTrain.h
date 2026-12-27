@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // D0 single-sink, 8b/10b DisplayPort link training.
 #pragma once
-#include "DpDsc.h"
 #include "DpEdid.h"
 
 namespace sm8750dp {
@@ -23,7 +22,6 @@ struct DpReceiverCaps {
   bool detailedPortCaps = false;
   bool edpAlternateScrambler = false, edpFramingChange = false, edpDisplayControl = false, edpMsaIgnored = false;
   bool extendedCapsPresent = false;
-  DpDscSinkCaps dscCaps{};
 
   constexpr bool hasSinkCount() const { return revision >= 0x11 && downstream != DpDownstreamPort::None; }
 };
@@ -97,23 +95,10 @@ struct DpTrainResult {
 namespace dp_train_detail {
 
 constexpr uint32_t kReceiverCaps = 0x000, kExtendedReceiverCaps = 0x2200;
-constexpr uint32_t kDscCaps = 0x060, kFecCap = 0x090;
 constexpr uint32_t kLinkConfig = 0x100, kPatternSet = 0x102, kLaneSet = 0x103;
 constexpr uint32_t kDownspreadCtrl = 0x107, kLinkStatus = 0x202;
 constexpr unsigned kCrDone = 1, kEqDone = 7, kAlignDone = 1;
 constexpr unsigned kCrTriesPerSwing = 4, kEqTries = 6;
-
-template <typename Io>
-void readDscCaps(Io &io, DpReceiverCaps &caps)
-{
-  caps.dscCaps = {};
-  if (caps.revision < 0x14) return;
-  uint8_t fecCap = 0;
-  if (io.auxRead(kFecCap, &fecCap, 1) != DpAuxStatus::Ack || !(fecCap & 0x01u)) return;
-  uint8_t dscBuf[kDpDscCapBytes]{};
-  if (io.auxRead(kDscCaps, dscBuf, sizeof dscBuf) != DpAuxStatus::Ack) return;
-  parseDpDscSinkCaps(dscBuf, sizeof dscBuf, fecCap, caps.dscCaps);
-}
 
 template <typename Io>
 bool readReceiverCaps(Io &io, DpReceiverCaps &caps, DpAuxStatus &aux)
@@ -123,21 +108,17 @@ bool readReceiverCaps(Io &io, DpReceiverCaps &caps, DpAuxStatus &aux)
   aux = io.auxRead(kReceiverCaps, base, sizeof base);
   if (aux != DpAuxStatus::Ack) return false;
   // The base revision can be older than the actual receiver revision.
-  bool ok = false;
   if (base[14] & 0x80) {
     uint8_t extended[kDpReceiverCapBytes]{};
     aux = io.auxRead(kExtendedReceiverCaps, extended, sizeof extended);
     if (aux != DpAuxStatus::Ack) return false;
     if (extended[0] >= base[0]) {
-      ok = parseDpReceiverCaps(extended, sizeof extended, caps);
-      caps.extendedCapsPresent = ok;
-    } else {
-      ok = parseDpReceiverCaps(base, sizeof base, caps);
+      const bool valid = parseDpReceiverCaps(extended, sizeof extended, caps);
+      caps.extendedCapsPresent = valid;
+      return valid;
     }
-  } else {
-    ok = parseDpReceiverCaps(base, sizeof base, caps);
   }
-  return ok;
+  return parseDpReceiverCaps(base, sizeof base, caps);
 }
 
 constexpr uint8_t dpcdPattern(DpTrainingPattern pattern)
@@ -284,8 +265,7 @@ DpTrainResult trainWithCaps(Io &io, unsigned pinLanes, const DpReceiverCaps &cap
   const DpLink best = bestDpLink(pinLanes, caps);
   for (unsigned lanes = best.lanes; lanes; lanes /= 2) {
     unsigned enough = 0;
-    while (enough < count && !(dsc ? dpCarriesDsc({rates[enough], lanes}, pixelKhz) : dpCarries({rates[enough], lanes}, pixelKhz)))
-      ++enough;
+    while (enough < count && !dpCarries({rates[enough], lanes}, pixelKhz, dsc)) ++enough;
     for (unsigned i = 0; i < count; ++i) {
       const uint32_t rate = rates[enough + i < count ? enough + i : count - 1 - i];
       if (rate > best.rateKhz) continue;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The external output's path: CTL1, one or two mixers of the board's pair behind a MERGE_3D, a DMA pipe for each and one for the cursor,
-// INTF0 to the DisplayPort controller. No DSPP, no DSC, two pixels per clock.
+// INTF0 to the DisplayPort controller, two pixels per clock. No DSPP. A compressed picture has a DSC encoder behind each mixer in place of
+// the MERGE_3D.
 // Registers, their order and their values: Linux drm/msm/disp/dpu1 dpu_encoder_phys_vid.c, dpu_encoder.c
 // (dpu_encoder_helper_phys_cleanup), dpu_hw_intf.c, dpu_hw_ctl.c, dpu_hw_lm.c, dpu_hw_merge3d.c, dpu_hw_top.c, dpu_plane.c.
 #pragma once
@@ -12,8 +13,6 @@ namespace sm8750dpu {
 namespace output {
 
 constexpr unsigned kCtl = 1, kIntf = 0, kPipe[2] = {4, 5}, kCursorPipe = 6;   // DMA0, DMA1; DMA2
-constexpr unsigned kDscFirst = 4u, kDscPair = 2u;                             // DSC 4 & DSC 5 (dce_2 at 0x82000); never DSC 0..3
-constexpr uint32_t kDscMask = (1u << kDscFirst) | (1u << (kDscFirst + 1u));   // 0x30
 constexpr uint32_t kFormat = 0x000236ffu;            // linear BGRA8888, its alpha not used
 constexpr uint32_t kSolidFill = 1u << 22;            // SRC_FORMAT: the constant color, nothing fetched
 constexpr uint32_t kOpaque = 0x100, kOpaqueAlpha = 0x03ff0000u;   // BLEND_OP and CONST_ALPHA of the base stage
@@ -22,7 +21,7 @@ constexpr uint32_t kMergeRows = 3;                   // MERGE_3D_MODE: on, BLEND
 constexpr uint32_t kFlushDsc = 1u << 22, kFlushMerge3d = 1u << 23, kFlushPeriph = 1u << 30, kFlushIntf = 1u << 31;
 constexpr uint32_t kDpPhySelect = 1u | 2u << 3 | 1u << 6 | 2u << 9;   // INTF0 to PHY0, INTF1 to PHY1, and back
 constexpr uint32_t kConfigActive = 1u << 29 | 1u << 30, kConfigFetch = 1u << 31;
-constexpr uint32_t kConfig2Wide = 1u << 0, kConfig2DataHctl = 1u << 4, kConfig2DceCompress = 1u << 12;
+constexpr uint32_t kConfig2Wide = 1u << 0, kConfig2DataHctl = 1u << 4, kConfig2Compressed = 1u << 12;
 constexpr uint32_t kPanelFormat8 = 0x213f, kUnderflow = 0xff;
 
 constexpr uint64_t ctl(uint32_t off) { return kMdp + kCtlBase + kCtlStride * kCtl + off; }
@@ -43,7 +42,7 @@ struct Layout {
   }
   constexpr uint32_t pathFlush() const
   {
-    return mixerFlush() | cursor::kCtlFlushBit | (dsc.enabled ? (kFlushDsc | kFlushPeriph) : 0u) | kFlushMerge3d | kFlushIntf |
+    return mixerFlush() | cursor::kCtlFlushBit | (dsc.slices ? kFlushDsc | kFlushPeriph : 0) | kFlushMerge3d | kFlushIntf |
            pipeBits(&Pipe::flushBit);
   }
   constexpr cursor::Plane plane() const
@@ -53,26 +52,13 @@ struct Layout {
 };
 
 template <class Hw>
-void timing(Hw &hw, const Sm8750DpuTiming &t, const Sm8750DpuDscConfig &dsc = {})
+void timing(Hw &hw, const Sm8750DpuTiming &t, const Sm8750DpuDscConfig &dsc)
 {
   // INTF0 counts pairs of pixels, and Linux gives DP's front porches to the back ones. The blanking is halved as a whole: a line of
   // DMT's 1366x768, whose sync is 143 pixels, would lose a pair otherwise.
   const uint32_t left = (t.htotal() - t.width) / 2, htotal = left + t.width / 2;
   const uint32_t vtotal = t.vtotal(), above = vtotal - t.height;
   const uint32_t across = (htotal - 1) << 16 | left, first = above * htotal + left;
-  uint32_t cfg2 = kConfig2DataHctl | kConfig2Wide;
-  uint32_t dataHctl = across, actDataHctl = 0;
-  if (dsc.enabled) {
-    cfg2 |= kConfig2DceCompress;
-    uint32_t pclkPerLine = dsc.pclkPerLine;
-    if (!pclkPerLine && dsc.sliceChunkSize && dsc.sliceCount) {
-      const uint32_t bytesPerLine = uint32_t(dsc.sliceChunkSize) * dsc.sliceCount;
-      const uint32_t pclks = (bytesPerLine + 5u) / 6u;   // 2ppc widebus: 6 bytes per clock
-      pclkPerLine = pclks > 0 ? pclks - 1u : 0u;
-    }
-    dataHctl = ((left + pclkPerLine) << 16) | left;
-    actDataHctl = dataHctl;
-  }
   hw.wr(intf(kIntfHsyncCtl), htotal << 16 | t.hsync / 2);
   hw.wr(intf(kIntfVsyncPeriod), vtotal * htotal);
   hw.wr(intf(kIntfVsyncWidth), t.vsync * htotal);
@@ -88,9 +74,10 @@ void timing(Hw &hw, const Sm8750DpuTiming &t, const Sm8750DpuDscConfig &dsc = {}
   hw.wr(intf(kIntfPolarity), uint32_t(t.vsyncLow) << 1 | uint32_t(t.hsyncLow));
   hw.wr(intf(kIntfCountEn), 3);
   hw.wr(intf(kIntfPanelFormat), kPanelFormat8);
-  hw.wr(intf(kIntfConfig2), cfg2);
-  hw.wr(intf(kIntfDataHctl), dataHctl);
-  hw.wr(intf(kIntfActDataHctl), actDataHctl);
+  const uint32_t data = (left + dsc.lineClocks() - 1) << 16 | left;   // of a compressed line
+  hw.wr(intf(kIntfConfig2), kConfig2DataHctl | kConfig2Wide | (dsc.slices ? kConfig2Compressed : 0));
+  hw.wr(intf(kIntfDataHctl), dsc.slices ? data : across);
+  hw.wr(intf(kIntfActDataHctl), dsc.slices ? data : 0);
   // No vertical front porch remains for programmable fetch.
   hw.wr(intf(kIntfConfig), (hw.rd(intf(kIntfConfig)) & ~kConfigFetch) | kConfigActive);
 }
@@ -131,29 +118,20 @@ void connect(Hw &hw, const Layout &l, const cursor::PipeDefaults &defs)
   hw.wr(kMdp + kTopDpPhyIntfSel, kDpPhySelect);
   timing(hw, l.timing, l.dsc);
   hw.wr(intf(kIntfMux), (hw.rd(intf(kIntfMux)) & ~0xfu) | l.first);   // the first mixer's PINGPONG
-  // Linux dpu_encoder_phys.h: MERGE_3D is used for 2-LM uncompressed; DSC merge (DSC 4 + DSC 5) bypasses MERGE_3D.
-  const bool useMerge3d = l.mixers == 2 && !l.dsc.enabled;
-  hw.wr(merge3d(l.first / 2, kMerge3dMode), useMerge3d ? kMergeRows : 0);
-  if (!useMerge3d) hw.wr(merge3d(l.first / 2, kMerge3dMux), 0);
-  if (l.dsc.enabled) {
-    const uint32_t dscMode = dsc::kModeSplitPanel | dsc::kModeMultiplex | dsc::kModeVideo;
-    const uint32_t initLines = dsc::initialLines(l.dsc, l.timing.width / kDscPair, dscMode);
-    for (unsigned i = 0; i < kDscPair; ++i) {
-      dsc::config(hw, kDscFirst + i, l.dsc, dscMode, initLines);
-      dsc::configThresh(hw, kDscFirst + i, l.dsc);
-      dsc::bindPingpong(hw, kDscFirst + i, l.first + i);
-    }
-  }
+  const bool merges = l.mixers == 2 && !l.dsc.slices;
+  hw.wr(merge3d(l.first / 2, kMerge3dMode), merges ? kMergeRows : 0);
+  if (!merges) hw.wr(merge3d(l.first / 2, kMerge3dMux), 0);
+  for (unsigned half = 0; l.dsc.slices && half < 2; ++half) dsc::start(hw, half, l.dsc, l.first + half);
   hw.wr(ctl(kCtlTop), 0xf0000000u);
   hw.wr(ctl(kCtlIntfActive), 1u << kIntf);
-  hw.wr(ctl(kCtlDscActive), l.dsc.enabled ? kDscMask : 0u);
-  hw.wr(ctl(kCtlMerge3dActive), useMerge3d ? 1u << l.first / 2 : 0);
+  hw.wr(ctl(kCtlDscActive), l.dsc.slices ? dsc::kEncoders : 0);
+  hw.wr(ctl(kCtlMerge3dActive), merges ? 1u << l.first / 2 : 0);
   hw.wr(ctl(kCtlLayerActive), (l.mixers == 2 ? 3u : 1u) << l.first);
   hw.wr(ctl(kCtlFetchActive), active);
   hw.wr(ctl(kCtlPipeActive), active);
-  if (l.dsc.enabled) {
-    hw.wr(ctl(kCtlDscFlush), kDscMask);
-    hw.wr(ctl(kCtlPeriphFlush), 1u << kIntf);
+  if (l.dsc.slices) {
+    hw.wr(ctl(kCtlDscFlush), dsc::kEncoders);
+    hw.wr(ctl(kCtlPeriphFlush), 1u << kIntf);   // the controller's picture parameter set with it
   }
   hw.wr(ctl(kCtlMerge3dFlush), 1u << l.first / 2);
   hw.wr(ctl(kCtlIntfFlush), 1u << kIntf);
@@ -180,11 +158,10 @@ bool disconnect(Hw &hw, const Layout &l, uint32_t timeoutMs)
   hw.wr(ctl(kCtlLayerActive), 0);
   hw.wr(ctl(kCtlFetchActive), 0);
   hw.wr(ctl(kCtlPipeActive), 0);
-  if (l.dsc.enabled) {
-    for (unsigned i = 0; i < kDscPair; ++i) dsc::disable(hw, kDscFirst + i);
+  if (l.dsc.slices) {
+    for (unsigned half = 0; half < 2; ++half) dsc::stop(hw, half);
     hw.wr(ctl(kCtlDscActive), 0);
-    hw.wr(ctl(kCtlDscFlush), kDscMask);
-    hw.wr(intf(kIntfConfig2), kConfig2DataHctl | kConfig2Wide);
+    hw.wr(ctl(kCtlDscFlush), dsc::kEncoders);
   }
   hw.wr(intf(kIntfMux), hw.rd(intf(kIntfMux)) | 0xfu);
   hw.wr(merge3d(l.first / 2, kMerge3dMode), 0);

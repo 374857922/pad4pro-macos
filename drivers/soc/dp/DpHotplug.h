@@ -11,7 +11,7 @@ enum class DpHotplugStatus : uint8_t {
   NoSink,
 };
 
-constexpr uint32_t kDpSinkCount = 0x200;
+constexpr uint32_t kDpDscSupport = 0x060, kDpFecCapability = 0x090, kDpSinkCount = 0x200;
 constexpr size_t kDpSinkStatusBytes = 8;   // DPCD 0x200-0x207
 constexpr size_t kDpEdidAuxChunk = 16;
 static_assert(kEdidBlockBytes % kDpEdidAuxChunk == 0);
@@ -24,9 +24,9 @@ constexpr unsigned dpSinkCount(uint8_t byte, uint8_t revision)
   return (byte & 0x3f) | (revision >= 0x12 ? (byte & 0x80) >> 1 : 0);
 }
 
-// Io supplies the trainDpLink callbacks plus readEdid(offset, bytes, size),
-// startStream(link, timing), teardown() and wanted(), false once the port moved on. readEdid maps a linear EDID offset
-// to a complete I2C-over-AUX read; Ack promises the full chunk. teardown clears
+// Io supplies the trainDpLink callbacks plus readEdid(offset, bytes, size), compress(config), before the link is trained for a
+// compressed stream, startStream(link, timing), teardown() and wanted(), false once the port moved on. readEdid maps a linear EDID
+// offset to a complete I2C-over-AUX read; Ack promises the full chunk. teardown clears
 // adapter state after any attempted plug, including failed AUX probes and partially started streams.
 class DpHotplug {
  public:
@@ -38,8 +38,6 @@ class DpHotplug {
   DpLink link() const { return link_; }
   const DpExternalModes &modes() const { return modes_; }
   size_t mode() const { return mode_; }   // the one streaming, an index of modes()
-  const DpExternalTiming &activeTiming() const { return modes_.modes[mode_]; }
-  const DpDscConfig &activeDsc() const { return activeDsc_; }
   const EdidInfo &edid() const { return edid_; }
   // What the sink said after the last pulse, DPCD 0x200 on.
   const uint8_t (&sinkStatus() const)[kDpSinkStatusBytes] { return sinkStatus_; }
@@ -77,7 +75,6 @@ class DpHotplug {
   Sm8750DpuTiming chosen_{};
   EdidInfo edid_{};
   DpReceiverCaps caps_{};
-  DpDscConfig activeDsc_{};
   uint8_t sinkStatus_[kDpSinkStatusBytes]{};
 
   template <typename Io>
@@ -89,7 +86,6 @@ class DpHotplug {
     mode_ = 0;
     edid_ = {};
     caps_ = {};
-    activeDsc_ = {};
     for (uint8_t &byte : sinkStatus_) byte = 0;
     status_ = DpHotplugStatus::Disconnected;
     pinLanes_ = 0;
@@ -157,7 +153,26 @@ class DpHotplug {
   }
 
   template <typename Io>
-  DpHotplugStatus activate(Io &io, EdidInfo &edid)
+  DpDscSinkCaps readDsc(Io &io)
+  {
+    uint8_t fec = 0, dsc[16]{};
+    if (io.auxRead(kDpFecCapability, &fec, 1) != DpAuxStatus::Ack || !(fec & 1)) return {};
+    return io.auxRead(kDpDscSupport, dsc, sizeof dsc) == DpAuxStatus::Ack ? dpDscSinkCaps(dsc) : DpDscSinkCaps{};
+  }
+
+  // False: the sink did not take it, or the cable carries less.
+  template <typename Io>
+  bool startCompressed(Io &io, const DpReceiverCaps &caps, const DpDscSinkCaps &sink, const DpExternalTiming &timing, DpLink &link)
+  {
+    const uint32_t khz = timing.pixelHz / 1000;
+    if (!io.compress(dpDscConfig(timing.horizontal.active, timing.vertical.active, khz, sink))) return false;
+    const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps, khz, true);
+    link = training.link;
+    return training.status == DpTrainStatus::Trained && dpCarries(link, khz, true) && io.startStream(link, timing);
+  }
+
+  template <typename Io>
+  DpHotplugStatus activate(Io &io, EdidInfo &edid, bool compressed = true)
   {
     DpReceiverCaps caps;
     DpAuxStatus aux;
@@ -172,63 +187,41 @@ class DpHotplug {
       const DpHotplugStatus read = readDisplay(io, edid);
       if (read != DpHotplugStatus::Active) return read;
     }
-
-    const DpLink best = dp_train_detail::bestDpLink(pinLanes_, caps);
-    if (caps.revision >= 0x14) {
-      bool needsDsc = false;
-      for (size_t i = 0; i < edid.modeCount; ++i) {
-        const EdidMode &em = edid.modes[i];
-        if (!em.rgb) continue;
-        const DpTiming &dt = em.timing;
-        if (dt.pixelKhz / 2 > kDpMaxPixelKhz) continue;
-        const Sm8750DpuTiming st{dt.hActive, dt.hSyncOffset, dt.hSyncWidth,
-                                 uint32_t(dt.hBlank - dt.hSyncOffset - dt.hSyncWidth),
-                                 dt.vActive, dt.vSyncOffset, dt.vSyncWidth,
-                                 uint32_t(dt.vBlank - dt.vSyncOffset - dt.vSyncWidth),
-                                 dt.pixelKhz, !dt.hSyncPositive, !dt.vSyncPositive};
-        if (!dpStreamFits(dt, best) || !sm8750DpuMixers(st)) {
-          needsDsc = true;
-          break;
-        }
-      }
-      if (needsDsc) dp_train_detail::readDscCaps(io, caps);
-    }
-
     // Offered is what the best link carries; the link runs as fast as the mode needs.
-    const DpDscSinkCaps *dscSink = caps.dscCaps.supported() ? &caps.dscCaps : nullptr;
-    DpExternalModes modes = buildDpExternalModes(edid, best, DpPixelFormat::Rgb8, dscSink);
+    const DpLink best = dp_train_detail::bestDpLink(pinLanes_, caps);
+    DpExternalModes modes = buildDpExternalModes(edid, best, DpPixelFormat::Rgb8);
     if (!modes.count) return DpHotplugStatus::NoMode;
+    DpDscSinkCaps sink;
+    DpExternalTiming beyond;
+    for (size_t i = 0; compressed && caps.revision >= 0x14 && i < edid.modeCount; ++i) {
+      if (!dpNeedsDsc(edid.modes[i], best, beyond)) continue;
+      sink = readDsc(io);
+      addCompressedModes(modes, edid, best, sink);
+      break;
+    }
     size_t mode = pick(modes);
-
-    // VESA DP 1.4 / Qualcomm dp_ctrl_setup_main_link: FEC_READY (DPCD 0x120 = 0x01) MUST be written BEFORE link training.
+    DpLink link;
     if (modes.modes[mode].dsc) {
-      const uint8_t fecReady = 0x01;
-      io.auxWrite(0x120, &fecReady, 1);
+      if (!startCompressed(io, caps, sink, modes.modes[mode], link)) {
+        io.teardown();
+        return activate(io, edid, false);
+      }
+    } else {
+      const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps, modes.modes[mode].pixelHz / 1000);
+      if (training.status != DpTrainStatus::Trained) return DpHotplugStatus::TrainFailed;
+      if (!dpCarries(training.link, modes.modes[mode].pixelHz / 1000)) {
+        modes = buildDpExternalModes(edid, training.link, DpPixelFormat::Rgb8);
+        if (!modes.count) return DpHotplugStatus::NoMode;
+        mode = pick(modes);
+      }
+      if (!io.startStream(training.link, modes.modes[mode])) return DpHotplugStatus::StreamFailed;
+      link = training.link;
     }
-
-    const uint32_t modeKhz = modes.modes[mode].pixelHz / 1000;
-    const DpTrainResult training = dp_train_detail::trainWithCaps(io, pinLanes_, caps, modeKhz, modes.modes[mode].dsc);
-    if (training.status != DpTrainStatus::Trained) return DpHotplugStatus::TrainFailed;
-    const bool carried = modes.modes[mode].dsc ? dpCarriesDsc(training.link, modeKhz) : dpCarries(training.link, modeKhz);
-    if (!carried) {
-      modes = buildDpExternalModes(edid, training.link, DpPixelFormat::Rgb8, dscSink);
-      if (!modes.count) return DpHotplugStatus::NoMode;
-      mode = pick(modes);
-    }
-    DpDscConfig dscCfg{};
-    if (modes.modes[mode].dsc) {
-      const DpExternalTiming &chosen = modes.modes[mode];
-      if (!dpDscBuildConfig(chosen.horizontal.active, chosen.vertical.active, chosen.pixelHz / 1000, caps.dscCaps, dscCfg))
-        return DpHotplugStatus::StreamFailed;
-    }
-    if (!io.startStream(training.link, modes.modes[mode], dscCfg.enabled ? &dscCfg : nullptr))
-      return DpHotplugStatus::StreamFailed;
-    link_ = training.link;
+    link_ = link;
     modes_ = modes;
     mode_ = mode;
     edid_ = edid;
     caps_ = caps;
-    activeDsc_ = dscCfg;
     return DpHotplugStatus::Active;
   }
 };

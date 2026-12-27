@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using namespace sm8750dp;
@@ -492,8 +493,6 @@ struct Sink {
   std::vector<Script> script;
   std::array<uint8_t, 16> caps{0x14, 0x14, 0xc4, 0x01, 0, 0, 1};
   std::array<uint8_t, 16> extendedCaps{};
-  uint8_t fecCap = 0;
-  std::array<uint8_t, 16> dscCaps{};
   std::vector<Fault> faults;
   std::vector<Pattern> patterns;
   std::vector<DpDrive> drives;
@@ -536,14 +535,6 @@ struct Sink {
         std::copy(response.begin(), response.end(), data);
         return Aux::Ack;
       }
-    }
-    if (addr == 0x090 && size == 1) {
-      data[0] = fecCap;
-      return Aux::Ack;
-    }
-    if (addr == 0x060 && size == dscCaps.size()) {
-      std::copy(dscCaps.begin(), dscCaps.end(), data);
-      return Aux::Ack;
     }
     CHECK(false && "unexpected AUX read or excessive polls");
     return Aux::IoError;
@@ -835,6 +826,44 @@ static void testStreamMath()
   const DpTransferUnit wide = dpTransferUnit(533250, 3840, 160, kDpHbr3Khz, 2), one = dpTransferUnit(241500, 2560, 160, kDpHbr3Khz, 2);
   CHECK(wide.tu == 0x1f && wide.validBoundary == 0xc0020 && wide.validBoundary2 == 0x23003f);
   CHECK(one.tu == 0x23 && one.validBoundary == 0x260011 && one.validBoundary2 == 0x910021);
+  // Qualcomm's _dp_panel_calc_tu, four slices.
+  const DpTransferUnit four = dpTransferUnit(1188000, 3840, 560, kDpHbr3Khz, 4, 4), two = dpTransferUnit(1188000, 3840, 560, kDpHbr3Khz, 2, 4);
+  CHECK(four.tu == 0x34 && four.validBoundary == 0x2b0014 && four.validBoundary2 == 0);
+  CHECK(two.tu == 0x21 && two.validBoundary == 0x15001a && two.validBoundary2 == 0x230033);
+}
+
+// The sets drm_dsc_pps_payload_pack makes of 3840x2160 for DSC 1.2 and of 5120x2880 for DSC 1.1, four slices each.
+static void testDsc()
+{
+  uint8_t caps[16]{1, 0x21, 0, 0, 0x0a, 0, 1, 0, 0, 1, 2, 1, 8};
+  static constexpr uint8_t uhd[] = {
+    0x12, 0x00, 0x00, 0x89, 0x30, 0x80, 0x08, 0x70, 0x0f, 0x00, 0x00, 0x6c, 0x03, 0xc0, 0x03, 0xc0, 0x02, 0x00, 0x02, 0xe0, 0x00, 0x20,
+    0x0d, 0x8a, 0x00, 0x0d, 0x00, 0x0c, 0x00, 0xe6, 0x00, 0x88, 0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00, 0x06, 0x0b, 0x0b, 0x33,
+    0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40, 0x09, 0xbe,
+    0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8, 0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xb6, 0x2a, 0xf4, 0x2a, 0xf4, 0x4b, 0x34, 0x63, 0x74};
+  static constexpr uint8_t wide[] = {
+    0x11, 0x00, 0x00, 0x88, 0x10, 0x80, 0x0b, 0x40, 0x14, 0x00, 0x00, 0x10, 0x05, 0x00, 0x05, 0x00, 0x02, 0x00, 0x03, 0x81, 0x00, 0x20,
+    0x02, 0x1f, 0x00, 0x11, 0x00, 0x0c, 0x06, 0x67, 0x02, 0xa5, 0x18, 0x00, 0x10, 0xd0, 0x03, 0x0c, 0x20, 0x00, 0x06, 0x0b, 0x0b, 0x33,
+    0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40, 0x09, 0xbe,
+    0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8, 0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xf6, 0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4};
+  uint8_t pps[kDpPpsBytes];
+  Sm8750DpuDscConfig dsc = dpDscConfig(3840, 2160, 1188000, dpDscSinkCaps(caps));
+  dpDscPps(dsc, pps);
+  CHECK(dsc.slices == 4 && std::equal(std::begin(pps), std::end(pps), std::begin(uhd), std::end(uhd)));
+  CHECK(dpDscConfig(3840, 2160, 594000, dpDscSinkCaps(caps)).slices == 2);   // 340 MHz each
+  CHECK(!dpDscConfig(3840, 2160, 1400000, dpDscSinkCaps(caps)).slices && !dpDscConfig(3840, 2161, 594000, dpDscSinkCaps(caps)).slices);
+  caps[1] = 0x11;
+  caps[5] = 8;
+  caps[6] = 0;
+  dsc = dpDscConfig(5120, 2880, 967330, dpDscSinkCaps(caps));
+  dpDscPps(dsc, pps);
+  CHECK(std::equal(std::begin(pps), std::end(pps), std::begin(wide), std::end(wide)));
+  // A sink that does not say it: no DSC, a later version, no RGB, not at 8 bits, no throughput, a line too wide.
+  for (const auto &[at, value] : {std::array<uint8_t, 2>{0, 0}, {1, 0x31}, {9, 2}, {10, 4}, {11, 0}, {12, 3}}) {
+    const uint8_t had = std::exchange(caps[at], value);
+    CHECK(!dpDscConfig(5120, 2880, 967330, dpDscSinkCaps(caps)).slices);
+    caps[at] = had;
+  }
 }
 
 static void testBandwidthMatrix()
@@ -1083,7 +1112,8 @@ struct HotplugSink : Sink {
 
   bool wanted() { return !gone; }
 
-  bool startStream(DpLink link, const DpExternalTiming &mode, const DpDscConfig * = nullptr)
+  bool compress(const Sm8750DpuDscConfig &) { return false; }
+  bool startStream(DpLink link, const DpExternalTiming &mode)
   {
     CHECK(phyOn && !streamOn && current == Pattern::Disabled && mode.pixelHz);
     CHECK(attempt && attempt <= script.size() && script[attempt - 1].link.rateKhz == link.rateKhz &&
@@ -1324,110 +1354,6 @@ static void testQmpTables()
   CHECK((clampDpDrive(UINT32_MAX, UINT32_MAX) == DpDrive{3, 0}));
 }
 
-static void testDsc4k120()
-{
-  // DP 1.4 sink with FEC + DSC 1.2, 8 bpc, 4 slices, line buffer depth 9, block prediction.
-  uint8_t dscBuf[kDpDscCapBytes]{};
-  dscBuf[0x00] = 0x01;       // DSC_SUPPORT
-  dscBuf[0x01] = 0x21;       // DSC 1.2 (major 1 in bits 3:0, minor 2 in bits 7:4)
-  dscBuf[0x02] = 0x01;       // RC buffer block size
-  dscBuf[0x03] = 0x07;       // RC buffer size
-  dscBuf[0x04] = 0x0a;       // SLICE_CAP_1: bit 1 = 2 slices, bit 3 = 4 slices per line
-  dscBuf[0x05] = 0x00;       // LINE_BUF_BIT_DEPTH: 0..7 = 9..16 bits, 8 = 8 bits -> 0 = 9 bits
-  dscBuf[0x06] = 0x01;       // BLK_PREDICTION_SUPPORT
-  dscBuf[0x07] = 0x00;
-  dscBuf[0x08] = 0x00;
-  dscBuf[0x09] = 0x01;       // RGB 4:4:4
-  dscBuf[0x0a] = 0x02;       // 8 bpc (bit 1)
-  dscBuf[0x0b] = 0x01;       // PEAK_THROUGHPUT mode 0: 0x1 = 340 MP/s per slice
-  dscBuf[0x0c] = 0x08;       // max slice width = 8 * 320 = 2560
-  DpDscSinkCaps sinkCaps{};
-  CHECK(parseDpDscSinkCaps(dscBuf, sizeof dscBuf, 0x01, sinkCaps));
-  CHECK(sinkCaps.supported() && sinkCaps.versionMajor == 1 && sinkCaps.versionMinor == 2);
-  CHECK(sinkCaps.fecCapable && sinkCaps.blockPredSupport && sinkCaps.lineBufDepth == 9);
-  CHECK(sinkCaps.supportsSlices(2) && sinkCaps.supportsSlices(4));
-
-  // Verify DPCD 0x065 line buffer depth mapping: 0..7 -> 9..16 bits, 8 -> 8 bits.
-  {
-    DpDscSinkCaps lbCaps{};
-    uint8_t b[kDpDscCapBytes];
-    std::copy(std::begin(dscBuf), std::end(dscBuf), std::begin(b));
-    b[0x05] = 0x00; CHECK(parseDpDscSinkCaps(b, sizeof b, 0x01, lbCaps) && lbCaps.lineBufDepth == 9);
-    b[0x05] = 0x01; CHECK(parseDpDscSinkCaps(b, sizeof b, 0x01, lbCaps) && lbCaps.lineBufDepth == 10);
-    b[0x05] = 0x04; CHECK(parseDpDscSinkCaps(b, sizeof b, 0x01, lbCaps) && lbCaps.lineBufDepth == 13);
-    b[0x05] = 0x07; CHECK(parseDpDscSinkCaps(b, sizeof b, 0x01, lbCaps) && lbCaps.lineBufDepth == 16);
-    b[0x05] = 0x08; CHECK(parseDpDscSinkCaps(b, sizeof b, 0x01, lbCaps) && lbCaps.lineBufDepth == 8);
-  }
-
-  // Verify DPCD 0x06B peak throughput enforcement in slice selection.
-  {
-    DpDscSinkCaps tp = sinkCaps;
-    tp.peakThroughput0 = 0x01;   // 340 MP/s per slice: 2 slices = 680 MP/s, 4 slices = 1360 MP/s
-    CHECK(dpDscChooseSlices(2560, 600000, tp) == 2);     // 600 <= 2 * 340
-    CHECK(dpDscChooseSlices(2560, 800000, tp) == 4);     // 800 > 2 * 340 -> needs 4 slices (800 <= 4 * 340)
-    tp.peakThroughput0 = 0x0f;   // 170 MP/s per slice: 4 slices = 680 MP/s
-    CHECK(dpDscChooseSlices(3840, 1188000, tp) == 0);    // 1188 > 4 * 170 -> rejected
-  }
-
-  // 3840x2160 @ 120Hz (CTA-861: 4400 * 2250 * 120 = 1188000 kHz) on 4-lane HBR3.
-  const DpLink hbr3_4{kDpHbr3Khz, 4};
-  const DpTiming t4k120{1188000, 3840, 560, 176, 88, 2160, 90, 8, 10, true, true};
-  CHECK(!dpStreamFits(t4k120, hbr3_4));                // exceeds uncompressed HBR3 4-lane (28.51 > 25.92 Gbps)
-  CHECK(dpDscStreamFits(t4k120, hbr3_4, 8));           // fits comfortably with 8 bpp DSC + FEC
-
-  const uint8_t slices = dpDscChooseSlices(t4k120.hActive, t4k120.pixelKhz, sinkCaps);
-  CHECK(slices == 4);
-
-  DpDscConfig cfg{};
-  CHECK(dpDscBuildConfig(3840, 2160, t4k120.pixelKhz, sinkCaps, cfg));
-  CHECK(cfg.enabled && cfg.bitsPerComponent == 8 && cfg.bitsPerPixel == 128);
-  CHECK(cfg.picWidth == 3840 && cfg.picHeight == 2160 && cfg.sliceWidth == 960 && cfg.sliceCount == 4);
-  CHECK(cfg.sliceChunkSize == 960 && cfg.initialXmitDelay == 512 && cfg.rcModelSize == 8192);
-  CHECK(cfg.pclkPerLine == 639);
-
-  // Verify 128-byte PPS payload matches VESA DSC 1.2 / Linux drm_dsc_pps_payload_pack().
-  uint8_t pps[kDpDscPpsBytes]{};
-  dpDscPackPps(cfg, pps);
-  CHECK(pps[0] == 0x12);                               // major 1, minor 2
-  CHECK(pps[3] == 0x89);                               // 8 bpc, lineBufDepth 9
-  CHECK(pps[4] == 0x30 && pps[5] == 0x80);             // blockPred + convertRgb, bpp = 128 (8.0)
-  CHECK((uint16_t(pps[6]) << 8 | pps[7]) == 2160);
-  CHECK((uint16_t(pps[8]) << 8 | pps[9]) == 3840);
-  CHECK((uint16_t(pps[10]) << 8 | pps[11]) == cfg.sliceHeight);
-  CHECK((uint16_t(pps[12]) << 8 | pps[13]) == 960);
-  CHECK((uint16_t(pps[14]) << 8 | pps[15]) == 960);
-  CHECK(((uint16_t(pps[16]) << 8 | pps[17]) & 0x3ffu) == 512);
-  CHECK((uint16_t(pps[38]) << 8 | pps[39]) == 8192);
-  for (size_t i = 88; i < kDpDscPpsBytes; ++i) CHECK(pps[i] == 0);
-
-  // Verify Qualcomm DP DSC stream layout & parity.
-  const DpDscStreamLayout layout = dpDscComputeStreamLayout(t4k120, cfg);
-  CHECK(layout.dscByteCount == 960 && layout.bytesPerPkt == 3840 && layout.slicePerPkt == 4);
-  CHECK(layout.eolByteNum == 0 && layout.pclkPerLine == 639 && layout.dtoN == 1 && layout.dtoD == 3 && layout.beInLane == 10);
-  CHECK(dpDscWordParity(0x7f1000u) != 0);
-
-  // Verify TU calculation with DSC + FEC vs uncompressed.
-  const DpTransferUnit tuDsc = dpTransferUnit(t4k120.pixelKhz, t4k120.hActive, t4k120.hBlank, hbr3_4.rateKhz, hbr3_4.lanes, true, true, 4, 300);
-  CHECK(tuDsc.tu >= 32 && tuDsc.tu <= 64);
-  CHECK((tuDsc.validBoundary & 0xffffu) > 0 && (tuDsc.validBoundary & 0xffffu) <= tuDsc.tu);
-
-  // Verify two-stage mode selection: 4K@60Hz / 2K@120Hz / 1080p@240Hz stay uncompressed, 4K@120Hz carries only the dsc flag.
-  EdidInfo edid{};
-  edid.modes[edid.modeCount++] = {t4k120, 0, true};
-  edid.modes[edid.modeCount++] = {{533250, 3840, 160, 48, 32, 2160, 62, 3, 5, true, false}, 0, true};   // 4K@60Hz
-  edid.modes[edid.modeCount++] = {{497750, 2560, 160, 48, 32, 1440, 85, 3, 5, true, false}, 0, true};   // 2K@120Hz
-  edid.modes[edid.modeCount++] = {{586000, 1920, 160, 48, 32, 1080, 100, 3, 5, true, false}, 0, true};  // 1080p@240Hz
-
-  const DpExternalModes noDsc = buildDpExternalModes(edid, hbr3_4, DpPixelFormat::Rgb8, nullptr);
-  CHECK(noDsc.count == 3);
-  for (size_t i = 0; i < noDsc.count; ++i) CHECK(!noDsc.modes[i].dsc);
-
-  const DpExternalModes withDsc = buildDpExternalModes(edid, hbr3_4, DpPixelFormat::Rgb8, &sinkCaps);
-  CHECK(withDsc.count == 4);
-  CHECK(withDsc.modes[0].horizontal.active == 3840 && withDsc.modes[0].vertical.active == 2160 && withDsc.modes[0].dsc);
-  CHECK(!withDsc.modes[1].dsc && !withDsc.modes[2].dsc && !withDsc.modes[3].dsc);
-}
-
 int main()
 {
   testEdidTimings();
@@ -1440,9 +1366,9 @@ int main()
   testTrainErrors();
   testReceiverCaps();
   testStreamMath();
+  testDsc();
   testBandwidthMatrix();
   testExternalModes();
-  testDsc4k120();
   testHotplug();
   testHotplugErrors();
   testBranchHotplug();

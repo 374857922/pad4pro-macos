@@ -19,7 +19,7 @@ struct DpExternalAxis {
 struct DpExternalTiming {
   DpExternalAxis horizontal, vertical;
   uint32_t pixelHz, refresh16_16;
-  bool dsc = false;
+  bool dsc = false;   // compressed
   constexpr bool operator==(const DpExternalTiming &) const = default;
 };
 
@@ -53,11 +53,33 @@ constexpr bool dpPreferTiming(const DpExternalTiming &a, bool aPreferred, const 
   return aPreferred && !bPreferred;
 }
 
+// Whether a mode goes over the link and through the DPU, compressed or as it is.
+constexpr bool dpCarried(const EdidMode &mode, DpLink link, bool dsc, DpExternalTiming &timing)
+{
+  const DpTiming &t = mode.timing;
+  if (!mode.rgb || !dpStreamFits(t, link, dsc) || t.pixelKhz / 2 > kDpMaxPixelKhz) return false;
+  const uint16_t hTotal = uint16_t(t.hActive + t.hBlank), vTotal = uint16_t(t.vActive + t.vBlank);
+  const uint32_t pixelHz = t.pixelKhz * 1000;
+  const uint32_t framePixels = uint32_t(hTotal) * vTotal;
+  const uint64_t refresh = ((uint64_t(pixelHz) << 16) + framePixels / 2) / framePixels;
+  if (refresh > UINT32_MAX) return false;  // not representable in 16.16
+  timing = {
+    {hTotal, t.hActive, t.hSyncWidth, uint16_t(t.hBlank - t.hSyncOffset - t.hSyncWidth), t.hSyncOffset, t.hSyncPositive},
+    {vTotal, t.vActive, t.vSyncWidth, uint16_t(t.vBlank - t.vSyncOffset - t.vSyncWidth), t.vSyncOffset, t.vSyncPositive},
+    pixelHz, uint32_t(refresh), dsc,
+  };
+  return sm8750DpuMixers(dpuTiming(timing), dsc);
+}
+
+// Whether only compression brings a mode within the link.
+constexpr bool dpNeedsDsc(const EdidMode &mode, DpLink link, DpExternalTiming &timing)
+{
+  return !dpStreamFits(mode.timing, link) && dpCarried(mode, link, true, timing);
+}
+
 // Keep detailed timings before VICs, in EDID
 // order within each group. Identical rasters, clocks and syncs share an ID.
-// Prefer uncompressed modes when link and DPU allow; fall back to 8 bpp DSC 1.2 + FEC + widebus when the sink supports it.
-inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, DpPixelFormat format,
-                                            const DpDscSinkCaps *dscSink = nullptr)
+inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, DpPixelFormat format)
 {
   DpExternalModes table;
   if (format != DpPixelFormat::Rgb8 || !validDpLink(link) || link.rateKhz > kSm8750DpMaxRateKhz ||
@@ -75,35 +97,10 @@ inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, D
   for (unsigned source = 0; source < 2; ++source) {
     for (size_t i = 0; i < edid.modeCount; ++i) {
       const EdidMode &mode = edid.modes[i];
-      const DpTiming &t = mode.timing;
-      if (unsigned(mode.vic != 0) != source || !mode.rgb) continue;
-      if (t.pixelKhz / 2 > kDpMaxPixelKhz) continue;
-
-      const uint16_t hTotal = uint16_t(t.hActive + t.hBlank), vTotal = uint16_t(t.vActive + t.vBlank);
-      const uint32_t pixelHz = t.pixelKhz * 1000;
-      const uint32_t framePixels = uint32_t(hTotal) * vTotal;
-      if (!framePixels) continue;
-      const uint64_t refresh = ((uint64_t(pixelHz) << 16) + framePixels / 2) / framePixels;
-      if (refresh > UINT32_MAX) continue;  // not representable in 16.16
-
-      DpExternalTiming timing{
-        {hTotal, t.hActive, t.hSyncWidth, uint16_t(t.hBlank - t.hSyncOffset - t.hSyncWidth), t.hSyncOffset, t.hSyncPositive},
-        {vTotal, t.vActive, t.vSyncWidth, uint16_t(t.vBlank - t.vSyncOffset - t.vSyncWidth), t.vSyncOffset, t.vSyncPositive},
-        pixelHz, uint32_t(refresh),
-      };
-      const Sm8750DpuTiming dpuT = dpuTiming(timing);
-
-      const bool uncompressedOk = dpStreamFits(t, link) && sm8750DpuMixers(dpuT) != 0;
-      if (!uncompressedOk) {
-        if (!dscSink || !dscSink->supported()) continue;
-        if (!dpDscStreamFits(t, link, 8)) continue;
-        if (!dpDscChooseSlices(t.hActive, t.pixelKhz, *dscSink) || !dpDscChooseSliceHeight(t.vActive)) continue;
-        if (!sm8750DpuMixers(dpuT, true)) continue;
-        timing.dsc = true;
-      }
-
+      DpExternalTiming timing;
+      if (unsigned(mode.vic != 0) != source || !dpCarried(mode, link, false, timing)) continue;
       size_t index = 0;
-      while (index < table.count && dpuTiming(table.modes[index]) != dpuT) ++index;
+      while (index < table.count && table.modes[index] != timing) ++index;
       // A better descriptor may repeat an earlier timing or arrive after the table filled.
       const bool prefer = !table.count || dpPreferTiming(timing, mode.preferred, table.modes[table.preferred], marked, native);
       if (index == table.count) {
@@ -119,6 +116,23 @@ inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, D
     }
   }
   return table;
+}
+
+// The modes only compression brings within the link, in the same order after the others, whose places, IDs and default stay.
+inline void addCompressedModes(DpExternalModes &table, const EdidInfo &edid, DpLink link, const DpDscSinkCaps &sink)
+{
+  for (unsigned source = 0; source < 2; ++source) {
+    for (size_t i = 0; i < edid.modeCount && table.count < DpExternalModes::kMaxModes; ++i) {
+      const EdidMode &mode = edid.modes[i];
+      const DpTiming &t = mode.timing;
+      DpExternalTiming timing;
+      if (unsigned(mode.vic != 0) != source || !dpNeedsDsc(mode, link, timing) ||
+          !dpDscConfig(t.hActive, t.vActive, t.pixelKhz, sink).slices) continue;
+      size_t index = 0;
+      while (index < table.count && table.modes[index] != timing) ++index;
+      if (index == table.count) table.modes[table.count++] = timing;
+    }
+  }
 }
 
 } // namespace sm8750dp

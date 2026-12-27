@@ -832,7 +832,7 @@ static IOReturn holdPath(uint32_t ms)
 IOReturn outputFunction(Sm8750DpuOutputRequest *r)
 {
   if (!r || r->size < sizeof(Sm8750DpuOutputRequest) || r->version != kSm8750DpuOutputVersion) return kIOReturnBadArgument;
-  if (r->op == kSm8750DpuOutputStart && !sm8750DpuMixers(r->timing, r->dsc.enabled)) return kIOReturnUnsupported;
+  if (r->op == kSm8750DpuOutputStart && !sm8750DpuMixers(r->timing, r->dsc.slices)) return kIOReturnUnsupported;
   IOLock *lock = externalLock();
   if (!lock) return kIOReturnNoMemory;
   if (r->op == kSm8750DpuOutputHold) return holdPath(1000);
@@ -864,9 +864,8 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
   }
   IOLockUnlock(lock);
   if (r->op == kSm8750DpuOutputStart || r->op == kSm8750DpuOutputStop) {
-    note("external output: %s %ux%u (%u kHz, %u mixers from LM%u%s): %#x", r->op == kSm8750DpuOutputStart ? "start" : "stop", r->timing.width,
-         r->timing.height, r->timing.pixelKhz, gExternal.layout.mixers, kExternalMixer,
-         gExternal.layout.dsc.enabled ? ", dsc 4/5 widebus" : "", result);
+    note("external output: %s %ux%u (%u kHz%s, %u mixers from LM%u): %#x", r->op == kSm8750DpuOutputStart ? "start" : "stop", r->timing.width,
+         r->timing.height, r->timing.pixelKhz, gExternal.layout.dsc.slices ? " compressed" : "", gExternal.layout.mixers, kExternalMixer, result);
     gWatch.kick();
   }
   return result;

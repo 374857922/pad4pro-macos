@@ -1539,7 +1539,7 @@ class Flipper {
   bool start(const Sm8750DpuTiming &t, unsigned firstMixer, const Sm8750DpuDscConfig &dsc = {})
     requires(!Out::kPanel)
   {
-    const unsigned mixers = sm8750DpuMixers(t, dsc.enabled);
+    const unsigned mixers = sm8750DpuMixers(t, dsc.slices);
     if (state == State::ready || !shared.smmuOn || !shared.tables.external || !pages || !mixers) return false;
     layout = {t, firstMixer, mixers, dsc};
     width = t.width;
