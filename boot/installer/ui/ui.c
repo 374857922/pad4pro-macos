@@ -1061,6 +1061,14 @@ static void build_wifi(const cJSON *m)
     lv_obj_set_pos(l, M, 330);
     lv_obj_t *scan = button(root, 300, 120, T(S_SCAN), 0, on_action, "wifi_scan");
     lv_obj_set_pos(scan, M + 1500 - 300, 200);
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "can_back"))) {
+        lv_obj_t *bk = button(root, 300, 120, T(S_BACK), 0, on_action, "back");
+        lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, -28, 0);
+        if (connecting) {
+            lv_obj_set_clickable(bk, false);
+            lv_obj_set_style_opa(bk, LV_OPA_40, 0);
+        }
+    }
 
     lv_obj_t *list = box(root, M, 450, 1500, 760, C_IDLE, C_BDR, 2, 28);
     lv_obj_set_scrollable(list, true);

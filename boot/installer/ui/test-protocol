@@ -78,11 +78,13 @@ def main():
         first['account'], key(2, 357), {'tap': [2400, 470]}, key(0, 340),
         {'tap': [2400, 670]}, key(0, 340), {'tap': '继续'},
         dict(first['account'], error='password'), {'tap': '使用默认账户'},
+        dict(wifi, networks=[], error=None), {'tap': '返回'},
         dict(wifi, error=None), {'tap': '刷新'}, {'tap': 'Home-5G'},
         # a, shift, S, shift, s, backspace, d; in the proxy 1, symbols, :, 2; back in the password, backspace
         key(2, 357), key(3, 412), key(2, 692), key(3, 412), key(2, 692), key(3, 2980), key(2, 1026),
         PROXY, key(0, 340), key(4, 442), key(2, 3050), key(0, 641), {'tap': '显示'}, PASSWORD, key(3, 3050),
-        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), wifi, dict(wifi, error='dhcp'),
+        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), {'tap': '返回'},
+        wifi, {'tap': '返回'}, dict(wifi, error='dhcp'),
         dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='proxy'), dict(wifi, networks=[]),
         *reserved, first['confirm'], {'tap': '返回'}, {'press': '按住 2 秒开始'}, {'wait': 1000}, {'release': 1},
         {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
@@ -123,14 +125,18 @@ def main():
           for android, linux in ((16, 221), (120, 99), (120, 274))), {'action': 'back'},
         {'action': 'layout', 'id': 'android-macos', 'region': 'zh_CN'}, {'action': 'layout', 'id': 'macos', 'region': 'zh_CN'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
-        {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
-        {'action': 'back'}, {'action': 'confirm'}, {'action': 'change_network'},
+        {'action': 'back'}, {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
+        {'action': 'back'}, {'action': 'back'}, {'action': 'confirm'}, {'action': 'change_network'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
         {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},
     ]
     if run.returncode or got != want:
         sys.exit(f'exit {run.returncode}\n{run.stderr}\ngot  {got}\nwant {want}')
+    check = subprocess.run(command, input=json.dumps(dict(wifi, can_back=False)) + '\n{"tap":"返回"}\n',
+                           text=True, capture_output=True)
+    if check.returncode != 3:
+        sys.exit(f'Back during a download: exit {check.returncode}\n{check.stderr}')
     for label in ('重试', '关机', '重启'):   # nothing there may end what the computer does
         check = subprocess.run(command, input=f'{json.dumps(host_busy)}\n{json.dumps({"tap": label})}\n', text=True,
                                capture_output=True)

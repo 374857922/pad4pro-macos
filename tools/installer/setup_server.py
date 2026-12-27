@@ -191,6 +191,9 @@ class Server(tablet.Events):
     # Messages.
 
     def send(self, message, remember=True):
+        if message['screen'] == 'wifi':
+            # Even a page replayed from history must not lead back to the pre-install layout after partitioning.
+            message['can_back'] = self.worker is None
         with self.lock:
             self.send_line(json.dumps(message, separators=(',', ':')))
         if remember and message['screen'] not in ('progress', 'error'):
