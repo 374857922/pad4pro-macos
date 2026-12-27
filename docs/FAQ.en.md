@@ -119,7 +119,7 @@ Known limitations:
 - When you connect from the tablet to another Mac with Screen Sharing, choose Standard: High Performance uses 4:4:4 video, this chip decodes 4:2:0 only, and the picture stays black.
 - Without Ubuntu, you can change the default system under “Install and update” but cannot change the countdown. See [Boot menu](INSTALL.en.md#boot-menu).
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
-- Bun is incompatible with 4 KB memory pages: SM8750 hardware supports only 4 KB pages (versus 16 KB on Apple silicon Macs), so Bun-based applications (such as `omp`) do not run properly; because x86 apps are not supported, the x86_64 build of Bun also fails with `Bad CPU type in executable`.
+- On earlier DP builds with 4 KiB user pages, ARM64 Bun 1.5 could crash during JIT startup. Later development builds use 16 KiB virtual memory pages for 64-bit processes while the kernel keeps 4 KiB pages. Bun and `omp` still need on-device verification. The x86_64 build returned `Bad CPU type in executable` on this tablet.
 
 ## Do AirDrop and Handoff work while signed in to an Apple Account
 
