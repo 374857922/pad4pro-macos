@@ -413,8 +413,9 @@ class FakeSerial:
 
 class FakeSystem:
     """system_disk.SystemUpdate over a tablet whose macos partition holds the bundle's system (CHANGED: another one; REFUSAL:
-    a layout the update refuses)."""
+    a layout the update refuses; MISSING: volumes its iBoot system container lacks)."""
     changed = False
+    missing = ()
     refusal = None
     written = 'f' * 64   # the SHA-256 of the blocks the system images write before their commit
     readback = written   # and of what the macos partition reads back there
@@ -432,6 +433,9 @@ class FakeSystem:
 
     def differs(self):
         return self.installed != self.new
+
+    def isc_missing(self):
+        return list(FakeSystem.missing)
 
     def replace(self):
         plan = dict(installed=self.installed, new=self.new, xid=(7, 8), metadata_blocks=2, data_blocks=3, freed_blocks=5,
@@ -744,7 +748,7 @@ class Acceptance(unittest.TestCase):
         system_patch = patch.object(main.Installer, 'installed_system', lambda installer: FakeSystem(installer))
         system_patch.start()
         self.addCleanup(system_patch.stop)
-        FakeSystem.changed, FakeSystem.refusal, FakeSystem.readback = False, None, FakeSystem.written
+        FakeSystem.changed, FakeSystem.refusal, FakeSystem.readback, FakeSystem.missing = False, None, FakeSystem.written, ()
 
     def make_bundle(self, layout='macos', directory=None, **sizes):
         bundle = Path(directory) if directory else (self.root / f'bundle-{layout}')
@@ -2777,7 +2781,7 @@ class Acceptance(unittest.TestCase):
                         self.assertFalse(self.writes(app))
                         continue
                     self.run_app(app)
-                    self.assertEqual(app.channel.commands.count(COMPLETE_ISC), int(apply))
+                    self.assertEqual(app.channel.commands.count(COMPLETE_ISC), 0)
                     for role, name in main.SCAN_FILES.items():
                         self.assertEqual(app.channel.files.get(f'/run/esp/{main.SCAN}/{name}'),
                                          app.file(role).read_bytes() if apply else None)
@@ -2794,15 +2798,23 @@ class Acceptance(unittest.TestCase):
                     self.assertNotIn('/run/esp/EFI/DARWIN/BOOT.PREV.BIN', app.channel.files)
                     self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
 
-    def test_an_installer_image_without_the_tool_is_refused_before_any_write(self):
-        FakeSystem.changed = not self.update_only
-        app = self.app(action='update', apply=True)
-        del app.channel.files[main.isc_volumes.TOOL]
-        with self.assertRaisesRegex(ValueError, 'installer environment has no'):
-            self.run_app(app)
-        self.assertFalse(self.writes(app))
+    def test_missing_volumes_are_added_by_the_installer_environments_tool(self):
+        for missing, tool in ((['iSCPreboot'], True), (['iSCPreboot'], False), ((), False)):
+            with self.subTest(missing=missing, tool=tool):
+                FakeSystem.changed, FakeSystem.missing = not self.update_only, missing
+                app = self.app(action='update', apply=True)
+                if not tool:
+                    del app.channel.files[main.isc_volumes.TOOL]
+                if missing and not tool:
+                    with self.assertRaisesRegex(ValueError, 'has no .* lacks iSCPreboot'):
+                        self.run_app(app)
+                    self.assertFalse(self.writes(app))
+                    continue
+                self.run_app(app)
+                self.assertEqual(app.channel.commands.count(COMPLETE_ISC), len(missing))
 
     def test_a_failure_to_add_volumes_leaves_boot_a_as_it_was(self):
+        FakeSystem.missing = ['iSCPreboot']
         app = self.app(action='update', apply=True)
         app.keeps_boot = lambda copy: False
         before, run = app.channel.live['boot_a'], app.channel.run

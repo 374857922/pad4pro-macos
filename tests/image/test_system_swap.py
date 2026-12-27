@@ -262,6 +262,7 @@ class Replace(unittest.TestCase):
         roles = {tools.ROLES[letter] for letter in system_disk.ISC_VOLUMES.values()}
         self.assertEqual({volume['role'] for volume in self.new['isc']['volumes']}, roles)
         self.assertEqual({volume['role'] for volume in self.record['isc']['volumes']}, roles - {tools.ROLES['B']})
+        self.assertEqual(self.partition.system().isc_missing(), ['iSCPreboot'])
         volumes = lambda: system_disk.volumes_of(tools.Transaction(self.partition.system().store.window(system_disk.MIB // PAGE)), tools)   # noqa: E731
         before = volumes()
         writes = self.partition.system().complete_isc(self.mkapfs, UUIDS)
@@ -272,6 +273,7 @@ class Replace(unittest.TestCase):
                              else {**before, len(before): (tools.ROLES['B'], UUIDS['iSCPreboot'])})
             self.check(0)
         self.assertIsNone(self.partition.system().complete_isc(self.mkapfs, UUIDS))
+        self.assertEqual(self.partition.system().isc_missing(), [])
         self.check()
 
     def add_volumes(self):

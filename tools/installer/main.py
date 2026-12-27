@@ -1115,14 +1115,15 @@ class Installer:
         """Upgrade ESP components in place, replace the System and Preboot volumes when the bundle's system is another (the
         Data volume stays), and re-hook Stage 0 / UEFI in boot_a after trial boot if needed."""
         self.check_memory()
-        need(self.channel.run(f'if [ -f {isc_volumes.TOOL} ]; then echo present; fi') == 'present',
-             f'The installer environment has no {isc_volumes.TOOL}: an installer.img goes with the tools/install of its own version; '
-             'nothing was written')
         installed = self.installed_version()
         systems = LAYOUT_SYSTEMS[self.manifest['layout']]
         need((self.existing == 'linux-macos') == ('linux' in systems), 'Linux presence differs from bundle layout')
         need(self.table.part(MACOS_NAME).size == self.manifest['store_bytes'], 'macos partition size differs from bundle')
         system = self.installed_system()
+        isc_missing = system.isc_missing()
+        need(not isc_missing or self.channel.run(f'if [ -f {isc_volumes.TOOL} ]; then echo present; fi') == 'present',
+             f'The installer environment has no {isc_volumes.TOOL}, and the iBoot system container lacks {", ".join(isc_missing)}: '
+             'an installer.img goes with the tools/install of its own version; nothing was written')
         esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
         code = (self.name_staged(system, esp_device) or installed).get('root_code_sha256')
         replace = self.args.reinstall_system or system.differs() or code != self.manifest['root_code_sha256']
@@ -1174,7 +1175,8 @@ class Installer:
         for _, rel, prev_rel in managed:
             keep = f'mv /run/esp/{rel} /run/esp/{prev_rel} && sync; ' if prev_rel else ''
             self.preview(f'when /run/esp/{rel} changes: {keep}mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
-        self.preview('add to the iBoot system container on the macos partition the volumes it lacks, if any')
+        if isc_missing:
+            self.preview(f'add to the iBoot system container on the macos partition the volumes it lacks: {", ".join(isc_missing)}')
         self.preview('when this bundle changes boot_a: re-hook boot_a, park installer.img (with the boot '
                      'version properties of the re-hooked image) in boot_a, '
                      f'trial-boot with "{TRIAL_BOOT_ARGS}", verify the boot guard counters clear, '
@@ -1257,7 +1259,8 @@ class Installer:
 
         # The tool reads the store anew, as the system written above marked its pages there. Before boot_a: a failure here must not
         # come between writing boot_a and marking it.
-        print(self.channel.run(f'python3 {isc_volumes.TOOL}'), flush=True)
+        if isc_missing:
+            print(self.channel.run(f'python3 {isc_volumes.TOOL}'), flush=True)
 
         if boot_target is not None:
             # The saved VERSION names the system the saved BOOT.BIN is for.

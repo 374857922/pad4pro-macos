@@ -330,6 +330,9 @@ class FakeSystem:
     def differs(self):
         return self.new is not None and self.new != self.installed
 
+    def isc_missing(self):
+        return ()
+
     def free_runs(self):
         return [(1000 * i, size * main.GIB // BLOCK) for i, size in enumerate(self.tablet.free, 1)]
 
@@ -968,7 +971,7 @@ class TabletFlows(unittest.TestCase):
         t.events.clear()
         app = self.installer(t, 'update')
         self.run_installer(app)
-        self.assertEqual([e for e in t.events if e[0] == 'isc'], [('isc',)])
+        self.assertEqual([e for e in t.events if e[0] == 'isc'], [])   # no volume is missing
         files = self.esp_files(t)
         self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
         self.assertEqual(files['EFI/DARWIN/BOOT.PREV.BIN'], b'payload test-new')
