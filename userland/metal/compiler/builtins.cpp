@@ -546,12 +546,11 @@ Value interpolate(const Call &c) {
 }
 
 // A tile that the threads of a simdgroup copy together, each its share at once, so that an event says no more than that there is a copy to
-// wait for. What the source's tile does not have is zero or, clamped, the nearest it has.
+// wait for. It comes from an offset in the source's tile, and what that does not have is zero or, clamped, the nearest it has.
 Value copyTile(const Call &c) {
     auto *b = c.b();
-    enum { Size, Alignment, Target, TargetRow, TargetStep, TargetTile, Source, SourceRow, SourceStep, SourceTile, Origin, Clamped };
-    auto *origin = dyn_cast<llvm::Constant>(c.operand(Origin));
-    if (c.immediate(TargetStep) != 1 || c.immediate(SourceStep) != 1 || !origin || !origin->isNullValue()) c.refuse("copies whole tiles only");
+    enum { Size, Alignment, Target, TargetRow, TargetStep, TargetTile, Source, SourceRow, SourceStep, SourceTile, Offset, Clamped };
+    if (c.immediate(TargetStep) != 1 || c.immediate(SourceStep) != 1) c.refuse("copies elements beside each other only");
     const unsigned size = c.immediate(Size), piece = std::min<unsigned>(size & -size, std::min<unsigned>(c.immediate(Alignment), 4));
     auto *element = llvm::ArrayType::get(llvm::IntegerType::get(c.call.getContext(), 8 * piece), size / piece);
     auto word = [&](unsigned i) { return nir_u2u32(b, c.def(i)); };
@@ -567,7 +566,8 @@ Value copyTile(const Call &c) {
     c.t.repeat(nir_udiv(b, nir_iadd(b, left, nir_iadd_imm(b, threads, -1)), threads), [&](nir_def *n) {
         n = nir_iadd(b, nir_imul(b, n, threads), rank);
         nir_def *place = nir_vec2(b, nir_umod(b, n, width), nir_udiv(b, n, width));
-        nir_def *from = c.immediate(Clamped) ? nir_umin(b, place, nir_iadd_imm(b, held, -1)) : place;
+        nir_def *from = nir_iadd(b, place, word(Offset));
+        if (c.immediate(Clamped)) from = nir_umin(b, nir_imax_imm(b, from, 0), nir_iadd_imm(b, held, -1));
         Value x = c.t.choose(nir_ball(b, nir_ult(b, from, held)), element, [&] { return c.t.load(at(Source, from), element, 0); }, c.t.zero(element));
         c.t.store(at(Target, place), element, x, 0);
     });

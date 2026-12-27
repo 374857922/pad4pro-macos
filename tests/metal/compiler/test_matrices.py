@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """The matrices that a simdgroup of 32 threads holds together, against plain ones worked out here."""
+import itertools
 import random
 import struct
 import unittest
@@ -75,13 +76,16 @@ def places(size, lane):
 
 class Tiles(unittest.TestCase):
     def test_a_simdgroup_copies_a_tile_together(self):
-        """Seven by five elements out of four by six: those that the source lacks are zero, or the nearest."""
+        """Seven by five elements out of four by six, from an offset: those that the source lacks are zero, or the nearest."""
         given = list(range(1, 61))
         copy = '@air.simdgroup_async_copy_2d.p3i8.p1i8'
-        for clamped in (0, 1):
-            with self.subTest(clamped=clamped):
+        for clamped, (left, top) in itertools.product((0, 1), ((0, 0), (2, 3), (-2, -1))):
+            with self.subTest(clamped=clamped, left=left, top=top):
                 text = air.kernel(f'''%event = alloca ptr
-%e = call ptr {copy}(i64 4, i64 4, ptr addrspace(3) @tile, i64 8, i64 1, <2 x i64> <i64 7, i64 5>, ptr addrspace(1) %b0, i64 9, i64 1, <2 x i64> <i64 4, i64 6>, <2 x i64> zeroinitializer, i32 {clamped})
+%at = getelementptr i32, ptr addrspace(1) %b0, i64 60
+%narrow = load <2 x i32>, ptr addrspace(1) %at
+%offset = sext <2 x i32> %narrow to <2 x i64>
+%e = call ptr {copy}(i64 4, i64 4, ptr addrspace(3) @tile, i64 8, i64 1, <2 x i64> <i64 7, i64 5>, ptr addrspace(1) %b0, i64 9, i64 1, <2 x i64> <i64 4, i64 6>, <2 x i64> %offset, i32 {clamped})
 store ptr %e, ptr %event
 call void @air.wait_simdgroup_events(i32 1, ptr %event)
 %m0 = getelementptr i32, ptr addrspace(3) @tile, i32 %lane
@@ -97,10 +101,11 @@ declare void @air.wait_simdgroup_events(i32, ptr)
 ''', extra=[('i32 %lane', '!"air.thread_index_in_simdgroup"')])
                 nir, header = lab.compile(air.assemble(text), lab.COMPUTE)
                 self.assertEqual(32, header.threadExecutionWidth)
-                source, out = lab.Buffer(struct.pack('<60i', *given)), lab.Buffer(bytes(256))
+                source, out = lab.Buffer(struct.pack('<62i', *given, left, top)), lab.Buffer(bytes(256))
                 lab.dispatch(nir, header, lab.record(header, lab.Heap(), {0: source.address, 1: out.address}), (1, 1, 1), (32, 1, 1), simdgroup=32)
                 got = struct.unpack('<64i', out.bytes())
-                self.assertEqual([[given[9 * min(y, 5) + min(x, 3)] if clamped or x < 4 else 0 for x in range(7)] for y in range(5)],
+                there = lambda x, y: given[9 * max(0, min(y, 5)) + max(0, min(x, 3))] if clamped or (0 <= x < 4 and 0 <= y < 6) else 0
+                self.assertEqual([[there(x + left, y + top) for x in range(7)] for y in range(5)],
                                  [list(got[8 * y:8 * y + 7]) for y in range(5)])
 
 
