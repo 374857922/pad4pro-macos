@@ -18,12 +18,17 @@ enum class Step : uint8_t {
     Count
 };
 
-// The rows of a surface that hold colours of an extended range as codes, and a texture of the colours themselves to draw to in their place:
-// blending codes would blend the 384 that black is, too.
+// The rows of a surface that hold colours as codes, and a texture of the colours themselves to draw to in their place: blending the codes of
+// an extended range would blend the 384 that black is, too, and no attachment lies in two planes.
 struct CodedRows {
-    uint64_t colors, alpha;                            // addresses of the first texels; alpha is a byte each in a plane of its own, or none
-    uint32_t bytesPerRow, alphaBytesPerRow;
-    uint32_t words;                                    // blue, green, red and alpha in the high bits of 16 each, not packed in 32
+    enum class Layout : uint32_t {
+        Packed,                                        // red, green and blue in 10 bits each; alpha is a byte in the second plane, if there is one
+        Words,                                         // blue, green, red and alpha in the high bits of 16 each
+        Planes,                                        // green in a byte, blue and red in two of the second plane; no extended range
+    };
+    uint64_t first, second;                            // addresses of the planes' first texels, or none
+    uint32_t firstBytesPerRow, secondBytesPerRow;
+    Layout layout;
     uint32_t srgb;                                     // the codes are of colours encoded with sRGB's curve, see shader::TextureCodes
     uint32_t texture;                                  // its slot, with one level to write
 };

@@ -90,6 +90,12 @@ SurfacePixels pixelsOf(IOSurfaceRef surface, NSUInteger plane) {
     });
 }
 
+adreno::CodedRows::Layout layoutOf(const format::Coded &coded) {
+    using Layout = adreno::CodedRows::Layout;
+    if (coded.codes == format::Codes::Extended) return Layout::Packed;
+    return coded.codes == format::Codes::ExtendedWords ? Layout::Words : Layout::Planes;
+}
+
 // Compressed, the pixels lie in the GPU's order of channels and not the surface's, so only the surface's own format shows them right.
 bool isOwnFormat(VkFormat format, IOSurfaceRef surface) {
     switch (IOSurfaceGetPixelFormat(surface)) {
@@ -390,7 +396,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const format::Coded *coded = format::coded(shape.pixelFormat);
     const format::Info &info = format::info(shape.pixelFormat);
     const VkFormat format = coded ? coded->format : info.format;
-    const bool drawn = format != info.format && (shape.usage & written);              // as colours, see showColorsOf:alpha:
+    const bool drawn = format != info.format && (shape.usage & written);              // as colours, see showColorsOf:second:
     const NSUInteger texelBytes = coded ? coded->texelBytes : info.blockBytes, texelsPerBlock = coded ? 1 : info.blockWidth;
     const bool flat = shape.type == MTLTextureType2D || (shape.type == MTLTextureType2DArray && shape.layers == 1);
     const NSUInteger rowBytes = (shape.width + texelsPerBlock - 1) / texelsPerBlock * texelBytes;
@@ -398,11 +404,13 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     const bool fits = compressed ? shape.width == IOSurfaceGetWidthOfPlane(ref, plane) && shape.height == IOSurfaceGetHeightOfPlane(ref, plane) &&
                                        isOwnFormat(format, ref)
                                  : pixels.bytesPerRow >= rowBytes && room >= pixels.bytesPerRow * (shape.height - 1) + rowBytes;
-    const bool hasAlpha = drawn && coded->second != MTLPixelFormatInvalid && plane + 1 < planes;
-    const SurfacePixels alpha = hasAlpha ? pixelsOf(ref, plane + 1) : SurfacePixels{};
-    const bool alphaFits = !hasAlpha || (alpha.bytesPerRow >= shape.width &&
-                                         bytesBehind(alpha.offset, ref) >= alpha.bytesPerRow * (shape.height - 1) + shape.width);
-    if (format == VK_FORMAT_UNDEFINED || !texelBytes || !flat || shape.levels != 1 || shape.samples != 1 || !fits || !alphaFits ||
+    const bool drawnApart = drawn && coded->second != MTLPixelFormatInvalid && plane + 1 < planes;
+    const SurfacePixels second = drawnApart ? pixelsOf(ref, plane + 1) : SurfacePixels{};
+    const NSUInteger secondRowBytes = drawnApart ? shape.width * format::info(coded->second).blockBytes : 0;
+    const bool secondFits = drawnApart ? second.bytesPerRow >= secondRowBytes &&
+                                             bytesBehind(second.offset, ref) >= second.bytesPerRow * (shape.height - 1) + secondRowBytes
+                                       : !drawn || layoutOf(*coded) != adreno::CodedRows::Layout::Planes;
+    if (format == VK_FORMAT_UNDEFINED || !texelBytes || !flat || shape.levels != 1 || shape.samples != 1 || !fits || !secondFits ||
         (drawn && (info.format == VK_FORMAT_UNDEFINED || compressed))) {
         const uint32_t code = CFSwapInt32HostToBig(IOSurfaceGetPixelFormat(ref));
         logRefusal([NSString stringWithFormat:@"texture over a surface: pixel format %lu, type %lu, usage %#lx, %lux%lu on plane %lu of %zu of "
@@ -421,7 +429,7 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _bufferOffset = pixels.offset;
     _compressed = compressed;
     if (char *contents = static_cast<char *>(surface->_allocation.contents); contents && !compressed) _rows = contents + pixels.offset;
-    if (drawn) return [self showColorsOf:*coded alpha:alpha] ? self : nil;
+    if (drawn) return [self showColorsOf:*coded second:second] ? self : nil;
     if (coded) {
         _codes = std::make_unique<shader::TextureCodes>(format::decoding(*coded, matrixOf(ref), isFullRange(ref)));
         if (coded->second != MTLPixelFormatInvalid && plane + 1 < planes) {
@@ -440,8 +448,8 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     return shown ? self : nil;
 }
 
-// Codes do not blend, and those of alpha may lie in a plane of their own: what is drawn to is a copy of the colours, converted both ways.
-- (bool)showColorsOf:(const format::Coded &)coded alpha:(const SurfacePixels &)alpha __attribute__((objc_direct)) {
+// Codes do not blend, and some lie in a plane of their own: what is drawn to is a copy of the colours, converted both ways.
+- (bool)showColorsOf:(const format::Coded &)coded second:(const SurfacePixels &)second __attribute__((objc_direct)) {
     adreno::Device *gpu = _device->_gpu;
     const MTLResourceOptions onlyWritten = MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;
     _codedRows = [[AdrenoBuffer alloc] initWithDevice:_device length:sizeof(adreno::CodedRows) options:onlyWritten];
@@ -449,11 +457,11 @@ TextureShape shapeOf(MTLTextureDescriptor *descriptor) {
     _conversionSlot = adreno::reserveTexture(gpu, 1);
     if (!_codedRows || !_source || !_conversionSlot) return false;
     const adreno::CodedRows rows = {
-        .colors = _source->_address + _bufferOffset,
-        .alpha = alpha.bytesPerRow ? _source->_address + alpha.offset : 0,
-        .bytesPerRow = uint32_t(_bytesPerRow),
-        .alphaBytesPerRow = uint32_t(alpha.bytesPerRow),
-        .words = coded.codes == format::Codes::ExtendedWords,
+        .first = _source->_address + _bufferOffset,
+        .second = second.bytesPerRow ? _source->_address + second.offset : 0,
+        .firstBytesPerRow = uint32_t(_bytesPerRow),
+        .secondBytesPerRow = uint32_t(second.bytesPerRow),
+        .layout = layoutOf(coded),
         .srgb = coded.srgb,
         .texture = _conversionSlot,
     };

@@ -37,6 +37,7 @@ nir_def *fromLinear(nir_builder *b, nir_def *x) {
 constexpr double black = 384, range = 510;
 
 struct Rows {
+    using Coded = adreno::CodedRows;
     nir_builder *b;
     nir_def *record, *at;                              // a texel
 
@@ -50,34 +51,45 @@ struct Rows {
         return nir_iadd(b, address(base), nir_u2u64(b, offset));
     }
     nir_def *texel(uint32_t base, uint32_t bytesPerRow, unsigned bytes) const { return texel(base, bytesPerRow, nir_imm_int(b, bytes)); }
-    nir_def *packed() const { return texel(offsetof(adreno::CodedRows, colors), offsetof(adreno::CodedRows, bytesPerRow), 4); }
-    nir_def *words() const { return texel(offsetof(adreno::CodedRows, colors), offsetof(adreno::CodedRows, bytesPerRow), 8); }
-    nir_def *alpha() const { return texel(offsetof(adreno::CodedRows, alpha), offsetof(adreno::CodedRows, alphaBytesPerRow), 1); }
-    nir_def *hasAlpha() const { return nir_ine_imm(b, address(offsetof(adreno::CodedRows, alpha)), 0); }
-    nir_def *hasWords() const { return nir_ine_imm(b, word(offsetof(adreno::CodedRows, words)), 0); }
-    nir_def *isCurved() const { return nir_ine_imm(b, word(offsetof(adreno::CodedRows, srgb)), 0); }
-    nir_def *slot() const { return word(offsetof(adreno::CodedRows, texture)); }
+    nir_def *first(unsigned bytes) const { return texel(offsetof(Coded, first), offsetof(Coded, firstBytesPerRow), bytes); }
+    nir_def *second(unsigned bytes) const { return texel(offsetof(Coded, second), offsetof(Coded, secondBytesPerRow), bytes); }
+    nir_def *hasSecond() const { return nir_ine_imm(b, address(offsetof(Coded, second)), 0); }
+    nir_def *are(Coded::Layout layout) const { return nir_ieq_imm(b, word(offsetof(Coded, layout)), uint32_t(layout)); }
+    nir_def *isCurved() const { return nir_ine_imm(b, word(offsetof(Coded, srgb)), 0); }
+    nir_def *slot() const { return word(offsetof(Coded, texture)); }
+
+    nir_def *loadByte(nir_def *from) const { return nir_fmul_imm(b, nir_u2f32(b, nir_load_global(b, 1, 8, from, .align_mul = 1)), 1 / 255.0); }
+    void storeByte(nir_def *value, nir_def *to) const {
+        nir_def *byte = nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, nir_fsat(b, value), 255)));
+        nir_store_global(b, nir_u2u8(b, byte), to, .align_mul = 1);
+    }
 };
 
 void decode(const Rows &rows) {
     nir_builder *b = rows.b;
-    nir_push_if(b, rows.hasWords());
-    nir_def *w = nir_unpack_64_4x16(b, nir_pack_64_2x32(b, nir_load_global(b, 2, 32, rows.words(), .align_mul = 8)));
+    nir_def *opaque = nir_imm_float(b, 1);
+    nir_push_if(b, rows.are(Rows::Coded::Layout::Words));
+    nir_def *w = nir_unpack_64_4x16(b, nir_pack_64_2x32(b, nir_load_global(b, 2, 32, rows.first(8), .align_mul = 8)));
     nir_def *wide = nir_fmul_imm(b, nir_u2f32(b, w), 1 / 64.0);
     wide = nir_vec4(b, nir_channel(b, wide, 2), nir_channel(b, wide, 1), nir_channel(b, wide, 0), nir_channel(b, wide, 3));
     wide = nir_fmul_imm(b, nir_fadd_imm(b, wide, -black), 1 / range);
     nir_push_else(b, nullptr);
-    nir_def *p = nir_load_global(b, 1, 32, rows.packed(), .align_mul = 4);
+    nir_push_if(b, rows.are(Rows::Coded::Layout::Planes));
+    nir_def *others = rows.second(2);
+    nir_def *apart = nir_vec4(b, rows.loadByte(nir_iadd_imm(b, others, 1)), rows.loadByte(rows.first(1)), rows.loadByte(others), opaque);
+    nir_push_else(b, nullptr);
+    nir_def *p = nir_load_global(b, 1, 32, rows.first(4), .align_mul = 4);
     nir_def *codes = nir_iand_imm(b, nir_vec3(b, nir_ushr_imm(b, p, 20), nir_ushr_imm(b, p, 10), p), 1023);
     nir_def *narrow = nir_fmul_imm(b, nir_fadd_imm(b, nir_u2f32(b, codes), -black), 1 / range);
-    nir_def *opaque = nir_imm_float(b, 1);
-    nir_push_if(b, rows.hasAlpha());
-    nir_def *stored = nir_fmul_imm(b, nir_u2f32(b, nir_load_global(b, 1, 8, rows.alpha(), .align_mul = 1)), 1 / 255.0);
+    nir_push_if(b, rows.hasSecond());
+    nir_def *stored = rows.loadByte(rows.second(1));
     nir_pop_if(b, nullptr);
     nir_def *alpha = nir_if_phi(b, stored, opaque);
     narrow = nir_vec4(b, nir_channel(b, narrow, 0), nir_channel(b, narrow, 1), nir_channel(b, narrow, 2), alpha);
     nir_pop_if(b, nullptr);
-    nir_def *texel = nir_if_phi(b, wide, narrow);
+    nir_def *planes = nir_if_phi(b, apart, narrow);
+    nir_pop_if(b, nullptr);
+    nir_def *texel = nir_if_phi(b, wide, planes);
 
     nir_def *rgb = nir_trim_vector(b, texel, 3);
     rgb = nir_bcsel(b, rows.isCurved(), mirrored(b, rgb, toLinear), rgb);
@@ -109,20 +121,26 @@ void encode(const Rows &rows) {
     nir_def *stored = fetch(b, rows.slot(), rows.at, nullptr, nir_type_float32);
     nir_def *rgb = nir_trim_vector(b, stored, 3), *alpha = nir_channel(b, stored, 3);
     rgb = nir_bcsel(b, rows.isCurved(), mirrored(b, rgb, fromLinear), rgb);
+    nir_push_if(b, rows.are(Rows::Coded::Layout::Planes));
+    nir_def *others = rows.second(2);
+    rows.storeByte(nir_channel(b, rgb, 1), rows.first(1));
+    rows.storeByte(nir_channel(b, rgb, 2), others);
+    rows.storeByte(nir_channel(b, rgb, 0), nir_iadd_imm(b, others, 1));
+    nir_push_else(b, nullptr);
     nir_def *texel = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1), nir_channel(b, rgb, 2), alpha);
     texel = nir_fadd_imm(b, nir_fmul_imm(b, texel, range), black);
     nir_def *codes = nir_f2u32(b, nir_fround_even(b, nir_fmin_imm(b, nir_fmax_imm(b, texel, 0), 1023)));
     nir_def *red = nir_channel(b, codes, 0), *green = nir_channel(b, codes, 1), *blue = nir_channel(b, codes, 2);
-    nir_push_if(b, rows.hasWords());
+    nir_push_if(b, rows.are(Rows::Coded::Layout::Words));
     nir_def *low = nir_ior(b, nir_ishl_imm(b, blue, 6), nir_ishl_imm(b, green, 22));
     nir_def *high = nir_ior(b, nir_ishl_imm(b, red, 6), nir_ishl_imm(b, nir_channel(b, codes, 3), 22));
-    nir_store_global(b, nir_vec2(b, low, high), rows.words(), .align_mul = 8);
+    nir_store_global(b, nir_vec2(b, low, high), rows.first(8), .align_mul = 8);
     nir_push_else(b, nullptr);
     nir_def *packed = nir_ior(b, nir_ior(b, blue, nir_ishl_imm(b, green, 10)), nir_ior_imm(b, nir_ishl_imm(b, red, 20), 3u << 30));
-    nir_store_global(b, packed, rows.packed(), .align_mul = 4);
-    nir_push_if(b, rows.hasAlpha());
-    nir_def *byte = nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, nir_fsat(b, alpha), 255)));
-    nir_store_global(b, nir_u2u8(b, byte), rows.alpha(), .align_mul = 1);
+    nir_store_global(b, packed, rows.first(4), .align_mul = 4);
+    nir_push_if(b, rows.hasSecond());
+    rows.storeByte(alpha, rows.second(1));
+    nir_pop_if(b, nullptr);
     nir_pop_if(b, nullptr);
     nir_pop_if(b, nullptr);
 }

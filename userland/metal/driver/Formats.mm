@@ -70,6 +70,9 @@ constexpr Entry entries[] = {
     texel(MTLPixelFormatBGRA10_XR_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(RGB10A8_2P_XR10, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(RGB10A8_2P_XR10_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
+    // RenderBox draws to these for an opaque layer. The second has the curve that the first lacks: QuartzCore reads both as the first.
+    texel(RGB8_444_2P, VK_FORMAT_R8G8B8A8_UNORM, 0),
+    texel(YCBCR8_444_2P_sRGB, VK_FORMAT_R16G16B16A16_SFLOAT, 0),
     texel(MTLPixelFormatRG32Uint, VK_FORMAT_R32G32_UINT, 8, Values::Unsigned),
     texel(MTLPixelFormatRG32Sint, VK_FORMAT_R32G32_SINT, 8, Values::Signed),
     texel(MTLPixelFormatRG32Float, VK_FORMAT_R32G32_SFLOAT, 8),
