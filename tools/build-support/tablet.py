@@ -742,45 +742,49 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
     esp, out, downloads = Path(esp), _out(out), Path(downloads)
     work, output = downloads / 'work', downloads / 'build'
     _fresh(work, output)
-    tools = apfs_vm.Local(work, module, programs)
-    installed = json.loads((esp / 'EFI/DARWIN/VERSION').read_text())
-    version = (REPO / 'VERSION').read_text().strip()
-    source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
-    ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
-    kernelcache = members['KernelCache']
-    fetched = Progress(progress, 'download', update_bytes())
-    prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
-    runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
-    archive = download_member(ipsw, kernelcache, downloads, fetched, apple_mirror)
-    anchor = work / 'disk.json'
-    shutil.copyfile(esp / SCAN / 'disk.json', anchor)
-    layout_record = json.loads(anchor.read_text())
-    for name in ('root-inventory.json', 'apple.trustcache'):
-        shutil.copyfile(esp / SCAN / name, work / name)
-    bind(work / 'root-inventory.json', anchor)
-    seed = work / 'scratch-disk.img'
-    system_disk.empty_seed(seed, installed['disk_bytes'])
-    recipe = esp / SCAN / 'recipe.toml'
-    profile = runpy.run_path(str(SUPPORT / 'desktop.py'))['desktop_recipe'](output, recipe if recipe.is_file() else None,
-                                                                            desktop_dir(output))
-    project = project_image(tools, profile, work)
-    scanner = Path(programs) / 'macho-inventory'
-    inventory = trust_gate.scan(anchor, seed, work, scanner, root_inventory=work / 'root-inventory.json', project_image=project,
-                                tools=tools)
-    trust = work / 'graphics.trustcache'
-    trust.write_bytes(trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
-    base_collection(archive, output)
-    archive.unlink()
-    collection(output)
-    payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
-    roots = json.loads((work / 'root-inventory.json').read_text())['records']
-    record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes())
-    files = boot_a(output, boot, out)
-    shutil.copyfile(payload, out / 'BOOT.BIN')
-    (out / 'VERSION').write_text(json.dumps(record, sort_keys=True) + '\n')
-    files.update(payload=out / 'BOOT.BIN', version=out / 'VERSION')
-    names = dict(uni_xnu_efi='UniXNU.efi', **({'ext4_dxe': 'Ext4Dxe.efi'} if 'linux' in _layouts()[layout] else {}))
-    for role, name in names.items():
-        shutil.copyfile(output / name, out / name)
-        files[role] = out / name
-    return dict(files=files, version=record)
+    try:
+        tools = apfs_vm.Local(work, module, programs)
+        installed = json.loads((esp / 'EFI/DARWIN/VERSION').read_text())
+        version = (REPO / 'VERSION').read_text().strip()
+        source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
+        ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
+        kernelcache = members['KernelCache']
+        fetched = Progress(progress, 'download', update_bytes())
+        prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
+        runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
+        archive = download_member(ipsw, kernelcache, downloads, fetched, apple_mirror)
+        anchor = work / 'disk.json'
+        shutil.copyfile(esp / SCAN / 'disk.json', anchor)
+        layout_record = json.loads(anchor.read_text())
+        for name in ('root-inventory.json', 'apple.trustcache'):
+            shutil.copyfile(esp / SCAN / name, work / name)
+        bind(work / 'root-inventory.json', anchor)
+        seed = work / 'scratch-disk.img'
+        system_disk.empty_seed(seed, installed['disk_bytes'])
+        recipe = esp / SCAN / 'recipe.toml'
+        profile = runpy.run_path(str(SUPPORT / 'desktop.py'))['desktop_recipe'](output, recipe if recipe.is_file() else None,
+                                                                                desktop_dir(output))
+        project = project_image(tools, profile, work)
+        scanner = Path(programs) / 'macho-inventory'
+        inventory = trust_gate.scan(anchor, seed, work, scanner, root_inventory=work / 'root-inventory.json', project_image=project,
+                                    tools=tools)
+        trust = work / 'graphics.trustcache'
+        trust.write_bytes(trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
+        base_collection(archive, output)
+        archive.unlink()
+        collection(output)
+        payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
+        roots = json.loads((work / 'root-inventory.json').read_text())['records']
+        record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes())
+        files = boot_a(output, boot, out)
+        shutil.copyfile(payload, out / 'BOOT.BIN')
+        (out / 'VERSION').write_text(json.dumps(record, sort_keys=True) + '\n')
+        files.update(payload=out / 'BOOT.BIN', version=out / 'VERSION')
+        names = dict(uni_xnu_efi='UniXNU.efi', **({'ext4_dxe': 'Ext4Dxe.efi'} if 'linux' in _layouts()[layout] else {}))
+        for role, name in names.items():
+            shutil.copyfile(output / name, out / name)
+            files[role] = out / name
+        return dict(files=files, version=record)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(output, ignore_errors=True)

@@ -233,6 +233,9 @@ class Server(tablet.Events):
     def start(self):
         with contextlib.redirect_stdout(self.log):
             try:
+                if self.probe:
+                    self.probe.cleanup()
+                    self.probe = None
                 self.probe = self.make('install', **self.options)
                 self.probe.connect()
                 self.esp = self.probe.read_esp()

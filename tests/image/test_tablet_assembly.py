@@ -516,5 +516,96 @@ class GuestJobCleanup(unittest.TestCase):
             self.assertFalse(initramfs_path.exists())
 
 
+class UpdateStagingCleanup(unittest.TestCase):
+    def run_update(self, root, fail_download=False):
+        esp = root / 'esp'
+        (esp / 'EFI/DARWIN/scan').mkdir(parents=True)
+        (esp / 'EFI/DARWIN/VERSION').write_text(json.dumps(dict(disk_bytes=64 << 30)))
+        (esp / 'EFI/DARWIN/scan/disk.json').write_text(json.dumps(dict(disk='ok')))
+        (esp / 'EFI/DARWIN/scan/root-inventory.json').write_text(json.dumps(dict(records=[])))
+        (esp / 'EFI/DARWIN/scan/apple.trustcache').write_bytes(b'tc')
+        downloads, out = root / 'downloads', root / 'out'
+        downloads.mkdir()
+
+        def fake_prebuilt(_source, _sums, cache, output, _progress):
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / 'prebuilt.tar.zst').write_bytes(b'archive')
+            (output / 'UniXNU.efi').write_bytes(b'unixnu')
+
+        def fake_download_member(_ipsw, _member, directory, _progress, _mirror):
+            if fail_download:
+                (directory / 'kc.part').write_bytes(b'partial')
+                raise OSError('connection dropped')
+            archive = directory / 'kc.img'
+            archive.write_bytes(b'kc')
+            return archive
+
+        def fake_project_image(_tools, _profile, work):
+            p = work / 'project.img'
+            p.write_bytes(b'project')
+            return p
+
+        def fake_boot_files(_build, _output, _anchor, _inv, _seed, _trust, _project, _layout, work):
+            payload = work / 'BOOT.BIN'
+            payload.write_bytes(b'bootbin')
+            return payload, work / 'boot.img'
+
+        def fake_boot_a(_output, _boot, dest):
+            stage0, uefi = dest / 'stage0.bin', dest / 'uefi-esp.img'
+            stage0.write_bytes(b's0')
+            uefi.write_bytes(b'uefi')
+            return dict(stage0=stage0, uefi_esp=uefi)
+
+        def fake_run_path(path):
+            if path.endswith('wifi.py'):
+                return dict(place_firmware=lambda *_args: None)
+            if path.endswith('desktop.py'):
+                return dict(desktop_recipe=lambda *_args: {})
+            return dict(DEFAULT_RELEASE_BASE='https://example.invalid')
+
+        patches = {
+            '_build': lambda: dict(PIN=dict(desktop_collection=dict(build='26C91'))),
+            'apple_members': lambda _b: ('ipsw', dict(KernelCache=dict(compressed=1))),
+            'update_bytes': lambda: 1,
+            'prebuilt': fake_prebuilt,
+            'download_member': fake_download_member,
+            'bind': lambda *_args: None,
+            'project_image': fake_project_image,
+            'base_collection': lambda *_args: None,
+            'collection': lambda *_args: None,
+            'boot_files': fake_boot_files,
+            'boot_a': fake_boot_a,
+            '_layouts': lambda: {'macos': ['macos']},
+        }
+        with mock.patch.dict(TABLET['update'].__globals__, patches), \
+                mock.patch.object(TABLET['runpy'], 'run_path', side_effect=fake_run_path), \
+                mock.patch.object(TABLET['system_disk'], 'empty_seed', lambda p, _b: p.write_bytes(b'seed')), \
+                mock.patch.object(TABLET['trust_gate'], 'scan', lambda *_a, **_kw: dict(records=[])), \
+                mock.patch.object(TABLET['trust_gate'], 'make_trust', lambda *_a: b'trust'), \
+                mock.patch.object(TABLET['macos_release'], 'version_record', lambda *_a: dict(version='1.0.0')):
+            return TABLET['update'](esp, 'macos', downloads, out=out), downloads, out
+
+    def test_update_removes_work_and_build_on_failure_and_keeps_downloads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaises(OSError):
+                self.run_update(root, fail_download=True)
+            downloads = root / 'downloads'
+            self.assertFalse((downloads / 'work').exists())
+            self.assertFalse((downloads / 'build').exists())
+            self.assertTrue((downloads / 'prebuilt/prebuilt.tar.zst').is_file())
+            self.assertTrue((downloads / 'kc.part').is_file())
+
+    def test_update_removes_work_and_build_on_success_and_keeps_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result, downloads, out = self.run_update(root, fail_download=False)
+            self.assertFalse((downloads / 'work').exists())
+            self.assertFalse((downloads / 'build').exists())
+            self.assertEqual(result['files']['payload'], out / 'BOOT.BIN')
+            self.assertTrue((out / 'BOOT.BIN').is_file())
+            self.assertTrue((out / 'VERSION').is_file())
+
+
 if __name__ == '__main__':
     unittest.main()

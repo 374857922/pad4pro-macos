@@ -410,7 +410,7 @@ class FakeAssembly:
         self.tablet.events.append(('download', 'installer.img'))
         return destination
 
-    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None):
+    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None, out=None):
         assert model == 'opd2413', model
         assert recipe.stat().st_mode & 0o777 == 0o600
         self.recipes.append(Path(recipe).read_text())
@@ -427,7 +427,7 @@ class FakeAssembly:
         out, esp = self.outputs(layout)
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'))
 
-    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, prebuilt_source=None):
+    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, prebuilt_source=None, out=None):
         assert model == 'opd2413' and self.tablet.name(device) == MACOS_NAME
         assert place['checkpoint'] == FakeSystem.xid and place['disk'][1] == place['scratch'][1] == 24 << 30, place
         self.recipes.append(recipe and Path(recipe).read_text())
@@ -438,7 +438,7 @@ class FakeAssembly:
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'), stats={},
                     layout=json.loads((esp / main.SCAN / 'disk.json').read_text()))
 
-    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None):
+    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
         assert model == 'opd2413', model
         progress('download', 1 << 20, 1 << 20)
         inventory = json.loads((esp / main.SCAN / 'root-inventory.json').read_text())['records']
@@ -1834,6 +1834,105 @@ class Protocol(unittest.TestCase):
         self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], unmarked=True))
         for line in sent:
             self.check(line)
+
+    def test_work_cleanup_and_update_download_cache_reuse(self):
+        flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
+        TabletFlows.setUpClass()
+        self.addCleanup(TabletFlows.tearDownClass)
+        flows.setUp()
+        self.addCleanup(flows.doCleanups)
+        t, _ = flows.install('macos')
+        shell = FakeShell(t)
+        fb = RecordingFastboot(shell, CFG['disk'])
+        common = dict(shell=shell, fastboot=fb, assembly=t.assembly,
+                      board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml)
+
+        # 1) connect() failure must still remove the owned /run/erhai-installer-* work directory.
+        bad_fb = RecordingFastboot(shell, CFG['disk'])
+        bad_fb.variable = lambda name: 'b' if name == 'current-slot' else fb.variable(name)
+        failed_connect = tablet.TabletInstaller('update', **{**common, 'fastboot': bad_fb})
+        with self.assertRaises(ValueError):
+            failed_connect.run()
+        self.assertFalse(failed_connect.work.exists())
+
+        # 2) Failed same-macOS update cleans self.work, passes out under self.work, and keeps download cache.
+        seen = []
+        real_update = t.assembly.update
+
+        def fail_update(esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
+            seen.append((Path(downloads), out and Path(out)))
+            (Path(downloads) / 'prebuilt').mkdir(parents=True, exist_ok=True)
+            (Path(downloads) / 'prebuilt/archive.tar.gz').write_bytes(b'cached')
+            (Path(downloads) / 'kc.part').write_bytes(b'partial')
+            raise OSError('network dropped')
+
+        t.assembly.update = fail_update
+        first = tablet.TabletInstaller('update', **common)
+        with self.assertRaises(OSError):
+            first.run()
+        self.assertFalse(first.work.exists())
+        self.assertIsNotNone(seen[0][1])
+        self.assertEqual(seen[0][1].parent, first.work)
+        cache = seen[0][0]
+        self.assertTrue((cache / 'prebuilt/archive.tar.gz').is_file())
+        self.assertTrue((cache / 'kc.part').is_file())
+
+        # 3) Retry reuses the exact same download cache and clears both self.work and the cache on success.
+        def succeed_update(esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
+            seen.append((Path(downloads), out and Path(out)))
+            self.assertEqual(Path(downloads), cache)
+            self.assertEqual((Path(downloads) / 'prebuilt/archive.tar.gz').read_bytes(), b'cached')
+            return real_update(esp, layout, downloads, progress, model, prebuilt_source=prebuilt_source, out=out)
+
+        t.assembly.update = succeed_update
+        second = tablet.TabletInstaller('update', **common)
+        second.run()
+        self.assertFalse(second.work.exists())
+        self.assertEqual(seen[1][1].parent, second.work)
+        self.assertFalse(cache.exists())
+
+    def test_server_with_owned_work_flushes_log_and_cleans_probe(self):
+        flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
+        TabletFlows.setUpClass()
+        self.addCleanup(TabletFlows.tearDownClass)
+        flows.setUp()
+        self.addCleanup(flows.doCleanups)
+        t = flows.tablet()
+        shell = FakeShell(t)
+        sent = []
+        options = dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly,
+                       board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml)
+        server = setup.Server(sent.append, installer=tablet.TabletInstaller, net='true', release={},
+                              reboot=lambda a: None, installer_options=options, mark=lambda: None)
+        server.online = lambda: True
+        server.start()
+        first_probe_work = server.probe.work
+        self.assertTrue(first_probe_work.is_dir())
+        # Re-entering start() cleans up the replaced probe's owned work directory.
+        server.start()
+        self.assertFalse(first_probe_work.exists())
+        self.assertTrue(server.probe.work.is_dir())
+
+        for action in [dict(action='mode', value='install'), dict(action='layout', id='macos', region='en_GB'),
+                       dict(action='default_account')]:
+            server.handle(action)
+        assemble = t.assembly.assemble
+        t.assembly.assemble = mock.Mock(side_effect=RuntimeError('HTTP 404'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        error = json.loads(sent[-1])
+        self.assertEqual((error['screen'], error['log']), ('error', tablet.LOG))
+        self.assertFalse(server.installer.work.exists())
+        self.assertIn(tablet.LOG, flows.esp_files(t))
+
+        # Retry succeeds, removes owned work, and still flushes the final log to the ESP.
+        t.assembly.assemble = assemble
+        server.handle(dict(action='back'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual(json.loads(sent[-1])['screen'], 'done')
+        self.assertFalse(server.installer.work.exists())
+        self.assertIn(tablet.LOG, flows.esp_files(t))
 
     def test_resume_after_assemble_completed_when_esp_files_fail(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')

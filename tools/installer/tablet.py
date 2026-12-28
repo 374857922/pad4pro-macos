@@ -46,6 +46,7 @@ SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
 # Not the /run/esp a host's tools/install mounts through installer-server in the same session.
 ESP_MOUNT = '/run/setup-esp'
+UPDATE_DOWNLOADS = '/run/erhai/update-downloads'
 # The installer environment the boot menu entry starts, in a directory of its own (env_directory).
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
@@ -168,14 +169,30 @@ class TabletInstaller(main.Installer):
         self.resumed = False
         self.esp_checked = False
         self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
-        work = Path(work or tempfile.mkdtemp(prefix='erhai-installer-', dir='/run'))
+        serial = fastboot.variable('serialno')
+        self._own_work = work is None
+        if work is None:
+            run_dir = shell.path('/run')
+            run_dir.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(prefix='erhai-installer-', dir=run_dir))
+        else:
+            work = Path(work)
         args = argparse.Namespace(
-            serial=fastboot.variable('serialno'), fastboot='local', bundle=None, installer_image=None, port=None,
+            serial=serial, fastboot='local', bundle=None, installer_image=None, port=None,
             layout=layout, action=mode, work=work, erase_android=True, execute=True, android_backup=None, backup=None,
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
             android_gib=(sizes or {}).get('android'), linux_gib=(sizes or {}).get('linux'))
-        super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
-        self.work.mkdir(parents=True, exist_ok=True)
+        try:
+            super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
+            self.work.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            if self._own_work:
+                shutil.rmtree(work, ignore_errors=True)
+            raise
+
+    def cleanup(self):
+        if self._own_work:
+            shutil.rmtree(self.work, ignore_errors=True)
 
     # The local backend in place of the host's link and bundle.
 
@@ -393,23 +410,27 @@ class TabletInstaller(main.Installer):
 
     # Files on the ESP.
 
-    def put(self, root, rel, source):
-        """Copy SOURCE to REL on the mounted ESP beside the target, then rename it over the target, and read it back."""
+    def _stage_put(self, root, rel, write_to, digest):
+        """Write to REL on the mounted ESP beside the target, rename it over the target, and verify its SHA-256."""
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         staged = target.with_name(target.name + '.NEW')
-        with Path(source).open('rb') as src, staged.open('wb') as dst:
-            shutil.copyfileobj(src, dst, 4 << 20)
+        with staged.open('wb') as dst:
+            write_to(dst)
             dst.flush()
             os.fsync(dst.fileno())
         staged.replace(target)
-        need(main.digest(target) == main.digest(source), f'{rel} reads back differently')
+        need(main.digest(target) == digest, f'{rel} reads back differently')
+
+    def put(self, root, rel, source):
+        """Copy SOURCE to REL on the mounted ESP beside the target, then rename it over the target, and read it back."""
+        def copy_to(dst):
+            with Path(source).open('rb') as src:
+                shutil.copyfileobj(src, dst, 4 << 20)
+        self._stage_put(root, rel, copy_to, main.digest(source))
 
     def put_bytes(self, root, rel, data):
-        source = self.work / 'staged'
-        source.write_bytes(data)
-        self.put(root, rel, source)
-        source.unlink()
+        self._stage_put(root, rel, lambda dst: dst.write(data), hashlib.sha256(data).hexdigest())
 
     def save_state(self):
         if self.state.get('esp'):
@@ -729,8 +750,8 @@ class TabletInstaller(main.Installer):
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
-                downloads=self.downloads(), progress=self.transferred, model=self.model['name'],
-                prebuilt_source=assets())
+                downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
+                model=self.model['name'], prebuilt_source=assets())
         finally:
             recipe_path.unlink(missing_ok=True)
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
@@ -877,6 +898,7 @@ class TabletInstaller(main.Installer):
             if (root / BACKUP / 'backup.json').is_file() and not (root / BACKUP / 'bootloader').is_dir():
                 self.put_bootloader(root)
         super().update()
+        shutil.rmtree(self.path(UPDATE_DOWNLOADS), ignore_errors=True)
 
     def downloads(self):
         path = self.work / 'downloads'
@@ -885,10 +907,12 @@ class TabletInstaller(main.Installer):
 
     def boot_components(self):
         """This version's files for the installed macOS."""
+        cache = self.path(UPDATE_DOWNLOADS)
+        cache.mkdir(parents=True, exist_ok=True)
         with self.esp() as root:
             return self.assembly()['update'](
-                esp=root, layout=self.args.layout, downloads=self.downloads(), progress=self.transferred,
-                model=self.model['name'], prebuilt_source=assets())['files']
+                esp=root, layout=self.args.layout, downloads=cache, progress=self.transferred,
+                out=self.work / 'out', model=self.model['name'], prebuilt_source=assets())['files']
 
     def assemble_beside(self, place):
         """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
@@ -900,7 +924,8 @@ class TabletInstaller(main.Installer):
         assembly = self.assembly()
         result = assembly['assemble_beside'](
             device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
-            downloads=self.downloads(), progress=self.transferred, model=self.model['name'], prebuilt_source=assets())
+            downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
+            model=self.model['name'], prebuilt_source=assets())
         print('Assembly: ' + json.dumps(result['stats']), flush=True)
         self.beside = result['layout'], place['disk']
         return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES
@@ -971,9 +996,12 @@ class TabletInstaller(main.Installer):
         self.fb.run('reboot')
 
     def run(self):
-        self.connect()
         try:
-            getattr(self, self.mode.replace('-', '_').replace('reinstall_macos', 'install'))()
+            self.connect()
+            try:
+                getattr(self, self.mode.replace('-', '_').replace('reinstall_macos', 'install'))()
+            finally:
+                # The installer's init keeps the disk read-only but while a transaction writes.
+                self.channel.run('blockdev --setro ' + CFG['disk'])
         finally:
-            # The installer's init keeps the disk read-only but while a transaction writes.
-            self.channel.run('blockdev --setro ' + CFG['disk'])
+            self.cleanup()
